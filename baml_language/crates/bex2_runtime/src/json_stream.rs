@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    fmt,
+    fmt, ptr,
 };
 
 use baml_type::{RealizedTy, TyTemplate};
@@ -22,9 +22,10 @@ use crate::{
         parse_decimal_bigint, parse_enum_variant_str, parse_json_map_key, realize_json_ty,
         realize_json_ty_to_type_ptr, store_class_type_args, ty_accepts_null,
     },
+    native_stack::{on_thread_stack, stack_has_less_than, stack_is_low},
     ops::{
-        MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num, map_set, read_str,
-        resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
+        MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num, map_set, map_set_fast,
+        read_str, resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
         snapshot_array_len_and_storage, snapshot_map_entries_rooted, substitute_template_ty,
         unwrap_cells,
     },
@@ -841,7 +842,14 @@ impl<'de> Visitor<'de> for JsonNodeSeed<'_> {
     }
 }
 
-pub(crate) fn parse_json_str_to_node(raw: &str) -> Result<JsonNode, String> {
+/// More stack than parsing a [`JsonNode`] with 128 levels takes.
+const JSON_NODE_STACK: usize = 256 * 1024;
+
+pub(crate) fn parse_json_str_to_node(w: &OSWorker, raw: &str) -> Result<JsonNode, String> {
+    // The seeds below have no worker to ask at each of their 128 levels.
+    if stack_has_less_than(w, JSON_NODE_STACK) {
+        return on_thread_stack(w, || parse_json_str_to_node(w, raw));
+    }
     let mut de = serde_json::Deserializer::from_str(raw);
     let mut num_err = None;
     let res = JsonNodeSeed {
@@ -897,6 +905,10 @@ impl<'de> DeserializeSeed<'de> for NumberTokenOrDynamicJsonSeed<'_> {
     where
         D: de::Deserializer<'de>,
     {
+        if stack_is_low(self.w) {
+            let worker = ptr::from_ref::<OSWorker>(self.w);
+            return on_thread_stack(unsafe { &*worker }, || self.deserialize(deserializer));
+        }
         if self.depth >= MAX_RECURSION_DEPTH {
             *self.side_err = Some(StreamSideErr::Fallback);
             return Err(de::Error::custom("depth"));
@@ -1194,6 +1206,10 @@ impl<'de> DeserializeSeed<'de> for StreamDynamicJsonSeed<'_> {
     where
         D: de::Deserializer<'de>,
     {
+        if stack_is_low(self.w) {
+            let worker = ptr::from_ref::<OSWorker>(self.w);
+            return on_thread_stack(unsafe { &*worker }, || self.deserialize(deserializer));
+        }
         if self.depth >= MAX_RECURSION_DEPTH {
             *self.side_err = Some(StreamSideErr::Fallback);
             return Err(de::Error::custom("depth"));
@@ -1615,6 +1631,10 @@ impl<'de> DeserializeSeed<'de> for StreamTypedSeed<'_, '_> {
     where
         D: de::Deserializer<'de>,
     {
+        if stack_is_low(self.w) {
+            let worker = ptr::from_ref::<OSWorker>(self.w);
+            return on_thread_stack(unsafe { &*worker }, || self.deserialize(deserializer));
+        }
         if self.depth >= MAX_RECURSION_DEPTH {
             *self.side_err = Some(StreamSideErr::Fallback);
             return Err(de::Error::custom("depth"));
@@ -2118,7 +2138,11 @@ impl<'de> Visitor<'de> for MapVisitor<'_, '_> {
             })?;
             let cm = w.get_root(r_map);
             let ck = w.get_root(r_key);
-            unsafe { map_set(w, cm, ck, val_val) };
+            let set = unsafe { map_set_fast(w, cm, ck, val_val) };
+            if set.is_err() && !w.has_exception() {
+                *side_err = Some(StreamSideErr::Fallback);
+                return Err(de::Error::custom("map key has a custom hash"));
+            }
             w.pop_roots_to(r_map + 1);
             Ok(())
         };
@@ -2733,6 +2757,12 @@ unsafe fn decode_baml_val_depth(
     opts: JsonReadOpts,
     active: &mut Vec<usize>,
 ) -> DirectToOutcome {
+    if stack_is_low(w) {
+        let worker = ptr::from_mut(w);
+        return on_thread_stack(w, || unsafe {
+            decode_baml_val_depth(&mut *worker, val, ty, type_args, depth, opts, active)
+        });
+    }
     if depth > MAX_RECURSION_DEPTH {
         return DirectToOutcome::Fallback;
     }
@@ -3004,7 +3034,12 @@ unsafe fn decode_baml_val_depth(
                 };
                 let cur_dst = w.get_root(r_dst);
                 let cur_key = w.get_root(key_root);
-                unsafe { map_set(w, cur_dst, cur_key, dec_v) };
+                let set = unsafe { map_set_fast(w, cur_dst, cur_key, dec_v) };
+                if set.is_err() && !w.has_exception() {
+                    active.pop();
+                    w.pop_roots_to(mark);
+                    return DirectToOutcome::Fallback;
+                }
                 w.pop_roots_to(entry_mark);
             }
             let out = w.get_root(r_dst);
@@ -3179,6 +3214,12 @@ unsafe fn validate_baml_json_acyclic(
     depth: usize,
     active: &mut Vec<usize>,
 ) -> bool {
+    if stack_is_low(w) {
+        let worker = ptr::from_mut(w);
+        return on_thread_stack(w, || unsafe {
+            validate_baml_json_acyclic(&mut *worker, val, depth, active)
+        });
+    }
     if depth >= MAX_RECURSION_DEPTH {
         return false;
     }

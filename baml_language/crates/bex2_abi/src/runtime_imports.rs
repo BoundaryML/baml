@@ -227,6 +227,7 @@ macro_rules! with_runtime_imports {
             MapEntries / map_entries : Anchored "baml_rt_map_entries" (Ptr, Value, Ptr) -> () [Out], GC, Always;
             MapEntryAt / map_entry_at : Anchored "baml_rt_map_entry_at" (Ptr, Value, I64, Ptr) -> () [Out], GC, Always;
             MapGetOrInsert / map_get_or_insert : Anchored "baml_rt_map_get_or_insert_start" (Ptr, Value, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
+            MapSetMember / map_set_member : Anchored "baml_rt_map_set_member_start" (Ptr, Value, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
 
             ValueEq / value_eq : Anchored "baml_rt_value_eq_start" (Ptr, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
             CompareStructuralDefault / compare_structural_default : Anchored "baml_rt_compare_structural_default_start" (Ptr, Ptr, Ptr, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;

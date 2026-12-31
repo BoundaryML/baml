@@ -1,4 +1,7 @@
-use std::{collections::HashSet, ptr::NonNull};
+use std::{
+    collections::HashSet,
+    ptr::{self, NonNull},
+};
 
 use baml_type::{
     HeadDisplay, Literal, RealizedTy, RuntimeTy, TyTemplate,
@@ -19,10 +22,11 @@ use bex2_heap_types::{
 use num_bigint::BigInt;
 
 use crate::{
+    native_stack::{on_thread_stack, stack_is_low},
     ops::{
         HookKind, MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num,
-        has_custom_structural_hook, instance_class_ref, map_set, read_str,
-        resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
+        has_custom_structural_hook, instance_class_ref, lookup_custom_enum_hook, map_set,
+        map_set_fast, read_str, resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
         sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
         snapshot_map_entries_rooted, substitute_template_ty, unwrap_cells,
     },
@@ -1999,7 +2003,7 @@ pub unsafe fn parse_json_value(
         Err(crate::json_stream::DirectParseErr::Parse(msg)) => return Err(msg),
         Err(crate::json_stream::DirectParseErr::Fallback) => {}
     }
-    let node = crate::json_stream::parse_json_str_to_node(raw)?;
+    let node = crate::json_stream::parse_json_str_to_node(worker, raw)?;
     match unsafe { parse_json_node_fast(worker, &node, jty, JsonReadOpts::default()) } {
         Ok(v) => Ok(v),
         Err(FastDecodeErr::Decode(e)) => Err(e.into_display_string()),
@@ -2367,7 +2371,11 @@ unsafe fn decode_map_fast(
         };
         let cur_map = worker.get_root(r_map);
         let cur_key = worker.get_root(r_key);
-        unsafe { map_set(worker, cur_map, cur_key, val_val) };
+        let set = unsafe { map_set_fast(worker, cur_map, cur_key, val_val) };
+        if set.is_err() && !worker.has_exception() {
+            worker.pop_roots_to(mark);
+            return Err(FastDecodeErr::NeedsResumable);
+        }
         if let Some((exc, _)) = worker.take_exception() {
             let msg = unsafe { crate::ops::format_value_fast(worker, exc, false) }
                 .unwrap_or_else(|_| "map key insertion failed".to_string());
@@ -2547,6 +2555,12 @@ unsafe fn parse_json_node_depth_fast_inner(
     alias_steps: usize,
     opts: JsonReadOpts,
 ) -> Result<Value, FastDecodeErr> {
+    if stack_is_low(worker) {
+        let w = ptr::from_mut(worker);
+        return on_thread_stack(worker, || unsafe {
+            parse_json_node_depth_fast_inner(&mut *w, node, ty, type_args, depth, alias_steps, opts)
+        });
+    }
     if depth > MAX_RECURSION_DEPTH {
         return Err(DecodeErr::fatal(MAX_NESTING_MSG).into());
     }
@@ -3411,6 +3425,12 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
                         ));
                     }
                     ObjectLayout::EnumVariant => {
+                        if !cur_opts.skip_top_custom_hook
+                            && unsafe { lookup_custom_enum_hook(worker, v, HookKind::ToJson) }
+                                .is_some()
+                        {
+                            break Err(FastSerializeErr::NeedsResumable);
+                        }
                         let ev = unsafe { &*value_as_raw_ptr(v).cast::<EnumVariantObject>() };
                         if cur_opts.aliased && ev.attrs.skip {
                             break Err(unwind_encode_path(

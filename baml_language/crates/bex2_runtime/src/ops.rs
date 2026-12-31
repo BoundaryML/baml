@@ -26,6 +26,7 @@ use bex2_heap_types::{
 };
 use num_bigint::{BigInt, Sign};
 
+use crate::native_stack::{on_thread_stack, stack_is_low, with_type_walk_stack};
 pub(crate) use crate::static_materialize::HookKind;
 
 #[inline]
@@ -124,6 +125,19 @@ pub(crate) unsafe fn resolve_custom_from_json_hook(
         realized_frame.push(realized);
     }
     Some((rule_fn.cast::<c_void>(), realized_frame))
+}
+
+/// Returns the structural interface and method of `kind` if the enum of variant
+/// `val` implements them itself rather than inheriting the structural default.
+#[inline]
+pub(crate) unsafe fn lookup_custom_enum_hook(
+    w: &OSWorker,
+    val: Value,
+    kind: HookKind,
+) -> Option<(ThinPtr<InterfaceObject>, usize)> {
+    let (iface, method_idx) = lookup_structural_iface(w, kind)?;
+    unsafe { resolve_custom_interface_method(w, val, Some(iface), method_idx) }?;
+    Some((iface, method_idx))
 }
 
 pub(crate) unsafe fn resolve_custom_enum_from_json_hook(
@@ -436,20 +450,24 @@ pub(crate) fn substitute_template_ty(
     tt: &TyTemplate<TypeHead>,
     type_args: &[RealizedTy<TypeHead>],
 ) -> RealizedTy<TypeHead> {
-    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-    tt.substitute(type_args, &ctx)
-        .unwrap_or(RealizedTy::Unknown)
+    with_type_walk_stack(w, || {
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        tt.substitute(type_args, &ctx)
+            .unwrap_or(RealizedTy::Unknown)
+    })
 }
 
 /// Deterministic 64-bit hash of a [`RealizedTy<TypeHead>`] via canonical
 /// `baml_type::normalize::normalize`, so equivalent types (`int | string` vs
 /// `string | int`, aliases vs targets) produce identical hashes.
 pub(crate) fn hash_canonical_ty(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
-    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-    let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    std::hash::Hash::hash(&normal, &mut hasher);
-    std::hash::Hasher::finish(&hasher)
+    with_type_walk_stack(w, || {
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&normal, &mut hasher);
+        std::hash::Hasher::finish(&hasher)
+    })
 }
 
 pub(crate) fn canonical_types_eq(
@@ -457,8 +475,10 @@ pub(crate) fn canonical_types_eq(
     a: &RealizedTy<TypeHead>,
     b: &RealizedTy<TypeHead>,
 ) -> bool {
-    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-    baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
+    with_type_walk_stack(w, || {
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
+    })
 }
 
 #[inline]
@@ -526,6 +546,12 @@ pub(crate) unsafe fn hash_value_depth_fast(
     active: &mut Vec<usize>,
     depth: usize,
 ) -> Result<u32, FastHashErr> {
+    if stack_is_low(w) {
+        let worker = ptr::from_mut(w);
+        return on_thread_stack(w, || unsafe {
+            hash_value_depth_fast(&mut *worker, val, active, depth)
+        });
+    }
     if depth >= MAX_RECURSION_DEPTH {
         return Err(FastHashErr::Unhashable(
             "TypeError: maximum recursion depth exceeded while hashing key".to_string(),
@@ -578,11 +604,7 @@ pub(crate) unsafe fn hash_value_depth_fast(
             Ok(fold_hash_u32(acc))
         }
         ObjectLayout::EnumVariant => {
-            if let Some((iface, method_idx)) = lookup_structural_iface(w, HookKind::Hash)
-                && unsafe {
-                    resolve_custom_interface_method(w, val, Some(iface), method_idx).is_some()
-                }
-            {
+            if unsafe { lookup_custom_enum_hook(w, val, HookKind::Hash) }.is_some() {
                 return Err(FastHashErr::NeedsResumable);
             }
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
@@ -1222,6 +1244,11 @@ impl<const HOOKS: bool> Formatter<'_, HOOKS> {
         nested: bool,
     ) -> Result<(), NeedsResumable> {
         use std::fmt::Write as _;
+        if stack_is_low(self.w) {
+            return on_thread_stack(self.w, || unsafe {
+                self.value(val, depth, skip_top_hook, nested)
+            });
+        }
         if depth >= self.style.max_depth || (depth > 0 && self.full()) {
             self.out.push_str(self.style.marker);
             return Ok(());
@@ -1281,6 +1308,12 @@ impl<const HOOKS: bool> Formatter<'_, HOOKS> {
                 }
             }
             ObjectLayout::EnumVariant => {
+                if HOOKS
+                    && !skip_top_hook
+                    && unsafe { lookup_custom_enum_hook(self.w, val, HookKind::ToString) }.is_some()
+                {
+                    return Err(NeedsResumable);
+                }
                 let name = unsafe { &(*raw.cast::<EnumVariantObject>()).name };
                 self.out.push_str(name);
             }
@@ -1953,8 +1986,10 @@ pub unsafe fn array_slice(w: &mut OSWorker, arr: Value, start: i64, end: i64) ->
 
     let out = w.alloc_array_val(slice_len, elem_ty);
     if slice_len > 0 {
-        let src_arr = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
-        let dst_arr = value_as_raw_ptr(out).cast::<ArrayObject>();
+        // `splice`, `shift` and others move elements in place, so the copy needs the lock.
+        let r_out = w.push_root(out);
+        let src_arr = unsafe { lock_container_rooted::<ArrayObject>(w, r_arr) };
+        let dst_arr = value_as_raw_ptr(w.get_root(r_out)).cast::<ArrayObject>();
         let (cur_len, src_st) = unsafe { snapshot_array_len_and_storage(src_arr) };
         let actual_len = cur_len.saturating_sub(s).min(slice_len);
         let dst_st = unsafe { (*dst_arr).ptr };
@@ -1970,6 +2005,10 @@ pub unsafe fn array_slice(w: &mut OSWorker, arr: Value, start: i64, end: i64) ->
                 publish_array_len_and_storage(w, dst_arr, actual_len, dst_st);
             }
         }
+        unsafe { unlock_container(src_arr) };
+        let out = w.get_root(r_out);
+        w.pop_roots_to(mark);
+        return out;
     }
 
     w.pop_roots_to(mark);
@@ -2338,51 +2377,12 @@ pub(crate) unsafe fn map_get_str(map: *mut MapObject, key: &str) -> Option<Value
     }
 }
 
-/// Returns `Some(fresh_value)` if `obj` (held under `LOCKED`) still stores the exact
-/// same key value (`expected_key`) with `hash` at `entry_idx` (no rehash, delete, or
-/// replacement of that slot — at most an in-place value update).
-pub(crate) unsafe fn map_entry_value_if_key_unchanged(
-    obj: *const MapObject,
-    entry_idx: usize,
-    hash: u32,
-    expected_key: Value,
-) -> Option<Value> {
-    let entries_ptr = unsafe { (*obj).entries };
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    #[allow(clippy::cast_possible_truncation)]
-    let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-    let used = unsafe { (*obj).used } as usize;
-    if entry_idx >= used || entry_idx >= cap {
-        return None;
-    }
-    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
-    let entry_hash =
-        unsafe { (&*hashes.add(entry_idx).cast::<AtomicU32>()).load(Ordering::Relaxed) };
-    if entry_hash != hash {
-        return None;
-    }
-    let rec = unsafe { &*map_entries_records_ptr(entries_raw).add(entry_idx) };
-    let cur_key = rec.key.get_relaxed();
-    if cur_key.header() == expected_key.header()
-        && value_raw_payload(cur_key) == value_raw_payload(expected_key)
-    {
-        Some(rec.value.get_relaxed())
-    } else {
-        None
-    }
-}
-
+/// Returns `(candidates, first_insert_bucket, saved_epoch)`.
 #[allow(clippy::type_complexity)]
 pub(crate) unsafe fn map_collect_locked_candidates(
     obj: *mut MapObject,
     hash: u32,
-) -> (
-    Vec<(usize, Option<usize>, Value)>,
-    Option<usize>,
-    u32,
-    u32,
-    u32,
-) {
+) -> (Vec<(usize, Option<usize>, Value)>, Option<usize>, u32) {
     let entries_ptr = unsafe { (*obj).entries };
     let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
     #[allow(clippy::cast_possible_truncation)]
@@ -2440,30 +2440,21 @@ pub(crate) unsafe fn map_collect_locked_candidates(
         }
     };
     let saved_epoch = unsafe { (*obj).epoch.load(Ordering::Relaxed) };
-    let saved_len = unsafe { (*obj).len };
-    let saved_used = unsafe { (*obj).used };
-    (
-        candidates,
-        first_insert_bucket,
-        saved_epoch,
-        saved_len,
-        saved_used,
-    )
+    (candidates, first_insert_bucket, saved_epoch)
 }
 
 unsafe fn map_collect_seqlock_candidates(
     map: *const MapObject,
     hash: u32,
     out: &mut Vec<(usize, Value, Value)>,
-) -> Option<(u32, u32)> {
+) -> Option<()> {
     out.clear();
     let len = unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) };
-    let used_u32 =
-        unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) };
-    let used = used_u32 as usize;
+    let used = unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
+        as usize;
     let (entries_ptr, index_opt) = unsafe { snapshot_map_backing(map) };
     if len == 0 {
-        return Some((len, used_u32));
+        return Some(());
     }
     let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
     #[allow(clippy::cast_possible_truncation)]
@@ -2489,7 +2480,7 @@ unsafe fn map_collect_seqlock_candidates(
                 out.push((i, rec.key.get_relaxed(), rec.value.get_relaxed()));
             }
         }
-        return Some((len, used_u32));
+        return Some(());
     };
 
     let index_raw = index_ptr.addr().as_ptr().cast::<u8>();
@@ -2509,7 +2500,7 @@ unsafe fn map_collect_seqlock_candidates(
     for _ in 0..slot_count {
         let slot = unsafe { (&*slots.add(bucket).cast::<AtomicU64>()).load(Ordering::Acquire) };
         if slot == MAP_SLOT_EMPTY {
-            return Some((len, used_u32));
+            return Some(());
         }
         if slot != MAP_SLOT_TOMBSTONE {
             let (slot_hash, entry_idx) = unpack_map_slot(slot);
@@ -2558,7 +2549,7 @@ pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
     worker: &mut OSWorker,
     r_map: usize,
     hash: u32,
-) -> (Vec<(usize, Value, Value)>, u32, u32, u32) {
+) -> (Vec<(usize, Value, Value)>, u32) {
     let mut candidates: Vec<(usize, Value, Value)> = Vec::new();
     let mut spins: u32 = 0;
     loop {
@@ -2576,15 +2567,12 @@ pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
             }
             continue;
         }
-        let dims = unsafe { map_collect_seqlock_candidates(map_ptr, hash, &mut candidates) };
+        let collected = unsafe { map_collect_seqlock_candidates(map_ptr, hash, &mut candidates) };
         fence(Ordering::SeqCst);
         let f2 = flags_atom.load(Ordering::Acquire);
         let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
-        if let Some((len, used)) = dims
-            && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0
-            && e1 == e2
-        {
-            return (candidates, e1, len, used);
+        if collected.is_some() && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
+            return (candidates, e1);
         }
         spins = spins.wrapping_add(1);
         if spins < 16 {
@@ -2702,14 +2690,16 @@ fn run_sync_map_op(
     fast: impl FnOnce(&mut OSWorker, Value, Value, Value) -> Result<Value, NeedsResumable>,
 ) -> Value {
     use crate::resumable::{MapOpKind, SyncMapHookKind};
-    let (op, default_ret) = match kind {
-        MapOpKind::Has => ("map_has", Value::boolean(false)),
-        MapOpKind::GetOrNull => ("map_get_or_null", Value::NULL),
-        MapOpKind::Get => ("map_get", Value::NULL),
-        MapOpKind::SetReturningPrev => ("map_set", Value::NULL),
-        MapOpKind::Remove => ("map_remove", Value::NULL),
-        MapOpKind::GetOrInsert => ("map_get_or_insert", Value::NULL),
+    let op = match kind {
+        MapOpKind::Has => "map_has",
+        MapOpKind::GetOrNull => "map_get_or_null",
+        MapOpKind::Get => "map_get",
+        MapOpKind::SetReturningPrev => "map_set",
+        MapOpKind::Remove => "map_remove",
+        MapOpKind::GetOrInsert => "map_get_or_insert",
+        MapOpKind::AddMember | MapOpKind::RemoveMember => "map_set_member",
     };
+    let default_ret = kind.absent();
     let mark = w.root_mark();
     let (r_map, r_key, r_val) = (w.push_root(map), w.push_root(key), w.push_root(val));
     let res = match fast(w, map, key, val) {
@@ -3450,9 +3440,18 @@ pub(crate) unsafe fn map_remove_fast(
     map: Value,
     key: Value,
 ) -> Result<Value, NeedsResumable> {
+    unsafe { map_remove_entry_fast(w, map, key) }.map(|v| v.unwrap_or(Value::NULL))
+}
+
+/// [`map_remove_fast`], but `None` if `key` is absent.
+unsafe fn map_remove_entry_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+) -> Result<Option<Value>, NeedsResumable> {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         w.throw_panic(RtPanic::UserPanic("TypeError: expected map for remove"));
-        return Ok(Value::NULL);
+        return Ok(None);
     }
     let mark = w.root_mark();
     let r_map = w.push_root(map);
@@ -3468,7 +3467,7 @@ pub(crate) unsafe fn map_remove_fast(
             if !w.has_exception() {
                 w.throw_panic(RtPanic::UserPanic(&err));
             }
-            return Ok(Value::NULL);
+            return Ok(None);
         }
     };
 
@@ -3477,7 +3476,7 @@ pub(crate) unsafe fn map_remove_fast(
     let removed = if unsafe { (*obj).len } == 0 || unsafe { *entries_ptr.as_ref().capacity() } == 0
     {
         unsafe { unlock_container(obj) };
-        Value::NULL
+        None
     } else {
         let probe_res = match unsafe { map_probe_locked(w, obj, w.get_root(r_key), hash) } {
             Ok(res) => res,
@@ -3487,7 +3486,9 @@ pub(crate) unsafe fn map_remove_fast(
                 return Err(NeedsResumable);
             }
         };
-        unsafe { map_finish_remove_locked(w, obj, probe_res) }
+        let existed = probe_res.is_ok();
+        let removed = unsafe { map_finish_remove_locked(w, obj, probe_res) };
+        existed.then_some(removed)
     };
     w.pop_roots_to(mark);
     Ok(removed)
@@ -3801,6 +3802,12 @@ unsafe fn value_eq_core(
     if let (Some(a), Some(b)) = (lhs.as_float(), rhs.as_float()) {
         return Ok(a == b || (a.is_nan() && b.is_nan()));
     }
+    if stack_is_low(mode.worker()) {
+        let worker = ptr::from_ref(mode.worker());
+        return on_thread_stack(unsafe { &*worker }, || unsafe {
+            value_eq_core(mode, lhs, rhs, depth, steps)
+        });
+    }
     let ll_opt = unsafe { value_layout(lhs) };
     let rl_opt = unsafe { value_layout(rhs) };
     if ll_opt == Some(ObjectLayout::Cell) || rl_opt == Some(ObjectLayout::Cell) {
@@ -3857,12 +3864,7 @@ unsafe fn value_eq_core(
             if unsafe { (*a).owner != (*b).owner } {
                 return Ok(false);
             }
-            if let Some((iface, method_idx)) = lookup_structural_iface(mode.worker(), HookKind::Eq)
-                && unsafe {
-                    resolve_custom_interface_method(mode.worker(), lhs, Some(iface), method_idx)
-                        .is_some()
-                }
-            {
+            if unsafe { lookup_custom_enum_hook(mode.worker(), lhs, HookKind::Eq) }.is_some() {
                 return Err(NeedsResumable);
             }
             Ok(unsafe { (*a).index == (*b).index })
@@ -6972,11 +6974,21 @@ pub(crate) unsafe fn map_get_or_insert_fast(
     key: Value,
     default: Value,
 ) -> Result<Value, NeedsResumable> {
+    unsafe { map_find_or_insert_fast(w, map, key, default) }.map(|(val, _)| val)
+}
+
+/// [`map_get_or_insert_fast`], with whether `key` was present.
+unsafe fn map_find_or_insert_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+    default: Value,
+) -> Result<(Value, bool), NeedsResumable> {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         w.throw_panic(RtPanic::UserPanic(
             "TypeError: expected map for get_or_insert",
         ));
-        return Ok(Value::NULL);
+        return Ok((Value::NULL, false));
     }
     let mark = w.root_mark();
     let r_map = w.push_root(map);
@@ -6994,7 +7006,7 @@ pub(crate) unsafe fn map_get_or_insert_fast(
             if !w.has_exception() {
                 w.throw_panic(RtPanic::UserPanic(&err));
             }
-            return Ok(Value::NULL);
+            return Ok((Value::NULL, false));
         }
     };
     loop {
@@ -7014,25 +7026,41 @@ pub(crate) unsafe fn map_get_or_insert_fast(
                 return Err(NeedsResumable);
             }
         };
+        let existed = probe_res.is_ok();
         let cur_default = w.get_root(r_default);
         match unsafe {
             map_finish_get_or_insert_locked(w, obj, cur_key, cur_default, hash, probe_res)
         } {
             Ok(val) => {
                 w.pop_roots_to(mark);
-                return Ok(val);
+                return Ok((val, existed));
             }
             Err(Some(next_cap)) => {
                 if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
                     w.pop_roots_to(mark);
-                    return Ok(Value::NULL);
+                    return Ok((Value::NULL, false));
                 }
             }
             Err(None) => {
                 w.pop_roots_to(mark);
-                return Ok(Value::NULL);
+                return Ok((Value::NULL, false));
             }
         }
+    }
+}
+
+/// Makes `key` a key of `map` with value `null`, or removes it if `present` is false.
+/// Returns whether it was a key before.
+pub(crate) unsafe fn map_set_member_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+    present: bool,
+) -> Result<bool, NeedsResumable> {
+    if present {
+        unsafe { map_find_or_insert_fast(w, map, key, Value::NULL) }.map(|(_, existed)| existed)
+    } else {
+        unsafe { map_remove_entry_fast(w, map, key) }.map(|removed| removed.is_some())
     }
 }
 
@@ -8866,6 +8894,20 @@ pub(crate) unsafe fn compare_structural_depth_fast(
 ) -> Result<std::cmp::Ordering, NeedsResumable> {
     use std::cmp::Ordering as StdOrdering;
 
+    if stack_is_low(w) {
+        let worker = ptr::from_mut(w);
+        return on_thread_stack(w, || unsafe {
+            compare_structural_depth_fast(
+                &mut *worker,
+                compare_iface,
+                lhs,
+                rhs,
+                active,
+                allow_custom,
+                depth,
+            )
+        });
+    }
     if depth >= MAX_RECURSION_DEPTH {
         return Ok(StdOrdering::Equal);
     }
@@ -9219,6 +9261,20 @@ pub(crate) unsafe fn hash_structural_depth_fast(
     allow_custom: bool,
     depth: usize,
 ) -> Result<bool, NeedsResumable> {
+    if stack_is_low(w) {
+        let worker = ptr::from_mut(w);
+        return on_thread_stack(w, || unsafe {
+            hash_structural_depth_fast(
+                &mut *worker,
+                equals_iface,
+                val,
+                buf,
+                active,
+                allow_custom,
+                depth,
+            )
+        });
+    }
     if depth >= MAX_RECURSION_DEPTH {
         w.throw_panic(RtPanic::UserPanic("Cannot hash a cyclic value"));
         return Ok(false);

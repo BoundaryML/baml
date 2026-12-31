@@ -166,3 +166,93 @@ test "local_set_variable_shadows_static_qualifier" {
     assert.is_true(set.add(3));
     assert.equal(set.length(), 3)
 }
+
+function add_all(s: set<int>, n: int) -> int {
+    let added = 0;
+    let i = 0;
+    while (i < n) {
+        if (s.add(i)) {
+            added += 1;
+        }
+        i += 1;
+    }
+    added
+}
+
+function remove_all(s: set<int>, n: int) -> int {
+    let removed = 0;
+    let i = 0;
+    while (i < n) {
+        if (s.remove(i)) {
+            removed += 1;
+        }
+        i += 1;
+    }
+    removed
+}
+
+test "only_one_task_adds_or_removes_an_item" {
+    let n = 20000;
+    for (let _round in [1, 2, 3]) {
+        let s: set<int> = set.new();
+        let added = await baml.future.all([
+            spawn { add_all(s, n) },
+            spawn { add_all(s, n) },
+            spawn { add_all(s, n) },
+        ]);
+        assert.equal(added[0] + added[1] + added[2], n);
+        assert.equal(s.length(), n);
+        let removed = await baml.future.all([
+            spawn { remove_all(s, n) },
+            spawn { remove_all(s, n) },
+            spawn { remove_all(s, n) },
+        ]);
+        assert.equal(removed[0] + removed[1] + removed[2], n);
+        assert.is_true(s.is_empty())
+    }
+}
+
+class CaseInsensitive {
+    text: string
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.text.to_lower_case() == other.text.to_lower_case()
+        }
+
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            1.hash(state);
+        }
+    }
+}
+
+test "add_and_remove_with_custom_equals" {
+    let s: set<CaseInsensitive> = set.new();
+    assert.equal(s.remove(CaseInsensitive { text: "a" }), false);
+    assert.is_true(s.add(CaseInsensitive { text: "a" }));
+    assert.is_true(s.add(CaseInsensitive { text: "b" }));
+    assert.equal(s.add(CaseInsensitive { text: "A" }), false);
+    assert.equal(s.length(), 2);
+    // The item that was there first stays.
+    assert.equal(s.values()[0].text, "a");
+    assert.is_true(s.remove(CaseInsensitive { text: "A" }));
+    assert.equal(s.remove(CaseInsensitive { text: "a" }), false);
+    assert.equal(s.length(), 1)
+}
+
+test "json_form_is_stable" {
+    let s: set<string> = set.new();
+    s.add("a");
+    s.add("b");
+    s.add("c");
+    s.remove("b");
+    assert.equal(baml.json.stringify(s), `{"_entries":{"a":null,"c":null}}`);
+
+    // JSON saved by earlier versions.
+    let old = baml.json.decode<set<string>>(`{"_entries":{"a":null,"b":null}}`);
+    assert.equal(old.values(), ["a", "b"]);
+    assert.equal(old.add("a"), false);
+    assert.is_true(old.remove("a"));
+    assert.is_true(old.add("c"));
+    assert.equal(baml.json.stringify(old), `{"_entries":{"b":null,"c":null}}`)
+}

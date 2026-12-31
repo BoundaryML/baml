@@ -117,6 +117,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::MapEntries => baml_rt_map_entries as *const (),
         RuntimeFunctionId::MapEntryAt => baml_rt_map_entry_at as *const (),
         RuntimeFunctionId::MapGetOrInsert => baml_rt_map_get_or_insert_start as *const (),
+        RuntimeFunctionId::MapSetMember => baml_rt_map_set_member_start as *const (),
 
         RuntimeFunctionId::ValueEq => baml_rt_value_eq_start as *const (),
         RuntimeFunctionId::CompareStructuralDefault => {

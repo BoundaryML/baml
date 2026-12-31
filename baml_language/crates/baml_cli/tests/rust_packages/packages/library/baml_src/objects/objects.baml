@@ -89,6 +89,34 @@ rust function edit_map(counts: map<string, int>) -> int?
 //rust:allow_object_writes
 rust function remove_key(counts: map<Key, int>, key: Key) -> int?
 
+enum Mode { A B C }
+
+implements baml.ops.Equals for Mode {
+    // `A` and `C` are the same key.
+    function eq(self, other: Self) -> bool throws never {
+        self is Mode.B == (other is Mode.B)
+    }
+
+    function hash(self, state: baml.hash.Hasher) -> void throws never {
+        1.hash(state)
+    }
+}
+
+function same<T extends baml.ops.Equals>(a: T, b: T) -> bool {
+    a.eq(b)
+}
+
+//rust:allow_object_writes
+rust function set_mode(counts: map<Mode, int>, mode: Mode, count: int) -> null
+
+// Unlike `Mode`, has no `Equals` of its own.
+enum Size { Small Large }
+
+rust function count_sizes(sizes: Size[]) -> map<Size, int>
+
+//rust:allow_object_writes
+rust function move_size(counts: map<Size, int>, from: Size, to: Size) -> int?
+
 //rust:allow_object_writes
 rust function make_users(count: int) -> User[]
 
@@ -244,6 +272,19 @@ testset "panics" {
         assert.is_true(message.includes("as a key of a BAML map"));
         assert.equal(counts.length(), 1)
     }
+    test "for a map key that Rust cannot hash" {
+        assert.is_true(same(Mode.A, Mode.C));
+        let counts: map<Mode, int> = {};
+        let message = {
+            set_mode(counts, Mode.A, 1);
+            "no error"
+        } catch_all_panics (e) {
+            let p: baml.panics.UserPanic => p.message,
+            _ => "another error",
+        };
+        assert.is_true(message.includes("as a key of a BAML map"));
+        assert.equal(counts.length(), 0)
+    }
     test "for a value of another type" {
         let message = { replace([1, 2], "text").to_string() } catch_all_panics (e) {
             let p: baml.panics.UserPanic => p.message,
@@ -251,5 +292,21 @@ testset "panics" {
         };
         assert.is_true(message.includes("int"));
         assert.equal(replace([1, 2], 3), 3)
+    }
+}
+
+testset "maps whose key is a plain enum" {
+    test "returned" {
+        let counts = count_sizes([Size.Large, Size.Small, Size.Large]);
+        assert.equal(counts[Size.Large], 2);
+        assert.equal(counts[Size.Small], 1);
+        assert.equal(counts.length(), 2)
+    }
+    test "changed" {
+        let counts: map<Size, int> = { Size.Small: 5 };
+        assert.equal(move_size(counts, Size.Small, Size.Large), 5);
+        assert.equal(counts[Size.Large], 5);
+        assert.equal(counts.length(), 1);
+        assert.equal(move_size(counts, Size.Small, Size.Large), null)
     }
 }

@@ -61,12 +61,12 @@ use crate::{
         format_stack_trace_value, format_value_fast, format_value_into, hash_structural_depth_fast,
         hash_structural_fast, hash_value_depth_fast, hash_value_fast, instance_class_ref,
         is_concrete_media_class, is_default_hasher, lock_container_rooted, lookup_class_hook,
-        lookup_structural_iface, map_capacity_locked, map_collect_locked_candidates,
-        map_collect_seqlock_candidates_rooted, map_entry_value_if_key_unchanged,
+        lookup_custom_enum_hook, lookup_structural_iface, map_capacity_locked,
+        map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
         map_finish_get_or_insert_locked, map_finish_remove_locked, map_finish_set_locked,
         map_get_fast, map_get_or_insert_fast, map_get_or_null_fast, map_has_fast,
         map_init_empty_locked, map_lookup_seqlock_fast, map_probe_locked, map_rehash_locked,
-        map_remove_fast, map_set, map_set_fast, new_default_hasher_via_class,
+        map_remove_fast, map_set_fast, map_set_member_fast, new_default_hasher_via_class,
         ordering_from_baml_value, ordering_to_baml_value, push_framed_hash_bytes, read_inst_slot,
         read_str, resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
         resolve_custom_interface_method, resolve_virtual_trampoline,
@@ -401,6 +401,20 @@ unsafe fn resolve_virtual_hook_call(
         type_args_root,
         type_arg_count: n_frame,
     })
+}
+
+/// Resolves a call of the custom `kind` method of the enum of variant `r_recv`,
+/// or `None` if the enum has the structural default.
+unsafe fn resolve_enum_hook_call(
+    w: &mut OSWorker,
+    pool: &RootPool,
+    r_recv: usize,
+    kind: HookKind,
+    r_arg1: Option<usize>,
+) -> Option<HookCall> {
+    let (iface, method_idx) = unsafe { lookup_custom_enum_hook(w, pool.get(w, r_recv), kind) }?;
+    let method_idx = u32::try_from(method_idx).expect("method index fits u32");
+    unsafe { resolve_virtual_hook_call(w, pool, r_recv, Some(iface), method_idx, r_arg1) }
 }
 
 /// Resolves a structural hook call (`ToString`, `ToJson`, `Eq`, `Hash`) on an
@@ -768,26 +782,18 @@ impl HashDriver {
                         unreachable!("hash_value_depth_fast handles non-hooked RustInstance");
                     }
                     Some(ObjectLayout::EnumVariant) => {
-                        if let Some((iface, method_idx)) =
-                            lookup_structural_iface(w, HookKind::Hash)
-                            && unsafe {
-                                resolve_custom_interface_method(w, val, Some(iface), method_idx)
-                                    .is_some()
-                            }
-                        {
+                        if unsafe { lookup_custom_enum_hook(w, val, HookKind::Hash) }.is_some() {
                             let hasher = unsafe { new_default_hasher_via_class(w) };
                             if w.has_exception() || hasher.is_null() {
                                 return DriverStep::Done(Ok(1));
                             }
                             let r_hasher = pool.push(w, hasher);
                             if let Some(call) = unsafe {
-                                resolve_virtual_hook_call(
+                                resolve_enum_hook_call(
                                     w,
                                     pool,
                                     r_val,
-                                    Some(iface),
-                                    u32::try_from(method_idx)
-                                        .expect("Equals.hash method index fits u32"),
+                                    HookKind::Hash,
                                     Some(r_hasher),
                                 )
                             } {
@@ -1120,6 +1126,16 @@ impl FormatDriver {
                         }
                         self.buf.push_str(cls_ref.name());
                         self.active.pop();
+                    }
+                    Some(ObjectLayout::EnumVariant) => {
+                        let call = unsafe {
+                            resolve_enum_hook_call(w, pool, r_val, HookKind::ToString, None)
+                        };
+                        self.active.push(r_val);
+                        self.frames.push(FormatFrame::AfterToStringHook);
+                        return DriverStep::Call(
+                            call.expect("format_value_into handles non-hooked EnumVariant"),
+                        );
                     }
                     _ => unreachable!("format_value_into handles all non-container layouts"),
                 }
@@ -1729,18 +1745,8 @@ impl EqDriver {
                             self.pending_res = Some(false);
                             continue;
                         }
-                        if let Some((iface, method_idx)) = lookup_structural_iface(w, HookKind::Eq)
-                            && let Some(call) = unsafe {
-                                resolve_virtual_hook_call(
-                                    w,
-                                    pool,
-                                    r_l,
-                                    Some(iface),
-                                    u32::try_from(method_idx)
-                                        .expect("Equals.eq method index fits u32"),
-                                    Some(r_r),
-                                )
-                            }
+                        if let Some(call) =
+                            unsafe { resolve_enum_hook_call(w, pool, r_l, HookKind::Eq, Some(r_r)) }
                         {
                             self.frames.push(EqFrame::AfterEqHook);
                             return DriverStep::Call(call);
@@ -1877,7 +1883,7 @@ impl EqDriver {
         let tmark = w.root_mark();
         let v_other = pool.get(w, r_other);
         let tr_other = w.push_root(v_other);
-        let (raw_cands, _snapshot_epoch, _len, _used) =
+        let (raw_cands, _snapshot_epoch) =
             unsafe { map_collect_seqlock_candidates_rooted(w, tr_other, hash) };
         w.pop_roots_to(tmark);
         let raw_pairs: Vec<(Value, Value)> =
@@ -1947,6 +1953,28 @@ pub(crate) enum MapOpKind {
     SetReturningPrev,
     Remove,
     GetOrInsert,
+    /// `map_set_member` with `present = true`.
+    AddMember,
+    /// `map_set_member` with `present = false`.
+    RemoveMember,
+}
+
+impl MapOpKind {
+    fn removes(self) -> bool {
+        matches!(self, Self::Remove | Self::RemoveMember)
+    }
+
+    /// The result of the operation when it finds no entry or fails.
+    pub(crate) fn absent(self) -> Value {
+        match self {
+            Self::Has | Self::AddMember | Self::RemoveMember => Value::boolean(false),
+            Self::GetOrNull
+            | Self::Get
+            | Self::SetReturningPrev
+            | Self::Remove
+            | Self::GetOrInsert => Value::NULL,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2007,13 +2035,7 @@ pub(crate) fn map_op_sync_fallback(
     let r_map = pool.push(w, w.get_root(t_map));
     let r_key = pool.push(w, w.get_root(t_key));
     let r_val = pool.push(w, w.get_root(t_val));
-    let mut driver = MapOpDriver {
-        kind,
-        r_map,
-        r_key,
-        r_val,
-        phase: MapOpPhase::HashKey(HashDriver::new(r_key)),
-    };
+    let mut driver = MapOpDriver::new(kind, r_map, r_key, r_val);
     let res = match driver.step(w, &pool, None) {
         DriverStep::Done(v) => Ok(v),
         DriverStep::Call(_) => Err(match driver.phase {
@@ -2035,8 +2057,6 @@ enum MapOpPhase {
         hash: u32,
         retries: u32,
         snapshot_epoch: u32,
-        snapshot_len: u32,
-        snapshot_used: u32,
         candidates: Vec<(usize, usize, usize)>,
         cand_idx: usize,
         eq: EqDriver,
@@ -2045,8 +2065,6 @@ enum MapOpPhase {
         hash: u32,
         retries: u32,
         saved_epoch: u32,
-        saved_len: u32,
-        saved_used: u32,
         first_insert_bucket: Option<usize>,
         candidates: Vec<(usize, Option<usize>, usize)>,
         cand_idx: usize,
@@ -2064,6 +2082,16 @@ struct MapOpDriver {
 }
 
 impl MapOpDriver {
+    fn new(kind: MapOpKind, r_map: usize, r_key: usize, r_val: usize) -> Self {
+        Self {
+            kind,
+            r_map,
+            r_key,
+            r_val,
+            phase: MapOpPhase::HashKey(HashDriver::new(r_key)),
+        }
+    }
+
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -2084,14 +2112,7 @@ impl MapOpDriver {
                             }
                             Err(err) => {
                                 w.throw_panic(RtPanic::UserPanic(&err));
-                                return DriverStep::Done(match self.kind {
-                                    MapOpKind::Has => Value::boolean(false),
-                                    MapOpKind::GetOrNull
-                                    | MapOpKind::Remove
-                                    | MapOpKind::Get
-                                    | MapOpKind::SetReturningPrev
-                                    | MapOpKind::GetOrInsert => Value::NULL,
-                                });
+                                return DriverStep::Done(self.kind.absent());
                             }
                         }
                     }
@@ -2111,7 +2132,7 @@ impl MapOpDriver {
                                 w.pop_roots_to(tmark);
                                 return self.finish_read_outcome(w, pool, found);
                             }
-                            let (raw_cands, snapshot_epoch, snapshot_len, snapshot_used) =
+                            let (raw_cands, snapshot_epoch) =
                                 unsafe { map_collect_seqlock_candidates_rooted(w, tr_map, hash) };
                             w.pop_roots_to(tmark);
                             let candidates = pool.push_indexed_pairs_from_raw(w, raw_cands);
@@ -2123,8 +2144,6 @@ impl MapOpDriver {
                                 hash,
                                 retries,
                                 snapshot_epoch,
-                                snapshot_len,
-                                snapshot_used,
                                 candidates,
                                 cand_idx: 0,
                                 eq: EqDriver::new(ck0, self.r_key),
@@ -2132,27 +2151,28 @@ impl MapOpDriver {
                         }
                         MapOpKind::SetReturningPrev
                         | MapOpKind::Remove
-                        | MapOpKind::GetOrInsert => {
+                        | MapOpKind::GetOrInsert
+                        | MapOpKind::AddMember
+                        | MapOpKind::RemoveMember => {
                             let tmark = w.root_mark();
                             let v_map = pool.get(w, self.r_map);
                             let tr_map = w.push_root(v_map);
                             let obj = unsafe { lock_container_rooted::<MapObject>(w, tr_map) };
                             let cap = unsafe { map_capacity_locked(obj) };
                             if cap == 0 {
-                                if matches!(self.kind, MapOpKind::Remove) {
+                                if self.kind.removes() {
                                     unsafe { unlock_container(obj) };
                                     w.pop_roots_to(tmark);
-                                    return DriverStep::Done(Value::NULL);
+                                    return DriverStep::Done(self.kind.absent());
                                 }
                                 unsafe { map_init_empty_locked(w, tr_map, obj) };
                                 w.pop_roots_to(tmark);
                                 continue;
                             }
-                            if matches!(self.kind, MapOpKind::Remove) && unsafe { (*obj).len } == 0
-                            {
+                            if self.kind.removes() && unsafe { (*obj).len } == 0 {
                                 unsafe { unlock_container(obj) };
                                 w.pop_roots_to(tmark);
-                                return DriverStep::Done(Value::NULL);
+                                return DriverStep::Done(self.kind.absent());
                             }
                             let cur_key = pool.get(w, self.r_key);
                             if let Ok(probe_res) =
@@ -2167,13 +2187,8 @@ impl MapOpDriver {
                                 w.pop_roots_to(tmark);
                                 continue;
                             }
-                            let (
-                                raw_cands,
-                                first_insert_bucket,
-                                saved_epoch,
-                                saved_len,
-                                saved_used,
-                            ) = unsafe { map_collect_locked_candidates(obj, hash) };
+                            let (raw_cands, first_insert_bucket, saved_epoch) =
+                                unsafe { map_collect_locked_candidates(obj, hash) };
                             if raw_cands.is_empty() {
                                 if let Some(done) = self.apply_mut_locked(
                                     w,
@@ -2205,8 +2220,6 @@ impl MapOpDriver {
                                 hash,
                                 retries,
                                 saved_epoch,
-                                saved_len,
-                                saved_used,
                                 first_insert_bucket,
                                 candidates,
                                 cand_idx: 0,
@@ -2219,8 +2232,6 @@ impl MapOpDriver {
                     hash,
                     retries,
                     snapshot_epoch,
-                    snapshot_len,
-                    snapshot_used,
                     candidates,
                     cand_idx,
                     eq,
@@ -2231,77 +2242,42 @@ impl MapOpDriver {
                             return DriverStep::Done(Value::NULL);
                         }
                         let map_ptr = value_as_raw_ptr(pool.get(w, self.r_map)).cast::<MapObject>();
-                        let cur_epoch = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
-                        if cur_epoch != *snapshot_epoch {
-                            // In-place value updates to existing keys bump `epoch` for seqlock
-                            // readers without changing the map's key structure; verify whether
-                            // all snapshotted key slots remain intact before restarting lookup.
+                        if unsafe { (*map_ptr).epoch.load(Ordering::Acquire) } != *snapshot_epoch {
+                            // Only this key's chain matters: writes to other keys
+                            // never make the lookup start over.
+                            let hash = *hash;
                             let tmark = w.root_mark();
                             let v_map = pool.get(w, self.r_map);
                             let tr_map = w.push_root(v_map);
-                            let obj = unsafe { lock_container_rooted::<MapObject>(w, tr_map) };
-                            let fresh_epoch = unsafe { (*obj).epoch.load(Ordering::Relaxed) };
-                            let mut refreshed_vals: Vec<Value> =
-                                Vec::with_capacity(candidates.len());
-                            let mut structure_intact = unsafe { (*obj).len } == *snapshot_len
-                                && unsafe { (*obj).used } == *snapshot_used;
-                            if structure_intact {
-                                for &(ei, rk, _) in candidates.iter() {
-                                    if let Some(cur_val) = unsafe {
-                                        map_entry_value_if_key_unchanged(
-                                            obj,
-                                            ei,
-                                            *hash,
-                                            pool.get(w, rk),
-                                        )
-                                    } {
-                                        refreshed_vals.push(cur_val);
-                                    } else {
-                                        structure_intact = false;
-                                        break;
-                                    }
-                                }
-                            }
-                            if structure_intact {
-                                // Refresh every candidate's cached value from the locked map so
-                                // in-place value updates to other candidates during `eq` are
-                                // observed instead of returning stale snapshotted values.
-                                for ((_, _, rv), fresh_val) in
-                                    candidates.iter().zip(refreshed_vals.iter().copied())
-                                {
-                                    pool.set(w, *rv, fresh_val);
-                                }
-                                let fresh_matched = matched.then(|| refreshed_vals[*cand_idx]);
-                                unsafe { unlock_container(obj) };
-                                w.pop_roots_to(tmark);
-                                *snapshot_epoch = fresh_epoch;
-                                if let Some(fresh_val) = fresh_matched {
-                                    return self.finish_read_outcome(w, pool, Some(fresh_val));
-                                }
-                            } else {
-                                unsafe { unlock_container(obj) };
-                                w.pop_roots_to(tmark);
+                            let (fresh, epoch) =
+                                unsafe { map_collect_seqlock_candidates_rooted(w, tr_map, hash) };
+                            w.pop_roots_to(tmark);
+                            let same_chain = fresh.len() == candidates.len()
+                                && fresh.iter().zip(candidates.iter()).all(
+                                    |(&(_, k, _), &(_, rk, _))| {
+                                        let old = pool.get(w, rk);
+                                        k.header() == old.header()
+                                            && value_raw_payload(k) == value_raw_payload(old)
+                                    },
+                                );
+                            if !same_chain {
                                 let next_retries = *retries + 1;
                                 if next_retries > MAX_MAP_HOOK_RETRIES {
                                     w.throw_panic(RtPanic::UserPanic(
                                         "Map mutated concurrently or recursively during key equality comparison",
                                     ));
-                                    return DriverStep::Done(match self.kind {
-                                        MapOpKind::Has => Value::boolean(false),
-                                        MapOpKind::GetOrNull
-                                        | MapOpKind::Remove
-                                        | MapOpKind::Get
-                                        | MapOpKind::SetReturningPrev
-                                        | MapOpKind::GetOrInsert => Value::NULL,
-                                    });
+                                    return DriverStep::Done(self.kind.absent());
                                 }
-                                let hash = *hash;
                                 self.phase = MapOpPhase::Probe {
                                     hash,
                                     retries: next_retries,
                                 };
                                 continue;
                             }
+                            for (&(_, _, rv), &(_, _, v)) in candidates.iter().zip(&fresh) {
+                                pool.set(w, rv, v);
+                            }
+                            *snapshot_epoch = epoch;
                         }
                         if matched {
                             let found_val = pool.get(w, candidates[*cand_idx].2);
@@ -2319,8 +2295,6 @@ impl MapOpDriver {
                     hash,
                     retries,
                     saved_epoch,
-                    saved_len,
-                    saved_used,
                     first_insert_bucket,
                     candidates,
                     cand_idx,
@@ -2348,8 +2322,7 @@ impl MapOpDriver {
                             continue;
                         };
                         let matched_cand_idx = matched.then_some(*cand_idx);
-                        let (hash, retries, saved_epoch, saved_len, saved_used) =
-                            (*hash, *retries, *saved_epoch, *saved_len, *saved_used);
+                        let (hash, retries, saved_epoch) = (*hash, *retries, *saved_epoch);
                         let tmark = w.root_mark();
                         let v_map = pool.get(w, self.r_map);
                         let tr_map = w.push_root(v_map);
@@ -2360,19 +2333,16 @@ impl MapOpDriver {
                             true
                         } else {
                             // Epoch bumped during `eq`: re-probe under the lock and accept ONLY
-                            // if the map's key structure and candidate chain are unchanged, using
-                            // the freshly probed bucket / insert slot so a concurrent rehash or
+                            // if this key's candidate chain is unchanged, using
+                            // the freshly probed entry, bucket and insert slot so a concurrent rehash or
                             // index build can never leave a stale bucket index.
-                            let (fresh_cands, fresh_fib, _, fresh_len, fresh_used) =
+                            let (fresh_cands, fresh_fib, _) =
                                 unsafe { map_collect_locked_candidates(obj, hash) };
-                            let same_chain = fresh_len == saved_len
-                                && fresh_used == saved_used
-                                && fresh_cands.len() == candidates.len()
+                            let same_chain = fresh_cands.len() == candidates.len()
                                 && fresh_cands.iter().zip(candidates.iter()).all(
-                                    |(&(f_ei, _, f_key), &(s_ei, _, s_rk))| {
+                                    |(&(_, _, f_key), &(_, _, s_rk))| {
                                         let s_key = pool.get(w, s_rk);
-                                        f_ei == s_ei
-                                            && f_key.header() == s_key.header()
+                                        f_key.header() == s_key.header()
                                             && value_raw_payload(f_key) == value_raw_payload(s_key)
                                     },
                                 );
@@ -2473,6 +2443,18 @@ impl MapOpDriver {
             MapOpKind::Remove => {
                 return Some(unsafe { map_finish_remove_locked(w, obj, probe_res) });
             }
+            MapOpKind::RemoveMember => {
+                let existed = probe_res.is_ok();
+                unsafe { map_finish_remove_locked(w, obj, probe_res) };
+                return Some(Value::boolean(existed));
+            }
+            MapOpKind::AddMember => {
+                let existed = Value::boolean(probe_res.is_ok());
+                unsafe {
+                    map_finish_get_or_insert_locked(w, obj, cur_key, Value::NULL, hash, probe_res)
+                }
+                .map(|_| existed)
+            }
             MapOpKind::GetOrInsert => {
                 let cur_def = pool.get(w, self.r_val);
                 unsafe {
@@ -2485,12 +2467,12 @@ impl MapOpDriver {
             Ok(v) => Some(v),
             Err(Some(next_cap)) => {
                 if !unsafe { map_rehash_locked(w, tr_map, obj, next_cap) } {
-                    Some(Value::NULL)
+                    Some(self.kind.absent())
                 } else {
                     None
                 }
             }
-            Err(None) => Some(Value::NULL),
+            Err(None) => Some(self.kind.absent()),
         }
     }
 }
@@ -3157,6 +3139,8 @@ enum DecodeFrame {
         type_args: Vec<RealizedTy<TypeHead>>,
     },
     AfterFromJsonHook,
+    /// Inserts into the map of the frame below, whose key has a custom `Equals`.
+    MapInsert(MapOpDriver),
     FormatHookException(HookExceptionFormatter),
 }
 
@@ -3196,6 +3180,38 @@ impl JsonDecodeDriver {
         }
     }
 
+    /// Runs the [`DecodeFrame::MapInsert`] on top. `None` once it is popped, with
+    /// `pending_res` set if the insertion failed.
+    fn step_map_insert(
+        &mut self,
+        w: &mut OSWorker,
+        pool: &RootPool,
+        hook_ret: Option<Value>,
+    ) -> Option<DriverStep<Value>> {
+        let Some(DecodeFrame::MapInsert(op)) = self.frames.last_mut() else {
+            unreachable!("the caller matched on this frame");
+        };
+        // An exception here comes from the key's own `hash` or `eq`.
+        if !w.has_exception()
+            && let DriverStep::Call(call) = op.step(w, pool, hook_ret)
+        {
+            return Some(DriverStep::Call(call));
+        }
+        self.frames.pop();
+        let (exc, ctx) = w.take_exception()?;
+        match HookExceptionFormatter::start_caught(w, pool, exc, ctx, "map key insertion failed") {
+            HookFormatStart::Cancelled => Some(DriverStep::Done(Value::NULL)),
+            HookFormatStart::Ready(msg) => {
+                self.pending_res = Some(Err(DecodeErr::new(msg)));
+                None
+            }
+            HookFormatStart::NeedCall(call, fmt) => {
+                self.frames.push(DecodeFrame::FormatHookException(fmt));
+                Some(DriverStep::Call(call))
+            }
+        }
+    }
+
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -3229,6 +3245,11 @@ impl JsonDecodeDriver {
                         }
                     } else {
                         self.pending_res = Some(Ok(pool.push(w, ret)));
+                    }
+                }
+                Some(DecodeFrame::MapInsert(_)) => {
+                    if let Some(step) = self.step_map_insert(w, pool, Some(ret)) {
+                        return step;
                     }
                 }
                 Some(DecodeFrame::FormatHookException(fmt)) => match fmt.resume(w, pool, ret) {
@@ -3309,7 +3330,20 @@ impl JsonDecodeDriver {
                         let cur_map = pool.get(w, *r_map);
                         let cur_key = pool.get(w, *cur_r_key);
                         let cur_val = pool.get(w, r_val);
-                        unsafe { map_set(w, cur_map, cur_key, cur_val) };
+                        let set = unsafe { map_set_fast(w, cur_map, cur_key, cur_val) };
+                        if set.is_err() && !w.has_exception() {
+                            let op = MapOpDriver::new(
+                                MapOpKind::SetReturningPrev,
+                                *r_map,
+                                *cur_r_key,
+                                r_val,
+                            );
+                            self.frames.push(DecodeFrame::MapInsert(op));
+                            if let Some(step) = self.step_map_insert(w, pool, None) {
+                                return step;
+                            }
+                            continue;
+                        }
                         if let Some((exc, _)) = w.take_exception() {
                             let msg = unsafe { format_value_fast(w, exc, false) }
                                 .unwrap_or_else(|_| "map key insertion failed".to_string());
@@ -3334,7 +3368,12 @@ impl JsonDecodeDriver {
                         self.pending_res = Some(Err(e.prepend_index(idx)));
                         continue;
                     }
-                    (DecodeFrame::AfterFromJsonHook | DecodeFrame::FormatHookException(_), _) => {
+                    (
+                        DecodeFrame::AfterFromJsonHook
+                        | DecodeFrame::MapInsert(_)
+                        | DecodeFrame::FormatHookException(_),
+                        _,
+                    ) => {
                         unreachable!()
                     }
                 }
@@ -3541,7 +3580,9 @@ impl JsonDecodeDriver {
                         self.pending_res = Some(Ok(r_tup));
                     }
                 }
-                DecodeFrame::AfterFromJsonHook | DecodeFrame::FormatHookException(_) => {
+                DecodeFrame::AfterFromJsonHook
+                | DecodeFrame::MapInsert(_)
+                | DecodeFrame::FormatHookException(_) => {
                     unreachable!()
                 }
             }
@@ -4254,6 +4295,14 @@ impl JsonEncodeDriver {
                     "unserializable",
                     format!("cannot serialize native class `{cname}` to JSON"),
                 )));
+            }
+            Some(ObjectLayout::EnumVariant) => {
+                let call =
+                    unsafe { resolve_enum_hook_call(w, pool, task.r_val, HookKind::ToJson, None) };
+                self.frames.push(EncodeFrame::AfterToJsonHook);
+                return Some(
+                    call.expect("value_to_json_node_depth_fast handles non-hooked EnumVariant"),
+                );
             }
             _ => unreachable!("value_to_json_node_depth_fast handles all other layouts"),
         }
@@ -5082,11 +5131,14 @@ fn start_map_op_driver(
         Err(FastHashErr::Unhashable(err)) => {
             w.pop_roots_to(mark);
             return step.write_done(match kind {
-                MapOpKind::Has => Value::boolean(false),
-                MapOpKind::GetOrNull | MapOpKind::Remove => Value::NULL,
-                MapOpKind::Get | MapOpKind::SetReturningPrev | MapOpKind::GetOrInsert => {
+                MapOpKind::Has | MapOpKind::GetOrNull | MapOpKind::Remove => kind.absent(),
+                MapOpKind::Get
+                | MapOpKind::SetReturningPrev
+                | MapOpKind::GetOrInsert
+                | MapOpKind::AddMember
+                | MapOpKind::RemoveMember => {
                     w.throw_panic(RtPanic::UserPanic(&err));
-                    Value::NULL
+                    kind.absent()
                 }
             });
         }
@@ -5267,6 +5319,42 @@ pub unsafe extern "C" fn baml_rt_map_get_or_insert_start(
     start_map_op_driver(w, MapOpKind::GetOrInsert, map, key, def, step)
 }
 
+/// Makes `key` a key of `map` with value `null`, or removes it, as the bool `present`
+/// says. Returns whether it was a key before.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_map_set_member_start(
+    worker: *mut OSWorker,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
+    present_hdr: u64,
+    present_pay: u64,
+    step: *mut HookStepOut,
+) -> u8 {
+    let w = unsafe { &mut *worker };
+    let step = unsafe { init_step_out(step) };
+    let map = value_from_parts(map_hdr, map_pay);
+    let key = value_from_parts(key_hdr, key_pay);
+    let present = value_from_parts(present_hdr, present_pay).as_boolean() == Some(true);
+    let mark = w.root_mark();
+    let r_m = w.push_root(map);
+    let r_k = w.push_root(key);
+    if let Ok(existed) = unsafe { map_set_member_fast(w, map, key, present) } {
+        w.pop_roots_to(mark);
+        return step.write_done(Value::boolean(existed));
+    }
+    let map = w.get_root(r_m);
+    let key = w.get_root(r_k);
+    w.pop_roots_to(mark);
+    let kind = if present {
+        MapOpKind::AddMember
+    } else {
+        MapOpKind::RemoveMember
+    };
+    start_map_op_driver(w, kind, map, key, Value::NULL, step)
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_compare_structural_default_start(
     worker: *mut OSWorker,
@@ -5443,7 +5531,7 @@ pub(crate) unsafe fn start_json_parse_from_str(
         }
         Err(crate::json_stream::DirectParseErr::Fallback) => {}
     }
-    let json_node = match crate::json_stream::parse_json_str_to_node(raw) {
+    let json_node = match crate::json_stream::parse_json_str_to_node(w, raw) {
         Ok(n) => n,
         Err(msg) => {
             throw_json_parse_error(w, &msg);
@@ -5486,7 +5574,7 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
         }
         Err(crate::json_stream::DirectParseErr::Fallback) => {}
     }
-    let json_node = match crate::json_stream::parse_json_str_to_node(&raw) {
+    let json_node = match crate::json_stream::parse_json_str_to_node(w, &raw) {
         Ok(n) => n,
         Err(msg) => {
             throw_json_parse_error(w, &msg);

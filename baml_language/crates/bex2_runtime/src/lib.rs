@@ -19,6 +19,7 @@ pub(crate) mod json_stream;
 #[cfg(not(target_family = "wasm"))]
 mod macro_pipe;
 pub mod native_abi;
+pub(crate) mod native_stack;
 pub mod ops;
 pub mod output;
 pub mod reflect;

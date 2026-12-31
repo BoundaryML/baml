@@ -128,6 +128,7 @@ macro_rules! heap_op_table {
                 MapSet = map_set(map, key, value) escape KEY_STORE => [map_set(M, V(0), V(1), V(2))];
                 MapDelete = map_delete(map, key) escape KEY_ELEMENT => [map_remove(M, V(0), V(1))];
                 MapGetOrInsert = map_get_or_insert(map, key, default) escape KEY_STORE => [map_get_or_insert(M, V(0), V(1), V(2))];
+                MapSetMember = map_set_member(map, key, present) escape KEY_MEMBER => [map_set_member(M, V(0), V(1), V(2))];
                 BytesZeroes = bytes_zeroes(size) => [bytes_zeroes(M, I(0))];
                 JsonDecode = json_decode<T>(input, opts) => [json_parse(M, V(0), IOr0(1), TypeArg) + JsonErrors];
                 JsonStringify = json_stringify(val, indent, non_finite, opts) => [json_stringify(M, V(0), IOr0(1), VOr0(2), IOr0(3)) + JsonErrors];
@@ -376,6 +377,8 @@ impl HeapEscapeEffect {
     pub const LEAKS_CONTENTS: Self = Self::new(&[], HeapEscapeReturn::Nothing, false, true);
     pub const KEY_LOOKUP: Self = Self::new(&[], HeapEscapeReturn::Nothing, true, false);
     pub const KEY_ELEMENT: Self = Self::new(&[], HeapEscapeReturn::Element, true, false);
+    /// Stores or removes a key.
+    pub const KEY_MEMBER: Self = Self::new(&[1], HeapEscapeReturn::Nothing, true, false);
     pub const KEY_STORE: Self = Self::new(&[1, 2], HeapEscapeReturn::Element, true, false);
 }
 

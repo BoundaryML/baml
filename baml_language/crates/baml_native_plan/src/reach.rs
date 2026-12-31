@@ -2031,7 +2031,7 @@ impl<'a> ReachState<'a> {
         // `InterfaceObject` (with compiled method trampolines) so `bex2_runtime`
         // performs type-aware dispatch for matching instances even when nested inside
         // containers or class fields, while non-matching instances fall back to
-        // structural behavior.
+        // structural behavior. An enum has no `ClassObject`, so its rules always go there.
         for &rule_idx in self.impl_rules.for_implementor(tid) {
             let (_, rule) = &program.impl_rules[rule_idx];
             let Some(kind) = builtin_hook_interface(program, rule.interface) else {
@@ -2040,7 +2040,6 @@ impl<'a> ReachState<'a> {
             let applies_unconditionally = rule.interface_args.is_empty()
                 && rule.generic_param_bounds.iter().all(Vec::is_empty)
                 && match &rule.for_ty_pattern {
-                    TyTemplate::Enum(_) => true,
                     TyTemplate::Class(_, args) => args.iter().enumerate().all(
                         |(i, a)| matches!(a, TyTemplate::TypeArgRef(slot) if *slot as usize == i),
                     ),
