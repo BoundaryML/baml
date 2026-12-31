@@ -250,14 +250,9 @@ impl<'db> LowerCtx<'db> {
         self
     }
 
-    /// Leave projections on concrete types in place. See
-    /// [`ConcreteProjections::Keep`].
+    /// What lowering does with a projection on a concrete type.
     #[must_use]
-    pub(crate) fn keeping_concrete_projections(self) -> LowerCtx<'db> {
-        self.with_concrete_projections(ConcreteProjections::Keep)
-    }
-
-    fn with_concrete_projections(
+    pub(crate) fn with_concrete_projections(
         mut self,
         concrete_projections: ConcreteProjections,
     ) -> LowerCtx<'db> {
@@ -2409,13 +2404,13 @@ pub fn interface_assoc_bound<'db>(
 
 /// The written pins that name a declared associated type, each once; the
 /// rest are errors.
-pub(crate) fn validate_interface_pins<T>(
+fn validate_interface_pins(
     interface: &DeclName,
     declared: &[Name],
-    raw_pins: Vec<(Name, T)>,
+    raw_pins: Vec<(Name, LoweringTy)>,
     errors: &mut Vec<TirTypeError>,
-) -> Vec<(Name, T)> {
-    let mut checked: Vec<(Name, T)> = Vec::with_capacity(raw_pins.len());
+) -> Vec<(Name, LoweringTy)> {
+    let mut checked: Vec<(Name, LoweringTy)> = Vec::with_capacity(raw_pins.len());
     for (name, value) in raw_pins {
         if !declared.contains(&name) {
             errors.push(TirTypeError::UnresolvedType {

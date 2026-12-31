@@ -255,7 +255,8 @@ pub(crate) fn lower_impl_associated_binding<'db>(
     };
     let frame = crate::lower::impl_frame(db, block);
     let bounds = crate::lower::impl_generic_bounds(db, block);
-    let ctx = crate::lower::lower_ctx_for_file(db, block.file(db)).keeping_concrete_projections();
+    let ctx = crate::lower::lower_ctx_for_file(db, block.file(db))
+        .with_concrete_projections(crate::lower::ConcreteProjections::Keep);
     let ctx = if matches!(for_ty, Ty::TypeVar(_)) {
         let self_block = crate::facts::SelfBlock {
             self_param: decls.self_param.clone(),
@@ -482,7 +483,7 @@ pub fn interface_associated_type_default<'db>(
     }
 
     let lowered = crate::lower::interface_lower_ctx(db, iface_loc)
-        .keeping_concrete_projections()
+        .with_concrete_projections(crate::lower::ConcreteProjections::Keep)
         .lower_type_ref(&iface.type_refs, default);
     Some(crate::lower::reject_holes(&lowered))
 }

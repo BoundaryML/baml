@@ -26,12 +26,13 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::{
     extern_loc::{
-        AliasRef, ClassRef, ClassRowBody, EnumRef, ImplRef, InterfaceRef, extern_alias_row,
-        extern_class_row, extern_enum_row, extern_impl_row, extern_interface_row,
-        mounted_alias_loc, mounted_class_loc, mounted_enum_loc, mounted_interface_loc,
+        AliasRef, ClassRef, EnumRef, ImplRef, InterfaceRef, extern_alias_row, extern_class_row,
+        extern_enum_row, extern_impl_row, extern_interface_row, mounted_alias_loc,
+        mounted_class_loc, mounted_enum_loc, mounted_interface_loc,
     },
     facts::definition_of,
     lower::{class_qualified_name, qualify_def, resolve_class_fields},
+    package_interface::ExportedClassBody,
 };
 
 // ── Head → ref ───────────────────────────────────────────────────────────────
@@ -301,8 +302,8 @@ pub fn class_crossing<'db>(
     let rust_type = match class {
         DeclRef::Source(class) => item_data::class_data(db, class).rust_type,
         DeclRef::External(class) => match extern_class_row(db, class).body {
-            ClassRowBody::RustType(kind) => Some(*kind),
-            ClassRowBody::Fields(_) => None,
+            ExportedClassBody::RustType(kind) => Some(*kind),
+            ExportedClassBody::Fields(_) => None,
         },
     };
     match rust_type {

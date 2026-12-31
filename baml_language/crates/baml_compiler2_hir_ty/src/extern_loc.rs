@@ -217,16 +217,14 @@ pub fn extern_let_row<'db>(
 /// the blob controls.
 #[derive(Clone, Copy)]
 pub struct ClassRow<'db> {
-    pub body: &'db ClassRowBody,
+    /// What the class holds: its fields, or the `rust class` kind of the
+    /// Rust-owned state in their place.
+    pub body: &'db ExportedClassBody,
     pub methods: &'db [ExportedFunction],
     pub generic_params: &'db [ParamTy],
     pub generic_param_bounds: &'db [Vec<baml_type::Interface>],
     pub is_panic: bool,
 }
-
-/// What an extern class holds: its fields, or the `rust class` kind of the
-/// Rust-owned state in their place.
-pub type ClassRowBody = ExportedClassBody;
 
 /// An exported enum row, borrowed whole from the package interface. Data
 /// only, as [`ClassRow`].
