@@ -977,6 +977,90 @@ fn describe_workspace_edge_cases() {
     );
 }
 
+/// Plain `describe` and `--workspace` follow one set of rules: what either
+/// prints, the same command finds again.
+#[test]
+fn describe_paths_can_be_pasted_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    // `identity` is also a dependency, `check` a keyword, and `string` a type.
+    for (path, name) in [
+        ("identity/a.baml", "lookup"),
+        ("b.baml", "check"),
+        ("string/c.baml", "custom"),
+    ] {
+        write(
+            dir,
+            &format!("apps/desk/baml_src/{path}"),
+            &format!("function {name}() -> int {{\n    1\n}}\n"),
+        );
+    }
+    for (flags, prefix) in [(&["-p", "desk"][..], ""), (&["--workspace"], "desk.")] {
+        let describe = |args: &[&str]| {
+            let (code, stdout, stderr) = run(dir, "", &[&["describe"], flags, args].concat());
+            assert_eq!(code, 0, "{flags:?} {args:?}: {stderr}");
+            stdout
+        };
+        let listing = describe(&[]);
+        let paths: Vec<&str> = listing
+            .lines()
+            .map(|line| line.split_whitespace().nth(1).unwrap())
+            .filter(|path| path.starts_with(prefix))
+            .collect();
+        assert!(
+            paths.contains(&format!("{prefix}root.identity.lookup").as_str()),
+            "{listing}"
+        );
+        assert_eq!(paths.len(), 4, "{listing}");
+        for path in paths {
+            let name = path.rsplit('.').next().unwrap();
+            let shown = describe(&[path]);
+            assert!(
+                shown.starts_with(&format!("function {name} ")),
+                "{path}: {shown}"
+            );
+        }
+        // A class of the standard library needs no `baml.`.
+        assert!(describe(&["String.split"]).starts_with("method split"));
+    }
+    // A type that has no such member does not take the name.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "-p", "desk", "string.custom"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.starts_with("function custom"), "{stdout}");
+}
+
+/// A method of a free `implement` block is found under the name of the
+/// dependency, and a type with several impls shows one row for equal methods.
+#[test]
+fn describe_search_prints_each_path_once_and_in_full() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    write(
+        dir,
+        "packages/auth/baml_src/meters.baml",
+        "interface Scale<By> {\n    function scale(self, by: By) -> int\n}\n\n\
+         class Meters {\n    n: int,\n}\n\n\
+         implement Scale<int> for Meters {\n    function scale(self, by: int) -> int {\n        by\n    }\n}\n\n\
+         implement Scale<string> for Meters {\n    function scale(self, by: string) -> int {\n        1\n    }\n}\n",
+    );
+    let (code, stdout, stderr) = run(dir, "", &["describe", "-p", "desk", "--search", "scale"]);
+    assert_eq!(code, 0, "{stderr}");
+    let found = stdout
+        .lines()
+        .filter(|line| line.split_whitespace().nth(1) == Some("identity.Meters.scale"))
+        .count();
+    assert_eq!(found, 1, "{stdout}");
+    let (code, stdout, stderr) = run(
+        dir,
+        "",
+        &["describe", "-p", "desk", "identity.Meters.scale"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout.matches("method scale").count(), 2, "{stdout}");
+}
+
 #[test]
 fn codequality_and_generate_add_take_a_package() {
     let tmp = tempfile::tempdir().unwrap();

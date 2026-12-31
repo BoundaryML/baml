@@ -1,10 +1,16 @@
+//! Snapshot tests for `describe_command` rendering output.
+//!
+//! These tests exercise the real `write_description_with_options` and `write_listing`
+//! functions to verify the exact CLI output format agents will see.
+
 use std::path::Path;
 
 use baml_db::{ProjectDatabase, baml_compiler2_hir};
 use baml_ide::ResolvedTarget;
 
 use crate::describe_command::{
-    definition_line_range, dispatch, write_description, write_keyword, write_listing,
+    DescribeOptions, Lookup, Reach, Viewer, definition_line_range, dispatch, truncate_body,
+    write_description_with_options, write_keyword, write_listing,
 };
 
 fn plain() -> crate::paint::Painter {
@@ -34,13 +40,25 @@ fn package(db: &ProjectDatabase) -> baml_db::SourceRoot {
         .unwrap_or_else(|| unreachable!("`make_db` adds the workspace root"))
 }
 
+/// Capture `write_description_with_options` output as a String.
 fn capture_description(
     db: &ProjectDatabase,
     desc: &baml_ide::SymbolDescription,
     budget: usize,
 ) -> String {
+    capture_with(&plain(), db, desc, budget, DescribeOptions::default())
+}
+
+fn capture_with(
+    painter: &crate::paint::Painter,
+    db: &ProjectDatabase,
+    desc: &baml_ide::SymbolDescription,
+    budget: usize,
+    options: DescribeOptions,
+) -> String {
     let mut buf = Vec::new();
-    write_description(&mut buf, &plain(), db, desc, budget, Path::new("/test")).unwrap();
+    let root = Path::new("/test");
+    write_description_with_options(&mut buf, painter, db, desc, budget, root, options).unwrap();
     String::from_utf8(buf).unwrap()
 }
 
@@ -150,7 +168,7 @@ class Baz {
 
 fn describe_via_dispatch(db: &ProjectDatabase, name: &str) -> String {
     let files = baml_compiler2_hir::compiler2_all_files(db);
-    match dispatch(db, package(db), name) {
+    match dispatch(db, package(db), &files, name) {
         Some(ResolvedTarget::Keyword(ref kw)) => capture_keyword(kw),
         Some(ResolvedTarget::Package(pkg)) => {
             let entries =
@@ -1019,7 +1037,27 @@ fn control_describe_shallow_namespace_item_works() {
     insta::assert_snapshot!(output);
 }
 
-use crate::describe_command::suggest_similar;
+fn suggest_similar(
+    db: &ProjectDatabase,
+    root: baml_db::SourceRoot,
+    name: &str,
+    limit: usize,
+) -> Vec<String> {
+    let files = baml_compiler2_hir::compiler2_all_files(db);
+    let viewers = [Viewer {
+        root,
+        name: String::new(),
+    }];
+    let lookup = Lookup {
+        db,
+        files: &files,
+        members: &viewers,
+        viewers: &viewers,
+        reach: Reach::Package,
+    };
+    let suggestions = lookup.suggestions(name, limit);
+    suggestions.into_iter().map(|(path, _)| path).collect()
+}
 
 #[test]
 fn suggest_typo_in_item_name() {
@@ -1029,6 +1067,14 @@ fn suggest_typo_in_item_name() {
         suggestions.iter().any(|s| s == "llm.Config"),
         "expected `llm.Config` suggestion for typo `Confg`, got {suggestions:?}",
     );
+}
+
+/// Someone who does not know the namespace types only the last segment.
+#[test]
+fn suggest_typo_in_the_last_segment_of_a_deep_path() {
+    let db = make_db(&[("shapes/deep/polygon.baml", "class Polygon { sides: int }")]);
+    let suggestions = suggest_similar(&db, package(&db), "Polygn", 5);
+    assert_eq!(suggestions[0], "shapes.deep.Polygon", "{suggestions:?}");
 }
 
 #[test]
@@ -1174,10 +1220,11 @@ fn render_describe_alias_string() {
 #[test]
 fn dispatch_lowercase_aliases_resolve_to_items() {
     let db = simple_project();
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
     for alias in ["string", "int", "bigint", "float", "bool", "image", "json"] {
         assert!(
             matches!(
-                dispatch(&db, package(&db), alias),
+                dispatch(&db, package(&db), &files, alias),
                 Some(ResolvedTarget::Item(_))
             ),
             "alias `{alias}` should resolve to a builtin class item"
@@ -1437,6 +1484,120 @@ fn render_describe_fields_only_body_fits_tight_budget() {
     );
 }
 
+/// A limit that cuts the body cuts it at the same lines with and without color.
+#[test]
+fn color_does_not_change_which_body_lines_are_shown() {
+    let mut text = String::from("function long_fn(x: int) -> int {\n    let a0 = x;\n");
+    for i in 1..20 {
+        text.push_str(&format!("    let a{i} = a{} + {i};\n", i - 1));
+    }
+    text.push_str("    a19\n}\n");
+    let db = make_db(&[("long.baml", &text)]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    let desc = sole(baml_ide::describe(&db, package(&db), &files, "long_fn"));
+    let colored = crate::paint::Painter::new(true, false);
+    for budget in 1..30 {
+        let plain = capture_description(&db, &desc, budget);
+        let styled = capture_with(&colored, &db, &desc, budget, DescribeOptions::default());
+        assert!(styled.contains('\x1b'), "{styled}");
+        assert_eq!(console::strip_ansi_codes(&styled), plain, "budget {budget}");
+    }
+    // The room is used, and below that only the signature shows.
+    assert!(capture_description(&db, &desc, 3).contains("function long_fn(x: int) -> int"));
+    assert!(capture_description(&db, &desc, 6).contains("showing 5 of 23 lines"));
+}
+
+/// `//#` blocks survive a cut in colored lines too, and no gap is silent.
+#[test]
+fn truncated_bodies_keep_annotated_blocks_and_mark_every_gap() {
+    let body = [
+        "function f() -> int {",
+        "    let a = 1;",
+        "    let b = 2;",
+        "    \x1b[2m//# important\x1b[0m",
+        "    let c = 3;",
+        "",
+        "    let d = 4;",
+        "}",
+    ];
+    assert_eq!(
+        truncate_body(&body, 5),
+        [
+            body[0],
+            "    [... skipped 2 lines ...]",
+            body[3],
+            body[4],
+            "[... skipped 3 lines ...]",
+        ]
+    );
+}
+
+/// `skipped 1 lines` would take as much room as the line.
+#[test]
+fn truncated_bodies_never_skip_a_single_line() {
+    let body = [
+        "/// Docs.",
+        "function f() -> int {",
+        "    let a = 1;",
+        "    //# important",
+        "    let b = 2;",
+        "",
+        "    let c = 3;",
+        "}",
+    ];
+    assert_eq!(
+        truncate_body(&body, 6),
+        [&body[..5], &["[... skipped 3 lines ...]"]].concat()
+    );
+}
+
+/// The signature shows however long the docs above it are.
+#[test]
+fn truncated_bodies_keep_the_declaration_under_long_docs() {
+    let mut body = vec!["/// Docs."; 20];
+    body.extend(["function f() -> int {", "    1", "}"]);
+    assert_eq!(
+        truncate_body(&body, 5),
+        [
+            body[0],
+            "[... skipped 19 lines ...]",
+            body[20],
+            body[21],
+            body[22]
+        ]
+    );
+}
+
+/// A body that is over the limit but printed whole needs no higher limit.
+#[test]
+fn no_hint_when_a_body_over_the_limit_is_printed_whole() {
+    let db = make_db(&[
+        ("shapes/p.baml", "class Point {\n    x: int,\n}\n"),
+        (
+            "a.baml",
+            "function f() -> int {\n    let a = 1;\n    //# important\n    let b = 2;\n    a + b\n}\n\n\
+         class Size {\n    w: root.shapes.Point,\n    h: int,\n    d: int,\n}\n",
+        ),
+    ]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    let options = DescribeOptions {
+        include_refs: false,
+        ..DescribeOptions::default()
+    };
+    for (name, budget, color, last) in [
+        ("f", 6, true, "    a + b"),
+        ("Size", 4, false, "    d: int,"),
+        ("Size", 4, true, "    d: int,"),
+    ] {
+        let desc = sole(baml_ide::describe(&db, package(&db), &files, name));
+        let painter = crate::paint::Painter::new(color, false);
+        let output = capture_with(&painter, &db, &desc, budget, options);
+        let output = console::strip_ansi_codes(&output);
+        assert!(output.contains(last), "{output}");
+        assert!(!output.contains("[INFO]"), "{output}");
+    }
+}
+
 #[test]
 fn render_describe_no_hint_when_full() {
     let db = simple_project();
@@ -1461,85 +1622,59 @@ fn suggest_respects_limit() {
     );
 }
 
+/// Each topic, through the same lookup as `baml describe <topic>`.
 #[test]
-fn render_keyword_class() {
-    let output = capture_keyword("class");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_bridge() {
-    let output = capture_keyword("bridge");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_if() {
-    let output = capture_keyword("if");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_test() {
-    let output = capture_keyword("test");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_testset() {
-    let output = capture_keyword("testset");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_spawn() {
-    let output = capture_keyword("spawn");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_defer() {
-    let output = capture_keyword("defer");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_cleanup() {
-    let output = capture_keyword("cleanup");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_baml_sdk() {
-    let output = capture_keyword("baml_sdk");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_python() {
-    let output = capture_keyword("python");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_typescript() {
-    let output = capture_keyword("typescript");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_patterns() {
-    let output = capture_keyword("patterns");
-    insta::assert_snapshot!(output);
+fn render_keywords() {
+    let db = simple_project();
+    for name in [
+        "class",
+        "bridge",
+        "if",
+        "test",
+        "testset",
+        "spawn",
+        "defer",
+        "cleanup",
+        "baml_sdk",
+        "python",
+        "typescript",
+        "patterns",
+        "interface",
+        "interfaces",
+        "implements",
+        "method",
+        "field",
+        "blanket",
+        "check",
+        "impl",
+        "requires",
+        "associated",
+        "type",
+        "types",
+        "generic",
+        "generics",
+        "bounds",
+        "extends",
+        "as",
+        "upcast",
+        "projection",
+        "self",
+        "instanceof",
+        "new",
+    ] {
+        let output = describe_via_dispatch(&db, name);
+        insta::assert_snapshot!(format!("render_keyword_{name}"), output);
+    }
 }
 
 #[test]
 fn dispatch_defer_and_cleanup_resolve_to_keyword() {
     let db = simple_project();
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
     for name in ["defer", "cleanup"] {
         assert!(
             matches!(
-                dispatch(&db, package(&db), name),
+                dispatch(&db, package(&db), &files, name),
                 Some(ResolvedTarget::Keyword(_))
             ),
             "`{name}` should resolve to a keyword topic, not fall through to 'No symbol found'"
@@ -1550,10 +1685,11 @@ fn dispatch_defer_and_cleanup_resolve_to_keyword() {
 #[test]
 fn dispatch_language_topic_resolves_to_keyword() {
     let db = simple_project();
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
     for name in ["python", "typescript", "baml_sdk", "patterns", "pattern"] {
         assert!(
             matches!(
-                dispatch(&db, package(&db), name),
+                dispatch(&db, package(&db), &files, name),
                 Some(ResolvedTarget::Keyword(_))
             ),
             "`{name}` should resolve to a keyword topic"
@@ -1564,10 +1700,11 @@ fn dispatch_language_topic_resolves_to_keyword() {
 #[test]
 fn dispatch_schema_attributes_and_intrinsic_types_resolve_to_topics() {
     let db = simple_project();
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
     for name in ["alias", "description", "skip", "void", "never", "unknown"] {
         assert!(
             matches!(
-                dispatch(&db, package(&db), name),
+                dispatch(&db, package(&db), &files, name),
                 Some(ResolvedTarget::Keyword(_))
             ),
             "`baml describe {name}` should resolve to a shared language topic"
@@ -1583,145 +1720,6 @@ fn render_schema_attribute_topic() {
 }
 
 #[test]
-fn render_keyword_interface() {
-    let output = capture_keyword("interface");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_interfaces() {
-    let output = capture_keyword("interfaces");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_implements() {
-    let output = capture_keyword("implements");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_method() {
-    let output = capture_keyword("method");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_field() {
-    let output = capture_keyword("field");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_blanket() {
-    let output = capture_keyword("blanket");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_check() {
-    let output = capture_keyword("check");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_impl() {
-    let output = capture_keyword("impl");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_requires() {
-    let output = capture_keyword("requires");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_associated() {
-    let output = capture_keyword("associated");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_type() {
-    let output = capture_keyword("type");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_types() {
-    let output = capture_keyword("types");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_generic() {
-    let output = capture_keyword("generic");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_generics() {
-    let output = capture_keyword("generics");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_bounds() {
-    let output = capture_keyword("bounds");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_extends() {
-    let output = capture_keyword("extends");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_as() {
-    let output = capture_keyword("as");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_upcast() {
-    let output = capture_keyword("upcast");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_projection() {
-    let output = capture_keyword("projection");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_self() {
-    let output = capture_keyword("self");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_ts_instanceof() {
-    let output = capture_keyword("instanceof");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_ts_new() {
-    let output = capture_keyword("new");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn dispatch_keyword_class() {
-    let db = simple_project();
-    let output = describe_via_dispatch(&db, "class");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
 fn dispatch_keyword_method_prefers_topic_over_builtin_member() {
     let db = simple_project();
     let output = describe_via_dispatch(&db, "method");
@@ -1729,13 +1727,6 @@ fn dispatch_keyword_method_prefers_topic_over_builtin_member() {
         output.contains("Declares a function member"),
         "`method` should resolve to the keyword topic, got:\n{output}"
     );
-}
-
-#[test]
-fn dispatch_keyword_interfaces() {
-    let db = simple_project();
-    let output = describe_via_dispatch(&db, "interfaces");
-    insta::assert_snapshot!(output);
 }
 
 #[test]
@@ -1825,21 +1816,11 @@ function use_counter() -> int {
     let with_refs = capture_description(&db, desc, 60);
     assert!(with_refs.contains("references ("), "{with_refs}");
 
-    let mut buf = Vec::new();
-    crate::describe_command::write_description_with_options(
-        &mut buf,
-        &plain(),
-        &db,
-        desc,
-        60,
-        Path::new("/test"),
-        crate::describe_command::DescribeOptions {
-            include_refs: false,
-            full_body: false,
-        },
-    )
-    .unwrap();
-    let without_refs = String::from_utf8(buf).unwrap();
+    let options = DescribeOptions {
+        include_refs: false,
+        full_body: false,
+    };
+    let without_refs = capture_with(&plain(), &db, desc, 60, options);
     assert!(
         !without_refs.contains("references ("),
         "expected --no-refs to omit references section:\n{without_refs}"
@@ -1867,21 +1848,11 @@ fn full_body_flag_shows_entire_body_without_truncation() {
         "expected default tight budget to truncate long function:\n{default_out}"
     );
 
-    let mut buf = Vec::new();
-    crate::describe_command::write_description_with_options(
-        &mut buf,
-        &plain(),
-        &db,
-        desc,
-        20,
-        Path::new("/test"),
-        crate::describe_command::DescribeOptions {
-            include_refs: false,
-            full_body: true,
-        },
-    )
-    .unwrap();
-    let full_out = String::from_utf8(buf).unwrap();
+    let options = DescribeOptions {
+        include_refs: false,
+        full_body: true,
+    };
+    let full_out = capture_with(&plain(), &db, desc, 20, options);
     assert!(
         !full_out.contains("skipped") && !full_out.contains("[INFO] showing"),
         "expected --body to render full function without truncation:\n{full_out}"
