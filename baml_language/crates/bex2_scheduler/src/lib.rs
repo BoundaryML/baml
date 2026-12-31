@@ -80,7 +80,7 @@ pub use scheduler::{DriverStatus, RootTaskId, RootTaskOutcome};
 #[cfg(not(stackless))]
 pub use stack::{
     BexStackArena, BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_BATCH, LOCAL_STACK_CACHE_CAP,
-    MAX_POOLED_STACKS, RUNTIME_STACK_RESERVE, STACKS_PER_ARENA, StackPool,
+    MAX_POOLED_STACKS, RUNTIME_STACK_RESERVE, STACKS_PER_ARENA, TRIM_BATCH,
     stack_guard_pages_enabled, task_stack_usable_bytes,
 };
 pub use stack_size::{DEFAULT_TASK_STACK_USABLE, MAIN_STACK_USABLE};
@@ -92,10 +92,11 @@ pub use stackless::{
 };
 #[cfg(not(stackless))]
 pub use switch::{
-    baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
-    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_semaphore_wait_permit,
-    baml_rt_sleep, baml_rt_sync_atomic_wait, baml_rt_task_boot_trampoline, baml_rt_yield,
-    call_on_thread_stack, enter_task, return_to_scheduler,
+    SWITCHES_STACKS, baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow,
+    baml_rt_channel_wait, baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline,
+    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_sync_atomic_wait,
+    baml_rt_task_boot_trampoline, baml_rt_yield, call_on_stack, call_on_thread_stack, enter_task,
+    return_to_scheduler,
 };
 pub use sync::{
     AtomicLockTable, AtomicWaitTicket, CANCEL_INLINE_MAX, CANCEL_SHARD_COUNT, CancelNode,
@@ -120,8 +121,8 @@ pub use task::{
 pub use task_report::{DEADLOCK_MESSAGE, StuckTask, TaskReport, Waiting, WaitsOn};
 #[cfg(stackless)]
 pub use task_stack::{
-    BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, MAX_POOLED_STACKS,
-    MIN_TASK_STACK_USABLE, StackPool, TaskStackPool, set_task_stack_size, task_stack_usable_bytes,
+    BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, MIN_TASK_STACK_USABLE,
+    set_task_stack_size, task_stack_usable_bytes,
 };
 
 #[inline]

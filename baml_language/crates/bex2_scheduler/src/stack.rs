@@ -1,64 +1,86 @@
-//! Slab-mapped virtual stack arenas ([`BexStackArena`] / [`BexStackArenaPool`])
-//! and [`BexTaskStack`] lifecycle management.
+//! Memory for task stacks: [`BexTaskStack`], and the [`BexStackArenaPool`] that
+//! hands them out.
 //!
-//! ## Default Arena Mode (Solving Linux `vm.max_map_count`)
-//! Spawned-task stacks ([`DEFAULT_TASK_STACK_USABLE`]) are carved out of contiguous
-//! virtual arenas of [`STACKS_PER_ARENA`] stacks (**1 single OS VMA** per 256
-//! concurrent `BexTask`s). Stack overflow safety relies on Cranelift's
-//! existing prologue `fp < worker.stack_limit` software check with
-//! [`RUNTIME_STACK_RESERVE`] (`32 KiB`), while all heavy Rust `Future` polling
-//! runs on `OSWorker.scheduler_sp` (8 MiB OS thread stack).
+//! ## Arenas
+//! The stacks of spawned tasks are slices of [`BexStackArena`]s, each one mapping
+//! for [`STACKS_PER_ARENA`] stacks. A guard page per stack would need two more
+//! mappings each, and Linux limits how many a process can have
+//! (`vm.max_map_count`). Overflow is caught by the check in every compiled
+//! prologue (`fp < worker.stack_limit`), which leaves [`RUNTIME_STACK_RESERVE`]
+//! for the Rust that compiled code calls.
 //!
-//! - Per-`OSWorker` LIFO stack cache ([`LOCAL_STACK_CACHE_CAP`] = 32): zero
-//!   mutexes, zero atomics, zero syscalls on hot task churn.
-//! - Central pool retains up to `max(256, 32 * max_workers)` warm stacks; excess
-//!   returned stacks are physically scavenged via `madvise(MADV_FREE)` (macOS/BSD)
-//!   or `madvise(MADV_DONTNEED)` (Linux) and parked on `cold_free` so physical
-//!   RSS returns toward 0 without `munmap` or `mmap_lock` churn.
+//! ## Reuse
+//! Each worker keeps up to [`LOCAL_STACK_CACHE_CAP`] stacks for itself, and the
+//! pool keeps the rest. A returned stack stays warm: its pages remain in memory,
+//! because giving them back and touching them again costs far more than the rest
+//! of a short task. [`BexStackArenaPool::trim`] gives back what goes unused.
 //!
-//! ## Debug / Hardening Guard-Page Mode (`BAML_STACK_GUARD_PAGES=1`)
-//! Setting `BAML_STACK_GUARD_PAGES=1` switches spawned stacks back to per-stack
-//! `mmap` + `mprotect(PROT_NONE)` guard pages for sanitizer/fuzzing diagnostics.
-//! The 8 MiB root entry stack ([`MAIN_STACK_USABLE`]) always uses a dedicated
-//! guard-paged mapping and is never pooled.
+//! ## Guard pages (`BAML_STACK_GUARD_PAGES=1`)
+//! For debugging, every stack can have a mapping of its own with a guard page. The
+//! stacks of root tasks ([`MAIN_STACK_USABLE`]) always do, and are never pooled.
 
 use std::{
-    io, ptr,
+    collections::VecDeque,
+    io, iter,
+    ptr::NonNull,
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 
 use bex2_heap::os_page_size;
 
-use crate::stack_size::{DEFAULT_TASK_STACK_USABLE, MAIN_STACK_USABLE};
+use crate::{
+    monotonic_now_ns,
+    stack_size::{DEFAULT_TASK_STACK_USABLE, MAIN_STACK_USABLE},
+};
 
+/// Stack that compiled code leaves for the Rust functions it calls (32 KiB).
 pub const RUNTIME_STACK_RESERVE: usize = 32 * 1024;
 
 pub const STACKS_PER_ARENA: usize = 256;
 
+/// Number of free stacks a worker keeps for itself.
 pub const LOCAL_STACK_CACHE_CAP: usize = 32;
 
+/// Number of stacks moved at once between a worker and the pool.
 pub const LOCAL_STACK_CACHE_BATCH: usize = 16;
 
+/// Number of warm stacks the pool always keeps, or 32 per worker if that is more.
 pub const MAX_POOLED_STACKS: usize = 256;
 
+const TRIM_INTERVAL_NS: u64 = 250_000_000;
+
+/// Largest number of stacks that one [`BexStackArenaPool::trim`] gives back. It runs on
+/// the thread that preempts tasks, which must not be held up.
+pub const TRIM_BATCH: usize = 256;
+
+/// `bytes` rounded up to whole pages, and to a size that leaves compiled code at
+/// least one page above [`RUNTIME_STACK_RESERVE`].
+fn usable_stack_size(bytes: usize) -> usize {
+    let page = os_page_size();
+    bytes
+        .max(RUNTIME_STACK_RESERVE + page)
+        .checked_next_multiple_of(page)
+        .unwrap_or(usize::MAX)
+}
+
+/// Size of the stacks of spawned tasks: `BAML_TASK_STACK_KB`, but at least 64 KiB.
 #[inline]
 pub fn task_stack_usable_bytes() -> usize {
     static CONFIGURED: OnceLock<usize> = OnceLock::new();
     *CONFIGURED.get_or_init(|| {
-        let page = os_page_size();
-        let raw_bytes = std::env::var("BAML_TASK_STACK_KB")
+        let bytes = std::env::var("BAML_TASK_STACK_KB")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
             .and_then(|kb| kb.checked_mul(1024))
             .unwrap_or(DEFAULT_TASK_STACK_USABLE);
-        let min_usable = (64 * 1024).max(RUNTIME_STACK_RESERVE + page);
-        round_up_page(raw_bytes.max(min_usable), page)
+        usable_stack_size(bytes.max(64 * 1024))
     })
 }
 
+/// Whether `BAML_STACK_GUARD_PAGES` asks for a guard page below every stack.
 #[inline]
 pub fn stack_guard_pages_enabled() -> bool {
     static GUARD_PAGES: OnceLock<bool> = OnceLock::new();
@@ -69,120 +91,101 @@ pub fn stack_guard_pages_enabled() -> bool {
     })
 }
 
-#[inline]
-const fn round_up_page(size: usize, page: usize) -> usize {
-    let rem = size % page;
-    if rem == 0 {
-        size
-    } else {
-        size.saturating_add(page - rem)
+/// Zeroed, page-aligned memory. On Unix a page takes memory once it is touched.
+struct Mapping {
+    base: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: a `Mapping` owns its memory, and shared references expose only its address.
+unsafe impl Send for Mapping {}
+// SAFETY: as above.
+unsafe impl Sync for Mapping {}
+
+impl Mapping {
+    #[cfg(unix)]
+    fn new(len: usize) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
+        #[cfg(not(target_os = "linux"))]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
+        let prot = libc::PROT_READ | libc::PROT_WRITE;
+        // SAFETY: a new anonymous mapping, wherever the system puts it.
+        let base = unsafe { libc::mmap(std::ptr::null_mut(), len, prot, flags, -1, 0) };
+        if base == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let base = NonNull::new(base.cast()).ok_or(io::ErrorKind::OutOfMemory)?;
+        Ok(Self { base, len })
+    }
+
+    #[cfg(not(unix))]
+    fn layout(len: usize) -> io::Result<std::alloc::Layout> {
+        std::alloc::Layout::from_size_align(len, os_page_size())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
+    }
+
+    #[cfg(not(unix))]
+    fn new(len: usize) -> io::Result<Self> {
+        // SAFETY: callers ask for at least a page.
+        let base = unsafe { std::alloc::alloc_zeroed(Self::layout(len)?) };
+        let base = NonNull::new(base).ok_or(io::ErrorKind::OutOfMemory)?;
+        Ok(Self { base, len })
     }
 }
 
-#[inline]
-fn scavenge_stack_pages(base: *mut u8, len: usize) {
-    if base.is_null() || len == 0 {
-        return;
-    }
-    #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
-    // SAFETY: `base..base+len` is a page-aligned anonymous `mmap` slice exclusively
-    // owned by the pool (no `BexTask` is currently executing on it).
-    unsafe {
-        let _ = libc::madvise(base.cast::<libc::c_void>(), len, libc::MADV_FREE);
-    }
-    #[cfg(target_os = "linux")]
-    // SAFETY: `base..base+len` is a page-aligned anonymous `mmap` slice exclusively
-    // owned by the pool (no `BexTask` is currently executing on it).
-    unsafe {
-        let _ = libc::madvise(base.cast::<libc::c_void>(), len, libc::MADV_DONTNEED);
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        // SAFETY: `new` mapped exactly this range.
+        unsafe {
+            libc::munmap(self.base.as_ptr().cast(), self.len);
+        }
+        #[cfg(not(unix))]
+        if let Ok(layout) = Self::layout(self.len) {
+            // SAFETY: `new` allocated this with the same layout.
+            unsafe { std::alloc::dealloc(self.base.as_ptr(), layout) };
+        }
     }
 }
 
 pub struct BexTaskStack {
+    /// Lowest address, at the guard page if there is one.
     base: *mut u8,
-    total_size: usize,
+    /// Size of the guard page, or 0.
     guard_size: usize,
     usable_size: usize,
-    /// `true` when carved from a [`BexStackArena`] (do NOT individually `munmap` on drop).
-    arena_owned: bool,
+    /// `None` for a slice of an arena, which the pool owns.
+    mapping: Option<Mapping>,
 }
 
-// SAFETY: A `BexTaskStack` is exclusively owned by one `BexTask` or pool at a time.
+// SAFETY: one task or pool at a time owns a stack, and shared references expose
+// only addresses.
 unsafe impl Send for BexTaskStack {}
-// SAFETY: No interior mutability exists on `BexTaskStack`.
+// SAFETY: as above.
 unsafe impl Sync for BexTaskStack {}
 
 impl BexTaskStack {
+    /// Allocates a stack of at least `usable_bytes` above a guard page.
     pub fn try_allocate(usable_bytes: usize) -> io::Result<Self> {
-        let page = os_page_size();
-        let guard_size = page;
-        let usable_size = round_up_page(usable_bytes.max(RUNTIME_STACK_RESERVE + page), page);
-        let total_size = guard_size.checked_add(usable_size).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "BexTaskStack size overflow")
-        })?;
-
+        let guard_size = os_page_size();
+        let usable_size = usable_stack_size(usable_bytes);
+        let len = guard_size
+            .checked_add(usable_size)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let mapping = Mapping::new(len)?;
+        let base = mapping.base.as_ptr();
         #[cfg(unix)]
-        {
-            #[cfg(target_os = "linux")]
-            let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
-            #[cfg(not(target_os = "linux"))]
-            let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
-
-            // SAFETY: Anonymous private read/write mapping with a page-aligned size.
-            let mapped = unsafe {
-                libc::mmap(
-                    ptr::null_mut(),
-                    total_size,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    flags,
-                    -1,
-                    0,
-                )
-            };
-            if mapped == libc::MAP_FAILED || mapped.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: `mapped..mapped+guard_size` is the first page of our newly mapped VMA.
-            let prot_rc = unsafe { libc::mprotect(mapped, guard_size, libc::PROT_NONE) };
-            if prot_rc != 0 {
-                let err = io::Error::last_os_error();
-                // SAFETY: Roll back newly created mapping on `mprotect` failure.
-                unsafe {
-                    let _ = libc::munmap(mapped, total_size);
-                }
-                return Err(err);
-            }
-            Ok(Self {
-                base: mapped.cast::<u8>(),
-                total_size,
-                guard_size,
-                usable_size,
-                arena_owned: false,
-            })
+        // SAFETY: the first page of the new mapping.
+        if unsafe { libc::mprotect(base.cast(), guard_size, libc::PROT_NONE) } != 0 {
+            return Err(io::Error::last_os_error());
         }
-
-        #[cfg(not(unix))]
-        {
-            use std::alloc::{Layout, alloc_zeroed};
-            let layout = Layout::from_size_align(total_size, page.max(16)).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid BexTaskStack layout")
-            })?;
-            // SAFETY: Non-zero, power-of-two aligned layout.
-            let base = unsafe { alloc_zeroed(layout) };
-            if base.is_null() {
-                return Err(io::Error::new(
-                    io::ErrorKind::OutOfMemory,
-                    "failed allocating BexTaskStack",
-                ));
-            }
-            Ok(Self {
-                base,
-                total_size,
-                guard_size,
-                usable_size,
-                arena_owned: false,
-            })
-        }
+        Ok(Self {
+            base,
+            guard_size,
+            usable_size,
+            mapping: Some(mapping),
+        })
     }
 
     pub fn allocate(usable_bytes: usize) -> Self {
@@ -191,33 +194,20 @@ impl BexTaskStack {
     }
 
     #[inline]
-    fn from_arena_slice(base: *mut u8, usable_size: usize) -> Self {
-        Self {
-            base,
-            total_size: usable_size,
-            guard_size: 0,
-            usable_size,
-            arena_owned: true,
-        }
-    }
-
-    #[inline]
     pub fn stack_lo(&self) -> *mut u8 {
-        // SAFETY: `guard_size <= total_size` within the mapped stack slice.
-        unsafe { self.base.add(self.guard_size) }
+        self.base.wrapping_add(self.guard_size)
     }
 
+    /// End of the stack, where the first frame starts. Aligned to a page.
     #[inline]
     pub fn stack_hi(&self) -> *mut u8 {
-        // SAFETY: `total_size` is the exact byte length of the mapped slice.
-        let hi = unsafe { self.base.add(self.total_size) } as usize;
-        (hi & !15) as *mut u8
+        self.stack_lo().wrapping_add(self.usable_size)
     }
 
+    /// `worker.stack_limit` while a task runs on this stack.
     #[inline]
     pub fn stack_limit(&self) -> *mut u8 {
-        // SAFETY: `usable_size >= RUNTIME_STACK_RESERVE + page`, so `stack_lo + reserve` is in bounds.
-        unsafe { self.stack_lo().add(RUNTIME_STACK_RESERVE) }
+        self.stack_lo().wrapping_add(RUNTIME_STACK_RESERVE)
     }
 
     #[inline]
@@ -225,6 +215,7 @@ impl BexTaskStack {
         self.usable_size
     }
 
+    /// Lowest address of the guard page, or of the stack if it has none.
     #[inline]
     pub fn guard_base(&self) -> *mut u8 {
         self.base
@@ -237,210 +228,112 @@ impl BexTaskStack {
 
     #[inline]
     pub fn is_arena_owned(&self) -> bool {
-        self.arena_owned
+        self.mapping.is_none()
     }
 }
 
-impl Drop for BexTaskStack {
-    fn drop(&mut self) {
-        if self.base.is_null() || self.total_size == 0 || self.arena_owned {
-            self.base = ptr::null_mut();
-            self.total_size = 0;
-            return;
-        }
-        #[cfg(unix)]
-        // SAFETY: Standalone `mmap` region exclusively owned by `self`.
-        unsafe {
-            let _ = libc::munmap(self.base.cast::<libc::c_void>(), self.total_size);
-        }
-        #[cfg(not(unix))]
-        // SAFETY: Standalone heap allocation with matching layout.
-        unsafe {
-            use std::alloc::{Layout, dealloc};
-            let page = os_page_size();
-            let layout = Layout::from_size_align(self.total_size, page.max(16))
-                .expect("valid BexTaskStack layout");
-            dealloc(self.base, layout);
-        }
-        self.base = ptr::null_mut();
-        self.total_size = 0;
-    }
-}
-
+/// One mapping that holds [`STACKS_PER_ARENA`] stacks.
 pub struct BexStackArena {
-    base: *mut u8,
-    byte_len: usize,
+    mapping: Mapping,
     slot_size: usize,
 }
 
-// SAFETY: Arena virtual memory is owned solely by `BexStackArenaPool` and unmapped
-// only when the pool itself drops (after all `OSWorker`s have exited).
-unsafe impl Send for BexStackArena {}
-// SAFETY: `BexStackArena` is immutable after creation.
-unsafe impl Sync for BexStackArena {}
-
 impl BexStackArena {
     pub fn new(slot_size: usize) -> io::Result<Self> {
-        let page = os_page_size();
-        let slot_size = round_up_page(slot_size.max(RUNTIME_STACK_RESERVE + page), page);
-        let byte_len = slot_size.checked_mul(STACKS_PER_ARENA).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "BexStackArena byte_len overflow",
-            )
-        })?;
+        let slot_size = usable_stack_size(slot_size);
+        let len = slot_size
+            .checked_mul(STACKS_PER_ARENA)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let mapping = Mapping::new(len)?;
+        // With huge pages, touching one stack would back 2 MiB of the arena.
+        // SAFETY: the mapping created above.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            libc::madvise(mapping.base.as_ptr().cast(), len, libc::MADV_NOHUGEPAGE);
+        }
+        Ok(Self { mapping, slot_size })
+    }
 
+    fn stacks(&self) -> impl DoubleEndedIterator<Item = BexTaskStack> + '_ {
+        (0..STACKS_PER_ARENA).map(|i| BexTaskStack {
+            base: self.mapping.base.as_ptr().wrapping_add(i * self.slot_size),
+            guard_size: 0,
+            usable_size: self.slot_size,
+            mapping: None,
+        })
+    }
+}
+
+/// Gives the memory of `stacks` back to the system, with one call for each run of
+/// neighbours. They keep their addresses and read as zero or as before.
+fn release_pages(stacks: &mut [BexTaskStack]) {
+    stacks.sort_unstable_by_key(|s| s.base.addr());
+    for run in stacks.chunk_by(|a, b| a.stack_hi() == b.base) {
         #[cfg(unix)]
         {
             #[cfg(target_os = "linux")]
-            let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
+            let advice = libc::MADV_DONTNEED;
             #[cfg(not(target_os = "linux"))]
-            let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
-
-            // SAFETY: Single anonymous private mapping for all 256 stacks (1 VMA).
-            let mapped = unsafe {
-                libc::mmap(
-                    ptr::null_mut(),
-                    byte_len,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    flags,
-                    -1,
-                    0,
-                )
-            };
-            if mapped == libc::MAP_FAILED || mapped.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            // With huge pages, touching one stack would back 2 MiB of the arena.
-            // SAFETY: `mapped..mapped+byte_len` is the mapping created above.
-            #[cfg(target_os = "linux")]
-            unsafe {
-                let _ = libc::madvise(mapped, byte_len, libc::MADV_NOHUGEPAGE);
-            }
-            Ok(Self {
-                base: mapped.cast::<u8>(),
-                byte_len,
-                slot_size,
-            })
+            let advice = libc::MADV_FREE;
+            let len = run.iter().map(BexTaskStack::usable_size).sum();
+            // SAFETY: the caller owns these arena slices, and no task runs on them.
+            unsafe { libc::madvise(run[0].base.cast(), len, advice) };
         }
-
         #[cfg(not(unix))]
-        {
-            use std::alloc::{Layout, alloc_zeroed};
-            let layout = Layout::from_size_align(byte_len, page.max(16)).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid BexStackArena layout")
-            })?;
-            // SAFETY: Non-zero, page-aligned layout.
-            let base = unsafe { alloc_zeroed(layout) };
-            if base.is_null() {
-                return Err(io::Error::new(
-                    io::ErrorKind::OutOfMemory,
-                    "failed allocating BexStackArena",
-                ));
-            }
-            Ok(Self {
-                base,
-                byte_len,
-                slot_size,
-            })
-        }
-    }
-
-    #[inline]
-    fn slice_at(&self, idx: usize) -> BexTaskStack {
-        debug_assert!(idx < STACKS_PER_ARENA);
-        // SAFETY: `idx * slot_size + slot_size <= byte_len` inside this arena.
-        let ptr = unsafe { self.base.add(idx * self.slot_size) };
-        BexTaskStack::from_arena_slice(ptr, self.slot_size)
+        let _ = run;
     }
 }
 
-impl Drop for BexStackArena {
-    fn drop(&mut self) {
-        if self.base.is_null() || self.byte_len == 0 {
-            return;
-        }
-        #[cfg(unix)]
-        // SAFETY: Contiguous arena mapping exclusively owned by this `BexStackArena`.
-        unsafe {
-            let _ = libc::munmap(self.base.cast::<libc::c_void>(), self.byte_len);
-        }
-        #[cfg(not(unix))]
-        // SAFETY: Contiguous heap allocation matching `allocate` layout.
-        unsafe {
-            use std::alloc::{Layout, dealloc};
-            let page = os_page_size();
-            let layout = Layout::from_size_align(self.byte_len, page.max(16))
-                .expect("valid BexStackArena layout");
-            dealloc(self.base, layout);
-        }
-        self.base = ptr::null_mut();
-        self.byte_len = 0;
-    }
-}
-
-struct ArenaPoolState {
+struct PoolState {
     arenas: Vec<BexStackArena>,
-    warm_free: Vec<BexTaskStack>,
-    cold_free: Vec<BexTaskStack>,
+    /// Stacks with pages in memory. The last one returned is at the back, and is
+    /// the first to be used again.
+    warm: VecDeque<BexTaskStack>,
+    /// Arena stacks without pages in memory.
+    cold: Vec<BexTaskStack>,
+    /// Smallest length of `warm` since the last trim. Nothing used the stacks
+    /// below this index meanwhile.
+    low: usize,
 }
 
+/// The stacks of a [`crate::Scheduler`] that no task is using.
 pub struct BexStackArenaPool {
     standard_usable: usize,
     guard_pages: bool,
     max_warm_stacks: usize,
     scavenged_count: AtomicUsize,
-    inner: Mutex<ArenaPoolState>,
+    /// When the next trim is due, or `u64::MAX` while no more than
+    /// `max_warm_stacks` are warm. Written under the lock of `inner`.
+    trim_deadline_ns: AtomicU64,
+    inner: Mutex<PoolState>,
 }
 
-// SAFETY: All interior state is guarded by `inner: Mutex<ArenaPoolState>` or atomics.
-unsafe impl Send for BexStackArenaPool {}
-// SAFETY: Concurrent access is synchronized by `inner: Mutex<ArenaPoolState>` or atomics.
-unsafe impl Sync for BexStackArenaPool {}
-
 impl BexStackArenaPool {
+    /// Creates a pool of stacks of `standard_usable` bytes for `max_workers`
+    /// workers. Honors `BAML_STACK_GUARD_PAGES`.
     pub fn new(standard_usable: usize, max_workers: usize) -> Self {
         Self::with_guard_pages(standard_usable, max_workers, stack_guard_pages_enabled())
     }
 
+    /// [`Self::new`], with or without a guard page below each stack.
     pub fn with_guard_pages(standard_usable: usize, max_workers: usize, guard_pages: bool) -> Self {
-        let page = os_page_size();
-        let standard_usable =
-            round_up_page(standard_usable.max(RUNTIME_STACK_RESERVE + page), page);
-        let max_warm_stacks = MAX_POOLED_STACKS.max(32usize.saturating_mul(max_workers.max(1)));
         Self {
-            standard_usable,
+            standard_usable: usable_stack_size(standard_usable),
             guard_pages,
-            max_warm_stacks,
+            max_warm_stacks: MAX_POOLED_STACKS.max(max_workers.saturating_mul(32)),
             scavenged_count: AtomicUsize::new(0),
-            inner: Mutex::new(ArenaPoolState {
+            trim_deadline_ns: AtomicU64::new(u64::MAX),
+            inner: Mutex::new(PoolState {
                 arenas: Vec::new(),
-                warm_free: Vec::with_capacity(64),
-                cold_free: Vec::new(),
+                warm: VecDeque::new(),
+                cold: Vec::new(),
+                low: 0,
             }),
         }
     }
 
     pub fn try_acquire_task_stack(&self) -> io::Result<BexTaskStack> {
-        let mut guard = self.inner.lock().unwrap();
-        if let Some(stack) = guard.warm_free.pop() {
-            return Ok(stack);
-        }
-        if let Some(stack) = guard.cold_free.pop() {
-            return Ok(stack);
-        }
-        if self.guard_pages {
-            drop(guard);
-            return BexTaskStack::try_allocate(self.standard_usable);
-        }
-        let arena = BexStackArena::new(self.standard_usable)?;
-        guard.cold_free.reserve(STACKS_PER_ARENA - 1);
-        for i in (1..STACKS_PER_ARENA).rev() {
-            guard.cold_free.push(arena.slice_at(i));
-        }
-        let first = arena.slice_at(0);
-        guard.arenas.push(arena);
-        Ok(first)
+        self.refill(&mut Vec::new(), 1)
     }
 
     pub fn acquire_task_stack(&self) -> BexTaskStack {
@@ -448,126 +341,129 @@ impl BexStackArenaPool {
             .expect("failed acquiring BexTaskStack")
     }
 
+    /// Takes a stack for a spawned task from `local`, the cache of a worker.
     #[inline]
     pub fn try_acquire_for_worker(
         &self,
         local: &mut Vec<BexTaskStack>,
     ) -> io::Result<BexTaskStack> {
-        if let Some(stack) = local.pop() {
-            return Ok(stack);
+        match local.pop() {
+            Some(stack) => Ok(stack),
+            None => self.refill(local, LOCAL_STACK_CACHE_BATCH),
         }
-        let mut guard = self.inner.lock().unwrap();
-        let target = LOCAL_STACK_CACHE_BATCH.min(LOCAL_STACK_CACHE_CAP);
-        while local.len() < target {
-            if let Some(s) = guard.warm_free.pop() {
-                local.push(s);
-            } else if let Some(s) = guard.cold_free.pop() {
-                local.push(s);
-            } else {
-                break;
+    }
+
+    /// Takes up to `count` stacks, the last one returned first. Leaves all but one
+    /// in `local`.
+    fn refill(&self, local: &mut Vec<BexTaskStack>, count: usize) -> io::Result<BexTaskStack> {
+        let mut state = self.inner.lock().unwrap();
+        if state.warm.is_empty() && state.cold.is_empty() {
+            if self.guard_pages {
+                drop(state);
+                return BexTaskStack::try_allocate(self.standard_usable);
             }
+            let arena = BexStackArena::new(self.standard_usable)?;
+            state.cold.extend(arena.stacks().rev());
+            state.arenas.push(arena);
         }
-        if let Some(s) = local.pop() {
-            return Ok(s);
+        for _ in 0..count {
+            let Some(stack) = state.warm.pop_back().or_else(|| state.cold.pop()) else {
+                break;
+            };
+            local.push(stack);
         }
-        if self.guard_pages {
-            drop(guard);
-            return BexTaskStack::try_allocate(self.standard_usable);
-        }
-        let arena = BexStackArena::new(self.standard_usable)?;
-        let local_take = target.min(STACKS_PER_ARENA - 1);
-        guard.cold_free.reserve(STACKS_PER_ARENA - 1 - local_take);
-        for i in ((1 + local_take)..STACKS_PER_ARENA).rev() {
-            guard.cold_free.push(arena.slice_at(i));
-        }
-        for i in (1..=local_take).rev() {
-            local.push(arena.slice_at(i));
-        }
-        let first = arena.slice_at(0);
-        guard.arenas.push(arena);
-        Ok(first)
+        state.low = state.low.min(state.warm.len());
+        Ok(local.pop().expect("the pool had a stack"))
     }
 
-    #[inline]
-    pub fn acquire_for_worker(&self, local: &mut Vec<BexTaskStack>) -> BexTaskStack {
-        self.try_acquire_for_worker(local)
-            .expect("failed acquiring BexTaskStack for worker")
-    }
-
+    /// Allocates the stack of a root task. It is never pooled.
     pub fn allocate_main_stack(&self) -> BexTaskStack {
         BexTaskStack::allocate(MAIN_STACK_USABLE)
     }
 
-    /// Returns `stack` to the central pool.
-    ///
-    /// - Non-standard stacks (e.g. 8 MiB root stack) are unmapped immediately.
-    /// - Warm pool retains up to `max(256, 32 * N)` stacks.
-    /// - Excess arena stacks have physical pages reclaimed via `MADV_FREE`/`MADV_DONTNEED`
-    ///   (outside the pool mutex) and are placed in `cold_free` for VA reuse.
-    /// - Excess guard-paged stacks are `munmap`ped immediately.
-    pub fn release(&self, stack: BexTaskStack) {
-        if stack.usable_size() != self.standard_usable || (stack.arena_owned == self.guard_pages) {
-            drop(stack);
-            return;
-        }
-        let mut guard = self.inner.lock().unwrap();
-        if guard.warm_free.len() < self.max_warm_stacks {
-            guard.warm_free.push(stack);
-            return;
-        }
-        drop(guard);
+    fn is_pooled(&self, stack: &BexTaskStack) -> bool {
+        stack.usable_size == self.standard_usable && stack.is_arena_owned() != self.guard_pages
+    }
 
-        if stack.arena_owned {
-            scavenge_stack_pages(stack.base, stack.total_size);
-            self.scavenged_count.fetch_add(1, Ordering::Relaxed);
-            self.inner.lock().unwrap().cold_free.push(stack);
-        } else {
-            drop(stack);
+    /// Takes back `stack`, and frees it if it is not from the pool.
+    pub fn release(&self, stack: BexTaskStack) {
+        if self.is_pooled(&stack) {
+            self.spill(iter::once(stack));
         }
     }
 
+    /// As [`Self::release`], but keeps the stack in `local`, the cache of a worker.
     #[inline]
     pub fn release_for_worker(&self, local: &mut Vec<BexTaskStack>, stack: BexTaskStack) {
-        if stack.usable_size() != self.standard_usable || (stack.arena_owned == self.guard_pages) {
-            drop(stack);
+        if !self.is_pooled(&stack) {
             return;
         }
-        if local.len() < LOCAL_STACK_CACHE_CAP {
-            local.push(stack);
-            return;
+        if local.len() >= LOCAL_STACK_CACHE_CAP {
+            self.spill_worker_cache(local, LOCAL_STACK_CACHE_BATCH);
         }
-        self.spill_worker_cache(local, LOCAL_STACK_CACHE_BATCH);
         local.push(stack);
     }
 
+    /// Moves the `count` stacks that were unused for longest from `local` to the
+    /// pool.
     pub fn spill_worker_cache(&self, local: &mut Vec<BexTaskStack>, count: usize) {
-        let mut to_scavenge = Vec::new();
-        let mut to_drop = Vec::new();
-        {
-            let mut guard = self.inner.lock().unwrap();
-            for _ in 0..count {
-                let Some(stack) = local.pop() else {
-                    break;
-                };
-                if guard.warm_free.len() < self.max_warm_stacks {
-                    guard.warm_free.push(stack);
-                } else if stack.arena_owned {
-                    to_scavenge.push(stack);
-                } else {
-                    to_drop.push(stack);
-                }
-            }
+        self.spill(local.drain(..count.min(local.len())));
+    }
+
+    fn spill(&self, mut stacks: impl Iterator<Item = BexTaskStack>) {
+        let mut state = self.inner.lock().unwrap();
+        // A stack with a guard page takes up mappings, so the excess is freed now.
+        let room = if self.guard_pages {
+            self.max_warm_stacks.saturating_sub(state.warm.len())
+        } else {
+            usize::MAX
+        };
+        state.warm.extend(stacks.by_ref().take(room));
+        if state.warm.len() > self.max_warm_stacks && self.trim_deadline_ns() == u64::MAX {
+            self.trim_deadline_ns
+                .store(monotonic_now_ns() + TRIM_INTERVAL_NS, Ordering::Relaxed);
         }
-        drop(to_drop);
-        if !to_scavenge.is_empty() {
-            for s in &to_scavenge {
-                scavenge_stack_pages(s.base, s.total_size);
-            }
-            self.scavenged_count
-                .fetch_add(to_scavenge.len(), Ordering::Relaxed);
-            let mut guard = self.inner.lock().unwrap();
-            guard.cold_free.extend(to_scavenge);
+        drop(state);
+        // Unmaps what is left, without the lock.
+        drop(stacks);
+    }
+
+    /// When [`Self::trim`] has work to do next, or `u64::MAX`.
+    #[inline]
+    pub fn trim_deadline_ns(&self) -> u64 {
+        self.trim_deadline_ns.load(Ordering::Relaxed)
+    }
+
+    /// If a trim is due at `now_ns`, gives back the memory of stacks that went
+    /// unused since the last one, down to `max_warm_stacks`. Stacks that a program
+    /// keeps using in bursts stay warm. If more than [`TRIM_BATCH`] went unused, the
+    /// next trim is due at once and goes on with the rest.
+    pub fn trim(&self, now_ns: u64) {
+        if now_ns < self.trim_deadline_ns() {
+            return;
         }
+        let mut state = self.inner.lock().unwrap();
+        let excess = state.warm.len().saturating_sub(self.max_warm_stacks);
+        let due = excess.min(state.low);
+        let count = due.min(TRIM_BATCH);
+        let mut unused: Vec<_> = state.warm.drain(..count).collect();
+        let next = if due > count {
+            state.low -= count;
+            now_ns
+        } else {
+            state.low = state.warm.len();
+            if excess > count {
+                now_ns + TRIM_INTERVAL_NS
+            } else {
+                u64::MAX
+            }
+        };
+        self.trim_deadline_ns.store(next, Ordering::Relaxed);
+        drop(state);
+
+        release_pages(&mut unused);
+        self.scavenged_count.fetch_add(count, Ordering::Relaxed);
+        self.inner.lock().unwrap().cold.append(&mut unused);
     }
 
     pub fn arena_count(&self) -> usize {
@@ -575,26 +471,16 @@ impl BexStackArenaPool {
     }
 
     pub fn warm_count(&self) -> usize {
-        self.inner.lock().unwrap().warm_free.len()
+        self.inner.lock().unwrap().warm.len()
     }
 
+    /// Number of warm stacks that are never given back.
     pub fn max_warm_stacks(&self) -> usize {
         self.max_warm_stacks
     }
 
+    /// Number of times the memory of a stack was given back.
     pub fn scavenged_count(&self) -> usize {
         self.scavenged_count.load(Ordering::Relaxed)
     }
-
-    pub fn pooled_count(&self) -> usize {
-        self.warm_count()
-    }
 }
-
-impl Default for BexStackArenaPool {
-    fn default() -> Self {
-        Self::new(task_stack_usable_bytes(), 1)
-    }
-}
-
-pub type StackPool = BexStackArenaPool;

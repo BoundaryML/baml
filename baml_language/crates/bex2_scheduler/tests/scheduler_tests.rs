@@ -25,9 +25,9 @@ use bex2_heap_types::{
     write_header,
 };
 use bex2_scheduler::{
-    AwaitAnyGroup, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner, ChaseLevDeque,
-    DEQUE_CAPACITY, IDLE_EMPTY, MAX_POOLED_STACKS, OSWorkerParker, PushIdleOutcome,
-    RUNTIME_STACK_RESERVE, Scheduler, SchedulerParkState, StackPool, TaskIdInner,
+    AwaitAnyGroup, BexStackArenaPool, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner,
+    ChaseLevDeque, DEQUE_CAPACITY, IDLE_EMPTY, MAX_POOLED_STACKS, OSWorkerParker, PushIdleOutcome,
+    RUNTIME_STACK_RESERVE, Scheduler, SchedulerParkState, TRIM_BATCH, TaskIdInner,
     WAITER_KIND_AWAIT_ANY, WAITER_KIND_SINGLE, WaiterPool, baml_rt_channel_deadline_ns,
     baml_rt_channel_new, baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast,
     baml_rt_future_id, baml_rt_task_id_current, baml_rt_task_id_eq, extract_atomic_key_ids,
@@ -102,7 +102,7 @@ impl Drop for TestClassBox {
 
 #[test]
 fn task_stack_guard_page_and_bounded_pool() {
-    let guard_pool = StackPool::with_guard_pages(128 * 1024, 1, true);
+    let guard_pool = BexStackArenaPool::with_guard_pages(128 * 1024, 1, true);
     let mut stacks = Vec::new();
     for _ in 0..(MAX_POOLED_STACKS + 32) {
         let s = guard_pool.acquire_task_stack();
@@ -124,14 +124,14 @@ fn task_stack_guard_page_and_bounded_pool() {
     for s in stacks {
         guard_pool.release(s);
     }
-    assert_eq!(guard_pool.pooled_count(), MAX_POOLED_STACKS);
+    assert_eq!(guard_pool.warm_count(), MAX_POOLED_STACKS);
 
     let main_s = guard_pool.allocate_main_stack();
     assert_eq!(main_s.usable_size(), 8 * 1024 * 1024);
     guard_pool.release(main_s);
-    assert_eq!(guard_pool.pooled_count(), MAX_POOLED_STACKS);
+    assert_eq!(guard_pool.warm_count(), MAX_POOLED_STACKS);
 
-    let arena_pool = StackPool::with_guard_pages(128 * 1024, 1, false);
+    let arena_pool = BexStackArenaPool::with_guard_pages(128 * 1024, 1, false);
     let mut arena_stacks = Vec::new();
     for _ in 0..(MAX_POOLED_STACKS + 32) {
         let s = arena_pool.acquire_task_stack();
@@ -148,11 +148,147 @@ fn task_stack_guard_page_and_bounded_pool() {
     for s in arena_stacks {
         arena_pool.release(s);
     }
+    // The excess goes back within two trims, and then there is none left to do.
+    trim_now(&arena_pool);
+    trim_now(&arena_pool);
     assert_eq!(arena_pool.warm_count(), MAX_POOLED_STACKS);
     assert_eq!(arena_pool.scavenged_count(), 32);
+    assert_eq!(arena_pool.trim_deadline_ns(), u64::MAX);
 
     let direct = BexTaskStack::allocate(64 * 1024);
     assert!(direct.usable_size() >= 64 * 1024);
+}
+
+#[test]
+fn a_large_trim_is_split_over_several_ticks() {
+    const EXCESS: usize = 2 * TRIM_BATCH + 10;
+    let pool = BexStackArenaPool::with_guard_pages(64 * 1024, 1, false);
+    let stacks: Vec<_> = (0..MAX_POOLED_STACKS + EXCESS)
+        .map(|_| pool.acquire_task_stack())
+        .collect();
+    for stack in stacks {
+        pool.release(stack);
+    }
+    // The first trim only starts to watch which stacks go unused.
+    trim_now(&pool);
+    assert_eq!(pool.scavenged_count(), 0);
+
+    // The rest does not wait for another interval.
+    let due = pool.trim_deadline_ns();
+    for expected in [TRIM_BATCH, 2 * TRIM_BATCH, EXCESS] {
+        assert_eq!(pool.trim_deadline_ns(), due);
+        pool.trim(due);
+        assert_eq!(pool.scavenged_count(), expected);
+    }
+    assert_eq!(pool.warm_count(), MAX_POOLED_STACKS);
+    assert_eq!(pool.trim_deadline_ns(), u64::MAX);
+}
+
+/// Runs the next trim of `pool` as if it were due.
+fn trim_now(pool: &BexStackArenaPool) {
+    assert_ne!(pool.trim_deadline_ns(), u64::MAX, "no trim is due");
+    pool.trim(pool.trim_deadline_ns());
+}
+
+#[test]
+fn trim_returns_only_stacks_that_went_unused() {
+    const BURST: usize = MAX_POOLED_STACKS + 500;
+    let pool = BexStackArenaPool::with_guard_pages(64 * 1024, 1, false);
+    let burst = |count: usize| {
+        let stacks: Vec<_> = (0..count).map(|_| pool.acquire_task_stack()).collect();
+        // No stack is handed out twice.
+        let bases: std::collections::HashSet<_> =
+            stacks.iter().map(|s| s.stack_lo().addr()).collect();
+        assert_eq!(bases.len(), count);
+        for stack in stacks {
+            // A stack whose memory was given back works like any other.
+            unsafe { stack.stack_hi().sub(16).write(1) };
+            pool.release(stack);
+        }
+    };
+
+    burst(MAX_POOLED_STACKS);
+    assert_eq!(pool.trim_deadline_ns(), u64::MAX);
+
+    // A program that keeps using them pays for no trim.
+    burst(BURST);
+    for _ in 0..5 {
+        trim_now(&pool);
+        burst(BURST);
+    }
+    assert_eq!((pool.warm_count(), pool.scavenged_count()), (BURST, 0));
+
+    // Smaller bursts leave some of them unused.
+    trim_now(&pool);
+    burst(BURST - 100);
+    trim_now(&pool);
+    assert_eq!(
+        (pool.warm_count(), pool.scavenged_count()),
+        (BURST - 100, 100)
+    );
+
+    // A trim before its time does nothing.
+    pool.trim(pool.trim_deadline_ns() - 1);
+    assert_eq!(pool.scavenged_count(), 100);
+
+    while pool.trim_deadline_ns() != u64::MAX {
+        trim_now(&pool);
+    }
+    assert_eq!(
+        (pool.warm_count(), pool.scavenged_count()),
+        (MAX_POOLED_STACKS, 500)
+    );
+    assert_eq!(pool.trim_deadline_ns(), u64::MAX);
+
+    // All of them are still there.
+    let arenas = pool.arena_count();
+    burst(arenas * bex2_scheduler::STACKS_PER_ARENA);
+    assert_eq!(pool.arena_count(), arenas);
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn nested_call_on_thread_stack_keeps_the_outer_frames() {
+    unsafe extern "C" fn scribble(data: *mut std::ffi::c_void) {
+        let mut buf = [0xEE_u8; 4096];
+        std::hint::black_box(&mut buf);
+        unsafe { *data.cast::<bool>() = true };
+    }
+
+    unsafe extern "C" fn outer(data: *mut std::ffi::c_void) {
+        let (worker, intact) = unsafe { &mut *data.cast::<(*mut OSWorker, bool)>() };
+        let mut buf = [0x11_u8; 4096];
+        std::hint::black_box(&mut buf);
+        let mut ran = false;
+        unsafe { bex2_scheduler::call_on_thread_stack(*worker, scribble, (&raw mut ran).cast()) };
+        *intact =
+            std::hint::black_box(ran) && std::hint::black_box(&buf).iter().all(|&b| b == 0x11);
+    }
+
+    unsafe extern "C" fn root(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let mut call = (worker, false);
+        unsafe {
+            bex2_scheduler::call_on_thread_stack(worker, outer, (&raw mut call).cast());
+            *out = Value::int(i64::from(call.1));
+        }
+        worker
+    }
+
+    let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(rt, 1);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+    assert_eq!(
+        res.as_int(),
+        Some(1),
+        "the nested call overwrote its caller"
+    );
+    sched.detach();
 }
 
 #[test]
@@ -3586,7 +3722,7 @@ fn stack_arenas_opt_out_of_huge_pages() {
     if !std::path::Path::new("/sys/kernel/mm/transparent_hugepage").exists() {
         return;
     }
-    let pool = StackPool::with_guard_pages(128 * 1024, 1, false);
+    let pool = BexStackArenaPool::with_guard_pages(128 * 1024, 1, false);
     let stack = pool.acquire_task_stack();
     let addr = stack.stack_lo() as usize;
     let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();

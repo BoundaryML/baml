@@ -153,6 +153,15 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
             w = unsafe { task_sleep_ns(w, 2_000_000, false) };
         }
         let cancel_elapsed = cancel_start.elapsed();
+
+        // The monitor trims after 250 ms. Do it here as if that time had passed.
+        loop {
+            let due = sched.stacks.trim_deadline_ns();
+            if due == u64::MAX {
+                break;
+            }
+            sched.stacks.trim(due);
+        }
         eprintln!(
             "[torture_20k] cancelled {FANOUT} tasks in {:?}, arenas={}, scavenged={}, live_tasks={}, live_waiters={}",
             cancel_elapsed,
@@ -200,6 +209,79 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
     assert_eq!(res.as_int(), Some(FANOUT as i64));
     assert_eq!(sched.tasks.live_count(), 0, "root task must also be freed");
     assert_eq!(sched.waiters.live_count(), 0);
+    sched.detach();
+}
+
+/// The memory of a burst of tasks goes back to the system while the program does
+/// nothing at all.
+#[cfg(target_os = "linux")]
+#[test]
+fn torture_idle_program_returns_stack_memory() {
+    const FANOUT: usize = 4_000;
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+
+    fn resident_kib() -> usize {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find(|l| l.starts_with("RssAnon:")).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    }
+
+    unsafe extern "C" fn child(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        // Touch 16 KiB of stack, then keep it until all tasks have started.
+        std::hint::black_box(&mut [1_u8; 16 * 1024]);
+        STARTED.fetch_add(1, Ordering::Relaxed);
+        let mut w = worker;
+        while STARTED.load(Ordering::Relaxed) < FANOUT {
+            w = unsafe { task_sleep_ns(w, 1_000_000, false) };
+        }
+        w
+    }
+
+    unsafe extern "C" fn root(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let mut w = worker;
+        let clo = unsafe { alloc_rust_task_closure(&mut *w, child, &[]) };
+        unsafe { (&mut *w).set_global(0, clo) };
+        for _ in 0..FANOUT {
+            let (hdr, pay) = value_to_parts(unsafe { (&*w).get_global(0) });
+            let mut fut = Value::NULL;
+            unsafe { baml_rt_spawn_closure_typed(w, hdr, pay, 0, 0, &raw mut fut) };
+        }
+        let sched = BexScheduler::from_worker(unsafe { &*w }).unwrap();
+        while sched.tasks.live_count() > 1 {
+            w = unsafe { task_sleep_ns(w, 1_000_000, false) };
+        }
+        let before = resident_kib();
+        let excess = sched.stacks.warm_count() - sched.stacks.max_warm_stacks();
+        assert!(excess > FANOUT / 2);
+
+        // This thread blocks, and no task is left to run.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while sched.stacks.scavenged_count() < excess && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let after = resident_kib();
+        eprintln!("[torture_idle] resident {before} KiB after the burst, {after} KiB once idle");
+        let returned = before.saturating_sub(after);
+        assert!(returned > FANOUT / 2 * 16, "only {returned} KiB went back");
+        unsafe { *out = Value::int(1) };
+        w
+    }
+
+    let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
+    let sched = BexScheduler::with_worker_count(Arc::clone(&rt), 4);
+    let mut worker = OSWorker::new(rt);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+    assert_eq!(res.as_int(), Some(1));
     sched.detach();
 }
 
