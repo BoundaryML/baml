@@ -577,10 +577,8 @@ impl crate::bindings::net::UdpSocket::Rust for crate::net::UdpSocket {
     unsafe_code
 )]
 mod tests {
-    #[cfg(unix)]
     extern crate bex2_runtime;
 
-    #[cfg(unix)]
     use std::{
         future::Future,
         ptr,
@@ -590,43 +588,31 @@ mod tests {
         },
     };
 
-    #[cfg(unix)]
     use bex2_abi::{OSWorker, Runtime};
-    #[cfg(unix)]
     use bex2_async_io::spawn_native;
-    #[cfg(unix)]
     use bex2_heap::StackMaps;
-    #[cfg(unix)]
     use bex2_heap_types::Value;
-    #[cfg(unix)]
     use bex2_scheduler::BexScheduler;
     use bex2_scheduler_test_support::{RustRootTask, task_sleep_ns};
-    #[cfg(unix)]
     use futures::channel::oneshot;
 
     use super::*;
-    #[cfg(unix)]
     use crate::bindings::net::{
         TcpListener::Rust as _, TcpStream::Rust as _, UdpSocket::Rust as _,
     };
 
-    #[cfg(unix)]
     static TEST_SCHED_LOCK: Mutex<()> = Mutex::new(());
-    #[cfg(unix)]
     static STOP_FLAG_PTR: AtomicUsize = AtomicUsize::new(0);
 
     /// Lets the root task exit when dropped, so that a future that panics ends
     /// the test instead of leaving the root task waiting forever.
-    #[cfg(unix)]
     struct StopOnDrop(Arc<AtomicBool>);
-    #[cfg(unix)]
     impl Drop for StopOnDrop {
         fn drop(&mut self) {
             self.0.store(true, Ordering::Release);
         }
     }
 
-    #[cfg(unix)]
     fn run_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
     where
         F: Future<Output = T> + Send + 'static,
@@ -699,7 +685,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn tcp_loopback_echo() {
         run_on_bex_scheduler(2, async {
@@ -731,7 +716,6 @@ mod tests {
         });
     }
 
-    #[cfg(unix)]
     #[test]
     fn tcp_listener_bind_and_close() {
         run_on_bex_scheduler(2, async {
@@ -749,7 +733,6 @@ mod tests {
         });
     }
 
-    #[cfg(unix)]
     #[test]
     fn tcp_full_duplex_backpressure_zero_deadlock() {
         run_on_bex_scheduler(4, async {
@@ -840,7 +823,6 @@ mod tests {
         });
     }
 
-    #[cfg(unix)]
     #[test]
     fn udp_loopback_send_recv_and_timeout() {
         run_on_bex_scheduler(2, async {

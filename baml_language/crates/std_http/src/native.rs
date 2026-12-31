@@ -768,7 +768,7 @@ impl crate::bindings::http::TlsConfig::Rust for Natives {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[allow(clippy::items_after_statements, unsafe_code)]
 mod tests {
     extern crate bex2_runtime;

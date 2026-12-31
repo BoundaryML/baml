@@ -1,6 +1,6 @@
 //! 2. **End-to-end `BexNetPoller` + `BexScheduler` + async read**: proves `EAGAIN` park/wake
 //!    on `BexScheduler`'s idle `OSWorker` via `IoPollerOps`.
-#![cfg(all(unix, not(baml_loom)))]
+#![cfg(all(any(unix, windows), not(baml_loom)))]
 #![allow(
     unsafe_code,
     clippy::cast_possible_truncation,
@@ -11,10 +11,11 @@
 
 extern crate bex2_runtime;
 
+#[cfg(unix)]
+use std::io::Read;
 use std::{
-    io::{Read, Write},
+    io::Write,
     net::{TcpListener, TcpStream},
-    os::fd::IntoRawFd,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -27,9 +28,13 @@ use std::{
 use bex2_abi::{OSWorker, Runtime};
 use bex2_heap::StackMaps;
 use bex2_heap_types::Value;
-use bex2_netpoll::{BexNetPoller, PollDescriptor};
+use bex2_netpoll::BexNetPoller;
+#[cfg(unix)]
+use bex2_netpoll::PollDescriptor;
 use bex2_scheduler::{BexScheduler, baml_rt_spawn_closure_typed};
-use bex2_scheduler_test_support::{RustRootTask, alloc_rust_task_closure, task_sleep_ns};
+#[cfg(unix)]
+use bex2_scheduler_test_support::task_sleep_ns;
+use bex2_scheduler_test_support::{RustRootTask, alloc_rust_task_closure};
 
 struct FlagWaker(AtomicBool);
 impl Wake for FlagWaker {
@@ -41,6 +46,19 @@ impl Wake for FlagWaker {
     }
 }
 
+/// The descriptor of `stream` in non-blocking mode, as the poller takes it.
+#[cfg(unix)]
+fn into_fd(stream: TcpStream) -> std::os::fd::RawFd {
+    stream.set_nonblocking(true).unwrap();
+    std::os::fd::IntoRawFd::into_raw_fd(stream)
+}
+
+#[cfg(windows)]
+fn into_fd(stream: TcpStream) -> i64 {
+    stream.set_nonblocking(true).unwrap();
+    std::os::windows::io::IntoRawSocket::into_raw_socket(stream) as i64
+}
+
 #[cfg(unix)]
 fn set_nonblocking(fd: std::os::fd::RawFd) {
     unsafe {
@@ -50,10 +68,10 @@ fn set_nonblocking(fd: std::os::fd::RawFd) {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn torture_fd_reuse_20k_cycles_zero_stale_miswakeups_and_zero_leaks() {
-    const CYCLES: usize = 20_000;
+    // Windows keeps the port of each closed connection for minutes, and has 16,384.
+    const CYCLES: usize = if cfg!(windows) { 2_000 } else { 20_000 };
     let poller = Arc::new(BexNetPoller::new().expect("create isolated BexNetPoller"));
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().unwrap();
@@ -89,9 +107,7 @@ fn torture_fd_reuse_20k_cycles_zero_stale_miswakeups_and_zero_leaks() {
     let canary_addr = canary_listener.local_addr().unwrap();
     let canary_client = TcpStream::connect(canary_addr).unwrap();
     let _canary_peer = canary_listener.accept().unwrap().0;
-    let canary_fd = canary_client.into_raw_fd();
-    set_nonblocking(canary_fd);
-    let canary_pd = poller.register_fd(canary_fd).unwrap();
+    let canary_pd = poller.register_fd(into_fd(canary_client)).unwrap();
     BexNetPoller::prepare_read(canary_pd);
     let canary_flag = Arc::new(FlagWaker(AtomicBool::new(false)));
     let canary_waker = Waker::from(Arc::clone(&canary_flag));
@@ -103,9 +119,7 @@ fn torture_fd_reuse_20k_cycles_zero_stale_miswakeups_and_zero_leaks() {
 
     for i in 0..CYCLES {
         let stream = TcpStream::connect(addr).expect("connect loopback");
-        let fd = stream.into_raw_fd();
-        set_nonblocking(fd);
-        let desc = poller.register_fd(fd).expect("register_fd");
+        let desc = poller.register_fd(into_fd(stream)).expect("register_fd");
 
         if i % 8 == 0 {
             let flag = Arc::new(FlagWaker(AtomicBool::new(false)));
@@ -120,14 +134,14 @@ fn torture_fd_reuse_20k_cycles_zero_stale_miswakeups_and_zero_leaks() {
     thread::sleep(Duration::from_millis(10));
     assert!(
         !canary_flag.0.load(Ordering::SeqCst),
-        "canary socket received a stale mis-wakeup during 20,000 FD reuse cycles!"
+        "canary socket received a stale mis-wakeup during {CYCLES} FD reuse cycles!"
     );
 
     poller.deregister_and_close(canary_pd);
     assert_eq!(
         poller.live_descriptors(),
         0,
-        "zero PollDescriptor leaks after 20,000 cycles"
+        "zero PollDescriptor leaks after {CYCLES} cycles"
     );
 
     stop_accept.store(true, Ordering::Release);
@@ -168,10 +182,8 @@ fn integration_bex_netpoller_with_scheduler_and_async_read() {
     let client = TcpStream::connect(addr).unwrap();
     let (server_stream, _) = listener.accept().unwrap();
 
-    let rfd = server_stream.into_raw_fd();
-    let wfd = client.into_raw_fd();
-    set_nonblocking(rfd);
-    set_nonblocking(wfd);
+    let rfd = into_fd(server_stream);
+    let wfd = into_fd(client);
     let rpd = poller.register_fd(rfd).unwrap();
     let rpd_addr = rpd as usize;
 
@@ -327,7 +339,6 @@ fn nb09_nb10_fd_generation_recycle_rejects_stale_handle_and_never_closes_reused_
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn nb51_two_concurrent_waiters_both_woken_on_single_edge() {
     use bex2_netpoll::{Interest, PollMode};
@@ -339,11 +350,9 @@ fn nb51_two_concurrent_waiters_both_woken_on_single_edge() {
     let addr = listener.local_addr().unwrap();
     let mut client = TcpStream::connect(addr).unwrap();
     let (server, _) = listener.accept().unwrap();
-    let sfd = server.into_raw_fd();
-    set_nonblocking(sfd);
 
     let handle = poller
-        .register_fd_handle(sfd, Interest::ReadOnly)
+        .register_fd_handle(into_fd(server), Interest::ReadOnly)
         .expect("register server socket");
 
     let obs_gen = {
@@ -390,7 +399,7 @@ fn nb51_two_concurrent_waiters_both_woken_on_single_edge() {
 /// task holds the main thread. The schedulers then shut down one at a time. The wake of a
 /// shutting-down scheduler used to go to any one parked worker, so whenever that worker
 /// belonged to another scheduler, `shutdown_background_workers` joined forever.
-#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn shutdown_wakes_own_worker_while_other_schedulers_are_parked() {
     use std::sync::mpsc;
