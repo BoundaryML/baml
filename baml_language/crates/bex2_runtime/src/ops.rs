@@ -5765,12 +5765,6 @@ pub unsafe extern "C" fn baml_rt_string_cmp(a_hdr: u64, a_pay: u64, b_hdr: u64, 
     }
 }
 
-/// Returns the length of an `ArrayObject`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_array_len(arr_hdr: u64, arr_pay: u64) -> i64 {
-    unsafe { array_len(value_from_parts(arr_hdr, arr_pay)) }
-}
-
 /// Wait-free bounds-checked array read into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_get(
