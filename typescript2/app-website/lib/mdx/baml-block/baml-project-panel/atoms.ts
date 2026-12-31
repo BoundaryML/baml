@@ -1,9 +1,12 @@
-import { type Diagnostic } from '@codemirror/lint';
+import type { Diagnostic } from '@codemirror/lint';
 import { atom, useAtomValue } from 'jotai';
-import { atomFamily, atomWithStorage, createJSONStorage } from 'jotai/utils';
-
-import { unwrap } from 'jotai/utils';
-import { type ICodeBlock } from './types';
+import {
+  atomFamily,
+  atomWithStorage,
+  createJSONStorage,
+  unwrap,
+} from 'jotai/utils';
+import type { ICodeBlock } from './types';
 
 const wasmAtomAsync = atom(async () => {
   const wasm = await import('@gloo-ai/baml-schema-wasm-web/baml_schema_build');
@@ -72,7 +75,7 @@ export const runtimeAtom = atom((get) => {
   const project = get(projectAtom);
   const envVars = get(envVarsAtom);
   if (wasm === undefined || project === undefined) {
-    return { rt: undefined, diags: undefined };
+    return { diags: undefined, rt: undefined };
   }
   try {
     const selectedEnvVars = Object.fromEntries(
@@ -80,18 +83,18 @@ export const runtimeAtom = atom((get) => {
     );
     const rt = project.runtime(selectedEnvVars);
     const diags = project.diagnostics(rt);
-    return { rt, diags };
+    return { diags, rt };
   } catch (e) {
     const WasmDiagnosticError = wasm.WasmDiagnosticError;
     if (e instanceof Error) {
       console.error(e.message);
     } else if (e instanceof WasmDiagnosticError) {
-      return { rt: undefined, diags: e };
+      return { diags: e, rt: undefined };
     } else {
       console.error(e);
     }
   }
-  return { rt: undefined, diags: undefined };
+  return { diags: undefined, rt: undefined };
 });
 
 export const diagnosticsAtom = atom((get) => {
@@ -113,9 +116,9 @@ export const generatedFilesAtom = atom((get) => {
   const generators = project.run_generators();
   const files = generators.flatMap((gen) =>
     gen.files.map((f) => ({
-      path: f.path_in_output_dir,
       content: f.contents,
       outputDir: gen.output_dir,
+      path: f.path_in_output_dir,
     })),
   );
   return files;
@@ -130,8 +133,8 @@ export const generatedFilesByLangAtom = atomFamily(
       return allFiles
         .filter((f) => f.outputDir.includes(lang))
         .map(({ path, content }) => ({
-          path,
           content,
+          path,
         }));
     }),
 );
@@ -141,14 +144,14 @@ export const CodeMirrorDiagnosticsAtom = atom((get) => {
   return diags.map((d): Diagnostic => {
     return {
       from: d.start_ch,
-      to: d.start_ch === d.end_ch ? d.end_ch + 1 : d.end_ch,
-      message: d.message,
-      severity: d.type === 'warning' ? 'warning' : 'error',
-      source: 'baml',
       markClass:
         d.type === 'error'
           ? 'decoration-wavy decoration-red-500 text-red-450 stroke-blue-500'
           : 'decoration-wavy decoration-yellow-500 text-yellow-450 stroke-blue-500',
+      message: d.message,
+      severity: d.type === 'warning' ? 'warning' : 'error',
+      source: 'baml',
+      to: d.start_ch === d.end_ch ? d.end_ch + 1 : d.end_ch,
     };
   });
 });
@@ -159,8 +162,8 @@ export const isPanelVisibleAtom = atom(false);
 // `undefined`, so hand back a no-op when localStorage isn't available.
 const noopStringStorage = {
   getItem: () => null,
-  setItem: () => {},
   removeItem: () => {},
+  setItem: () => {},
 };
 
 const browserStorage = createJSONStorage<{

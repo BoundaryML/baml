@@ -50,14 +50,16 @@ export const findMediaFile = async (path: string): Promise<Uint8Array> => {
       100,
       `Dummy JPEG:\n${path}`,
     );
-  } else if (extension === 'png') {
+  }
+  if (extension === 'png') {
     return await generateRandomImage(
       'image/png',
       200,
       100,
       `Dummy PNG:\n${path}`,
     );
-  } else if (extension === 'mp3') {
+  }
+  if (extension === 'mp3') {
     return generateRandomAudio(path);
   }
 

@@ -49,7 +49,12 @@ async function upsertContact(
 
   const created = await loopsFetch(apiKey, 'POST', '/contacts/create', payload);
   if (created.status === 409) {
-    const updated = await loopsFetch(apiKey, 'PUT', '/contacts/update', payload);
+    const updated = await loopsFetch(
+      apiKey,
+      'PUT',
+      '/contacts/update',
+      payload,
+    );
     const body = await updated.json();
     if (!updated.ok || body?.success === false) {
       throw new Error(
@@ -126,7 +131,8 @@ export const onboard = internalAction({
       throw new Error('LOOPS_API_KEY is not set');
     }
     const listId = process.env.LOOPS_COUNCIL_LIST_ID;
-    const eventName = process.env.LOOPS_WELCOME_EVENT ?? 'sheep_council_welcome';
+    const eventName =
+      process.env.LOOPS_WELCOME_EVENT ?? 'sheep_council_welcome';
 
     const sub = await ctx.runQuery(internal.loops.getSubmission, {
       submissionId,
@@ -151,4 +157,3 @@ export const onboard = internalAction({
     }
   },
 });
-

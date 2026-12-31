@@ -83,6 +83,7 @@ export default function PledgeWall() {
         {loop.map((p, i) => (
           <PledgeCard
             clone={i >= filled.length}
+            // biome-ignore lint/suspicious/noArrayIndexKey: marquee repeats pledges to fill and loop seamlessly
             key={`${p.id}-${i}`}
             pledge={p}
           />
@@ -90,6 +91,7 @@ export default function PledgeWall() {
       </div>
       <div aria-hidden="true" className="marquee-track-rev flex w-max gap-3">
         {loop2.map((p, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: marquee repeats pledges to fill and loop seamlessly
           <PledgeCard clone key={`r2-${p.id}-${i}`} pledge={p} />
         ))}
       </div>

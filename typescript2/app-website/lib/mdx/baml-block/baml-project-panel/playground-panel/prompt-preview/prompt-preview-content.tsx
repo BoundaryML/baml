@@ -1,11 +1,9 @@
 import { useAtomValue } from 'jotai';
-import { useState } from 'react';
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import useSWR from 'swr';
 import { ctxAtom, diagnosticsAtom, runtimeAtom } from '../../atoms';
 import { functionTestSnippetAtom, selectionAtom } from '../atoms';
-import { Loader } from './components';
-import { ErrorMessage } from './components';
+import { ErrorMessage, Loader } from './components';
 import { findMediaFile } from './media-utils';
 import { RenderPrompt } from './render-prompt';
 
@@ -65,6 +63,7 @@ export const PromptPreviewContent = () => {
             {diagnostics
               .filter((d) => d.type === 'error')
               .map((d, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: diagnostic messages may repeat
                 <div key={i}>- {d.message}</div>
               ))}
           </div>
@@ -100,8 +99,9 @@ export const NoTestsContent = () => {
       <div className="relative w-full max-w-2xl rounded-lg border border-gray-200 bg-gray-50">
         <div className="absolute right-2 top-2">
           <button
-            onClick={handleCopy}
             className="rounded bg-white px-2 py-1 text-xs font-medium text-gray-600 shadow-sm hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+            onClick={handleCopy}
+            type="button"
           >
             {copied ? 'Copied!' : 'Copy'}
           </button>

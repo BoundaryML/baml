@@ -11,8 +11,24 @@
 // Without --version the template's 0.0.0-dev placeholder is kept; the sync
 // workflow always stamps a real version.
 
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -54,7 +70,10 @@ const canonical = (path) => {
 };
 const overlaps = (a, b) => {
   const rel = relative(a, b);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  );
 };
 const realOut = canonical(out);
 const realRepo = canonical(repoRoot);
@@ -62,7 +81,7 @@ if (overlaps(realRepo, realOut) || overlaps(realOut, realRepo)) {
   console.error(`--out must not overlap the repository: ${out}`);
   process.exit(1);
 }
-rmSync(out, { recursive: true, force: true });
+rmSync(out, { force: true, recursive: true });
 mkdirSync(resolve(out, '.github/workflows'), { recursive: true });
 
 // The language definition itself.
@@ -76,7 +95,9 @@ const esm = readFileSync(resolve(pkgRoot, 'src/baml.js'), 'utf8');
 // The wrapper below registers a binding literally named `baml`, so require
 // exactly that export shape (not just any default function anywhere).
 if (!/^export default function baml\(/m.test(esm)) {
-  console.error('src/baml.js no longer `export default function baml(...)`; fix the dist wrapper');
+  console.error(
+    'src/baml.js no longer `export default function baml(...)`; fix the dist wrapper',
+  );
   process.exit(1);
 }
 const iife = `// Generated from src/baml.js by assemble-mirror.mjs. Do not edit.
@@ -95,13 +116,21 @@ writeFileSync(resolve(out, 'dist/baml.js'), iife);
 // Repo scaffolding.
 cpSync(resolve(repoRoot, 'LICENSE'), resolve(out, 'LICENSE'));
 cpSync(resolve(pkgRoot, 'mirror/README.md'), resolve(out, 'README.md'));
-cpSync(resolve(pkgRoot, 'mirror/publish.yml'), resolve(out, '.github/workflows/publish.yml'));
+cpSync(
+  resolve(pkgRoot, 'mirror/publish.yml'),
+  resolve(out, '.github/workflows/publish.yml'),
+);
 
 // package.json, with the version stamped in.
-const pkg = JSON.parse(readFileSync(resolve(pkgRoot, 'mirror/package.json'), 'utf8'));
+const pkg = JSON.parse(
+  readFileSync(resolve(pkgRoot, 'mirror/package.json'), 'utf8'),
+);
 if (values.version) {
   pkg.version = values.version;
 }
-writeFileSync(resolve(out, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`);
+writeFileSync(
+  resolve(out, 'package.json'),
+  `${JSON.stringify(pkg, null, 2)}\n`,
+);
 
 console.log(`assembled mirror at ${out} (version ${pkg.version})`);

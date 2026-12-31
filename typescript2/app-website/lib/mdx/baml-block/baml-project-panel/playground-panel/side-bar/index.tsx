@@ -1,14 +1,4 @@
-import { Input } from '@/components/ui/input';
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/popover';
-import { ResizablePanel } from '@/components/ui/resizable';
-import { ResizablePanelGroup } from '@/components/ui/resizable';
-import { cn } from '@/lib/utils';
-import { Dialog } from '@radix-ui/react-dialog';
-import { DialogContent } from '@radix-ui/react-dialog';
+import { Dialog, DialogContent } from '@radix-ui/react-dialog';
 import { AnimatePresence, motion } from 'framer-motion';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
 import {
@@ -20,6 +10,14 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover';
+import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
+import { cn } from '@/lib/utils';
 import { runtimeStateAtom, selectedItemAtom } from '../atoms';
 import EnvVars from './env-vars';
 
@@ -64,16 +62,16 @@ export default function CustomSidebar() {
     return (
       <>
         <Button
-          variant="ghost"
-          size="sm"
           className="absolute right-1 top-0 flex items-center gap-2 text-muted-foreground/60"
           onClick={() => setShowEnvDialog(true)}
+          size="sm"
+          variant="ghost"
         >
           <Settings className="h-4 w-4" />
           <span>API Keys</span>
         </Button>
 
-        <Dialog open={showEnvDialog} onOpenChange={setShowEnvDialog}>
+        <Dialog onOpenChange={setShowEnvDialog} open={showEnvDialog}>
           <DialogContent className="mt-12 sm:max-w-[625px]">
             <EnvVars />
           </DialogContent>
@@ -85,13 +83,13 @@ export default function CustomSidebar() {
   return (
     <div className="relative flex h-full">
       <Button
-        onClick={() => setIsOpen(!isOpen)}
-        variant="ghost"
-        size="sm"
         className={cn(
           'absolute -left-6 top-1/2 z-10 h-12 w-8 -translate-y-1/2 p-0 hover:bg-muted',
           isOpen ? 'rounded-l' : 'rounded',
         )}
+        onClick={() => setIsOpen(!isOpen)}
+        size="sm"
+        variant="ghost"
       >
         <ChevronLeft
           className={cn(
@@ -102,13 +100,13 @@ export default function CustomSidebar() {
         <span className="sr-only">Toggle sidebar</span>
       </Button>
 
-      <Popover open={showEnvDialog} onOpenChange={setShowEnvDialog}>
+      <Popover onOpenChange={setShowEnvDialog} open={showEnvDialog}>
         <PopoverTrigger asChild>
           <Button
-            variant="ghost"
-            size="sm"
             className="absolute right-1 bottom-0 flex items-center gap-2 text-muted-foreground/60"
             onClick={() => setShowEnvDialog(true)}
+            size="sm"
+            variant="ghost"
           >
             <Settings className="h-4 w-4" />
             <span>API Keys</span>
@@ -135,10 +133,10 @@ export default function CustomSidebar() {
                 <div className="relative flex items-center">
                   <Search className="absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-gray-400" />
                   <Input
+                    className="flex h-9 w-full rounded-md border border-gray-300 bg-white px-8 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    onChange={(e) => setSearchTerm(e.target.value)}
                     placeholder="Filter..."
                     value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    className="flex h-9 w-full rounded-md border border-gray-300 bg-white px-8 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
               </div>
@@ -191,7 +189,8 @@ function FunctionItem({
       <span>
         {parts.map((part, i) =>
           part.toLowerCase() === searchTerm.toLowerCase() ? (
-            <span key={i} className="bg-yellow-200">
+            // biome-ignore lint/suspicious/noArrayIndexKey: search highlight segments may repeat
+            <span className="bg-yellow-200" key={i}>
               {part}
             </span>
           ) : (
@@ -204,9 +203,9 @@ function FunctionItem({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: -10 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -10 }}
+      initial={{ opacity: 0, y: -10 }}
       transition={{ duration: 0.2 }}
     >
       <div
@@ -214,13 +213,20 @@ function FunctionItem({
           isSelected ? 'font-bold text-purple-800' : 'text-muted-foreground'
         }`}
         onClick={handleClick}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            setIsOpen(!isOpen);
+          }
+        }}
       >
         <div className="flex min-w-0 flex-1 items-center">
           <motion.div
-            initial={false}
             animate={{ rotate: isOpen ? 90 : 0 }}
-            transition={{ duration: 0.2 }}
             className="mr-1"
+            initial={false}
+            transition={{ duration: 0.2 }}
           >
             <ChevronRight className="h-3 w-3" />
           </motion.div>
@@ -232,11 +238,11 @@ function FunctionItem({
       <AnimatePresence initial={false}>
         {isOpen && (
           <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.2 }}
+            animate={{ height: 'auto', opacity: 1 }}
             className="ml-4 overflow-hidden"
+            exit={{ height: 0, opacity: 0 }}
+            initial={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.2 }}
           >
             {children}
           </motion.div>
@@ -276,7 +282,8 @@ function TestItem({
       <span>
         {parts.map((part, i) =>
           part.toLowerCase() === searchTerm.toLowerCase() ? (
-            <span key={i} className="bg-yellow-200">
+            // biome-ignore lint/suspicious/noArrayIndexKey: search highlight segments may repeat
+            <span className="bg-yellow-200" key={i}>
               {part}
             </span>
           ) : (
@@ -289,11 +296,11 @@ function TestItem({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: -10 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -10 }}
-      transition={{ duration: 0.2 }}
       className="ml-2"
+      exit={{ opacity: 0, y: -10 }}
+      initial={{ opacity: 0, y: -10 }}
+      transition={{ duration: 0.2 }}
     >
       <div
         className={`relative -mx-2 flex cursor-pointer items-center px-1 py-1 transition-colors ${
@@ -302,6 +309,12 @@ function TestItem({
             : 'hover:bg-gray-100'
         } ${isSelected ? 'text-foreground' : 'text-muted-foreground'}`}
         onClick={handleClick}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onSelect(functionName, label);
+          }
+        }}
       >
         <div className="flex min-w-0 flex-1 items-center">
           <FlaskConical className="h-3 w-3" />
@@ -327,22 +340,22 @@ function TreeView({
     <div className="space-y-1">
       {data.map((func, index) => (
         <FunctionItem
-          key={index}
-          label={func.name}
           isLast={index === data.length - 1}
           isSelected={selectedItem?.[0] === func.name}
+          key={func.name}
+          label={func.name}
           searchTerm={searchTerm}
         >
           {func.tests.map((test, testIndex) => (
             <TestItem
-              key={testIndex}
-              label={test}
+              functionName={func.name}
               isLast={testIndex === func.tests.length - 1}
               isSelected={
                 selectedItem?.[0] === func.name && selectedItem?.[1] === test
               }
+              key={test}
+              label={test}
               searchTerm={searchTerm}
-              functionName={func.name}
             />
           ))}
         </FunctionItem>

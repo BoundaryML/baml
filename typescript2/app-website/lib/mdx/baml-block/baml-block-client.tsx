@@ -2,7 +2,7 @@
 
 import dynamic from 'next/dynamic';
 
-const BamlBlock = dynamic(() => import('./BamlBlock2'), {
+const BamlBlock = dynamic(() => import('./baml-block-2'), {
   ssr: false,
 });
 

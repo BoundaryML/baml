@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment */
 'use client';
 
-import { Provider, type createStore } from 'jotai';
+import { type createStore, Provider } from 'jotai';
 
 // export const atomStore = createStore();
 

@@ -103,7 +103,9 @@ export const assignRole = internalAction({
     const guildId = process.env.DISCORD_GUILD_ID;
     const roleId = process.env.DISCORD_SHEEP_COUNCIL_ROLE_ID;
     if (!guildId || !roleId) {
-      throw new Error('DISCORD_GUILD_ID / DISCORD_SHEEP_COUNCIL_ROLE_ID not set');
+      throw new Error(
+        'DISCORD_GUILD_ID / DISCORD_SHEEP_COUNCIL_ROLE_ID not set',
+      );
     }
 
     const sub: Doc<'councilSubmissions'> | null = await ctx.runQuery(

@@ -51,21 +51,11 @@ jobs:
       - name: Checkout
         uses: useblacksmith/checkout@v1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Node.js
         uses: ./.github/actions/setup-node2
 
-      - name: Run Biome on changed files
-        env:
-          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          base="${PR_BASE_SHA:-${MERGE_GROUP_BASE_SHA:-$PUSH_BEFORE_SHA}}"
-          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
-            base=HEAD^
-          fi
-          pnpm format:ci --since="$base" --reporter=github
+      - name: Run Biome
+        run: pnpm format:ci --reporter=github
         working-directory: typescript2
