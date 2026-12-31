@@ -9,14 +9,16 @@ use std::{
 
 #[cfg(not(stackless))]
 use bex2_abi::AnchorSegment;
-use bex2_abi::{FUTURE_PENDING, OSWorker};
+use bex2_abi::OSWorker;
 
 #[cfg(not(stackless))]
-use crate::task::SwitchFrame;
+use crate::task::suspended_segments;
 use crate::{
-    future::{future_status, value_as_future},
+    future::{WaiterNode, value_as_future},
     scheduler::BexScheduler,
-    task::{ActiveWait, BexTask, BexTaskRef, TASK_PARKED},
+    task::{
+        ActiveWait, BexTask, BexTaskRef, BexTaskSlab, TASK_DEAD, TASK_PARKED, pack_task_handle,
+    },
 };
 
 const MAX_CAPTURE_FRAMES: usize = 64;
@@ -31,7 +33,6 @@ pub struct StuckTask {
     /// Its BAML stack, outermost first, `<builtin>/` stdlib frames omitted:
     /// `(file, 1-based line, function_name)`.
     pub frames: Vec<(String, i64, String)>,
-    pub settles: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +60,8 @@ pub enum WaitsOn {
 pub const DEADLOCK_MESSAGE: &str =
     "deadlock: all BAML tasks are blocked with no pending timers or host operations";
 
+/// Some tasks and every task they wait on, directly or through others, with the
+/// deadlocks among them: what is holding those tasks up.
 #[derive(Clone, Debug, Default)]
 pub struct TaskReport {
     pub tasks: Vec<StuckTask>,
@@ -68,211 +71,222 @@ pub struct TaskReport {
 }
 
 impl TaskReport {
-    #[must_use]
-    pub fn holding_up(&self, future_id: u32) -> Self {
-        let Some(first) = self.task_settling(future_id) else {
-            return Self::default();
+    /// Empty when no task settles `future_id`.
+    fn holding_up(raw: RawSnapshot, future_id: u32) -> Self {
+        Self::new(raw, |task| task.settles_future_id == Some(future_id))
+    }
+
+    /// Reports the tasks for which `is_first` holds and those they wait on.
+    fn new(mut raw: RawSnapshot, is_first: impl Fn(&RawTaskSnapshot) -> bool) -> Self {
+        let by_handle: HashMap<u64, usize> = (raw.tasks.iter().enumerate())
+            .map(|(i, task)| (task.handle, i))
+            .collect();
+        for (waiter, holder) in &raw.blocked_by {
+            if let Some(&i) = by_handle.get(waiter)
+                && let RawWait::Keys(holders) = &mut raw.tasks[i].wait
+            {
+                holders.push(*holder);
+            }
+        }
+
+        let ids = |handles: &[u64]| -> Vec<NonZeroU64> {
+            let task = |handle| by_handle.get(handle).map(|&i| raw.tasks[i].id);
+            handles.iter().filter_map(task).collect()
         };
-        let mut keep = HashSet::from([first.id]);
-        let mut pending = vec![first];
-        while let Some(task) = pending.pop() {
-            let waits_on: &[NonZeroU64] = match &task.waiting {
-                Waiting::Keys(ids) | Waiting::AnyTask(ids) => ids,
-                Waiting::Task(Some(id)) => std::slice::from_ref(id),
-                _ => &[],
+        let mut pending: Vec<usize> = (0..raw.tasks.len())
+            .filter(|&i| is_first(&raw.tasks[i]))
+            .collect();
+        let mut kept: HashSet<usize> = pending.iter().copied().collect();
+        let mut tasks = Vec::new();
+        while let Some(i) = pending.pop() {
+            let task = &raw.tasks[i];
+            let waiting = match &task.wait {
+                RawWait::Running => Waiting::Running,
+                RawWait::Starting => Waiting::Starting,
+                RawWait::Slot => Waiting::Slot,
+                RawWait::SysOp(path) => Waiting::SysOp(path),
+                RawWait::Keys(holders) => {
+                    let mut holders = ids(holders);
+                    holders.sort_unstable();
+                    holders.dedup();
+                    Waiting::Keys(holders)
+                }
+                // A wait for the first of one future is a plain await
+                // (`all_settled` collects its inputs one at a time so).
+                RawWait::Futures(handles) if handles.len() == 1 => {
+                    Waiting::Task(ids(handles).pop())
+                }
+                RawWait::Futures(handles) => Waiting::AnyTask(ids(handles)),
             };
-            for id in waits_on {
-                if keep.insert(*id)
-                    && let Some(next) = self.tasks.iter().find(|task| task.id == *id)
-                {
-                    pending.push(next);
-                }
+            if let RawWait::Keys(handles) | RawWait::Futures(handles) = &task.wait {
+                let next = handles.iter().filter_map(|handle| by_handle.get(handle));
+                pending.extend(next.filter(|&&i| kept.insert(i)));
             }
+            let origin = (!task.is_root).then(|| {
+                (task.spawn_name.clone())
+                    .or_else(|| resolve_spawn_origin(task.spawn_pc).map(Arc::from))
+                    .unwrap_or_else(|| Arc::from("<unknown spawn site>"))
+            });
+            tasks.push(StuckTask {
+                id: task.id,
+                origin,
+                waiting,
+                frames: resolve_raw_frames(&task.raw_frames),
+            });
         }
-        let tasks: Vec<StuckTask> = self
-            .tasks
-            .iter()
-            .filter(|task| keep.contains(&task.id))
-            .cloned()
-            .collect();
-        let deadlocks = find_cycles(&tasks);
-        Self { tasks, deadlocks }
-    }
-
-    pub fn task_settling(&self, future_id: u32) -> Option<&StuckTask> {
-        self.tasks
-            .iter()
-            .find(|task| task.settles == Some(future_id))
-    }
-
-    fn from_raw_snapshot(raw: RawSnapshot) -> Self {
-        let handle_to_id: HashMap<u64, NonZeroU64> =
-            raw.tasks.iter().map(|t| (t.task_handle, t.id)).collect();
-        let ref_to_id: HashMap<BexTaskRef, NonZeroU64> =
-            raw.tasks.iter().map(|t| (t.task_ref, t.id)).collect();
-
-        let mut blocked_by: Vec<(NonZeroU64, NonZeroU64)> = raw
-            .blocked_by
-            .into_iter()
-            .filter_map(|(waiter, holder)| {
-                Some((*ref_to_id.get(&waiter)?, *ref_to_id.get(&holder)?))
-            })
-            .collect();
-        blocked_by.sort_unstable();
-        blocked_by.dedup();
-
-        let mut tasks: Vec<StuckTask> = raw
-            .tasks
-            .into_iter()
-            .map(|task| {
-                let waiting = match task.wait {
-                    RawWait::Running => Waiting::Running,
-                    RawWait::Starting => Waiting::Starting,
-                    RawWait::SingleFuture(handle) => Waiting::Task(
-                        (handle != 0)
-                            .then(|| handle_to_id.get(&handle).copied())
-                            .flatten(),
-                    ),
-                    // A wait for the first of one future is a plain await
-                    // (`all_settled` collects its inputs one at a time so).
-                    RawWait::AwaitAny(handles) => match handles.as_slice() {
-                        [handle] => Waiting::Task(
-                            (*handle != 0)
-                                .then(|| handle_to_id.get(handle).copied())
-                                .flatten(),
-                        ),
-                        handles => Waiting::AnyTask(
-                            handles
-                                .iter()
-                                .filter(|&&h| h != 0)
-                                .filter_map(|h| handle_to_id.get(h).copied())
-                                .collect(),
-                        ),
-                    },
-                    RawWait::AtomicLock => Waiting::Keys(
-                        blocked_by
-                            .iter()
-                            .filter(|(waiter, _)| *waiter == task.id)
-                            .map(|(_, holder)| *holder)
-                            .collect(),
-                    ),
-                    RawWait::SemaphorePermit => Waiting::Slot,
-                    RawWait::SysOp(path) => Waiting::SysOp(path),
-                };
-                let origin = if task.is_root {
-                    None
-                } else {
-                    task.spawn_name
-                        .or_else(|| resolve_spawn_origin(task.spawn_pc).map(Arc::from))
-                        .or_else(|| Some(Arc::from("<unknown spawn site>")))
-                };
-                let frames = resolve_raw_frames(&task.raw_frames);
-                StuckTask {
-                    id: task.id,
-                    origin,
-                    waiting,
-                    frames,
-                    settles: task.settles_future_id,
-                }
-            })
-            .collect();
         tasks.sort_by_key(|task| task.id);
-        let deadlocks = find_cycles(&tasks);
+        let deadlocks = WaitGraph::new(&tasks).cycles();
         Self { tasks, deadlocks }
     }
 }
 
-/// Each simple cycle of "waits on", once, from its lowest task id. A key wait
-/// or a single await is a link: the task cannot go on until that one task
-/// does. A semaphore slot or a wait for the first of several futures is not:
+/// Which tasks wait on which, by index into the report's tasks.
+///
+/// A key wait or a single await is a link: the task cannot go on until that one
+/// task does. A semaphore slot or a wait for the first of several futures is not:
 /// any of several tasks could free it.
-fn find_cycles(tasks: &[StuckTask]) -> Vec<Vec<(NonZeroU64, WaitsOn)>> {
-    let links: HashMap<NonZeroU64, Vec<(NonZeroU64, WaitsOn)>> = tasks
-        .iter()
-        .map(|task| {
-            let next = match &task.waiting {
-                Waiting::Keys(holders) => holders.iter().map(|id| (*id, WaitsOn::Key)).collect(),
-                Waiting::Task(Some(id)) => vec![(*id, WaitsOn::Await)],
-                _ => Vec::new(),
-            };
-            (task.id, next)
-        })
-        .collect();
-    let mut cycles = Vec::new();
-    for task in tasks {
-        if cycles.len() >= MAX_CYCLES {
-            break;
-        }
-        cycles_through(task.id, &links, &mut cycles);
-    }
-    cycles
+struct WaitGraph {
+    ids: Vec<NonZeroU64>,
+    links: Vec<Vec<(usize, WaitsOn)>>,
+    waiters: Vec<Vec<usize>>,
+    /// How many links of each task lead to, and come from, tasks not in `gone`.
+    links_left: Vec<usize>,
+    waiters_left: Vec<usize>,
+    /// Tasks that are on no cycle, or on none that is still to be found.
+    gone: Vec<bool>,
 }
 
-/// Johnson's search: every simple cycle through `start` among tasks with
-/// higher ids, so each cycle is found once, from its lowest id.
-fn cycles_through(
-    start: NonZeroU64,
-    links: &HashMap<NonZeroU64, Vec<(NonZeroU64, WaitsOn)>>,
-    cycles: &mut Vec<Vec<(NonZeroU64, WaitsOn)>>,
-) {
-    #[derive(Clone, Copy)]
-    struct Frame {
-        task: NonZeroU64,
-        next_link: usize,
-        reached_start: bool,
+impl WaitGraph {
+    fn new(tasks: &[StuckTask]) -> Self {
+        let index: HashMap<NonZeroU64, usize> = (tasks.iter().enumerate())
+            .map(|(i, task)| (task.id, i))
+            .collect();
+        let mut waiters = vec![Vec::new(); tasks.len()];
+        let mut links = Vec::with_capacity(tasks.len());
+        for (i, task) in tasks.iter().enumerate() {
+            let (next, how): (&[NonZeroU64], _) = match &task.waiting {
+                Waiting::Keys(holders) => (holders, WaitsOn::Key),
+                Waiting::Task(Some(id)) => (std::slice::from_ref(id), WaitsOn::Await),
+                _ => (&[], WaitsOn::Await),
+            };
+            let next: Vec<(usize, WaitsOn)> = (next.iter())
+                .filter_map(|id| Some((*index.get(id)?, how)))
+                .collect();
+            for &(next, _) in &next {
+                waiters[next].push(i);
+            }
+            links.push(next);
+        }
+        let mut graph = Self {
+            ids: tasks.iter().map(|task| task.id).collect(),
+            links_left: links.iter().map(Vec::len).collect(),
+            waiters_left: waiters.iter().map(Vec::len).collect(),
+            gone: vec![false; tasks.len()],
+            links,
+            waiters,
+        };
+        let is_end = |&i: &usize| graph.links_left[i] == 0 || graph.waiters_left[i] == 0;
+        let ends = (0..tasks.len()).filter(is_end).collect();
+        graph.remove(ends);
+        graph
     }
-    let links_of = |task: NonZeroU64| links.get(&task).map_or(&[][..], Vec::as_slice);
-    let mut blocked = HashSet::from([start]);
-    let mut unblocks: HashMap<NonZeroU64, HashSet<NonZeroU64>> = HashMap::new();
-    let mut path: Vec<(NonZeroU64, WaitsOn)> = Vec::new();
-    let mut stack = vec![Frame {
-        task: start,
-        next_link: 0,
-        reached_start: false,
-    }];
-    while let Some(&frame) = stack.last() {
-        let top = stack.len() - 1;
-        if let Some(&(next, how)) = links_of(frame.task).get(frame.next_link) {
-            stack[top].next_link += 1;
-            if next == start {
-                path.push((frame.task, how));
-                cycles.push(path.clone());
+
+    /// Removes `ends`, and then every task that is left with no link or no
+    /// waiter, since a cycle needs both. This follows each link at most twice
+    /// over the life of the graph, however long the chains are.
+    fn remove(&mut self, mut ends: Vec<usize>) {
+        while let Some(i) = ends.pop() {
+            if std::mem::replace(&mut self.gone[i], true) {
+                continue;
+            }
+            for &waiter in &self.waiters[i] {
+                self.links_left[waiter] -= 1;
+                if self.links_left[waiter] == 0 {
+                    ends.push(waiter);
+                }
+            }
+            for &(next, _) in &self.links[i] {
+                self.waiters_left[next] -= 1;
+                if self.waiters_left[next] == 0 {
+                    ends.push(next);
+                }
+            }
+        }
+    }
+
+    /// Up to [`MAX_CYCLES`] simple cycles, each once, from its lowest task id.
+    fn cycles(mut self) -> Vec<Vec<(NonZeroU64, WaitsOn)>> {
+        let mut cycles = Vec::new();
+        for start in 0..self.ids.len() {
+            if cycles.len() >= MAX_CYCLES {
+                break;
+            }
+            if !self.gone[start] {
+                self.cycles_through(start, &mut cycles);
+                self.remove(vec![start]);
+            }
+        }
+        cycles
+    }
+
+    /// Johnson's search: every simple cycle through `start` among the tasks that
+    /// are left. Those with lower ids are gone, so each cycle is found once, from
+    /// its lowest id.
+    fn cycles_through(&self, start: usize, cycles: &mut Vec<Vec<(NonZeroU64, WaitsOn)>>) {
+        #[derive(Clone, Copy)]
+        struct Frame {
+            task: usize,
+            next_link: usize,
+            reached_start: bool,
+        }
+        let frame = |task| Frame {
+            task,
+            next_link: 0,
+            reached_start: false,
+        };
+        let mut blocked = HashSet::from([start]);
+        let mut unblocks: HashMap<usize, HashSet<usize>> = HashMap::new();
+        let mut path: Vec<(NonZeroU64, WaitsOn)> = Vec::new();
+        let mut stack = vec![frame(start)];
+        while let Some(top) = stack.last_mut() {
+            let task = top.task;
+            if let Some(&(next, how)) = self.links[task].get(top.next_link) {
+                top.next_link += 1;
+                if next == start {
+                    top.reached_start = true;
+                    path.push((self.ids[task], how));
+                    cycles.push(path.clone());
+                    path.pop();
+                    if cycles.len() >= MAX_CYCLES {
+                        return;
+                    }
+                } else if !self.gone[next] && blocked.insert(next) {
+                    path.push((self.ids[task], how));
+                    stack.push(frame(next));
+                }
+                continue;
+            }
+            let reached_start = top.reached_start;
+            stack.pop();
+            if reached_start {
+                unblock(task, &mut blocked, &mut unblocks);
+            } else {
+                for &(next, _) in &self.links[task] {
+                    unblocks.entry(next).or_default().insert(task);
+                }
+            }
+            if let Some(parent) = stack.last_mut() {
+                parent.reached_start |= reached_start;
                 path.pop();
-                stack[top].reached_start = true;
-                if cycles.len() >= MAX_CYCLES {
-                    return;
-                }
-            } else if next > start && blocked.insert(next) {
-                path.push((frame.task, how));
-                stack.push(Frame {
-                    task: next,
-                    next_link: 0,
-                    reached_start: false,
-                });
             }
-            continue;
-        }
-        stack.pop();
-        if frame.reached_start {
-            unblock(frame.task, &mut blocked, &mut unblocks);
-        } else {
-            for &(next, _) in links_of(frame.task) {
-                if next > start {
-                    unblocks.entry(next).or_default().insert(frame.task);
-                }
-            }
-        }
-        if let Some(parent) = stack.last_mut() {
-            parent.reached_start |= frame.reached_start;
-            path.pop();
         }
     }
 }
 
 fn unblock(
-    task: NonZeroU64,
-    blocked: &mut HashSet<NonZeroU64>,
-    unblocks: &mut HashMap<NonZeroU64, HashSet<NonZeroU64>>,
+    task: usize,
+    blocked: &mut HashSet<usize>,
+    unblocks: &mut HashMap<usize, HashSet<usize>>,
 ) {
     let mut pending = vec![task];
     while let Some(task) = pending.pop() {
@@ -358,13 +372,15 @@ impl fmt::Display for Describe<'_> {
     }
 }
 
+/// Tasks are named by their [`BexTask::handle`].
 enum RawWait {
     Running,
     Starting,
-    SingleFuture(u64),
-    AwaitAny(Vec<u64>),
-    AtomicLock,
-    SemaphorePermit,
+    /// The settlers of the awaited futures, each once; `0` for one with no settler.
+    Futures(Vec<u64>),
+    /// The holders of the keys, filled in from [`RawSnapshot::blocked_by`].
+    Keys(Vec<u64>),
+    Slot,
     SysOp(&'static str),
 }
 
@@ -374,8 +390,7 @@ type RawFrames = Vec<usize>;
 type RawFrames = Vec<u32>;
 
 struct RawTaskSnapshot {
-    task_ref: BexTaskRef,
-    task_handle: u64,
+    handle: u64,
     id: NonZeroU64,
     is_root: bool,
     settles_future_id: Option<u32>,
@@ -387,7 +402,8 @@ struct RawTaskSnapshot {
 
 struct RawSnapshot {
     tasks: Vec<RawTaskSnapshot>,
-    blocked_by: Vec<(BexTaskRef, BexTaskRef)>,
+    /// `(waiter, holder)` for every key wait.
+    blocked_by: Vec<(u64, u64)>,
 }
 
 /// Initiator worker's own stack anchor captured before taking `&mut worker.0`
@@ -422,34 +438,18 @@ unsafe fn collect_task_raw_frames(task: *const BexTask, initiator: &InitiatorCtx
         return pcs;
     }
     if t.has_switch_frame {
-        let sp = t.sp;
-        if sp == 0 {
-            return pcs;
-        }
-        // SAFETY: Suspended task has a valid `SwitchFrame` at `sp`.
-        let frame = unsafe { &*(sp as *const SwitchFrame) };
-        let top_seg = t.saved_anchor_head.cast_const();
-        let top_stop_fp = if !top_seg.is_null() {
-            unsafe { (*top_seg).stop_fp.get() }
-        } else {
-            t.boot_fp
-        };
-        unsafe {
-            bex2_abi::collect_compiled_segment_pcs(
-                frame.ret_pc,
-                frame.saved_fp,
-                top_stop_fp,
-                MAX_CAPTURE_FRAMES,
-                &mut pcs,
-            );
-        }
-        if !top_seg.is_null() {
-            let prev = unsafe { (*top_seg).prev.get().cast_const() };
-            if !prev.is_null() && pcs.len() < MAX_CAPTURE_FRAMES {
-                let rest = unsafe {
-                    bex2_abi::collect_compiled_return_pcs(prev, MAX_CAPTURE_FRAMES - pcs.len())
-                };
-                pcs.extend(rest);
+        // SAFETY: The task is suspended, and stays so under STW.
+        for segment in unsafe { suspended_segments(task) } {
+            let (pc, fp, stop_fp) = (segment.pc, segment.fp, segment.stop_fp);
+            // SAFETY: As above.
+            unsafe {
+                bex2_abi::collect_compiled_segment_pcs(
+                    pc,
+                    fp,
+                    stop_fp,
+                    MAX_CAPTURE_FRAMES,
+                    &mut pcs,
+                );
             }
         }
     } else if !t.current_worker.is_null() {
@@ -522,12 +522,31 @@ fn resolve_spawn_origin(spawn_pc: usize) -> Option<String> {
 
 unsafe fn pending_future_identity_id(task: &BexTask, task_handle: u64) -> Option<u32> {
     let fut = value_as_future(task.future)?;
-    let fut_task_handle = unsafe { (*fut).task.load(Ordering::Acquire) };
-    if fut_task_handle != task_handle || unsafe { future_status(fut) } != FUTURE_PENDING {
+    // A settled future has no task.
+    if unsafe { (*fut).task.load(Ordering::Acquire) } != task_handle {
         return None;
     }
     let id = unsafe { (*fut).identity_id.load(Ordering::Acquire) };
     (id != 0).then_some(id)
+}
+
+/// The handles of the tasks that settle the futures of `nodes`; `0` for one with
+/// no such task.
+///
+/// # Safety
+/// `nodes` belong to a parked task, and the world is stopped.
+unsafe fn settlers(nodes: &[WaiterNode]) -> impl Iterator<Item = u64> {
+    nodes.iter().map(|node| {
+        // SAFETY: The nodes of a parked task hold live futures.
+        value_as_future(node.future).map_or(0, |f| unsafe { (*f).task.load(Ordering::Acquire) })
+    })
+}
+
+/// The wait of a task for the futures of `nodes`.
+unsafe fn awaited(nodes: &[WaiterNode]) -> RawWait {
+    let mut seen = HashSet::with_capacity(nodes.len());
+    let handles = unsafe { settlers(nodes) }.filter(|&h| seen.insert(h));
+    RawWait::Futures(handles.collect())
 }
 
 unsafe fn extract_raw_wait(task: &BexTask) -> RawWait {
@@ -536,25 +555,12 @@ unsafe fn extract_raw_wait(task: &BexTask) -> RawWait {
     }
     match &task.active_wait {
         ActiveWait::None => RawWait::Running,
-        ActiveWait::SingleFuture { .. } => {
-            let target_handle = value_as_future(task.park_val0)
-                .map_or(0, |f| unsafe { (*f).task.load(Ordering::Acquire) });
-            RawWait::SingleFuture(target_handle)
-        }
-        ActiveWait::AwaitAny {
-            awaited_handles, ..
-        } => {
-            let mut seen = HashSet::with_capacity(awaited_handles.len());
-            let mut handles = Vec::with_capacity(awaited_handles.len());
-            for &handle in awaited_handles {
-                if seen.insert(handle) {
-                    handles.push(handle);
-                }
-            }
-            RawWait::AwaitAny(handles)
-        }
-        ActiveWait::Admission { ticket, .. } if ticket.is_for_keys() => RawWait::AtomicLock,
-        ActiveWait::Admission { .. } => RawWait::SemaphorePermit,
+        ActiveWait::SingleFuture { .. } => unsafe {
+            awaited(std::slice::from_ref(&task.await_node))
+        },
+        ActiveWait::AwaitAny { nodes, .. } => unsafe { awaited(nodes) },
+        ActiveWait::Admission { ticket, .. } if ticket.is_for_keys() => RawWait::Keys(Vec::new()),
+        ActiveWait::Admission { .. } => RawWait::Slot,
         ActiveWait::Sleep { .. } => RawWait::SysOp("baml.sys._sleep"),
         ActiveWait::Channel { .. } => {
             // SAFETY: the task is parked, and the world is stopped.
@@ -578,20 +584,29 @@ unsafe fn extract_raw_wait(task: &BexTask) -> RawWait {
 /// # Safety
 /// The world is stopped.
 unsafe fn waits_for_tasks_only(task: &BexTask, live: &HashSet<u64>) -> bool {
-    match &task.active_wait {
-        ActiveWait::SingleFuture { .. } => value_as_future(task.park_val0).is_some_and(|f| {
-            // SAFETY: the parked task keeps the future it awaits alive.
-            live.contains(&unsafe { (*f).task.load(Ordering::Acquire) })
-        }),
-        ActiveWait::AwaitAny {
-            awaited_handles, ..
-        } => awaited_handles.iter().all(|handle| live.contains(handle)),
-        ActiveWait::Admission { .. } => true,
-        ActiveWait::Channel { timer } => timer.is_none(),
+    let nodes = match &task.active_wait {
+        ActiveWait::SingleFuture { .. } => std::slice::from_ref(&task.await_node),
+        ActiveWait::AwaitAny { nodes, .. } => nodes,
+        ActiveWait::Admission { .. } => return true,
+        ActiveWait::Channel { timer } => return timer.is_none(),
         // The finalizer task, with nothing to clean up, and a task that waits for it.
-        ActiveWait::FinalizerQueue | ActiveWait::FinalizerEpoch { .. } => true,
-        ActiveWait::None | ActiveWait::Sleep { .. } | ActiveWait::AsyncOp { .. } => false,
-    }
+        ActiveWait::FinalizerQueue | ActiveWait::FinalizerEpoch { .. } => return true,
+        ActiveWait::None | ActiveWait::Sleep { .. } | ActiveWait::AsyncOp { .. } => return false,
+    };
+    // SAFETY: the task is parked.
+    unsafe { settlers(nodes) }.all(|handle| live.contains(&handle))
+}
+
+/// The unfinished tasks, finalizers included, with their handles.
+///
+/// # Safety
+/// Must only be used under Stop-The-World.
+unsafe fn unfinished_tasks(slab: &BexTaskSlab) -> impl Iterator<Item = (&BexTask, u64)> {
+    slab.used_slots()
+        // SAFETY: Slab slots are valid, and nothing changes them under STW.
+        .map(|task| unsafe { &*task })
+        .filter(|t| t.state(Ordering::Relaxed) != TASK_DEAD)
+        .map(|t| (t, t.handle()))
 }
 
 impl BexScheduler {
@@ -634,93 +649,77 @@ impl BexScheduler {
         if self.has_pending_work() {
             return false;
         }
-        let mut live = HashSet::new();
         // SAFETY: forwarded from the caller.
-        unsafe {
-            self.tasks.for_each_live_task(|task| {
-                live.insert((*task).handle());
-            });
-        }
-        let mut stuck = true;
-        let mut root_waits = false;
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            self.tasks.for_each_live_task(|task| {
-                let t = &*task;
-                stuck &=
-                    t.state(Ordering::Acquire) == TASK_PARKED && waits_for_tasks_only(t, &live);
-                root_waits |= t.is_root;
-            });
-        }
-        stuck && root_waits
+        let tasks = || unsafe { unfinished_tasks(&self.tasks) };
+        let live: HashSet<u64> = tasks().map(|(_, handle)| handle).collect();
+        let is_stuck = |t: &BexTask| {
+            // SAFETY: as above.
+            t.state(Ordering::Acquire) == TASK_PARKED && unsafe { waits_for_tasks_only(t, &live) }
+        };
+        tasks().any(|(t, _)| t.is_root) && tasks().all(|(t, _)| is_stuck(t))
     }
 
     unsafe fn snapshot_tasks_under_stw(&self, initiator: &InitiatorCtx) -> RawSnapshot {
-        let mut tasks = Vec::new();
         // SAFETY: Called under Stop-The-World with all mutators paused.
-        unsafe {
-            self.tasks.for_each_live_task(|task| {
-                let t = &*task;
-                if t.is_finalizer {
-                    return;
+        let tasks = unsafe { unfinished_tasks(&self.tasks) }
+            .filter(|(t, _)| !t.is_finalizer)
+            .map(|(t, handle)| {
+                let task = ptr::from_ref(t);
+                // SAFETY: As above.
+                unsafe {
+                    let id = self.current_task_id(task.cast_mut());
+                    RawTaskSnapshot {
+                        handle,
+                        id: NonZeroU64::new(id).unwrap_or(NonZeroU64::MIN),
+                        is_root: t.is_root,
+                        settles_future_id: pending_future_identity_id(t, handle),
+                        spawn_name: t.spawn_name.clone(),
+                        spawn_pc: t.spawn_pc,
+                        wait: extract_raw_wait(t),
+                        raw_frames: collect_task_raw_frames(task, initiator),
+                    }
                 }
-                let task_gen = t.generation(Ordering::Acquire);
-                let task_handle = t.handle();
-                let raw_id = self.current_task_id(task);
-                let id = NonZeroU64::new(raw_id).unwrap_or(NonZeroU64::MIN);
-                let settles_future_id = pending_future_identity_id(t, task_handle);
-                let wait = extract_raw_wait(t);
-                let raw_frames = collect_task_raw_frames(task, initiator);
-                tasks.push(RawTaskSnapshot {
-                    task_ref: BexTaskRef::new(task, task_gen),
-                    task_handle,
-                    id,
-                    is_root: t.is_root,
-                    settles_future_id,
-                    spawn_name: t.spawn_name.clone(),
-                    spawn_pc: t.spawn_pc,
-                    wait,
-                    raw_frames,
-                });
-            });
-        }
-        let blocked_by = self.admissions.blocked_by();
+            })
+            .collect();
+        // SAFETY: A slab slot is valid even if the task it was named for is gone.
+        let handle =
+            |task: BexTaskRef| pack_task_handle(unsafe { (*task.ptr).slab_index }, task.generation);
+        let blocked_by = (self.admissions.blocked_by().into_iter())
+            .map(|(waiter, holder)| (handle(waiter), handle(holder)))
+            .collect();
         RawSnapshot { tasks, blocked_by }
     }
 
-    fn capture_stw_snapshot(&self, worker: &mut OSWorker) -> RawSnapshot {
+    /// Runs `read` with every other worker stopped.
+    fn with_world_stopped<R>(worker: &mut OSWorker, mut read: impl FnMut(&InitiatorCtx) -> R) -> R {
         let safepoint = Arc::clone(&worker.runtime().safepoint);
         loop {
             let initiator = InitiatorCtx::from_worker(worker);
-            if let Some(snap) = safepoint.with_stop_the_world(&mut worker.0, |_stw| {
-                // SAFETY: All mutators are paused/pinned under STW.
-                unsafe { self.snapshot_tasks_under_stw(&initiator) }
-            }) {
-                return snap;
+            let result = safepoint.with_stop_the_world(&mut worker.0, |_stw| read(&initiator));
+            if let Some(result) = result {
+                return result;
             }
         }
+    }
+
+    fn snapshot_tasks(&self, worker: &mut OSWorker) -> RawSnapshot {
+        Self::with_world_stopped(worker, |initiator| {
+            // SAFETY: All mutators are paused/pinned under STW.
+            unsafe { self.snapshot_tasks_under_stw(initiator) }
+        })
     }
 
     /// Every unfinished task.
     #[cfg(not(stackless))]
     pub(crate) fn task_report(&self, worker: &mut OSWorker) -> TaskReport {
-        TaskReport::from_raw_snapshot(self.capture_stw_snapshot(worker))
+        TaskReport::new(self.snapshot_tasks(worker), |_| true)
     }
 
     pub fn task_report_for_future(&self, worker: &mut OSWorker, future_id: i64) -> String {
         let Some(target_id) = u32::try_from(future_id).ok().filter(|&id| id != 0) else {
             return String::new();
         };
-        let raw = self.capture_stw_snapshot(worker);
-        if !raw
-            .tasks
-            .iter()
-            .any(|t| t.settles_future_id == Some(target_id))
-        {
-            return String::new();
-        }
-        let report = TaskReport::from_raw_snapshot(raw);
-        report.holding_up(target_id).to_string()
+        TaskReport::holding_up(self.snapshot_tasks(worker), target_id).to_string()
     }
 
     pub fn task_stack_for_future(
@@ -729,32 +728,136 @@ impl BexScheduler {
         future_id: i64,
     ) -> Option<Vec<(String, i64, String)>> {
         let target_id = u32::try_from(future_id).ok().filter(|&id| id != 0)?;
-        let safepoint = Arc::clone(&worker.runtime().safepoint);
-        let raw_frames = loop {
-            let initiator = InitiatorCtx::from_worker(worker);
-            if let Some(found) = safepoint.with_stop_the_world(&mut worker.0, |_stw| {
-                let mut found: Option<RawFrames> = None;
-                // SAFETY: All mutators are paused/pinned under STW.
-                unsafe {
-                    self.tasks.for_each_live_task(|task| {
-                        if found.is_some() {
-                            return;
-                        }
-                        let t = &*task;
-                        if t.is_finalizer {
-                            return;
-                        }
-                        let task_handle = t.handle();
-                        if pending_future_identity_id(t, task_handle) == Some(target_id) {
-                            found = Some(collect_task_raw_frames(task, &initiator));
-                        }
-                    });
-                }
-                found
-            }) {
-                break found;
-            }
+        // SAFETY: All mutators are paused/pinned under STW.
+        let raw = Self::with_world_stopped(worker, |initiator| unsafe {
+            let (task, _) = unfinished_tasks(&self.tasks)
+                .find(|&(t, handle)| pending_future_identity_id(t, handle) == Some(target_id))?;
+            Some(collect_task_raw_frames(task, initiator))
+        })?;
+        Some(resolve_raw_frames(&raw))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: usize) -> NonZeroU64 {
+        NonZeroU64::new(n as u64).unwrap()
+    }
+
+    fn task(n: usize, waiting: Waiting) -> StuckTask {
+        StuckTask {
+            id: id(n),
+            origin: None,
+            waiting,
+            frames: Vec::new(),
+        }
+    }
+
+    /// Tasks `1..=len`, each awaiting the next, and the last one awaiting `last`.
+    fn chain(len: usize, last: Option<usize>) -> Vec<StuckTask> {
+        (1..=len)
+            .map(|n| {
+                let next = if n < len { Some(n + 1) } else { last };
+                task(n, Waiting::Task(next.map(id)))
+            })
+            .collect()
+    }
+
+    fn cycle_ids(tasks: &[StuckTask]) -> Vec<Vec<u64>> {
+        WaitGraph::new(tasks)
+            .cycles()
+            .iter()
+            .map(|cycle| cycle.iter().map(|(id, _)| id.get()).collect())
+            .collect()
+    }
+
+    /// The search for cycles starts only from tasks that can be on one, so its
+    /// cost does not grow with the square of the length of a chain.
+    #[test]
+    fn chains_are_not_searched_for_cycles() {
+        const LEN: usize = 16_000;
+        let left = |graph: &WaitGraph| graph.gone.iter().filter(|&&gone| !gone).count();
+
+        assert_eq!(left(&WaitGraph::new(&chain(LEN, None))), 0);
+
+        // A chain that ends in a deadlock of its last ten tasks.
+        let mut graph = WaitGraph::new(&chain(LEN, Some(LEN - 9)));
+        assert_eq!(left(&graph), 10);
+        // Once searched from its first task, a cycle is not searched again.
+        graph.remove(vec![LEN - 10]);
+        assert_eq!(left(&graph), 0);
+    }
+
+    #[test]
+    fn each_cycle_is_named_once_from_its_lowest_task() {
+        assert_eq!(cycle_ids(&chain(3, None)), Vec::<Vec<u64>>::new());
+        assert_eq!(cycle_ids(&chain(4, Some(2))), [[2, 3, 4]]);
+        assert_eq!(cycle_ids(&chain(1, Some(1))), [[1]]);
+        // 1 and 3 each wait for keys that both others hold; 4 only waits on them.
+        let keys = |holders: &[usize]| Waiting::Keys(holders.iter().map(|&n| id(n)).collect());
+        let tasks = [
+            task(1, keys(&[2, 3])),
+            task(2, Waiting::Task(Some(id(1)))),
+            task(3, keys(&[1, 2])),
+            task(4, keys(&[1, 3])),
+        ];
+        assert_eq!(cycle_ids(&tasks), [vec![1, 2], vec![1, 3], vec![1, 3, 2]]);
+        // Any of several tasks can end these waits.
+        let tasks = [
+            task(1, Waiting::AnyTask(vec![id(2), id(3)])),
+            task(2, Waiting::Task(Some(id(1)))),
+            task(3, Waiting::Task(Some(id(1)))),
+        ];
+        assert_eq!(cycle_ids(&tasks), Vec::<Vec<u64>>::new());
+    }
+
+    /// Task `n` has handle `n * 10` and settles future `n * 100`.
+    fn snapshot(waits: Vec<RawWait>, blocked_by: Vec<(u64, u64)>) -> RawSnapshot {
+        let tasks = (1..)
+            .zip(waits)
+            .map(|(n, wait)| RawTaskSnapshot {
+                handle: n * 10,
+                id: NonZeroU64::new(n).unwrap(),
+                is_root: n == 1,
+                settles_future_id: u32::try_from(n * 100).ok(),
+                spawn_name: Some(Arc::from("job")),
+                spawn_pc: 0,
+                wait,
+                raw_frames: Vec::new(),
+            })
+            .collect();
+        RawSnapshot { tasks, blocked_by }
+    }
+
+    #[test]
+    fn report_holds_only_what_the_future_waits_for() {
+        let raw = || {
+            snapshot(
+                vec![
+                    RawWait::Futures(vec![20]),
+                    RawWait::Keys(Vec::new()),
+                    RawWait::Futures(vec![20, 40, 0]),
+                    RawWait::Running,
+                    RawWait::Futures(vec![0]),
+                ],
+                vec![(20, 30), (20, 10), (20, 999)],
+            )
         };
-        raw_frames.map(|raw| resolve_raw_frames(&raw))
+        assert_eq!(TaskReport::holding_up(raw(), 7).to_string(), "");
+        assert_eq!(
+            TaskReport::holding_up(raw(), 500).to_string(),
+            "1 task still running:\ntask 5 (spawned in job), awaiting a future\n"
+        );
+        assert_eq!(
+            TaskReport::holding_up(raw(), 200).to_string(),
+            "4 tasks still running:\n\
+             task 1 (called from the host), awaiting task 2\n\
+             task 2 (spawned in job), waiting for a key held by task 1, task 3\n\
+             task 3 (spawned in job), awaiting the first of task 2, task 4\n\
+             task 4 (spawned in job), running\n\
+             deadlock: task 1 awaits task 2, which waits for a key held by task 1\n"
+        );
     }
 }
