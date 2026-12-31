@@ -658,7 +658,6 @@ pub enum ActiveWait {
     /// [`BexTask::await_winner`]. The nodes must not move while they are linked.
     AwaitAny {
         nodes: Vec<WaiterNode>,
-        shielded: bool,
     },
     Sleep {
         deadline_ns: u64,
@@ -1398,7 +1397,7 @@ unsafe fn visit_single_task_roots(
             visitor.visit_value(value, false);
         }
         bex2_abi::visit_active_async_op_roots(t.active_async_op, visitor);
-        if let ActiveWait::AwaitAny { nodes, .. } = &mut t.active_wait {
+        if let ActiveWait::AwaitAny { nodes } = &mut t.active_wait {
             for node in nodes {
                 visitor.visit_value(&raw mut node.future, false);
             }
