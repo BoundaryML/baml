@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 impl ::baml_native_rt::RustClassBacking for crate::csv::Record {
     type Marker = crate::bindings::csv::Record::Instance;
 }
@@ -32,7 +32,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_csv_8__ureader(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let val_1 = __glue::root_opt(&mut gc, __glue::arg(argv, 1usize));
@@ -53,7 +53,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_csv_8__uwriter(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let val_1 = __glue::root_opt(&mut gc, __glue::arg(argv, 1usize));
@@ -74,7 +74,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_csv_8__ubuffer(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root_opt(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::csv::Rust>::_buffer(&mut gc, val_0);
@@ -91,7 +91,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_csv_19__uvalidate_ucolumns(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let ty_val_0 = __glue::root_type(&gc, __glue::arg(argv, 1usize));
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
@@ -111,7 +111,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_csv_13__utry_udecode(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let ty_val_0 = __glue::root_type(&gc, __glue::arg(argv, 2usize));
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
@@ -132,7 +132,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_csv_16__udecode_urecord(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let ty_val_0 = __glue::root_type(&gc, __glue::arg(argv, 1usize));
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
@@ -152,7 +152,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_csv_16__ucell_uby_uname(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let ty_val_0 = __glue::root_type(&gc, __glue::arg(argv, 2usize));
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
@@ -173,7 +173,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_csv_17__ucell_uby_uindex(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let ty_val_0 = __glue::root_type(&gc, __glue::arg(argv, 2usize));
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
@@ -194,7 +194,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_csv_13__uencode_urow(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let ty_val_0 = __glue::root_type(&gc, __glue::arg(argv, 2usize));
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
@@ -215,7 +215,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_csv_14__uencode_urows(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let ty_val_0 = __glue::root_type(&gc, __glue::arg(argv, 2usize));
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
@@ -236,7 +236,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_csv_14__uto_umarkdown(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let ty_val_0 = __glue::root_type(&gc, __glue::arg(argv, 2usize));
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
@@ -257,7 +257,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Reader_7_skipped(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res =
@@ -275,7 +275,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Reader_14_skipped_ucount(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::csv::Reader::Rust>::skipped_count(
@@ -294,7 +294,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Reader_8_position(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res =
@@ -312,7 +312,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Reader_6__upoll(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::csv::Reader::Rust>::_poll(&mut gc, val_0);
@@ -329,7 +329,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Reader_15__upoll_uheaders(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::csv::Reader::Rust>::_poll_headers(
@@ -348,7 +348,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Reader_6__ufeed(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let val_1 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
@@ -368,7 +368,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Reader_11__ufeed_ueof(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res =
@@ -386,7 +386,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Reader_14__umark_uclosed(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::csv::Reader::Rust>::_mark_closed(
@@ -405,7 +405,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Reader_17__umark_uexhausted(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::csv::Reader::Rust>::_mark_exhausted(
@@ -424,7 +424,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Record_6_fields(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::csv::Record> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -444,7 +444,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Record_6_length(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::csv::Record> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -464,7 +464,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Record_8_position(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::csv::Record> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -484,7 +484,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Record_7_to_umap(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let this_arc: ::std::sync::Arc<crate::csv::Record> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -504,7 +504,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Writer_16_records_uwritten(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::csv::Writer::Rust>::records_written(
@@ -523,7 +523,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Writer_4_text(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::csv::Writer::Rust>::text(&mut gc, val_0);
@@ -540,7 +540,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Writer_16__uencode_urecord(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let val_1 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
@@ -560,7 +560,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Writer_16__uencode_uheader(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let val_1 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
@@ -580,7 +580,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Writer_16__ubytes_uwritten(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::csv::Writer::Rust>::_bytes_written(
@@ -599,7 +599,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_csv_6_Writer_14__umark_uclosed(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::csv::Writer::Rust>::_mark_closed(

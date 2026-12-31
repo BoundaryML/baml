@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 impl ::baml_native_rt::RustClassBacking for crate::net::TcpStream {
     type Marker = crate::bindings::net::TcpStream::Instance;
 }
@@ -31,7 +31,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_11_TcpListener_4_bind(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -58,7 +58,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_11_TcpListener_6_accept(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::net::TcpListener> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result_with(
@@ -93,7 +93,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_11_TcpListener_11_local_uaddr(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::net::TcpListener> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -112,7 +112,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_11_TcpListener_5_close(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::net::TcpListener> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -131,7 +131,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_9_TcpStream_9__uconnect(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -161,7 +161,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_9_TcpStream_6__uread(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::net::TcpStream> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let val_0 = unsafe {
@@ -183,7 +183,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_9_TcpStream_13__uwrite_usome(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::net::TcpStream> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let val_0 = unsafe {
@@ -205,7 +205,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_9_TcpStream_5_close(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::net::TcpStream> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -222,7 +222,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_9_UdpSocket_4_bind(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -247,7 +247,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_9_UdpSocket_11_local_uaddr(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::net::UdpSocket> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {
@@ -266,7 +266,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_9_UdpSocket_10__usend_uto(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::net::UdpSocket> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let val_0 = unsafe {
@@ -294,7 +294,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_9_UdpSocket_12__urecv_ufrom(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::net::UdpSocket> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let val_0 = unsafe {
@@ -316,7 +316,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_9_UdpSocket_5_close(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::net::UdpSocket> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             __glue::spawn_owned_async_result(ctx, async move {

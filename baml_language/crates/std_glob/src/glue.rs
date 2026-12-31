@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 impl ::baml_native_rt::RustClassBacking for crate::glob::Glob {
     type Marker = crate::bindings::glob::Glob::Instance;
 }
@@ -25,7 +25,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_4_glob_3_new(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -56,7 +56,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_glob_4_Glob_4_scan(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_gc_async(ctx, |cx| {
                 let this_arc: ::std::sync::Arc<crate::glob::Glob> =
                     __glue::share_rust_class(__glue::arg(argv, 0usize));
@@ -79,7 +79,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_glob_4_Glob_7_matches(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let this_arc: ::std::sync::Arc<crate::glob::Glob> =
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let val_0 = unsafe {

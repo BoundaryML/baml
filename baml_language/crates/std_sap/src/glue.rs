@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_3_sap_0_16__ujsonish_uparse(
     ctx: *mut BamlCtx,
@@ -23,7 +23,7 @@ pub extern "C" fn __baml_rust_F_3_sap_0_16__ujsonish_uparse(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let val_1 = __glue::take_owned(ctx, __glue::arg(argv, 1usize));
@@ -43,7 +43,7 @@ pub extern "C" fn __baml_rust_F_3_sap_0_17__uremove_uaccents(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let val_0: ::baml_native_rt::SmallStr =
                 __glue::snapshot_small_str(__glue::arg(argv, 0usize));
             let res = {

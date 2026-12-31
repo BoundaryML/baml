@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_4_argv(
     ctx: *mut BamlCtx,
@@ -23,7 +23,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_4_argv(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let res = <crate::Natives as crate::bindings::sys::Rust>::argv(&mut gc);
             __glue::finish_gc_sync(ctx, out, res);
@@ -39,7 +39,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_3_pid(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let res = <crate::Natives as crate::bindings::sys::Rust>::pid(&mut gc);
             __glue::finish_gc_sync(ctx, out, res);
@@ -54,7 +54,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_12_current_udir(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_owned_async_result(ctx, async move {
                 <crate::Natives as crate::bindings::sys::Rust>::current_dir().await
             })
@@ -68,7 +68,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_12_current_uexe(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_owned_async_result(ctx, async move {
                 <crate::Natives as crate::bindings::sys::Rust>::current_exe().await
             })
@@ -82,7 +82,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_9_home_udir(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_owned_async_result(ctx, async move {
                 <crate::Natives as crate::bindings::sys::Rust>::home_dir().await
             })
@@ -96,7 +96,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_8_platform(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_owned_async(ctx, async move {
                 <crate::Natives as crate::bindings::sys::Rust>::platform().await
             })
@@ -110,7 +110,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_12_host_utarget(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_owned_async_result(ctx, async move {
                 <crate::Natives as crate::bindings::sys::Rust>::host_target().await
             })
@@ -124,7 +124,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_sys_10_host_uinfo(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_owned_async_result(ctx, async move {
                 <crate::Natives as crate::bindings::sys::Rust>::host_info().await
             })

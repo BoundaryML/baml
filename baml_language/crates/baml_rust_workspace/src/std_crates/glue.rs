@@ -19,7 +19,7 @@ pub(super) fn emit(std_crate: &StdCrate) -> TokenStream {
         .iter()
         .flat_map(|(owner, functions)| functions.iter().map(move |f| extern_fn(owner, f)));
     quote! {
-        use ::baml_native_rt::{BamlCtx, __glue};
+        use ::baml_native_rt::{BamlCtx, __glue, api::glue};
         use ::baml_native_rt::__glue::RawVal;
 
         #(
@@ -89,7 +89,7 @@ fn extern_fn(owner: &TraitOwner, function: &RustFn) -> TokenStream {
             ) -> *mut ::core::ffi::c_void {
                 __glue::verify_abi_link();
                 unsafe {
-                    __glue::catch_async_start(ctx, || {
+                    glue::catch_async_start(ctx, || {
                         #body
                     })
                 }
@@ -105,7 +105,7 @@ fn extern_fn(owner: &TraitOwner, function: &RustFn) -> TokenStream {
             ) {
                 __glue::verify_abi_link();
                 unsafe {
-                    __glue::catch_sync(ctx, out, || {
+                    glue::catch_sync(ctx, out, || {
                         #body
                     });
                 }

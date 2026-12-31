@@ -14,7 +14,7 @@
     clippy::empty_structs_with_brackets,
     clippy::redundant_clone
 )]
-use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
+use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx, api::glue};
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_4_time_16_system_utimezone(
     ctx: *mut BamlCtx,
@@ -22,7 +22,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_4_time_16_system_utimezone(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_owned_async_result(ctx, async move {
                 <crate::Natives as crate::bindings::time::Rust>::system_timezone().await
             })
@@ -36,7 +36,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_4_time_16__utz_uoffset_uat(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -56,7 +56,7 @@ pub extern "C" fn __baml_rust_F_4_baml_1_4_time_17__utz_uto_uinstant(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             let val_0 = unsafe {
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
             };
@@ -80,7 +80,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_time_7_Instant_3_now(
 ) -> *mut ::core::ffi::c_void {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_async_start(ctx, || {
+        glue::catch_async_start(ctx, || {
             __glue::spawn_owned_async(ctx, async move {
                 <crate::Natives as crate::bindings::time::Instant::Rust>::now().await
             })
@@ -95,7 +95,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_time_7_Instant_5_parse(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res =
@@ -113,7 +113,7 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_time_13_ZonedDateTime_5_parse(
 ) {
     __glue::verify_abi_link();
     unsafe {
-        __glue::catch_sync(ctx, out, || {
+        glue::catch_sync(ctx, out, || {
             let mut gc = __glue::enter_gc(ctx);
             let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
             let res = <crate::Natives as crate::bindings::time::ZonedDateTime::Rust>::parse(
