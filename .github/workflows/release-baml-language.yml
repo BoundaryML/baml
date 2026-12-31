@@ -295,9 +295,18 @@ jobs:
           echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
           jq . <<<"$toolchain"
 
+  build-baml-lld:
+    name: Build baml-lld
+    needs: [plan]
+    uses: ./.github/workflows/build2-baml-lld.reusable.yaml
+    permissions:
+      contents: read
+    with:
+      source_sha: ${{ needs.plan.outputs.source_sha }}
+
   build-toolchain:
     name: Build BAML toolchain
-    needs: [plan, build-vsix, build-matrix]
+    needs: [plan, build-vsix, build-matrix, build-baml-lld]
     uses: ./.github/workflows/build2-toolchain.reusable.yaml
     permissions:
       contents: read
@@ -1254,6 +1263,7 @@ jobs:
     needs:
       - plan
       - build-matrix
+      - build-baml-lld
       - build-toolchain
       - build-vsix
       - all-builds

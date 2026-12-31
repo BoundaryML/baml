@@ -59,6 +59,16 @@ class PlaceImports(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "in_b"):
             linux_gnu.place_imports(archives, {}, X86)
 
+    def test_the_optional_boundary_archive_reads_tables_the_program_defines(self):
+        boundary = imports(strong=["baml_boundary_manifest", "baml_program_init", "pipe"])
+        libc = linux_gnu.place_imports({RUNTIME: imports(), "libbex2_boundary.a": boundary}, {}, X86)["libc.so.6"]
+        self.assertEqual(libc["pipe"], (2, 2, 5))
+        self.assertNotIn("baml_program_init", libc)
+
+    def test_archives_built_against_a_recent_glibc_are_refused(self):
+        with self.assertRaisesRegex(SystemExit, "__isoc23_strtol.*GLIBC_2.38, newer than the supported GLIBC_2.17"):
+            place(X86, strong=["__isoc23_strtol"])
+
     def test_environ_brings_its_aliases(self):
         libc = place(X86, strong=["environ"])["libc.so.6"]
         self.assertLessEqual({"environ", "__environ", "_environ"}, set(libc))
