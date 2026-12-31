@@ -481,25 +481,14 @@ class String {
         self.slice(0, self.length())
     }
 
-    /// (internal) `replace` restricted to a literal search and a literal replacement.
-    /// Called from `baml.regex._replace`, which owns the dispatch.
     rust "std_core" function _replace_literal(self, search: string, replacement: string) -> string
         throws never
 
-    /// (internal) `replace_all` restricted to a literal search and a literal replacement.
-    /// Called from `baml.regex._replace`, which owns the dispatch.
     rust "std_core" function _replace_all_literal(
         self,
         search: string,
         replacement: string,
     ) -> string throws never
-
-    // ─── Unicode-aware character-class predicates ─────────────────────────────
-    //
-    // Every `is_*` predicate below tests that **all** characters in the string
-    // satisfy the predicate. The empty string returns `true` (the universal
-    // quantifier over an empty set is vacuously true). For single-character
-    // strings these behave like character-class checks.
 
     /// Returns true if every character is numeric per Unicode: general categories
     /// `Nd`, `Nl`, and `No` — decimal digits, letter-numbers, and other-numbers.
@@ -611,11 +600,6 @@ class String {
     /// "a\n".is_graphic()      // false (newline is control)
     /// ```
     rust "std_core" function is_graphic(self) -> bool throws never
-
-    // ─── ASCII-only predicates ────────────────────────────────────────────────
-    //
-    // Each `is_ascii_*` returns false on any non-ASCII character (≥ U+0080).
-    // Empty string returns true.
 
     /// Returns true if every character is ASCII: a code point in `[0x00, 0x7F]`.
     ///

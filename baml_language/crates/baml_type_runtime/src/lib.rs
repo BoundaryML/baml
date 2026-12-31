@@ -9,7 +9,6 @@ pub use baml_type::{
     unify::{bind_type_vars, normalize_union_members, substitute_ty},
 };
 
-/// Check if a type contains any `Ty::TypeVar` anywhere in its structure.
 pub fn contains_typevar<N: Head>(ty: &Ty<N>) -> bool {
     contains_ty_where(ty, &|t| matches!(t, Ty::TypeVar(_)))
 }

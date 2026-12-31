@@ -1,5 +1,3 @@
-//! Round-trip, parity, and regression tests for `BcuModule` lowering & resolution.
-
 use std::{
     ops::ControlFlow,
     path::{Component, Path, PathBuf},
@@ -110,7 +108,6 @@ impl BridgeTestDb {
             })
             .collect();
 
-        // Topological sort (Kahn), preserving manifest order.
         let mut ordered = Vec::with_capacity(pending.len());
         let mut placed: Vec<&'static str> = Vec::new();
         while !pending.is_empty() {
@@ -277,14 +274,11 @@ fn check_fn_spans(func: &bcu_mir::MirFunction, check: &dyn Fn(Option<BcuSpan>, &
     }
 }
 
-/// Run all parity & round-trip assertions on a single lowered `BcuModule`.
 fn verify_bcu_module(db: &BridgeTestDb, root: SourceRoot, pkg_label: &str, module: &BcuModule) {
-    // 1. Structural validation (package mode: no DepSlot::SELF imports).
     module
         .validate(false)
         .unwrap_or_else(|e| panic!("[{pkg_label}] BcuModule::validate(false) failed: {e}"));
 
-    // 2. Lossless Borsh + artifact envelope round-trip.
     let encoded = module
         .encode_artifact()
         .unwrap_or_else(|e| panic!("[{pkg_label}] encode_artifact failed: {e}"));
@@ -473,8 +467,6 @@ fn verify_bcu_module(db: &BridgeTestDb, root: SourceRoot, pkg_label: &str, modul
     }
 }
 
-/// A class added to `baml.panics` or `baml.errors` must be given a decision in
-/// [`PANIC_AND_ERROR_CLASSES`], and one renamed or removed must leave it.
 #[test]
 fn every_stdlib_panic_and_error_class_is_in_the_table() {
     let (db, stdlib_roots) = BridgeTestDb::new_with_stdlib();
@@ -539,7 +531,6 @@ fn round_trip_all_stdlib_packages_o0() {
 fn round_trip_rich_multi_file_multi_package_fixture_o0_and_o1() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
 
-    // Package C (transitive dependency): defines a shared type and helper.
     let pkg_c = db.add_package(SourceRootKind::Dependency, Some("core"), vec![]);
     db.add_file(
         pkg_c,
@@ -556,8 +547,6 @@ function make_tag(s: string) -> Tag {
 "#,
     );
 
-    // Package B (direct dependency of app, depends on core): defines an
-    // interface, a class, and a global.
     let pkg_b = db.add_package(
         SourceRootKind::Dependency,
         Some("lib"),
@@ -586,10 +575,6 @@ function wrap_tag(s: string) -> Tagged {
 "#,
     );
 
-    // Package A (workspace app, multi-file, depends on lib): exercises all
-    // BAML features: attrs, drop, generics, enums, interfaces + defaults
-    // + out-of-body implements, recursive alias, lambdas/closures, globals
-    // + `$init`, `test` blocks, stdlib calls, and transitive types.
     let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("lib", pkg_b)]);
     db.add_file(
         app,
@@ -685,7 +670,6 @@ test "smoke_test" {
 "#,
     );
 
-    // Ensure every function in the fixture type-checks cleanly before lowering.
     for (label, root) in [("core", pkg_c), ("lib", pkg_b), ("app", app)] {
         assert_no_type_errors(&db, &format!("[{label}] "), root.files(&db));
     }
@@ -699,7 +683,6 @@ test "smoke_test" {
             verify_bcu_module(&db, root, &format!("{label}@{opt:?}"), module);
 
             if label == "app" {
-                // Spot-check rich metadata carried into `BcuModule`.
                 assert!(!module.files.is_empty());
                 assert!(module.init_func.is_some(), "app has globals -> needs $init");
                 assert!(
@@ -733,7 +716,6 @@ test "smoke_test" {
                 assert_eq!(class.fields[0].json_rename.as_deref(), Some("resourceId"));
                 assert!(class.fields[1].redact, "secret has @trace.redact");
 
-                // Verify Status enum metadata.
                 let status = module
                     .type_defs
                     .locals()
@@ -747,7 +729,6 @@ test "smoke_test" {
                 assert_eq!(enm.variants[0].alias.as_deref(), Some("active"));
                 assert!(enm.variants[1].skip);
 
-                // Verify JsonNode recursive type alias survived.
                 let json_node = module
                     .type_defs
                     .locals()
@@ -759,7 +740,6 @@ test "smoke_test" {
                     LocalTypeDecl::RecursiveTypeAlias { .. }
                 ));
 
-                // Verify Printable interface has default method `fmt_loud`.
                 let printable = module
                     .type_defs
                     .locals()
@@ -777,7 +757,6 @@ test "smoke_test" {
                     .expect("fmt_loud method");
                 assert!(fmt_loud.default.is_some());
 
-                // Verify transitive dependency (`core` via `lib`) is recorded.
                 assert!(
                     !transitive(&module.dependencies).is_empty(),
                     "expected transitive locator to core via lib at {opt:?}: {:?}",
@@ -915,8 +894,6 @@ function small_add(x: int, y: int) -> int {
 "#,
     );
 
-    // Generate 36 diverse functions across 3 files so we comfortably exceed
-    // `PARALLEL_LOWER_THRESHOLD` and exercise every remappable ID kind.
     for file_idx in 0..3 {
         let mut src = String::new();
         for local_idx in 0..12 {
@@ -993,7 +970,6 @@ function fn_{n}(a: int, b: int) -> int {{
         db.add_file(app, &format!("shard_{file_idx}.baml"), &src);
     }
 
-    // Confirm no type errors before lowering.
     assert_no_type_errors(&db, "", app.files(&db));
 
     // Verify O0 & O1 lowering: serial == parallel (byte-identical payload digest).
@@ -1013,7 +989,6 @@ function fn_{n}(a: int, b: int) -> int {{
         );
         let serial_digest = serial_local.payload_digest();
 
-        // Run parallel multiple times to catch any thread-scheduling nondeterminism.
         for run in 0..3 {
             let parallel_local = build_package_local_with_mode(&db, app, opt, true)
                 .unwrap_or_else(|e| panic!("parallel local lowering run {run} at {opt:?}: {e}"));
@@ -1028,7 +1003,6 @@ function fn_{n}(a: int, b: int) -> int {{
             );
         }
 
-        // End-to-end Salsa query (`lower_package`) must match serial byte-for-byte.
         let salsa = lower_package(&db, app, opt)
             .as_ref()
             .unwrap_or_else(|e| panic!("salsa lowering at {opt:?} failed: {e}"));
@@ -1171,9 +1145,6 @@ function local_helper(x: int) -> int {
     );
     assert!(code_mentions(&o1_after_helper_edit, 777));
 
-    // 3. `self_name` change on transitive dep `core` (read by `Viewpoint::display_package`
-    //    when rendering the inferred `core.CoreItem` parameter of `target`'s lambda):
-    //    `lower_package` must invalidate and update `display_param_types`.
     core.set_self_name(&mut db)
         .to(Some(Name::new("core_renamed")));
     let o0_after_rename = lower_package(&db, app, OptLevel::Zero)
@@ -1240,8 +1211,6 @@ rust "std_fs" class File {
     assert_eq!(method_crate("_stat").as_deref(), Some("std_fs_extra"));
 }
 
-/// Every function of `files` type-checks; failures name the function after
-/// `label`.
 fn assert_no_type_errors(db: &BridgeTestDb, label: &str, files: &[SourceFile]) {
     let funcs = files.iter().flat_map(|&file| file_functions(db, file));
     for &func in funcs {
@@ -1265,8 +1234,6 @@ fn assert_no_type_errors(db: &BridgeTestDb, label: &str, files: &[SourceFile]) {
     }
 }
 
-/// The package `/{name}` holding `/{name}/main.baml` with `src` type-checks
-/// and lowers at O0.
 fn assert_lowers_cleanly(name: &str, src: &str) {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
     let pkg = db.add_package(SourceRootKind::Workspace, Some(name), vec![]);
@@ -1438,8 +1405,6 @@ fn two_packages_with_one_interface_are_told_apart_by_their_routes() {
     );
     assert_no_type_errors(&db, "", &[app_file]);
 
-    // `left` and `right` have one interface digest. The route `mid.left`
-    // names `Token`'s package, so the twin does not make it ambiguous.
     let module = lower_package(&db, app, OptLevel::One)
         .as_ref()
         .expect("the route tells `Token`'s package from its twin");
@@ -1513,9 +1478,6 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         (db, d, d_file, b, b_file, c_file, app)
     };
 
-    // 1. Swapping diamond discovery order produces byte-identical app .bmeta digest
-    //    and a single entry for `d` in both `.bmeta` and `.bcu`, holding both
-    //    routes it reached `app` through.
     let (mut db, d, d_file, _, b_file, c_file, app) = build_diamond(true, true);
     let (db_rev, _, _, _, _, _, app_rev) = build_diamond(true, false);
     let d_digest_v1 = interface_digest(&db, d);
@@ -1534,7 +1496,6 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
             .filter_map(|slot| deps.get(slot)?.digest())
             .collect()
     };
-    // The edges that reach the one entry `app` does not reach itself.
     let routes_to_d = |deps: &Dependencies| -> Vec<String> {
         let d = transitive(deps);
         deps.slots()
@@ -1600,7 +1561,6 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         Ok(_) => panic!("expected `app`'s unit not to bind once `b` dropped its edge"),
     }
 
-    // 3. Mutating leaf `d` deterministically propagates into `app`'s transitive digest.
     d_file
         .set_text(&mut db)
         .to("class Token { value: int, tag: string }\n".to_owned());
@@ -1623,7 +1583,6 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
     );
 }
 
-/// The slots of the packages a table's owner reaches only through others.
 fn transitive(table: &Dependencies) -> Vec<DepSlot> {
     table
         .slots()
@@ -1634,8 +1593,6 @@ fn transitive(table: &Dependencies) -> Vec<DepSlot> {
         .collect()
 }
 
-/// `app → a → c → e`, all user dependencies, with the given sources. `e`
-/// declares `class V { n: int }`.
 fn transit_chain(c_src: &str, a_src: &str, app_src: &str) -> (BridgeTestDb, SourceRoot) {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
     let kind = SourceRootKind::Dependency;
@@ -1651,7 +1608,6 @@ fn transit_chain(c_src: &str, a_src: &str, app_src: &str) -> (BridgeTestDb, Sour
     (db, app)
 }
 
-/// Every package entry of `table` is the target of a recorded edge.
 fn assert_every_entry_reached(label: &str, table: &Dependencies) {
     let unreached: Vec<DepSlot> = table
         .slots()
@@ -1668,8 +1624,6 @@ fn assert_every_entry_reached(label: &str, table: &Dependencies) {
     );
 }
 
-/// `app` names `e.V` and `c.T`: the temporary that holds `a.f()` is typed
-/// `c.T`, so `c` is in `app`'s table and its edge `e` reaches `e`.
 #[test]
 fn transit_field_of_a_dependency_type_reaches_its_package() {
     let (db, app) = transit_chain(
@@ -1684,10 +1638,6 @@ fn transit_field_of_a_dependency_type_reaches_its_package() {
     }
 }
 
-/// `a.f` returns `c.A`, an alias of `e.V`; `a`'s interface names `c.A` and
-/// so holds `c` but not `c`'s edge `e`. `app`'s unit names `e.V`, the alias
-/// expanded, and never `c`: the edge to `e` is found in `c`'s own table,
-/// which is read because `a`'s edge leads to `c`.
 #[test]
 fn transit_alias_through_a_dependency_reaches_its_package() {
     let (db, app) = transit_chain(
@@ -1702,10 +1652,6 @@ fn transit_alias_through_a_dependency_reaches_its_package() {
     BcuResolver::new(&db, app, unit).expect("app's unit binds");
 }
 
-/// The inferred type of `app`'s global `g` is `e.V`, which `app`'s
-/// interface exports. `a`'s interface names `c.T` and so holds `c` but not
-/// `c`'s edge `e`, and nothing in `app`'s interface names `c`: the edge to
-/// `e` is found in `c`'s own table.
 #[test]
 fn transit_inferred_global_type_reaches_its_package() {
     use baml_compiler2_hir_ty::package_interface::{export_interface, import_interface};

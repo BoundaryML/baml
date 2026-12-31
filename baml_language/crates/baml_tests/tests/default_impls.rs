@@ -1,7 +1,3 @@
-//! Comprehensive compile-time, coherence, `.bmeta` round-trip, multi-package
-//! 14-row resolution table, parser/formatter, and MIR devirtualization tests
-//! for BEP-104 (`default implements<T> I for T`).
-
 use std::path::Path;
 
 use baml_base::{Name, SourceRoot, SourceRootKind};
@@ -48,8 +44,6 @@ fn assert_has_code(errs: &[Diagnostic], id: DiagnosticId) {
     );
 }
 
-// ── 1. Parser & formatter ────────────────────────────────────────────────────
-
 #[test]
 fn parser_and_formatter_handle_default_implements_and_contextual_default() {
     let src = r#"interface Check {
@@ -69,12 +63,10 @@ default implements<T> Check for T {
         formatted.contains("default implements<T> Check for T"),
         "formatted output should preserve `default implements<T> Check for T`:\n{formatted}"
     );
-    // Idempotence.
     let formatted2 = baml_fmt::format(&formatted, &baml_fmt::FormatOptions::default())
         .expect("second format succeeds");
     assert_eq!(formatted, formatted2);
 
-    // `default implement<T>` alias also parses cleanly and formats to `default implements<T>`.
     let alias_src = "interface I { function m(self) -> int throws never; }\ndefault implement<T> I for T { function m(self) -> int throws never { 1 } }\n";
     let formatted_alias = baml_fmt::format(alias_src, &baml_fmt::FormatOptions::default())
         .expect("format alias succeeds");
@@ -83,12 +75,9 @@ default implements<T> Check for T {
         "formatted alias:\n{formatted_alias}"
     );
 
-    // Type-check both cleanly.
     assert!(single_pkg_errors(src).is_empty());
     assert!(single_pkg_errors(alias_src).is_empty());
 }
-
-// ── 2. Coherence & validity rules ────────────────────────────────────────────
 
 #[test]
 fn coherence_orphan_default_implements_rejected() {
@@ -134,7 +123,6 @@ default implements<T> Check for T {
 
 #[test]
 fn coherence_bounded_and_non_universal_targets_rejected() {
-    // Bounded `<T extends Foo>`
     let errs = single_pkg_errors(
         r#"
 interface Foo {}
@@ -146,7 +134,6 @@ default implements<T extends Foo> Check for T {
     );
     assert_has_code(&errs, DiagnosticId::InvalidDefaultImpl);
 
-    // Concrete target `for int`
     let errs = single_pkg_errors(
         r#"
 interface Check { function check(self) -> int throws never; }
@@ -157,7 +144,6 @@ default implements Check for int {
     );
     assert_has_code(&errs, DiagnosticId::InvalidDefaultImpl);
 
-    // Constructor target `for T[]`
     let errs = single_pkg_errors(
         r#"
 interface Check { function check(self) -> int throws never; }
@@ -168,7 +154,6 @@ default implements<T> Check for T[] {
     );
     assert_has_code(&errs, DiagnosticId::InvalidDefaultImpl);
 
-    // Generic interface `Generic<T>`
     let errs = single_pkg_errors(
         r#"
 interface Generic<U> { function get(self) -> int throws never; }
@@ -182,7 +167,6 @@ default implements<T> Generic<T> for T {
 
 #[test]
 fn coherence_incomplete_method_and_super_interface_rules() {
-    // Missing required method -> E0114
     let errs = single_pkg_errors(
         r#"
 interface Check {
@@ -193,7 +177,6 @@ default implements<T> Check for T {}
     );
     assert_has_code(&errs, DiagnosticId::MissingInterfaceMethod);
 
-    // Requires ordinary super-interface without default implements -> E0125
     let errs = single_pkg_errors(
         r#"
 interface Super {
@@ -209,7 +192,6 @@ default implements<T> Sub for T {
     );
     assert_has_code(&errs, DiagnosticId::MissingRequiredInterface);
 
-    // Requires super-interface WITH its own default implements -> valid!
     let errs = single_pkg_errors(
         r#"
 interface Super {
@@ -248,7 +230,6 @@ default implements<T> HasAssoc for T {
 
 #[test]
 fn inherent_method_collision_rejected_for_user_and_baml_defaults() {
-    // Colliding with `baml.ops.Equals` (`eq`, `neq`, `hash`)
     for method_sig in [
         "function eq(self, other: Self) -> bool throws never { false }",
         "function neq(self, other: Self) -> bool throws never { false }",
@@ -258,7 +239,6 @@ fn inherent_method_collision_rejected_for_user_and_baml_defaults() {
         assert_has_code(&errs, DiagnosticId::InherentMethodCollidesWithDefaultImpl);
     }
 
-    // Colliding with directly imported `validate.Check`
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();
     let validate = add_pkg(
@@ -296,8 +276,6 @@ class Bad {
         "expected diagnostic advising `implements validate.Check`, got:\n{errs:#?}"
     );
 }
-
-// ── 3. All 14 rows of BEP-104's resolution table ─────────────────────────────
 
 struct MultiPkgWorld {
     db: ProjectDatabase,
@@ -366,7 +344,6 @@ interface MyCheck {
 "#,
         );
 
-        // `orders` depends ONLY on `audit` — NOT on `validate` or `lint`!
         let orders = add_pkg(
             &mut db,
             "orders",
@@ -390,7 +367,6 @@ class Invoice {
 "#,
         );
 
-        // `billing` depends on `validate`
         let billing = add_pkg(
             &mut db,
             "billing",
@@ -436,7 +412,6 @@ class Money {
 
 #[test]
 fn resolution_table_all_14_rows() {
-    // Rows 1 & 2: [orders, validate] -> `order.check()` & `order.to_string()`
     {
         let mut w = MultiPkgWorld::new();
         w.add_caller(
@@ -451,7 +426,6 @@ function f(order: orders.Order) -> (validate.ValidationError[], string) throws n
         assert_clean(&w.db);
     }
 
-    // Rows 3 & 4: [billing, validate] -> `money.check()` & `money.upcast<validate.Check>().check()`
     {
         let mut w = MultiPkgWorld::new();
         w.add_caller(
@@ -466,7 +440,6 @@ function f(money: billing.Money) -> (validate.ValidationError[], validate.Valida
         assert_clean(&w.db);
     }
 
-    // Row 5: [orders, validate, audit] -> `invoice.check()` is E0121 Ambiguous
     {
         let mut w = MultiPkgWorld::new();
         w.add_caller(
@@ -486,7 +459,6 @@ function f(invoice: orders.Invoice) -> unknown throws never {
         assert_has_code(&errs, DiagnosticId::AmbiguousInterfaceMethod);
     }
 
-    // Rows 6 & 7: [orders, validate, audit] -> disambiguated with `.upcast<...>()`
     {
         let mut w = MultiPkgWorld::new();
         w.add_caller(
@@ -505,7 +477,6 @@ function f(invoice: orders.Invoice) -> (bool, validate.ValidationError[]) throws
         assert_clean(&w.db);
     }
 
-    // Row 8: [orders, validate] -> `custom_order.check()` is E0121 Ambiguous with UFCS + upcast hints
     {
         let mut w = MultiPkgWorld::new();
         w.add_caller(
@@ -526,7 +497,6 @@ function f(custom_order: orders.CustomOrder) -> unknown throws never {
         );
     }
 
-    // Rows 9 & 10: [orders, validate] -> UFCS `orders.CustomOrder.check(x)` & `x.upcast<validate.Check>().check()`
     {
         let mut w = MultiPkgWorld::new();
         w.add_caller(
@@ -541,7 +511,6 @@ function f(custom_order: orders.CustomOrder) -> (bool, validate.ValidationError[
         assert_clean(&w.db);
     }
 
-    // Row 11: [orders, validate, lint] -> `order.check()` is E0121 Ambiguous
     {
         let mut w = MultiPkgWorld::new();
         w.add_caller(
@@ -561,7 +530,6 @@ function f(order: orders.Order) -> unknown throws never {
         assert_has_code(&errs, DiagnosticId::AmbiguousInterfaceMethod);
     }
 
-    // Row 12: [orders, validate, lint] -> `order.upcast<validate.Check>().check()` & `order.upcast<lint.Check>().check()`
     {
         let mut w = MultiPkgWorld::new();
         w.add_caller(
@@ -580,17 +548,13 @@ function f(order: orders.Order) -> (validate.ValidationError[], lint.Warning[]) 
         assert_clean(&w.db);
     }
 
-    // Row 13: [orders] only (plus transitive `billing` which depends on `validate`, AND sibling using `validate`) -> `order.check()` FAILS (no leak!)
     {
         let mut w = MultiPkgWorld::new();
-        // Sibling workspace package depends on `validate`: must NOT leak into `caller_13`!
         let _sibling = w.add_caller(
             "sibling",
             vec![("orders", w.orders), ("validate", w.validate)],
             "function g(o: orders.Order) -> validate.ValidationError[] throws never { o.check() }",
         );
-        // `caller_13` depends on `orders` and `billing` (`billing` depends on `validate`,
-        // so `validate` is a TRANSITIVE dependency only — must NOT leak!).
         w.add_caller(
             "caller_13",
             vec![("orders", w.orders), ("billing", w.billing)],
@@ -607,7 +571,6 @@ function f(order: orders.Order) -> unknown throws never {
         );
     }
 
-    // Row 14: [orders] only (no `validate` or `lint`) -> `custom_order.check()` resolves to inherent `bool`
     {
         let mut w = MultiPkgWorld::new();
         w.add_caller(
@@ -623,11 +586,8 @@ function f(custom_order: orders.CustomOrder) -> bool throws never {
     }
 }
 
-// ── 4. `.bmeta` round-trip & MIR devirtualization ────────────────────────────
-
 #[test]
 fn bmeta_persists_default_impl_and_mounted_consumer_resolves_it() {
-    // 1. Compile `validate` from source and export its `.bmeta` artifact bytes.
     let mut src_db = ProjectDatabase::new();
     src_db.workspace(Path::new("/export-validate"));
     let validate_src = src_db.dependency("validate");
@@ -649,7 +609,6 @@ default implements<T> Check for T {
     let bmeta = export_interface(&src_db, validate_src);
     let bytes = bmeta.encode_artifact().expect("encode .bmeta");
 
-    // 2. Mount ONLY the `.bmeta` bytes in a fresh database with ZERO source for `validate`.
     let mut dst_db = ProjectDatabase::new();
     dst_db.ensure_stdlib_sources();
     let mounted_validate = dst_db
@@ -677,7 +636,6 @@ function run_generic<T>(x: T) -> validate.Err[] throws never {
     );
     assert_clean(&dst_db);
 
-    // 3. Also verify inherent-collision check works against a mounted `.bmeta` dependency!
     let _bad_app = add_pkg(
         &mut dst_db,
         "bad_app",
@@ -728,7 +686,6 @@ function via_generic_money(m: billing.Money) -> validate.ValidationError[] throw
         .decode_and_link(OptLevel::Two, false)
         .expect("link + optimize(Two)");
 
-    // Verify `validate.Check` has `default_impl: Some(...)` and zero extra impl_rules for Order!
     let check_decl = linked
         .type_defs
         .iter()
@@ -742,7 +699,6 @@ function via_generic_money(m: billing.Money) -> validate.ValidationError[] throw
         "Check should persist `default_impl` in BCU"
     );
 
-    // Every one of the 4 concrete entrypoints must have ZERO `VirtualCall` terminators after O2!
     let pkg = linked.package(linked.root_package);
     for fn_name in [
         "direct_order",
@@ -775,11 +731,6 @@ function via_generic_money(m: billing.Money) -> validate.ValidationError[] throw
     }
 }
 
-// ── 5. Audit regression tests (soundness, visibility, ambiguity, diagnostics) ─
-
-/// Regression for Bug #1: `devirtualize` must NOT fall back to `default
-/// implements` when an explicit blanket impl has an indeterminate bound such as
-/// conditional tuple `baml.ops.Compare` on `Wrap<(int, int)>`.
 #[test]
 fn devirtualize_does_not_miscompile_tuple_compare_bounded_explicit_impl() {
     let mut db = ProjectDatabase::new();
@@ -871,9 +822,6 @@ function run_tuple() -> string throws never {
     );
 }
 
-/// Regression for Bug #5: BOTH abstract and defaulted associated types are
-/// forbidden on `default implements` in v1, and rejected blocks must not be
-/// registered in `package_default_impls`.
 #[test]
 fn coherence_rejects_defaulted_associated_type_on_default_impl() {
     let mut db = ProjectDatabase::new();
@@ -901,9 +849,6 @@ default implements<T> WithDefaultAssoc for T {
     );
 }
 
-/// Regression for Bug #6: fieldless `//baml:in_class_only` interfaces are
-/// rejected on `default implements` and must NOT be registered in
-/// `package_default_impls`.
 #[test]
 fn coherence_rejects_in_class_only_interface_on_default_impl() {
     let mut db = ProjectDatabase::new();
@@ -934,9 +879,6 @@ default implements<T> Marker for T {
     );
 }
 
-/// Regression for Bug #7: `type_member_candidates` / `ide::members_for_type`
-/// must use `viewer`'s direct dependencies rather than the type's declaring
-/// package.
 #[test]
 fn type_member_candidates_respects_viewer_direct_dependencies() {
     let mut w = MultiPkgWorld::new();
@@ -984,10 +926,6 @@ function touch(o: orders.Order) -> orders.Order throws never { o }
     );
 }
 
-/// Regression for Bug #8: on a partially-inferred receiver like `Box<?0>`, an
-/// unrelated explicit impl (`audit.MyCheck`) must NOT silently shadow a
-/// directly visible `default implements` (`validate.Check`); ambiguity (E0121)
-/// must still be reported.
 #[test]
 fn partially_inferred_receiver_reports_ambiguity_with_default_impl() {
     let mut w = MultiPkgWorld::new();
@@ -1015,15 +953,8 @@ function f() -> unknown throws never {
     assert_has_code(&errs, DiagnosticId::AmbiguousInterfaceMethod);
 }
 
-/// Regression for Bug #9: an upstream class with an inherent `check()` method
-/// that ALSO has an explicit `implements validate.Check` (where `validate.Check`
-/// is a `default implements` interface) must still report E0121 on bare
-/// `custom_order.check()`.
 #[test]
 fn upstream_inherent_plus_explicit_default_iface_impl_is_ambiguous() {
-    // 3-package graph: `orders2` (declares inherent `CustomOrder.check`) ->
-    // `validate2` (owns `Check` + `default implements` + explicit
-    // `implements Check for orders2.CustomOrder`) -> `app2` (calls `c.check()`).
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();
     let orders = add_pkg(
@@ -1073,9 +1004,6 @@ function bad(c: orders2.CustomOrder) -> unknown throws never {
     assert_has_code(&errs, DiagnosticId::AmbiguousInterfaceMethod);
 }
 
-/// Regression for Bug #10: calling a `Self`-restricted method from a `default
-/// implements` interface (`baml.ops.Equals.eq`) on an existential receiver keeps
-/// the `Self`-restricted diagnostic instead of generic "no member `eq`".
 #[test]
 fn existential_receiver_keeps_self_restricted_error_for_default_impl_eq() {
     let errs = single_pkg_errors(
@@ -1095,10 +1023,6 @@ function f(a: Foo, b: Foo) -> bool throws never {
     );
 }
 
-// ── 6. CodeRabbit review regressions ─────────────────────────────────────────
-
-/// `const cfg = env.default;` must lower to `baml.env.ref("default")` (not fail
-/// parsing or resolve as an ordinary path) after `default` became a token kind.
 #[test]
 fn env_default_shorthand_lowers_to_env_ref() {
     let mut db = ProjectDatabase::new();
@@ -1116,9 +1040,6 @@ function get_ref() -> baml.env.Ref throws never {
     assert_clean(&db);
 }
 
-/// Coherence must report E0132 for `implements<T extends dep.Check> J for T[]`
-/// overlapping `implements J for int[]` for BOTH source and mounted `.bmeta`
-/// dependencies.
 #[test]
 fn coherence_overlap_recognizes_universal_default_in_source_and_mounted_dep() {
     let dep_src = r#"
@@ -1141,7 +1062,6 @@ implements J for int[] {
 }
 "#;
 
-    // 1. Source dependency
     let mut src_db = ProjectDatabase::new();
     src_db.ensure_stdlib_sources();
     let dep_root = add_pkg(
@@ -1165,7 +1085,6 @@ implements J for int[] {
         DiagnosticId::OverlappingImplements,
     );
 
-    // 2. Mounted `.bmeta` dependency
     let mut export_db = ProjectDatabase::new();
     export_db.workspace(Path::new("/export-dep-overlap"));
     let export_dep = export_db.dependency("dep");
@@ -1198,8 +1117,6 @@ implements J for int[] {
     );
 }
 
-/// `identity(x).upcast<Check>()` with `x: unknown` must NOT retain a
-/// contradictory `Check` upper bound on the generic inference variable.
 #[test]
 fn upcast_to_default_impl_interface_through_generic_identity_on_unknown() {
     let errs = single_pkg_errors(
@@ -1224,8 +1141,6 @@ function f(x: unknown) -> bool throws never {
     );
 }
 
-/// Type-qualified generic call `T.m(v)` when `Sub requires Base` and both have
-/// `default implements` must resolve to `Sub` via root-wins (matching `v.m()`).
 #[test]
 fn type_qualified_generic_call_applies_requires_precedence_for_default_impls() {
     let errs = single_pkg_errors(
@@ -1253,9 +1168,6 @@ function f<T>(v: T) -> int throws never {
     );
 }
 
-/// Existential receiver `x: I` where `I` declares a `Self`-restricted method
-/// `I.m(self, other: Self)` must report the `Self` restriction rather than
-/// falling back to an unrelated universal default `D.m(self, other: unknown)`.
 #[test]
 fn existential_self_restricted_method_does_not_fall_back_to_unrelated_default() {
     let errs = single_pkg_errors(

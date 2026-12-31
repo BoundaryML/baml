@@ -9,16 +9,12 @@ use baml_type::WireName;
 
 use super::intern::DeltaRemap;
 
-/// Remap a worker-local [`FuncKey`] into the main interner's ID space using a
-/// [`DeltaRemap`] whose `deps`, `types`, and `globals` tables are populated.
 pub(super) fn remap_func_key_with_delta(key: &FuncKey, remap: &DeltaRemap) -> FuncKey {
     let mut key = key.clone();
     Remap(remap).visit_func_key(&mut key);
     key
 }
 
-/// Remap every worker-local import ID (`>= base.*`) inside a lowered
-/// [`LocalFunc`] into the main interner's ID space in place.
 pub(super) fn remap_local_func_in_place(local_func: &mut LocalFunc, remap: &DeltaRemap) {
     if !remap.is_identity() {
         Remap(remap).visit_local_func(local_func);

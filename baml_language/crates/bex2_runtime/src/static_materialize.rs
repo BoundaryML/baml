@@ -1,6 +1,3 @@
-//! Startup materialization of Borsh-encoded [`StaticProgramMetadata`] into a
-//! contiguous [`PackageArena`] of live `bex2_heap_types` heap objects.
-
 use std::{
     mem::{align_of, needs_drop, size_of},
     ptr::{self, NonNull},
@@ -68,17 +65,11 @@ pub(crate) fn parse_decimal_bigint_lean(raw: &str) -> Option<num_bigint::BigInt>
     Some(num_bigint::BigInt::from_slice(sign, &limbs))
 }
 
-/// Well-known builtin descriptors materialized directly from `StaticProgramMetadata::well_known`.
 #[derive(Clone, Copy)]
 pub struct MaterializedWellKnown {
     pub classes: [Option<ThinPtr<ClassObject>>; WellKnownClass::COUNT],
     pub ordering_enum: Option<ThinPtr<EnumObject>>,
-    /// Immutable arena-backed `TypeObject` for the `baml.json.json` type alias,
-    /// used as element/value type for dynamic `json[]` and `map<string, json>`.
     pub json_alias_type: Option<ThinPtr<TypeObject>>,
-    /// Immutable arena-backed `TypeObject` for the `baml.toml.Item` type alias,
-    /// used as element/value type for dynamic `baml.toml.Item[]` and
-    /// `map<string, baml.toml.Item>`.
     pub toml_item_alias_type: Option<ThinPtr<TypeObject>>,
 }
 
@@ -93,8 +84,6 @@ impl Default for MaterializedWellKnown {
     }
 }
 
-/// Pre-indexed C-ABI hook entry points for a [`ClassObject`], avoiding
-/// per-call linear string scans of `ClassObject::methods`.
 #[derive(Clone, Copy, Default)]
 pub struct ClassHooks {
     pub eq: Option<*const u8>,
@@ -109,7 +98,6 @@ pub struct ClassHooks {
 unsafe impl Send for ClassHooks {}
 unsafe impl Sync for ClassHooks {}
 
-/// Selector for [`ClassHooks`] lookup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HookKind {
     Eq,
@@ -230,7 +218,6 @@ impl ClassHooksIndex {
     }
 }
 
-/// Live materialized static program objects anchored in a single [`PackageArena`].
 pub struct MaterializedProgram {
     arena: ThinPtr<PackageArena>,
     root_package_idx: usize,
@@ -238,9 +225,6 @@ pub struct MaterializedProgram {
     packages: Vec<ThinPtr<PackageObject>>,
     classes: Vec<ThinPtr<ClassObject>>,
     class_hooks: ClassHooksIndex,
-    /// Pre-indexed `(InterfaceObject, method_idx)` for the five structural hooks
-    /// (`Eq`, `Hash`, `ToString`, `ToJson`, `FromJson`), used for O(1) runtime
-    /// type-aware dispatch of specialized/conditional generic impls.
     structural_ifaces: [Option<(ThinPtr<InterfaceObject>, usize)>; 5],
     enums: Vec<ThinPtr<EnumObject>>,
     variants: Vec<ThinPtr<EnumVariantObject>>,
@@ -261,24 +245,18 @@ pub struct MaterializedProgram {
     functions: Vec<ThinPtr<RawFunctionObject>>,
     strings: Vec<ThinPtr<StringObject>>,
     well_known: MaterializedWellKnown,
-    /// Packages loaded at run time. Used only on the host program, the one
-    /// the runtime's `static_program` points at.
     pub(crate) dynamic: crate::dynamic::Registry,
 }
 
 impl MaterializedProgram {
-    /// Returns the backing [`ThinPtr<PackageArena>`].
     pub const fn arena(&self) -> ThinPtr<PackageArena> {
         self.arena
     }
 
-    /// Returns well-known builtin class/enum descriptors found in the `baml` package.
     pub const fn well_known(&self) -> MaterializedWellKnown {
         self.well_known
     }
 
-    /// O(1) lookup of the well-known `baml` structural `(InterfaceObject, method_idx)`
-    /// backing `kind` (`Eq`, `Hash`, `ToString`, `ToJson`, `FromJson`).
     #[inline]
     pub const fn structural_iface(
         &self,
@@ -287,17 +265,14 @@ impl MaterializedProgram {
         self.structural_ifaces[kind as usize]
     }
 
-    /// Returns the root user [`PackageObject`], if present.
     pub fn root_package(&self) -> Option<ThinPtr<PackageObject>> {
         self.packages.get(self.root_package_idx).copied()
     }
 
-    /// Returns the `reflect` language [`PackageObject`], if materialized.
     pub const fn reflect_package(&self) -> Option<ThinPtr<PackageObject>> {
         self.reflect_package
     }
 
-    /// Returns the built-in language [`PackageObject`] for `lang`, if materialized.
     pub fn lang_package(&self, lang: LangPackage) -> Option<ThinPtr<PackageObject>> {
         self.packages
             .iter()
@@ -305,7 +280,6 @@ impl MaterializedProgram {
             .find(|&pkg| unsafe { pkg.as_ref().kind } == PackageKind::Language(lang))
     }
 
-    /// Looks up a class declared in built-in language package `lang` by `(namespace, name)`.
     pub fn find_lang_class(
         &self,
         lang: LangPackage,
@@ -322,7 +296,6 @@ impl MaterializedProgram {
             .map(|MapEntry { value: cls, .. }| *cls)
     }
 
-    /// Looks up an enum declared in built-in language package `lang` by `(namespace, name)`.
     pub fn find_lang_enum(
         &self,
         lang: LangPackage,
@@ -339,7 +312,6 @@ impl MaterializedProgram {
             .map(|MapEntry { value: enm, .. }| *enm)
     }
 
-    /// Looks up a class declared in the `reflect` language package by `(namespace, name)`.
     pub fn find_reflect_class(&self, namespace: &str, name: &str) -> Option<ThinPtr<ClassObject>> {
         let pkg = unsafe { self.reflect_package?.as_ref() };
         let entries = unsafe { pkg.classes.as_slice_unchecked() };
@@ -351,7 +323,6 @@ impl MaterializedProgram {
             .map(|MapEntry { value: cls, .. }| *cls)
     }
 
-    /// Looks up an enum declared in the `reflect` language package by `(namespace, name)`.
     pub fn find_reflect_enum(&self, namespace: &str, name: &str) -> Option<ThinPtr<EnumObject>> {
         let pkg = unsafe { self.reflect_package?.as_ref() };
         let entries = unsafe { pkg.enums.as_slice_unchecked() };
@@ -363,7 +334,6 @@ impl MaterializedProgram {
             .map(|MapEntry { value: enm, .. }| *enm)
     }
 
-    /// Looks up an interface declared in the `reflect` language package by `(namespace, name)`.
     pub fn find_reflect_interface(
         &self,
         namespace: &str,
@@ -379,7 +349,6 @@ impl MaterializedProgram {
             .map(|MapEntry { value: iface, .. }| *iface)
     }
 
-    /// Returns the declared associated-type names of `iface` (indexed by `AssocIndex`).
     pub fn interface_assoc_names(&self, iface: ThinPtr<InterfaceObject>) -> &[baml_type::Name] {
         let key = iface.addr().as_ptr() as usize;
         match self
@@ -391,8 +360,6 @@ impl MaterializedProgram {
         }
     }
 
-    /// Returns the direct `requires` super-interface edges of `iface`, falling
-    /// back to dynamically loaded packages.
     pub fn interface_requires(
         &self,
         iface: ThinPtr<InterfaceObject>,
@@ -407,8 +374,6 @@ impl MaterializedProgram {
         }
     }
 
-    /// Returns the non-ground `TyTemplate<TypeHead>` at `ty_idx`, if any.
-    /// Indices past this program's types are looked up in dynamically loaded packages.
     pub fn type_template(&self, ty_idx: usize) -> Option<&TyTemplate<TypeHead>> {
         if ty_idx >= self.type_templates.len() {
             return self.dynamic.type_template(ty_idx);
@@ -416,7 +381,6 @@ impl MaterializedProgram {
         self.type_templates.get(ty_idx).and_then(Option::as_ref)
     }
 
-    /// Returns the static `TypeObject` at `ty_idx`, if any.
     pub fn type_object(&self, ty_idx: usize) -> Option<ThinPtr<TypeObject>> {
         self.types.get(ty_idx).copied()
     }
@@ -432,13 +396,10 @@ impl MaterializedProgram {
         self.dynamic.package_by_runtime_id(id, &self.packages)
     }
 
-    /// Inverse of [`Self::package_by_runtime_id`]: returns the runtime id of a
-    /// live `PackageObject` (static host or dynamically grafted).
     pub fn runtime_id_of_package(&self, pkg: ThinPtr<PackageObject>) -> Option<u32> {
         self.dynamic.runtime_id_of_package(pkg, &self.packages)
     }
 
-    /// The registry of packages loaded at run time.
     pub fn dynamic_packages(&self) -> &crate::dynamic::Registry {
         &self.dynamic
     }
@@ -447,7 +408,6 @@ impl MaterializedProgram {
         &self.classes
     }
 
-    /// O(1) (dense) or O(log K) (sparse) lookup of compiled C-ABI hooks for a static class tag.
     #[inline]
     pub fn class_hooks(&self, tag: TypeTag) -> ClassHooks {
         let hooks = self.class_hooks.get(tag);
@@ -485,8 +445,6 @@ impl MaterializedProgram {
         &self.strings
     }
 
-    /// Releases every object and list inside the backing [`PackageArena`] and
-    /// frees the arena memory.
     pub unsafe fn release(self) {
         unsafe {
             self.dynamic.release();
@@ -796,7 +754,6 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata) -> ArenaCapacity {
     let needs_extra_toml_item_type =
         toml_item_alias_idx.is_some() && existing_toml_item_type_idx.is_none();
 
-    // Pass 1: Object slots (no drops yet).
     for _ in &meta.packages {
         sizer.alloc_data(size_of::<PackageObject>(), align_of::<PackageObject>());
     }
@@ -837,7 +794,6 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata) -> ArenaCapacity {
         sizer.alloc_data(size_of::<StringObject>(), align_of::<StringObject>());
     }
 
-    // Pass 2a: Class methods maps + tag slices + drop nodes.
     for cls in &meta.classes {
         sizer.alloc_slice::<MapEntry<SharedStr, ThinPtr<RawFunctionObject>>>(cls.methods.len());
         sizer.alloc_slice::<TagEntry>(cls.tags.len());
@@ -849,7 +805,6 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata) -> ArenaCapacity {
         }
     }
 
-    // Pass 2b: EnumVariant + Enum tag slices + drop nodes.
     for en in &meta.enums {
         sizer.alloc_slice::<TagEntry>(en.tags.len());
         for v in &en.variants {
@@ -865,14 +820,12 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata) -> ArenaCapacity {
         }
     }
 
-    // Pass 2b2: TypeAlias drop nodes.
     if const { needs_drop::<TypeAliasObject>() } {
         for _ in &meta.type_aliases {
             sizer.alloc_drop_node();
         }
     }
 
-    // Pass 2c: Function type_args, value_args, optional FunctionSignatureMeta + drop nodes.
     for func in &meta.functions {
         sizer.alloc_slice::<RawFunctionTypeParam>(func.type_arg_count as usize);
         sizer.alloc_slice::<RawFunctionValueParam>(func.params.len());
@@ -885,7 +838,6 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata) -> ArenaCapacity {
         }
     }
 
-    // Pass 2d: Interface nested lists, static_rules, and drop node.
     for iface in &meta.interfaces {
         for rule in &iface.impl_rules {
             for bounds in &rule.generic_param_bounds {
@@ -916,7 +868,6 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata) -> ArenaCapacity {
         }
     }
 
-    // Pass 2e: Type drop nodes.
     if const { needs_drop::<TypeObject>() } {
         for _ in &meta.types {
             sizer.alloc_drop_node();
@@ -929,14 +880,12 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata) -> ArenaCapacity {
         }
     }
 
-    // Pass 2f: String drop nodes.
     if const { needs_drop::<StringObject>() } {
         for _ in &meta.strings {
             sizer.alloc_drop_node();
         }
     }
 
-    // Pass 2g: Package declaration ArenaMaps + Package drop node.
     let pkg_count = meta.packages.len();
     let mut pkg_class_counts = vec![0usize; pkg_count];
     let mut pkg_enum_counts = vec![0usize; pkg_count];
@@ -991,9 +940,6 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata) -> ArenaCapacity {
     sizer.capacity()
 }
 
-/// Decodes Borsh-serialized [`StaticProgramMetadata`], materializes all static
-/// `bex2_heap_types` objects inside a single [`PackageArena`], populates every
-/// pointer array in `tables`, and applies all `export_type_patches`.
 pub unsafe fn materialize_static_metadata(
     meta_bytes: &[u8],
     fn_ptrs: &[*const u8],
@@ -1004,7 +950,6 @@ pub unsafe fn materialize_static_metadata(
     unsafe { materialize(&meta, fn_ptrs, tables) }
 }
 
-/// Materializes `meta` and fills `tables` with the final pointer of every entry.
 #[allow(clippy::too_many_lines)]
 unsafe fn materialize(
     meta: &StaticProgramMetadata,
@@ -1119,7 +1064,6 @@ unsafe fn materialize(
         alias_ptrs: &alias_ptrs,
     };
 
-    // Pass 2: Initialize every object in-place and register drops.
     let mut well_known = MaterializedWellKnown::default();
     for wk in WellKnownClass::ALL {
         let ci = meta.well_known.classes[wk.index()];
@@ -1141,7 +1085,6 @@ unsafe fn materialize(
         well_known.toml_item_alias_type = Some(ptr);
     }
 
-    // 2a. Classes
     for (idx, cls) in meta.classes.iter().enumerate() {
         let slot = class_slots[idx];
         let mut kind = ClassKind::empty();
@@ -1219,7 +1162,6 @@ unsafe fn materialize(
         }
     }
 
-    // 2b. Enums and EnumVariants
     for (ei, en) in meta.enums.iter().enumerate() {
         let slot = enum_slots[ei];
         let v_range = enum_variant_ranges[ei].clone();
@@ -1282,7 +1224,6 @@ unsafe fn materialize(
         }
     }
 
-    // 2b2. Recursive TypeAliases
     for (ai, alias) in meta.type_aliases.iter().enumerate() {
         let slot = alias_slots[ai];
         let pkg_ptr = pkg_ptrs[alias.pkg_idx as usize];
@@ -1301,7 +1242,6 @@ unsafe fn materialize(
         }
     }
 
-    // 2c. Functions
     for (idx, func) in meta.functions.iter().enumerate() {
         let slot = func_slots[idx];
         let pkg_ptr = pkg_ptrs[func.pkg_idx as usize];
@@ -1354,7 +1294,6 @@ unsafe fn materialize(
         }
     }
 
-    // 2d. Interfaces and their static ImplRuleObjects
     for (ii, iface) in meta.interfaces.iter().enumerate() {
         let iface_ptr = iface_ptrs[ii];
         let iface_tag = TypeTag::from_raw(iface.type_tag);
@@ -1487,7 +1426,6 @@ unsafe fn materialize(
         }
     }
 
-    // 2e. Types
     for (ti, _) in meta.types.iter().enumerate() {
         let slot = type_slots[ti];
         let realized = ctx.build_realized_ty(u32::try_from(ti).expect("type index fits in u32"));
@@ -1519,7 +1457,6 @@ unsafe fn materialize(
         }
     }
 
-    // 2f. Long strings
     for (si, text) in meta.strings.iter().enumerate() {
         let slot = string_slots[si];
         let shared = SharedStr::from(text.as_str());
@@ -1534,7 +1471,6 @@ unsafe fn materialize(
         }
     }
 
-    // 2g. Packages (with their declaration ArenaMaps)
     let pkg_count = meta.packages.len();
     let mut pkg_classes: Vec<Vec<(LocalName, ThinPtr<ClassObject>)>> =
         (0..pkg_count).map(|_| Vec::new()).collect();
@@ -1665,7 +1601,6 @@ unsafe fn materialize(
 
     let arena = builder.finish();
 
-    // Pass 3: Populate writable runtime tables and apply export type patches.
     if tables.class_count > 0 {
         assert_eq!(usize_from_u64(tables.class_count), class_ptrs.len());
         assert!(!tables.classes_ptr.get().is_null());

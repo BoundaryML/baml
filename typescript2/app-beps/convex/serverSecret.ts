@@ -4,7 +4,6 @@
 // deployment's URL is in the site's JavaScript. Every public mutation must call this.
 import { ConvexError } from "convex/values";
 
-/** Refuses a call without the server secret, comparing in constant time. */
 export function requireServerSecret(given: string) {
   // Trimmed on both sides: a secret pasted into a dashboard often gains a trailing newline.
   const expected = process.env.BCS_CONVEX_SECRET?.trim();

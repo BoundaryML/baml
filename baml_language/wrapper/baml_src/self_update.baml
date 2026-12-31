@@ -63,7 +63,7 @@ class WrapperUpdater {
             "wrapper archive binary is not a regular file",
         );
         if (!windows()) {
-            baml.fs.chmod(staged, 493); // 0755, matching the native updater.
+            baml.fs.chmod(staged, 493);
         }
         let temp = `${self.executable}.${token}.tmp`;
         defer {

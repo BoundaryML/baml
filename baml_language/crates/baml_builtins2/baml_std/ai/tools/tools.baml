@@ -1,7 +1,3 @@
-// Tools are plain functions. Schemas come from reflection; execution is
-// reflect.call_any inside the runner, never inside a client.
-// Mirrors _planv2/pages/02_guides/01_functions/02_tools.md.
-
 enum ErrorMode {
     Report, // the failure becomes the call's result; the model adapts
     Raise, // the failure is journaled, then the run throws root.errors.ToolFailedError
@@ -10,7 +6,7 @@ enum ErrorMode {
 class Tool {
     name: string,
     description: string,
-    input_schema: map<string, unknown>, // JSON Schema for the arguments object
+    input_schema: map<string, unknown>,
     handler: reflect.AnyFunction?, // signature-derived dispatch; null for raw tools
     // Dynamic-source dispatch: the handler receives the validated-by-schema
     // argument map as one value. Set by raw_tool() when the schema does not

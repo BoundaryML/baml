@@ -30,7 +30,6 @@ fn inline_boundary() {
 
 #[test]
 fn clone_semantics() {
-    // Flat clone shares Arc
     let s = BexStr::from("a".repeat(100));
     let (BexStr::Flat(a), BexStr::Flat(b)) = (&s, &s.clone()) else {
         panic!("expected flat strings")

@@ -142,13 +142,6 @@ implement root.ToString for reflect.TypeAlias {
     }
 }
 
-/// (internal) The structural rendering used by the default `baml.ToString` body.
-///
-/// Primitives render naturally (`5`, `true`, `null`); containers and class
-/// instances render structurally (`[1, 2]`, `Point { x: 1, y: 2 }`). A nested
-/// value whose runtime class *does* implement `baml.ToString` renders through
-/// that override, so the default honors overrides at every depth, just as
-/// `string.from` does. Never throws.
 //baml:trust_me_bro
 function _to_string_default<T>(value: T) -> string throws never {
     `
@@ -241,14 +234,6 @@ default implements<T> ToJson for T {
     }
 }
 
-/// (internal) The structural rendering used by the default `baml.ToJson` body.
-///
-/// Primitives render naturally; containers and class instances render
-/// structurally (`[1, 2]`, `{"field": value}`), enums as their variant name,
-/// media as the tagged form. A nested value whose runtime class *does*
-/// implement `baml.ToJson` renders through that override, so the default honors
-/// overrides at every depth, just as `baml.json.from` does. Throws
-/// `baml.json.SerializationError` for non-representable values.
 //baml:trust_me_bro
 function _to_json_default<T>(value: T) -> root.json.json throws root.json.SerializationError {
     `
@@ -298,7 +283,6 @@ default implements<T> FromJson for T {
     }
 }
 
-/// Decode the root structurally while honoring nested FromJson implementations.
 //baml:trust_me_bro
 function _from_json_structural_default<T>(j: root.json.json) -> T throws root.json.DecodeError {
     `
@@ -313,7 +297,6 @@ function _from_json_structural_default<T>(j: root.json.json) -> T throws root.js
     `
 }
 
-/// Compare structurally in one cycle-aware walk, honoring nested Equals overrides.
 //baml:trust_me_bro
 function _equals_structural_default(a: unknown, b: unknown) -> bool throws never {
     `

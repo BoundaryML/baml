@@ -1,5 +1,3 @@
-//! Item-data pieces shared by more than one item kind.
-
 use baml_base::Name;
 use baml_compiler2_ast::{AssociatedTypeBindingDef, GenericParam};
 use text_size::TextRange;
@@ -18,9 +16,6 @@ pub struct GenericParamData {
     pub bounds: Vec<TypeRefId>,
 }
 
-/// Lower a declaration's generic parameters into `type_refs`. Bounds are
-/// allocated in declaration order, so ids stay a pure function of the item's
-/// shape.
 pub(crate) fn lower_generic_params(
     params: &[GenericParam],
     type_refs: &mut TypeRefBuilder,

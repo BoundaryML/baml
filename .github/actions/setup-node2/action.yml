@@ -1,4 +1,3 @@
-# This action is specifically for typescript2/ which is a separate pnpm workspace.
 # It installs from the typescript2/ lockfile with Node 24 and doesn't cache Turbo output.
 
 name: 'Setup Node.js for typescript2'

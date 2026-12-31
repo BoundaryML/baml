@@ -35,13 +35,6 @@ use crate::{
     package_interface::ExportedClassBody,
 };
 
-// ── Head → ref ───────────────────────────────────────────────────────────────
-//
-// A head names a declaration on exactly one lane: the source item its package
-// declares, or the row its package exports. `None` means the head names no
-// declaration of that kind this database can see — never "not yet".
-
-/// The class `head` names, wherever it is declared.
 pub fn class_ref_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     head: &DeclName,
@@ -52,10 +45,6 @@ pub fn class_ref_of<'db>(
     }
 }
 
-/// The class a language package declares at `namespace.name`, whichever
-/// lane serves the package — the class twin of
-/// [`crate::callable::lang_function`]. `None` when the package is not
-/// installed or declares no such class.
 pub fn lang_class<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     package: baml_base::LangPackage,
@@ -68,7 +57,6 @@ pub fn lang_class<'db>(
     class_ref_of(db, &head)
 }
 
-/// The enum `head` names, wherever it is declared.
 pub fn enum_ref_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     head: &DeclName,
@@ -79,7 +67,6 @@ pub fn enum_ref_of<'db>(
     }
 }
 
-/// The interface `head` names, wherever it is declared.
 pub fn interface_ref_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     head: &DeclName,
@@ -90,7 +77,6 @@ pub fn interface_ref_of<'db>(
     }
 }
 
-/// The type alias `head` names, wherever it is declared.
 pub fn alias_ref_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     head: &DeclName,
@@ -101,9 +87,6 @@ pub fn alias_ref_of<'db>(
     }
 }
 
-// ── Ref → head ───────────────────────────────────────────────────────────────
-
-/// The head a class declaration is spelled by.
 pub fn class_head<'db>(db: &'db dyn baml_compiler2_hir::Db, class: ClassRef<'db>) -> DeclName {
     match class {
         DeclRef::Source(class) => class_qualified_name(db, class),
@@ -111,7 +94,6 @@ pub fn class_head<'db>(db: &'db dyn baml_compiler2_hir::Db, class: ClassRef<'db>
     }
 }
 
-/// The head an enum declaration is spelled by.
 pub fn enum_head<'db>(db: &'db dyn baml_compiler2_hir::Db, enum_ref: EnumRef<'db>) -> DeclName {
     match enum_ref {
         DeclRef::Source(enum_loc) => {
@@ -122,7 +104,6 @@ pub fn enum_head<'db>(db: &'db dyn baml_compiler2_hir::Db, enum_ref: EnumRef<'db
     }
 }
 
-/// The head a type alias declaration is spelled by.
 pub fn alias_head<'db>(db: &'db dyn baml_compiler2_hir::Db, alias: AliasRef<'db>) -> DeclName {
     match alias {
         DeclRef::Source(alias) => {
@@ -133,7 +114,6 @@ pub fn alias_head<'db>(db: &'db dyn baml_compiler2_hir::Db, alias: AliasRef<'db>
     }
 }
 
-/// The head an interface declaration is spelled by.
 pub fn interface_head<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
@@ -143,8 +123,6 @@ pub fn interface_head<'db>(
         DeclRef::External(interface) => interface.head(db).clone(),
     }
 }
-
-// ── Enumerators ──────────────────────────────────────────────────────────────
 
 /// The iterator one lane yields — the two lanes' iterators are different
 /// types, and a walk over a declaration is one or the other, never both.
@@ -238,12 +216,10 @@ pub fn class_fields<'db>(
         .collect()
 }
 
-/// How many slots an instance of `class` has.
 pub fn class_field_count<'db>(db: &'db dyn baml_compiler2_hir::Db, class: ClassRef<'db>) -> usize {
     declared_class_fields(db, class).count()
 }
 
-/// The slot of the field named `field`, if the class declares one.
 pub fn class_field_index<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassRef<'db>,
@@ -254,8 +230,6 @@ pub fn class_field_index<'db>(
         .map(slot)
 }
 
-/// The declared type of the field named `field`, in the class's own generic
-/// frame, if the class declares one.
 pub fn class_field_ty<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassRef<'db>,
@@ -266,8 +240,6 @@ pub fn class_field_ty<'db>(
         .map(|(_, ty)| ty.clone())
 }
 
-/// The class's generic frame: the parameters its field types are written
-/// over, in declaration order.
 pub fn class_generic_params<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassRef<'db>,
@@ -278,11 +250,6 @@ pub fn class_generic_params<'db>(
     }
 }
 
-/// How an instance of `class` crosses the host boundary: decided here once
-/// for the engine, the code generators and the host-side walker. A
-/// `rust class` keeps its state in Rust, where no host can read or
-/// build it, so it crosses as its kind says ([`baml_type::ClassCrossing::of_kind`]):
-/// most as a reference to the engine's instance.
 pub fn class_crossing<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassRef<'db>,
@@ -311,12 +278,6 @@ pub fn class_crossing<'db>(
     }
 }
 
-/// The media kind of `class` if it implements `baml.media.Media`: the kind of
-/// a `baml.media` class, `Generic` for any other class. The runtime reads an
-/// instance of such a class as media (prompts, JSON, recordings).
-///
-/// Asked of a class in source only: each package's emitted class records the
-/// answer, which is what the runtime and a package that mounts it read.
 pub fn class_media<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
@@ -335,7 +296,6 @@ pub fn class_media<'db>(
     .then_some(baml_type::MediaKind::Generic)
 }
 
-/// The `baml.panics.Panic` marker interface head, if the `baml` package is installed.
 pub fn panic_interface_head(db: &dyn baml_compiler2_hir::Db) -> Option<DeclName> {
     DeclName::of_lang_item(
         baml_compiler2_hir::package::lang_roots(db),
@@ -343,7 +303,6 @@ pub fn panic_interface_head(db: &dyn baml_compiler2_hir::Db) -> Option<DeclName>
     )
 }
 
-/// The `baml.Drop` finalizer interface head, if the `baml` package is installed.
 pub fn drop_interface_head(db: &dyn baml_compiler2_hir::Db) -> Option<DeclName> {
     DeclName::of_lang_item(
         baml_compiler2_hir::package::lang_roots(db),
@@ -401,8 +360,6 @@ fn source_class_is_panic<'db>(db: &'db dyn baml_compiler2_hir::Db, class: ClassL
     panic_interface_head(db).is_some_and(|head| class_in_body_impl_for(db, class, &head).is_some())
 }
 
-/// The `drop` finalizer method of `class`, if it declares an in-body
-/// `implements baml.Drop { function drop(self) ... }` (BEP-042 / BEP-093).
 #[salsa::tracked(returns(copy))]
 pub fn class_drop_method<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -423,7 +380,6 @@ fn is_named_drop<'db>(db: &'db dyn baml_compiler2_hir::Db, function: FunctionLoc
     item_data::function_data(db, function).name.as_str() == baml_base::DROP_METHOD
 }
 
-/// Whether `function` is a class's `baml.Drop.drop` finalizer method.
 pub fn is_drop_finalizer<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
@@ -439,7 +395,6 @@ pub fn is_drop_finalizer<'db>(
         .is_some_and(|class| class_drop_method(db, class) == Some(function))
 }
 
-/// Whether `interface` is `baml.Drop`.
 pub fn interface_is_drop<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
@@ -447,7 +402,6 @@ pub fn interface_is_drop<'db>(
     drop_interface_head(db).is_some_and(|head| interface_head(db, interface) == head)
 }
 
-/// Whether `impl_block` implements `baml.Drop` (source or external `.bmeta`).
 pub fn impl_is_drop<'db>(db: &'db dyn baml_compiler2_hir::Db, impl_block: ImplRef<'db>) -> bool {
     drop_interface_head(db).is_some_and(|head| match impl_block {
         DeclRef::Source(block) => impl_block_head(db, block) == Some(head),
@@ -455,12 +409,10 @@ pub fn impl_is_drop<'db>(db: &'db dyn baml_compiler2_hir::Db, impl_block: ImplRe
     })
 }
 
-/// Whether the class named `head` is a panic class.
 pub fn class_head_is_panic(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> bool {
     class_ref_of(db, head).is_some_and(|class| class_is_panic(db, class))
 }
 
-/// Whether the interface named `head` is `baml.panics.Panic` or transitively `requires` it.
 pub fn interface_head_is_panic(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> bool {
     let (Some(panic_head), Some(interface)) =
         (panic_interface_head(db), interface_ref_of(db, head))
@@ -550,8 +502,6 @@ pub fn collect_panic_members(
     }
 }
 
-// ── Enum layout ──────────────────────────────────────────────────────────────
-
 /// The enum's variants in discriminant order, borrowed from the lane that
 /// declares it.
 fn declared_enum_variants<'db>(
@@ -569,7 +519,6 @@ fn declared_enum_variants<'db>(
     }
 }
 
-/// The enum's variants in declaration (= discriminant) order.
 pub fn enum_variants<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     enum_ref: EnumRef<'db>,
@@ -577,7 +526,6 @@ pub fn enum_variants<'db>(
     declared_enum_variants(db, enum_ref).cloned().collect()
 }
 
-/// The discriminant of the variant named `variant`, if the enum declares one.
 pub fn enum_variant_index<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     enum_ref: EnumRef<'db>,
@@ -587,8 +535,6 @@ pub fn enum_variant_index<'db>(
         .position(|declared| declared == variant)
         .map(slot)
 }
-
-// ── Interface layout ─────────────────────────────────────────────────────────
 
 /// What an interface's OWN declaration says a member is.
 ///
@@ -772,8 +718,6 @@ pub fn interface_in_class_only<'db>(
     }
 }
 
-/// What `interface`'s own declaration (not its `requires` closure) says
-/// `member` is; `None` when it declares no such member.
 pub fn interface_member<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
@@ -960,10 +904,6 @@ pub fn interface_requires_closure<'db>(
     closure
 }
 
-/// The interface's declared fields, by name, in declaration order — the
-/// index space every implementation's `field_links` and every
-/// `VirtualFieldAccess` are baked against (the order [`interface_member`]
-/// indexes).
 pub fn interface_field_names<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
@@ -994,8 +934,6 @@ pub fn backing_field<'db>(
     linked.unwrap_or(interface_field).clone()
 }
 
-/// The declared type of the interface's field `index` (in
-/// [`interface_field_names`] order), over the interface's own frame.
 pub fn interface_field_ty<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
@@ -1012,23 +950,15 @@ pub fn interface_field_ty<'db>(
     }
 }
 
-/// An interface's generic frame and its declared associated-type members —
-/// what an implementation needs to bake every declared member, pinned by
-/// the block or completed from the default at the implementor.
 #[derive(Debug, Clone)]
 pub struct InterfaceAssocDecls {
-    /// The `Self` slot of the interface's frame.
     pub self_param: ParamTy,
     /// The interface's own declared generic parameters — the frame after
     /// `Self` (associated types are not slots).
     pub params: Vec<ParamTy>,
-    /// Every declared associated-type member in declaration order, with its
-    /// default (lowered once, with symbolic `Self`) where one is declared.
     pub members: Vec<(Name, Option<Ty>)>,
 }
 
-/// `interface`'s frame and associated-type members, whichever lane declares
-/// it.
 pub fn interface_assoc_decls<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
@@ -1060,8 +990,6 @@ pub fn interface_assoc_decls<'db>(
     }
 }
 
-// ── Alias value ──────────────────────────────────────────────────────────────
-
 /// The type a reference to `alias` by name stands for, resolved one level (an
 /// alias body may name other aliases; the alias ENVIRONMENT — `interfaces::package_resolved_aliases`
 /// — closes over them).
@@ -1074,7 +1002,6 @@ pub fn alias_value<'db>(db: &'db dyn baml_compiler2_hir::Db, alias: AliasRef<'db
     }
 }
 
-/// The generic parameters declared on `alias`, empty for non-generic aliases.
 pub fn alias_generic_params<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     alias: AliasRef<'db>,

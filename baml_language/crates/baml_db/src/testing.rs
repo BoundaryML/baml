@@ -32,8 +32,6 @@ pub use baml_compiler2_mir::OptLevel;
 
 use crate::{ProjectDatabase, SourceRootSpec, collect_diagnostics, stdlib_prefix::StdlibPrefix};
 
-/// A fresh database with the stdlib installed and one empty, unnamed
-/// `Workspace` root (path `.`).
 fn workspace_db() -> (ProjectDatabase, SourceRoot) {
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();
@@ -43,8 +41,6 @@ fn workspace_db() -> (ProjectDatabase, SourceRoot) {
     (db, root)
 }
 
-/// Set up a test database from BAML source code: the stdlib, a `Workspace`
-/// root, and `source` as `test.baml` in it.
 pub fn setup_test_db(source: &str) -> ProjectDatabase {
     let (mut db, root) = workspace_db();
     db.add_or_update_file_in(root, Path::new("test.baml"), source)
@@ -52,8 +48,6 @@ pub fn setup_test_db(source: &str) -> ProjectDatabase {
     db
 }
 
-/// Assert that the test's own sources check: no error diagnostic in a
-/// workspace file, and none without a span.
 #[track_caller]
 pub fn assert_no_diagnostic_errors(db: &ProjectDatabase) {
     let diagnostics = collect_diagnostics(db);
@@ -85,18 +79,12 @@ pub fn setup_test_db_with_prefix(prefix: &StdlibPrefix, source: &str) -> Project
     db
 }
 
-/// [`workspace_db`] with the stdlib interface derivation served from
-/// `prefix`. The stdlib sources are still installed (see the module docs on
-/// why that is load-bearing); only the per-package `PackageInterface`
-/// derivation reads the seed.
 fn workspace_db_with_prefix(prefix: &StdlibPrefix) -> (ProjectDatabase, SourceRoot) {
     let (mut db, root) = workspace_db();
     db.set_seeded_stdlib_interface(prefix.interfaces.clone());
     (db, root)
 }
 
-/// [`setup_test_db_with_prefix`] for a project of several files, for tests
-/// that need cross-file or namespaced (`<name>/`) layout.
 pub fn setup_multi_file_db_with_prefix(
     prefix: &StdlibPrefix,
     files: &[(&str, &str)],
@@ -129,13 +117,10 @@ pub fn check_user_files(db: &ProjectDatabase) -> Vec<Diagnostic> {
     let mut diagnostics: Vec<Diagnostic> =
         files.iter().flat_map(|file| db.check_file(*file)).collect();
     diagnostics.extend(crate::check::package_level_diagnostics(db, &files));
-    // Same total order [`collect_diagnostics`] imposes, so a caller that
-    // snapshots the list sees no difference from narrowing the checked set.
     crate::check::sort_diagnostics(&mut diagnostics);
     diagnostics
 }
 
-/// Panic with every error rendered, or return if there are none.
 #[track_caller]
 fn assert_clean(errors: &[&Diagnostic]) {
     assert!(
@@ -145,7 +130,6 @@ fn assert_clean(errors: &[&Diagnostic]) {
     );
 }
 
-/// Every error, one numbered line each.
 fn errors_message<'a>(errors: impl IntoIterator<Item = &'a Diagnostic>) -> String {
     use std::fmt::Write;
 
@@ -162,25 +146,7 @@ fn errors_message<'a>(errors: impl IntoIterator<Item = &'a Diagnostic>) -> Strin
     msg
 }
 
-// ── Root-aware fixture builders ─────────────────────────────────────────────
-
-/// Test-database conveniences over [`ProjectDatabase`]'s source-root API.
-///
-/// Test fixtures overwhelmingly want one thing: a stdlib-equipped database
-/// with a single `Workspace` root that files are dropped into by path, plus
-/// the occasional source-bearing dependency package. This trait spells that
-/// out once so fixtures read `db.workspace(root)` / `db.file(path, text)`
-/// instead of repeating the root bookkeeping. It is test support only —
-/// production code adds roots and files explicitly.
 pub trait TestDbExt {
-    /// Install the stdlib sources (if not yet installed) and add an unnamed
-    /// `Workspace` root at `root` — the package the default spelling `user`
-    /// displays.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `root` is rejected (see [`crate::SourceRootError`]), or if
-    /// a non-stdlib root was added before the stdlib.
     fn workspace(&mut self, root: &Path) -> SourceRoot;
 
     /// Add a source-bearing `Dependency` root for `package` at
@@ -198,42 +164,19 @@ pub trait TestDbExt {
     /// blob (see [`crate::SourceRootError`]).
     fn dependency(&mut self, package: &str) -> SourceRoot;
 
-    /// Mount a serialized `PackageInterface` as a source-less package reached
-    /// from the workspace root under `alias` — the runtime compiler's shape:
-    /// a `Dynamic` root at `<builtin>/<alias>` served from the blob, plus the
-    /// edge. Errors are the database's own ([`crate::SourceRootError`]).
     fn try_mount(
         &mut self,
         alias: &str,
         blob: Vec<u8>,
     ) -> Result<SourceRoot, crate::SourceRootError>;
 
-    /// [`Self::try_mount`], panicking on refusal.
     fn mount(&mut self, alias: &str, blob: Vec<u8>) -> SourceRoot {
         self.try_mount(alias, blob)
             .unwrap_or_else(|err| panic!("cannot mount `{alias}`: {err}"))
     }
 
-    /// The package the workspace root reaches by the edge `name` — a
-    /// dependency added by [`Self::dependency`], a mount by [`Self::mount`],
-    /// or a language package under its fixed name (`"baml"`, `"reflect"`),
-    /// which every workspace root carries as edges. Names live on edges:
-    /// this reads the workspace's.
-    ///
-    /// # Panics
-    ///
-    /// Panics without a workspace root, or when no edge of it is called
-    /// `name`.
     fn dependency_named(&self, name: &str) -> SourceRoot;
 
-    /// Add or update the file at `path`, owned by the live root whose path is
-    /// the longest prefix of `path`; a path under no root (e.g. the bare
-    /// `test.baml` most fixtures use) goes to the `Workspace` root.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `path` is under no root and the database has no `Workspace`
-    /// root — call [`TestDbExt::workspace`] first.
     fn file(&mut self, path: impl AsRef<Path>, text: &str) -> SourceFile;
 }
 
@@ -346,7 +289,6 @@ mod contract_rules {
         }
     }
 
-    /// Run `test` on a copy of `name`'s MIR at `O0`, from `source`.
     fn with_lowered(source: &str, name: &str, test: impl FnOnce(&ProjectDatabase, LoweredFunc)) {
         let db = setup_test_db(source);
         assert_no_diagnostic_errors(&db);
@@ -354,8 +296,6 @@ mod contract_rules {
         test(&db, lowered);
     }
 
-    /// A copy of `name`'s MIR at `O0`, along with its package's [`BcuModule`]
-    /// and [`FuncId`].
     fn lowered(db: &ProjectDatabase, name: &str) -> LoweredFunc {
         let root = db.workspace_files()[0].source_root(db);
         let Some(Definition::Function(function)) =
@@ -384,9 +324,6 @@ mod contract_rules {
         }
     }
 
-    /// Whether the verifier rejects `mir` for `rule`: the rule is asserted
-    /// and has a site. Not read off the panic, which names only the first
-    /// rule broken.
     fn rejects<'db>(
         lookup: &(impl BcuLookup<'db> + ?Sized),
         callee: &InlineCallee,
@@ -406,7 +343,6 @@ mod contract_rules {
             .any(|violation| violation.rule == rule)
     }
 
-    /// The local `mir`'s one dispatch dispatches on.
     fn receiver_of(mir: &mut MirFunction) -> &mut RuntimeTy {
         let MirFunctionKind::Bytecode(body) = &mut mir.kind else {
             panic!("the function has a body")
@@ -450,12 +386,7 @@ mod contract_rules {
                 Name::new("T"),
             ));
             let shape = receiver_of(&mut f.mir.clone()).clone();
-            // Unions the checker would absorb into one member, written out.
             let union = |members: [RuntimeTy; 2]| RuntimeTy::Union(members.into());
-            // Each receiver type, and whether the dispatch is resolved: an
-            // interface value and a `let type` binding stay; a class is a
-            // direct call; a union of classes, or of a class and an
-            // interface, is split; `unknown` stays.
             let cases = [
                 ("Shape", shape.clone(), false),
                 ("let type T", scoped, false),
@@ -504,9 +435,6 @@ mod contract_rules {
                 MirFunctionKind::Bytecode(body) => body.locals[index].ty.clone(),
                 MirFunctionKind::Builtin { .. } => panic!("the function has a body"),
             };
-            // `Cell<T>` through its blanket impl is one function for every
-            // `T`; `Box<T>` has an impl only for `Box<int>`, and `ToString`
-            // on it has only the structural default, so both stay.
             let cases = [
                 ("Shape on Cell<T>", &f, declared(&f.mir, 2), true),
                 ("Shape on Box<T>", &f, declared(&f.mir, 3), false),
@@ -537,9 +465,7 @@ mod contract_rules {
         let db = setup_test_db(source);
         assert_no_diagnostic_errors(&db);
         let index = |ty: &str| format!("user.<(user.P as baml.ops.Index<{ty}>)>.index");
-        // `1 | 2` widens to one key type; `1 | "a"` is split on the key.
         for (name, keys) in [("f", &["int"][..]), ("g", &["int", "string"])] {
-            // Lowering ends with the dispatch rewrite, so each is a direct call.
             let func = lowered(&db, name);
             let resolver = BcuResolver::new(&db, func.root, &func.module)
                 .expect("freshly lowered module binds");
@@ -574,7 +500,6 @@ mod contract_rules {
                 .expect("freshly lowered module binds");
             let callee = func.callee();
             assert!(!rejects(&resolver, &callee, &func.mir, Rule::TypeArguments));
-            // The `m["k"]` call with its `K` and `V` left out.
             let MirFunctionKind::Bytecode(body) = &mut func.mir.kind else {
                 panic!("`f` has a body")
             };
@@ -606,8 +531,6 @@ mod contract_rules {
                 .expect("freshly lowered module binds");
             let callee = func.callee();
             assert!(!rejects(&resolver, &callee, &func.mir, Rule::NextUnknown));
-            // The loop's `next` result declared `unknown` instead of
-            // `int | baml.iter.Done`.
             let MirFunctionKind::Bytecode(body) = &mut func.mir.kind else {
                 panic!("`f` has a body")
             };
@@ -637,8 +560,6 @@ mod contract_rules {
                 .expect("freshly lowered module binds");
             let callee = func.callee();
             assert!(!rejects(&resolver, &callee, &func.mir, Rule::MaybeOmitted));
-            // The prologue's `take(_2)` read as a plain copy, so the body
-            // could see "omitted" as an int.
             let MirFunctionKind::Bytecode(body) = &mut func.mir.kind else {
                 panic!("`f` has a body")
             };
@@ -663,9 +584,6 @@ mod contract_rules {
 
     #[test]
     fn a_rust_function_with_a_default_is_rejected() {
-        // A Rust-written declaration is never optimized, so its MIR is
-        // verified where lowering makes it. Here `f`'s declaration, with its
-        // default, stands as one.
         let source = "function f(a: int, b: int = 1) -> int { a + b }
 ";
         with_lowered(source, "f", |db, mut func| {
@@ -694,8 +612,6 @@ mod contract_rules {
 
     #[test]
     fn a_rust_function_with_a_default_is_a_checker_error() {
-        // Only a builtin package may write `rust function`: one is added
-        // under `<builtin>/`, without touching the standard library.
         let (mut db, _) = workspace_db();
         db.dependency("natives");
         let file = db.file(

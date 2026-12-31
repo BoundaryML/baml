@@ -16,7 +16,6 @@ use crate::{
     diagnostic::duplicate_definition,
 };
 
-/// Interned namespace identity — the package (its root) + path within it.
 #[salsa::interned]
 pub struct NamespaceId<'db> {
     #[returns(clone)]
@@ -70,8 +69,6 @@ pub(crate) fn namespace_item_names<'db>(
     names
 }
 
-/// The name an item declares, if it declares one (an `implements` block
-/// declares none).
 fn item_name(item: &baml_compiler2_ast::Item) -> Option<&Name> {
     use baml_compiler2_ast::Item;
     match item {
@@ -85,8 +82,6 @@ fn item_name(item: &baml_compiler2_ast::Item) -> Option<&Name> {
     }
 }
 
-/// Whether the namespace `namespace` of `package` declares an item named
-/// `name`, in either the type or the value namespace.
 pub fn namespace_declares(
     db: &dyn crate::Db,
     package: SourceRoot,
@@ -98,7 +93,6 @@ pub fn namespace_declares(
         .is_ok()
 }
 
-/// A name defined more than once within a namespace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameConflict<'db> {
     pub name: Name,
@@ -107,7 +101,6 @@ pub struct NameConflict<'db> {
 }
 
 impl<'db> NameConflict<'db> {
-    /// Convert to a `Diagnostic` with cross-file span annotations.
     pub fn to_diagnostic(&self, db: &'db dyn crate::Db) -> Diagnostic {
         let sites: Vec<_> = (self.entries.iter())
             .map(|entry| {
@@ -125,7 +118,6 @@ impl<'db> NameConflict<'db> {
     }
 }
 
-/// Merged symbol contributions for all files within a namespace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamespaceItems<'db> {
     /// Type-namespace items (classes, enums, interfaces, type aliases).
@@ -143,8 +135,6 @@ impl<'db> NamespaceItems<'db> {
         &self.conflicts
     }
 }
-
-// ── Salsa retention safety ────────────────────────────────────────────────
 
 // SAFETY: This type owns its data. Its database lifetime only appears
 // in Salsa identities; it contains no references into query storage.

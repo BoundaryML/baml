@@ -53,8 +53,6 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 fn sources(pool: &SnapshotPool, count: usize) -> (SealedFile, Vec<Snapshot>) {
-    // This integration-test process is the sole telemetry ID allocator. Cache
-    // the first range once so parallel tests still use the same numeric IDs.
     static IDS: OnceLock<[TelemetryId; 6]> = OnceLock::new();
     let ids = IDS.get_or_init(|| {
         let ids = std::array::from_fn(|_| allocate_telemetry_id());
@@ -132,7 +130,6 @@ fn source_encoding_goldens() {
     assert_eq!(source_manifest(), json_file("sources/manifest.json"));
 }
 
-/// Prints initial source encodings for manual contract review, never overwrites goldens.
 #[test]
 #[ignore]
 #[expect(
@@ -273,7 +270,6 @@ async fn check_case(case: &str) {
         .handle()
         .try_submit(file, snapshots, request.proposed_uploads)
         .unwrap();
-    // Observe the prepare before finish changes RUNNING to DRAINING.
     tokio::time::timeout(Duration::from_secs(5), observed.notified())
         .await
         .unwrap();

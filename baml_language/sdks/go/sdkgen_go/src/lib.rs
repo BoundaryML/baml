@@ -1,19 +1,3 @@
-//! Greenfield Go SDK emitter.
-//!
-//! The current vertical slice covers primitive free functions, class-, enum-,
-//! and alias-typed functions over primitives, transparent non-recursive type
-//! aliases, enums, classes, lists, string-keyed maps, and nullable wrappers at
-//! any position; defaulted function arguments via typed functional options;
-//! non-generic class declarations composed from the same shapes; instance
-//! methods on user classes, including `Self` nested anywhere in their types;
-//! and receiver-free class methods as package helpers because Go has no
-//! Nullable and container class edges support finite recursive values, while
-//! impossible required-only direct class cycles remain omitted. Every symbol
-//! left out of the SDK is reported as a [`SkipWarning`] with its reason. A BAML package
-//! becomes one Go package. BAML namespaces stay within that Go package and
-//! qualify exported identifiers, preserving legal cyclic references between
-//! namespaces.
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt::Write as _,
@@ -69,8 +53,6 @@ pub fn is_valid_package_name(name: &str) -> bool {
         && !packages::is_special_go_directory(name)
 }
 
-/// Whether the class `name` crosses as a rendered prompt (`ai.Prompt`): its
-/// Go surface is the runtime's `baml_go.Prompt`, not a struct of its fields.
 fn crosses_as_prompt(pool: &SymbolPool, name: &Name) -> bool {
     matches!(pool.get(name), Some(Symbol::Class(class)) if class.crossing == ClassCrossing::Prompt)
 }
@@ -151,12 +133,8 @@ fn public_interface_tokens(pool: &SymbolPool) -> BTreeSet<Name> {
     out
 }
 
-/// Generator output: the files to write plus every symbol left out of the SDK.
 pub struct Generated {
-    /// Paths relative to the SDK root directory.
     pub files: HashMap<PathBuf, String>,
-    /// Symbols Go cannot represent yet, for the caller to surface. Sorted by
-    /// FQN so the output is stable.
     pub warnings: Vec<SkipWarning>,
 }
 
@@ -164,18 +142,10 @@ pub struct Generated {
 pub struct GoGenOptions<'a> {
     pub naming_convention: NamingConvention,
     pub sdk_import_path: &'a str,
-    /// Package clause of the SDK root; also the last segment of
-    /// `sdk_import_path`. Callers that accept no setting pass
-    /// [`DEFAULT_PACKAGE_NAME`].
     pub package_name: &'a str,
     pub max_typed_union_arity: usize,
 }
 
-/// Generates the files, relative to the SDK root directory, of a package that
-/// calls a library built with `baml build --shared` (see the `native`
-/// module). `default_library` is the name pack gives the library by default
-/// (the project's name); the package looks for `lib<name>.<so|dylib>` next to
-/// the executable. `None` uses the package name.
 pub fn try_to_source_code(
     pool: &SymbolPool,
     options: &GoGenOptions<'_>,
@@ -193,8 +163,6 @@ fn render_source_code(
     options: &GoGenOptions<'_>,
     default_library: Option<&str>,
 ) -> Generated {
-    // The pool as Go reads it: the projections it types (`T.Item`) kept,
-    // the others `unknown`, and the interface tables for the views.
     let view = projections::go_view(pool);
     let interface_tokens = public_interface_tokens(&view);
     let pool = &view;
@@ -235,8 +203,6 @@ fn render_source_code(
             &projection,
             &mut warnings,
         );
-        // Function bodies go into native_functions.go; this package's
-        // functions.go keeps only the codecs its types' methods use.
         let mut unavailable = HashMap::new();
         native_renderer.enter_package(package.baml_name());
         for routed in functions {
@@ -245,8 +211,6 @@ fn render_source_code(
                 Ok(native::NativeRoute::Static) => native_renderer.render_function(&routed),
             }
         }
-        // The methods of this package's classes' `implements`
-        // blocks: a helper each, which the views call.
         for routed in implementation_methods(pool, &names, package.baml_name(), &renderable_classes)
         {
             if let Some(reason) = implementation_scope_error(&routed, &projection) {
@@ -367,8 +331,6 @@ fn render_source_code(
             .identifier(trace_package.go_name())
             .to_string();
         let root_package = packages.get(&BaseName::new("user")).go_name().as_str();
-        // `WithOptions` makes a call fail with baml_go.ErrOptionNotNative
-        // until the library takes controls.
         files.insert(PathBuf::from("invocation.go"), format!(r#"{BANNER}package {root_package}
 import (
     "time"
@@ -424,7 +386,6 @@ func (value {reserved}) BAMLTraceSelection() baml_go.Input {{ return baml_go.Nat
     Generated { files, warnings }
 }
 
-/// The skip warning of a function the native library cannot run.
 fn native_skip_warning(routed: &GeneratedFunction<'_>, reason: String) -> SkipWarning {
     match routed.owner_name {
         Some(owner) => SkipWarning::member(owner, routed.function.name.as_str(), reason),
@@ -491,8 +452,6 @@ mod go_doc_comment_tests {
     }
 }
 
-/// The package's functions and methods Go can call. Each one it leaves out
-/// adds a warning instead, so no BAML callable disappears silently.
 #[allow(clippy::too_many_arguments)]
 fn generated_functions<'a>(
     pool: &'a SymbolPool,
@@ -573,17 +532,12 @@ fn generated_functions<'a>(
         .iter()
         .filter_map(|(name, symbol)| match symbol {
             Symbol::Class(class) if name.package() == package.baml_name() => {
-                // A reference wrapper is the only way to reach an opaque
-                // class's instances, so it carries their methods wherever
-                // the class is declared.
                 if name.package().as_str() == RESERVED_USER_PACKAGE
                     || name.package().as_str() == "trace"
                     || class.crossing == ClassCrossing::Opaque
                 {
                     return Some((name, class));
                 }
-                // The warning of a class Go does not declare already covers
-                // its methods.
                 if renderable_classes.contains(name) {
                     warnings.extend(
                         class
@@ -619,7 +573,6 @@ fn generated_functions<'a>(
                         "receiver class `{owner_name}` reaches a cycle of required class fields, so its values cannot cross the Go boundary"
                     ))
                 } else {
-                    // The class's own warning already explains the skip.
                     return false;
                 };
                 supported
@@ -781,9 +734,6 @@ fn generated_functions<'a>(
     generated
 }
 
-/// Why an implementation method's helper cannot be written: its signature
-/// names a type parameter the class does not have (an implementation whose
-/// own parameters are not the class's).
 fn implementation_scope_error(
     routed: &GeneratedFunction<'_>,
     projection: &GoTypeProjection<'_>,
@@ -805,10 +755,6 @@ fn implementation_scope_error(
         })
 }
 
-/// The methods of the `implements` blocks of `package`'s classes, as the
-/// native renderer takes a function: a method helper each
-/// (`DogAsAnimalSpeak(ctx, dog, ...)`), resolved by class, method and
-/// interface.
 fn implementation_methods<'a>(
     pool: &'a SymbolPool,
     names: &GoNames,
@@ -821,12 +767,9 @@ fn implementation_methods<'a>(
         if class_name.package() != package {
             continue;
         }
-        // Only a class Go renders (as `generated_classes` picks them).
         let Some(Symbol::Class(class)) = pool.get(class_name) else {
             continue;
         };
-        // A Go struct or opaque wrapper of this package's: a class the
-        // runtime gives its own type (`ai.Prompt`) takes no methods.
         let own_type = match class.crossing {
             ClassCrossing::Fields => renderable_classes.contains(class_name),
             ClassCrossing::Opaque => true,
@@ -898,8 +841,6 @@ struct GeneratedFunction<'a> {
     go_name: GoName,
     option_type: Option<GoName>,
     arguments: Vec<GeneratedArgument<'a>>,
-    /// A method of an `implements` block: the interface and its arguments
-    /// (the library resolves it by class, name and interface).
     implements: Option<(&'a Name, &'a [Ty])>,
 }
 
@@ -909,7 +850,6 @@ struct GeneratedReceiver<'a> {
 }
 
 impl GeneratedReceiver<'_> {
-    /// The receiver's BAML type: its class at the class's own parameters.
     fn ty(&self) -> Ty {
         Ty::Class(
             self.owner_name.clone(),
@@ -973,7 +913,6 @@ fn generated_classes<'a>(
     let mut classes = pool
         .iter()
         .filter_map(|(name, symbol)| match symbol {
-            // An opaque class renders as its reference wrapper.
             Symbol::Class(class)
                 if name.package() == package.baml_name()
                     && (renderable.contains(name) || class.crossing == ClassCrossing::Opaque) =>
@@ -994,8 +933,6 @@ fn generated_classes<'a>(
                 go_name: names
                     .project(&fqn, GoNameKind::Class, GoVisibility::Exported)
                     .clone(),
-                // An opaque class crosses as a reference: whatever fields it
-                // declares stay in the library.
                 fields: class
                     .properties
                     .iter()
@@ -1091,13 +1028,10 @@ fn generated_aliases<'a>(
         .collect()
 }
 
-/// `ty` as BAML prints it to users: the implicit `user` package elided and
-/// inferred callback effects shown as `callback`.
 fn user_facing(ty: &Ty) -> String {
     baml_type::Ty::from(ty).render_user_facing()
 }
 
-/// One warning per class or alias Go leaves out of `types.go`.
 fn declaration_skip_warnings(
     pool: &SymbolPool,
     renderable_classes: &BTreeSet<Name>,
@@ -1139,13 +1073,7 @@ fn renderable_class_names(pool: &SymbolPool, projection: &GoTypeProjection<'_>) 
         .iter()
         .filter_map(|(name, symbol)| match symbol {
             Symbol::Class(class) => match class.crossing {
-                // A class that crosses by its fields is a Go struct; the
-                // prompt class is an alias of the runtime's `Prompt`.
                 ClassCrossing::Fields | ClassCrossing::Prompt => Some(name.clone()),
-                // Every other class crosses as something the projection
-                // spells (its reference wrapper, a `Stream`, a
-                // `FunctionSpec`, a media value, the runtime's `HostValue`),
-                // never as its fields.
                 ClassCrossing::Opaque
                 | ClassCrossing::Stream
                 | ClassCrossing::FunctionSpec
@@ -1246,8 +1174,6 @@ fn renderable_alias_names(
             let Symbol::TypeAlias(alias) = symbol else {
                 return None;
             };
-            // A recursive alias too (`json` keeps its own surface, `any`).
-            // Not an alias that is only itself (`type X = X`): it has no type.
             let only_itself = matches!(
                 projection.project(&alias.resolves_to),
                 GoTy::RecursiveAlias(ref target) if target == name
@@ -1260,14 +1186,10 @@ fn renderable_alias_names(
         .collect()
 }
 
-/// Whether `name` is the standard library's `json` alias (it keeps its own
-/// surface, `any`).
 fn is_baml_json_name(name: &Name) -> bool {
     crate::types::is_baml_json(name)
 }
 
-/// The function type of a function-typed field (`(x: int) -> int`, or an
-/// optional one), and whether it is optional.
 fn function_field_key(ty: &GoTy) -> Option<(&GoFunctionKey, bool)> {
     match ty {
         GoTy::Function(key) => Some((key, false)),
@@ -1279,9 +1201,6 @@ fn function_field_key(ty: &GoTy) -> Option<(&GoFunctionKey, bool)> {
     }
 }
 
-/// Whether a class field of type `ty` is a function value (or an optional
-/// one) Go carries natively: the field holds the function value's Go
-/// function, which keeps its handle (`review/nested-functions.md`).
 fn function_field_supported(
     ty: &Ty,
     classes: &BTreeSet<Name>,
@@ -1575,8 +1494,6 @@ fn reaches_class(
     })
 }
 
-/// Whether Go can generate `function`; the error is the reason it cannot,
-/// which the caller reports as a `skipped` warning.
 fn supported_function(
     function: &Function,
     wireable_classes: &BTreeSet<Name>,
@@ -1602,7 +1519,6 @@ fn supported_function(
         .map_err(|reason| format!("return type: {reason}"))
 }
 
-/// Whether a parameter or return of type `ty` can cross the Go boundary.
 fn supported_signature_type(
     ty: &Ty,
     wireable_classes: &BTreeSet<Name>,
@@ -1610,8 +1526,6 @@ fn supported_signature_type(
 ) -> Result<(), String> {
     let projected = projection.project(ty);
     let supported = match &projected {
-        // Function values cross through generated adapters, which handle one
-        // level of callback.
         GoTy::Function(key) => key
             .component_tys()
             .all(|component| supported_go_type(component, wireable_classes)),
@@ -1640,8 +1554,6 @@ fn supported_signature_type(
     Ok(())
 }
 
-/// A unit return (`-> void` / `-> null`) carries no information and a `never`
-/// return never arrives, so either is a Go function returning only `error`.
 fn function_returns_only_error(return_type: &Ty) -> bool {
     return_type.is_unit() || matches!(return_type, Ty::Never)
 }
@@ -1784,7 +1696,6 @@ fn add_projected_type_imports(
                 );
             }
         }
-        // A reference wrapper has no fields to reach further imports through.
         GoTy::Opaque(name, arguments) => {
             let target = context.packages.get(name.package());
             if target.go_name() != context.current_package {
@@ -1937,9 +1848,6 @@ fn add_projected_surface_imports(
             add_projected_surface_imports(key, surface_owner_package, context, imports);
             add_projected_surface_imports(value, surface_owner_package, context, imports);
         }
-        // A nested typed union renders as its generated wrapper. Its own codec
-        // owns member imports, but this surface may still need the wrapper's
-        // package qualification.
         GoTy::TypedUnion(_) => {
             let target = context.packages.get(surface_owner_package);
             if target.go_name() != context.current_package {
@@ -1960,8 +1868,6 @@ fn add_projected_surface_imports(
                 }
             }
         }
-        // A nested dynamic union renders as `any`; its separately registered
-        // codec owns imports for concrete member types it actually spells.
         GoTy::DynamicUnion { .. } => {}
         GoTy::String
         | GoTy::Int
@@ -2534,7 +2440,6 @@ fn function_baml_type_descriptor(
     )
 }
 
-/// The `BAMLType` expression of `ty`, which mentions no type variable.
 fn baml_type_descriptor(ty: &GoTy, names: &GoNames) -> String {
     baml_type_descriptor_with(ty, names, &|name| {
         unreachable!("type variable {name} has no descriptor outside its scope")
@@ -2702,8 +2607,6 @@ struct TypeRenderContext<'a> {
     projection: &'a GoTypeProjection<'a>,
     /// The classes Go renders (a view method over another is left out).
     renderable: &'a BTreeSet<Name>,
-    /// Native helpers of implementation methods the library cannot run,
-    /// by Go name, with the reason.
     unavailable: &'a HashMap<String, String>,
 }
 
@@ -2897,8 +2800,6 @@ fn render_types(
             let field_name = field.go_name.identifier(context.current_package);
             let field_type =
                 match function_field_key(&context.projection.project(&field.property.ty)) {
-                    // A function-typed field holds a function value either way:
-                    // one BAML returned, or one Go made (review/nested-functions.md).
                     Some((key, optional)) => {
                         type_renderer
                             .imports
@@ -3004,11 +2905,6 @@ fn render_types(
     out
 }
 
-/// The Go type of an opaque class: the reference an instance crosses as, at
-/// the class's type arguments. It passes back as that reference, decodes an
-/// instance of its class without checking the type arguments (the library
-/// judges the live object whenever it comes back), and compares by the
-/// instance it references.
 fn render_reference_wrapper(
     body: &mut String,
     class_name: &str,
@@ -3259,13 +3155,6 @@ struct ClassTypeRenderer<'a> {
     imports: GoImports,
 }
 
-/// Each interface is a Go interface, its view (`AnimalView`, with a type
-/// parameter per interface parameter and associated type), declared in its
-/// package. Each implementation on a class of this package gives the class
-/// an `As` method returning the view (BAML's `upcast<Animal>()`), an
-/// unexported struct implementing it, and the methods the shared model
-/// makes plain (`access`). Each method calls its helper
-/// (`DogAsAnimalSpeak`). `T.Item` constrains on the `As` method.
 fn render_interface_views(
     body: &mut String,
     classes: &[GeneratedClass<'_>],
@@ -3334,8 +3223,6 @@ fn render_interface_views(
         else {
             continue;
         };
-        // A class the runtime gives its own type (`ai.Prompt`) takes no
-        // methods.
         if !matches!(
             class.class.crossing,
             ClassCrossing::Fields | ClassCrossing::Opaque
@@ -3360,9 +3247,6 @@ fn render_interface_views(
     }
 }
 
-/// Returns `true` when `from_pkg` already references `to_pkg` in Go (for example
-/// via an interface implementation on a class in `from_pkg` targeting an
-/// interface in `to_pkg`, or because `to_pkg` is the root `baml` stdlib package).
 fn interface_pkg_depends_on(pool: &SymbolPool, from_pkg: &BaseName, to_pkg: &BaseName) -> bool {
     if from_pkg == to_pkg {
         return false;
@@ -3375,15 +3259,11 @@ fn interface_pkg_depends_on(pool: &SymbolPool, from_pkg: &BaseName, to_pkg: &Bas
         .any(|imp| imp.class_name.package() == from_pkg && imp.interface.name.package() == to_pkg)
 }
 
-/// A method's Go signature: each parameter's Go name and type, and its
-/// result's type (none when it returns only an error).
 struct MethodSignature {
     params: Vec<(String, GoTy)>,
     result: Option<GoTy>,
 }
 
-/// `function`'s signature, its parameters named as `method_fqn`'s; `None`
-/// when a type has no Go form here.
 fn method_signature(
     function: &Function,
     method_fqn: &BamlFqn,
@@ -3427,9 +3307,6 @@ fn method_signature(
     Some(MethodSignature { params, result })
 }
 
-/// The methods of `interface`'s view with their signatures: instance
-/// methods without type parameters of their own, whose signature does not
-/// name `Self` (a Go interface has no `Self` type) and has a Go form.
 fn view_methods<'a>(
     name: &Name,
     interface: &'a baml_sdkgen_types::Interface,
@@ -3454,9 +3331,6 @@ fn view_methods<'a>(
             )
             .map(|signature| (method, signature))
         })
-        // Every implementation can instantiate it: a type parameter only
-        // where Go substitutes it (not inside a typed tuple or a function
-        // type).
         .filter(|(_, signature)| {
             let any: HashMap<BaseName, GoTy> = projections::view_params(interface)
                 .into_iter()
@@ -3474,8 +3348,6 @@ fn view_methods<'a>(
         .collect()
 }
 
-/// Whether `function`'s signature names the type variable `param` itself;
-/// a projection on it (`Self.Item`) is the view's type parameter.
 fn names_type_var(function: &Function, param: &BaseName) -> bool {
     fn names(ty: &Ty, param: &BaseName) -> bool {
         match ty {
@@ -3495,17 +3367,12 @@ fn names_type_var(function: &Function, param: &BaseName) -> bool {
         || names(&function.return_type, param)
 }
 
-/// Whether every type variable of `ty` is one of `scope`'s.
 fn in_scope(ty: &GoTy, scope: &[BaseName]) -> bool {
     let mut vars = Vec::new();
     native::type_vars_of(ty, &mut vars);
     vars.iter().all(|var| scope.contains(var))
 }
 
-/// `ty` with the view's type parameters given an implementation's Go types;
-/// `None` where one sits inside a type Go names by its parts (a typed
-/// tuple, a function type). A union with a type parameter is `any`
-/// whatever it is instantiated with.
 fn substitute_view(ty: &GoTy, map: &HashMap<BaseName, GoTy>) -> Option<GoTy> {
     if !projected_contains_type_var(ty) {
         return Some(ty.clone());
@@ -3531,10 +3398,6 @@ fn substitute_view(ty: &GoTy, map: &HashMap<BaseName, GoTy>) -> Option<GoTy> {
     })
 }
 
-/// A signature as Go writes it after the method's name, `(ctx_
-/// context.Context, name string, options_ ...baml_go.CallOption) (string,
-/// error)`, and its result's Go type. Types are rendered in `owner`'s
-/// scope.
 fn render_signature(
     signature: &MethodSignature,
     owner: &Name,
@@ -3565,8 +3428,6 @@ fn render_signature(
     (format!("({}) {returns}", params.join(", ")), result)
 }
 
-/// One implementation's Go surface on its class: the `As` method, the view
-/// struct and its methods, and the plain methods.
 fn render_implementation(
     body: &mut String,
     class: &GeneratedClass<'_>,
@@ -3580,8 +3441,6 @@ fn render_implementation(
     let Ty::Class(_, arguments) = &implementation.implementation.for_ty else {
         return;
     };
-    // The implementation's own parameters are the class's, by position
-    // (`implements` sits inside the class).
     let renamed: HashMap<&BaseName, &BaseName> = arguments
         .iter()
         .zip(&class.class.generic_params)
@@ -3635,8 +3494,6 @@ fn render_implementation(
             describe_name_of(class_name)
         )
     };
-    // How a method's body reaches the library: its helper, or the
-    // error why it cannot.
     let call = |method: &baml_sdkgen_types::ImplementationMethod,
                 self_value: &str,
                 args: &str,
@@ -3694,8 +3551,6 @@ fn render_implementation(
         }
     };
 
-    // The view: the interface's arguments, then the associated types'
-    // bindings, as Go types.
     let mut bindings: HashMap<BaseName, GoTy> = HashMap::new();
     let mut view_args = Vec::new();
     let mut complete = true;
@@ -3717,8 +3572,6 @@ fn render_implementation(
         let mut go = context
             .projection
             .project(&rename_type_vars(argument, &renamed));
-        // A binding Go has no type for (`type Error = never`) is `any`
-        // there; a view method over it cannot pass its values on.
         if !supported_go_type(&go, context.renderable)
             || !in_scope(&go, &class.class.generic_params)
         {
@@ -3865,7 +3718,6 @@ fn render_implementation(
             );
         }
     }
-    // The plain methods: BAML calls them without `upcast`.
     for method in &implementation.implementation.methods {
         if method.access != baml_sdkgen_types::MethodAccess::Plain
             || !method.is_instance
@@ -3912,8 +3764,6 @@ fn render_implementation(
     }
 }
 
-/// The body of a method that fails with `error`; `result` is its result's
-/// Go type, if any.
 fn fail_body(result: Option<&str>, error: &str) -> String {
     match result {
         Some(result) => format!("\tvar zero_ {result}\n\treturn zero_, {error}\n"),
@@ -3921,7 +3771,6 @@ fn fail_body(result: Option<&str>, error: &str) -> String {
     }
 }
 
-/// `value` with its first character lower-cased.
 fn lowercase_first_char(value: &mut String) {
     if let Some(first) = value.chars().next() {
         let lowered = first.to_ascii_lowercase().to_string();
@@ -3929,7 +3778,6 @@ fn lowercase_first_char(value: &mut String) {
     }
 }
 
-/// `ty` with the type variables in `renamed` given their new names.
 fn rename_type_vars(ty: &Ty, renamed: &HashMap<&BaseName, &BaseName>) -> Ty {
     match ty {
         Ty::TypeVar(param) => match renamed.get(param.name()) {
@@ -3940,8 +3788,6 @@ fn rename_type_vars(ty: &Ty, renamed: &HashMap<&BaseName, &BaseName>) -> Ty {
     }
 }
 
-/// The Go interface of a BAML interface's view: `AnimalView`, allocated in
-/// package scope so it never collides with a class named `<Interface>View`.
 fn view_ident(interface: &Name, names: &GoNames, current_package: &GoPackageName) -> String {
     names
         .project(
@@ -3953,7 +3799,6 @@ fn view_ident(interface: &Name, names: &GoNames, current_package: &GoPackageName
         .to_string()
 }
 
-/// A BAML name as written in BAML (`user.Source` is `Source`).
 fn describe_name_of(name: &Name) -> String {
     let text = name.to_string();
     text.strip_prefix("user.")
@@ -4106,8 +3951,6 @@ fn render_union_type(body: &mut String, key: &GoUnionKey, renderer: &mut ClassTy
         );
         let _ = writeln!(body, "\treturn {arm_local}.Value, {ok_local}\n}}\n");
     }
-    // The names the union had before the shared naming rule, for one
-    // release (rule 8).
     if let Some(old) = names.deprecated() {
         if !old.type_name.is_empty() {
             let _ = writeln!(
@@ -4235,10 +4078,6 @@ fn render_alias_constructors(
     }
 }
 
-/// Where a union is a subset of another because an alias of a union was
-/// spliced into it (`Alias = AnotherAlias | Klass | int`), a conversion from
-/// the smaller to the larger, once per pair (rule 6):
-/// `NewBoolOrIntOrKlassOrStringFromBoolOrString`.
 fn render_union_conversions(
     body: &mut String,
     key: &GoUnionKey,

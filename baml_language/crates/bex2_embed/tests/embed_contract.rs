@@ -1,6 +1,3 @@
-//! Conformance test suite pinning the `bex2_embed` zero-Rust-frame contract,
-//! unified `sysops` model, and `ExportTable` v3 `describe` reader.
-
 #![allow(unsafe_code)]
 #![cfg_attr(
     not(all(unix, any(target_arch = "aarch64", target_arch = "x86_64"))),
@@ -70,7 +67,6 @@ fn contract_version_and_sysops_profiles() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let host_sysops = HostSysops::from_profile(SysopProfile::PureCompute)
         .with_http(DelegatedMode::Delegated(Arc::new(OsHost)));
-    // `try_from_wire` must reject Output = HostDelegated and providerless Env = HostDelegated.
     assert!(
         HostSysops::try_from_wire(
             SysopPolicyTable::default().with(SysopKind::Output, SysopPolicy::HostDelegated),
@@ -119,7 +115,6 @@ fn contract_version_and_sysops_profiles() {
         SysopPolicyTable::from_policy_mask(custom.policy_mask()),
         custom
     );
-    // Restore default permissive policy so sibling tests in the same process are unaffected.
     HostSysops::default().apply();
 }
 
@@ -209,8 +204,6 @@ unsafe extern "C" fn yield_outside_task_trampoline(
     _type_args: *const Value,
     _type_arg_count: usize,
 ) {
-    // Set pinned worker register and invoke `baml_rt_yield` via `task_yield`,
-    // mimicking a compiled function that unexpectedly tries to park on a Guest.
     let _ = unsafe { bex2_scheduler::task_yield(worker.cast::<OSWorker>()) };
     if !out.is_null() {
         unsafe { *out = Value::int(999) };
@@ -226,7 +219,6 @@ fn guest_inline_call_and_accidental_park_raises_error_instead_of_abort() {
     let engine = unsafe { Engine::start(empty_tables(), 2) }.expect("engine start");
     let mut guest = engine.new_guest(DEFAULT_GUEST_STACK_BYTES);
 
-    // 1. Normal inline sync call on the host thread succeeds.
     let sum = guest
         .run(|w| {
             let args = [Value::int(19), Value::int(23)];
@@ -237,7 +229,6 @@ fn guest_inline_call_and_accidental_park_raises_error_instead_of_abort() {
         .expect("guest run did not panic");
     assert_eq!(sum, 42);
 
-    // 2. Guest can be sent to another host thread and reused (`bind_current_thread`).
     let handle = thread::spawn(move || {
         guest
             .run(|w| {
@@ -275,7 +266,6 @@ fn heap_roundtrip_scalars_containers_and_typed_rust_payload() {
             let b = w.alloc_bytes(&[1, 2, 3, 255]);
             assert_eq!(w.bytes(b), Some(vec![1, 2, 3, 255]));
 
-            // BigInt roundtrip: positive > u64::MAX, negative, zero.
             let big_pos_bytes = vec![0xEF, 0xCD, 0xAB, 0x89, 0x67, 0x45, 0x23, 0x01, 0x01];
             let bp = w.alloc_bigint(false, &big_pos_bytes);
             assert_eq!(Worker::bigint_le(bp), Some((false, big_pos_bytes)));
@@ -308,7 +298,6 @@ fn heap_roundtrip_scalars_containers_and_typed_rust_payload() {
             assert_eq!(Worker::tuple_get(tup, 0).and_then(Value::as_int), Some(5));
             assert_eq!(Worker::tuple_get(tup, 1).and_then(Value::as_int), Some(6));
 
-            // Typed Rust payload safety check (wrong type returns None, no UB).
             let anon_cls = w.raw().ext.runtime.anonymous_rust_class();
             let boxed = w.box_rust(anon_cls, Arc::new(MyHandle(0xCAFE)));
             assert_eq!(
@@ -377,7 +366,6 @@ struct EchoRootCall {
 impl RootCall for EchoRootCall {
     fn prepare(&mut self, w: &mut Worker<'_>, boot: &mut BootSlots<'_>) -> Option<TrampolineFn> {
         let val = self.input?;
-        // Push a GC-allocated string too and force a minor GC to verify BootSlots are traced.
         let s = w.alloc_string("gc-traced-boot-arg");
         boot.args.push(Value::int(val));
         boot.args.push(s);
@@ -408,7 +396,6 @@ fn serve_and_spawn_root_call_prepare_complete_embedder_word_and_shutdown() {
         driver_engine.serve();
     });
 
-    // 1. Concurrent root call with embedder_word = 1000 and arg = 23 -> 1023.
     let res1 = SyncSlot::new();
     let _h1 = engine.spawn_root_call(
         Box::new(EchoRootCall {
@@ -419,7 +406,6 @@ fn serve_and_spawn_root_call_prepare_complete_embedder_word_and_shutdown() {
     );
     assert_eq!(res1.wait(), Ok(1023));
 
-    // 2. `prepare` returning `None` triggers `complete(NotStarted)`.
     let res2 = SyncSlot::new();
     let _h2 = engine.spawn_root_call(
         Box::new(EchoRootCall {
@@ -463,7 +449,6 @@ unsafe extern "C" fn host_callback_start(
 ) -> bex2_scheduler::RustAsyncStartOutcome {
     let os = unsafe { &mut *worker };
     let mut w = Worker::new(os);
-    // Verify capture[0] (tag 77) and embedder_word (555) are accessible in start.
     assert!(arg_count >= 2);
     let clo = unsafe { *args };
     let cap0 = closure_capture(clo, 0).and_then(Value::as_int);
@@ -531,8 +516,6 @@ fn two_phase_async_closure_awaits_from_host_thread_with_zero_rust_frames() {
         555,
     );
 
-    // Wait on an external host thread for the task's `start` phase to publish its waker,
-    // sleep briefly so the task is genuinely parked in `baml_rt_async_await`, then complete!
     let (waker, reply_slot, combined) = loop {
         if let Some(item) = HOST_WAKER_CHANNEL.lock().unwrap().take() {
             break item;
@@ -589,19 +572,16 @@ fn per_capability_delegated_hosts_and_clock_reset_are_preserved() {
         .apply();
 
     assert_eq!(bex2_heap::monotonic_ns(), 123_456_789);
-    // Env must route to EnvOnlyHost, not the later-installed HttpOnlyHost.
     assert_eq!(
         baml_native_rt::host::env_get("ONLY_A").unwrap(),
         Some(b"from-a".to_vec())
     );
     assert_eq!(baml_native_rt::host::env_get("OTHER").unwrap(), None);
 
-    // HTTP must route to HttpOnlyHost.
     let op = baml_native_rt::host::http_start(&[]);
     assert!(http_called.load(Ordering::SeqCst));
     drop(op);
 
-    // Selecting ClockMode::Native must clear the custom clock.
     HostSysops::from_profile(SysopProfile::NativeFull)
         .with_clock(ClockMode::Native)
         .apply();

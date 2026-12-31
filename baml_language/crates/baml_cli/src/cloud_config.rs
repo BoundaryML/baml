@@ -7,7 +7,6 @@ use serde::Deserialize;
 pub(crate) struct Boundary {
     pub project: Option<String>,
     pub api_url: Option<String>,
-    /// Builds sent to Boundary carry the package's source text (BEP-088).
     #[serde(default = "enabled")]
     pub upload_source: bool,
 }

@@ -40,7 +40,6 @@ pub(crate) fn emit(
     let native = analysis.backend == crate::Backend::Native;
     let associated = interface.associated_types.iter().map(|assoc| {
         let ident = idents::ident(assoc.name.as_str());
-        // Natively the trait's methods return `Send` futures holding them.
         if native {
             quote! { type #ident: crate::baml_bridge::BamlValue + ::std::marker::Send + ::std::marker::Sync; }
         } else {
@@ -65,10 +64,6 @@ pub(crate) fn emit(
                 boxing_for: None,
                 generic_params: &params,
             };
-            // An implementor this SDK has no type for (a skipped class) gets no
-            // `impl`: a function cannot be called with it anyway.
-            // The native back end has no type for a class the bridge stands in
-            // for (streams, prompts): no `impl` for it.
             if analysis.backend == crate::Backend::Native
                 && crate::native::check(&implementation.for_ty, analysis).is_err()
             {
@@ -96,7 +91,6 @@ pub(crate) fn emit(
                 .iter()
                 .map(|assoc| {
                     let ident = idents::ident(assoc.name.as_str());
-                    // The implementation's binding, else the interface's default.
                     let bound = implementation
                         .associated_types
                         .iter()
@@ -110,8 +104,6 @@ pub(crate) fn emit(
             let generics = if params.is_empty() {
                 TokenStream::new()
             } else {
-                // `Send + Sync`: the trait's async methods return `Send`
-                // futures, which borrow the implementor.
                 let decls = params.iter().map(|p| {
                     let ident = idents::ident(p);
                     if analysis.backend == crate::Backend::Native {
@@ -146,8 +138,6 @@ pub(crate) fn emit(
     } else {
         quote! { <#(#trait_params: crate::baml_bridge::BamlValue),*> }
     };
-    // The interface's methods, with its own signatures: `Self` the
-    // implementor, its parameters the trait's.
     let mut scope: Vec<String> = vec!["Self".to_string()];
     scope.extend(interface.generic_params.iter().map(ToString::to_string));
     // Collect the leaves of implementing classes in deterministic order so
@@ -172,11 +162,8 @@ pub(crate) fn emit(
         generic_params: &scope,
     };
     let mut declared: Vec<(String, TokenStream)> = Vec::new();
-    // The interface's methods are the native back end's (the bridge back end
-    // does not call implementation methods).
     for method in interface.methods.iter().filter(|_| native) {
         let function = as_self(&method.function, &interface.self_param);
-        // The native back end's own limits apply to the trait's methods too.
         let fqn = format!("{}.{}", name_text(name_of(interface)), method.function.name);
         if crate::native::function_skip(&function, true, true, false, analysis).is_some() {
             continue;
@@ -266,8 +253,6 @@ pub(crate) fn emit(
         TokenStream::new()
     };
     let impls = impls.into_iter().map(|(header, bindings, params, index)| {
-        // The forwarders of this implementation: one per declared method it
-        // has a hidden binding for.
         let forwarders = trait_impl_methods(name, index, &params, &declared_names, ctx);
         quote! {
             #header {
@@ -291,7 +276,6 @@ pub(crate) fn emit(
     )
 }
 
-/// A method's signature as a trait or a forwarder states it.
 struct Signature {
     receiver: TokenStream,
     params: Vec<TokenStream>,
@@ -299,12 +283,6 @@ struct Signature {
     result: TokenStream,
 }
 
-/// The signature of `function` in `ctx`:
-/// - `Ok(None)` when the trait intentionally omits the method shape (method's
-///   own type parameters or a callback parameter);
-/// - `Err(reason)` when translating the method's parameter, return, or throws
-///   types fails, so the caller reports a skip warning rather than dropping it
-///   silently.
 fn signature(
     function: &Function,
     is_instance: bool,
@@ -356,7 +334,6 @@ fn name_text(name: &Name) -> String {
     crate::native::library_name(name)
 }
 
-/// `function` with the interface's own `Self` spelled `Self`.
 fn as_self(function: &Function, self_param: &baml_base::Name) -> Function {
     fn ty(t: &Ty, self_param: &baml_base::Name) -> Ty {
         match t {
@@ -381,9 +358,6 @@ fn as_self(function: &Function, self_param: &baml_base::Name) -> Function {
     }
 }
 
-/// One implementation's trait methods: each declared method it has a
-/// hidden binding for calls that binding (made from the interface's method
-/// instantiated for the class, so the signatures agree).
 fn trait_impl_methods(
     interface: &Name,
     index: usize,

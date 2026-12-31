@@ -1,5 +1,3 @@
-//! Request handlers, in the two shapes the tables in [`super`] expect.
-
 use std::{path::PathBuf, sync::Arc};
 
 use lsp_types::{
@@ -58,9 +56,6 @@ pub fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilities {
         hover_provider: Some(lsp_types::HoverProviderCapability::Simple(true)),
         definition_provider: Some(lsp_types::OneOf::Left(true)),
         references_provider: Some(lsp_types::OneOf::Left(true)),
-        // `prepare_provider` is what lets the editor grey F2 out on a
-        // position this server refuses, instead of failing after the reader
-        // has typed a new name.
         rename_provider: Some(lsp_types::OneOf::Right(lsp_types::RenameOptions {
             prepare_provider: Some(true),
             work_done_progress_options: lsp_types::WorkDoneProgressOptions::default(),
@@ -94,11 +89,6 @@ pub fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilities {
             file_operations: None,
         }),
         diagnostic_provider: None,
-        // `.` (member/qualifier access) and `@` (attribute names) are the
-        // trigger characters: every other position completes from a typed
-        // prefix, which the editor already requests on. Items ship fully
-        // formed (signature, docs, edit), so there is nothing for a resolve
-        // round-trip to add.
         completion_provider: Some(lsp_types::CompletionOptions {
             trigger_characters: Some(vec![".".to_owned(), "@".to_owned()]),
             resolve_provider: Some(false),
@@ -120,7 +110,6 @@ pub fn initialize_result(encoding: PositionEncoding) -> InitializeResult {
     }
 }
 
-/// The `initializationOptions` this server reads.
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InitializationOptions {
@@ -136,8 +125,6 @@ struct BamlClientOptions {
     #[serde(default)]
     stdlib_dir: Option<PathBuf>,
 }
-
-// ── Owner-inline ─────────────────────────────────────────────────────────
 
 pub(super) fn initialize(
     state: &mut GlobalState,
@@ -202,7 +189,6 @@ pub(super) fn initialize(
     Ok(initialize_result(encoding))
 }
 
-/// The database is kept until the host tears the process down on `exit`.
 pub(super) fn shutdown(
     state: &mut GlobalState,
     session: SessionKey,
@@ -212,11 +198,6 @@ pub(super) fn shutdown(
     Ok(())
 }
 
-// ── Snapshot ─────────────────────────────────────────────────────────────
-
-/// Whole-document formatting. A file that does not parse yields no edits
-/// (the diagnostics say why); an unchanged or `baml-format: ignore` file
-/// yields no edits.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "dispatch-table signature: handlers own their params"
@@ -250,8 +231,6 @@ pub(super) fn formatting(
     if formatted == buffer {
         return Ok(None);
     }
-    // Replace the whole document: [0:0, document end) in the session's
-    // encoding, so CRLF and non-ASCII last lines are measured correctly.
     let codec = PositionCodec::new(buffer, snap.cx().encoding);
     Ok(Some(vec![lsp_types::TextEdit {
         range: lsp_types::Range {
@@ -262,10 +241,6 @@ pub(super) fn formatting(
     }]))
 }
 
-// ── Snapshot lane: position-based features ───────────────────────────────────
-
-/// The (file, byte offset) a position request addresses, in the session's
-/// encoding.
 fn file_offset(
     snap: &crate::snapshot::Snapshot,
     text_document: &lsp_types::TextDocumentIdentifier,
@@ -380,11 +355,6 @@ pub(super) fn references(
     Ok((!locations.is_empty()).then_some(locations))
 }
 
-/// `textDocument/prepareRename`.
-///
-/// A refusal is `RequestFailed`, which the client shows to the reader — so [`baml_ide::RenameError`]'s
-/// message is the whole explanation they get, and says what is wrong rather
-/// than that something is.
 pub(super) fn prepare_rename(
     snap: &crate::snapshot::Snapshot,
     params: lsp_types::TextDocumentPositionParams,
@@ -503,8 +473,6 @@ pub(super) fn workspace_symbol(
     Ok(Some(lsp_types::WorkspaceSymbolResponse::Flat(infos)))
 }
 
-// ── Snapshot lane: semantic tokens + inlay hints ─────────────────────────────
-
 /// Encode ide-layer tokens with LSP line/character deltas in the session's
 /// encoding. Multi-line tokens are split into per-line segments (VS Code has
 /// no multiline-token capability); document order in, monotonic deltas out.
@@ -536,8 +504,6 @@ fn encode_semantic_tokens(
     out
 }
 
-/// The full-tokens response plus the baseline commit for the owner. Shared
-/// by the full and (fallback path of the) delta handler.
 fn full_tokens_with_commit(
     snap: &crate::snapshot::Snapshot,
     uri: &lsp_types::Url,
@@ -589,8 +555,6 @@ pub(super) fn semantic_tokens_delta(
         Ok(computed) => computed,
         Err(error) => return (Err(error), None),
     };
-    // Diff only against the baseline the client says it holds; anything else
-    // (evicted on close, another document, a stale id) falls back to full.
     let baseline = snap
         .cx()
         .token_baselines
@@ -743,7 +707,6 @@ mod tests {
         );
     }
 
-    /// The value of `export const NAME = <number>;` in a TypeScript source.
     fn ts_const(source: &str, name: &str) -> u32 {
         let needle = format!("export const {name} = ");
         let start = source

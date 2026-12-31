@@ -33,7 +33,6 @@ fn function<'a>(metrics: &'a ProjectMetrics, name: &str) -> &'a FunctionMetrics 
         .unwrap_or_else(|| panic!("no function {name}"))
 }
 
-/// `(cyclomatic, cognitive, nesting)` of the one function named `f`.
 fn scores(source: &str) -> (u32, u32, u32) {
     let metrics = project(source);
     let f = function(&metrics, "f");
@@ -49,9 +48,6 @@ fn straight_line() {
     assert_eq!(scores("function f(a: int) -> int { a + 1 }"), (1, 0, 0));
 }
 
-/// The `sumOfPrimes` example from the Sonar cognitive complexity white paper
-/// (cyclomatic 4, cognitive 7). BAML has no labeled `continue`, and the spec
-/// only scores jumps to a label, so the plain `continue` here leaves 6.
 #[test]
 fn nested_loops_increment_by_depth() {
     let source = r#"
@@ -78,8 +74,6 @@ fn else_if_chain_is_flat() {
     assert_eq!(scores(source), (3, 3, 1));
 }
 
-/// The `getWords` example from the white paper: a `match` costs one
-/// cognitive point however many arms it has.
 #[test]
 fn match_counts_once() {
     let source = r#"
@@ -144,8 +138,6 @@ function f(xs: string[], flag: bool) -> string {
     assert_eq!(scores(source), (3, 3, 1));
 }
 
-/// Sonar's rule: every function in a recursion cycle, direct or mutual,
-/// earns one cognitive increment.
 #[test]
 fn recursion_is_counted() {
     let source = r#"
@@ -260,8 +252,6 @@ function f() -> int {
     assert_eq!(function(&project(source), "f").lines, 4);
 }
 
-/// A blank line inside a template's text is not a line of code, as a blank
-/// line between statements is not.
 #[test]
 fn template_blank_lines_are_not_code() {
     let source = r#"
@@ -365,8 +355,6 @@ class A {
     assert!(project(source).functions.iter().any(|f| f.name == "A.m"));
 }
 
-/// A template's `if` and `for` blocks count like the statements they read as,
-/// and the calls in it are the function's fan-out.
 #[test]
 fn template_blocks_are_measured() {
     let source = r#"
@@ -393,12 +381,10 @@ function Branchy(xs: string[], flag: bool) -> string {
         (2, 3, 3)
     );
     assert_eq!(branchy.npath, 4u32.into());
-    // `shout`, and the `String.from` that renders an interpolation.
     assert_eq!(branchy.fan_out, 2);
     assert_eq!(function(&metrics, "shout").fan_in, 1);
 }
 
-/// Calls inside a lambda in a template count, as they do in a function body.
 #[test]
 fn template_lambda_calls_count() {
     let source = r#"
@@ -412,9 +398,6 @@ function Mapped(xs: string[]) -> string {
     assert_eq!(function(&metrics, "shout").fan_in, 1);
 }
 
-/// A virtual call reaches every implementation (class hierarchy analysis), so
-/// a tree evaluated through an interface is recursive and its implementations
-/// have callers.
 #[test]
 fn virtual_calls_link_to_implementations() {
     let source = r#"
@@ -442,7 +425,6 @@ class Pair {
 function run(n: Node) -> int { n.eval() }
 "#;
     let metrics = project(source);
-    // The recursion point is the only cognitive increment in either.
     assert_eq!(function(&metrics, "Pair.eval").cognitive, 1);
     assert_eq!(function(&metrics, "Leaf.eval").cognitive, 0);
     assert_eq!(

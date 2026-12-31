@@ -1,8 +1,3 @@
-//! Implementation of `ToDiagnostic` for all BAML error types.
-//!
-//! This module provides conversions from the various compiler error types
-//! to the unified `Diagnostic` type.
-
 use baml_base::Span;
 
 use crate::{
@@ -64,10 +59,6 @@ pub fn typed_parse_error_diagnostic(
     };
     diag.with_phase(DiagnosticPhase::Parse)
 }
-
-// ============================================================================
-// NameError
-// ============================================================================
 
 impl ToDiagnostic for NameError {
     fn to_diagnostic(&self) -> Diagnostic {
@@ -154,7 +145,7 @@ mod tests {
         let diag = error.to_diagnostic();
         assert_eq!(diag.code(), "E0011");
         assert!(diag.message.contains("duplicate"));
-        assert_eq!(diag.annotations.len(), 2); // primary + secondary
+        assert_eq!(diag.annotations.len(), 2);
         assert_eq!(diag.phase, DiagnosticPhase::Validation);
     }
 }

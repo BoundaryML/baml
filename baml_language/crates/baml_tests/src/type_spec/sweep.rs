@@ -1,10 +1,3 @@
-//! The whole-corpus sweep: run hir_ty over every `baml_src` file and
-//! census the typed surface - node and error-channel counts per corpus,
-//! with any PANIC surfaced verbatim. Descended from the S15/S16
-//! hir-vs-TIR agreement sweep; with TIR retired the census remains as the
-//! wide net that catches inference panics and channel regressions the
-//! per-project tiers do not reach.
-
 use std::path::{Path, PathBuf};
 
 use super::harness::collect_hir_ty_error_channel;
@@ -40,12 +33,6 @@ pub(crate) fn read_corpus_files(root: &Path, dir: &Path, out: &mut Vec<(String, 
     }
 }
 
-/// The ruled-divergence taxonomy, MACHINE-CHECKED: every conflict pair
-/// must land in a bucket or the sweep fails. This is a coarse
-/// accounting net for the S15 rulings, not an equivalence oracle - each
-/// bucket corresponds to a documented ruling (crate README, S15/S15.5
-/// sections); an unclassified pair means either a new regression or a
-/// divergence nobody ruled on yet, and both must be looked at.
 #[test]
 fn s15_sweep_baml_src() {
     let root = baml_src_dir();

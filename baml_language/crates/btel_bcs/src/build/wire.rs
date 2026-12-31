@@ -54,8 +54,6 @@ pub struct Program {
     pub static_packages: Vec<String>,
 }
 
-/// The source as it is uploaded: a UTF-8 JSON object of normalized path
-/// to file text.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Source {

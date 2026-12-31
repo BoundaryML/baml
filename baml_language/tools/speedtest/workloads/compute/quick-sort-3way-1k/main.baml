@@ -1,7 +1,3 @@
-// Three-way quicksort with an explicit stack (from the native-bench quick_sort
-// case): 1,024 integers in four orders (random, sorted, reversed, many
-// duplicates), each copied, sorted in BAML code and serialized to JSON.
-// setup() builds the four inputs once, untimed.
 function setup() -> int[][] {
   let seed = 7;
   let random: int[] = [];

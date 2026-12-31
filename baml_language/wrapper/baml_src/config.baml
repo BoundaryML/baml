@@ -111,7 +111,6 @@ function document(path: string) -> baml.toml.Table {
     parse_document(path, text)
 }
 
-// Parses the TOML text of the file at `path`. A syntax error names the file.
 function parse_document(path: string, text: string) -> baml.toml.Table
     throws baml.errors.InvalidArgument
 {

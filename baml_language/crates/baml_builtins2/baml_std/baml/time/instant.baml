@@ -23,8 +23,6 @@
 /// nanoseconds before the epoch reads back as 0 microseconds.
 @sap.Description(text = "An RFC 3339 timestamp, for example 2026-01-01T00:00:00Z")
 class Instant {
-    /// (internal) The number of nanoseconds since the UNIX epoch
-    /// (1970-01-01T00:00:00Z); negative before it.
     _nanoseconds: bigint,
 
     /// The current point in time, read from the host's wall clock. Mirrors
@@ -125,15 +123,6 @@ class Instant {
         }
     }
 
-    /// (internal) RFC 3339 formatter, shared by `to_string` and `to_json` so
-    /// the two agree byte for byte.
-    ///
-    /// # Throws
-    ///
-    /// - `baml.errors.InvalidArgument` if the year is outside the four-digit
-    ///   RFC 3339 range, or the nanosecond count is too large to convert.
-    ///   `baml.ToString.to_string` turns that into a panic, while `to_json`
-    ///   surfaces it as a `baml.json.SerializationError`.
     function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
         let (let days, let time_ns) = _split_civil_nanos(
             self._nanoseconds,

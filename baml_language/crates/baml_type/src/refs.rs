@@ -75,9 +75,7 @@
 /// a `RuntimeTy`.
 #[expect(unsafe_code)]
 pub unsafe trait RefLike: Sized {
-    /// The indirection to a single `T`.
     type One<T>;
-    /// The indirection to a sequence of `T`.
     type Many<T>;
 }
 
@@ -95,11 +93,8 @@ pub unsafe trait RefLike: Sized {
 /// child in it would be an invalid value of that type.
 #[expect(unsafe_code)]
 pub unsafe trait CloneRef: RefLike {
-    /// Another indirection to an equal `T`. An owning family clones the
-    /// `T`; a sharing family copies the pointer.
     fn clone_one<T: Clone>(one: &Self::One<T>) -> Self::One<T>;
 
-    /// Another indirection to an equal sequence.
     fn clone_many<T: Clone>(many: &Self::Many<T>) -> Self::Many<T>;
 }
 
@@ -122,16 +117,11 @@ pub unsafe trait CloneRef: RefLike {
 /// read that gave some other child would be an invalid value of that type.
 #[expect(unsafe_code)]
 pub unsafe trait ReadRef: RefLike {
-    /// The referent of `one`.
     fn one<T>(one: &Self::One<T>) -> &T;
 
-    /// The referent of `many`, its elements in order.
     fn many<T>(many: &Self::Many<T>) -> &[T];
 }
 
-/// Children owned in boxes: `One<T>` is `Box<T>` and `Many<T>` is `Box<[T]>`.
-///
-/// The family every plain member name denotes (`Ty<N>` is `TyIn<N, Boxed>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Boxed {}
 

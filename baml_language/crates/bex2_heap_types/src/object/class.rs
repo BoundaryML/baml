@@ -12,7 +12,6 @@ use crate::{
 #[derive(crate::Bake)]
 #[repr(C)]
 pub struct TagEntry {
-    /// Concrete `ClassObject` of the tag class.
     pub tag_class: ThinPtr<ClassObject>,
     /// Zero-arg pure thunk returning a fresh GC-allocated instance of `tag_class`.
     pub build: ThinPtr<RawFunctionObject>,
@@ -24,13 +23,11 @@ pub struct TagEntry {
 pub struct ClassObject {
     pub(crate) header: ObjectHeader,
     pub field_count: u16,
-    /// TODO: do we need names/bounds at runtime?
     pub type_args: u16,
     pub kind: ClassKind,
 
     pub type_tag: TypeTag,
     pub name: SharedStr,
-    /// The owning package, or `None` if this is an anonymous class.
     pub package: Option<ThinPtr<PackageObject>>,
     /// `None` if this is an anonymous class or if it is empty.
     ///
@@ -42,13 +39,9 @@ pub struct ClassObject {
     ///
     /// At most `1<<32 - 1` methods
     pub methods: ArenaMap<SharedStr, ThinPtr<RawFunctionObject>>,
-    /// Which method is its `baml.Drop` finalizer
     pub drop_hook: ArenaOption<u32>,
-    /// Baked typed `@` tags attached to this class, in declaration order.
     pub tags: ArenaList<TagEntry>,
     pub rust_payload: RustPayloadKind,
-    /// Empty for rust type classes
-    /// Of length [`ClassObject::field_count`]
     pub fields: [ClassField],
 }
 
@@ -59,20 +52,14 @@ pub struct ClassField {
     pub ty: TyTemplate<TypeHead>,
     pub docstring: Option<SharedStr>,
     pub attrs: ClassFieldAttributes,
-    /// Baked typed `@` tags attached to this field, in declaration order.
     pub tags: ArenaList<TagEntry>,
 }
 
-/// Derived hot-path JSON/SAP attribute hints on a [`ClassField`], computed at
-/// compile time from the field's resolved `@baml.json.*` and `@sap.*` tags.
 #[derive(crate::Bake)]
 #[repr(C)]
 pub struct ClassFieldAttributes {
-    /// `@sap.Alias`: the field's aliased wire key.
     pub alias: Option<SharedStr>,
-    /// `@sap.Skip`: excluded from aliased JSON / LLM schemas.
     pub skip: bool,
-    /// `@baml.json.Rename`: the field's JSON key, under every naming.
     pub json_rename: Option<SharedStr>,
     /// `@baml.json.Flatten`: the field holds every key no other field took, and
     /// writes them next to the other fields.
@@ -94,7 +81,6 @@ unsafe impl ObjectTail for ClassObject {
 }
 
 bitflags! {
-    /// What a class object describes.
     #[derive(Clone, Copy)]
     #[repr(transparent)]
     pub struct ClassKind: u16 {

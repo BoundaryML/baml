@@ -66,11 +66,8 @@ pub type Close = Arc<dyn Fn() + Send + Sync>;
 pub type NotificationHook =
     Arc<dyn Fn(&mut GlobalState, SessionKey, &lsp_server::Notification) + Send + Sync>;
 
-/// Responder for one server-initiated request's client response (see
-/// [`LspRuntime::register_server_request`]).
 pub type ServerRequestResponder = Box<dyn FnOnce(lsp_server::Response) + Send>;
 
-/// The protocol layer's key for a transport session.
 fn session_key(session_id: SessionId) -> SessionKey {
     SessionKey(session_id.get())
 }
@@ -177,7 +174,6 @@ pub struct LspRuntime {
 }
 
 impl LspRuntime {
-    /// Build the runtime and start the owner thread, which takes `state`.
     pub fn new(state: GlobalState) -> anyhow::Result<Arc<Self>> {
         let (runtime, wake_rx) = Self::with_limits(Self::default_limits(), state.handle())?;
         let weak = Arc::downgrade(&runtime);
@@ -217,7 +213,6 @@ impl LspRuntime {
         Ok((runtime, wake_rx))
     }
 
-    /// The handle for posting owner-thread continuations.
     pub fn owner(&self) -> &OwnerHandle {
         &self.owner
     }
@@ -452,8 +447,6 @@ impl LspRuntime {
             if state.session(key).is_err() {
                 return;
             }
-            // `RequestId` serializes as the wire id (number or string), which
-            // is exactly `CancelParams { id }`.
             let cancel = lsp_server::Notification::new(
                 "$/cancelRequest".to_string(),
                 serde_json::json!({ "id": request_id }),
@@ -489,9 +482,6 @@ impl LspRuntime {
         self.endpoints.lock().get(&session_id).cloned()
     }
 
-    /// Owner-thread entry: flush parked responses, then dispatch every
-    /// scheduled control and message in FIFO order until the scheduler is
-    /// empty.
     pub fn drain(self: &Arc<Self>, state: &mut GlobalState) {
         self.drain_pending_responses();
         loop {
@@ -541,9 +531,6 @@ impl LspRuntime {
                 match applied {
                     Ok(()) => {}
                     Err(LspError::NotificationNotSupported(method)) => {
-                        // Unknown notifications are a client-capability
-                        // mismatch, not an error condition; nothing goes to
-                        // the client.
                         tracing::warn!(session = session.0, %method, "ignoring unsupported notification");
                         return;
                     }
@@ -574,9 +561,6 @@ impl LspRuntime {
                 }
             }
             lsp_server::Message::Response(response) => {
-                // Client response to a server-initiated request: route
-                // through the correlation seam; without a registration it is
-                // logged, never silently lost.
                 let responder = self
                     .server_requests
                     .lock()
@@ -608,8 +592,6 @@ impl LspRuntime {
             return;
         }
         if let Ok(value) = &result {
-            // One lock scope: read the lifecycle and record the negotiated
-            // initialize result under the same guard.
             let mut scheduler = self.scheduler.lock();
             if scheduler.lifecycle(token.session_id()) == Some(LifecycleState::InitializeResponding)
             {
@@ -625,7 +607,6 @@ impl LspRuntime {
             Err(error) => lsp_server::Response {
                 id: token.request_id().clone(),
                 result: None,
-                // The one request error-code mapping boundary.
                 error: Some(error.to_response_error()),
             },
         };
@@ -714,8 +695,6 @@ impl LspRuntime {
         !self.pending_responses.lock().is_empty()
     }
 
-    /// The instant the owner should retry parked responses, or `None` when
-    /// nothing is parked (no timer is armed).
     fn pending_response_retry_at(&self) -> Option<Instant> {
         self.has_pending_responses()
             .then(|| Instant::now() + PENDING_RESPONSE_RETRY)
@@ -916,8 +895,6 @@ fn ensure_state_session(
     key
 }
 
-/// The owner thread's body: block until there is something to do, do it,
-/// repeat. Returns when the runtime is gone (its wake sender dropped).
 fn owner_loop(runtime: &Weak<LspRuntime>, mut state: GlobalState, wake_rx: &Receiver<()>) {
     enum Wake {
         Ingress,
@@ -925,8 +902,6 @@ fn owner_loop(runtime: &Weak<LspRuntime>, mut state: GlobalState, wake_rx: &Rece
         Tick,
         Stop,
     }
-    // A clone of the owner's event receiver so `select!` does not borrow the
-    // state while an arm needs it mutably.
     let events = state.events().clone();
     loop {
         // The strong reference is dropped before blocking: an owner parked
@@ -1034,8 +1009,6 @@ mod tests {
         GlobalState::new(Executors::inline(), None)
     }
 
-    /// The runtime without its owner thread: tests drive `drain` and the
-    /// owner's event queue by hand against `state`.
     fn runtime_without_worker() -> (Arc<LspRuntime>, GlobalState) {
         runtime_without_worker_with_limits(LspRuntime::default_limits())
     }
@@ -1046,7 +1019,6 @@ mod tests {
         (runtime, state)
     }
 
-    /// Apply every queued owner event (posted continuations, pool results).
     fn pump_owner_events(state: &mut GlobalState) {
         let events = state.events().clone();
         while let Ok(event) = events.try_recv() {
@@ -1252,9 +1224,6 @@ mod tests {
         assert_eq!(messages.lock().len(), 2);
     }
 
-    /// Defect containment: a response payload exceeding the per-response
-    /// reservation is replaced by a `RequestFailed` error for that request
-    /// only — the session stays open and the reservation is released.
     #[test]
     fn oversized_response_payload_fails_only_its_own_request() {
         let limits = IngressLimits {
@@ -1290,14 +1259,10 @@ mod tests {
         assert_eq!(response.id, RequestId::from(2));
         let error = response.error.as_ref().expect("must be an error response");
         assert_eq!(error.code, ProtocolErrorKind::RequestFailed.json_rpc_code());
-        // Session alive, reservation released (request no longer outstanding).
         assert!(runtime.endpoint(opened.session_id).is_some());
         assert_eq!(runtime.scheduler.lock().outstanding_state(&token), None);
     }
 
-    /// Defect containment: client responses to server-initiated requests
-    /// route through the correlation seam instead of being admitted and then
-    /// silently dropped.
     #[test]
     fn client_response_routes_through_the_server_request_seam() {
         let (runtime, mut state) = runtime_without_worker();
@@ -1315,7 +1280,6 @@ mod tests {
             }),
         );
 
-        // An uncorrelated response is logged and dropped, not fatal.
         assert!(matches!(
             runtime.submit(
                 opened.session_id,
@@ -1327,7 +1291,6 @@ mod tests {
             ),
             SubmitResult::Accepted
         ));
-        // The registered response reaches its responder via dispatch.
         assert!(matches!(
             runtime.submit(
                 opened.session_id,
@@ -1393,9 +1356,6 @@ mod tests {
         );
     }
 
-    /// The protocol session is opened on the owner thread at the first
-    /// dispatch for its transport session and dropped by the termination
-    /// continuation — no cross-channel ordering is involved.
     #[test]
     fn protocol_session_opens_on_first_dispatch_and_closes_on_termination() {
         let (runtime, mut state) = runtime_without_worker();
@@ -1423,9 +1383,6 @@ mod tests {
         assert!(runtime.endpoint(opened.session_id).is_none());
     }
 
-    /// A responder dropped without being called (the handler panicked and
-    /// unwound past it) answers `InternalError` from its drop, releasing the
-    /// request's outbound response reservation.
     #[test]
     fn dropped_responder_answers_internal_error_and_releases_the_reservation() {
         let (runtime, _state) = runtime_without_worker();
@@ -1451,14 +1408,9 @@ mod tests {
         assert_eq!(response.id, RequestId::from(2));
         let error = response.error.as_ref().expect("must be an error response");
         assert_eq!(error.code, ProtocolErrorKind::InternalError.json_rpc_code());
-        // The reservation is released: the request is no longer outstanding.
         assert_eq!(runtime.scheduler.lock().outstanding_state(&token), None);
     }
 
-    /// The livelock H3 described: with a 4 MiB reservation and a 64 MiB
-    /// outbound budget, sixteen leaked requests exhausted the budget and
-    /// every later request backpressured forever. With the drop answering,
-    /// far more than sixteen panicked handlers stay harmless.
     #[test]
     fn leaked_responders_do_not_exhaust_the_outbound_budget() {
         let (runtime, _state) = runtime_without_worker();
@@ -1483,8 +1435,6 @@ mod tests {
         }
     }
 
-    /// The owner thread is bounded by the runtime: dropping the last runtime
-    /// handle ends the loop instead of leaking a parked thread.
     #[test]
     fn owner_thread_exits_when_the_runtime_is_dropped() {
         let state = test_state();

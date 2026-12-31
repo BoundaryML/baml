@@ -18,7 +18,6 @@ import (
 	"strings"
 )
 
-// kindOrder is the order of the kinds.
 var kindOrder = map[string]int{
 	"null": 0, "bool": 1, "int": 2, "float": 3, "string": 4, "bytes": 5, "bigint": 6,
 	"literal": 7, "enum": 8, "class": 9, "interface": 10, "host_value": 11, "list": 12,
@@ -26,7 +25,6 @@ var kindOrder = map[string]int{
 	"unknown": 19, "never": 20, "type": 21, "erased": 22,
 }
 
-// canonicalOrder is the indexes of members in the canonical order.
 func canonicalOrder(p *Program, members []*TypeNode) []int {
 	order := make([]int, len(members))
 	for i := range order {
@@ -46,7 +44,6 @@ func cmpInt(a, b int) int {
 	return 0
 }
 
-// compareTypes compares two member types as describe writes them.
 func compareTypes(p *Program, a, b *TypeNode) int {
 	if a == nil || b == nil {
 		return cmpInt(boolInt(a != nil), boolInt(b != nil))
@@ -61,7 +58,6 @@ func compareTypes(p *Program, a, b *TypeNode) int {
 		if c := strings.Compare(qualifiedName(p, a), qualifiedName(p, b)); c != 0 {
 			return c
 		}
-		// The whole enum before any of its variants, variants by index.
 		switch {
 		case a.Variant == nil && b.Variant == nil:
 			return 0
@@ -88,7 +84,6 @@ func compareTypes(p *Program, a, b *TypeNode) int {
 	case "tuple":
 		return compareLists(p, a.Items, b.Items)
 	case "union":
-		// Each union in its own canonical order.
 		return compareLists(p, sortedMembers(p, a.Members), sortedMembers(p, b.Members))
 	case "function":
 		sa, sb := signatureOf(a), signatureOf(b)
@@ -132,7 +127,6 @@ func kindRank(kind string) int {
 	return len(kindOrder)
 }
 
-// compareLists compares by length, then item by item.
 func compareLists(p *Program, a, b []*TypeNode) int {
 	if c := cmpInt(len(a), len(b)); c != 0 {
 		return c
@@ -161,8 +155,6 @@ func signatureOf(n *TypeNode) *TypeNode {
 	return n
 }
 
-// qualifiedName is a class's, enum's or interface's qualified name: its
-// own, or its entry's in describe's types.
 func qualifiedName(p *Program, n *TypeNode) string {
 	if n.QualifiedName != "" {
 		return n.QualifiedName
@@ -173,7 +165,6 @@ func qualifiedName(p *Program, n *TypeNode) string {
 	return n.Name
 }
 
-// literalSort is the sort of a literal: bool, int, float, string, bigint.
 func literalSort(n *TypeNode) int {
 	if n.Bigint {
 		return 4
@@ -197,9 +188,9 @@ func compareLiterals(a, b *TypeNode) int {
 	}
 	ta, tb := strings.TrimSpace(string(a.Value)), strings.TrimSpace(string(b.Value))
 	switch sa {
-	case 0: // false before true
+	case 0:
 		return cmpInt(boolInt(ta == "true"), boolInt(tb == "true"))
-	case 1, 4: // by numeric value
+	case 1, 4:
 		var x, y big.Int
 		x.SetString(strings.Trim(ta, "\""), 10)
 		y.SetString(strings.Trim(tb, "\""), 10)
@@ -214,7 +205,7 @@ func compareLiterals(a, b *TypeNode) int {
 			y = math.NaN()
 		}
 		return totalCmpFloat64(x, y)
-	case 3: // by UTF-8 bytes
+	case 3:
 		var x, y string
 		_ = json.Unmarshal(a.Value, &x)
 		_ = json.Unmarshal(b.Value, &y)

@@ -1,14 +1,9 @@
-// The matches while they are being built.
-
-// How an argument was named on the command line.
 enum Identifier {
     Short,
     Long,
     Index,
 }
 
-// An arg whose values are still arriving: an option waiting for its
-// value, or a positional that takes several.
 class PendingArg {
     id: string,
     ident: Identifier?,
@@ -30,12 +25,10 @@ class ArgMatcher {
         self.matches.contains_id(id)
     }
 
-    // Whether the arg was given on the command line.
     function check_explicit(self, id: string) -> bool {
         self.matches.value_source(id) == ValueSource.CommandLine
     }
 
-    // The ids given on the command line, in the order first seen.
     function explicit_ids(self) -> string[] {
         self.matches.args
             .keys()
@@ -43,14 +36,12 @@ class ArgMatcher {
             .collect()
     }
 
-    // Removes the arg. True when it had been given on the command line.
     function remove(self, id: string) -> bool {
         let explicit = self.check_explicit(id);
         self.matches.args.delete(id);
         explicit
     }
 
-    // Begins an occurrence of the arg from `source`.
     function start_arg(self, id: string, source: ValueSource) -> null {
         let matched = self.matches.args.get_or_insert(id, MatchedArg {
             source: source,
@@ -65,7 +56,6 @@ class ArgMatcher {
         null
     }
 
-    // The values arriving for `id`, starting it if another arg, or none, is pending.
     function pending_values(self, id: string, ident: Identifier?) -> string[] {
         match (self.pending) {
             let pending: PendingArg if pending.id == id => pending.raw_vals,

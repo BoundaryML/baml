@@ -1,7 +1,3 @@
-// Benchmarks Game k-nucleotide: count every k-mer of a DNA sequence in a hash
-// map for k = 1, 2, 3, 4, 6, 12, 18. The sequence comes from the fasta
-// benchmark's LCG with integer thresholds. Map-heavy: string slicing, hashing,
-// get/insert of short string keys.
 function dna(n: int) -> string {
   let seed = 42;
   let out: string[] = [];

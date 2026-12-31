@@ -1,9 +1,3 @@
-// Decode small JSON orders into nested typed classes: an order holds a
-// customer with an address, a shipping address, an enum status and a list of
-// line items. Each document is about 300 bytes, so the per-class work of a
-// typed decode (choosing how each class decodes) is a large share of the job.
-// 1,000 orders are built once in setup(); a job decodes every one with
-// `baml.json.decode<Order>` and folds the fields into a checksum.
 enum OrderStatus {
   Pending
   Shipped

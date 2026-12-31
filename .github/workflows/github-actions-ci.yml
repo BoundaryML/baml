@@ -36,7 +36,6 @@ jobs:
         working-directory: packaging/github-actions/setup-baml
         run: npm test
 
-      # The sync publishes setup-baml before baml-action and pins it there.
       - name: Test mirror sync
         run: bash packaging/github-actions/mirror/test.sh
 

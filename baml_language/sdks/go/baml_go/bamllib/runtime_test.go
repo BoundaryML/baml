@@ -1,10 +1,5 @@
 package bamllib
 
-// These tests load a real library: set BAML_TEST_LIBRARY to a library packed
-// from sdk_tests/fixtures/function_calls (its natively compilable part), which
-// has round_trip_int(int) -> int and throws_test.SleepMs(int) -> null.
-// Without it they are skipped.
-
 import (
 	"context"
 	"errors"
@@ -105,8 +100,6 @@ func TestRoundTripInt(t *testing.T) {
 func TestLargeResultUsesTake(t *testing.T) {
 	p := testLib(t)
 	before := p.Library().takes.Load()
-	// Larger than any buffer a pooled call keeps (they shrink above 1 MiB),
-	// so the direct path must fetch it with baml_lib_take.
 	big := make([]byte, 1_500_000)
 	for i := range big {
 		big[i] = 'a' + byte(i%26)
@@ -142,9 +135,6 @@ func TestSleepAndCancel(t *testing.T) {
 	}
 }
 
-// TestManyWaitingCalls runs N goroutines that each wait on a sleeping BAML
-// call and reports the OS threads the process made. A goroutine blocked in
-// C would hold a thread each; waiting on a channel holds none.
 func TestManyWaitingCalls(t *testing.T) {
 	p := testLib(t)
 	n := 10_000
@@ -177,8 +167,6 @@ func TestManyWaitingCalls(t *testing.T) {
 	}
 }
 
-// growStack recurses to force a goroutine stack copy.
-//
 //go:noinline
 func growStack(n int) int {
 	var pad [256]byte
@@ -189,11 +177,6 @@ func growStack(n int) int {
 	return growStack(n-1) + int(pad[n%256])
 }
 
-// TestBuffersSurviveStackMoves is the regression test for the trap the cost
-// measurement hit: memory handed to C must be on the heap. Many goroutines
-// call while their stacks grow (and are copied) between calls; if any
-// buffer or result struct lived on a goroutine stack, C would write through
-// a stale address and the round trips would come back wrong.
 func TestBuffersSurviveStackMoves(t *testing.T) {
 	p := testLib(t)
 	var wg sync.WaitGroup
@@ -224,9 +207,6 @@ func TestBuffersSurviveStackMoves(t *testing.T) {
 	}
 }
 
-// TestStaleLibraryIsRefused is review H's repro (M1) in miniature: a package
-// generated when round_trip_int returned float, loaded with a library where
-// it returns int, must refuse the call instead of reinterpreting the bytes.
 func TestStaleLibraryIsRefused(t *testing.T) {
 	path := testLib(t).path
 	stale := NewProgram(Manifest{Functions: []FuncSpec{
@@ -243,7 +223,6 @@ func TestStaleLibraryIsRefused(t *testing.T) {
 			t.Fatalf("function %d: %v, want %q", fn, err, want)
 		}
 	}
-	// Only the mismatched functions fail.
 	c, err := stale.Begin(context.Background(), 2, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -256,9 +235,6 @@ func TestStaleLibraryIsRefused(t *testing.T) {
 	}
 }
 
-// TestTwoProgramsShareOneLibrary: two generated packages that load the same
-// file, even by different paths, share one Library, so one pump and one
-// table of waiting calls.
 func TestTwoProgramsShareOneLibrary(t *testing.T) {
 	p := testLib(t)
 	link := filepath.Join(t.TempDir(), "same-library.dylib")
@@ -295,8 +271,6 @@ func TestTwoProgramsShareOneLibrary(t *testing.T) {
 	wg.Wait()
 }
 
-// TestFailedLoadCanBeRetried: a missing file leaves the program unloaded
-// (review H, m3).
 func TestFailedLoadCanBeRetried(t *testing.T) {
 	path := os.Getenv("BAML_TEST_LIBRARY")
 	if path == "" {
@@ -311,8 +285,6 @@ func TestFailedLoadCanBeRetried(t *testing.T) {
 	}
 }
 
-// TestDeadlineOnDirectPath: a call on the direct path whose deadline passed
-// while it ran reports the context's error, like the waiting path.
 func TestDeadlineOnDirectPath(t *testing.T) {
 	p := testLib(t)
 	if !p.Library().syncPath {
@@ -326,9 +298,6 @@ func TestDeadlineOnDirectPath(t *testing.T) {
 	}
 }
 
-// TestStoppedPumpFailsWaitingCalls runs in a child process, because it stops
-// the shared pump: every waiting call must fail with the cause, and every
-// later waiting call at once (review H, m4).
 func TestStoppedPumpFailsWaitingCalls(t *testing.T) {
 	if os.Getenv("BAML_TEST_PUMP_CHILD") == "" {
 		testLib(t)

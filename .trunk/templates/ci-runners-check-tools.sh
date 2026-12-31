@@ -3,7 +3,6 @@
 # stays in use. mise checks only the version folder: `mise install` and
 # `mise ls --missing` both accept a version folder with no binaries in it.
 set -euo pipefail
-# The template env sets MISE_DATA_DIR.
 : "${MISE_DATA_DIR:?the template env must set MISE_DATA_DIR}"
 
 cd /home/runner/work/baml/baml
@@ -19,8 +18,6 @@ if [[ -n ${missing} ]]; then
 	failed=1
 fi
 
-# A tool with a version folder but no binaries. Each folder that mise puts on PATH must
-# hold at least one executable file.
 bin_paths=$(mise bin-paths)
 while IFS= read -r dir; do
 	executable=""

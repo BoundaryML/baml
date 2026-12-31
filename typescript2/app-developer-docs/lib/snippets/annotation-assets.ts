@@ -41,7 +41,6 @@ export async function generateAnnotationAssets(source: AnnotationSource) {
       theme,
       tokens: tokens[theme],
     });
-    // The site supplies the single editor frame around the image and its controls.
     const svg = result.svg
       .replace('</style>', `${fontCss}</style>`)
       .replace(/<rect [^>]+\/>/, (rect) =>

@@ -16,12 +16,10 @@ rust "std_net" class TcpStream {
         TcpStream._connect(addr, timeout?.to_nanoseconds() ?? 0n)
     }
 
-    /// (internal)
     //rust:async
     rust function _connect(addr: string, timeout_nanos: bigint) -> TcpStream
         throws root.errors.Io | root.errors.Timeout
 
-    /// (internal) The Rust implementation of `read`.
     //rust:async
     rust function _read(self, limit: int) -> uint8array? throws root.errors.Io
 
@@ -32,7 +30,6 @@ rust "std_net" class TcpStream {
         }
     }
 
-    /// (internal) The Rust implementation of `write_some`.
     //rust:async
     rust function _write_some(self, data: uint8array) -> int throws root.errors.Io
 
@@ -111,7 +108,6 @@ rust "std_net" class UdpSocket {
         self._send_to(data, addr, timeout?.to_nanoseconds() ?? 0n)
     }
 
-    /// (internal)
     //rust:async
     rust function _send_to(self, data: uint8array, addr: string, timeout_nanos: bigint) -> int
         throws root.errors.Io | root.errors.Timeout
@@ -128,7 +124,6 @@ rust "std_net" class UdpSocket {
         self._recv_from(timeout?.to_nanoseconds() ?? 0n)
     }
 
-    /// (internal)
     //rust:async
     rust function _recv_from(self, timeout_nanos: bigint) -> Datagram
         throws root.errors.Io | root.errors.Timeout

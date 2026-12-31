@@ -1,6 +1,3 @@
-//! `baml cloud dashboards`: a project's dashboards. A dashboard is one HTML
-//! file; every save is a new version.
-
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};

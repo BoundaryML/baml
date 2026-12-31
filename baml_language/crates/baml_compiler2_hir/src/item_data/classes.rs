@@ -17,12 +17,10 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassTags {
     pub class_tags: Vec<ast::TagAttr>,
-    /// One tag list per field, parallel to [`ClassData::fields`].
     pub field_tags: Vec<Vec<ast::TagAttr>>,
     pub exprs: ast::TagExprs,
 }
 
-/// Raw `@` tags and argument expressions for one class.
 #[salsa::tracked(returns(ref))]
 pub fn class_tags<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> ClassTags {
     let data = class.def(db);
@@ -33,21 +31,11 @@ pub fn class_tags<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> ClassTag
     }
 }
 
-/// Span-free semantic data for a `class` declaration.
-///
-/// `methods` holds `FunctionLoc`s, not `LocalItemId`s: a `Loc` already carries
-/// its file, so a consumer can go straight to `function_data` without knowing
-/// which file the class came from.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct ClassData<'db> {
     pub name: Name,
-    /// Generic type parameters, each with its conjunction of bounds.
     pub generic_params: Vec<GenericParamData>,
-    /// `Some` for a `rust class`, with the kind of its Rust state: it
-    /// declares no fields, and only its own functions create an instance.
     pub rust_type: Option<baml_base::RustPayloadKind>,
-    /// Optional crate name from `rust "<crate>" class ...`. `None` for bare
-    /// `rust class` (default crate) and plain classes.
     pub rust_crate: Option<Name>,
     /// Every type reference in this class's *signature* — bounds and field
     /// types. Scoped to the item, so edits to sibling items cannot renumber
@@ -58,16 +46,11 @@ pub struct ClassData<'db> {
     pub docstring: Option<String>,
 }
 
-/// Spans for a `Class`, parallel to [`ClassData`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassSourceMap {
-    /// Full source span of the declaration.
     pub span: TextRange,
-    /// Span of the class's name token.
     pub name_span: TextRange,
-    /// Spans for every node in [`ClassData::type_refs`].
     pub type_refs: TypeRefSourceMap,
-    /// Name span per field, parallel to [`ClassData::fields`].
     pub field_name_spans: Vec<TextRange>,
 }
 
@@ -116,9 +99,6 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
     )
 }
 
-/// The kind of Rust state of the `rust class` named `name` in `file`, looked
-/// up by the class's path (`baml.regex.Regex`). Non-stdlib `rust class`es
-/// always use [`baml_base::RustPayloadKind::Foreign`].
 fn rust_payload_kind(
     db: &dyn crate::Db,
     file: baml_base::SourceFile,

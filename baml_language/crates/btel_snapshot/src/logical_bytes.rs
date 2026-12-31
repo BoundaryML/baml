@@ -1,4 +1,3 @@
-//! Customer content size, independent of encoding and CAS storage splitting.
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
@@ -124,7 +123,6 @@ impl Blob<'_> {
             Some(total)
         }
         fn media_bytes(text: &str) -> u64 {
-            // Stream decoding into a sink: no allocation of a second payload.
             let mut decoded = base64::read::DecoderReader::new(
                 text.as_bytes(),
                 &base64::engine::general_purpose::STANDARD,
@@ -175,7 +173,6 @@ impl Blob<'_> {
                 }
             };
             let bytes = match value {
-                // A withheld value carries none of its content.
                 SnapshotValue::OmittedArg
                 | SnapshotValue::Truncated(_)
                 | SnapshotValue::Redacted(_) => 0,
@@ -271,7 +268,6 @@ impl Blob<'_> {
                             bytes
                         }
                         SnapshotObject::Cell(value) => {
-                            // Internal wrapper; its value carries the type ID.
                             pending.push(Task::Value(*value));
                             0
                         }
@@ -525,7 +521,6 @@ mod tests {
             );
             let root_id = snapshot.root_id();
             let split = snapshot.split();
-            // Delivery can drop strings before it reads the parent metadata.
             drop(split.leaves);
             let structure = split.structure.unwrap();
             let root = structure.blobs().find(|blob| blob.id() == root_id).unwrap();
@@ -663,7 +658,6 @@ mod tests {
             let list = b.list(ty, [value, value].into_iter(), |_, v| v);
             value = object(&mut b, list);
         }
-        // At least 48 * 2^60 does not fit u64; the physical graph has only 61 objects.
         let snapshot = b.finish(value, &mut Shaper::new(ShapePolicy::Whole));
         assert_eq!(snapshot.root_blob().logical_bytes_approx_v1(), None);
     }
