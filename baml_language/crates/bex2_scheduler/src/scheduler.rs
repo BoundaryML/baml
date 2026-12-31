@@ -1,12 +1,12 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ffi::c_void,
     future::Future,
     pin::Pin,
     ptr::{self, NonNull},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, Weak,
+        Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak,
         atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
     },
     task::{Context, Poll},
@@ -32,6 +32,8 @@ use bex2_heap_types::{
 use crate::stackless::on_thread_stack;
 #[cfg(not(stackless))]
 use crate::switch::on_thread_stack;
+#[cfg(baml_loom)]
+use crate::sync_primitives::fence;
 use crate::{
     future::{
         FutureCallbackFn, WaiterNode, WaiterTarget, future_link_waiter, future_mark_observed,
@@ -720,58 +722,68 @@ impl SchedulerWakeGate {
     }
 }
 
-/// The right to run a [`BexTask`], held by one worker at a time and handed over
-/// in the order workers asked for it: a task that yields goes behind those
-/// already waiting, instead of taking the permit straight back.
+/// Lets one [`BexTask`] run at a time, in the order they ask: a task that yields
+/// goes behind those already waiting, instead of going on at once.
 #[derive(Default)]
-struct TaskPermit {
-    tickets: Mutex<Tickets>,
-    released: Condvar,
-}
+struct TaskPermit(Mutex<Turns>);
 
 #[derive(Default)]
-struct Tickets {
-    next: u64,
-    serving: u64,
+struct Turns {
+    current: Turn,
+    /// Runnable tasks that are in no run queue.
+    waiting: VecDeque<RunItem>,
 }
 
-struct TaskPermitGuard<'a>(&'a TaskPermit);
+#[derive(Default, PartialEq)]
+enum Turn {
+    #[default]
+    Free,
+    Running,
+    /// For this task, which is in a run queue.
+    Next(RunItem),
+}
 
 impl TaskPermit {
-    fn tickets(&self) -> MutexGuard<'_, Tickets> {
-        self.tickets.lock().unwrap_or_else(PoisonError::into_inner)
+    fn turns(&self) -> MutexGuard<'_, Turns> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for the permit, as native code so a collection need not wait for
-    /// `worker`.
-    fn acquire(&self, worker: &mut OSWorker) -> TaskPermitGuard<'_> {
-        let mut tickets = self.tickets();
-        let ticket = tickets.next;
-        tickets.next += 1;
-        let free = tickets.serving == ticket;
-        drop(tickets);
-        if !free {
-            worker.in_native(|| {
-                drop(
-                    self.released
-                        .wait_while(self.tickets(), |tickets| tickets.serving != ticket)
-                        .unwrap_or_else(PoisonError::into_inner),
-                );
-            });
+    /// Whether `task` can run now. If not, it waits here until [`Self::pass_on`]
+    /// returns it.
+    fn take(&self, task: RunItem) -> bool {
+        let mut turns = self.turns();
+        let can_run = turns.current == Turn::Free || turns.current == Turn::Next(task);
+        if can_run {
+            turns.current = Turn::Running;
+        } else {
+            turns.waiting.push_back(task);
         }
-        TaskPermitGuard(self)
+        can_run
     }
 
-    fn has_waiters(&self) -> bool {
-        let tickets = self.tickets();
-        tickets.next - tickets.serving > 1
+    /// Whether the next turn is kept for `task`.
+    #[cfg(not(stackless))]
+    fn is_kept_for(&self, task: RunItem) -> bool {
+        self.turns().current == Turn::Next(task)
+    }
+
+    /// Ends the current turn. Returns the task whose turn is next, to be queued.
+    fn pass_on(&self) -> Option<RunItem> {
+        let mut turns = self.turns();
+        let next = turns.waiting.pop_front();
+        turns.current = next.map_or(Turn::Free, Turn::Next);
+        next
     }
 }
 
-impl Drop for TaskPermitGuard<'_> {
+/// The turn of a running task ([`BexScheduler::one_task_at_a_time`]).
+struct TaskTurnGuard<'a>(&'a BexScheduler, &'a TaskPermit);
+
+impl Drop for TaskTurnGuard<'_> {
     fn drop(&mut self) {
-        self.0.tickets().serving += 1;
-        self.0.released.notify_all();
+        if let Some(next) = self.1.pass_on() {
+            self.0.wake_run_item(next);
+        }
     }
 }
 
@@ -788,8 +800,8 @@ pub struct BexScheduler {
     max_workers: usize,
     migrate_stress: bool,
     workers: Vec<WorkerSlot>,
-    /// Held while a worker runs a [`BexTask`], when at most one may run at a
-    /// time ([`Self::one_task_at_a_time`]).
+    /// Set when at most one [`BexTask`] may run at a time
+    /// ([`Self::one_task_at_a_time`]).
     task_permit: Option<TaskPermit>,
 
     timers: Timers,
@@ -937,13 +949,12 @@ impl BexScheduler {
         Self::build(runtime, max_workers, Some(TaskPermit::default()))
     }
 
-    /// Whether a worker holds a task it may not run until another worker's task
-    /// gives up its turn ([`Self::one_task_at_a_time`]). Such a task is in no
-    /// run queue.
+    /// Whether a task may not run until another one gives up its turn
+    /// ([`Self::one_task_at_a_time`]). Such a task is in no run queue.
     pub fn has_task_waiting_for_turn(&self) -> bool {
         self.task_permit
             .as_ref()
-            .is_some_and(TaskPermit::has_waiters)
+            .is_some_and(|permit| !permit.turns().waiting.is_empty())
     }
 
     fn build(
@@ -1439,6 +1450,7 @@ impl BexScheduler {
         if self.shutdown.load(Ordering::SeqCst)
             || self.runtime.scheduler.load(Ordering::Acquire).is_null()
         {
+            self.give_up_turn(RunItem::from_bex_task(task));
             return;
         }
 
@@ -1521,6 +1533,7 @@ impl BexScheduler {
             // don't hang forever if the scheduler itself is still running.
             self.cancel_task(unsafe { (*task).handle() });
             if self.shutdown.load(Ordering::Acquire) {
+                self.give_up_turn(item);
                 return;
             }
         }
@@ -1528,6 +1541,16 @@ impl BexScheduler {
             self.enqueue_run_item(slot, item);
         } else {
             self.push_global(item);
+        }
+    }
+
+    /// Lets the next task run if it was the turn of `item`, which never will.
+    #[cfg(not(stackless))]
+    fn give_up_turn(&self, item: RunItem) {
+        if let Some(permit) = &self.task_permit
+            && permit.is_kept_for(item)
+        {
+            drop(TaskTurnGuard(self, permit));
         }
     }
 
@@ -2044,10 +2067,10 @@ impl BexScheduler {
         worker: &mut OSWorker,
         task: *mut BexTask,
     ) {
-        let _turn = self
-            .task_permit
-            .as_ref()
-            .map(|permit| permit.acquire(worker));
+        let _turn = match &self.task_permit {
+            Some(permit) if !permit.take(RunItem::from_bex_task(task)) => return,
+            permit => permit.as_ref().map(|permit| TaskTurnGuard(self, permit)),
+        };
         let ws = slot.map(|s| &self.workers[s]);
         let turn = backend::TaskTurn::begin(worker, ws);
         loop {
@@ -2371,28 +2394,6 @@ impl BexScheduler {
         }
     }
 
-    /// Starts the wait that a parked operation asks for, unless it has ended
-    /// already, and goes on as [`Self::drive_wait`] says.
-    fn begin_wait(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-        started: Result<ActiveWait, WaitEnd>,
-    ) -> StepNext {
-        match started {
-            Ok(wait) => {
-                // SAFETY: Exclusive ownership of `task`.
-                unsafe { (*task).active_wait = wait };
-                self.drive_wait(slot, worker, task)
-            }
-            Err(end) => {
-                self.end_wait(worker, task, end);
-                StepNext::ContinueSameTask
-            }
-        }
-    }
-
     /// Runs the wait in `task.active_wait`, new or resumed. If it has ended, the
     /// task continues with the outcome. If not, the task is parked or queued, and
     /// may be running on another worker by the time this returns.
@@ -2550,7 +2551,7 @@ impl BexScheduler {
                 if !interrupted && polls > 1 && self.must_stop_polling(slot, polls) {
                     return Some(WaitEnd::Yielded);
                 }
-                self.poll_async_op(worker, task, op_ptr, interrupted)
+                Self::poll_async_op(worker, task, op_ptr, interrupted)
             }
             ActiveWait::FinalizerQueue => {
                 // From here on, whoever queues a finalizer wakes the task.
@@ -2681,7 +2682,17 @@ impl BexScheduler {
             PARK_OP_CHANNEL_WAIT => self.start_channel_wait(task),
             other => panic!("bex2_scheduler: unknown ParkOp {other}"),
         };
-        self.begin_wait(slot, worker, task, started)
+        match started {
+            Ok(wait) => {
+                // SAFETY: Exclusive ownership of `task`.
+                unsafe { (*task).active_wait = wait };
+                self.drive_wait(slot, worker, task)
+            }
+            Err(end) => {
+                self.end_wait(worker, task, end);
+                StepNext::ContinueSameTask
+            }
+        }
     }
 
     /// Ends the `cleanup()` hook that the finalizer task `t` ran last, if any.
@@ -2722,20 +2733,11 @@ impl BexScheduler {
 
     fn complete_finalizer_epoch(&self, epoch: u64) {
         let completed = self.runtime.heap.finalizer_queue().mark_completed(epoch);
-        let ready_waiters: Vec<(*mut BexTask, u32)> = {
-            let mut waiters = self.finalizers.waiters.lock().unwrap();
-            let mut ready = Vec::new();
-            waiters.retain(|w| {
-                if w.target_epoch <= completed {
-                    ready.push((w.task, w.expected_gen));
-                    false
-                } else {
-                    true
-                }
-            });
-            ready
-        };
-        self.wake_tasks(ready_waiters);
+        let ready: Vec<_> = (self.finalizers.waiters.lock().unwrap())
+            .extract_if(.., |waiter| waiter.target_epoch <= completed)
+            .map(|waiter| (waiter.task, waiter.expected_gen))
+            .collect();
+        self.wake_tasks(ready);
 
         let drain_target = self.finalizers.drain_target_epoch.load(Ordering::SeqCst);
         if drain_target != 0 && completed >= drain_target {
@@ -2853,51 +2855,34 @@ impl BexScheduler {
         // SAFETY: Valid settled `FutureObject`.
         unsafe { future_mark_observed(fut) };
         let (status, val, ctx) = unsafe { future_read_settled(fut) };
-        match status {
-            FUTURE_READY => {
-                unsafe { (*task).set_switch_frame_result(val) };
-            }
-            FUTURE_ERROR => {
-                let (exc, live_ctx) = if ctx.is_null() {
-                    let cause = unsafe { (*task).handling_ctx };
-                    let mark = worker.root_mark();
-                    let r_val = worker.push_root(val);
-                    let built_ctx = worker.build_error_context(val, cause);
-                    let live_val = worker.get_root(r_val);
-                    worker.pop_roots_to(mark);
-                    (live_val, built_ctx)
-                } else {
-                    (val, ctx)
-                };
-                unsafe { (*task).set_exception(exc, live_ctx) };
-            }
-            FUTURE_CANCELLED => {
-                let cause = unsafe { (*task).handling_ctx };
-                let (exc, live_ctx) = if val.is_null() {
-                    if ctx.is_null() {
-                        worker.build_panic_with_cause(RtPanic::Cancelled("task cancelled"), cause)
-                    } else {
-                        let mark = worker.root_mark();
-                        let r_ctx = worker.push_root(ctx);
-                        let exc = self.alloc_cancelled_exception(worker);
-                        let live_ctx = worker.get_root(r_ctx);
-                        worker.pop_roots_to(mark);
-                        (exc, live_ctx)
-                    }
-                } else if ctx.is_null() {
-                    let mark = worker.root_mark();
-                    let r_val = worker.push_root(val);
-                    let built_ctx = worker.build_error_context(val, cause);
-                    let live_val = worker.get_root(r_val);
-                    worker.pop_roots_to(mark);
-                    (live_val, built_ctx)
-                } else {
-                    (val, ctx)
-                };
-                unsafe { (*task).set_exception(exc, live_ctx) };
-            }
-            _ => unreachable!("deliver_settled_future called on pending future"),
+        debug_assert_ne!(status, FUTURE_PENDING);
+        // SAFETY: `task` is suspended and exclusively ours.
+        let t = unsafe { &mut *task };
+        if status == FUTURE_READY {
+            // SAFETY: as above.
+            unsafe { t.set_switch_frame_result(val) };
+            return;
         }
+        let cause = t.handling_ctx;
+        let mark = worker.root_mark();
+        let (exc, ctx) = if status == FUTURE_CANCELLED && val.is_null() {
+            if ctx.is_null() {
+                worker.build_panic_with_cause(RtPanic::Cancelled("task cancelled"), cause)
+            } else {
+                let r_ctx = worker.push_root(ctx);
+                let exc = self.alloc_cancelled_exception(worker);
+                (exc, worker.get_root(r_ctx))
+            }
+        } else if ctx.is_null() {
+            let r_val = worker.push_root(val);
+            let ctx = worker.build_error_context(val, cause);
+            (worker.get_root(r_val), ctx)
+        } else {
+            (val, ctx)
+        };
+        worker.pop_roots_to(mark);
+        // SAFETY: as above.
+        unsafe { (*task).set_exception(exc, ctx) };
     }
 
     fn start_await_any(t: &mut BexTask) -> ActiveWait {
@@ -2983,7 +2968,6 @@ impl BexScheduler {
 
     /// Polls a native asynchronous operation, or drops it if `interrupted`.
     fn poll_async_op(
-        &self,
         worker: &mut OSWorker,
         task: *mut BexTask,
         op_ptr: *mut c_void,
@@ -3203,6 +3187,7 @@ impl Drop for BexScheduler {
 }
 
 /// How a wait ended, and so how the task resumes.
+#[derive(Clone, Copy)]
 enum WaitEnd {
     Value(Value),
     /// With a machine word that is not a `Value`.
@@ -3225,6 +3210,10 @@ enum WaitEnd {
 /// `poll` must register the task with whatever will wake it, and may be called
 /// any number of times. The state is set before each call, so a wakeup that
 /// comes too late for `poll` to see its cause leads to another call.
+///
+/// This relies on `SeqCst` here, in [`wake_waiting`], and where `poll` and the waker
+/// access the cause without a common lock. loom treats `SeqCst` accesses as `AcqRel`,
+/// so it gets a fence in their place, and cannot tell whether they are strong enough.
 pub fn wait_until<T>(
     state: &TaskState,
     mut poll: impl FnMut() -> Option<T>,
@@ -3235,6 +3224,8 @@ pub fn wait_until<T>(
     let parked = pack_state_gen(TASK_PARKED, task_gen);
     loop {
         state.store(parking, Ordering::SeqCst);
+        #[cfg(baml_loom)]
+        fence(Ordering::SeqCst);
         if let Some(end) = poll() {
             state.store(pack_state_gen(TASK_RUNNABLE, task_gen), Ordering::Release);
             return Some(end);
@@ -3255,6 +3246,8 @@ pub fn wait_until<T>(
 pub fn wake_waiting(state: &TaskState, task_gen: u32) -> bool {
     let parking = pack_state_gen(TASK_PARKING, task_gen);
     let parked = pack_state_gen(TASK_PARKED, task_gen);
+    #[cfg(baml_loom)]
+    fence(Ordering::SeqCst);
     loop {
         let cur = state.load(Ordering::SeqCst);
         let new = if cur == parked {

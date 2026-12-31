@@ -44,8 +44,8 @@ use bex2_scheduler::{
 };
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_scheduler_test_support::{
-    RustRootTask, alloc_rust_task_closure, task_async_await, task_await_future, task_sleep_ns,
-    task_spawn_simple, task_yield,
+    RustRootTask, alloc_rust_task_closure, task_async_await, task_await_future, task_call_stub,
+    task_sleep_ns, task_spawn_simple, task_yield,
 };
 
 struct TestClassBox {
@@ -4131,4 +4131,438 @@ fn stack_arenas_opt_out_of_huge_pages() {
         }
     }
     panic!("no mapping holds the stack");
+}
+
+// ----------------------------------------------------------------------------
+// Ready, cancelled and shielded waits
+// ----------------------------------------------------------------------------
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+mod waits {
+    use std::sync::{Mutex, MutexGuard};
+
+    use bex2_abi::TAG_OBJ_ARRAY;
+    use bex2_scheduler::{
+        BexTaskRef, Need, SemaphoreInner, TASK_PARKED, Ticket, baml_rt_await_any,
+        baml_rt_await_slow, baml_rt_semaphore_wait_permit, baml_rt_sleep, future::value_as_future,
+    };
+
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Kind {
+        Future,
+        AnyFuture,
+        Sleep,
+        AsyncOp,
+        Permit,
+        Channel,
+    }
+
+    /// When the wait is cancelled, and when what it waits for happens.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Order {
+        /// It parks, and becomes ready.
+        ParkReady,
+        /// It parks, and is cancelled.
+        ParkCancel,
+        /// As before, but shielded, so that it goes on until it is ready.
+        ParkCancelShielded,
+        /// Both are so before it starts.
+        BothFirst,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum End {
+        Value,
+        Cancelled,
+    }
+
+    struct Case {
+        kind: Kind,
+        order: Order,
+        semaphore: Arc<SemaphoreInner>,
+        /// Holds the only slot of `semaphore`.
+        holder: Option<Arc<Ticket>>,
+        waiting: Option<Arc<Ticket>>,
+        waiter: BexTaskRef,
+        go: bool,
+        end: Option<End>,
+    }
+
+    static CASE: Mutex<Option<Case>> = Mutex::new(None);
+    static SCHED: Mutex<Option<Arc<Scheduler>>> = Mutex::new(None);
+    static OP: ExternalOp = ExternalOp::new();
+
+    /// The globals: the future of the waiting task, a pending future, an array with it,
+    /// and a channel.
+    const WAITER: usize = 0;
+    const FUTURE: usize = 1;
+    const ARRAY: usize = 2;
+    const CHANNEL: usize = 3;
+    const SLEEP: Duration = Duration::from_millis(20);
+
+    fn with_case<R>(f: impl FnOnce(&mut Case) -> R) -> R {
+        let mut case: MutexGuard<'_, Option<Case>> = CASE.lock().unwrap();
+        f(case.as_mut().unwrap())
+    }
+
+    fn sched() -> Arc<Scheduler> {
+        Arc::clone(SCHED.lock().unwrap().as_ref().unwrap())
+    }
+
+    unsafe extern "C" fn waiter(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        let me = unsafe { BexTaskRef::from_raw((&*w).ext.current_task.cast::<BexTask>()) };
+        with_case(|case| case.waiter = me);
+        while !with_case(|case| case.go) {
+            w = unsafe { task_yield(w) };
+        }
+        let (kind, order, semaphore) =
+            with_case(|case| (case.kind, case.order, Arc::clone(&case.semaphore)));
+        let shielded = u64::from(order == Order::ParkCancelShielded);
+        let global = |slot| value_to_parts(unsafe { (&*w).get_global(slot) });
+        let value_stub =
+            |stub, (hdr, pay)| unsafe { task_call_stub(w, stub, [hdr, pay, shielded]) };
+        (w, _) = match kind {
+            Kind::Future => value_stub(baml_rt_await_slow as *const (), global(FUTURE)),
+            Kind::AnyFuture => value_stub(baml_rt_await_any as *const (), global(ARRAY)),
+            Kind::Sleep => {
+                let delay = match order {
+                    Order::ParkCancel => Duration::from_secs(60),
+                    Order::BothFirst => Duration::ZERO,
+                    Order::ParkReady | Order::ParkCancelShielded => SLEEP,
+                };
+                let delay = Value::int(i64::try_from(delay.as_nanos()).unwrap());
+                value_stub(baml_rt_sleep as *const (), value_to_parts(delay))
+            }
+            Kind::AsyncOp => unsafe { task_async_await(w, OP.as_op_ptr(), shielded != 0) },
+            Kind::Permit => {
+                let need = vec![Need::Slot(semaphore)];
+                let ticket = sched().admissions.request(need, me.ptr, me.generation);
+                with_case(|case| case.waiting = Some(Arc::clone(&ticket)));
+                let (hdr, pay) = value_to_parts(unsafe { (&mut *w).alloc_rust_arc(None, ticket) });
+                let stub = baml_rt_semaphore_wait_permit as *const ();
+                unsafe { task_call_stub(w, stub, [hdr, pay, shielded]) }
+            }
+            Kind::Channel => {
+                let (_, channel) = global(CHANNEL);
+                let mut out = Value::NULL;
+                let flags = usize::try_from(shielded << 1).unwrap();
+                let w = unsafe { bridge_channel_wait(w, 0, 0, channel, flags, 0, &raw mut out) };
+                (w, out)
+            }
+        };
+        let end = if unsafe { (&*w).has_exception() } {
+            unsafe { (&mut *w).clear_exception() };
+            End::Cancelled
+        } else {
+            End::Value
+        };
+        with_case(|case| case.end = Some(end));
+        w
+    }
+
+    /// Makes what the waiting task waits for happen.
+    unsafe fn make_ready(w: *mut OSWorker) {
+        let sched = sched();
+        let gate = sched.wake_gate();
+        let (kind, waiter) = with_case(|case| (case.kind, case.waiter));
+        match kind {
+            Kind::Future | Kind::AnyFuture => unsafe {
+                let future = value_as_future((&*w).get_global(FUTURE)).unwrap();
+                let wake = |task, task_gen| gate.wake_task(task, task_gen);
+                let heap = (&*w).heap();
+                future_settle(heap, future, FUTURE_READY, Value::int(7), Value::NULL, wake);
+            },
+            Kind::Sleep => {}
+            Kind::AsyncOp => {
+                OP.ready.store(true, Ordering::SeqCst);
+                unsafe { gate.wake_task_from_io(waiter.ptr, waiter.generation) };
+            }
+            Kind::Permit => {
+                let holder = with_case(|case| case.holder.take()).unwrap();
+                for (task, task_gen) in sched.admissions.release(&holder) {
+                    unsafe { gate.wake_task(task, task_gen) };
+                }
+            }
+            Kind::Channel => {
+                let (hdr, pay) = value_to_parts(unsafe { (&*w).get_global(CHANNEL) });
+                let (item_hdr, item_pay) = value_to_parts(Value::int(7));
+                let status =
+                    unsafe { baml_rt_channel_try_send_fast(w, hdr, pay, item_hdr, item_pay) };
+                assert_eq!(status, i64::from(CHANNEL_WAIT_OK));
+            }
+        }
+    }
+
+    unsafe extern "C" fn root(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        unsafe {
+            let worker = &mut *w;
+            let future = worker.alloc_future_val(0);
+            worker.set_global(FUTURE, future);
+            let unknown = worker.sentinels().unknown_type;
+            let elements = [worker.get_global(FUTURE)];
+            let array = worker.alloc_array(unknown, &elements);
+            let array = Value::object(TAG_OBJ_ARRAY, array.cast());
+            worker.set_global(ARRAY, array);
+            let channel = helper_channel_new(w, ptr::null(), 1);
+            (&mut *w).set_global(CHANNEL, channel);
+            w = helper_spawn_global(w, waiter, WAITER);
+        }
+        let cancel = |w: *mut OSWorker| {
+            let (hdr, pay) = value_to_parts(unsafe { (&*w).get_global(WAITER) });
+            assert_eq!(unsafe { baml_rt_future_cancel(w, hdr, pay) }, 1);
+        };
+        let order = with_case(|case| case.order);
+        while with_case(|case| case.waiter.is_null()) {
+            w = unsafe { task_yield(w) };
+        }
+        if order == Order::BothFirst {
+            unsafe { make_ready(w) };
+            cancel(w);
+        }
+        with_case(|case| case.go = true);
+        if order != Order::BothFirst {
+            let waiter = with_case(|case| case.waiter);
+            while unsafe { &*waiter.ptr }.state(Ordering::SeqCst) != TASK_PARKED {
+                w = unsafe { task_yield(w) };
+            }
+            if order != Order::ParkReady {
+                cancel(w);
+            }
+            if order == Order::ParkCancelShielded {
+                // It is woken, finds itself shielded, and parks again.
+                w = unsafe { task_sleep_ns(w, 1_000_000, false) };
+                assert_eq!(with_case(|case| case.end), None, "the shield did not hold");
+            }
+            if order != Order::ParkCancel {
+                unsafe { make_ready(w) };
+            }
+        }
+        (w, _) = unsafe { helper_await_global(w, WAITER) };
+        if unsafe { (&*w).has_exception() } {
+            unsafe { (&mut *w).clear_exception() };
+        }
+
+        // The wait left nothing behind.
+        if with_case(|case| case.kind) == Kind::Permit {
+            let (semaphore, waiting, holder) = with_case(|case| {
+                let waiting = case.waiting.take().unwrap();
+                (Arc::clone(&case.semaphore), waiting, case.holder.take())
+            });
+            let admissions = &sched().admissions;
+            for ticket in [Some(waiting), holder].into_iter().flatten() {
+                assert_eq!(admissions.release(&ticket).into_iter().count(), 0);
+            }
+            assert_eq!((semaphore.active_count(), semaphore.queued_count()), (0, 0));
+        }
+        let channel = unsafe { (&*w).get_global(CHANNEL) };
+        let channel = extract_rust_handle_arc::<ChannelInner>(channel).unwrap();
+        assert_eq!(channel.parked_waiter_count(false), 0);
+        w
+    }
+
+    fn run(kind: Kind, order: Order) -> End {
+        let semaphore = SemaphoreInner::new(1);
+        let rt = Runtime::new(4, StackMaps::empty(), ptr::null());
+        let mut worker = OSWorker::new(Arc::clone(&rt));
+        let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+        let slot = vec![Need::Slot(Arc::clone(&semaphore))];
+        let holder = sched.admissions.request(slot, ptr::null_mut(), 0);
+        OP.ready.store(false, Ordering::SeqCst);
+        *SCHED.lock().unwrap() = Some(Arc::clone(&sched));
+        *CASE.lock().unwrap() = Some(Case {
+            kind,
+            order,
+            semaphore,
+            holder: Some(holder),
+            waiting: None,
+            waiter: BexTaskRef::NONE,
+            go: false,
+            end: None,
+        });
+        unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+        assert!(!worker.has_exception());
+        SCHED.lock().unwrap().take();
+        sched.detach();
+        let case = CASE.lock().unwrap().take().unwrap();
+        case.end.expect("the waiting task did not finish")
+    }
+
+    #[test]
+    fn every_wait_ends_when_it_is_ready_or_cancelled() {
+        ExternalOp::register_ops();
+        for kind in [
+            Kind::Future,
+            Kind::AnyFuture,
+            Kind::Sleep,
+            Kind::AsyncOp,
+            Kind::Permit,
+            Kind::Channel,
+        ] {
+            let ready_wins = matches!(kind, Kind::Future | Kind::Permit);
+            for (order, expected) in [
+                (Order::ParkReady, End::Value),
+                (Order::ParkCancel, End::Cancelled),
+                (Order::ParkCancelShielded, End::Value),
+                (
+                    Order::BothFirst,
+                    if ready_wins {
+                        End::Value
+                    } else {
+                        End::Cancelled
+                    },
+                ),
+            ] {
+                assert_eq!(run(kind, order), expected, "{kind:?}, {order:?}");
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// One task at a time
+// ----------------------------------------------------------------------------
+
+/// A task waiting for its turn is queued, and does not keep its worker from
+/// polling native futures.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn a_task_waiting_for_its_turn_does_not_block_its_worker() {
+    static POLLED: AtomicBool = AtomicBool::new(false);
+    static SCHED: std::sync::OnceLock<std::sync::Weak<Scheduler>> = std::sync::OnceLock::new();
+
+    unsafe extern "C" fn other(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        worker
+    }
+    /// Keeps its turn until the native future has run, while `other` waits for one.
+    unsafe extern "C" fn root(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let sched = SCHED.get().and_then(std::sync::Weak::upgrade).unwrap();
+        worker = unsafe { helper_spawn_global(worker, other, 0) };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sched.has_task_waiting_for_turn() && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        let waited = sched.has_task_waiting_for_turn();
+        let native = sched.spawn_native_future(async { POLLED.store(true, Ordering::SeqCst) });
+        while !POLLED.load(Ordering::SeqCst) && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        let polled = POLLED.load(Ordering::SeqCst);
+        drop((native, sched));
+        (worker, _) = unsafe { helper_await_global(worker, 0) };
+        unsafe { *out = Value::int(i64::from(waited) + 2 * i64::from(polled)) };
+        worker
+    }
+
+    let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::one_task_at_a_time_with_worker_count(Arc::clone(&rt), 2);
+    SCHED.set(Arc::downgrade(&sched)).unwrap();
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+    sched.detach();
+    assert_eq!(res.as_int(), Some(3), "1: a task waited, 2: the future ran");
+}
+
+/// Shutdown can drop a pinned task whose turn it is. The scheduler may run another
+/// root afterwards, as it does after `$init`, and that must still get a turn.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn a_dropped_pinned_task_gives_up_its_turn() {
+    use std::sync::mpsc;
+
+    use bex2_scheduler::os_thread::{OsThreadHandle, spawn_os_thread};
+
+    static THREAD: std::sync::OnceLock<Arc<OsThreadHandle>> = std::sync::OnceLock::new();
+    static SCHED: std::sync::OnceLock<std::sync::Weak<Scheduler>> = std::sync::OnceLock::new();
+    static RELEASE: std::sync::Mutex<Option<mpsc::Receiver<()>>> = std::sync::Mutex::new(None);
+
+    /// Moves to its thread, and asks for another turn whenever it gets one.
+    unsafe extern "C" fn pinned(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        let task = unsafe { (&*worker).ext.current_task }.cast::<BexTask>();
+        unsafe { (*task).os_thread = THREAD.get().cloned() };
+        loop {
+            worker = unsafe { task_yield(worker) };
+        }
+    }
+    unsafe extern "C" fn hold_thread(_data: *mut std::ffi::c_void) {
+        let release = RELEASE.lock().unwrap().take().unwrap();
+        let _ = release.recv();
+    }
+    unsafe extern "C" fn nothing(_data: *mut std::ffi::c_void) {}
+    unsafe extern "C" fn signal(data: *mut std::ffi::c_void) {
+        drop(unsafe { Box::from_raw(data.cast::<mpsc::Sender<()>>()) });
+    }
+    /// Finishes while `pinned` waits for its turn and cannot get to its thread.
+    unsafe extern "C" fn first_root(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        worker = unsafe { helper_spawn_global(worker, pinned, 0) };
+        // Lets it run until it moves to its thread.
+        worker = unsafe { task_yield(worker) };
+        let sched = SCHED.get().and_then(std::sync::Weak::upgrade).unwrap();
+        while !sched.has_task_waiting_for_turn() {
+            thread::yield_now();
+        }
+        let thread = THREAD.get().unwrap();
+        assert!(unsafe { thread.post_callback(hold_thread, nothing, ptr::null_mut()) });
+        worker
+    }
+    unsafe extern "C" fn second_root(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        unsafe { *out = Value::int(2) };
+        worker
+    }
+
+    let (release, held) = mpsc::channel();
+    *RELEASE.lock().unwrap() = Some(held);
+    let thread = spawn_os_thread(Some("sched-dropped-turn"), None).expect("spawn os thread");
+    assert!(THREAD.set(thread).is_ok());
+    let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::one_task_at_a_time_with_worker_count(Arc::clone(&rt), 1);
+    SCHED.set(Arc::downgrade(&sched)).unwrap();
+    unsafe { sched.run_rust_root_task(&mut worker, first_root, ptr::null(), 0) };
+    // The thread gets to the pinned task after shutdown, and drops it.
+    let (done, was_done) = mpsc::channel::<()>();
+    let done = Box::into_raw(Box::new(done)).cast();
+    assert!(unsafe { THREAD.get().unwrap().post_callback(signal, signal, done) });
+    release.send(()).unwrap();
+    assert!(was_done.recv().is_err());
+
+    let res = unsafe { sched.run_rust_root_task(&mut worker, second_root, ptr::null(), 0) };
+    sched.detach();
+    assert_eq!(res.as_int(), Some(2));
 }
