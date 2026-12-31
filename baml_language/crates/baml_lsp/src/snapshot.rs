@@ -21,16 +21,10 @@ use crate::{
     state::{OpenDocuments, SourceRevision, TokenBaseline},
 };
 
-/// Request-immutable session context baked into a snapshot at mint time.
 #[derive(Debug, Clone)]
 pub struct RequestCx {
-    /// The session's negotiated position encoding (UTF-16 before/without
-    /// negotiation, matching the LSP default).
     pub encoding: PositionEncoding,
     pub snippet_support: bool,
-    /// The session's semantic-token baselines at mint time (immutable view;
-    /// the owner replaces the map on store). Delta requests diff against
-    /// this on the pool.
     pub token_baselines: Arc<std::collections::HashMap<PathBuf, TokenBaseline>>,
 }
 
@@ -44,10 +38,6 @@ impl Default for RequestCx {
     }
 }
 
-/// A read-only view of the database at one revision.
-///
-/// See the module docs for the lifetime invariant. `Debug` deliberately omits
-/// the database.
 pub struct Snapshot {
     db: ProjectDatabase,
     revision: SourceRevision,
@@ -66,8 +56,6 @@ impl std::fmt::Debug for Snapshot {
 }
 
 impl Snapshot {
-    /// Mint a snapshot. Crate-private: only the owner state does this, and
-    /// only to hand the result straight to an executor.
     pub(crate) fn mint(
         db: &ProjectDatabase,
         revision: SourceRevision,
@@ -104,25 +92,14 @@ impl Snapshot {
         &self.cx
     }
 
-    /// The Salsa cancellation token for this handle. Cancelling it makes the
-    /// next query entry inside the task unwind with `Cancelled::Local`,
-    /// which [`run_guarded`] reports as [`TaskFailure::Cancelled`].
     pub fn cancellation_token(&self) -> salsa::CancellationToken {
         salsa::Database::cancellation_token(&self.db)
     }
 }
 
-/// Why a guarded task produced no value.
 #[derive(Debug)]
 pub enum TaskFailure {
-    /// Salsa unwound the task: a mutation landed (`PendingWrite`), the
-    /// task's own token was cancelled (`Local`), or the thread computing a
-    /// query this task was blocked on unwound first (`PropagatedPanic` -
-    /// which, despite the name, is not evidence of a panic; see the
-    /// conversion below).
     Cancelled(salsa::Cancelled),
-    /// A real panic. The message is the payload's `&str`/`String` if it had
-    /// one.
     Panicked(String),
 }
 
@@ -153,7 +130,6 @@ impl From<TaskFailure> for LspError {
             TaskFailure::Cancelled(salsa::Cancelled::PropagatedPanic) => LspError::ContentModified(
                 "sources changed while the request was computing".to_owned(),
             ),
-            // `Cancelled` is `#[non_exhaustive]`.
             TaskFailure::Cancelled(other) => LspError::Internal(format!("cancelled: {other}")),
             TaskFailure::Panicked(message) => {
                 tracing::error!(%message, "request handler panicked");
@@ -202,14 +178,6 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 mod tests {
     use super::*;
 
-    /// Every salsa unwind that is not this task's own `$/cancelRequest`
-    /// answers `ContentModified`, so the client retries.
-    ///
-    /// `PropagatedPanic` is the one that reads wrong: salsa names it for a
-    /// panic, but raises it whenever the thread computing a query we blocked
-    /// on unwound for a reason other than ITS OWN local token — which a
-    /// mutation cancelling that thread satisfies. Reporting it as an
-    /// internal error put a red toast on ordinary typing.
     #[test]
     fn a_salsa_unwind_asks_the_client_to_retry() {
         assert!(matches!(
@@ -224,8 +192,6 @@ mod tests {
             LspError::from(TaskFailure::Cancelled(salsa::Cancelled::Local)),
             LspError::RequestCanceled(_)
         ));
-        // A real panic is reported by the thread that panicked, and stays an
-        // internal error.
         assert!(matches!(
             LspError::from(TaskFailure::Panicked("boom".to_owned())),
             LspError::Internal(_)

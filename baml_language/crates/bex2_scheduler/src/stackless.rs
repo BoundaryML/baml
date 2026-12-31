@@ -1,27 +1,3 @@
-//! Runtime entry points of the stackless execution model.
-//!
-//! In the stackless model (`cfg(stackless)`: every wasm target, and native
-//! builds with `--cfg baml_stackless`) compiled frames live on a per-task stack
-//! in plain memory, and a task suspends by unwinding to the driver instead of
-//! switching machine stacks (see `WASM_BACKEND.md`, "Suspension").
-//!
-//! This module holds what compiled code calls in that model:
-//!
-//! - The parking entry points (`baml_rt_yield`, `baml_rt_await_slow`, ...).
-//!   They have the symbol names and parameter lists of the native naked stubs,
-//!   but are ordinary functions: each records the park operation in the current
-//!   task, saves `worker.top_fp` as the task's stack pointer, sets the
-//!   suspending byte of the worker status word, and returns a dummy result. The
-//!   driver handles the operation and later delivers the real result to the
-//!   resumed frame in `worker.resume_value`.
-//! - The slow paths behind the prologue stack check and the back-edge fuel poll.
-//! - Process-wide settings: the active worker, the resume dispatcher, the fuel
-//!   refill and the time slice.
-//!
-//! Spawning is not a park operation in either model: `baml_rt_spawn_closure_typed`
-//! and `baml_rt_spawn_plan_direct` complete inline. `baml_rt_collect_garbage`
-//! stays a park operation because it waits for finalizers to run.
-
 #[cfg(target_family = "wasm")]
 use std::sync::atomic::AtomicPtr;
 use std::{
@@ -44,14 +20,8 @@ use crate::{
     },
 };
 
-// ============================================================================
-// Settings
-// ============================================================================
-
-/// Default number of back-edge polls between calls to `baml_rt_safepoint_poll`.
 pub const DEFAULT_FUEL: i32 = 10_000;
 
-/// Default time a task may run before the fuel poll asks it to yield (10 ms).
 pub const DEFAULT_TIME_SLICE_NS: u64 = 10_000_000;
 
 /// Default safepoint-poll cap per task turn (250 × 10,000 = 2.5M back-edges).
@@ -73,23 +43,15 @@ static MAX_TURN_POLLS: std::sync::atomic::AtomicU32 =
 static MAX_TICK_POLLS: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(DEFAULT_MAX_TICK_POLLS);
 
-/// Settings of the stackless model, applied with [`StacklessConfig::apply`].
 #[derive(Debug, Clone, Copy)]
 pub struct StacklessConfig {
-    /// Back-edge polls between calls to `baml_rt_safepoint_poll`.
     pub fuel: i32,
-    /// Time a task may run before the fuel poll asks it to yield, which is
-    /// also how often the driver can return to the host.
     pub time_slice_ns: u64,
     /// Maximum `baml_rt_safepoint_poll` calls per task turn before yielding
     /// even if the monotonic clock has not advanced (`0` disables; also
     /// bypassed when `time_slice_ns == u64::MAX`).
     pub max_turn_polls: u32,
-    /// Maximum `baml_rt_safepoint_poll` calls per bounded host tick
-    /// (`budget_ns = Some(b)` with `b > 0`) before returning `Yielded` even if
-    /// the monotonic clock has not advanced (`0` disables).
     pub max_tick_polls: u32,
-    /// Size of each task stack in bytes (see `set_task_stack_size`).
     pub task_stack_size: usize,
 }
 
@@ -106,7 +68,6 @@ impl Default for StacklessConfig {
 }
 
 impl StacklessConfig {
-    /// Makes these settings current for the process.
     pub fn apply(&self) {
         FUEL_REFILL.store(self.fuel.max(1), Ordering::Relaxed);
         TIME_SLICE_NS.store(self.time_slice_ns, Ordering::Relaxed);
@@ -116,33 +77,25 @@ impl StacklessConfig {
     }
 }
 
-/// The fuel `baml_rt_safepoint_poll` puts back into the worker.
 #[inline]
 pub fn fuel_refill() -> i32 {
     FUEL_REFILL.load(Ordering::Relaxed)
 }
 
-/// The configured time slice in nanoseconds.
 #[inline]
 pub fn time_slice_ns() -> u64 {
     TIME_SLICE_NS.load(Ordering::Relaxed)
 }
 
-/// Maximum safepoint polls per task turn before yielding (`0` = unlimited).
 #[inline]
 pub fn max_turn_polls() -> u32 {
     MAX_TURN_POLLS.load(Ordering::Relaxed)
 }
 
-/// Maximum safepoint polls per bounded host tick before yielding (`0` = unlimited).
 #[inline]
 pub fn max_tick_polls() -> u32 {
     MAX_TICK_POLLS.load(Ordering::Relaxed)
 }
-
-// ============================================================================
-// Active worker
-// ============================================================================
 
 #[cfg(target_family = "wasm")]
 static ACTIVE_WORKER: AtomicPtr<OSWorker> = AtomicPtr::new(std::ptr::null_mut());
@@ -171,7 +124,6 @@ pub fn active_worker() -> *mut OSWorker {
     }
 }
 
-/// Restores the previously active worker when dropped.
 pub(crate) struct ActiveWorkerGuard {
     prev: *mut OSWorker,
 }
@@ -195,10 +147,6 @@ impl Drop for ActiveWorkerGuard {
     }
 }
 
-// ============================================================================
-// Resume dispatch
-// ============================================================================
-
 /// Calls the resume thunk with table index `thunk` for the frame at `fp`.
 ///
 /// The thunk receives `fp | 1`. Under wasm a function pointer is a table index,
@@ -209,7 +157,6 @@ pub type ResumeDispatchFn = unsafe fn(thunk: u32, fp: usize);
 
 static RESUME_DISPATCH: RwLock<Option<ResumeDispatchFn>> = RwLock::new(None);
 
-/// Registers the resume dispatcher (see [`ResumeDispatchFn`]).
 pub fn set_resume_dispatch(dispatch: Option<ResumeDispatchFn>) {
     *RESUME_DISPATCH
         .write()
@@ -252,12 +199,6 @@ pub(crate) unsafe fn call_resume_thunk(worker: *mut c_void, thunk: u32, fp: usiz
     panic!("stackless: no resume dispatcher registered for thunk {thunk}");
 }
 
-// ============================================================================
-// Parking entry points
-// ============================================================================
-
-/// Returns the current task if it may suspend, raising a panic on the worker
-/// and returning `None` otherwise.
 unsafe fn parkable_task(worker: &mut OSWorker) -> Option<&'static mut BexTask> {
     let task = worker.ext.current_task.cast::<BexTask>();
     if task.is_null() {
@@ -278,8 +219,6 @@ unsafe fn parkable_task(worker: &mut OSWorker) -> Option<&'static mut BexTask> {
     Some(unsafe { &mut *task })
 }
 
-/// Records park operation `op` on the current task and marks the worker
-/// suspending, like the native `return_to_scheduler` stub.
 unsafe fn park(op: u32, val0: Value, arg: usize, extra: usize) {
     let worker_ptr = active_worker();
     assert!(
@@ -307,7 +246,6 @@ pub(crate) const fn pack_net_wait_extra(mode: u32, shielded: bool) -> usize {
     ((mode & 0x7FFF_FFFF) as usize) | ((shielded as usize) << 31)
 }
 
-/// Inverse of [`pack_net_wait_extra`].
 #[inline]
 pub(crate) const fn unpack_net_wait_extra(extra: usize) -> (u32, bool) {
     #[allow(clippy::cast_possible_truncation)]
@@ -316,34 +254,29 @@ pub(crate) const fn unpack_net_wait_extra(extra: usize) -> (u32, bool) {
 
 const DUMMY: ValueParts = ValueParts::from_value(Value::NULL);
 
-/// `baml_rt_yield()`: yields to the driver; the task is requeued.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_yield() {
     unsafe { park(PARK_OP_YIELD, Value::NULL, 0, 0) };
 }
 
-/// `baml_rt_await_slow(future, shielded) -> value`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_await_slow(hdr: u64, pay: u64, shielded: usize) -> ValueParts {
     unsafe { park(PARK_OP_AWAIT_SLOW, value_from_parts(hdr, pay), shielded, 0) };
     DUMMY
 }
 
-/// `baml_rt_await_any(futures, shielded) -> value`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_await_any(hdr: u64, pay: u64, shielded: usize) -> ValueParts {
     unsafe { park(PARK_OP_AWAIT_ANY, value_from_parts(hdr, pay), shielded, 0) };
     DUMMY
 }
 
-/// `baml_rt_sleep(duration, shielded) -> value`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_sleep(hdr: u64, pay: u64, shielded: usize) -> ValueParts {
     unsafe { park(PARK_OP_SLEEP, value_from_parts(hdr, pay), shielded, 0) };
     DUMMY
 }
 
-/// `baml_rt_sync_atomic_wait(ticket, shielded) -> value`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_sync_atomic_wait(
     hdr: u64,
@@ -354,7 +287,6 @@ pub unsafe extern "C" fn baml_rt_sync_atomic_wait(
     DUMMY
 }
 
-/// `baml_rt_semaphore_wait_permit(held, shielded) -> value`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_semaphore_wait_permit(
     hdr: u64,
@@ -372,7 +304,6 @@ pub unsafe extern "C" fn baml_rt_semaphore_wait_permit(
     DUMMY
 }
 
-/// `baml_rt_channel_wait(val_hdr, val_pay, ch_pay, flags, deadline_ns) -> value`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_channel_wait(
     val_hdr: u64,
@@ -401,22 +332,17 @@ pub unsafe extern "C" fn baml_rt_channel_wait(
     DUMMY
 }
 
-/// `baml_rt_collect_garbage(shielded)`: full collection, then waits for the
-/// finalizers it queued.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_collect_garbage(shielded: usize) {
     unsafe { park(PARK_OP_COLLECT_GARBAGE, Value::NULL, shielded, 0) };
 }
 
-/// `baml_rt_async_await(op, shielded) -> value`: drives a BEP-092 async
-/// operation from the driver.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_async_await(op_ptr: usize, shielded: usize) -> ValueParts {
     unsafe { park(PARK_OP_ASYNC_AWAIT, Value::NULL, op_ptr, shielded) };
     DUMMY
 }
 
-/// `baml_rt_io_wait(op, shielded)`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_io_wait(op_ptr: usize, shielded: usize) {
     unsafe { park(PARK_OP_IO_WAIT, Value::NULL, op_ptr, shielded) };
@@ -445,10 +371,6 @@ pub unsafe extern "C" fn baml_rt_net_wait(
     DUMMY
 }
 
-// ============================================================================
-// Stack overflow and fuel
-// ============================================================================
-
 /// Slow path of the prologue stack check. Compiled code calls it only when the
 /// new frame would start below `worker.stack_limit`, so it always raises
 /// `baml.panics.StackOverflow` (task stacks are plain memory: there is no
@@ -465,9 +387,6 @@ pub fn safepoint_or_overflow(worker: &mut OSWorker) -> u8 {
     0
 }
 
-/// Slow path of the back-edge poll, called when `worker.fuel` runs out.
-/// Refills the fuel and returns `1` when the running task has used up its time
-/// slice (or a yield was requested), so the caller calls `baml_rt_yield`.
 pub fn safepoint_poll(worker: &mut OSWorker) -> u8 {
     if worker.runtime().safepoint.is_stw_requested() {
         worker.poll_safepoint();

@@ -1,8 +1,3 @@
-//! Expression bodies: a typed [`Block`] → `ExprBody` + `AstSourceMap`. The
-//! arenas, the source map and the desugaring helpers are `LoweringContext`'s;
-//! this module reads the typed tree into them. Allocation order is children
-//! in source order, then the parent.
-
 use baml_base::{Literal, Name, num_lit};
 use baml_syntax::{
     nodes::{
@@ -34,7 +29,6 @@ use crate::{
     lower_type_expr::check_wildcard_type,
 };
 
-/// Lower a function body's block.
 pub fn lower_body(
     tree: &FileTree,
     block: Id<Block>,
@@ -50,15 +44,11 @@ pub fn lower_body(
     ctx.finish(Some(root))
 }
 
-// ── Blocks and statements ────────────────────────────────────────────────────
-
 pub(crate) fn block_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<Block>) -> ExprId {
     let node = *v.node(id);
     block_body(ctx, v, node.stmts, node.tail, v.range_of(id))
 }
 
-/// A block's statements and tail as one `Expr::Block`; a `${…}`
-/// interpolation is one without its own node.
 pub(super) fn block_body(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -66,15 +56,10 @@ pub(super) fn block_body(
     tail: Option<AnyExpr>,
     span: TextRange,
 ) -> ExprId {
-    // A header after the block's last expression makes that expression a
-    // statement (ruled 2026-11-04): the block then has no value, and a
-    // context that needs one reports it.
     let mut stmts_out = Vec::new();
     for &stmt in v.tree.list(stmts) {
         stmts_out.extend(statement(ctx, v, stmt));
     }
-    // A diverging tail (`return x`, `throw e`, `break`, `continue`) is a
-    // statement: the block has no value.
     let tail_expr = match tail {
         Some(AnyExpr::Return(id)) => {
             let expr = *v.node(id);
@@ -107,7 +92,6 @@ pub(super) fn block_body(
     )
 }
 
-/// One statement; a stray `;` is none.
 fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<StmtId> {
     Some(match stmt {
         AnyStmt::Let(id) => let_stmt(ctx, v, id),
@@ -116,7 +100,6 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
             let node = *v.node(id);
             let span = v.range_of(id);
             match node.expr {
-                // Diverging forms are statements of their own kind.
                 AnyExpr::Return(id) => {
                     let value = v.node(id).value.map(|value| expression(ctx, v, value));
                     ctx.alloc_stmt(Stmt::Return(value), span)
@@ -128,7 +111,6 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
                 AnyExpr::Break(_) => ctx.alloc_stmt(Stmt::Break, span),
                 AnyExpr::Continue(_) => ctx.alloc_stmt(Stmt::Continue, span),
                 expr => {
-                    // The statement spans its expression, not its `;`.
                     let expr_span = v.range_any(&expr);
                     let expr = expression(ctx, v, expr);
                     ctx.alloc_stmt(Stmt::Expr(expr), expr_span)
@@ -220,10 +202,6 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
                 span,
             )
         }
-        // A nested `test`/`testset` registers against the enclosing
-        // testset's collector; anywhere else there is nothing to register
-        // against and the declaration is dropped, reported here as
-        // `TestOutsideTestset`.
         AnyStmt::Test(id) => match ctx.testset_collector_var.clone() {
             Some(collector) => {
                 let call = nested_test_register_call(ctx, v, id, collector);
@@ -255,8 +233,6 @@ pub(crate) fn lambda_body(ctx: &mut LoweringContext, v: View<'_>, block: Id<Bloc
     body
 }
 
-/// A testset's block as its collector lambda's body: a `test` inside
-/// registers against `collector`.
 pub(crate) fn testset_collector_body(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -269,9 +245,6 @@ pub(crate) fn testset_collector_body(
     body
 }
 
-/// A `test`/`testset` nested in a testset body, as the
-/// collector registration call it desugars to. Nested registrations carry
-/// their declaration offset alongside the name, closure and runner.
 fn nested_test_register_call(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -341,7 +314,6 @@ fn nested_test_register_call(
     )
 }
 
-/// The `with <runner>` of a test, or `null` when it has none.
 pub(crate) fn test_runner(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -388,7 +360,6 @@ pub(super) fn let_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<LetStmt>) 
     )
 }
 
-/// A `const` introducer is reported where it is not the file-scope one.
 pub(super) fn warn_const_introducer(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -403,8 +374,6 @@ pub(super) fn warn_const_introducer(
     }
 }
 
-/// `target = value` or `target op= value`. The statement spans the
-/// assignment, not its `;`.
 pub(super) fn assignment(ctx: &mut LoweringContext, v: View<'_>, id: Id<AssignStmt>) -> StmtId {
     let node = *v.node(id);
     let op = match node.op.op() {
@@ -435,8 +404,6 @@ pub(super) fn assignment(ctx: &mut LoweringContext, v: View<'_>, id: Id<AssignSt
     let span = TextRange::new(start, end);
     let target = expression(ctx, v, node.target);
     let value = expr_or_missing(ctx, v, node.value, span);
-    // Only a place can be assigned to; `Missing` counts so a reported syntax
-    // error does not cascade.
     if !ctx.is_assignable_place(target) {
         let destructure =
             op.is_none() && matches!(ctx.exprs[target], Expr::Array { .. } | Expr::Object { .. });
@@ -488,8 +455,6 @@ fn for_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<baml_syntax::nodes::F
     )
 }
 
-/// `for (let i = 0; cond; step) { body }` as `{ let i = 0; while cond { body }
-/// after { step } }`.
 fn c_style_for(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -529,8 +494,6 @@ fn c_style_for(
     ctx.alloc_stmt(Stmt::Expr(block), span)
 }
 
-/// A C-style `for` step: an assignment (`i += 1`) or an expression run for
-/// its effect.
 pub(super) fn step_stmt(ctx: &mut LoweringContext, v: View<'_>, step: AnyForStep) -> StmtId {
     match step {
         AnyForStep::Assign(id) => assignment(ctx, v, id),
@@ -543,9 +506,6 @@ pub(super) fn step_stmt(ctx: &mut LoweringContext, v: View<'_>, step: AnyForStep
     }
 }
 
-// ── Expressions ──────────────────────────────────────────────────────────────
-
-/// An expression; one holding an unwrapped `?.` chain is wrapped here.
 pub(super) fn expression(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) -> ExprId {
     let id = expression_in_chain(ctx, v, expr);
     if ctx.needs_chain_wrap.remove(&id) {
@@ -803,7 +763,6 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
                 .insert(id, v.name_range(member));
             id
         }
-        // `env.X` is a late-bound reference: `baml.env.ref("X")`.
         AnyExpr::EnvAccess(id) => {
             let node = *v.node(id);
             let var_name = node
@@ -848,12 +807,9 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
                     AnyMapMember::Entry(entry) => {
                         let entry = *v.node(entry);
                         let key = expression(ctx, v, entry.key);
-                        // An entry with no value is not one (the parser
-                        // reported it).
                         let value = expression(ctx, v, entry.value.ok()?);
                         Some(MapExprMember::entry(key, value))
                     }
-                    // A spread with no operand was reported by the parser.
                     AnyMapMember::Spread(spread) => {
                         let operand = v.node(spread).value.ok()?;
                         Some(MapExprMember::Spread(expression(ctx, v, operand)))
@@ -941,14 +897,11 @@ fn array_element(
     }
 }
 
-/// `a.b.c`, or `true`/`false`/`null` as the literals they are. A path of
-/// several segments records each segment's span.
 fn path_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<PathExpr>) -> ExprId {
     let node = *v.node(id);
     let span = v.range_of(id);
     let mut segments = vec![(v.name(node.head), v.name_range(node.head))];
     for segment in v.tree.list(node.segments) {
-        // A dangling `.` was reported; the path ends before it.
         let Ok(name) = segment.name else { break };
         segments.push((v.name(name), v.name_range(name)));
     }
@@ -1004,7 +957,6 @@ fn generic_args(ctx: &mut LoweringContext, v: View<'_>, args: Id<GenericArgs>) -
         .collect()
 }
 
-/// A literal token in expression position.
 fn literal_token(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -1031,7 +983,6 @@ fn literal_token(
     }
 }
 
-/// `"…"`, `r"…"`, `b"…"`, each decoded.
 fn string_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<StringLit>) -> ExprId {
     let token = v.node(id).token.idx;
     let text = v.text(token);
@@ -1049,7 +1000,6 @@ fn string_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<StringLit>) -> 
                 .unwrap_or("");
             Expr::ByteStringLiteral(baml_base::escape::unescape_byte_string_literal(content))
         }
-        // `String` and `UnclosedString`, the rest of `StringToken`.
         _ => Expr::Literal(Literal::String(strip_string_delimiters(text))),
     };
     ctx.alloc_expr(expr, span)
@@ -1062,8 +1012,6 @@ fn call_expr(
 ) -> ExprId {
     let node = *v.node(id);
     let span = v.range_of(id);
-    // Type arguments on the callee are the call's: `foo<T>(x)`, and the
-    // receiver's on a static method of a generic class, `Box<T>.from(j)`.
     let (callee_node, type_args) = match node.callee {
         AnyExpr::GenericApply(apply) => {
             let apply = *v.node(apply);
@@ -1076,7 +1024,6 @@ fn call_expr(
         }
     };
     let callee = match node.callee {
-        // The call owns the type args; the callee is the path alone.
         AnyExpr::GenericApply(_) => expression_in_chain(ctx, v, callee_node),
         callee => callee_without_receiver_args(ctx, v, callee),
     };
@@ -1108,9 +1055,6 @@ fn call_expr(
     id
 }
 
-/// The `<…>` on the receiver of a member callee (`Box<T>.from(j)`): the base
-/// of a member-access chain that is itself a generic application, not
-/// reached through an `.upcast<…>()`.
 fn receiver_generic_args(v: View<'_>, callee: AnyExpr) -> Option<Id<GenericArgs>> {
     let base = match callee {
         AnyExpr::FieldAccess(id) => v.node(id).base,
@@ -1124,8 +1068,6 @@ fn receiver_generic_args(v: View<'_>, callee: AnyExpr) -> Option<Id<GenericArgs>
     }
 }
 
-/// A member callee whose receiver's generic arguments the call consumed: the
-/// receiver lowers as its bare base, not as a `GenericApply`.
 fn callee_without_receiver_args(ctx: &mut LoweringContext, v: View<'_>, callee: AnyExpr) -> ExprId {
     let span = v.range_any(&callee);
     match callee {
@@ -1181,7 +1123,6 @@ fn callee_without_receiver_args(ctx: &mut LoweringContext, v: View<'_>, callee: 
     }
 }
 
-/// `e catch (x) { arms } catch …`: each clause protects everything before it.
 fn catch_expr(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -1268,7 +1209,6 @@ fn spawn_expr(
             with_exprs.push((expression(ctx, v, item.item), item_span));
         }
     }
-    // No block, no lambda to hang the spawn off: the expression is missing.
     let Ok(block) = node.body else {
         return ctx.alloc_expr(Expr::Missing, span);
     };
@@ -1331,8 +1271,6 @@ fn spawn_expr(
     )
 }
 
-// ── Lambdas and parameters ───────────────────────────────────────────────────
-
 fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> ExprId {
     let node = *v.node(id);
     let span = v.range_of(id);
@@ -1350,7 +1288,6 @@ fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> Ex
         .throws
         .and_then(|clause| v.node(clause).ty.ok())
         .map(|ty| types::lower_type(v, &mut ctx.diags, ty));
-    // The body lowers into this arena; a `test` inside it registers nowhere.
     let body = node.body.ok().map(|block| {
         let saved_collector = ctx.testset_collector_var.take();
         let body = block_expr(ctx, v, block);
@@ -1369,9 +1306,6 @@ fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> Ex
     ctx.alloc_expr(Expr::Lambda(Box::new(lambda)), span)
 }
 
-/// A parameter list, with its defaults in their own arena. A parameter with
-/// no name is reported and dropped; its default is still lowered into the
-/// defaults arena.
 pub(crate) fn lower_params(
     v: View<'_>,
     params: Id<ParamList>,
@@ -1443,8 +1377,6 @@ pub(crate) fn lower_params(
     (lowered, FunctionDefaults { exprs, source_map })
 }
 
-// ── Object literals ──────────────────────────────────────────────────────────
-
 fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>) -> ExprId {
     let node = *v.node(id);
     let span = v.range_of(id);
@@ -1461,7 +1393,6 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
     };
     let type_args = args.map_or_else(Vec::new, |args| generic_args(ctx, v, args));
     let Some(path) = path else {
-        // A recovered shape with no constructor name; diagnostic only.
         ctx.diags
             .push(LoweringDiagnostic::MissingObjectConstructor { span });
         return ctx.alloc_expr(Expr::Missing, span);
@@ -1481,7 +1412,6 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
         match member {
             AnyObjectMember::Field(field) => {
                 let field = *v.node(field);
-                // A `Bogus` key (a quoted one) was reported by the parser.
                 let AnyObjectKey::Name(key) = field.key else {
                     continue;
                 };
@@ -1493,7 +1423,6 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
                         Ok(expr) => Some((expression(ctx, v, expr), true)),
                         Err(_) => None,
                     },
-                    // Shorthand `{ f }` reads the binding `f`.
                     None if key_node.segments.is_empty() => Some((
                         ctx.alloc_expr(
                             Expr::Path(baml_base::Path::bare(Name::new(&key_text))),
@@ -1538,7 +1467,6 @@ fn object_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<ObjectLiteral>)
     object
 }
 
-/// The arguments of a call, with the span of each label.
 pub(super) fn call_args(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -1548,7 +1476,6 @@ pub(super) fn call_args(
     let mut lowered = Vec::with_capacity(items.len());
     for item in items {
         let arg = *v.node(item.item);
-        // An argument with no value was reported; it is not one.
         let Ok(value) = arg.value else { continue };
         let label = arg
             .label
@@ -1604,7 +1531,6 @@ fn unary_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<UnaryExpr>) -> Expr
     let op_kind = v.tree.tokens().kind(node.op.idx);
     let op = ops::UnaryOp::from_kind(op_kind)
         .unwrap_or_else(|| unreachable!("a unary operator token is one of the unary operators"));
-    // An integer literal written directly under the operator.
     let direct_int_lit = match node.operand {
         Ok(AnyExpr::Literal(lit)) => {
             let token = v.node(lit).token.idx;
@@ -1624,7 +1550,6 @@ fn unary_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<UnaryExpr>) -> Expr
     }
     let expr = expr_or_missing(ctx, v, node.operand, span);
     match op {
-        // `~x` is `-x - 1`, every node of it synthesized.
         ops::UnaryOp::BitNot => {
             let prev_synth = std::mem::replace(&mut ctx.synthesizing, true);
             let neg = ctx.alloc_expr(
@@ -1766,7 +1691,6 @@ fn match_expr(
             ctx.alloc_match_arm(arm, arm_span)
         })
         .collect();
-    // A match with no scrutinee has it nowhere.
     let scrutinee =
         scrutinee.unwrap_or_else(|| ctx.alloc_expr(Expr::Missing, TextRange::default()));
     ctx.alloc_expr(
@@ -1778,8 +1702,6 @@ fn match_expr(
         span,
     )
 }
-
-// ── Patterns ─────────────────────────────────────────────────────────────────
 
 pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPattern) -> PatId {
     let span = v.range_any(&pattern);
@@ -1844,7 +1766,6 @@ pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPatter
             let mut parts = vec![self::pattern(ctx, v, node.first)];
             let arms: Vec<_> = v.tree.list(node.arms.as_list()).to_vec();
             for arm in arms {
-                // A `|` with nothing after it was reported; it is no alternative.
                 if let Ok(pattern) = arm.pattern {
                     parts.push(self::pattern(ctx, v, pattern));
                 }
@@ -1940,7 +1861,6 @@ fn destructure_pattern(
             let field_span = v.name_range(field.name);
             let pat = match field.sub.and_then(|sub| sub.pattern.ok()) {
                 Some(sub) => pattern(ctx, v, sub),
-                // Shorthand `{ f }` binds `f`.
                 None => ctx.alloc_pattern(
                     Pattern::Bind {
                         name: field_name.clone(),
@@ -2014,7 +1934,6 @@ fn array_pattern(ctx: &mut LoweringContext, v: View<'_>, id: Id<ArrayPattern>) -
 }
 
 impl LoweringContext {
-    /// `break`/`continue` in expression position: a block holding the jump.
     pub(crate) fn lower_jump_expr_at(&mut self, jump: Stmt, span: TextRange) -> ExprId {
         let stmt = self.alloc_stmt(jump, span);
         self.alloc_expr(

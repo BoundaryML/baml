@@ -1,8 +1,3 @@
-//! Unit tests that need no library: the byte writer and reader, dynamic
-//! values against a `describe` document, and the load-time linking and shape
-//! check. Calls through a real library are covered end to end by
-//! `baml_cli/tests/native_sdk_codegen.rs` and the `sdk_tests` fixtures.
-
 use std::sync::Arc;
 
 use num_bigint::BigInt;
@@ -165,7 +160,6 @@ fn dynamic_values_round_trip_through_listed_classes_and_enums() {
 #[test]
 fn typed_fields_of_a_dynamic_value_are_checked() {
     let l = linked(WALK);
-    // A literal field must hold its literal.
     let wrong_literal = Value::Instance {
         class: "Node".into(),
         fields: vec![
@@ -177,7 +171,6 @@ fn typed_fields_of_a_dynamic_value_are_checked() {
         write(&l, |w| encode_dynamic(&wrong_literal, w)).1,
         Some(EncodeError::WrongValue { .. })
     ));
-    // A field typed `Node` must hold a `Node`, not another class.
     let wrong_class = Value::Instance {
         class: "Node".into(),
         fields: vec![
@@ -238,8 +231,6 @@ fn a_changed_literal_or_parameter_name_does_not_link() {
 
 #[test]
 fn a_changed_class_or_enum_disables_what_reaches_it_and_its_thrown_values() {
-    // The library's `Address` has `zip` as an int; an SDK generated for a
-    // float `zip`, and for `Color` with its variants reordered.
     let l = linked_with(
         vec![("walk", WALK)],
         [NODE, "{street:string,zip:float}", "#(Green,Red)"],
@@ -250,16 +241,13 @@ fn a_changed_class_or_enum_disables_what_reaches_it_and_its_thrown_values() {
         errors.iter().any(|e| e.contains("`Address` differs")),
         "{errors:?}"
     );
-    // `walk` reaches neither, so it still links.
     assert!(!errors.iter().any(|e| e.contains("walk")), "{errors:?}");
-    // A thrown `Address` (library id 1, SDK number 1) is an error, not a value.
     assert!(matches!(
         l.is_type(1, 1),
         Err(DecodeError::TypeMismatch { .. })
     ));
     assert_eq!(l.is_type(0, 0), Ok(true));
     assert_eq!(l.is_type(0, 1), Ok(false));
-    // Sending one is refused too.
     let (_, error) = write(&l, |w| {
         w.type_id(1);
     });
@@ -286,7 +274,6 @@ fn a_function_that_reaches_a_changed_class_is_disabled() {
 fn shapes_parse_and_compare_exactly() {
     use crate::{check, value::DescribedTy};
     let l = linked(WALK);
-    // Format 3: the library lists every union flat, as the SDK does.
     let flat = DescribedTy::parse(
         &json!({"kind": "optional", "of": {"kind": "union", "members": [
         {"kind": "int"}, {"kind": "string"}, {"kind": "bool"}]}}),
@@ -294,7 +281,6 @@ fn shapes_parse_and_compare_exactly() {
     let sdk = check::parse_function("(x:<int|string|bool>?)-><int|string|bool>?").unwrap();
     assert!(check::same(&flat, &sdk.params[0].2, &l));
     assert!(check::same(&flat, &sdk.returns, &l));
-    // A nested union is another type (no library writes one any more).
     let nested = DescribedTy::parse(
         &json!({"kind": "optional", "of": {"kind": "union", "members": [
         {"kind": "union", "members": [{"kind": "int"}, {"kind": "string"}]},
@@ -320,9 +306,6 @@ fn shapes_parse_and_compare_exactly() {
     );
 }
 
-/// The reviewer's NC1 programs: the library's `Inner` has its fields
-/// reordered and `Col` its variants; classes that only reach them, through a
-/// field, a list, a map, an optional or another class, are unusable too.
 #[test]
 fn a_class_that_reaches_a_changed_class_or_enum_is_unusable() {
     let inner = |id: u32| json!({"kind": "class", "id": id, "name": "Inner"});
@@ -406,8 +389,6 @@ fn a_class_that_reaches_a_changed_class_or_enum_is_unusable() {
     assert!(te2.contains("`Col` differs"), "{te2}");
 }
 
-/// A cancel token goes in the options block (`BAML_LIB_TARGET_OPTIONS`),
-/// only to a library whose `describe` lists the `call_options` capability.
 #[test]
 fn a_cancel_token_is_sent_in_the_options_block_when_the_library_takes_it() {
     struct Token(crate::Handle);
@@ -422,8 +403,6 @@ fn a_cancel_token_is_sent_in_the_options_block_when_the_library_takes_it() {
         functions: &[],
         types: &[],
     }));
-    // No `call_options`: refused with a clear error; without a token the
-    // call goes as before.
     let old = Arc::new(Linked::new(program, &describe(), None));
     let err = crate::library::apply_options(&old, &with_token, 0, |_| Ok(()))
         .err()
@@ -432,7 +411,6 @@ fn a_cancel_token_is_sent_in_the_options_block_when_the_library_takes_it() {
     let (kind, _) =
         crate::library::apply_options(&old, &crate::CallOptions::new(), 0, |_| Ok(())).unwrap();
     assert_eq!(kind, 0);
-    // With it: the flag, then bit 0, one token, its handle, the arguments.
     let mut doc = describe();
     doc["capabilities"] = serde_json::json!(["call_options", "instantiate"]);
     let new = Arc::new(Linked::new(program, &doc, None));
@@ -457,8 +435,6 @@ fn a_cancel_token_is_sent_in_the_options_block_when_the_library_takes_it() {
 fn a_projection_matches_the_templates_erased() {
     use crate::{check, value::DescribedTy};
     let l = linked(WALK);
-    // `take_pair<T extends Source>(source: T, item: T.Item) -> T.Item[]`: the
-    // template describes `T` by position and `T.Item` as `erased`.
     let sdk = check::parse_function("(source:$0,item:$0.Item)->$0.Item[]").unwrap();
     assert_eq!(
         sdk.params[1].2,
@@ -470,7 +446,6 @@ fn a_projection_matches_the_templates_erased() {
     assert!(check::same(&param, &sdk.params[0].2, &l));
     assert!(check::same(&erased, &sdk.params[1].2, &l));
     assert!(check::same(&erased_list, &sdk.returns, &l));
-    // A projection is not the type parameter, nor `unknown`.
     assert!(!check::same(&param, &sdk.params[1].2, &l));
     let unknown = DescribedTy::parse(&json!({"kind": "unknown"}));
     assert!(!check::same(&unknown, &sdk.params[1].2, &l));
@@ -480,25 +455,20 @@ fn a_projection_matches_the_templates_erased() {
 fn a_generic_union_is_laid_out_per_instantiation() {
     use crate::UnionLayout;
     let string = json!({"kind": "string"});
-    // `T | string` (arms in variant order `String`, `T`; written `T` first).
     let layout =
         |t: serde_json::Value| UnionLayout::of("StringOrT", &[string.clone(), t], &[1, 0]).unwrap();
-    // T = int: two members, canonical numbers (`int` 0, `string` 1).
     let l = layout(json!({"kind": "int"}));
     assert!(!l.nullable() && !l.single());
     assert_eq!((l.number(0), l.number(1)), (1, 0));
     assert_eq!(l.arm("StringOrT", 0).unwrap(), 1);
     assert_eq!(l.arm("StringOrT", 1).unwrap(), 0);
-    // T = string: one member, no number; read back as the first arm written.
     let l = layout(string.clone());
     assert!(l.single() && !l.nullable());
     assert_eq!(l.arm("StringOrT", 0).unwrap(), 1);
-    // T = int?: nullable, `int` the member, null the T arm's own.
     let l = layout(json!({"kind": "optional", "of": {"kind": "int"}}));
     assert!(l.nullable() && !l.single() && l.optional(1) && !l.optional(0));
     assert_eq!(l.null_arm(), 1);
     assert_eq!((l.number(0), l.number(1)), (1, 0));
-    // A union, `unknown` or a nested optional stands for several members.
     for t in [
         json!({"kind": "union", "members": [{"kind": "int"}, {"kind": "bool"}]}),
         json!({"kind": "unknown"}),
@@ -521,7 +491,6 @@ fn a_host_value_sent_twice_in_one_call_is_one_token() {
         other.send(&mut w);
         let _ = w.finish_sent();
     }
-    // Three times tag 17 and a u64 token.
     assert_eq!(buf.len(), 27);
     let token = |i: usize| u64::from_le_bytes(buf[i * 9 + 1..i * 9 + 9].try_into().unwrap());
     assert_eq!(token(0), token(1));
@@ -613,7 +582,6 @@ fn handles_in_two_wire_positions_keep_separate_owners_across_passes() {
 
     let l = linked(WALK);
     let mut bytes = Vec::new();
-    // Two handle occurrences with the exact same handle id (42) at offsets 0 and 8.
     bytes.extend_from_slice(&42u64.to_le_bytes());
     bytes.extend_from_slice(&42u64.to_le_bytes());
 
@@ -625,13 +593,9 @@ fn handles_in_two_wire_positions_keep_separate_owners_across_passes() {
     let h2_a = r2.handle().unwrap();
     let h2_b = r2.handle().unwrap();
 
-    // Two distinct wire occurrences get two distinct entries in the shared cache,
-    // and each pass shares the owner for its corresponding position.
     assert_eq!(shared.borrow().len(), 2);
     assert_eq!(h1_a, h2_a);
     assert_eq!(h1_b, h2_b);
-    // Dropping h1_a + h2_a leaves the cache holding 1 ref; h1_a and h1_b have
-    // independent `Arc<HandleInner>` owners.
     assert_eq!(h1_a.id(), 42);
     assert_eq!(h1_b.id(), 42);
 }
@@ -690,29 +654,24 @@ fn retire_generation_clears_target_generation_and_respects_other_libs_and_window
         assert_eq!(owner.load, 0);
         tok
     };
-    // Drop our local clone so the registry holds the last strong reference.
     drop(hv);
 
-    // Open a decode window before retiring generation 0 (the unit-test Linked's owner).
     let win = crate::host::Window::open();
     crate::host::retire_generation(crate::host::Generation {
         load: 0,
         generation: None,
     });
-    // Still decodable and not dropped while the decode window is open!
     assert!(crate::HostValue::from_token(token).is_ok());
     assert!(!hv_dropped.load(Ordering::SeqCst));
     drop(win);
     assert!(hv_dropped.load(Ordering::SeqCst));
 
-    // Retiring gen_a1 drops id_a's closure but keeps id_b alive.
     crate::host::retire_generation(gen_a1);
     assert!(crate::host::linked_of(id_a).is_none());
     assert!(crate::host::linked_of(id_b).is_some());
     assert!(dropped_a.load(Ordering::SeqCst));
     assert!(!dropped_b.load(Ordering::SeqCst));
 
-    // Clean up gen_b1.
     crate::host::retire_generation(gen_b1);
     assert!(crate::host::linked_of(id_b).is_none());
     assert!(dropped_b.load(Ordering::SeqCst));
@@ -804,8 +763,6 @@ fn generic_field_substitution_normalizes_and_round_trips() {
     }));
     let l = Arc::new(Linked::new(program, &doc, None));
 
-    // Comment [9] + [11]: Envelope { item: OptBox<int?> { value: 7 } }
-    // OptBox<int?>.value normalizes Optional(Optional(Int)) -> Optional(Int) (1 presence byte).
     let env = Value::Instance {
         class: "Envelope".to_string(),
         fields: vec![(
@@ -822,15 +779,11 @@ fn generic_field_substitution_normalizes_and_round_trips() {
         encode_dynamic(&env, &mut w);
         assert!(w.finish_sent().is_ok());
     }
-    // Tag INSTANCE(10) + u32(1) + 1 presence byte (1) + i64(7) = 1 + 4 + 1 + 8 = 14 bytes!
     assert_eq!(buf.len(), 14);
     let mut r = Reader::new(&buf, &l);
     assert_eq!(decode_dynamic(&mut r).unwrap(), env);
     r.finish().unwrap();
 
-    // Comment [10]: Self-described tag-10 PlainBox { value: 7 } decodes its erased
-    // TypeParam field dynamically, while sending a top-level generic instance without
-    // type arguments is still refused.
     let mut erased_bytes = Vec::new();
     erased_bytes.push(crate::tag::INSTANCE);
     erased_bytes.extend_from_slice(&2u32.to_le_bytes());
@@ -861,19 +814,16 @@ fn encode_buf_stays_inline_up_to_cap_and_spills_cleanly() {
     let mut buf = EncodeBuf::new();
     assert!(buf.is_inline());
 
-    // Fill exactly to INLINE_CAP without spilling to the heap.
     let exact = vec![0xABu8; INLINE_CAP];
     buf.extend_from_slice(&exact);
     assert!(buf.is_inline());
     assert_eq!(buf.as_slice(), exact.as_slice());
 
-    // Inline splice: shrink, replace, and insert while staying within INLINE_CAP.
     buf.splice(4, 10, &[1, 2, 3]);
     assert!(buf.is_inline());
     assert_eq!(buf.len(), INLINE_CAP - 7);
     assert_eq!(&buf.as_slice()[..7], &[0xAB, 0xAB, 0xAB, 0xAB, 1, 2, 3]);
 
-    // Splice that pushes past INLINE_CAP promotes to Heap cleanly.
     let spill = [9u8; 16];
     buf.splice(4, 0, &spill);
     assert!(!buf.is_inline());
@@ -883,7 +833,6 @@ fn encode_buf_stays_inline_up_to_cap_and_spills_cleanly() {
     assert_eq!(&buf.as_slice()[20..23], &[1, 2, 3]);
     assert_eq!(&buf.as_slice()[23..], &vec![0xABu8; INLINE_CAP - 14][..]);
 
-    // Push spillover from a fresh inline buffer.
     let mut push_buf = EncodeBuf::new();
     for i in 0..INLINE_CAP {
         push_buf.push(u8::try_from(i & 0xFF).unwrap());
@@ -901,7 +850,6 @@ fn bulk_scalar_vecs_round_trip_and_validate_bounds() {
 
     let l = linked(WALK);
 
-    // Small lists stay inline in EncodeBuf.
     let small_ints = vec![-100i64, 0, 42, i64::MIN, i64::MAX];
     let small_floats = vec![-0.0f64, 0.0, 1.5, f64::INFINITY, f64::NEG_INFINITY];
     let small_bools = vec![true, false, true, true, false];
@@ -926,7 +874,6 @@ fn bulk_scalar_vecs_round_trip_and_validate_bounds() {
     assert_eq!(Vec::<bool>::decode(&mut r), Ok(small_bools));
     assert_eq!(r.finish(), Ok(()));
 
-    // Large lists spill to heap and round-trip identically (including NaN bits and empty lists).
     let large_ints: Vec<i64> = (-200..200).map(|i| i * 1_000_003).collect();
     let large_floats: Vec<f64> = (0..100)
         .map(|i| {
@@ -961,7 +908,6 @@ fn bulk_scalar_vecs_round_trip_and_validate_bounds() {
     assert_eq!(Vec::<bool>::decode(&mut r), Ok(large_bools));
     assert_eq!(r.finish(), Ok(()));
 
-    // Error paths: invalid bool byte and truncated payload / huge count.
     let mut bad_bool = Reader::new(&[3, 0, 0, 0, 0, 1, 7], &l);
     assert_eq!(
         bad_bool.bool_vec(),

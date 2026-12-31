@@ -1,7 +1,6 @@
 import { SIGNUP } from './links';
 import { Button, LINKS } from './ui';
 
-// The founder's email, with the subject and the start of the message already filled in.
 const FOUNDER_EMAIL = 'vaibhav@boundaryml.com';
 const EMAIL_ME = `mailto:${FOUNDER_EMAIL}?subject=${encodeURIComponent(
   'Hi, I’m curious about Boundary/BAML',

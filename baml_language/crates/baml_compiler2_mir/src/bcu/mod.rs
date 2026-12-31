@@ -71,8 +71,6 @@ pub(super) fn runtime_fields<'a>(class: &'a ClassData<'_>) -> Vec<(usize, &'a Fi
         .collect()
 }
 
-/// Coherence identity of an `implements` block in compiler `DeclName` space,
-/// used to align `ImplKey` construction and `BcuResolver` matching.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, salsa::SalsaValue)]
 pub(super) struct DeclBound {
     pub(super) interface: DeclName,

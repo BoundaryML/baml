@@ -62,7 +62,6 @@ pub(crate) const BLANKET_IMPL_BOUND_DEPTH: u32 = 16;
 /// error caught elsewhere.
 const PROJECTION_FUEL: u32 = 32;
 
-/// The plain-to-interned conversion at the `TypeContext` boundary.
 pub fn interned_ty(ty: &baml_type::Ty) -> Ty {
     Ty::from_plain(ty)
 }
@@ -106,13 +105,9 @@ fn subject_head_is_implementor(ty: &baml_type::Ty, aliases: &impl TypeContext) -
 pub struct ImplHeader {
     pub interface: ClosedInterface,
     pub for_ty_pattern: ClosedTy,
-    /// The impl's own generic params with their CONJUNCTIVE bounds (each
-    /// bound an interface reference).
     pub generic_params: Vec<(ParamTy, Vec<ClosedInterface>)>,
 }
 
-/// Implement retention safety for query results that own their data and
-/// carry the database lifetime only through Salsa identities.
 macro_rules! owned_salsa_value {
     ($ty:ident) => {
         // SAFETY: This type owns its data. Its database lifetime only appears
@@ -154,7 +149,6 @@ pub enum ImplHeaderResolution {
     /// Withheld from selection and coherence, as [`Self::Poisoned`] is: a
     /// subject no value inhabits must be invisible to both.
     NotImplementor {
-        /// The written subject, as lowered — the diagnostic's payload.
         target: baml_type::Ty,
         /// The header's facts, with `for_ty_pattern` REPLACED by the Error
         /// sentinel. Kept so the IDE can still describe the block (its
@@ -167,9 +161,6 @@ pub enum ImplHeaderResolution {
 }
 
 impl ImplHeaderResolution {
-    /// The facts, when the header resolved cleanly — the SELECTION surface.
-    /// A header that carries its own rejection answers `None`, so no
-    /// resolver, dispatch path, or coherence check can see it.
     pub fn resolved(&self) -> Option<&ImplHeader> {
         match self {
             Self::Resolved(facts) => Some(facts),
@@ -250,16 +241,12 @@ pub fn lower_impl_head<'db>(db: &'db dyn baml_compiler2_hir::Db, block: ImplLoc<
     ImplHead { for_ty, interface }
 }
 
-/// The resolution-relevant facts of one impl block, behind the header's
-/// validity decision ([`ImplHeaderResolution`]).
 #[salsa::tracked(returns(ref), cycle_result = impl_facts_cycle_result)]
 pub fn impl_facts<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: ImplLoc<'db>,
 ) -> ImplHeaderResolution {
     let ImplHead { for_ty, interface } = lower_impl_head(db, block);
-    // Set when the written for-target is not an implementor (E0138); the
-    // header still lowers, so the facts stay available to the IDE.
     let mut not_implementor: Option<baml_type::Ty> = None;
     let frame = crate::lower::impl_frame(db, block);
     let bounds_map = crate::lower::impl_generic_bounds(db, block);
@@ -279,11 +266,6 @@ pub fn impl_facts<'db>(
         return ImplHeaderResolution::Unresolved;
     };
     let interface = ClosedInterface::from_constraint(&interface);
-    // A declared generic param that neither the for-target nor the
-    // implemented interface's arguments determine leaves a frame slot no
-    // match can ever bind: the header is POISONED (see
-    // [`ImplHeaderResolution::Poisoned`]) and the impl resolves nowhere.
-    // E0135 renders this very list (`validate_impl_signatures`).
     let unconstrained: Vec<Name> = if not_implementor.is_some() {
         // The subject is the Error sentinel now, so it mentions no param —
         // reporting every param as unconstrained would be an artifact of
@@ -344,16 +326,6 @@ pub fn package_impl_locs(
     out
 }
 
-/// Every source impl block whose HEAD names `interface`, across all packages
-/// contributing files — the definition-site inverse of [`impls_for_type`]'s
-/// per-receiver scan, for `describe`/IDE surfaces ("who implements this?").
-///
-/// Matching is nominal on the head's qualified name (implements is nominal):
-/// every generic instantiation of `Foo` names `Foo`, so instantiations are not
-/// distinguished here. Only the packages `viewer` can see are searched
-/// ([`baml_compiler2_hir::package::visible_packages`]), in that deterministic order, blocks in source
-/// order within each. Mounted and precompiled packages ship no source
-/// blocks, so their impls are not listed.
 #[salsa::tracked(returns(ref))]
 pub fn impls_naming_interface<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -434,7 +406,6 @@ impl TypeContext for AliasOnlyFacts<'_> {
     }
 }
 
-/// One resolved impl plus the generic instantiation the match pinned.
 #[derive(Clone, PartialEq)]
 pub struct ResolvedImpl<'db> {
     pub block: ImplRef<'db>,
@@ -494,8 +465,6 @@ impl<'db> ResolvedImpl<'db> {
         }
     }
 
-    /// The impl's generic params realized through the match, in
-    /// declaration order: the owner frame of any method the impl provides.
     pub fn realized_frame(&self) -> Vec<Ty> {
         self.facts
             .generic_params
@@ -508,12 +477,6 @@ impl<'db> ResolvedImpl<'db> {
             .collect()
     }
 
-    /// The function that runs for method `name` on `self_ty` through this
-    /// impl, with the instantiation of that function's owner frame: the
-    /// method the impl provides, at [`Self::realized_frame`]; otherwise the
-    /// interface's default body, at `[Self = self_ty, interface
-    /// generics..]`. Source and served impls and interfaces alike. `None`
-    /// when the interface has no body for the method.
     pub fn method_with_frame(
         &self,
         db: &'db dyn baml_compiler2_hir::Db,
@@ -532,9 +495,6 @@ impl<'db> ResolvedImpl<'db> {
     }
 }
 
-/// The default body interface `interface` gives its method `name`, wherever
-/// the interface is declared; `None` for a required method or one it does
-/// not declare.
 pub fn interface_default_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: &DeclName,
@@ -619,9 +579,6 @@ pub(crate) fn realized_assoc_default(
     })
 }
 
-/// The declared BOUND of `member` (`type member extends J`), realized at
-/// the reference - rustc's `explicit_item_bounds` instantiated: what a
-/// still-symbolic projection is provable against.
 pub(crate) fn realized_assoc_bound(
     db: &dyn baml_compiler2_hir::Db,
     target: &InferInterface,
@@ -651,10 +608,6 @@ fn realize_declared(
     ))
 }
 
-/// Equivalence over matcher values: both sides close (the entry gates
-/// reject open goals; patterns/pins are declaration-side), so an open
-/// operand slipping through matches NOTHING — fail closed, never a
-/// laundered verdict.
 pub(crate) fn eq_admitted(a: &Ty, b: &Ty, eq: &impl TypeContext) -> bool {
     let (Ok(a), Ok(b)) = (
         baml_type::interned::ClosedTy::try_from(a),
@@ -969,7 +922,6 @@ fn derived_impl_allows(
 // other reference to its pool entry.
 #[salsa::interned]
 struct ImplTypeKey<'db> {
-    /// The asking package: candidates come from what it can see.
     #[returns(clone)]
     viewer: baml_base::SourceRoot,
     #[returns(ref)]
@@ -986,12 +938,6 @@ fn impls_for_type_cycle_result<'db>(
     Vec::new()
 }
 
-/// Memoized ground candidate assembly. Concrete primitive/container types recur
-/// throughout one project (especially through operator and interface lookup),
-/// while their impl set is a pure Salsa-dependent function of the type, the
-/// asking package, and package inputs. Cache that scan once instead of
-/// re-walking every visible impl block for every expression that mentions the
-/// same receiver type.
 #[salsa::tracked(returns(ref), cycle_result = impls_for_type_cycle_result)]
 fn impls_for_type_cached<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -1042,11 +988,7 @@ fn assemble_impls<'db>(
     concrete: &baml_type::Ty,
     wanted: impl Fn(&DeclName) -> bool,
 ) -> Vec<CachedResolvedImpl<'db>> {
-    // The matcher's working vocabulary is interned: the plain key and each
-    // candidate's plain pattern enter it here (total ingestion).
     let concrete = interned_ty(concrete);
-    // Judged on the interned form (an O(1) flag) and memoized with the rest
-    // of the scan: an error-carrying goal proves nothing.
     if concrete.has_error() {
         return Vec::new();
     }
@@ -1055,9 +997,6 @@ fn assemble_impls<'db>(
     let concrete_head = ImplForHead::of(&concrete);
     let mut out = Vec::new();
     for &package in baml_compiler2_hir::package::visible_packages(db, viewer) {
-        // `package_impl_index` visits every source & mounted impl in `package`,
-        // preserving full Salsa invalidation dependencies while narrowing the
-        // candidate scan to matching concrete heads + wildcard/blanket impls.
         for (block, facts) in
             package_impl_candidates_naming(db, package, &wanted, concrete_head.as_ref())
         {
@@ -1083,8 +1022,6 @@ fn assemble_impls<'db>(
     out
 }
 
-/// Coarse concrete head of an impl `for`-target or receiver type, used to index
-/// impl blocks per package without losing any candidate.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ImplForHead {
     Int,
@@ -1258,8 +1195,6 @@ fn package_impl_index<'db>(
         .filter(|&&block| !impl_block_data(db, block).is_default)
         .map(|&block| index_source_impl(db, block))
         .collect();
-    // ONE external lane: a runtime mount and the precompiled stdlib differ
-    // in trust DATA on their rows, never in how their impls are reached.
     if let Some(interface) = crate::package_interface::mounted_interface(db, package) {
         blocks.extend(interface.impls.iter().map(|row| {
             let block = extern_impl_block(db, package, exported_impl_identity(row))
@@ -1413,26 +1348,18 @@ pub(crate) fn visible_impls<'db>(
         .flat_map(move |&package| package_impl_candidates(db, package, interface, for_head))
 }
 
-/// Whether `name` is the stdlib's `baml.json.json`, never a user alias with
-/// the same spelling.
 pub(crate) fn is_json_alias(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> bool {
     lang_roots(db).is(baml_base::LangPackage::Baml, name.root())
         && name.namespace().iter().map(Name::as_str).eq(["json"])
         && name.name().as_str() == "json"
 }
 
-/// Whether `name` is `baml.ops.Compare` (the single conditionally tuple-derived
-/// ordering interface; all 4 unconditional stdlib defaults — `ToString`,
-/// `ToJson`, `FromJson`, `Equals` — are regular `default implements<T>` blocks
-/// in `baml_std`).
 pub fn is_compare_interface(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> bool {
     lang_roots(db).is(baml_base::LangPackage::Baml, name.root())
         && name.namespace().iter().map(Name::as_str).eq(["ops"])
         && name.name().as_str() == "Compare"
 }
 
-/// Reference to an interface's universal `default implements<T> I for T` block
-/// (BEP-104), either in a source package or a mounted/exported package.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DefaultImplRef<'db> {
     Source(ImplLoc<'db>),
@@ -1444,8 +1371,6 @@ pub enum DefaultImplRef<'db> {
 unsafe impl salsa::SalsaValue for DefaultImplRef<'_> {}
 
 impl<'db> DefaultImplRef<'db> {
-    /// The function body implementing `method` in this `default implements`
-    /// block, or `None` if this block inherits the interface's default body.
     pub fn provided_method(
         &self,
         db: &'db dyn baml_compiler2_hir::Db,
@@ -1474,9 +1399,6 @@ impl<'db> DefaultImplRef<'db> {
     }
 }
 
-/// Validates whether a source `default implements` block satisfies BEP-104's
-/// header rules (owner-only, non-generic interface, single unconstrained `<T>`,
-/// target `for T`, no abstract associated types). Returns `Some(iface_qtn)` iff valid.
 pub(crate) fn valid_default_impl_interface(
     db: &dyn baml_compiler2_hir::Db,
     block: ImplLoc<'_>,
@@ -1487,11 +1409,9 @@ pub(crate) fn valid_default_impl_interface(
     }
     let facts = impl_facts(db, block).resolved()?;
     let iface_qtn = facts.interface.name.clone();
-    // Rule 1: Owner-only (orphan rule).
     if iface_qtn.root() != block.file(db).source_root(db) {
         return None;
     }
-    // Rule 3: Non-generic interface, single unconstrained `<T>`, target `for T`.
     if !facts.interface.generics.is_empty() || !facts.interface.associated_types.is_empty() {
         return None;
     }
@@ -1502,7 +1422,6 @@ pub(crate) fn valid_default_impl_interface(
     if !matches!(facts.for_ty_pattern.kind(), InferTy::TypeVar(p) if p == param) {
         return None;
     }
-    // Rule 5: No associated types, no fields, and not `in_class_only` on `I` in v1.
     if let Some(interface) = crate::layout::interface_ref_of(db, &iface_qtn)
         && (!crate::layout::interface_assoc_names(db, interface).is_empty()
             || !crate::layout::interface_field_names(db, interface).is_empty()
@@ -1513,8 +1432,6 @@ pub(crate) fn valid_default_impl_interface(
     Some(iface_qtn)
 }
 
-/// Per-package Salsa-tracked table of valid `default implements<T> I for T`
-/// declarations owned by that package.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageDefaultImpls<'db>(pub Vec<(DeclName, DefaultImplRef<'db>)>);
 
@@ -1557,8 +1474,6 @@ pub fn package_default_impls<'db>(
     PackageDefaultImpls(out)
 }
 
-/// The universal `default implements<T> I for T` for `interface`, if its owning
-/// package defines one (BEP-104). O(1) lookup restricted to `interface.root()`.
 pub fn interface_default_impl<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: &DeclName,
@@ -1592,8 +1507,6 @@ pub fn direct_default_impl_roots(
     roots
 }
 
-/// Every default-impl interface root directly visible to `viewer`, plus the
-/// conditional tuple `Compare` root.
 pub(crate) fn visible_default_interface_candidates(
     db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
@@ -1607,7 +1520,6 @@ pub(crate) fn visible_default_interface_candidates(
     roots
 }
 
-/// Whether `receiver` implements a root from [`visible_default_interface_candidates`].
 pub(crate) fn default_root_applies(
     facts: &crate::facts::Facts<'_>,
     receiver: &Ty,
@@ -1621,8 +1533,6 @@ pub(crate) fn default_root_applies(
     }
 }
 
-/// All default-impl interface roots applicable to `receiver` and directly
-/// visible to `viewer`.
 pub(crate) fn applicable_default_interface_roots(
     viewer: baml_base::SourceRoot,
     facts: &crate::facts::Facts<'_>,
@@ -1635,8 +1545,6 @@ pub(crate) fn applicable_default_interface_roots(
         .collect()
 }
 
-/// Whether every admissible type unconditionally implements `interface` via
-/// a `default implements<T> I for T` block (BEP-104).
 pub fn has_unconditional_default(
     db: &dyn baml_compiler2_hir::Db,
     interface: &InferInterface,
@@ -1704,8 +1612,6 @@ pub enum RigidBounds<'a, 'db> {
     Assume,
 }
 
-/// An implementation witness: an explicit `implements` block, an interface's
-/// `default implements<T> I for T` (BEP-104), or conditional tuple `Compare`.
 pub enum ResolvedImplementation<'db> {
     Explicit(ResolvedImpl<'db>),
     DefaultImpl(DefaultImplRef<'db>),
@@ -1777,10 +1683,6 @@ pub(crate) fn resolve_impl_checked<'db>(
         return Ok(None);
     }
     let concrete = expand_alias_head(concrete, &AliasOnlyFacts::new(db));
-    // A literal-typed value implements what its base primitive does
-    // (the receiver-class rule applied to impl goals): `1` proves
-    // `GrptChild<int>` through `implements GrptChild<int> for int`. An enum
-    // variant implements what its enum does.
     if let Some(widened) = concrete.literal_base() {
         return resolve_impl_checked(db, rigid, &widened, interface);
     }
@@ -1806,10 +1708,6 @@ pub fn resolve_impl<'db>(
         .flatten()
 }
 
-/// `ty` with its alias head unfolded to the type it denotes. An alias is a
-/// spelling device, so an impl goal is decided for what the alias names;
-/// the nested ones unfold where a pattern needs them (`match_pattern`
-/// itself, and [`unfold_aliases_against`] ahead of selection's unifier).
 pub(crate) fn expand_alias_head(ty: &Ty, aliases: &impl TypeContext) -> Ty {
     let mut head = ty.clone();
     // A chain that returns to an alias names no type (E0068 at the
@@ -1902,8 +1800,6 @@ fn resolve_within_depth<'db>(
     // goal), exactly the split rustc makes between cycle detection and
     // `recursion_limit`.
     let eq = AliasOnlyFacts::new(db);
-    // A bound discharged below binds an impl variable to whatever the
-    // subject spelled there, an alias included.
     let concrete = expand_alias_head(concrete, &eq);
     if in_progress
         .iter()
@@ -1945,7 +1841,6 @@ fn search_roots<'a>(
     interface: &DeclName,
     subject: impl IntoIterator<Item = &'a Ty>,
 ) -> Vec<baml_base::SourceRoot> {
-    // Primitives and structural types live in the stdlib package.
     let mut roots: Vec<baml_base::SourceRoot> = vec![interface.root()];
     roots.extend(lang_roots(db).get(baml_base::LangPackage::Baml));
     for ty in subject {
@@ -1975,9 +1870,6 @@ fn collect_packages(ty: &Ty, out: &mut Vec<baml_base::SourceRoot>) {
     baml_type::interned::for_each_child(ty.kind(), |child| collect_packages(child, out));
 }
 
-/// Structural head match: exact interface, joint unification of the
-/// for-target and every interface arg against ONE shared binding set,
-/// then the associated-pin gate. Declared bounds are NOT checked here.
 fn match_impl_head<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: ImplRef<'db>,
@@ -2327,7 +2219,6 @@ impl<C: TypeContext> PatternMatcher<'_, C> {
             self.bindings.insert(param.clone(), target.clone());
             return true;
         }
-        // The pattern has structure here, so unfold the target's alias head.
         let target = expand_alias_head(target, self.eq);
         match (pattern.kind(), target.kind()) {
             (InferTy::Class(a, p), InferTy::Class(b, t)) if a == b && p.len() == t.len() => {

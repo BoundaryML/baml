@@ -59,11 +59,8 @@ pub struct Inputs<'a> {
     pub at: Accepted,
 }
 
-/// What a host function's reply turned into.
 pub enum Reply {
-    /// Return this value to BAML code.
     Returned(Value),
-    /// Throw this value in BAML code (a panic when `Value::is_panic`).
     Threw(Value),
 }
 
@@ -81,7 +78,6 @@ pub fn decode_arguments(
         return on_deep_stack(|| decode_arguments(inputs, cx, func, bytes, args));
     }
     inputs.handles.attach_from_worker(cx.worker());
-    // Host calls from this call's task (and the tasks it spawns) name it.
     crate::hostfn::tag_running_call(cx, inputs.call);
     let Some(f) = inputs.program.function(func) else {
         return Err(format!("no function with id {func}"));
@@ -254,11 +250,8 @@ pub fn decode_reply(
 // code on task stacks: elsewhere every call runs inline on a 4 MiB guest
 // stack.
 
-/// Inputs longer than this decode (and scan) on the deep stack.
 const DEEP_INPUT: usize = 64;
-/// The encoder moves to the deep stack at this depth.
 pub(crate) const DEEP_DEPTH: usize = 16;
-/// Size of a thread's deep stack.
 const DEEP_STACK: usize = 16 * 1024 * 1024;
 
 thread_local! {
@@ -267,12 +260,10 @@ thread_local! {
     static ON_DEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether decoding (or scanning) `bytes` should move to the deep stack.
 pub(crate) fn needs_deep_stack(bytes: &[u8]) -> bool {
     crate::engine::TASK_SWITCHING && bytes.len() > DEEP_INPUT && !ON_DEEP.with(std::cell::Cell::get)
 }
 
-/// Whether the code runs on a stack too small for deep work (see above).
 pub(crate) fn off_deep_stack() -> bool {
     crate::engine::TASK_SWITCHING && !ON_DEEP.with(std::cell::Cell::get)
 }
@@ -308,24 +299,20 @@ pub(crate) fn on_deep_stack<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// The layout of the bytes a decoder reads, for the scan of refused bytes.
 enum Shape {
     Export(FuncId),
     Callable(FnTy),
     Reply(u32, FnTy),
 }
 
-/// What a handle's value is, recorded when the handle is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HKind {
     Function,
     Future,
-    /// An instance (plain or Rust-backed) of the class at this address.
     Instance(usize),
     Other,
 }
 
-/// A value read from the bytes, before it is built on the heap.
 #[derive(Debug)]
 enum Dyn<'a> {
     Null,
@@ -338,25 +325,16 @@ enum Dyn<'a> {
     List(Vec<Dyn<'a>>),
     Map(Vec<(Dyn<'a>, Dyn<'a>)>),
     Tuple(Vec<Dyn<'a>>, Option<Vec<Ty>>),
-    /// An instance of listed class `id` (with the type arguments it was read
-    /// under, for a generic class), its fields read in the typed form.
     Instance(TypeId, Vec<Ty>, Vec<Dyn<'a>>),
     Handle(u64, HKind),
-    /// A host function id (index into `Decoder::fns`), and its exact type.
     HostFn(usize, FnTy),
     Enum(TypeId, u32),
-    /// A union value the host gave with its member index (tag 16), read in
-    /// that member's typed form.
     Member(u32, Box<Dyn<'a>>),
     /// A host value (tag 17): the index of its token in `Decoder::tokens`.
     HostValue(usize),
-    /// A `reflect.Type` value, read from its description (tag 18, or the
-    /// typed form of `type`).
     TypeVal(Ty),
 }
 
-/// A string in the tree: borrowed from the input, or a literal type's own
-/// string (shared with the type, so reading it copies nothing).
 #[derive(Debug)]
 enum Text<'a> {
     Borrowed(&'a str),
@@ -418,24 +396,17 @@ struct Decoder<'a, 'c> {
     call: u64,
     at: Accepted,
     cx: &'c mut Cx,
-    /// The whole input (for the scan of refused bytes).
     bytes: &'a [u8],
     r: Reader<'a>,
-    /// Host functions are accepted (exported functions' arguments only).
     host_fns: bool,
     /// Every host value token read, and whether its object was made. A token
     /// read but not kept is reported dropped at the end, so the host's count
     /// for it balances.
     tokens: Vec<(u64, bool)>,
-    /// Every host function id read, and whether its closure was made.
     fns: Vec<(u64, bool)>,
-    /// Every handle id read, in byte order (for the scanner cross-check).
     handles_read: Vec<u64>,
     shape: Shape,
     reported: bool,
-    /// Reused for the values an instance or a list is allocated from (read
-    /// from the root stack just before the allocation), so building one
-    /// needs no vector of its own.
     scratch: Vec<Value>,
     /// Run-time type objects made in this call, by type: one per list or
     /// map type rather than one per value. Each slot is an external root of
@@ -449,14 +420,12 @@ struct Decoder<'a, 'c> {
     output_unions: bool,
 }
 
-/// Up to [`TypeCache::SLOTS`] type objects, each rooted through its slot.
 struct TypeCache {
     keys: Vec<Ty>,
     /// Heap memory, so a slot's address stays put when the decoder moves;
     /// made on the first type object cached, so a call that makes none
     /// pays nothing.
     slots: Option<Box<[Value; TypeCache::SLOTS]>>,
-    /// The worker's external-root mark before the first slot was rooted.
     mark: Option<usize>,
 }
 
@@ -477,7 +446,6 @@ impl Drop for Decoder<'_, '_> {
         // Normally reported already; after a Rust panic in the decoder, as
         // refused bytes.
         self.report_unkept(true);
-        // The cached type objects' roots.
         if let Some(mark) = self.types.mark {
             self.cx.worker().pop_external_roots_to(mark);
         }
@@ -605,8 +573,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
     }
 
-    /// The values of root slots `start..start + n`, in the reused buffer.
-    /// The caller puts the buffer back with `self.scratch = buf`.
     fn root_values(&mut self, start: usize, n: usize) -> Vec<Value> {
         let mut buf = std::mem::take(&mut self.scratch);
         buf.clear();
@@ -706,11 +672,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         );
     }
 
-    // ------------------------------------------------------------------
-    // Replies
-    // ------------------------------------------------------------------
-
-    /// One self-describing value read against `ty`, no trailing bytes.
     fn reply_value(&mut self, ty: &Ty) -> Result<Value, String> {
         let dv = self.read_dyn_as(ty, 0)?;
         if self.r.remaining() != 0 {
@@ -836,8 +797,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
     }
 
-    /// Reads a panic in the tag 13 form the library reports runtime panics
-    /// in and returns the runtime's message string for it.
     fn read_runtime_panic(&mut self) -> Result<String, String> {
         self.enter(0)?;
         let _ = self.r.u8()?;
@@ -847,8 +806,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         for _ in 0..n {
             let field = self.r.str()?;
             let v = self.read_dyn(1)?;
-            // The fields the library reports: `index` and `length` are
-            // ints, `message` and `key` strings.
             let int_field = matches!(field, "index" | "length");
             let text = match v {
                 Dyn::Str(s) if !int_field => s.into_owned(),
@@ -881,10 +838,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
             )
         })
     }
-
-    // ------------------------------------------------------------------
-    // Reading (no heap allocation)
-    // ------------------------------------------------------------------
 
     fn read_token(&mut self) -> Result<usize, String> {
         let token = self.r.u64()?;
@@ -923,7 +876,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         Ok((written as u32, &members[written]))
     }
 
-    /// What handle `id`'s value is (on the worker).
     fn handle_dyn(&self, id: u64) -> Result<Dyn<'a>, String> {
         let (v, _) = self
             .handles
@@ -938,7 +890,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         self.handle_dyn(id)
     }
 
-    /// An opaque object's handle, checked to name an instance of `id`'s class.
     fn read_object_handle(&mut self, id: TypeId) -> Result<Dyn<'a>, String> {
         let d = self.read_handle()?;
         let want = match self.program.type_def(id).runtime {
@@ -965,8 +916,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
             .map_err(|e| format!("a type description: {e}"))
     }
 
-    /// The `reflect.Type` value of described type `t` (a type object; on the
-    /// runtime's current base it is allocated, on later ones interned).
     fn type_value(&mut self, t: &Ty) -> Result<Value, String> {
         let realized = self.program.realized(t).ok_or_else(|| {
             format!(
@@ -979,9 +928,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         Ok(unsafe { Value::object(TAG_OBJ_TYPE, obj.cast::<Object>()) })
     }
 
-    /// Reads a function or future handle in a typed position (a whole
-    /// parameter, a field, an element, a member) whose declared type is
-    /// `ty`: accepted when the handle was issued under that type.
     fn read_typed_handle(&mut self, ty: &Ty, want: HKind, what: &str) -> Result<Dyn<'a>, String> {
         let id = self.r.u64()?;
         self.handles_read.push(id);
@@ -1016,12 +962,8 @@ impl<'a, 'c> Decoder<'a, 'c> {
         self.handle_dyn(id)
     }
 
-    /// Reads a host function id (`u64`) in a typed position declared as
-    /// `fn_ty`, at any depth (`None` where the value is self-describing:
-    /// refused there).
     fn read_host_fn(&mut self, fn_ty: Option<&FnTy>) -> Result<Dyn<'a>, String> {
         let id = self.r.u64()?;
-        // Recorded: an id read and not made a closure is reported dropped.
         self.fns.push((id, false));
         let idx = self.fns.len() - 1;
         if !crate::engine::TASK_SWITCHING {
@@ -1071,7 +1013,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
                         let inner = self.read_typed_dyn(&member, depth + 1)?;
                         Ok(Dyn::Member(idx, Box::new(inner)))
                     }
-                    // `T?`: null, or a value of `T` (guided by `T`).
                     [only] if next != Some(dyn_tag::NULL) => {
                         let only = only.clone();
                         self.read_dyn_as(&only, depth)
@@ -1141,7 +1082,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 }
                 let mut items = Vec::with_capacity(cap);
                 for i in 0..n {
-                    // Past the declared items the value does not fit; `build` says so.
                     items.push(self.read_dyn_as(types.get(i).unwrap_or(&Ty::Unknown), depth + 1)?);
                 }
                 Ok(if tag == dyn_tag::LIST {
@@ -1162,10 +1102,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 }
                 Ok(Dyn::Map(entries))
             }
-            // A function type or a future is declared here (a host
-            // function's result, an argument of a call through a function
-            // value): a handle is checked against it as in the typed form,
-            // and a host function is made under it.
             Ty::Function(_) | Ty::Future(..) if next == Some(dyn_tag::HANDLE) => {
                 self.enter(depth)?;
                 let _ = self.r.u8()?;
@@ -1189,7 +1125,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
     }
 
-    /// Reads one self-describing value.
     fn read_dyn(&mut self, depth: usize) -> Result<Dyn<'a>, String> {
         self.enter(depth)?;
         let at = self.r.position();
@@ -1323,9 +1258,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         Ok(())
     }
 
-    /// Tree-free direct decode for non-union typed shapes (`is_direct_typed`):
-    /// reads bytes directly into BAML [`Value`]s without allocating an
-    /// intermediate [`Dyn`] tree or `Vec<Dyn>`.
     fn decode_typed_direct(&mut self, ty: &Ty, depth: usize) -> Result<Value, String> {
         match ty {
             Ty::Alias(_, body) => return self.decode_typed_direct(body, depth),
@@ -1463,7 +1395,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         r
     }
 
-    /// Reads a value of declared type `ty` in the typed form.
     fn read_typed_dyn(&mut self, ty: &Ty, depth: usize) -> Result<Dyn<'a>, String> {
         match ty {
             Ty::Alias(_, body) => return self.read_typed_dyn(body, depth),
@@ -1603,9 +1534,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         })
     }
 
-    /// Reads an instance of listed type `id` (with type arguments `args`) in
-    /// the typed form (depth already entered): a handle for an opaque class,
-    /// tag 17 and a token for a host value, else the fields.
     fn read_class_dyn(&mut self, id: TypeId, args: &[Ty], depth: usize) -> Result<Dyn<'a>, String> {
         if is_host_value_type(self.program, id) {
             return Ok(Dyn::HostValue(self.read_host_value()?));
@@ -1648,11 +1576,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         ))
     }
 
-    // ------------------------------------------------------------------
-    // Building (allocates; every value rooted before the next allocation)
-    // ------------------------------------------------------------------
-
-    /// Builds `d` on the heap as a value of declared type `ty`.
     fn build(&mut self, d: &Dyn<'a>, ty: &Ty, depth: usize) -> Result<Value, String> {
         if depth >= MAX_DEPTH {
             return Err(nested());
@@ -1668,7 +1591,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 let program = self.program;
                 let body = program.alias_body(*i);
                 alias_tuple_check(program, d, *i, body)?;
-                // Read where `describe` says `unknown`: no level of its own.
                 if is_unit(d, body) {
                     return Ok(Value::NULL);
                 }
@@ -1699,7 +1621,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
             }
             _ => {}
         }
-        // A union value given with its member index into the flat members.
         if let Dyn::Member(idx, inner) = d {
             return match ty {
                 Ty::Optional(_) | Ty::Union(_) => match flat_view(ty).0.get(*idx as usize) {
@@ -1754,7 +1675,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
                         }
                         self.build_instance(*id, args, fields, depth)
                     }
-                    // Conversion: a map with the class's field names.
                     Dyn::Map(entries) => self.build_instance_from_map(*id, args, entries, depth),
                     _ => Err(mismatch(format!(
                         "`{}`",
@@ -1790,8 +1710,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 Dyn::Map(entries) => self.build_map(entries, Some((kt, vt)), depth),
                 _ => Err(mismatch("map".to_string())),
             },
-            // The common scalars directly (what `own_type_matches` then
-            // `build_dynamic` would do, with the same message on a mismatch).
             Ty::Int => match d {
                 Dyn::Int(i) => Ok(Value::int(*i)),
                 _ => Err(mismatch(kind_text(program, ty))),
@@ -1862,7 +1780,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
     }
 
-    /// Builds `d` with no declared type (its own type decides).
     fn build_dynamic(&mut self, d: &Dyn<'a>, depth: usize) -> Result<Value, String> {
         if depth >= MAX_DEPTH {
             return Err(nested());
@@ -1899,7 +1816,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         })
     }
 
-    /// The value of a handle read earlier.
     fn handle_value(&self, id: u64) -> Result<Value, String> {
         self.handles
             .resolve(id, self.at)
@@ -1907,7 +1823,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
             .ok_or_else(|| format!("handle {id:#x} was released while the call started"))
     }
 
-    /// Makes the `baml.host.Value` object for token `idx` (once).
     fn make_host_value(&mut self, idx: usize) -> Result<Value, String> {
         let program = self.program;
         let class = program
@@ -1964,10 +1879,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         self.w().alloc_bigint_val(&limbs)
     }
 
-    /// A run-time type object for `ty` (rooted by the caller), or `None`
-    /// when `ty` is `unknown` or has no run-time form here.
-    /// A self-describing value under an interface type: built as its own
-    /// type, then checked to implement the interface (the runtime's `is`).
     #[allow(clippy::many_single_char_names)]
     fn build_interface(&mut self, d: &Dyn<'a>, id: TypeId, depth: usize) -> Result<Value, String> {
         let Some(realized) = self.program.realized(&Ty::Interface(id)) else {
@@ -2053,8 +1964,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
         let mark = self.w().root_mark();
         let r = (|| {
-            // The type arguments, then the fields, on consecutive root
-            // slots from `mark` (a nested build pops back to its own mark).
             for a in args {
                 let v = self
                     .type_object(a)
@@ -2078,7 +1987,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
         r
     }
 
-    /// The runtime's `unknown` type object as a value.
     fn unknown_type_value(&mut self) -> Value {
         let t = self.w().sentinels().unknown_type;
         // SAFETY: a permanent type object.
@@ -2179,7 +2087,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 Some(t) => self.type_object(t).map(|v| self.w().push_root(v)),
                 None => None,
             };
-            // The elements on consecutive root slots from `first`.
             let first = self.w().root_mark();
             for (i, item) in items.iter().enumerate() {
                 let x = match elem {
@@ -2225,8 +2132,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 }
                 None => (None, None),
             };
-            // Key and value of entry `i` on root slots `first + 2i` and
-            // `first + 2i + 1`.
             let first = self.w().root_mark();
             for (i, (k, v)) in entries.iter().enumerate() {
                 let key = match kv {
@@ -2318,16 +2223,12 @@ impl<'a, 'c> Decoder<'a, 'c> {
                     (ty, w.get_root(rv))
                 })
                 .collect();
-            // `alloc_tuple_val` roots the pairs while it allocates and
-            // copies them into the fresh object.
             Ok(w.alloc_tuple_val(&elems))
         })();
         self.w().pop_roots_to(mark);
         r
     }
 
-    /// The run-time type of rooted value `rv`, as a type object value
-    /// (`reflect.Type.of_value`'s answer; `unknown` where it has none).
     fn type_of_value(&mut self, rv: usize) -> Value {
         let w = self.w();
         let v = w.get_root(rv);
@@ -2335,13 +2236,11 @@ impl<'a, 'c> Decoder<'a, 'c> {
     }
 }
 
-/// The type object behind a type value.
 fn type_ptr(v: Value) -> ThinPtr<TypeObject> {
     // SAFETY: built by `type_object` (a type object value).
     unsafe { v.as_object().cast::<TypeObject>() }
 }
 
-/// What a handle's value is.
 fn handle_kind_of(v: Value) -> HKind {
     // SAFETY: reads the header of a live value (the table roots it).
     match unsafe { value_layout(v) } {
@@ -2371,10 +2270,6 @@ fn fn_ty_exact(f: &FnTy) -> bool {
     f.exact()
 }
 
-// ----------------------------------------------------------------------------
-// The union rule (README "Union arguments"), on `Ty`
-// ----------------------------------------------------------------------------
-
 /// How a value's shape stands to a union member, best first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Rank {
@@ -2403,7 +2298,6 @@ fn type_args_of(ty: &Ty) -> &[Ty] {
     }
 }
 
-/// The rank of member `m` for value `d`, or `None` when the shape can never fit it.
 #[allow(clippy::many_single_char_names)]
 fn rank(program: &Program, d: &Dyn<'_>, m: &Ty, depth: usize) -> Option<Rank> {
     if depth > MAX_DEPTH {
@@ -2578,7 +2472,6 @@ fn fits(
                 return Ok(None);
             };
             let targs = type_args_of(ty);
-            // The builder refuses these (generic classes without arguments).
             if def.type_params as usize != targs.len() {
                 return Ok(None);
             }
@@ -2687,7 +2580,6 @@ fn natural(program: &Program, d: &Dyn<'_>, m: &Ty, depth: usize) -> bool {
     if depth >= MAX_DEPTH {
         return false;
     }
-    // No single value's natural type is an alias (a union).
     if matches!(m, Ty::Alias(..) | Ty::AliasRef(_)) {
         return false;
     }
@@ -2697,7 +2589,6 @@ fn natural(program: &Program, d: &Dyn<'_>, m: &Ty, depth: usize) -> bool {
             .get(*idx as usize)
             .is_some_and(|m| natural(program, inner, m, depth + 1)),
         (_, Ty::Null) => is_unit(d, m),
-        // No single value's natural type is a union.
         (_, Ty::Optional(_) | Ty::Union(_)) => false,
         (Dyn::List(items), Ty::List(elem)) => elements_natural(program, items.iter(), elem, depth),
         (Dyn::Tuple(items, _), Ty::Tuple(types)) => {
@@ -2882,7 +2773,6 @@ fn closest_member<'m>(
         .map(|(_, _, m)| m)
 }
 
-/// A short description of a value (never the value itself).
 fn value_text(program: &Program, d: &Dyn<'_>) -> String {
     match d {
         Dyn::List(items) => format!("list of length {}", items.len()),
@@ -2896,7 +2786,6 @@ fn value_text(program: &Program, d: &Dyn<'_>) -> String {
     }
 }
 
-/// A type in BAML syntax (`map<string, int>`, `(int, string)`, `Person?`).
 pub fn type_text(program: &Program, ty: &Ty, depth: usize) -> String {
     if depth > 16 {
         return "...".to_string();
@@ -2964,7 +2853,6 @@ fn kind_text(program: &Program, ty: &Ty) -> String {
     }
 }
 
-/// Whether a type accepts `null`.
 fn accepts_null(ty: &Ty) -> bool {
     match ty {
         Ty::Alias(_, body) => accepts_null(body),
@@ -3004,7 +2892,6 @@ fn alias_tuple_check(program: &Program, d: &Dyn<'_>, i: u32, body: &Ty) -> Resul
     Ok(())
 }
 
-/// Every key of a map that should become a class is a string naming a field.
 fn map_keys_are_fields(
     entries: &[(Dyn<'_>, Dyn<'_>)],
     fields: &[crate::program::Field],
@@ -3020,7 +2907,6 @@ fn map_keys_are_fields(
     Ok(())
 }
 
-/// The index of the variant of enum `id` named `name`.
 fn enum_by_name(program: &Program, id: TypeId, name: &str) -> Result<u32, String> {
     let def = program.type_def(id);
     let TypeKind::Enum { variants } = &def.kind else {
@@ -3033,7 +2919,6 @@ fn enum_by_name(program: &Program, id: TypeId, name: &str) -> Result<u32, String
         .ok_or_else(|| format!("`{}` has no variant `{name}`", def.qualified_name))
 }
 
-/// Whether `d`'s own type is exactly `ty` (for literals, also the same value).
 fn own_type_matches(program: &Program, d: &Dyn<'_>, ty: &Ty) -> bool {
     match (d, ty) {
         (Dyn::Bigint(neg, limbs), Ty::Literal(Lit::Bigint(lit))) => {
@@ -3101,7 +2986,6 @@ fn twos_complement(neg: bool, mag: &[u64]) -> Vec<u64> {
     l
 }
 
-/// `(negative, magnitude limbs)` of a decimal literal (`"-12"`, `"5"`).
 pub fn parse_decimal(s: &str) -> Option<(bool, Vec<u64>)> {
     let (neg, digits) = match s.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -3128,7 +3012,6 @@ pub fn parse_decimal(s: &str) -> Option<(bool, Vec<u64>)> {
     Some((neg && !limbs.is_empty(), limbs))
 }
 
-/// Whether the bigint `(neg, magnitude)` is the value of decimal literal `lit`.
 pub fn bigint_is_literal(lit: &str, neg: bool, mag: &[u64]) -> bool {
     let Some((lneg, lmag)) = parse_decimal(lit) else {
         return false;

@@ -1,32 +1,3 @@
-# sccache strategy
-# ================
-#
-# This workflow uses sccache for Rust compilation artifacts and
-# Swatinem/rust-cache for Cargo registry/git state — i.e. everything cargo
-# downloads before it compiles: the crates.io index, the `.crate` tarballs, and
-# the git checkouts of our forks (minijinja, aws-sdk-rust, google-cloud-rust).
-# `cache-all-crates: true` keeps all of those (the git forks in particular,
-# which are large and otherwise re-cloned on every runner); `cache-targets:
-# false` leaves the compiled `target/` tree to sccache so the two caches don't
-# compete.
-#
-# Because `target/` is excluded, rust-cache's payload is small (registry + git,
-# no build output). As on main, only main writes the cache
-# (`save-if: ${{ github.ref == 'refs/heads/main' }}`); PR branches read the
-# shared entry instead of each saving a fresh one, so cache usage doesn't blow
-# out. rust-cache keys are content-addressed on Cargo.lock, so jobs sharing a
-# `shared-key` reuse the same entry.
-#
-# mise installs sccache and direnv, then each cargo job loads .envrc via
-# `direnv export gha` so CI uses the exact same sccache config as local shells:
-# .envrc is the single source of truth. The R2 credentials come from repository
-# Actions secrets using the same BAML_SCCACHE_R2_* names that the RUSTC_WRAPPER
-# maps to AWS_* before exec'ing sccache — the `tools/baml-sccache` script on
-# POSIX, and the native `tools_sccache` crate's binary on Windows (built per-job;
-# see the "Build native sccache wrapper" step).
-#
-# Secretless runs (e.g. fork PRs) still install sccache, but .envrc sees no R2
-# credentials and falls back to the runner-local cache.
 name: Cargo Tests (Reusable)
 
 on:
@@ -38,7 +9,6 @@ on:
       BAML_SCCACHE_R2_SECRET_ACCESS_KEY:
         required: false
 
-# Jobs run PR-controlled code with read-only repository access.
 permissions:
   contents: read
 
@@ -47,7 +17,6 @@ defaults:
     shell: bash
 
 env:
-  # .envrc supplies the remaining sccache configuration.
   BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}
   BAML_SCCACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.BAML_SCCACHE_R2_SECRET_ACCESS_KEY }}
   CARGO_INCREMENTAL: 0
@@ -99,8 +68,6 @@ jobs:
         run: rustup show
         working-directory: baml_language
 
-      # mise installs sccache/direnv AND cargo-nextest (cargo: backend ->
-      # cargo-binstall prebuilt), replacing taiki-e/install-action.
       - name: "Install tools (mise)"
         uses: ./.github/actions/setup-mise
         with:
@@ -117,15 +84,10 @@ jobs:
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch
         working-directory: baml_language
 
-      # `baml_tests` and `baml_cli` already run on linux with `--all-features`
-      # in the dedicated `snapshot-tests` job, so this job neither builds nor
-      # runs them. Also skip legacy VM runtime/bytecode emitter crates and
-      # legacy bridge/SDK crates (not used by the Cranelift/bex2 runtime).
       - name: "Build tests with --timings"
         run: >-
           cargo nextest run --no-run --all-features --timings --workspace
@@ -147,12 +109,6 @@ jobs:
           --exclude "sdkgen_*"
           --exclude "sdk_test_*"
         working-directory: baml_language
-
-      # These five tests still run in the regular workspace suite. Keep the
-      # extra release build disabled to avoid rebuilding the engine test harness.
-      # - name: "Run structured-log value-copy tests in release mode"
-      #   run: cargo test --release -p bex_engine --lib trace_heap
-      #   working-directory: baml_language
 
       - name: "Upload test results on failure"
         if: failure()
@@ -268,11 +224,6 @@ jobs:
         run: cargo fetch
         working-directory: baml_language
 
-      # Enabling every feature turns on the optional native-tls backend, which
-      # needs a separate target-specific OpenSSL build. Default features match
-      # the rustls-based musl artifacts we ship. Exclude `baml_tests`, `baml_cli`
-      # (covered on Linux by `snapshot-tests`; musl previously kept `baml_cli`
-      # only for legacy VM `pack_e2e`), and legacy VM/bridge crates.
       - name: "Build tests with --timings"
         run: >-
           cargo nextest run --no-run --timings --workspace
@@ -333,92 +284,6 @@ jobs:
           path: baml_language/target/cargo-timings/cargo-timing-test-linux-musl.html
           if-no-files-found: ignore
 
-  # TODO(B-1545): Temporarily disabled due to flakiness; re-enable via https://linear.app/boundaryml2/issue/B-1545/investigate-flakiness-in-cargo-test-aarch64-apple-darwin-ci-job
-  # cargo-test-macos:
-  #   name: "cargo test (aarch64-apple-darwin)"
-  #   # Skip in the merge queue: macos already ran on the PR. The merge_group
-  #   # event is inherited from ci.yaml through the workflow_call boundary.
-  #   if: ${{ github.event_name != 'merge_group' }}
-  #   runs-on: blacksmith-6vcpu-macos-latest
-  #   timeout-minutes: 35
-  #   steps:
-  #     - uses: actions/checkout@v7
-  #       with:
-  #         persist-credentials: false
-
-  #     - name: "Install Rust toolchain"
-  #       run: rustup show
-  #       working-directory: baml_language
-
-  #     - name: "Install tools (mise)"
-  #       uses: ./.github/actions/setup-mise
-  #       with:
-  #         install_args: "sccache direnv cargo:cargo-nextest"
-
-  #     - name: "Verify sccache"
-  #       run: sccache --version
-
-  #     - uses: Swatinem/rust-cache@v2
-  #       with:
-  #         workspaces: "baml_language -> target"
-  #         cache-all-crates: true
-  #         cache-targets: false
-  #         save-if: ${{ github.ref == 'refs/heads/main' }}
-  #         shared-key: "macos-cargo"
-
-  #     - name: "Load .envrc with direnv"
-  #       run: |
-  #         set -euo pipefail
-
-  #         direnv allow .envrc
-  #         direnv export gha >> "$GITHUB_ENV"
-
-  #     # Separate step so if fetch is slow, build is fast.
-  #     - name: "Fetch cargo dependencies"
-  #       run: cargo fetch
-  #       working-directory: baml_language
-
-  #     # Snapshot tests live in `baml_tests` and are exercised end-to-end by
-  #     # the dedicated `snapshot-tests` job. The `sdk_test_*` crates need uv
-  #     # and run in the dedicated `sdk-tests` matrix below. Skip both here —
-  #     # at the cargo level (`--exclude`), not a nextest `-E` filter, so their
-  #     # test binaries (the heaviest links in the workspace) aren't built.
-  #     - name: "Build tests with --timings"
-  #       run: cargo test --no-run --all-features --timings --workspace --exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge
-  #       working-directory: baml_language
-
-  #     - name: "Run tests with nextest"
-  #       run: cargo nextest run --all-features --workspace --exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge
-  #       working-directory: baml_language
-
-  #     - name: "Show sccache stats"
-  #       if: always()
-  #       run: sccache --show-stats
-
-  #     - name: "Dump sccache stats (json)"
-  #       if: always()
-  #       run: sccache --show-stats --stats-format json > sccache-stats-test-macos.json
-
-  #     - name: "Upload sccache stats"
-  #       if: always()
-  #       uses: actions/upload-artifact@v7
-  #       with:
-  #         name: sccache-stats-test-macos
-  #         path: sccache-stats-test-macos.json
-  #         if-no-files-found: ignore
-
-  #     - name: "Rename cargo timings"
-  #       if: always()
-  #       run: mv target/cargo-timings/cargo-timing.html target/cargo-timings/cargo-timing-test-macos.html
-  #       working-directory: baml_language
-  #     - name: "Upload cargo timings"
-  #       if: always()
-  #       uses: actions/upload-artifact@v7
-  #       with:
-  #         name: cargo-timings-test-macos
-  #         path: baml_language/target/cargo-timings/cargo-timing-test-macos.html
-  #         if-no-files-found: ignore
-
   cargo-test-windows:
     name: "cargo test (x86_64-pc-windows-msvc)"
     # Skip in the merge queue: windows already ran on the PR. The merge_group
@@ -439,8 +304,6 @@ jobs:
       # Drop to "0" if this is still too tight.
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
-    # TODO: Reduce this once our changes to aws-sdk-rust are upstreamed
-    # Right now it needs to download our repo every time which is very slow
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
@@ -474,7 +337,6 @@ jobs:
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch
         working-directory: baml_language
@@ -494,13 +356,6 @@ jobs:
           echo "RUSTC_WRAPPER=$(pwd -W)/target/debug/baml-sccache.exe" >> "$GITHUB_ENV"
         working-directory: baml_language
 
-      # Snapshot tests live in `baml_tests` and are covered by `snapshot-tests`.
-      # Skip legacy VM and bridge crates at the cargo level (`--exclude`) so
-      # their heavy test binaries and PDBs aren't built on Windows. Run non-VM
-      # Windows CLI smoke suites (`--lib`, `exit_code_e2e`, `pack_native_e2e`,
-      # `workspace_e2e`) in a single step below (`rust_packages_e2e` runs on
-      # Linux in `snapshot-tests` and Windows `wasm-backend-e2e` already tests
-      # `baml-cli.exe` on `rust_packages`).
       - name: "Build tests with --timings"
         run: >-
           cargo nextest run --no-run --all-features --timings --workspace
@@ -634,7 +489,6 @@ jobs:
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch --target wasm32-unknown-unknown
         working-directory: baml_language
@@ -1316,7 +1170,6 @@ jobs:
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch
         working-directory: baml_language
@@ -1369,14 +1222,12 @@ jobs:
       - cargo-test-linux
       - cargo-test-linux-musl
       - cargo-test-windows
-      # - sdk-tests  # Disabled: legacy VM/CFFI SDK bridges
       - cargo-test-wasm
       - wasm-backend-e2e
       - cargo-doc
       - snapshot-tests
     steps:
       - name: "Merge cargo timings artifacts"
-        # Diagnostic artifact failures must not fail otherwise successful tests.
         continue-on-error: true
         uses: actions/upload-artifact/merge@v7
         with:
@@ -1390,7 +1241,6 @@ jobs:
       - cargo-test-linux
       - cargo-test-linux-musl
       - cargo-test-windows
-      # - sdk-tests  # Disabled: legacy VM/CFFI SDK bridges
       - cargo-test-wasm
       - wasm-backend-libs
       - wasm-backend-e2e
@@ -1399,7 +1249,6 @@ jobs:
       - snapshot-tests
     steps:
       - name: "Merge sccache stats artifacts"
-        # Diagnostic artifact failures must not fail otherwise successful tests.
         continue-on-error: true
         uses: actions/upload-artifact/merge@v7
         with:

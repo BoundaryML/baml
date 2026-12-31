@@ -108,9 +108,6 @@ impl<'db> Reachability<'_, 'db> {
         });
     }
 
-    /// Why the code after `stmt` is dead, when `stmt` is a loop that never
-    /// ends because its condition is always truthy and its body never
-    /// `break`s: the condition is the note.
     fn never_ending_loop_note(&self, stmt: StmtId) -> Option<RelatedNote<'db>> {
         let Stmt::While { condition, .. } = &self.body.stmts[stmt] else {
             return None;
@@ -137,8 +134,6 @@ impl<'db> Reachability<'_, 'db> {
     /// that is `dead` for it.
     fn warn(&mut self, condition: ExprId, value: bool, dead: Option<ExprId>, message: &str) {
         let note = dead.map(|dead| RelatedNote::new(RelatedLocation::Expr(dead), message));
-        // Reuse a warning on the condition's cause, including through `!`,
-        // `&&`, and `||`, instead of reporting the same cause twice.
         if let Some(index) = self.condition_warning(condition) {
             self.diagnostics[index].related.extend(note);
             return;
@@ -230,7 +225,6 @@ impl<'db> Reachability<'_, 'db> {
     fn stmt_exits(&self, stmt: StmtId) -> bool {
         match &self.body.stmts[stmt] {
             Stmt::Return(_) | Stmt::Throw { .. } => true,
-            // A jump inference rejected (no loop takes it) is not a jump.
             Stmt::Break | Stmt::Continue => !self.cx.loop_verdicts.rejected_jumps.contains(&stmt),
             Stmt::Let { initializer, .. } => initializer.is_some_and(|expr| self.expr_exits(expr)),
             Stmt::While { .. } | Stmt::WhileLet { .. } => {
@@ -242,8 +236,6 @@ impl<'db> Reachability<'_, 'db> {
             {
                 false
             }
-            // A `for let` collection runs before the loop opens: its exits
-            // leave the enclosing code.
             Stmt::Expr(expr)
             | Stmt::Assign { value: expr, .. }
             | Stmt::AssignOp { value: expr, .. }

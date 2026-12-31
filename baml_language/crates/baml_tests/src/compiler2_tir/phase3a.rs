@@ -22,7 +22,6 @@ fn prompt_template_failures_have_good_diagnostics() {
     // `expect_substr` is asserted; the span column is checked to be non-`0..0`
     // for every emitted diagnostic.
     let cases = [
-        // (label, prompt, a phrase the diagnostic must contain)
         (
             "undef_var",
             "prompt`Hi ${nobody}!`",
@@ -34,8 +33,6 @@ fn prompt_template_failures_have_good_diagnostics() {
             "has no member `nope`",
         ),
         ("arith_type_err", r#"prompt`${1 + "a"}`"#, "operator `+`"),
-        // `ctx.output_format_with` is removed surface: only `output_format`
-        // exists on the spec ctx, so this is a member error now.
         (
             "removed_ctx_method",
             "prompt`${ctx.output_format_with(5)}`",
@@ -144,8 +141,6 @@ fn nested_lambda_diagnostic_has_real_span() {
     );
 }
 
-// ── 3A-1. Union normalization ────────────────────────────────────────────
-
 #[test]
 fn union_normalization_deduplicates() {
     insta::assert_snapshot!(tir_of("function f(x: int | int) -> int { return x; }"), @"
@@ -171,8 +166,6 @@ fn union_normalization_alias() {
     ");
 }
 
-// ── 3A-2. UnknownType diagnostic ─────────────────────────────────────────
-
 #[test]
 fn unknown_type_in_param() {
     insta::assert_snapshot!(tir_of("function f(x: Nonexistent) -> int { return 0; }"), @"
@@ -196,8 +189,6 @@ fn unknown_type_in_return() {
     }
     ");
 }
-
-// ── 3A-3. UnresolvedName diagnostic ──────────────────────────────────────
 
 #[test]
 fn unresolved_variable() {
@@ -269,8 +260,6 @@ function build(v: string?) -> map<string, string> {
     );
 }
 
-/// Near-match candidates come from the EXPRESSION's scope, so a pattern
-/// binder is offered as the explicit-mapping suggestion.
 #[test]
 fn class_property_shorthand_suggests_a_pattern_binder() {
     let tir = tir_of(
@@ -505,8 +494,6 @@ testset "invoice pipeline" {
     );
 }
 
-// ── Optional function parameters ─────────────────────────────────────────
-
 #[test]
 fn optional_params_accept_omission_and_named_override() {
     let tir = tir_of(
@@ -716,8 +703,6 @@ class Counter {
     );
 }
 
-// ── 3A-4. ArgumentCountMismatch diagnostic ───────────────────────────────
-
 #[test]
 fn too_many_args() {
     let output = tir_of(
@@ -758,8 +743,6 @@ fn too_few_args() {
     ");
 }
 
-// ── 3A-5. NotCallable diagnostic ─────────────────────────────────────────
-
 #[test]
 fn calling_non_function() {
     insta::assert_snapshot!(tir_of("function f() -> int { let x = 42; return x(1); }"), @"
@@ -789,8 +772,6 @@ fn calling_class_as_function() {
     ");
 }
 
-// ── 3A-6. MissingReturnExpression diagnostic ─────────────────────────────
-
 #[test]
 fn missing_return() {
     insta::assert_snapshot!(tir_of("function f() -> int { let x = 1; }"), @"
@@ -814,8 +795,6 @@ fn block_ending_in_stmt() {
     }
     "#);
 }
-
-// ── 3A-7. InvalidBinaryOp / InvalidUnaryOp diagnostics ──────────────────
 
 #[test]
 fn invalid_binary_op_string_minus_int() {
@@ -1113,8 +1092,6 @@ fn invalid_unary_op_neg_string() {
     "#);
 }
 
-// ── 3A-8. NotIndexable diagnostic ────────────────────────────────────────
-
 #[test]
 fn indexing_bool() {
     insta::assert_snapshot!(tir_of("function f(x: bool) -> int { return x[0]; }"), @"
@@ -1139,8 +1116,6 @@ fn indexing_int() {
     ");
 }
 
-// ── 3A-9. FloatLiteral in TypeExpr ───────────────────────────────────────
-
 #[test]
 fn float_literal_in_annotation() {
     insta::assert_snapshot!(tir_of("function f(x: 3.14 | 2.72) -> float { return x; }"), @"
@@ -1151,8 +1126,6 @@ fn float_literal_in_annotation() {
     }
     ");
 }
-
-// ── 3A-10. if-without-else is the unit value, never Optional(T) ─────────
 
 #[test]
 fn if_without_else_is_refused_where_optional_is_expected() {
@@ -1191,8 +1164,6 @@ fn if_without_else_branch_cannot_produce_a_value() {
     }
     ");
 }
-
-// ── 3A-11. Match expression: pattern binding + scrutinee narrowing ───────
 
 #[test]
 fn match_enum_variants() {
@@ -1245,8 +1216,6 @@ fn match_catch_all() {
     }
     ");
 }
-
-// ── 3A-12. Union member field access ─────────────────────────────────────
 
 #[test]
 fn union_field_access_without_interface_is_rejected() {
@@ -1423,8 +1392,6 @@ function f(x: A | B | null) -> string { return x.name; }"#,
     ");
 }
 
-// ── Null coalescing operator (??) ──────────────────────────────────────────
-
 #[test]
 fn null_coalesce_unwraps_optional() {
     insta::assert_snapshot!(tir_of("function f(x: int?) -> int { x ?? 0 }"), @"
@@ -1460,8 +1427,6 @@ fn null_coalesce_with_string() {
     }
     "#);
 }
-
-// ── Optional chaining (?.) ─────────────────────────────────────────────────
 
 #[test]
 fn optional_field_access() {
@@ -1546,8 +1511,6 @@ function f(xs: MaybeInts) -> int? { xs?.[0] }
     );
     insta::assert_snapshot!(output);
 }
-
-// ── Void return type ───────────────────────────────────────────────────────
 
 #[test]
 fn void_function_basic() {

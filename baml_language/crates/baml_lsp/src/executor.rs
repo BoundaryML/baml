@@ -20,15 +20,12 @@ use crate::{
     snapshot::{Snapshot, TaskFailure, run_guarded},
 };
 
-/// A unit of work handed to an executor.
 pub type Job = Box<dyn FnOnce() + Send + 'static>;
 
-/// Runs jobs. Object-safe; the snapshot discipline lives in [`spawn_read`].
 pub trait Executor: Send + Sync {
     fn spawn_job(&self, job: Job);
 }
 
-/// The outcome a read job reports back to the owner.
 pub type ReadOutcome<R> = Result<Result<R, LspError>, TaskFailure>;
 
 /// Run `run` against `snap` on `executor`, then report through `done`.
@@ -48,13 +45,11 @@ pub fn spawn_read<R: Send + 'static>(
     }));
 }
 
-/// A fixed-size pool of worker threads.
 pub struct ThreadPool {
     sender: crossbeam_channel::Sender<Job>,
 }
 
 impl ThreadPool {
-    /// `threads` is clamped to at least one.
     pub fn new(threads: usize) -> Self {
         let (sender, receiver) = crossbeam_channel::unbounded::<Job>();
         for index in 0..threads.max(1) {
@@ -87,15 +82,12 @@ impl ThreadPool {
 
 impl Executor for ThreadPool {
     fn spawn_job(&self, job: Job) {
-        // The receivers live as long as the pool threads; a send only fails
-        // after every worker has exited, which only happens on shutdown.
         if self.sender.send(job).is_err() {
             tracing::warn!("LSP pool has shut down; dropping job");
         }
     }
 }
 
-/// Runs each job synchronously inside `spawn_job` (single-threaded hosts).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Inline;
 
@@ -119,9 +111,7 @@ impl Executor for Inline {
 /// sweep occupies one worker for a while, and on a two-worker pool that is
 /// half the interactive capacity.
 pub struct Executors {
-    /// Snapshot reads answering client requests.
     pub requests: Arc<dyn Executor>,
-    /// Snapshot-holding diagnostics sweeps (at most one in flight per root).
     pub diagnostics: Arc<dyn Executor>,
     /// Diagnostics of roots that use macros. Never hold a snapshot, and can
     /// take seconds: on the diagnostics lane, a job with a snapshot would wait
@@ -134,7 +124,6 @@ pub struct Executors {
 }
 
 impl Executors {
-    /// Every lane on one executor (tests, embedding).
     pub fn single(executor: Arc<dyn Executor>) -> Self {
         Self {
             requests: Arc::clone(&executor),
@@ -144,7 +133,6 @@ impl Executors {
         }
     }
 
-    /// Every lane inline (single-threaded hosts, unit tests).
     pub fn inline() -> Self {
         Self::single(Arc::new(Inline))
     }

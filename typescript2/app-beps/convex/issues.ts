@@ -2,10 +2,6 @@ import { query, mutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import { requireServerSecret } from "./serverSecret";
 
-// ─────────────────────────────────────────────────────────────────────────────
-// QUERIES
-// ─────────────────────────────────────────────────────────────────────────────
-
 export const byBep = query({
   args: { bepId: v.id("beps") },
   handler: async (ctx, args) => {
@@ -14,7 +10,6 @@ export const byBep = query({
       .withIndex("by_bep", (q) => q.eq("bepId", args.bepId))
       .collect();
 
-    // Enrich with user info and comments
     const enrichedIssues = await Promise.all(
       issues.map(async (issue) => {
         const raisedBy = await ctx.db.get(issue.raisedBy);
@@ -25,13 +20,11 @@ export const byBep = query({
           ? await ctx.db.get(issue.sourceCommentId)
           : null;
 
-        // Get related comments with author info and version info
         const relatedComments = await Promise.all(
           (issue.relatedCommentIds ?? []).map(async (id) => {
             const comment = await ctx.db.get(id);
             if (!comment) return null;
             const author = await ctx.db.get(comment.authorId);
-            // Get version info if available
             const version = comment.versionId
               ? await ctx.db.get(comment.versionId)
               : null;
@@ -53,7 +46,6 @@ export const byBep = query({
       })
     );
 
-    // Sort: unresolved first, then by createdAt descending
     return enrichedIssues.sort((a, b) => {
       if (a.resolved !== b.resolved) {
         return a.resolved ? 1 : -1;
@@ -98,10 +90,6 @@ export const get = query({
     return await ctx.db.get(args.id);
   },
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// MUTATIONS
-// ─────────────────────────────────────────────────────────────────────────────
 
 export const create = mutation({
   args: {
@@ -148,7 +136,7 @@ export const createFromComment = mutation({
       description: comment.content,
       raisedBy: args.userId,
       sourceCommentId: args.commentId,
-      relatedCommentIds: [args.commentId], // Include source comment in related comments
+      relatedCommentIds: [args.commentId],
       resolved: false,
       createdAt: Date.now(),
     });
@@ -249,10 +237,6 @@ export const detachComment = mutation({
     });
   },
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// INTERNAL QUERIES (for AI actions)
-// ─────────────────────────────────────────────────────────────────────────────
 
 export const byBepInternal = internalQuery({
   args: { bepId: v.id("beps") },

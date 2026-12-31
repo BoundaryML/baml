@@ -11,7 +11,6 @@ interface ShikiCodeBlockProps {
   showLineNumbers?: boolean;
 }
 
-// Map common language aliases
 const languageMap: Record<string, string> = {
   js: "javascript",
   ts: "typescript",
@@ -32,7 +31,6 @@ function normalizeLanguage(lang?: string): string {
   return languageMap[normalized] || normalized;
 }
 
-// Display names for languages
 const languageDisplayNames: Record<string, string> = {
   javascript: "JavaScript",
   typescript: "TypeScript",
@@ -96,7 +94,6 @@ export function ShikiCodeBlock({
   
   const normalizedLang = normalizeLanguage(language);
   const originalLang = language?.toLowerCase() || "";
-  // Don't show language bar for BAML (it's the default language for this app)
   const showLanguageBar = originalLang !== "baml" && originalLang !== "";
 
   useEffect(() => {
@@ -132,7 +129,6 @@ export function ShikiCodeBlock({
       } catch (err) {
         console.error("[Shiki] Error:", err);
         if (!cancelled) {
-          // Fallback to plain text
           setHtml(`<pre><code>${code.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</code></pre>`);
           setIsLoading(false);
         }
@@ -143,7 +139,6 @@ export function ShikiCodeBlock({
     return () => { cancelled = true; };
   }, [code, language, showLineNumbers]);
 
-  // Loading/fallback state: uses semantic code tokens for theme consistency
   if (isLoading) {
     const lines = code.split("\n");
     return (

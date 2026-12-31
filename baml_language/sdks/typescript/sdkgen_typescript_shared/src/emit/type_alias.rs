@@ -10,7 +10,5 @@ pub(crate) struct TypeScriptTypeAlias {
     /// The `Ty` that this alias resolves to; fed to `translate_ty` in
     /// Phase 3.
     pub(crate) resolves_to: Ty,
-    /// If true, hoist to the front of the leaf so a self-reference
-    /// resolves after the alias declaration.
     pub(crate) recursive: bool,
 }

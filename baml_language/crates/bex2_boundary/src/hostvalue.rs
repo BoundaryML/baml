@@ -1,7 +1,3 @@
-//! Host values (`baml.host.Value`) and host function drop notices, stored
-//! safely via BEP-092's typed `Arc<T>` payload vtable (`bex2_embed::heap::Worker::box_rust`
-//! / `Worker::rust_payload`).
-
 use std::{
     any::Any,
     ptr::NonNull,
@@ -15,11 +11,8 @@ use bex2_embed::heap::{ClassRef, Value, Worker};
 
 use crate::engine::Cx;
 
-/// Where drop notices go (the library's event queue).
 pub trait DropSink: Send + Sync {
-    /// The collector freed the host value `token` brought in by `call`.
     fn host_value_dropped(&self, call: u64, token: u64);
-    /// The collector freed the closure of host function `host_fn` made by `call`.
     fn host_fn_dropped(&self, call: u64, host_fn: u64);
 }
 
@@ -49,7 +42,6 @@ pub fn report_unkept_fn(call: u64, host_fn: u64) {
     }
 }
 
-/// The Rust payload of a `baml.host.Value` the library made.
 pub struct HostValueToken {
     pub token: u64,
     pub call: u64,
@@ -64,7 +56,6 @@ impl Drop for HostValueToken {
     }
 }
 
-/// A hold on a host value's or host function's drop notice payload.
 pub type HostValueHold = Arc<dyn Any + Send + Sync>;
 
 static CLASS: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
@@ -89,7 +80,6 @@ pub fn new_host_value_of(cx: &mut Cx, class: *const u8, call: u64, token: u64) -
     }
 }
 
-/// The Rust payload of a host function closure's drop notice.
 pub struct HostFnNotice {
     pub host_fn: u64,
     pub call: u64,
@@ -113,7 +103,6 @@ pub fn new_host_fn_notice(cx: &mut Cx, call: u64, host_fn: u64) -> Value {
     cx.embed_worker().box_rust_anonymous(payload)
 }
 
-/// A hold on the payload of a Rust-backed object this module made.
 pub fn payload_hold(value: Value) -> Option<HostValueHold> {
     if let Some(tok) = Worker::rust_payload::<HostValueToken>(value) {
         return Some(tok);

@@ -1,9 +1,5 @@
 package bamllib
 
-// Writer and Reader for the byte format of `bex2_boundary/README.md`. The
-// generated package writes arguments and reads results with them, in
-// straight-line code per type.
-
 import (
 	"encoding/binary"
 	"errors"
@@ -13,10 +9,8 @@ import (
 	"unicode/utf8"
 )
 
-// MaxDepth is how deep values may nest (README, "Conventions").
 const MaxDepth = 256
 
-// Tags of the self-describing form.
 const (
 	TagNull         = 0
 	TagBool         = 1
@@ -54,12 +48,10 @@ type Writer struct {
 
 	lib    *Library
 	prog   *Program
-	fns    []uint64  // host functions registered by this write
-	tokens []uint64  // host value sends counted by this write
-	pins   []*Handle // handles this write sends
+	fns    []uint64
+	tokens []uint64
+	pins   []*Handle
 
-	// Effective instantiated parameter types when a generic call supplies
-	// WithTypeArg overrides.
 	paramTypes []ParamDesc
 	paramIndex int
 }
@@ -122,7 +114,6 @@ func (w *Writer) FuncHandle(h *Handle) {
 // class), and keeps it valid until the call ends.
 func (w *Writer) Handle(h *Handle) {
 	if h == nil {
-		// A zero wrapper: today's text.
 		w.Failf("uninitialized BAML opaque handle")
 		return
 	}
@@ -187,14 +178,11 @@ func (w *Writer) Member(p *Program, site, arm int) {
 // type's own form.
 func (w *Writer) SiteCollapsed(p *Program, site int) bool { return p.sites[site].collapsed }
 
-// commit keeps what the write handed over (the bytes reached the library).
 func (w *Writer) commit() {
 	w.fns = w.fns[:0]
 	w.tokens = w.tokens[:0]
 }
 
-// rollback gives back what the write handed over (the bytes never reached
-// the library).
 func (w *Writer) rollback() {
 	if w.lib != nil {
 		w.lib.unregisterHostFns(w.fns)
@@ -215,7 +203,6 @@ func (w *Writer) unpinAll() {
 	w.pins = w.pins[:0]
 }
 
-// discard drops what was written so far (a reply being replaced).
 func (w *Writer) discard() {
 	lib := w.lib
 	w.rollback()
@@ -239,7 +226,6 @@ func (w *Writer) Bool(x bool) {
 	}
 }
 
-// Len writes a count. A count over u32 is an error.
 func (w *Writer) Len(n int) {
 	if uint64(n) > math.MaxUint32 {
 		w.Fail(errors.New("value too long for the byte format"))
@@ -258,8 +244,6 @@ func (w *Writer) Bytes(b []byte) {
 	w.B = append(w.B, b...)
 }
 
-// Bigint writes a sign byte and the magnitude, little-endian. A nil
-// *big.Int is an error, as with the default back end.
 func (w *Writer) Bigint(x *big.Int) {
 	if x == nil {
 		w.Fail(errors.New("*big.Int is uninitialized (nil)"))
@@ -270,17 +254,15 @@ func (w *Writer) Bigint(x *big.Int) {
 	} else {
 		w.U8(0)
 	}
-	be := x.Bytes() // big-endian magnitude, shortest
+	be := x.Bytes()
 	w.Len(len(be))
 	for i := len(be) - 1; i >= 0; i-- {
 		w.B = append(w.B, be[i])
 	}
 }
 
-// Present writes the presence byte of an argument or an optional.
 func (w *Writer) Present(p bool) { w.Bool(p) }
 
-// Arg names the argument written next, for encoding errors.
 func (w *Writer) Arg(name string) {
 	w.arg = name
 	if w.paramTypes != nil {
@@ -295,8 +277,6 @@ func (w *Writer) currentParamType() *TypeNode {
 	return nil
 }
 
-// Fail records the first encoding error; the call then returns it without
-// reaching the library.
 func (w *Writer) Fail(err error) {
 	if w.err == nil {
 		if w.arg != "" {
@@ -306,19 +286,14 @@ func (w *Writer) Fail(err error) {
 	}
 }
 
-// MismatchError is an argument whose value does not have the declared type
-// (a literal parameter given another value). The call reports it as a BAML
-// TypeMismatch error, as the other back end does.
 type MismatchError struct{ Message string }
 
 func (e *MismatchError) Error() string { return e.Message }
 
-// FailMismatch records a type mismatch of the argument being written.
 func (w *Writer) FailMismatch(format string, args ...any) {
 	w.Fail(&MismatchError{Message: fmt.Sprintf(format, args...)})
 }
 
-// Failf records a formatted encoding error.
 func (w *Writer) Failf(format string, args ...any) { w.Fail(fmt.Errorf(format, args...)) }
 
 func (w *Writer) Err() error { return w.err }
@@ -339,19 +314,14 @@ func (w *Writer) reset() {
 	w.paramIndex = -1
 }
 
-// Reader reads values in the byte format with a sticky error: after the
-// first problem every read returns a zero value, and Err reports it.
 type Reader struct {
 	B   []byte
 	P   int
 	err error
-	// P is the program, for values that need type ids (self-describing
-	// instances and enums) and union member orders.
 	prog *Program
 	// generic reads self-describing classes as maps and enums as names
 	// even where the package has a decoder for them (thrown values).
 	generic bool
-	// held collects the host values read (thrown values keep them).
 	held []heldValue
 	// handles collects native handles read while decoding a thrown value so
 	// forwarding that error can pin them until reply acceptance.
@@ -359,10 +329,7 @@ type Reader struct {
 	// discard releases handles immediately as they are read (for discarded
 	// results and thrown payloads of cancelled calls).
 	discard bool
-	// declared is the declared type of a thrown value read generically.
 	declared *TypeNode
-	// expectedType and expectedSlots carry the instantiated return type when a
-	// generic call supplies WithTypeArg overrides.
 	expectedType  *TypeNode
 	expectedSlots []*TypeNode
 	slotIndex     int
@@ -370,8 +337,6 @@ type Reader struct {
 	member uint32
 }
 
-// NewReader reads b. prog may be nil when no self-describing value with type
-// ids occurs.
 func NewReader(b []byte, prog *Program) *Reader { return &Reader{B: b, prog: prog} }
 
 func (r *Reader) Program() *Program { return r.prog }
@@ -387,10 +352,8 @@ func (r *Reader) Failf(format string, args ...any) { r.Fail(fmt.Errorf(format, a
 
 func (r *Reader) short() { r.Fail(errors.New("result bytes end early")) }
 
-// Err is the first decoding error, or nil.
 func (r *Reader) Err() error { return r.err }
 
-// Done reports an error if bytes are left over.
 func (r *Reader) Done() error {
 	if r.err == nil && r.P != len(r.B) {
 		r.err = fmt.Errorf("%d result bytes left over", len(r.B)-r.P)
@@ -454,7 +417,6 @@ func (r *Reader) Bool() bool {
 	}
 }
 
-// Present reads a presence byte.
 func (r *Reader) Present() bool { return r.Bool() }
 
 // Len reads a count of elements. A count of zero-byte values is bounded the
@@ -523,7 +485,6 @@ func (r *Reader) BigintLiteral(want *big.Int) *big.Int {
 	return x
 }
 
-// Variant reads an enum's variant index and checks it against the count.
 func (r *Reader) Variant(count int) int {
 	i := r.U32()
 	if uint64(i) >= uint64(count) {
@@ -558,8 +519,6 @@ func (r *Reader) SiteOptional(site int) bool { return r.prog.sites[site].optiona
 // as the one type all its members share (no member index).
 func (r *Reader) SiteCollapsed(site int) bool { return r.prog.sites[site].collapsed }
 
-// SDString, SDInt, SDFloat, SDBool, SDBytes and SDBigint read a
-// self-describing value of that type (its tag, then the value).
 func (r *Reader) SDString() string {
 	if r.Tag(TagString) != TagString {
 		return ""
@@ -606,8 +565,6 @@ func (r *Reader) SDBigint() *big.Int {
 	return r.Bigint()
 }
 
-// Count reads the u32 count of a host call's (or a function value call's)
-// arguments and checks it.
 func (r *Reader) Count(want int) bool {
 	n := r.U32()
 	if r.err == nil && int(n) != want {
@@ -616,8 +573,6 @@ func (r *Reader) Count(want int) bool {
 	return r.err == nil
 }
 
-// Tag reads the tag of a self-describing value and checks it is one of
-// want.
 func (r *Reader) Tag(want ...uint8) uint8 {
 	t := r.U8()
 	if r.err != nil {
@@ -632,8 +587,6 @@ func (r *Reader) Tag(want ...uint8) uint8 {
 	return 0
 }
 
-// PeekTag is the tag of the next self-describing value, without reading it
-// (-1 at the end).
 func (r *Reader) PeekTag() int {
 	if r.err != nil || r.P >= len(r.B) {
 		return -1
@@ -641,18 +594,13 @@ func (r *Reader) PeekTag() int {
 	return int(r.B[r.P])
 }
 
-// Mark and Reset let a decoder try one reading and go back (a union member
-// told apart by its value).
 func (r *Reader) Mark() int { return r.P }
 
-// Reset goes back to mark and forgets an error since.
 func (r *Reader) Reset(mark int) {
 	r.P = mark
 	r.err = nil
 }
 
-// TypeID reads a type id (tags 10 and 11) and checks it is type index t of
-// the program.
 func (r *Reader) TypeID(t int) bool {
 	id := r.U32()
 	if r.err != nil {
@@ -697,8 +645,6 @@ func (r *Reader) nextExpectedType() *TypeNode {
 	return r.expectedType
 }
 
-// HostValue reads tag 17 and a token, and returns the value Go sent under
-// it.
 func (r *Reader) HostValue() any {
 	if r.Tag(TagHostValue) != TagHostValue {
 		return nil
@@ -727,7 +673,6 @@ func (r *Reader) hostValueToken() any {
 	return v
 }
 
-// Enter counts one nesting level; a value deeper than MaxDepth is an error.
 func (r *Reader) Enter(depth int) bool {
 	if depth >= MaxDepth {
 		r.Failf("value is nested deeper than %d levels", MaxDepth)
@@ -736,5 +681,4 @@ func (r *Reader) Enter(depth int) bool {
 	return true
 }
 
-// ErrNoValue is returned when a never-returning function returned.
 var ErrNoValue = errors.New("BAML function declared never to return returned")

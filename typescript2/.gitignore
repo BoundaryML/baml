@@ -1,7 +1,5 @@
-# Dependencies
 node_modules/
 
-# Build outputs
 dist/
 .next/
 .next-build/
@@ -11,15 +9,11 @@ dist/
 *.vsix
 *.tsbuildinfo
 
-# IDE
 .vscode/
 *.swp
 
-# OS
 .DS_Store
 
-# Logs
 *.log
 
-# Riptide artifacts (cloud-synced)
 .humanlayer/tasks/

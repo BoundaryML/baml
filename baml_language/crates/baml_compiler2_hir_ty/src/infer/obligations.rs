@@ -42,28 +42,11 @@ use super::{InferenceContext, unify::InferenceTable};
 /// holds vacuously and a union holds when every member does.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum GoalPurpose {
-    /// A value used through the interface: flowing into an existential,
-    /// iterated, or the receiver a method call dispatches on. Dispatch is
-    /// keyed by the value at run time, so this is value inhabitation.
     Coercion,
-    /// A declared bound on a generic param — a function's or class's own, or
-    /// an impl header's, replayed when the impl is selected. Code under the
-    /// bound may dispatch on the TYPE (`(T as I).make()`), so it is nominal,
-    /// and the argument must be concrete (E0001): an abstract type has no
-    /// single runtime type to dispatch on, and no impl makes an existential
-    /// an implementor (`TYPE_SYSTEM.md`, "Generics on Functions"). The impl
-    /// header is no exception — a blanket impl applies "to all concrete
-    /// types satisfying the bounds" — and the ground resolver already rejects
-    /// the candidate there, so selection must too or the two disagree.
     Bound,
 }
 
-/// One registered obligation.
 pub(super) enum Obligation {
-    /// `ty` must implement `interface`. There is no output to bind, but
-    /// selection unifies the goal against the one impl (or bound) that
-    /// proves it, which is how a goal's open args and pins solve. A failure
-    /// reports the nominal does-not-implement diagnostic at `at`.
     Implements {
         ty: Ty,
         interface: InferInterface,
@@ -81,22 +64,16 @@ pub(super) enum Obligation {
         /// [`InferenceContext::attempt_implements`]).
         required_for: Vec<RequiredFor>,
     },
-    /// `lhs <op-interface> rhs` deferred: discharge re-runs the SAME
-    /// ground operator dispatch (union distribution, literal widening,
-    /// carried bounds included) and unifies `out` with its result.
     Operator {
         interface: &'static str,
         lhs: Ty,
         rhs: Option<Ty>,
         out: Ty,
-        /// The registering expression - the no-impl diagnostic's anchor.
         at: ExprId,
     },
 }
 
 impl Obligation {
-    /// A goal the program asks directly: `ty` must implement `interface` for
-    /// `purpose`, reported at `at`.
     pub(super) fn implements(
         ty: Ty,
         interface: InferInterface,
@@ -113,11 +90,8 @@ impl Obligation {
     }
 }
 
-/// A goal that confirming an impl for it made another goal of: the impl's
-/// bounds had to hold for `subject` to implement `interface`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RequiredFor {
-    /// As the goal spelled it.
     pub(super) subject: Ty,
     pub(super) interface: InferInterface,
 }
@@ -145,22 +119,12 @@ fn is_abstract_head(head: &InferTy) -> bool {
     !head.is_concrete() && !decided_elsewhere
 }
 
-/// Why an attempt could not decide its goal - and so, at quiescence, which
-/// diagnostic owns it.
 #[derive(Clone, Copy)]
 enum Stall {
-    /// Part of the goal is still unsolved: the subject is a variable, a
-    /// union has not closed, a projection's base has not resolved, or a
-    /// conditional default needs resolved components. This is not candidate
-    /// ambiguity; the diagnostics for an undetermined type own it.
     Unresolved,
-    /// The goal is decidable and MORE THAN ONE candidate decides it. More
-    /// solving may still prune the set, so it retries; if nothing does, it
-    /// is rustc's E0283 ("type annotations needed").
     Ambiguous,
 }
 
-/// A registered obligation and what its last attempt learned about it.
 pub(super) struct Pending {
     obligation: Obligation,
     /// Why the last attempt left it pending. A goal not asked yet is
@@ -168,16 +132,12 @@ pub(super) struct Pending {
     stall: Stall,
 }
 
-/// The generic arguments and associated-type pins of one interface
-/// instantiation.
 #[derive(Clone, PartialEq)]
 pub(super) struct InterfaceInstantiation {
     pub args: Vec<Ty>,
     pub pins: Vec<(baml_type::Name, Ty)>,
 }
 
-/// The one impl selection confirmed, with the instantiation of its own
-/// parameters that confirms it.
 type ConfirmedImpl<'db> = (
     &'db crate::impls::ImplHeader,
     rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
@@ -187,7 +147,6 @@ type ConfirmedImpl<'db> = (
 enum Unselected {
     /// More solving may still decide it.
     Stalled(Stall),
-    /// No candidate can apply, whatever the goal's open variables become.
     NoCandidate,
 }
 
@@ -300,8 +259,6 @@ impl<'db> InferenceContext<'db> {
         });
     }
 
-    /// One discharge round over every pending obligation. Returns whether
-    /// anything discharged (progress for the fixpoint driver).
     pub(super) fn discharge_obligations_once(&mut self) -> bool {
         let pending = std::mem::take(&mut self.journals.obligations);
         let mut progressed = false;
@@ -423,7 +380,6 @@ impl<'db> InferenceContext<'db> {
         }
         match purpose {
             GoalPurpose::Coercion => match ty.kind() {
-                // `never` inhabits every type.
                 InferTy::Never => return Ok(()),
                 // A union value is used through the interface by whichever
                 // member it holds, so every member must implement it (the
@@ -666,7 +622,6 @@ impl<'db> InferenceContext<'db> {
             return None;
         }
         let subject = self.expand_alias_ty(&subject).widen_literal();
-        // No impl subject is a union, and the top type is no implementor.
         if matches!(
             subject.kind(),
             InferTy::Union(..) | InferTy::Unknown | InferTy::Never
@@ -745,9 +700,6 @@ impl<'db> InferenceContext<'db> {
         self.table.unify(&left, &right).is_ok()
     }
 
-    /// Marks every open class a goal names - its subject, the interface's
-    /// arguments and pins - as owned by the goal's report
-    /// (`InferenceTable::taint_vars_in`).
     fn taint_goal_vars(&mut self, subject: &Ty, interface: &InferInterface) {
         self.table.taint_vars_in(subject);
         for ty in carried_types(interface) {
@@ -755,11 +707,6 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// Records that `subject` does not implement `interface`: the nominal
-    /// verdict, reported as such rather than as a subtyping mismatch (which
-    /// the finalize filter would re-judge, and `never <: I` holds
-    /// vacuously). One report per anchor, subject, and interface - a goal
-    /// can register more than once for the same expression.
     fn report_not_implemented(
         &mut self,
         at: ExprId,
@@ -845,11 +792,6 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// A `requires` head or impl argument can carry closed projections such as
-    /// `Self.Item` or `ConcreteIterator.Item` alongside open inference
-    /// variables (e.g. `(ConcreteIterator.Item, ?U)`). Reduce every closed
-    /// projection subtree node-locally before structural unification while
-    /// leaving open inference variables intact.
     fn normalize_confirmation_pin(&mut self, pin: &Ty) -> Ty {
         let pin = self.table.resolve_completely(pin);
         crate::impls::reduce_closed_projections(&self.facts, &pin)
@@ -928,13 +870,6 @@ impl<'db> InferenceContext<'db> {
         Some(instantiation)
     }
 
-    /// The SUBJECT half of confirmation, shared with the method probe:
-    /// the impl's params instantiate as FRESH inference variables and
-    /// the goal unifies against the for-target - which merely LINKS the
-    /// goal's variables to the impl's, committing nothing the caller's
-    /// snapshot cannot discard. Bare-blanket guard as in the ground
-    /// matcher: `implement<T> I for T` applies only to concrete
-    /// receivers.
     fn confirm_impl_subject(
         &mut self,
         goal: &Ty,
@@ -955,8 +890,6 @@ impl<'db> InferenceContext<'db> {
             .for_ty_pattern
             .as_ty()
             .substitute_bindings(&instantiation);
-        // Unification is structural: an alias nested where the header has
-        // structure meets it unfolded.
         let goal = crate::impls::unfold_aliases_against(&for_ty, goal, &self.facts);
         self.table.unify(&goal, &for_ty).ok()?;
         Some(instantiation)
@@ -1066,12 +999,6 @@ impl<'db> InferenceContext<'db> {
         member
     }
 
-    /// One probe candidate: subject confirmation, then the member
-    /// resolved on the interface this impl provides, realized through
-    /// the confirmation's bindings (args and pins in terms of the
-    /// now-linked variables - `filter`'s signature comes back MENTIONING
-    /// the receiver's `?T`, and later argument checks bound it like any
-    /// other evidence).
     fn probe_candidate(
         &mut self,
         receiver: &Ty,
@@ -1169,9 +1096,6 @@ fn carried_types(interface: &InferInterface) -> impl Iterator<Item = &Ty> {
         .chain(interface.associated_types.iter().map(|(_, ty)| ty))
 }
 
-/// Whether `ty` contains an `AssociatedTypeProjection` whose own subtree still
-/// carries an unsolved `InferVar`. Candidate selection defers such goals so
-/// the projection's base solves before confirming cross-parameter bounds.
 fn ty_has_open_projection(ty: &Ty) -> bool {
     ty.has_projection()
         && ty.has_infer()

@@ -1,6 +1,3 @@
-// Enum `==` the way a state machine uses it: each step compares a task's
-// status against variants to pick the next one. 1,000 tasks, 40 rounds,
-// about 110,000 comparisons.
 enum Status {
   Todo
   Doing

@@ -25,12 +25,8 @@ import (
 	"unsafe"
 )
 
-// errUnsupported is what loading a library returns on a target where the
-// runtime cannot call C yet. Supported: darwin and linux, on amd64 and
-// arm64 (purego by default, or cgo with the bamllib_cgo build tag).
 var errUnsupported = errors.New("the native BAML runtime does not support this platform yet (darwin and linux on amd64 or arm64)")
 
-// Return codes and statuses (baml_lib.h).
 const (
 	rcOK            = 0
 	rcTooSmall      = 1
@@ -59,7 +55,6 @@ const (
 	eventSysop            = 6
 )
 
-// Statuses of a host function's answer (baml_lib.h, BAML_LIB_REPLY_*).
 const (
 	ReplyReturned  = 0
 	ReplyThrew     = 1
@@ -69,7 +64,6 @@ const (
 	ReplyPanic = 3
 )
 
-// Call statuses (crate README, "Results").
 const (
 	StatusReturned  = 0
 	StatusThrew     = 1
@@ -80,7 +74,6 @@ const (
 	StatusRefused   = 6
 )
 
-// cConfig is baml_lib_config.
 type cConfig struct {
 	size            uint32
 	workers         uint32
@@ -111,9 +104,6 @@ type cEvent struct {
 	hostFn uint64
 }
 
-// callBuf is everything one call hands to C: the argument bytes, room for the
-// result, the result header, and (for the pure-Go loader) the argument array.
-// reply holds a host function's answer on the sync path (reply_sync).
 type callBuf struct {
 	args   Writer
 	reply  Writer
@@ -122,15 +112,11 @@ type callBuf struct {
 	argv   [8]uintptr
 	wt     waiter
 	reader Reader
-	// discard: see waiter.discard.
 	discard func(status uint32, data []byte)
-	// read: this call's result is being read (see event.read).
 	read    epochRead
 	reading bool
 }
 
-// replyBuf is what baml_lib_host_reply receives: a host function's answer
-// to a host-call event.
 type replyBuf struct {
 	w    Writer
 	argv [8]uintptr
@@ -143,14 +129,12 @@ func newReplyBuf() *replyBuf {
 	return b
 }
 
-// eventBuf is what the event pump hands to baml_lib_next_event.
 type eventBuf struct {
 	ev   cEvent
 	out  []byte
 	argv [8]uintptr
 }
 
-// initBuf is what baml_lib_init and baml_lib_describe receive.
 type initBuf struct {
 	cfg          cConfig
 	envOverrides []byte
@@ -190,29 +174,22 @@ func (b *eventBuf) grow(n uint64) {
 	}
 }
 
-// capi is the library's C surface. Each method maps to one C function.
 type capi interface {
 	// init runs baml_lib_init with b.cfg; on failure the message is in b.err[:b.errLen].
 	init(b *initBuf) int32
 	// describe copies the description into b.out (nil asks the length).
 	describe(b *initBuf) uintptr
 	stats(b *initBuf) uintptr
-	// call starts an async call with the bytes in b.args.
 	call(kind uint32, target uint64, b *callBuf, timeoutMs uint64) uint64
-	// callSync runs a call on this thread, result into b.out and b.res.
 	callSync(kind uint32, target uint64, b *callBuf, timeoutMs uint64) int32
 	// take copies a kept result (or a host call's arguments, by reply id)
 	// into b.out.
 	take(id uint64, b *callBuf) int32
-	// replySync answers a host call of a sync call with b.reply and waits
-	// for the call, like callSync.
 	replySync(reply uint64, status uint32, b *callBuf) int32
-	// hostReply answers a host-call event with b.w.
 	hostReply(reply uint64, status uint32, b *replyBuf) int32
 	release(handle uint64) int32
 	cancel(call uint64) int32
 	wakeFD() int32
-	// nextEvent pops one event into b.ev and b.out.
 	nextEvent(b *eventBuf) int32
 	// instantiate runs baml_lib_instantiate (ok false: the library has no
 	// such function).
@@ -230,7 +207,6 @@ func ptr(b []byte) uintptr {
 	return uintptr(unsafe.Pointer(&b[0]))
 }
 
-// The symbols every library exports.
 var symbolNames = [...]string{
 	"baml_lib_init",
 	"baml_lib_describe",

@@ -15,7 +15,6 @@
 //! Where the runtime cannot switch tasks (targets other than aarch64 and
 //! x86-64 System V) only the tests whose functions never wait run.
 #![cfg(all(unix, not(target_env = "musl")))]
-// Some helpers serve only the tests that need task switching.
 #![cfg_attr(
     not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))),
     allow(dead_code)
@@ -40,7 +39,6 @@ use std::time::{Duration, Instant};
 
 use common::*;
 
-/// Every round trip of the skeleton, through `call` or `call_sync`.
 fn round_trips(s: &Session, sync: bool) {
     let run = |name: &str, args: Vec<u8>| -> (u32, Vec<u8>) {
         if sync {
@@ -77,7 +75,6 @@ fn round_trips(s: &Session, sync: bool) {
         (RETURNED, cat(&[vec![1], i64b(4)]))
     );
     assert_eq!(run("MaybeLen", arg(vec![0])), (RETURNED, vec![0]));
-    // Union `int | string`: member index, then the member's typed form.
     assert_eq!(
         run("Pick", arg(cat(&[vec![2], i64b(9)]))),
         (RETURNED, cat(&[0u32.to_le_bytes().to_vec(), i64b(9)]))
@@ -101,7 +98,6 @@ fn init_describe_digest_shutdown() {
         let mut d = [0u8; 32];
         assert_eq!(unsafe { (s.api.digest)(d.as_mut_ptr(), 32) }, 32);
         assert_ne!(d, [0u8; 32]);
-        // A second init while running.
         let rc = unsafe {
             (s.api.init)(
                 std::ptr::null(),
@@ -112,7 +108,6 @@ fn init_describe_digest_shutdown() {
         };
         assert_eq!(rc, ALREADY);
     }
-    // Init again after shutdown.
     let s = Session::start();
     assert_eq!(s.sync("AddOne", &arg(i64b(1))).2, i64b(2));
 }
@@ -143,8 +138,6 @@ fn throws_and_panics() {
             s.call_async("Thrower", &arg(i64b(7)))
         };
         assert_eq!(status, THREW);
-        // Listed instance (tag 10, the throws type lists it):
-        // `Boom { code: 7, why: "bad" }`, type id then the fields typed.
         let boom = s.describe["types"]
             .as_array()
             .unwrap()
@@ -179,8 +172,6 @@ fn throws_and_panics() {
             .unwrap()["id"]
             .as_u64()
             .unwrap() as u32;
-        // `baml.panics.DivisionByZero { dividend: int | bigint }` with `dividend = 1`
-        // (union member 0 = int, 1i64).
         let mut want = vec![10];
         want.extend(div_zero.to_le_bytes());
         want.extend(0u32.to_le_bytes());
@@ -206,7 +197,6 @@ fn a_function_that_waits() {
         (RETURNED, i64b(50))
     );
     assert!(t.elapsed() >= Duration::from_millis(50));
-    // Several at once overlap: 8 sleeps of 200 ms finish well under 8 x 200 ms.
     let t = Instant::now();
     let ids: Vec<u64> = (0..8)
         .map(|_| s.start_call("Sleeper", &arg(i64b(200))))
@@ -220,10 +210,8 @@ fn a_function_that_waits() {
         "{:?}",
         t.elapsed()
     );
-    // Through call_sync: the call waits on a worker while this thread blocks.
     let (rc, r, b) = s.sync("Sleeper", &arg(i64b(20)));
     assert_eq!((rc, r.status, b), (OK, RETURNED, i64b(20)));
-    // Cancel ends a waiting call with Cancelled.
     let id = s.start_call("Sleeper", &arg(i64b(10_000)));
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(unsafe { (s.api.cancel)(id) }, OK);
@@ -238,12 +226,10 @@ fn a_function_that_waits() {
 fn host_callback() {
     let _g = serial();
     let s = Session::start();
-    // `CallBack(f, x)` returns `f(x) + 1`; the host's `f` doubles.
     let args = cat(&[
         arg(cat(&[vec![1], 77u64.to_le_bytes().to_vec()])),
         arg(i64b(20)),
     ]);
-    // Async: a HOST_CALL event, answered with host_reply.
     let id = s.start_call("CallBack", &args);
     let (ev, bytes) = s.next_event(Duration::from_secs(10)).expect("host call");
     assert_eq!((ev.kind, ev.call, ev.host_fn), (EVENT_HOST_CALL, id, 77));
@@ -261,7 +247,6 @@ fn host_callback() {
         (ev.kind, ev.status, bytes),
         (EVENT_FINISHED, RETURNED, i64b(41))
     );
-    // Sync: call_sync returns HOST_CALL; reply_sync answers and returns the result.
     let (rc, r, bytes) = s.sync("CallBack", &args);
     assert_eq!((rc, r.host_fn), (HOST_CALL, 77));
     assert_eq!(

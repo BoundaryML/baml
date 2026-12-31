@@ -1,6 +1,3 @@
-//! Engine lifetime, zero-Rust-frame concurrent root calls (`spawn_root_call`),
-//! worker-0 serving loop (`serve`), and extra STW GC root registrations.
-
 use std::{
     ffi::c_void,
     ptr,
@@ -19,18 +16,11 @@ pub use bex2_scheduler::{BootSlots, RootCallEnd, TaskFailedHook};
 
 use crate::{heap::Worker, sysops::HostSysops, task::CallHandle};
 
-/// Linker tables of a compiled BAML program passed to [`Engine::start`].
 pub struct ProgramTables {
-    /// Pointer to the compiled stack-maps blob emitted by `baml_cranelift`
-    /// (`__baml_stack_maps`), or null when empty.
     pub stack_maps: *const usize,
-    /// Compiled exception unwind table (or null when empty).
     pub unwind_table: *const UnwindTable,
-    /// Optional static `baml_program_init` function.
     pub init: Option<ProgramInitFn>,
-    /// Number of static program global slots.
     pub global_count: usize,
-    /// Optional host sysops configuration (defaults to `NativeFull`).
     pub sysops: HostSysops,
 }
 
@@ -71,7 +61,6 @@ impl bex2_scheduler::RootCall for RootCallAdapter {
     }
 }
 
-/// Callback visiting embedder-owned GC root slots during Stop-The-World GC.
 pub type RootVisitorFn = unsafe fn(ctx: *const c_void, visit: &mut dyn FnMut(*mut Value));
 
 struct ExtraVisitorTrampoline {
@@ -92,7 +81,6 @@ unsafe fn trampoline_visit(ctx: *const c_void, visitor: &mut dyn RootVisitor) {
     unsafe { (state.cb)(state.ctx, &mut visit_slot) };
 }
 
-/// Guard keeping an extra STW GC root visitor registered until dropped.
 pub struct RootsRegistration {
     runtime: Arc<Runtime>,
     state: *mut ExtraVisitorTrampoline,
@@ -116,7 +104,6 @@ impl Drop for RootsRegistration {
 
 static NEXT_ENGINE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Embedded `bex2` runtime + M:N scheduler instance.
 pub struct Engine {
     id: u64,
     runtime: Arc<Runtime>,
@@ -175,21 +162,15 @@ impl Engine {
         }))
     }
 
-    /// Monotonic process-unique identifier for validating [`CallHandle`] ownership.
     pub(crate) const fn id(&self) -> u64 {
         self.id
     }
 
-    /// Returns the [`HostSysops`] configuration installed on this engine.
     #[must_use]
     pub const fn sysops(&self) -> &HostSysops {
         &self.sysops
     }
 
-    /// Runs worker slot `0` serving concurrent calls until [`Self::shutdown`]
-    /// is called, then cleanly stops and joins all background workers.
-    ///
-    /// Intended to be called once on the library's dedicated driver thread.
     pub fn serve(&self) {
         #[cfg(unix)]
         let _alt_stack = bex2_scheduler::os_thread::install_thread_alt_stack();
@@ -218,7 +199,6 @@ impl Engine {
         unsafe { self.scheduler.drop_pending_root_calls() };
     }
 
-    /// Spawns a zero-Rust-frame concurrent root call from any thread.
     pub fn spawn_root_call(&self, call: Box<dyn RootCall>, embedder_word: u64) -> CallHandle {
         let task_ref = self
             .scheduler
@@ -259,12 +239,10 @@ impl Engine {
         }
     }
 
-    /// Returns a handle to the underlying [`Runtime`] (crate-internal).
     pub(crate) fn runtime(&self) -> &Arc<Runtime> {
         &self.runtime
     }
 
-    /// Returns a handle to the underlying [`Scheduler`] (crate-internal).
     pub(crate) fn scheduler(&self) -> &Arc<Scheduler> {
         &self.scheduler
     }
@@ -282,7 +260,6 @@ impl Engine {
         OSWorker::new(Arc::clone(&self.runtime))
     }
 
-    /// Shuts down background workers using `worker` (when not using [`Self::serve`]).
     pub fn shutdown_with_worker(&self, worker: &mut OSWorker) {
         self.shutdown_started.store(true, Ordering::SeqCst);
         self.scheduler.shutdown_background_workers(worker);

@@ -45,12 +45,9 @@ use serde_json::Value as Json;
 
 use crate::manifest::{Manifest, NotExported};
 
-/// Index into [`Program::functions`]: the function id of the C API.
 pub type FuncId = u32;
-/// Index into [`Program::types`]: the type id of the C API.
 pub type TypeId = u32;
 
-/// Qualified name of the class whose instances hold a host value.
 pub const HOST_VALUE_CLASS: &str = "baml.host.Value";
 
 /// A declared type, as the byte format sees it (flat unions, one optional).
@@ -66,12 +63,10 @@ pub enum Ty {
     /// A literal type: the bytes carry nothing (a bigint literal carries the
     /// bigint), the type says the value.
     Literal(Lit),
-    /// A class `describe` lists with its fields, not generic.
     Class(TypeId),
     /// A class that crosses as a handle: a Rust-backed class (`rust class`).
     Opaque(TypeId),
     Enum(TypeId),
-    /// One variant of an enum, as a type.
     EnumVariant(TypeId, u32),
     Interface(TypeId),
     List(Box<Ty>),
@@ -83,7 +78,6 @@ pub enum Ty {
     Union(Vec<Ty>),
     Function(Box<FnTy>),
     Future(Box<Ty>, Box<Ty>),
-    /// `baml.host.Value`.
     HostValue,
     Unknown,
     Never,
@@ -135,7 +129,6 @@ impl Ty {
     }
 }
 
-/// The program's `implements` blocks for a projection's interface member.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Projection {
     /// `(implementor pattern, binding)`. The implementation's own type
@@ -144,7 +137,6 @@ pub struct Projection {
     /// base binds them (`Wrap<U>` against `Wrap<int>`: `U = int`), then the
     /// binding is substituted (`U[]`: `int[]`).
     pub impls: Vec<(Ty, Ty)>,
-    /// `Interface.Member`, for a refusal.
     pub member: String,
 }
 
@@ -171,8 +163,6 @@ impl Projection {
     }
 }
 
-/// True when `t` has no type parameter, erased part or unresolved
-/// projection left.
 pub fn concrete(t: &Ty) -> bool {
     match t {
         Ty::TypeParam(_) | Ty::Erased | Ty::Projection(..) => false,
@@ -184,8 +174,6 @@ pub fn concrete(t: &Ty) -> bool {
     }
 }
 
-/// The first unresolved projection in `t` whose base is concrete (no
-/// implementation matches it): `(Interface.Member, base)`.
 pub fn unresolved_projection(t: &Ty) -> Option<(&str, &Ty)> {
     match t {
         Ty::Projection(base, p) => {
@@ -211,9 +199,6 @@ pub fn unresolved_projection(t: &Ty) -> Option<(&str, &Ty)> {
     }
 }
 
-/// Matches an implementor pattern against a concrete type, binding the
-/// pattern's type parameters in `bound` (one binding per slot, equal at
-/// every use).
 fn unify(pattern: &Ty, actual: &Ty, bound: &mut Vec<Option<Ty>>) -> bool {
     let all = |xs: &[Ty], ys: &[Ty], bound: &mut Vec<Option<Ty>>| {
         xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| unify(x, y, bound))
@@ -247,13 +232,9 @@ fn unify(pattern: &Ty, actual: &Ty, bound: &mut Vec<Option<Ty>>) -> bool {
     }
 }
 
-/// A recursive type alias of the program.
 pub struct AliasDef {
     pub qualified_name: String,
-    /// The alias unrolled once, its self-references [`Ty::AliasRef`].
     pub body: Ty,
-    /// The alias's declaration in the program's static metadata, when an
-    /// exported type named it (the head of a run-time `TypeAlias` type).
     pub runtime: Option<ThinPtr<TypeAliasObject>>,
 }
 
@@ -262,14 +243,11 @@ pub enum Lit {
     Int(i64),
     /// Decimal digits, `-` when negative.
     Bigint(String),
-    /// The literal as written in the source.
     Float(String),
-    /// Shared, so a decoded value of a literal type takes it without a copy.
     String(std::sync::Arc<str>),
     Bool(bool),
 }
 
-/// A function type (`(A, B) -> R throws E`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FnTy {
     pub params: Vec<Ty>,
@@ -293,7 +271,6 @@ impl FnTy {
     }
 }
 
-/// See [`FnTy::exact`].
 fn checkable(t: &Ty) -> bool {
     match t {
         Ty::Function(f) => f.exact(),
@@ -315,11 +292,7 @@ pub struct Param {
     pub default_digest: Option<u64>,
 }
 
-/// One exported function.
 pub struct Function {
-    /// The export table's name: `name`, `ns.name`, `Class.method` (the
-    /// class's short name, as format 5 writes it), `baml.pkg.name` for a
-    /// function of another package.
     pub name: String,
     pub qualified_name: String,
     pub doc: String,
@@ -331,22 +304,15 @@ pub struct Function {
     /// host thread.
     pub may_wait: bool,
     pub method_of: Option<TypeId>,
-    /// Number of type parameters (frame slots), `type_param_names.len()`.
     pub type_params: u32,
-    /// Names of the frame's type-parameter slots, in slot order (see
-    /// [`Ty::TypeParam`]).
     pub type_param_names: Vec<String>,
-    /// The uniform C-ABI entry the engine calls.
     pub trampoline: TrampolineFn,
     /// A derived function (`baml_lib_instantiate`): the generic function it
     /// instantiates and its type arguments, passed as type objects to the
     /// generic's `trampoline` at every call. Its own signature is already
     /// substituted and its `type_params` is 0.
     pub instance_of: Option<(FuncId, Vec<Ty>)>,
-    /// Per frame slot, the interface bounds a type argument must satisfy
-    /// (empty for a function that is not generic, and for a derived one).
     pub bounds: Vec<Vec<Bound>>,
-    /// A method of an `implements` block on a class.
     pub implements: Option<ImplOf>,
     /// A default method's frame (`[Self, interface arguments.., own type
     /// parameters..]`) over this function's own type parameters: the type
@@ -355,9 +321,6 @@ pub struct Function {
 }
 
 impl Function {
-    /// The type arguments a call passes to the trampoline when they are
-    /// fixed: a derived function's, or a default method's frame on a class
-    /// with no type parameters.
     pub fn fixed_type_args(&self) -> Option<&[Ty]> {
         match (&self.instance_of, &self.frame) {
             (Some((_, tys)), _) => Some(tys),
@@ -367,9 +330,6 @@ impl Function {
     }
 }
 
-/// The `implements` block a method comes from: `describe` lists the class
-/// (`method_of`), the method's name, the interface with its arguments, and
-/// whether the body is the interface's default.
 #[derive(Clone, Debug)]
 pub struct ImplOf {
     /// `Ty::Interface`, or `Ty::Erased` when the program has no run-time
@@ -380,8 +340,6 @@ pub struct ImplOf {
     pub default: bool,
 }
 
-/// One interface bound of a type parameter: `T extends Iface<args, Name =
-/// pin>`, its parts as types over the function frame's slots.
 #[derive(Clone, Debug)]
 pub struct Bound {
     /// `Ty::Interface`, or `Ty::Erased` when the program has no run-time
@@ -404,24 +362,18 @@ pub struct Field {
     pub ty: Ty,
 }
 
-/// One entry of the type list.
 pub struct TypeDef {
     pub name: String,
     pub qualified_name: String,
     pub kind: TypeKind,
     pub type_params: u32,
-    /// The run-time object the decoder allocates with.
     pub runtime: RuntimeType,
 }
 
-/// The run-time object behind a type id, for the codec only (it allocates
-/// instances and enum values with it, and compares an instance's class).
 #[derive(Clone, Copy, Debug)]
 pub enum RuntimeType {
     Class(ThinPtr<ClassObject>),
     Enum(ThinPtr<EnumObject>),
-    /// An interface: what a value is checked against (`RealizedTy::Interface`
-    /// with this head, see [`Program::realized`]).
     Interface(ThinPtr<InterfaceObject>),
     None,
 }
@@ -430,17 +382,14 @@ pub enum RuntimeType {
 unsafe impl Send for RuntimeType {}
 unsafe impl Sync for RuntimeType {}
 
-/// The program, as the library sees it.
 pub struct Program {
     pub functions: Vec<Function>,
     pub types: Vec<TypeDef>,
-    /// Functions `baml pack` left out of the library, with the reason.
     pub not_exported: Vec<NotExported>,
     by_class: HashMap<usize, TypeId>,
     by_enum: HashMap<usize, TypeId>,
     by_name: HashMap<String, TypeId>,
     interfaces: HashMap<TypeId, ThinPtr<InterfaceObject>>,
-    /// The program's recursive aliases, by [`Ty::Alias`] index.
     pub aliases: Vec<AliasDef>,
     /// Derived functions (`baml_lib_instantiate`), ids `functions.len()..`.
     /// Append-only: a function, once added, stays at its address until the
@@ -494,13 +443,11 @@ impl Program {
         };
         let info = unsafe { bex2_embed::describe::describe_export_table(table) }
             .map_err(|e| format!("invalid export table: {e}"))?;
-        // 1. The types the table lists, in its order.
         for t in &info.types {
             if !t.ty.is_null() {
                 let _ = unsafe { b.type_object(t.ty) };
             }
         }
-        // 2. Functions.
         let mut functions = Vec::with_capacity(info.funcs.len());
         for (i, f) in info.funcs.iter().enumerate() {
             let params = &f.params;
@@ -666,7 +613,6 @@ impl Program {
         })
     }
 
-    /// The body of recursive alias `i` (see [`Ty::AliasRef`]).
     pub fn alias_body(&self, i: u32) -> &Ty {
         self.aliases
             .get(i as usize)
@@ -690,7 +636,6 @@ impl Program {
         }
     }
 
-    /// The qualified name of recursive alias `i`.
     pub fn alias_name(&self, i: u32) -> &str {
         self.aliases
             .get(i as usize)
@@ -714,7 +659,6 @@ impl Program {
         Some(unsafe { &*f })
     }
 
-    /// Adds a derived function; returns its id.
     pub fn add_derived(&self, f: Function) -> FuncId {
         let mut derived = self
             .derived
@@ -730,14 +674,12 @@ impl Program {
         self.derived_base = base;
     }
 
-    /// Whether `id` is a derived id of an earlier program (before a restart).
     pub fn is_stale_derived(&self, id: FuncId) -> bool {
         (id as usize)
             .checked_sub(self.functions.len())
             .is_some_and(|i| i < self.derived_base as usize)
     }
 
-    /// How many derived functions exist.
     pub fn derived_count(&self) -> usize {
         self.derived
             .lock()
@@ -800,7 +742,6 @@ impl Program {
                 Lit::Bigint(_) => 4,
             }
         }
-        /// Decimal integers (`-` when negative) by value.
         fn cmp_decimal(a: &str, b: &str) -> Ordering {
             let (na, da) = a.strip_prefix('-').map_or((false, a), |d| (true, d));
             let (nb, db) = b.strip_prefix('-').map_or((false, b), |d| (true, d));
@@ -903,26 +844,20 @@ impl Program {
         &self.types[id as usize]
     }
 
-    /// The type id of a run-time class (an instance's class), if listed.
     pub fn class_id(&self, class: ThinPtr<ClassObject>) -> Option<TypeId> {
         self.by_class
             .get(&(class.addr().as_ptr() as usize))
             .copied()
     }
 
-    /// The type id of a run-time enum, if listed.
     pub fn enum_id(&self, en: ThinPtr<EnumObject>) -> Option<TypeId> {
         self.by_enum.get(&(en.addr().as_ptr() as usize)).copied()
     }
 
-    /// The listed type with this qualified name (`baml.panics.UserPanic`,
-    /// `ns.Person`).
     pub fn type_named(&self, qualified_name: &str) -> Option<TypeId> {
         self.by_name.get(qualified_name).copied()
     }
 
-    /// Fields of a listed class (empty for anything else). The fields of a
-    /// generic class use [`Ty::TypeParam`] for its parameters.
     pub fn fields(&self, id: TypeId) -> &[Field] {
         match &self.type_def(id).kind {
             TypeKind::Class { fields } => fields,
@@ -930,8 +865,6 @@ impl Program {
         }
     }
 
-    /// `ty` with every [`Ty::TypeParam`] replaced by its argument (an index
-    /// past `args` stays as it is), unions flattened again.
     pub fn substitute(ty: &Ty, args: &[Ty]) -> Ty {
         let s = |t: &Ty| Self::substitute(t, args);
         match ty {
@@ -1321,7 +1254,6 @@ impl Program {
         Some(unsafe { TypeHead::new(*e.as_ref().type_tag(), e.cast::<Object>()) })
     }
 
-    /// The head of recursive alias `i`'s declaration, when the program has it.
     fn alias_head(&self, i: u32) -> Option<TypeHead> {
         let obj = self.aliases.get(i as usize)?.runtime?;
         Some(unsafe { TypeHead::new(obj.as_ref().type_tag, obj.cast::<Object>()) })
@@ -1347,26 +1279,17 @@ pub unsafe fn raw_str(ptr: *const u8, len: usize) -> &'static str {
 #[derive(Default)]
 struct Builder {
     root_package: Option<String>,
-    /// Field templates of generic classes, by (package, namespace, name).
     generic_fields: HashMap<(String, String, String), Vec<Json>>,
     types: Vec<TypeDef>,
     by_class: HashMap<usize, TypeId>,
     by_enum: HashMap<usize, TypeId>,
     by_iface: HashMap<usize, TypeId>,
     interfaces: HashMap<TypeId, ThinPtr<InterfaceObject>>,
-    /// Every package met (owners of listed types), for name lookups.
     packages: Vec<ThinPtr<PackageObject>>,
-    /// Classes listed but whose fields are not read yet (fields can name
-    /// classes that are listed later, and themselves).
     pending: Vec<(TypeId, ThinPtr<ClassObject>)>,
-    /// Recursive alias bodies from the manifest, by (package, namespace, name).
     alias_templates: HashMap<(String, String, String), Json>,
-    /// The aliases met, in `Ty::Alias` index order.
     alias_keys: Vec<(String, String, String)>,
-    /// Alias declarations met in run-time types and field templates, by
-    /// (package, namespace, name).
     alias_objs: HashMap<(String, String, String), ThinPtr<TypeAliasObject>>,
-    /// The aliases being unrolled (a name met again is a self-reference).
     alias_stack: Vec<u32>,
 }
 
@@ -1460,8 +1383,6 @@ impl Builder {
         }
     }
 
-    /// A class, enum, interface or recursive alias head (by its
-    /// declaration's layout).
     unsafe fn head(&mut self, head: TypeHead, args: Vec<Ty>) -> Ty {
         let decl = head.declaration();
         match layout_of(decl) {
@@ -1473,8 +1394,6 @@ impl Builder {
         }
     }
 
-    /// An occurrence of a recursive alias: [`Ty::Alias`] with the alias
-    /// unrolled once, or [`Ty::AliasRef`] inside its own unrolling.
     unsafe fn alias_obj(&mut self, alias: ThinPtr<TypeAliasObject>) -> Ty {
         let a = unsafe { alias.as_ref() };
         self.note_package(a.package);
@@ -1493,7 +1412,6 @@ impl Builder {
         if self.alias_stack.contains(&id) {
             return Ty::AliasRef(id);
         }
-        // Unrolled once here, as the export table used to do.
         self.alias_stack.push(id);
         let body = unsafe { self.realized(&a.definition) };
         self.alias_stack.pop();
@@ -1523,9 +1441,6 @@ impl Builder {
         }
     }
 
-    /// A field type: a template whose classes, enums, interfaces and
-    /// aliases are heads in the program's static metadata; `TypeArgRef(i)`
-    /// is the class's i-th type parameter.
     unsafe fn template(&mut self, ty: &TyTemplate<TypeHead>) -> Ty {
         match ty {
             TyTemplate::Null => Ty::Null,
@@ -1699,7 +1614,6 @@ impl Builder {
                 if self.alias_stack.contains(&id) {
                     return Ty::AliasRef(id);
                 }
-                // Unrolled once here, as the export table does.
                 self.alias_stack.push(id);
                 let body = self.template_json(&tpl);
                 self.alias_stack.pop();
@@ -1736,7 +1650,6 @@ impl Builder {
         }
     }
 
-    /// `ns.Name` for the root package's aliases, `pkg.ns.Name` for others.
     fn qualified_alias_name(&self, p: &str, ns: &str, n: &str) -> String {
         let mut out = String::new();
         if self.root_package.as_deref() != Some(p) && !p.is_empty() {
@@ -1931,7 +1844,6 @@ impl Builder {
                 .collect();
             self.types[id as usize].kind = TypeKind::Class { fields };
         }
-        // Done: a later call (aliases met afterwards) reads only new ones.
         self.pending.clear();
     }
 }
@@ -1984,8 +1896,6 @@ pub fn flatten(members: Vec<Ty>) -> Ty {
     }
 }
 
-/// [`flatten`], with recursive aliases whose body is a union spliced into
-/// the member list (`splice`) or kept as one member.
 fn flatten_with(members: Vec<Ty>, splice: bool) -> Ty {
     fn collect(t: Ty, out: &mut Vec<Ty>, nullable: &mut bool, splice: bool) {
         match t {
@@ -2040,7 +1950,6 @@ fn flatten_with(members: Vec<Ty>, splice: bool) -> Ty {
         i += 1;
     }
     let core = match out.len() {
-        // README: a type left with no member at all is null.
         0 => return Ty::Null,
         1 => out.pop().unwrap_or(Ty::Null),
         _ => Ty::Union(out),
@@ -2059,7 +1968,6 @@ enum Want {
     Interface,
 }
 
-/// Finds a class, enum or interface by name in one package.
 unsafe fn find_in(
     pkg: &PackageObject,
     pkg_name: &str,
@@ -2086,7 +1994,6 @@ unsafe fn find_in(
     }
 }
 
-/// A run-time type head's display name, for messages.
 fn head_name(head: &TypeHead) -> String {
     RealizedTy::<TypeHead>::Enum(*head).to_string()
 }
@@ -2099,7 +2006,6 @@ mod tests {
 
     #[test]
     fn flatten_follows_the_readme() {
-        // `(int | string)? | bool`
         let t = flatten(vec![
             flatten(vec![flatten(vec![Ty::Int, Ty::String]), Ty::Null]),
             Ty::Bool,
@@ -2108,7 +2014,6 @@ mod tests {
             t,
             Ty::Optional(Box::new(Ty::Union(vec![Ty::Int, Ty::String, Ty::Bool])))
         );
-        // `(int | bool)? | bool`
         let t = flatten(vec![
             Ty::Optional(Box::new(Ty::Union(vec![Ty::Int, Ty::Bool]))),
             Ty::Bool,
@@ -2118,7 +2023,6 @@ mod tests {
             Ty::Optional(Box::new(Ty::Union(vec![Ty::Int, Ty::Bool])))
         );
         assert_eq!(flatten(vec![Ty::Null]), Ty::Null);
-        // Enum variant types fold into their enum when they meet it.
         assert_eq!(
             flatten(vec![Ty::Enum(3), Ty::EnumVariant(3, 0)]),
             Ty::Enum(3)
@@ -2137,16 +2041,13 @@ mod tests {
     #[test]
     fn recursive_aliases_join_the_flat_member_list() {
         let opt = |t: Ty| Ty::Optional(Box::new(t));
-        // `json`-like: null is in the body.
         let body = opt(Ty::Union(vec![
             Ty::Int,
             Ty::List(Box::new(Ty::AliasRef(0))),
         ]));
         let json = Ty::Alias(0, Box::new(body));
-        // Alone, or with null it already has, the alias stays.
         assert_eq!(flatten(vec![json.clone()]), json);
         assert_eq!(flatten(vec![Ty::Null, json.clone()]), json);
-        // With another member, its members join the list.
         assert_eq!(
             flatten(vec![json.clone(), Ty::String]),
             opt(Ty::Union(vec![
@@ -2155,30 +2056,25 @@ mod tests {
                 Ty::String
             ]))
         );
-        // `DeepTree?`: an optional of the alias's members.
         let tree_body = Ty::Union(vec![Ty::Int, Ty::List(Box::new(Ty::AliasRef(1)))]);
         let tree = Ty::Alias(1, Box::new(tree_body.clone()));
         assert_eq!(flatten(vec![Ty::Null, tree]), opt(tree_body));
-        // `T?` with T = the alias, through the shared substitution.
         assert_eq!(
             Program::substitute(&opt(Ty::TypeParam(0)), std::slice::from_ref(&json)),
             json
         );
-        // An alias whose body is not a union stays one member.
         let list = Ty::Alias(2, Box::new(Ty::List(Box::new(Ty::AliasRef(2)))));
         assert_eq!(flatten(vec![Ty::Null, list.clone()]), opt(list));
     }
 
     #[test]
     fn substitute_flattens_again() {
-        // `T? | int` with T = `int | string`
         let t = Ty::Optional(Box::new(Ty::Union(vec![Ty::TypeParam(0), Ty::Int])));
         let got = Program::substitute(&t, &[Ty::Union(vec![Ty::Int, Ty::String])]);
         assert_eq!(
             got,
             Ty::Optional(Box::new(Ty::Union(vec![Ty::Int, Ty::String])))
         );
-        // A parameter with no argument stays.
         assert_eq!(
             Program::substitute(&Ty::TypeParam(3), &[]),
             Ty::TypeParam(3)
@@ -2243,7 +2139,6 @@ mod tests {
             ),
             Ty::Generic(1, vec![Ty::String])
         );
-        // A generic class named without arguments: erased arguments.
         assert_eq!(
             t(serde_json::json!({"kind": "class", "id": 1})),
             Ty::Generic(1, vec![Ty::Erased])
@@ -2278,7 +2173,6 @@ mod tests {
             p.ty_from_describe(&serde_json::json!({"kind": "erased"}))
                 .is_err()
         );
-        // Substitution of a host's type arguments into a generic signature.
         let sig = Ty::Generic(1, vec![Ty::List(Box::new(Ty::TypeParam(0)))]);
         assert_eq!(
             Program::substitute(&sig, &[t(serde_json::json!({"kind": "int"}))]),
@@ -2296,7 +2190,6 @@ mod tests {
         };
         assert!(f(vec![Ty::Int], Ty::List(Box::new(Ty::String))).exact());
         assert!(!f(vec![Ty::TypeParam(0)], Ty::Int).exact());
-        // A future or a function type inside is checked as a typed handle.
         assert!(
             f(
                 vec![Ty::Int],

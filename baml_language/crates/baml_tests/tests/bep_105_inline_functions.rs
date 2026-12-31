@@ -1,7 +1,3 @@
-//! Comprehensive compiler, diagnostic, formatter, IDE (`baml describe`),
-//! `.bmeta` (`InlineMirSection` determinism & slot omission), and `baml_bcu::validate`
-//! tests for BEP-105 (`inline function` + `__FILE__`/`__LINE__`/`__COLUMN__`/`__FUNCTION__`/`__PACKAGE_NAME__`).
-
 use std::path::Path;
 
 use baml_base::{Dependency, Name, SourceRootKind};
@@ -47,10 +43,6 @@ fn assert_clean(db: &ProjectDatabase) {
         "expected zero error diagnostics, got:\n{errs:#?}"
     );
 }
-
-// ============================================================================
-// 1. Forbidden `inline` targets (E0200)
-// ============================================================================
 
 #[test]
 fn e0200_forbids_inline_on_interface_required_and_default_methods() {
@@ -137,10 +129,6 @@ inline function hooked() -> int throws never { 42 }
     );
     assert_has_code(&errs, DiagnosticId::InvalidInlineTarget);
 }
-
-// ============================================================================
-// 2. Recursion detection (E0201)
-// ============================================================================
 
 #[test]
 fn e0201_rejects_direct_inline_recursion() {
@@ -290,10 +278,6 @@ inline function first(x: int) -> int throws never {
     }
 }
 
-// ============================================================================
-// 3. Value capture rules (E0202) & closure hint synthesis
-// ============================================================================
-
 #[test]
 fn e0202_rejects_call_site_sensitive_bare_captures_with_closure_hint() {
     let errs = single_pkg_errors(
@@ -374,10 +358,6 @@ function run(xs: int[]) -> int[] throws never {
     assert_clean(&db);
 }
 
-// ============================================================================
-// 4. Contextual keyword `inline` & private `log._emit` enforcement
-// ============================================================================
-
 #[test]
 fn contextual_inline_usable_as_identifier_field_param_and_shorthand() {
     let mut db = ProjectDatabase::new();
@@ -443,10 +423,6 @@ class Helper {
     assert_eq!(formatted1, formatted2, "baml_fmt must be idempotent");
 }
 
-// ============================================================================
-// 6. `.bmeta` (`InlineMirSection`) determinism & slot omission + `validate`
-// ============================================================================
-
 #[test]
 fn bmeta_inline_mir_is_deterministic_and_omits_call_site_bcu_slots() {
     let mut db = ProjectDatabase::new();
@@ -505,7 +481,6 @@ function regular_fn() -> int throws never {
         .expect("site_line exported as inline");
     assert!(site_meta.uses_call_site);
 
-    // Check finalized `.bcu`: `ordinary_add` keeps a LocalFunc slot, `site_line` does NOT!
     let bcu = baml_compiler2_mir::lower_package(&db, lib, OptLevel::Zero)
         .as_ref()
         .expect("lower lib");
@@ -699,7 +674,6 @@ function caller() -> string throws never {
         "tagged_string inline function invocation must not trigger E0202 or errors, got: {errs:#?}"
     );
 
-    // Recursive tagged_string inline function must be caught by E0201!
     let rec_src = r#"
 //baml:tagged_string
 inline function bad_tag(body: () -> baml.TaggedString) -> string throws never {
@@ -764,7 +738,6 @@ fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
         "unexpected error: {err}"
     );
 
-    // Corrupted arity > locals.len() - 1 must also fail deserialization.
     let mut bad_arity = export_interface(&db, root);
     bad_arity.inline_mir.bodies[0].arity = 50;
     let bytes = borsh::to_vec(&bad_arity).expect("encode bad arity");
@@ -775,7 +748,6 @@ fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
         "unexpected error: {err}"
     );
 
-    // Corrupted BlockId in entry must also fail deserialization.
     let mut bad_block = export_interface(&db, root);
     if let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &mut bad_block.inline_mir.bodies[0].kind
     {
@@ -789,7 +761,6 @@ fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
         "unexpected error: {err}"
     );
 
-    // Non-bytecode exported inline body must fail deserialization.
     let mut bad_kind = export_interface(&db, root);
     bad_kind.inline_mir.bodies[0].kind = baml_bcu::mir::MirFunctionKind::Builtin {
         kind: baml_bcu::mir::BuiltinKind::Vm,
@@ -804,7 +775,6 @@ fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
         "unexpected error: {err}"
     );
 
-    // Empty blocks vector in inline bytecode body must fail deserialization.
     let mut empty_blocks = export_interface(&db, root);
     if let baml_bcu::mir::MirFunctionKind::Bytecode(body) =
         &mut empty_blocks.inline_mir.bodies[0].kind
@@ -819,7 +789,6 @@ fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
         "unexpected error: {err}"
     );
 
-    // Malformed Call terminator with ntypeargs + has_trace > args.len() must fail deserialization.
     let mut bad_call_args = export_interface(&db, root);
     bad_call_args
         .inline_mir
@@ -852,7 +821,6 @@ fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
         "unexpected error: {err}"
     );
 
-    // Unflattened direct self-call to same-package inline function `f` must fail deserialization.
     let mut self_call = export_interface(&db, root);
     self_call
         .inline_mir
@@ -884,7 +852,6 @@ fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
         "unexpected error: {err}"
     );
 
-    // Empty or non-increasing file_line_starts table must fail deserialization.
     let mut bad_lines = export_interface(&db, root);
     bad_lines.inline_mir.file_line_starts[0].clear();
     let bytes = borsh::to_vec(&bad_lines).expect("encode empty line starts");

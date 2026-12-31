@@ -1,9 +1,3 @@
-// Allocation beside a large live heap (from the native-bench live_heap case):
-// setup() builds a long-lived graph of 500,000 items, each with a tags array
-// and a pointer to its heap-order parent, once and untimed. Each job takes
-// 65,536 steps: replace a pseudo-random item with an equal fresh one
-// (old-to-young pointers), allocate a short-lived item pointing at it, and
-// walk four hops up the parent chain.
 class Item {
   id: int
   value: int

@@ -58,10 +58,7 @@ pub fn file_tagged_functions(db: &dyn crate::Db, file: SourceFile) -> Vec<Functi
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionData {
     pub name: Name,
-    /// Generic type parameters, each with its conjunction of bounds.
     pub generic_params: Vec<GenericParamData>,
-    /// Fresh `__effect_param_N` names minted for callback params with omitted
-    /// throws, in parameter order.
     pub synthetic_effect_params: Vec<Name>,
     /// Every type reference in this function's signature — bounds, parameter
     /// types, return type, throws. Scoped to the item, so edits to sibling items
@@ -72,19 +69,10 @@ pub struct FunctionData {
     pub throws: Option<TypeRefId>,
     pub metadata: ast::FunctionMetadata,
     pub docstring: Option<String>,
-    /// True when declared with `inline function` (BEP-105).
     pub is_inline: bool,
-    /// Set when the fn def had a `//baml:tagged_string` marker.
     pub is_tagged_template_tag: bool,
-    /// The `//rust:` directives a rust function is declared with:
-    /// `//rust:allow_object_writes` + `//rust:async` marks one that can call back into BAML code.
     pub directives: ast::RustDirectives,
-    /// Set when the fn def had a `//baml:trust_me_bro` or `//baml:trust_me_bro(suspend)` directive.
     pub trust_me_bro: Option<ast::TrustMeBroKind>,
-    /// Effective rust crate name for a `rust function`: the function's own
-    /// `rust "<crate>"`, or inherited from an enclosing `rust "<crate>" class`
-    /// when omitted. `None` for bare `rust function` (default crate) and
-    /// non-rust functions.
     pub rust_crate: Option<Name>,
     /// The path of the function's `/// baml:$trace=path.to.hook` directive.
     pub trace_hook: Option<Vec<Name>>,
@@ -110,12 +98,9 @@ impl FunctionParamData {
     }
 }
 
-/// Spans for a `Function`, parallel to [`FunctionData`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionSourceMap {
-    /// Full source span of the declaration.
     pub span: TextRange,
-    /// Span of just the function's name.
     pub name_span: TextRange,
     /// Spans for every node in [`FunctionData::type_refs`]. A filled-in effect
     /// has an empty one.
@@ -335,7 +320,6 @@ pub enum MethodOwner<'db> {
     Impl(ImplLoc<'db>),
 }
 
-/// The item `method` belongs to, or `None` for a top-level function.
 #[salsa::tracked(returns(clone))]
 pub fn method_owner<'db>(
     db: &'db dyn crate::Db,

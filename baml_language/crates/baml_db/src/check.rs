@@ -55,8 +55,6 @@ use text_size::TextRange;
 
 use crate::ProjectDatabase;
 
-// ── Project-level collectors ─────────────────────────────────────────────────
-
 /// Collect all diagnostics from a project using the compiler2 pipeline.
 ///
 /// Diagnostics are ALWAYS collected over the full project: the compiler2 pipeline
@@ -74,19 +72,9 @@ pub fn collect_diagnostics(db: &ProjectDatabase) -> Vec<Diagnostic> {
     collect_compiler2_diagnostics(db)
 }
 
-/// Collect all diagnostics from the **compiler2** pipeline (parse + HIR2 + TIR2).
-///
-/// Files checked are [`baml_compiler2_hir::compiler2_all_files`]: every
-/// source root's files — workspace sources, source-bearing dependencies, and
-/// the compiler2 stdlib under `<builtin>/...` (packages `baml`, `env`, etc.).
-///
-/// Diagnostics are sorted by (`file_id`, primary span start, message) for
-/// stable snapshot output.
 pub fn collect_compiler2_diagnostics(db: &ProjectDatabase) -> Vec<Diagnostic> {
     let source_files = baml_compiler2_hir::compiler2_all_files(db);
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    // Parallel by default; tiny projects skip the pool dispatch overhead.
-    // Thread count follows rayon's global pool (`RAYON_NUM_THREADS` to cap).
     if source_files.len() > 8 {
         collect_file_diagnostics_parallel(db, &source_files, &mut diagnostics);
     } else {
@@ -99,10 +87,6 @@ pub fn collect_compiler2_diagnostics(db: &ProjectDatabase) -> Vec<Diagnostic> {
     diagnostics
 }
 
-/// Run `check_file` for every file across worker threads.
-///
-/// Output order does not matter — the caller sorts diagnostics by
-/// (file, span, message).
 fn collect_file_diagnostics_parallel(
     db: &ProjectDatabase,
     source_files: &[SourceFile],
@@ -178,8 +162,6 @@ pub fn check_files_parallel(db: &ProjectDatabase, files: &[SourceFile]) -> Vec<V
                 let out: Vec<Vec<Diagnostic>> = salsa::attach_allow_change(&db, || {
                     chunk.iter().map(|file| check_file(&db, *file)).collect()
                 });
-                // Receiver outlives the scope; a send only fails if it
-                // dropped early, which would mean a panic elsewhere.
                 let _ = tx.send((chunk_index, out));
             });
         }
@@ -205,8 +187,6 @@ pub struct ProjectDiagnostics<'db> {
 }
 
 impl<'db> ProjectDiagnostics<'db> {
-    /// Every file's diagnostics and the package-level ones
-    /// ([`collect_compiler2_diagnostics`]).
     pub fn collect(db: &'db ProjectDatabase) -> Self {
         Self {
             db,
@@ -214,7 +194,6 @@ impl<'db> ProjectDiagnostics<'db> {
         }
     }
 
-    /// The database the diagnostics were collected from.
     pub fn db(&self) -> &'db ProjectDatabase {
         self.db
     }
@@ -238,8 +217,6 @@ impl std::ops::Deref for ProjectDiagnostics<'_> {
     }
 }
 
-/// The per-checked-file split alongside the merged, honest-ordered set produced
-/// by [`collect_compiler2_diagnostics_narrowed`].
 pub struct NarrowedDiagnostics<'db> {
     /// Merged set: freshly-checked files' diagnostics, the caller-supplied
     /// clean-file `precomputed`, and the always-recomputed package-level
@@ -274,22 +251,12 @@ pub fn collect_compiler2_diagnostics_narrowed<'db>(
     // parallel-fed fold, not a serial parse of the project. When the caller
     // already primed (cache gate, cold fan-out) this is all memo hits.
     prime_file_indexes_parallel(db);
-    // Filter up front (outside any parallel region): `should_check` is a plain
-    // `&dyn Fn`, so it never has to be thread-safe.
     let checked: Vec<SourceFile> = source_files
         .iter()
         .copied()
         .filter(|file| should_check(*file))
         .collect();
     let mut fresh: Vec<Diagnostic> = Vec::new();
-    // Same parallel-by-default policy as [`collect_compiler2_diagnostics`]. On
-    // a cold check `should_check` is all-true and `checked` is the whole
-    // project, so a serial loop here would leave every core but one idle; on a
-    // warm incremental check the dirty set is small and stays on the serial
-    // arm. Cross-file collection order is not part of the contract: `merged`
-    // gets the total-order sort below, and `fresh` consumers group by owner
-    // file (per-file order is preserved — each file's diagnostics come from
-    // one `check_file` call, appended contiguously).
     if checked.len() > 8 {
         collect_file_diagnostics_parallel(db, &checked, &mut fresh);
     } else {
@@ -319,15 +286,10 @@ pub fn collect_package_level_diagnostics(db: &ProjectDatabase) -> Vec<Diagnostic
     package_level_diagnostics(db, &source_files)
 }
 
-/// Package-level diagnostics (misnamed folders, cross-file name conflicts and
-/// namespace shadows), emitted outside `check_file` and therefore recomputed on
-/// every compile.
 pub(crate) fn package_level_diagnostics(
     db: &ProjectDatabase,
     source_files: &[SourceFile],
 ) -> Vec<Diagnostic> {
-    // Insertion-ordered so the diagnostics come out in file order, not
-    // hash order.
     let mut seen_packages: indexmap::IndexSet<baml_base::SourceRoot> = indexmap::IndexSet::new();
     for file in source_files {
         seen_packages.insert(baml_compiler2_hir::file_package::file_package(db, *file).root);
@@ -384,22 +346,15 @@ pub(crate) fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
                 (Some(sa), Some(sb)) => sa.range.end().cmp(&sb.range.end()),
                 _ => Ordering::Equal,
             })
-            // Structural catch-all: a stable, total encoding of every remaining
-            // field, so distinct diagnostics never compare Equal.
             .then_with(|| format!("{a:?}").cmp(&format!("{b:?}")))
     });
 }
 
 impl ProjectDatabase {
-    /// Check a single file and return diagnostics for that file only.
-    ///
-    /// Note: This still requires the full project context for type checking.
     pub fn check_file(&self, file: SourceFile) -> Vec<Diagnostic> {
         check_file(self, file)
     }
 }
-
-// ── Per-file check ───────────────────────────────────────────────────────────
 
 /// Collect all compiler2 diagnostics for a file (parse + HIR2 + TIR2).
 ///
@@ -570,10 +525,6 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
         spanned_diagnostic(db, file, range, error, DiagnosticSeverity::Error)
     };
 
-    // ── 1. Parse errors ───────────────────────────────────────────────────────
-    //
-    // The parse is Salsa-cached per file. Reading its errors here is cheap
-    // after the first call for a given file revision.
     let parse_errors = baml_parser::typed_parse_errors(db, file);
     for err in parse_errors.iter() {
         diagnostics.push(typed_parse_error_diagnostic(err, file_id));
@@ -675,8 +626,6 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                 diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
             }
         }
-        // BEP-105: `inline function` validation (E0200 invalid target, E0201
-        // recursion cycles, E0202 call-site-sensitive bare value captures).
         for (error, range) in
             baml_compiler2_hir_ty::inline_analysis::file_inline_diagnostics(db, file)
         {
@@ -706,16 +655,7 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                 ));
             }
         }
-        // Global initializer diagnostics: uncaught throws (E0183) and
-        // initialization cycles (E0181).
-        //
-        // Parse-tainted declarations are skipped for the same reason inference
-        // findings are above: recovery rebuilds a broken initializer into some
-        // other expression, and reporting what THAT reaches is noise on top of
-        // the syntax error the user actually needs to see.
         for &let_loc in baml_compiler2_hir::item_data::file_lets(db, file) {
-            // The written `: T` is a declaration-level type, checked like a
-            // type alias body: unresolved names, argument counts, bounds.
             for (range, error) in
                 baml_compiler2_hir_ty::lower::let_lowering_diagnostics(db, let_loc)
             {
@@ -743,7 +683,6 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                 ));
             }
         }
-        // CLASS generic-bound diagnostics.
         for &class_loc in baml_compiler2_hir::item_data::file_classes(db, file) {
             for (range, error) in
                 baml_compiler2_hir_ty::lower::class_lowering_diagnostics(db, class_loc)
@@ -751,8 +690,6 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                 diagnostics.push(error_at(range, error));
             }
         }
-        // `@json` ATTRIBUTE errors: a declaration's own, and each union its
-        // types spell that can't pick a member by tag.
         let package = baml_compiler2_hir::file_package::file_package(db, file).root;
         let overrides = baml_compiler2_hir_ty::json_attrs::json_overrides(db, package);
         let mut errors = Vec::new();
@@ -833,7 +770,6 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
             diagnostics.push(error_at(range, error));
         }
         diagnostics.extend(crate::macro_signature::errors(db, file));
-        // INTERFACE requires-clause diagnostics.
         for &iface_loc in baml_compiler2_hir::item_data::file_interfaces(db, file) {
             for (range, error) in
                 baml_compiler2_hir_ty::lower::interface_lowering_diagnostics(db, iface_loc)
@@ -843,10 +779,6 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
         }
     }
 
-    // ── 4. Declaration structural diagnostics ────────────────────────────────
-    //
-    // Type-alias bodies re-lowered with the sink (class field annotations
-    // ride the layer-3 class walk).
     for (_name, contrib) in &index.symbol_contributions.types {
         use baml_compiler2_hir::contributions::Definition;
         let Definition::TypeAlias(alias_loc) = contrib.definition else {
@@ -866,14 +798,11 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
         }
     }
 
-    // Reuse the memoized CST → AST lowering instead of re-lowering here.
     for item in &baml_compiler2_hir::file_ast(db, file).items {
         if let baml_compiler2_ast::Item::Interface(iface) = item {
             validate_associated_type_declaration_names(file_id, iface, &mut diagnostics);
         }
     }
-
-    // Backtick templates are parsed and type-checked by the compiler.
 
     // ── 7. Interface impl + coherence diagnostics (BEP-044) ──────────────────
     //
@@ -882,8 +811,6 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
     // diagnostics, coherence overlap, and impl signature/type conformance).
     diagnostics.extend(check_interfaces(db, file, file_id));
 
-    // Deduplicate: multiple steps can produce the same diagnostic (e.g. scope
-    // inference + signature validation for the same unresolved return type).
     diagnostics.dedup_by(|a, b| {
         a.code() == b.code() && a.message == b.message && a.primary_span() == b.primary_span()
     });
@@ -891,16 +818,6 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
     diagnostics
 }
 
-/// Indices (into the file's scope arena) of scopes whose TIR type-inference
-/// diagnostics should be suppressed because the scope body failed to parse.
-///
-/// Parser error recovery turns broken syntax into a malformed AST that then
-/// produces cascading, misleading type errors. We taint the innermost
-/// *executable* scope containing each parse error, plus all of its descendant
-/// scopes, so a single syntax error doesn't drag a pile of spurious type errors
-/// along with it. Parse errors at structural positions (class/enum names,
-/// top-level declarations, type-alias bodies) resolve to a structural scope and
-/// are ignored here, leaving genuine type errors elsewhere in the file intact.
 fn parse_error_tainted_scopes(
     index: &baml_compiler2_hir::semantic_index::FileSemanticIndex<'_>,
     parse_errors: &[baml_parser::ParseError],
@@ -957,12 +874,6 @@ fn check_interfaces(
     let mut diagnostics = Vec::new();
     let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
 
-    // ── 1. Coherence (E0132) ─────────────────────────────────────────────────
-    //
-    // Overlap is a per-package property over the whole dependency closure, not a
-    // per-file one. Compute it once for the package and surface the violations
-    // whose offending impl lives in this file (its conflicting partner may be in
-    // another file or a dependency).
     let pkg_id = baml_compiler2_hir::file_package::file_package(db, file).root;
     for violation in baml_compiler2_hir_ty::interfaces::package_coherence_diagnostics(db, pkg_id) {
         // Anchor the error on whichever conflicting impl lives in *this* file, pointing
@@ -976,10 +887,6 @@ fn check_interfaces(
         } else {
             continue;
         };
-        // A definite overlap and an undecidable one are both rejected (overlap
-        // can't be ruled out, and the resolver assumes ≤1 impl), but the message
-        // distinguishes them so the user knows whether it's a proven conflict or a
-        // type too complex to analyze.
         let message: &str = if violation.indeterminate {
             "these interface implementations are too complex to prove disjoint; \
              simplify the types involved so coherence can be decided"
@@ -1053,12 +960,6 @@ simplify the types involved so coherence can be decided (conflicts with the \
         }
     }
 
-    // ── 2 + 3. Per-impl structural + signature/conformance diagnostics ────────
-    //
-    // `impl_data(loc).diagnostics` (name/membership) and
-    // `validate_impl_signatures(loc)` (type conformance) each yield
-    // `(TirTypeError, ImplDiagnosticLocation)` pairs anchored via the same source
-    // map; a `Method` / field-link / binding location may mark several sites.
     for &impl_loc in baml_compiler2_hir::item_data::file_impls(db, file) {
         // `impl_data` owns an impl's structural diagnostics whether or not it
         // fully resolves: an unresolved interface target still carries the
@@ -1083,8 +984,6 @@ simplify the types involved so coherence can be decided (conflicts with the \
         }
     }
 
-    // ── 4. BEP-104 Rule 3: bare inherent methods colliding with directly
-    //        visible `default implements` interfaces ─────────────────────────
     let default_roots = baml_compiler2_hir_ty::impls::direct_default_impl_roots(db, pkg_id);
     if !default_roots.is_empty() {
         for &class_loc in baml_compiler2_hir::item_data::file_classes(db, file) {
@@ -1204,10 +1103,6 @@ fn tir_rendered_to_diagnostic_with_message(
             range: related.range,
         };
         let message = related.message;
-        // The reachability family labels the code it talks about in the
-        // same frame: the unreachable branch, body or arm of a constant
-        // condition, and the never-ending loop that leaves the code after
-        // it dead.
         if matches!(
             rendered.error,
             TirTypeError::UncalledFunctionInCondition { .. }
@@ -1277,8 +1172,6 @@ fn new_tir_diagnostic(
             ScopedTypeEscapeKind::Value => format!(
                 "this has type `{spelled}`; a value leaves the block only through a type that does not mention `{name}`, such as `unknown`"
             ),
-            // The remedy names the clause to write, not the rule that
-            // derives it: the author is being asked to type something.
             ScopedTypeEscapeKind::Thrown => format!(
                 "this throws `{spelled}`, which would be published past the block; catch it inside the block, or declare `throws {}`",
                 scoped_type_relaxation(value).render_with(vp)
@@ -1334,10 +1227,6 @@ fn new_tir_diagnostic(
     diagnostic.with_phase(DiagnosticPhase::Type)
 }
 
-/// Map a `TirTypeError` to an approximate `DiagnosticId` for structural items.
-///
-/// This is used when we have access to the typed `TirTypeError` (for class field
-/// and type alias diagnostics) rather than just the rendered string.
 fn tir_type_error_to_diagnostic_id(
     error: &baml_compiler2_hir_ty::diagnostics::TirTypeError,
 ) -> DiagnosticId {
@@ -1443,7 +1332,6 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::WrongTypeArgArity { .. } => DiagnosticId::ArgumentCountMismatch,
         TirTypeError::ScopedTypeEscapesBlock { .. } => DiagnosticId::ScopedTypeEscapesBlock,
         TirTypeError::CannotConstructOpaqueClass { .. } => DiagnosticId::CannotConstructOpaqueClass,
-        // Optional chaining diagnostics
         TirTypeError::UnnecessaryOptionalChaining { .. } => DiagnosticId::InvalidOperator,
         TirTypeError::TaggedTagNotAFunction { .. } => DiagnosticId::NotCallable,
         TirTypeError::TaggedTagNotMarked { .. } | TirTypeError::TaggedTagBadBodyParam { .. } => {
@@ -1466,12 +1354,10 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::TypeDoesNotImplementInterface { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::BlanketBoundNotSatisfied { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::GenericBoundNotInterface { .. } => DiagnosticId::GenericBoundNotInterface,
-        // Builtin interfaces (BEP-062, E0153/E0154).
         TirTypeError::BuiltinInterfaceNotImplementable { .. } => {
             DiagnosticId::BuiltinInterfaceNotImplementable
         }
         TirTypeError::BuiltinInterfaceNotABound { .. } => DiagnosticId::BuiltinInterfaceNotABound,
-        // A `_` placeholder in a non-inferable position.
         TirTypeError::CannotInferType
         | TirTypeError::WildcardInProjectionSubject
         | TirTypeError::WildcardInAliasArgument => DiagnosticId::WildcardTypeNotAllowed,
@@ -1484,11 +1370,9 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::DuplicateGenericParam { .. }
         | TirTypeError::UnusedTypeAliasGenericParam { .. } => DiagnosticId::DuplicateField,
         TirTypeError::TypeAliasUseTooLarge { .. } => DiagnosticId::TypeAliasUseTooLarge,
-        // Generic type-argument constraints.
         TirTypeError::BoundedTypeArgNotConcrete { .. }
         | TirTypeError::MissingAssociatedTypeBindings { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::InterfaceProjectionBase { .. } => DiagnosticId::InterfaceProjectionBase,
-        // `$init` rules.
         TirTypeError::InitThrowNotHandled { .. } => DiagnosticId::InitThrowNotHandled,
         TirTypeError::JsonAttributesWithOverride { .. }
         | TirTypeError::JsonRestFieldType { .. }
@@ -1505,7 +1389,6 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::TagWrongPosition { .. } => DiagnosticId::InvalidAttributeContext,
         TirTypeError::DuplicateTag { .. } => DiagnosticId::DuplicateAttribute,
         TirTypeError::TagArgNotConstant => DiagnosticId::InvalidAttributeArg,
-        // Global variables.
         TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
         TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,
         TirTypeError::GlobalInitializationCycle { .. } => DiagnosticId::GlobalInitializationCycle,
@@ -1552,11 +1435,7 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::InterfaceRequiresNonInterface { .. } => {
             DiagnosticId::InterfaceRequiresNonInterface
         }
-        // The `requires` graph is the trait-model successor to `extends`; it shares E0118.
         TirTypeError::InterfaceRequiresCycle { .. } => DiagnosticId::InterfaceExtendsCycle,
-        // Associated-binding hygiene and cyclic/throwless impl-header
-        // well-formedness have no dedicated codes yet; surface as generic type
-        // errors.
         TirTypeError::UnknownAssociatedTypeBinding { .. }
         | TirTypeError::DuplicateAssociatedTypeBinding { .. }
         | TirTypeError::MissingImplAssociatedTypeBinding { .. }
@@ -1570,8 +1449,6 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::FunctionTypeMissingThrows => DiagnosticId::FunctionTypeMissingThrows,
     }
 }
-
-// ── File-contextual type rendering ───────────────────────────────────────────
 
 /// Render `ty` as seen from `file`: a declaration of the file's namespace
 /// bare, the rest of its package `root.`-qualified, cross-package names by
@@ -1587,8 +1464,6 @@ pub fn display_ty_for_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile, ty
 
 #[cfg(test)]
 impl<'db> ProjectDiagnostics<'db> {
-    /// A collection with exactly `diagnostics`, for this crate's tests of
-    /// what the check does with them.
     pub(crate) fn from_parts_for_test(
         db: &'db ProjectDatabase,
         diagnostics: Vec<Diagnostic>,
@@ -1608,7 +1483,6 @@ mod tests {
     use super::*;
     use crate::testing::setup_test_db;
 
-    /// A single-file workspace plus that file.
     fn single_file(source: &str) -> (ProjectDatabase, SourceFile) {
         let db = setup_test_db(source);
         let file = db.workspace_files()[0];
@@ -1860,7 +1734,6 @@ mod tests {
     }
 
     fn dummy_file_id() -> FileId {
-        // Use index 0 — sufficient for span construction in unit tests.
         FileId::new(0)
     }
 
@@ -1914,10 +1787,6 @@ mod tests {
 
     #[test]
     fn check_file_reports_concrete_callback_throws_violation() {
-        // The callback's effective throws (`string`) now binds the callee's
-        // effect param, so a COVERED callback throw (`demo() throws string`)
-        // no longer reports at all (the old "current limitation" is lifted),
-        // and a genuine violation reports the precise concrete type.
         let (db, file) = single_file(
             r#"function forward(cb: (x: int) -> int) -> int {
   return cb(1)
@@ -1940,12 +1809,9 @@ function demo() -> int throws never {
                     && diag.message.contains("`string`")
             })
             .expect("concrete callback throws violation");
-        // The concrete-type violation carries no callback-provenance related
-        // info (that path only fires when the thrown type cannot be named).
         assert!(diag.related_info.is_empty());
     }
 
-    /// The E0096 messages `source` produces, in source order.
     fn throws_violations(source: &str) -> Vec<String> {
         let (db, file) = single_file(source);
         check_file(&db, file)
@@ -1957,8 +1823,6 @@ function demo() -> int throws never {
 
     #[test]
     fn uncovered_unknown_from_a_stored_function_type_suggests_unknown_error() {
-        // The help leads with declaring a specific error type at the source,
-        // then the `UnknownError` fallback, then what removing the clause does.
         let messages = throws_violations(
             r#"class Boom {
     message: string,
@@ -1991,8 +1855,6 @@ function run_tool(tool: Tool) -> int throws Boom {
 
     #[test]
     fn uncovered_unknown_under_throws_never_suggests_wrapping_everything() {
-        // `throws never` names no known error, so the conversion is
-        // `from<never>` and the open spelling `throws never | _` is not offered.
         let messages = throws_violations(
             r#"class Tool {
     run: () -> int throws unknown,
@@ -2021,9 +1883,6 @@ function run_tool(tool: Tool) -> int throws never {
 
     #[test]
     fn uncovered_unknown_from_a_callee_parameter_names_that_parameter() {
-        // `apply` writes `throws unknown` on its callback, so the caller's
-        // `Boom` is erased even though it catches `Boom`. The first help line
-        // points at the parameter; the general one follows.
         let messages = throws_violations(
             r#"class Boom {
     message: string,
@@ -2094,8 +1953,6 @@ function call_it(f: () -> int throws unknown) -> int throws Boom {
 
     #[test]
     fn uncovered_unknown_from_a_method_parameter_names_that_parameter() {
-        // The callee is reached through a value (`runner.apply`), the shape
-        // a registry method has.
         let messages = throws_violations(
             r#"class Boom {
     message: string,
@@ -2133,9 +1990,6 @@ function caller(runner: Runner) -> int throws never {
 
     #[test]
     fn clause_that_already_lists_unknown_error_is_not_told_to_add_it_again() {
-        // The state right after following the help at one call: the clause
-        // names `UnknownError`, and another call still lets `unknown` out.
-        // The conversion targets the other declared types only.
         let messages = throws_violations(
             r#"class Boom {
     message: string,
@@ -2167,9 +2021,6 @@ function run_tool(tool: Tool) -> int throws Boom | baml.errors.UnknownError {
 
     #[test]
     fn unknown_from_elsewhere_in_a_callee_does_not_blame_an_inferred_parameter() {
-        // `apply` leaves the callback's clause off, so it is inferred per
-        // call. The `unknown` comes from the stored `tool.run`, and no
-        // parameter is named.
         let messages = throws_violations(
             r#"class Tool {
     run: () -> int throws unknown,
@@ -2194,8 +2045,6 @@ function caller(tool: Tool) -> int throws never {
 
     #[test]
     fn unused_unknown_parameter_of_a_callee_is_not_blamed() {
-        // `f` writes `throws unknown` but `apply` never calls it; the
-        // `unknown` comes from the stored `tool.run`.
         let messages = throws_violations(
             r#"class Tool {
     run: () -> int throws unknown,
@@ -2220,9 +2069,6 @@ function caller(tool: Tool) -> int throws never {
 
     #[test]
     fn unknown_parameter_of_a_callee_is_not_blamed_when_unknown_also_enters_elsewhere() {
-        // `apply` calls `f`, which writes `throws unknown`, and also the
-        // stored `tool.run`. Removing `f`'s clause would not close the
-        // effect, so `f` is not named.
         let messages = throws_violations(
             r#"class Tool {
     run: () -> int throws unknown,
@@ -2247,8 +2093,6 @@ function caller(tool: Tool) -> int throws never {
 
     #[test]
     fn unknown_parameter_is_not_blamed_when_a_catch_merges_it_with_another_source() {
-        // The `catch` base calls `f` and the stored `tool.run`; what its arm
-        // leaves is re-recorded as one fact, so neither source is named.
         let messages = throws_violations(
             r#"class Boom {
     message: string,
@@ -2304,9 +2148,6 @@ function caller(e: AnyError) -> int throws never {
 
     #[test]
     fn own_parameter_is_not_blamed_when_a_catch_merges_an_unknown_argument() {
-        // The `catch` base is the call `f(...)`, and its argument also throws
-        // `unknown`. What the arm leaves is re-recorded at that call, so `f`
-        // is not the only source and is not named.
         let messages = throws_violations(
             r#"class Boom {
     message: string,
@@ -2385,8 +2226,6 @@ function demo() -> int throws Boom {
 
     #[test]
     fn check_file_reports_interface_method_missing_throws() {
-        // Interface signatures are dispatch contracts: `throws` is never
-        // inferred, for required and default methods alike (E0170).
         let (db, file) = single_file(
             r#"interface Store {
     function get(self, key: string) -> string
@@ -2411,16 +2250,6 @@ function demo() -> int throws Boom {
 
     #[test]
     fn an_unresolved_throws_clause_is_reported_once_at_its_own_span() {
-        // A `throws` clause is a SIGNATURE annotation: its type reference
-        // lives in the signature's `TypeRefStore`, while a body's lowering
-        // sink hands back ids read against the BODY's store. Lowering the
-        // clause with that sink live anchored the failure at whatever the
-        // body had written at the same index — an unrelated annotation, or
-        // nothing at all, which panicked the whole file's check.
-        //
-        // Three bodies, chosen for the three outcomes the old code had:
-        // no body annotations (index out of bounds), one (out of bounds by
-        // one), two (in bounds and pointing at the wrong one).
         for body in [
             "0",
             r#"let a: string = "x"; 0"#,
@@ -2447,10 +2276,6 @@ function demo() -> int throws Boom {
 
     #[test]
     fn an_unresolved_type_in_a_parameter_default_anchors_at_its_own_span() {
-        // A parameter default is its own body owner whose annotations live
-        // in the DEFAULTS arena — the other place besides a `throws` clause
-        // where a diagnostic's anchor and the enclosing function's body
-        // arena could disagree (upstream B-1607's second case).
         let source = r#"function parameter_default(
   value: int = { let typed: MissingDefault = 1; 1 }
 ) -> int {
@@ -2469,12 +2294,6 @@ function demo() -> int throws Boom {
 
     #[test]
     fn an_unresolved_type_in_a_required_interface_method_is_reported() {
-        // A required (bodyless) interface method's signature is still a
-        // signature: an unresolved reference in it is E0002 like anywhere
-        // else. The signature pass used to skip these items outright, so
-        // nothing reported them and the `Error` sentinel travelled all the
-        // way to emit, which converts interface declarations under an
-        // `unreachable!` — a three-line file aborted `baml check`.
         let source =
             "interface Store {\n    function get(self, key: string) -> Missing throws never\n}\n";
         let (db, file) = single_file(source);
@@ -2489,13 +2308,6 @@ function demo() -> int throws Boom {
 
     #[test]
     fn required_interface_signatures_resolve_self_and_method_generics() {
-        // Why the pass skipped required methods: the exclusion assumed a
-        // re-lowering would false-fire E0002 on every `Self.*`. It does not.
-        // `function_generic_frame` binds `Self`, the interface's generics,
-        // and the method's own; an associated type is not a frame slot at
-        // all — `Self.X` is a projection over the `Self` slot, reduced by
-        // the resolver at use. Either way these must check clean, and that
-        // is what makes reporting the genuinely-unresolved case above safe.
         let (db, file) = single_file(
             r#"interface Iter {
     type Item
@@ -2520,12 +2332,6 @@ interface Pair<A, B> {
 
     #[test]
     fn unknown_is_not_operator_permissive_but_error_cascades_stay_quiet() {
-        // `unknown` is the user-visible top type, and it implements no
-        // operator and is not callable — so using it as one is a real
-        // diagnostic, not silence.
-        //
-        // Inference used to screen the top type as if it were the error
-        // sentinel, so every use of `unknown` type-checked vacuously.
         let (db, file) = single_file(
             "function op(a: unknown) -> int throws never { return a + 1 }\nfunction call(g: unknown) -> int throws never { return g(1) }\n",
         );
@@ -2533,9 +2339,6 @@ interface Pair<A, B> {
         assert!(ids.contains(&DiagnosticId::InvalidOperator), "{ids:?}");
         assert!(ids.contains(&DiagnosticId::NotCallable), "{ids:?}");
 
-        // Ordering is a third operator road with its own screen, so it needs
-        // its own case: against another type it is a different-types report,
-        // and against itself it fails the `baml.ops.Compare` requirement.
         for source in [
             "function ord(a: unknown) -> bool throws never { return a < 1 }\n",
             "function ord(a: unknown, b: unknown) -> bool throws never { return a < b }\n",
@@ -2548,10 +2351,6 @@ interface Pair<A, B> {
             );
         }
 
-        // The other half of the rule: a GENUINE cascade still stays quiet.
-        // The operand here is the error sentinel (its annotation did not
-        // resolve), so the unresolved type is reported once and no operator
-        // complaint piles on top of it.
         let (db, file) = single_file(
             "function f() -> int throws never {\n  let a: NoSuchType = 1\n  return a + 1\n}\n",
         );
@@ -2565,13 +2364,6 @@ interface Pair<A, B> {
 
     #[test]
     fn every_interface_bound_position_reports_an_unresolved_head() {
-        // The three constraint positions an interface declares. Each used to
-        // leave the unresolved head as a silent `Ty::Error`: the generic
-        // parameter had no diagnostic walk at all, the associated-type bound
-        // lowered through a sink-less context, and the default's diagnostics
-        // were computed and dropped by every caller. Each is fail-open (a
-        // typo'd bound constrains nothing) and each reaches emit, where a
-        // non-runtime type is `unreachable!`.
         let cases = [
             (
                 "generic parameter",
@@ -2603,9 +2395,6 @@ interface Pair<A, B> {
 
     #[test]
     fn an_interface_generic_bound_obeys_the_rules_a_class_bound_does() {
-        // Bound shape is judged by one helper for every position, so these
-        // must match what the byte-identical `class` form reports — they
-        // previously produced nothing at all on an interface.
         let (db, file) = single_file(
             "class Plain { f: int }\ninterface I<T extends Plain> { function g(self) -> T throws never }\n",
         );
@@ -2618,10 +2407,6 @@ interface Pair<A, B> {
 
     #[test]
     fn self_referential_associated_bound_checks_clean() {
-        // `type Assoc extends Iface` on `Iface` itself is valid (a bound is
-        // a constraint head — it never demands the target's associated
-        // types be pinned). Regression: this used to reach emit as an
-        // unreported Error sentinel and panic the interface registry.
         let (db, file) = single_file(
             r#"interface Iface {
     type Assoc extends Iface
@@ -2704,10 +2489,6 @@ interface Pair<A, B> {
 
     #[test]
     fn parse_error_in_body_taints_scope_and_descendants() {
-        // A missing right-hand operand is a syntax error in the function body.
-        // The function-body scope containing the parse error — and its
-        // descendant lambda scope — must be tainted so cascading type errors
-        // are suppressed.
         let (db, file) = single_file(
             "function Broken() -> int {\n  let broken = 1 + ;\n  let f = (x: int) -> { x + 1 };\n  f(2)\n}\n",
         );
@@ -2725,8 +2506,6 @@ interface Pair<A, B> {
             "the broken function body should be tainted"
         );
 
-        // The lambda scope is a *descendant* of the function-body scope that
-        // holds the parse error, so descendant tainting must reach it.
         let lambda_idx = index
             .scopes
             .iter()
@@ -2737,8 +2516,6 @@ interface Pair<A, B> {
             "descendant lambda scope (index {lambda_idx}) must be tainted, got {tainted:?}"
         );
 
-        // Invariant the suppression relies on: every descendant of a tainted
-        // scope is itself tainted.
         for &i in &tainted {
             let scope = &index.scopes[i];
             for d in scope.descendants.start.index()..scope.descendants.end.index() {
@@ -2752,9 +2529,6 @@ interface Pair<A, B> {
 
     #[test]
     fn structural_parse_error_does_not_taint_scopes() {
-        // A parse error at a structural position (an invalid class name)
-        // resolves to a structural scope, which must never be tainted — so a
-        // type error in an unrelated executable body stays visible.
         let (db, file) = single_file(
             "class 123Bad {\n  field: string\n}\n\nfunction Good() -> int {\n  42\n}\n",
         );
@@ -2773,19 +2547,12 @@ interface Pair<A, B> {
         );
     }
 
-    /// `sort_diagnostics` must impose a total order: diagnostics tied on the
-    /// primary key (file, start, message) but differing elsewhere must sort
-    /// into the same sequence regardless of input order, or parallel check
-    /// (which produces them in nondeterministic completion order) would render
-    /// nondeterministically.
     #[test]
     fn sort_diagnostics_is_a_total_order_over_ties() {
         let at = |start: u32, end: u32| Span {
             file_id: FileId::new(0),
             range: TextRange::new(start.into(), end.into()),
         };
-        // All four share (file 0, start 10, message "dup") — the entire primary
-        // key — but differ in span end, id, severity, and phase.
         let make = |id, sev, end, phase| {
             let mut d = Diagnostic::new(id, sev, "dup");
             d = d.with_primary_span(at(10, end)).with_phase(phase);
@@ -2818,7 +2585,6 @@ interface Pair<A, B> {
             ),
         ];
 
-        // Sorting any permutation must yield the identical sequence.
         let mut canonical = originals.clone();
         sort_diagnostics(&mut canonical);
         for rotate in 0..originals.len() {
@@ -2832,7 +2598,6 @@ interface Pair<A, B> {
                 "sort is not a total order: permutation (rotate {rotate}, reversed) diverged",
             );
         }
-        // And the span-end tie-breaker actually ran (the end=15 one sorts first).
         assert_eq!(canonical[0].primary_span().unwrap().range.end(), 15.into());
     }
 
@@ -2845,9 +2610,6 @@ interface Pair<A, B> {
 
     #[test]
     fn narrowed_all_dirty_equals_honest() {
-        // The oracle floor: with `should_check` all-true and no precomputed
-        // clean-file set, the narrowed collector must reproduce the honest
-        // collector's merged set exactly (same diagnostics, same order).
         let mut db = ProjectDatabase::new();
         db.ensure_stdlib_sources();
         let root = db
@@ -2877,11 +2639,6 @@ interface Pair<A, B> {
             honest, *narrowed.merged,
             "narrowed all-true must equal honest"
         );
-        // `fresh` is exactly `merged` minus the always-recomputed package-level
-        // set (with `precomputed` empty here): removing the package-level
-        // diagnostics from the merged set must leave precisely the fresh set.
-        // This pins that the narrowed collector neither double-counts a
-        // check_file diagnostic into `fresh` nor leaks a package-level one there.
         let source_files = baml_compiler2_hir::compiler2_all_files(&db);
         let package_level = package_level_diagnostics(&db, &source_files);
         assert_eq!(

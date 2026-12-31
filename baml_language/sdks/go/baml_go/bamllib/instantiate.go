@@ -1,10 +1,5 @@
 package bamllib
 
-// Instantiating generic functions (baml_lib_instantiate): a generic call's
-// derived function, made once per library and type arguments (see
-// InstanceOf), and the library's type JSON of a type a call states with
-// WithTypeArg.
-
 import (
 	"encoding/json"
 	"errors"
@@ -20,7 +15,6 @@ import (
 // rcNotInstantiable is BAML_LIB_NOT_INSTANTIABLE.
 const rcNotInstantiable = 9
 
-// derived is one instantiation: the derived function's id and description.
 type derived struct {
 	id      uint64
 	desc    *FuncDesc
@@ -35,9 +29,6 @@ type instances struct {
 	m  map[string]*derived
 }
 
-// instantiate returns the derived function of generic function fn for the
-// type arguments typeArgs (describe's JSON). A refusal is an error carrying
-// the library's message.
 func (p *Program) instantiate(fn uint32, typeArgs []byte) (*derived, error) {
 	l := p.lib
 	key := strconv.FormatUint(uint64(fn), 10) + "\x00" + string(typeArgs)
@@ -88,16 +79,12 @@ func (p *Program) instantiate(fn uint32, typeArgs []byte) (*derived, error) {
 	return d, nil
 }
 
-// NotInstantiableError is the library's refusal of a generic function's
-// type arguments.
 type NotInstantiableError struct{ Message string }
 
 func (e *NotInstantiableError) Error() string {
 	return "BAML library cannot instantiate the generic function: " + e.Message
 }
 
-// invalidArgument is a baml.errors.InvalidArgument error, as the default
-// back end returns for a call it cannot make.
 func (p *Program) invalidArgument(message string) error {
 	if p.m.NewError == nil {
 		return errors.New(message)
@@ -105,8 +92,6 @@ func (p *Program) invalidArgument(message string) error {
 	return p.m.NewError("error", "baml.errors.InvalidArgument", message, map[string]any{"message": message}, nil, nil)
 }
 
-// describeName is a type name as `describe` lists it: the program's own
-// types without the `user.` package.
 func describeName(name string) string {
 	return strings.TrimPrefix(name, "user.")
 }
@@ -626,7 +611,6 @@ func buildFlatKeyNode(n *TypeNode) *flatKeyNode {
 	return node
 }
 
-// flatKey identifies a member for the repeats flatten drops.
 func flatKey(n *TypeNode) string {
 	raw, _ := json.Marshal(buildFlatKeyNode(n))
 	return string(raw)

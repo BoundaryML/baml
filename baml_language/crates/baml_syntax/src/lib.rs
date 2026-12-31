@@ -34,11 +34,8 @@
 //! no `Missing` or `Bogus` is a [`complete::CompleteTree`]. This crate has no
 //! dependency on a parser or on Salsa.
 
-// Lets the derive macros emit `::baml_syntax::…` paths that resolve both from
-// other crates and from inside this one.
 extern crate self as baml_syntax;
 
-// First: the `Token!` macro it defines is used by the modules below.
 #[macro_use]
 pub mod token;
 
@@ -53,6 +50,4 @@ pub mod tree;
 #[cfg(test)]
 mod tests;
 
-// The macros only apply to this crate's own definitions (the node traits are
-// sealed), so they are not re-exported.
 pub(crate) use baml_syntax_macros::{AnyNode, Node, TokenTable, Walk, define_tree};

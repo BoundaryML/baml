@@ -1,8 +1,3 @@
-//! The body-lowering context and the desugarings that build arena nodes
-//! programmatically: `LoweringContext` (arenas plus the parallel
-//! `AstSourceMap`), the test registrar context, and the tagged-template elaboration. The tree readers live in
-//! `lower_tree`.
-
 use baml_base::Name;
 use baml_type::NullSpelling;
 use la_arena::Arena;
@@ -18,22 +13,14 @@ use crate::{
     },
 };
 
-/// A reference to an environment variable found in source code (`env.VAR_NAME`).
 // `PartialEq`/`Eq` let this participate in `FileAst`'s value equality, which
 // gives the `file_ast` Salsa query early-cutoff (see `baml_compiler2_hir`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvVarRef {
-    /// The variable name (e.g., `"OPENAI_API_KEY"`).
     pub name: String,
-    /// The text range of the entire `env.VAR_NAME` expression in the source.
     pub range: TextRange,
 }
 
-/// The type a `const NAME: …` sub-pattern denotes when it is a pure type
-/// ascription: a type pattern, or an alternation of them (`const V: int |
-/// string` parses its annotation as an or-pattern of types, which is the union
-/// type).
-/// Any structural sub-pattern is not an annotation.
 pub(crate) fn ascription_type_expr(
     patterns: &la_arena::Arena<Pattern>,
     sub: PatId,
@@ -61,8 +48,6 @@ pub(crate) fn ascription_type_expr(
     }
 }
 
-/// Every prefix the `"provider/model"` shorthand knows, as a string array
-/// literal, for `ai.clients.resolve`'s error messages.
 fn synthesize_shorthand_prefixes(ctx: &mut LoweringContext, span: TextRange) -> ExprId {
     let elements = crate::lower_cst::SHORTHAND_PROVIDERS
         .iter()
@@ -178,16 +163,13 @@ pub(crate) struct LoweringContext {
     pub(crate) match_arms: Arena<MatchArm>,
     pub(crate) catch_arms: Arena<CatchArm>,
     pub(crate) type_annotations: Arena<TypeExpr>,
-    /// Parallel span storage
     pub(crate) source_map: AstSourceMap,
     /// When set, `TEST_EXPR_DEF` and `TESTSET_DEF` nodes encountered during block
     /// lowering are converted to `<var>.register_test(...)` / `<var>.register_test_set(...)`
     /// calls using this variable name. This supports dynamic test generation inside
     /// `for`/`if` blocks inside a testset body.
     pub(crate) testset_collector_var: Option<Name>,
-    /// Diagnostics accumulated during lowering.
     pub(crate) diags: Vec<LoweringDiagnostic>,
-    /// Environment variable references (`env.X`) found during lowering.
     pub(crate) env_var_refs: Vec<EnvVarRef>,
     /// Expressions that contain unwrapped `?.` operators and need an `OptionalChain` wrapper.
     /// Propagated up through chain-continuing nodes (`FieldAccess`, Index, Call, Optional*).
@@ -203,7 +185,6 @@ pub(crate) struct LoweringContext {
     /// skips this one token; a nested introducer, such as an alias chain's,
     /// still gets it.
     pub(crate) file_scope_introducer: Option<TextRange>,
-    /// See [`ExprBody::tag_values`].
     pub(crate) tag_values: Vec<ExprId>,
 }
 
@@ -339,21 +320,6 @@ impl LoweringContext {
         }
     }
 
-    // ============ Pattern lowering ============
-    //
-    // Structural walk of the new PATTERN CST. Lowers PATTERN/CHAIN/UNION/etc
-    // nodes into the flat `Pattern` enum.
-    //
-    // Invariants enforced here:
-    //   - 1-element CHAIN_PATTERN / UNION_PATTERN do not allocate a wrapper;
-    //     they collapse to the single inner pattern. (The parser already
-    //     refuses to produce them, but the lowering is defensive.)
-    //   - `_` (in any position) lowers to `Pattern::Wildcard`, never
-    //     `Bind { name: "_" }`.
-    //   - PAREN_PATTERN evaporates — it was a parser disambiguator only.
-    //   - Field shorthand `{ f }` materialises a `Bind { name: f }` pattern
-    //     for `FieldPat.pat`, so consumers never see a missing-pattern shape.
-
     /// `ai.clients.resolve(selector)` is compiler-assisted: only the compiler
     /// knows every provider (every provider package depends on `ai`, so `ai`
     /// cannot name them), and the calling package reaches them all through
@@ -361,11 +327,6 @@ impl LoweringContext {
     /// table — a constructor lambda and the list of prefixes it knows, both
     /// synthesized from `SHORTHAND_PROVIDERS`. A call that already passes them
     /// is left alone.
-    // BUG: a WRITTEN call is recognized by its spelling before resolution:
-    // `let ai = …; ai.clients.resolve(x)` — a local `ai` whose `clients`
-    // field has a `resolve` method — is completed with the provider table
-    // too, which breaks that call. The recognition belongs after HIR has read
-    // the path's head (`PathHead::Package` of the `ai` package).
     pub(crate) fn complete_client_resolve_call(
         &mut self,
         callee: ExprId,
@@ -417,17 +378,6 @@ impl LoweringContext {
         }
     }
 
-    // BUG: `env.X` is recognized by the parser, so a binding named `env` is
-    // legal but unusable (`env.name` on a parameter `env: Config` reads the
-    // environment); the same holds for a binding named `prompt` before a
-    // tagged template. Neither is refused, and nothing says so.
-    /// Build the desugared realization of an untagged backtick template: a
-    /// left-folded `+` concatenation of the segments, with each `${expr}`
-    /// wrapped in an implicit `.to_string()` (BEP §11), `${for}` lowered to an
-    /// accumulator block, and `${if}` to a host if-chain. Operates on the
-    /// already-lowered [`TemplateSegment`]s (reusing their `ExprId`s /
-    /// `PatId`s), so the interpolation expressions are shared with the node's
-    /// `segments` rather than re-lowered.
     pub(crate) fn elaborate_default_segments(
         &mut self,
         segments: &[TemplateSegment],
@@ -436,13 +386,6 @@ impl LoweringContext {
         if segments.is_empty() {
             return self.alloc_expr(Expr::Literal(Literal::String(String::new())), span);
         }
-        // Lower each segment to either a *value* part (concatenated with `+`)
-        // or, for a side-effect-only `${ let … }` interpolation, the raw
-        // statements it declares. Hoisting those statements into one enclosing
-        // concat scope (below) — rather than re-wrapping each in its own block —
-        // is what lets a `let` in one segment be seen by a later `${…}` (BEP-049
-        // §4 cross-site `let`), mirroring the single-scope discipline the
-        // `${for}` accumulator already uses.
         let mut parts: Vec<InterpPart> = Vec::with_capacity(segments.len());
         let mut any_stmts = false;
         for seg in segments {
@@ -454,9 +397,6 @@ impl LoweringContext {
                 TemplateSegment::Interp(e) => {
                     InterpPart::Value(self.elaborate_default_interp(*e, span))
                 }
-                // Spliced into the one enclosing concat scope rather than
-                // wrapped in a block of their own, which is what lets a `let`
-                // here be seen by a later `${…}` (BEP-049 §4 cross-site `let`).
                 TemplateSegment::Effect { stmts, .. } => InterpPart::Stmts(stmts.clone()),
                 TemplateSegment::For {
                     binding,
@@ -578,8 +518,6 @@ impl LoweringContext {
         )
     }
 
-    /// Elaborate a `${expr}` for the untagged path: wrap the inner block with
-    /// `.to_string()` (BEP §11).
     fn elaborate_default_interp(&mut self, inner: ExprId, span: TextRange) -> ExprId {
         // Render the value via `baml.String.from(...)` — BAML's universal
         // renderer (BEP-049 §11), the primitive's companion named by identity
@@ -602,10 +540,6 @@ impl LoweringContext {
         )
     }
 
-    /// The statements and tail of a `${…}` block that produces no value: it
-    /// has no tail, or its tail is a syntactically-unit expression. The
-    /// syntax decides which way an interpolation is read (BEP-049 §4); the
-    /// checker then holds a unit one to the unit type.
     fn unit_interp(&self, inner: ExprId) -> Option<(&[StmtId], Option<ExprId>)> {
         match &self.exprs[inner] {
             Expr::Block { stmts, tail_expr } if tail_expr.is_none_or(|t| self.is_unit_tail(t)) => {
@@ -629,7 +563,6 @@ impl LoweringContext {
         let (stmts, tail) = self.unit_interp(inner)?;
         let mut stmts = stmts.to_vec();
         if let Some(t) = tail {
-            // The check is the compiler's, not something the user wrote.
             let prev_synth = std::mem::replace(&mut self.synthesizing, true);
             stmts.push(self.unit_let(t, span));
             self.synthesizing = prev_synth;
@@ -637,8 +570,6 @@ impl LoweringContext {
         Some(stmts)
     }
 
-    /// `let _: null = <value>;`, binding a name no user identifier can
-    /// spell: `value` is checked against the unit type and dropped.
     fn unit_let(&mut self, value: ExprId, span: TextRange) -> StmtId {
         let null = self.alloc_pattern(
             Pattern::Type(TypeExprKind::Null(NullSpelling::Null).at(span)),
@@ -838,11 +769,6 @@ impl LoweringContext {
         )
     }
 
-    /// Elaborate a C-style `${for (let i = 0; cond; step)}…${endfor}` to an
-    /// accumulator block, mirroring [`Self::elaborate_default_for`] but with the
-    /// host C-style loop shape: `{ let acc = ""; let i = 0; while cond { acc =
-    /// acc + <body>; } after { step }; acc }`. The `init` `let` declares the
-    /// loop variable in scope for `cond`/body/`step` (same as `lower_c_style_for`).
     fn elaborate_default_cstyle_for(
         &mut self,
         init: StmtId,
@@ -922,8 +848,6 @@ impl LoweringContext {
         )
     }
 
-    /// Elaborate a `${if (c)}…${else if}…${else}…${endif}` chain to a host
-    /// if-expression whose branch bodies are the concat of their segments.
     fn elaborate_default_if(
         &mut self,
         branches: &[TemplateIfBranch],
@@ -949,20 +873,6 @@ impl LoweringContext {
         current_else
     }
 
-    /// Build the desugared body of a tagged template — the closure the tag is
-    /// invoked with. Produces a block that flattens the segments into
-    /// `baml.TaggedString { parts, values }` (BEP §10): text runs accumulate
-    /// into a `cur` string flushed into `parts` at each interpolation, each
-    /// `${expr}` is pushed *raw* (uncoerced — §11) into `values`, and
-    /// `${for}`/`${if}` drive runtime growth via real loops/branches.
-    ///
-    /// Built from the already-lowered [`TemplateSegment`]s (reusing their
-    /// `ExprId`s/`PatId`s for interps, for-bindings, collections, conditions).
-    /// The `parts`/`values`/`cur` synthetic locals use leading-space names so
-    /// they can never collide with user identifiers; their references sit at an
-    /// empty range after the template so they land inside each `let`'s
-    /// visibility window (mirrors the untagged accumulator in
-    /// `elaborate_default_for`).
     pub(crate) fn elaborate_tagged_body(
         &mut self,
         segments: &[TemplateSegment],
@@ -973,11 +883,8 @@ impl LoweringContext {
         let cur = Name::new(" __tt_cur");
 
         let mut stmts: Vec<StmtId> = Vec::new();
-        // let __tt_parts: string[] = [];
         stmts.push(self.tt_let_typed_empty_list(&parts, TypeExprKind::String.at(span), span));
-        // let __tt_values: unknown[] = [];
         stmts.push(self.tt_let_typed_empty_list(&values, TypeExprKind::Unknown.at(span), span));
-        // let __tt_cur = "";
         let at = TextRange::empty(span.start());
         let cur_init = self.alloc_expr(Expr::Literal(Literal::String(String::new())), at);
         let cur_pat = self.alloc_pattern(
@@ -999,11 +906,9 @@ impl LoweringContext {
 
         self.elaborate_tagged_walk(segments, &parts, &values, &cur, &mut stmts, span);
 
-        // __tt_parts.push(__tt_cur);  — flush the trailing text run.
         let cur_ref = self.tt_path(&cur, span);
         stmts.push(self.tt_push_stmt(&parts, cur_ref, span));
 
-        // baml.TaggedString { parts: __tt_parts, values: __tt_values }
         let parts_ref = self.tt_path(&parts, span);
         let values_ref = self.tt_path(&values, span);
         let tail = self.alloc_expr(
@@ -1033,11 +938,6 @@ impl LoweringContext {
         )
     }
 
-    /// Emit the per-segment flatten statements into `stmts`. Recurses through
-    /// `${for}` bodies and `${if}` branches, threading the same accumulator
-    /// locals so the resulting `(parts, values)` honour the alternating
-    /// `parts.len() == values.len() + 1` invariant across data-dependent
-    /// lengths.
     fn elaborate_tagged_walk(
         &mut self,
         segments: &[TemplateSegment],
@@ -1051,7 +951,6 @@ impl LoweringContext {
             let place = self.segment_span(seg).unwrap_or(span);
             match seg {
                 TemplateSegment::Text(s) => {
-                    // __tt_cur = __tt_cur + "<text>";
                     let lhs = self.tt_path(cur, span);
                     let rhs = self.alloc_expr(Expr::Literal(Literal::String(s.clone())), span);
                     let concat = self.alloc_expr(
@@ -1065,7 +964,6 @@ impl LoweringContext {
                     stmts.push(self.tt_assign(cur, concat, span));
                 }
                 TemplateSegment::Interp(e) => {
-                    // __tt_parts.push(__tt_cur); __tt_cur = ""; __tt_values.push(<e>);
                     let cur_ref = self.tt_path(cur, span);
                     stmts.push(self.tt_push_stmt(parts, cur_ref, span));
                     let empty =
@@ -1074,7 +972,6 @@ impl LoweringContext {
                     stmts.push(self.tt_push_stmt(values, *e, span));
                     self.tag_values.push(*e);
                 }
-                // No value to hand the tag: the text on either side joins.
                 TemplateSegment::Effect { stmts: effect, .. } => {
                     stmts.extend(effect.iter().copied());
                 }
@@ -1083,7 +980,6 @@ impl LoweringContext {
                     collection,
                     body,
                 } => {
-                    // for (let p in c) { <walk body> }
                     let mut inner: Vec<StmtId> = Vec::new();
                     self.elaborate_tagged_walk(body, parts, values, cur, &mut inner, span);
                     let loop_body = self.alloc_expr(
@@ -1108,7 +1004,6 @@ impl LoweringContext {
                     step,
                     body,
                 } => {
-                    // { let i = 0; while cond { <walk body> } after { step } }
                     let mut inner: Vec<StmtId> = Vec::new();
                     self.elaborate_tagged_walk(body, parts, values, cur, &mut inner, span);
                     let loop_body = self.alloc_expr(
@@ -1127,8 +1022,6 @@ impl LoweringContext {
                         },
                         place,
                     );
-                    // Wrap `init` + `while` in a block so the loop variable is
-                    // scoped to the loop, not the surrounding flatten body.
                     let block = self.alloc_expr(
                         Expr::Block {
                             stmts: vec![*init, while_stmt],
@@ -1142,8 +1035,6 @@ impl LoweringContext {
                     branches,
                     else_body,
                 } => {
-                    // Build the if/else-if chain inside-out, each branch body a
-                    // block of the walked statements (unit-valued).
                     let mut current_else: Option<ExprId> = else_body.as_deref().map(|eb| {
                         let mut s: Vec<StmtId> = Vec::new();
                         self.elaborate_tagged_walk(eb, parts, values, cur, &mut s, span);
@@ -1185,7 +1076,6 @@ impl LoweringContext {
         }
     }
 
-    /// `let <name>: <elem>[] = []` with a leading-space (non-collidable) name.
     fn tt_let_typed_empty_list(&mut self, name: &Name, elem: TypeExpr, span: TextRange) -> StmtId {
         // Anchor the binding at the template start so its visibility window
         // (`visible_from == let.span.end`) begins at `span.start`, letting the
@@ -1230,14 +1120,12 @@ impl LoweringContext {
         self.alloc_expr(Expr::Path(baml_base::Path::bare(name.clone())), at)
     }
 
-    /// `<name> = <value>;`
     fn tt_assign(&mut self, name: &Name, value: ExprId, span: TextRange) -> StmtId {
         let at = TextRange::empty(span.start());
         let target = self.alloc_expr(Expr::Path(baml_base::Path::bare(name.clone())), at);
         self.alloc_stmt(Stmt::Assign { target, value }, at)
     }
 
-    /// `<name>.push(<arg>);` as a statement.
     fn tt_push_stmt(&mut self, name: &Name, arg: ExprId, span: TextRange) -> StmtId {
         let at = TextRange::empty(span.start());
         let recv = self.alloc_expr(Expr::Path(baml_base::Path::bare(name.clone())), at);
@@ -1260,7 +1148,6 @@ impl LoweringContext {
     }
 }
 
-/// Strip string delimiters from raw token text, decoding escape sequences.
 pub(crate) fn strip_string_delimiters(text: &str) -> String {
     let text = text.trim();
 
@@ -1271,8 +1158,6 @@ pub(crate) fn strip_string_delimiters(text: &str) -> String {
     }
 }
 
-/// The verbatim body of a raw `r"..."` string literal's text, or `None` if
-/// the literal is unclosed (which is already a parse error).
 pub(crate) fn strip_raw_string_delimiters(text: &str) -> Option<&str> {
     text.trim().strip_prefix("r\"")?.strip_suffix('"')
 }

@@ -1,4 +1,3 @@
-# Dependencies and framework output
 node_modules/
 .next/
 .next-build/
@@ -8,7 +7,6 @@ out/
 .turbo/
 *.tsbuildinfo
 
-# Local tooling output and disposable caches
 .cache/
 .docs-generated/
 .generated-content/
@@ -17,20 +15,16 @@ tmp/
 temp/
 *.log
 
-# Local deployment state
 .vercel/
 
-# Secrets and machine-local settings
 .env
 .env.*
 !.env.example
 *.local
 
-# Operating-system and editor state
 .DS_Store
 *.swp
 
-# Local developer-docs maintainer notes
 /content-data/README.md
 /content/README.md
 /content/code/README.md

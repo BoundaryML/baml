@@ -1,6 +1,3 @@
-// Codex CLI internals: the outcome envelope, the command line, the event
-// stream, the process run, and result normalization.
-
 /// (internal) The strict schema for a run with BAML tools:
 /// {outcome: anyOf [{final: T}, {calls: [...]}]}. `final_schema` is T's
 /// strict schema (`openai.internal.structured_output`), always an object;
@@ -53,7 +50,6 @@ function envelope_schema(final_schema: json) -> json {
     envelope
 }
 
-/// The envelope protocol, appended to the prompt when BAML tools are active.
 function tool_protocol(tb: ai.tools.Toolbox) -> string {
     ai.internal.tool_protocol(
         tb,
@@ -159,14 +155,10 @@ function toml_value(value: json) -> string {
     }
 }
 
-/// (internal) What one run's JSONL event stream said.
 class RunState {
-    /// The last agent message: with --output-schema, the structured answer.
     message: string?,
-    /// `turn.completed`'s usage, once the turn finished.
     usage: json,
     completed: bool,
-    /// `turn.failed`'s message: the turn ended without an answer.
     failure: string?,
     /// The last top-level `error` event. Codex also emits these for retries
     /// it recovers from, so only an unfinished turn reports it.
@@ -183,7 +175,6 @@ function new_run_state() -> RunState {
     }
 }
 
-/// (internal) Fold one JSONL event into `state`.
 function fold_event(state: RunState, raw: json) -> void {
     match (baml.json.path_or<string>(raw, ".type", "")) {
         "item.completed" => {
@@ -206,8 +197,6 @@ function fold_event(state: RunState, raw: json) -> void {
     };
 }
 
-/// (internal) Write the whole prompt to the CLI's stdin, then close it so the
-/// CLI sees EOF.
 function _write_prompt(p: baml.sys.Subprocess, prompt: string) -> string? {
     let stdin = p.stdin ?? baml.sys.panic("stdin is not piped");
     defer { stdin.close() }
@@ -215,9 +204,6 @@ function _write_prompt(p: baml.sys.Subprocess, prompt: string) -> string? {
     null
 }
 
-/// (internal) Consume the live JSONL stream: log every event as it arrives,
-/// fold each into the run's state. `content` lets the log show previews of
-/// model text.
 function _read_events(p: baml.sys.Subprocess, content: bool) -> RunState {
     let state = new_run_state();
     for (let line in (p.stdout ?? baml.sys.panic("stdout is not piped")).lines()) {
@@ -240,8 +226,6 @@ function _read_events(p: baml.sys.Subprocess, content: bool) -> RunState {
     state
 }
 
-/// (internal) One log line per Codex JSONL event: the harness's own
-/// transcript. Model text appears only as a preview, and only with `content`.
 function _log_event(raw: json, content: bool) -> void {
     let kind = baml.json.path_or<string>(raw, ".type", "?");
     match (kind) {
@@ -251,9 +235,7 @@ function _log_event(raw: json, content: bool) -> void {
             );
         },
         "item.completed" => log.info(`codex event: ${_item_summary(raw, content)}`),
-        "turn.completed" => {
-            // logged separately with usage
-        },
+        "turn.completed" => {},
         "error" | "turn.failed" => {
             if (content) {
                 log.warn(
@@ -267,9 +249,6 @@ function _log_event(raw: json, content: bool) -> void {
     };
 }
 
-/// (internal) A completed item in an event's log line: its type, with a
-/// preview of what it said or ran only when `content` is set. An MCP call's
-/// server and tool names are metadata and always show.
 function _item_summary(raw: json, content: bool) -> string {
     let item_type = baml.json.path_or<string>(raw, ".item.type", "?");
     let field = match (item_type) {
@@ -291,7 +270,6 @@ function _item_summary(raw: json, content: bool) -> string {
     }
 }
 
-/// (internal) The answer's JSON, parsed; a strict schema guarantees it.
 function _parse_answer(text: string) -> json {
     baml.json.parse(text) catch_all (e) {
         _ => {
@@ -303,8 +281,6 @@ function _parse_answer(text: string) -> json {
     }
 }
 
-/// (internal) The model's content for a run with BAML tools: either the tool
-/// calls it requested, or its final answer as JSON text.
 function envelope_content(answer: string, turn_index: int) -> ai.content.ModelBlock[] {
     let outcome = baml.json.path_or<json>(_parse_answer(answer), ".outcome", null);
     let content: ai.content.ModelBlock[] = [];
@@ -333,7 +309,6 @@ function envelope_content(answer: string, turn_index: int) -> ai.content.ModelBl
     content
 }
 
-/// (internal) A turn that requests tools stops for them; any other completes.
 function _stop_reason(content: ai.content.ModelBlock[]) -> ai.content.StopReason {
     for (let block in content) {
         match (block) {
@@ -346,11 +321,7 @@ function _stop_reason(content: ai.content.ModelBlock[]) -> ai.content.StopReason
     ai.content.StopReason.Complete
 }
 
-/// One model turn = one CLI run: assemble the prompt and schema, exec,
-/// normalize.
 function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
-    // the contract travels via --output-schema, so the prompt's schema slot
-    // renders empty
     let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
     let structured = openai.internal.structured_output(input.output_type, "codex");
     let has_tools = !input.toolbox.is_empty();
@@ -364,7 +335,6 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         suffix.push(tool_protocol(input.toolbox));
     }
 
-    // The CLI reads the schema and each image from a file.
     let dir = ai.internal.make_input_dir("codex");
     defer { ai.internal.remove_input_dir(dir) }
     let schema_path = baml.path.join([dir, "output-schema.json"]);
@@ -394,9 +364,6 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         },
     };
     defer { ai.internal.reap(p) }
-    // events stream LIVE: each JSONL line logs as it arrives. Stderr inherits
-    // the parent process. A deadline surfaces as the original Timeout, which
-    // callers retry on.
     let input_error: string? = null;
     let state = baml.future.with_timeout(baml.time.Duration.from_milliseconds(c.timeout_ms), () -> {
         // The prompt goes on stdin while stdout drains concurrently: either
@@ -442,7 +409,7 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
             provider: "codex",
             status_code: null,
             detail: `the Codex CLI exited with code ${exit.exit_code}`,
-            raw_body: null, // stderr inherits the parent and is not captured
+            raw_body: null,
         };
     }
     if let error: string = input_error {
@@ -499,7 +466,6 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         [ai.content.Text { text: answer }]
     };
     let stop = _stop_reason(content);
-    // One CLI run is one model call, with no HTTP exchange to record.
     let call = ai.events.ModelCall {
         resolved_model: ai.events.ModelKey {
             provider: c.provider(),

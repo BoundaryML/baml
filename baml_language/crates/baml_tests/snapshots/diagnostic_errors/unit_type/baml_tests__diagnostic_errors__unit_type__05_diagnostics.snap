@@ -845,6 +845,16 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0001
 
   × mismatched types
+     ╭─[spelling.baml:195:31]
+ 195 │ ╭─▶ function throwing() -> string {
+ 196 │ │       throws_unit
+ 197 │ ├─▶ }
+     · ╰──── expected `string`, found `() -> int throws ()`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
     ╭─[unit_expected.baml:10:3]
  10 │   produce()
     ·   ────┬────

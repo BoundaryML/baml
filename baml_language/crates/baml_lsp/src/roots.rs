@@ -11,7 +11,6 @@ use std::{
 
 use baml_base::{Name, SourceRoot, SourceRootKind};
 
-/// The virtual prefix every embedded stdlib file path starts with.
 pub const BUILTIN_PREFIX: &str = "<builtin>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,13 +25,10 @@ pub struct RootEntry {
     pub kind: SourceRootKind,
 }
 
-/// Roots in table order plus a longest-prefix index over their paths.
 #[derive(Debug, Default)]
 pub struct RootsView {
     entries: Vec<RootEntry>,
-    /// Sorted by path for the longest-prefix walk.
     by_path: Vec<(PathBuf, usize)>,
-    /// Where the stdlib stubs live on disk, if the host materialized them.
     stdlib_dir: Option<PathBuf>,
 }
 
@@ -63,10 +59,6 @@ impl RootsView {
         self.iter_kind(SourceRootKind::Workspace)
     }
 
-    /// The root whose path is the longest prefix of `path`, if any.
-    ///
-    /// `path` must already be in database form (canonical for real files,
-    /// virtual `<builtin>/…` for stdlib) — see [`crate::paths`].
     pub fn root_for_path(&self, path: &Path) -> Option<&RootEntry> {
         // Every prefix of `path` sorts at or before `path`, and among the
         // prefixes of one path the longer sorts later — so walking backwards
@@ -81,16 +73,12 @@ impl RootsView {
             .map(|(_, index)| &self.entries[*index])
     }
 
-    /// Whether `path` is a root's own directory.
     pub fn is_root_directory(&self, path: &Path) -> bool {
         self.by_path
             .binary_search_by(|(root_path, _)| root_path.as_path().cmp(path))
             .is_ok()
     }
 
-    /// Map a client path back to database form: a path under the
-    /// materialized stdlib directory becomes its virtual `<builtin>/…`
-    /// spelling. Everything else is returned unchanged.
     pub fn to_db_path(&self, presentation_path: &Path) -> PathBuf {
         match self
             .stdlib_dir

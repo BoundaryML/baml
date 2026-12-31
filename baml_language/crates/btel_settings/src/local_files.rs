@@ -1,4 +1,3 @@
-//! Local delivery settings. File output is enabled explicitly per engine.
 use std::num::NonZeroUsize;
 
 /// Standard recording directory relative to the CLI-resolved BAML project root.
@@ -28,7 +27,6 @@ impl Default for LocalDeliveryConfig {
 /// User-level recordings instead resolve `btel/cas` beneath the BAML home.
 /// Local delivery appends the blob format version before the digest shards.
 pub const CAS_DIRECTORY: &str = ".baml/btel/cas";
-/// Writer buffering for scalar-heavy snapshot blobs; does not constrain capture size.
 pub const CAS_WRITE_BUFFER_BYTES: usize = 64 * 1024;
 /// Blob IDs one local CAS writer remembers as in place, so a blob that repeats
 /// across captures (a shared payload, the unchanged elements of a list) costs

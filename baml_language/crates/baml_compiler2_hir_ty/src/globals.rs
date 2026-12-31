@@ -352,7 +352,6 @@ fn node_count(ty: &Ty) -> usize {
     count
 }
 
-/// What a global's initializer refers to.
 #[salsa::tracked(returns(ref))]
 fn let_init_refs<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -383,15 +382,10 @@ fn function_init_refs<'db>(
     }
 }
 
-/// One global another global's initializer needs, and how it is reached.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 struct GlobalDep<'db> {
     global: LetLoc<'db>,
-    /// The expression in the DEPENDENT initializer the path starts at: the
-    /// global's own read, or the call/reference of the first function.
     anchor: ExprId,
-    /// The functions the path passes through, in call order (empty when the
-    /// initializer reads the global directly).
     via: Vec<FunctionLoc<'db>>,
 }
 
@@ -439,15 +433,10 @@ fn global_init_deps<'db>(
     deps
 }
 
-/// One initialization cycle, reported at its first global in source order.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct GlobalCycle<'db> {
-    /// The global the cycle is reported at.
     pub global: LetLoc<'db>,
-    /// Where in that global's initializer the cycle starts.
     pub anchor: ExprId,
-    /// The cycle as names, starting and ending at `global`, with every
-    /// function it passes through.
     pub chain: Vec<Name>,
 }
 
@@ -461,7 +450,6 @@ pub struct GlobalInitPlan<'db> {
     pub cycles: Vec<GlobalCycle<'db>>,
 }
 
-/// The initialization plan for every global of `root` (the package `$init`).
 #[salsa::tracked(returns(ref))]
 pub fn package_global_init_plan<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -505,8 +493,6 @@ pub fn package_global_init_plan<'db>(
         members[first] = component;
     }
 
-    // Kahn's algorithm over the condensation, always taking the ready
-    // component whose first member comes first in source order.
     let mut unmet = vec![0usize; globals.len()];
     let mut needed_by = vec![Vec::new(); globals.len()];
     for (from, targets) in edges.iter().enumerate() {
@@ -558,7 +544,6 @@ pub fn strongly_connected_components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
         if index_of[start] != UNSEEN {
             continue;
         }
-        // (node, next edge to visit)
         let mut work = vec![(start, 0usize)];
         while let Some(&mut (node, ref mut edge)) = work.last_mut() {
             if index_of[node] == UNSEEN {
@@ -649,8 +634,6 @@ fn describe_cycle<'db>(
     }
 }
 
-/// A function as a reader finds it in source: `name`, or `Owner.name` for a
-/// method.
 fn function_display_name(db: &dyn baml_compiler2_hir::Db, function: FunctionLoc<'_>) -> Name {
     let name = &item_data::function_data(db, function).name;
     let owner = match item_data::method_owner(db, function) {
@@ -670,8 +653,6 @@ fn function_display_name(db: &dyn baml_compiler2_hir::Db, function: FunctionLoc<
     Name::new(format!("{owner}.{name}"))
 }
 
-/// E0181 for one global: the initialization cycle it is the reported member
-/// of, if any.
 pub fn let_init_cycle_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     binding: LetLoc<'db>,

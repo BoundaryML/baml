@@ -1,6 +1,3 @@
-// Reflection owns traversal, metadata precedence, routing, and validation.
-// Reflected enums and classes are constructed through `let type` +
-// `reflect.Enum.value_of` / `reflect.Class.instantiate`.
 class ChoiceOption {
     key: string,
     description: string?,
@@ -248,7 +245,6 @@ function collect(
     ];
 }
 
-// Validate before any credential resolution or media download.
 function validate_blocks(blocks: ai.content.Block[], instructions: bool = false) -> void {
     for (let block in blocks) {
         if let media: ai.content.Media = block {
@@ -281,8 +277,6 @@ function plan(input: ai.ModelTurnInput) -> Plan {
             evidence = evidence.concat(blocks);
         }
     }
-    // The endpoint only accepts user messages. Like TypeSafe, treat prior
-    // assistant text as ordered evidence, rather than a chat conversation.
     for (let entry in input.journal.entries()) {
         let blocks: ai.content.Block[] = match (entry) {
             let user: ai.events.UserMessage => user.content,
@@ -500,7 +494,6 @@ function assemble(ty: reflect.Type, path: string[], values: map<string, unknown>
 
 function invoke(c: root.DecisionsClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
     let p = plan(input);
-    // No streaming here: only the two transport deadlines apply.
     let sent = ai.wire.send_as_with_wire<Response>(
         ai.LlmTimeoutOptions._resolve(c.timeout)._apply(request(c, input, p, false)),
         ai.events.ModelKey {

@@ -1,14 +1,8 @@
 // @ts-nocheck: runtime code, checked by the generator's tests; this keeps a
-// project's stricter tsconfig flags from failing on it.
-// The C functions of a BAML library built with `baml build --shared`
-// (`baml_lib.h`), behind one small interface so another FFI (Bun, Deno,
-// Node's built-in `node:ffi`) or Wasm host can plug in cleanly. Today:
-// koffi, the only native dependency of a native-back-end SDK.
 
 import { createRequire } from "node:module";
 import * as path from "node:path";
 
-/** Program metadata shape shared with the Wasm runtime (`BamlProgramInfo`). */
 export interface BamlProgramInfo {
   mode: "library" | "single" | "subcommands";
   functions: Array<{
@@ -29,7 +23,6 @@ export interface NativeInitConfig {
 /** The library, as the runtime uses it. Buffers are passed by pointer for the
  * length of one call; nothing keeps a pointer into library memory after. */
 export interface NativeLib {
-  /** Returns the `baml_lib_init` code; writes the message length to `errLen`. */
   init(config: NativeInitConfig, err: Buffer, errLen: Buffer): number;
   describe(out: Buffer | null, cap: number): number;
   call(kind: number, target: number | bigint, args: Uint8Array, len: number, timeoutMs: number): number;
@@ -47,12 +40,8 @@ export interface NativeLib {
   cancel(call: number): number;
   wakeFd(): number;
   nextEvent(ev: Buffer, out: Buffer, cap: number): number;
-  /** Forgets a handle the library issued. */
   release(handle: bigint): number;
-  /** Answers a host call that came as an event. */
   hostReply(reply: bigint, status: number, bytes: Uint8Array, len: number): number;
-  /** Answers a host call `callSync` / `replySync` returned, then waits for
-   * the call as `callSync` does. */
   replySync(
     reply: bigint,
     status: number,
@@ -62,9 +51,7 @@ export interface NativeLib {
     cap: number,
     result: Buffer,
   ): number;
-  /** Completes or streams a chunk for a host-delegated sysop (`EVENT_SYSOP`). */
   sysopComplete?: (opId: number, status: number, data: Uint8Array, len: number) => number;
-  /** The library's counters (JSON), for tests and monitoring. */
   stats(): any;
   /** Derives a function from a generic one: the `baml_lib_instantiate`
    * code; the derived id goes to `derived` (u64), the description (or the
@@ -73,12 +60,8 @@ export interface NativeLib {
   instantiate?: (fn: number, typeArgs: Buffer, derived: Buffer, out: Buffer, cap: number, len: Buffer) => number;
 }
 
-/** The library file could not be opened (koffi missing, no such file, not
- * a library): nothing was loaded, so a later attempt may succeed. */
 export class OpenFailed extends Error {}
 
-/** Loads the library at `libPath` with koffi. `packageDir` is the
- * generated package's directory, where `koffi` is looked up first. */
 export function loadLibrary(libPath: string, packageDir: string): NativeLib {
   // `require` in a CommonJS build. In an ES module (no `import.meta`, which
   // a CommonJS build cannot contain), resolve from the package's directory,

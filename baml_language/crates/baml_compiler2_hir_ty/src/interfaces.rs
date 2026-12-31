@@ -154,7 +154,6 @@ pub(crate) fn normalized_arg_implements_bound(
             .and_then(|declared| declared.as_interface())
             .into_iter()
             .collect(),
-        // A concrete argument implements the bound directly through its impls.
         _ => return ctx.implements_interface(arg, bound),
     };
     carried_bounds
@@ -177,9 +176,6 @@ pub(crate) fn carried_bound_entails(
         .any(|have| carried_bound_satisfies(ctx, have, bound))
 }
 
-/// Whether a bound `have` carried by a type variable (or projection) discharges a
-/// required `bound`: same interface, equivalent generics, and `have` pins every
-/// associated type `bound` pins (it may pin more, never conflict).
 pub(crate) fn carried_bound_satisfies(
     ctx: &impl baml_type::normalize::TypeContext,
     have: &baml_type::Interface,
@@ -510,9 +506,6 @@ pub fn resolve_interface_fields<'db>(
         .collect()
 }
 
-/// Realize an interface associated type's default (from [`interface_associated_type_default`])
-/// at a concrete receiver: substitute `self_ty` for the symbolic `Self` and `interface_args`
-/// for the interface's `generic_params`.
 pub fn realize_associated_default(
     default: &Ty,
     generic_params: &[ParamTy],
@@ -602,7 +595,6 @@ pub fn interface_requires_cycle<'db>(
             .collect::<Vec<_>>()
     };
     let root_name = iface_name(root);
-    // Frontier item: (interface to expand, the name chain from `root` to it).
     let mut frontier: Vec<(baml_compiler2_hir::loc::InterfaceLoc<'db>, Vec<Name>)> =
         required_locs(root)
             .into_iter()
@@ -625,19 +617,6 @@ pub fn interface_requires_cycle<'db>(
     None
 }
 
-// ── Written-type well-formedness: generic-argument bounds ──────────────────
-//
-// rustc's wfcheck for ADT instantiations in signatures, adapted to the
-// declaration walks: every `Class`/`Interface` head inside a WRITTEN type
-// must supply arguments satisfying the head's declared bounds. Judged with
-// the *implements* relation (never subset `is_subtype`) via
-// [`normalized_arg_implements_bound`]; a bounded type variable in the
-// enclosing scope discharges through its own carried bounds.
-
-/// Every generic-argument bound violation inside the written type `ty`.
-/// `scope_bounds` is the enclosing scope's param env (a `Box<T>` argument
-/// that is itself a bounded var judges through it). Aliases expand
-/// cycle-guarded; a cyclic alias is its own diagnostic elsewhere.
 pub fn type_generic_bound_errors(
     db: &dyn baml_compiler2_hir::Db,
     scope_bounds: &rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>>,
@@ -892,31 +871,17 @@ fn declared_param_bounds(
 // concept and the item's namespace picks between a `ProjectionTy` and an
 // associated-fn `DefId`.
 
-/// Which namespace an item projection resolves its member in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberNamespace {
-    /// Associated types - `(T as I).Assoc`, written in type position.
     Type,
-    /// Fields and methods, `self`-less interface statics included -
-    /// `(T as I).item`, written in value position.
     Value,
 }
 
-/// The result of lowering a projection: the resolved plain [`Ty`] - the
-/// canonical triple when the interface is determined, otherwise `Ty::Error`
-/// - plus the diagnostics the caller surfaces.
 pub struct ProjectionLowering {
     pub ty: Ty,
     pub diagnostics: Vec<TirTypeError>,
 }
 
-/// The outcome of resolving which interface declares a projection's member.
-///
-/// Public because both namespaces consume it: the type namespace maps it to
-/// a `Ty` in [`lower_projection`], the value namespace to a resolved item.
-/// The variants carry no namespace-specific wording - each caller phrases
-/// its own diagnostics, since "no associated type `X`" and "no method `x`"
-/// are the same determination reported two ways.
 pub enum Determination {
     Determined(baml_type::Interface),
     Undeclared {
@@ -1083,8 +1048,6 @@ pub fn lower_projection(
             diagnostics.push(TirTypeError::NonInterfaceProjectionQualifier);
             Ty::Error
         }
-        // A subject that can declare no associated type at all (a primitive,
-        // a container, a function type): the member is unknown for it.
         Determination::InvalidBase => {
             diagnostics.push(TirTypeError::UnknownAssociatedType {
                 member,
@@ -1092,7 +1055,6 @@ pub fn lower_projection(
             });
             Ty::Error
         }
-        // An already-poisoned subject was reported where it was lowered.
         Determination::Poisoned => Ty::Error,
     };
     ProjectionLowering { ty, diagnostics }
@@ -1269,10 +1231,6 @@ fn realize_qualifier_through_roots(
     })
 }
 
-/// Unqualified: search every root - a root that declares `member` directly
-/// shadows its own closure (the stdlib's `Iterator requires
-/// Iterable<Item = Self.Item>` pinning idiom depends on it); declarers
-/// dedupe by realized identity across the pool.
 fn resolve_through_roots(
     facts: &crate::facts::Facts<'_>,
     roots: Vec<baml_type::Interface>,
@@ -1438,10 +1396,6 @@ pub fn interface_declares_member(
     })
 }
 
-/// The interface a WRITTEN projection-base names without determining
-/// `member` - the invalid interface-as-base spelling (Rust's E0223). The
-/// one interface-headed base that CAN resolve is an alias of a fully-pinned
-/// existential whose spelling pins `member`; that shape passes (`None`).
 pub fn interface_base_without_member_pin(
     db: &dyn baml_compiler2_hir::Db,
     base_ty: &Ty,

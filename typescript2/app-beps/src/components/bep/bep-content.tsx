@@ -69,7 +69,6 @@ function buildHeadingIdLookup(content: string): HeadingIdLookup {
   const byText = new Map<string, string>();
   for (const heading of extractHeadings(content)) {
     byLine.set(heading.line, heading.id);
-    // First occurrence wins for the text fallback
     if (!byText.has(heading.text)) {
       byText.set(heading.text, heading.id);
     }

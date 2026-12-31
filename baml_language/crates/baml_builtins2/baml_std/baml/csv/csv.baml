@@ -1,15 +1,3 @@
-// BEP-060: CSV standard library.
-//
-// Streaming `Reader` / `Writer` handles built around `baml.iter.Iterator`
-// (BEP-051), with typed decode (`rows<T>`, `decode<T>`, `read<T>`) using the
-// same column-matching rules family as `baml.json` (BEP-038) and structured,
-// positional `Error` throws.
-//
-// The streaming reader is the only parser; every one-shot is a wrapper over
-// it. File IO goes through `baml.fs` handles: the reader pumps chunks via
-// `baml.io.Read` from thin BAML method bodies, while all tokenization,
-// decoding, and encoding is native.
-
 /// Classifies an `Error` for portable handling.
 ///
 /// Match on this rather than on `Error.message`, which is prose and not
@@ -186,18 +174,12 @@ class WriterOptions {
 /// by default.
 type Value = null | bool | int | bigint | float | string;
 
-/// (internal) Marker: the reader needs more input bytes before it can make
-/// progress. Do not use directly.
 class _NeedData {}
 
-/// (internal) Marker: a record was skipped under `on_error = "skip"`.
-/// Do not use directly.
 class _Skip {
     error: Error,
 }
 
-/// (internal) Marker: resolved header names (`null` when there are none).
-/// Do not use directly.
 class _Headers {
     names: string[]?,
 }
@@ -314,10 +296,8 @@ rust "std_csv" class Record {
     rust function to_map(self) -> map<string, string> throws Error
 }
 
-/// (internal) A `Reader`'s state: its options, its input and its position.
 rust "std_csv" class _ReaderState {}
 
-/// (internal) A `Writer`'s state: its options, its counts and its buffer.
 rust "std_csv" class _WriterState {}
 
 /// A streaming CSV reader. Create one with `baml.csv.open` or
@@ -503,27 +483,21 @@ class Reader {
         }
     }
 
-    /// (internal) Advance the native parser by one step.
     //rust:allow_object_writes
     rust "std_csv" function _poll(self) -> Record | _Skip | _NeedData | root.iter.Done throws Error
 
-    /// (internal) Resolve headers, or request more input.
     //rust:allow_object_writes
     rust "std_csv" function _poll_headers(self) -> _Headers | _NeedData throws Error
 
-    /// (internal) Append a chunk of source bytes to the parse buffer.
     //rust:allow_object_writes
     rust "std_csv" function _feed(self, chunk: uint8array) -> null throws never
 
-    /// (internal) Mark the source as exhausted.
     //rust:allow_object_writes
     rust "std_csv" function _feed_eof(self) -> null throws never
 
-    /// (internal) Mark the reader closed (idempotent).
     //rust:allow_object_writes
     rust "std_csv" function _mark_closed(self) -> null throws never
 
-    /// (internal) Mark the iterator exhausted: subsequent polls return Done.
     //rust:allow_object_writes
     rust "std_csv" function _mark_exhausted(self) -> null throws never
 
@@ -724,19 +698,15 @@ class Writer {
         }
     }
 
-    /// (internal) Encode one raw record, updating writer state.
     //rust:allow_object_writes
     rust "std_csv" function _encode_record(self, record: Value[]) -> string throws Error
 
-    /// (internal) Encode an explicit header record, updating writer state.
     //rust:allow_object_writes
     rust "std_csv" function _encode_header(self, names: string[]) -> string throws Error
 
-    /// (internal) Total bytes encoded so far.
     //rust:allow_object_writes
     rust "std_csv" function _bytes_written(self) -> int throws never
 
-    /// (internal) Mark the writer closed (idempotent).
     //rust:allow_object_writes
     rust "std_csv" function _mark_closed(self) -> null throws never
 
@@ -754,8 +724,6 @@ class Writer {
         }
     }
 }
-
-// ─── Reading ────────────────────────────────────────────────────────────────
 
 /// A streaming reader over in-memory text or bytes, or an open file handle.
 ///
@@ -930,8 +898,6 @@ function decode_one<T>(source: string | uint8array, options: ReaderOptions? = nu
     }
 }
 
-// ─── Writing ────────────────────────────────────────────────────────────────
-
 /// A streaming writer to an open file handle.
 ///
 /// Emits from the file's current cursor and never truncates; use `create` for
@@ -1047,8 +1013,6 @@ function stringify_records(records: Value[][], options: WriterOptions? = null) -
     }
 }
 
-// ─── Prompt rendering ───────────────────────────────────────────────────────
-
 /// Renders rows of `T` as a GitHub-style Markdown table for prompt context.
 ///
 /// Headers come from `T`'s field names. `|` is escaped and embedded newlines
@@ -1139,9 +1103,6 @@ function to_markdown_records(
     lines.join("\n")
 }
 
-// ─── Internal natives ───────────────────────────────────────────────────────
-
-/// (internal) Construct a reader handle. Do not call directly; use `reader`.
 //rust:allow_object_writes
 rust "std_csv" function _reader(
     source: string | uint8array | root.fs.File,
@@ -1149,7 +1110,6 @@ rust "std_csv" function _reader(
     owns_file: bool,
 ) -> Reader throws Error
 
-/// (internal) Construct a file-backed writer handle. Use `writer`.
 //rust:allow_object_writes
 rust "std_csv" function _writer(
     file: root.fs.File,
@@ -1157,50 +1117,33 @@ rust "std_csv" function _writer(
     owns_file: bool,
 ) -> Writer throws Error
 
-/// (internal) Construct a buffer writer handle. Use `buffer`.
 //rust:allow_object_writes
 rust "std_csv" function _buffer(options: WriterOptions?) -> Writer throws Error
 
-/// (internal) Check that every non-optional field of `T` is satisfiable by
-/// the reader's columns. Use `Reader.rows<T>`.
 //rust:allow_object_writes
 rust "std_csv" function _validate_columns<T>(r: Reader) -> void throws Error
 
-/// (internal) Decode one record into `T`, honoring the reader's `on_error`
-/// policy: returns `_Skip` instead of throwing under `"skip"`.
 //rust:allow_object_writes
 rust "std_csv" function _try_decode<T>(rec: Record, r: Reader) -> T | _Skip throws Error
 
-/// (internal) Decode one record into `T`, always throwing on failure. Use
-/// `Record.decode<T>`.
 //rust:allow_object_writes
 rust "std_csv" function _decode_record<T>(rec: Record) -> T throws Error
 
-/// (internal) Convert one cell by header name. Use `Record.get<T>`.
 //rust:allow_object_writes
 rust "std_csv" function _cell_by_name<T>(rec: Record, column: string) -> T? throws Error
 
-/// (internal) Convert one cell by index. Use `Record.get_at<T>`.
 //rust:allow_object_writes
 rust "std_csv" function _cell_by_index<T>(rec: Record, index: int) -> T? throws Error
 
-/// (internal) Encode one typed row (plus auto-header). Use
-/// `Writer.write_row<T>`.
 //rust:allow_object_writes
 rust "std_csv" function _encode_row<T>(w: Writer, row: T) -> string throws Error
 
-/// (internal) Encode many typed rows (plus auto-header). Use
-/// `Writer.write_rows<T>`.
 //rust:allow_object_writes
 rust "std_csv" function _encode_rows<T>(w: Writer, rows: T[]) -> string throws Error
 
-/// (internal) Render typed rows as a Markdown table. Use `to_markdown`.
 //rust:allow_object_writes
 rust "std_csv" function _to_markdown<T>(rows: T[], max_rows: int) -> string throws never
 
-/// (internal) Construct an `Error` with no positional fields — for the
-/// input-scoped kinds (`NotFound`, `TooManyRows`) that no single record
-/// caused.
 function _error(kind: ErrorKind, message: string) -> Error throws never {
     Error {
         kind: kind,

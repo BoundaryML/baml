@@ -1,31 +1,3 @@
-//! Expressions other than control flow: atoms, operators, parentheses,
-//! literals, calls and member chains.
-//!
-//! Parentheses print as written except where they are redundant and carry
-//! no comment: around the receiver of a member access, call or index when
-//! the inside binds at least as tightly (`(xs).join()` → `xs.join()`);
-//! around a unary operand that does (`-((1))` → `-1`); around a call
-//! argument (`f((x))` → `f(x)`); and around the left operand of an operator
-//! in the same chaining group (`(a + b) - c` → `a + b - c`). Parentheses
-//! that clarify precedence (`(a * b) + c`, `a - (b - c)`, `(a ?? b).len()`)
-//! stay, and so do the ones a call needs around a member access it calls
-//! the value of (`(v.f)(3)`, `(t.0)(x)`). A one-element tuple `(x,)` is not
-//! a parenthesised expression and keeps its comma.
-//!
-//! A chain of binary operators of one precedence row (`+ -`, `* / %`, `??`,
-//! …) breaks one operand per line with the operator leading, indented one
-//! level; the first operand stays on the line, and an operator after an
-//! operand that broke inside braces of its own stays on its `}`. Operators
-//! of different rows nest. A member chain breaks in the order: all on one
-//! line — within rustfmt's chain width when it has two or more calls;
-//! the last call's last argument hugged (a lambda, `spawn`, object, array or
-//! map, or a sole nested call); every call on its own line under the
-//! receiver, plain accesses glued to the call before them, when each of
-//! those lines then fits whole; only the last call's arguments broken; else
-//! every call on its own line with the arguments breaking as they must.
-//! Every layout shares one printing of the arguments, so nesting costs no
-//! more than its size.
-
 use baml_syntax::{
     Token,
     nodes::{
@@ -51,12 +23,6 @@ use crate::{
     ir::{Doc, Docs},
 };
 
-// ---------------------------------------------------------------------------
-// Parentheses
-// ---------------------------------------------------------------------------
-
-/// The expression inside `paren` when the parentheses carry no comment, so
-/// that dropping them loses nothing.
 fn transparent(f: &Formatter<'_>, paren: Id<ParenExpr>) -> Option<AnyExpr> {
     let inner = f.tree.present(f.tree.get(paren).inner);
     let clean = f.comments.of(AnyNodeId::of(paren)).is_empty()
@@ -65,9 +31,6 @@ fn transparent(f: &Formatter<'_>, paren: Id<ParenExpr>) -> Option<AnyExpr> {
     clean.then_some(inner)
 }
 
-/// `expr` without its transparent parentheses, however many, when what is
-/// inside them all can stand there bare; else `expr` as it is (a pair that
-/// stays collapses the ones inside it when it prints).
 fn peel(f: &Formatter<'_>, expr: AnyExpr, can_drop: impl Fn(AnyExpr) -> bool) -> AnyExpr {
     let mut inner = expr;
     while let AnyExpr::Paren(paren) = inner {
@@ -104,8 +67,6 @@ fn binds_as_postfix_operand(f: &Formatter<'_>, expr: AnyExpr) -> bool {
     }
 }
 
-/// Whether an expression stands on its own as a receiver: a name or a
-/// literal with brackets of its own.
 fn is_atom(expr: AnyExpr) -> bool {
     matches!(
         expr,
@@ -118,8 +79,6 @@ fn is_atom(expr: AnyExpr) -> bool {
     )
 }
 
-/// What a postfix expression applies to: the receiver of a member access,
-/// call, index, generic application, upcast or tagged template.
 fn postfix_base(tree: &FileTree, expr: AnyExpr) -> Option<AnyExpr> {
     Some(match expr {
         AnyExpr::Call(call) => tree.get(call).callee,
@@ -136,8 +95,6 @@ fn postfix_base(tree: &FileTree, expr: AnyExpr) -> Option<AnyExpr> {
     })
 }
 
-/// The expression at the bottom of `expr`'s postfix spine, parentheses on
-/// the way read through: what the whole chain is applied to.
 fn spine_base(tree: &FileTree, mut expr: AnyExpr) -> AnyExpr {
     loop {
         expr = match expr {
@@ -195,19 +152,13 @@ fn is_bare_env(f: &Formatter<'_>, expr: AnyExpr) -> bool {
         )
 }
 
-/// A receiver: parentheses around something that binds tightly enough go.
 fn postfix_receiver(f: &Formatter<'_>, expr: AnyExpr) -> AnyExpr {
     peel(f, expr, |inner| binds_as_postfix_operand(f, inner))
 }
 
-/// A prefix operator's operand, with the comments of what was peeled off it.
 struct Operand {
     expr: AnyExpr,
-    /// The leading comments of the dropped parentheses, outermost first,
-    /// then the operand's own.
     leading: Vec<SourceComment>,
-    /// The operand's own trailing comments, then the dropped parentheses',
-    /// innermost first.
     trailing: Vec<SourceComment>,
 }
 
@@ -274,8 +225,6 @@ fn unary_operand(f: &Formatter<'_>, expr: AnyExpr) -> Operand {
     }
 }
 
-/// A call argument: no parentheses are needed, except that a lambda or
-/// `spawn` keeps the ones it was written with.
 fn argument(f: &Formatter<'_>, expr: AnyExpr) -> AnyExpr {
     let peeled = peel(f, expr, |_| true);
     if matches!(peeled, AnyExpr::Lambda(_) | AnyExpr::Spawn(_)) {
@@ -285,12 +234,6 @@ fn argument(f: &Formatter<'_>, expr: AnyExpr) -> AnyExpr {
     }
 }
 
-/// `(inner)`, the inside on a line of its own when it does not fit; nested
-/// transparent parentheses collapse into this pair. An inside that ends in
-/// brackets of its own (an `if`, a `match`, a `catch`, a literal — see
-/// `block_like` — or an operator chain ending in one) hugs the
-/// parentheses and breaks inside those brackets, as rustfmt keeps
-/// `(match x {` … `}).y`.
 impl FormatNode for ParenExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -321,10 +264,6 @@ impl FormatNode for ParenExpr {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Atoms
-// ---------------------------------------------------------------------------
-
 impl FormatNode for LiteralExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         f.token(f.tree.get(id).token)
@@ -343,7 +282,6 @@ impl FormatNode for StringLit {
     }
 }
 
-/// `env.NAME`
 impl FormatNode for EnvAccessExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -354,10 +292,6 @@ impl FormatNode for EnvAccessExpr {
         ])
     }
 }
-
-// ---------------------------------------------------------------------------
-// Operators
-// ---------------------------------------------------------------------------
 
 /// The operators that chain, by precedence row: a run of operators of one
 /// row lays out as one chain, however the source nested it, and the
@@ -384,9 +318,6 @@ fn chain_row(op: BinaryOp) -> Option<u8> {
     }
 }
 
-/// One `op rhs` of a chain, with the comments of a flattened operand around
-/// it: those before a right operand that was itself a binary expression,
-/// and those after it.
 struct Member<'a> {
     before: &'a [SourceComment],
     op: BinaryOpTok,
@@ -432,8 +363,6 @@ fn chain_members<'a>(
         }
         _ => false,
     };
-    // The spine, outermost first, down to the node whose left operand is
-    // not a chain in this row; that operand is the chain's first.
     let mut spine = vec![id];
     let first = loop {
         let at = *spine
@@ -447,8 +376,6 @@ fn chain_members<'a>(
     };
     for (depth, &at) in spine.iter().enumerate().rev() {
         let node = tree.get(at);
-        // A left operand that was a chain of its own ends with the member
-        // before this node's: its trailing comments go after that member.
         if let Some(&left) = spine.get(depth + 1) {
             let trailing = docs::trailing(f.docs, tree, f.comments.trailing(AnyNodeId::of(left)));
             if let Some(last) = members.last_mut() {
@@ -487,8 +414,6 @@ fn chain_members<'a>(
     first
 }
 
-/// The last operand of the chain `id` heads, through transparent
-/// parentheses and nested binary expressions on the right.
 fn rightmost_operand(f: &Formatter<'_>, id: Id<BinaryExpr>) -> AnyExpr {
     let mut expr = f.tree.present(f.tree.get(id).rhs);
     loop {
@@ -523,24 +448,6 @@ fn takes_the_operator(f: &Formatter<'_>, expr: AnyExpr, op: BinaryOp) -> bool {
     }
 }
 
-/// `a + b - c`: the first operand on the line, each further `op operand`
-/// after it, all on one line or each on a line of its own, indented. The
-/// first operand's trailing comments go inside that indentation, with the
-/// operators they precede. The comments between an operator and its operand
-/// stay where they were written, in order: a line comment ends the
-/// operator's line and the operand follows one level in — unless one of
-/// them is on a line of its own, when they all go before the operator, on
-/// lines of their own in the order written, so that the operator never
-/// ends its line: `x -` followed by a line reads as `x` and then a
-/// negation. An operator after
-/// an operand in braces of its own (`if (c) { … } else { … } - x`) stays on
-/// its closing line, as rustfmt keeps it, and its operand is laid out as
-/// part of that line: the braces break inside themselves instead; an
-/// operand in braces of its own stays on its operator's line likewise,
-/// while `+ match (x) {` fits there. After any
-/// other operand that broke and left only closing brackets on its last
-/// line, the operator joins that line when its operand fits there —
-/// rustfmt's orphan rule, `}) ?? return null` (see [`Docs::snuggle`]).
 impl FormatNode for BinaryExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let d = f.docs;
@@ -548,9 +455,6 @@ impl FormatNode for BinaryExpr {
         let first = chain_members(f, id, &mut members);
         let first_id = first.node_id();
         let first_doc = f.bare(first_id);
-        // The first operand's trailing comments go with the operators they
-        // precede: inside the indentation, unless the operand is braced and
-        // the operator stays at its level.
         let first_trailing = f.trailing_of(first_id);
         let mut rest = vec![if braced(first_id) {
             first_trailing
@@ -571,8 +475,6 @@ impl FormatNode for BinaryExpr {
                 .collect();
             let rhs = d.concat([f.bare(rhs_id), f.trailing_of(rhs_id)]);
             let (hoisted, link) = if between.iter().any(|comment| comment.before.is_line_break()) {
-                // Each on a line of its own before the operator; a run on one
-                // line in the source stays one line.
                 let hoisted = d.concat(between.iter().enumerate().map(|(i, comment)| {
                     let line = if i == 0 || comment.before.is_line_break() {
                         Doc::HARD_LINE
@@ -588,8 +490,6 @@ impl FormatNode for BinaryExpr {
                     d.concat([bare_operator, Doc::SPACE, rhs, member.after]),
                 )
             } else {
-                // A line comment among them ends the operator's line, and
-                // the operand follows one level in, as after `let x = // c`.
                 let leading = docs::leading(d, f.tree, &between);
                 let ends_line = between
                     .iter()
@@ -605,18 +505,12 @@ impl FormatNode for BinaryExpr {
                 (Doc::NIL, d.concat([bare_operator, operand, member.after]))
             };
             rest.push(if braced(previous) && hoisted.forced() {
-                // The comments keep the operator off the `}` line: both at
-                // the level the operator would have had on it.
                 d.concat([hoisted, d.snuggle(link)])
             } else if hoisted.forced() {
                 d.indent(d.concat([hoisted, d.snuggle(link)]))
             } else if braced(previous) {
                 d.concat([Doc::SPACE, link])
             } else if braced(rhs_id) {
-                // An operand in braces of its own stays on the operator's
-                // line while `op match (x) {` fits there, the braces
-                // breaking inside themselves at the chain's level; else the
-                // operator starts a line of its own, indented.
                 d.layouts([
                     d.concat([Doc::SPACE, link]).broken(),
                     d.indent(d.concat([Doc::HARD_LINE, link])).into(),
@@ -636,9 +530,6 @@ impl FormatNode for BinaryExpr {
     }
 }
 
-/// `expr is pattern`; after a comment that ends the expression's line, the
-/// `is` starts the next one level in, and so does the pattern after a
-/// comment that ends the `is`'s line.
 impl FormatNode for IsExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -666,7 +557,6 @@ impl FormatNode for UnaryExpr {
         let d = f.docs;
         let mut ops = Vec::new();
         let mut leading = Vec::new();
-        // Each level's operand trailing comments, outermost level first.
         let mut trailing = Vec::new();
         let mut node = f.tree.get(id);
         let base = loop {
@@ -701,7 +591,6 @@ impl FormatNode for UnaryExpr {
     }
 }
 
-/// `kw operand`.
 fn keyword_operand<'a, S: baml_syntax::token::TokenSet>(
     f: &Formatter<'a>,
     kw: baml_syntax::token::Token<S>,
@@ -793,7 +682,6 @@ fn array_parts<'a>(f: &Formatter<'a>, id: Id<ArrayLiteral>) -> Doc<'a> {
     )
 }
 
-/// `{ k: v }` or `map { k: v }`, spaces inside the braces when flat.
 impl FormatNode for MapLiteral {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         f.docs
@@ -801,7 +689,6 @@ impl FormatNode for MapLiteral {
     }
 }
 
-/// `map ` when the literal was written with the keyword.
 fn map_keyword<'a>(f: &Formatter<'a>, id: Id<MapLiteral>) -> Doc<'a> {
     f.tree
         .get(id)
@@ -835,8 +722,6 @@ fn map_parts<'a>(f: &Formatter<'a>, id: Id<MapLiteral>) -> Doc<'a> {
     )
 }
 
-/// `key: value`; its comma is the list's. After a comment that ends the
-/// key's line, the `:` starts the next one level in.
 impl FormatNode for MapEntry {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -854,7 +739,6 @@ impl FormatNode for MapEntry {
     }
 }
 
-/// `Point { x: 1, ...rest }`
 impl FormatNode for ObjectLiteral {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         f.docs
@@ -862,7 +746,6 @@ impl FormatNode for ObjectLiteral {
     }
 }
 
-/// `Point ` before the braces.
 fn object_head<'a>(f: &Formatter<'a>, id: Id<ObjectLiteral>) -> Doc<'a> {
     f.docs.concat([f.alt(f.tree.get(id).ctor), Doc::SPACE])
 }
@@ -893,7 +776,6 @@ fn object_parts<'a>(f: &Formatter<'a>, id: Id<ObjectLiteral>) -> Doc<'a> {
     )
 }
 
-/// `key: value` or the shorthand `key`.
 impl FormatNode for ObjectField {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -901,8 +783,6 @@ impl FormatNode for ObjectField {
             AnyObjectKey::Name(name) => f.node(name),
             AnyObjectKey::Bogus(bogus) => f.tree.absent(bogus),
         };
-        // After a comment that ends the key's line, the `:` starts the next
-        // one level in.
         f.docs.concat([
             key,
             node.value.map_or(Doc::NIL, |value| {
@@ -919,7 +799,6 @@ impl FormatNode for ObjectField {
     }
 }
 
-/// `...value`
 impl FormatNode for SpreadElement {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -928,9 +807,6 @@ impl FormatNode for SpreadElement {
     }
 }
 
-/// `(a, b)`, or `(a,)` with the comma that tells a one-element tuple from a
-/// parenthesised expression; one element per line with a trailing comma
-/// when it does not fit.
 impl FormatNode for TupleExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -944,11 +820,6 @@ impl FormatNode for TupleExpr {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Calls
-// ---------------------------------------------------------------------------
-
-/// `name = ` of a labelled argument.
 fn label<'a>(f: &Formatter<'a>, arg: Id<Arg>) -> Doc<'a> {
     f.tree.get(arg).label.map_or(Doc::NIL, |label| {
         f.docs.concat([
@@ -1036,8 +907,6 @@ fn arg_forms<'a>(f: &Formatter<'a>, arg: Id<Arg>, sole: bool) -> ArgForms<'a> {
                 Some(f.with_comments(id, d.expanded_group(chain))),
             )
         }
-        // A `match`, an `if` or a block hugs as a lambda does: its braces
-        // against the parenthesis, broken inside.
         AnyExpr::Match(id) => (f.node(id), Some(f.node(id))),
         AnyExpr::If(id) => (
             f.with_comments(id, if_chain(f, IfHead::If(id), true)),
@@ -1071,15 +940,9 @@ fn arg_forms<'a>(f: &Formatter<'a>, arg: Id<Arg>, sole: bool) -> ArgForms<'a> {
     }
 }
 
-/// The arguments of one call in every layout a chain needs, built once and
-/// shared by the layouts.
 struct CallArgs<'a> {
-    /// The list's own choice: all on one line; else the last argument
-    /// hugged when it may be; else one argument per line.
     choice: Doc<'a>,
-    /// One argument per line, for a chain layout that breaks only here.
     broken: Doc<'a>,
-    /// The last argument hugged, when it may be.
     hugged: Option<Doc<'a>>,
     /// Whether that hug is a sole nested call's (see [`ArgForms`]): the
     /// list, and a chain ending in it, break one argument per line first and
@@ -1134,14 +997,6 @@ impl<'a> CallArgs<'a> {
     }
 }
 
-/// The hug layout of `(args)`: the arguments before the last on one line,
-/// the last broken against the closing parenthesis, that line within the
-/// width of a call's arguments as the flat layout is. None when the last
-/// may not be hugged, or when something before it would not keep to that
-/// one line: an argument sure to break, a comment that ends a line or leads
-/// the last argument on a line of its own, a blank line the author left —
-/// or when comments follow the last argument, or its comma, which would sit
-/// between it and the closing parenthesis.
 fn hug<'a>(
     f: &Formatter<'a>,
     l: TokenIdx,
@@ -1191,15 +1046,12 @@ fn hug<'a>(
     ]))
 }
 
-/// `(args)`: all on one line; else the last argument hugged when it may be;
-/// else one argument per line with a trailing comma.
 impl FormatNode for ArgList {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         CallArgs::of(f, id).choice
     }
 }
 
-/// `[index]`, the index on a line of its own when it does not fit.
 fn index_parts<'a>(f: &Formatter<'a>, l: TokenIdx, index: AnyExpr, r: TokenIdx) -> Doc<'a> {
     let d = f.docs;
     d.concat([
@@ -1211,30 +1063,17 @@ fn index_parts<'a>(f: &Formatter<'a>, l: TokenIdx, index: AnyExpr, r: TokenIdx) 
     ])
 }
 
-// ---------------------------------------------------------------------------
-// Member chains
-// ---------------------------------------------------------------------------
-
-/// One step of a postfix chain after its receiver.
 enum Link<'a> {
-    /// `.name`, `?.name`, `<T>`, `.upcast<T>()`, a tagged template: glued
-    /// to what it follows. A `field` is a named access, where the expanded
-    /// layout may start a line; a `type_name` is one spelled as a type is
-    /// (`Duration` in `baml.time.Duration.from_seconds(…)`), so that a call
-    /// right after it is a static call, part of the receiver (see
-    /// [`is_type_name`]).
     Plain {
         doc: Doc<'a>,
         field: bool,
         type_name: bool,
     },
-    /// `(args)` or `?.(args)`; `optional` when the latter.
     Call {
         prefix: Doc<'a>,
         optional: bool,
         args: CallArgs<'a>,
     },
-    /// `[i]` or `?.[i]`; `optional` when the latter.
     Index {
         prefix: Doc<'a>,
         optional: bool,
@@ -1271,7 +1110,6 @@ impl<'a> Link<'a> {
         )
     }
 
-    /// The link as it prints on a line.
     fn doc(&self, d: Docs<'a>) -> Doc<'a> {
         match *self {
             Self::Plain { doc, .. } => doc,
@@ -1300,18 +1138,13 @@ fn dotted<'a, S: baml_syntax::token::TokenSet>(
     d.indent(d.concat([f.keyword(dot), rest]))
 }
 
-/// The receiver a chain starts from and the links after it.
 struct Chain<'a> {
     first: Doc<'a>,
     /// The receiver's trailing comments, placed by the layout: inside the
     /// chain's indentation when the chain breaks, so that a comment between
     /// the receiver and its first `.call()` sits with the call.
     first_trailing: Doc<'a>,
-    /// Whether the receiver ends in brackets of its own that break inside
-    /// themselves (see [`block_like`]).
     first_block_like: bool,
-    /// Whether the receiver is a name spelled as a type is (see
-    /// [`is_type_name`]).
     first_type_name: bool,
     links: Vec<Link<'a>>,
 }
@@ -1326,25 +1159,10 @@ fn is_type_name(name: &str) -> bool {
     name.chars().next().is_some_and(char::is_uppercase)
 }
 
-/// The lines of a chain's expanded layout: the receiver's, which keeps the
-/// calls made directly on it, the plain accesses up to the first call's
-/// name, and that first call when it is a static call on a type
-/// (`Agent.new(…)`, see [`is_type_name`]); then one per call after it, the
-/// plain accesses between calls glued to the call they precede and those
-/// after the last call a line of their own. A line can only start with a
-/// named access (`.name`): a call, an index, a generic application
-/// or a tagged template after a line break would not parse as part of the
-/// chain, so a run with no named access before its calls joins the line
-/// before it.
 struct Lines<'a> {
     head: Doc<'a>,
-    /// Whether the receiver's line ends in brackets of its own (see
-    /// [`block_like`]).
     head_block_like: bool,
-    /// The receiver's trailing comments when they end its line: they go
-    /// inside the indentation, with the first call.
     inner_trailing: Doc<'a>,
-    /// One per line after the receiver's.
     calls: Vec<Doc<'a>>,
     /// How many of those lines hold a call or an index — rustfmt's count of
     /// a chain's children, for its chain width: a static call on a type
@@ -1353,10 +1171,6 @@ struct Lines<'a> {
     children: usize,
 }
 
-/// Whether an expression ends in brackets of its own that break inside
-/// themselves — a literal with elements, or anything [`braced`] — leaving
-/// only closing brackets on its last line when it does: rustfmt's block-like
-/// parent of a chain.
 fn block_like(id: AnyNodeId) -> bool {
     braced(id)
         || matches!(
@@ -1365,11 +1179,8 @@ fn block_like(id: AnyNodeId) -> bool {
         )
 }
 
-/// One step down a postfix spine (see [`Chain::of`]).
 enum Next {
-    /// A postfix node's base: walked further.
     Walk(AnyExpr),
-    /// The receiver, taken as it is.
     Receiver(AnyExpr),
 }
 use Next::{Receiver, Walk};
@@ -1399,13 +1210,10 @@ impl<'a> Chain<'a> {
             first_type_name: false,
             links: Vec::new(),
         };
-        // The postfix nodes from `expr` down to the receiver, outermost
-        // first, each without the redundant parentheses around it.
         let mut spine: Vec<AnyExpr> = Vec::new();
         let mut at = postfix_receiver(f, expr);
         let receiver = loop {
             let next = match at {
-                // A path is its own receiver: a name and its segments.
                 AnyExpr::Path(_) => break None,
                 // What a call or a generic application applies to is walked
                 // like any receiver, unless it is in parentheses, which stay
@@ -1474,8 +1282,6 @@ impl<'a> Chain<'a> {
         chain
     }
 
-    /// The trailing comments of a spine node, after the link that closes
-    /// it.
     fn trailing(&mut self, f: &Formatter<'a>, id: AnyNodeId) {
         let d = f.docs;
         let trailing = f.trailing_of(id);
@@ -1497,7 +1303,6 @@ impl<'a> Chain<'a> {
         }
     }
 
-    /// The link `step`, a postfix node of the spine, adds after its base.
     fn link(&mut self, f: &Formatter<'a>, step: AnyExpr) {
         let tree = f.tree;
         let d = f.docs;
@@ -1536,8 +1341,6 @@ impl<'a> Chain<'a> {
             }
             AnyExpr::Upcast(upcast) => {
                 let node = tree.get(upcast);
-                // The parentheses are the expression's own and hold nothing:
-                // they stay glued to the type arguments.
                 let call = node.call.map_or(Doc::NIL, |call| f.node(call));
                 self.links.push(Link::Plain {
                     doc: dotted(
@@ -1616,15 +1419,12 @@ impl<'a> Chain<'a> {
         }
     }
 
-    /// The receiver: its leading comments and itself; its trailing comments
-    /// are kept for the layout.
     fn receiver(&mut self, f: &Formatter<'a>, id: AnyNodeId) {
         self.first = f.docs.concat([f.leading_of(id), f.bare(id)]);
         self.first_trailing = f.trailing_of(id);
         self.first_block_like = block_like(id);
     }
 
-    /// `.name`
     fn named<S: baml_syntax::token::TokenSet>(
         f: &Formatter<'a>,
         dot_token: Token<S>,
@@ -1637,18 +1437,6 @@ impl<'a> Chain<'a> {
         }
     }
 
-    /// The chain laid out, `tail` after it on its last line: on one line;
-    /// the last call's last argument hugged; every call on its own line when
-    /// each line then fits whole; only the last call's (or index's)
-    /// brackets broken, the plain accesses after it following; every call
-    /// on its own line. A chain of two or more calls — one whose expanded
-    /// layout has two or more call lines after the receiver's: rustfmt's
-    /// count of a chain's children, a dotted path before the first call
-    /// being a name rather than a chain and a trailing `.field` no call —
-    /// keeps to rustfmt's chain width in the layouts
-    /// that keep it on one line, up to the last call's broken or hugged
-    /// arguments. A forced break before the last call (a multi-line lambda,
-    /// a comment) leaves only the last.
     fn doc(&self, f: &Formatter<'a>, tail: Doc<'a>) -> Doc<'a> {
         let d = f.docs;
         let lines = self.lines(d);
@@ -1706,8 +1494,6 @@ impl<'a> Chain<'a> {
         // above. The groups around the chain must know, though, that it is
         // sure to break.
         let choice = match hug {
-            // A sole nested call hugs only once it does not fit on a line of
-            // its own: the last call's arguments break first.
             Some(hug) if nested_call => d.layouts([
                 flat.into(),
                 tail_broken.all_lines_flat(),
@@ -1737,25 +1523,15 @@ impl<'a> Chain<'a> {
         }
     }
 
-    /// The lines of the expanded layout (see [`Lines`]).
     fn lines(&self, d: Docs<'a>) -> Lines<'a> {
         let mut rest: &[Link<'a>] = &self.links;
-        // The receiver's trailing comments stay in order: on its line after
-        // it when they fit there; when they end the line, nothing is glued
-        // to the receiver and the comments go inside the indentation, with
-        // the first call, so that what follows them starts a line one level
-        // in.
         let trailing_ends_line = self.first_trailing.will_break();
         let mut head = vec![self.first];
         if !trailing_ends_line {
             head.push(self.first_trailing);
         }
-        // The last link on the receiver's line, which decides whether that
-        // line ends in brackets of its own.
         let mut last_on_head: Option<&Link<'a>> = None;
         while let Some((link, after)) = rest.split_first() {
-            // After a comment that ends the receiver's line, a link that
-            // can start a line does.
             if link.is_plain() || (trailing_ends_line && link.can_start_line()) {
                 break;
             }
@@ -1764,8 +1540,6 @@ impl<'a> Chain<'a> {
             rest = after;
         }
         let plain_run = rest.iter().take_while(|link| link.is_plain()).count();
-        // A link that ends its line (a call's trailing line comment) ends
-        // the receiver's line: nothing after it is glued to it.
         let ends_line = rest[..plain_run]
             .iter()
             .position(|link| link.doc(d).will_break())
@@ -1780,9 +1554,6 @@ impl<'a> Chain<'a> {
             match rest[..plain_run].iter().rposition(Link::is_field) {
                 None => plain_run,
                 Some(name_at) => {
-                    // The first call's name starts a line — unless what it
-                    // is called on is a type, when the call is a static one
-                    // and stays with the receiver (see [`is_type_name`]).
                     let on_a_type = match name_at.checked_sub(1) {
                         Some(before) => rest[before].is_type_name(),
                         None => self.first_type_name,
@@ -1809,9 +1580,6 @@ impl<'a> Chain<'a> {
                 .count();
             let (run, after) = rest.split_at(plain + callish);
             rest = after;
-            // The run starts a line at its first link that can (a named
-            // access, a `?.` call or index); what comes before that stays
-            // on the line before.
             let starts = run.iter().position(Link::can_start_line);
             let (joined, call) = run.split_at(starts.unwrap_or(run.len()));
             let joined_docs = joined.iter().map(|link| link.doc(d));
@@ -1869,8 +1637,6 @@ impl<'a> Chain<'a> {
 pub(super) fn with_tail<'a>(f: &Formatter<'a>, expr: AnyExpr, tail: Doc<'a>) -> Doc<'a> {
     let d = f.docs;
     let id = expr.node_id();
-    // After a comment that ends the expression's line, the tail starts the
-    // next one level in.
     let tail = f.continuation(id, tail);
     if is_chain(expr) {
         d.concat([
@@ -1882,8 +1648,6 @@ pub(super) fn with_tail<'a>(f: &Formatter<'a>, expr: AnyExpr, tail: Doc<'a>) -> 
     }
 }
 
-/// The expressions laid out as a member chain: each gets its rule from the
-/// one list, and [`is_chain`] answers for the same list.
 macro_rules! chain_rules {
     ($($node:ident => $variant:ident),* $(,)?) => {
         $(impl FormatNode for $node {
@@ -1892,7 +1656,6 @@ macro_rules! chain_rules {
             }
         })*
 
-        /// Whether `expr` is laid out as a member chain.
         fn is_chain(expr: AnyExpr) -> bool {
             matches!(expr, $(AnyExpr::$variant(_))|*)
         }
@@ -1919,9 +1682,6 @@ mod tests {
 
     use super::chain_row;
 
-    /// The chaining rows are the precedence table's: two operators share a
-    /// row exactly when they bind alike, and none but the comparisons, which
-    /// do not chain, is left out.
     #[test]
     fn chain_rows_follow_the_binding_powers() {
         for &a in BinaryOp::ALL {

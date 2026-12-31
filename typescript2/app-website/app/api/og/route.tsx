@@ -12,7 +12,6 @@ import { OG_SIZE, OgCard } from '@/components/og/og-card';
 
 export const runtime = 'nodejs';
 
-// Pick a headline size that keeps long titles inside the card.
 function titleFontSize(title: string): number {
   const n = title.length;
   if (n > 62) return 44;
@@ -36,7 +35,6 @@ export async function GET(request: NextRequest) {
   const avatars = params.get('podcast') === '1' ? podcastHosts() : undefined;
   const photo = params.get('team') === '1' ? teamPhoto() : undefined;
 
-  // Blog posts derive their card from the post's frontmatter.
   if (slug) {
     const post = await getPost(slug);
     if (post) {

@@ -197,3 +197,12 @@ type Held<T extends Required> = Holder<T>;
 function bounded(a: Holder<()>, b: Held<void>) -> int {
     0
 }
+
+function throws_unit() -> int throws () {
+    throw ();
+}
+
+// A `throws` clause reads as written too.
+function throwing() -> string {
+    throws_unit
+}

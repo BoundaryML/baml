@@ -4,34 +4,25 @@ import { v } from "convex/values";
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 
-/**
- * Run the BAML analysis in the background
- * This action runs in a Node.js environment to support the BAML native module
- */
 export const runAnalysis = internalAction({
   args: { jobId: v.id("versionAnalysisJobs") },
   handler: async (ctx, args) => {
     try {
-      // Validate environment
       if (!process.env.ANTHROPIC_API_KEY) {
         throw new Error("ANTHROPIC_API_KEY environment variable is not set");
       }
 
-      // Update status to analyzing
       await ctx.runMutation(internal.analysisJobs.updateStatus, {
         jobId: args.jobId,
         status: "analyzing",
       });
 
-      // Get analysis context
       const context = await ctx.runQuery(internal.analysisJobs.getAnalysisContext, {
         jobId: args.jobId,
       });
 
-      // Import the generated BAML v1 SDK dynamically
       const { AnalyzeVersionChanges_async } = await import("../baml_sdk");
 
-      // Build input for BAML function
       const input = {
         bepNumber: context.bep.number,
         bepTitle: context.bep.title,
@@ -77,7 +68,6 @@ export const runAnalysis = internalAction({
         ],
       };
 
-      // Skip analysis if no feedback to analyze
       if (input.feedbackItems.length === 0) {
         await ctx.runMutation(internal.analysisJobs.updateStatus, {
           jobId: args.jobId,
@@ -95,7 +85,6 @@ export const runAnalysis = internalAction({
         return;
       }
 
-      // Early exit if versions have no content to compare
       if (!context.previousVersion.content && !context.newVersion.content) {
         await ctx.runMutation(internal.analysisJobs.updateStatus, {
           jobId: args.jobId,
@@ -113,10 +102,8 @@ export const runAnalysis = internalAction({
         return;
       }
 
-      // Call BAML function
       const result = await AnalyzeVersionChanges_async(input);
 
-      // Update job with result
       await ctx.runMutation(internal.analysisJobs.updateStatus, {
         jobId: args.jobId,
         status: "completed",
@@ -131,14 +118,7 @@ export const runAnalysis = internalAction({
         },
       });
 
-      // TODO: Notify peers via Slack when analysis completes
-      // await ctx.scheduler.runAfter(0, internal.notifications.sendSlackAnalysisComplete, {
-      //   jobId: args.jobId,
-      //   verdict: result.overallVerdict,
-      // });
-
     } catch (error) {
-      // Update job with error
       await ctx.runMutation(internal.analysisJobs.updateStatus, {
         jobId: args.jobId,
         status: "failed",

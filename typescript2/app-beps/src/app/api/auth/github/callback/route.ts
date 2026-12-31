@@ -141,7 +141,6 @@ export async function GET(request: NextRequest) {
       return response;
     }
 
-    // Fetch all emails to check for @boundaryml.com (special account)
     let boundaryEmail: string | undefined;
     try {
       const emailsResponse = await fetch("https://api.github.com/user/emails", {
@@ -196,7 +195,6 @@ export async function GET(request: NextRequest) {
     } else {
       response.cookies.set(BCS_COOKIE, "", { ...sessionCookie, maxAge: 0 });
     }
-    // Who signed in, member or guest, for BEP writes and API tokens (src/lib/beps-user.ts).
     const user = signUser({ githubId, login: githubUser.login });
     if (user) response.cookies.set(USER_COOKIE, user, userCookie);
     return response;

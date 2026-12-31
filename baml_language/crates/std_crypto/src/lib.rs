@@ -66,7 +66,6 @@ pub mod crypto {
     pub struct RsaSha256(pub(crate) rsa::pkcs1v15::SigningKey<sha2::Sha256>);
 }
 
-/// Per-algorithm display name and RFC length caps shared by `seal` and `open`.
 struct Algorithm {
     name: &'static str,
     max_plaintext: u64,

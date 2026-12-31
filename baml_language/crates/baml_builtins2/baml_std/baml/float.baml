@@ -16,9 +16,6 @@
 /// are a *total* order, with NaN a single value ordered above every number
 /// (`-inf < …reals… < +inf < NaN`) — see `baml.ops.Compare for float`.
 class Float {
-    // mut_vm: Float values are heap-boxed (Object::Float); construction needs a TLAB.
-    // ─── Predicates ───────────────────────────────────────────────────────────
-
     /// Returns `true` if `self` is NaN — the "not a number" sentinel invalid
     /// operations produce, such as `(-1.0).sqrt()`, `float.inf() - float.inf()`,
     /// or `0.0 / 0.0`.
@@ -66,8 +63,6 @@ class Float {
     function is_finite(self) -> bool {
         !self.is_nan() && !self.is_infinite()
     }
-
-    // ─── Magnitude ────────────────────────────────────────────────────────────
 
     /// Returns the absolute value of `self`. NaN stays NaN.
     ///
@@ -119,11 +114,6 @@ class Float {
     /// float.nan().signum()    // 1.0
     /// ```
     rust "std_core" function signum(self) -> float throws never
-
-    // ─── Rounding (returns float) ─────────────────────────────────────────────
-    //
-    // These return `float` because the rounded value may exceed the `int`
-    // range; for fallible conversions to `int`, use the `i*` variants below.
 
     /// Returns the largest integer less than or equal to `self`, as a float.
     /// The sign of `±0.0` is preserved; NaN and `±inf` pass through.
@@ -209,14 +199,6 @@ class Float {
         self - self.trunc()
     }
 
-    // ─── Rounding to int (fallible) ───────────────────────────────────────────
-    //
-    // Each of these throws `InvalidArgument` if `self` is NaN, ±∞, or — after
-    // rounding — falls outside the `int` (`i64`) range. The exact threshold is
-    // `[-2^63, 2^63)`; values strictly less than `int.min_value()` or ≥ `2^63`
-    // (one past `int.max_value()`, the smallest value not representable as `int`)
-    // throw.
-
     /// Like `floor`, but returns `int`.
     ///
     /// # Throws
@@ -256,8 +238,6 @@ class Float {
     function itrunc(self) -> int throws root.errors.InvalidArgument {
         root._float_to_int(self.trunc(), "itrunc")
     }
-
-    // ─── Power / logarithm ────────────────────────────────────────────────────
 
     /// Returns the square root of `self`, or NaN if `self` is negative.
     ///
@@ -427,11 +407,6 @@ class Float {
     /// ```
     rust "std_core" function hypot(self, other: float) -> float throws never
 
-    // ─── Trigonometry (radians) ───────────────────────────────────────────────
-    //
-    // All angle arguments and return values are in radians. Use `to_radians()`
-    // to convert from degrees (or `to_degrees()` to convert results back).
-
     /// Sine of `self`, in radians.
     rust "std_core" function sin(self) -> float throws never
 
@@ -481,8 +456,6 @@ class Float {
     /// endpoints, NaN outside them.
     rust "std_core" function atanh(self) -> float throws never
 
-    // ─── Angle conversions ────────────────────────────────────────────────────
-
     /// Converts `self` from degrees to radians.
     function to_radians(self) -> float throws never {
         self * float.pi() / 180.0
@@ -492,8 +465,6 @@ class Float {
     function to_degrees(self) -> float throws never {
         self * 180.0 / float.pi()
     }
-
-    // ─── Parsing / randomness ─────────────────────────────────────────────────
 
     /// Parses `text` as a floating-point number.
     ///
@@ -546,8 +517,6 @@ class Float {
         let bits = (rng.random_int() >> 11) & 9007199254740991;
         bits * (1.0 / 9007199254740992.0)
     }
-
-    // ─── Constants (as zero-arg static methods) ───────────────────────────────
 
     /// Returns π, the ratio of a circle's circumference to its diameter, to
     /// float precision (about 15 decimal digits).
@@ -606,8 +575,6 @@ class Float {
         2.220446049250313e-16
     }
 }
-
-// ─── Internal (private) helpers ───────────────────────────────────────────────
 
 /// (internal) Range-checked conversion of an already-rounded float to `int`.
 function _float_to_int(value: float, op: string) -> int throws root.errors.InvalidArgument {

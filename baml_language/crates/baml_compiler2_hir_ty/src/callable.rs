@@ -53,9 +53,6 @@ impl ExternalCallTarget {
     }
 }
 
-/// A function's effect: plain (ground - inference never leaks variables,
-/// finalize defaults unconstrained effects to `never`). Wrapped for the
-/// memoized query result (`baml_type` has no salsa dependency).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallableThrows(pub baml_type::Ty);
 
@@ -64,8 +61,6 @@ fn callable_throws_cycle_initial<'db>(
     _id: salsa::Id,
     _function: FunctionLoc<'db>,
 ) -> CallableThrows {
-    // The fixpoint seed: a recursive call contributes nothing until an
-    // iteration proves otherwise.
     CallableThrows(baml_type::Ty::Never)
 }
 
@@ -121,7 +116,7 @@ pub fn callable_throws<'db>(
         return CallableThrows(function_signature(db, function).throws.clone());
     }
     CallableThrows(match declared_throws(db, function) {
-        DeclaredThrows::Closed(declared) => declared.clone(),
+        DeclaredThrows::Closed(declared) => declared.to_plain(),
         // The body run's finalize unions any named members with the
         // inferred set.
         DeclaredThrows::Partial { .. } | DeclaredThrows::Omitted => {
@@ -132,28 +127,13 @@ pub fn callable_throws<'db>(
     })
 }
 
-/// Declaration-site resolved signature of a function or method, as the
-/// tooling surface consumes it: plain types, OWN generic parameters only
-/// (the effective error type is [`callable_throws`]' - total, whatever its
-/// provenance).
-///
-/// A view over [`crate::lower::function_signature`] (the one signature
-/// road), so `Self`, projections, and bounds resolve exactly as the type
-/// provider sees them - for class methods, interface default methods, and
-/// free-impl methods alike (`owner_self_ty` / `owner_impl_target` bind
-/// `Self` in every owner position).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionSignatureTy {
     /// Every parameter, `self` included; a defaulted parameter is
     /// [`FunctionParamMode::Optional`].
     pub params: Vec<FunctionParamTy>,
-    /// The declared return type; `Ty::Error` when unwritten.
     pub return_type: baml_type::Ty,
-    /// The function's OWN generic parameters: its frame minus the enclosing
-    /// type's prefix (class frame, `[Self, iface params..]` for an
-    /// interface, or the impl block's frame).
     pub generic_params: Vec<ParamTy>,
-    /// `Some` for builtin-bodied functions.
     pub builtin_kind: Option<baml_compiler2_ast::BuiltinKind>,
 }
 
@@ -217,15 +197,6 @@ pub fn function_signature_ty<'db>(
     }
 }
 
-// ── The one callable surface over provenance ─────────────────────────────────
-//
-// Every question a consumer asks of a callable is answered here for BOTH
-// lanes of [`FunctionRef`] by one function with one return type — a source
-// item through its salsa queries, an exported row through
-// [`crate::extern_loc`]'s — so no consumer keeps a twin helper per lane.
-
-/// The declaration-site resolved signature: own generics, every parameter
-/// (`self` included), the declared return type.
 pub fn callable_signature<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'db>,
@@ -236,10 +207,6 @@ pub fn callable_signature<'db>(
     }
 }
 
-/// The effective error type: the signature's total `throws` for a source
-/// item (written when closed, body-inferred when open — the same value
-/// `function_signature` pairs with the parameters), the exported
-/// `callable_throws` for a row.
 pub fn callable_throws_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'db>,
@@ -250,14 +217,6 @@ pub fn callable_throws_of<'db>(
     }
 }
 
-/// Whether the callable declares a `self` receiver — an instance method
-/// rather than a static one. The receiver is an ordinary first parameter
-/// named `self` (there is no separate receiver slot), so this is the whole
-/// test, in both lanes. This is the SUGAR question only — whether
-/// `a.m(..)` may stand for `I.m(a, ..)`; a static is not a member of an
-/// instance. Whether an erased `Self` can be dispatched is
-/// [`callable_self_dispatch`], which treats the receiver as the parameter
-/// it is.
 pub fn callable_takes_self(db: &dyn baml_compiler2_hir::Db, callable: FunctionRef<'_>) -> bool {
     callable_signature(db, callable)
         .params
@@ -266,10 +225,6 @@ pub fn callable_takes_self(db: &dyn baml_compiler2_hir::Db, callable: FunctionRe
         .is_some_and(|name| name.as_str() == "self")
 }
 
-/// The function a language package declares at `namespace.name`, whichever
-/// lane serves the package: the declaration when the package's source is
-/// present, its exported row when it is served from its interface. `None`
-/// when the package is not installed or declares no such function.
 pub fn lang_function<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     package: baml_base::LangPackage,
@@ -289,8 +244,6 @@ pub fn lang_function<'db>(
     Some(DeclRef::Source(function))
 }
 
-/// The class-inherent method `class.method` a language package declares at
-/// its root, whichever lane serves the package (see [`lang_function`]).
 pub fn lang_class_method<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     package: baml_base::LangPackage,
@@ -301,7 +254,6 @@ pub fn lang_class_method<'db>(
     crate::method_resolution::class_method(db, class, &Name::new(method))
 }
 
-/// The callable's own short name, for diagnostics and display.
 pub fn callable_display_name<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'db>,
@@ -312,9 +264,6 @@ pub fn callable_display_name<'db>(
     }
 }
 
-/// Call-site-suppliable generics with their bounds: the callable's OWN
-/// parameters minus the synthetic callback-effect parameters, which are
-/// inference-only and never participate in written arity.
 pub fn callable_user_generic_params(
     db: &dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'_>,
@@ -330,14 +279,9 @@ pub fn callable_user_generic_params(
         .collect()
 }
 
-/// A callable's full generic frame: the owner's prefix, then its own
-/// parameters, with the declared bound conjunction of every slot. Borrowed
-/// from the declaration's own storage whenever one side of the frame is
-/// empty and the other is held whole there; built only for a concatenation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallableFrame<'db> {
     pub params: Cow<'db, [ParamTy]>,
-    /// Per frame slot, that parameter's declared bounds (empty when none).
     pub bounds: Cow<'db, [Vec<baml_type::Interface>]>,
     /// The first slot the CALL SITE supplies (turbofish or inferred). Slots
     /// before it belong to the receiver: `Self` legitimately binds an
@@ -381,8 +325,6 @@ pub fn callable_generic_frame<'db>(
     }
 }
 
-/// `owner ++ own`, borrowing whichever side is the whole frame; a copy is
-/// made only when both contribute.
 fn concat_frame<'db, T: Clone>(owner: Cow<'db, [T]>, own: &'db [T]) -> Cow<'db, [T]> {
     match (owner.is_empty(), own.is_empty()) {
         (_, true) => owner,
@@ -432,7 +374,10 @@ pub(crate) fn callable_type_as_written<'db>(
     Ty::intern(InferTy::Function {
         params,
         ret: written.ret.as_ty().clone(),
-        throws: Ty::from_plain(callable_throws_of(db, callable)),
+        throws: match crate::lower::closed_throws(db, function) {
+            Some(declared) => declared.as_ty().clone(),
+            None => Ty::from_plain(callable_throws_of(db, callable)),
+        },
     })
 }
 
@@ -469,17 +414,8 @@ pub fn instantiate_callable_signature<'db>(
 /// those two are the only positions tested permissively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelfDispatch {
-    /// Object-safe: the one required bare-`Self` parameter is at this
-    /// declared index, and an erased `Self` is dispatched from that
-    /// argument's runtime type. Arguments are pushed in declared order, so
-    /// the index is also the value slot the VM reads (`VirtualCall.self_arg`).
     OnParam(usize),
-    /// No parameter is typed `Self` (and `Self` occurs nowhere the rule
-    /// forbids): there is no value to consult, so a caller must name a
-    /// concrete `Self`.
     NoSelfParam,
-    /// `Self` occurs where the rule forbids it: an erased `Self` names no
-    /// single implementation for the call.
     Breaks(crate::diagnostics::SelfCallPosition),
 }
 
@@ -560,10 +496,6 @@ fn self_occurs(ty: &baml_type::interned::Ty, top_ok: bool) -> bool {
     }
 }
 
-/// The head of the declaration that owns a callable: the class for a class
-/// method, the interface for an interface method, the IMPLEMENTED interface
-/// for an impl-provided method; `None` for a free function (and for an
-/// impl whose header did not resolve).
 pub fn callable_owner_type(
     db: &dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'_>,

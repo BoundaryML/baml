@@ -38,37 +38,21 @@ use baml_type::{
 #[derive(Clone)]
 pub struct Viewpoint<'a> {
     viewer: Option<SourceRoot>,
-    /// The namespace of the viewer's package that is looking: empty for the
-    /// package's root namespace, which is also the view when no file is
-    /// looking ([`user_facing`](Self::user_facing)).
     namespace: Cow<'a, [Name]>,
-    /// The viewer's edge table — every package it reaches, by the name it
-    /// reaches it under ([`edge_table`]); empty without a viewer.
     edges: &'a [(Name, SourceRoot)],
-    /// The database the roots live in: the viewer's re-exports and every
-    /// package's own name and edges are read from it.
     db: &'a dyn baml_compiler2_hir::Db,
 }
 
 impl<'a> Viewpoint<'a> {
-    /// User-facing rendering as seen from `viewer`'s package, from its root
-    /// namespace: the view of a reader addressing the package as a whole
-    /// (a host, `baml describe`) rather than from one of its files.
     pub fn user_facing(db: &'a dyn baml_compiler2_hir::Db, viewer: SourceRoot) -> Self {
         Self::for_namespace(db, viewer, Cow::Borrowed(&[]))
     }
 
-    /// User-facing rendering as seen from `file`: its package and its
-    /// namespace, so every declaration spells as source in that file writes
-    /// it. The viewpoint of a diagnostic reported in `file`.
     pub fn for_file(db: &'a dyn baml_compiler2_hir::Db, file: SourceFile) -> Self {
         let package = baml_compiler2_hir::file_package::file_package(db, file);
         Self::for_namespace(db, package.root, Cow::Owned(package.namespace_path))
     }
 
-    /// User-facing rendering as seen from `namespace` of `viewer`'s package:
-    /// [`for_file`](Self::for_file) for a reader whose namespace is known
-    /// without a file in hand.
     fn for_namespace(
         db: &'a dyn baml_compiler2_hir::Db,
         viewer: SourceRoot,
@@ -82,8 +66,6 @@ impl<'a> Viewpoint<'a> {
         }
     }
 
-    /// Canonical rendering: every package spelled by its display label,
-    /// nothing elided.
     pub fn canonical(db: &'a dyn baml_compiler2_hir::Db) -> Self {
         Self {
             viewer: None,
@@ -146,9 +128,6 @@ impl<'a> Viewpoint<'a> {
         self.reexport_path(decl)
     }
 
-    /// The path a re-export reachable through one of the viewer's edges
-    /// gives `decl`, if any: `edge.ns.Name` as the re-export spells it. An
-    /// edge an item of the viewing namespace shadows reaches nothing.
     fn reexport_path(&self, decl: &DeclName) -> Option<String> {
         self.edges.iter().find_map(|(edge, target)| {
             if self.edge_is_shadowed(edge) {
@@ -185,7 +164,6 @@ impl<'a> Viewpoint<'a> {
             .unwrap_or(Cow::Borrowed(RESERVED_USER_PACKAGE))
     }
 
-    /// [`display_package`](Self::display_package) as a [`Name`].
     pub fn display_label(&self, root: SourceRoot) -> Name {
         Name::new(self.display_package(root).as_ref())
     }
@@ -212,10 +190,6 @@ impl<'a> Viewpoint<'a> {
         }
     }
 
-    /// A compile-time head packed into a wire name with its package ALWAYS
-    /// spelled, by [`display_package`](Self::display_package) — the viewer's
-    /// own included. For output whose text must name every package, as an
-    /// export's ids do. Display only, like [`wire_head`](Self::wire_head).
     pub fn labelled_head(&self, decl: &DeclName) -> TypeName {
         TypeName::qualified(
             Package::Dep(self.display_label(decl.root())),
@@ -224,10 +198,6 @@ impl<'a> Viewpoint<'a> {
         )
     }
 
-    /// `decl`'s path with its package ALWAYS spelled, by
-    /// [`display_package`](Self::display_package) — the viewer's own included:
-    /// [`labelled_head`](Self::labelled_head) as text. The viewer decides only
-    /// what an unnamed package is called.
     pub fn labelled_path(&self, decl: &DeclName) -> String {
         join_path(
             &self.display_package(decl.root()),
@@ -236,8 +206,6 @@ impl<'a> Viewpoint<'a> {
         )
     }
 
-    /// `ty` with every head spelled by [`labelled_path`](Self::labelled_path):
-    /// the text of an export, whose every package is named. Display only.
     pub fn labelled_text(&self, ty: &Ty) -> String {
         ty.render_with(&Labelled(self))
     }
@@ -253,14 +221,6 @@ impl<'a> Viewpoint<'a> {
         strategy.spellable.get().then_some(text)
     }
 
-    /// The package prefix of a path from this viewpoint, for display: `None`
-    /// inside the viewer's own package (elided — an own-package path then
-    /// follows [`path`](Self::path)'s rule: bare in the viewing namespace,
-    /// `root.`-qualified elsewhere), the viewer's edge name for a dependency,
-    /// and the display name of a package the viewer has no edge to
-    /// ([`display_package`](Self::display_package); a diagnostic must still
-    /// name it). Callers assembling dotted paths of their own take it
-    /// directly.
     pub fn package_prefix(&self, root: SourceRoot) -> Option<Cow<'_, str>> {
         if self.viewer == Some(root) {
             return None;
@@ -282,9 +242,6 @@ impl<'a> Viewpoint<'a> {
 }
 
 impl Viewpoint<'_> {
-    /// The keyword that names `decl` when it is a `baml.media` class
-    /// (`image`, `audio`, `video`, `pdf`) or `baml.Set` (`set`): what every
-    /// package writes for it.
     fn builtin_class_keyword(&self, decl: &DeclName) -> Option<&'static str> {
         let lang = baml_compiler2_hir::package::lang_roots(self.db);
         let alias = baml_type::compiler_aliases::by_definition(lang, decl)?;
@@ -325,8 +282,6 @@ impl TyRenderStrategy<DeclName> for SourceSpelling<'_, '_> {
     }
 }
 
-/// The strategy behind [`Viewpoint::labelled_text`]: every head by
-/// [`Viewpoint::labelled_path`].
 struct Labelled<'v, 'a>(&'v Viewpoint<'a>);
 
 impl TyRenderStrategy<DeclName> for Labelled<'_, '_> {
@@ -356,7 +311,6 @@ impl TyRenderStrategy<DeclName> for Viewpoint<'_> {
     }
 }
 
-/// Something that spells itself from a viewpoint.
 pub trait Spell {
     fn spell(&self, viewpoint: &Viewpoint<'_>) -> String;
 }

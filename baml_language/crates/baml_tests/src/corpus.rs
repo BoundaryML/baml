@@ -55,8 +55,6 @@ pub(crate) fn baml_src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("baml_src")
 }
 
-/// Read every `*.baml` file under `baml_src/`, returning `(relative_path,
-/// content)` pairs sorted by path so the compiled project is deterministic.
 fn read_corpus_files() -> Vec<(String, String)> {
     let root = baml_src_dir();
     let mut files = Vec::new();
@@ -69,8 +67,6 @@ pub(crate) fn collect_baml_files(root: &Path, dir: &Path, out: &mut Vec<(String,
     for entry in std::fs::read_dir(dir).expect("read_dir baml_src") {
         let path = entry.expect("dir entry").path();
         if path.is_dir() {
-            // Skip hidden dirs (e.g. a stray `.baml/cache` a CLI run may have
-            // left behind); the corpus is only the checked-in `.baml` sources.
             if path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -85,7 +81,6 @@ pub(crate) fn collect_baml_files(root: &Path, dir: &Path, out: &mut Vec<(String,
                 .expect("strip baml_src prefix")
                 .to_string_lossy()
                 .replace('\\', "/");
-            // Normalize line endings so snapshots match across platforms.
             let content = std::fs::read_to_string(&path)
                 .expect("read .baml file")
                 .replace("\r\n", "\n");
@@ -295,7 +290,6 @@ fn snapshot_inventory_matches_policy() {
     collect(root, &mut files);
     let actual: std::collections::BTreeSet<_> = files
         .into_iter()
-        // Diagnostics remain exhaustive and are generated for nonempty groups.
         .filter(|path| {
             !path
                 .file_name()
@@ -326,14 +320,11 @@ fn corpus_snapshots() {
         source_files.push((rel.clone(), sf));
     }
 
-    // ---- Diagnostics: distributed per namespace + the zero-error invariant ----
     let diagnostics = baml_db::collect_compiler2_diagnostics(&db);
 
     let all_files = baml_compiler2_hir::compiler2_all_files(&db);
     let (sources, file_paths) = crate::utils::sources_to_render(&db, &all_files);
 
-    // Diagnostic spans must tightly cover the offending construct, never the
-    // leading/trailing whitespace around it.
     crate::utils::assert_diagnostic_spans_exclude_trivia("baml_src", &diagnostics, &sources);
 
     let config = RenderConfig::test();
@@ -389,8 +380,6 @@ fn corpus_snapshots() {
     }
 
     for ((dir, name), mut diags) in by_dir {
-        // Order by (file, offset) — intrinsic source keys, so the snapshot
-        // never churns on the order the collector happened to produce.
         diags.sort_by_key(|diag| {
             let path = diag
                 .file_id()
@@ -408,7 +397,6 @@ fn corpus_snapshots() {
         snap(&dir, &name, &output);
     }
 
-    // ---- Representative HIR and MIR only; still use the shared database ----
     let selected_file = |path: &str| {
         source_files
             .iter()
@@ -451,15 +439,12 @@ fn corpus_snapshots() {
     }
 }
 
-/// Formatter coverage for the corpus: selected files get an output snapshot;
-/// every corpus file must format successfully and idempotently.
 #[test]
 fn corpus_formatter() {
     let files = read_corpus_files();
     validate_snapshot_policy(&files);
     let options = baml_fmt::FormatOptions::default();
 
-    // Collect every violation so one run reports the full set.
     let mut violations: Vec<String> = Vec::new();
 
     for (rel, content) in &files {
@@ -493,7 +478,6 @@ fn corpus_formatter() {
             snap(&source_dir(rel), &format!("{stem}.fmt"), &first);
         }
 
-        // Format a second time — the output must be identical (idempotency).
         match baml_fmt::format(&first, &options) {
             Ok(second) if first != second => violations.push(format!(
                 "formatter is not idempotent for {rel}: second pass differs"

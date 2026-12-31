@@ -1,8 +1,5 @@
 "use client";
 
-// The BCS proposals board, as the BEP one: a kanban by status (the default) or a list filtered by
-// status and sorted by update, both searchable by number, title, author or shepherd. The view and
-// the filters are kept in the address, so a link shows the same board.
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -28,7 +25,6 @@ export type BoardProposal = {
   pageCount: number;
 };
 
-/** The same columns, names and colors as the BEP board. */
 const COLUMNS: { status: BcsStatus; label: string; color: string }[] = [
   { status: "draft", label: "Draft", color: "bg-slate-500" },
   { status: "proposed", label: "Proposed", color: "bg-blue-500" },
@@ -145,7 +141,6 @@ export function BcsBoard({ proposals }: { proposals: BoardProposal[] }) {
     router.replace(`/bcs${address ? `?${address}` : ""}`, { scroll: false });
   };
 
-  // The search goes into the address too, a moment after typing stops, so a link or a reload keeps it.
   const typed = useRef(false);
   useEffect(() => {
     if (!typed.current) return;

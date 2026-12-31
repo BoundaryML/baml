@@ -132,8 +132,7 @@
     {
       "includes": [
         "pkg-grammar-treesitter/grammar.js",
-        "app-website/jsonl-loader.js",
-        "app-website/scripts/generate-lessons.js"
+        "app-website/jsonl-loader.js"
       ],
       "linter": {
         "rules": {

@@ -1,5 +1,3 @@
-//! Runs Cargo so that the same project gives the same program on every machine.
-
 use std::{
     ffi::OsString,
     io::Write as _,
@@ -12,23 +10,17 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use super::{RUST_VERSION, RustOptions, read_toml};
 use crate::native_link;
 
-/// Points at a `rustc` to use instead of the one from rustup.
 const BAML_RUSTC_ENV: &str = "BAML_RUSTC";
 
-/// Makes Cargo believe that it is of another release channel.
 const CHANNEL_ENV: &str = "__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS";
 
-/// Cargo with the Rust version that this baml needs.
 pub(super) struct Cargo {
     rust: Rust,
-    /// Never use the network, also not to install parts of Rust.
     offline: bool,
 }
 
-/// Where the compiler comes from.
 enum Rust {
     Rustup(PathBuf),
-    /// From `BAML_RUSTC`, with the `cargo` in PATH.
     Rustc(PathBuf),
 }
 
@@ -78,7 +70,6 @@ impl Cargo {
         command
     }
 
-    /// Cargo in the folder `dir`, without the Rust settings of this machine.
     pub(super) fn command(&self, dir: &Path) -> Command {
         let mut command = match &self.rust {
             Rust::Rustup(rustup) => {
@@ -129,13 +120,11 @@ impl Cargo {
             .args(["--config", &format!("env.{CHANNEL_ENV}.force=true")]);
     }
 
-    /// Whether [`Self::share_features`] changes nothing else in the folder `dir`.
     pub(super) fn can_share_features(dir: &Path) -> bool {
         // Cargo would follow all nightly settings of the user.
         !has_nightly_settings(dir, baml_env::os_var("CARGO_HOME"))
     }
 
-    /// Installs the standard library for another platform.
     pub(super) fn add_target(&self, triple: &str) -> Result<()> {
         let Rust::Rustup(rustup) = &self.rust else {
             return Ok(());
@@ -170,8 +159,6 @@ impl Cargo {
         Ok(())
     }
 
-    /// Runs a command without the network, and then with it if that is why it
-    /// failed.
     pub(super) fn run(
         &self,
         command: impl Fn() -> Command,
@@ -187,7 +174,6 @@ impl Cargo {
     }
 }
 
-/// Formats Rust files in the style of the Rust version that this baml needs.
 pub(crate) struct Rustfmt(Cargo);
 
 impl Rustfmt {
@@ -195,8 +181,6 @@ impl Rustfmt {
         Cargo::find(RustOptions::default()).map(Self)
     }
 
-    /// The formatted text of the file at `path`, which holds `source`. Leaves
-    /// alone the files that its `mod` lines name.
     pub(crate) fn format(&self, path: &Path, source: &str) -> Result<String> {
         let mut command = match &self.0.rust {
             Rust::Rustup(rustup) => {
@@ -206,7 +190,6 @@ impl Rustfmt {
             }
             Rust::Rustc(rustc) => Command::new(rustc.with_file_name("rustfmt")),
         };
-        // From the file's folder, it finds the `rustfmt.toml` of the project.
         let folder = path.parent().filter(|dir| !dir.as_os_str().is_empty());
         let mut child = command
             .args(["--edition", "2024"])
@@ -218,7 +201,6 @@ impl Rustfmt {
             .context("cannot run `rustfmt`")?;
         let mut stdin = child.stdin.take().expect("it is piped");
         let output = std::thread::scope(|scope| {
-            // It may stop early. Its exit status and errors say why.
             scope.spawn(move || stdin.write_all(source.as_bytes()));
             child.wait_with_output()
         })
@@ -251,7 +233,6 @@ fn check_version(rustc: &Path) -> Result<()> {
     );
 }
 
-/// Whether an environment variable changes what Rust code compiles to.
 fn is_rust_setting(name: &OsString) -> bool {
     let name = name.to_string_lossy();
     matches!(
@@ -263,13 +244,9 @@ fn is_rust_setting(name: &OsString) -> bool {
         || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUSTFLAGS"))
 }
 
-/// Whether a Cargo configuration file for the folder `dir` has settings that only
-/// the nightly channel follows, or may have them in another file. Looks for the
-/// files as Cargo does; `cargo_home` is its `CARGO_HOME`.
 fn has_nightly_settings(dir: &Path, cargo_home: Option<OsString>) -> bool {
     let cargo_home = cargo_home
         .filter(|path| !path.is_empty())
-        // Cargo runs in `dir`.
         .map(|path| dir.join(path))
         .or_else(|| Some(std::env::home_dir()?.join(".cargo")));
     let folders = dir.ancestors().map(|folder| folder.join(".cargo"));
@@ -312,7 +289,6 @@ fn cannot_start(error: std::io::Error) -> anyhow::Error {
     }
 }
 
-/// A command name such as `rustc` stays as it is, to be found in PATH.
 fn absolute_if_path(program: PathBuf) -> Result<PathBuf> {
     if program.components().count() < 2 {
         return Ok(program);
@@ -341,7 +317,6 @@ mod tests {
         write("project/program/Cargo.toml", "");
         assert!(!found(&home));
 
-        // Cargo does not read `config.toml` next to `config`.
         write("project/.cargo/config.toml", nightly);
         assert!(found(&home));
         write("project/.cargo/config", "");
@@ -352,7 +327,6 @@ mod tests {
         assert!(found(&home));
         std::fs::remove_dir_all(folder.path().join("project/.cargo")).unwrap();
 
-        // A relative `CARGO_HOME` starts at the folder that Cargo runs in.
         write("home/config.toml", nightly);
         assert!(found(&home));
         assert!(found(Path::new("../../home")));

@@ -1,51 +1,3 @@
-//! The package-surface export: one serializable document describing a
-//! package's full API surface (`baml describe <pkg> --export`).
-//!
-//! A direct projection of compiler queries — every field corresponds to a
-//! loc-keyed fact, and the whole document is deterministic for a given
-//! source state, so committed artifacts diff meaningfully. Ordering is by
-//! list kind: items, impls, methods, and id lists are name- or id-sorted,
-//! while member lists (fields, variants, associated types, required
-//! methods) keep declaration order, which is the meaningful order for a
-//! reader.
-//!
-//! Types are exported as [`TyRef`] — a display string labelling every
-//! package from the viewer, as the ids do, plus a resolved head reference —
-//! rather than as structural trees. That is the
-//! API-review hybrid (rendered text you can read and diff, references you
-//! can link), and it sidesteps tree serialization of recursive types
-//! entirely. `unresolved` is computed structurally: a type that fails the
-//! `RuntimeTy` narrowing carries a compiler sentinel (today: free-impl
-//! signatures whose `Self` has no binding) and is flagged rather than
-//! silently exported as if real.
-//!
-//! Impls are top-level records referenced by id from the items they attach
-//! to — a blanket impl (`implements<T> Concrete for T`) attaches to every
-//! item and must not be duplicated into each. The export set is explicit:
-//! synthetic items (auto-derived methods) are listed and
-//! flagged, never silently dropped.
-//!
-//! One document covers one package. References may cross packages — a field
-//! type's head, an attached impl declared downstream — and stay
-//! *interpretable* without any lookup because ids are self-describing
-//! (`X:user.impl[user.Renderer for int]` carries kind, package, and path).
-//! The referent's full record lives in its own package's export. Note the
-//! asymmetry: an item's `impls` list is an *attachment view* (project-wide),
-//! while the top-level `impls` array is a *declaration set* (this package
-//! only).
-//!
-//! The JSON is a wire contract for external consumers. This module reproduces the
-//! pre-rework `baml_surface` exporter's output byte for byte; do not change
-//! shapes, id spellings, or ordering without bumping [`FORMAT_VERSION`].
-//! (Adding fields is non-breaking: decoders ignore undeclared fields.)
-//!
-//! Known completeness gaps against the semantic model, deferred to an
-//! additive post-merge pass (ruled 2026-08-20): interface `requires` clauses
-//! and associated-type `extends` bounds are not exported, and a bound's
-//! associated-type bindings (`Iterable<Item = …>`) are dropped by
-//! `generic_export`'s renderer (latent — no current stdlib generic bound
-//! carries bindings).
-
 use std::fmt::{self, Write as _};
 
 use baml_base::{Name, SourceFile, SourceRoot};
@@ -81,23 +33,14 @@ type Db = dyn baml_db::LocatedDb;
 // builtin companion classes agree: `Ty::Int` and `class baml.Int` share the
 // head `baml.Int`; `Ty::List(…)` and `class baml.Array` share `baml.Array`.
 
-/// The head constructor of a type, for lossy impl attachment.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum TyHead {
-    /// A nominal head: class, enum, interface, or unexpanded alias —
-    /// companion-normalized (`Ty::String` → `baml.String`, `Ty::List` →
-    /// `baml.Array`, media → `baml.media.*`).
     Nominal(QualifiedTypeName),
-    /// A function type — the structural function family shares one head.
     Function,
-    /// A `Future` type.
     Future,
-    /// A bare type variable (`implements<T> I for T`): a blanket subject that
-    /// matches every declaration.
     Blanket,
 }
 
-/// The canonical companion-class name for a primitive.
 fn primitive_qtn(prim: PrimitiveType) -> QualifiedTypeName {
     let path = prim.builtin_class_path();
     let (name, namespace) = path
@@ -114,8 +57,6 @@ fn container_qtn(name: &str) -> QualifiedTypeName {
     QualifiedTypeName::new(Name::new("baml"), Vec::new(), Name::new(name))
 }
 
-/// Extract a type's head constructor; `None` for un-headed types (unions,
-/// projections, sentinels), which no impl can attach to by head.
 fn ty_head(db: &Db, viewer: SourceRoot, ty: &Ty) -> Option<TyHead> {
     match ty {
         Ty::Int => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Int))),
@@ -125,13 +66,9 @@ fn ty_head(db: &Db, viewer: SourceRoot, ty: &Ty) -> Option<TyHead> {
         Ty::Bool => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Bool))),
         Ty::Null => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Null))),
         Ty::Uint8Array => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Uint8Array))),
-        // Media values are instances of the `baml.media` classes, headed by
-        // their class; this structural form has no head of its own.
         Ty::Literal(lit, _) => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::from_literal(
             lit,
         )))),
-        // Companion classes (`baml.Int`, `baml.Array`, …) already carry the
-        // canonical name, so nominal heads pass through unchanged.
         Ty::Class(qtn, _) | Ty::Interface(qtn, _, _) | Ty::Enum(qtn) => Some(TyHead::Nominal(
             crate::render::labelled_head(db, viewer, qtn),
         )),
@@ -155,9 +92,6 @@ fn ty_head(db: &Db, viewer: SourceRoot, ty: &Ty) -> Option<TyHead> {
     }
 }
 
-/// Whether an impl with `for`-head `impl_head` attaches to a declaration with
-/// head `decl_head`: exact head match, or a blanket impl (which attaches to
-/// everything).
 fn impl_attaches(impl_head: &TyHead, decl_head: &TyHead) -> bool {
     impl_head == decl_head || *impl_head == TyHead::Blanket
 }
@@ -186,20 +120,13 @@ fn impl_attaches(impl_head: &TyHead, decl_head: &TyHead) -> bool {
 // Qualification is unconditional rather than applied on collision, so an id
 // never changes because an unrelated impl appeared.
 
-/// The kind discriminant of a [`SymbolId`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum IdKind {
-    /// Type-space item: class, enum, interface, type alias.
     Type,
-    /// Value-space item: function, global, client, test, ….
     Value,
-    /// A method member (class method, interface default, or required).
     Method,
-    /// A field member of a class or interface.
     Field,
-    /// An enum variant.
     Variant,
-    /// An associated type of an interface.
     AssocType,
 }
 
@@ -216,21 +143,15 @@ impl IdKind {
     }
 }
 
-/// What an id hangs off: a named item reached by path, or an impl block
-/// (`(int as baml.ops.Add<bigint>)`) — the block is not a path, since neither
-/// half of it need be addressable as an item.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Owner {
     Path {
         package: String,
         namespace: Vec<String>,
-        /// The item's name; for a member id, the *containing type's* name.
         name: String,
     },
     Impl {
-        /// The implementing type, canonically rendered: `int`.
         for_ty: String,
-        /// The interface with its arguments: `baml.ops.Add<bigint>`.
         interface: String,
     },
 }
@@ -254,12 +175,10 @@ impl fmt::Display for Owner {
     }
 }
 
-/// A stable, content-derived symbol identity — see the section comment.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SymbolId {
     kind: IdKind,
     owner: Owner,
-    /// The member's name, for member kinds; `None` for item kinds.
     member: Option<String>,
 }
 
@@ -274,8 +193,6 @@ impl fmt::Display for SymbolId {
 }
 
 impl SymbolId {
-    /// The id of a top-level item. A method's id nests under its owner type
-    /// (or its contributing impl block) rather than the namespace.
     fn of_definition(db: &Db, viewer: SourceRoot, def: Definition<'_>) -> Option<Self> {
         if let Definition::Function(func) = def {
             // An impl-contributed method is addressed through its block
@@ -310,7 +227,6 @@ impl SymbolId {
                         &function_name(db, func),
                     ));
                 }
-                // Impl-owned methods took the `contributing_impl` road above.
                 Some(item_data::MethodOwner::Impl(_)) | None => {}
             }
         }
@@ -335,9 +251,6 @@ impl SymbolId {
         })
     }
 
-    /// How an impl block is written inside an id:
-    /// `(int as baml.ops.Add<bigint>)`. The one renderer, shared with the
-    /// block ids, so the two can never disagree about what identifies an impl.
     fn impl_owner(db: &Db, viewer: SourceRoot, imp: ImplLoc<'_>) -> Option<Owner> {
         let (data, implemented) = impl_facts(db, imp)?;
         let vp = baml_compiler2_hir_ty::render::Viewpoint::user_facing(db, viewer);
@@ -356,7 +269,6 @@ impl SymbolId {
         })
     }
 
-    /// The id of a member of the named item declared in `owner_file`.
     fn member_id(
         db: &Db,
         viewer: SourceRoot,
@@ -378,9 +290,6 @@ impl SymbolId {
     }
 }
 
-/// The impl block that contributes `function`, if any. Impl-block methods
-/// are Impl-owned (in-body and free alike), so the compiler's owner record
-/// answers directly — a class-owned method is never an impl member.
 fn contributing_impl<'db>(db: &'db Db, function: FunctionLoc<'db>) -> Option<ImplLoc<'db>> {
     match item_data::method_owner(db, function)? {
         item_data::MethodOwner::Impl(imp) => Some(imp),
@@ -388,16 +297,9 @@ fn contributing_impl<'db>(db: &'db Db, function: FunctionLoc<'db>) -> Option<Imp
     }
 }
 
-// ── Leaf shapes ──────────────────────────────────────────────────────────────
-
-/// A type in the export: a display rendering + resolved head reference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TyRef {
-    /// The type with every package labelled from the viewer, as the ids are
-    /// (`baml.errors.Io`, `T[]`).
     pub display: String,
-    /// The `SymbolId` of the type's nominal head, when it has one —
-    /// the link target for cross-referencing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
     /// `true` when the type carries a compiler sentinel — an `!error` leaf or
@@ -440,11 +342,9 @@ impl TyRef {
     }
 }
 
-/// A generic parameter with its bounds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GenericExport {
     pub name: String,
-    /// Bound interfaces, rendered (`baml.ops.Compare`); listed, not proven.
     pub bounds: Vec<String>,
 }
 
@@ -476,7 +376,6 @@ fn generic_export(
 pub struct ParamExport {
     pub name: String,
     pub ty: TyRef,
-    /// A default-valued parameter (named-only at call sites).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
 }
@@ -487,13 +386,9 @@ pub struct SignatureExport {
     pub generics: Vec<GenericExport>,
     pub params: Vec<ParamExport>,
     pub returns: TyRef,
-    /// The effective contract — declared when written, inferred otherwise.
-    /// Only the effective set is exported: a consumer cares what a call can
-    /// raise, not whether the author wrote it down.
     pub throws: TyRef,
 }
 
-/// Where a declaration lives: file plus byte span.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceExport {
     pub file: String,
@@ -501,28 +396,16 @@ pub struct SourceExport {
     pub end: u32,
 }
 
-// ── Member shapes ────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FunctionExport {
-    /// Where this record lives. A method reached through an impl block is
-    /// addressed *through* it — `M:(int as baml.ops.Add<bigint>).add` —
-    /// because the same declaration can be re-listed by many blocks and each
-    /// listing needs its own address.
     pub id: String,
-    /// Where the code is written, when that is somewhere else — an inherited
-    /// default names the interface method it came from. Absent when `id`
-    /// already names the declaration.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub declared_by: Option<String>,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docstring: Option<String>,
-    /// `true` for compiler-minted derives.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub synthetic: bool,
-    /// `true` when this entry is an interface default the impl inherited
-    /// rather than an override (only set under [`ImplExport::methods`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub from_default: bool,
     pub signature: SignatureExport,
@@ -563,7 +446,6 @@ pub struct RequiredMethodExport {
     pub signature: SignatureExport,
 }
 
-/// One impl block, top-level, referenced by id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ImplExport {
     /// Structural id: `X:<pkg>.impl[<interface> for <for-type>]`. No
@@ -574,7 +456,6 @@ pub struct ImplExport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docstring: Option<String>,
     pub interface: String,
-    /// The implemented interface's `SymbolId`.
     pub interface_id: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub interface_args: Vec<TyRef>,
@@ -583,7 +464,6 @@ pub struct ImplExport {
     pub generics: Vec<GenericExport>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub assoc_bindings: Vec<AssocBindingExport>,
-    /// Provided methods plus adopted defaults, sorted by name.
     pub methods: Vec<FunctionExport>,
     pub source: SourceExport,
 }
@@ -594,10 +474,6 @@ pub struct AssocBindingExport {
     pub ty: TyRef,
 }
 
-// ── Item records ─────────────────────────────────────────────────────────────
-
-/// The structural kind of an exported item, in its wire spelling
-/// (`snake_case`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportItemKind {
@@ -636,7 +512,6 @@ pub struct ItemExport {
     pub detail: ItemDetail,
 }
 
-/// Kind-specific payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "detail", rename_all = "snake_case")]
 pub enum ItemDetail {
@@ -644,9 +519,7 @@ pub enum ItemDetail {
         #[serde(skip_serializing_if = "Vec::is_empty")]
         generics: Vec<GenericExport>,
         fields: Vec<FieldExport>,
-        /// Inherent + in-body-impl methods (the item tree flattens both).
         methods: Vec<FunctionExport>,
-        /// Ids of every impl attaching to this class by head, project-wide.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         impls: Vec<String>,
     },
@@ -658,14 +531,11 @@ pub enum ItemDetail {
     Interface {
         #[serde(skip_serializing_if = "Vec::is_empty")]
         generics: Vec<GenericExport>,
-        /// Fields an implementor must provide, resolved in the interface's own
-        /// scope (symbolic `Self`). Empty for the common method-only interface.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         fields: Vec<FieldExport>,
         assoc_types: Vec<AssocTypeExport>,
         required_methods: Vec<RequiredMethodExport>,
         default_methods: Vec<FunctionExport>,
-        /// Ids of every impl implementing this interface, project-wide.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         implementors: Vec<String>,
     },
@@ -675,23 +545,16 @@ pub enum ItemDetail {
     Function {
         signature: SignatureExport,
     },
-    /// Kinds with no typed payload today (template strings, clients, tests,
-    /// retry policies, globals).
     Plain {},
 }
 
-/// The whole-package document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PackageExport {
     pub format_version: u32,
     pub package: String,
-    /// Every named item, synthetic included, sorted by id.
     pub items: Vec<ItemExport>,
-    /// Every impl block declared in this package, sorted by id.
     pub impls: Vec<ImplExport>,
 }
-
-// ── Fact accessors ───────────────────────────────────────────────────────────
 
 /// Resolved impl header, with the interface it implements. `None` when the
 /// block is malformed (unresolvable interface target, cyclic header) — broken
@@ -777,8 +640,6 @@ fn definition_span(db: &Db, def: Definition<'_>) -> TextRange {
     }
 }
 
-/// The leading `///` docstring, where the kind carries one. Globals carry
-/// none in the item data today.
 fn definition_docstring<'db>(db: &'db Db, def: Definition<'db>) -> Option<&'db str> {
     match def {
         Definition::Class(loc) => item_data::class_data(db, loc).docstring.as_deref(),
@@ -790,9 +651,6 @@ fn definition_docstring<'db>(db: &'db Db, def: Definition<'db>) -> Option<&'db s
     }
 }
 
-/// A function's own generic parameters with their resolved interface bounds,
-/// in declaration order. The bounds map is sparse — an unbounded parameter
-/// has no entry and gets an empty conjunction.
 fn function_generics(db: &Db, func: FunctionLoc<'_>) -> Vec<(ParamTy, Vec<InterfaceBound>)> {
     let bounds = plain_bounds(baml_compiler2_hir_ty::lower::function_generic_bounds(
         db, func,
@@ -830,8 +688,6 @@ fn class_generics(db: &Db, class: ClassLoc<'_>) -> Vec<(ParamTy, Vec<InterfaceBo
         .collect()
 }
 
-/// The parameters the interface *declares* — not the in-scope view, which
-/// would lead with the implicit `Self`.
 fn interface_generics(db: &Db, iface: InterfaceLoc<'_>) -> Vec<(ParamTy, Vec<InterfaceBound>)> {
     let bounds = baml_compiler2_hir_ty::lower::interface_scope_bounds(db, iface);
     baml_compiler2_hir_ty::lower::interface_declared_params(db, iface)
@@ -843,7 +699,6 @@ fn interface_generics(db: &Db, iface: InterfaceLoc<'_>) -> Vec<(ParamTy, Vec<Int
         .collect()
 }
 
-/// An interned bounds map (the lowering layer's shape) as a plain list.
 fn plain_bounds(
     bounds: impl IntoIterator<Item = (ParamTy, Vec<baml_type::Interface>)>,
 ) -> Vec<(ParamTy, Vec<InterfaceBound>)> {
@@ -864,21 +719,13 @@ fn plain_bounds(
         .collect()
 }
 
-// ── Projection ───────────────────────────────────────────────────────────────
-
-/// Export one package's full surface.
 pub fn export_package<'db>(
     db: &'db Db,
     viewer: baml_base::SourceRoot,
     package: baml_base::SourceRoot,
 ) -> PackageExport {
-    // Every label in the export is how `viewer` — the reader asking — sees
-    // the program; exporting one's own package reads from itself.
     let impl_index = ImplIndex::build(db, viewer);
 
-    // Namespaces root-first sorted by path; items types-then-values sorted
-    // by name within each namespace. (The final id sort makes the walk order
-    // invisible in the artifact; it is kept for deterministic tie behavior.)
     let items_index = baml_compiler2_hir::package::package_items(db, package);
     let mut ns_paths: Vec<&Vec<Name>> = items_index.namespaces.keys().collect();
     ns_paths.sort();
@@ -984,7 +831,6 @@ fn source_export(db: &Db, file: SourceFile, span: TextRange) -> SourceExport {
     }
 }
 
-/// Whether the compiler minted a function rather than a source declaring it.
 fn is_synthetic_origin(origin: FunctionOrigin) -> bool {
     match origin {
         FunctionOrigin::AutoDerive => true,
@@ -995,14 +841,6 @@ fn is_synthetic_origin(origin: FunctionOrigin) -> bool {
     }
 }
 
-/// One function record. `via` is the impl block this entry is listed under,
-/// when it is listed under one.
-///
-/// An impl entry is addressed under its block rather than by the declaring
-/// symbol's id: an adopted default is re-listed by every implementor, and
-/// a method declared in a free impl has no symbol id at all. The declaring
-/// id is kept in `declared_by`, which is what a consumer dedupes on when it
-/// wants to treat one declaration as one thing.
 fn function_export(
     db: &Db,
     viewer: SourceRoot,
@@ -1015,8 +853,6 @@ fn function_export(
     let declared = SymbolId::of_definition(db, viewer, Definition::Function(function))
         .map(|id| id.to_string());
     let (id, declared_by) = match via {
-        // Reached through an impl block, so addressed through it, in the
-        // qualified path a caller would actually write.
         Some(imp) => {
             let qualified = SymbolId::impl_owner(db, viewer, imp)
                 .map(|owner| {
@@ -1028,13 +864,9 @@ fn function_export(
                     .to_string()
                 })
                 .unwrap_or_default();
-            // `declared_by` is only worth stating when it differs — an
-            // adopted default lives on the interface, while a method the
-            // block writes itself is already named by `id`.
             let declared_by = declared.filter(|declared| declared != &qualified);
             (qualified, declared_by)
         }
-        // A method of a named type: its declaration is its address.
         None => (declared.unwrap_or_default(), None),
     };
     let source_map = item_data::function_source_map(db, function);
@@ -1179,8 +1011,6 @@ fn export_impl(db: &Db, viewer: SourceRoot, imp: ImplLoc<'_>) -> Option<ImplExpo
     };
     let id = format!("X:{pkg}.impl[{iface_display} for {}]", for_ty.display);
 
-    // Every method the impl supplies, rustdoc-style: the block's own
-    // overrides plus the interface's default methods it did not override.
     let block_data = item_data::impl_block_data(db, imp);
     let mut methods: Vec<FunctionExport> = block_data
         .methods
@@ -1241,8 +1071,6 @@ fn export_item<'db>(
 ) -> Option<ItemExport> {
     let id = SymbolId::of_definition(db, viewer, def)?;
     let name = definition_name(db, def);
-    // An item always has a path owner; only impl-contributed methods do not,
-    // and those are not exported as items.
     let namespace = match &id.owner {
         Owner::Path { namespace, .. } => namespace.clone(),
         Owner::Impl { .. } => Vec::new(),
@@ -1373,7 +1201,6 @@ fn export_item<'db>(
         name: name.to_string(),
         namespace,
         docstring: definition_docstring(db, def).map(str::to_string),
-        // Provenance, not spelling: only functions are ever synthesized.
         synthetic: match def {
             Definition::Function(function) => {
                 is_synthetic_origin(item_data::function_data(db, function).metadata.origin)
@@ -1409,14 +1236,10 @@ mod tests {
             .expect("package is installed")
     }
 
-    /// The whole `assert` package, pretty-printed — small enough to review,
-    /// and it exercises functions, signatures, and throws end to end.
     #[test]
     fn assert_package_exports_fully() {
         let db = make_db();
         let export = export_package(&db, package(&db, "assert"), package(&db, "assert"));
-        // Without this the test still passes if `assert` stops resolving: the
-        // export becomes an empty document and the snapshot is accepted as-is.
         assert!(
             !export.items.is_empty(),
             "the assert package resolves and exports items"
@@ -1424,21 +1247,6 @@ mod tests {
         insta::assert_snapshot!(serde_json::to_string_pretty(&export).unwrap());
     }
 
-    /// Every `id` in the document addresses exactly one *symbol*.
-    ///
-    /// Consumers key on ids — a report diffs on them, a cache blesses on
-    /// them — so a collision is not a cosmetic flaw but a wrong answer about
-    /// a different symbol. The pressure is entirely on impl blocks: an
-    /// adopted default is re-listed by every implementor, which is why an
-    /// impl entry is addressed through its block and keeps the declaration
-    /// in `declared_by`.
-    ///
-    /// One symbol may legitimately appear twice, and the invariant is stated
-    /// on records rather than on strings for that reason: a method written
-    /// in a class body's `implements` block is both a method of the class
-    /// and a method of the block, and both views list it. What must never
-    /// happen is one id covering two *different* records, so equal ids are
-    /// required to carry equal content.
     #[test]
     fn every_exported_id_is_unique() {
         let db = make_db();
@@ -1473,10 +1281,6 @@ mod tests {
                 "variants",
                 "assoc_types",
                 "required_methods",
-                // An interface's defaults are a member list like any other,
-                // and every entry carries an id. Omitting the key left a
-                // whole class of member outside the invariant this test
-                // exists to state.
                 "default_methods",
             ] {
                 for member in item
@@ -1506,9 +1310,6 @@ mod tests {
             &conflicts[..conflicts.len().min(5)]
         );
 
-        // No `::` anywhere: it is Rust's path separator and appears nowhere
-        // in BAML's grammar, so an id containing one can be neither pasted
-        // into `describe` nor written in source.
         let rustish: Vec<&String> = ids.iter().filter(|id| id.contains("::")).collect();
         assert!(
             rustish.is_empty(),
@@ -1518,9 +1319,6 @@ mod tests {
         );
     }
 
-    /// The export is asked from a viewer: an unnamed dependency's ids carry
-    /// the name the viewer reaches it by, while its own view of itself has
-    /// only the stand-in label.
     #[test]
     fn export_labels_an_unnamed_dependency_from_the_viewer() {
         use baml_db::{SourceRootKind, SourceRootSpec, testing::TestDbExt};
@@ -1590,8 +1388,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing item {id}"))
         };
 
-        // Cross-link: baml.Int's impl list includes the Compare block,
-        // and that block's export carries `cmp`.
         let int = find("T:baml.Int");
         let int_impls: Vec<&str> = int["impls"]
             .as_array()
@@ -1617,8 +1413,6 @@ mod tests {
             "cmp is listed"
         );
 
-        // The generic Sortable impl attaches to Array with its symbolic
-        // binding.
         let array = find("T:baml.Array");
         let array_impls: Vec<&str> = array["impls"]
             .as_array()
@@ -1633,13 +1427,11 @@ mod tests {
             "Sortable attaches to Array: {array_impls:?}"
         );
 
-        // Interface records list their implementors.
         let comparable = find("T:baml.ops.Compare");
         assert!(
             comparable["implementors"].as_array().unwrap().len() >= 4,
             "Compare lists implementors"
         );
-        // Required-method signature: Self stays symbolic in the export.
         let required = comparable["required_methods"].as_array().unwrap();
         let cmp = required
             .iter()
@@ -1647,10 +1439,6 @@ mod tests {
             .expect("Compare::cmp is required");
         assert_eq!(cmp["signature"]["params"][0]["ty"]["display"], "Self");
 
-        // An interface exports the parameters it declares, and only those.
-        // The in-scope view leads with the implicit `Self`, which belongs to
-        // every interface and so describes none of them; exporting it would
-        // read as `interface Add<Self, Rhs>`.
         let add = find("T:baml.ops.Add");
         let add_generics: Vec<&str> = add["generics"]
             .as_array()
@@ -1667,8 +1455,6 @@ mod tests {
             comparable["generics"].as_array().is_none_or(Vec::is_empty),
             "an interface with no declared parameters exports none"
         );
-        // Associated types are exported as members of the interface that
-        // owns them.
         let summable = find("T:baml.Summable");
         assert!(
             summable["assoc_types"]
@@ -1679,7 +1465,6 @@ mod tests {
             "Summable carries Sum"
         );
 
-        // Docstrings survive.
         let string = find("T:baml.String");
         assert!(
             string["docstring"]

@@ -1,5 +1,3 @@
-// Passive channel freshness checks, caching, and retry throttling.
-
 testset "passive update checks" {
     let candidate = root.harness.Candidate.from_environment();
 

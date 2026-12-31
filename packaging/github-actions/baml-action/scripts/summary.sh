@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Writes the job summary: one row per step, then the codequality report.
 set -euo pipefail
 
 work="${RUNNER_TEMP:?}/baml-action"

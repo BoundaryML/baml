@@ -6,9 +6,6 @@ import { CtaClicks, SectionViews } from '@/components/home/track';
 import '../../styles/v3.css';
 import '../../styles/home.css';
 
-/** The frame every blog page shares with the homepage: its nav, closing band, and footer, on the same
- *  dark BAML-lane theme, on pure black (.blog-page) for the most contrast in long reading. The page
- *  content sits in the homepage's 1200px column (BLOG_WRAP). */
 export function BlogShell({ children }: { children: ReactNode }) {
   return (
     <div className="v3-page v4-page blog-page min-h-screen flex flex-col">
@@ -24,5 +21,4 @@ export function BlogShell({ children }: { children: ReactNode }) {
   );
 }
 
-/** The homepage's content column, for the blog's own sections. */
 export const BLOG_WRAP = 'v3-wrap mx-auto px-(--frame-pad)';

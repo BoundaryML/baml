@@ -42,7 +42,6 @@ use crate::{
     trampoline::{self, CleanupHeader, HookSelfKind, TrampolineKind},
 };
 
-/// What to build for a [`ScheduledJob`]'s `cl_func_id`.
 enum CompileJob<'a> {
     MirFunc(CompiledFuncId),
     Trampoline(CompiledFuncId, TrampolineKind),
@@ -106,10 +105,6 @@ fn set_flag(builder: &mut impl Configurable, name: &str, value: &str) -> Result<
         .map_err(|e| CompileError::Codegen(format!("failed to set {name}: {e}")))
 }
 
-/// Emits a standalone relocatable `.o` / `.obj` containing two exported
-/// `.rodata` symbols:
-/// - `data_symbol`: `bytes` followed by a trailing NUL byte (`align 8`),
-/// - `len_symbol`: `bytes.len() as u64` in little-endian (`align 8`).
 pub(crate) fn emit_rodata_blob_object(
     target: &TargetTriple,
     data_symbol: &str,
@@ -149,7 +144,6 @@ pub(crate) fn emit_rodata_blob_object(
         .map_err(|e| CompileError::Object(e.to_string()))
 }
 
-/// Builds the Cranelift [`OwnedTargetIsa`] for `target` and `options`.
 fn build_isa(
     target: &TargetTriple,
     options: CompileOptions,
@@ -292,7 +286,6 @@ fn build_jobs<'a>(
         });
     }
 
-    // Class hook adapters in deterministic `reach.types` order.
     for &tid in &reach.types {
         let Some(hooks) = symbols.class_hook_funcs.get(&tid) else {
             continue;
@@ -322,7 +315,6 @@ fn build_jobs<'a>(
                 )
             };
             let job = match kind {
-                // `from_json(j)` receives JSON, not `self`.
                 HookKind::FromJson => hook(HookSelfKind::None, 1),
                 HookKind::Eq | HookKind::Hash => hook(self_kind, 2),
                 HookKind::ToJson | HookKind::ToString => hook(self_kind, 1),
@@ -508,7 +500,6 @@ fn compile_job(
         .map(|r| ModuleReloc::from_mach_reloc(r, &ctx.func, sched.cl_func_id))
         .collect();
 
-    // Extract per-call-site GC stack maps.
     let mut stack_maps = Vec::new();
     for (ret_offset, _frame_size, umap) in compiled.buffer.user_stack_maps() {
         let mut slots: Vec<u32> = Vec::new();
@@ -580,8 +571,6 @@ fn compile_job(
     })
 }
 
-/// Runs the full pure AOT compilation pipeline from [`LinkedMirProgram`] to
-/// in-memory relocatable `.o` bytes.
 pub(crate) fn compile_program(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -593,7 +582,6 @@ pub(crate) fn compile_program(
     compile_program_with_isa_overrides(program, roots, reach, pack, target, options, &[])
 }
 
-/// Internal compilation entry point allowing explicit ISA flag overrides in tests.
 pub(crate) fn compile_program_with_isa_overrides(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -711,9 +699,6 @@ pub(crate) fn compile_program_with_isa_overrides(
     })
 }
 
-/// Compiles a single dynamically-linked package ([`DynamicPackagePlan`]) into a
-/// position-independent [`Scion`] (`ArenaImage` + native machine code + GC stack maps)
-/// via [`ScionModule`] for `reflect.Package.compile`.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn compile_dynamic_scion(
     plan: &DynamicPackagePlan<'_>,
@@ -762,7 +747,6 @@ pub(crate) fn compile_dynamic_scion(
         },
     );
 
-    // 2. Declare functions, bake declarations into `module.arena()`, and register patch slots.
     let symbols = CompiledSymbols::declare_scion(&mut module, plan, surface_bytes, &reach, c_conv)?;
     // Code compiled at run time joins a program that may already run tasks in
     // parallel.
