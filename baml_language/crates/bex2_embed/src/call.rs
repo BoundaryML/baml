@@ -158,9 +158,8 @@ impl Engine {
             // SAFETY: `init_fn` is a valid static `ProgramInitFn` from `tables`.
             unsafe { scheduler.run_program_init_once(&mut init_worker, init_fn) };
             if let Some((exc, _ctx)) = init_worker.take_exception() {
-                let msg =
-                    unsafe { bex2_runtime::ops::format_value_to_string(&mut init_worker, exc) }
-                        .unwrap_or_else(|| "program initialization threw an exception".to_owned());
+                let msg = unsafe { bex2_runtime::ops::format_value_to_string(&init_worker, exc) }
+                    .unwrap_or_else(|| "program initialization threw an exception".to_owned());
                 scheduler.shutdown_background_workers(&mut init_worker);
                 return Err(msg);
             }

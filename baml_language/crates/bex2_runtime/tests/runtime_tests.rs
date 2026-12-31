@@ -2086,7 +2086,7 @@ fn p1_8_cycle_guards_prevent_stack_overflow() {
     }
 
     let v1 = w.get_root(r1);
-    let rendered = unsafe { format_value_to_string(&mut w, v1) }.expect("cyclic format");
+    let rendered = unsafe { format_value_to_string(&w, v1) }.expect("cyclic format");
     assert!(rendered.contains("<...>"));
 
     // NB-26: coinductive cycle guard returns `true` for structurally equal self-cycles
@@ -2893,7 +2893,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
     let r_sum = w.push_root(sum);
     let cur_sum = w.get_root(r_sum);
     assert_eq!(
-        unsafe { format_value_to_string(&mut w, cur_sum) }.as_deref(),
+        unsafe { format_value_to_string(&w, cur_sum) }.as_deref(),
         Some("750000000000000000000000")
     );
 
@@ -2904,7 +2904,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
     let r_diff = w.push_root(diff);
     let cur_diff = w.get_root(r_diff);
     assert_eq!(
-        unsafe { format_value_to_string(&mut w, cur_diff) }.as_deref(),
+        unsafe { format_value_to_string(&w, cur_diff) }.as_deref(),
         Some("1250000000000000000000000")
     );
 
@@ -2915,7 +2915,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
     let r_prod = w.push_root(prod);
     let cur_prod = w.get_root(r_prod);
     assert_eq!(
-        unsafe { format_value_to_string(&mut w, cur_prod) }.as_deref(),
+        unsafe { format_value_to_string(&w, cur_prod) }.as_deref(),
         Some("-250000000000000000000000000000000000000000000000")
     );
 
@@ -2926,7 +2926,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
     let r_quot = w.push_root(quot);
     let cur_quot = w.get_root(r_quot);
     assert_eq!(
-        unsafe { format_value_to_string(&mut w, cur_quot) }.as_deref(),
+        unsafe { format_value_to_string(&w, cur_quot) }.as_deref(),
         Some("1000000000000000000000000")
     );
 
@@ -2934,7 +2934,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
     let (qh, qp) = value_to_parts(w.get_root(r_quot));
     unsafe { baml_rt_bigint_neg(w.as_mut(), qh, qp, &raw mut neg) };
     assert_eq!(
-        unsafe { format_value_to_string(&mut w, neg) }.as_deref(),
+        unsafe { format_value_to_string(&w, neg) }.as_deref(),
         Some("-1000000000000000000000000")
     );
     w.pop_roots_to(0);
@@ -3397,7 +3397,7 @@ fn wave5_nb75_throw_panic_sets_user_panic_exception() {
         exc.is_panic(),
         "baml_native_rt_throw_panic must mark exception as panic"
     );
-    let rendered = unsafe { format_value_to_string(&mut w, exc) }.unwrap_or_default();
+    let rendered = unsafe { format_value_to_string(&w, exc) }.unwrap_or_default();
     assert!(
         rendered.contains(msg),
         "panic payload should preserve message, got: {rendered:?}"
@@ -3921,7 +3921,7 @@ fn nb56_self_referencing_and_dag_format_bounds() {
     assert_eq!(unsafe { read_str(rendered_val) }, Some("[7, <...>]"));
 
     // 2. Shared non-cyclic DAG sibling renders normally (NOT treated as a cycle),
-    //    while exponential binary DAG terminates cleanly at the 256-node cap with `<...>`.
+    //    while exponential binary DAG terminates cleanly at the 64 KiB cap with `<...>`.
     let unk_ty = w.sentinels().unknown_type;
     let leaf = w.alloc_array_val(1, unk_ty);
     let r_leaf = w.push_root(leaf);
@@ -3946,9 +3946,9 @@ fn nb56_self_referencing_and_dag_format_bounds() {
     };
     assert_eq!(unsafe { read_str(small_rendered) }, Some("[[1], [1]]"));
 
-    // Build depth-12 binary DAG (2^12 = 4096 leaves >> 256 node cap).
+    // Build depth-16 binary DAG (2^16 leaves, past the 64 KiB cap).
     let mut cur_r = r_leaf;
-    for _ in 0..12 {
+    for _ in 0..16 {
         let next = w.alloc_array_val(2, unk_ty);
         let r_next = w.push_root(next);
         let next_val = w.get_root(r_next);
@@ -3971,7 +3971,7 @@ fn nb56_self_referencing_and_dag_format_bounds() {
     let dag_str = unsafe { read_str(dag_rendered) }.expect("DAG renders to string");
     assert!(
         dag_str.contains("<...>"),
-        "exponential DAG must hit 256-node cap: {dag_str}"
+        "exponential DAG must hit 64 KiB cap: {dag_str}"
     );
     w.pop_roots_to(0);
 }
@@ -4238,7 +4238,7 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
         .take_exception()
         .expect("NB-57: mutating Equals hook must throw bounded panic");
     assert!(exc.is_panic());
-    let rendered = unsafe { format_value_to_string(&mut w, exc) }.unwrap_or_default();
+    let rendered = unsafe { format_value_to_string(&w, exc) }.unwrap_or_default();
     assert!(
         rendered.contains("Map mutated concurrently or recursively"),
         "unexpected NB-57 panic message: {rendered:?}"
@@ -4289,7 +4289,7 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
         let (m, k) = (w.get_root(r_map), w.get_root(r_bad));
         assert!(!unsafe { map_has(&mut w, m, k) });
         let (prior, _) = w.take_exception().expect("prior exception preserved");
-        let prior_msg = unsafe { format_value_to_string(&mut w, prior) }.unwrap_or_default();
+        let prior_msg = unsafe { format_value_to_string(&w, prior) }.unwrap_or_default();
         assert!(prior_msg.contains("PRIOR_EXC"), "got: {prior_msg:?}");
     }
 
@@ -4588,7 +4588,7 @@ fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
 
     let str_val = w.alloc_string_val("hello");
     assert_eq!(
-        unsafe { format_value_to_string(&mut w, str_val) }.as_deref(),
+        unsafe { format_value_to_string(&w, str_val) }.as_deref(),
         Some("hello")
     );
     let str_ty = w.sentinels().string_type;
@@ -4600,22 +4600,22 @@ fn wave4b_nb22_nb33_nb36_nb40_nb41_nb126_nb127_regression_suite() {
     assert_eq!(new_len, 1);
     let cur_arr = w.get_root(r_arr);
     assert_eq!(
-        unsafe { format_value_to_string(&mut w, cur_arr) }.as_deref(),
+        unsafe { format_value_to_string(&w, cur_arr) }.as_deref(),
         Some("[\"hello\"]")
     );
     let int_ty = w.sentinels().int_type;
     let tup1 = w.alloc_tuple_val(&[(int_ty, Value::int(7))]);
     assert_eq!(
-        unsafe { format_value_to_string(&mut w, tup1) }.as_deref(),
+        unsafe { format_value_to_string(&w, tup1) }.as_deref(),
         Some("(7,)")
     );
     let bytes_val = w.alloc_bytes_val(&[10, 20, 30]);
     assert_eq!(
-        unsafe { format_value_to_string(&mut w, bytes_val) }.as_deref(),
+        unsafe { format_value_to_string(&w, bytes_val) }.as_deref(),
         Some("[10, 20, 30]")
     );
     let big_bytes = w.alloc_bytes_val(&vec![1u8; 300]);
-    let big_bytes_str = unsafe { format_value_to_string(&mut w, big_bytes) }.unwrap();
+    let big_bytes_str = unsafe { format_value_to_string(&w, big_bytes) }.unwrap();
     assert!(big_bytes_str.ends_with(", <...>]"));
 
     // 2. NB-36 + NB-126: BigintOp 1-limb fast path, multi-limb cmp, Shr overflow, invalid tag.
@@ -5231,7 +5231,7 @@ fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
         unsafe { array_push(&mut w, ch, cs) };
     }
     let ch = w.get_root(r_huge);
-    let bounded = unsafe { format_value_to_string(&mut w, ch) }.expect("bounded");
+    let bounded = unsafe { format_value_to_string(&w, ch) }.expect("bounded");
     assert!(bounded.len() <= 128 * 1024 && bounded.ends_with("<...>]"));
 
     // 3. Missing key with only a ToString hook reports ToString (not Hash/Equals) in sync `map_get`.
@@ -5240,13 +5240,13 @@ fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
     let (ce, ct) = (w.get_root(r_empty), w.get_root(r_tail));
     assert!(unsafe { map_get(&mut w, ce, ct) }.is_null());
     let (exc, _) = w.take_exception().expect("missing key ToString panic");
-    let msg = unsafe { format_value_to_string(&mut w, exc) }.unwrap_or_default();
+    let msg = unsafe { format_value_to_string(&w, exc) }.unwrap_or_default();
     assert!(
         msg.contains("ToString") && !msg.contains("Hash/Equals"),
         "got: {msg:?}"
     );
 
-    // 4. 256-byte Bytes buffer in an array must not drain container node budget before trailing hook.
+    // 4. A hook that follows a 256-byte buffer in an array still runs.
     HOOK_CALLS.store(0, Ordering::SeqCst);
     let b256 = w.alloc_bytes_val(&[0u8; 256]);
     let r_b256 = w.push_root(b256);

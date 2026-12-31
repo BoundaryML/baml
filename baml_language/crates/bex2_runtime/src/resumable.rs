@@ -54,22 +54,22 @@ use crate::{
         value_to_json_node_fast, value_to_json_node_with_active_fast,
     },
     ops::{
-        DispatchBinaryFast, FastHashErr, FormatBudget, HookKind, MAX_RECURSION_DEPTH,
+        DispatchBinaryFast, FORMAT_MAX_BYTES, FastHashErr, HookKind, MAX_RECURSION_DEPTH,
         NeedsResumable, array_join_fast, array_push, compare_structural_depth_fast,
         compare_structural_fast, dispatch_binary_op_fast, find_equals_hash_method_idx,
         finish_default_hasher_via_class, fold_hash_u32, format_error_value_structural,
-        format_stack_trace_value, format_value_depth, format_value_fast,
-        hash_structural_depth_fast, hash_structural_fast, hash_value_depth_fast, hash_value_fast,
-        instance_class_ref, is_concrete_media_class, is_default_hasher, lock_container_rooted,
-        lookup_class_hook, lookup_structural_iface, map_capacity_locked,
-        map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
-        map_entry_value_if_key_unchanged, map_finish_get_or_insert_locked,
-        map_finish_remove_locked, map_finish_set_locked, map_get_fast, map_get_or_insert_fast,
-        map_get_or_null_fast, map_has_fast, map_init_empty_locked, map_lookup_seqlock_fast,
-        map_probe_locked, map_rehash_locked, map_remove_fast, map_set, map_set_fast,
-        new_default_hasher_via_class, ordering_from_baml_value, ordering_to_baml_value,
-        push_framed_hash_bytes, read_inst_slot, read_str, resolve_custom_enum_from_json_hook,
-        resolve_custom_from_json_hook, resolve_custom_interface_method, resolve_virtual_trampoline,
+        format_stack_trace_value, format_value_fast, format_value_into, hash_structural_depth_fast,
+        hash_structural_fast, hash_value_depth_fast, hash_value_fast, instance_class_ref,
+        is_concrete_media_class, is_default_hasher, lock_container_rooted, lookup_class_hook,
+        lookup_structural_iface, map_capacity_locked, map_collect_locked_candidates,
+        map_collect_seqlock_candidates_rooted, map_entry_value_if_key_unchanged,
+        map_finish_get_or_insert_locked, map_finish_remove_locked, map_finish_set_locked,
+        map_get_fast, map_get_or_insert_fast, map_get_or_null_fast, map_has_fast,
+        map_init_empty_locked, map_lookup_seqlock_fast, map_probe_locked, map_rehash_locked,
+        map_remove_fast, map_set, map_set_fast, new_default_hasher_via_class,
+        ordering_from_baml_value, ordering_to_baml_value, push_framed_hash_bytes, read_inst_slot,
+        read_str, resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
+        resolve_custom_interface_method, resolve_virtual_trampoline,
         sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
         snapshot_map_entries_rooted, splitmix64, unlock_container, unwrap_cells,
         value_eq_depth_fast, value_eq_fast, write_default_hasher_via_class,
@@ -953,7 +953,7 @@ impl HashDriver {
 }
 
 // ============================================================================
-// Sub-Machine 2: FormatDriver (`ToString` + `NB-56` Cycle & 256-Node Cap)
+// Sub-Machine 2: FormatDriver (`ToString` + `NB-56` Cycle & Byte Cap)
 // ============================================================================
 
 enum FormatFrame {
@@ -985,7 +985,8 @@ struct FormatDriver {
     buf: String,
     frames: Vec<FormatFrame>,
     active: Vec<usize>,
-    budget: FormatBudget,
+    /// `buf` length where nested output stops.
+    end: usize,
     pending: Option<(usize, bool, bool)>,
 }
 
@@ -995,7 +996,7 @@ impl FormatDriver {
             buf: String::new(),
             frames: Vec::new(),
             active: Vec::new(),
-            budget: FormatBudget::new(),
+            end: FORMAT_MAX_BYTES,
             pending: Some((r_val, skip_top_hook, false)),
         }
     }
@@ -1012,7 +1013,8 @@ impl FormatDriver {
             self.frames.pop();
             self.active.pop();
             let s = unsafe { read_str(ret).unwrap_or("") };
-            if !self.frames.is_empty() && !self.budget.take_bytes(s.len()) {
+            if !self.frames.is_empty() && self.buf.len() + s.len() > self.end {
+                self.end = self.buf.len();
                 self.buf.push_str("<...>");
             } else {
                 self.buf.push_str(s);
@@ -1021,32 +1023,29 @@ impl FormatDriver {
 
         loop {
             if let Some((r_val, skip_hook, nested)) = self.pending.take() {
-                // Delegate leaves, cycles, budget caps, and non-hooked subtrees to `format_value_depth`.
-                let tmark = w.root_mark();
-                let mut active_roots = pool.push_active_roots(w, &self.active);
-                let mut rem = self.budget;
-                let val = pool.get(w, r_val);
+                // Delegate leaves, cycles, budget caps, and non-hooked subtrees to `format_value_into`.
+                let mut active = self
+                    .active
+                    .iter()
+                    .map(|&r| value_raw_payload(pool.get(w, r)))
+                    .collect();
                 let fast = unsafe {
-                    format_value_depth(
+                    format_value_into(
                         w,
-                        val,
+                        pool.get(w, r_val),
                         self.frames.len(),
                         skip_hook,
                         nested,
-                        &mut active_roots,
-                        &mut rem,
+                        &mut active,
+                        &mut self.end,
+                        &mut self.buf,
                     )
                 };
-                w.pop_roots_to(tmark);
-                if let Ok(s) = fast {
-                    self.budget = rem;
-                    self.buf.push_str(&s);
+                if fast.is_ok() {
                     continue;
                 }
 
-                // `format_value_depth` only returns `NeedsResumable` for non-cyclic containers/hooks
-                // within `MAX_RECURSION_DEPTH` and with `budget.nodes > 0`.
-                self.budget.nodes = self.budget.nodes.saturating_sub(1);
+                // Only non-cyclic containers and hooks within the limits get here.
                 let val = pool.get(w, r_val);
                 match unsafe { value_layout(val) } {
                     Some(ObjectLayout::Cell) => {
@@ -1064,7 +1063,6 @@ impl FormatDriver {
                         let cur_arr = value_as_raw_ptr(val).cast::<ArrayObject>();
                         let (len, _) = unsafe { snapshot_array_len_and_storage(cur_arr) };
                         self.buf.push('[');
-                        self.budget.bytes = self.budget.bytes.saturating_sub(1);
                         self.frames.push(FormatFrame::Array {
                             r_arr: r_val,
                             idx: 0,
@@ -1080,7 +1078,6 @@ impl FormatDriver {
                         };
                         let len = unsafe { *tup.as_ref().len() } as usize;
                         self.buf.push('(');
-                        self.budget.bytes = self.budget.bytes.saturating_sub(1);
                         self.frames.push(FormatFrame::Tuple {
                             r_tup: r_val,
                             idx: 0,
@@ -1091,7 +1088,6 @@ impl FormatDriver {
                         self.active.push(r_val);
                         let entries = pool.push_map_entries_snapshot(w, val);
                         self.buf.push('{');
-                        self.budget.bytes = self.budget.bytes.saturating_sub(1);
                         self.frames.push(FormatFrame::Map {
                             entries,
                             idx: 0,
@@ -1123,12 +1119,10 @@ impl FormatDriver {
                             return DriverStep::Call(call);
                         }
                         self.buf.push_str(cls_ref.name());
-                        self.budget.bytes = self.budget.bytes.saturating_sub(cls_ref.name().len());
                         if cls_ref.fields().is_empty() || is_concrete_media_class(cls_ref) {
                             self.active.pop();
                         } else {
                             self.buf.push_str(" { ");
-                            self.budget.bytes = self.budget.bytes.saturating_sub(3);
                             self.frames.push(FormatFrame::Instance {
                                 r_inst: r_val,
                                 class,
@@ -1155,10 +1149,9 @@ impl FormatDriver {
                             return DriverStep::Call(call);
                         }
                         self.buf.push_str(cls_ref.name());
-                        self.budget.bytes = self.budget.bytes.saturating_sub(cls_ref.name().len());
                         self.active.pop();
                     }
-                    _ => unreachable!("format_value_depth handles all non-container layouts"),
+                    _ => unreachable!("format_value_into handles all non-container layouts"),
                 }
                 continue;
             }
@@ -1178,7 +1171,7 @@ impl FormatDriver {
                         self.buf.push(']');
                         self.frames.pop();
                         self.active.pop();
-                    } else if self.budget.bytes == 0 {
+                    } else if self.buf.len() >= self.end {
                         if *idx > 0 {
                             self.buf.push_str(", ");
                         }
@@ -1190,7 +1183,6 @@ impl FormatDriver {
                         *idx += 1;
                         if i > 0 {
                             self.buf.push_str(", ");
-                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         }
                         let data =
                             unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
@@ -1206,7 +1198,7 @@ impl FormatDriver {
                         self.buf.push(')');
                         self.frames.pop();
                         self.active.pop();
-                    } else if self.budget.bytes == 0 {
+                    } else if self.buf.len() >= self.end {
                         if *idx > 0 {
                             self.buf.push_str(", ");
                         }
@@ -1218,7 +1210,6 @@ impl FormatDriver {
                         *idx += 1;
                         if i > 0 {
                             self.buf.push_str(", ");
-                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         }
                         let cur_raw = value_as_raw_ptr(pool.get(w, *r_tup));
                         let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
@@ -1234,7 +1225,7 @@ impl FormatDriver {
                         self.buf.push('}');
                         self.frames.pop();
                         self.active.pop();
-                    } else if !*doing_val && self.budget.bytes == 0 {
+                    } else if !*doing_val && self.buf.len() >= self.end {
                         if *idx > 0 {
                             self.buf.push_str(", ");
                         }
@@ -1244,13 +1235,11 @@ impl FormatDriver {
                     } else if !*doing_val {
                         if *idx > 0 {
                             self.buf.push_str(", ");
-                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         }
                         *doing_val = true;
                         self.pending = Some((entries[*idx].0, false, true));
                     } else {
                         self.buf.push_str(": ");
-                        self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         let r_v = entries[*idx].1;
                         *idx += 1;
                         *doing_val = false;
@@ -1264,7 +1253,7 @@ impl FormatDriver {
                         self.buf.push_str(" }");
                         self.frames.pop();
                         self.active.pop();
-                    } else if self.budget.bytes == 0 {
+                    } else if self.buf.len() >= self.end {
                         if *idx > 0 {
                             self.buf.push_str(", ");
                         }
@@ -1276,12 +1265,10 @@ impl FormatDriver {
                         *idx += 1;
                         if i > 0 {
                             self.buf.push_str(", ");
-                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         }
                         let fname: &str = &fields[i].name;
                         self.buf.push_str(fname);
                         self.buf.push_str(": ");
-                        self.budget.bytes = self.budget.bytes.saturating_sub(fname.len() + 2);
                         let type_args = usize::from(*cls_ref.type_args());
                         let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
                         let fv = unsafe {

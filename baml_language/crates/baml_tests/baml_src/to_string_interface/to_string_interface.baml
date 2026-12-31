@@ -277,3 +277,63 @@ test "an_override_after_a_media_part_of_a_prompt_is_still_used" {
     assert.is_true(request.body.includes("marker: MARKER"));
     assert.is_true(!request.body.includes("MedMarker {"));
 }
+
+// ─── size limit ───────────────────────────────────────────────────────────────
+// Nested output stops at 64 KiB. The number of containers has no limit of its own.
+
+class TsiRow {
+    id: int,
+}
+
+function tsi_rows_text(count: int) -> string {
+    let rows: TsiRow[] = [];
+    let i = 0;
+    while (i < count) {
+        rows.push(TsiRow { id: i });
+        i += 1;
+    }
+    rows.to_string()
+}
+
+test "to_string_renders_every_object_of_a_long_list" {
+    let text = tsi_rows_text(300);
+    assert.equal(text.split("TsiRow {").length() - 1, 300);
+    assert.is_true(text.includes("TsiRow { id: 299 }"));
+    assert.is_true(!text.includes("<...>"))
+}
+
+test "to_string_stops_at_the_size_limit" {
+    let text = tsi_rows_text(10000);
+    assert.is_true(text.length() >= 65536);
+    assert.is_true(text.length() < 65536 + 100);
+    assert.is_true(text.ends_with("<...>]"))
+}
+
+class TsiHookedLeaf {
+    id: int,
+
+    implements baml.ToString {
+        function to_string(self) -> string throws never {
+            "leaf"
+        }
+    }
+}
+
+// Each level holds the level below twice, so the text would have 2^20 leaves.
+function tsi_shared_children_text() -> string {
+    let node: unknown = TsiHookedLeaf { id: 1 };
+    let level = 0;
+    while (level < 20) {
+        let pair: unknown[] = [node, node];
+        node = pair;
+        level += 1;
+    }
+    node.to_string()
+}
+
+test "to_string_bounds_shared_children_with_custom_to_string" {
+    let text = tsi_shared_children_text();
+    assert.is_true(text.includes("[leaf, leaf]"));
+    assert.is_true(text.includes("<...>"));
+    assert.is_true(text.length() < 65536 + 200)
+}
