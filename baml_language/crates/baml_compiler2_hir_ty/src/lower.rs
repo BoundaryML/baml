@@ -610,7 +610,7 @@ impl<'db> LowerCtx<'db> {
             }
         }
 
-        if let PathHead::Package(_) | PathHead::Plain = head
+        if head == PathHead::Plain
             && let [item] = segments
             && let Some(def) = self.package_items.lookup_type(&self.ns_context, item)
         {
@@ -649,7 +649,7 @@ impl<'db> LowerCtx<'db> {
                 return Some(ResolvedValue::Source(def));
             }
         }
-        if let PathHead::Package(_) | PathHead::Plain = head
+        if head == PathHead::Plain
             && let [item] = segments
             && let Some(def) = self.package_items.lookup_value(&self.ns_context, item)
         {
