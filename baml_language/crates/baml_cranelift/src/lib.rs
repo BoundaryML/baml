@@ -1720,7 +1720,7 @@ mod tests {
         let item_ty = &meta.types[env_cls.fields[0].ty_idx as usize];
         assert_eq!(
             *item_ty,
-            bex2_abi::StaticTypeDesc::TypeArgRef(0),
+            bex2_heap_types::TypeDesc::TypeArgRef(0),
             "Envelope<T>.item must encode TypeArgRef(0), not Unknown"
         );
     }

@@ -1,9 +1,8 @@
 use core::mem::{offset_of, size_of};
 
-use baml_type::FunctionParamMode;
 use bex2_heap_types::{
     AbiMutPtr, AbiPtr, ClassObject, EnumObject, EnumVariantObject, InterfaceObject, LangPackage,
-    PackageKind, RawFunctionObject, StringObject, ThinPtr, TypeObject,
+    PackageKind, RawFunctionObject, StringObject, ThinPtr, TypeDesc, TypeObject,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 
@@ -164,7 +163,7 @@ pub struct StaticProgramMetadata {
     pub enums: Vec<StaticEnumDesc>,
     pub interfaces: Vec<StaticInterfaceDesc>,
     pub type_aliases: Vec<StaticTypeAliasDesc>,
-    pub types: Vec<StaticTypeDesc>,
+    pub types: Vec<TypeDesc<StaticHead>>,
     pub functions: Vec<StaticFuncDesc>,
     pub globals: Vec<StaticGlobalDesc>,
     pub strings: Vec<String>,
@@ -311,56 +310,14 @@ pub struct StaticImplRuleDesc {
     pub field_links: Vec<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct StaticFnParamTypeDesc {
-    pub name: Option<String>,
-    pub ty_idx: u32,
-    pub mode: FunctionParamMode,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub enum StaticTypeDesc {
-    Null,
-    Bool,
-    Int,
-    Float,
-    String,
-    Bytes,
-    BigInt,
-    Class(u32, Vec<u32>),
+/// A declaration a [`StaticProgramMetadata::types`] entry names, by its index
+/// in the table of its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+pub enum StaticHead {
+    Class(u32),
     Enum(u32),
-    EnumVariant(u32, String),
-    Interface(u32, Vec<u32>, Vec<(String, u32)>),
+    Interface(u32),
     TypeAlias(u32),
-    Array(u32),
-    Map(u32, u32),
-    Tuple(Vec<u32>),
-    Optional(u32),
-    Union(Vec<u32>),
-    LiteralInt(i64),
-    LiteralBool(bool),
-    LiteralString(String),
-    LiteralFloat(u64),
-    LiteralBigInt(String),
-    Function {
-        params: Vec<StaticFnParamTypeDesc>,
-        ret: u32,
-        throws: u32,
-    },
-    Future(u32, u32),
-    Resource,
-    PromptAst,
-    Unknown,
-    Never,
-    Type,
-    TypeArgRef(u32),
-    AssociatedTypeProjection {
-        base: u32,
-        iface_idx: u32,
-        iface_args: Vec<u32>,
-        iface_assoc: Vec<(String, u32)>,
-        member: String,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]

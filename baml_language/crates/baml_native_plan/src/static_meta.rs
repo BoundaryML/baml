@@ -9,12 +9,12 @@ use baml_mir_linker::{LinkedMirProgram, LinkedPackage, PackageKind};
 use baml_type::typetag;
 use bex2_abi::{
     PANIC_BIT, STATIC_WELL_KNOWN_NONE, StaticClassDesc, StaticEnumDesc, StaticEnumVariantDesc,
-    StaticFieldDesc, StaticFnParamTypeDesc, StaticFuncDesc, StaticGlobalDesc, StaticImplRuleDesc,
+    StaticFieldDesc, StaticFuncDesc, StaticGlobalDesc, StaticHead, StaticImplRuleDesc,
     StaticInterfaceBoundDesc, StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc,
     StaticPackageKind, StaticParamDesc, StaticProgramMetadata, StaticTagDesc, StaticTypeAliasDesc,
-    StaticTypeDesc, StaticWellKnown, WellKnownClass, truncate_class_tag,
+    StaticWellKnown, WellKnownClass, truncate_class_tag,
 };
-use bex2_heap_types::{SmallStringObject, TypeTag};
+use bex2_heap_types::{FunctionParamDesc, ImageTypeId, SmallStringObject, TypeDesc, TypeTag};
 use rustc_hash::FxHashMap;
 
 use crate::reach::{
@@ -824,100 +824,24 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             .collect();
     }
 
-    let types: Vec<StaticTypeDesc> = reach
+    // 5. Deduplicated types.
+    let types: Vec<TypeDesc<StaticHead>> = reach
         .static_types
         .iter()
-        .map(|key| match key {
-            TypeKey::Null => StaticTypeDesc::Null,
-            TypeKey::Bool => StaticTypeDesc::Bool,
-            TypeKey::Int => StaticTypeDesc::Int,
-            TypeKey::Float => StaticTypeDesc::Float,
-            TypeKey::String => StaticTypeDesc::String,
-            TypeKey::Bytes => StaticTypeDesc::Bytes,
-            TypeKey::Bigint => StaticTypeDesc::BigInt,
-            TypeKey::Class(tid, args) => match class_idx.get(tid) {
-                Some(&ci) => {
-                    StaticTypeDesc::Class(ci, args.iter().map(|a| type_idx(reach, a)).collect())
-                }
-                None => StaticTypeDesc::Unknown,
-            },
-            TypeKey::Enum(tid) => match enum_idx.get(tid) {
-                Some(&ei) => StaticTypeDesc::Enum(ei),
-                None => StaticTypeDesc::Unknown,
-            },
-            TypeKey::EnumVariant(tid, vname) => match enum_idx.get(tid) {
-                Some(&ei) => StaticTypeDesc::EnumVariant(ei, vname.clone()),
-                None => StaticTypeDesc::Unknown,
-            },
-            TypeKey::Interface(tid, args, assoc) => match interface_idx.get(tid) {
-                Some(&ii) => StaticTypeDesc::Interface(
-                    ii,
-                    args.iter().map(|a| type_idx(reach, a)).collect(),
-                    assoc
-                        .iter()
-                        .map(|(n, t)| (n.clone(), type_idx(reach, t)))
-                        .collect(),
-                ),
-                None => StaticTypeDesc::Unknown,
-            },
-            TypeKey::TypeAlias(tid) => match type_alias_idx.get(tid) {
-                Some(&ai) => StaticTypeDesc::TypeAlias(ai),
-                None => StaticTypeDesc::Unknown,
-            },
-            TypeKey::Array(inner) => StaticTypeDesc::Array(type_idx(reach, inner)),
-            TypeKey::Map(k, v) => StaticTypeDesc::Map(type_idx(reach, k), type_idx(reach, v)),
-            TypeKey::Tuple(elems) => {
-                StaticTypeDesc::Tuple(elems.iter().map(|e| type_idx(reach, e)).collect())
-            }
-            TypeKey::Optional(inner) => StaticTypeDesc::Optional(type_idx(reach, inner)),
-            TypeKey::Union(members) => {
-                StaticTypeDesc::Union(members.iter().map(|m| type_idx(reach, m)).collect())
-            }
-            TypeKey::LiteralInt(n) => StaticTypeDesc::LiteralInt(*n),
-            TypeKey::LiteralBool(b) => StaticTypeDesc::LiteralBool(*b),
-            TypeKey::LiteralString(s) => StaticTypeDesc::LiteralString(s.clone()),
-            TypeKey::LiteralFloat(bits) => StaticTypeDesc::LiteralFloat(*bits),
-            TypeKey::LiteralBigint(s) => StaticTypeDesc::LiteralBigInt(s.clone()),
-            TypeKey::Function(params, ret, throws) => StaticTypeDesc::Function {
-                params: params
-                    .iter()
-                    .map(|(name, pty, mode)| StaticFnParamTypeDesc {
-                        name: name.clone(),
-                        ty_idx: type_idx(reach, pty),
-                        mode: *mode,
-                    })
-                    .collect(),
-                ret: type_idx(reach, ret),
-                throws: type_idx(reach, throws),
-            },
-            TypeKey::Future(ok, err) => {
-                StaticTypeDesc::Future(type_idx(reach, ok), type_idx(reach, err))
-            }
-            TypeKey::Resource => StaticTypeDesc::Resource,
-            TypeKey::PromptAst => StaticTypeDesc::PromptAst,
-            TypeKey::Unknown => StaticTypeDesc::Unknown,
-            TypeKey::Never => StaticTypeDesc::Never,
-            TypeKey::Type => StaticTypeDesc::Type,
-            TypeKey::TypeArgRef(slot) => StaticTypeDesc::TypeArgRef(*slot),
-            TypeKey::AssociatedTypeProjection {
-                base,
-                iface,
-                iface_args,
-                iface_assoc,
-                member,
-            } => match interface_idx.get(iface) {
-                Some(&ii) => StaticTypeDesc::AssociatedTypeProjection {
-                    base: type_idx(reach, base),
-                    iface_idx: ii,
-                    iface_args: iface_args.iter().map(|a| type_idx(reach, a)).collect(),
-                    iface_assoc: iface_assoc
-                        .iter()
-                        .map(|(n, t)| (n.clone(), type_idx(reach, t)))
-                        .collect(),
-                    member: member.clone(),
+        .map(|key| {
+            describe_type_key(
+                &mut (),
+                key,
+                &|(), tid| {
+                    let find = |idx: &FxHashMap<TypeDefId, u32>| idx.get(&tid).copied();
+                    find(&class_idx)
+                        .map(StaticHead::Class)
+                        .or_else(|| find(&enum_idx).map(StaticHead::Enum))
+                        .or_else(|| find(&interface_idx).map(StaticHead::Interface))
+                        .or_else(|| find(&type_alias_idx).map(StaticHead::TypeAlias))
                 },
-                None => StaticTypeDesc::Unknown,
-            },
+                &|(), child| ImageTypeId(type_idx(reach, child)),
+            )
         })
         .collect();
 
@@ -996,4 +920,99 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
         lambda_func_idx,
         long_string_idx,
     }
+}
+
+/// The [`TypeDesc`] of `key`. `head` says how a declaration is named, `None`
+/// for one the program does not have, and `child` how a component type is.
+pub(crate) fn describe_type_key<S, Head>(
+    state: &mut S,
+    key: &TypeKey,
+    head: &impl Fn(&mut S, TypeDefId) -> Option<Head>,
+    child: &impl Fn(&mut S, &TypeKey) -> ImageTypeId,
+) -> TypeDesc<Head> {
+    try_describe_type_key(state, key, head, child).unwrap_or(TypeDesc::Unknown)
+}
+
+fn try_describe_type_key<S, Head>(
+    state: &mut S,
+    key: &TypeKey,
+    head: &impl Fn(&mut S, TypeDefId) -> Option<Head>,
+    child: &impl Fn(&mut S, &TypeKey) -> ImageTypeId,
+) -> Option<TypeDesc<Head>> {
+    let all = |state: &mut S, keys: &[TypeKey]| keys.iter().map(|k| child(state, k)).collect();
+    let named = |state: &mut S, keys: &[(String, TypeKey)]| {
+        (keys.iter().map(|(n, k)| (n.clone(), child(state, k)))).collect()
+    };
+    Some(match key {
+        TypeKey::Null => TypeDesc::Null,
+        TypeKey::Bool => TypeDesc::Bool,
+        TypeKey::Int => TypeDesc::Int,
+        TypeKey::Float => TypeDesc::Float,
+        TypeKey::String => TypeDesc::String,
+        TypeKey::Bytes => TypeDesc::Bytes,
+        TypeKey::Bigint => TypeDesc::BigInt,
+        TypeKey::Resource => TypeDesc::Resource,
+        TypeKey::PromptAst => TypeDesc::PromptAst,
+        TypeKey::Unknown => TypeDesc::Unknown,
+        TypeKey::Never => TypeDesc::Never,
+        TypeKey::Type => TypeDesc::Type,
+        TypeKey::Class(tid, args) => TypeDesc::Class {
+            class: head(state, *tid)?,
+            type_args: all(state, args),
+        },
+        TypeKey::Enum(tid) => TypeDesc::Enum(head(state, *tid)?),
+        TypeKey::EnumVariant(tid, name) => TypeDesc::EnumVariant {
+            of: head(state, *tid)?,
+            name: name.clone(),
+        },
+        TypeKey::Interface(tid, args, assoc) => TypeDesc::Interface {
+            interface: head(state, *tid)?,
+            type_args: all(state, args),
+            assoc_bindings: named(state, assoc),
+        },
+        TypeKey::TypeAlias(tid) => TypeDesc::TypeAlias(head(state, *tid)?),
+        TypeKey::Array(elem) => TypeDesc::Array(child(state, elem)),
+        TypeKey::Map(k, v) => TypeDesc::Map {
+            key: child(state, k),
+            value: child(state, v),
+        },
+        TypeKey::Tuple(elems) => TypeDesc::Tuple(all(state, elems)),
+        TypeKey::Optional(inner) => TypeDesc::Optional(child(state, inner)),
+        TypeKey::Union(members) => TypeDesc::Union(all(state, members)),
+        TypeKey::LiteralInt(v) => TypeDesc::LiteralInt(*v),
+        TypeKey::LiteralBool(v) => TypeDesc::LiteralBool(*v),
+        TypeKey::LiteralString(s) => TypeDesc::LiteralString(s.clone()),
+        TypeKey::LiteralFloat(bits) => TypeDesc::LiteralFloat(*bits),
+        TypeKey::LiteralBigint(s) => TypeDesc::LiteralBigInt(s.clone()),
+        TypeKey::Function(params, ret, throws) => TypeDesc::Function {
+            params: params
+                .iter()
+                .map(|(name, ty, mode)| FunctionParamDesc {
+                    name: name.clone(),
+                    ty: child(state, ty),
+                    mode: *mode,
+                })
+                .collect(),
+            ret: child(state, ret),
+            throws: child(state, throws),
+        },
+        TypeKey::Future(ok, throws) => TypeDesc::Future {
+            ok: child(state, ok),
+            throws: child(state, throws),
+        },
+        TypeKey::TypeArgRef(slot) => TypeDesc::TypeArgRef(*slot),
+        TypeKey::AssociatedTypeProjection {
+            base,
+            iface,
+            iface_args,
+            iface_assoc,
+            member,
+        } => TypeDesc::AssociatedTypeProjection {
+            base: child(state, base),
+            interface: head(state, *iface)?,
+            interface_args: all(state, iface_args),
+            interface_assoc: named(state, iface_assoc),
+            member: member.clone(),
+        },
+    })
 }

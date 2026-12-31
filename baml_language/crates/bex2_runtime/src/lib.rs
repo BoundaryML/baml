@@ -32,6 +32,7 @@ pub mod runtime_compile;
 pub mod runtime_symbols;
 pub mod static_materialize;
 pub mod trace;
+mod type_build;
 mod value_walk;
 
 pub use static_materialize::{MaterializedProgram, materialize_static_metadata};

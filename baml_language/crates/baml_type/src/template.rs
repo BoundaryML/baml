@@ -432,6 +432,21 @@ impl std::fmt::Display for TyTemplateInterface {
 }
 
 impl<N: crate::Head> TyTemplate<N> {
+    /// This type with everything only a call frame could say read as `unknown`.
+    pub fn erase_frame(mut self) -> RealizedTy<N> {
+        walk_template(&mut self, false, &mut |ty, _| {
+            let frame = matches!(
+                ty,
+                Self::TypeArgRef(_) | Self::AssociatedTypeProjection { .. }
+            );
+            if frame {
+                *ty = Self::Unknown;
+            }
+            !frame
+        });
+        RealizedTy::try_from(self).unwrap_or(RealizedTy::Unknown)
+    }
+
     /// Runtime type arguments are always realized (a generic call binds each
     /// parameter to a concrete type), so a template that occurs at a
     /// materialization site — a `LoadType`, a generic-function value, an instance's

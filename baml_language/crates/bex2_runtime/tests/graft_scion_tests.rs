@@ -13,9 +13,9 @@ use bex2_abi::{
     ArenaDefinition, ArenaImage, CLASS_HOOK_TO_STRING, DependencyItemKind, HostSymbol,
     ImageDependency, ImageDependencyId, ImageLayout, OSWorker, Runtime, RuntimeAbi, Scion,
     ScionArch, ScionCode, StaticClassDesc, StaticEnumDesc, StaticEnumVariantDesc, StaticFuncDesc,
-    StaticGlobalDesc, StaticImplRuleDesc, StaticInterfaceDesc, StaticLangPackage,
+    StaticGlobalDesc, StaticHead, StaticImplRuleDesc, StaticInterfaceDesc, StaticLangPackage,
     StaticPackageDesc, StaticPackageKind, StaticProgramMetadata, StaticRuntimeTables,
-    StaticTypeAliasDesc, StaticTypeDesc, StaticWellKnown,
+    StaticTypeAliasDesc, StaticWellKnown,
 };
 use bex2_heap::StackMaps;
 use bex2_heap_types::{
@@ -212,7 +212,13 @@ fn setup_host() -> TestHost {
             type_tag: 205,
             def_ty_idx: 0,
         }],
-        types: vec![StaticTypeDesc::Int, StaticTypeDesc::Class(0, vec![])],
+        types: vec![
+            TypeDesc::Int,
+            TypeDesc::Class {
+                class: StaticHead::Class(0),
+                type_args: vec![],
+            },
+        ],
         functions: vec![
             StaticFuncDesc {
                 pkg_idx: 1,

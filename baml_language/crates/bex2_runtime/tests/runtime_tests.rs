@@ -17,20 +17,21 @@ use bex2_abi::{
     CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING, EXPORT_TABLE_VERSION, ExportTable, ExportedFunc,
     ExportedParam, HOOK_STEP_DONE, HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_MODE_SINGLE,
     PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, RtPanic, Runtime, StaticClassDesc,
-    StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc, StaticImplRuleDesc,
-    StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc, StaticPackageKind,
-    StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, StaticWellKnown, TAG_OBJ_GENERIC,
-    TAG_OBJ_STRING, TrampolineFn, VirtualFrameArgs, WellKnownClass, array_storage_data_ptr,
-    closure_captures_ptr, enum_variant_to_value, instance_slots_ptr, rust_instance_to_value,
-    tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload,
-    value_to_parts,
+    StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc, StaticHead,
+    StaticImplRuleDesc, StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc,
+    StaticPackageKind, StaticProgramMetadata, StaticRuntimeTables, StaticWellKnown,
+    TAG_OBJ_GENERIC, TAG_OBJ_STRING, TrampolineFn, VirtualFrameArgs, WellKnownClass,
+    array_storage_data_ptr, closure_captures_ptr, enum_variant_to_value, instance_slots_ptr,
+    rust_instance_to_value, tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout,
+    value_raw_payload, value_to_parts,
 };
 use bex2_heap::{EXTERNAL_BYTES_GC_THRESHOLD, STACK_MAP_VALUE, StackMaps, object_byte_size};
 use bex2_heap_types::{
     AbiFn, AbiMutPtr, AbiPtr, ArrayObject, CalleeLayout, CellObject, ClassObject, ClosureObject,
-    EntryPoint, EnumObject, EnumVariantObject, InstanceObject, InterfaceObject, MapIndexObject,
-    Object, ObjectHeader, ObjectLayout, RawFunctionObject, RustInstanceData, RustInstanceObject,
-    RustPayloadVTable, SharedValue, StringObject, ThinArc, ThinPtr, TypeObject, Value,
+    EntryPoint, EnumObject, EnumVariantObject, ImageTypeId, InstanceObject, InterfaceObject,
+    MapIndexObject, Object, ObjectHeader, ObjectLayout, RawFunctionObject, RustInstanceData,
+    RustInstanceObject, RustPayloadVTable, SharedValue, StringObject, ThinArc, ThinPtr, TypeDesc,
+    TypeObject, Value,
 };
 use bex2_runtime::{
     alloc_abi::{baml_rt_collect, baml_rt_safepoint_or_overflow, baml_rt_safepoint_poll},
@@ -442,29 +443,57 @@ fn meta() -> &'static TestMeta {
             }],
             type_aliases: vec![],
             types: vec![
-                StaticTypeDesc::Null,                                  // 0
-                StaticTypeDesc::Bool,                                  // 1
-                StaticTypeDesc::Int,                                   // 2
-                StaticTypeDesc::Float,                                 // 3
-                StaticTypeDesc::String,                                // 4
-                StaticTypeDesc::Unknown,                               // 5
-                StaticTypeDesc::Array(TY_INT),                         // 6
-                StaticTypeDesc::Optional(TY_STRING),                   // 7
-                StaticTypeDesc::Optional(TY_BOOL),                     // 8
-                StaticTypeDesc::Class(CLS_NODE, vec![]),               // 9
-                StaticTypeDesc::Class(CLS_CUSTOM, vec![]),             // 10
-                StaticTypeDesc::Array(TY_CUSTOM),                      // 11
-                StaticTypeDesc::Enum(0),                               // 12
-                StaticTypeDesc::Map(TY_ENUM, TY_INT),                  // 13
-                StaticTypeDesc::Class(CLS_THROWING_ERR, vec![]),       // 14
-                StaticTypeDesc::Union(vec![TY_THROWING_ERR, TY_INT]),  // 15
-                StaticTypeDesc::Interface(0, vec![], vec![]),          // 16
-                StaticTypeDesc::LiteralString("fast".to_owned()),      // 17
-                StaticTypeDesc::BigInt,                                // 18
-                StaticTypeDesc::Class(CLS_TIMING, vec![]),             // 19
-                StaticTypeDesc::Map(TY_STRING, TY_UNKNOWN),            // 20
-                StaticTypeDesc::Class(CLS_SHARED_KEYS, vec![]),        // 21
-                StaticTypeDesc::Class(CLS_SHARED_KEYS_HOOKED, vec![]), // 22
+                TypeDesc::Null,                             // 0
+                TypeDesc::Bool,                             // 1
+                TypeDesc::Int,                              // 2
+                TypeDesc::Float,                            // 3
+                TypeDesc::String,                           // 4
+                TypeDesc::Unknown,                          // 5
+                TypeDesc::Array(ImageTypeId(TY_INT)),       // 6
+                TypeDesc::Optional(ImageTypeId(TY_STRING)), // 7
+                TypeDesc::Optional(ImageTypeId(TY_BOOL)),   // 8
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_NODE),
+                    type_args: vec![],
+                }, // 9
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_CUSTOM),
+                    type_args: vec![],
+                }, // 10
+                TypeDesc::Array(ImageTypeId(TY_CUSTOM)),    // 11
+                TypeDesc::Enum(StaticHead::Enum(0)),        // 12
+                TypeDesc::Map {
+                    key: ImageTypeId(TY_ENUM),
+                    value: ImageTypeId(TY_INT),
+                }, // 13
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_THROWING_ERR),
+                    type_args: vec![],
+                }, // 14
+                TypeDesc::Union(vec![ImageTypeId(TY_THROWING_ERR), ImageTypeId(TY_INT)]), // 15
+                TypeDesc::Interface {
+                    interface: StaticHead::Interface(0),
+                    type_args: vec![],
+                    assoc_bindings: vec![],
+                }, // 16
+                TypeDesc::LiteralString("fast".to_owned()), // 17
+                TypeDesc::BigInt,                           // 18
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_TIMING),
+                    type_args: vec![],
+                }, // 19
+                TypeDesc::Map {
+                    key: ImageTypeId(TY_STRING),
+                    value: ImageTypeId(TY_UNKNOWN),
+                }, // 20
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_SHARED_KEYS),
+                    type_args: vec![],
+                }, // 21
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_SHARED_KEYS_HOOKED),
+                    type_args: vec![],
+                }, // 22
             ],
             functions: vec![
                 StaticFuncDesc {
@@ -3990,7 +4019,7 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
             ..Default::default()
         }],
         root_package_idx: 0,
-        types: vec![StaticTypeDesc::Int],
+        types: vec![TypeDesc::Int],
         functions: vec![
             StaticFuncDesc {
                 pkg_idx: 0,
@@ -4333,7 +4362,10 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
             ..Default::default()
         }],
         root_package_idx: 0,
-        types: vec![StaticTypeDesc::Class(0, vec![])],
+        types: vec![TypeDesc::Class {
+            class: StaticHead::Class(0),
+            type_args: vec![],
+        }],
         functions: vec![
             StaticFuncDesc {
                 pkg_idx: 0,
@@ -4784,7 +4816,10 @@ fn make_hooked_class(
             ..Default::default()
         }],
         root_package_idx: 0,
-        types: vec![StaticTypeDesc::Class(0, vec![])],
+        types: vec![TypeDesc::Class {
+            class: StaticHead::Class(0),
+            type_args: vec![],
+        }],
         functions: vec![StaticFuncDesc {
             pkg_idx: 0,
             name: format!("{name}.{hook}"),
