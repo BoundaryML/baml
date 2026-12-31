@@ -377,8 +377,8 @@ impl BexStackArenaPool {
     }
 
     /// Allocates the stack of a root task. It is never pooled.
-    pub fn allocate_main_stack(&self) -> BexTaskStack {
-        BexTaskStack::allocate(MAIN_STACK_USABLE)
+    pub fn allocate_main_stack(&self) -> io::Result<BexTaskStack> {
+        BexTaskStack::try_allocate(MAIN_STACK_USABLE)
     }
 
     fn is_pooled(&self, stack: &BexTaskStack) -> bool {

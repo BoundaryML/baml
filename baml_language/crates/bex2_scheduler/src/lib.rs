@@ -12,6 +12,7 @@ pub mod future;
 pub mod os_thread;
 pub mod park;
 pub mod pkg_init;
+mod roots;
 pub mod scheduler;
 #[cfg(not(stackless))]
 pub mod stack;
@@ -55,9 +56,10 @@ pub use pkg_init::{
     RustAsyncStartOutcome, alloc_rust_async_closure, alloc_rust_async_closure_with_params,
     baml_rt_rust_async_closure_trampoline,
 };
-pub use pkg_init::{PackageInitState, PackageInitTable};
-#[cfg(not(stackless))]
-pub use scheduler::StackfulInitOutcome;
+pub use pkg_init::{InitEntry, PackageInitState, PackageInitTable};
+pub use roots::{PackageInitId, PackageInitOutcome, RootTaskId, RootTaskOutcome};
+#[cfg(stackless)]
+pub use scheduler::DriverStatus;
 pub use scheduler::{
     BexScheduler, CAbiNativeFutureDropFn, CAbiNativeFuturePollFn, DiagnosticWriterFn,
     ExternalPumpFn, IoPollerOps, IoWakeCallbackFn, NATIVE_ASYNC_DONE, NATIVE_ASYNC_THREW,
@@ -73,8 +75,6 @@ pub use scheduler::{
     set_diagnostic_writer, wake_task_from_io, with_active_os_worker,
     with_worker_in_native_if_running,
 };
-#[cfg(stackless)]
-pub use scheduler::{DriverStatus, RootTaskId, RootTaskOutcome};
 use scheduler::{extract_permit_ticket, extract_rust_handle_arcs};
 #[cfg(baml_loom)]
 pub use scheduler::{wait_until, wake_waiting};

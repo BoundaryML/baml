@@ -124,7 +124,7 @@ fn task_stack_guard_page_and_bounded_pool() {
     }
     assert_eq!(guard_pool.warm_count(), MAX_POOLED_STACKS);
 
-    let main_s = guard_pool.allocate_main_stack();
+    let main_s = guard_pool.allocate_main_stack().unwrap();
     assert_eq!(main_s.usable_size(), 8 * 1024 * 1024);
     guard_pool.release(main_s);
     assert_eq!(guard_pool.warm_count(), MAX_POOLED_STACKS);

@@ -36,7 +36,7 @@ use bex2_abi::{
 };
 use bex2_heap::{MonotonicClockFn, SiteTableError, StackMaps};
 use bex2_heap_types::usize_from_u64;
-use bex2_scheduler::{DriverStatus, Scheduler, StacklessConfig, monotonic_now_ns};
+use bex2_scheduler::{DriverStatus, InitEntry, Scheduler, StacklessConfig, monotonic_now_ns};
 
 #[cfg(target_family = "wasm")]
 pub use crate::call::install_full_codec;
@@ -286,14 +286,10 @@ impl Embedding {
             }
         }
         let scheduler = Scheduler::new(Arc::clone(worker_ref.runtime()));
-        // SAFETY: both `init` functions belong to the module.
-        let init_task = if let Some(init) = desc.init_trampoline {
-            unsafe { scheduler.spawn_program_init_trampoline(worker_ref, init) }
-        } else if let Some(init) = desc.init_fn {
-            unsafe { scheduler.spawn_program_init(worker_ref, init) }
-        } else {
-            None
-        };
+        let init_task = (desc.init_trampoline.map(InitEntry::Trampoline))
+            .or(desc.init_fn.map(InitEntry::Function))
+            // SAFETY: both `init` functions belong to the module.
+            .and_then(|init| unsafe { scheduler.spawn_program_init(worker_ref, init) });
         let raised = worker_ref.take_exception();
         // SAFETY: the worker is a static, used by this thread only.
         let machine = Rc::new(unsafe { Machine::new(Arc::clone(&scheduler), worker) });

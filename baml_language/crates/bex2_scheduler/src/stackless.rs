@@ -4,7 +4,7 @@ use std::{
     ffi::c_void,
     sync::{
         RwLock,
-        atomic::{AtomicI32, AtomicU64, Ordering},
+        atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering},
     },
 };
 
@@ -33,15 +33,14 @@ pub const DEFAULT_MAX_TURN_POLLS: u32 = 250;
 /// Default safepoint-poll cap per bounded host tick (1,000 × 10,000 = 10M
 /// back-edges). Ensures `run_until_idle` with `Some(budget_ns)` returns
 /// `DriverStatus::Yielded` even when the host monotonic clock does not advance
-/// between I/O events. Set to `0` to disable the poll cap.
+/// between I/O events. Task turns count too, 100 of them as one poll. Set to `0` to
+/// disable the poll cap.
 pub const DEFAULT_MAX_TICK_POLLS: u32 = 1_000;
 
 static FUEL_REFILL: AtomicI32 = AtomicI32::new(DEFAULT_FUEL);
 static TIME_SLICE_NS: AtomicU64 = AtomicU64::new(DEFAULT_TIME_SLICE_NS);
-static MAX_TURN_POLLS: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(DEFAULT_MAX_TURN_POLLS);
-static MAX_TICK_POLLS: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(DEFAULT_MAX_TICK_POLLS);
+static MAX_TURN_POLLS: AtomicU32 = AtomicU32::new(DEFAULT_MAX_TURN_POLLS);
+static MAX_TICK_POLLS: AtomicU32 = AtomicU32::new(DEFAULT_MAX_TICK_POLLS);
 
 #[derive(Debug, Clone, Copy)]
 pub struct StacklessConfig {
@@ -169,7 +168,7 @@ pub fn set_resume_dispatch(dispatch: Option<ResumeDispatchFn>) {
 ///
 /// Compiled code reads and writes the running worker (`top_fp`, the status
 /// bytes, `resume_value`) through the `BAML_WASM_WORKER` global, not through
-/// an argument. The caller (`stackless_run_frames`) holds no reference to the
+/// an argument. The caller (`execute_task_frames`) holds no reference to the
 /// worker across this call and has exposed the provenance of `worker`, so
 /// those accesses are accesses through `worker` and the caller re-reads the
 /// worker afterwards.
@@ -221,7 +220,11 @@ unsafe fn parkable_task(worker: &mut OSWorker) -> Option<&'static mut BexTask> {
     Some(unsafe { &mut *task })
 }
 
-unsafe fn park(op: u32, val0: Value, arg: usize, extra: usize) {
+/// Suspends the running task. The caller returns to the driver, and the value it
+/// returns is not used: the frame that called it resumes with the result.
+unsafe fn park(op: u32, val0: Value, arg: usize, extra: usize, deadline_ns: u64) -> ValueParts {
+    const UNUSED: ValueParts = ValueParts::from_value(Value::NULL);
+
     let worker_ptr = active_worker();
     assert!(
         !worker_ptr.is_null(),
@@ -230,40 +233,52 @@ unsafe fn park(op: u32, val0: Value, arg: usize, extra: usize) {
     // SAFETY: the driver keeps the active worker alive while it runs tasks.
     let worker = unsafe { &mut *worker_ptr };
     // SAFETY: `parkable_task` checks the task pointer.
-    let Some(task) = (unsafe { parkable_task(worker) }) else {
-        return;
-    };
-    task.park_op = op;
-    task.park_val0 = val0;
-    task.park_arg = arg;
-    task.park_extra = extra;
-    task.sp = worker.top_fp();
-    worker.set_suspending();
+    if let Some(task) = unsafe { parkable_task(worker) } {
+        task.park_op = op;
+        task.park_val0 = val0;
+        task.park_arg = arg;
+        task.park_extra = extra;
+        task.park_deadline_ns = deadline_ns;
+        task.sp = worker.top_fp();
+        worker.set_suspending();
+    }
+    UNUSED
 }
-
-const DUMMY: ValueParts = ValueParts::from_value(Value::NULL);
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_yield() {
-    unsafe { park(PARK_OP_YIELD, Value::NULL, 0, 0) };
+    unsafe { park(PARK_OP_YIELD, Value::NULL, 0, 0, 0) };
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_await_slow(hdr: u64, pay: u64, shielded: usize) -> ValueParts {
-    unsafe { park(PARK_OP_AWAIT_SLOW, value_from_parts(hdr, pay), shielded, 0) };
-    DUMMY
+    unsafe {
+        park(
+            PARK_OP_AWAIT_SLOW,
+            value_from_parts(hdr, pay),
+            shielded,
+            0,
+            0,
+        )
+    }
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_await_any(hdr: u64, pay: u64, shielded: usize) -> ValueParts {
-    unsafe { park(PARK_OP_AWAIT_ANY, value_from_parts(hdr, pay), shielded, 0) };
-    DUMMY
+    unsafe {
+        park(
+            PARK_OP_AWAIT_ANY,
+            value_from_parts(hdr, pay),
+            shielded,
+            0,
+            0,
+        )
+    }
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_sleep(hdr: u64, pay: u64, shielded: usize) -> ValueParts {
-    unsafe { park(PARK_OP_SLEEP, value_from_parts(hdr, pay), shielded, 0) };
-    DUMMY
+    unsafe { park(PARK_OP_SLEEP, value_from_parts(hdr, pay), shielded, 0, 0) }
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
@@ -272,8 +287,15 @@ pub unsafe extern "C" fn baml_rt_sync_atomic_wait(
     pay: u64,
     shielded: usize,
 ) -> ValueParts {
-    unsafe { park(PARK_OP_ATOMIC_WAIT, value_from_parts(hdr, pay), shielded, 0) };
-    DUMMY
+    unsafe {
+        park(
+            PARK_OP_ATOMIC_WAIT,
+            value_from_parts(hdr, pay),
+            shielded,
+            0,
+            0,
+        )
+    }
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
@@ -288,9 +310,9 @@ pub unsafe extern "C" fn baml_rt_semaphore_wait_permit(
             value_from_parts(hdr, pay),
             shielded,
             0,
-        );
-    };
-    DUMMY
+            0,
+        )
+    }
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
@@ -301,35 +323,18 @@ pub unsafe extern "C" fn baml_rt_channel_wait(
     flags: usize,
     deadline_ns: u64,
 ) -> ValueParts {
-    let worker_ptr = active_worker();
-    if !worker_ptr.is_null() {
-        // SAFETY: the driver keeps the active worker alive.
-        let task = unsafe { (&*worker_ptr).ext.current_task.cast::<BexTask>() };
-        if !task.is_null() {
-            // SAFETY: slab tasks never move.
-            unsafe { (*task).park_deadline_ns = deadline_ns };
-        }
-    }
-    unsafe {
-        park(
-            PARK_OP_CHANNEL_WAIT,
-            value_from_parts(val_hdr, val_pay),
-            ch_pay,
-            flags,
-        );
-    };
-    DUMMY
+    let value = value_from_parts(val_hdr, val_pay);
+    unsafe { park(PARK_OP_CHANNEL_WAIT, value, ch_pay, flags, deadline_ns) }
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_collect_garbage(shielded: usize) {
-    unsafe { park(PARK_OP_COLLECT_GARBAGE, Value::NULL, shielded, 0) };
+    unsafe { park(PARK_OP_COLLECT_GARBAGE, Value::NULL, shielded, 0, 0) };
 }
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_async_await(op_ptr: usize, shielded: usize) -> ValueParts {
-    unsafe { park(PARK_OP_ASYNC_AWAIT, Value::NULL, op_ptr, shielded) };
-    DUMMY
+    unsafe { park(PARK_OP_ASYNC_AWAIT, Value::NULL, op_ptr, shielded, 0) }
 }
 
 /// Bytes of frames that compiled code may push before the driver has it unwind
@@ -349,7 +354,7 @@ pub const ENGINE_STACK_BUDGET: usize = 64 * 1024;
 /// here.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_stack_suspend() {
-    unsafe { park(PARK_OP_STACK, Value::NULL, 0, 0) };
+    unsafe { park(PARK_OP_STACK, Value::NULL, 0, 0, 0) };
 }
 
 /// Slow path of the prologue stack check. Compiled code calls it only when the
