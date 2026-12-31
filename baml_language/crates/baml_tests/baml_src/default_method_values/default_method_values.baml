@@ -112,6 +112,39 @@ test "a generic default method through default gets its own type arguments" {
     assert.equal(k.as_value("k"), dmv_expected<DmvKeyed<int>, int>())
 }
 
+// `default.<field>` reads the interface's field, through its link, and never a
+// field of the class that happens to share its name.
+interface DmvTitled {
+    name: string
+    function hi(self) -> string throws never
+}
+
+class DmvNicknamed {
+    nickname: string
+    name: int
+    implements DmvTitled {
+        name as nickname
+        function hi(self) -> string throws never { "hi " + default.name }
+    }
+}
+
+test "a default field reads the linked field" {
+    assert.equal(DmvNicknamed { nickname: "Bo", name: 3 }.hi(), "hi Bo")
+}
+
+interface StoredTag {
+  function tag(self) -> string throws never { "t" }
+  function go(self) -> string throws never
+}
+class StoredTagNote { note: string
+  implements StoredTag {
+    function go(self) -> string throws never { self.note = default.tag(); self.note }
+  }
+}
+test "a default call is stored straight into a field" {
+  assert.equal(StoredTagNote { note: "" }.go(), "t")
+}
+
 // `default` in a lambda is the enclosing method's `self`, captured. A field
 // read through it is the interface's, wherever the class links it.
 class DmvPoint { x: int, ys: int[] }
@@ -151,4 +184,25 @@ test "default in a nested lambda delegates and reads interface fields" {
     let l = DmvLinked { n: "n", tag: 1, point: DmvPoint { x: 4, ys: [1] } };
     assert.equal(l.label(), "default n, default n, n");
     assert.equal(l.place(), "4 4 1 n")
+}
+
+// `default.m` is the interface's method on the way to a further member too,
+// though the class has a field of that name.
+interface DmvShown {
+    function shown(self) -> string throws never { "default" }
+    function same(self) -> bool throws never
+}
+
+class DmvShadowed {
+    shown: string
+    implements DmvShown {
+        function same(self) -> bool throws never {
+            let f = default.shown;
+            default.shown.to_string() == f.to_string() && f() == "default"
+        }
+    }
+}
+
+test "a member of a default method is not one of the field it shares its name with" {
+    assert.is_true(DmvShadowed { shown: "field" }.same())
 }

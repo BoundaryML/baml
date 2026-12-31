@@ -1,13 +1,13 @@
 //! Member access on typed receivers.
 
-use baml_compiler2_hir::item_data::{function_data, function_has_body, interface_data};
+use baml_compiler2_hir::item_data::{MethodOwner, interface_data, method_owner};
 
 use super::{
     DeclRef, Definition, ExprId, FunctionRef, InferInterface, InferTy, InferenceContext,
     MemberResolution, MethodCallee, Name, PendingDiag, Receiver, Spell, Suppress, TirDiagnostic,
     TirTypeError, Ty, bind_receiver, callable_display_name, callable_owner_type,
-    callable_signature, callable_takes_self, instantiate_callable_signature,
-    is_cleanup_method_resolution, rendered_plain, substitute_params,
+    callable_signature, callable_takes_self, instantiate_callable_signature, rendered_plain,
+    substitute_params,
 };
 use crate::{
     extern_loc::ClassRef,
@@ -131,18 +131,16 @@ impl<'db> InferenceContext<'db> {
             return found;
         }
         // The impl registry fails safe on a receiver still carrying inference
-        // variables; probe the impls by unification instead. The probe cannot
-        // tell concrete from virtual dispatch, so no resolution is recorded,
-        // and the ban on calling `cleanup` is checked here.
+        // variables; probe the impls by unification instead. The probe names the
+        // interface the one applying impl provides, not the function it runs:
+        // which that is can depend on the variables. The call is recorded as
+        // virtual, and becomes direct where the solved receiver type decides it.
         if receiver.has_infer()
             && let Some(found) = self.probe_impl_member(&receiver, member, call)
         {
-            if !self.suppressed(Suppress::MemberProbe)
-                && is_cleanup_method_resolution(self.db, &found.resolution)
-            {
-                self.report_error(member_expr, TirTypeError::ExplicitCleanupCall);
-            }
-            return (self.interface_member_callee(found, member_expr, call), None);
+            let resolution = found.resolution.clone();
+            let ty = self.interface_member_callee(found, member_expr, call);
+            return (ty, Some(resolution));
         }
         if self.class_field_access(&receiver, member).is_some() {
             self.report_error(member_expr, TirTypeError::FunctionFieldNeedsParens);
@@ -426,13 +424,19 @@ impl<'db> InferenceContext<'db> {
     /// `default.member` inside an `implements` block: the target interface's
     /// member with `Self` the implementor, when the interface gives it
     /// MEANING, by a field or a default body. A required method has nothing
-    /// to delegate to. `None` anywhere else, for ordinary resolution.
-    pub(super) fn default_member(&mut self, member: &Name) -> Option<InterfaceMember<'db>> {
+    /// to delegate to. A method resolves to that body, never to the virtual
+    /// slot, which would run the override. The implementor's type, that of the
+    /// `self` the member is read off, comes with it. `None` anywhere else, for
+    /// ordinary resolution.
+    pub(super) fn default_member(&mut self, member: &Name) -> Option<(Ty, InterfaceMember<'db>)> {
         let function = self.owner_function()?;
         // `default` stands for `self` seen as the interface.
         if !callable_takes_self(self.db, DeclRef::Source(function)) {
             return None;
         }
+        let Some(MethodOwner::Impl(block)) = method_owner(self.db, function) else {
+            return None;
+        };
         let target =
             InferInterface::from_constraint(&crate::lower::owner_impl_target(self.db, function)?);
         let self_ty = crate::impls::interned_ty(&crate::lower::owner_self_ty(self.db, function)?);
@@ -445,15 +449,28 @@ impl<'db> InferenceContext<'db> {
         let Some(Definition::Interface(interface)) = self.facts.definition_of(&target.name) else {
             return None;
         };
-        let data = interface_data(self.db, interface);
-        let provided = data.fields.iter().any(|field| field.name == *member)
-            || data.methods.iter().any(|&method| {
-                function_has_body(self.db, method) && function_data(self.db, method).name == *member
-            });
-        if !provided {
+        let is_field = interface_data(self.db, interface)
+            .fields
+            .iter()
+            .any(|field| field.name == *member);
+        let body = crate::impls::interface_default_body(self.db, &target.name, member);
+        if !is_field && body.is_none() {
             return None;
         }
-        member_on_interface(self.db, &target, &self_ty, member)
+        let mut found = member_on_interface(self.db, &target, &self_ty, member)?;
+        if found.method.is_some()
+            && let Some(func) = body
+        {
+            found.resolution = MemberResolution::Method {
+                callee: MethodCallee::Concrete {
+                    impl_block: DeclRef::Source(block),
+                    func,
+                    frame_type_args: found.frame.clone(),
+                },
+                receiver: Receiver::Bound,
+            };
+        }
+        Some((self_ty, found))
     }
 
     /// If `name` is a FIELD declared by an interface this class

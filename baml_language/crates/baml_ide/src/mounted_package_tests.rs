@@ -515,7 +515,6 @@ fn a_class_reached_through_a_re_exporting_view_reads_as_the_defining_row() {
         types: std::iter::empty().collect(),
         functions: std::iter::empty().collect(),
         values: std::iter::empty().collect(),
-        namespaces: [Vec::new()].into_iter().collect(),
         impls: Vec::new(),
         reexports: [(
             Vec::new(),

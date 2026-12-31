@@ -69,9 +69,9 @@ export interface SelectedItem {
 export const selectedItemsAtom = atom<SelectedItem[]>([]);
 
 // Related to test status
-import {
-  type WasmFunctionResponse,
-  type WasmTestResponse,
+import type {
+  WasmFunctionResponse,
+  WasmTestResponse,
 } from '@gloo-ai/baml-schema-wasm-web';
 import { atomFamily } from 'jotai/utils';
 

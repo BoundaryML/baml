@@ -17,8 +17,8 @@ use baml_bcu::{
     mir::{
         BlockId, BuiltinKind, CallLayout, CellId, Constant, InlineCallee, InlineScope,
         InlineScopeId, IntrinsicOp, Local, LocalDecl, MirFunction, MirFunctionBody,
-        MirFunctionKind, Operand, Place, RealizedTy, RuntimeInterface, RuntimeTy, Rvalue,
-        Statement, StatementKind, SyntheticKind, Terminator, TyTemplate, inline_scope_chain,
+        MirFunctionKind, Operand, Place, RealizedTy, RuntimeTy, Rvalue, Statement, StatementKind,
+        Terminator, TyTemplate, inline_scope_chain,
         memory::{for_each_statement_template_mut, for_each_terminator_template_mut},
         passes::inline::{
             Argument, Binding, Callable, KnownClosure, argument_local, bind_arguments, body_cost,
@@ -27,15 +27,17 @@ use baml_bcu::{
         },
     },
 };
-use baml_type::RuntimeFunctionParamTy;
+use baml_type::{ParamTy, Ty, normalize::TypeContext};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use super::{
     count_local_defs, count_local_uses,
     devirtualize::{self, ImplIndex},
-    for_each_place_in_statement, for_each_place_in_terminator, normalize_runtime_union,
-    rewrite_block_ids_in_terminator, rewrite_locals_in_statement, rewrite_locals_in_terminator,
+    for_each_place_in_statement, for_each_place_in_terminator, rewrite_block_ids_in_terminator,
+    rewrite_locals_in_statement, rewrite_locals_in_terminator,
+    scalar_replace::LinkedTypeEnv,
+    substitute_and_reduce,
 };
 use crate::types::{LinkedPackage, PackageIdx, PackageKind};
 
@@ -75,15 +77,15 @@ struct CalleeSnapshot {
 struct InlineContext<'a> {
     meta: Vec<FuncInlineMeta>,
     callees: FxHashMap<FuncId, CalleeSnapshot>,
-    impl_index: &'a ImplIndex<'a>,
+    types: &'a LinkedTypeEnv<'a>,
 }
 
 /// Run cross-package parallel inlining across every non-init function in
-/// `funcs`, reusing a prebuilt [`ImplIndex`]. Returns a per-function mask of
+/// `funcs`, over the types of `types`. Returns a per-function mask of
 /// whether inlining modified that function (or any of its lambdas).
 pub(crate) fn inline_funcs(
     packages: &[LinkedPackage],
-    impl_index: &ImplIndex<'_>,
+    types: &LinkedTypeEnv<'_>,
     funcs: &mut [(PackageIdx, LocalFunc)],
     hotswap: bool,
     active_funcs: Option<&[bool]>,
@@ -172,7 +174,7 @@ pub(crate) fn inline_funcs(
     let ctx = InlineContext {
         meta,
         callees,
-        impl_index,
+        types,
     };
 
     // 3. Parallel inlining pass over every function and its lambdas.
@@ -252,10 +254,7 @@ fn inline_function(
     }
 
     for (idx, lambda) in lambdas.iter_mut().enumerate() {
-        let (syn_kind, ordinal) = lambda
-            .synthetic
-            .unwrap_or((SyntheticKind::Lambda, u32::try_from(idx).unwrap_or(0)));
-        let lambda_callee = InlineCallee::synthetic(current_callee.clone(), syn_kind, ordinal);
+        let lambda_callee = current_callee.child(idx, lambda);
         changed |= inline_function(ctx, root_id, &lambda_callee, lambda, true);
     }
 
@@ -281,7 +280,13 @@ fn inline_body(
 
         // Newly spliced blocks may expose concrete virtual dispatches;
         // devirtualize them here so they can be inlined in the same pass.
-        if devirtualize::devirtualize_block(ctx.impl_index, body, arity, site, &mut preds_cache) {
+        if devirtualize::devirtualize_block(
+            ctx.types.impl_index,
+            body,
+            arity,
+            site,
+            &mut preds_cache,
+        ) {
             defs_cache = None;
         }
 
@@ -302,7 +307,7 @@ fn inline_body(
                 callee.arity,
                 &body.blocks[index],
             )
-            && splice(ctx.impl_index, body, inline_scopes, site, &callee, &binding)
+            && splice(ctx.types, body, inline_scopes, site, &callee, &binding)
         {
             growth += callee.cost;
             preds_cache = None;
@@ -514,7 +519,7 @@ fn declared_callee<'a>(
         .map(|opt| {
             let tmpl = opt.as_ref()?;
             let realized = RealizedTy::try_from(tmpl.clone()).ok()?;
-            Some(RuntimeTy::from(realized))
+            Some(absorb_into_unknown(&RuntimeTy::from(realized)))
         })
         .collect();
 
@@ -553,12 +558,8 @@ fn closure_callee<'a>(
     if cost > MAX_CALLEE_SIZE || reads_frame_types {
         return None;
     }
-    let (syn_kind, ordinal) = lambda.synthetic.unwrap_or((
-        SyntheticKind::Lambda,
-        u32::try_from(closure.lambda).unwrap_or(0),
-    ));
     Some(Callee {
-        identity: InlineCallee::synthetic(current_callee.clone(), syn_kind, ordinal),
+        identity: current_callee.child(closure.lambda, lambda),
         body,
         inline_scopes: &lambda.inline_scopes,
         arity: lambda.arity,
@@ -604,7 +605,7 @@ fn callee_cost(
 }
 
 fn splice(
-    impl_index: &ImplIndex<'_>,
+    types: &LinkedTypeEnv<'_>,
     body: &mut MirFunctionBody,
     inline_scopes: &mut Vec<InlineScope>,
     site: BlockId,
@@ -635,7 +636,7 @@ fn splice(
 
     // Resolve callee local types in the caller's type space before mutating anything.
     let Some(local_types) = resolve_callee_local_types(
-        impl_index,
+        types.impl_index,
         body,
         callee_body,
         callee.type_param_names,
@@ -693,8 +694,6 @@ fn splice(
         body.locals.push(LocalDecl {
             name: if index == 0 { None } else { decl.name.clone() },
             ty: local_types[index].clone(),
-            span: decl.span,
-            scope_span: None,
             is_captured: decl.is_captured,
             maybe_omitted: false,
             checked_unknown: matches!(local_types[index], RuntimeTy::Unknown)
@@ -710,7 +709,7 @@ fn splice(
             binds.push(Statement {
                 kind: StatementKind::Assign {
                     destination: Place::Local(local),
-                    value: move_into(body, &Place::Local(local), operand.clone()),
+                    value: move_into(types, body, &Place::Local(local), operand.clone()),
                 },
                 span: call_span,
             });
@@ -801,6 +800,7 @@ fn splice(
                         kind: StatementKind::Assign {
                             destination: destination.clone(),
                             value: move_into(
+                                types,
                                 body,
                                 &destination,
                                 Operand::Copy(Place::Local(return_local)),
@@ -850,7 +850,12 @@ fn splice(
 /// Choose `Use`, `Widen`, or `Narrow` when copying `operand` into
 /// `destination`, preserving `Rule::RetypingCopy` whenever source and
 /// destination local types differ.
-fn move_into(body: &MirFunctionBody, destination: &Place, operand: Operand) -> Rvalue {
+fn move_into(
+    types: &LinkedTypeEnv<'_>,
+    body: &MirFunctionBody,
+    destination: &Place,
+    operand: Operand,
+) -> Rvalue {
     let Place::Local(dest_local) = destination else {
         return Rvalue::Use(operand);
     };
@@ -860,7 +865,7 @@ fn move_into(body: &MirFunctionBody, destination: &Place, operand: Operand) -> R
             let src_ty = &body.locals[src_local.0].ty;
             if src_ty == dest_ty {
                 Rvalue::Use(operand)
-            } else if is_widen_conversion(src_ty, dest_ty) {
+            } else if is_widen_conversion(types, src_ty, dest_ty) {
                 Rvalue::Widen(operand)
             } else {
                 Rvalue::Narrow(operand)
@@ -877,19 +882,38 @@ fn move_into(body: &MirFunctionBody, destination: &Place, operand: Operand) -> R
     }
 }
 
-fn is_widen_conversion(from: &RuntimeTy, to: &RuntimeTy) -> bool {
-    if matches!(to, RuntimeTy::Unknown) || matches!(from, RuntimeTy::Never) {
-        return true;
+/// Whether every `from` is a `to`, so that moving one shows nothing new of it.
+///
+/// The elements of a list and a map count here as those of a value that is only
+/// read, though the checker lets no `int[]` be an `(int | null)[]`: the spread
+/// in `[...ints]` passes one as the other to be copied out of.
+fn is_widen_conversion(types: &LinkedTypeEnv<'_>, from: &RuntimeTy, to: &RuntimeTy) -> bool {
+    let elements_widen =
+        |from: &RuntimeTy, to: &RuntimeTy| from == to || is_widen_conversion(types, from, to);
+    match (from, to) {
+        (_, RuntimeTy::Unknown) | (RuntimeTy::Never, _) => true,
+        // The checker lets an `unknown` flow into any type.
+        (RuntimeTy::Unknown, _) => false,
+        (_, RuntimeTy::Interface(..)) => true,
+        (RuntimeTy::List(from), RuntimeTy::List(to)) => elements_widen(from, to),
+        (
+            RuntimeTy::Map {
+                key: from_key,
+                value: from_value,
+            },
+            RuntimeTy::Map { key, value },
+        ) => elements_widen(from_key, key) && elements_widen(from_value, value),
+        _ => types.is_subtype(&Ty::from(from), &Ty::from(to)),
     }
-    if let RuntimeTy::Union(to_members) = to {
-        return match from {
-            RuntimeTy::Union(from_members) => from_members
-                .iter()
-                .all(|fm| to_members.iter().any(|tm| tm == fm)),
-            other => to_members.iter().any(|tm| tm == other),
-        };
+}
+
+/// `ty` with each union that has an `unknown` member as the `unknown` it is.
+/// The other unions keep the order they are written in.
+fn absorb_into_unknown(ty: &RuntimeTy) -> RuntimeTy {
+    match ty.map_children(&mut absorb_into_unknown) {
+        RuntimeTy::Union(members) if members.contains(&RuntimeTy::Unknown) => RuntimeTy::Unknown,
+        other => other,
     }
-    matches!(to, RuntimeTy::Interface(..)) && !matches!(from, RuntimeTy::Unknown)
 }
 
 fn constant_needs_widen(constant: &Constant, dest_ty: &RuntimeTy) -> bool {
@@ -946,12 +970,17 @@ fn resolve_callee_local_types(
     }
 
     let mut unbound = false;
-    let resolved: Vec<RuntimeTy> = callee_body
+    let mut bind = |param: &ParamTy| {
+        let bound = param_slot(param, param_names, args.len()).and_then(|slot| args[slot].clone());
+        unbound |= bound.is_none();
+        bound
+    };
+    let resolved: Option<Vec<RuntimeTy>> = callee_body
         .locals
         .iter()
-        .map(|decl| substitute_runtime_ty(impl_index, &decl.ty, param_names, &args, &mut unbound))
+        .map(|decl| substitute_and_reduce(impl_index, &decl.ty, &mut bind))
         .collect();
-    (!unbound).then_some(resolved)
+    resolved.filter(|_| !unbound)
 }
 
 /// Resolve a `ParamTy` to its compacted slot in `param_names` / `args`.
@@ -961,11 +990,7 @@ fn resolve_callee_local_types(
 ///   `param.name()` (protecting against compacted synthetic effect parameters).
 /// - Otherwise falls back to name lookup only if `param.name()` appears uniquely
 ///   in `param_names`.
-fn param_slot(
-    param: &baml_type::ParamTy,
-    param_names: &[String],
-    args_len: usize,
-) -> Option<usize> {
+fn param_slot(param: &ParamTy, param_names: &[String], args_len: usize) -> Option<usize> {
     if param.is_scoped() {
         return None;
     }
@@ -1024,202 +1049,5 @@ fn bind_type_params(
             bind_type_params(de, ae, param_names, args);
         }
         _ => {}
-    }
-}
-
-fn substitute_runtime_ty(
-    impl_index: &ImplIndex<'_>,
-    ty: &RuntimeTy,
-    param_names: &[String],
-    args: &[Option<RuntimeTy>],
-    unbound: &mut bool,
-) -> RuntimeTy {
-    match ty {
-        RuntimeTy::TypeVar(param) => {
-            if let Some(slot) = param_slot(param, param_names, args.len())
-                && let Some(bound) = &args[slot]
-            {
-                return bound.clone();
-            }
-            *unbound = true;
-            ty.clone()
-        }
-        RuntimeTy::List(inner) => RuntimeTy::List(Box::new(substitute_runtime_ty(
-            impl_index,
-            inner,
-            param_names,
-            args,
-            unbound,
-        ))),
-        RuntimeTy::Map { key, value } => RuntimeTy::Map {
-            key: Box::new(substitute_runtime_ty(
-                impl_index,
-                key,
-                param_names,
-                args,
-                unbound,
-            )),
-            value: Box::new(substitute_runtime_ty(
-                impl_index,
-                value,
-                param_names,
-                args,
-                unbound,
-            )),
-        },
-        RuntimeTy::Union(members) => {
-            let substituted: Vec<RuntimeTy> = members
-                .iter()
-                .map(|m| substitute_runtime_ty(impl_index, m, param_names, args, unbound))
-                .collect();
-            normalize_runtime_union(substituted)
-        }
-        RuntimeTy::Tuple(members) => RuntimeTy::Tuple(
-            members
-                .iter()
-                .map(|m| substitute_runtime_ty(impl_index, m, param_names, args, unbound))
-                .collect(),
-        ),
-        RuntimeTy::Class(id, targs) => RuntimeTy::Class(
-            *id,
-            targs
-                .iter()
-                .map(|a| substitute_runtime_ty(impl_index, a, param_names, args, unbound))
-                .collect(),
-        ),
-        RuntimeTy::Interface(id, targs, assoc) => RuntimeTy::Interface(
-            *id,
-            targs
-                .iter()
-                .map(|a| substitute_runtime_ty(impl_index, a, param_names, args, unbound))
-                .collect(),
-            assoc
-                .iter()
-                .map(|(n, t)| {
-                    (
-                        n.clone(),
-                        substitute_runtime_ty(impl_index, t, param_names, args, unbound),
-                    )
-                })
-                .collect(),
-        ),
-        RuntimeTy::Function {
-            params,
-            ret,
-            throws,
-        } => RuntimeTy::Function {
-            params: params
-                .iter()
-                .map(|p| RuntimeFunctionParamTy {
-                    name: p.name.clone(),
-                    ty: substitute_runtime_ty(impl_index, &p.ty, param_names, args, unbound),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(substitute_runtime_ty(
-                impl_index,
-                ret,
-                param_names,
-                args,
-                unbound,
-            )),
-            throws: Box::new(substitute_runtime_ty(
-                impl_index,
-                throws,
-                param_names,
-                args,
-                unbound,
-            )),
-        },
-        RuntimeTy::Future(val, err) => RuntimeTy::Future(
-            Box::new(substitute_runtime_ty(
-                impl_index,
-                val,
-                param_names,
-                args,
-                unbound,
-            )),
-            Box::new(substitute_runtime_ty(
-                impl_index,
-                err,
-                param_names,
-                args,
-                unbound,
-            )),
-        ),
-        RuntimeTy::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-        } => {
-            let new_base = substitute_runtime_ty(impl_index, base, param_names, args, unbound);
-            let new_generics: Vec<RuntimeTy> = interface
-                .generics
-                .iter()
-                .map(|g| substitute_runtime_ty(impl_index, g, param_names, args, unbound))
-                .collect();
-            let new_assoc: Vec<(baml_base::Name, RuntimeTy)> = interface
-                .associated_types
-                .iter()
-                .map(|(n, t)| {
-                    (
-                        n.clone(),
-                        substitute_runtime_ty(impl_index, t, param_names, args, unbound),
-                    )
-                })
-                .collect();
-
-            // If the substituted base and interface are ground (no TypeVars),
-            // attempt to reduce via `impl_index`; if unreducible, bail out so
-            // ground projections never leak into caller local declarations.
-            if let Ok(realized_base) = RealizedTy::try_from(new_base.clone())
-                && let Some(realized_generics) = new_generics
-                    .iter()
-                    .map(|g| RealizedTy::try_from(g.clone()).ok())
-                    .collect::<Option<Vec<_>>>()
-                && let Some(realized_assoc) = new_assoc
-                    .iter()
-                    .map(|(n, t)| Some((n.clone(), RealizedTy::try_from(t.clone()).ok()?)))
-                    .collect::<Option<Vec<_>>>()
-            {
-                if let Some(reduced) = impl_index.reduce_projection(
-                    &realized_base,
-                    interface.name,
-                    &realized_generics,
-                    &realized_assoc,
-                    member,
-                ) {
-                    return RuntimeTy::from(reduced);
-                }
-                *unbound = true;
-            }
-
-            let new_iface = RuntimeInterface::new(
-                interface.name,
-                new_generics.into_boxed_slice(),
-                new_assoc.into_boxed_slice(),
-            );
-            RuntimeTy::AssociatedTypeProjection {
-                base: Box::new(new_base),
-                interface: Box::new(new_iface),
-                member: member.clone(),
-            }
-        }
-        RuntimeTy::Int
-        | RuntimeTy::Bigint
-        | RuntimeTy::Float
-        | RuntimeTy::String
-        | RuntimeTy::Bool
-        | RuntimeTy::Null
-        | RuntimeTy::Uint8Array
-        | RuntimeTy::Literal(..)
-        | RuntimeTy::Enum(_)
-        | RuntimeTy::EnumVariant(_, _)
-        | RuntimeTy::Type
-        | RuntimeTy::Resource
-        | RuntimeTy::PromptAst
-        | RuntimeTy::TypeAlias(_)
-        | RuntimeTy::Unknown
-        | RuntimeTy::Never => ty.clone(),
     }
 }

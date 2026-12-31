@@ -544,3 +544,89 @@ test "catch_all_panics Or-pattern wildcards still receive every panic" {
     assert.equal(cc_boundary_or_wildcard(1), "accepted");
     assert.equal(cc_boundary_or_wildcard(2), "accepted")
 }
+
+// A last arm that tests the caught value takes only the values it matches.
+// The rest keep propagating, as when the arm comes earlier.
+class CcFailure {
+    code: int,
+}
+
+function cc_fail(n: int) -> int throws int | string | int[] | (int, int) | CcFailure {
+    match (n) {
+        0 => throw 1,
+        1 => throw CcFailure { code: 404 },
+        2 => throw CcFailure { code: 500 },
+        3 => throw "other",
+        4 => throw [1, 2],
+        5 => throw [3],
+        6 => throw (1, 2),
+        _ => throw (1, 3),
+    }
+}
+
+function cc_last_class_arm(n: int) -> int throws int | string | int[] | (int, int) | CcFailure {
+    cc_fail(n) catch (e) {
+        1 => 10,
+        let failure: CcFailure { code: 404 } => failure.code,
+    }
+}
+
+function cc_last_list_arm(n: int) -> int throws int | string | int[] | (int, int) | CcFailure {
+    cc_fail(n) catch (e) {
+        1 => 10,
+        let xs: [1, ..] => xs.length(),
+    }
+}
+
+function cc_last_tuple_arm(n: int) -> int throws int | string | int[] | (int, int) | CcFailure {
+    cc_fail(n) catch (e) {
+        1 => 10,
+        (let first, 2) => 40 + first,
+    }
+}
+
+function cc_escaping(run: () -> int throws unknown) -> string {
+    run().to_string() catch (e) {
+        let failure: CcFailure => `failure ${failure.code}`,
+        let n: int => `int ${n}`,
+        let s: string => s,
+        let xs: int[] => `list ${xs.length()}`,
+        let pair: (int, int) => `pair ${pair.1}`,
+        _ => "unknown",
+    }
+}
+
+test "a last catch arm testing a field takes only the values it matches" {
+    assert.equal(cc_escaping(() -> int { cc_last_class_arm(0) }), "10");
+    assert.equal(cc_escaping(() -> int { cc_last_class_arm(1) }), "404");
+    assert.equal(cc_escaping(() -> int { cc_last_class_arm(2) }), "failure 500");
+    assert.equal(cc_escaping(() -> int { cc_last_class_arm(3) }), "other")
+}
+
+test "a last catch arm testing an element takes only the values it matches" {
+    assert.equal(cc_escaping(() -> int { cc_last_list_arm(4) }), "2");
+    assert.equal(cc_escaping(() -> int { cc_last_list_arm(5) }), "list 1");
+    assert.equal(cc_escaping(() -> int { cc_last_list_arm(6) }), "pair 2");
+    assert.equal(cc_escaping(() -> int { cc_last_tuple_arm(6) }), "41");
+    assert.equal(cc_escaping(() -> int { cc_last_tuple_arm(7) }), "pair 3");
+    assert.equal(cc_escaping(() -> int { cc_last_tuple_arm(3) }), "other")
+}
+
+function cc_index_or_error(fail: bool) -> int throws int {
+    if (fail) { throw 1 }
+    cc_index_panic()
+}
+
+// The wildcard of a bound or-pattern lets panics pass, and the alternative
+// beside it still takes the panic it names.
+function cc_last_bound_or_pattern(fail: bool) -> int throws never {
+    cc_index_or_error(fail) catch (e) {
+        2 => 10,
+        let caught: (baml.panics.IndexOutOfBounds | _) => 20,
+    }
+}
+
+test "a last catch arm binding an or-pattern tests its named panic" {
+    assert.equal(cc_last_bound_or_pattern(true), 20);
+    assert.equal(cc_last_bound_or_pattern(false), 20)
+}

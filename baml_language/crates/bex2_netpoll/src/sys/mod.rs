@@ -17,17 +17,17 @@ mod kqueue;
     target_os = "openbsd",
     target_os = "dragonfly"
 ))]
-pub(crate) use kqueue::SysPoller;
+pub(crate) use kqueue::{SysPoller, SysWaker};
 
 #[cfg(target_os = "linux")]
 mod epoll;
 #[cfg(target_os = "linux")]
-pub(crate) use epoll::SysPoller;
+pub(crate) use epoll::{SysPoller, SysWaker};
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::SysPoller;
+pub(crate) use windows::{SysPoller, SysWaker};
 
 /// Normalized OS readiness event returned by [`SysPoller::poll`].
 #[derive(Debug, Clone, Copy, Default)]

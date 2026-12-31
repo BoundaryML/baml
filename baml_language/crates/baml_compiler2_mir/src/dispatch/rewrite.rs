@@ -77,10 +77,6 @@ impl<'a> Frame<'a> {
         }
     }
 
-    pub(crate) fn params(&self) -> &[ParamTy] {
-        &self.params
-    }
-
     pub(crate) fn decl_template(&self, ty: &Ty<DeclName>) -> baml_type::TyTemplate<DeclName> {
         crate::tir2_to_template(ty, &self.runtime, &self.params)
     }
@@ -114,7 +110,7 @@ pub(crate) fn resolve_dispatches(
 /// blocks appended to the body, and a statement's continuation moves to one,
 /// so a caller walking the blocks by index reaches the rest. Whether the
 /// block changed.
-pub(crate) fn resolve_block(
+fn resolve_block(
     interner: &mut ModuleInterner<'_>,
     frame: &Frame<'_>,
     body: &mut MirFunctionBody,
@@ -291,8 +287,7 @@ fn resolve_statement<'db>(
         } => match decide_type_keyed(interner, &frame.params, &self_ty, &iface, &method) {
             Decision::Stays => false,
             // Lowering names a type-keyed reference whose `Self` decides it,
-            // own type arguments included, and the inliner copies none whose
-            // `Self` it would decide while those are operands.
+            // own type arguments included.
             Decision::Direct(resolved) => {
                 assert!(
                     type_args.is_empty(),
@@ -321,7 +316,7 @@ fn resolve_statement<'db>(
 /// `resolved` names its function, emitted at the end of `at`: the callee's
 /// owner frame loaded there, then the call's own type arguments, then its
 /// value arguments in the callee's parameter order.
-pub(crate) fn direct_call<'db>(
+fn direct_call<'db>(
     interner: &mut ModuleInterner<'db>,
     frame: &Frame<'_>,
     body: &mut MirFunctionBody,
@@ -586,8 +581,6 @@ fn push_local(body: &mut MirFunctionBody, ty: RuntimeTy) -> Local {
     body.locals.push(LocalDecl {
         name: None,
         ty,
-        span: None,
-        scope_span: None,
         is_captured: false,
         maybe_omitted: false,
         checked_unknown: false,
@@ -600,7 +593,6 @@ fn push_block_like(body: &mut MirFunctionBody, like: BlockId) -> BlockId {
     let id = BlockId(body.blocks.len());
     let model = &body.blocks[like.0];
     let mut block = BasicBlock::new(id);
-    block.span = model.span;
     block.terminator_span = model.terminator_span;
     block.unwind = model.unwind;
     block.handling = model.handling;

@@ -1,7 +1,7 @@
-import { type OutputLine, runCode } from '@/app/actions/baml-sandbox';
 import { readStreamableValue } from 'ai/rsc';
 import { useState } from 'react';
-import { type ICodeBlock } from '../types';
+import { type OutputLine, runCode } from '@/app/actions/baml-sandbox';
+import type { ICodeBlock } from '../types';
 
 export function useCodeSandbox() {
   const [isLoading, setIsLoading] = useState(false);
@@ -35,8 +35,8 @@ export function useCodeSandbox() {
   };
 
   return {
-    output,
-    isLoading,
     execute,
+    isLoading,
+    output,
   };
 }

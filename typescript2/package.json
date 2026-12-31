@@ -1,7 +1,7 @@
 {
   "description": "BAML TypeScript workspace - VSCode extension, grammars, and web apps",
   "devDependencies": {
-    "@biomejs/biome": "2.1.2",
+    "@biomejs/biome": "2.6.12",
     "nodemon": "^3.1.9",
     "turbo": "^2.8.9",
     "typescript": "^5.7.0"
@@ -16,7 +16,7 @@
     "dev:vscode": "turbo run dev --filter=baml-language '//#dev:cargo'",
     "dev:website": "turbo run dev --filter app-website",
     "format": "biome check",
-    "format:ci": "biome ci --changed --no-errors-on-unmatched",
+    "format:ci": "biome ci .",
     "format:fix": "biome check --write",
     "lint": "turbo run lint",
     "test": "node --test scripts/*.test.mjs && turbo run test",

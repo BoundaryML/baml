@@ -12,8 +12,8 @@
 
 use baml_base::{LangPackage, Name};
 use baml_compiler2_ast::{
-    BodyNode, Expr, ExprBody, ExprId, Literal, TagAttr, TagExprs, TemplateSegment, TemplateTag,
-    UnaryOp,
+    BodyNode, Expr, ExprBody, ExprId, Literal, ObjectExprMember, TagAttr, TagExprs,
+    TemplateSegment, TemplateTag, UnaryOp,
 };
 use baml_compiler2_hir::{
     body::{self, BodyOwnerId},
@@ -194,25 +194,17 @@ fn resolve_object_field<'db>(
     field_name: &Name,
     visited_lets: &mut FxHashSet<LetLoc<'db>>,
 ) -> Option<(BodyOwnerId<'db>, ExprId)> {
-    let Expr::Object {
-        fields, spreads, ..
-    } = &body::body(db, owner)?.exprs[object]
-    else {
+    let Expr::Object { members, .. } = &body::body(db, owner)?.exprs[object] else {
         return None;
     };
-    // `position` counts all the members before the spread, so without the
-    // earlier spreads it counts the fields.
-    let last_spread = spreads.last();
-    let shadowed = last_spread.map_or(0, |spread| spread.position + 1 - spreads.len());
-    if let Some(field) = fields
-        .iter()
-        .skip(shadowed)
-        .rfind(|field| field.name == *field_name)
-    {
-        return resolve_static_const_expr(db, owner, field.value, visited_lets);
-    }
-    let base = resolve_static_const_expr(db, owner, last_spread?.expr, visited_lets)?;
-    resolve_object_field(db, base, field_name, visited_lets)
+    members.iter().rev().find_map(|member| match member {
+        ObjectExprMember::Field(field) => (field.name == *field_name)
+            .then(|| resolve_static_const_expr(db, owner, field.value, visited_lets)),
+        ObjectExprMember::Spread(spread) => Some(
+            resolve_static_const_expr(db, owner, *spread, visited_lets)
+                .and_then(|base| resolve_object_field(db, base, field_name, visited_lets)),
+        ),
+    })?
 }
 
 /// The compiler-recognized stdlib tags among one item's `@` tags. A tag the

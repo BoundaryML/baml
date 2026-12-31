@@ -325,8 +325,8 @@ fn member_position_at(
                         }
                     }
                 }
-                Expr::Object { fields, .. } => {
-                    for field in fields {
+                Expr::Object { members, .. } => {
+                    for field in baml_compiler2_ast::ObjectExprMember::fields(members) {
                         let span = source_map.object_field_name_span(expr_id, field.value);
                         if (span.contains(offset) || span.end() == offset)
                             && spells(span, field.name.as_str())
@@ -753,7 +753,7 @@ pub fn object_literal_at<'db>(
             continue;
         };
         for (expr_id, expr) in expr_body.exprs.iter() {
-            let Expr::Object { fields, .. } = expr else {
+            let Expr::Object { members, .. } = expr else {
                 continue;
             };
             let span = source_map.expr_span(expr_id);
@@ -778,7 +778,9 @@ pub fn object_literal_at<'db>(
                 best = Some((
                     ObjectLiteralPosition {
                         class,
-                        written: fields.iter().map(|field| field.name.clone()).collect(),
+                        written: baml_compiler2_ast::ObjectExprMember::fields(members)
+                            .map(|field| field.name.clone())
+                            .collect(),
                     },
                     span,
                 ));
@@ -1683,7 +1685,7 @@ fn constructor_field_at<'db>(
     use baml_type::Ty;
 
     for (expr_id, expr) in expr_body.exprs.iter() {
-        let Expr::Object { fields, .. } = expr else {
+        let Expr::Object { members, .. } = expr else {
             continue;
         };
         let span = source_map.expr_span(expr_id);
@@ -1694,7 +1696,7 @@ fn constructor_field_at<'db>(
         // The key whose recorded name span is under the cursor — positional,
         // not textual, so `Foo { name: name }` addresses the key, and a
         // matching key in a *nested* literal never wins by accident.
-        let field = fields.iter().find(|field| {
+        let field = baml_compiler2_ast::ObjectExprMember::fields(members).find(|field| {
             let name_span = source_map.object_field_name_span(expr_id, field.value);
             name_span.contains(offset) || name_span.end() == offset
         })?;

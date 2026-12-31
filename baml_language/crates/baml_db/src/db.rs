@@ -2044,7 +2044,6 @@ mod tests {
                     types: std::iter::empty().collect(),
                     functions: std::iter::empty().collect(),
                     values: indexmap::IndexMap::default(),
-                    namespaces: std::collections::BTreeSet::default(),
                     impls: Vec::default(),
                     reexports: indexmap::IndexMap::default(),
                 },

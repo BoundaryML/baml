@@ -3,10 +3,10 @@
 use super::{
     ArrayExprElement, BodyNode, ChainFrame, CondFacts, DeclRef, Definition, Diverges, Expectation,
     Expr, ExprBody, ExprId, FrameKind, Freshness, FxHashMap, FxHashSet, InferInterface, InferTy,
-    InferenceContext, MapExprMember, MemberResolution, OwnArgs, PatId, PendingDiag, PropertySyntax,
-    Returned, SpreadContainer, Stmt, StmtId, Suppress, TestPosition, ThrowsChannel, TirDiagnostic,
-    TirTypeError, Ty, UnitContext, UnitDemand, UnitSite, UnitSiteForm, UnitVerdict, bind_receiver,
-    unify, value_tail,
+    InferenceContext, MapExprMember, MemberResolution, ObjectExprMember, OwnArgs, PatId,
+    PendingDiag, PropertySyntax, Returned, SpreadContainer, Stmt, StmtId, Suppress, TestPosition,
+    ThrowsChannel, TirDiagnostic, TirTypeError, Ty, UnitContext, UnitDemand, UnitSite,
+    UnitSiteForm, UnitVerdict, bind_receiver, unify, value_tail,
 };
 
 impl InferenceContext<'_> {
@@ -42,8 +42,8 @@ impl InferenceContext<'_> {
 
     pub(super) fn register_property_shorthands(&mut self, body: &ExprBody) {
         for (_, expr) in body.exprs.iter() {
-            if let Expr::Object { fields, .. } = expr {
-                for field in fields {
+            if let Expr::Object { members, .. } = expr {
+                for field in ObjectExprMember::fields(members) {
                     if field.syntax == PropertySyntax::Shorthand {
                         self.property_shorthand_values
                             .insert(field.value, field.name.clone());
@@ -1004,11 +1004,8 @@ impl InferenceContext<'_> {
             Expr::Unary { op, expr: operand } => self.infer_unary(body, *op, *operand),
             Expr::Call { callee, args, .. } => self.infer_call(body, expr, *callee, args),
             Expr::Object {
-                type_name,
-                fields,
-                spreads,
-                ..
-            } => self.infer_object(body, expr, expected, type_name, fields, spreads),
+                type_name, members, ..
+            } => self.infer_object(body, expr, expected, type_name, members),
             Expr::MemberAccess { base, member } => {
                 let base_ty = self.infer_expr(body, *base, &Expectation::None);
                 self.field_access(expr, &base_ty, member)

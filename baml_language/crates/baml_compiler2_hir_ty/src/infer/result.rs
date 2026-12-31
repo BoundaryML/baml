@@ -208,16 +208,6 @@ pub enum WrittenSegment<'a, 'db, T> {
 }
 
 impl<'db, T> ResolvedPath<'db, T> {
-    /// The members, when every one of them resolved: a partially resolved
-    /// path still types each segment, but its members cannot be consumed
-    /// positionally.
-    fn resolved_members(&self) -> Option<&[ResolvedPathSegment<'db, T>]> {
-        self.members
-            .iter()
-            .all(|segment| segment.resolution.is_some())
-            .then_some(&self.members[..])
-    }
-
     /// The type of the value after each step: the base, then every member.
     pub fn tys(&self) -> impl DoubleEndedIterator<Item = &T> {
         std::iter::once(&self.base_ty).chain(self.members.iter().map(|member| &member.ty))
@@ -255,18 +245,9 @@ impl<'db, T> ResolvedPath<'db, T> {
     }
 
     /// The resolution of member `member_index` (0 = the first segment after
-    /// the base), or `None` when any member is unresolved.
+    /// the base), or `None` when it has none.
     pub fn member_resolution(&self, member_index: usize) -> Option<&MemberResolution<'db, T>> {
-        self.resolved_members()?
-            .get(member_index)?
-            .resolution
-            .as_ref()
-    }
-
-    /// The final member's resolution, or `None` when any member is
-    /// unresolved.
-    pub fn final_member_resolution(&self) -> Option<&MemberResolution<'db, T>> {
-        self.resolved_members()?.last()?.resolution.as_ref()
+        self.members.get(member_index)?.resolution.as_ref()
     }
 }
 

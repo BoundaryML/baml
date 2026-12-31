@@ -30,20 +30,20 @@
 /* The paper plane on the Share button while a pledge is sending. */
 @keyframes wos-paper-plane-send {
   0% {
-    transform: translate(0, 0) rotate(0deg);
     opacity: 1;
+    transform: translate(0, 0) rotate(0deg);
   }
   45% {
-    transform: translate(8px, -8px) rotate(8deg);
     opacity: 1;
+    transform: translate(8px, -8px) rotate(8deg);
   }
   46% {
-    transform: translate(-10px, 10px) rotate(8deg);
     opacity: 0;
+    transform: translate(-10px, 10px) rotate(8deg);
   }
   100% {
-    transform: translate(0, 0) rotate(0deg);
     opacity: 1;
+    transform: translate(0, 0) rotate(0deg);
   }
 }
 

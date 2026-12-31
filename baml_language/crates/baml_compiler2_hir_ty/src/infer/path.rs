@@ -65,23 +65,18 @@ impl<'db> InferenceContext<'db> {
         // method value (same scoped-receiver rule as the callee road).
         if let [root, member, rest @ ..] = segments
             && root.as_str() == "default"
-            && let Some(found) = self.default_member(member)
+            && let Some((self_ty, found)) = self.default_member(member)
         {
-            // A field is read through `self` seen as the interface.
-            if let MemberResolution::InterfaceVirtualField { view, .. } = &found.resolution {
-                let base_ty = view.clone();
-                let (ty, members) = self.walk_path_members(expr, found.ty.clone(), rest);
-                let field = ResolvedPathSegment {
-                    ty: found.ty,
-                    resolution: Some(found.resolution),
-                };
-                let members = std::iter::once(field).chain(members).collect();
-                self.write_resolved_path(expr, PathBase::Local, base_ty, members);
-                return ty;
-            }
-            if rest.is_empty() {
-                return self.interface_member_value(found, expr);
-            }
+            let resolution = found.resolution.clone();
+            let member_ty = self.interface_member_value(found, expr);
+            let (ty, members) = self.walk_path_members(expr, member_ty.clone(), rest);
+            let step = ResolvedPathSegment {
+                ty: member_ty,
+                resolution: Some(resolution),
+            };
+            let members = std::iter::once(step).chain(members).collect();
+            self.write_resolved_path(expr, PathBase::Local, self_ty, members);
+            return ty;
         }
         // Every reading of a type variable's members has declined above
         // (a static through its bound, `T.from_json`): the path names a

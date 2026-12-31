@@ -719,8 +719,11 @@ jobs:
       - documentation-snippets
       - grammar-tests
       - linguist-compile-gate
-    # Only run if something failed or was cancelled (otherwise skip → success)
-    if: ${{ failure() || cancelled() }}
+    # Only run if a job failed or was individually cancelled (e.g. timed out),
+    # not when the workflow itself is cancelled (e.g. superseded by concurrency;
+    # GitHub marks this job cancelled in that case, which still blocks merge
+    # unless a newer run passes). Otherwise skip → success.
+    if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) }}
     steps:
       - name: Report failure
         run: |

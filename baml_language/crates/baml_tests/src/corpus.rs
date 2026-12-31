@@ -26,8 +26,8 @@
 //! re-ran the compiler pipeline per project *and* per phase, each in its own
 //! process with no shared Salsa cache — ~23 CPU-minutes, almost all of it
 //! redundant stdlib recompilation. This pass pays for the pipeline once and
-//! reads every phase out of the same database; emit shares the `OptLevel::Two`
-//! MIR memos with the MIR snapshots.
+//! reads every phase out of the same database, and the MIR snapshots out of the
+//! one optimized program, the code a build compiles.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -38,10 +38,11 @@ use std::{
 use baml_base::SourceFile;
 use baml_compiler2_hir::item_data::{file_functions, function_source_map};
 use baml_compiler2_mir::{
-    BcuResolver, InlineCallee, OptLevel, func_id_for_function, lower_package,
-    pretty::display_function,
+    BcuLookup, FuncId, InlineCallee, MirFunction, OptLevel, Subject, pretty::display_function,
+    verify_linked,
 };
-use baml_db::ProjectDatabase;
+use baml_db::{LinkedNames, ProjectDatabase};
+use baml_mir_linker::LinkedMirProgram;
 
 use crate::engine::TestDbExt;
 
@@ -50,7 +51,7 @@ const SNAPSHOT_BASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/snapshots/baml
 #[path = "corpus_snapshot_policy.rs"]
 mod snapshot_policy;
 
-fn baml_src_dir() -> PathBuf {
+pub(crate) fn baml_src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("baml_src")
 }
 
@@ -64,7 +65,7 @@ fn read_corpus_files() -> Vec<(String, String)> {
     files
 }
 
-fn collect_baml_files(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+pub(crate) fn collect_baml_files(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
     for entry in std::fs::read_dir(dir).expect("read_dir baml_src") {
         let path = entry.expect("dir entry").path();
         if path.is_dir() {
@@ -169,14 +170,20 @@ fn validate_snapshot_policy(files: &[(String, String)]) {
     }
 }
 
-/// MIR for selected functions in source order. Everything else is still
-/// lowered by full-corpus bytecode emission, but does not get a textual dump.
-fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], out: &mut String) {
-    let root = file.source_root(db);
-    let module = lower_package(db, root, OptLevel::Two)
-        .as_ref()
-        .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
-    let resolver = BcuResolver::new(db, root, module).expect("resolver binds");
+/// Optimized MIR for selected functions in source order. Everything else is
+/// still compiled with the whole corpus, but does not get a textual dump.
+fn render_selected_mir<'db>(
+    db: &'db ProjectDatabase,
+    program: &LinkedMirProgram,
+    linked: &LinkedNames<'_, 'db>,
+    file: SourceFile,
+    names: &[&str],
+    out: &mut String,
+) {
+    let package = linked
+        .package_of(file.source_root(db))
+        .expect("the corpus is in its program");
+    let lookup = linked.in_package(package);
     let mut functions = file_functions(db, file).to_vec();
     functions.sort_by_key(|loc| function_source_map(db, *loc).span.start());
     let mut found = std::collections::BTreeSet::new();
@@ -185,17 +192,14 @@ fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], o
         let name = &file.text(db)[name_span];
         if names.contains(&name) {
             found.insert(name.to_owned());
-            let func_id = func_id_for_function(db, root, func_loc)
+            let func_id = linked
+                .func_id(func_loc)
                 .unwrap_or_else(|| panic!("MIR snapshot function {name} has no FuncId"));
-            let mir = &module
-                .funcs
-                .get_local(func_id)
-                .expect("local function exists")
-                .body;
+            let mir = &program.func(func_id).1.body;
             writeln!(
                 out,
                 "{}",
-                display_function(&resolver, &InlineCallee::Func(func_id), mir)
+                display_function(&lookup, &InlineCallee::Func(func_id), mir)
             )
             .unwrap();
         }
@@ -207,6 +211,42 @@ fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], o
             file.path(db)
         );
     }
+}
+
+/// What the MIR verifier says of each function of `program` it rejects. A
+/// package's functions are verified as they are lowered; this is the check of
+/// what the linker and its optimizer made of them.
+fn rejected_functions(program: &LinkedMirProgram, linked: &LinkedNames<'_, '_>) -> Vec<String> {
+    fn verify_tree<'db>(
+        lookup: &impl BcuLookup<'db>,
+        callee: &InlineCallee,
+        function: &MirFunction,
+        rejected: &mut Vec<String>,
+    ) {
+        let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            verify_linked(lookup, Subject::Function { callee, function });
+        }));
+        if let Err(panic) = verified {
+            let broken = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("panicked");
+            rejected.push(broken.to_owned());
+        }
+        for (index, lambda) in function.lambdas.iter().enumerate() {
+            verify_tree(lookup, &callee.child(index, lambda), lambda, rejected);
+        }
+    }
+    let mut rejected = Vec::new();
+    for package in &program.packages {
+        let lookup = linked.in_package(package.idx);
+        for id in package.func_range.clone().map(FuncId::new) {
+            let function = &program.func(id).1.body;
+            verify_tree(&lookup, &InlineCallee::Func(id), function, &mut rejected);
+        }
+    }
+    rejected
 }
 
 #[test]
@@ -383,22 +423,32 @@ fn corpus_snapshots() {
         );
         snap(&source_dir(example.path), "hir", &out);
     }
+
+    // Linking and optimizing the full corpus must succeed too.
+    let program = baml_db::CheckedWorld::collect(&db, package)
+        .expect("the world checks")
+        .compile_linked_mir(OptLevel::Two)
+        .expect("MIR linking should succeed for an error-free corpus");
+    let linked = LinkedNames::new(&db, package, &program).expect("the program's names bind");
+    let rejected = rejected_functions(&program, &linked);
+    assert!(
+        rejected.is_empty(),
+        "the verifier rejects {} functions of the optimized program:\n{}",
+        rejected.len(),
+        rejected.join("\n")
+    );
     for example in snapshot_policy::MIR {
         let mut out = String::from("=== MIR2 ===\n");
         render_selected_mir(
             &db,
+            &program,
+            &linked,
             selected_file(example.path),
             example.functions,
             &mut out,
         );
         snap(&source_dir(example.path), "mir", &out);
     }
-
-    // Verify full-corpus MIR linking succeeds cleanly.
-    let _linked = baml_db::CheckedWorld::collect(&db, package)
-        .expect("the world checks")
-        .compile_linked_mir(OptLevel::Two)
-        .expect("MIR linking should succeed for an error-free corpus");
 }
 
 /// Formatter coverage for the corpus: selected files get an output snapshot;

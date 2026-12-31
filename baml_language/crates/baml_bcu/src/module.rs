@@ -1,31 +1,25 @@
 //! `.bcu` wire schema: [`BcuModule`], local declaration metadata, [`FuncKey`],
 //! and artifact envelope helpers.
 
-use std::fmt;
-
 use baml_base::{Name, RustPayloadKind};
 use baml_type::{
     ClassCrossing, MediaKind, WireName,
     wire::{DepSlot, Dependencies, Digest},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use sha2::Digest as _;
 
 use crate::{
     ids::{
         BcuFileId, BcuSpan, Func, FuncId, Global, GlobalId, GlobalRef, SymbolTable, TypeDef,
         TypeDefId, TypeDefRef,
     },
-    mir::{
-        ImplKey, ImplRule, MirFunction, MirVisitorMut, RealizedTy, RuntimeInterface, RuntimeTy,
-        TyTemplate,
-    },
+    mir::{ImplKey, ImplRule, MirFunction, RealizedTy, RuntimeInterface, RuntimeTy, TyTemplate},
 };
 
 /// A compiled BAML package (or `Session.eval` submission) in `.bcu` wire form.
 ///
 /// Paired with `.bmeta` ([`crate::BcuMeta`]), a [`BcuModule`] carries all O0
-/// MIR bodies, package-local `implements` rules, global initializer order, and
+/// MIR bodies, package-local `implements` rules, and
 /// runtime declaration metadata omitted from `.bmeta` — self-contained for both
 /// static linking and single-unit grafting with zero Salsa dependencies.
 ///
@@ -150,13 +144,8 @@ pub struct BcuModuleTables {
     // ── Package-local rules & init hooks ───────────────────────────────────
     /// Strictly local `implements` rules for this package (pooled at link/graft time).
     pub impl_rules: Vec<ImplRule>,
-    /// Ordered global initializers `(init_func, target_global)` in dependency order
-    /// (used directly by `Session` step-by-step commits and `$init`).
-    pub global_init_order: Vec<(FuncId, GlobalId)>,
     /// This package's `$init` function, if any (`None` for Session submissions).
     pub init_func: Option<FuncId>,
-    /// This package's test initializer (`pkg.tests()`), if any.
-    pub test_init: Option<FuncId>,
     /// Well-known `baml.*` builtin type identities recorded by the compiler when
     /// lowering `LangPackage::Baml` (empty for all other packages).
     pub well_known_types: Vec<(WellKnownType, TypeDefId)>,
@@ -265,8 +254,6 @@ pub enum FuncKey {
     GlobalInit(GlobalId),
     /// This package's `$init`.
     PackageInit,
-    /// This package's test initializer (`pkg.tests()`).
-    TestInit,
     /// Zero-arg pure thunk synthesizing a fresh typed tag instance attached to
     /// `owner` (a local class or enum), optional member index (field/variant),
     /// and tag index in declaration order.
@@ -327,10 +314,7 @@ pub struct RustClassMeta {
 pub struct LocalClassDecl {
     /// Runtime fields in slot order.
     pub fields: Vec<LocalClassField>,
-    pub description: Option<String>,
-    pub alias: Option<String>,
     pub docstring: Option<String>,
-    pub stream_done: bool,
     pub redact: bool,
     /// True iff the class declares an in-body `implements baml.panics.Panic {}`.
     pub is_panic: bool,
@@ -358,12 +342,9 @@ pub struct LocalClassField {
     pub ty: RuntimeTy,
     /// Templated type over the class's generic parameters.
     pub template: TyTemplate,
-    pub description: Option<String>,
     pub alias: Option<String>,
     pub docstring: Option<String>,
     pub skip: bool,
-    pub stream_done: bool,
-    pub must_exist: bool,
     pub json_rename: Option<String>,
     pub json_flatten: bool,
     pub json_fallback: bool,
@@ -378,8 +359,6 @@ pub struct LocalClassField {
 pub struct LocalEnumDecl {
     /// Variants in declaration (= discriminant) order.
     pub variants: Vec<LocalEnumVariant>,
-    pub description: Option<String>,
-    pub alias: Option<String>,
     pub docstring: Option<String>,
     /// Typed `@` tags attached to this enum, in declaration order.
     pub tags: Vec<LocalTagEntry>,
@@ -389,7 +368,6 @@ pub struct LocalEnumDecl {
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct LocalEnumVariant {
     pub name: Name,
-    pub description: Option<String>,
     pub alias: Option<String>,
     pub docstring: Option<String>,
     pub skip: bool,
@@ -465,10 +443,6 @@ pub struct LocalInterfaceField {
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct LocalInterfaceMethod {
     pub name: Name,
-    pub args: Vec<RuntimeTy>,
-    pub kwargs: Vec<(Name, RuntimeTy)>,
-    pub returns: RuntimeTy,
-    pub errors: RuntimeTy,
     /// Default body [`FuncId`], if the interface supplies a default.
     pub default: Option<FuncId>,
 }
@@ -517,109 +491,5 @@ impl BcuModule {
             .iter()
             .any(|ty| matches!(&ty.decl, LocalTypeDecl::Class(class) if class.rust.is_some()));
         has_function || has_class
-    }
-
-    /// Span- and line-table-insensitive SHA-256 digest of this [`BcuModule`]
-    /// for BEP-085 `compilation_unit_hash` derivation.
-    ///
-    /// Mirrors `bex_vm_types::identity::normalize_for_unit_hash`:
-    /// - Omits `files` and `file_line_starts` so trailing stripped `test` blocks,
-    ///   comments, or unreferenced test-only files cannot perturb the hash.
-    /// - Normalizes each [`LocalFunc::file`] path (`\` -> `/`) by string value
-    ///   rather than [`BcuFileId`] ordinal.
-    /// - Strips all [`BcuSpan`] offsets (`LocalGlobal::span`, `MirFunction::span`,
-    ///   `InlineScope::call_span`, `LocalDecl::{span, scope_span}`,
-    ///   `BasicBlock::{span, terminator_span}`, `Statement::span`).
-    pub fn semantic_digest(&self) -> Digest {
-        struct Sha256Writer(sha2::Sha256);
-        impl std::io::Write for Sha256Writer {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.update(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        struct StripSpans;
-        impl MirVisitorMut for StripSpans {
-            fn visit_span(&mut self, span: &mut Option<BcuSpan>) {
-                *span = None;
-            }
-        }
-
-        fn hash_borsh<T: BorshSerialize + ?Sized>(writer: &mut Sha256Writer, val: &T) {
-            val.serialize(writer)
-                .unwrap_or_else(|_| unreachable!("hashing BcuModule into Sha256 is infallible"));
-        }
-
-        let mut writer = Sha256Writer(sha2::Sha256::new());
-        writer.0.update(b"baml-bcu-semantic-v1");
-
-        hash_borsh(&mut writer, &self.meta_digest);
-        hash_borsh(&mut writer, &self.compiler_version);
-        hash_borsh(&mut writer, &self.claimed_version);
-        hash_borsh(&mut writer, &self.dependencies);
-        hash_borsh(&mut writer, &self.type_defs);
-
-        // Globals with spans cleared.
-        hash_borsh(
-            &mut writer,
-            &u32::try_from(self.globals.locals().len()).expect("globals fit u32"),
-        );
-        for g in self.globals.locals() {
-            hash_borsh(&mut writer, &g.namespace);
-            hash_borsh(&mut writer, &g.name);
-            hash_borsh(&mut writer, &g.ty);
-        }
-        hash_borsh(&mut writer, self.globals.imports());
-
-        // Functions with normalized `/`-separated source paths and spans cleared.
-        hash_borsh(
-            &mut writer,
-            &u32::try_from(self.funcs.locals().len()).expect("funcs fit u32"),
-        );
-        for f in self.funcs.locals() {
-            hash_borsh(&mut writer, &f.key);
-            let norm_file: Option<String> = f
-                .file
-                .and_then(|fid| self.files.get(fid.as_usize()))
-                .map(|p| p.replace('\\', "/"));
-            hash_borsh(&mut writer, &norm_file);
-            let mut stripped = f.body.clone();
-            StripSpans.visit_function(&mut stripped);
-            hash_borsh(&mut writer, &stripped);
-            hash_borsh(&mut writer, &f.tags);
-        }
-        hash_borsh(&mut writer, self.funcs.imports());
-
-        hash_borsh(&mut writer, &self.impl_rules);
-        hash_borsh(&mut writer, &self.global_init_order);
-        hash_borsh(&mut writer, &self.init_func);
-        hash_borsh(&mut writer, &self.test_init);
-        hash_borsh(&mut writer, &self.well_known_types);
-
-        writer.0.finalize().into()
-    }
-}
-
-impl BcuModuleTables {
-    /// Render a deterministic, sigil-free, human-readable text view of this
-    /// `.bcu` artifact using plain BAML syntax and MIR bodies.
-    pub fn format_text(&self) -> String {
-        crate::module_text::format_bcu_module(self)
-    }
-}
-
-impl fmt::Display for BcuModuleTables {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        crate::module_text::fmt_bcu_module(self, f)
-    }
-}
-
-impl fmt::Display for BcuModule {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
     }
 }

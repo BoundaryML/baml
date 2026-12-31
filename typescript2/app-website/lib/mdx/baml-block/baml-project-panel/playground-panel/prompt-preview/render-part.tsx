@@ -22,9 +22,8 @@ export const RenderPart: React.FC<{
               return Object.values(parsed).filter(
                 (val): val is string => typeof val === 'string',
               );
-            } else {
-              return [parsed];
             }
+            return [parsed];
           } catch {
             // If parsing fails, treat it as a regular string
             return [input.value];
@@ -57,7 +56,7 @@ export const RenderPart: React.FC<{
     });
 
     return text ? (
-      <RenderText text={text} highlightChunks={highlightChunks} />
+      <RenderText highlightChunks={highlightChunks} text={text} />
     ) : null;
   }
 

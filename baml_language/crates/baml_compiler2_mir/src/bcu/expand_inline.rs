@@ -2,7 +2,7 @@
 //! `InlineMirSection` export.
 //!
 //! Runs at **all** optimization levels (`-O0`, `-O1`, `-O2`) strictly BEFORE
-//! heuristic `optimize/inline.rs` and `baml_mir_linker`:
+//! the heuristic inliner in `baml_mir_linker`:
 //!
 //! - Pre-flattens `inline -> inline` chains in callee-before-caller topological
 //!   order while keeping `Rvalue::Site(_)` deferred.
@@ -159,7 +159,7 @@ pub fn export_inline_mir_for_bmeta(
 }
 
 /// Mandatory Step-1 expansion over a package's lowered `LocalFunc`s (runs at
-/// O0, O1, and O2 inside `build_package_local_inner`), followed by per-function
+/// every level inside `build_package_local_inner`), followed by per-function
 /// optimization at `opt` and compacting out call-site-sensitive `inline`
 /// functions (`uses_call_site == true`).
 #[expect(clippy::too_many_arguments)]
@@ -281,7 +281,7 @@ pub(super) fn expand_package_inline_calls<'db>(
     // 2b. Run per-function optimization at `opt` AFTER Step-1 expansion (and
     //     BEFORE compacting slotless functions while `interner` tables are still
     //     1-to-1 with `local_funcs`) so expanded `inline` bodies and folded
-    //     `IsOmitted` default-param branches are fully optimized at O1/O2 (and
+    //     `IsOmitted` default-param branches are fully optimized at O1 (and
     //     cleaned up / verified at O0 if expanded).
     for (idx, lf) in local_funcs.iter_mut().enumerate() {
         let fid = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
@@ -496,6 +496,15 @@ fn resolve_inline_callee<'db>(
     if !function_is_inline(db, func_ref) {
         return None;
     }
+    // The body of a function of this package is only in `local_inlines`:
+    // reading its exported one would need this very lowering.
+    if let DeclRef::Source(loc) = func_ref {
+        assert!(
+            loc.file(db).source_root(db) != interner.root,
+            "`{}` is called before its own `inline` calls are expanded",
+            crate::function_display_name(db, func_ref),
+        );
+    }
 
     let (dep_root, exported_inline, display_name) = lookup_foreign_inline_meta(db, func_ref)?;
     let dep_meta = export_interface_ref(db, dep_root);
@@ -569,7 +578,7 @@ fn splice_inline_call<'db>(
         };
 
     let call_block = &caller_body.blocks[block_idx];
-    let call_span = call_block.terminator_span.or(call_block.span);
+    let call_span = call_block.terminator_span;
     let call_site_unwind = call_unwind.or(call_block.unwind);
     let call_site_handling = call_block.handling;
     let call_site_shielded = call_block.shielded;
@@ -745,8 +754,6 @@ fn splice_inline_call<'db>(
         caller_body.locals.push(LocalDecl {
             name: if idx == 0 { None } else { decl.name.clone() },
             ty,
-            span: decl.span,
-            scope_span: None,
             is_captured: decl.is_captured,
             maybe_omitted: false,
             checked_unknown,
@@ -2075,9 +2082,6 @@ fn compact_slotless_inline_funcs<'db>(
     }
     for rule in impl_rules {
         remap.visit_impl_rule(rule);
-    }
-    for (fid, _) in &mut interner.global_init_order {
-        remap.visit_func(fid, FuncUse::GlobalInitializer);
     }
     if let Some(init) = &mut interner.init_func {
         remap.visit_func(init, FuncUse::Constant);

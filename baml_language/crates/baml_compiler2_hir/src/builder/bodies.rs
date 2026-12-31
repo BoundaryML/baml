@@ -192,15 +192,13 @@ impl BodyWalker<'_, '_> {
                     self.walk_template_lambda_body(expr, *template_body);
                 }
             },
-            ast::Expr::Object {
-                fields, spreads, ..
-            } => {
-                for field in fields {
-                    self.walk_expr(field.value);
+            ast::Expr::Object { members, .. } => {
+                for member in members {
+                    self.walk_expr(member.expr());
                 }
                 // Only a field named twice explicitly is an error: a field
                 // that a `...spread` also supplies overrides it.
-                let sites = fields.iter().map(|field| {
+                let sites = ast::ObjectExprMember::fields(members).map(|field| {
                     let site = source_map.object_field_name_span(expr, field.value);
                     (&field.name, site)
                 });
@@ -209,9 +207,6 @@ impl BodyWalker<'_, '_> {
                         .index
                         .diagnostics
                         .push(Hir2Diagnostic::DuplicateObjectField { name, sites });
-                }
-                for spread in spreads {
-                    self.walk_expr(spread.expr);
                 }
             }
             _ => self.walk_children(ast::BodyNode::Expr(expr)),

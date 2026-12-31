@@ -162,9 +162,7 @@ mod tests {
             globals: SymbolTable::new(),
             funcs: SymbolTable::new(),
             impl_rules: Vec::new(),
-            global_init_order: Vec::new(),
             init_func: None,
-            test_init: None,
             well_known_types: Vec::new(),
         }
     }
@@ -174,12 +172,9 @@ mod tests {
             name: Name::new(name),
             ty: RuntimeTy::Unknown,
             template,
-            description: None,
             alias: None,
             docstring: None,
             skip: false,
-            stream_done: false,
-            must_exist: false,
             json_rename: None,
             json_flatten: false,
             json_fallback: false,
@@ -202,10 +197,7 @@ mod tests {
             name: Name::new(name),
             decl: LocalTypeDecl::Class(LocalClassDecl {
                 fields,
-                description: None,
-                alias: None,
                 docstring: None,
-                stream_done: false,
                 redact: false,
                 is_panic,
                 declared_crossing: ClassCrossing::Fields,
@@ -231,7 +223,6 @@ mod tests {
                     .iter()
                     .map(|v| LocalEnumVariant {
                         name: Name::new(*v),
-                        description: None,
                         alias: None,
                         docstring: None,
                         skip: false,
@@ -239,8 +230,6 @@ mod tests {
                         tags: Vec::new(),
                     })
                     .collect(),
-                description: None,
-                alias: None,
                 docstring: None,
                 tags: Vec::new(),
             }),

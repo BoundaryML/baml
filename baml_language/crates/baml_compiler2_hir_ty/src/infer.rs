@@ -42,7 +42,7 @@ mod writeback;
 use std::sync::Arc;
 
 use baml_compiler2_ast::{
-    ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, ObjectExprField, PatId, Pattern,
+    ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, ObjectExprMember, PatId, Pattern,
     PropertySyntax, Stmt, StmtId, traverse::BodyNode,
 };
 use baml_compiler2_hir::{

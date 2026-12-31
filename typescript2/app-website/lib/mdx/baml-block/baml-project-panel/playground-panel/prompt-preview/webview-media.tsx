@@ -30,7 +30,7 @@ export const WebviewMedia: React.FC<WebviewMediaProps> = ({
     error,
     isLoading,
   } = useSWR(
-    { swr: 'WebviewMedia', type: media.type, content: media.content },
+    { content: media.content, swr: 'WebviewMedia', type: media.type },
     async () => {
       if (!wasm) {
         throw new Error('wasm not loaded');
@@ -86,7 +86,7 @@ export const WebviewMedia: React.FC<WebviewMediaProps> = ({
           ? `${(sizeInBytes / 1048576).toFixed(2)} MB`
           : `${(sizeInBytes / 1024).toFixed(2)} KB`;
     }
-    setImageStats({ width: naturalWidth, height: naturalHeight, size });
+    setImageStats({ height: naturalHeight, size, width: naturalWidth });
   };
 
   return (
@@ -122,10 +122,10 @@ export const WebviewMedia: React.FC<WebviewMediaProps> = ({
           )}
           {mediaUrl && (
             <Link
-              href={mediaUrl}
-              target="_blank"
-              rel="noopener noreferrer"
               className="flex items-center gap-1 transition-colors hover:text-blue-300"
+              href={mediaUrl}
+              rel="noopener noreferrer"
+              target="_blank"
             >
               <ExternalLinkIcon className="h-3 w-3" />
               <span className="max-w-[150px] truncate">{mediaUrl}</span>
@@ -135,14 +135,15 @@ export const WebviewMedia: React.FC<WebviewMediaProps> = ({
         {bamlMediaType === 'image' ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={mediaUrl}
-            alt={`Image Not Found`}
+            alt={'Media Not Found'}
             className="mx-auto max-h-[300px] max-w-[300px] rounded-b-lg object-contain"
             onLoad={onImageLoad}
+            src={mediaUrl}
           />
         ) : (
-          <audio controls className="w-full p-2">
+          <audio className="w-full p-2" controls>
             <source src={mediaUrl} />
+            <track kind="captions" />
             Your browser does not support the audio element.
           </audio>
         )}

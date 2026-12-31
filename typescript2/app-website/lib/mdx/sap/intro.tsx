@@ -63,7 +63,7 @@ export const TechniqueTitle: React.FC<{
   title,
   count,
   children,
-  takeaways = { score: 0, notes: '' },
+  takeaways = { notes: '', score: 0 },
 }) => {
   const renderTypeBadge = (type: 'prompt' | 'model' | 'parser') => (
     <div

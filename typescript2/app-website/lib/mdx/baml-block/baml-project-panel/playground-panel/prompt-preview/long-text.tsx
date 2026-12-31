@@ -1,8 +1,6 @@
+import { ChevronDown, ChevronUp } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { ChevronDown } from 'lucide-react';
-import { ChevronUp } from 'lucide-react';
-import { useState } from 'react';
-import { useMemo } from 'react';
 
 const RenderText: React.FC<{
   text: string;
@@ -46,8 +44,9 @@ const RenderText: React.FC<{
 
         {isLongText && (
           <button
-            onClick={() => setIsFullTextVisible(!isFullTextVisible)}
             className="absolute bottom-0 right-0 flex items-center gap-1 rounded-bl-md rounded-tr-md bg-muted/50 p-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            onClick={() => setIsFullTextVisible(!isFullTextVisible)}
+            type="button"
           >
             {isFullTextVisible ? (
               <>

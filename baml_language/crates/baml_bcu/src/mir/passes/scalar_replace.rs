@@ -387,7 +387,6 @@ impl Groups {
                         destination: Place::Local(local),
                         value: Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_),
                     } if self.is_alias(*local) => {}
-                    StatementKind::Drop(Place::Local(local)) if self.root[local.0].is_some() => {}
                     StatementKind::Intrinsic {
                         op: IntrinsicOp::KeepAlive,
                         args,
@@ -557,8 +556,6 @@ impl Groups {
                 body.locals.push(LocalDecl {
                     name: None,
                     ty: types.slot_ty(ty),
-                    span: body.locals[root].span,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown,
@@ -626,7 +623,6 @@ impl Groups {
                         destination: Place::Local(local),
                         value: Rvalue::Use(_) | Rvalue::Narrow(_) | Rvalue::Widen(_),
                     } if self.is_alias(*local) && replaced[local.0].is_some() => {}
-                    StatementKind::Drop(Place::Local(local)) if replaced[local.0].is_some() => {}
                     StatementKind::Intrinsic {
                         op: IntrinsicOp::KeepAlive,
                         args,
