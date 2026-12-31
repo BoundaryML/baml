@@ -151,10 +151,8 @@ type InterfaceDigestFn = unsafe extern "C" fn(*mut u8, usize) -> usize;
 type LastErrorFn = unsafe extern "C" fn(*mut u8, usize) -> usize;
 type AllocFn = unsafe extern "C" fn(u32, *const u8, usize, *mut u64) -> i32;
 type AllocTypedFn = unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u64) -> i32;
-type InstanceFieldsFn = unsafe extern "C" fn(u64, u32, *mut u8, usize, *mut usize, *mut u64) -> i32;
 type FieldGetFn = unsafe extern "C" fn(u64, u32, u32, *mut u8, usize, *mut usize, *mut u64) -> i32;
 type FieldSetFn = unsafe extern "C" fn(u64, u32, u32, *const u8, usize) -> i32;
-type LeafAllocFn = unsafe extern "C" fn(*const u8, usize, *mut u64) -> i32;
 type ContainerLenFn = unsafe extern "C" fn(u64, *mut u64) -> i32;
 type ListGetFn = unsafe extern "C" fn(u64, u64, *mut u8, usize, *mut usize, *mut u64) -> i32;
 type ListSetFn = unsafe extern "C" fn(u64, u64, *const u8, usize) -> i32;
@@ -174,11 +172,6 @@ type MapGetFn = unsafe extern "C" fn(
     *mut u64,
 ) -> i32;
 type MapSetFn = unsafe extern "C" fn(u64, *const u8, usize, *const u8, usize) -> i32;
-type BytesReadAtFn = unsafe extern "C" fn(u64, u64, *mut u8, usize, *mut usize) -> i32;
-type BytesWriteAtFn = unsafe extern "C" fn(u64, u64, *const u8, usize) -> i32;
-type BigIntFromWordsFn = unsafe extern "C" fn(u8, *const u8, usize, *mut u64) -> i32;
-type BigIntToWordsFn =
-    unsafe extern "C" fn(u64, *mut u8, *mut u8, usize, *mut usize, *mut u64) -> i32;
 type HandleRetainFn = unsafe extern "C" fn(u64) -> i32;
 type HandleKindFn = unsafe extern "C" fn(u64, *mut u8) -> i32;
 type HandleTypeIdFn = unsafe extern "C" fn(u64, *mut u32) -> i32;
@@ -1074,7 +1067,6 @@ pub(crate) struct Api {
     pub(crate) last_error: LastErrorFn,
     pub(crate) alloc: AllocFn,
     pub(crate) alloc_typed: AllocTypedFn,
-    pub(crate) instance_fields: InstanceFieldsFn,
     pub(crate) field_get: FieldGetFn,
     pub(crate) field_set: FieldSetFn,
     pub(crate) list_len: ContainerLenFn,
@@ -1094,18 +1086,8 @@ pub(crate) struct Api {
     pub(crate) map_keys: ListPopFn,
     pub(crate) map_entries: ListPopFn,
     pub(crate) map_clear: ContainerClearFn,
-    pub(crate) bytes_alloc: LeafAllocFn,
-    pub(crate) bytes_len: ContainerLenFn,
-    pub(crate) bytes_read_at: BytesReadAtFn,
-    pub(crate) bytes_write_at: BytesWriteAtFn,
-    pub(crate) string_alloc: LeafAllocFn,
-    pub(crate) string_len: ContainerLenFn,
-    pub(crate) string_read_utf8: ListPopFn,
-    pub(crate) bigint_from_words: BigIntFromWordsFn,
-    pub(crate) bigint_to_words: BigIntToWordsFn,
     pub(crate) tuple_len: ContainerLenFn,
     pub(crate) tuple_get: ListGetFn,
-    pub(crate) tuple_elements: ListPopFn,
     pub(crate) handle_retain: HandleRetainFn,
     pub(crate) handle_kind: HandleKindFn,
     pub(crate) handle_type_id: HandleTypeIdFn,
@@ -1247,7 +1229,6 @@ impl Shared {
             last_error: symbol(&lib, b"baml_lib_last_error")?,
             alloc: symbol(&lib, b"baml_lib_alloc")?,
             alloc_typed: symbol(&lib, b"baml_lib_alloc_typed")?,
-            instance_fields: symbol(&lib, b"baml_lib_instance_fields")?,
             field_get: symbol(&lib, b"baml_lib_field_get")?,
             field_set: symbol(&lib, b"baml_lib_field_set")?,
             list_len: symbol(&lib, b"baml_lib_list_len")?,
@@ -1267,18 +1248,8 @@ impl Shared {
             map_keys: symbol(&lib, b"baml_lib_map_keys")?,
             map_entries: symbol(&lib, b"baml_lib_map_entries")?,
             map_clear: symbol(&lib, b"baml_lib_map_clear")?,
-            bytes_alloc: symbol(&lib, b"baml_lib_bytes_alloc")?,
-            bytes_len: symbol(&lib, b"baml_lib_bytes_len")?,
-            bytes_read_at: symbol(&lib, b"baml_lib_bytes_read_at")?,
-            bytes_write_at: symbol(&lib, b"baml_lib_bytes_write_at")?,
-            string_alloc: symbol(&lib, b"baml_lib_string_alloc")?,
-            string_len: symbol(&lib, b"baml_lib_string_len")?,
-            string_read_utf8: symbol(&lib, b"baml_lib_string_read_utf8")?,
-            bigint_from_words: symbol(&lib, b"baml_lib_bigint_from_words")?,
-            bigint_to_words: symbol(&lib, b"baml_lib_bigint_to_words")?,
             tuple_len: symbol(&lib, b"baml_lib_tuple_len")?,
             tuple_get: symbol(&lib, b"baml_lib_tuple_get")?,
-            tuple_elements: symbol(&lib, b"baml_lib_tuple_elements")?,
             handle_retain: symbol(&lib, b"baml_lib_handle_retain")?,
             handle_kind: symbol(&lib, b"baml_lib_handle_kind")?,
             handle_type_id: symbol(&lib, b"baml_lib_handle_type_id")?,
@@ -3013,11 +2984,7 @@ fn runtime_error_message(linked: &Arc<Linked>, value: &Value) -> String {
     } = value
     {
         let obj = super::handles::ObjectHandle::from_parts(handle.clone(), Arc::clone(linked));
-        if *kind == super::handles::handle_kind::STRING {
-            if let Ok(s) = obj.read_string_utf8() {
-                return s;
-            }
-        } else if *kind == super::handles::handle_kind::INSTANCE
+        if *kind == super::handles::handle_kind::INSTANCE
             && *type_id != u32::MAX
             && let Some(def) = linked.described(*type_id)
             && let TypeKind::Class(fields) = &def.kind
@@ -3099,10 +3066,7 @@ mod drain_tests {
         assert_eq!(super::super::handles::handle_kind::INSTANCE, 3);
         assert_eq!(super::super::handles::handle_kind::LIST, 4);
         assert_eq!(super::super::handles::handle_kind::MAP, 5);
-        assert_eq!(super::super::handles::handle_kind::BYTES, 6);
-        assert_eq!(super::super::handles::handle_kind::STRING, 7);
-        assert_eq!(super::super::handles::handle_kind::BIGINT, 8);
-        assert_eq!(super::super::handles::handle_kind::TUPLE, 9);
+        assert_eq!(super::super::handles::handle_kind::TUPLE, 6);
     }
 
     #[test]

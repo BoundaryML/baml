@@ -80,7 +80,7 @@ pub(crate) fn emit(
             // `Vec<T>` impl and drop narrower concrete `Vec` impls that
             // overlap it.
             let overlaps_generic_vec = match &implementation.for_ty {
-                Ty::Uint8Array => true,
+                Ty::Uint8Array if !native => true,
                 Ty::List(inner) => !matches!(inner.as_ref(), Ty::TypeVar(_)),
                 _ => false,
             } && interface.implementations.iter().any(|other| {
@@ -90,7 +90,11 @@ pub(crate) fn emit(
             if overlaps_generic_vec {
                 return None;
             }
-            let for_ty = translate_ty::translate(&implementation.for_ty, &impl_ctx).ok()?;
+            let for_ty = if native {
+                crate::bridge3::ref_ty(&implementation.for_ty, &impl_ctx).ok()?
+            } else {
+                translate_ty::translate(&implementation.for_ty, &impl_ctx).ok()?
+            };
             let bindings = interface
                 .associated_types
                 .iter()
@@ -103,7 +107,11 @@ pub(crate) fn emit(
                         .find(|(n, _)| *n == assoc.name)
                         .map(|(_, ty)| ty)
                         .or(assoc.default.as_ref())?;
-                    let ty = translate_ty::translate(bound, &impl_ctx).ok()?;
+                    let ty = if native {
+                        crate::bridge3::ref_ty(bound, &impl_ctx).ok()?
+                    } else {
+                        translate_ty::translate(bound, &impl_ctx).ok()?
+                    };
                     Some(quote! { type #ident = #ty; })
                 })
                 .collect::<Option<Vec<_>>>()?;
@@ -128,7 +136,13 @@ pub(crate) fn emit(
                 let args = implementation
                     .interface_args
                     .iter()
-                    .map(|a| translate_ty::translate(a, &impl_ctx).ok())
+                    .map(|a| {
+                        if native {
+                            crate::bridge3::ref_ty(a, &impl_ctx).ok()
+                        } else {
+                            translate_ty::translate(a, &impl_ctx).ok()
+                        }
+                    })
                     .collect::<Option<Vec<_>>>()?;
                 quote! { <#(#args),*> }
             };
@@ -325,15 +339,25 @@ fn signature(
         .allocate_params(visible.iter().map(|a| &a.name));
     let mut params = Vec::with_capacity(visible.len());
     let mut args = Vec::with_capacity(visible.len());
+    let native = ctx.analysis.backend == crate::Backend::Native;
     for argument in visible {
         let ident = idents::ident(&param_names[&argument.name]);
-        let ty = translate_ty::translate(&argument.ty, ctx).map_err(|u| u.reason)?;
+        let ty = if native {
+            crate::bridge3::ref_ty(&argument.ty, ctx).map_err(|u| u.reason)?
+        } else {
+            translate_ty::translate(&argument.ty, ctx).map_err(|u| u.reason)?
+        };
         params.push(quote! { #ident: #ty });
         args.push(ident);
     }
-    let ret = translate_ty::translate(&function.return_type, ctx).map_err(|u| u.reason)?;
+    let ret = if native {
+        crate::bridge3::ref_ty(&function.return_type, ctx).map_err(|u| u.reason)?
+    } else {
+        translate_ty::translate(&function.return_type, ctx).map_err(|u| u.reason)?
+    };
     let throws = match &function.throws {
         None => quote! { ::core::convert::Infallible },
+        Some(ty) if native => crate::bridge3::ref_throws_ty(ty, ctx).map_err(|u| u.reason)?,
         Some(ty) => translate_ty::translate_throws(ty, ctx).map_err(|u| u.reason)?,
     };
     Ok(Some(Signature {

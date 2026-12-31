@@ -512,26 +512,33 @@ impl<T: ?Sized + Send + Sync> std::fmt::Display for HostCallable<T> {
 const HOST_CALLABLE: &str = "baml.errors.HostCallable";
 
 impl HostCallable {
-    fn read_from_handle(handle: super::handles::ObjectHandle) -> Result<Self, DecodeError> {
-        let bytes = handle
-            .instance_fields_bytes(u32::MAX)
-            .map_err(|e| DecodeError::WrongType {
-                expected: "baml.errors.HostCallable",
-                got: Box::leak(e.to_string().into_boxed_str()),
-            })?;
-        let mut r = Reader::new(&bytes, handle.linked());
-        let count = r.count()?;
-        if count < 5 {
-            return Err(DecodeError::WrongType {
-                expected: "5 HostCallable fields",
-                got: "fewer fields",
-            });
-        }
-        let message = String::decode(&mut r)?;
-        let class_name = String::decode(&mut r)?;
-        let _language = String::decode(&mut r)?;
-        let _traceback = Option::<String>::decode(&mut r)?;
-        let value = HostValue::decode(&mut r)?;
+    fn read_from_handle(
+        handle: super::handles::ObjectHandle,
+        type_id: u32,
+    ) -> Result<Self, DecodeError> {
+        let read_field = |idx: u32| -> Result<Vec<u8>, DecodeError> {
+            handle
+                .field_get_bytes(type_id, idx)
+                .map_err(|_| DecodeError::WrongType {
+                    expected: "baml.errors.HostCallable",
+                    got: "unreadable HostCallable field",
+                })
+        };
+        let msg_bytes = read_field(0)?;
+        let message = {
+            let mut r = Reader::new(&msg_bytes, handle.linked());
+            String::decode(&mut r)?
+        };
+        let cls_bytes = read_field(1)?;
+        let class_name = {
+            let mut r = Reader::new(&cls_bytes, handle.linked());
+            String::decode(&mut r)?
+        };
+        let val_bytes = read_field(4)?;
+        let value = {
+            let mut r = Reader::new(&val_bytes, handle.linked());
+            HostValue::decode(&mut r)?
+        };
         Ok(Self {
             message,
             class_name,
@@ -574,10 +581,10 @@ impl FromDynamic for HostCallable {
             return Ok(None);
         }
         let handle = r.adopt_handle(id_pos, id)?;
-        Self::read_from_handle(super::handles::ObjectHandle::from_parts(
-            handle,
-            r.linked_arc(),
-        ))
+        Self::read_from_handle(
+            super::handles::ObjectHandle::from_parts(handle, r.linked_arc()),
+            type_id,
+        )
         .map(Some)
     }
 }

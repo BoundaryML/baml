@@ -821,52 +821,13 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
                 crate::baml_bridge::codec::Encode::encode(#place, __w);
             }
         }
-        Ty::Class(..) | Ty::Enum(_) => {
+        Ty::Class(..)
+        | Ty::Enum(_)
+        | Ty::List(_)
+        | Ty::Map { .. }
+        | Ty::Tuple(_)
+        | Ty::Future(..) => {
             quote! { crate::baml_bridge::codec::Encode::encode(#place, __w); }
-        }
-        Ty::List(inner) => {
-            let tj = type_json(ty, analysis);
-            let item = encode(inner, &quote! { __item }, ctx);
-            let place = recv(place);
-            quote! {{
-                let __tj = (#tj).to_string();
-                __w.alloc_temp_typed(&__tj, |__w| {
-                    __w.count(#place.len());
-                    for __item in #place.iter() { #item }
-                });
-            }}
-        }
-        Ty::Map { key, value } => {
-            let tj = type_json(ty, analysis);
-            let k_enc = encode(key, &quote! { __key }, ctx);
-            let v_enc = encode(value, &quote! { __value }, ctx);
-            let place = recv(place);
-            quote! {{
-                let __tj = (#tj).to_string();
-                __w.alloc_temp_typed(&__tj, |__w| {
-                    __w.count(#place.len());
-                    for (__key, __value) in #place.iter() {
-                        #k_enc
-                        #v_enc
-                    }
-                });
-            }}
-        }
-        Ty::Tuple(items) => {
-            let tj = type_json(ty, analysis);
-            let count = items.len();
-            let place = recv(place);
-            let parts = items.iter().enumerate().map(|(i, item)| {
-                let index = syn::Index::from(i);
-                encode(item, &quote! { &#place.#index }, ctx)
-            });
-            quote! {{
-                let __tj = (#tj).to_string();
-                __w.alloc_temp_typed(&__tj, |__w| {
-                    __w.count(#count);
-                    #(#parts)*
-                });
-            }}
         }
         Ty::Union(items) => {
             let (arms, had_null) = unions::strip_null(items);
@@ -893,7 +854,6 @@ pub(crate) fn encode(ty: &Ty, place: &TokenStream, ctx: &TyCtx<'_>) -> TokenStre
                 },
             }
         }
-        Ty::Future(..) => quote! { crate::baml_bridge::EncodeMixed::encode_mixed(#place, __w); },
         other => panic!("native back end: no encoder for `{other}` (checked before emitting)"),
     }
 }
@@ -1002,85 +962,17 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
         Ty::TypeAlias(name) if analysis.is_recursive_alias(name) => {
             quote! { crate::baml_bridge::codec::Decode::decode(__r)? }
         }
-        Ty::TypeVar(_) | Ty::AssociatedTypeProjection { .. } | Ty::Class(..) | Ty::Enum(_) => {
+        Ty::TypeVar(_)
+        | Ty::AssociatedTypeProjection { .. }
+        | Ty::Class(..)
+        | Ty::Enum(_)
+        | Ty::List(_)
+        | Ty::Map { .. }
+        | Ty::Tuple(_)
+        | Ty::Future(..) => {
             quote! { crate::baml_bridge::codec::Decode::decode(__r)? }
         }
         Ty::Function { .. } => quote! { crate::baml_bridge::BamlFunction::decode(__r)? },
-        Ty::List(inner) => {
-            let item = decode(inner, ctx);
-            quote! {{
-                let (__h, _) = crate::baml_bridge::handles::read_ref_handle_dynamic(
-                    __r,
-                    crate::baml_bridge::handle_kind::LIST,
-                )?;
-                let __bytes = __h.list_slice_bytes(0, ::core::primitive::u64::MAX).map_err(|_| {
-                    crate::baml_bridge::DecodeError::WrongType {
-                        expected: "list",
-                        got: "unreadable list handle",
-                    }
-                })?;
-                let mut __ir = crate::baml_bridge::Reader::new(&__bytes, __h.linked());
-                let __n = __ir.count()?;
-                let mut __items = ::std::vec::Vec::with_capacity(__ir.capacity(__n));
-                for _ in 0..__n {
-                    let __r = &mut __ir;
-                    __items.push(#item);
-                }
-                __items
-            }}
-        }
-        Ty::Map { key, value } => {
-            let k_dec = decode(key, ctx);
-            let v_dec = decode(value, ctx);
-            quote! {{
-                let (__h, _) = crate::baml_bridge::handles::read_ref_handle_dynamic(
-                    __r,
-                    crate::baml_bridge::handle_kind::MAP,
-                )?;
-                let __bytes = __h.map_entries_bytes().map_err(|_| {
-                    crate::baml_bridge::DecodeError::WrongType {
-                        expected: "map",
-                        got: "unreadable map handle",
-                    }
-                })?;
-                let mut __ir = crate::baml_bridge::Reader::new(&__bytes, __h.linked());
-                let __n = __ir.count()?;
-                let mut __map = crate::baml_bridge::Map::with_capacity(__ir.capacity(__n));
-                for _ in 0..__n {
-                    let __r = &mut __ir;
-                    let __key = #k_dec;
-                    let __val = #v_dec;
-                    __map.insert(__key, __val);
-                }
-                __map
-            }}
-        }
-        Ty::Tuple(items) => {
-            let count = items.len();
-            let parts = items.iter().map(|item| decode(item, ctx));
-            quote! {{
-                let (__h, _) = crate::baml_bridge::handles::read_ref_handle_dynamic(
-                    __r,
-                    crate::baml_bridge::handle_kind::TUPLE,
-                )?;
-                let __bytes = __h.tuple_elements_bytes().map_err(|_| {
-                    crate::baml_bridge::DecodeError::WrongType {
-                        expected: "tuple",
-                        got: "unreadable tuple handle",
-                    }
-                })?;
-                let mut __ir = crate::baml_bridge::Reader::new(&__bytes, __h.linked());
-                let __n = __ir.count()?;
-                if __n != #count {
-                    return ::std::result::Result::Err(crate::baml_bridge::DecodeError::WrongType {
-                        expected: "tuple",
-                        got: "wrong arity",
-                    });
-                }
-                let __r = &mut __ir;
-                (#(#parts,)*)
-            }}
-        }
         Ty::Union(items) => {
             let (arms, had_null) = unions::strip_null(items);
             match (arms.as_slice(), had_null) {
@@ -1110,7 +1002,6 @@ pub(crate) fn decode(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
                 }},
             }
         }
-        Ty::Future(..) => quote! { crate::baml_bridge::DecodeRef::decode_ref(__r)? },
         other => panic!("native back end: no decoder for `{other}` (checked before emitting)"),
     }
 }
@@ -1138,7 +1029,7 @@ fn literal(lit: &baml_base::Literal) -> TokenStream {
 fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
     let analysis = ctx.analysis;
     let from_dyn = |ty: &Ty| -> Option<TokenStream> {
-        let rust = translate_ty::translate(ty, ctx).ok()?;
+        let rust = crate::bridge3::ref_ty(ty, ctx).ok()?;
         Some(quote! { <#rust as crate::baml_bridge::codec::FromDynamic>::from_dynamic(__r)? })
     };
     Some(match resolve(ty, analysis) {
@@ -1153,7 +1044,12 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
         | Ty::TypeVar(_)
         | Ty::Class(..)
         | Ty::Enum(_)
-        | Ty::EnumVariant(..) => return from_dyn(ty),
+        | Ty::EnumVariant(..)
+        | Ty::List(_)
+        | Ty::Map { .. }
+        | Ty::Tuple(_)
+        | Ty::Future(..)
+        | Ty::Function { .. } => return from_dyn(ty),
         Ty::TypeAlias(name)
             if translate_ty::is_canonical_json(name) || analysis.is_recursive_alias(name) =>
         {
@@ -1168,142 +1064,6 @@ fn thrown(ty: &Ty, ctx: &TyCtx<'_>) -> Option<TokenStream> {
                     ::std::option::Option::Some(#value)
                 } else {
                     __r.seek(__pos);
-                    ::std::option::Option::None
-                }
-            }}
-        }
-        Ty::List(inner) => {
-            let item = thrown(inner, ctx)?;
-            quote! {{
-                let __pos = __r.position();
-                if let ::std::option::Option::Some(__h) =
-                    crate::baml_bridge::handles::try_read_ref_handle_dynamic(
-                        __r,
-                        crate::baml_bridge::handle_kind::LIST,
-                    )?
-                {
-                    let __bytes = __h.list_slice_bytes(0, ::core::primitive::u64::MAX).map_err(|_| {
-                        crate::baml_bridge::DecodeError::WrongType {
-                            expected: "list",
-                            got: "unreadable list handle",
-                        }
-                    })?;
-                    let mut __ir = crate::baml_bridge::Reader::new(&__bytes, __h.linked());
-                    let __n = __ir.count()?;
-                    let mut __items = ::std::vec::Vec::with_capacity(__ir.capacity(__n));
-                    let mut __all = true;
-                    for _ in 0..__n {
-                        let __r = &mut __ir;
-                        match #item {
-                            ::std::option::Option::Some(__v) => __items.push(__v),
-                            ::std::option::Option::None => { __all = false; break; }
-                        }
-                    }
-                    if __all {
-                        ::std::option::Option::Some(__items)
-                    } else {
-                        __r.seek(__pos);
-                        ::std::option::Option::None
-                    }
-                } else {
-                    ::std::option::Option::None
-                }
-            }}
-        }
-        Ty::Map { key, value } => {
-            let k_read = thrown(key, ctx)?;
-            let v_read = thrown(value, ctx)?;
-            quote! {{
-                let __pos = __r.position();
-                if let ::std::option::Option::Some(__h) =
-                    crate::baml_bridge::handles::try_read_ref_handle_dynamic(
-                        __r,
-                        crate::baml_bridge::handle_kind::MAP,
-                    )?
-                {
-                    let __bytes = __h.map_entries_bytes().map_err(|_| {
-                        crate::baml_bridge::DecodeError::WrongType {
-                            expected: "map",
-                            got: "unreadable map handle",
-                        }
-                    })?;
-                    let mut __ir = crate::baml_bridge::Reader::new(&__bytes, __h.linked());
-                    let __n = __ir.count()?;
-                    let mut __map = crate::baml_bridge::Map::with_capacity(__ir.capacity(__n));
-                    let mut __all = true;
-                    for _ in 0..__n {
-                        let __r = &mut __ir;
-                        let __k = #k_read;
-                        let __v = #v_read;
-                        match (__k, __v) {
-                            (::std::option::Option::Some(__k), ::std::option::Option::Some(__v)) => {
-                                __map.insert(__k, __v);
-                            }
-                            _ => { __all = false; break; }
-                        }
-                    }
-                    if __all {
-                        ::std::option::Option::Some(__map)
-                    } else {
-                        __r.seek(__pos);
-                        ::std::option::Option::None
-                    }
-                } else {
-                    ::std::option::Option::None
-                }
-            }}
-        }
-        Ty::Tuple(items) => {
-            let count = items.len();
-            let reads = items
-                .iter()
-                .map(|item| thrown(item, ctx))
-                .collect::<Option<Vec<_>>>()?;
-            let parts: Vec<_> = (0..count).map(|i| quote::format_ident!("__t{i}")).collect();
-            let values: Vec<_> = (0..count).map(|i| quote::format_ident!("__v{i}")).collect();
-            quote! {{
-                let __pos = __r.position();
-                if let ::std::option::Option::Some(__h) =
-                    crate::baml_bridge::handles::try_read_ref_handle_dynamic(
-                        __r,
-                        crate::baml_bridge::handle_kind::TUPLE,
-                    )?
-                {
-                    let __bytes = __h.tuple_elements_bytes().map_err(|_| {
-                        crate::baml_bridge::DecodeError::WrongType {
-                            expected: "tuple",
-                            got: "unreadable tuple handle",
-                        }
-                    })?;
-                    let mut __ir = crate::baml_bridge::Reader::new(&__bytes, __h.linked());
-                    if __ir.count()? == #count {
-                        let mut __all = true;
-                        #(
-                            let #parts = if __all {
-                                let __r = &mut __ir;
-                                let __read = #reads;
-                                __all = __read.is_some();
-                                __read
-                            } else {
-                                ::std::option::Option::None
-                            };
-                        )*
-                        if __all {
-                            match (#(#parts,)*) {
-                                (#(::std::option::Option::Some(#values),)*) => {
-                                    ::std::option::Option::Some((#(#values,)*))
-                                }
-                                _ => ::std::option::Option::None,
-                            }
-                        } else {
-                            __r.seek(__pos);
-                            ::std::option::Option::None
-                        }
-                    } else {
-                        __r.seek(__pos);
-                        ::std::option::Option::None
-                    }
-                } else {
                     ::std::option::Option::None
                 }
             }}
@@ -1406,157 +1166,6 @@ fn union_path(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
 }
 
 // ───────────── types ─────────────
-
-/// Flat Format v7 codec impls of a class crossing by its fields.
-pub(crate) fn class_impls(
-    name: &Name,
-    properties: &[ClassProperty],
-    field_ctx: &TyCtx<'_>,
-) -> TokenStream {
-    let analysis = field_ctx.analysis;
-    let ident = idents::ident(analysis.names.type_name(name));
-    let k = analysis.native.type_number(name);
-    let qualified = library_name(name);
-    let field_count = properties.len();
-    let params: Vec<proc_macro2::Ident> = analysis
-        .native
-        .class_params(name)
-        .iter()
-        .map(|p| idents::ident(p))
-        .collect();
-    let (impl_generics, ty_generics) = if params.is_empty() {
-        (TokenStream::new(), TokenStream::new())
-    } else {
-        (
-            quote! { <#(#params: crate::baml_bridge::BamlValue),*> },
-            quote! { <#(#params),*> },
-        )
-    };
-    let type_args = params
-        .iter()
-        .map(|p| quote! { <#p as crate::baml_bridge::codec::BamlType>::baml_type() });
-    let mut encodes = Vec::new();
-    let mut decodes = Vec::new();
-    for prop in properties {
-        let field = idents::ident(analysis.names.field(name, &prop.name));
-        let translated_str = translate_ty::translate(&prop.ty, field_ctx)
-            .map(|ty| ty.to_string())
-            .unwrap_or_default();
-        let boxed = translated_str.starts_with(":: std :: boxed :: Box <");
-        let opt_boxed =
-            translated_str.starts_with(":: std :: option :: Option < :: std :: boxed :: Box <");
-        if boxed {
-            encodes.push(encode(&prop.ty, &quote! { &*self.#field }, field_ctx));
-            let value = decode(&prop.ty, field_ctx);
-            decodes.push(quote! { #field: ::std::boxed::Box::new(#value) });
-        } else if opt_boxed {
-            // `Option<Box<T>>`: unwrap the Option<&Box<T>> into Option<&T> via as_deref()
-            let inner_ty = match resolve(&prop.ty, analysis) {
-                Ty::Union(items) => unions::strip_null(items).0.into_iter().next(),
-                _ => None,
-            };
-            if let Some(inner_ty) = inner_ty {
-                let inner_enc = encode(&inner_ty, &quote! { __some }, field_ctx);
-                let inner_dec = decode(&inner_ty, field_ctx);
-                encodes.push(quote! {
-                    match self.#field.as_deref() {
-                        ::std::option::Option::Some(__some) => { #inner_enc }
-                        ::std::option::Option::None => __w.slot_null(),
-                    }
-                });
-                decodes.push(quote! {
-                    #field: {
-                        let __pos = __r.position();
-                        if __r.u8()? == crate::baml_bridge::tag::NULL {
-                            ::std::option::Option::None
-                        } else {
-                            __r.seek(__pos);
-                            ::std::option::Option::Some(::std::boxed::Box::new(#inner_dec))
-                        }
-                    }
-                });
-            } else {
-                encodes.push(encode(&prop.ty, &quote! { &self.#field }, field_ctx));
-                let value = decode(&prop.ty, field_ctx);
-                decodes.push(quote! { #field: #value });
-            }
-        } else {
-            encodes.push(encode(&prop.ty, &quote! { &self.#field }, field_ctx));
-            let value = decode(&prop.ty, field_ctx);
-            decodes.push(quote! { #field: #value });
-        }
-    }
-    let alloc_encode = if params.is_empty() {
-        quote! {
-            let __id = __w.type_id(#k);
-            __w.alloc_temp_instance(__id, |__w| {
-                self.__baml_encode_field_slots(__w);
-            });
-        }
-    } else {
-        quote! {
-            let __tj = <Self as crate::baml_bridge::codec::BamlType>::baml_type().to_string();
-            __w.alloc_temp_typed(&__tj, |__w| {
-                self.__baml_encode_field_slots(__w);
-            });
-        }
-    };
-    quote! {
-        impl #impl_generics #ident #ty_generics {
-            #[doc(hidden)]
-            #[allow(unused_variables)]
-            pub fn __baml_encode_field_slots(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
-                __w.count(#field_count);
-                #(#encodes)*
-            }
-        }
-
-        impl #impl_generics crate::baml_bridge::codec::BamlType for #ident #ty_generics {
-            fn baml_type() -> crate::baml_bridge::serde_json::Value {
-                crate::baml_bridge::named_type("class", #qualified, ::std::vec![#(#type_args),*])
-            }
-        }
-
-        impl #impl_generics crate::baml_bridge::codec::Encode for #ident #ty_generics {
-            fn encode(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
-                #alloc_encode
-            }
-        }
-
-        impl #impl_generics crate::baml_bridge::codec::Decode for #ident #ty_generics {
-            #[allow(unused_variables)]
-            fn decode(__r: &mut crate::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
-                crate::baml_bridge::decode_instance_handle(__r, #k, #qualified, |__r| {
-                    ::std::result::Result::Ok(Self { #(#decodes,)* })
-                })
-            }
-        }
-
-        impl #impl_generics crate::baml_bridge::codec::EncodeDynamic for #ident #ty_generics {
-            fn encode_dynamic(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
-                <Self as crate::baml_bridge::codec::Encode>::encode(self, __w);
-            }
-        }
-
-        impl #impl_generics crate::baml_bridge::codec::FromDynamic for #ident #ty_generics {
-            fn from_dynamic(__r: &mut crate::baml_bridge::Reader<'_>) -> ::std::result::Result<::std::option::Option<Self>, crate::baml_bridge::DecodeError> {
-                let __start = __r.position();
-                if __r.u8()? == crate::baml_bridge::tag::REF_HANDLE {
-                    let _id = __r.u64()?;
-                    let __kind = __r.u8()?;
-                    let __type_id = __r.u32()?;
-                    if __kind == crate::baml_bridge::handle_kind::INSTANCE && __r.is_type(__type_id, #k)? {
-                        __r.seek(__start);
-                        return <Self as crate::baml_bridge::codec::Decode>::decode(__r)
-                            .map(::std::option::Option::Some);
-                    }
-                }
-                __r.seek(__start);
-                ::std::result::Result::Ok(::std::option::Option::None)
-            }
-        }
-    }
-}
 
 /// A class that crosses as an opaque handle.
 pub(crate) fn opaque_class(
@@ -1928,6 +1537,12 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
                 )
             }
         }
+
+        impl #impl_generics crate::baml_bridge::DecodeRef for #ident #ty_generics {
+            fn decode_ref(__r: &mut crate::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
+                <Self as crate::baml_bridge::codec::Decode>::decode(__r)
+            }
+        }
     }
 }
 
@@ -2127,7 +1742,7 @@ fn ty_contains_type_var(ty: &Ty) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn function_bodies_ref(
     library_fqn: &str,
-    receiver: Option<&(&Name, TokenStream, bool)>,
+    receiver: Option<&(&Name, TokenStream)>,
     params: &[RefParam<'_>],
     ret: &Ty,
     throws: Option<&Ty>,
@@ -2139,7 +1754,7 @@ pub(crate) fn function_bodies_ref(
     let analysis = ctx.analysis;
     let receiver_ty = receiver
         .as_ref()
-        .map(|(class, _, _)| Ty::Class((*class).clone(), Box::new([])));
+        .map(|(class, _)| Ty::Class((*class).clone(), Box::new([])));
     let mut shape_params: Vec<(&str, &Ty, bool)> = Vec::new();
     if let Some(ty) = &receiver_ty {
         shape_params.push(("self", ty, false));
@@ -2153,16 +1768,10 @@ pub(crate) fn function_bodies_ref(
     let call_options = quote::format_ident!("__baml_b3_call_options");
     let total_args = usize::from(receiver.is_some()) + params.len();
     let mut writes = Vec::new();
-    if let Some((_, value, is_ref_handle)) = &receiver {
-        if *is_ref_handle {
-            writes.push(quote! {
-                crate::baml_bridge::EncodeMixed::encode_mixed(#value, __w);
-            });
-        } else {
-            writes.push(quote! {
-                crate::baml_bridge::codec::Encode::encode(#value, __w);
-            });
-        }
+    if let Some((_, value)) = &receiver {
+        writes.push(quote! {
+            crate::baml_bridge::codec::Encode::encode(#value, __w);
+        });
     }
     for p in params {
         let name = p.baml_name;
@@ -2354,45 +1963,79 @@ pub(crate) fn root_items(analysis: &Analysis) -> TokenStream {
         mod _native;
         pub use _native::{abi_info, init, init_with_config, init_with_path, library_handle, library_path};
         pub use crate::baml_bridge::{
-            AbiInfo, BigIntArg, BigIntRef, BytesArg, BytesRef, FnRef, FutureRef, HandleError,
-            ListRef, MapRef, MaybeArg, RefObject, StringArg, StringRef, TupleRef, WeakRef,
+            AbiInfo, FnRef, FutureRef, HandleError, ListRef, MapRef, RefObject, TupleRef, WeakRef,
         };
         pub type BamlError<E = ::core::convert::Infallible> = crate::baml_bridge::Error<E>;
         #[allow(dead_code, unused_imports, clippy::all)]
         pub mod baml_bridge;
 
-        impl crate::baml_bridge::StringRef {
-            /// Allocates a live BAML string on `bex2_heap` from a Rust string.
-            pub fn from_rust(
-                value: impl ::core::convert::AsRef<::core::primitive::str>,
-            ) -> ::std::result::Result<Self, crate::baml_bridge::Error> {
+        impl<T: crate::baml_bridge::codec::BamlType> crate::baml_bridge::ListRef<T> {
+            /// Allocates a new live BAML list on `bex2_heap` from an iterator of items.
+            pub fn new<I, Item>(items: I) -> ::std::result::Result<Self, crate::baml_bridge::Error>
+            where
+                I: ::core::iter::IntoIterator<Item = Item>,
+                Item: crate::baml_bridge::SlotInput<T>,
+            {
                 let __lib = crate::_native::library().map_err(crate::baml_bridge::Error::Sdk)?;
-                Self::alloc_in(__lib.linked(), value.as_ref())
-                    .map_err(::std::convert::From::from)
+                Self::alloc_in(__lib.linked(), items).map_err(::std::convert::From::from)
+            }
+
+            /// Allocates a new empty live BAML list on `bex2_heap`.
+            pub fn empty() -> ::std::result::Result<Self, crate::baml_bridge::Error> {
+                let __lib = crate::_native::library().map_err(crate::baml_bridge::Error::Sdk)?;
+                Self::alloc_empty_in(__lib.linked()).map_err(::std::convert::From::from)
             }
         }
 
-        impl crate::baml_bridge::BytesRef {
-            /// Allocates a live BAML `uint8array` buffer on `bex2_heap` from a Rust byte slice.
-            pub fn from_rust(
-                value: impl ::core::convert::AsRef<[::core::primitive::u8]>,
-            ) -> ::std::result::Result<Self, crate::baml_bridge::Error> {
+        impl<
+            K: crate::baml_bridge::codec::BamlType,
+            V: crate::baml_bridge::codec::BamlType,
+        > crate::baml_bridge::MapRef<K, V>
+        {
+            /// Allocates a new live BAML map on `bex2_heap` from an iterator of `(key, value)` pairs.
+            pub fn new<I, KI, VI>(entries: I) -> ::std::result::Result<Self, crate::baml_bridge::Error>
+            where
+                I: ::core::iter::IntoIterator<Item = (KI, VI)>,
+                KI: crate::baml_bridge::SlotInput<K>,
+                VI: crate::baml_bridge::SlotInput<V>,
+            {
                 let __lib = crate::_native::library().map_err(crate::baml_bridge::Error::Sdk)?;
-                Self::alloc_in(__lib.linked(), value.as_ref())
-                    .map_err(::std::convert::From::from)
+                Self::alloc_in(__lib.linked(), entries).map_err(::std::convert::From::from)
+            }
+
+            /// Allocates a new empty live BAML map on `bex2_heap`.
+            pub fn empty() -> ::std::result::Result<Self, crate::baml_bridge::Error> {
+                let __lib = crate::_native::library().map_err(crate::baml_bridge::Error::Sdk)?;
+                Self::alloc_empty_in(__lib.linked()).map_err(::std::convert::From::from)
             }
         }
 
-        impl crate::baml_bridge::BigIntRef {
-            /// Allocates a live BAML `bigint` on `bex2_heap` from a Rust `BigInt`.
-            pub fn from_rust(
-                value: impl ::core::borrow::Borrow<crate::baml_bridge::BigInt>,
-            ) -> ::std::result::Result<Self, crate::baml_bridge::Error> {
-                let __lib = crate::_native::library().map_err(crate::baml_bridge::Error::Sdk)?;
-                Self::alloc_in(__lib.linked(), value.borrow())
-                    .map_err(::std::convert::From::from)
-            }
+        macro_rules! __baml_impl_tuple_ref_new {
+            ($($t:ident $it:ident),+) => {
+                impl<$($t: crate::baml_bridge::codec::BamlType),+> crate::baml_bridge::TupleRef<($($t,)+)> {
+                    /// Allocates a new live BAML tuple on `bex2_heap`.
+                    pub fn new<$($it: crate::baml_bridge::SlotInput<$t>),+>(
+                        values: ($($it,)+),
+                    ) -> ::std::result::Result<Self, crate::baml_bridge::Error> {
+                        let __lib = crate::_native::library().map_err(crate::baml_bridge::Error::Sdk)?;
+                        Self::alloc_in(__lib.linked(), values).map_err(::std::convert::From::from)
+                    }
+                }
+            };
         }
+
+        __baml_impl_tuple_ref_new!(T0 I0);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9, T10 I10);
+        __baml_impl_tuple_ref_new!(T0 I0, T1 I1, T2 I2, T3 I3, T4 I4, T5 I5, T6 I6, T7 I7, T8 I8, T9 I9, T10 I10, T11 I11);
 
         #[derive(Debug, Clone, Default)]
         pub struct BamlOptions {
@@ -2645,7 +2288,7 @@ pub(crate) fn newtype_impls(
         let encode_body = encode(body, &quote! { &self.0 }, ctx);
         let decode_body = decode(body, ctx);
         let baml_type_body = type_json(body, ctx.analysis);
-        let Ok(rust_body) = translate_ty::translate(body, ctx) else {
+        let Ok(rust_body) = crate::bridge3::ref_ty(body, ctx) else {
             return TokenStream::new();
         };
         quote! {
@@ -2684,30 +2327,11 @@ pub(crate) fn newtype_impls(
                     )
                 }
             }
-            impl crate::baml_bridge::SnapshotType for #ident {
-                type Value = Self;
-                fn snapshot_with(
-                    &self,
-                    _: &mut ::std::collections::HashSet<::core::primitive::u64>,
-                ) -> ::std::result::Result<Self, crate::baml_bridge::Error> {
-                    ::std::result::Result::Ok(::std::clone::Clone::clone(self))
-                }
-            }
             impl crate::baml_bridge::DecodeRef for #ident {
                 fn decode_ref(
                     __r: &mut crate::baml_bridge::Reader<'_>,
                 ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
                     <Self as crate::baml_bridge::codec::Decode>::decode(__r)
-                }
-            }
-            impl crate::baml_bridge::EncodeMixed for #ident {
-                fn encode_mixed(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
-                    <Self as crate::baml_bridge::codec::Encode>::encode(self, __w);
-                }
-            }
-            impl crate::baml_bridge::EncodeMixed for &#ident {
-                fn encode_mixed(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
-                    <#ident as crate::baml_bridge::codec::Encode>::encode(*self, __w);
                 }
             }
         }

@@ -655,7 +655,7 @@ export function fqnOf(qn: string): string {
 
 export function instanceByName(qn: string, fields: Record<string, unknown>): unknown {
   const cls = registry.bad.has(qn) ? undefined : hostType(qn);
-  if (typeof cls === "function") {
+  if (typeof cls === "function" && !(typeof (cls as any).$bamlQn === "string" && (cls as any).$bamlQn.length > 0)) {
     if (!registry.classQn.has(cls)) registry.classQn.set(cls, qn);
     const methods = registry.classMethods[qn];
     const o = methods !== undefined && methods.length > 0 ? new cls({}) : Object.create(cls.prototype);

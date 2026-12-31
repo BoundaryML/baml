@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -166,50 +165,30 @@ func (l *Library) AbiInfo() baml_go.AbiInfo {
 // Alloc allocates a live heap instance of class typeID from flat Format v7
 // field slots (u32 count + count flat slots) and returns its interned *Handle.
 func (l *Library) Alloc(ctx context.Context, typeID uint32, data []byte) (*Handle, error) {
-	id, err := l.rawAlloc(ctx, typeID, data)
-	if err != nil {
-		return nil, err
-	}
-	return l.newHandle(id), nil
-}
-
-// rawAlloc allocates a live heap instance of class typeID and returns the raw
-// handle id without interning (used for temporary bottom-up container handles).
-func (l *Library) rawAlloc(ctx context.Context, typeID uint32, data []byte) (uint64, error) {
 	if ctx == nil {
-		return 0, errors.New("BAML alloc: nil context")
+		return nil, errors.New("BAML alloc: nil context")
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return nil, err
 	}
 	ob := getOpBuf()
 	defer putOpBuf(ob)
 	ob.inA = data
 	rc := l.api.alloc(typeID, ob)
 	if rc != rcOK {
-		return 0, l.handleError("alloc", rc)
+		return nil, l.handleError("alloc", rc)
 	}
-	return ob.outU64, nil
+	return l.newHandle(ob.outU64), nil
 }
 
 // AllocTyped allocates a live heap object described by typeJSON from flat
 // Format v7 slots and returns its interned *Handle.
 func (l *Library) AllocTyped(ctx context.Context, typeJSON, data []byte) (*Handle, error) {
-	id, err := l.rawAllocTyped(ctx, typeJSON, data)
-	if err != nil {
-		return nil, err
-	}
-	return l.newHandle(id), nil
-}
-
-// rawAllocTyped allocates a live heap object described by typeJSON and returns
-// the raw handle id without interning (used for temporary bottom-up handles).
-func (l *Library) rawAllocTyped(ctx context.Context, typeJSON, data []byte) (uint64, error) {
 	if ctx == nil {
-		return 0, errors.New("BAML alloc_typed: nil context")
+		return nil, errors.New("BAML alloc_typed: nil context")
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return nil, err
 	}
 	ob := getOpBuf()
 	defer putOpBuf(ob)
@@ -217,139 +196,17 @@ func (l *Library) rawAllocTyped(ctx context.Context, typeJSON, data []byte) (uin
 	ob.inB = data
 	rc := l.api.allocTyped(ob)
 	if rc != rcOK {
-		return 0, l.handleError("alloc_typed", rc)
+		return nil, l.handleError("alloc_typed", rc)
 	}
-	return ob.outU64, nil
+	return l.newHandle(ob.outU64), nil
 }
 
 // releaseRaw decrements one C handle refcount directly for an un-interned raw
-// handle id (temporary handles during bottom-up encoding or Go-side Snapshot).
+// handle id (used when discarding unread results of abandoned calls).
 func (l *Library) releaseRaw(rawID uint64) {
 	if l != nil && rawID != 0 {
 		l.api.release(rawID)
 	}
-}
-
-// InstanceFields reads all fields of class instance h in one FFI call as
-// `u32 count + count flat slots`. Pass `^uint32(0)` for any listed class.
-func (l *Library) InstanceFields(ctx context.Context, h *Handle, expectedTypeID uint32) ([]byte, error) {
-	if err := checkContextAndPin(ctx, h, "instance_fields"); err != nil {
-		return nil, err
-	}
-	defer h.unpin()
-	return l.rawInstanceFields(ctx, h.id, expectedTypeID)
-}
-
-func (l *Library) rawInstanceFields(ctx context.Context, rawID uint64, expectedTypeID uint32) ([]byte, error) {
-	if ctx == nil {
-		return nil, errors.New("BAML instance_fields: nil context")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	rc := l.api.instanceFields(rawID, expectedTypeID, ob)
-	return l.finishOut("instance_fields", rc, ob)
-}
-
-func (l *Library) rawListSliceAll(ctx context.Context, rawID uint64) ([]byte, error) {
-	if ctx == nil {
-		return nil, errors.New("BAML list_slice: nil context")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	rc := l.api.listSlice(rawID, 0, math.MaxUint64, ob)
-	return l.finishOut("list_slice", rc, ob)
-}
-
-func (l *Library) rawMapEntries(ctx context.Context, rawID uint64) ([]byte, error) {
-	if ctx == nil {
-		return nil, errors.New("BAML map_entries: nil context")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	rc := l.api.mapEntries(rawID, ob)
-	return l.finishOut("map_entries", rc, ob)
-}
-
-func (l *Library) rawTupleElements(ctx context.Context, rawID uint64) ([]byte, error) {
-	if ctx == nil {
-		return nil, errors.New("BAML tuple_elements: nil context")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	rc := l.api.tupleElements(rawID, ob)
-	return l.finishOut("tuple_elements", rc, ob)
-}
-
-func (l *Library) rawStringReadUTF8(ctx context.Context, rawID uint64) (string, error) {
-	if ctx == nil {
-		return "", errors.New("BAML string_read_utf8: nil context")
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	rc := l.api.stringReadUTF8(rawID, ob)
-	data, err := l.finishOut("string_read_utf8", rc, ob)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
-}
-
-func (l *Library) rawBytesReadAll(ctx context.Context, rawID uint64) ([]byte, error) {
-	if ctx == nil {
-		return nil, errors.New("BAML bytes_read_at: nil context")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	if rc := l.api.bytesLen(rawID, ob); rc != rcOK {
-		return nil, l.handleError("bytes_len", rc)
-	}
-	n := int(ob.outU64)
-	if n == 0 {
-		return []byte{}, nil
-	}
-	ob.out = make([]byte, n)
-	if rc := l.api.bytesReadAt(rawID, 0, ob); rc != rcOK {
-		return nil, l.handleError("bytes_read_at", rc)
-	}
-	res := ob.out[:ob.outLen]
-	ob.out = nil
-	return res, nil
-}
-
-func (l *Library) rawBigIntToWords(ctx context.Context, rawID uint64) (bool, []byte, error) {
-	if ctx == nil {
-		return false, nil, errors.New("BAML bigint_to_words: nil context")
-	}
-	if err := ctx.Err(); err != nil {
-		return false, nil, err
-	}
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	rc := l.api.bigIntToWords(rawID, ob)
-	neg := ob.outU8 != 0
-	data, err := l.finishOut("bigint_to_words", rc, ob)
-	if err != nil {
-		return false, nil, err
-	}
-	return neg, data, nil
 }
 
 // FieldGet reads field fieldIdx of class instance h (checking expectedTypeID).
@@ -633,156 +490,6 @@ func (l *Library) MapClear(ctx context.Context, h *Handle) error {
 	return nil
 }
 
-// BytesAlloc allocates a live BAML uint8array on the heap from data.
-func (l *Library) BytesAlloc(ctx context.Context, data []byte) (*Handle, error) {
-	if ctx == nil {
-		return nil, errors.New("BAML bytes_alloc: nil context")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	ob.inA = data
-	if rc := l.api.bytesAlloc(ob); rc != rcOK {
-		return nil, l.handleError("bytes_alloc", rc)
-	}
-	return l.newHandle(ob.outU64), nil
-}
-
-func (l *Library) BytesLen(ctx context.Context, h *Handle) (int, error) {
-	if err := checkContextAndPin(ctx, h, "bytes_len"); err != nil {
-		return 0, err
-	}
-	defer h.unpin()
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	if rc := l.api.bytesLen(h.id, ob); rc != rcOK {
-		return 0, l.handleError("bytes_len", rc)
-	}
-	return int(ob.outU64), nil
-}
-
-func (l *Library) BytesReadAt(ctx context.Context, h *Handle, offset, length int) ([]byte, error) {
-	if err := checkContextAndPin(ctx, h, "bytes_read_at"); err != nil {
-		return nil, err
-	}
-	defer h.unpin()
-	if offset < 0 || length < 0 {
-		return nil, &baml_go.HandleError{Op: "bytes_read_at", Code: rcErrIndexOutOfBounds, Message: "negative offset or length", Sentinel: baml_go.ErrIndexOutOfBounds}
-	}
-	if length == 0 {
-		return []byte{}, nil
-	}
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	ob.out = make([]byte, length)
-	if rc := l.api.bytesReadAt(h.id, uint64(offset), ob); rc != rcOK {
-		return nil, l.handleError("bytes_read_at", rc)
-	}
-	res := ob.out[:ob.outLen]
-	ob.out = nil
-	return res, nil
-}
-
-func (l *Library) BytesWriteAt(ctx context.Context, h *Handle, offset int, data []byte) error {
-	if err := checkContextAndPin(ctx, h, "bytes_write_at"); err != nil {
-		return err
-	}
-	defer h.unpin()
-	if offset < 0 {
-		return &baml_go.HandleError{Op: "bytes_write_at", Code: rcErrIndexOutOfBounds, Message: "negative offset", Sentinel: baml_go.ErrIndexOutOfBounds}
-	}
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	ob.inA = data
-	if rc := l.api.bytesWriteAt(h.id, uint64(offset), ob); rc != rcOK {
-		return l.handleError("bytes_write_at", rc)
-	}
-	return nil
-}
-
-// StringAlloc allocates a live BAML string on the heap from utf8.
-func (l *Library) StringAlloc(ctx context.Context, s string) (*Handle, error) {
-	if ctx == nil {
-		return nil, errors.New("BAML string_alloc: nil context")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	ob.inA = []byte(s)
-	if rc := l.api.stringAlloc(ob); rc != rcOK {
-		return nil, l.handleError("string_alloc", rc)
-	}
-	return l.newHandle(ob.outU64), nil
-}
-
-func (l *Library) StringLen(ctx context.Context, h *Handle) (int, error) {
-	if err := checkContextAndPin(ctx, h, "string_len"); err != nil {
-		return 0, err
-	}
-	defer h.unpin()
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	if rc := l.api.stringLen(h.id, ob); rc != rcOK {
-		return 0, l.handleError("string_len", rc)
-	}
-	return int(ob.outU64), nil
-}
-
-func (l *Library) StringReadUTF8(ctx context.Context, h *Handle) (string, error) {
-	if err := checkContextAndPin(ctx, h, "string_read_utf8"); err != nil {
-		return "", err
-	}
-	defer h.unpin()
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	rc := l.api.stringReadUTF8(h.id, ob)
-	data, err := l.finishOut("string_read_utf8", rc, ob)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
-}
-
-func (l *Library) BigIntFromWords(ctx context.Context, negative bool, leMag []byte) (*Handle, error) {
-	if ctx == nil {
-		return nil, errors.New("BAML bigint_from_words: nil context")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	ob.inA = leMag
-	var neg uint8
-	if negative {
-		neg = 1
-	}
-	if rc := l.api.bigIntFromWords(neg, ob); rc != rcOK {
-		return nil, l.handleError("bigint_from_words", rc)
-	}
-	return l.newHandle(ob.outU64), nil
-}
-
-func (l *Library) BigIntToWords(ctx context.Context, h *Handle) (negative bool, leMag []byte, err error) {
-	if err := checkContextAndPin(ctx, h, "bigint_to_words"); err != nil {
-		return false, nil, err
-	}
-	defer h.unpin()
-	ob := getOpBuf()
-	defer putOpBuf(ob)
-	rc := l.api.bigIntToWords(h.id, ob)
-	neg := ob.outU8 != 0
-	data, err := l.finishOut("bigint_to_words", rc, ob)
-	if err != nil {
-		return false, nil, err
-	}
-	return neg, data, nil
-}
-
 func (l *Library) TupleLen(ctx context.Context, h *Handle) (int, error) {
 	if err := checkContextAndPin(ctx, h, "tuple_len"); err != nil {
 		return 0, err
@@ -808,16 +515,6 @@ func (l *Library) TupleGet(ctx context.Context, h *Handle, index int) ([]byte, e
 	defer putOpBuf(ob)
 	rc := l.api.tupleGet(h.id, uint64(index), ob)
 	return l.finishOut("tuple_get", rc, ob)
-}
-
-// TupleElements reads all elements of tuple h in one FFI call as
-// `u32 count + count flat slots`.
-func (l *Library) TupleElements(ctx context.Context, h *Handle) ([]byte, error) {
-	if err := checkContextAndPin(ctx, h, "tuple_elements"); err != nil {
-		return nil, err
-	}
-	defer h.unpin()
-	return l.rawTupleElements(ctx, h.id)
 }
 
 func (l *Library) HandleKind(ctx context.Context, h *Handle) (uint8, error) {

@@ -544,50 +544,6 @@ impl<'a> Writer<'a> {
         self.handle(handle);
     }
 
-    /// Writes a flat `HANDLE` slot for a freshly allocated temporary handle,
-    /// owning it in `self.sent.pins` so it is released once the call/op returns.
-    #[inline]
-    pub fn slot_temp_handle(&mut self, handle: Handle) {
-        self.buf.push(tag::HANDLE);
-        self.u64(handle.id());
-        self.sent.pins.push(handle);
-    }
-
-    /// Allocates a temporary class instance on `bex2_heap` from flat field slots
-    /// and writes its `HANDLE` slot (released automatically once the call finishes).
-    pub fn alloc_temp_instance(
-        &mut self,
-        type_id: u32,
-        encode_fields: impl FnOnce(&mut Writer<'_>),
-    ) {
-        if !self.enter() {
-            return;
-        }
-        let linked = Arc::clone(self.linked);
-        let res = super::handles::ObjectHandle::alloc(&linked, type_id, encode_fields);
-        self.leave();
-        match res {
-            Ok(h) => self.slot_temp_handle(h.into_handle()),
-            Err(e) => self.refuse(e.to_string()),
-        }
-    }
-
-    /// Allocates a temporary typed container (`list`, `map`, `tuple`, generic class)
-    /// on `bex2_heap` from flat slots and writes its `HANDLE` slot (released
-    /// automatically once the call finishes).
-    pub fn alloc_temp_typed(&mut self, type_json: &str, encode_body: impl FnOnce(&mut Writer<'_>)) {
-        if !self.enter() {
-            return;
-        }
-        let linked = Arc::clone(self.linked);
-        let res = super::handles::ObjectHandle::alloc_typed(&linked, type_json, encode_body);
-        self.leave();
-        match res {
-            Ok(h) => self.slot_temp_handle(h.into_handle()),
-            Err(e) => self.refuse(e.to_string()),
-        }
-    }
-
     /// Writes an omitted argument slot (`slot_tag::OMITTED`).
     #[inline]
     pub fn absent(&mut self) {

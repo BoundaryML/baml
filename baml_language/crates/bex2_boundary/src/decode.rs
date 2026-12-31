@@ -18,7 +18,7 @@ use bex2_heap::instance_to_value;
 use bex2_heap_types::{ClassKind, ClassObject, Object, ObjectLayout, ThinPtr, TypeObject, Value};
 
 use crate::{
-    encode::{bigint_of, class_of, runtime_panic_message, str_of},
+    encode::{class_of, runtime_panic_message, str_of},
     engine::Cx,
     format::{Reader, slot_tag},
     handles::{Accepted, HandleTable, Origin},
@@ -169,15 +169,14 @@ pub fn decode_slot_value(
     r
 }
 
-/// Allocates a heap container (`Class`, `Generic`, `List`, `Map`, `Tuple`) or
-/// leaf (`String`, `Bytes`, `Bigint`) from a flat Format v7 slot payload.
+/// Allocates a heap container (`Class`, `Generic`, `List`, `Map`, `Tuple`) from
+/// a flat Format v7 slot payload.
 ///
 /// Layouts:
 /// - `Class(id)` / `Generic(id, args)`: `u32 field_count` + `field_count` flat slots
 /// - `List(elem)`: `u32 elem_count` + `elem_count` flat slots
 /// - `Map(k, v)`: `u32 entry_count` + `entry_count` `(key_slot, val_slot)` pairs
 /// - `Tuple(items)`: `u32 elem_count` + `elem_count` flat slots
-/// - `String` / `Bytes` / `Bigint`: 1 flat leaf slot (`STRING` / `BYTES` / `BIGINT`)
 pub fn decode_alloc_slots(
     inputs: &Inputs<'_>,
     cx: &mut Cx,
@@ -253,9 +252,6 @@ enum HKind {
         RealizedTy<bex2_heap_types::TypeHead>,
     ),
     Tuple(Vec<RealizedTy<bex2_heap_types::TypeHead>>),
-    Bytes,
-    String,
-    BigInt,
     Other,
 }
 
@@ -640,19 +636,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
                         return Ok(val);
                     }
                 }
-                Ty::Literal(Lit::String(lit)) if matches!(hk, HKind::String) => {
-                    if str_of(val) == Some(lit.as_ref()) {
-                        return Ok(val);
-                    }
-                }
-                Ty::Literal(Lit::Bigint(lit)) if matches!(hk, HKind::BigInt) => {
-                    if let Some((neg, mag)) = bigint_of(val) {
-                        let limbs = limbs_of(&mag);
-                        if bigint_is_literal(lit, neg, &limbs) {
-                            return Ok(val);
-                        }
-                    }
-                }
                 other => {
                     if handle_matches_ty(self.program, &hk, other) {
                         return Ok(val);
@@ -694,7 +677,6 @@ impl<'a, 'c> Decoder<'a, 'c> {
             Ty::List(elem) => self.alloc_list_from_slots(elem),
             Ty::Map(k, v) => self.alloc_map_from_slots(k, v),
             Ty::Tuple(items) => self.alloc_tuple_from_slots(items),
-            Ty::String | Ty::Bytes | Ty::Bigint => self.decode_slot(ty),
             _ => Err(format!(
                 "cannot allocate `{}` via flat slot allocator",
                 type_text(self.program, ty, 0)
@@ -1428,11 +1410,6 @@ fn handle_kind_of(v: Value, origin: &Origin) -> HKind {
                     .collect(),
             )
         }),
-        Some(ObjectLayout::Bytes) => HKind::Bytes,
-        Some(ObjectLayout::String | ObjectLayout::SmallString | ObjectLayout::StringSlice) => {
-            HKind::String
-        }
-        Some(ObjectLayout::BigInt) => HKind::BigInt,
         _ => HKind::Other,
     }
 }
@@ -1473,9 +1450,6 @@ fn handle_matches_ty(program: &Program, hk: &HKind, ty: &Ty) -> bool {
         }
         (HKind::Function(Some(issued)), Ty::Function(_)) => origin_matches_ty(issued, ty),
         (HKind::Future(Some(issued)), Ty::Future(..)) => origin_matches_ty(issued, ty),
-        (HKind::Bytes, Ty::Bytes) | (HKind::String, Ty::String) | (HKind::BigInt, Ty::Bigint) => {
-            true
-        }
         _ => false,
     }
 }
@@ -1504,16 +1478,6 @@ fn exact_float(i: i64) -> Option<f64> {
     } else {
         None
     }
-}
-
-fn limbs_of(mag: &[u8]) -> Vec<u64> {
-    mag.chunks(8)
-        .map(|c| {
-            let mut a = [0u8; 8];
-            a[..c.len()].copy_from_slice(c);
-            u64::from_le_bytes(a)
-        })
-        .collect()
 }
 
 fn twos_complement(neg: bool, mag: &[u64]) -> Vec<u64> {

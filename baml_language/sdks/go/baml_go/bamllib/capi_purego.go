@@ -296,21 +296,6 @@ func (a *puregoAPI) callU8Out(sym int, handle uint64, b *opBuf) int32 {
 	return int32(r)
 }
 
-func (a *puregoAPI) instanceFields(handle uint64, expectedTypeID uint32, b *opBuf) int32 {
-	if a.b3[b3InstanceFields] == 0 {
-		return rcErrInvalidOperation
-	}
-	b.argv[0] = uintptr(handle)
-	b.argv[1] = uintptr(expectedTypeID)
-	b.argv[2] = ptr(b.out)
-	b.argv[3] = uintptr(len(b.out))
-	b.argv[4] = uintptr(unsafe.Pointer(&b.outLen))
-	b.argv[5] = uintptr(unsafe.Pointer(&b.outTakeID))
-	r, _, _ := purego.SyscallN(a.b3[b3InstanceFields], b.argv[:6]...)
-	runtime.KeepAlive(b)
-	return int32(r)
-}
-
 func (a *puregoAPI) fieldGet(handle uint64, expectedTypeID, fieldIdx uint32, b *opBuf) int32 {
 	if a.b3[b3FieldGet] == 0 {
 		return rcErrInvalidOperation
@@ -489,104 +474,11 @@ func (a *puregoAPI) mapClear(handle uint64) int32 {
 	return int32(r)
 }
 
-func (a *puregoAPI) bytesAlloc(b *opBuf) int32 {
-	if a.b3[b3BytesAlloc] == 0 {
-		return rcErrInvalidOperation
-	}
-	b.argv[0] = ptr(b.inA)
-	b.argv[1] = uintptr(len(b.inA))
-	b.argv[2] = uintptr(unsafe.Pointer(&b.outU64))
-	r, _, _ := purego.SyscallN(a.b3[b3BytesAlloc], b.argv[:3]...)
-	runtime.KeepAlive(b)
-	return int32(r)
-}
-
-func (a *puregoAPI) bytesLen(handle uint64, b *opBuf) int32 {
-	return a.callU64Out(b3BytesLen, handle, b)
-}
-
-func (a *puregoAPI) bytesReadAt(handle, offset uint64, b *opBuf) int32 {
-	if a.b3[b3BytesReadAt] == 0 {
-		return rcErrInvalidOperation
-	}
-	b.argv[0] = uintptr(handle)
-	b.argv[1] = uintptr(offset)
-	b.argv[2] = ptr(b.out)
-	b.argv[3] = uintptr(len(b.out))
-	b.argv[4] = uintptr(unsafe.Pointer(&b.outLen))
-	r, _, _ := purego.SyscallN(a.b3[b3BytesReadAt], b.argv[:5]...)
-	runtime.KeepAlive(b)
-	return int32(r)
-}
-
-func (a *puregoAPI) bytesWriteAt(handle, offset uint64, b *opBuf) int32 {
-	if a.b3[b3BytesWriteAt] == 0 {
-		return rcErrInvalidOperation
-	}
-	b.argv[0] = uintptr(handle)
-	b.argv[1] = uintptr(offset)
-	b.argv[2] = ptr(b.inA)
-	b.argv[3] = uintptr(len(b.inA))
-	r, _, _ := purego.SyscallN(a.b3[b3BytesWriteAt], b.argv[:4]...)
-	runtime.KeepAlive(b)
-	return int32(r)
-}
-
-func (a *puregoAPI) stringAlloc(b *opBuf) int32 {
-	if a.b3[b3StringAlloc] == 0 {
-		return rcErrInvalidOperation
-	}
-	b.argv[0] = ptr(b.inA)
-	b.argv[1] = uintptr(len(b.inA))
-	b.argv[2] = uintptr(unsafe.Pointer(&b.outU64))
-	r, _, _ := purego.SyscallN(a.b3[b3StringAlloc], b.argv[:3]...)
-	runtime.KeepAlive(b)
-	return int32(r)
-}
-
-func (a *puregoAPI) stringLen(handle uint64, b *opBuf) int32 {
-	return a.callU64Out(b3StringLen, handle, b)
-}
-func (a *puregoAPI) stringReadUTF8(handle uint64, b *opBuf) int32 {
-	return a.callOut5(b3StringReadUTF8, handle, b)
-}
-
-func (a *puregoAPI) bigIntFromWords(negative uint8, b *opBuf) int32 {
-	if a.b3[b3BigIntFromWords] == 0 {
-		return rcErrInvalidOperation
-	}
-	b.argv[0] = uintptr(negative)
-	b.argv[1] = ptr(b.inA)
-	b.argv[2] = uintptr(len(b.inA))
-	b.argv[3] = uintptr(unsafe.Pointer(&b.outU64))
-	r, _, _ := purego.SyscallN(a.b3[b3BigIntFromWords], b.argv[:4]...)
-	runtime.KeepAlive(b)
-	return int32(r)
-}
-
-func (a *puregoAPI) bigIntToWords(handle uint64, b *opBuf) int32 {
-	if a.b3[b3BigIntToWords] == 0 {
-		return rcErrInvalidOperation
-	}
-	b.argv[0] = uintptr(handle)
-	b.argv[1] = uintptr(unsafe.Pointer(&b.outU8))
-	b.argv[2] = ptr(b.out)
-	b.argv[3] = uintptr(len(b.out))
-	b.argv[4] = uintptr(unsafe.Pointer(&b.outLen))
-	b.argv[5] = uintptr(unsafe.Pointer(&b.outTakeID))
-	r, _, _ := purego.SyscallN(a.b3[b3BigIntToWords], b.argv[:6]...)
-	runtime.KeepAlive(b)
-	return int32(r)
-}
-
 func (a *puregoAPI) tupleLen(handle uint64, b *opBuf) int32 {
 	return a.callU64Out(b3TupleLen, handle, b)
 }
 func (a *puregoAPI) tupleGet(handle, index uint64, b *opBuf) int32 {
 	return a.callOut6(b3TupleGet, handle, index, b)
-}
-func (a *puregoAPI) tupleElements(handle uint64, b *opBuf) int32 {
-	return a.callOut5(b3TupleElements, handle, b)
 }
 
 func (a *puregoAPI) handleRetain(handle uint64) int32 {

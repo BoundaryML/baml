@@ -4,10 +4,11 @@
 //! - `go vet ./...` on the entire generated Go SDK + harness
 //! - `go test -race ./...` (purego default loader) and `go test -tags bamllib_cgo ./...`
 //! - `AbiInfo()` (`Format == 7`, `Handles == true`, 64-char hex `InterfaceDigest`)
-//! - S1–S10 live handle scenarios (`*FooRef`, `*ListRef`, `*MapRef` comma-ok `Get`,
-//!   `*BytesRef`, `*StringRef`, `*BigIntRef`, `*Tuple2Ref`, `*FutureRef.Await`,
-//!   `*WeakRef` after GC, S7 plain Go `*Ref` callback, S10 `*ThrownError[*InvalidAgeRef]`
-//!   + `ErrIndexOutOfBounds`)
+//! - S1–S10 live handle scenarios (`*Team`, `*Person`, `*ListRef`, `*MapRef`
+//!   comma-ok `Get`, `*Tuple2Ref`, `*FutureRef.Await`, `*WeakRef` after GC,
+//!   inline `string`/`[]byte`/`*big.Int`, explicit `NewListRef`/`NewMapRef`/
+//!   `NewTuple2Ref`, S7 plain Go `*Progress` callback, S10
+//!   `*ThrownError[*InvalidAge]` + `ErrIndexOutOfBounds`)
 //! - Stale handle `rc == 5` (`errors.Is(err, ErrStaleHandle)`)
 //! - H1 1,000-call interning leak test (`handle_counts` constant across 1,000 calls)
 
@@ -200,68 +201,57 @@ func TestBridge3GoScenarios(t *testing.T) {
 		t.Fatalf("unexpected AbiInfo: %+v", info)
 	}
 
-	// S1: Native struct vs live *TeamRef + FromGo / ToGo
-	teamVal := sdk.Team{Name: "Core", Tags: []string{"go"}}
-	updatedVal, err := sdk.RenameTeam(ctx, teamVal, sdk.Str("Bridge3"))
+	// S1: Single live handle type (*Team, *Person) + H1 interning
+	initTags, err := sdk.NewListRef[string](ctx, "go")
 	if err != nil {
-		t.Fatalf("S1 RenameTeam(val): %v", err)
+		t.Fatalf("S1 NewListRef: %v", err)
 	}
-	defer updatedVal.Close()
-	if teamVal.Name != "Core" {
-		t.Fatalf("native struct mutated: %q", teamVal.Name)
-	}
-	upNameRef, err := updatedVal.Name(ctx)
+	defer initTags.Close()
+	liveTeam, err := sdk.NewTeam(ctx, "Core", initTags, nil)
 	if err != nil {
-		t.Fatalf("updatedVal.Name: %v", err)
-	}
-	upName, err := upNameRef.ToGo(ctx)
-	if err != nil || upName != "Bridge3" {
-		t.Fatalf("updatedVal.Name.ToGo: %q, %v", upName, err)
-	}
-
-	fromGoTeam, err := sdk.TeamRefFromGo(ctx, teamVal)
-	if err != nil {
-		t.Fatalf("TeamRefFromGo: %v", err)
-	}
-	defer fromGoTeam.Close()
-	if gotTeam, err := fromGoTeam.ToGo(ctx); err != nil || gotTeam.Name != "Core" || len(gotTeam.Tags) != 1 || gotTeam.Tags[0] != "go" {
-		t.Fatalf("fromGoTeam.ToGo: %+v, %v", gotTeam, err)
-	}
-
-	liveTeam, err := sdk.NewTeamRef(ctx, sdk.Str("Core"), sdk.Strings("go"), nil)
-	if err != nil {
-		t.Fatalf("NewTeamRef: %v", err)
+		t.Fatalf("NewTeam: %v", err)
 	}
 	defer liveTeam.Close()
-	ada, err := sdk.NewPersonRef(ctx, sdk.Str("Ada"), 36, liveTeam)
+	ada, err := sdk.NewPerson(ctx, "Ada", 36, liveTeam)
 	if err != nil {
-		t.Fatalf("NewPersonRef: %v", err)
+		t.Fatalf("NewPerson: %v", err)
 	}
 	defer ada.Close()
-	returned, err := sdk.RenameTeam(ctx, liveTeam, sdk.Str("Bridge3"))
+	returned, err := sdk.RenameTeam(ctx, liveTeam, "Bridge3")
 	if err != nil {
 		t.Fatalf("RenameTeam(live): %v", err)
 	}
 	if returned != liveTeam || !returned.Equal(liveTeam) {
 		t.Fatalf("H1 interning failed: returned != liveTeam")
 	}
-	adaSnap, err := ada.ToGo(ctx)
-	if err != nil || adaSnap.Team.Name != "Bridge3" {
-		t.Fatalf("ada.ToGo: %+v, %v", adaSnap, err)
+	adaTeam, err := ada.Team(ctx)
+	if err != nil {
+		t.Fatalf("ada.Team: %v", err)
+	}
+	if adaTeam != liveTeam {
+		t.Fatalf("ada.Team != liveTeam")
+	}
+	if upName, err := adaTeam.Name(ctx); err != nil || upName != "Bridge3" {
+		t.Fatalf("adaTeam.Name: %q, %v", upName, err)
 	}
 
 	// S2: Shared-reference aliasing & in-place mutation
-	sharedTeam, err := sdk.NewTeamRef(ctx, sdk.Str("Core"), sdk.Strings("v1"), nil)
+	sharedTags, err := sdk.NewListRef[string](ctx, "v1")
+	if err != nil {
+		t.Fatalf("sharedTags: %v", err)
+	}
+	defer sharedTags.Close()
+	sharedTeam, err := sdk.NewTeam(ctx, "Core", sharedTags, nil)
 	if err != nil {
 		t.Fatalf("sharedTeam: %v", err)
 	}
 	defer sharedTeam.Close()
-	ada2, err := sdk.NewPersonRef(ctx, sdk.Str("Ada"), 36, sharedTeam)
+	ada2, err := sdk.NewPerson(ctx, "Ada", 36, sharedTeam)
 	if err != nil {
 		t.Fatalf("ada2: %v", err)
 	}
 	defer ada2.Close()
-	bob, err := sdk.NewPersonRef(ctx, sdk.Str("Bob"), 29, sharedTeam)
+	bob, err := sdk.NewPerson(ctx, "Bob", 29, sharedTeam)
 	if err != nil {
 		t.Fatalf("bob: %v", err)
 	}
@@ -271,61 +261,50 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bob.Team: %v", err)
 	}
-	if err := bobTeam.SetName(ctx, sdk.Str("Platform")); err != nil {
+	if err := bobTeam.SetName(ctx, "Platform"); err != nil {
 		t.Fatalf("SetName: %v", err)
 	}
 	ada2Team, _ := ada2.Team(ctx)
-	ada2TeamNameRef, _ := ada2Team.Name(ctx)
-	if got, _ := ada2TeamNameRef.ToGo(ctx); got != "Platform" {
-		t.Fatalf("aliasing failed: got %q", got)
+	if got, err := ada2Team.Name(ctx); err != nil || got != "Platform" {
+		t.Fatalf("aliasing failed: got %q, %v", got, err)
 	}
-	newLen, err := sdk.AddTag(ctx, sharedTeam, sdk.Str("bridge3"))
+	newLen, err := sdk.AddTag(ctx, sharedTeam, "bridge3")
 	if err != nil || newLen != 2 {
 		t.Fatalf("AddTag: %d, %v", newLen, err)
 	}
 	ada2Tags, _ := ada2Team.Tags(ctx)
-	snapTags, err := ada2Tags.ToGo(ctx)
+	snapTags, err := ada2Tags.Slice(ctx, 0, 2)
 	if err != nil || len(snapTags) != 2 || snapTags[0] != "v1" || snapTags[1] != "bridge3" {
-		t.Fatalf("tags ToGo: %v, %v", snapTags, err)
+		t.Fatalf("tags Slice: %v, %v", snapTags, err)
 	}
 
-	// S3: *ListRef & *MapRef (comma-ok missing vs present null)
+	// S3: *ListRef[string] & *MapRef[string, *Person] (comma-ok missing vs present null)
 	tags, err := sharedTeam.Tags(ctx)
 	if err != nil {
 		t.Fatalf("Tags: %v", err)
 	}
-	if err := tags.Push(ctx, sdk.Str("extra")); err != nil {
+	if err := tags.Push(ctx, "extra"); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 	if n, err := tags.Len(ctx); err != nil || n != 3 {
 		t.Fatalf("Len: %d, %v", n, err)
 	}
-	el2, err := tags.Get(ctx, 2)
-	if err != nil {
-		t.Fatalf("Get(2): %v", err)
+	if s, err := tags.Get(ctx, 2); err != nil || s != "extra" {
+		t.Fatalf("Get(2) = %q, %v", s, err)
 	}
-	if s, _ := el2.ToGo(ctx); s != "extra" {
-		t.Fatalf("Get(2) = %q", s)
-	}
-	if err := tags.Set(ctx, 1, sdk.Str("updated")); err != nil {
+	if err := tags.Set(ctx, 1, "updated"); err != nil {
 		t.Fatalf("Set(1): %v", err)
 	}
-	if err := tags.Insert(ctx, 0, sdk.Str("first")); err != nil {
+	if err := tags.Insert(ctx, 0, "first"); err != nil {
 		t.Fatalf("Insert(0): %v", err)
 	}
 	popped, ok, err := tags.Pop(ctx)
-	if err != nil || !ok {
-		t.Fatalf("Pop: %v, %v", ok, err)
-	}
-	if s, _ := popped.ToGo(ctx); s != "extra" {
-		t.Fatalf("Pop = %q", s)
+	if err != nil || !ok || popped != "extra" {
+		t.Fatalf("Pop: %q, ok=%v, err=%v", popped, ok, err)
 	}
 	rem, err := tags.Remove(ctx, 0)
-	if err != nil {
-		t.Fatalf("Remove(0): %v", err)
-	}
-	if s, _ := rem.ToGo(ctx); s != "first" {
-		t.Fatalf("Remove(0) = %q", s)
+	if err != nil || rem != "first" {
+		t.Fatalf("Remove(0): %q, %v", rem, err)
 	}
 	sl, err := tags.Slice(ctx, 0, 2)
 	if err != nil || len(sl) != 2 {
@@ -379,30 +358,52 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if err != nil || !delOk || delVal != bob {
 		t.Fatalf("roster.Delete: val=%v ok=%v err=%v", delVal, delOk, err)
 	}
-	rosterSnap, err := roster.ToGo(ctx)
-	if err != nil || len(rosterSnap) != 2 {
-		t.Fatalf("roster.ToGo: %v, %v", rosterSnap, err)
+	if n, err := roster.Len(ctx); err != nil || n != 2 {
+		t.Fatalf("roster.Len after delete: %d, %v", n, err)
 	}
 	if err := roster.Clear(ctx); err != nil {
 		t.Fatalf("roster.Clear: %v", err)
 	}
 
-	// S4: Unions, type-assertion narrowing + mutation, optional clear with nil
-	pro, err := sdk.NewProPlanRef(ctx, 10, nil)
+	// Explicit NewMapRef & NewTuple2Ref constructors
+	explicitMap, err := sdk.NewMapRef[string, *sdk.Person](ctx,
+		sdk.MapEntry[string, *sdk.Person]{Key: "lead", Value: ada2},
+	)
 	if err != nil {
-		t.Fatalf("NewProPlanRef: %v", err)
+		t.Fatalf("NewMapRef: %v", err)
+	}
+	defer explicitMap.Close()
+	if got, ok, err := explicitMap.Get(ctx, "lead"); err != nil || !ok || got != ada2 {
+		t.Fatalf("explicitMap.Get(lead): %v, ok=%v, err=%v", got, ok, err)
+	}
+
+	explicitPair, err := sdk.NewTuple2Ref[int64, string](ctx, 7, "seven")
+	if err != nil {
+		t.Fatalf("NewTuple2Ref: %v", err)
+	}
+	defer explicitPair.Close()
+	if i0, err := explicitPair.Item0(ctx); err != nil || i0 != 7 {
+		t.Fatalf("explicitPair.Item0 = %d, %v", i0, err)
+	}
+	if i1, err := explicitPair.Item1(ctx); err != nil || i1 != "seven" {
+		t.Fatalf("explicitPair.Item1 = %q, %v", i1, err)
+	}
+
+	// S4: Unions (direct *ProPlan / *FreePlan implements Billing), narrowing + mutation, optional clear with nil
+	pro, err := sdk.NewProPlan(ctx, 10, nil)
+	if err != nil {
+		t.Fatalf("NewProPlan: %v", err)
 	}
 	defer pro.Close()
 	if c, err := pro.Coupon(ctx); err != nil || c != nil {
 		t.Fatalf("initial coupon: %v, %v", c, err)
 	}
-	if err := pro.SetCoupon(ctx, sdk.Str("LAUNCH")); err != nil {
+	coupon := "LAUNCH"
+	if err := pro.SetCoupon(ctx, &coupon); err != nil {
 		t.Fatalf("SetCoupon: %v", err)
 	}
-	if c, err := pro.Coupon(ctx); err != nil || c == nil {
+	if c, err := pro.Coupon(ctx); err != nil || c == nil || *c != "LAUNCH" {
 		t.Fatalf("coupon after set: %v, %v", c, err)
-	} else if s, _ := c.ToGo(ctx); s != "LAUNCH" {
-		t.Fatalf("coupon value = %q", s)
 	}
 	if err := pro.SetCoupon(ctx, nil); err != nil {
 		t.Fatalf("clear coupon: %v", err)
@@ -411,18 +412,18 @@ func TestBridge3GoScenarios(t *testing.T) {
 		t.Fatalf("coupon after clear: %v, %v", c, err)
 	}
 
-	acct, err := sdk.NewAccountRef(ctx, ada2, sdk.BillingInputNewProPlan(pro))
+	acct, err := sdk.NewAccount(ctx, ada2, pro)
 	if err != nil {
-		t.Fatalf("NewAccountRef: %v", err)
+		t.Fatalf("NewAccount: %v", err)
 	}
 	defer acct.Close()
 	billing, err := acct.Billing(ctx)
 	if err != nil {
 		t.Fatalf("acct.Billing: %v", err)
 	}
-	plan, ok := billing.(*sdk.ProPlanRef)
+	plan, ok := billing.(*sdk.ProPlan)
 	if !ok || plan != pro {
-		t.Fatalf("expected *ProPlanRef == pro, got %T", billing)
+		t.Fatalf("expected *ProPlan == pro, got %T", billing)
 	}
 	if err := plan.SetSeats(ctx, 25); err != nil {
 		t.Fatalf("SetSeats: %v", err)
@@ -430,24 +431,33 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if seats, _ := pro.Seats(ctx); seats != 25 {
 		t.Fatalf("pro.Seats = %d", seats)
 	}
-	if err := acct.SetBilling(ctx, sdk.BillingInputFromGo(sdk.NewBillingFromFreePlan(sdk.FreePlan{MaxTeams: 3}))); err != nil {
+	freePlan, err := sdk.NewFreePlan(ctx, 3)
+	if err != nil {
+		t.Fatalf("NewFreePlan: %v", err)
+	}
+	defer freePlan.Close()
+	if err := acct.SetBilling(ctx, freePlan); err != nil {
 		t.Fatalf("SetBilling(FreePlan): %v", err)
 	}
 	billing2, err := acct.Billing(ctx)
 	if err != nil {
 		t.Fatalf("acct.Billing 2: %v", err)
 	}
-	free, ok := billing2.(*sdk.FreePlanRef)
-	if !ok {
-		t.Fatalf("expected *FreePlanRef, got %T", billing2)
+	free, ok := billing2.(*sdk.FreePlan)
+	if !ok || free != freePlan {
+		t.Fatalf("expected *FreePlan == freePlan, got %T", billing2)
 	}
 	if mt, _ := free.MaxTeams(ctx); mt != 3 {
 		t.Fatalf("free.MaxTeams = %d", mt)
 	}
 
-	// S5: Cyclic graphs, cycle-safe Repr, ErrCycle on ToGo
-	a, _ := sdk.NewTeamRef(ctx, sdk.Str("A"), sdk.Strings(), nil)
-	bTeam, _ := sdk.NewTeamRef(ctx, sdk.Str("B"), sdk.Strings(), nil)
+	// S5: Cyclic graphs + cycle-safe Repr
+	emptyTagsA, _ := sdk.NewListRef[string](ctx)
+	emptyTagsB, _ := sdk.NewListRef[string](ctx)
+	defer emptyTagsA.Close()
+	defer emptyTagsB.Close()
+	a, _ := sdk.NewTeam(ctx, "A", emptyTagsA, nil)
+	bTeam, _ := sdk.NewTeam(ctx, "B", emptyTagsB, nil)
 	defer a.Close()
 	defer bTeam.Close()
 	cyc, err := sdk.MakeCycle(ctx, a, bTeam)
@@ -463,14 +473,11 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if rep, err := a.Repr(ctx); err != nil || len(rep) == 0 {
 		t.Fatalf("a.Repr: %q, %v", rep, err)
 	}
-	if _, err := a.ToGo(ctx); !errors.Is(err, sdk.ErrCycle) {
-		t.Fatalf("expected ErrCycle, got %v", err)
-	}
 
 	// S6: Identity + WeakRef Downgrade/Upgrade + GC
-	entry, err := sdk.NewCacheEntryRef(ctx, sdk.Str("k1"), 0)
+	entry, err := sdk.NewCacheEntry(ctx, "k1", 0)
 	if err != nil {
-		t.Fatalf("NewCacheEntryRef: %v", err)
+		t.Fatalf("NewCacheEntry: %v", err)
 	}
 	sameEntry, err := sdk.InspectCache(ctx, entry)
 	if err != nil || sameEntry != entry {
@@ -494,41 +501,39 @@ func TestBridge3GoScenarios(t *testing.T) {
 		t.Fatalf("Upgrade after GC: up=%v ok=%v err=%v", up, ok, err)
 	}
 
-	// S7: Plain Go callback receiving live *ProgressRef and mutating it mid-call
-	prog, err := sdk.NewProgressRef(ctx, 0, sdk.Str("init"))
+	// S7: Plain Go callback receiving live *Progress and mutating it mid-call
+	prog, err := sdk.NewProgress(ctx, 0, "init")
 	if err != nil {
-		t.Fatalf("NewProgressRef: %v", err)
+		t.Fatalf("NewProgress: %v", err)
 	}
 	defer prog.Close()
 	var seenStep int64
 	var seenLabel string
-	finalLabelRef, err := sdk.ProcessSteps(ctx, prog, func(cbCtx context.Context, p *sdk.ProgressRef) {
+	finalLabel, err := sdk.ProcessSteps(ctx, prog, func(cbCtx context.Context, p *sdk.Progress) {
 		if p != prog {
 			t.Errorf("callback p != prog")
 		}
 		seenStep, _ = p.Step(cbCtx)
-		lbl, _ := p.Label(cbCtx)
-		seenLabel, _ = lbl.ToGo(cbCtx)
-		_ = p.SetLabel(cbCtx, sdk.Str("annotated-by-go"))
+		seenLabel, _ = p.Label(cbCtx)
+		_ = p.SetLabel(cbCtx, "annotated-by-go")
 	})
 	if err != nil {
 		t.Fatalf("ProcessSteps: %v", err)
 	}
-	defer finalLabelRef.Close()
 	if seenStep != 1 || seenLabel != "fetch" {
 		t.Fatalf("callback saw step=%d label=%q", seenStep, seenLabel)
 	}
-	if s, _ := finalLabelRef.ToGo(ctx); s != "annotated-by-go" {
-		t.Fatalf("finalLabel = %q", s)
+	if finalLabel != "annotated-by-go" {
+		t.Fatalf("finalLabel = %q", finalLabel)
 	}
 	if step, _ := prog.Step(ctx); step != 2 {
 		t.Fatalf("prog.Step = %d", step)
 	}
 
-	// S8: Closures + *CounterRef.Inc + *FutureRef.Await
-	counter, err := sdk.NewCounterRef(ctx, 10)
+	// S8: Closures + *Counter.Inc + *FutureRef.Await
+	counter, err := sdk.NewCounter(ctx, 10)
 	if err != nil {
-		t.Fatalf("NewCounterRef: %v", err)
+		t.Fatalf("NewCounter: %v", err)
 	}
 	defer counter.Close()
 	inc, err := sdk.MakeIncrementer(ctx, counter)
@@ -545,7 +550,7 @@ func TestBridge3GoScenarios(t *testing.T) {
 		t.Fatalf("counter.Value = %d", v)
 	}
 
-	fut, err := sdk.MakeAsyncTeam(ctx, sdk.Str("AsyncTeam"))
+	fut, err := sdk.MakeAsyncTeam(ctx, "AsyncTeam")
 	if err != nil {
 		t.Fatalf("MakeAsyncTeam: %v", err)
 	}
@@ -555,23 +560,16 @@ func TestBridge3GoScenarios(t *testing.T) {
 		t.Fatalf("fut.Await: %v", err)
 	}
 	defer asyncTeam.Close()
-	asyncName, _ := asyncTeam.Name(ctx)
-	if s, _ := asyncName.ToGo(ctx); s != "AsyncTeam" {
-		t.Fatalf("asyncTeam.Name = %q", s)
+	if s, err := asyncTeam.Name(ctx); err != nil || s != "AsyncTeam" {
+		t.Fatalf("asyncTeam.Name = %q, %v", s, err)
 	}
 
-	// S9: *BytesRef BytesRefFromGo / ReadAt / WriteAt / ToGo
-	rawBytesRef, err := sdk.BytesRefFromGo(ctx, []byte("hello-bytes"))
+	// S9: Inline []byte on Document (echo + getter + setter)
+	initialPayload := make([]byte, 4096)
+	copy(initialPayload[100:], []byte("HELLO"))
+	doc, err := sdk.NewDocument(ctx, "report.pdf", initialPayload)
 	if err != nil {
-		t.Fatalf("BytesRefFromGo: %v", err)
-	}
-	defer rawBytesRef.Close()
-	if got, err := rawBytesRef.ToGo(ctx); err != nil || !bytes.Equal(got, []byte("hello-bytes")) {
-		t.Fatalf("rawBytesRef.ToGo: %q, %v", got, err)
-	}
-	doc, err := sdk.NewDocumentRef(ctx, sdk.Str("report.pdf"), sdk.Bytes(make([]byte, 4096)))
-	if err != nil {
-		t.Fatalf("NewDocumentRef: %v", err)
+		t.Fatalf("NewDocument: %v", err)
 	}
 	defer doc.Close()
 	echoedDoc, err := sdk.EchoDoc(ctx, doc)
@@ -579,38 +577,30 @@ func TestBridge3GoScenarios(t *testing.T) {
 		t.Fatalf("EchoDoc: %v", err)
 	}
 	payload, err := doc.Payload(ctx)
-	if err != nil {
-		t.Fatalf("doc.Payload: %v", err)
+	if err != nil || len(payload) != 4096 || !bytes.Equal(payload[100:105], []byte("HELLO")) {
+		t.Fatalf("doc.Payload mismatch: len=%d err=%v", len(payload), err)
 	}
-	if n, _ := payload.Len(ctx); n != 4096 {
-		t.Fatalf("payload.Len = %d", n)
+	updatedPayload := []byte("UPDATED-BYTES")
+	if err := doc.SetPayload(ctx, updatedPayload); err != nil {
+		t.Fatalf("doc.SetPayload: %v", err)
 	}
-	if err := payload.WriteAt(ctx, 100, []byte("HELLO")); err != nil {
-		t.Fatalf("WriteAt: %v", err)
-	}
-	chunk, err := payload.ReadAt(ctx, 100, 5)
-	if err != nil || !bytes.Equal(chunk, []byte("HELLO")) {
-		t.Fatalf("ReadAt: %q, %v", chunk, err)
-	}
-	snapBytes, err := payload.ToGo(ctx)
-	if err != nil || len(snapBytes) != 4096 || !bytes.Equal(snapBytes[100:105], []byte("HELLO")) {
-		t.Fatalf("payload.ToGo mismatch: len=%d err=%v", len(snapBytes), err)
+	if got, err := doc.Payload(ctx); err != nil || !bytes.Equal(got, updatedPayload) {
+		t.Fatalf("doc.Payload after set: %q, %v", got, err)
 	}
 
-	// S10: Thrown *InvalidAgeRef via *ThrownError[*InvalidAgeRef] + *BamlError + ErrIndexOutOfBounds
+	// S10: Thrown *InvalidAge via *ThrownError[*InvalidAge] + *BamlError + ErrIndexOutOfBounds
 	_, err = sdk.SetAdultAge(ctx, ada2, 12)
 	if err == nil {
 		t.Fatalf("expected InvalidAge error")
 	}
-	var thrown *sdk.ThrownError[*sdk.InvalidAgeRef]
+	var thrown *sdk.ThrownError[*sdk.InvalidAge]
 	if !errors.As(err, &thrown) {
-		t.Fatalf("expected *ThrownError[*InvalidAgeRef], got %T: %v", err, err)
+		t.Fatalf("expected *ThrownError[*InvalidAge], got %T: %v", err, err)
 	}
 	if age, _ := thrown.Value.Age(ctx); age != 12 {
 		t.Fatalf("thrown.Value.Age = %d", age)
 	}
-	reasonRef, _ := thrown.Value.Reason(ctx)
-	if reason, _ := reasonRef.ToGo(ctx); reason != "must be >= 18" {
+	if reason, _ := thrown.Value.Reason(ctx); reason != "must be >= 18" {
 		t.Fatalf("thrown.Value.Reason = %q", reason)
 	}
 	var bamlErr *baml_go.BamlError
@@ -621,59 +611,25 @@ func TestBridge3GoScenarios(t *testing.T) {
 		t.Fatalf("expected ErrIndexOutOfBounds, got %v", err)
 	}
 
-	// StringRef (FromGo + small + long), BigIntRef (FromGo), Tuple2Ref
-	sFromGo, err := sdk.StringRefFromGo(ctx, "hello-str")
-	if err != nil {
-		t.Fatalf("StringRefFromGo: %v", err)
-	}
-	defer sFromGo.Close()
-	if s, err := sFromGo.ToGo(ctx); err != nil || s != "hello-str" {
-		t.Fatalf("sFromGo.ToGo = %q, %v", s, err)
-	}
-	smallS, err := sdk.EchoString(ctx, sdk.Str("hi"))
-	if err != nil {
-		t.Fatalf("EchoString small: %v", err)
-	}
-	defer smallS.Close()
-	if s, _ := smallS.ToGo(ctx); s != "hi" {
-		t.Fatalf("smallS = %q", s)
+	// Inline string (small + long), inline *big.Int (pos + neg), and *Tuple2Ref[int64, string]
+	if s, err := sdk.EchoString(ctx, "hi"); err != nil || s != "hi" {
+		t.Fatalf("EchoString small = %q, %v", s, err)
 	}
 	longIn := strings.Repeat("a", 200)
-	longS, err := sdk.EchoString(ctx, sdk.Str(longIn))
-	if err != nil {
-		t.Fatalf("EchoString long: %v", err)
-	}
-	defer longS.Close()
-	if n, _ := longS.Len(ctx); n != 200 {
-		t.Fatalf("longS.Len = %d", n)
-	}
-	if echoedLong, err := sdk.EchoString(ctx, longS); err != nil || echoedLong != longS {
-		t.Fatalf("EchoString(longS) identity failed: %v", err)
+	if s, err := sdk.EchoString(ctx, longIn); err != nil || s != longIn {
+		t.Fatalf("EchoString long len=%d, err=%v", len(s), err)
 	}
 
 	bigIn, _ := new(big.Int).SetString("123456789012345678901234567890", 10)
 	negBigIn := new(big.Int).Neg(bigIn)
-	bigFromGo, err := sdk.BigIntRefFromGo(ctx, negBigIn)
-	if err != nil {
-		t.Fatalf("BigIntRefFromGo: %v", err)
+	if got, err := sdk.EchoBigint(ctx, bigIn); err != nil || got.Cmp(bigIn) != 0 {
+		t.Fatalf("EchoBigint pos = %v, %v", got, err)
 	}
-	defer bigFromGo.Close()
-	if got, err := bigFromGo.ToGo(ctx); err != nil || got.Cmp(negBigIn) != 0 {
-		t.Fatalf("bigFromGo.ToGo = %v, %v", got, err)
-	}
-	bigRef, err := sdk.EchoBigint(ctx, sdk.BigIntArg(bigIn))
-	if err != nil {
-		t.Fatalf("EchoBigint: %v", err)
-	}
-	defer bigRef.Close()
-	if bigOut, err := bigRef.ToGo(ctx); err != nil || bigOut.Cmp(bigIn) != 0 {
-		t.Fatalf("bigRef.ToGo = %v, %v", bigOut, err)
-	}
-	if echoedBig, err := sdk.EchoBigint(ctx, bigRef); err != nil || echoedBig != bigRef {
-		t.Fatalf("EchoBigint(bigRef) identity failed: %v", err)
+	if got, err := sdk.EchoBigint(ctx, negBigIn); err != nil || got.Cmp(negBigIn) != 0 {
+		t.Fatalf("EchoBigint neg = %v, %v", got, err)
 	}
 
-	pair, err := sdk.MakePair(ctx, 42, sdk.Str("answer"))
+	pair, err := sdk.MakePair(ctx, 42, "answer")
 	if err != nil {
 		t.Fatalf("MakePair: %v", err)
 	}
@@ -684,19 +640,16 @@ func TestBridge3GoScenarios(t *testing.T) {
 	if i0, err := pair.Item0(ctx); err != nil || i0 != 42 {
 		t.Fatalf("pair.Item0 = %d, %v", i0, err)
 	}
-	if i1, err := pair.Item1(ctx); err != nil {
-		t.Fatalf("pair.Item1: %v", err)
-	} else if s, _ := i1.ToGo(ctx); s != "answer" {
-		t.Fatalf("pair.Item1 = %q", s)
-	}
-	if s0, s1, err := pair.ToGo(ctx); err != nil || s0 != 42 || s1 != "answer" {
-		t.Fatalf("pair.ToGo = (%d, %q), %v", s0, s1, err)
+	if i1, err := pair.Item1(ctx); err != nil || i1 != "answer" {
+		t.Fatalf("pair.Item1 = %q, %v", i1, err)
 	}
 
 	// Stale handle (rc == 5 -> ErrStaleHandle)
-	stale, err := sdk.NewTeamRef(ctx, sdk.Str("Stale"), sdk.Strings(), nil)
+	staleTags, _ := sdk.NewListRef[string](ctx)
+	defer staleTags.Close()
+	stale, err := sdk.NewTeam(ctx, "Stale", staleTags, nil)
 	if err != nil {
-		t.Fatalf("NewTeamRef stale: %v", err)
+		t.Fatalf("NewTeam stale: %v", err)
 	}
 	rawID := stale.Handle().ID()
 	tid := stale.BAMLTypeID()
@@ -710,13 +663,18 @@ func TestBridge3GoScenarios(t *testing.T) {
 	}
 
 	// H1 1,000-call interning leak test: handle_counts MUST NOT grow!
-	tLeak, err := sdk.NewTeamRef(ctx, sdk.Str("LeakCheck"), sdk.Strings("ok"), nil)
+	leakTags, err := sdk.NewListRef[string](ctx, "ok")
 	if err != nil {
-		t.Fatalf("NewTeamRef leak: %v", err)
+		t.Fatalf("NewListRef leak: %v", err)
+	}
+	defer leakTags.Close()
+	tLeak, err := sdk.NewTeam(ctx, "LeakCheck", leakTags, nil)
+	if err != nil {
+		t.Fatalf("NewTeam leak: %v", err)
 	}
 	beforeCounts := readHandleCounts(t)
 	for i := 0; i < 1000; i++ {
-		got, err := sdk.RenameTeam(ctx, tLeak, sdk.Str("LeakCheck"))
+		got, err := sdk.RenameTeam(ctx, tLeak, "LeakCheck")
 		if err != nil {
 			t.Fatalf("RenameTeam iter %d: %v", i, err)
 		}

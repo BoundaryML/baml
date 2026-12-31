@@ -209,3 +209,81 @@ func TestEffectiveTypeArgEncodingAndDecoding(t *testing.T) {
 		t.Fatal("mismatched string literal succeeded")
 	}
 }
+
+type fakeHandleClass struct{ ObjectHandle }
+
+func (*fakeHandleClass) BAMLCodec() (*Codec[*fakeHandleClass], error) {
+	return &Codec[*fakeHandleClass]{
+		Type:   func(*Program) (any, error) { return map[string]any{"kind": "class", "id": uint32(1)}, nil },
+		Encode: func(w *Writer, v *fakeHandleClass, _ int) { w.WriteSlotNull() },
+		Decode: func(r *Reader, _ int) *fakeHandleClass { return nil },
+	}, nil
+}
+
+type fakeEnum string
+
+func (fakeEnum) BAMLCodec() (*Codec[fakeEnum], error) {
+	return &Codec[fakeEnum]{
+		Type:   func(*Program) (any, error) { return map[string]any{"kind": "enum", "id": uint32(2)}, nil },
+		Encode: func(w *Writer, v fakeEnum, _ int) { w.WriteSlotString(string(v)) },
+		Decode: func(r *Reader, _ int) fakeEnum { return fakeEnum(r.ReadSlotString()) },
+	}, nil
+}
+
+type fakeUnion interface{ isFakeUnion() }
+
+func TestHandleContainerAndRegisteredUnionCodecs(t *testing.T) {
+	// Plain slices/maps are rejected (strict handle inputs).
+	if _, err := CodecFor[[]string](); err == nil {
+		t.Fatal("plain []string unexpectedly got a codec")
+	}
+	if _, err := CodecFor[map[string]int64](); err == nil {
+		t.Fatal("plain map[string]int64 unexpectedly got a codec")
+	}
+
+	// *ListRef[T], *MapRef[K, V], *Tuple2Ref[T0, T1] have built-in codecs.
+	lc := must[*ListRef[string]](t)
+	if raw, err := json.Marshal(mustType(t, lc)); err != nil || string(raw) != `{"kind":"list","of":{"kind":"string"}}` {
+		t.Fatalf("ListRef[string] type = %s, %v", raw, err)
+	}
+	mc := must[*MapRef[string, *fakeHandleClass]](t)
+	if raw, err := json.Marshal(mustType(t, mc)); err != nil || string(raw) != `{"key":{"kind":"string"},"kind":"map","value":{"id":1,"kind":"class"}}` {
+		t.Fatalf("MapRef[string, *fakeHandleClass] type = %s, %v", raw, err)
+	}
+	tc := must[*Tuple2Ref[int64, string]](t)
+	if raw, err := json.Marshal(mustType(t, tc)); err != nil || string(raw) != `{"items":[{"kind":"int"},{"kind":"string"}],"kind":"tuple"}` {
+		t.Fatalf("Tuple2Ref[int64, string] type = %s, %v", raw, err)
+	}
+
+	// Pointer to value-receiver enum is OptionalOf(enum); pointer-receiver handle class is class (not optional).
+	ec := must[*fakeEnum](t)
+	if raw, err := json.Marshal(mustType(t, ec)); err != nil || string(raw) != `{"kind":"optional","of":{"id":2,"kind":"enum"}}` {
+		t.Fatalf("*fakeEnum type = %s, %v", raw, err)
+	}
+	hc := must[*fakeHandleClass](t)
+	if raw, err := json.Marshal(mustType(t, hc)); err != nil || string(raw) != `{"id":1,"kind":"class"}` {
+		t.Fatalf("*fakeHandleClass type = %s, %v", raw, err)
+	}
+
+	// Registered sealed union interface works via RegisterCodec.
+	RegisterCodec[fakeUnion](&Codec[fakeUnion]{
+		Type: func(*Program) (any, error) {
+			return map[string]any{"kind": "union", "members": []any{map[string]any{"kind": "int"}}}, nil
+		},
+		Encode: func(w *Writer, _ fakeUnion, _ int) { w.WriteSlotNull() },
+		Decode: func(r *Reader, _ int) fakeUnion { return nil },
+	})
+	uc := must[*ListRef[fakeUnion]](t)
+	if raw, err := json.Marshal(mustType(t, uc)); err != nil || string(raw) != `{"kind":"list","of":{"kind":"union","members":[{"kind":"int"}]}}` {
+		t.Fatalf("ListRef[fakeUnion] type = %s, %v", raw, err)
+	}
+}
+
+func mustType[T any](t *testing.T, c *Codec[T]) any {
+	t.Helper()
+	v, err := c.Type(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}

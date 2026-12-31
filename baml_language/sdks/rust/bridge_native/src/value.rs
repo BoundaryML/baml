@@ -366,15 +366,33 @@ pub fn encode_dynamic(value: &Value, w: &mut Writer<'_>) {
         }
         Value::HostValue(v) => v.send(w),
         Value::List(items) => {
-            w.alloc_temp_typed(r#"{"kind":"list","of":{"kind":"unknown"}}"#, |iw| {
-                iw.count(items.len());
-                for item in items {
-                    encode_dynamic(item, iw);
-                }
-            });
+            if !w.enter() {
+                return;
+            }
+            let linked = std::sync::Arc::clone(w.linked_arc());
+            let res = super::handles::ObjectHandle::alloc_typed(
+                &linked,
+                r#"{"kind":"list","of":{"kind":"unknown"}}"#,
+                |iw| {
+                    iw.count(items.len());
+                    for item in items {
+                        encode_dynamic(item, iw);
+                    }
+                },
+            );
+            w.leave();
+            match res {
+                Ok(h) => w.slot_handle(h.handle()),
+                Err(e) => w.refuse(e.to_string()),
+            }
         }
         Value::Map(entries) => {
-            w.alloc_temp_typed(
+            if !w.enter() {
+                return;
+            }
+            let linked = std::sync::Arc::clone(w.linked_arc());
+            let res = super::handles::ObjectHandle::alloc_typed(
+                &linked,
                 r#"{"kind":"map","key":{"kind":"string"},"value":{"kind":"unknown"}}"#,
                 |iw| {
                     iw.count(entries.len());
@@ -384,19 +402,33 @@ pub fn encode_dynamic(value: &Value, w: &mut Writer<'_>) {
                     }
                 },
             );
+            w.leave();
+            match res {
+                Ok(h) => w.slot_handle(h.handle()),
+                Err(e) => w.refuse(e.to_string()),
+            }
         }
         Value::Tuple(items) => {
+            if !w.enter() {
+                return;
+            }
             let item_tys: Vec<Json> = items
                 .iter()
                 .map(|_| serde_json::json!({"kind": "unknown"}))
                 .collect();
             let tj = serde_json::json!({"kind": "tuple", "items": item_tys}).to_string();
-            w.alloc_temp_typed(&tj, |iw| {
+            let linked = std::sync::Arc::clone(w.linked_arc());
+            let res = super::handles::ObjectHandle::alloc_typed(&linked, &tj, |iw| {
                 iw.count(items.len());
                 for item in items {
                     encode_dynamic(item, iw);
                 }
             });
+            w.leave();
+            match res {
+                Ok(h) => w.slot_handle(h.handle()),
+                Err(e) => w.refuse(e.to_string()),
+            }
         }
         Value::Instance { class, fields } => {
             let Some((id, def)) = w.linked().described_by_name(class) else {
@@ -407,8 +439,12 @@ pub fn encode_dynamic(value: &Value, w: &mut Writer<'_>) {
                 w.invalid(class);
                 return;
             };
+            if !w.enter() {
+                return;
+            }
             let declared_names: Vec<String> = declared.iter().map(|(n, _)| n.clone()).collect();
-            w.alloc_temp_instance(id, |iw| {
+            let linked = std::sync::Arc::clone(w.linked_arc());
+            let res = super::handles::ObjectHandle::alloc(&linked, id, |iw| {
                 iw.count(declared_names.len());
                 for name in &declared_names {
                     match fields.iter().find(|(n, _)| n == name) {
@@ -417,6 +453,11 @@ pub fn encode_dynamic(value: &Value, w: &mut Writer<'_>) {
                     }
                 }
             });
+            w.leave();
+            match res {
+                Ok(h) => w.slot_handle(h.handle()),
+                Err(e) => w.refuse(e.to_string()),
+            }
         }
     }
 }

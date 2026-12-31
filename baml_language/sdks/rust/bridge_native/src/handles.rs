@@ -1,19 +1,16 @@
-//! Bridge3 live handle types (`ObjectHandle`, `ListRef`, `MapRef`, `BytesRef`,
-//! `StringRef`, `BigIntRef`, `TupleRef`, `FutureRef`, `WeakRef`) and Format v7
-//! flat slot encoding/decoding & SDK-side `.to_rust()` traits.
+//! Bridge3 live handle types (`ObjectHandle`, `ListRef`, `MapRef`, `TupleRef`,
+//! `FutureRef`, `FnRef`, `WeakRef`) and Format v7 flat slot traits
+//! (`DecodeRef`, `SlotInput`, `RefObject`, `DecodeMapKey`).
 //!
-//! No composite values ever cross the wire: every wire value is one flat slot
-//! (scalar/leaf or live heap handle). Composite Rust inputs allocate temporary
-//! heap handles via `Writer::alloc_temp_instance` / `Writer::alloc_temp_typed`
-//! (automatically released when `Sent::pins` drops), and `.to_rust()` walks
-//! live handles via flat bulk reads (`instance_fields`, `list_slice`,
-//! `map_entries`, `tuple_elements`, `string_read_utf8`, `bytes_read_at`,
-//! `bigint_to_words`) with cycle detection.
+//! Format v7 is strictly flat and handle-only: scalars and leaf values
+//! (`null`, `bool`, `int`, `float`, `string`, `bytes`, `bigint`, `enum`) cross
+//! inline in both directions, while composite/stateful heap objects
+//! (`Instance`, `List`, `Map`, `Tuple`, `Opaque`, `Function`, `Future`) cross
+//! exclusively as live heap handles with no implicit temp-handle auto-allocation.
 
 #![allow(unsafe_code)]
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
     convert::Infallible,
     fmt,
     future::{Future, IntoFuture},
@@ -24,13 +21,12 @@ use std::{
     task::{Context, Poll},
 };
 
-use indexmap::IndexMap;
-use num_bigint::{BigInt, Sign};
+use num_bigint::BigInt;
 
 use super::{
-    BamlFunction, CallOptions, DecodeError, Error, Handle, HandleError, HostValue, Map, Reader,
-    Value, Writer,
-    codec::{Decode, EncodeDynamic, FromDynamic},
+    BamlFunction, CallOptions, DecodeError, Error, Handle, HandleError, HostValue, Reader, Value,
+    Writer,
+    codec::{BamlType, Decode, Encode, EncodeDynamic, FromDynamic},
     library::{HandleWeakReleaseFn, Linked, TARGET_CALLABLE},
     tag,
     wire::EncodeBuf,
@@ -44,10 +40,7 @@ pub mod handle_kind {
     pub const INSTANCE: u8 = 3;
     pub const LIST: u8 = 4;
     pub const MAP: u8 = 5;
-    pub const BYTES: u8 = 6;
-    pub const STRING: u8 = 7;
-    pub const BIGINT: u8 = 8;
-    pub const TUPLE: u8 = 9;
+    pub const TUPLE: u8 = 6;
 }
 
 const OK: i32 = 0;
@@ -146,30 +139,6 @@ impl ObjectHandle {
         Ok(Self::from_raw(out_handle, Arc::clone(linked)))
     }
 
-    /// Allocates a live BAML string directly from UTF-8 bytes via `baml_lib_string_alloc`.
-    #[doc(hidden)]
-    pub fn string_alloc(linked: &Arc<Linked>, s: &str) -> Result<Self, HandleError> {
-        let api = linked.api()?;
-        let mut out_handle = 0u64;
-        let rc = unsafe { (api.string_alloc)(s.as_ptr(), s.len(), &raw mut out_handle) };
-        if rc != OK {
-            return Err(linked.map_handle_error(rc, 0));
-        }
-        Ok(Self::from_raw(out_handle, Arc::clone(linked)))
-    }
-
-    /// Allocates a live BAML bytes buffer directly via `baml_lib_bytes_alloc`.
-    #[doc(hidden)]
-    pub fn bytes_alloc(linked: &Arc<Linked>, data: &[u8]) -> Result<Self, HandleError> {
-        let api = linked.api()?;
-        let mut out_handle = 0u64;
-        let rc = unsafe { (api.bytes_alloc)(data.as_ptr(), data.len(), &raw mut out_handle) };
-        if rc != OK {
-            return Err(linked.map_handle_error(rc, 0));
-        }
-        Ok(Self::from_raw(out_handle, Arc::clone(linked)))
-    }
-
     pub fn retain(&self) -> Result<Self, HandleError> {
         let api = self.linked.api()?;
         let rc = unsafe { (api.handle_retain)(self.id()) };
@@ -227,24 +196,6 @@ impl ObjectHandle {
         Ok(WeakHandle::new(weak_id, Arc::clone(&self.linked)))
     }
 
-    /// Reads all fields of a class instance in one FFI call as `u32 count + flat slots`.
-    #[doc(hidden)]
-    pub fn instance_fields_bytes(&self, expected_type_id: u32) -> Result<Vec<u8>, HandleError> {
-        let api = self.linked.api()?;
-        run_staged_op(&self.linked, self.id(), |out, cap, len, take_id| unsafe {
-            (api.instance_fields)(self.id(), expected_type_id, out, cap, len, take_id)
-        })
-    }
-
-    /// Reads all tuple elements in one FFI call as `u32 count + flat slots`.
-    #[doc(hidden)]
-    pub fn tuple_elements_bytes(&self) -> Result<Vec<u8>, HandleError> {
-        let api = self.linked.api()?;
-        run_staged_op(&self.linked, self.id(), |out, cap, len, take_id| unsafe {
-            (api.tuple_elements)(self.id(), out, cap, len, take_id)
-        })
-    }
-
     /// Reads a slice `[start, end)` of list elements in one FFI call as `u32 count + flat slots`.
     #[doc(hidden)]
     pub fn list_slice_bytes(&self, start: u64, end: u64) -> Result<Vec<u8>, HandleError> {
@@ -261,63 +212,6 @@ impl ObjectHandle {
         run_staged_op(&self.linked, self.id(), |out, cap, len, take_id| unsafe {
             (api.map_entries)(self.id(), out, cap, len, take_id)
         })
-    }
-
-    /// Reads UTF-8 contents of a string handle.
-    #[doc(hidden)]
-    pub fn read_string_utf8(&self) -> Result<String, HandleError> {
-        let api = self.linked.api()?;
-        let bytes = run_staged_op(&self.linked, self.id(), |out, cap, len, take_id| unsafe {
-            (api.string_read_utf8)(self.id(), out, cap, len, take_id)
-        })?;
-        String::from_utf8(bytes).map_err(|e| HandleError::InvalidOperation {
-            message: format!("invalid utf-8 in BAML string: {e}"),
-        })
-    }
-
-    /// Reads all bytes of a bytes handle.
-    #[doc(hidden)]
-    pub fn read_bytes_all(&self) -> Result<Vec<u8>, HandleError> {
-        let api = self.linked.api()?;
-        let mut len = 0u64;
-        let rc = unsafe { (api.bytes_len)(self.id(), &raw mut len) };
-        if rc != OK {
-            return Err(self.linked.map_handle_error(rc, self.id()));
-        }
-        let n = usize::try_from(len).map_err(|_| HandleError::InvalidOperation {
-            message: "bytes length overflow".to_string(),
-        })?;
-        let mut out = vec![0u8; n];
-        let mut read = 0usize;
-        if n > 0 {
-            let rc = unsafe {
-                (api.bytes_read_at)(self.id(), 0, out.as_mut_ptr(), out.len(), &raw mut read)
-            };
-            if rc != OK {
-                return Err(self.linked.map_handle_error(rc, self.id()));
-            }
-            out.truncate(read.min(out.len()));
-        }
-        Ok(out)
-    }
-
-    /// Reads a bigint handle into a Rust `BigInt`.
-    #[doc(hidden)]
-    pub fn read_bigint(&self) -> Result<BigInt, HandleError> {
-        let api = self.linked.api()?;
-        let mut negative = 0u8;
-        let bytes = run_staged_op(&self.linked, self.id(), |out, cap, len, take_id| unsafe {
-            (api.bigint_to_words)(self.id(), &raw mut negative, out, cap, len, take_id)
-        })?;
-        if bytes.is_empty() {
-            return Ok(BigInt::from(0));
-        }
-        let sign = if negative != 0 {
-            Sign::Minus
-        } else {
-            Sign::Plus
-        };
-        Ok(BigInt::from_bytes_le(sign, &bytes))
     }
 
     /// Reads field `field_idx` of a class instance (verifying `expected_type_id`).
@@ -388,38 +282,6 @@ impl ObjectHandle {
         r.finish()?;
         Ok(val)
     }
-
-    /// Helper for generated `FooRef::snapshot_with`: checks cycle set, fetches all
-    /// fields via `baml_lib_instance_fields` (1 FFI call), and invokes `decode_fields`.
-    #[doc(hidden)]
-    pub fn snapshot_instance_with<V>(
-        &self,
-        expected_type_id: u32,
-        visiting: &mut HashSet<u64>,
-        decode_fields: impl FnOnce(&mut Reader<'_>, &mut HashSet<u64>) -> Result<V, Error>,
-    ) -> Result<V, Error> {
-        let id = self.id();
-        if !visiting.insert(id) {
-            return Err(cycle_error());
-        }
-        let res = (|| {
-            let _window = super::host::Window::open();
-            let bytes = self.instance_fields_bytes(expected_type_id)?;
-            let mut r = Reader::new(&bytes, &self.linked);
-            let _count = r.count()?;
-            let val = decode_fields(&mut r, visiting)?;
-            r.finish()?;
-            Ok(val)
-        })();
-        visiting.remove(&id);
-        res
-    }
-}
-
-fn cycle_error() -> Error {
-    Error::Handle(HandleError::Cycle {
-        message: "cycle detected while snapshotting live handle graph".to_string(),
-    })
 }
 
 impl PartialEq for ObjectHandle {
@@ -544,27 +406,95 @@ pub trait RefObject: Sized + Clone + PartialEq + Eq + Hash {
     }
 }
 
-/// Pure SDK-side snapshot traversal over live handles (with cycle detection).
-pub trait SnapshotType {
-    type Value;
-
-    fn snapshot_with(&self, visiting: &mut HashSet<u64>) -> Result<Self::Value, Error>;
-
-    fn snapshot_value(&self) -> Result<Self::Value, Error> {
-        let mut visiting = HashSet::new();
-        self.snapshot_with(&mut visiting)
-    }
-}
-
 /// Decodes a value from one flat Format v7 slot.
 pub trait DecodeRef: Sized {
     fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError>;
 }
 
-/// Encodes a value as one flat Format v7 slot (scalars/leaves inline; handles
-/// as `slot_tag::HANDLE`; composite Rust values allocate temporary handles).
-pub trait EncodeMixed {
-    fn encode_mixed(&self, w: &mut Writer<'_>);
+/// Encodes a value into one flat Format v7 wire slot for target type `T`.
+///
+/// Implemented for `T` and `&T` whenever `T: Encode`, plus ergonomic inline
+/// leaf slices (`&str`/`str` for `String`, `&[u8]`/`[u8]`/`&[u8; N]` for
+/// `Vec<u8>`) and `Option<&T>` / `Option<&str>` / `Option<&[u8]>` for
+/// `Option<T>`. No implicit container auto-allocation is ever performed.
+pub trait SlotInput<T> {
+    fn encode_slot(&self, w: &mut Writer<'_>);
+}
+
+impl<T: Encode> SlotInput<T> for T {
+    #[inline]
+    fn encode_slot(&self, w: &mut Writer<'_>) {
+        self.encode(w);
+    }
+}
+impl<T: Encode> SlotInput<T> for &T {
+    #[inline]
+    fn encode_slot(&self, w: &mut Writer<'_>) {
+        (**self).encode(w);
+    }
+}
+impl SlotInput<String> for str {
+    #[inline]
+    fn encode_slot(&self, w: &mut Writer<'_>) {
+        w.slot_string(self);
+    }
+}
+impl SlotInput<String> for &str {
+    #[inline]
+    fn encode_slot(&self, w: &mut Writer<'_>) {
+        w.slot_string(self);
+    }
+}
+impl SlotInput<Vec<u8>> for [u8] {
+    #[inline]
+    fn encode_slot(&self, w: &mut Writer<'_>) {
+        w.slot_bytes(self);
+    }
+}
+impl SlotInput<Vec<u8>> for &[u8] {
+    #[inline]
+    fn encode_slot(&self, w: &mut Writer<'_>) {
+        w.slot_bytes(self);
+    }
+}
+impl<const N: usize> SlotInput<Vec<u8>> for [u8; N] {
+    #[inline]
+    fn encode_slot(&self, w: &mut Writer<'_>) {
+        w.slot_bytes(self);
+    }
+}
+impl<const N: usize> SlotInput<Vec<u8>> for &[u8; N] {
+    #[inline]
+    fn encode_slot(&self, w: &mut Writer<'_>) {
+        w.slot_bytes(self.as_slice());
+    }
+}
+impl<T: Encode> SlotInput<Option<T>> for Option<&T> {
+    #[inline]
+    fn encode_slot(&self, w: &mut Writer<'_>) {
+        match self {
+            Some(v) => v.encode(w),
+            None => w.slot_null(),
+        }
+    }
+}
+impl SlotInput<Option<String>> for Option<&str> {
+    #[inline]
+    fn encode_slot(&self, w: &mut Writer<'_>) {
+        match self {
+            Some(s) => w.slot_string(s),
+            None => w.slot_null(),
+        }
+    }
+}
+impl SlotInput<Option<Vec<u8>>> for Option<&[u8]> {
+    #[inline]
+    fn encode_slot(&self, w: &mut Writer<'_>) {
+        match self {
+            Some(b) => w.slot_bytes(b),
+            None => w.slot_null(),
+        }
+    }
 }
 
 pub fn read_ref_handle_dynamic(
@@ -677,34 +607,11 @@ fn run_staged_op(
     }
 }
 
-// ───────────── Primitive & Std Implementations ─────────────
+// ───────────── Primitive & Std DecodeRef Implementations ─────────────
 
-impl SnapshotType for i64 {
-    type Value = i64;
-    fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<i64, Error> {
-        Ok(*self)
-    }
-}
 impl DecodeRef for i64 {
     fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         i64::decode(r)
-    }
-}
-impl EncodeMixed for i64 {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_int(*self);
-    }
-}
-impl EncodeMixed for &i64 {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_int(**self);
-    }
-}
-
-impl SnapshotType for f64 {
-    type Value = f64;
-    fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<f64, Error> {
-        Ok(*self)
     }
 }
 impl DecodeRef for f64 {
@@ -712,43 +619,9 @@ impl DecodeRef for f64 {
         f64::decode(r)
     }
 }
-impl EncodeMixed for f64 {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_float(*self);
-    }
-}
-impl EncodeMixed for &f64 {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_float(**self);
-    }
-}
-
-impl SnapshotType for bool {
-    type Value = bool;
-    fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<bool, Error> {
-        Ok(*self)
-    }
-}
 impl DecodeRef for bool {
     fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         bool::decode(r)
-    }
-}
-impl EncodeMixed for bool {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_bool(*self);
-    }
-}
-impl EncodeMixed for &bool {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_bool(**self);
-    }
-}
-
-impl SnapshotType for () {
-    type Value = ();
-    fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<(), Error> {
-        Ok(())
     }
 }
 impl DecodeRef for () {
@@ -756,128 +629,9 @@ impl DecodeRef for () {
         <()>::decode(r)
     }
 }
-impl EncodeMixed for () {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_null();
-    }
-}
-impl EncodeMixed for &() {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_null();
-    }
-}
-
-impl SnapshotType for HostValue {
-    type Value = HostValue;
-    fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<HostValue, Error> {
-        Ok(self.clone())
-    }
-}
-impl DecodeRef for HostValue {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        HostValue::decode(r)
-    }
-}
-impl EncodeMixed for HostValue {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        self.send(w);
-    }
-}
-impl EncodeMixed for &HostValue {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        self.send(w);
-    }
-}
-
-impl SnapshotType for Value {
-    type Value = Value;
-    fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<Value, Error> {
-        Ok(self.clone())
-    }
-}
-impl DecodeRef for Value {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        super::value::decode_dynamic(r)
-    }
-}
-impl EncodeMixed for Value {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        super::value::encode_dynamic(self, w);
-    }
-}
-impl EncodeMixed for &Value {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        super::value::encode_dynamic(self, w);
-    }
-}
-
-impl SnapshotType for super::Json {
-    type Value = super::Json;
-    fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<super::Json, Error> {
-        Ok(self.clone())
-    }
-}
-impl DecodeRef for super::Json {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        super::json::decode_json(r)
-    }
-}
-impl EncodeMixed for super::Json {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        super::json::encode_json(self, w);
-    }
-}
-impl EncodeMixed for &super::Json {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        super::json::encode_json(self, w);
-    }
-}
-
-impl<T: SnapshotType> SnapshotType for Box<T> {
-    type Value = Box<T::Value>;
-    fn snapshot_with(&self, visiting: &mut HashSet<u64>) -> Result<Self::Value, Error> {
-        (**self).snapshot_with(visiting).map(Box::new)
-    }
-}
-impl<T: DecodeRef> DecodeRef for Box<T> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        T::decode_ref(r).map(Box::new)
-    }
-}
-impl<T: EncodeMixed + ?Sized> EncodeMixed for Box<T> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        (**self).encode_mixed(w);
-    }
-}
-
-impl SnapshotType for String {
-    type Value = String;
-    fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<String, Error> {
-        Ok(self.clone())
-    }
-}
 impl DecodeRef for String {
     fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         String::decode(r)
-    }
-}
-
-impl SnapshotType for BigInt {
-    type Value = BigInt;
-    fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<BigInt, Error> {
-        Ok(self.clone())
-    }
-}
-impl DecodeRef for BigInt {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        BigInt::decode(r)
-    }
-}
-
-impl SnapshotType for Vec<u8> {
-    type Value = Vec<u8>;
-    fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<Vec<u8>, Error> {
-        Ok(self.clone())
     }
 }
 impl DecodeRef for Vec<u8> {
@@ -885,20 +639,37 @@ impl DecodeRef for Vec<u8> {
         Vec::<u8>::decode(r)
     }
 }
-
+impl DecodeRef for BigInt {
+    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        BigInt::decode(r)
+    }
+}
+impl DecodeRef for HostValue {
+    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        HostValue::decode(r)
+    }
+}
+impl DecodeRef for Value {
+    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        super::value::decode_dynamic(r)
+    }
+}
+impl DecodeRef for super::Json {
+    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        super::json::decode_json(r)
+    }
+}
 impl DecodeRef for super::HostCallable {
     fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        <Self as super::codec::FromDynamic>::from_dynamic(r)?.ok_or(DecodeError::WrongType {
+        <Self as FromDynamic>::from_dynamic(r)?.ok_or(DecodeError::WrongType {
             expected: "baml.errors.HostCallable",
             got: "another tag",
         })
     }
 }
-
-impl<T: SnapshotType> SnapshotType for Option<T> {
-    type Value = Option<T::Value>;
-    fn snapshot_with(&self, visiting: &mut HashSet<u64>) -> Result<Option<T::Value>, Error> {
-        self.as_ref().map(|v| v.snapshot_with(visiting)).transpose()
+impl<T: DecodeRef> DecodeRef for Box<T> {
+    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        T::decode_ref(r).map(Box::new)
     }
 }
 impl<T: DecodeRef> DecodeRef for Option<T> {
@@ -909,461 +680,6 @@ impl<T: DecodeRef> DecodeRef for Option<T> {
         }
         r.seek(pos);
         Ok(Some(T::decode_ref(r)?))
-    }
-}
-impl<T: EncodeMixed> EncodeMixed for Option<T> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        match self {
-            Some(v) => v.encode_mixed(w),
-            None => w.slot_null(),
-        }
-    }
-}
-
-// ───────────── StringRef & StringArg ─────────────
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct StringRef(ObjectHandle);
-
-impl StringRef {
-    #[doc(hidden)]
-    pub fn alloc_in(linked: &Arc<Linked>, value: &str) -> Result<Self, HandleError> {
-        Ok(Self(ObjectHandle::string_alloc(linked, value)?))
-    }
-
-    pub fn len(&self) -> Result<usize, HandleError> {
-        let api = self.0.linked.api()?;
-        let mut out = 0u64;
-        let rc = unsafe { (api.string_len)(self.0.id(), &raw mut out) };
-        if rc != OK {
-            return Err(self.0.linked.map_handle_error(rc, self.0.id()));
-        }
-        usize::try_from(out).map_err(|_| HandleError::InvalidOperation {
-            message: "string length overflow".to_string(),
-        })
-    }
-
-    pub fn is_empty(&self) -> Result<bool, HandleError> {
-        Ok(self.len()? == 0)
-    }
-
-    pub fn to_rust(&self) -> Result<String, HandleError> {
-        self.0.read_string_utf8()
-    }
-}
-
-impl fmt::Debug for StringRef {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&self.0, f)
-    }
-}
-impl RefObject for StringRef {
-    fn object_handle(&self) -> &ObjectHandle {
-        &self.0
-    }
-    fn from_object_handle(handle: ObjectHandle) -> Result<Self, DecodeError> {
-        Ok(Self(handle))
-    }
-    fn expected_handle_kind() -> u8 {
-        handle_kind::STRING
-    }
-}
-impl SnapshotType for StringRef {
-    type Value = String;
-    fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<String, Error> {
-        Ok(self.to_rust()?)
-    }
-}
-impl DecodeRef for StringRef {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let (handle, _) = read_ref_handle_dynamic(r, handle_kind::STRING)?;
-        Ok(Self(handle))
-    }
-}
-impl EncodeMixed for StringRef {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.0.handle());
-    }
-}
-impl EncodeMixed for &StringRef {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.0.handle());
-    }
-}
-impl EncodeMixed for str {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_string(self);
-    }
-}
-impl EncodeMixed for &str {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_string(self);
-    }
-}
-impl EncodeMixed for String {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_string(self);
-    }
-}
-impl EncodeMixed for &String {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_string(self);
-    }
-}
-impl EncodeDynamic for StringRef {
-    fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.0.handle());
-    }
-}
-impl FromDynamic for StringRef {
-    fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        Ok(try_read_ref_handle_dynamic(r, handle_kind::STRING)?.map(Self))
-    }
-}
-
-#[derive(Clone)]
-pub enum StringArg<'a> {
-    Borrowed(&'a str),
-    Owned(String),
-    Ref(&'a StringRef),
-    OwnedRef(StringRef),
-}
-impl<'a> From<&'a str> for StringArg<'a> {
-    fn from(v: &'a str) -> Self {
-        Self::Borrowed(v)
-    }
-}
-impl<'a> From<&'a String> for StringArg<'a> {
-    fn from(v: &'a String) -> Self {
-        Self::Borrowed(v.as_str())
-    }
-}
-impl From<String> for StringArg<'_> {
-    fn from(v: String) -> Self {
-        Self::Owned(v)
-    }
-}
-impl<'a> From<&'a StringRef> for StringArg<'a> {
-    fn from(v: &'a StringRef) -> Self {
-        Self::Ref(v)
-    }
-}
-impl From<StringRef> for StringArg<'_> {
-    fn from(v: StringRef) -> Self {
-        Self::OwnedRef(v)
-    }
-}
-impl EncodeMixed for StringArg<'_> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        match self {
-            Self::Borrowed(s) => w.slot_string(s),
-            Self::Owned(s) => w.slot_string(s),
-            Self::Ref(r) => w.slot_handle(r.0.handle()),
-            Self::OwnedRef(r) => w.slot_handle(r.0.handle()),
-        }
-    }
-}
-
-// ───────────── BytesRef & BytesArg ─────────────
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct BytesRef(ObjectHandle);
-
-impl BytesRef {
-    #[doc(hidden)]
-    pub fn alloc_in(linked: &Arc<Linked>, data: &[u8]) -> Result<Self, HandleError> {
-        Ok(Self(ObjectHandle::bytes_alloc(linked, data)?))
-    }
-
-    pub fn len(&self) -> Result<usize, HandleError> {
-        let api = self.0.linked.api()?;
-        let mut out = 0u64;
-        let rc = unsafe { (api.bytes_len)(self.0.id(), &raw mut out) };
-        if rc != OK {
-            return Err(self.0.linked.map_handle_error(rc, self.0.id()));
-        }
-        usize::try_from(out).map_err(|_| HandleError::InvalidOperation {
-            message: "bytes length overflow".to_string(),
-        })
-    }
-
-    pub fn is_empty(&self) -> Result<bool, HandleError> {
-        Ok(self.len()? == 0)
-    }
-
-    pub fn read_at(&self, offset: usize, len: usize) -> Result<Vec<u8>, HandleError> {
-        let api = self.0.linked.api()?;
-        let mut out = vec![0u8; len];
-        let mut read = 0usize;
-        let rc = unsafe {
-            (api.bytes_read_at)(
-                self.0.id(),
-                offset as u64,
-                out.as_mut_ptr(),
-                out.len(),
-                &raw mut read,
-            )
-        };
-        if rc != OK {
-            return Err(self.0.linked.map_handle_error(rc, self.0.id()));
-        }
-        out.truncate(read.min(out.len()));
-        Ok(out)
-    }
-
-    pub fn write_at(&self, offset: usize, data: &[u8]) -> Result<(), HandleError> {
-        let api = self.0.linked.api()?;
-        let rc =
-            unsafe { (api.bytes_write_at)(self.0.id(), offset as u64, data.as_ptr(), data.len()) };
-        if rc != OK {
-            return Err(self.0.linked.map_handle_error(rc, self.0.id()));
-        }
-        Ok(())
-    }
-
-    pub fn to_rust(&self) -> Result<Vec<u8>, Error> {
-        Ok(self.0.read_bytes_all()?)
-    }
-}
-
-impl fmt::Debug for BytesRef {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&self.0, f)
-    }
-}
-impl RefObject for BytesRef {
-    fn object_handle(&self) -> &ObjectHandle {
-        &self.0
-    }
-    fn from_object_handle(handle: ObjectHandle) -> Result<Self, DecodeError> {
-        Ok(Self(handle))
-    }
-    fn expected_handle_kind() -> u8 {
-        handle_kind::BYTES
-    }
-}
-impl SnapshotType for BytesRef {
-    type Value = Vec<u8>;
-    fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<Vec<u8>, Error> {
-        self.to_rust()
-    }
-}
-impl DecodeRef for BytesRef {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let (handle, _) = read_ref_handle_dynamic(r, handle_kind::BYTES)?;
-        Ok(Self(handle))
-    }
-}
-impl EncodeMixed for BytesRef {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.0.handle());
-    }
-}
-impl EncodeMixed for &BytesRef {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.0.handle());
-    }
-}
-impl EncodeMixed for [u8] {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_bytes(self);
-    }
-}
-impl EncodeMixed for &[u8] {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_bytes(self);
-    }
-}
-impl EncodeMixed for Vec<u8> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_bytes(self);
-    }
-}
-impl EncodeMixed for &Vec<u8> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_bytes(self);
-    }
-}
-impl EncodeDynamic for BytesRef {
-    fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.0.handle());
-    }
-}
-impl FromDynamic for BytesRef {
-    fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        Ok(try_read_ref_handle_dynamic(r, handle_kind::BYTES)?.map(Self))
-    }
-}
-
-#[derive(Clone)]
-pub enum BytesArg<'a> {
-    Borrowed(&'a [u8]),
-    Owned(Vec<u8>),
-    Ref(&'a BytesRef),
-    OwnedRef(BytesRef),
-}
-impl<'a> From<&'a [u8]> for BytesArg<'a> {
-    fn from(v: &'a [u8]) -> Self {
-        Self::Borrowed(v)
-    }
-}
-impl<'a> From<&'a Vec<u8>> for BytesArg<'a> {
-    fn from(v: &'a Vec<u8>) -> Self {
-        Self::Borrowed(v.as_slice())
-    }
-}
-impl From<Vec<u8>> for BytesArg<'_> {
-    fn from(v: Vec<u8>) -> Self {
-        Self::Owned(v)
-    }
-}
-impl<'a> From<&'a BytesRef> for BytesArg<'a> {
-    fn from(v: &'a BytesRef) -> Self {
-        Self::Ref(v)
-    }
-}
-impl From<BytesRef> for BytesArg<'_> {
-    fn from(v: BytesRef) -> Self {
-        Self::OwnedRef(v)
-    }
-}
-impl EncodeMixed for BytesArg<'_> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        match self {
-            Self::Borrowed(b) => w.slot_bytes(b),
-            Self::Owned(b) => w.slot_bytes(b),
-            Self::Ref(r) => w.slot_handle(r.0.handle()),
-            Self::OwnedRef(r) => w.slot_handle(r.0.handle()),
-        }
-    }
-}
-
-// ───────────── BigIntRef & BigIntArg ─────────────
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct BigIntRef(ObjectHandle);
-
-impl BigIntRef {
-    #[doc(hidden)]
-    pub fn alloc_in(linked: &Arc<Linked>, value: &BigInt) -> Result<Self, HandleError> {
-        let api = linked.api()?;
-        let (sign, mag) = value.to_bytes_le();
-        let neg = u8::from(sign == Sign::Minus);
-        let mag_slice: &[u8] = if sign == Sign::NoSign { &[] } else { &mag };
-        let mut out_handle = 0u64;
-        let rc = unsafe {
-            (api.bigint_from_words)(
-                neg,
-                mag_slice.as_ptr(),
-                mag_slice.len(),
-                &raw mut out_handle,
-            )
-        };
-        if rc != OK {
-            return Err(linked.map_handle_error(rc, 0));
-        }
-        Ok(Self(ObjectHandle::from_raw(out_handle, Arc::clone(linked))))
-    }
-
-    pub fn to_rust(&self) -> Result<BigInt, HandleError> {
-        self.0.read_bigint()
-    }
-}
-
-impl fmt::Debug for BigIntRef {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&self.0, f)
-    }
-}
-impl RefObject for BigIntRef {
-    fn object_handle(&self) -> &ObjectHandle {
-        &self.0
-    }
-    fn from_object_handle(handle: ObjectHandle) -> Result<Self, DecodeError> {
-        Ok(Self(handle))
-    }
-    fn expected_handle_kind() -> u8 {
-        handle_kind::BIGINT
-    }
-}
-impl SnapshotType for BigIntRef {
-    type Value = BigInt;
-    fn snapshot_with(&self, _: &mut HashSet<u64>) -> Result<BigInt, Error> {
-        Ok(self.to_rust()?)
-    }
-}
-impl DecodeRef for BigIntRef {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let (handle, _) = read_ref_handle_dynamic(r, handle_kind::BIGINT)?;
-        Ok(Self(handle))
-    }
-}
-impl EncodeMixed for BigIntRef {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.0.handle());
-    }
-}
-impl EncodeMixed for &BigIntRef {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.0.handle());
-    }
-}
-impl EncodeMixed for BigInt {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_bigint(self);
-    }
-}
-impl EncodeMixed for &BigInt {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_bigint(self);
-    }
-}
-impl EncodeDynamic for BigIntRef {
-    fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.0.handle());
-    }
-}
-impl FromDynamic for BigIntRef {
-    fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        Ok(try_read_ref_handle_dynamic(r, handle_kind::BIGINT)?.map(Self))
-    }
-}
-
-#[derive(Clone)]
-pub enum BigIntArg<'a> {
-    Borrowed(&'a BigInt),
-    Owned(BigInt),
-    Ref(&'a BigIntRef),
-    OwnedRef(BigIntRef),
-}
-impl<'a> From<&'a BigInt> for BigIntArg<'a> {
-    fn from(v: &'a BigInt) -> Self {
-        Self::Borrowed(v)
-    }
-}
-impl From<BigInt> for BigIntArg<'_> {
-    fn from(v: BigInt) -> Self {
-        Self::Owned(v)
-    }
-}
-impl<'a> From<&'a BigIntRef> for BigIntArg<'a> {
-    fn from(v: &'a BigIntRef) -> Self {
-        Self::Ref(v)
-    }
-}
-impl From<BigIntRef> for BigIntArg<'_> {
-    fn from(v: BigIntRef) -> Self {
-        Self::OwnedRef(v)
-    }
-}
-impl EncodeMixed for BigIntArg<'_> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        match self {
-            Self::Borrowed(b) => w.slot_bigint(b),
-            Self::Owned(b) => w.slot_bigint(b),
-            Self::Ref(r) => w.slot_handle(r.0.handle()),
-            Self::OwnedRef(r) => w.slot_handle(r.0.handle()),
-        }
     }
 }
 
@@ -1413,6 +729,40 @@ impl<T> RefObject for ListRef<T> {
     }
 }
 
+impl<T: BamlType> ListRef<T> {
+    #[doc(hidden)]
+    pub fn alloc_in<I, Item>(linked: &Arc<Linked>, items: I) -> Result<Self, HandleError>
+    where
+        I: IntoIterator<Item = Item>,
+        Item: SlotInput<T>,
+    {
+        let items: Vec<Item> = items.into_iter().collect();
+        let tj = serde_json::json!({ "kind": "list", "of": T::baml_type() }).to_string();
+        let handle = ObjectHandle::alloc_typed(linked, &tj, |w| {
+            w.count(items.len());
+            for item in &items {
+                item.encode_slot(w);
+            }
+        })?;
+        Ok(Self {
+            inner: handle,
+            _marker: PhantomData,
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn alloc_empty_in(linked: &Arc<Linked>) -> Result<Self, HandleError> {
+        let tj = serde_json::json!({ "kind": "list", "of": T::baml_type() }).to_string();
+        let handle = ObjectHandle::alloc_typed(linked, &tj, |w| {
+            w.count(0);
+        })?;
+        Ok(Self {
+            inner: handle,
+            _marker: PhantomData,
+        })
+    }
+}
+
 impl<T> ListRef<T> {
     pub fn len(&self) -> Result<usize, HandleError> {
         let api = self.inner.linked.api()?;
@@ -1430,10 +780,10 @@ impl<T> ListRef<T> {
         Ok(self.len()? == 0)
     }
 
-    pub fn set(&self, index: usize, value: impl EncodeMixed) -> Result<(), HandleError> {
+    pub fn set(&self, index: usize, value: impl SlotInput<T>) -> Result<(), HandleError> {
         let api = self.inner.linked.api()?;
         let mut buf = EncodeBuf::new();
-        let sent = encode_for_handle_op(&mut buf, &self.inner.linked, |w| value.encode_mixed(w))?;
+        let sent = encode_for_handle_op(&mut buf, &self.inner.linked, |w| value.encode_slot(w))?;
         if let Err(e) = self.inner.linked.ensure_reader_for_sent(&sent) {
             sent.undo();
             return Err(e);
@@ -1447,10 +797,10 @@ impl<T> ListRef<T> {
         Ok(())
     }
 
-    pub fn insert(&self, index: usize, value: impl EncodeMixed) -> Result<(), HandleError> {
+    pub fn insert(&self, index: usize, value: impl SlotInput<T>) -> Result<(), HandleError> {
         let api = self.inner.linked.api()?;
         let mut buf = EncodeBuf::new();
-        let sent = encode_for_handle_op(&mut buf, &self.inner.linked, |w| value.encode_mixed(w))?;
+        let sent = encode_for_handle_op(&mut buf, &self.inner.linked, |w| value.encode_slot(w))?;
         if let Err(e) = self.inner.linked.ensure_reader_for_sent(&sent) {
             sent.undo();
             return Err(e);
@@ -1465,10 +815,10 @@ impl<T> ListRef<T> {
         Ok(())
     }
 
-    pub fn push(&self, value: impl EncodeMixed) -> Result<(), HandleError> {
+    pub fn push(&self, value: impl SlotInput<T>) -> Result<(), HandleError> {
         let api = self.inner.linked.api()?;
         let mut buf = EncodeBuf::new();
-        let sent = encode_for_handle_op(&mut buf, &self.inner.linked, |w| value.encode_mixed(w))?;
+        let sent = encode_for_handle_op(&mut buf, &self.inner.linked, |w| value.encode_slot(w))?;
         if let Err(e) = self.inner.linked.ensure_reader_for_sent(&sent) {
             sent.undo();
             return Err(e);
@@ -1573,34 +923,18 @@ impl<T: DecodeRef> ListRef<T> {
     }
 }
 
-impl<T: DecodeRef + SnapshotType> ListRef<T> {
-    pub fn to_rust(&self) -> Result<Vec<T::Value>, Error> {
-        self.snapshot_value()
+impl<T: BamlType> BamlType for ListRef<T> {
+    fn baml_type() -> serde_json::Value {
+        serde_json::json!({ "kind": "list", "of": T::baml_type() })
     }
 }
-
-impl<T: DecodeRef + SnapshotType> SnapshotType for ListRef<T> {
-    type Value = Vec<T::Value>;
-    fn snapshot_with(&self, visiting: &mut HashSet<u64>) -> Result<Vec<T::Value>, Error> {
-        let id = self.inner.id();
-        if !visiting.insert(id) {
-            return Err(cycle_error());
-        }
-        let res = (|| {
-            let items = self.slice(0, usize::MAX)?;
-            let mut out = Vec::with_capacity(items.len());
-            for item in &items {
-                out.push(item.snapshot_with(visiting)?);
-            }
-            Ok(out)
-        })();
-        visiting.remove(&id);
-        res
+impl<T> Encode for ListRef<T> {
+    fn encode(&self, w: &mut Writer<'_>) {
+        w.slot_handle(self.inner.handle());
     }
 }
-
-impl<T: DecodeRef> DecodeRef for ListRef<T> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+impl<T> Decode for ListRef<T> {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let (handle, _) = read_ref_handle_dynamic(r, handle_kind::LIST)?;
         Ok(Self {
             inner: handle,
@@ -1608,14 +942,9 @@ impl<T: DecodeRef> DecodeRef for ListRef<T> {
         })
     }
 }
-impl<T> EncodeMixed for ListRef<T> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.inner.handle());
-    }
-}
-impl<T> EncodeMixed for &ListRef<T> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.inner.handle());
+impl<T> DecodeRef for ListRef<T> {
+    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::decode(r)
     }
 }
 impl<T> EncodeDynamic for ListRef<T> {
@@ -1655,19 +984,11 @@ impl DecodeMapKey for bool {
         bool::decode(r)
     }
 }
-
-pub trait MapKeyInput<K>: EncodeMixed {}
-impl MapKeyInput<String> for str {}
-impl MapKeyInput<String> for &str {}
-impl MapKeyInput<String> for String {}
-impl MapKeyInput<String> for &String {}
-impl MapKeyInput<String> for StringRef {}
-impl MapKeyInput<String> for &StringRef {}
-impl MapKeyInput<String> for StringArg<'_> {}
-impl MapKeyInput<i64> for i64 {}
-impl MapKeyInput<i64> for &i64 {}
-impl MapKeyInput<bool> for bool {}
-impl MapKeyInput<bool> for &bool {}
+impl DecodeMapKey for BigInt {
+    fn decode_map_key(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        BigInt::decode(r)
+    }
+}
 
 pub struct MapRef<K, V> {
     inner: ObjectHandle,
@@ -1713,6 +1034,52 @@ impl<K, V> RefObject for MapRef<K, V> {
     }
 }
 
+impl<K: BamlType, V: BamlType> MapRef<K, V> {
+    #[doc(hidden)]
+    pub fn alloc_in<I, KI, VI>(linked: &Arc<Linked>, entries: I) -> Result<Self, HandleError>
+    where
+        I: IntoIterator<Item = (KI, VI)>,
+        KI: SlotInput<K>,
+        VI: SlotInput<V>,
+    {
+        let entries: Vec<(KI, VI)> = entries.into_iter().collect();
+        let tj = serde_json::json!({
+            "kind": "map",
+            "key": K::baml_type(),
+            "value": V::baml_type(),
+        })
+        .to_string();
+        let handle = ObjectHandle::alloc_typed(linked, &tj, |w| {
+            w.count(entries.len());
+            for (k, v) in &entries {
+                k.encode_slot(w);
+                v.encode_slot(w);
+            }
+        })?;
+        Ok(Self {
+            inner: handle,
+            _marker: PhantomData,
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn alloc_empty_in(linked: &Arc<Linked>) -> Result<Self, HandleError> {
+        let tj = serde_json::json!({
+            "kind": "map",
+            "key": K::baml_type(),
+            "value": V::baml_type(),
+        })
+        .to_string();
+        let handle = ObjectHandle::alloc_typed(linked, &tj, |w| {
+            w.count(0);
+        })?;
+        Ok(Self {
+            inner: handle,
+            _marker: PhantomData,
+        })
+    }
+}
+
 impl<K, V> MapRef<K, V> {
     pub fn len(&self) -> Result<usize, HandleError> {
         let api = self.inner.linked.api()?;
@@ -1730,10 +1097,10 @@ impl<K, V> MapRef<K, V> {
         Ok(self.len()? == 0)
     }
 
-    pub fn contains_key(&self, key: impl MapKeyInput<K>) -> Result<bool, HandleError> {
+    pub fn contains_key(&self, key: impl SlotInput<K>) -> Result<bool, HandleError> {
         let api = self.inner.linked.api()?;
         let mut kbuf = EncodeBuf::new();
-        let sent = encode_for_handle_op(&mut kbuf, &self.inner.linked, |w| key.encode_mixed(w))?;
+        let sent = encode_for_handle_op(&mut kbuf, &self.inner.linked, |w| key.encode_slot(w))?;
         let mut present = 0u8;
         let rc =
             unsafe { (api.map_has)(self.inner.id(), kbuf.as_ptr(), kbuf.len(), &raw mut present) };
@@ -1745,17 +1112,13 @@ impl<K, V> MapRef<K, V> {
         Ok(present != 0)
     }
 
-    pub fn set(
-        &self,
-        key: impl MapKeyInput<K>,
-        value: impl EncodeMixed,
-    ) -> Result<(), HandleError> {
+    pub fn set(&self, key: impl SlotInput<K>, value: impl SlotInput<V>) -> Result<(), HandleError> {
         let api = self.inner.linked.api()?;
         let mut kbuf = EncodeBuf::new();
-        let ksent = encode_for_handle_op(&mut kbuf, &self.inner.linked, |w| key.encode_mixed(w))?;
+        let ksent = encode_for_handle_op(&mut kbuf, &self.inner.linked, |w| key.encode_slot(w))?;
         let mut vbuf = EncodeBuf::new();
         let vsent =
-            match encode_for_handle_op(&mut vbuf, &self.inner.linked, |w| value.encode_mixed(w)) {
+            match encode_for_handle_op(&mut vbuf, &self.inner.linked, |w| value.encode_slot(w)) {
                 Ok(s) => s,
                 Err(e) => {
                     ksent.undo();
@@ -1797,11 +1160,11 @@ impl<K, V> MapRef<K, V> {
 }
 
 impl<K, V: DecodeRef> MapRef<K, V> {
-    pub fn get(&self, key: impl MapKeyInput<K>) -> Result<Option<V>, Error> {
+    pub fn get(&self, key: impl SlotInput<K>) -> Result<Option<V>, Error> {
         let api = self.inner.linked.api()?;
         let _window = super::host::Window::open();
         let mut kbuf = EncodeBuf::new();
-        let sent = encode_for_handle_op(&mut kbuf, &self.inner.linked, |w| key.encode_mixed(w))?;
+        let sent = encode_for_handle_op(&mut kbuf, &self.inner.linked, |w| key.encode_slot(w))?;
         let mut present = 0u8;
         let bytes = run_staged_op(
             &self.inner.linked,
@@ -1830,11 +1193,11 @@ impl<K, V: DecodeRef> MapRef<K, V> {
         Ok(Some(v))
     }
 
-    pub fn delete(&self, key: impl MapKeyInput<K>) -> Result<Option<V>, Error> {
+    pub fn delete(&self, key: impl SlotInput<K>) -> Result<Option<V>, Error> {
         let api = self.inner.linked.api()?;
         let _window = super::host::Window::open();
         let mut kbuf = EncodeBuf::new();
-        let sent = encode_for_handle_op(&mut kbuf, &self.inner.linked, |w| key.encode_mixed(w))?;
+        let sent = encode_for_handle_op(&mut kbuf, &self.inner.linked, |w| key.encode_slot(w))?;
         let mut present = 0u8;
         let bytes = run_staged_op(
             &self.inner.linked,
@@ -1902,35 +1265,22 @@ impl<K: DecodeMapKey, V: DecodeRef> MapRef<K, V> {
     }
 }
 
-impl<K: DecodeMapKey, V: DecodeRef + SnapshotType> MapRef<K, V> {
-    pub fn to_rust(&self) -> Result<Map<K, V::Value>, Error> {
-        self.snapshot_value()
+impl<K: BamlType, V: BamlType> BamlType for MapRef<K, V> {
+    fn baml_type() -> serde_json::Value {
+        serde_json::json!({
+            "kind": "map",
+            "key": K::baml_type(),
+            "value": V::baml_type(),
+        })
     }
 }
-
-impl<K: DecodeMapKey, V: DecodeRef + SnapshotType> SnapshotType for MapRef<K, V> {
-    type Value = Map<K, V::Value>;
-    fn snapshot_with(&self, visiting: &mut HashSet<u64>) -> Result<Map<K, V::Value>, Error> {
-        let id = self.inner.id();
-        if !visiting.insert(id) {
-            return Err(cycle_error());
-        }
-        let res = (|| {
-            let entries = self.entries()?;
-            let mut out = Map::with_capacity(entries.len());
-            for (k, v) in entries {
-                let sv = v.snapshot_with(visiting)?;
-                out.insert(k, sv);
-            }
-            Ok(out)
-        })();
-        visiting.remove(&id);
-        res
+impl<K, V> Encode for MapRef<K, V> {
+    fn encode(&self, w: &mut Writer<'_>) {
+        w.slot_handle(self.inner.handle());
     }
 }
-
-impl<K, V> DecodeRef for MapRef<K, V> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+impl<K, V> Decode for MapRef<K, V> {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let (handle, _) = read_ref_handle_dynamic(r, handle_kind::MAP)?;
         Ok(Self {
             inner: handle,
@@ -1938,14 +1288,9 @@ impl<K, V> DecodeRef for MapRef<K, V> {
         })
     }
 }
-impl<K, V> EncodeMixed for MapRef<K, V> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.inner.handle());
-    }
-}
-impl<K, V> EncodeMixed for &MapRef<K, V> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.inner.handle());
+impl<K, V> DecodeRef for MapRef<K, V> {
+    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::decode(r)
     }
 }
 impl<K, V> EncodeDynamic for MapRef<K, V> {
@@ -2044,8 +1389,13 @@ impl<T> TupleRef<T> {
     }
 }
 
-impl<T> DecodeRef for TupleRef<T> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+impl<T> Encode for TupleRef<T> {
+    fn encode(&self, w: &mut Writer<'_>) {
+        w.slot_handle(self.inner.handle());
+    }
+}
+impl<T> Decode for TupleRef<T> {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let (handle, _) = read_ref_handle_dynamic(r, handle_kind::TUPLE)?;
         Ok(Self {
             inner: handle,
@@ -2053,14 +1403,9 @@ impl<T> DecodeRef for TupleRef<T> {
         })
     }
 }
-impl<T> EncodeMixed for TupleRef<T> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.inner.handle());
-    }
-}
-impl<T> EncodeMixed for &TupleRef<T> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.inner.handle());
+impl<T> DecodeRef for TupleRef<T> {
+    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::decode(r)
     }
 }
 impl<T> EncodeDynamic for TupleRef<T> {
@@ -2079,8 +1424,8 @@ impl<T> FromDynamic for TupleRef<T> {
     }
 }
 
-macro_rules! impl_tuple_ref {
-    ($n:expr; $($t:ident $v:ident $idx:tt $getter:ident),+) => {
+macro_rules! impl_tuple_ref_access {
+    ($n:expr; $($t:ident $it:ident $idx:tt $getter:ident),+) => {
         impl<$($t: DecodeRef),+> TupleRef<($($t,)+)> {
             $(
                 pub fn $getter(&self) -> Result<$t, Error> {
@@ -2089,49 +1434,64 @@ macro_rules! impl_tuple_ref {
             )+
         }
 
-        impl<$($t: DecodeRef + SnapshotType),+> TupleRef<($($t,)+)> {
-            pub fn to_rust(&self) -> Result<($($t::Value,)+), Error> {
-                self.snapshot_value()
-            }
-        }
-
-        impl<$($t: DecodeRef + SnapshotType),+> SnapshotType for TupleRef<($($t,)+)> {
-            type Value = ($($t::Value,)+);
-            fn snapshot_with(&self, visiting: &mut HashSet<u64>) -> Result<Self::Value, Error> {
-                let id = self.inner.id();
-                if !visiting.insert(id) {
-                    return Err(cycle_error());
-                }
-                let res = (|| {
-                    let _window = super::host::Window::open();
-                    let bytes = self.inner.tuple_elements_bytes()?;
-                    let mut r = Reader::new(&bytes, &self.inner.linked);
-                    let count = r.count()?;
-                    if count != $n {
-                        return Err(Error::Decode(DecodeError::WrongType {
-                            expected: "matching tuple arity",
-                            got: "different tuple arity",
-                        }));
-                    }
-                    $(let $v = $t::decode_ref(&mut r)?;)+
-                    r.finish()?;
-                    Ok(($($v.snapshot_with(visiting)?,)+))
-                })();
-                visiting.remove(&id);
-                res
+        impl<$($t: BamlType),+> TupleRef<($($t,)+)> {
+            #[doc(hidden)]
+            pub fn alloc_in<$($it: SlotInput<$t>),+>(
+                linked: &Arc<Linked>,
+                values: ($($it,)+),
+            ) -> Result<Self, HandleError> {
+                let tj = serde_json::json!({
+                    "kind": "tuple",
+                    "items": [$($t::baml_type()),+]
+                })
+                .to_string();
+                let handle = ObjectHandle::alloc_typed(linked, &tj, |w| {
+                    w.count($n);
+                    $(values.$idx.encode_slot(w);)+
+                })?;
+                Ok(Self {
+                    inner: handle,
+                    _marker: PhantomData,
+                })
             }
         }
     };
 }
 
-impl_tuple_ref!(1; A a 0 get_0);
-impl_tuple_ref!(2; A a 0 get_0, B b 1 get_1);
-impl_tuple_ref!(3; A a 0 get_0, B b 1 get_1, C c 2 get_2);
-impl_tuple_ref!(4; A a 0 get_0, B b 1 get_1, C c 2 get_2, D d 3 get_3);
-impl_tuple_ref!(5; A a 0 get_0, B b 1 get_1, C c 2 get_2, D d 3 get_3, E e 4 get_4);
-impl_tuple_ref!(6; A a 0 get_0, B b 1 get_1, C c 2 get_2, D d 3 get_3, E e 4 get_4, F f 5 get_5);
-impl_tuple_ref!(7; A a 0 get_0, B b 1 get_1, C c 2 get_2, D d 3 get_3, E e 4 get_4, F f 5 get_5, G g 6 get_6);
-impl_tuple_ref!(8; A a 0 get_0, B b 1 get_1, C c 2 get_2, D d 3 get_3, E e 4 get_4, F f 5 get_5, G g 6 get_6, H h 7 get_7);
+impl_tuple_ref_access!(1; T0 I0 0 get_0);
+impl_tuple_ref_access!(2; T0 I0 0 get_0, T1 I1 1 get_1);
+impl_tuple_ref_access!(3; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2);
+impl_tuple_ref_access!(4; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3);
+impl_tuple_ref_access!(5; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4);
+impl_tuple_ref_access!(6; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5);
+impl_tuple_ref_access!(7; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6);
+impl_tuple_ref_access!(8; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7);
+impl_tuple_ref_access!(9; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8);
+impl_tuple_ref_access!(10; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9);
+impl_tuple_ref_access!(11; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10);
+impl_tuple_ref_access!(12; T0 I0 0 get_0, T1 I1 1 get_1, T2 I2 2 get_2, T3 I3 3 get_3, T4 I4 4 get_4, T5 I5 5 get_5, T6 I6 6 get_6, T7 I7 7 get_7, T8 I8 8 get_8, T9 I9 9 get_9, T10 I10 10 get_10, T11 I11 11 get_11);
+
+macro_rules! impl_tuple_ref_baml_type {
+    (@step [$($acc:ident),*]) => {};
+    (@step [$($acc:ident),*] $head:ident $(, $rest:ident)*) => {
+        impl<$($acc: BamlType,)* $head: BamlType> BamlType for TupleRef<($($acc,)* $head,)> {
+            fn baml_type() -> serde_json::Value {
+                serde_json::json!({ "kind": "tuple", "items": [$($acc::baml_type(),)* $head::baml_type()] })
+            }
+        }
+        impl_tuple_ref_baml_type!(@step [$($acc,)* $head] $($rest),*);
+    };
+    ($($t:ident),+ $(,)?) => {
+        impl_tuple_ref_baml_type!(@step [] $($t),+);
+    };
+}
+
+impl_tuple_ref_baml_type!(
+    T0, T1, T2, T3, T4, T5, T6, T7,
+    T8, T9, T10, T11, T12, T13, T14, T15,
+    T16, T17, T18, T19, T20, T21, T22, T23,
+    T24, T25, T26, T27, T28, T29, T30, T31,
+);
 
 // ───────────── FutureRef<T, E> ─────────────
 
@@ -2240,8 +1600,22 @@ where
     }
 }
 
-impl<T, E> DecodeRef for FutureRef<T, E> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+impl<T: BamlType, E: BamlType> BamlType for FutureRef<T, E> {
+    fn baml_type() -> serde_json::Value {
+        serde_json::json!({
+            "kind": "future",
+            "of": T::baml_type(),
+            "throws": E::baml_type(),
+        })
+    }
+}
+impl<T, E> Encode for FutureRef<T, E> {
+    fn encode(&self, w: &mut Writer<'_>) {
+        w.slot_handle(self.inner.handle());
+    }
+}
+impl<T, E> Decode for FutureRef<T, E> {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let (handle, _) = read_ref_handle_dynamic(r, handle_kind::FUTURE)?;
         Ok(Self {
             inner: handle,
@@ -2249,14 +1623,9 @@ impl<T, E> DecodeRef for FutureRef<T, E> {
         })
     }
 }
-impl<T, E> EncodeMixed for FutureRef<T, E> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.inner.handle());
-    }
-}
-impl<T, E> EncodeMixed for &FutureRef<T, E> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        w.slot_handle(self.inner.handle());
+impl<T, E> DecodeRef for FutureRef<T, E> {
+    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::decode(r)
     }
 }
 impl<T, E> EncodeDynamic for FutureRef<T, E> {
@@ -2279,8 +1648,13 @@ impl<T, E> FromDynamic for FutureRef<T, E> {
 
 pub type FnRef<Args, Ret, Throws = Infallible> = BamlFunction<Args, Ret, Throws>;
 
-impl<Args, Ret, Throws> DecodeRef for BamlFunction<Args, Ret, Throws> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+impl<Args, Ret, Throws> Encode for BamlFunction<Args, Ret, Throws> {
+    fn encode(&self, w: &mut Writer<'_>) {
+        BamlFunction::encode(self, w);
+    }
+}
+impl<Args, Ret, Throws> Decode for BamlFunction<Args, Ret, Throws> {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let (handle, _) = read_ref_handle_dynamic(r, handle_kind::FUNCTION)?;
         Ok(Self::from_library_parts(
             handle.into_handle(),
@@ -2288,14 +1662,9 @@ impl<Args, Ret, Throws> DecodeRef for BamlFunction<Args, Ret, Throws> {
         ))
     }
 }
-impl<Args, Ret, Throws> EncodeMixed for BamlFunction<Args, Ret, Throws> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        self.encode(w);
-    }
-}
-impl<Args, Ret, Throws> EncodeMixed for &BamlFunction<Args, Ret, Throws> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        self.encode(w);
+impl<Args, Ret, Throws> DecodeRef for BamlFunction<Args, Ret, Throws> {
+    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::decode(r)
     }
 }
 
@@ -2357,264 +1726,6 @@ where
             Ret::decode_ref,
             Throws::from_dynamic,
         )
-    }
-}
-
-// ───────────── Ergonomic Input Wrappers (MaybeArg, IntoListArg, IntoMapArg) ─────────────
-
-pub struct MaybeArg<T>(pub Option<T>);
-impl<T> From<Option<T>> for MaybeArg<T> {
-    fn from(v: Option<T>) -> Self {
-        Self(v)
-    }
-}
-impl<T> From<T> for MaybeArg<T> {
-    fn from(v: T) -> Self {
-        Self(Some(v))
-    }
-}
-impl<'a> From<&'a str> for MaybeArg<StringArg<'a>> {
-    fn from(v: &'a str) -> Self {
-        Self(Some(StringArg::Borrowed(v)))
-    }
-}
-impl<'a> From<&'a String> for MaybeArg<StringArg<'a>> {
-    fn from(v: &'a String) -> Self {
-        Self(Some(StringArg::Borrowed(v.as_str())))
-    }
-}
-impl From<String> for MaybeArg<StringArg<'_>> {
-    fn from(v: String) -> Self {
-        Self(Some(StringArg::Owned(v)))
-    }
-}
-impl<'a> From<&'a StringRef> for MaybeArg<StringArg<'a>> {
-    fn from(v: &'a StringRef) -> Self {
-        Self(Some(StringArg::Ref(v)))
-    }
-}
-impl From<StringRef> for MaybeArg<StringArg<'_>> {
-    fn from(v: StringRef) -> Self {
-        Self(Some(StringArg::OwnedRef(v)))
-    }
-}
-impl<'a> From<&'a [u8]> for MaybeArg<BytesArg<'a>> {
-    fn from(v: &'a [u8]) -> Self {
-        Self(Some(BytesArg::Borrowed(v)))
-    }
-}
-impl<'a> From<&'a Vec<u8>> for MaybeArg<BytesArg<'a>> {
-    fn from(v: &'a Vec<u8>) -> Self {
-        Self(Some(BytesArg::Borrowed(v.as_slice())))
-    }
-}
-impl From<Vec<u8>> for MaybeArg<BytesArg<'_>> {
-    fn from(v: Vec<u8>) -> Self {
-        Self(Some(BytesArg::Owned(v)))
-    }
-}
-impl<'a> From<&'a BytesRef> for MaybeArg<BytesArg<'a>> {
-    fn from(v: &'a BytesRef) -> Self {
-        Self(Some(BytesArg::Ref(v)))
-    }
-}
-impl From<BytesRef> for MaybeArg<BytesArg<'_>> {
-    fn from(v: BytesRef) -> Self {
-        Self(Some(BytesArg::OwnedRef(v)))
-    }
-}
-impl<'a> From<&'a BigInt> for MaybeArg<BigIntArg<'a>> {
-    fn from(v: &'a BigInt) -> Self {
-        Self(Some(BigIntArg::Borrowed(v)))
-    }
-}
-impl From<BigInt> for MaybeArg<BigIntArg<'_>> {
-    fn from(v: BigInt) -> Self {
-        Self(Some(BigIntArg::Owned(v)))
-    }
-}
-impl<'a> From<&'a BigIntRef> for MaybeArg<BigIntArg<'a>> {
-    fn from(v: &'a BigIntRef) -> Self {
-        Self(Some(BigIntArg::Ref(v)))
-    }
-}
-impl From<BigIntRef> for MaybeArg<BigIntArg<'_>> {
-    fn from(v: BigIntRef) -> Self {
-        Self(Some(BigIntArg::OwnedRef(v)))
-    }
-}
-impl<T: EncodeMixed> EncodeMixed for MaybeArg<T> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        self.0.encode_mixed(w);
-    }
-}
-
-/// Flexible list input trait: `ListRef<R>` writes `slot_handle` directly (zero
-/// allocation); Rust slices/Vecs allocate a temporary list handle via
-/// `Writer::alloc_temp_typed(type_json, ...)`.
-pub trait IntoListArg<'a, ElemArg, RefElem> {
-    fn encode_list_slot(&self, type_json: &str, w: &mut Writer<'_>);
-}
-
-impl<ElemArg, R> IntoListArg<'_, ElemArg, R> for ListRef<R> {
-    fn encode_list_slot(&self, _type_json: &str, w: &mut Writer<'_>) {
-        w.slot_handle(self.inner.handle());
-    }
-}
-impl<ElemArg, R> IntoListArg<'_, ElemArg, R> for &ListRef<R> {
-    fn encode_list_slot(&self, _type_json: &str, w: &mut Writer<'_>) {
-        w.slot_handle(self.inner.handle());
-    }
-}
-impl<'a, Item, ElemArg, R> IntoListArg<'a, ElemArg, R> for &'a [Item]
-where
-    &'a Item: Into<ElemArg>,
-    ElemArg: EncodeMixed,
-{
-    fn encode_list_slot(&self, type_json: &str, w: &mut Writer<'_>) {
-        w.alloc_temp_typed(type_json, |w| {
-            w.count(self.len());
-            for item in *self {
-                let arg: ElemArg = item.into();
-                arg.encode_mixed(w);
-            }
-        });
-    }
-}
-impl<'a, Item, ElemArg, R, const N: usize> IntoListArg<'a, ElemArg, R> for &'a [Item; N]
-where
-    &'a Item: Into<ElemArg>,
-    ElemArg: EncodeMixed,
-{
-    fn encode_list_slot(&self, type_json: &str, w: &mut Writer<'_>) {
-        w.alloc_temp_typed(type_json, |w| {
-            w.count(N);
-            for item in self.iter() {
-                let arg: ElemArg = item.into();
-                arg.encode_mixed(w);
-            }
-        });
-    }
-}
-impl<'a, Item, ElemArg, R> IntoListArg<'a, ElemArg, R> for &'a Vec<Item>
-where
-    &'a Item: Into<ElemArg>,
-    ElemArg: EncodeMixed,
-{
-    fn encode_list_slot(&self, type_json: &str, w: &mut Writer<'_>) {
-        w.alloc_temp_typed(type_json, |w| {
-            w.count(self.len());
-            for item in self.iter() {
-                let arg: ElemArg = item.into();
-                arg.encode_mixed(w);
-            }
-        });
-    }
-}
-impl<'a, Item, ElemArg, R> IntoListArg<'a, ElemArg, R> for Vec<Item>
-where
-    for<'b> &'b Item: Into<ElemArg>,
-    ElemArg: EncodeMixed,
-{
-    fn encode_list_slot(&self, type_json: &str, w: &mut Writer<'_>) {
-        w.alloc_temp_typed(type_json, |w| {
-            w.count(self.len());
-            for item in self {
-                let arg: ElemArg = item.into();
-                arg.encode_mixed(w);
-            }
-        });
-    }
-}
-
-/// Flexible map input trait: `MapRef<K, R>` writes `slot_handle` directly (zero
-/// allocation); Rust maps allocate a temporary map handle via
-/// `Writer::alloc_temp_typed(type_json, ...)`.
-pub trait IntoMapArg<'a, K, ValArg, RefVal> {
-    fn encode_map_slot(&self, type_json: &str, w: &mut Writer<'_>);
-}
-
-impl<K, ValArg, R> IntoMapArg<'_, K, ValArg, R> for MapRef<K, R> {
-    fn encode_map_slot(&self, _type_json: &str, w: &mut Writer<'_>) {
-        w.slot_handle(self.inner.handle());
-    }
-}
-impl<K, ValArg, R> IntoMapArg<'_, K, ValArg, R> for &MapRef<K, R> {
-    fn encode_map_slot(&self, _type_json: &str, w: &mut Writer<'_>) {
-        w.slot_handle(self.inner.handle());
-    }
-}
-
-macro_rules! impl_map_arg_for {
-    ($map:ident) => {
-        impl<'a, K, Item, ValArg, R> IntoMapArg<'a, K, ValArg, R> for &'a $map<K, Item>
-        where
-            K: EncodeMixed,
-            &'a Item: Into<ValArg>,
-            ValArg: EncodeMixed,
-        {
-            fn encode_map_slot(&self, type_json: &str, w: &mut Writer<'_>) {
-                w.alloc_temp_typed(type_json, |w| {
-                    w.count(self.len());
-                    for (k, v) in *self {
-                        k.encode_mixed(w);
-                        let arg: ValArg = v.into();
-                        arg.encode_mixed(w);
-                    }
-                });
-            }
-        }
-
-        impl<'a, K, Item, ValArg, R> IntoMapArg<'a, K, ValArg, R> for $map<K, Item>
-        where
-            K: EncodeMixed,
-            for<'b> &'b Item: Into<ValArg>,
-            ValArg: EncodeMixed,
-        {
-            fn encode_map_slot(&self, type_json: &str, w: &mut Writer<'_>) {
-                w.alloc_temp_typed(type_json, |w| {
-                    w.count(self.len());
-                    for (k, v) in self {
-                        k.encode_mixed(w);
-                        let arg: ValArg = v.into();
-                        arg.encode_mixed(w);
-                    }
-                });
-            }
-        }
-    };
-}
-
-impl_map_arg_for!(HashMap);
-impl_map_arg_for!(BTreeMap);
-impl_map_arg_for!(IndexMap);
-
-impl<'a> From<&'a &'a str> for StringArg<'a> {
-    fn from(v: &'a &'a str) -> Self {
-        Self::Borrowed(*v)
-    }
-}
-impl<'a> From<&'a &'a [u8]> for BytesArg<'a> {
-    fn from(v: &'a &'a [u8]) -> Self {
-        Self::Borrowed(*v)
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct ScalarArg<T>(pub T);
-impl<T: Copy> From<T> for ScalarArg<T> {
-    fn from(v: T) -> Self {
-        Self(v)
-    }
-}
-impl<T: Copy> From<&T> for ScalarArg<T> {
-    fn from(v: &T) -> Self {
-        Self(*v)
-    }
-}
-impl<T: EncodeMixed> EncodeMixed for ScalarArg<T> {
-    fn encode_mixed(&self, w: &mut Writer<'_>) {
-        self.0.encode_mixed(w);
     }
 }
 

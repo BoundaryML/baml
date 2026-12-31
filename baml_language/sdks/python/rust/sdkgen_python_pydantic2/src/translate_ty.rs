@@ -59,6 +59,12 @@ pub(crate) struct TranslateCtx {
     pub(crate) names: Option<std::rc::Rc<PythonNames>>,
     /// Raw `TypeVar` spelling -> projected Python spelling in this scope.
     pub(crate) type_var_names: BTreeMap<String, String>,
+    /// Native Bridge3 backend: classes project directly to their single handle
+    /// class (`Person`), `string`/`uint8array`/`bigint` project to inline
+    /// `str`/`bytes`/`int`, and composite containers project to `_ListRef[T]`,
+    /// `_MapRef[K, V]`, `_TupleRef[T1, T2]`, `_FutureRef[T]` on both inputs
+    /// and outputs.
+    pub(crate) native: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,142 +124,6 @@ pub(crate) fn host_callback_return_ty(ret: &str) -> String {
 /// argument, a class field, a type alias.
 pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> String {
     translate_ty_from(ty, ctx, CallableSide::Host)
-}
-
-/// Bridge3 `Ref(T)` return / getter / callback-parameter type for native `.pyi` stubs.
-pub(crate) fn translate_ref_ty(ty: &Ty, ctx: &TranslateCtx) -> String {
-    match ty {
-        Ty::Int => "int".to_string(),
-        Ty::Float => "float".to_string(),
-        Ty::Bool => "bool".to_string(),
-        Ty::Null | Ty::Never => "None".to_string(),
-        Ty::String => "_StringRef".to_string(),
-        Ty::Uint8Array => "_BytesRef".to_string(),
-        Ty::Bigint => "_BigIntRef".to_string(),
-        Ty::List(inner) => format!("_ListRef[{}]", translate_ref_ty(inner, ctx)),
-        Ty::Map { key, value } => format!(
-            "_MapRef[{}, {}]",
-            translate_ty(key, ctx),
-            translate_ref_ty(value, ctx)
-        ),
-        Ty::Tuple(_) => "_TupleRef".to_string(),
-        Ty::Future(ok, _) => format!("_FutureRef[{}]", translate_ref_ty(ok, ctx)),
-        Ty::Class(name, args)
-            if args.is_empty() && ctx.names.as_deref().is_some_and(|n| n.has_class_ref(name)) =>
-        {
-            format!("{}Ref", translate_ty(ty, ctx))
-        }
-        Ty::TypeAlias(name) => {
-            if let Some(target) = ctx.names.as_deref().and_then(|n| n.type_alias_target(name)) {
-                translate_ref_ty(target, ctx)
-            } else {
-                translate_ty(ty, ctx)
-            }
-        }
-        Ty::Union(items) => {
-            let non_null: Vec<&Ty> = items.iter().filter(|t| !matches!(t, Ty::Null)).collect();
-            if non_null.len() == 1 && non_null.len() < items.len() {
-                format!("typing.Optional[{}]", translate_ref_ty(non_null[0], ctx))
-            } else {
-                format!(
-                    "typing.Union[{}]",
-                    items
-                        .iter()
-                        .map(|item| translate_ref_ty(item, ctx))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            }
-        }
-        _ => translate_ty_from(ty, ctx, CallableSide::Baml),
-    }
-}
-
-/// Bridge3 `Mixed(T)` input type for native `.pyi` stubs (accepts native value or `*Ref`).
-pub(crate) fn translate_mixed_ty(ty: &Ty, ctx: &TranslateCtx) -> String {
-    match ty {
-        Ty::String => "str | _StringRef".to_string(),
-        Ty::Uint8Array => "bytes | _BytesRef".to_string(),
-        Ty::Bigint => "int | _BigIntRef".to_string(),
-        Ty::List(inner) => format!(
-            "typing.Sequence[{}] | _ListRef[{}]",
-            translate_mixed_ty(inner, ctx),
-            translate_ref_ty(inner, ctx)
-        ),
-        Ty::Map { key, value } => format!(
-            "typing.Mapping[{}, {}] | _MapRef[{}, {}]",
-            translate_ty(key, ctx),
-            translate_mixed_ty(value, ctx),
-            translate_ty(key, ctx),
-            translate_ref_ty(value, ctx)
-        ),
-        Ty::Tuple(items) => {
-            let tuple_ty = if items.is_empty() {
-                "tuple[()]".to_string()
-            } else {
-                format!(
-                    "tuple[{}]",
-                    items
-                        .iter()
-                        .map(|item| translate_mixed_ty(item, ctx))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            };
-            format!("{tuple_ty} | _TupleRef")
-        }
-        Ty::Function { params, ret, .. } => {
-            if let Some(name) = ctx.callback_protocols.as_ref().and_then(|map| map.get(ty)) {
-                return name.clone();
-            }
-            let has_optional = params
-                .iter()
-                .any(|param| param.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional);
-            let ret_py = host_callback_return_ty(&translate_mixed_ty(ret, ctx));
-            if has_optional {
-                format!("typing.Callable[..., {ret_py}]")
-            } else {
-                format!(
-                    "typing.Callable[[{}], {ret_py}]",
-                    params
-                        .iter()
-                        .map(|param| translate_ref_ty(&param.ty, ctx))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            }
-        }
-        Ty::Future(ok, _) => format!("_FutureRef[{}]", translate_ref_ty(ok, ctx)),
-        Ty::Class(name, args)
-            if args.is_empty() && ctx.names.as_deref().is_some_and(|n| n.has_class_ref(name)) =>
-        {
-            let plain = translate_ty(ty, ctx);
-            format!("{plain} | {plain}Ref")
-        }
-        Ty::TypeAlias(name) => {
-            if let Some(target) = ctx.names.as_deref().and_then(|n| n.type_alias_target(name)) {
-                translate_mixed_ty(target, ctx)
-            } else {
-                translate_ty(ty, ctx)
-            }
-        }
-        Ty::Union(items) => {
-            let non_null: Vec<&Ty> = items.iter().filter(|t| !matches!(t, Ty::Null)).collect();
-            if non_null.len() == 1 && non_null.len() < items.len() {
-                format!("typing.Optional[{}]", translate_mixed_ty(non_null[0], ctx))
-            } else {
-                format!(
-                    "typing.Union[{}]",
-                    items
-                        .iter()
-                        .map(|item| translate_mixed_ty(item, ctx))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            }
-        }
-        _ => translate_ty_from(ty, ctx, CallableSide::Host),
-    }
 }
 
 /// The Python type of a parameter of a host callback: BAML supplies the value.
@@ -332,22 +202,53 @@ fn translate_ty_from(ty: &Ty, ctx: &TranslateCtx, side: CallableSide) -> String 
             .get(name.as_str())
             .cloned()
             .unwrap_or_else(|| name.as_str().to_string()),
-        Ty::List(inner) => format!("typing.List[{}]", translate_ty_from(inner, ctx, side)),
-        Ty::Map { key, value, .. } => {
-            format!(
-                "typing.Dict[{}, {}]",
-                translate_ty_from(key, ctx, side),
-                translate_ty_from(value, ctx, side)
-            )
+        Ty::List(inner) => {
+            if ctx.native {
+                format!("_ListRef[{}]", translate_ty_from(inner, ctx, side))
+            } else {
+                format!("typing.List[{}]", translate_ty_from(inner, ctx, side))
+            }
         }
-        Ty::Tuple(items) => format!(
-            "typing.Tuple[{}]",
-            items
-                .iter()
-                .map(|item| translate_ty_from(item, ctx, side))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        Ty::Map { key, value, .. } => {
+            if ctx.native {
+                format!(
+                    "_MapRef[{}, {}]",
+                    translate_ty_from(key, ctx, side),
+                    translate_ty_from(value, ctx, side)
+                )
+            } else {
+                format!(
+                    "typing.Dict[{}, {}]",
+                    translate_ty_from(key, ctx, side),
+                    translate_ty_from(value, ctx, side)
+                )
+            }
+        }
+        Ty::Tuple(items) => {
+            if ctx.native {
+                if items.is_empty() {
+                    "_TupleRef[()]".to_string()
+                } else {
+                    format!(
+                        "_TupleRef[{}]",
+                        items
+                            .iter()
+                            .map(|item| translate_ty_from(item, ctx, side))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            } else {
+                format!(
+                    "typing.Tuple[{}]",
+                    items
+                        .iter()
+                        .map(|item| translate_ty_from(item, ctx, side))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        }
         Ty::Union(items) => {
             // `T | null` (a single non-null member plus null) is optionality —
             // emit idiomatic `typing.Optional[T]`. Multi-member nullable unions
@@ -375,7 +276,7 @@ fn translate_ty_from(ty: &Ty, ctx: &TranslateCtx, side: CallableSide) -> String 
         | Ty::Type
         | Ty::Resource
         | Ty::PromptAst => "typing.Any".to_string(),
-        Ty::Future(ok, _) => format!("_FutureRef[{}]", translate_ref_ty(ok, ctx)),
+        Ty::Future(ok, _) => format!("_FutureRef[{}]", translate_ty_from(ok, ctx, side)),
         Ty::Function { params, ret, .. } => {
             // A callable that `typing.Callable` cannot describe is emitted as
             // a named `typing.Protocol`, and the type expression here is that
@@ -576,6 +477,7 @@ mod tests {
             include_stream_done: false,
             names: None,
             type_var_names: BTreeMap::new(),
+            native: false,
         }
     }
 
@@ -597,6 +499,7 @@ mod tests {
             }),
             names: None,
             type_var_names: BTreeMap::new(),
+            native: false,
         }
     }
 
@@ -621,6 +524,7 @@ mod tests {
             }),
             names: None,
             type_var_names: BTreeMap::new(),
+            native: false,
         }
     }
 
@@ -792,6 +696,46 @@ mod tests {
         assert_eq!(
             translate_return_ty(&list(Box::new(optional)), &ctx),
             "typing.List[_BamlReturned1]",
+        );
+    }
+
+    /// Native Bridge3 projections: identical types on input and output,
+    /// inline `str`/`bytes`/`int` for string/uint8array/bigint, bare class
+    /// names (`Person`), and `_ListRef`/`_MapRef`/`_TupleRef`/`_FutureRef`.
+    #[test]
+    fn native_ty_projects_single_handle_types_symmetrically() {
+        let mut nctx = ctx(&["lorem"]);
+        nctx.native = true;
+        let person = class_ty(name("user", &["lorem"], "Person"), vec![]);
+        assert_eq!(translate_ty(&person, &nctx), "Person");
+        assert_eq!(translate_return_ty(&person, &nctx), "Person");
+        assert_eq!(translate_ty(&Ty::String, &nctx), "str");
+        assert_eq!(translate_return_ty(&Ty::String, &nctx), "str");
+        assert_eq!(translate_ty(&Ty::Uint8Array, &nctx), "bytes");
+        assert_eq!(translate_return_ty(&Ty::Uint8Array, &nctx), "bytes");
+        assert_eq!(translate_ty(&Ty::Bigint, &nctx), "int");
+        assert_eq!(translate_return_ty(&Ty::Bigint, &nctx), "int");
+        assert_eq!(
+            translate_ty(&list(Box::new(person.clone())), &nctx),
+            "_ListRef[Person]"
+        );
+        assert_eq!(
+            translate_return_ty(
+                &Ty::Map {
+                    key: Box::new(Ty::String),
+                    value: Box::new(union(vec![person.clone(), Ty::Null])),
+                },
+                &nctx,
+            ),
+            "_MapRef[str, typing.Optional[Person]]"
+        );
+        assert_eq!(
+            translate_ty(&Ty::Tuple(vec![Ty::Int, Ty::String].into()), &nctx),
+            "_TupleRef[int, str]"
+        );
+        assert_eq!(
+            translate_return_ty(&Ty::Future(Box::new(person), Box::new(Ty::Never)), &nctx),
+            "_FutureRef[Person]"
         );
     }
 

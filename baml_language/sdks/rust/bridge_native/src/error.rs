@@ -80,12 +80,12 @@ pub enum Error<E = Infallible> {
         message: String,
     },
     /// A Bridge3 handle operation failed (stale handle, index out of bounds,
-    /// key not found, cycle during snapshot, type mismatch, etc.).
+    /// key not found, type mismatch, etc.).
     Handle(HandleError),
 }
 
 impl<E> Error<E> {
-    /// Returns `true` when this error is a cycle detected during `.to_rust()`.
+    /// Returns `true` when this error is a cycle error.
     pub fn is_cycle_error(&self) -> bool {
         matches!(self, Error::Handle(HandleError::Cycle { .. }))
     }
@@ -97,17 +97,17 @@ impl<E> Error<E> {
 }
 
 /// Errors returned by Bridge3 handle operations (`field_get`, `list_get`,
-/// `to_rust`, `map_get`, `bytes_write_at`, etc.).
+/// `map_get`, `tuple_get`, etc.).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HandleError {
     /// The handle is unknown, already released, or invalidated by runtime shutdown.
     StaleHandle { handle_id: u64, message: String },
-    /// A list, bytes, string, or tuple index/range was out of bounds.
+    /// A list or tuple index/range was out of bounds.
     IndexOutOfBounds { message: String },
     /// A map key was not found.
     KeyNotFound { message: String },
-    /// A cycle was detected while snapshotting a live object graph.
+    /// A cycle was detected during a handle graph operation.
     Cycle { message: String },
     /// The handle's runtime type did not match the expected type or field type.
     TypeMismatch { message: String },

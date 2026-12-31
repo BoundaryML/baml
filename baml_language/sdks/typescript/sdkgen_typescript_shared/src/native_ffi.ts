@@ -72,7 +72,6 @@ export interface NativeLib {
   lastError(): string;
   alloc?: (typeId: number, bytes: Uint8Array, len: number, outHandle: Buffer) => number;
   allocTyped?: (typeJson: Uint8Array, typeJsonLen: number, bytes: Uint8Array, len: number, outHandle: Buffer) => number;
-  instanceFields?: (handle: bigint, expectedTypeId: number, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
   repr?: (handle: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
   fieldGet?: (handle: bigint, expectedTypeId: number, fieldIdx: number, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
   fieldSet?: (handle: bigint, expectedTypeId: number, fieldIdx: number, bytes: Uint8Array, len: number) => number;
@@ -93,18 +92,8 @@ export interface NativeLib {
   mapKeys?: (handle: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
   mapEntries?: (handle: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
   mapClear?: (handle: bigint) => number;
-  bytesAlloc?: (data: Uint8Array, len: number, outHandle: Buffer) => number;
-  bytesLen?: (handle: bigint, outLen: Buffer) => number;
-  bytesReadAt?: (handle: bigint, offset: bigint, out: Buffer, cap: number, outRead: Buffer) => number;
-  bytesWriteAt?: (handle: bigint, offset: bigint, data: Uint8Array, len: number) => number;
-  stringAlloc?: (utf8: Uint8Array, len: number, outHandle: Buffer) => number;
-  stringLen?: (handle: bigint, outLen: Buffer) => number;
-  stringReadUtf8?: (handle: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
-  bigintFromWords?: (negative: number, leMag: Uint8Array, len: number, outHandle: Buffer) => number;
-  bigintToWords?: (handle: bigint, outNegative: Buffer, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
   tupleLen?: (handle: bigint, outLen: Buffer) => number;
   tupleGet?: (handle: bigint, index: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
-  tupleElements?: (handle: bigint, out: Buffer, cap: number, outLen: Buffer, outTakeId: Buffer) => number;
   handleRetain?: (handle: bigint) => number;
   handleKind?: (handle: bigint, outKind: Buffer) => number;
   handleTypeId?: (handle: bigint, outTypeId: Buffer) => number;
@@ -201,7 +190,6 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
   const lastErrorFn = opt("size_t baml_lib_last_error(void *out, size_t cap)");
   const alloc = opt("int32 baml_lib_alloc(uint32 typeId, void *bytes, size_t len, void *outHandle)");
   const allocTyped = opt("int32 baml_lib_alloc_typed(void *typeJson, size_t typeJsonLen, void *bytes, size_t len, void *outHandle)");
-  const instanceFields = opt("int32 baml_lib_instance_fields(uint64 handle, uint32 expectedTypeId, void *out, size_t cap, void *outLen, void *outTakeId)");
   const repr = opt("int32 baml_lib_repr(uint64 handle, void *out, size_t cap, void *outLen, void *outTakeId)");
   const fieldGet = opt("int32 baml_lib_field_get(uint64 handle, uint32 expectedTypeId, uint32 fieldIdx, void *out, size_t cap, void *outLen, void *outTakeId)");
   const fieldSet = opt("int32 baml_lib_field_set(uint64 handle, uint32 expectedTypeId, uint32 fieldIdx, void *bytes, size_t len)");
@@ -222,18 +210,8 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
   const mapKeys = opt("int32 baml_lib_map_keys(uint64 handle, void *out, size_t cap, void *outLen, void *outTakeId)");
   const mapEntries = opt("int32 baml_lib_map_entries(uint64 handle, void *out, size_t cap, void *outLen, void *outTakeId)");
   const mapClear = opt("int32 baml_lib_map_clear(uint64 handle)");
-  const bytesAlloc = opt("int32 baml_lib_bytes_alloc(void *data, size_t len, void *outHandle)");
-  const bytesLen = opt("int32 baml_lib_bytes_len(uint64 handle, void *outLen)");
-  const bytesReadAt = opt("int32 baml_lib_bytes_read_at(uint64 handle, uint64 offset, void *out, size_t cap, void *outRead)");
-  const bytesWriteAt = opt("int32 baml_lib_bytes_write_at(uint64 handle, uint64 offset, void *data, size_t len)");
-  const stringAlloc = opt("int32 baml_lib_string_alloc(void *utf8, size_t len, void *outHandle)");
-  const stringLen = opt("int32 baml_lib_string_len(uint64 handle, void *outLen)");
-  const stringReadUtf8 = opt("int32 baml_lib_string_read_utf8(uint64 handle, void *out, size_t cap, void *outLen, void *outTakeId)");
-  const bigintFromWords = opt("int32 baml_lib_bigint_from_words(uint8 negative, void *leMag, size_t len, void *outHandle)");
-  const bigintToWords = opt("int32 baml_lib_bigint_to_words(uint64 handle, void *outNegative, void *out, size_t cap, void *outLen, void *outTakeId)");
   const tupleLen = opt("int32 baml_lib_tuple_len(uint64 handle, void *outLen)");
   const tupleGet = opt("int32 baml_lib_tuple_get(uint64 handle, uint64 index, void *out, size_t cap, void *outLen, void *outTakeId)");
-  const tupleElements = opt("int32 baml_lib_tuple_elements(uint64 handle, void *out, size_t cap, void *outLen, void *outTakeId)");
   const handleRetain = opt("int32 baml_lib_handle_retain(uint64 handle)");
   const handleKind = opt("int32 baml_lib_handle_kind(uint64 handle, void *outKind)");
   const handleTypeId = opt("int32 baml_lib_handle_type_id(uint64 handle, void *outTypeId)");
@@ -325,7 +303,6 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
     },
     alloc,
     allocTyped,
-    instanceFields,
     repr,
     fieldGet,
     fieldSet,
@@ -346,18 +323,8 @@ export function loadLibrary(libPath: string, packageDir: string): NativeLib {
     mapKeys,
     mapEntries,
     mapClear,
-    bytesAlloc,
-    bytesLen,
-    bytesReadAt,
-    bytesWriteAt,
-    stringAlloc,
-    stringLen,
-    stringReadUtf8,
-    bigintFromWords,
-    bigintToWords,
     tupleLen,
     tupleGet,
-    tupleElements,
     handleRetain,
     handleKind,
     handleTypeId,

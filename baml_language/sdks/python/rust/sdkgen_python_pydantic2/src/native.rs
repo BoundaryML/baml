@@ -9,8 +9,8 @@
 //!
 //! - `_baml_native.py`: the runtime, the same file for every program
 //!   (`native_runtime.py`). It loads the library, runs calls via flat Format v7
-//!   slots, walks handles for `.to_py()`, pumps events into asyncio, and
-//!   maps call statuses to exceptions.
+//!   slots, manages single-type `BamlRef` live handles, pumps events into
+//!   asyncio, and maps call statuses to exceptions.
 //! - `_baml_codecs.py`: lightweight program metadata (`FUNCS`, `FUNC_ARITY`,
 //!   `WHY`, `GENERIC`, `NAMES`, `FN_PARAM_NAMES`, `REF_CLASSES`, `_bind_classes`,
 //!   `SHAPES`) — no composite value-over-the-wire codecs.
@@ -175,8 +175,8 @@ pub(crate) const PYTHON_BANNER: &str = "\
 # ----------------------------------------------------------------------------
 #
 #  Welcome to Baml! This SDK calls the program compiled to a shared library
-#  (`baml build --shared`). It needs pydantic, and nothing else
-#  (cffi, when installed, makes calls faster).
+#  (`baml build --shared`). Zero third-party dependencies (standard library
+#  only; cffi, when installed, makes calls faster).
 #
 # ----------------------------------------------------------------------------
 
@@ -194,7 +194,6 @@ const EXTRA_ERRORS: &[&str] = &[
     "ReleasedHandleError",
     "TypeMismatchError",
     "FieldNotFoundError",
-    "BamlCycleError",
     "NativeUnavailableError",
     // Not an error class: why a cancelled async call ended, on every
     // supported Python (3.10 hides it in `__context__`).
@@ -206,9 +205,6 @@ const BRIDGE3_ROOT_EXPORTS: &[&str] = &[
     "BamlRef",
     "ListRef",
     "MapRef",
-    "BytesRef",
-    "StringRef",
-    "BigIntRef",
     "TupleRef",
     "FutureRef",
     "FnRef",
@@ -216,7 +212,6 @@ const BRIDGE3_ROOT_EXPORTS: &[&str] = &[
     "ReleasedHandleError",
     "TypeMismatchError",
     "FieldNotFoundError",
-    "BamlCycleError",
 ];
 
 /// The native back end's additions to the package's public names: the
@@ -487,7 +482,7 @@ pub(crate) fn render_codecs(
     }
     out.push_str("}\n\n");
 
-    // Every class and enum of the SDK, for `.to_py()`, exceptions, and inputs.
+    // Every class and enum of the SDK, for handle binding, exceptions, and types.
     out.push_str(
         "# `describe` name -> (module, attribute, BAML name) of every class and enum.\nNAMES = {\n",
     );
@@ -541,8 +536,8 @@ pub(crate) fn render_codecs(
 
     out.push_str("REF_CLASSES = {}\n\n");
 
-    // _bind_classes: checks class/enum shapes and registers value classes,
-    // *Ref classes, and enum member tuples on `_State`.
+    // _bind_classes: checks class/enum shapes and registers single-type
+    // `BamlRef` classes and enum member tuples on `_State`.
     out.push_str("def _bind_classes(st, by_name):\n");
     out.push_str("    m = importlib.import_module\n");
     for c in &plan.classes {
@@ -557,12 +552,11 @@ pub(crate) fn render_codecs(
         let mod_expr = module_path_expression(leaf);
         writeln!(
             out,
-            "    _cls = getattr(m({mod_expr}), {})\n    t = st.check_class(by_name, {}, ({}))\n    if t is not None:\n        st.class_qn[_cls] = {}\n        _ref_cls = getattr(m({mod_expr}), {}, None)\n        if _ref_cls is not None:\n            REF_CLASSES[{}] = _ref_cls",
+            "    _cls = getattr(m({mod_expr}), {})\n    t = st.check_class(by_name, {}, ({}))\n    if t is not None:\n        st.class_qn[_cls] = {}\n        REF_CLASSES[{}] = _cls",
             py_string(&pc.py_name),
             py_string(&qn),
             py_tuple_items(fields.iter().cloned()),
             py_string(&qn),
-            py_string(&format!("{}Ref", pc.py_name)),
             py_string(&qn),
         )
         .unwrap();
@@ -785,7 +779,7 @@ mod tests {
         );
         assert!(codecs.contains("REF_CLASSES = {}"), "{codecs}");
         assert!(
-            codecs.contains("REF_CLASSES[\"Person\"] = _ref_cls"),
+            codecs.contains("REF_CLASSES[\"Person\"] = _cls"),
             "{codecs}"
         );
         assert!(codecs.contains("SHAPES = "), "{codecs}");
@@ -1013,5 +1007,101 @@ mod tests {
             exp_stub.contains("\ndef invoke(") && !exp_stub.contains("async def invoke("),
             "{exp_stub}"
         );
+    }
+
+    #[test]
+    fn native_sdk_emits_single_baml_ref_class_with_zero_pydantic_or_ref_companions() {
+        let mut pool = pool();
+        pool.insert(
+            name(&[], "containers"),
+            func(
+                "containers",
+                vec![
+                    arg("tags", Ty::List(Box::new(Ty::String)), None),
+                    arg(
+                        "roster",
+                        Ty::Map {
+                            key: Box::new(Ty::String),
+                            value: Box::new(Ty::Union(vec![person_ty(), Ty::Null].into())),
+                        },
+                        None,
+                    ),
+                    arg("pair", Ty::Tuple(vec![Ty::Int, Ty::String].into()), None),
+                    arg("raw", Ty::Uint8Array, None),
+                    arg("big", Ty::Bigint, None),
+                ],
+                Ty::Future(Box::new(person_ty()), Box::new(Ty::Never)),
+                50,
+            ),
+        );
+        let sdk = generate(&pool);
+
+        // Zero pydantic dependency anywhere in the generated native SDK!
+        for (path, content) in &sdk.files {
+            if path.as_path() == std::path::Path::new("_baml_native.py") {
+                continue;
+            }
+            assert!(
+                !content.contains("import pydantic") && !content.contains("BaseModel"),
+                "{} still references pydantic/BaseModel:\n{content}",
+                path.display()
+            );
+            if path.extension().and_then(|e| e.to_str()) == Some("py") {
+                assert!(
+                    !content.contains("import typing_extensions"),
+                    "{} still imports typing_extensions at runtime:\n{content}",
+                    path.display()
+                );
+            }
+        }
+
+        let root = file(&sdk, "__init__.py");
+        assert!(root.contains("class Person(_baml_rt.BamlRef):"), "{root}");
+        assert!(root.contains("    _baml_qn = \"Person\""), "{root}");
+        assert!(
+            root.contains("    def __new__(cls, name, age, nick=None):"),
+            "{root}"
+        );
+        assert!(root.contains("    @property\n    def name(self):"), "{root}");
+        assert!(!root.contains("PersonRef"), "{root}");
+        assert!(!root.contains("StringRef"), "{root}");
+        assert!(!root.contains("BytesRef"), "{root}");
+        assert!(!root.contains("BigIntRef"), "{root}");
+        assert!(!root.contains("from_py"), "{root}");
+        assert!(!root.contains("to_py"), "{root}");
+
+        let stub = file(&sdk, "__init__.pyi");
+        assert!(stub.contains("class Person(_BamlRef):"), "{stub}");
+        assert!(
+            stub.contains("    def __init__(self, name: str, age: int, nick: typing.Optional[str] = None) -> None: ..."),
+            "{stub}"
+        );
+        assert!(
+            stub.contains("    def downgrade(self) -> _WeakRef[Person]: ..."),
+            "{stub}"
+        );
+        assert!(stub.contains("    def release(self) -> None: ..."), "{stub}");
+        assert!(
+            stub.contains("    @property\n    def name(self) -> str: ..."),
+            "{stub}"
+        );
+        assert!(
+            stub.contains("    @name.setter\n    def name(self, value: str) -> None: ..."),
+            "{stub}"
+        );
+        assert!(
+            stub.contains("async def birthday(p: Person, *, _baml: _BamlOptions | None = None) -> Person: ..."),
+            "{stub}"
+        );
+        assert!(
+            stub.contains("async def containers(tags: _ListRef[str], roster: _MapRef[str, typing.Optional[Person]], pair: _TupleRef[int, str], raw: bytes, big: int, *, _baml: _BamlOptions | None = None) -> _FutureRef[Person]: ..."),
+            "{stub}"
+        );
+        assert!(!stub.contains("PersonRef"), "{stub}");
+        assert!(!stub.contains("StringRef"), "{stub}");
+        assert!(!stub.contains("BytesRef"), "{stub}");
+        assert!(!stub.contains("BigIntRef"), "{stub}");
+        assert!(!stub.contains("from_py"), "{stub}");
+        assert!(!stub.contains("to_py"), "{stub}");
     }
 }

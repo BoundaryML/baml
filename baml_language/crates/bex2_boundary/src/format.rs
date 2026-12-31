@@ -2,10 +2,11 @@
 //! encoder, decoder, and scanner.
 //!
 //! Every value crossing the boundary in either direction is a single flat
-//! `Slot` tagged by [`slot_tag`]: scalars/leaves inline, and every composite
-//! heap object (`Instance`, `List`, `Map`, `Tuple`, `Opaque`, `Function`,
-//! `Future`) — plus `String`, `Bytes`, and `BigInt` on output — as a live heap
-//! handle. There are no nested/recursive value trees on the wire.
+//! `Slot` tagged by [`slot_tag`]: scalars and leaf values (`null`, `bool`,
+//! `int`, `float`, `string`, `bytes`, `bigint`, `enum`) cross inline in both
+//! directions, and composite/stateful heap objects (`Instance`, `List`, `Map`,
+//! `Tuple`, `Opaque`, `Function`, `Future`) cross as live heap handles. There
+//! are no nested/recursive value trees on the wire.
 //!
 //! All integers are little-endian.
 
@@ -19,16 +20,11 @@ pub mod slot_tag {
     pub const INT: u8 = 2;
     /// IEEE-754 float: `f64` LE.
     pub const FLOAT: u8 = 3;
-    /// Flat UTF-8 string leaf: `u32` len + bytes.
-    /// Host -> Lib: accepted for string/literal/unknown inputs and map keys.
-    /// Lib -> Host: used for map keys and plain panic messages (normal string
-    /// values return [`REF_HANDLE`] with [`super::handle_kind::STRING`]).
+    /// Flat UTF-8 string leaf (both directions): `u32` len + bytes.
     pub const STRING: u8 = 4;
-    /// Flat raw bytes leaf: `u32` len + bytes.
-    /// Host -> Lib only (Lib -> Host returns [`REF_HANDLE`] with [`super::handle_kind::BYTES`]).
+    /// Flat raw bytes leaf (both directions): `u32` len + bytes.
     pub const BYTES: u8 = 5;
-    /// Flat arbitrary-precision integer leaf: `u8` negative + `u32` len + LE magnitude bytes.
-    /// Host -> Lib only (Lib -> Host returns [`REF_HANDLE`] with [`super::handle_kind::BIGINT`]).
+    /// Flat arbitrary-precision integer leaf (both directions): `u8` negative + `u32` len + LE magnitude bytes.
     pub const BIGINT: u8 = 6;
     /// Listed enum variant: `u32` type_id + `u32` variant_idx.
     pub const ENUM: u8 = 7;
@@ -37,7 +33,7 @@ pub mod slot_tag {
     /// Host -> Lib live heap handle: `u64` handle_id.
     pub const HANDLE: u8 = 9;
     /// Lib -> Host live heap handle: `u64` handle_id + `u8` handle_kind + `u32` type_id
-    /// (`u32::MAX` for unnamed handles: list/map/bytes/string/bigint/tuple/fn/future).
+    /// (`u32::MAX` for unnamed handles: list/map/tuple/fn/future).
     pub const REF_HANDLE: u8 = 10;
     /// Host -> Lib host function id: `u64` host_fn_id.
     pub const HOST_FUNCTION: u8 = 11;
@@ -62,11 +58,7 @@ pub mod handle_kind {
     pub const INSTANCE: u8 = 3;
     pub const LIST: u8 = 4;
     pub const MAP: u8 = 5;
-    pub const BYTES: u8 = 6;
-    /// `StringObject`, `SmallStringObject`, or `StringSliceObject`.
-    pub const STRING: u8 = 7;
-    pub const BIGINT: u8 = 8;
-    pub const TUPLE: u8 = 9;
+    pub const TUPLE: u8 = 6;
 }
 
 /// Bounds-checked reader over untrusted flat wire bytes. Every read checks the

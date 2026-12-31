@@ -1,16 +1,15 @@
 //! Bridge3 Format v7 (flat handles-only wire protocol) C ABI end-to-end & soundness tests.
 //!
 //! Exercises:
-//! - S1–S10 core primitives over `baml_lib_*` Format v7 (zero composite values on the wire)
-//! - Flat container ops: `baml_lib_alloc`, `baml_lib_alloc_typed`, `baml_lib_instance_fields`,
-//!   `baml_lib_tuple_elements`, `baml_lib_string_alloc`, `baml_lib_bytes_alloc`
+//! - S1–S10 core primitives over `baml_lib_*` Format v7 (zero composite values on the wire;
+//!   `string`, `bytes`, and `bigint` cross inline in both directions)
+//! - Flat container ops: `baml_lib_alloc`, `baml_lib_alloc_typed`, `field_*`, `list_*`, `map_*`, `tuple_*`
 //! - H2: Weak handle downgrade/upgrade under STW GC + 1:1 identity dedup
 //! - H3: `BAML_LIB_TOO_SMALL` staging via `baml_lib_take` with zero handle leaks
 //!       and strictly-once execution on mutators (`list_pop`, `list_remove`, `map_delete`)
-//! - H4: CoW-safe `bytes_write_at` on aliased bytes + `map_entries`
 //! - H8: Runtime invariance rejection (`Box<string>` -> `Box<int>`, `List<string>` -> `int[]`,
 //!       `List<Team>` -> `(Team | Person)[]`)
-//! - H9: `field_get` / `field_set` / `instance_fields` `expected_type_id` validation
+//! - H9: `field_get` / `field_set` `expected_type_id` validation
 #![cfg(all(unix, not(target_env = "musl")))]
 #![allow(
     clippy::unwrap_used,
@@ -35,7 +34,6 @@ const EMPTY: i32 = 2;
 const UNKNOWN_HANDLE: i32 = 5;
 const HOST_CALL: i32 = 6;
 const ERR_TYPE_MISMATCH: i32 = -5;
-const ERR_INDEX_OUT_OF_BOUNDS: i32 = -6;
 const ERR_INVALID_OPERATION: i32 = -9;
 
 const TARGET_EXPORT: u32 = 0;
@@ -44,6 +42,7 @@ const TARGET_CALLABLE: u32 = 1;
 const SLOT_NULL: u8 = 0;
 const SLOT_INT: u8 = 2;
 const SLOT_STRING: u8 = 4;
+const SLOT_BIGINT: u8 = 6;
 const SLOT_HANDLE: u8 = 9;
 const SLOT_REF_HANDLE: u8 = 10;
 const SLOT_HOST_FUNCTION: u8 = 11;
@@ -53,8 +52,7 @@ const KIND_FUTURE: u8 = 1;
 const KIND_INSTANCE: u8 = 3;
 const KIND_LIST: u8 = 4;
 const KIND_MAP: u8 = 5;
-const KIND_STRING: u8 = 7;
-const KIND_TUPLE: u8 = 9;
+const KIND_TUPLE: u8 = 6;
 
 fn init_session() -> Session {
     common::use_fixture("bridge3.baml");
@@ -100,6 +98,20 @@ fn put_slot_str(buf: &mut Vec<u8>, s: &str) {
     buf.push(SLOT_STRING);
     put_u32(buf, s.len() as u32);
     buf.extend_from_slice(s.as_bytes());
+}
+
+fn put_slot_bigint(buf: &mut Vec<u8>, neg: bool, le_mag: &[u8]) {
+    buf.push(SLOT_BIGINT);
+    buf.push(u8::from(neg));
+    put_u32(buf, le_mag.len() as u32);
+    buf.extend_from_slice(le_mag);
+}
+
+fn read_slot_str(b: &[u8]) -> &str {
+    assert_eq!(b[0], SLOT_STRING, "expected SLOT_STRING tag, got {:?}", b);
+    let len = read_u32(&b[1..5]) as usize;
+    assert_eq!(b.len(), 5 + len);
+    std::str::from_utf8(&b[5..]).unwrap()
 }
 
 fn put_slot_handle(buf: &mut Vec<u8>, h: u64) {
@@ -232,10 +244,6 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
         '_,
         unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u64) -> i32,
     > = unsafe { common::lib().get(b"baml_lib_alloc_typed").unwrap() };
-    let instance_fields: Symbol<
-        '_,
-        unsafe extern "C" fn(u64, u32, *mut u8, usize, *mut usize, *mut u64) -> i32,
-    > = unsafe { common::lib().get(b"baml_lib_instance_fields").unwrap() };
     let field_get: Symbol<
         '_,
         unsafe extern "C" fn(u64, u32, u32, *mut u8, usize, *mut usize, *mut u64) -> i32,
@@ -244,14 +252,6 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
         unsafe { common::lib().get(b"baml_lib_field_set").unwrap() };
     let repr: Symbol<'_, unsafe extern "C" fn(u64, *mut u8, usize, *mut usize, *mut u64) -> i32> =
         unsafe { common::lib().get(b"baml_lib_repr").unwrap() };
-    let str_alloc: Symbol<'_, unsafe extern "C" fn(*const u8, usize, *mut u64) -> i32> =
-        unsafe { common::lib().get(b"baml_lib_string_alloc").unwrap() };
-    let str_read: Symbol<
-        '_,
-        unsafe extern "C" fn(u64, *mut u8, usize, *mut usize, *mut u64) -> i32,
-    > = unsafe { common::lib().get(b"baml_lib_string_read_utf8").unwrap() };
-    let bytes_alloc: Symbol<'_, unsafe extern "C" fn(*const u8, usize, *mut u64) -> i32> =
-        unsafe { common::lib().get(b"baml_lib_bytes_alloc").unwrap() };
     let handle_kind: Symbol<'_, unsafe extern "C" fn(u64, *mut u8) -> i32> =
         unsafe { common::lib().get(b"baml_lib_handle_kind").unwrap() };
     let handle_type_id: Symbol<'_, unsafe extern "C" fn(u64, *mut u32) -> i32> =
@@ -316,7 +316,7 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
     assert_eq!(unsafe { handle_type_id(team_h, &raw mut tid) }, OK);
     assert_eq!(tid, team_tid);
 
-    // H9: field_get & instance_fields with wrong expected_type_id -> ERR_TYPE_MISMATCH
+    // H9: field_get with wrong expected_type_id -> ERR_TYPE_MISMATCH
     let mut out = [0u8; 256];
     let mut out_len = 0usize;
     let mut take_id = 0u64;
@@ -335,53 +335,11 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
         ERR_TYPE_MISMATCH
     );
     assert_eq!(last_error(&s)["kind"], "type_mismatch");
-    assert_eq!(
-        unsafe {
-            instance_fields(
-                team_h,
-                person_tid,
-                out.as_mut_ptr(),
-                out.len(),
-                &raw mut out_len,
-                &raw mut take_id,
-            )
-        },
-        ERR_TYPE_MISMATCH
-    );
 
-    // Bulk read all fields of team via baml_lib_instance_fields
-    assert_eq!(
-        unsafe {
-            instance_fields(
-                team_h,
-                team_tid,
-                out.as_mut_ptr(),
-                out.len(),
-                &raw mut out_len,
-                &raw mut take_id,
-            )
-        },
-        OK
-    );
-    assert_eq!(read_u32(&out[..4]), 3);
-    let (f0_h, f0_k, _) = read_ref_handle(&out[4..18]);
-    assert_eq!(f0_k, KIND_STRING);
-    let (f1_h, f1_k, _) = read_ref_handle(&out[18..32]);
-    assert_eq!(f1_k, KIND_LIST);
-    assert_eq!(out[32], SLOT_NULL);
-    assert_eq!(out_len, 33);
-    assert_eq!(release(&s, f0_h), OK);
-    assert_eq!(release(&s, f1_h), OK);
-
-    // Allocate Person mixing leaf string/int with live `team_h` handle
-    let mut ada_name_h = 0u64;
-    assert_eq!(
-        unsafe { str_alloc(b"Ada".as_ptr(), 3, &raw mut ada_name_h) },
-        OK
-    );
+    // Allocate Person mixing inline string/int with live `team_h` handle
     let mut person_payload = Vec::new();
     put_u32(&mut person_payload, 3);
-    put_slot_handle(&mut person_payload, ada_name_h);
+    put_slot_str(&mut person_payload, "Ada");
     put_slot_int(&mut person_payload, 36);
     put_slot_handle(&mut person_payload, team_h);
 
@@ -397,7 +355,6 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
         },
         OK
     );
-    assert_eq!(release(&s, ada_name_h), OK);
 
     // Call rename_team(ada_h, "Bridge3") with flat slots
     let mut args = Vec::new();
@@ -417,7 +374,7 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
     );
     assert_eq!(same, 1);
 
-    // Read team.name as StringRef
+    // Read team.name as inline SLOT_STRING
     assert_eq!(
         unsafe {
             field_get(
@@ -432,22 +389,7 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
         },
         OK
     );
-    let (name_h, name_kind, _) = read_ref_handle(&out[..out_len]);
-    assert_eq!(name_kind, KIND_STRING);
-    let mut str_buf = [0u8; 64];
-    assert_eq!(
-        unsafe {
-            str_read(
-                name_h,
-                str_buf.as_mut_ptr(),
-                str_buf.len(),
-                &raw mut out_len,
-                &raw mut take_id,
-            )
-        },
-        OK
-    );
-    assert_eq!(&str_buf[..out_len], b"Bridge3");
+    assert_eq!(read_slot_str(&out[..out_len]), "Bridge3");
 
     // Mutate ada.age via field_set (flat SLOT_INT), verify live
     let mut age_slot = Vec::new();
@@ -473,7 +415,6 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
     assert_eq!(out[0], SLOT_INT);
     assert_eq!(read_u64(&out[1..9]) as i64, 42);
 
-    assert_eq!(release(&s, name_h), OK);
     assert_eq!(release(&s, returned_team_h), OK);
     assert_eq!(release(&s, ada_h), OK);
     assert_eq!(release(&s, team_h), OK);
@@ -856,87 +797,25 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
     assert_eq!(release(&s, team_list_h), OK);
 
     // ------------------------------------------------------------------------
-    // 6. H4 & S9: Bytes alloc/write/read + BigInt + Tuple + tuple_elements
+    // 6. Inline BigInt round-trip + Tuple handle (`tuple_get`)
     // ------------------------------------------------------------------------
-    let bytes_write_at: Symbol<'_, unsafe extern "C" fn(u64, u64, *const u8, usize) -> i32> =
-        unsafe { common::lib().get(b"baml_lib_bytes_write_at").unwrap() };
-    let bytes_read_at: Symbol<
-        '_,
-        unsafe extern "C" fn(u64, u64, *mut u8, usize, *mut usize) -> i32,
-    > = unsafe { common::lib().get(b"baml_lib_bytes_read_at").unwrap() };
     let tuple_get: Symbol<
         '_,
         unsafe extern "C" fn(u64, u64, *mut u8, usize, *mut usize, *mut u64) -> i32,
     > = unsafe { common::lib().get(b"baml_lib_tuple_get").unwrap() };
-    let tuple_elements: Symbol<
-        '_,
-        unsafe extern "C" fn(u64, *mut u8, usize, *mut usize, *mut u64) -> i32,
-    > = unsafe { common::lib().get(b"baml_lib_tuple_elements").unwrap() };
 
-    let mut bytes_h = 0u64;
-    let init_bytes = [1u8, 2, 3, 4];
-    assert_eq!(
-        unsafe { bytes_alloc(init_bytes.as_ptr(), init_bytes.len(), &raw mut bytes_h) },
-        OK
-    );
-    assert_eq!(
-        unsafe { bytes_write_at(bytes_h, 0, [99u8].as_ptr(), 1) },
-        OK
-    );
-    let mut rbuf = [0u8; 4];
-    let mut rlen = 0usize;
-    assert_eq!(
-        unsafe { bytes_read_at(bytes_h, 0, rbuf.as_mut_ptr(), rbuf.len(), &raw mut rlen) },
-        OK
-    );
-    assert_eq!(rbuf, [99, 2, 3, 4]);
-    assert_eq!(
-        unsafe { bytes_write_at(bytes_h, 10, [1u8].as_ptr(), 1) },
-        ERR_INDEX_OUT_OF_BOUNDS
-    );
-    assert_eq!(release(&s, bytes_h), OK);
-
-    // BigInt from_words -> echo_bigint -> to_words
-    let bi_from: Symbol<'_, unsafe extern "C" fn(u8, *const u8, usize, *mut u64) -> i32> =
-        unsafe { common::lib().get(b"baml_lib_bigint_from_words").unwrap() };
-    let bi_to: Symbol<
-        '_,
-        unsafe extern "C" fn(u64, *mut u8, *mut u8, usize, *mut usize, *mut u64) -> i32,
-    > = unsafe { common::lib().get(b"baml_lib_bigint_to_words").unwrap() };
-    let mut bi_h = 0u64;
     let mag = 123_456_789_012_345_678u64.to_le_bytes();
-    assert_eq!(
-        unsafe { bi_from(1, mag.as_ptr(), mag.len(), &raw mut bi_h) },
-        OK
-    );
     let mut bi_args = Vec::new();
     put_u32(&mut bi_args, 1);
-    put_slot_handle(&mut bi_args, bi_h);
+    put_slot_bigint(&mut bi_args, true, &mag);
     let (res, bi_ret) = call_sync_flat(&s, fn_id(&s.describe, "echo_bigint"), &bi_args);
     assert_eq!(res.status, common::RETURNED);
-    let (bi_ret_h, _, _) = read_ref_handle(&bi_ret);
-    assert_eq!(bi_ret_h, bi_h);
-    let mut neg = 0u8;
-    let mut mag_out = [0u8; 32];
-    assert_eq!(
-        unsafe {
-            bi_to(
-                bi_ret_h,
-                &raw mut neg,
-                mag_out.as_mut_ptr(),
-                mag_out.len(),
-                &raw mut out_len,
-                &raw mut take_id,
-            )
-        },
-        OK
-    );
-    assert_eq!(neg, 1);
-    assert_eq!(&mag_out[..out_len], &mag);
-    assert_eq!(release(&s, bi_ret_h), OK);
-    assert_eq!(release(&s, bi_h), OK);
+    assert_eq!(bi_ret[0], SLOT_BIGINT);
+    assert_eq!(bi_ret[1], 1);
+    assert_eq!(read_u32(&bi_ret[2..6]) as usize, mag.len());
+    assert_eq!(&bi_ret[6..], &mag);
 
-    // Tuple handle + tuple_elements bulk read
+    // Tuple handle + tuple_get (string element returned inline as SLOT_STRING)
     let mut tup_args = Vec::new();
     put_u32(&mut tup_args, 2);
     put_slot_str(&mut tup_args, "hi");
@@ -958,14 +837,12 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
         },
         OK
     );
-    let (s_h, s_kind, _) = read_ref_handle(&out[..out_len]);
-    assert_eq!(s_kind, KIND_STRING);
-    assert_eq!(release(&s, s_h), OK);
-
+    assert_eq!(read_slot_str(&out[..out_len]), "hi");
     assert_eq!(
         unsafe {
-            tuple_elements(
+            tuple_get(
                 tup_h,
+                1,
                 out.as_mut_ptr(),
                 out.len(),
                 &raw mut out_len,
@@ -974,12 +851,8 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
         },
         OK
     );
-    assert_eq!(read_u32(&out[..4]), 2);
-    let (te0_h, te0_k, _) = read_ref_handle(&out[4..18]);
-    assert_eq!(te0_k, KIND_STRING);
-    assert_eq!(out[18], SLOT_INT);
-    assert_eq!(read_u64(&out[19..27]) as i64, 77);
-    assert_eq!(release(&s, te0_h), OK);
+    assert_eq!(out[0], SLOT_INT);
+    assert_eq!(read_u64(&out[1..9]) as i64, 77);
     assert_eq!(release(&s, tup_h), OK);
 
     // ------------------------------------------------------------------------
@@ -1158,22 +1031,7 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
     }
     assert_eq!(rc, OK);
     assert_eq!(callbacks, 2);
-    let (final_str_h, final_kind, _) = read_ref_handle(&buf[..res.len as usize]);
-    assert_eq!(final_kind, KIND_STRING);
-    assert_eq!(
-        unsafe {
-            str_read(
-                final_str_h,
-                str_buf.as_mut_ptr(),
-                str_buf.len(),
-                &raw mut out_len,
-                &raw mut take_id,
-            )
-        },
-        OK
-    );
-    assert_eq!(&str_buf[..out_len], b"annotated-by-host");
-    assert_eq!(release(&s, final_str_h), OK);
+    assert_eq!(read_slot_str(&buf[..res.len as usize]), "annotated-by-host");
     assert_eq!(release(&s, prog_h), OK);
 
     // ------------------------------------------------------------------------

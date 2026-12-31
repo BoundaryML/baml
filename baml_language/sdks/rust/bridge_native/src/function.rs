@@ -275,21 +275,15 @@ impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws> {
         }
     }
 
-    fn from_handle(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            target: Target::Value {
-                handle: r.handle()?,
-                linked: r.linked_arc(),
-            },
-            marker: PhantomData,
-        })
-    }
-
-    /// A function value in a result: its handle (typed form, library →
-    /// host).
+    /// A function value in a result: its flat `REF_HANDLE` slot (library → host).
     #[doc(hidden)]
     pub fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Self::from_handle(r)
+        let (handle, _) =
+            super::handles::read_ref_handle_dynamic(r, super::handles::handle_kind::FUNCTION)?;
+        Ok(Self::from_library_parts(
+            handle.into_handle(),
+            r.linked_arc(),
+        ))
     }
 
     /// Sends it, wherever its function type is declared: a function value

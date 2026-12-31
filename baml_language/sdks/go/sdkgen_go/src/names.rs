@@ -194,11 +194,6 @@ impl GoName {
         &self.canonical.name
     }
 
-    /// The Go package declaring this name.
-    pub(crate) fn package(&self) -> &GoPackageName {
-        &self.canonical.package
-    }
-
     pub(crate) fn identifier<'a>(&'a self, current_package: &'a GoPackageName) -> GoIdentifier<'a> {
         GoIdentifier {
             identifier: &self.canonical,
@@ -349,16 +344,13 @@ pub(crate) struct GoNames {
 
 pub(crate) struct GoCallbackOptionNames {
     type_name: GoName,
+    #[allow(dead_code)]
     fields: BTreeMap<baml_base::Name, GoName>,
 }
 
 impl GoCallbackOptionNames {
     pub(crate) fn type_name(&self) -> &GoName {
         &self.type_name
-    }
-
-    pub(crate) fn field(&self, name: &baml_base::Name) -> &GoName {
-        &self.fields[name]
     }
 }
 
@@ -386,6 +378,7 @@ pub(crate) struct GoUnionArmNames {
     wrapper: GoName,
     constructor: GoName,
     kind_constant: GoName,
+    #[allow(dead_code)]
     as_method: GoName,
 }
 
@@ -394,20 +387,8 @@ impl GoUnionNames {
         &self.type_name
     }
 
-    pub(crate) fn variant_name(&self) -> &GoName {
-        &self.variant_name
-    }
-
-    pub(crate) fn kind_name(&self) -> &GoName {
-        &self.kind_name
-    }
-
     pub(crate) fn arm(&self, ty: &GoTy) -> &GoUnionArmNames {
         &self.arms[ty]
-    }
-
-    pub(crate) fn deprecated(&self) -> Option<&GoDeprecatedUnionNames> {
-        self.deprecated.as_ref()
     }
 }
 
@@ -418,14 +399,6 @@ impl GoUnionArmNames {
 
     pub(crate) fn constructor(&self) -> &GoName {
         &self.constructor
-    }
-
-    pub(crate) fn kind_constant(&self) -> &GoName {
-        &self.kind_constant
-    }
-
-    pub(crate) fn as_method(&self) -> &GoName {
-        &self.as_method
     }
 }
 
@@ -767,20 +740,6 @@ impl GoNames {
         self.unions
             .get(&(package.clone(), key.clone()))
             .expect("typed union name was not registered during allocation")
-    }
-
-    pub(crate) fn try_union(
-        &self,
-        package: &baml_base::Name,
-        key: &GoUnionKey,
-    ) -> Option<&GoUnionNames> {
-        self.unions.get(&(package.clone(), key.clone()))
-    }
-
-    pub(crate) fn tuple(&self, package: &baml_base::Name, key: &GoTupleKey) -> &GoName {
-        self.tuples
-            .get(&(package.clone(), key.clone()))
-            .expect("tuple name was not registered during allocation")
     }
 
     pub(crate) fn callback_options(

@@ -37,10 +37,8 @@ pub use error::{
 };
 pub use function::{BamlFunction, CallOptions, CancelHandle, FunctionArgs, Handle};
 pub use handles::{
-    BigIntArg, BigIntRef, BytesArg, BytesRef, DecodeMapKey, DecodeRef, EncodeMixed, FnRef,
-    FutureAwait, FutureRef, IntoListArg, IntoMapArg, ListRef, MapKeyInput, MapRef, MaybeArg,
-    ObjectHandle, RefObject, ScalarArg, SnapshotType, StringArg, StringRef, TupleRef, WeakHandle,
-    WeakRef, handle_kind,
+    DecodeMapKey, DecodeRef, FnRef, FutureAwait, FutureRef, ListRef, MapRef, ObjectHandle,
+    RefObject, SlotInput, TupleRef, WeakHandle, WeakRef, handle_kind,
 };
 pub use host::{HostCallable, HostCallback, HostValue, markers};
 // reexports
@@ -55,22 +53,24 @@ pub use sysops::{
     HttpResponse, InitConfig, OutputMode, RawSysopHandler, SysopCompleter, SysopKind, SysopPolicy,
 };
 #[doc(hidden)]
-pub use typed::{decode_instance_handle, literal_type, named_type, union_type};
+pub use typed::{literal_type, named_type, union_type};
 pub use value::{Value, decode_dynamic, encode_dynamic};
 pub use wire::{Reader, Writer, tag};
 
 /// The bound of a type parameter of a generic function or class
-/// (`baml_bridge::BamlValue`, as today): a Rust type that has a BAML type
-/// (given to the library to instantiate the function) and both of its
-/// forms. Every BAML-shaped Rust type has it: primitives, `Option`, `Vec`,
-/// `Map<String, _>`, tuples, `Value`, `Json`, `HostValue`, and every
-/// generated class, enum and union.
+/// (`baml_bridge::BamlValue`): a Rust type that has a BAML type (given to
+/// the library to instantiate the function) and flat Format v7 codecs.
+/// Every BAML-shaped Rust type has it: primitives, inline leaves (`String`,
+/// `Vec<u8>`, `BigInt`), `Option`, `ListRef`, `MapRef`, `TupleRef`,
+/// `FutureRef`, `FnRef`, `Value`, `Json`, `HostValue`, and every generated
+/// class, enum and union.
 pub trait BamlValue:
     codec::BamlType
     + codec::Encode
     + codec::Decode
     + codec::EncodeDynamic
     + codec::FromDynamic
+    + DecodeRef
     + Send
     + 'static
 {
@@ -82,6 +82,7 @@ impl<T> BamlValue for T where
         + codec::Decode
         + codec::EncodeDynamic
         + codec::FromDynamic
+        + DecodeRef
         + Send
         + 'static
 {

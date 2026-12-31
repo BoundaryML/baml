@@ -45,7 +45,6 @@ impl LeafBody {
     /// Public `py_name`s in render order — the contents of `__all__`.
     /// Filters underscore-prefixed names defensively.
     pub(crate) fn all_names(&self) -> Vec<String> {
-        let is_native = self.native.is_some();
         let mut out = Vec::new();
         for (s, _) in &self.symbols {
             let n = s.py_name();
@@ -53,11 +52,6 @@ impl LeafBody {
                 continue;
             }
             out.push(n.to_string());
-            if let EmittedSymbol::Class(c) = s
-                && has_class_ref(c, is_native)
-            {
-                out.push(format!("{}Ref", c.py_name));
-            }
         }
         out
     }
@@ -87,22 +81,32 @@ impl LeafBody {
         // Class field types and type aliases may use `typing.Optional`,
         // `typing.List`, `typing.TypeAlias`, etc. — be generous and
         // import `typing` whenever a class or alias is present.
-        if self
-            .symbols
-            .iter()
-            .any(|(s, _)| matches!(s, EmittedSymbol::Class(_) | EmittedSymbol::TypeAlias(_)))
-        {
-            out.push("typing");
-        }
-        // Recursive aliases (18c) render via
-        // `typing_extensions.TypeAliasType`.
-        if self.has_recursive_alias()
-            || self
+        if self.native.is_some() {
+            if self.symbols.iter().any(|(s, _)| match s {
+                EmittedSymbol::TypeAlias(_) => true,
+                EmittedSymbol::Class(c) => !c.generic_params.is_empty(),
+                _ => false,
+            }) {
+                out.push("typing");
+            }
+        } else {
+            if self
                 .symbols
                 .iter()
-                .any(|(symbol, _)| matches!(symbol, EmittedSymbol::Class(_)))
-        {
-            out.push("typing_extensions");
+                .any(|(s, _)| matches!(s, EmittedSymbol::Class(_) | EmittedSymbol::TypeAlias(_)))
+            {
+                out.push("typing");
+            }
+            // Recursive aliases (18c) render via
+            // `typing_extensions.TypeAliasType`.
+            if self.has_recursive_alias()
+                || self
+                    .symbols
+                    .iter()
+                    .any(|(symbol, _)| matches!(symbol, EmittedSymbol::Class(_)))
+            {
+                out.push("typing_extensions");
+            }
         }
         out
     }
@@ -119,6 +123,9 @@ impl LeafBody {
     }
 
     pub(crate) fn needs_pydantic(&self) -> bool {
+        if self.native.is_some() {
+            return false;
+        }
         self.symbols.iter().any(|(s, _)| {
             matches!(s, EmittedSymbol::Class(c) if matches!(c.body, PyClassBody::Fields(_)))
         })
@@ -1529,8 +1536,8 @@ fn render_views_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &Tra
             py_name: v.py_name.clone(),
             bases,
             properties: Vec::new(),
-            static_methods: build_method_block_views(&v.static_methods, ctx, true),
-            instance_methods: build_method_block_views(&v.instance_methods, ctx, true),
+            static_methods: build_method_block_views(&v.static_methods, ctx),
+            instance_methods: build_method_block_views(&v.instance_methods, ctx),
         }
         .render()
         .expect("view class template should always render");
@@ -1538,28 +1545,38 @@ fn render_views_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &Tra
     }
 }
 
-/// Whether `c` gets a Bridge3 companion `FooRef` handle class on the native back end.
-fn has_class_ref(c: &crate::emit::class::PyClass, is_native: bool) -> bool {
+/// Whether `c` renders as a single Bridge3 `BamlRef` class on the native back end
+/// (no `pydantic.BaseModel`, no `*Ref` companion).
+fn is_native_ref_class(c: &crate::emit::class::PyClass, is_native: bool) -> bool {
     is_native
-        && c.generic_params.is_empty()
         && matches!(c.body, PyClassBody::Fields(_))
         && media_reexport_rust_name(c).is_none()
 }
 
-/// Renders `class FooRef(_baml_rt.BamlRef):` right after `class Foo` in `.py`.
-fn render_class_ref_py(
+/// Renders the single Bridge3 handle class `class Foo(_baml_rt.BamlRef):` in `.py`.
+fn render_native_class_py(
     out: &mut String,
     c: &crate::emit::class::PyClass,
+    docstring: Option<&str>,
     native: Option<&crate::native::NativeCtx>,
 ) {
-    let ref_name = format!("{}Ref", c.py_name);
+    let bases = if c.generic_params.is_empty() {
+        "_baml_rt.BamlRef".to_string()
+    } else {
+        format!(
+            "_baml_rt.BamlRef, typing.Generic[{}]",
+            c.generic_params.join(", ")
+        )
+    };
     let qn = baml_sdkgen_types::describe_name(&c.source);
     let props = c.properties();
-    let _ = writeln!(out, "\nclass {ref_name}(_baml_rt.BamlRef):");
+    let _ = writeln!(out, "class {}({bases}):", c.py_name);
+    if let Some(doc) = docstring {
+        let _ = writeln!(out, "    {doc}");
+    }
     let _ = writeln!(out, "    _baml_qn = {}", py_string(&qn));
-    let _ = writeln!(out, "    _baml_value_cls = {}", c.py_name);
 
-    // Constructor `__new__(cls, f1, f2=None, ...)` -> allocates via `baml_lib_alloc`.
+    // Constructor `__new__(cls, f1, f2=None, ...)` -> allocates directly on `bex2_heap`.
     // Only trailing nullable fields get `=None` so Python parameter ordering stays valid.
     let last_required = props.iter().rposition(|p| !p.nullable);
     let mut init_params = vec!["cls".to_string()];
@@ -1600,29 +1617,42 @@ fn render_class_ref_py(
         let _ = writeln!(out, "        self._field_set({wire}, value)");
     }
 
-    // Bind static & instance methods on `FooRef` identically to `Foo`.
-    for mv in build_method_line_views(&c.static_methods, &ref_name, &c.wire_generic_params, native)
-        .into_iter()
-        .chain(build_method_line_views(
-            &c.instance_methods,
-            &ref_name,
-            &c.wire_generic_params,
-            native,
-        ))
-    {
+    // Static & instance methods live directly on `Foo`.
+    for mv in build_method_line_views(
+        &c.static_methods,
+        &c.py_name,
+        &c.wire_generic_params,
+        native,
+    )
+    .into_iter()
+    .chain(build_method_line_views(
+        &c.instance_methods,
+        &c.py_name,
+        &c.wire_generic_params,
+        native,
+    )) {
         let _ = writeln!(out, "{}", mv.line);
     }
 }
 
-/// Renders `class FooRef(_BamlRef):` stub right after `class Foo` in `.pyi`.
-fn render_class_ref_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &TranslateCtx) {
-    let ref_name = format!("{}Ref", c.py_name);
+/// Renders the single Bridge3 handle class `class Foo(_BamlRef):` stub in `.pyi`.
+fn render_native_class_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &TranslateCtx) {
+    let bases = if c.generic_params.is_empty() {
+        "_BamlRef".to_string()
+    } else {
+        format!("_BamlRef, typing.Generic[{}]", c.generic_params.join(", "))
+    };
+    let self_ty = if c.generic_params.is_empty() {
+        c.py_name.clone()
+    } else {
+        format!("{}[{}]", c.py_name, c.generic_params.join(", "))
+    };
     let props = c.properties();
-    let _ = writeln!(out, "\nclass {ref_name}(_BamlRef):");
+    let _ = writeln!(out, "class {}({bases}):", c.py_name);
     let last_required = props.iter().rposition(|p| !p.nullable);
     let mut init_params = vec!["self".to_string()];
     for (idx, prop) in props.iter().enumerate() {
-        let pty = crate::translate_ty::translate_mixed_ty(&prop.ty, ctx);
+        let pty = translate_ty(&prop.ty, ctx);
         let can_default = prop.nullable && last_required.is_none_or(|r| idx > r);
         if can_default {
             init_params.push(format!("{}: {pty} = None", prop.name));
@@ -1635,14 +1665,7 @@ fn render_class_ref_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: 
         "    def __init__({}) -> None: ...",
         init_params.join(", ")
     );
-    let _ = writeln!(out, "    @classmethod");
-    let _ = writeln!(
-        out,
-        "    def from_py(cls, value: {}) -> {ref_name}: ...",
-        c.py_name
-    );
-    let _ = writeln!(out, "    def to_py(self) -> {}: ...", c.py_name);
-    let _ = writeln!(out, "    def downgrade(self) -> _WeakRef[{ref_name}]: ...");
+    let _ = writeln!(out, "    def downgrade(self) -> _WeakRef[{self_ty}]: ...");
     let _ = writeln!(out, "    def release(self) -> None: ...");
 
     let method_names: BTreeSet<&str> = c
@@ -1655,21 +1678,20 @@ fn render_class_ref_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: 
         if method_names.contains(prop.name.as_str()) {
             continue;
         }
-        let rty = crate::translate_ty::translate_ref_ty(&prop.ty, ctx);
-        let mty = crate::translate_ty::translate_mixed_ty(&prop.ty, ctx);
+        let pty = translate_ty(&prop.ty, ctx);
         let _ = writeln!(out, "    @property");
-        let _ = writeln!(out, "    def {}(self) -> {rty}: ...", prop.name);
+        let _ = writeln!(out, "    def {}(self) -> {pty}: ...", prop.name);
         let _ = writeln!(out, "    @{}.setter", prop.name);
         let _ = writeln!(
             out,
-            "    def {}(self, value: {mty}) -> None: ...",
+            "    def {}(self, value: {pty}) -> None: ...",
             prop.name
         );
     }
 
-    for mv in build_method_block_views(&c.static_methods, ctx, true)
+    for mv in build_method_block_views(&c.static_methods, ctx)
         .into_iter()
-        .chain(build_method_block_views(&c.instance_methods, ctx, true))
+        .chain(build_method_block_views(&c.instance_methods, ctx))
     {
         let _ = writeln!(out, "{}", mv.block);
     }
@@ -1696,6 +1718,7 @@ fn render_symbol(
         include_stream_done: false,
         names: names.clone(),
         type_var_names: BTreeMap::new(),
+        native: native.is_some(),
     };
 
     match s {
@@ -1716,15 +1739,6 @@ fn render_symbol(
                     py_name = c.py_name,
                 );
             }
-            let properties = c
-                .properties()
-                .iter()
-                .map(|prop| ClassPropertyView {
-                    name: prop.name.clone(),
-                    ty_py: translate_ty(&prop.ty, &class_ctx),
-                    default_expr: render_field_default(prop),
-                })
-                .collect();
             let attrs: Vec<(String, Option<String>)> = c
                 .properties()
                 .iter()
@@ -1736,6 +1750,21 @@ fn render_symbol(
                 "Attributes",
                 "    ",
             );
+            if is_native_ref_class(c, native.is_some()) {
+                let mut out = String::new();
+                render_native_class_py(&mut out, c, docstring.as_deref(), native);
+                render_views_py(&mut out, c, native);
+                return out;
+            }
+            let properties = c
+                .properties()
+                .iter()
+                .map(|prop| ClassPropertyView {
+                    name: prop.name.clone(),
+                    ty_py: translate_ty(&prop.ty, &class_ctx),
+                    default_expr: render_field_default(prop),
+                })
+                .collect();
             let mut out = ClassBodyPy {
                 py_name: c.py_name.clone(),
                 bases: render_class_bases(c),
@@ -1762,9 +1791,6 @@ fn render_symbol(
             .expect("class_body template should always render");
             out.push('\n');
             render_views_py(&mut out, c, native);
-            if has_class_ref(c, native.is_some()) {
-                render_class_ref_py(&mut out, c, native);
-            }
             out
         }
         EmittedSymbol::Enum(e) => {
@@ -1798,7 +1824,7 @@ fn render_symbol(
             out
         }
         EmittedSymbol::TypeAlias(a) => {
-            let mut out = render_type_alias(a, leaf, true, false, names);
+            let mut out = render_type_alias(a, leaf, true, false, names, native.is_some(), false);
             out.push('\n');
             out
         }
@@ -1849,6 +1875,8 @@ fn render_type_alias(
     type_stream_accessors: bool,
     include_stream_done: bool,
     names: Option<Rc<PythonNames>>,
+    is_native: bool,
+    is_stub: bool,
 ) -> String {
     use askama::Template;
 
@@ -1900,15 +1928,23 @@ fn render_type_alias(
         include_stream_done,
         names,
         type_var_names: BTreeMap::new(),
+        native: is_native,
     };
     let rhs = translate_ty(&a.resolves_to, &ctx);
     if a.recursive {
-        TypeAliasTypePy {
-            py_name: a.py_name.clone(),
-            rhs,
+        if is_native && !is_stub {
+            format!(
+                "{py_name} = _baml_rt.TypeAliasType(\"{py_name}\", {rhs})",
+                py_name = a.py_name,
+            )
+        } else {
+            TypeAliasTypePy {
+                py_name: a.py_name.clone(),
+                rhs,
+            }
+            .render()
+            .expect("type_alias_type template should always render")
         }
-        .render()
-        .expect("type_alias_type template should always render")
     } else {
         TypeAliasPy {
             py_name: a.py_name.clone(),
@@ -2222,13 +2258,14 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
         && body.symbols.iter().any(|(s, _)| match s {
             EmittedSymbol::Function(f) => ctx.function_index.contains_key(&f.baml_fqn),
             EmittedSymbol::Class(c) => {
-                has_class_ref(c, true)
+                is_native_ref_class(c, true)
                     || !c.views.is_empty()
                     || c.static_methods
                         .iter()
                         .chain(&c.instance_methods)
                         .any(|m| ctx.function_index.contains_key(&m.baml_fqn))
             }
+            EmittedSymbol::TypeAlias(a) => a.recursive,
             _ => false,
         })
     {
@@ -2385,6 +2422,28 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
             writeln!(out, "    \"{n}\",").unwrap();
         }
         out.push_str("]\n");
+    }
+
+    if body.native.is_some() {
+        let b3_refs = [
+            ("ListRef", "_ListRef"),
+            ("MapRef", "_MapRef"),
+            ("TupleRef", "_TupleRef"),
+            ("FutureRef", "_FutureRef"),
+        ];
+        let used: Vec<_> = b3_refs
+            .iter()
+            .filter(|(_, alias)| out.contains(alias))
+            .collect();
+        if !used.is_empty() {
+            let dots = ".".repeat(body.leaf.segments.len() + 1);
+            let list = used
+                .iter()
+                .map(|(orig, alias)| format!("{orig} as {alias}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.insert_str(0, &format!("\nfrom {dots}_baml_native import {list}\n"));
+        }
     }
 
     // Stream annotations point at the underlying runtime type directly;
@@ -2587,7 +2646,7 @@ fn append_baml_kwarg(params: &mut String) {
 /// instance methods, prefixed by `@staticmethod` for statics. When the
 /// method carries a `///` docstring, replaces the trailing `...` with a
 /// `"""..."""` body so `__doc__` resolves at runtime.
-fn render_method_block_pyi(m: &PyMethodBinding, ctx: &TranslateCtx, is_native: bool) -> String {
+fn render_method_block_pyi(m: &PyMethodBinding, ctx: &TranslateCtx) -> String {
     let mut method_ctx = ctx.clone();
     method_ctx.type_var_names.extend(m.type_var_names.clone());
     let async_kw = if matches!(m.mode, SyncAsync::Async) {
@@ -2595,7 +2654,7 @@ fn render_method_block_pyi(m: &PyMethodBinding, ctx: &TranslateCtx, is_native: b
     } else {
         ""
     };
-    let mut typed_params = render_method_params_pyi(m, &method_ctx, is_native);
+    let mut typed_params = render_method_params_pyi(m, &method_ctx);
     // A method with its OWN generic params (`pair_with<U>`, static `new<T>`)
     // makes `_types=` optional only when every own TypeVar has a value position.
     // Return/body-only, closure-poisoned, and ambiguous-union-only TypeVars keep
@@ -2613,11 +2672,7 @@ fn render_method_block_pyi(m: &PyMethodBinding, ctx: &TranslateCtx, is_native: b
         append_types_kwarg(&mut typed_params, !m.optional_args.is_empty(), inferable);
     }
     append_baml_kwarg(&mut typed_params);
-    let ret_py = if is_native && m.generic_params.is_empty() {
-        crate::translate_ty::translate_ref_ty(&m.return_ty, &method_ctx)
-    } else {
-        crate::translate_ty::translate_return_ty(&m.return_ty, &method_ctx)
-    };
+    let ret_py = crate::translate_ty::translate_return_ty(&m.return_ty, &method_ctx);
     // 32d: methods carry their `Raises:` block in the `.pyi` only (no runtime
     // `.py` __doc__ trailer for methods). No-op when the method throws nothing.
     let doc = crate::utils::build_function_docstring(m.docstring.as_deref(), &m.raises_names);
@@ -2641,11 +2696,7 @@ fn render_method_block_pyi(m: &PyMethodBinding, ctx: &TranslateCtx, is_native: b
 }
 
 /// `.pyi` counterpart of `build_method_line_views`.
-fn build_method_block_views(
-    methods: &[PyMethodBinding],
-    ctx: &TranslateCtx,
-    is_native: bool,
-) -> Vec<MethodBlockView> {
+fn build_method_block_views(methods: &[PyMethodBinding], ctx: &TranslateCtx) -> Vec<MethodBlockView> {
     let mut out = Vec::with_capacity(methods.len());
     let mut prev_root: Option<&str> = None;
     for m in methods {
@@ -2655,7 +2706,7 @@ fn build_method_block_views(
             Some(p) => p == root,
         };
         out.push(MethodBlockView {
-            block: render_method_block_pyi(m, ctx, is_native),
+            block: render_method_block_pyi(m, ctx),
             tight_to_prev,
         });
         prev_root = Some(root);
@@ -2687,6 +2738,7 @@ fn render_symbol_pyi(
         include_stream_done: true,
         names: names.clone(),
         type_var_names: BTreeMap::new(),
+        native: is_native,
     };
 
     match s {
@@ -2715,6 +2767,12 @@ fn render_symbol_pyi(
                     py_name = c.py_name,
                 );
             }
+            if is_native_ref_class(c, is_native) {
+                let mut out = String::new();
+                render_native_class_pyi(&mut out, c, &class_ctx);
+                render_views_pyi(&mut out, c, &class_ctx);
+                return out;
+            }
             let properties = c
                 .properties()
                 .iter()
@@ -2728,20 +2786,13 @@ fn render_symbol_pyi(
                 py_name: c.py_name.clone(),
                 bases: render_class_bases(c),
                 properties,
-                static_methods: build_method_block_views(&c.static_methods, &class_ctx, is_native),
-                instance_methods: build_method_block_views(
-                    &c.instance_methods,
-                    &class_ctx,
-                    is_native,
-                ),
+                static_methods: build_method_block_views(&c.static_methods, &class_ctx),
+                instance_methods: build_method_block_views(&c.instance_methods, &class_ctx),
             }
             .render()
             .expect("class_body.pyi template should always render");
             out.push('\n');
             render_views_pyi(&mut out, c, &class_ctx);
-            if has_class_ref(c, is_native) {
-                render_class_ref_pyi(&mut out, c, &class_ctx);
-            }
             out
         }
         EmittedSymbol::Enum(e) => {
@@ -2768,7 +2819,7 @@ fn render_symbol_pyi(
             out
         }
         EmittedSymbol::TypeAlias(a) => {
-            let mut out = render_type_alias(a, leaf, true, true, names);
+            let mut out = render_type_alias(a, leaf, true, true, names, is_native, true);
             out.push('\n');
             out
         }
@@ -2777,7 +2828,7 @@ fn render_symbol_pyi(
                 type_var_names: f.type_var_names.clone(),
                 ..ctx
             };
-            let mut out = render_function_signature_pyi(f, &function_ctx, is_native);
+            let mut out = render_function_signature_pyi(f, &function_ctx);
             out.push('\n');
             out
         }
@@ -2786,20 +2837,14 @@ fn render_symbol_pyi(
 
 /// `name: ty, …` for static methods; `self, name: ty, …` for instance
 /// methods (`self` takes no annotation).
-fn render_method_params_pyi(m: &PyMethodBinding, ctx: &TranslateCtx, is_native: bool) -> String {
+fn render_method_params_pyi(m: &PyMethodBinding, ctx: &TranslateCtx) -> String {
     match m.kind {
-        MethodKind::Static => render_typed_method_arguments(m, ctx, is_native),
+        MethodKind::Static => render_typed_method_arguments(m, ctx),
         MethodKind::Instance => {
             let mut s = String::from("self");
             for arg in &m.required_args {
                 s.push_str(", ");
-                s.push_str(&render_param_pyi(
-                    arg.name.as_str(),
-                    &arg.ty,
-                    None,
-                    ctx,
-                    is_native && m.generic_params.is_empty(),
-                ));
+                s.push_str(&render_param_pyi(arg.name.as_str(), &arg.ty, None, ctx));
             }
             if !m.optional_args.is_empty() {
                 s.push_str(", *");
@@ -2811,7 +2856,6 @@ fn render_method_params_pyi(m: &PyMethodBinding, ctx: &TranslateCtx, is_native: 
                     &arg.ty,
                     Some(&arg.default),
                     ctx,
-                    is_native && m.generic_params.is_empty(),
                 ));
             }
             s
@@ -2819,23 +2863,13 @@ fn render_method_params_pyi(m: &PyMethodBinding, ctx: &TranslateCtx, is_native: 
     }
 }
 
-fn render_typed_method_arguments(
-    m: &PyMethodBinding,
-    ctx: &TranslateCtx,
-    is_native: bool,
-) -> String {
+fn render_typed_method_arguments(m: &PyMethodBinding, ctx: &TranslateCtx) -> String {
     let mut s = String::new();
     for (i, arg) in m.required_args.iter().enumerate() {
         if i > 0 {
             s.push_str(", ");
         }
-        s.push_str(&render_param_pyi(
-            arg.name.as_str(),
-            &arg.ty,
-            None,
-            ctx,
-            is_native && m.generic_params.is_empty(),
-        ));
+        s.push_str(&render_param_pyi(arg.name.as_str(), &arg.ty, None, ctx));
     }
     if !m.optional_args.is_empty() {
         if !s.is_empty() {
@@ -2850,14 +2884,13 @@ fn render_typed_method_arguments(
             &arg.ty,
             Some(&arg.default),
             ctx,
-            is_native && m.generic_params.is_empty(),
         ));
     }
     s
 }
 
-fn render_function_params_pyi(f: &PyFunction, ctx: &TranslateCtx, is_native: bool) -> String {
-    render_function_params_pyi_with(f, &f.arg_tys, ctx, is_native)
+fn render_function_params_pyi(f: &PyFunction, ctx: &TranslateCtx) -> String {
+    render_function_params_pyi_with(f, &f.arg_tys, ctx)
 }
 
 /// The parameters with `arg_tys` as their types (an overload's); whether
@@ -2866,18 +2899,11 @@ fn render_function_params_pyi_with(
     f: &PyFunction,
     arg_tys: &[Ty],
     ctx: &TranslateCtx,
-    is_native: bool,
 ) -> String {
     if f.baml_fqn == "trace.current_context" {
         return String::new();
     }
-    let mut typed_params = render_typed_params(
-        &f.param_names,
-        arg_tys,
-        &f.arg_defaults,
-        ctx,
-        is_native && f.generic_params.is_empty(),
-    );
+    let mut typed_params = render_typed_params(&f.param_names, arg_tys, &f.arg_defaults, ctx);
     // `_types=` is optional only when every own TypeVar has an engine-inferable
     // value position. Defaulted parameters count when a value is passed. Methods use the
     // same predicate above.
@@ -2890,9 +2916,9 @@ fn render_function_params_pyi_with(
     typed_params
 }
 
-fn render_function_signature_pyi(f: &PyFunction, ctx: &TranslateCtx, is_native: bool) -> String {
+fn render_function_signature_pyi(f: &PyFunction, ctx: &TranslateCtx) -> String {
     if f.overloads.is_empty() {
-        return render_one_signature_pyi(f, &f.arg_tys, &f.return_ty, ctx, is_native);
+        return render_one_signature_pyi(f, &f.arg_tys, &f.return_ty, ctx);
     }
     // `T.Item`: one signature per implementation of the interface, so the
     // result's type follows the argument's class.
@@ -2914,7 +2940,6 @@ fn render_function_signature_pyi(f: &PyFunction, ctx: &TranslateCtx, is_native: 
             &overload.arg_tys,
             &overload.return_ty,
             &overload_ctx,
-            is_native,
         ));
     }
     out
@@ -2925,19 +2950,14 @@ fn render_one_signature_pyi(
     arg_tys: &[Ty],
     return_ty: &Ty,
     ctx: &TranslateCtx,
-    is_native: bool,
 ) -> String {
     let async_kw = if matches!(f.mode, SyncAsync::Async) {
         "async "
     } else {
         ""
     };
-    let typed_params = render_function_params_pyi_with(f, arg_tys, ctx, is_native);
-    let ret_py = if is_native && f.generic_params.is_empty() {
-        crate::translate_ty::translate_ref_ty(return_ty, ctx)
-    } else {
-        crate::translate_ty::translate_return_ty(return_ty, ctx)
-    };
+    let typed_params = render_function_params_pyi_with(f, arg_tys, ctx);
+    let ret_py = crate::translate_ty::translate_return_ty(return_ty, ctx);
     // 32d: append the `Raises:` block to the stub docstring (a no-op when the
     // function throws nothing; flips `: ...` into a docstring body when it
     // throws but has no `///` summary).
@@ -2965,6 +2985,7 @@ fn render_callable_child_protocol_pyi(
     callback_protocols: Option<&std::rc::Rc<IndexMap<Ty, String>>>,
     returned_protocols: Option<&std::rc::Rc<IndexMap<Ty, String>>>,
     names: Option<Rc<PythonNames>>,
+    is_native: bool,
 ) -> String {
     let parent_ctx = TranslateCtx {
         current_leaf: parent_leaf.clone(),
@@ -2976,6 +2997,7 @@ fn render_callable_child_protocol_pyi(
         include_stream_done: true,
         names: names.clone(),
         type_var_names: parent_fn.type_var_names.clone(),
+        native: is_native,
     };
     let child_ctx = TranslateCtx {
         // Child functions are exposed as methods on a Protocol emitted in the
@@ -2990,6 +3012,7 @@ fn render_callable_child_protocol_pyi(
         include_stream_done: true,
         names,
         type_var_names: BTreeMap::new(),
+        native: is_native,
     };
     let protocol_name = callable_child_protocol_name(name);
     let mut out = format!("class {protocol_name}(typing.Protocol):\n");
@@ -3025,7 +3048,7 @@ fn render_protocol_function_method_pyi(name: &str, f: &PyFunction, ctx: &Transla
     } else {
         ""
     };
-    let typed_params = render_function_params_pyi(f, ctx, false);
+    let typed_params = render_function_params_pyi(f, ctx);
     let params = if typed_params.is_empty() {
         "self".to_string()
     } else {
@@ -3040,7 +3063,6 @@ fn render_typed_params(
     tys: &[Ty],
     defaults: &[Option<FunctionArgumentDefault>],
     ctx: &TranslateCtx,
-    use_mixed: bool,
 ) -> String {
     let mut s = String::new();
     let mut inserted_kw_marker = false;
@@ -3060,7 +3082,7 @@ fn render_typed_params(
         if i > 0 || inserted_kw_marker {
             s.push_str(", ");
         }
-        s.push_str(&render_param_pyi(n, t, default.as_ref(), ctx, use_mixed));
+        s.push_str(&render_param_pyi(n, t, default.as_ref(), ctx));
     }
     s
 }
@@ -3079,7 +3101,6 @@ fn render_callback_protocol(
     params: &[baml_sdkgen_types::CallableParam],
     ret: &Ty,
     ctx: &TranslateCtx,
-    is_native: bool,
 ) -> String {
     let mut sig = String::from("self");
     for (idx, p) in params.iter().enumerate() {
@@ -3088,22 +3109,14 @@ fn render_callback_protocol(
             .as_ref()
             .map(|n| n.as_str().to_string())
             .unwrap_or_else(|| format!("arg{idx}"));
-        let pty = if is_native {
-            crate::translate_ty::translate_ref_ty(&p.ty, ctx)
-        } else {
-            crate::translate_ty::translate_callback_param_ty(&p.ty, ctx)
-        };
+        let pty = crate::translate_ty::translate_callback_param_ty(&p.ty, ctx);
         if p.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional {
             write!(sig, ", {pname}: {pty} = ...").unwrap();
         } else {
             write!(sig, ", {pname}: {pty}").unwrap();
         }
     }
-    let ret_inner = if is_native {
-        crate::translate_ty::translate_mixed_ty(ret, ctx)
-    } else {
-        translate_ty(ret, ctx)
-    };
+    let ret_inner = translate_ty(ret, ctx);
     let ret_py = crate::translate_ty::host_callback_return_ty(&ret_inner);
     format!("class {name}(typing.Protocol):\n    def __call__({sig}) -> {ret_py}: ...\n")
 }
@@ -3113,13 +3126,8 @@ fn render_param_pyi(
     ty: &Ty,
     default: Option<&FunctionArgumentDefault>,
     ctx: &TranslateCtx,
-    use_mixed: bool,
 ) -> String {
-    let ty_py = if use_mixed {
-        crate::translate_ty::translate_mixed_ty(ty, ctx)
-    } else {
-        translate_ty(ty, ctx)
-    };
+    let ty_py = translate_ty(ty, ctx);
     let mut s = if default.is_some() {
         format!("{name}: {}", with_unset_union(&ty_py))
     } else {
@@ -3323,17 +3331,12 @@ pub(crate) fn render_leaf_body_pyi(
             include_stream_done: true,
             names: body.names.clone(),
             type_var_names: BTreeMap::new(),
+            native: body.native.is_some(),
         };
         for (ty, name) in map.iter() {
             if let Ty::Function { params, ret, .. } = ty {
                 out.push_str("\n\n");
-                out.push_str(&render_callback_protocol(
-                    name,
-                    params,
-                    ret,
-                    &proto_ctx,
-                    body.native.is_some(),
-                ));
+                out.push_str(&render_callback_protocol(name, params, ret, &proto_ctx));
             }
         }
     }
@@ -3348,6 +3351,7 @@ pub(crate) fn render_leaf_body_pyi(
         include_stream_done: true,
         names: body.names.clone(),
         type_var_names: BTreeMap::new(),
+        native: body.native.is_some(),
     };
     for (ty, name) in returned_protocols.iter() {
         if let Ty::Function { params, ret, .. } = ty {
@@ -3371,22 +3375,14 @@ pub(crate) fn render_leaf_body_pyi(
                     sig.push_str(", *");
                     optional = true;
                 }
-                let param_ty = if body.native.is_some() {
-                    crate::translate_ty::translate_mixed_ty(&param.ty, &return_ctx)
-                } else {
-                    translate_ty(&param.ty, &return_ctx)
-                };
+                let param_ty = translate_ty(&param.ty, &return_ctx);
                 write!(sig, ", {pname}: {param_ty}").unwrap();
                 if param.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional {
                     sig.push_str(" | UNSET = UNSET");
                 }
             }
             append_baml_kwarg(&mut sig);
-            let ret = if body.native.is_some() {
-                crate::translate_ty::translate_ref_ty(ret, &return_ctx)
-            } else {
-                crate::translate_ty::translate_return_ty(ret, &return_ctx)
-            };
+            let ret = crate::translate_ty::translate_return_ty(ret, &return_ctx);
             writeln!(out, "\nclass {name}(typing.Protocol):\n    def _to_pyhandle(self) -> _BamlPyHandle: ...\n    async def __call__({sig}) -> {ret}: ...\n    def call_sync({sig}) -> {ret}: ...").unwrap();
         }
     }
@@ -3405,6 +3401,7 @@ pub(crate) fn render_leaf_body_pyi(
                 callback_protocols.as_ref(),
                 Some(&returned_protocols),
                 body.names.clone(),
+                body.native.is_some(),
             ));
         }
     }
@@ -3469,9 +3466,6 @@ pub(crate) fn render_leaf_body_pyi(
             ("BamlRef", "_BamlRef"),
             ("ListRef", "_ListRef"),
             ("MapRef", "_MapRef"),
-            ("BytesRef", "_BytesRef"),
-            ("StringRef", "_StringRef"),
-            ("BigIntRef", "_BigIntRef"),
             ("TupleRef", "_TupleRef"),
             ("FutureRef", "_FutureRef"),
             ("WeakRef", "_WeakRef"),

@@ -1,12 +1,12 @@
 //! BAML values → flat Format v7 wire slots (library to host).
 //!
 //! No composite values (`Class`, `List`, `Map`, `Tuple`) ever cross the wire:
-//! immediates (`null`, `bool`, `int`, `float`, `enum`, `host_value`, `type`)
-//! are written inline as flat tagged slots, and every heap object (`Instance`,
-//! `List`, `Map`, `Tuple`, `String`, `Bytes`, `BigInt`, `Opaque`, `Function`,
-//! `Future`) crosses as `slot_tag::REF_HANDLE (u64 id, u8 kind, u32 type_id)`.
-//! Map keys and panics use non-recursive leaf/record slots without issuing
-//! handles.
+//! scalars and leaf values (`null`, `bool`, `int`, `float`, `string`, `bytes`,
+//! `bigint`, `enum`, `host_value`, `type`) are written inline as flat tagged
+//! slots, and composite/stateful heap objects (`Instance`, `List`, `Map`,
+//! `Tuple`, `Opaque`, `Function`, `Future`) cross as
+//! `slot_tag::REF_HANDLE (u64 id, u8 kind, u32 type_id)`.
+//! Panics use non-recursive leaf/record slots without issuing handles.
 //!
 //! Encoding never allocates on the BAML heap and never parks, so values read
 //! here stay where they are for the whole encode.
@@ -162,25 +162,6 @@ impl Encoder<'_> {
             e.out.put_count(values.len())?;
             for &v in values {
                 e.put_ref_slot(v, origin_ty)?;
-            }
-            Ok(())
-        })();
-        e.finish(r).map(|()| std::mem::take(&mut e.holds))
-    }
-
-    /// Encodes `u32 count` + `count` flat Format v7 slots, each with its own
-    /// optional declared type origin (used by `baml_lib_instance_fields` and
-    /// `baml_lib_tuple_elements`).
-    pub fn ref_typed_seq_held(
-        &self,
-        items: &[(Value, Option<Ty>)],
-        out: &mut Vec<u8>,
-    ) -> Result<Vec<HostValueHold>, String> {
-        let mut e = self.enc(out);
-        let r = (|| {
-            e.out.put_count(items.len())?;
-            for (v, ty) in items {
-                e.put_ref_slot(*v, ty.as_ref())?;
             }
             Ok(())
         })();
@@ -395,6 +376,22 @@ impl Enc<'_> {
             return self.put_host_value(v);
         }
         match unsafe { value_layout(v) } {
+            Some(ObjectLayout::String | ObjectLayout::SmallString | ObjectLayout::StringSlice) => {
+                let s = str_of(v).ok_or("unreadable string")?;
+                self.out.put_u8(slot_tag::STRING);
+                self.out.put_blob(s.as_bytes())
+            }
+            Some(ObjectLayout::Bytes) => {
+                let b = bytes_of(v).ok_or("unreadable bytes")?;
+                self.out.put_u8(slot_tag::BYTES);
+                self.out.put_blob(&b)
+            }
+            Some(ObjectLayout::BigInt) => {
+                let (neg, mag) = bigint_of(v).ok_or("unreadable bigint")?;
+                self.out.put_u8(slot_tag::BIGINT);
+                self.out.put_u8(u8::from(neg && !mag.is_empty()));
+                self.out.put_blob(&mag)
+            }
             Some(ObjectLayout::EnumVariant) => self.put_enum(v),
             Some(ObjectLayout::Type) => {
                 let desc = self.type_description(v)?;
@@ -644,19 +641,13 @@ pub fn handle_kind_of_value(v: Value) -> Option<u8> {
         }
         Some(ObjectLayout::Array) => Some(handle_kind::LIST),
         Some(ObjectLayout::Map) => Some(handle_kind::MAP),
-        Some(ObjectLayout::Bytes) => Some(handle_kind::BYTES),
-        Some(ObjectLayout::String | ObjectLayout::SmallString | ObjectLayout::StringSlice) => {
-            Some(handle_kind::STRING)
-        }
-        Some(ObjectLayout::BigInt) => Some(handle_kind::BIGINT),
         Some(ObjectLayout::Tuple) => Some(handle_kind::TUPLE),
         _ => None,
     }
 }
 
 /// Returns the listed `TypeId` for a `Class`/`Opaque` handle value, or `u32::MAX`
-/// for non-named handles (`List`, `Map`, `Bytes`, `String`, `BigInt`, `Tuple`,
-/// `Function`, `Future`, or unlisted classes).
+/// for non-named handles (`List`, `Map`, `Tuple`, `Function`, `Future`, or unlisted classes).
 pub fn handle_type_id_of_value(program: &Program, v: Value) -> u32 {
     class_of(v)
         .and_then(|c| program.class_id(c))

@@ -67,10 +67,7 @@ const (
 	HandleKindInstance = 3
 	HandleKindList     = 4
 	HandleKindMap      = 5
-	HandleKindBytes    = 6
-	HandleKindString   = 7
-	HandleKindBigInt   = 8
-	HandleKindTuple    = 9
+	HandleKindTuple    = 6
 
 	eventFinished         = 1
 	eventHostCall         = 2
@@ -289,7 +286,6 @@ type capi interface {
 	lastError(b *opBuf) uintptr
 	alloc(typeID uint32, b *opBuf) int32
 	allocTyped(b *opBuf) int32
-	instanceFields(handle uint64, expectedTypeID uint32, b *opBuf) int32
 	fieldGet(handle uint64, expectedTypeID, fieldIdx uint32, b *opBuf) int32
 	fieldSet(handle uint64, expectedTypeID, fieldIdx uint32, b *opBuf) int32
 	listLen(handle uint64, b *opBuf) int32
@@ -309,18 +305,8 @@ type capi interface {
 	mapKeys(handle uint64, b *opBuf) int32
 	mapEntries(handle uint64, b *opBuf) int32
 	mapClear(handle uint64) int32
-	bytesAlloc(b *opBuf) int32
-	bytesLen(handle uint64, b *opBuf) int32
-	bytesReadAt(handle, offset uint64, b *opBuf) int32
-	bytesWriteAt(handle, offset uint64, b *opBuf) int32
-	stringAlloc(b *opBuf) int32
-	stringLen(handle uint64, b *opBuf) int32
-	stringReadUTF8(handle uint64, b *opBuf) int32
-	bigIntFromWords(negative uint8, b *opBuf) int32
-	bigIntToWords(handle uint64, b *opBuf) int32
 	tupleLen(handle uint64, b *opBuf) int32
 	tupleGet(handle, index uint64, b *opBuf) int32
-	tupleElements(handle uint64, b *opBuf) int32
 	handleRetain(handle uint64) int32
 	handleKind(handle uint64, b *opBuf) int32
 	handleTypeID(handle uint64, b *opBuf) int32
@@ -370,7 +356,6 @@ var bridge3SymbolNames = [...]string{
 	"baml_lib_last_error",
 	"baml_lib_alloc",
 	"baml_lib_alloc_typed",
-	"baml_lib_instance_fields",
 	"baml_lib_field_get",
 	"baml_lib_field_set",
 	"baml_lib_list_len",
@@ -390,18 +375,8 @@ var bridge3SymbolNames = [...]string{
 	"baml_lib_map_keys",
 	"baml_lib_map_entries",
 	"baml_lib_map_clear",
-	"baml_lib_bytes_alloc",
-	"baml_lib_bytes_len",
-	"baml_lib_bytes_read_at",
-	"baml_lib_bytes_write_at",
-	"baml_lib_string_alloc",
-	"baml_lib_string_len",
-	"baml_lib_string_read_utf8",
-	"baml_lib_bigint_from_words",
-	"baml_lib_bigint_to_words",
 	"baml_lib_tuple_len",
 	"baml_lib_tuple_get",
-	"baml_lib_tuple_elements",
 	"baml_lib_handle_retain",
 	"baml_lib_handle_kind",
 	"baml_lib_handle_type_id",
@@ -419,7 +394,6 @@ const (
 	b3LastError
 	b3Alloc
 	b3AllocTyped
-	b3InstanceFields
 	b3FieldGet
 	b3FieldSet
 	b3ListLen
@@ -439,18 +413,8 @@ const (
 	b3MapKeys
 	b3MapEntries
 	b3MapClear
-	b3BytesAlloc
-	b3BytesLen
-	b3BytesReadAt
-	b3BytesWriteAt
-	b3StringAlloc
-	b3StringLen
-	b3StringReadUTF8
-	b3BigIntFromWords
-	b3BigIntToWords
 	b3TupleLen
 	b3TupleGet
-	b3TupleElements
 	b3HandleRetain
 	b3HandleKind
 	b3HandleTypeID

@@ -308,15 +308,6 @@ impl<'a> GoTypeProjection<'a> {
             .and_then(|sources| sources.first().cloned())
     }
 
-    /// Every BAML type `key` was projected from (each way it is written).
-    pub(crate) fn union_sources(&self, key: &GoUnionKey) -> Vec<Ty> {
-        self.union_sources
-            .borrow()
-            .get(key)
-            .cloned()
-            .unwrap_or_default()
-    }
-
     pub(crate) fn new(pool: &'a SymbolPool, max_typed_union_arity: usize) -> Self {
         let mut projection = Self {
             pool,

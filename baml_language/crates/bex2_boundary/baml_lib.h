@@ -110,17 +110,14 @@ extern "C" {
                                          baml.spawn.CancelToken objects; any of them firing
                                          cancels the call (never the other way) */
 
-/* Handle kinds (`baml_lib_handle_kind`, tag 12 / tag 19). */
+/* Handle kinds (`baml_lib_handle_kind`, `BAML_LIB_SLOT_REF_HANDLE`). */
 #define BAML_LIB_HANDLE_KIND_FUNCTION 0
 #define BAML_LIB_HANDLE_KIND_FUTURE 1
 #define BAML_LIB_HANDLE_KIND_OBJECT 2
 #define BAML_LIB_HANDLE_KIND_INSTANCE 3
 #define BAML_LIB_HANDLE_KIND_LIST 4
 #define BAML_LIB_HANDLE_KIND_MAP 5
-#define BAML_LIB_HANDLE_KIND_BYTES 6
-#define BAML_LIB_HANDLE_KIND_STRING 7
-#define BAML_LIB_HANDLE_KIND_BIGINT 8
-#define BAML_LIB_HANDLE_KIND_TUPLE 9
+#define BAML_LIB_HANDLE_KIND_TUPLE 6
 
 /* Event kinds (also `baml_lib_result.kind`). */
 #define BAML_LIB_EVENT_FINISHED 1       /* a call finished: status and bytes as in README.md */
@@ -587,8 +584,6 @@ size_t baml_lib_last_error(uint8_t *out, size_t cap);
 int32_t baml_lib_alloc(uint32_t type_id, const uint8_t *bytes, size_t len, uint64_t *out_handle);
 int32_t baml_lib_alloc_typed(const uint8_t *type_json, size_t type_json_len, const uint8_t *bytes,
                              size_t len, uint64_t *out_handle);
-int32_t baml_lib_instance_fields(uint64_t handle, uint32_t expected_type_id, uint8_t *out,
-                                 size_t out_cap, size_t *out_len, uint64_t *out_take_id);
 
 int32_t baml_lib_field_get(uint64_t handle, uint32_t expected_type_id, uint32_t field_idx,
                            uint8_t *out, size_t out_cap, size_t *out_len, uint64_t *out_take_id);
@@ -625,28 +620,9 @@ int32_t baml_lib_map_entries(uint64_t handle, uint8_t *out, size_t out_cap, size
                              uint64_t *out_take_id);
 int32_t baml_lib_map_clear(uint64_t handle);
 
-int32_t baml_lib_bytes_alloc(const uint8_t *data, size_t len, uint64_t *out_handle);
-int32_t baml_lib_bytes_len(uint64_t handle, uint64_t *out_len);
-int32_t baml_lib_bytes_read_at(uint64_t handle, uint64_t offset, uint8_t *out, size_t out_cap,
-                               size_t *out_read);
-int32_t baml_lib_bytes_write_at(uint64_t handle, uint64_t offset, const uint8_t *data,
-                                size_t data_len);
-
-int32_t baml_lib_string_alloc(const uint8_t *utf8, size_t len, uint64_t *out_handle);
-int32_t baml_lib_string_len(uint64_t handle, uint64_t *out_len);
-int32_t baml_lib_string_read_utf8(uint64_t handle, uint8_t *out, size_t out_cap, size_t *out_len,
-                                  uint64_t *out_take_id);
-
-int32_t baml_lib_bigint_from_words(uint8_t negative, const uint8_t *le_mag, size_t le_mag_len,
-                                   uint64_t *out_handle);
-int32_t baml_lib_bigint_to_words(uint64_t handle, uint8_t *out_negative, uint8_t *out,
-                                 size_t out_cap, size_t *out_len, uint64_t *out_take_id);
-
 int32_t baml_lib_tuple_len(uint64_t handle, uint64_t *out_len);
 int32_t baml_lib_tuple_get(uint64_t handle, uint64_t index, uint8_t *out, size_t out_cap,
                            size_t *out_len, uint64_t *out_take_id);
-int32_t baml_lib_tuple_elements(uint64_t handle, uint8_t *out, size_t out_cap, size_t *out_len,
-                                uint64_t *out_take_id);
 
 int32_t baml_lib_handle_retain(uint64_t handle);
 int32_t baml_lib_handle_kind(uint64_t handle, uint8_t *out_kind);

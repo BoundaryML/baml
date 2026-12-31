@@ -3,13 +3,13 @@
 //! library (`baml pack --native --shared`) through its `baml_lib_*` C functions
 //! with koffi.
 //!
-//! Classes, enums, aliases, names, `*Ref` handle proxies, and layout come from
-//! the shared code. This module adds:
+//! Classes (`export class Foo extends _BamlRef`), enums, aliases, names, and
+//! layout come from the shared code. This module adds:
 //!
 //! - `_baml_rt.ts` (errors, flat slot tags, byte writer/reader, registry),
 //!   `_baml_ffi.ts` (koffi bindings for `baml_lib_*`), and `_baml_native.ts`
-//!   (loading, unified flat slot encoder/decoder, client-side `.toJs()`,
-//!   live handle proxies, event pump, cancellation).
+//!   (loading, unified flat slot encoder/decoder, live handle proxies,
+//!   event pump, cancellation).
 //! - `_baml_codecs.ts`: lightweight function call tables (`FUNCS`,
 //!   `FUNC_ARITY`, `WHY`, `GENERIC`, `SHAPES`), class/enum/ref metadata
 //!   (`registry.names`, `REF_CLASSES`, `registry.classMethods`, `bindClasses`),
@@ -335,9 +335,6 @@ const ROOT_ERRORS: &[&str] = &[
     "BamlWeakRef",
     "ListRef",
     "MapRef",
-    "BytesRef",
-    "StringRef",
-    "BigIntRef",
     "TupleRef",
     "FutureRef",
 ];
@@ -560,7 +557,7 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     out.push_str("};\n\n");
 
-    // Every class and enum of the SDK, for `.toJs()` materialization and plain inputs.
+    // Every class and enum of the SDK, for token resolution (`descOfToken`) and enums.
     let mut names: Vec<(String, String, String)> = Vec::new();
     for (name, (leaf, c)) in &classes {
         names.push((
@@ -589,12 +586,11 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
     }
     out.push_str("};\n\n");
 
-    // Bridge3 *Ref companion classes for all concrete non-generic `Fields` classes.
+    // Bridge3 handle classes (`export class Foo extends _BamlRef`) for all `Fields` classes.
     let mut ref_classes: Vec<(String, String)> = classes
         .iter()
         .filter(|(_, (_, c))| {
-            c.generic_params.is_empty()
-                && c.crossing == baml_sdkgen_types::ClassCrossing::Fields
+            c.crossing == baml_sdkgen_types::ClassCrossing::Fields
                 && !matches!(
                     c.source.to_string().as_str(),
                     "baml.media.Image"
@@ -603,16 +599,14 @@ pub(crate) fn render_codecs(ctx: &NativeCtx, bodies: &BTreeMap<LeafPath, LeafBod
                         | "baml.media.Video"
                         | "ai.stream.Stream"
                         | "ai.FunctionSpec"
+                        | "ai.Prompt"
+                        | "reflect.Type"
                 )
         })
         .map(|(name, (leaf, c))| {
             (
                 describe_name(name),
-                format!(
-                    "{}[{}]",
-                    module_of(leaf),
-                    ts_string(&format!("{}Ref", c.name))
-                ),
+                format!("{}[{}]", module_of(leaf), ts_string(&c.name)),
             )
         })
         .collect();
@@ -1111,8 +1105,12 @@ mod tests {
     fn supported_function_gets_a_body_that_calls_the_library() {
         let sdk = generate(&pool());
         let root = file(&sdk, "index.ts");
+        assert!(root.contains("export class Person extends _BamlRef {"), "{root}");
+        assert!(!root.contains("PersonRef"), "{root}");
+        assert!(!root.contains("fromJs"), "{root}");
+        assert!(!root.contains("toJs"), "{root}");
         assert!(root.contains(
-            "export const birthday = (async (p, $opts) => $c.call_birthday_async(p, $rt.controls($opts, [], \"user.birthday\"))) as (p: Person | PersonRef, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Promise<PersonRef>;"
+            "export const birthday = (async (p, $opts) => $c.call_birthday_async(p, $rt.controls($opts, [], \"user.birthday\"))) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Promise<Person>;"
         ), "{root}");
         assert!(!root.contains("birthday_sync"), "{root}");
         assert!(root.contains("const $b = $rt.controls($opts, [\"opt\"], \"user.pick\"); return $c.call_pick_async(x, $rt.own($opts, \"opt\"), $b);"), "{root}");
@@ -1135,7 +1133,7 @@ mod tests {
         let sdk = generate(&pool());
         let codecs = file(&sdk, "_baml_codecs.ts");
         assert!(
-            codecs.contains("\"Person\": () => ((mod_root[\"PersonRef\"]) as any),"),
+            codecs.contains("\"Person\": () => ((mod_root[\"Person\"]) as any),"),
             "{codecs}"
         );
         assert!(
@@ -1151,6 +1149,7 @@ mod tests {
         );
         // No generated composite class or union wire codecs.
         for bad in [
+            "PersonRef",
             "function e_Person",
             "function d_Person",
             "function e_union_",
@@ -1162,18 +1161,41 @@ mod tests {
         ] {
             assert!(!codecs.contains(bad), "unexpected {bad} in:\n{codecs}");
         }
-        // Runtime uses Format v7 and has no baml_lib_snapshot.
+        // Runtime uses Format v7 single-type handle-only architecture.
         let rt = file(&sdk, "_baml_native.ts");
         assert!(rt.contains("const FORMAT = 7;"));
-        assert!(!rt.contains("TARGET_RETURN_HANDLE"));
-        assert!(!rt.contains("encodeMixed"));
-        assert!(!rt.contains("decodeTypedRef"));
+        assert!(rt.contains("const HANDLE_KIND_TUPLE = 6;"));
+        for bad in [
+            "TARGET_RETURN_HANDLE",
+            "encodeMixed",
+            "decodeTypedRef",
+            "StringRef",
+            "BytesRef",
+            "BigIntRef",
+            "snapshotHandle",
+            "fromJs",
+            "toJs",
+            "releaseTemps",
+        ] {
+            assert!(!rt.contains(bad), "unexpected {bad} in _baml_native.ts");
+        }
         let ffi = file(&sdk, "_baml_ffi.ts");
-        assert!(!ffi.contains("baml_lib_snapshot"));
-        assert!(ffi.contains("baml_lib_instance_fields"));
-        assert!(ffi.contains("baml_lib_tuple_elements"));
-        assert!(ffi.contains("baml_lib_string_alloc"));
-        assert!(ffi.contains("baml_lib_bytes_alloc"));
+        for bad in [
+            "baml_lib_snapshot",
+            "baml_lib_instance_fields",
+            "baml_lib_tuple_elements",
+            "baml_lib_string_alloc",
+            "baml_lib_string_len",
+            "baml_lib_string_read_utf8",
+            "baml_lib_bytes_alloc",
+            "baml_lib_bytes_len",
+            "baml_lib_bytes_read_at",
+            "baml_lib_bytes_write_at",
+            "baml_lib_bigint_from_words",
+            "baml_lib_bigint_to_words",
+        ] {
+            assert!(!ffi.contains(bad), "unexpected {bad} in _baml_ffi.ts");
+        }
     }
 
     #[test]
@@ -1540,7 +1562,7 @@ mod tests {
         let exp = file(&sdk, "experimental.ts");
         assert!(
             root.contains(
-                "export const birthday = ((p, $opts) => $c.call_birthday(p, $rt.controls($opts, [], \"user.birthday\"))) as (p: Person | PersonRef, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => PersonRef;"
+                "export const birthday = ((p, $opts) => $c.call_birthday(p, $rt.controls($opts, [], \"user.birthday\"))) as (p: Person, $opts?: { $baml?: BamlOptions | null | undefined } | undefined) => Person;"
             ),
             "{root}"
         );

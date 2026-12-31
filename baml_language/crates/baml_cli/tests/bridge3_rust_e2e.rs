@@ -144,7 +144,7 @@ function inspect_cache(e: CacheEntry) -> CacheEntry {
 "#;
 
 const RUST_HARNESS_MAIN: &str = r#"
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashSet;
 use baml_sdk::*;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -154,51 +154,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(info.handles, "expected handles capability: {:?}", info.capabilities);
     assert_eq!(info.interface_digest.len(), 64);
 
-    // S1: Native value call vs live FooRef call + .from_rust() / .to_rust()
-    let team_val = Team {
-        name: "Core".into(),
-        tags: vec!["rust".into()],
-        parent: None,
-    };
-    let updated_val = rename_team(&team_val, "Bridge3")?;
-    assert_eq!(team_val.name, "Core"); // native value untouched
-    assert_eq!(updated_val.name()?.to_rust()?, "Bridge3");
-
-    let from_rust_team = TeamRef::from_rust(&team_val)?;
-    assert_eq!(from_rust_team.to_rust()?, team_val);
-
-    let live_team = TeamRef::new("Core", &["rust"][..], None)?;
-    let ada = PersonRef::new("Ada", 36, &live_team)?;
+    // S1: Single handle-backed class types, direct allocation, identity, inline string leaves
+    let initial_tags = ListRef::<String>::new(["rust"])?;
+    let live_team = Team::new("Core", &initial_tags, None)?;
+    let ada = Person::new("Ada", 36, &live_team)?;
     let returned = rename_team(&live_team, "Bridge3")?;
     assert_eq!(returned, live_team);
-    assert_eq!(ada.team()?.name()?.to_rust()?, "Bridge3");
-    let ada_snap: Person = ada.to_rust()?;
-    assert_eq!(ada_snap.team.name, "Bridge3");
+    assert_eq!(ada.team()?.name()?, "Bridge3");
 
     // S2: Shared-reference aliasing & in-place mutation
-    let shared_team = TeamRef::new("Core", &["v1"][..], None)?;
-    let ada2 = PersonRef::new("Ada", 36, &shared_team)?;
-    let bob = PersonRef::new("Bob", 29, &shared_team)?;
+    let shared_tags = ListRef::<String>::new(["v1"])?;
+    let shared_team = Team::new("Core", &shared_tags, None)?;
+    let ada2 = Person::new("Ada", 36, &shared_team)?;
+    let bob = Person::new("Bob", 29, &shared_team)?;
     bob.team()?.set_name("Platform")?;
-    assert_eq!(ada2.team()?.name()?.to_rust()?, "Platform");
+    assert_eq!(ada2.team()?.name()?, "Platform");
     assert_eq!(add_tag(&shared_team, "bridge3")?, 2);
-    assert_eq!(ada2.team()?.tags()?.to_rust()?, vec!["v1".to_string(), "bridge3".to_string()]);
+    assert_eq!(
+        ada2.team()?.tags()?.slice(0, 10)?,
+        vec!["v1".to_string(), "bridge3".to_string()]
+    );
 
-    // S3: ListRef & MapRef with Option<T> (missing key vs present null)
+    // S3: ListRef & MapRef with Option<T> (missing key vs present null) + explicit constructors
     let tags = shared_team.tags()?;
     tags.push("extra")?;
     assert_eq!(tags.len()?, 3);
-    assert_eq!(tags.get(2)?.to_rust()?, "extra");
+    assert_eq!(tags.get(2)?, "extra");
     tags.set(1, "updated")?;
-    assert_eq!(tags.get(1)?.to_rust()?, "updated");
+    assert_eq!(tags.get(1)?, "updated");
     tags.insert(0, "first")?;
     assert_eq!(tags.len()?, 4);
-    assert_eq!(tags.pop()?.unwrap().to_rust()?, "extra");
-    assert_eq!(tags.remove(0)?.to_rust()?, "first");
+    assert_eq!(tags.pop()?, Some("extra".to_string()));
+    assert_eq!(tags.remove(0)?, "first");
     let sliced = tags.slice(0, 2)?;
-    assert_eq!(sliced.len(), 2);
-    assert_eq!(sliced[0].to_rust()?, "v1");
-    assert_eq!(sliced[1].to_rust()?, "updated");
+    assert_eq!(sliced, vec!["v1".to_string(), "updated".to_string()]);
     tags.clear()?;
     assert_eq!(tags.len()?, 0);
     assert_eq!(tags.pop()?, None);
@@ -208,7 +197,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(roster.contains_key("lead")?);
     assert!(roster.contains_key("backup")?);
     assert!(!roster.contains_key("missing")?);
-    // Missing key -> Ok(None); present null -> Ok(Some(None)); present person -> Ok(Some(Some(PersonRef)))
+    // Missing key -> Ok(None); present null -> Ok(Some(None)); present person -> Ok(Some(Some(Person)))
     assert_eq!(roster.get("missing")?, None);
     assert_eq!(roster.get("backup")?, Some(None));
     assert_eq!(roster.get("lead")?, Some(Some(ada2.clone())));
@@ -221,58 +210,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let removed = roster.delete("member")?;
     assert_eq!(removed, Some(Some(bob.clone())));
     assert!(!roster.contains_key("member")?);
-    let roster_snap = roster.to_rust()?;
-    assert_eq!(roster_snap.len(), 2);
     roster.clear()?;
     assert_eq!(roster.len()?, 0);
 
-    // S4: Unions, narrow + mutate, setter without Option wrapper + clear_*
-    let pro = ProPlanRef::new(10, None)?;
+    let explicit_map = MapRef::<String, i64>::new([("a", 1), ("b", 2)])?;
+    assert_eq!(explicit_map.len()?, 2);
+    assert_eq!(explicit_map.get("a")?, Some(1));
+    assert_eq!(explicit_map.get("b")?, Some(2));
+    let empty_map = MapRef::<String, i64>::empty()?;
+    assert_eq!(empty_map.len()?, 0);
+
+    // S4: Unions (single Billing enum), narrow + mutate, setter without Option wrapper + clear_*
+    let pro = ProPlan::new(10, None)?;
     assert_eq!(pro.coupon()?, None);
     pro.set_coupon("LAUNCH")?;
-    assert_eq!(pro.coupon()?.unwrap().to_rust()?, "LAUNCH");
+    assert_eq!(pro.coupon()?.as_deref(), Some("LAUNCH"));
     pro.clear_coupon()?;
     assert_eq!(pro.coupon()?, None);
 
-    let acct = AccountRef::new(&ada2, &pro)?;
+    let acct = Account::new(&ada2, &pro)?;
     match acct.billing()? {
-        BillingRef::ProPlan(p) => {
+        Billing::ProPlan(p) => {
             p.set_seats(25)?;
             p.set_coupon("SAVE20")?;
         }
-        BillingRef::FreePlan(_) => panic!("expected ProPlan"),
+        Billing::FreePlan(_) => panic!("expected ProPlan"),
     }
     assert_eq!(pro.seats()?, 25);
-    assert_eq!(pro.coupon()?.unwrap().to_rust()?, "SAVE20");
-    acct.set_billing(&FreePlan { max_teams: 3 })?;
+    assert_eq!(pro.coupon()?.as_deref(), Some("SAVE20"));
+    let free = FreePlan::new(3)?;
+    acct.set_billing(&free)?;
     match acct.billing()? {
-        BillingRef::FreePlan(f) => assert_eq!(f.max_teams()?, 3),
-        BillingRef::ProPlan(_) => panic!("expected FreePlan"),
+        Billing::FreePlan(f) => assert_eq!(f.max_teams()?, 3),
+        Billing::ProPlan(_) => panic!("expected FreePlan"),
     }
-    let billing_snap: Billing = acct.billing()?.to_rust()?;
-    assert!(matches!(billing_snap, Billing::FreePlan(FreePlan { max_teams: 3 })));
 
-    // S5: Cyclic graphs, cycle-safe Debug/repr, and cycle error on .to_rust()
-    let a = TeamRef::new("A", &[] as &[&str], None)?;
-    let b = TeamRef::new("B", &[] as &[&str], None)?;
+    // S5: Cyclic graphs and cycle-safe Debug/repr
+    let a = Team::new("A", &ListRef::<String>::empty()?, None)?;
+    let b = Team::new("B", &ListRef::<String>::empty()?, None)?;
     let cyc = make_cycle(&a, &b)?;
     assert_eq!(cyc, a);
     assert_eq!(a.parent()?.unwrap(), b);
     assert_eq!(b.parent()?.unwrap(), a);
     let debug_str = format!("{a:?}");
-    assert!(!debug_str.is_empty(), "cycle repr should succeed");
-    let snap_err = a.to_rust().unwrap_err();
-    assert!(snap_err.is_cycle_error(), "expected cycle error, got: {snap_err}");
+    assert!(!debug_str.is_empty(), "cycle debug should succeed");
+    let repr_str = a.repr()?;
+    assert!(!repr_str.is_empty(), "cycle repr should succeed");
 
     // S6: Identity Hash/Eq + WeakRef downgrade/upgrade
-    let entry = CacheEntryRef::new("k1", 0)?;
+    let entry = CacheEntry::new("k1", 0)?;
     let same_entry = inspect_cache(&entry)?;
     assert_eq!(entry, same_entry);
     assert_eq!(entry.hits()?, 1);
     let mut set = HashSet::new();
     set.insert(entry.clone());
     assert!(set.contains(&same_entry));
-    let weak: WeakRef<CacheEntryRef> = entry.downgrade()?;
+    let weak: WeakRef<CacheEntry> = entry.downgrade()?;
     assert_eq!(weak.upgrade()?, Some(entry.clone()));
     drop(same_entry);
     drop(set);
@@ -281,89 +274,76 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     force_gc()?;
     assert_eq!(weak.upgrade()?, None);
 
-    // S7: Mutating callback receiving live *Ref
-    let prog = ProgressRef::new(0, "init")?;
+    // S7: Mutating callback receiving live Progress handle
+    let prog = Progress::new(0, "init")?;
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen_cb = std::sync::Arc::clone(&seen);
-    let final_label = process_steps(&prog, move |p: ProgressRef| {
+    let final_label = process_steps(&prog, move |p: Progress| {
         let step = p.step().unwrap();
-        let lbl = p.label().unwrap().to_rust().unwrap();
+        let lbl = p.label().unwrap();
         seen_cb.lock().unwrap().push((step, lbl));
         p.set_label("annotated-by-rust").unwrap();
     })?;
     assert_eq!(*seen.lock().unwrap(), vec![(1, "fetch".to_string())]);
-    assert_eq!(final_label.to_rust()?, "annotated-by-rust");
+    assert_eq!(final_label, "annotated-by-rust");
     assert_eq!(prog.step()?, 2);
 
     // S8: Closures (FnRef) + FutureRef
-    let counter = CounterRef::new(10)?;
+    let counter = Counter::new(10)?;
     let inc = make_incrementer(&counter)?;
-    assert_eq!(inc.call_ref_sync((5,))?, 15);
+    assert_eq!(inc.call_sync((5,))?, 15);
     assert_eq!(counter.value()?, 15);
     assert_eq!(counter.inc(7)?, 22);
     assert_eq!(counter.value()?, 22);
 
-    let fut: FutureRef<TeamRef> = make_async_team("AsyncTeam")?;
+    let fut: FutureRef<Team> = make_async_team("AsyncTeam")?;
     let async_team = fut.await_sync()?;
-    assert_eq!(async_team.name()?.to_rust()?, "AsyncTeam");
+    assert_eq!(async_team.name()?, "AsyncTeam");
 
-    // S9: BytesRef from_rust / read_at / write_at / to_rust
-    let raw_bytes_ref = BytesRef::from_rust(b"hello-bytes")?;
-    assert_eq!(raw_bytes_ref.to_rust()?, b"hello-bytes");
-    let doc = DocumentRef::new("report.pdf", &vec![0u8; 4096])?;
+    // S9: Inline Vec<u8> bytes (uint8array)
+    let mut raw = vec![0u8; 4096];
+    raw[100..105].copy_from_slice(b"HELLO");
+    let doc = Document::new("report.pdf", &raw)?;
     let echoed_doc = echo_doc(&doc)?;
     assert_eq!(echoed_doc, doc);
     let payload = doc.payload()?;
-    assert_eq!(payload.len()?, 4096);
-    payload.write_at(100, b"HELLO")?;
-    assert_eq!(payload.read_at(100, 5)?, b"HELLO");
-    let snap_bytes = payload.to_rust()?;
-    assert_eq!(&snap_bytes[100..105], b"HELLO");
+    assert_eq!(payload.len(), 4096);
+    assert_eq!(&payload[100..105], b"HELLO");
+    doc.set_payload(b"updated-bytes")?;
+    assert_eq!(doc.payload()?, b"updated-bytes");
 
-    // S10: Thrown *Ref class + OOB HandleError
+    // S10: Thrown InvalidAge handle + OOB HandleError
     match set_adult_age(&ada2, 12) {
         Err(BamlError::Thrown { value, thrown, .. }) => {
             assert_eq!(value.age()?, 12);
-            assert_eq!(value.reason()?.to_rust()?, "must be >= 18");
-            let downcasted = thrown.downcast::<InvalidAgeRef>().expect("downcast InvalidAgeRef");
+            assert_eq!(value.reason()?, "must be >= 18");
+            let downcasted = thrown.downcast::<InvalidAge>().expect("downcast InvalidAge");
             assert_eq!(downcasted, *value);
         }
-        other => panic!("expected Thrown InvalidAgeRef, got: {other:?}"),
+        other => panic!("expected Thrown InvalidAge, got: {other:?}"),
     }
     let oob = shared_team.tags()?.get(999).unwrap_err();
     assert!(matches!(oob, BamlError::Handle(HandleError::IndexOutOfBounds { .. })), "got {oob:?}");
 
-    // StringRef (from_rust + small + long), BigIntRef (from_rust), TupleRef
-    let s_from_rust = StringRef::from_rust("hello-str")?;
-    assert_eq!(s_from_rust.to_rust()?, "hello-str");
-    let small_s = echo_string("hi")?;
-    assert_eq!(small_s.len()?, 2);
-    assert_eq!(small_s.to_rust()?, "hi");
+    // Inline String, inline BigInt, and TupleRef (including TupleRef::new)
+    assert_eq!(echo_string("hi")?, "hi");
     let long_input = "a".repeat(200);
-    let long_s = echo_string(&long_input)?;
-    assert_eq!(long_s.len()?, 200);
-    assert_eq!(long_s.to_rust()?, long_input);
-    let echoed_ref = echo_string(&long_s)?;
-    assert_eq!(echoed_ref, long_s);
+    assert_eq!(echo_string(&long_input)?, long_input);
 
     let big_val: baml_bridge::BigInt = "123456789012345678901234567890".parse()?;
     let neg_big_val = -&big_val;
-    let big_from_rust = BigIntRef::from_rust(&neg_big_val)?;
-    assert_eq!(big_from_rust.to_rust()?, neg_big_val);
-    let big_ref = echo_bigint(&big_val)?;
-    assert_eq!(big_ref.to_rust()?, big_val);
-    let big_ref2 = echo_bigint(&big_ref)?;
-    assert_eq!(big_ref2, big_ref);
+    assert_eq!(echo_bigint(&big_val)?, big_val);
+    assert_eq!(echo_bigint(&neg_big_val)?, neg_big_val);
 
     let pair = make_pair(42, "answer")?;
     assert_eq!(pair.len()?, 2);
     assert_eq!(pair.get_0()?, 42);
-    assert_eq!(pair.get_1()?.to_rust()?, "answer");
-    assert_eq!(pair.to_rust()?, (42, "answer".to_string()));
+    assert_eq!(pair.get_1()?, "answer");
 
-    // Ensure HashMap and BTreeMap inputs compile with IntoMapArg if needed
-    let _hm: HashMap<String, i64> = HashMap::new();
-    let _bm: BTreeMap<String, i64> = BTreeMap::new();
+    let explicit_pair = TupleRef::<(i64, String)>::new((7, "seven"))?;
+    assert_eq!(explicit_pair.len()?, 2);
+    assert_eq!(explicit_pair.get_0()?, 7);
+    assert_eq!(explicit_pair.get_1()?, "seven");
 
     println!("ALL_RUST_BRIDGE3_SCENARIOS_OK");
     Ok(())
@@ -470,6 +450,60 @@ baml_sdk = {{ path = "{}" }}
 
 #[test]
 fn bridge_build_rejects_ref_suffix_collisions_across_all_targets() {
+    let targets = [
+        ("rust", vec!["--sdk-only"]),
+        ("python", vec!["--sdk-only"]),
+        ("typescript", vec!["--sdk-only"]),
+        (
+            "go",
+            vec![
+                "--sdk-only",
+                "--sdk-import-path",
+                "example.com/test/baml_sdk",
+            ],
+        ),
+    ];
+
+    // Under the single-type handle-only architecture, `Foo` and `FooRef` are
+    // unrelated user classes and MUST coexist without collision.
+    let ok_tmp = tempfile::tempdir().unwrap();
+    let ok_root = ok_tmp.path();
+    fs::create_dir_all(ok_root.join("baml_src")).unwrap();
+    fs::write(
+        ok_root.join("baml.toml"),
+        r#"[package]
+name = "coexistence_check"
+version = "0.1.0"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        ok_root.join("baml_src/main.baml"),
+        r#"
+class Foo {
+  x: int
+}
+
+class FooRef {
+  y: int
+}
+"#,
+    )
+    .unwrap();
+
+    for (lang, extra) in &targets {
+        let mut args = vec!["bridge", "build", "--language", lang];
+        args.extend(extra.iter().copied());
+        let out = cli(&args, ok_root);
+        assert!(
+            out.status.success(),
+            "expected Foo + FooRef to succeed on {lang}, got failure:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Root `class ListRef` collides with the built-in SDK root handle `ListRef`.
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     fs::create_dir_all(root.join("baml_src")).unwrap();
@@ -484,40 +518,24 @@ version = "0.1.0"
     fs::write(
         root.join("baml_src/main.baml"),
         r#"
-class Foo {
+class ListRef {
   x: int
-}
-
-class FooRef {
-  y: int
 }
 "#,
     )
     .unwrap();
 
-    for (lang, extra) in [
-        ("rust", vec!["--sdk-only"]),
-        ("python", vec!["--sdk-only"]),
-        ("typescript", vec!["--sdk-only"]),
-        (
-            "go",
-            vec![
-                "--sdk-only",
-                "--sdk-import-path",
-                "example.com/test/baml_sdk",
-            ],
-        ),
-    ] {
+    for (lang, extra) in &targets {
         let mut args = vec!["bridge", "build", "--language", lang];
-        args.extend(extra);
+        args.extend(extra.iter().copied());
         let out = cli(&args, root);
         assert!(
             !out.status.success(),
-            "expected hard error for Foo/FooRef collision on {lang}, got success"
+            "expected hard error for root ListRef collision on {lang}, got success"
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("FooRef") && stderr.contains("collides"),
+            stderr.contains("ListRef") && stderr.contains("collides"),
             "unexpected error for {lang}:\n{stderr}"
         );
     }

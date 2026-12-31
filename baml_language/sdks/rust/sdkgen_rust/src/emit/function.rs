@@ -199,7 +199,7 @@ fn emit_binding_in(
         && class_params.is_empty()
         && !is_hidden_iface_method;
 
-    let ret = if bridge3_ref_mode {
+    let ret = if native_backend {
         crate::bridge3::ref_ty(&function.return_type, &gctx)
             .map_err(|u| skip(format!("return: {}", u.reason)))?
     } else {
@@ -208,16 +208,8 @@ fn emit_binding_in(
     };
     let throws = match &function.throws {
         None => quote! { ::core::convert::Infallible },
-        Some(ty) if bridge3_ref_mode => {
-            if let Some(filtered) = crate::unions::filter_throws_type(ty, gctx.analysis) {
-                crate::bridge3::ref_ty(&filtered, &gctx)
-                    .or_else(|_| translate_ty::translate_throws(ty, &gctx))
-                    .map_err(|u| skip(format!("throws contract: {}", u.reason)))?
-            } else {
-                translate_ty::translate_throws(ty, &gctx)
-                    .map_err(|u| skip(format!("throws contract: {}", u.reason)))?
-            }
-        }
+        Some(ty) if native_backend => crate::bridge3::ref_throws_ty(ty, &gctx)
+            .map_err(|u| skip(format!("throws contract: {}", u.reason)))?,
         Some(ty) => translate_ty::translate_throws(ty, &gctx)
             .map_err(|u| skip(format!("throws contract: {}", u.reason)))?,
     };
@@ -250,7 +242,6 @@ fn emit_binding_in(
     let mut converts = Vec::new();
     let mut native_params: Vec<crate::native::Param<'_>> = Vec::new();
     let mut ref_params: Vec<crate::native::RefParam<'_>> = Vec::new();
-    let mut needs_bridge3_lt = false;
     let mut argument_stmts = Vec::new();
     // Callable parameters contribute two generic parameters each — the
     // closure type and its `HostCallback` marker — merged into the binding's
@@ -283,7 +274,7 @@ fn emit_binding_in(
                 ret,
                 throws: cb_throws,
                 host_params,
-            } = translate_callable(&arg.ty, &gctx, bridge3_ref_mode)
+            } = translate_callable(&arg.ty, &gctx, native_backend)
                 .map_err(|u| skip(format!("callback `{arg_name}`: {}", u.reason)))?;
             if native_backend {
                 // The closure is registered as a host function when the
@@ -385,9 +376,8 @@ fn emit_binding_in(
             } else {
                 param.clone()
             };
-            let mp = crate::bridge3::mixed_param(&safe_param, &arg.ty, &gctx)
+            let mp = crate::bridge3::native_param(&safe_param, &arg.ty, &gctx)
                 .map_err(|u| skip(format!("argument `{arg_name}`: {}", u.reason)))?;
-            needs_bridge3_lt |= mp.needs_lt;
             let decl = if safe_param != param {
                 // Keep the original public parameter name in the signature.
                 let ty_tokens = mp.decl.to_string();
@@ -412,8 +402,13 @@ fn emit_binding_in(
             });
             continue;
         }
-        let ty = translate_ty::translate(&arg.ty, &gctx)
-            .map_err(|u| skip(format!("argument `{arg_name}`: {}", u.reason)))?;
+        let ty = if native_backend {
+            crate::bridge3::ref_ty(&arg.ty, &gctx)
+                .map_err(|u| skip(format!("argument `{arg_name}`: {}", u.reason)))?
+        } else {
+            translate_ty::translate(&arg.ty, &gctx)
+                .map_err(|u| skip(format!("argument `{arg_name}`: {}", u.reason)))?
+        };
         let slot = if native_backend {
             // The native back end writes no bridge type descriptors.
             TokenStream::new()
@@ -574,9 +569,6 @@ fn emit_binding_in(
     // interface's trait: `T: BamlValue + Source`.
     let projection_bounds = crate::projections::bounds(function);
     let mut generic_decls: Vec<TokenStream> = Vec::new();
-    if needs_bridge3_lt {
-        generic_decls.push(quote! { '__baml_a });
-    }
     generic_decls.extend(
         own_params
             .iter()
@@ -635,12 +627,8 @@ fn emit_binding_in(
         let crate::native::Bodies { call, call_with } = if bridge3_ref_mode {
             let receiver_ref = match receiver {
                 Receiver::None => None,
-                Receiver::RefSelf => match callable {
-                    CallableId::Method { class, .. } => Some((class, quote! { self }, false)),
-                    CallableId::Function(_) => None,
-                },
-                Receiver::RefHandle => match callable {
-                    CallableId::Method { class, .. } => Some((class, quote! { self }, true)),
+                Receiver::RefSelf | Receiver::RefHandle => match callable {
+                    CallableId::Method { class, .. } => Some((class, quote! { self })),
                     CallableId::Function(_) => None,
                 },
             };
@@ -868,9 +856,20 @@ fn translate_callable(
         many => quote! { (#(#many),*) },
     };
     let ret_ty: &baml_sdkgen_types::Ty = ret;
-    let ret = translate_ty::translate(ret_ty, ctx)?;
+    let ret = if bridge3_ref_mode {
+        crate::bridge3::ref_ty(ret_ty, ctx)?
+    } else {
+        translate_ty::translate(ret_ty, ctx)?
+    };
     let throws_ty: &baml_sdkgen_types::Ty = throws;
-    let throws = translate_throws(throws_ty, ctx)?;
+    let throws = if bridge3_ref_mode {
+        match throws_ty {
+            baml_sdkgen_types::Ty::Never => quote! { ::core::convert::Infallible },
+            _ => crate::bridge3::ref_ty(throws_ty, ctx)?,
+        }
+    } else {
+        translate_throws(throws_ty, ctx)?
+    };
     Ok(CallableParts {
         args_tuple,
         ret,

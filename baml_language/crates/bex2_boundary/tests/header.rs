@@ -363,18 +363,6 @@ fn header_constants_match_code() {
             i64::from(format::handle_kind::MAP),
         ),
         (
-            "BAML_LIB_HANDLE_KIND_BYTES",
-            i64::from(format::handle_kind::BYTES),
-        ),
-        (
-            "BAML_LIB_HANDLE_KIND_STRING",
-            i64::from(format::handle_kind::STRING),
-        ),
-        (
-            "BAML_LIB_HANDLE_KIND_BIGINT",
-            i64::from(format::handle_kind::BIGINT),
-        ),
-        (
             "BAML_LIB_HANDLE_KIND_TUPLE",
             i64::from(format::handle_kind::TUPLE),
         ),

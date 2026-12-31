@@ -2,8 +2,10 @@ package bamllib
 
 // Writer and Reader for the Format v7 flat handles-only wire protocol
 // (`bex2_boundary/src/format.rs`). Every value crossing the boundary in either
-// direction is a single flat tagged slot; composite heap objects cross as live
-// handles allocated bottom-up via Alloc / AllocTyped.
+// direction is a single flat tagged slot: scalars and leaves (`null`, `bool`,
+// `int`, `float`, `string`, `bytes`, `bigint`, `enum`) cross inline in both
+// directions, and composite/stateful heap objects (`Instance`, `List`, `Map`,
+// `Tuple`, `Opaque`, `Function`, `Future`) cross strictly as live handles.
 
 import (
 	"context"
@@ -17,7 +19,7 @@ import (
 	"unicode/utf8"
 )
 
-// MaxDepth bounds recursive Go-side walking (bottom-up encoding and Snapshot).
+// MaxDepth bounds recursive Go-side checks.
 const MaxDepth = 256
 
 // Unified Format v7 flat wire slot tags (strictly non-recursive).
@@ -40,54 +42,23 @@ const (
 	SlotPanicRecord  uint8 = 15
 )
 
-// TempHandles tracks un-interned temporary raw handle IDs that must be
-// released via baml_lib_release once their owning operation finishes.
-type TempHandles struct {
-	lib *Library
-	ids []uint64
-}
-
-// NewTempHandles creates a tracker bound to lib.
-func NewTempHandles(lib *Library) *TempHandles { return &TempHandles{lib: lib} }
-
-// Track records raw handle id for release.
-func (t *TempHandles) Track(id uint64) uint64 {
-	if id != 0 {
-		t.ids = append(t.ids, id)
-	}
-	return id
-}
-
-// Release frees all tracked raw handle IDs in LIFO order.
-func (t *TempHandles) Release() {
-	if t == nil || t.lib == nil {
-		return
-	}
-	for i := len(t.ids) - 1; i >= 0; i-- {
-		t.lib.releaseRaw(t.ids[i])
-	}
-	t.ids = t.ids[:0]
-}
-
 // Writer appends flat Format v7 slots. Its buffer belongs to the call or op
 // that created it; never keep a Writer after the call/op returns.
 //
 // Everything handed to the library (host functions, host value counts,
-// handles, temporary bottom-up container handles) is recorded so rollback
-// gives it back cleanly on error, and unpinAll releases pins + temp handles
-// once the library has accepted the bytes.
+// handles) is recorded so rollback gives it back cleanly on error, and
+// unpinAll releases pins once the library has accepted the bytes.
 type Writer struct {
 	B   []byte
 	err error
 	arg string
 
-	ctx     context.Context
-	lib     *Library
-	prog    *Program
-	fns     []uint64  // host functions registered by this write
-	tokens  []uint64  // host value sends counted by this write
-	pins    []*Handle // user handles pinned until bytes are accepted
-	tempIDs []uint64  // un-interned bottom-up container handles released after send/rollback
+	ctx    context.Context
+	lib    *Library
+	prog   *Program
+	fns    []uint64  // host functions registered by this write
+	tokens []uint64  // host value sends counted by this write
+	pins   []*Handle // user handles pinned until bytes are accepted
 
 	// Effective instantiated parameter types when a generic call supplies
 	// WithTypeArg overrides.
@@ -95,7 +66,7 @@ type Writer struct {
 	paramIndex int
 }
 
-// Context returns the context for bottom-up handle allocations.
+// Context returns the context for this write.
 func (w *Writer) Context() context.Context {
 	if w.ctx != nil {
 		return w.ctx
@@ -167,18 +138,6 @@ func (w *Writer) WriteSlotHandle(h *Handle) {
 	w.Handle(h)
 }
 
-// WriteSlotTempHandle records an un-interned temporary handle id for release
-// after send/rollback and writes SlotHandle (9) + u64 id.
-func (w *Writer) WriteSlotTempHandle(id uint64) {
-	if id == 0 {
-		w.Failf("zero temporary handle")
-		return
-	}
-	w.tempIDs = append(w.tempIDs, id)
-	w.U8(SlotHandle)
-	w.U64(id)
-}
-
 // WriteSlotHostFn registers fn and writes SlotHostFunction (11) + u64 id.
 func (w *Writer) WriteSlotHostFn(p *Program, fn HostFn) {
 	if fn == nil {
@@ -238,70 +197,6 @@ func (w *Writer) Handle(h *Handle) {
 	}
 	w.pins = append(w.pins, h)
 	w.U64(h.id)
-}
-
-// AllocClassSlot allocates a live non-generic class instance on the BAML heap
-// from `u32 fieldCount + fieldCount flat slots`, releases any child temporary
-// handles, and emits SlotHandle for the newly allocated instance (tracked in
-// w.tempIDs for release after the outer call/op finishes).
-func (w *Writer) AllocClassSlot(p *Program, slot int, fieldCount int, writeFields func(*Writer)) {
-	if w.err != nil {
-		return
-	}
-	if w.lib == nil {
-		w.Failf("cannot allocate BAML class without a loaded library")
-		return
-	}
-	sub := w.subWriter()
-	sub.Len(fieldCount)
-	writeFields(&sub)
-	if sub.err != nil {
-		err := sub.err
-		sub.rollback()
-		w.Fail(err)
-		return
-	}
-	id, err := w.lib.rawAlloc(w.Context(), p.TypeID(slot), sub.B)
-	if err != nil {
-		sub.rollback()
-		w.Fail(err)
-		return
-	}
-	sub.commit()
-	sub.unpinAll()
-	w.WriteSlotTempHandle(id)
-}
-
-// AllocTypedSlot allocates a live composite heap object (List, Map, Tuple, or
-// Generic Class) via baml_lib_alloc_typed from `u32 count + count flat slots`
-// (or `count` (key, val) pairs for Map), releases child temporary handles, and
-// emits SlotHandle for the newly allocated object (tracked in w.tempIDs).
-func (w *Writer) AllocTypedSlot(typeJSON []byte, count int, writeBody func(*Writer)) {
-	if w.err != nil {
-		return
-	}
-	if w.lib == nil {
-		w.Failf("cannot allocate BAML container without a loaded library")
-		return
-	}
-	sub := w.subWriter()
-	sub.Len(count)
-	writeBody(&sub)
-	if sub.err != nil {
-		err := sub.err
-		sub.rollback()
-		w.Fail(err)
-		return
-	}
-	id, err := w.lib.rawAllocTyped(w.Context(), typeJSON, sub.B)
-	if err != nil {
-		sub.rollback()
-		w.Fail(err)
-		return
-	}
-	sub.commit()
-	sub.unpinAll()
-	w.WriteSlotTempHandle(id)
 }
 
 // Type JSON helpers for baml_lib_alloc_typed.
@@ -407,12 +302,6 @@ func (w *Writer) unpinAll() {
 		w.pins[i] = nil
 	}
 	w.pins = w.pins[:0]
-	if w.lib != nil {
-		for i := len(w.tempIDs) - 1; i >= 0; i-- {
-			w.lib.releaseRaw(w.tempIDs[i])
-		}
-	}
-	w.tempIDs = w.tempIDs[:0]
 }
 
 // discard drops what was written so far (a reply being replaced).
@@ -525,7 +414,6 @@ func (w *Writer) reset() {
 		w.pins[i] = nil
 	}
 	w.pins = w.pins[:0]
-	w.tempIDs = w.tempIDs[:0]
 	w.ctx = nil
 	w.lib = nil
 	w.prog = nil
@@ -545,12 +433,6 @@ type Reader struct {
 	held    []heldValue
 	handles []*Handle
 	discard bool
-	// visiting tracks live composite handle IDs during Go-side snapshot/value
-	// materialization to detect cycles.
-	visiting map[uint64]struct{}
-	// trialRaw defers raw handle releases during union trial decoding so a
-	// failed arm does not drop a handle before the next arm retries the slot.
-	trialRaw *[]uint64
 
 	// expectedType and expectedSlots carry the instantiated return type when a
 	// generic call supplies WithTypeArg overrides.
@@ -564,20 +446,12 @@ func NewReader(b []byte, prog *Program) *Reader { return &Reader{B: b, prog: pro
 
 func (r *Reader) Program() *Program { return r.prog }
 
-// Context returns the context for handle-walking reads.
+// Context returns the context for this reader.
 func (r *Reader) Context() context.Context {
 	if r.ctx != nil {
 		return r.ctx
 	}
 	return context.Background()
-}
-
-// Visiting returns the cycle-detection map for this reader.
-func (r *Reader) Visiting() map[uint64]struct{} {
-	if r.visiting == nil {
-		r.visiting = make(map[uint64]struct{})
-	}
-	return r.visiting
 }
 
 func (r *Reader) Fail(err error) {
@@ -693,7 +567,7 @@ func (r *Reader) Bigint() *big.Int {
 }
 
 // BigIntFromLE builds a *big.Int from (negative, little-endian magnitude bytes).
-func BigIntFromLE(negative bool, mag []byte, r *Reader) *big.Int {
+func BigIntFromLE(negative bool, mag []byte, _ *Reader) *big.Int {
 	be := make([]byte, len(mag))
 	for i := range mag {
 		be[len(mag)-1-i] = mag[i]
@@ -797,126 +671,45 @@ func (r *Reader) ReadSlotFloat() float64 {
 	return 0
 }
 
-// ReadSlotStringLeaf reads an inline SlotString (used for map keys and panics).
-func (r *Reader) ReadSlotStringLeaf() string {
+// ReadSlotString reads an inline SlotString (4).
+func (r *Reader) ReadSlotString() string {
 	if r.ExpectSlot(SlotString) != SlotString {
 		return ""
 	}
 	return r.String()
 }
 
-// BeginTrial defers raw handle releases on r until the returned cleanup runs,
-// so trial-decoding union arms never prematurely drop a handle on a failed arm.
-func (r *Reader) BeginTrial() func() {
-	if r.trialRaw != nil {
-		return func() {}
-	}
-	var ids []uint64
-	r.trialRaw = &ids
-	return func() {
-		r.trialRaw = nil
-		if r.prog != nil && r.prog.lib != nil {
-			for i := len(ids) - 1; i >= 0; i-- {
-				r.prog.lib.releaseRaw(ids[i])
-			}
-		}
-	}
-}
+// ReadSlotStringLeaf is an alias for ReadSlotString.
+func (r *Reader) ReadSlotStringLeaf() string { return r.ReadSlotString() }
 
-func (r *Reader) releaseSlotRaw(id uint64) {
-	if id == 0 || r.prog == nil || r.prog.lib == nil {
-		return
-	}
-	if r.trialRaw != nil {
-		for _, existing := range *r.trialRaw {
-			if existing == id {
-				return
-			}
-		}
-		*r.trialRaw = append(*r.trialRaw, id)
-		return
-	}
-	r.prog.lib.releaseRaw(id)
-}
+// ReadSlotStringValue is an alias for ReadSlotString.
+func (r *Reader) ReadSlotStringValue() string { return r.ReadSlotString() }
 
-// ReadSlotStringValue reads a string from either an inline SlotString or a
-// SlotRefHandle(HandleKindString), releasing the temporary raw handle.
-func (r *Reader) ReadSlotStringValue() string {
-	switch r.PeekSlotTag() {
-	case int(SlotString):
-		r.U8()
-		return r.String()
-	case int(SlotRefHandle):
-		rawID := r.ReadRawSlotRefHandle(HandleKindString, -1)
-		if r.err != nil || rawID == 0 {
-			return ""
-		}
-		defer r.releaseSlotRaw(rawID)
-		s, err := r.prog.lib.rawStringReadUTF8(r.Context(), rawID)
-		if err != nil {
-			r.Fail(err)
-			return ""
-		}
-		return s
-	default:
-		r.Failf("expected string slot, got tag %d", r.PeekSlotTag())
-		return ""
-	}
-}
-
-// ReadSlotBytesValue reads bytes from either an inline SlotBytes or a
-// SlotRefHandle(HandleKindBytes), releasing the temporary raw handle.
-func (r *Reader) ReadSlotBytesValue() []byte {
-	switch r.PeekSlotTag() {
-	case int(SlotBytes):
-		r.U8()
-		return r.Bytes()
-	case int(SlotRefHandle):
-		rawID := r.ReadRawSlotRefHandle(HandleKindBytes, -1)
-		if r.err != nil || rawID == 0 {
-			return nil
-		}
-		defer r.releaseSlotRaw(rawID)
-		b, err := r.prog.lib.rawBytesReadAll(r.Context(), rawID)
-		if err != nil {
-			r.Fail(err)
-			return nil
-		}
-		return b
-	default:
-		r.Failf("expected bytes slot, got tag %d", r.PeekSlotTag())
+// ReadSlotBytes reads an inline SlotBytes (5).
+func (r *Reader) ReadSlotBytes() []byte {
+	if r.ExpectSlot(SlotBytes) != SlotBytes {
 		return nil
 	}
+	return r.Bytes()
 }
 
-// ReadSlotBigIntValue reads a *big.Int from either an inline SlotBigInt or a
-// SlotRefHandle(HandleKindBigInt), releasing the temporary raw handle.
-func (r *Reader) ReadSlotBigIntValue() *big.Int {
-	switch r.PeekSlotTag() {
-	case int(SlotBigInt):
-		r.U8()
-		return r.Bigint()
-	case int(SlotRefHandle):
-		rawID := r.ReadRawSlotRefHandle(HandleKindBigInt, -1)
-		if r.err != nil || rawID == 0 {
-			return nil
-		}
-		defer r.releaseSlotRaw(rawID)
-		neg, mag, err := r.prog.lib.rawBigIntToWords(r.Context(), rawID)
-		if err != nil {
-			r.Fail(err)
-			return nil
-		}
-		return BigIntFromLE(neg, mag, r)
-	default:
-		r.Failf("expected bigint slot, got tag %d", r.PeekSlotTag())
+// ReadSlotBytesValue is an alias for ReadSlotBytes.
+func (r *Reader) ReadSlotBytesValue() []byte { return r.ReadSlotBytes() }
+
+// ReadSlotBigInt reads an inline SlotBigInt (6).
+func (r *Reader) ReadSlotBigInt() *big.Int {
+	if r.ExpectSlot(SlotBigInt) != SlotBigInt {
 		return nil
 	}
+	return r.Bigint()
 }
 
-// ReadSlotStringLiteral reads a string slot and checks it equals want.
+// ReadSlotBigIntValue is an alias for ReadSlotBigInt.
+func (r *Reader) ReadSlotBigIntValue() *big.Int { return r.ReadSlotBigInt() }
+
+// ReadSlotStringLiteral reads an inline SlotString and checks it equals want.
 func (r *Reader) ReadSlotStringLiteral(want string) string {
-	x := r.ReadSlotStringValue()
+	x := r.ReadSlotString()
 	if r.err == nil && x != want {
 		r.Failf("%q is not the literal %q", x, want)
 	}
@@ -950,9 +743,9 @@ func (r *Reader) ReadSlotFloatLiteral(want float64) float64 {
 	return x
 }
 
-// ReadSlotBigIntLiteral reads a bigint slot and checks it equals want.
+// ReadSlotBigIntLiteral reads an inline SlotBigInt and checks it equals want.
 func (r *Reader) ReadSlotBigIntLiteral(want *big.Int) *big.Int {
-	x := r.ReadSlotBigIntValue()
+	x := r.ReadSlotBigInt()
 	if r.err == nil && (x == nil || x.Cmp(want) != 0) {
 		r.Failf("bigint %v is not the literal %s", x, want)
 	}
@@ -993,41 +786,30 @@ func (r *Reader) AdoptHandle(id uint64) *Handle {
 	return h
 }
 
-// ReadRawSlotRefHandle validates a SlotRefHandle against expectedKind (and
-// expectedSlot when >= 0), advances 14 bytes, and returns the raw handle id
-// WITHOUT interning it. Caller MUST release via lib.releaseRaw(id).
-func (r *Reader) ReadRawSlotRefHandle(expectedKind uint8, expectedSlot int) uint64 {
+// ReadSlotRefHandle reads a SlotRefHandle, validates kind and optional class
+// slot, and adopts it into interned Go ownership.
+func (r *Reader) ReadSlotRefHandle(expectedKind uint8, expectedSlot int) *Handle {
 	hid, kind, tid, ok := r.PeekSlotRefHandle()
 	if !ok {
 		r.Failf("expected SlotRefHandle (10), got tag %d", r.PeekSlotTag())
-		return 0
+		return nil
 	}
 	if kind != expectedKind {
 		r.Failf("expected handle kind %d, got %d", expectedKind, kind)
-		return 0
+		return nil
 	}
 	if expectedSlot >= 0 && r.prog != nil {
 		want := r.prog.TypeID(expectedSlot)
 		if tid != want {
 			r.Failf("expected class type id %d, got %d", want, tid)
-			return 0
+			return nil
 		}
 	}
 	if hid == 0 {
 		r.Failf("a zero handle")
-		return 0
-	}
-	r.P += 14
-	return hid
-}
-
-// ReadSlotRefHandle reads a SlotRefHandle, validates kind and optional class
-// slot, and adopts it into interned Go ownership.
-func (r *Reader) ReadSlotRefHandle(expectedKind uint8, expectedSlot int) *Handle {
-	hid := r.ReadRawSlotRefHandle(expectedKind, expectedSlot)
-	if r.err != nil || hid == 0 {
 		return nil
 	}
+	r.P += 14
 	return r.AdoptHandle(hid)
 }
 
@@ -1043,20 +825,6 @@ func (r *Reader) TryReadSlotRefInstance(expectedSlot int) (*Handle, bool) {
 	}
 	r.P += 14
 	return r.AdoptHandle(hid), true
-}
-
-// TryReadRawSlotRefInstance peeks a SlotRefHandle and returns (rawID, true)
-// iff it is a HandleKindInstance matching expectedSlot (without interning).
-func (r *Reader) TryReadRawSlotRefInstance(expectedSlot int) (uint64, bool) {
-	hid, kind, tid, ok := r.PeekSlotRefHandle()
-	if !ok || kind != HandleKindInstance || r.prog == nil {
-		return 0, false
-	}
-	if tid != r.prog.TypeID(expectedSlot) {
-		return 0, false
-	}
-	r.P += 14
-	return hid, true
 }
 
 // ReadSlotHostValue reads SlotHostValue (12) + u64 token.
@@ -1133,19 +901,6 @@ func (r *Reader) SkipSlot() {
 		}
 	default:
 		r.Failf("unknown wire slot tag %d", tag)
-	}
-}
-
-// ReleaseRemainingRawHandles scans any unread trailing slots in r and releases
-// every unread SlotRefHandle directly via lib.releaseRaw (used on early error
-// returns during Go-side Snapshot so child handles never leak).
-func (r *Reader) ReleaseRemainingRawHandles(lib *Library) {
-	if lib == nil || r.P >= len(r.B) {
-		return
-	}
-	rem := Reader{B: r.B, P: r.P, prog: &Program{lib: lib}, discard: true}
-	for rem.P < len(rem.B) && rem.err == nil {
-		rem.SkipSlot()
 	}
 }
 

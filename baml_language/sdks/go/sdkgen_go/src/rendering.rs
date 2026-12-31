@@ -50,89 +50,47 @@ pub(crate) enum GeneratorIdent {
     UnionArmMatchMethod,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum EnumCodecDirection {
     Encode,
     Decode,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum UnionCodecDirection {
-    Encode,
-    Decode,
-}
-
 /// A generator-owned class decoder name. Projected BAML declarations are
 /// exported and can never start with `_`, so this namespace cannot collide
-/// with user code. The stable index comes from sorted BAML class FQNs. A class
-/// has no encoder here: it encodes itself through its own `BAMLInput` method.
+/// with user code. The stable index comes from sorted BAML class FQNs.
+#[cfg(test)]
 pub(crate) struct ClassCodecIdent {
     index: usize,
 }
 
 /// A generator-owned enum codec name. Stable indexes come from sorted BAML
 /// enum FQNs independently of class codec indexes.
+#[cfg(test)]
 pub(crate) struct EnumCodecIdent {
     direction: EnumCodecDirection,
     index: usize,
 }
 
-pub(crate) struct UnionCodecIdent {
-    direction: UnionCodecDirection,
-    index: usize,
-}
-
-pub(crate) struct TupleCodecIdent {
-    direction: UnionCodecDirection,
-    index: usize,
-}
-
-impl TupleCodecIdent {
-    pub(crate) fn new(direction: UnionCodecDirection, index: usize) -> Self {
-        Self { direction, index }
-    }
-}
-
-impl fmt::Display for TupleCodecIdent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let direction = match self.direction {
-            UnionCodecDirection::Encode => "Encode",
-            UnionCodecDirection::Decode => "Decode",
-        };
-        write!(f, "_baml{direction}Tuple{}", self.index)
-    }
-}
-
-pub(crate) struct TupleSlotField {
-    index: usize,
-}
-
-impl TupleSlotField {
-    pub(crate) fn new(index: usize) -> Self {
-        Self { index }
-    }
-}
-
-impl fmt::Display for TupleSlotField {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Item{}", self.index)
-    }
-}
-
+#[cfg(test)]
 pub(crate) struct CallbackCodecIdent {
     index: usize,
 }
 
+#[cfg(test)]
 pub(crate) struct CallbackArgumentIdent {
     index: usize,
 }
 
+#[cfg(test)]
 impl CallbackArgumentIdent {
     pub(crate) fn new(index: usize) -> Self {
         Self { index }
     }
 }
 
+#[cfg(test)]
 impl fmt::Display for CallbackArgumentIdent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "_bamlCallbackArg{}_", self.index)
@@ -157,52 +115,42 @@ impl fmt::Display for CallbackTypeParameterIdent {
     }
 }
 
+#[cfg(test)]
 impl CallbackCodecIdent {
     pub(crate) fn new(index: usize) -> Self {
         Self { index }
     }
 }
 
+#[cfg(test)]
 impl fmt::Display for CallbackCodecIdent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "_bamlEncodeCallback{}", self.index)
     }
 }
 
-impl UnionCodecIdent {
-    pub(crate) fn new(direction: UnionCodecDirection, index: usize) -> Self {
-        Self { direction, index }
-    }
-}
-
-impl fmt::Display for UnionCodecIdent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let direction = match self.direction {
-            UnionCodecDirection::Encode => "Encode",
-            UnionCodecDirection::Decode => "Decode",
-        };
-        write!(f, "_baml{direction}Union{}", self.index)
-    }
-}
-
+#[cfg(test)]
 impl EnumCodecIdent {
     pub(crate) fn new(direction: EnumCodecDirection, index: usize) -> Self {
         Self { direction, index }
     }
 }
 
+#[cfg(test)]
 impl ClassCodecIdent {
     pub(crate) fn new(index: usize) -> Self {
         Self { index }
     }
 }
 
+#[cfg(test)]
 impl fmt::Display for ClassCodecIdent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "_bamlDecodeClass{}", self.index)
     }
 }
 
+#[cfg(test)]
 impl fmt::Display for EnumCodecIdent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let direction = match self.direction {
@@ -329,6 +277,10 @@ impl GoImports {
 
     pub(crate) fn add_package(&mut self, package: &GoPackageName, path: &str) {
         self.add(package.as_str(), path, true);
+    }
+
+    pub(crate) fn add_bamllib(&mut self) {
+        self.add(crate::native::LIB, crate::native::BAMLLIB_MODULE, true);
     }
 
     fn add(&mut self, alias: &str, path: &str, explicit_alias: bool) {

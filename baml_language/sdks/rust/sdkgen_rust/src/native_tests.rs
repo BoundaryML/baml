@@ -97,6 +97,10 @@ fn flat(src: &str) -> String {
     src.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+fn flat_sig(src: &str) -> String {
+    flat(src).replace(",)", ")").replace(",>", ">")
+}
+
 fn generate(pool: &SymbolPool) -> Generated {
     to_source_code_for_backend(pool, b"", None, &options(), Backend::Native)
 }
@@ -203,21 +207,43 @@ fn native_manifest_has_no_external_baml_runtime_dependency() {
 #[test]
 fn class_codec_is_straight_line_in_field_order() {
     let (pool, _) = person_pool();
-    let lib = flat(text(&generate(&pool), "src/lib.rs"));
-    // The struct itself is the bridge back end's.
-    assert!(lib.contains("pubstructPerson{pubname:::std::string::String,pubage:::core::primitive::i64,pubnick:::std::option::Option<::std::string::String>,pubtags:::std::vec::Vec<::std::string::String>,}"), "{lib}");
+    let lib = flat_sig(text(&generate(&pool), "src/lib.rs"));
+    // Single handle struct: no plain serde struct, no PersonRef/PersonArg split.
     assert!(
-        lib.contains(&flat(
-            "pub fn __baml_encode_field_slots(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
-                __w.count(4usize);
-                __w.slot_string(&self.name);
-                __w.slot_int(self.age);"
+        lib.contains("pubstructPerson(crate::baml_bridge::ObjectHandle);"),
+        "{lib}"
+    );
+    assert!(!lib.contains("pubstructPersonRef"), "{lib}");
+    assert!(!lib.contains("pubenumPersonArg"), "{lib}");
+    assert!(!lib.contains("__baml_encode_field_slots"), "{lib}");
+    assert!(!lib.contains("alloc_temp_instance"), "{lib}");
+    assert!(!lib.contains("decode_instance_handle"), "{lib}");
+    assert!(!lib.contains("from_rust"), "{lib}");
+    assert!(!lib.contains("to_rust"), "{lib}");
+    assert!(
+        lib.contains(&flat_sig(
+            "crate::baml_bridge::ObjectHandle::alloc(__linked, __type_id, |__w| {
+                __w.count(4usize);"
         )),
         "{lib}"
     );
-    assert!(lib.contains(&flat("alloc_temp_instance(__id,")), "{lib}");
     assert!(
-        lib.contains(&flat("decode_instance_handle(__r, 0usize, \"Person\",")),
+        lib.contains(&flat_sig(
+            "read_ref_instance_dynamic(__r, 0usize, \"Person\")"
+        )),
+        "{lib}"
+    );
+    assert!(
+        lib.contains("pubfnname(&self)->::std::result::Result<::std::string::String,"),
+        "{lib}"
+    );
+    assert!(
+        lib.contains("pubfnset_name(&self,value:impl::core::convert::AsRef<::core::primitive::str>"),
+        "{lib}"
+    );
+    assert!(lib.contains("pubfnclear_nick(&self)"), "{lib}");
+    assert!(
+        lib.contains("pubfntags(&self)->::std::result::Result<crate::baml_bridge::ListRef<::std::string::String>,"),
         "{lib}"
     );
 }
@@ -226,20 +252,20 @@ fn class_codec_is_straight_line_in_field_order() {
 fn function_bodies_call_the_library_by_number_with_a_checked_shape() {
     let (pool, _) = person_pool();
     let generated = generate(&pool);
-    let lib = flat(text(&generated, "src/lib.rs"));
+    let lib = flat_sig(text(&generated, "src/lib.rs"));
     assert!(!lib.contains("birthday_sync"), "{lib}");
     assert!(
-        lib.contains(&flat(
-            "pub async fn birthday<'__baml_a>(p: impl ::std::convert::Into<crate::PersonArg<'__baml_a>>"
+        lib.contains(&flat_sig(
+            "pub async fn birthday(p: impl ::core::borrow::Borrow<crate::Person>)"
         )),
         "{lib}"
     );
-    assert!(lib.contains(&flat(
+    assert!(lib.contains(&flat_sig(
         ".call(0usize, crate::baml_bridge::CallOptions::new(),"
     )));
     assert!(
-        lib.contains(&flat(
-            "|__r: &mut crate::baml_bridge::Reader<'_>| <crate::PersonRef as crate::baml_bridge::DecodeRef>::decode_ref(__r,),"
+        lib.contains(&flat_sig(
+            "|__r: &mut crate::baml_bridge::Reader<'_>| <crate::Person as crate::baml_bridge::DecodeRef>::decode_ref(__r),"
         )),
         "{lib}"
     );
@@ -473,22 +499,17 @@ fn generated_locals_never_shadow_a_parameter() {
             Ty::Int,
         )),
     );
-    let lib = flat(text(&generate(&pool), "src/lib.rs"));
+    let lib = flat_sig(text(&generate(&pool), "src/lib.rs"));
     assert!(
-        lib.contains(&flat(
-            "pub async fn f<'__baml_a>(w: ::core::primitive::i64, r: impl ::std::convert::Into<crate::baml_bridge::StringArg<'__baml_a>>, __baml_arg_0: ::core::primitive::bool"
+        lib.contains(&flat_sig(
+            "pub async fn f(w: ::core::primitive::i64, r: impl ::core::convert::AsRef<::core::primitive::str>, __baml_arg_0: ::core::primitive::bool)"
         )),
         "{lib}"
     );
+    assert!(lib.contains(&flat_sig("__w.slot_int(w);")), "{lib}");
     assert!(
-        lib.contains(&flat(
-            "crate::baml_bridge::EncodeMixed::encode_mixed(&w, __w);"
-        )),
-        "{lib}"
-    );
-    assert!(
-        lib.contains(&flat(
-            "crate::baml_bridge::EncodeMixed::encode_mixed(&r, __w);"
+        lib.contains(&flat_sig(
+            "__w.slot_string(::core::convert::AsRef::<::core::primitive::str>::as_ref(&r));"
         )),
         "{lib}"
     );
@@ -565,10 +586,7 @@ fn shapes_carry_literals_parameter_names_and_each_class_once() {
 }
 
 #[test]
-fn a_class_holding_a_handle_class_has_no_serde() {
-    // `Secret` is opaque (a `rust class`): a handle natively (no serde
-    // impls), so `Envelope { secret: Secret }` cannot derive serde;
-    // `Plain { n: int }` still does.
+fn native_handle_classes_emit_no_serde_derives() {
     let secret = name("user", &[], "Secret");
     let envelope = name("user", &[], "Envelope");
     let plain = name("user", &[], "Plain");
@@ -600,15 +618,19 @@ fn a_class_holding_a_handle_class_has_no_serde() {
     );
     let generated = generate(&pool);
     let lib = text(&generated, "src/lib.rs");
-    let derives_before = |item: &str| {
-        let at = lib
-            .find(item)
-            .unwrap_or_else(|| panic!("no `{item}` in {lib}"));
-        let start = lib[..at].rfind("\n\n").unwrap_or(0);
-        lib[start..at].contains("::serde::Serialize")
-    };
-    assert!(!derives_before("pub struct Envelope"), "{lib}");
-    assert!(derives_before("pub struct Plain"), "{lib}");
+    assert!(!lib.contains("::serde::Serialize"), "{lib}");
+    assert!(!lib.contains("::serde::Deserialize"), "{lib}");
+    assert!(
+        lib.contains("pub struct Envelope(crate::baml_bridge::ObjectHandle);"),
+        "{lib}"
+    );
+    assert!(
+        lib.contains("pub struct Plain(crate::baml_bridge::ObjectHandle);"),
+        "{lib}"
+    );
+    let manifest = text(&generated, "Cargo.toml");
+    assert!(!manifest.contains("dep:serde"), "{manifest}");
+    assert!(manifest.contains("serde_json ="), "{manifest}");
 }
 
 #[test]
@@ -717,7 +739,15 @@ fn a_union_of_two_lists_encodes_typed_list_handles() {
     let lib = flat(text(&generated, "src/lib.rs"));
     assert!(lib.contains("pubasyncfnlists"), "{lib}");
     assert!(lib.contains("pubasyncfnmake_lists"), "{lib}");
-    assert!(lib.contains("alloc_temp_typed"), "{lib}");
+    assert!(
+        lib.contains("IntList(crate::baml_bridge::ListRef<::core::primitive::i64>)"),
+        "{lib}"
+    );
+    assert!(
+        lib.contains("StringList(crate::baml_bridge::ListRef<::std::string::String>)"),
+        "{lib}"
+    );
+    assert!(!lib.contains("alloc_temp_typed"), "{lib}");
     assert!(!lib.contains("tag::MEMBER"), "{lib}");
 }
 
@@ -758,13 +788,14 @@ fn a_union_with_a_nullable_member_carries_its_own_presence_byte() {
         "{:?}",
         generated.warnings
     );
-    let lib = flat(text(&generated, "src/lib.rs"));
-    // `null` inside the alias is the whole union's: the field is an optional
+    let lib = flat_sig(text(&generated, "src/lib.rs"));
+    // `null` inside the alias is the whole union's: the field getter returns an optional
     // of the flat union of the rest.
     assert!(
-        lib.contains("pubv:::std::option::Option<crate::BoolOrIntOrString>"),
+        lib.contains("pubfnv(&self)->::std::result::Result<::std::option::Option<crate::BoolOrIntOrString>,"),
         "{lib}"
     );
+    assert!(lib.contains("pubfnclear_v(&self)"), "{lib}");
     assert!(lib.contains("pubenumBoolOrIntOrString{"), "{lib}");
 }
 
@@ -815,7 +846,7 @@ fn bigint_literals_are_literal_types_and_are_checked_on_the_host() {
     );
     let lib = flat(text(&generated, "src/lib.rs"));
     assert!(lib.contains(&flat("__w.invalid(\"5n\");")), "{lib}");
-    assert!(lib.contains(&flat("__w.slot_bigint(&x);")), "{lib}");
+    assert!(lib.contains(&flat("__w.slot_bigint(x);")), "{lib}");
     // The result's value is checked too.
     assert!(
         lib.contains("BigIntascrate::baml_bridge::codec::Decode>::decode(__r,)?")
@@ -856,13 +887,19 @@ fn a_class_with_a_private_field_crosses_by_its_fields() {
         .files
         .values()
         .filter_map(|content| match content {
-            FileContent::Text(text) => Some(flat(text)),
+            FileContent::Text(text) => Some(flat_sig(text)),
             FileContent::Binary(_) => None,
         })
         .collect();
     assert!(
-        all.contains(&flat(
-            "pub struct Duration { pub _nanoseconds: crate::baml_bridge::BigInt, }"
+        all.contains(&flat_sig(
+            "pub struct Duration(crate::baml_bridge::ObjectHandle);"
+        )),
+        "{all}"
+    );
+    assert!(
+        all.contains(&flat_sig(
+            "pub fn _nanoseconds(&self) -> ::std::result::Result<crate::baml_bridge::BigInt,"
         )),
         "{all}"
     );
@@ -1113,8 +1150,8 @@ fn literal_unions_and_recursive_aliases_are_represented() {
         for expected in [
             "pubenumActiveOrInt1OrTrue{Active,Int1,True,}",
             "pubtypeRecList=crate::IntOrRecListList;",
-            "RecListList(::std::vec::Vec<crate::RecList>)",
-            "pubstructNested(pub::std::vec::Vec<crate::Nested>);",
+            "RecListList(crate::baml_bridge::ListRef<crate::RecList>)",
+            "pubstructNested(pubcrate::baml_bridge::ListRef<crate::Nested>);",
             "pubasyncfnflip(",
             "pubasyncfndepth(",
             "pubasyncfnnest(",
@@ -1174,12 +1211,12 @@ fn function_field_nested_unions_and_constructor_keyword_params_compile_cleanly()
     );
     let generated = generate(&pool);
     assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
-    let lib = flat(text(&generated, "src/lib.rs"));
+    let lib = flat_sig(text(&generated, "src/lib.rs"));
     let native = flat(text(&generated, "src/_native.rs"));
     // Comment [12]: nested `int | string` inside function field synthesized `IntOrString`.
     assert!(lib.contains("pubenumIntOrString{"), "{lib}");
     assert!(
-        lib.contains("pubcb:crate::baml_bridge::BamlFunction<(crate::IntOrString,),"),
+        lib.contains("pubfncb(&self)->::std::result::Result<crate::baml_bridge::FnRef<(crate::IntOrString),"),
         "{lib}"
     );
     // Comment [3]: throws type in function shape is delimited with `^{...}`.
@@ -1187,12 +1224,10 @@ fn function_field_nested_unions_and_constructor_keyword_params_compile_cleanly()
         native.contains(r#"shape:"{cb:fn(<int|string>)->int^{string[]}}""#),
         "{native}"
     );
-    // Comment [13]: `Crate` and `crate_` constructor params do not collide after normalization.
-    let lib_no_trailing = lib.replace(",)", ")");
+    // Comment [13]: `Crate` and `crate_` constructor params do not collide.
     assert!(
-        lib_no_trailing
-            .contains("pubfnnew(crate__:::core::primitive::i64,crate_:::core::primitive::i64)"),
-        "{lib_no_trailing}"
+        lib.contains("pubfnnew(Crate:::core::primitive::i64,crate_:::core::primitive::i64)"),
+        "{lib}"
     );
 }
 
@@ -1313,15 +1348,209 @@ fn sync_client_mode_emits_unsuffixed_sync_bindings() {
     );
     assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
     let lib = flat(text(&generated, "src/lib.rs"));
-    assert!(lib.contains("pubfnbirthday<'__baml_a>("), "{lib}");
+    assert!(lib.contains("pubfnbirthday("), "{lib}");
+    assert!(lib.contains("pubfnbirthday_with_options("), "{lib}");
+    assert!(lib.contains(".call_sync("), "{lib}");
     assert!(
-        lib.contains("pubfnbirthday_with_options<'__baml_a>("),
+        lib.contains("pubstructPerson(crate::baml_bridge::ObjectHandle);"),
         "{lib}"
     );
-    assert!(lib.contains(".call_sync("), "{lib}");
-    assert!(lib.contains("pubstructPersonRef("), "{lib}");
-    assert!(lib.contains("pubenumPersonArg<'a>"), "{lib}");
+    assert!(!lib.contains("pubstructPersonRef"), "{lib}");
+    assert!(!lib.contains("pubenumPersonArg"), "{lib}");
     assert!(!lib.contains("pubasyncfnbirthday("), "{lib}");
     assert!(!lib.contains("birthday_sync"), "{lib}");
     assert!(!lib.contains(".await"), "{lib}");
+}
+
+#[test]
+fn bridge3_single_type_surface_emits_explicit_container_ctors_and_no_ref_split() {
+    use baml_sdkgen_types::{CallableParam, CodegenFunctionParamMode};
+
+    let mut pool = SymbolPool::new();
+    let team = name("user", &[], "Team");
+    let person = name("user", &[], "Person");
+    let free = name("user", &[], "FreePlan");
+    let pro = name("user", &[], "ProPlan");
+    let billing = name("user", &[], "Billing");
+    let account = name("user", &[], "Account");
+    let progress = name("user", &[], "Progress");
+    let counter = name("user", &[], "Counter");
+    let document = name("user", &[], "Document");
+    let invalid_age = name("user", &[], "InvalidAge");
+    let cache_entry = name("user", &[], "CacheEntry");
+
+    let cls = |n: &Name| Ty::Class(n.clone(), Box::new([]));
+    let opt = |t: Ty| Ty::Union(vec![t, Ty::Null].into());
+
+    pool.insert(
+        team.clone(),
+        class(
+            &team,
+            vec![
+                ("name", Ty::String),
+                ("tags", Ty::List(Box::new(Ty::String))),
+                ("parent", opt(cls(&team))),
+            ],
+        ),
+    );
+    pool.insert(
+        person.clone(),
+        class(
+            &person,
+            vec![("name", Ty::String), ("age", Ty::Int), ("team", cls(&team))],
+        ),
+    );
+    pool.insert(free.clone(), class(&free, vec![("max_teams", Ty::Int)]));
+    pool.insert(
+        pro.clone(),
+        class(&pro, vec![("seats", Ty::Int), ("coupon", opt(Ty::String))]),
+    );
+    pool.insert(
+        billing.clone(),
+        alias(&billing, Ty::Union(vec![cls(&free), cls(&pro)].into())),
+    );
+    pool.insert(
+        account.clone(),
+        class(
+            &account,
+            vec![("owner", cls(&person)), ("billing", Ty::TypeAlias(billing.clone()))],
+        ),
+    );
+    pool.insert(
+        progress.clone(),
+        class(&progress, vec![("step", Ty::Int), ("label", Ty::String)]),
+    );
+    let Symbol::Class(mut counter_cls) = class(&counter, vec![("value", Ty::Int)]) else {
+        unreachable!();
+    };
+    counter_cls
+        .instance_methods
+        .push(function(&name("user", &[], "inc"), vec![("by", Ty::Int)], Ty::Int));
+    pool.insert(counter.clone(), Symbol::Class(counter_cls));
+    pool.insert(
+        document.clone(),
+        class(&document, vec![("title", Ty::String), ("payload", Ty::Uint8Array)]),
+    );
+    pool.insert(
+        invalid_age.clone(),
+        class(&invalid_age, vec![("age", Ty::Int), ("reason", Ty::String)]),
+    );
+    pool.insert(
+        cache_entry.clone(),
+        class(&cache_entry, vec![("key", Ty::String), ("hits", Ty::Int)]),
+    );
+
+    let add_fn = |pool: &mut SymbolPool, fn_name: &str, args: Vec<(&str, Ty)>, ret: Ty| {
+        let n = name("user", &[], fn_name);
+        pool.insert(n.clone(), Symbol::Function(function(&n, args, ret)));
+    };
+    add_fn(&mut pool, "rename_team", vec![("t", cls(&team)), ("new_name", Ty::String)], cls(&team));
+    add_fn(&mut pool, "add_tag", vec![("t", cls(&team)), ("tag", Ty::String)], Ty::Int);
+    add_fn(
+        &mut pool,
+        "make_roster",
+        vec![("a", cls(&person)), ("b", cls(&person))],
+        Ty::Map {
+            key: Box::new(Ty::String),
+            value: Box::new(opt(cls(&person))),
+        },
+    );
+    add_fn(&mut pool, "make_cycle", vec![("a", cls(&team)), ("b", cls(&team))], cls(&team));
+    add_fn(
+        &mut pool,
+        "process_steps",
+        vec![
+            ("p", cls(&progress)),
+            (
+                "on_step",
+                Ty::Function {
+                    params: Box::new([CallableParam {
+                        name: None,
+                        ty: cls(&progress),
+                        mode: CodegenFunctionParamMode::Required,
+                    }]),
+                    ret: Box::new(Ty::Null),
+                    throws: Box::new(Ty::Never),
+                },
+            ),
+        ],
+        Ty::String,
+    );
+    add_fn(
+        &mut pool,
+        "make_incrementer",
+        vec![("c", cls(&counter))],
+        Ty::Function {
+            params: Box::new([CallableParam {
+                name: None,
+                ty: Ty::Int,
+                mode: CodegenFunctionParamMode::Required,
+            }]),
+            ret: Box::new(Ty::Int),
+            throws: Box::new(Ty::Never),
+        },
+    );
+    add_fn(
+        &mut pool,
+        "make_async_team",
+        vec![("name", Ty::String)],
+        Ty::Future(Box::new(cls(&team)), Box::new(Ty::Never)),
+    );
+    add_fn(&mut pool, "force_gc", vec![], Ty::Null);
+    add_fn(&mut pool, "echo_doc", vec![("d", cls(&document))], cls(&document));
+    let mut adult_fn = function(
+        &name("user", &[], "set_adult_age"),
+        vec![("p", cls(&person)), ("age", Ty::Int)],
+        Ty::Null,
+    );
+    adult_fn.throws = Some(cls(&invalid_age));
+    pool.insert(name("user", &[], "set_adult_age"), Symbol::Function(adult_fn));
+    add_fn(&mut pool, "echo_string", vec![("s", Ty::String)], Ty::String);
+    add_fn(&mut pool, "echo_bigint", vec![("n", Ty::Bigint)], Ty::Bigint);
+    add_fn(
+        &mut pool,
+        "make_pair",
+        vec![("a", Ty::Int), ("b", Ty::String)],
+        Ty::Tuple(Box::new([Ty::Int, Ty::String])),
+    );
+    add_fn(&mut pool, "inspect_cache", vec![("e", cls(&cache_entry))], cls(&cache_entry));
+
+    let generated = to_source_code_for_backend(
+        &pool,
+        b"",
+        None,
+        &RustGenOptions {
+            client_mode: ClientMode::Sync,
+            ..options()
+        },
+        Backend::Native,
+    );
+    assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+    let lib = flat_sig(text(&generated, "src/lib.rs"));
+    for forbidden in [
+        "TeamRef",
+        "TeamArg",
+        "PersonRef",
+        "PersonArg",
+        "BillingRef",
+        "BillingArg",
+        "StringRef",
+        "StringArg",
+        "BytesRef",
+        "BytesArg",
+        "BigIntRef",
+        "BigIntArg",
+        "SnapshotType",
+        "EncodeMixed",
+        "IntoListArg",
+        "IntoMapArg",
+        "MaybeArg",
+        "from_rust",
+        "to_rust",
+    ] {
+        assert!(!lib.contains(forbidden), "unexpected `{forbidden}` in generated lib.rs");
+    }
+    assert!(lib.contains("impl<T:crate::baml_bridge::codec::BamlType>crate::baml_bridge::ListRef<T>"), "{lib}");
+    assert!(lib.contains("pubfnempty()->::std::result::Result<Self,crate::baml_bridge::Error>"), "{lib}");
+    assert!(lib.contains("macro_rules!__baml_impl_tuple_ref_new"), "{lib}");
 }

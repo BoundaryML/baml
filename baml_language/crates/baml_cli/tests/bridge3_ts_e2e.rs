@@ -1,13 +1,16 @@
-//! End-to-end integration test for the Bridge3 TypeScript SDK (Format v7).
+//! End-to-end integration test for the Bridge3 TypeScript SDK (Format v7,
+//! single-type handle-only architecture).
 //!
 //! Exercises:
 //! - `tsc --noEmit` static typechecking of the generated TS SDK and harness
 //! - `abiInfo()` (JSON-safe, `format === 7`, `handles === true`, 64-char hex `interfaceDigest`)
-//! - S1–S10 live handle scenarios (`FooRef`, `ListRef`, `MapRef` `getEntry`, `BytesRef`,
-//!   `StringRef`, `BigIntRef`, `TupleRef`, `FutureRef.toPromise()` non-thenable,
-//!   `BamlWeakRef` after GC, S7 mutating callback, S10 thrown `*Ref` + `RangeError` OOB)
+//! - S1–S10 live handle scenarios (`Team`/`Person`/etc. extending `BamlRef`,
+//!   explicit `ListRef`/`MapRef`/`TupleRef` constructors, strict handle inputs
+//!   rejecting plain JS arrays at runtime, inline `string`/`Uint8Array`/`bigint`,
+//!   `FutureRef.toPromise()` non-thenable, `BamlWeakRef` after GC, S7 mutating
+//!   callback, S10 thrown `InvalidAge` handle + `RangeError` OOB)
 //! - Stale handle `rc == 5` (`ReleasedHandleError`)
-//! - H1 1,000-call interning leak test (`nativeStats().handles === 0`)
+//! - H1 1,000-call interning leak test (`nativeStats().handle_counts`)
 
 mod common;
 
@@ -158,29 +161,22 @@ function inspect_cache(e: CacheEntry) -> CacheEntry {
 const TS_HARNESS: &str = r#"
 import assert from "node:assert/strict";
 import {
-  AccountRef,
-  BamlCycleError,
+  Account,
   BamlError,
   BamlWeakRef,
-  BigIntRef,
-  BytesRef,
-  CacheEntryRef,
-  CounterRef,
-  DocumentRef,
+  CacheEntry,
+  Counter,
+  Document,
   FreePlan,
-  FreePlanRef,
   FutureRef,
-  InvalidAgeRef,
+  InvalidAge,
   ListRef,
   MapRef,
   Person,
-  PersonRef,
-  ProPlanRef,
-  ProgressRef,
+  ProPlan,
+  Progress,
   ReleasedHandleError,
-  StringRef,
   Team,
-  TeamRef,
   TupleRef,
   abiInfo,
   add_tag,
@@ -208,53 +204,80 @@ async function runScenarios(): Promise<void> {
   assert.equal(info.interfaceDigest.length, 64);
   assert.equal(typeof JSON.stringify(info), "string");
 
-  // S1: Native value vs live FooRef + .fromJs() / .toJs()
-  const teamVal = new Team({ name: "Core", tags: ["ts"], parent: null });
-  const updatedVal: TeamRef = await rename_team(teamVal, "Bridge3");
-  assert.equal(teamVal.name, "Core");
-  assert.ok(updatedVal instanceof TeamRef);
-  assert.equal(updatedVal.name.toJs(), "Bridge3");
-
-  const fromJsTeam: TeamRef = TeamRef.fromJs(teamVal);
-  assert.ok(fromJsTeam instanceof TeamRef);
-  assert.deepEqual(fromJsTeam.toJs(), teamVal);
-
-  const liveTeam = new TeamRef({ name: "Core", tags: ["ts"], parent: null });
-  const ada = new PersonRef({ name: "Ada", age: 36, team: liveTeam });
-  const returned = await rename_team(liveTeam, "Bridge3");
+  // S1: Single-type live class handles + explicit ListRef + strict runtime check
+  const initTags = new ListRef<string>("string", ["ts"]);
+  const liveTeam = new Team({ name: "Core", tags: initTags, parent: null });
+  assert.ok(liveTeam instanceof Team);
+  assert.equal(liveTeam.tags, initTags); // H1 interned identity on field read
+  const ada = new Person({ name: "Ada", age: 36, team: liveTeam });
+  const returned: Team = await rename_team(liveTeam, "Bridge3");
   assert.equal(returned, liveTeam); // H1 interned identity!
-  assert.equal(ada.team.name.toJs(), "Bridge3");
-  const adaSnap: Person = ada.toJs();
-  assert.equal(adaSnap.team.name, "Bridge3");
+  assert.equal(ada.team.name, "Bridge3");
+  assert.equal(ada.name, "Ada");
+  assert.equal(ada.age, 36);
+
+  // Strict handle input: passing a plain JS array where ListRef<string> is expected MUST throw!
+  assert.throws(
+    () => new Team({ name: "Bad", tags: ["ts"] as unknown as ListRef<string>, parent: null }),
+    TypeError,
+  );
 
   // S2: Shared-reference aliasing & in-place mutation
-  const sharedTeam = new TeamRef({ name: "Core", tags: ["v1"], parent: null });
-  const ada2 = new PersonRef({ name: "Ada", age: 36, team: sharedTeam });
-  const bob = new PersonRef({ name: "Bob", age: 29, team: sharedTeam });
+  const sharedTeam = new Team({
+    name: "Core",
+    tags: new ListRef<string>("string", ["v1"]),
+    parent: null,
+  });
+  const ada2 = new Person({ name: "Ada", age: 36, team: sharedTeam });
+  const bob = new Person({ name: "Bob", age: 29, team: sharedTeam });
   bob.team.name = "Platform";
-  assert.equal(ada2.team.name.toJs(), "Platform");
+  assert.equal(ada2.team.name, "Platform");
   assert.equal(await add_tag(sharedTeam, "bridge3"), 2);
-  assert.deepEqual(ada2.team.tags.toJs(), ["v1", "bridge3"]);
+  assert.deepEqual([...ada2.team.tags], ["v1", "bridge3"]);
 
-  // S3: ListRef & MapRef (missing key vs present null)
-  const tags: ListRef<StringRef> = sharedTeam.tags;
+  // S3: ListRef & MapRef (explicit constructors + missing key vs present null)
+  const tags: ListRef<string> = sharedTeam.tags;
   assert.ok(tags instanceof ListRef);
   tags.push("extra");
   assert.equal(tags.length, 3);
-  assert.equal(tags.get(2).toJs(), "extra");
+  assert.equal(tags.get(2), "extra");
   tags.set(1, "updated");
-  assert.equal(tags.get(1).toJs(), "updated");
+  assert.equal(tags.get(1), "updated");
   tags.insert(0, "first");
   assert.equal(tags.length, 4);
-  assert.equal(tags.pop()?.toJs(), "extra");
-  assert.equal(tags.remove(0).toJs(), "first");
-  assert.deepEqual(tags.slice(0, 2).map((s) => s.toJs()), ["v1", "updated"]);
-  assert.deepEqual([...tags].map((s) => s.toJs()), ["v1", "updated"]);
+  assert.equal(tags.pop(), "extra");
+  assert.equal(tags.remove(0), "first");
+  assert.deepEqual(tags.slice(0, 2), ["v1", "updated"]);
+  assert.deepEqual([...tags], ["v1", "updated"]);
   tags.clear();
   assert.equal(tags.length, 0);
   assert.equal(tags.pop(), undefined);
 
-  const roster: MapRef<string, PersonRef | null> = await make_roster(ada2, bob);
+  // Explicit ListRef constructors (default empty + class element token)
+  const emptyList = new ListRef<string>("string");
+  assert.equal(emptyList.length, 0);
+  emptyList.push("one");
+  assert.deepEqual([...emptyList], ["one"]);
+  const teamList = new ListRef<Team>(Team, [sharedTeam]);
+  assert.equal(teamList.length, 1);
+  assert.equal(teamList.get(0), sharedTeam);
+
+  // Explicit MapRef constructors (class + optional token, entries + empty)
+  const explicitMap = new MapRef<string, Person | null>("string", { optional: Person }, [
+    ["lead", ada2],
+    ["backup", null],
+  ]);
+  assert.equal(explicitMap.size, 2);
+  assert.equal(explicitMap.get("lead"), ada2);
+  const expBackup = explicitMap.getEntry("backup");
+  assert.equal(expBackup.found, true);
+  if (expBackup.found) assert.equal(expBackup.value, null);
+  const emptyMap = new MapRef<string, Person>("string", Person);
+  assert.equal(emptyMap.size, 0);
+  emptyMap.set("ada", ada2);
+  assert.equal(emptyMap.get("ada"), ada2);
+
+  const roster: MapRef<string, Person | null> = await make_roster(ada2, bob);
   assert.ok(roster instanceof MapRef);
   assert.equal(roster.size, 3);
   assert.equal(roster.has("lead"), true);
@@ -273,52 +296,46 @@ async function runScenarios(): Promise<void> {
   const removed = roster.delete("member");
   assert.equal(removed, bob);
   assert.equal(roster.has("member"), false);
-  assert.equal(Object.keys(roster.toJs()).length, 2);
   roster.clear();
   assert.equal(roster.size, 0);
 
   // S4: Unions, narrow + mutate, optional clear with null
-  const pro = new ProPlanRef({ seats: 10, coupon: null });
+  const pro = new ProPlan({ seats: 10, coupon: null });
   assert.equal(pro.coupon, null);
   pro.coupon = "LAUNCH";
-  assert.equal(pro.toJs().coupon, "LAUNCH");
-  const readCoupon = (p: ProPlanRef): StringRef | null => p.coupon;
-  assert.equal(readCoupon(pro)?.toJs(), "LAUNCH");
+  const readCoupon = (p: ProPlan): string | null => p.coupon;
+  assert.equal(readCoupon(pro), "LAUNCH");
   pro.coupon = null;
   assert.equal(readCoupon(pro), null);
 
-  const acct = new AccountRef({ owner: ada2, billing: pro });
+  const acct = new Account({ owner: ada2, billing: pro });
   const b = acct.billing;
-  if (!(b instanceof ProPlanRef)) throw new Error("expected ProPlanRef");
+  if (!(b instanceof ProPlan)) throw new Error("expected ProPlan");
   assert.equal(b, pro);
   b.seats = 25;
   b.coupon = "SAVE20";
   assert.equal(pro.seats, 25);
-  assert.equal(readCoupon(pro)?.toJs(), "SAVE20");
+  assert.equal(readCoupon(pro), "SAVE20");
   acct.billing = new FreePlan({ max_teams: 3 });
   const b2 = acct.billing;
-  if (!(b2 instanceof FreePlanRef)) throw new Error("expected FreePlanRef");
+  if (!(b2 instanceof FreePlan)) throw new Error("expected FreePlan");
   assert.equal(b2.max_teams, 3);
 
-  // S5: Cyclic graphs, cycle-safe repr, and BamlCycleError on toJs()
-  const a = new TeamRef({ name: "A", tags: [], parent: null });
-  const bTeam = new TeamRef({ name: "B", tags: [], parent: null });
+  // S5: Cyclic graphs + cycle-safe repr()
+  const a = new Team({ name: "A", tags: new ListRef<string>("string"), parent: null });
+  const bTeam = new Team({ name: "B", tags: new ListRef<string>("string"), parent: null });
   const cyc = await make_cycle(a, bTeam);
   assert.equal(cyc, a);
   assert.equal(a.parent, bTeam);
   assert.equal(bTeam.parent, a);
   assert.ok(a.repr().length > 0);
-  assert.throws(
-    () => a.toJs(),
-    (err: unknown) => err instanceof BamlCycleError && err.isCycleError === true,
-  );
 
   // S6: Identity === + BamlWeakRef downgrade/upgrade + GC
-  const entry = new CacheEntryRef({ key: "k1", hits: 0 });
+  const entry = new CacheEntry({ key: "k1", hits: 0 });
   const sameEntry = await inspect_cache(entry);
   assert.equal(sameEntry, entry);
   assert.equal(entry.hits, 1);
-  const weak: BamlWeakRef<CacheEntryRef> = entry.downgrade();
+  const weak: BamlWeakRef<CacheEntry> = entry.downgrade();
   assert.ok(weak instanceof BamlWeakRef);
   assert.equal(weak.upgrade(), entry);
   entry.release();
@@ -327,99 +344,93 @@ async function runScenarios(): Promise<void> {
   assert.equal(weak.upgrade(), null);
   weak.release();
 
-  // S7: Mutating callback receiving live ProgressRef
-  const prog = new ProgressRef({ step: 0, label: "init" });
+  // S7: Mutating callback receiving live Progress handle
+  const prog = new Progress({ step: 0, label: "init" });
   const seen: [number, string][] = [];
-  const finalLabel = await process_steps(prog, (p: ProgressRef) => {
-    assert.ok(p instanceof ProgressRef);
+  const finalLabel: string = await process_steps(prog, (p: Progress) => {
+    assert.ok(p instanceof Progress);
     assert.equal(p, prog);
-    seen.push([p.step, p.label.toJs()]);
+    seen.push([p.step, p.label]);
     p.label = "annotated-by-ts";
     return null;
   });
   assert.deepEqual(seen, [[1, "fetch"]]);
-  assert.equal(finalLabel.toJs(), "annotated-by-ts");
+  assert.equal(finalLabel, "annotated-by-ts");
   assert.equal(prog.step, 2);
 
   // S8: Closures + FutureRef (NOT a JS thenable — does not auto-unwrap!)
-  const counter = new CounterRef({ value: 10 });
+  const counter = new Counter({ value: 10 });
   const inc = await make_incrementer(counter);
   assert.equal(await inc(5), 15);
   assert.equal(counter.value, 15);
   assert.equal(await counter.inc(7), 22);
   assert.equal(counter.value, 22);
 
-  const fut: FutureRef<TeamRef> = await make_async_team("AsyncTeam");
+  const fut: FutureRef<Team> = await make_async_team("AsyncTeam");
   assert.ok(fut instanceof FutureRef);
   assert.equal((fut as any).then, undefined); // MUST NOT be a thenable!
-  const asyncTeam: TeamRef = await fut.toPromise();
-  assert.ok(asyncTeam instanceof TeamRef);
-  assert.equal(asyncTeam.name.toJs(), "AsyncTeam");
+  const asyncTeam: Team = await fut.toPromise();
+  assert.ok(asyncTeam instanceof Team);
+  assert.equal(asyncTeam.name, "AsyncTeam");
 
-  // S9: BytesRef fromJs / readAt / writeAt / toJs
-  const rawBytesRef: BytesRef = BytesRef.fromJs(new TextEncoder().encode("hello-bytes"));
-  assert.ok(rawBytesRef instanceof BytesRef);
-  assert.equal(new TextDecoder().decode(rawBytesRef.toJs()), "hello-bytes");
-  const doc = new DocumentRef({ title: "report.pdf", payload: new Uint8Array(4096) });
+  // S9: Inline Uint8Array echo on Document
+  const rawPayload = new Uint8Array(4096);
+  rawPayload.set(new TextEncoder().encode("HELLO"), 100);
+  const doc = new Document({ title: "report.pdf", payload: rawPayload });
   const echoedDoc = await echo_doc(doc);
   assert.equal(echoedDoc, doc);
-  const payload: BytesRef = doc.payload;
-  assert.ok(payload instanceof BytesRef);
+  const payload: Uint8Array = doc.payload;
+  assert.ok(payload instanceof Uint8Array);
   assert.equal(payload.length, 4096);
-  payload.writeAt(100, new TextEncoder().encode("HELLO"));
-  assert.equal(new TextDecoder().decode(payload.readAt(100, 5)), "HELLO");
-  const snapBytes: Uint8Array = payload.toJs();
-  assert.ok(snapBytes instanceof Uint8Array);
-  assert.equal(new TextDecoder().decode(snapBytes.subarray(100, 105)), "HELLO");
+  assert.equal(new TextDecoder().decode(payload.subarray(100, 105)), "HELLO");
+  const updatedPayload = new Uint8Array(payload);
+  updatedPayload.set(new TextEncoder().encode("WORLD"), 100);
+  doc.payload = updatedPayload;
+  assert.equal(new TextDecoder().decode(doc.payload.subarray(100, 105)), "WORLD");
 
-  // S10: Thrown *Ref class + RangeError OOB
+  // S10: Thrown InvalidAge handle + RangeError OOB
   await assert.rejects(
     async () => set_adult_age(ada2, 12),
     (err: unknown) => {
       if (!(err instanceof BamlError)) throw new Error("expected BamlError");
-      if (!(err.value instanceof InvalidAgeRef)) throw new Error("expected InvalidAgeRef");
+      if (!(err.value instanceof InvalidAge)) throw new Error("expected InvalidAge");
       assert.equal(err.value.age, 12);
-      assert.equal(err.value.reason.toJs(), "must be >= 18");
+      assert.equal(err.value.reason, "must be >= 18");
       return true;
     },
   );
   assert.throws(() => sharedTeam.tags.get(999), RangeError);
 
-  // StringRef (fromJs + small + long), BigIntRef (fromJs), TupleRef
-  const sFromJs: StringRef = StringRef.fromJs("hello-str");
-  assert.ok(sFromJs instanceof StringRef);
-  assert.equal(sFromJs.toJs(), "hello-str");
-  const smallS: StringRef = await echo_string("hi");
-  assert.ok(smallS instanceof StringRef);
-  assert.equal(smallS.length, 2);
-  assert.equal(smallS.toJs(), "hi");
+  // Inline string, bigint, and TupleRef (returned + explicit constructor)
+  const smallS: string = await echo_string("hi");
+  assert.equal(smallS, "hi");
   const longIn = "a".repeat(200);
-  const longS = await echo_string(longIn);
-  assert.equal(longS.length, 200);
-  assert.equal(longS.toJs(), longIn);
-  assert.equal(await echo_string(longS), longS);
+  const longS: string = await echo_string(longIn);
+  assert.equal(longS, longIn);
 
   const bigIn = 123456789012345678901234567890n;
-  const bigFromJs: BigIntRef = BigIntRef.fromJs(-bigIn);
-  assert.ok(bigFromJs instanceof BigIntRef);
-  assert.equal(bigFromJs.toJs(), -bigIn);
-  const bigRef: BigIntRef = await echo_bigint(bigIn);
-  assert.ok(bigRef instanceof BigIntRef);
-  assert.equal(bigRef.toJs(), bigIn);
-  assert.equal(await echo_bigint(bigRef), bigRef);
+  const bigOut: bigint = await echo_bigint(bigIn);
+  assert.equal(bigOut, bigIn);
+  const negBigOut: bigint = await echo_bigint(-bigIn);
+  assert.equal(negBigOut, -bigIn);
 
-  const pair: TupleRef<[number, StringRef]> = await make_pair(42, "answer");
+  const pair: TupleRef<[number, string]> = await make_pair(42, "answer");
   assert.ok(pair instanceof TupleRef);
   assert.equal(pair.length, 2);
   assert.equal(pair.get(0), 42);
-  assert.equal(pair.get(1).toJs(), "answer");
-  assert.deepEqual(pair.toJs(), [42, "answer"]);
+  assert.equal(pair.get(1), "answer");
+
+  const constructedPair = new TupleRef<[number, string]>(["int", "string"], [42, "answer"]);
+  assert.ok(constructedPair instanceof TupleRef);
+  assert.equal(constructedPair.length, 2);
+  assert.equal(constructedPair.get(0), 42);
+  assert.equal(constructedPair.get(1), "answer");
 
   // Stale handle (rc == 5 -> ReleasedHandleError)
-  const stale = new TeamRef({ name: "Stale", tags: [], parent: null });
+  const stale = new Team({ name: "Stale", tags: new ListRef<string>("string"), parent: null });
   const rawHid = stale._hid;
   const st = stale._st;
-  const tid = (TeamRef as any).$bamlTypeId;
+  const tid = (Team as any).$bamlTypeId;
   stale.release();
   assert.throws(() => stale.name, ReleasedHandleError);
   const outBuf = Buffer.alloc(64);
@@ -429,7 +440,11 @@ async function runScenarios(): Promise<void> {
   assert.equal(rc, 5);
 
   // H1 1,000-call interning leak test: handle_counts must NOT grow with call count!
-  const tLeak = new TeamRef({ name: "LeakCheck", tags: ["ok"], parent: null });
+  const tLeak = new Team({
+    name: "LeakCheck",
+    tags: new ListRef<string>("string", ["ok"]),
+    parent: null,
+  });
   const beforeCounts = nativeStats().handle_counts;
   for (let i = 0; i < 1000; i++) {
     const got = await rename_team(tLeak, "LeakCheck");

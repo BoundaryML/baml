@@ -42,7 +42,13 @@ pub(crate) fn emit(
     if ctx.analysis.is_newtype_alias(name) {
         return newtype(name, alias, ctx);
     }
-    let rhs = translate_ty::translate(&alias.resolves_to, ctx).map_err(|u| {
+    let native = ctx.analysis.backend == crate::Backend::Native;
+    let rhs = if native {
+        crate::bridge3::ref_ty(&alias.resolves_to, ctx)
+    } else {
+        translate_ty::translate(&alias.resolves_to, ctx)
+    }
+    .map_err(|u| {
         SkipWarning::new(
             name,
             format!(
@@ -51,17 +57,21 @@ pub(crate) fn emit(
             ),
         )
     })?;
-    let bridge3_alias = crate::bridge3::emit_type_alias_ref(name, alias, ctx);
     Ok(quote! {
         pub type #ident = #rhs;
-        #bridge3_alias
     })
 }
 
 /// The struct of a recursive alias whose body is not a union.
 fn newtype(name: &Name, alias: &TypeAlias, ctx: &TyCtx<'_>) -> Result<TokenStream, SkipWarning> {
     let ident = idents::ident(ctx.analysis.names.type_name(name));
-    let body = translate_ty::translate(&alias.resolves_to, ctx).map_err(|u| {
+    let native = ctx.analysis.backend == crate::Backend::Native;
+    let body = if native {
+        crate::bridge3::ref_ty(&alias.resolves_to, ctx)
+    } else {
+        translate_ty::translate(&alias.resolves_to, ctx)
+    }
+    .map_err(|u| {
         SkipWarning::new(
             name,
             format!(

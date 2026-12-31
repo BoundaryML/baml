@@ -91,19 +91,6 @@ fn from_value_with(
     };
     let obj = ObjectHandle::from_parts(handle, linked);
     match kind {
-        handle_kind::STRING => {
-            obj.read_string_utf8()
-                .map(Json::String)
-                .map_err(|_| DecodeError::NotJson {
-                    got: "unreadable string",
-                })
-        }
-        handle_kind::BIGINT => obj
-            .read_bigint()
-            .map_err(|_| DecodeError::NotJson {
-                got: "unreadable bigint",
-            })
-            .and_then(|bi| bigint(&bi)),
         handle_kind::LIST => {
             let id = obj.id();
             if !visiting.insert(id) {
@@ -185,24 +172,47 @@ impl EncodeDynamic for Json {
             Json::Number(n) => encode_number(n, w),
             Json::String(s) => w.slot_string(s),
             Json::Array(items) => {
-                w.alloc_temp_typed(r#"{"kind":"list","of":{"kind":"unknown"}}"#, |w| {
-                    w.count(items.len());
-                    for item in items {
-                        item.encode_dynamic(w);
-                    }
-                });
-            }
-            Json::Object(entries) => {
-                w.alloc_temp_typed(
-                    r#"{"kind":"map","key":{"kind":"string"},"value":{"kind":"unknown"}}"#,
-                    |w| {
-                        w.count(entries.len());
-                        for (key, value) in entries {
-                            w.slot_string(key);
-                            value.encode_dynamic(w);
+                if !w.enter() {
+                    return;
+                }
+                let linked = std::sync::Arc::clone(w.linked_arc());
+                let res = ObjectHandle::alloc_typed(
+                    &linked,
+                    r#"{"kind":"list","of":{"kind":"unknown"}}"#,
+                    |iw| {
+                        iw.count(items.len());
+                        for item in items {
+                            item.encode_dynamic(iw);
                         }
                     },
                 );
+                w.leave();
+                match res {
+                    Ok(h) => w.slot_handle(h.handle()),
+                    Err(e) => w.refuse(e.to_string()),
+                }
+            }
+            Json::Object(entries) => {
+                if !w.enter() {
+                    return;
+                }
+                let linked = std::sync::Arc::clone(w.linked_arc());
+                let res = ObjectHandle::alloc_typed(
+                    &linked,
+                    r#"{"kind":"map","key":{"kind":"string"},"value":{"kind":"unknown"}}"#,
+                    |iw| {
+                        iw.count(entries.len());
+                        for (key, value) in entries {
+                            iw.slot_string(key);
+                            value.encode_dynamic(iw);
+                        }
+                    },
+                );
+                w.leave();
+                match res {
+                    Ok(h) => w.slot_handle(h.handle()),
+                    Err(e) => w.refuse(e.to_string()),
+                }
             }
         }
     }

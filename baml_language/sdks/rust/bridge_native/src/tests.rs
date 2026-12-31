@@ -647,8 +647,8 @@ fn retire_generation_clears_target_generation_and_respects_other_libs_and_window
 #[test]
 fn tuples_through_arity_32_implement_baml_value() {
     fn assert_baml_value<T: crate::BamlValue>() {}
-    assert_baml_value::<(i64, i64, i64, i64, i64, i64, i64, i64, i64)>();
-    assert_baml_value::<(
+    assert_baml_value::<crate::TupleRef<(i64, i64, i64, i64, i64, i64, i64, i64, i64)>>();
+    assert_baml_value::<crate::TupleRef<(
         i64,
         i64,
         i64,
@@ -681,7 +681,7 @@ fn tuples_through_arity_32_implement_baml_value() {
         i64,
         i64,
         i64,
-    )>();
+    )>>();
 }
 
 #[test]

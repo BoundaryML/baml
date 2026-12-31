@@ -45,6 +45,11 @@ use crate::{
 /// disagree on the supported subset — a generator bug; the caller
 /// escalates rather than skipping.
 pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStream, SkipWarning> {
+    let native_backend = ctx.analysis.backend == crate::Backend::Native;
+    if native_backend {
+        return emit_native(union_enum, ctx);
+    }
+
     let ident = idents::ident(&union_enum.rust_name);
 
     // `<T: BamlValue, …>` on the enum + impl headers, `<T, …>` on the
@@ -454,12 +459,6 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
         }
     });
 
-    let bridge3_union = if ctx.analysis.backend == crate::Backend::Native {
-        crate::bridge3::emit_union_ref(union_enum, ctx)
-    } else {
-        TokenStream::new()
-    };
-
     Ok(quote! {
         #derives
         pub enum #ident #bounded_generics {
@@ -473,8 +472,205 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
         #serde_impls
 
         #conversions
+    })
+}
 
-        #bridge3_union
+/// Emits the single native Bridge3 enum for a synthesized union (no `*Ref`/`*Arg` split).
+fn emit_native(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStream, SkipWarning> {
+    let ident = idents::ident(&union_enum.rust_name);
+    let name_str = union_enum.rust_name.as_str();
+    let param_idents: Vec<_> = union_enum
+        .generic_params
+        .iter()
+        .map(|p| idents::ident(p))
+        .collect();
+    let is_generic = !param_idents.is_empty();
+    let (bounded_generics, type_generics) = if param_idents.is_empty() {
+        (TokenStream::new(), TokenStream::new())
+    } else {
+        let bounded = param_idents
+            .iter()
+            .map(|id| quote! { #id: crate::baml_bridge::BamlThrows });
+        (quote! { <#(#bounded),*> }, quote! { <#(#param_idents),*> })
+    };
+
+    let has_host_callable = union_enum.arms.iter().any(|arm| match &arm.kind {
+        UnionArmKind::Payload(ty) => matches!(
+            crate::bridge3::resolve(ty, ctx.analysis),
+            Ty::Class(n, _) if crate::native::is_host_callable(n)
+        ),
+        UnionArmKind::Literal(_) => false,
+    });
+    let all_eq_hash = !is_generic
+        && !has_host_callable
+        && union_enum.arms.iter().all(|arm| match &arm.kind {
+            UnionArmKind::Payload(ty) => crate::bridge3::ref_ty_is_eq_hash(ty, ctx),
+            UnionArmKind::Literal(lit) => !matches!(lit, baml_base::Literal::Float(_)),
+        });
+    let derives = if has_host_callable {
+        quote! { #[derive(Debug)] }
+    } else if all_eq_hash {
+        quote! { #[derive(Debug, Clone, PartialEq, Eq, Hash)] }
+    } else {
+        quote! { #[derive(Debug, Clone, PartialEq)] }
+    };
+
+    let mut variant_defs = Vec::new();
+    let mut from_impls = Vec::new();
+    let mut slot_impls = Vec::new();
+    let mut seen_from: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    if !is_generic && !has_host_callable {
+        seen_from.insert(format!("&{}", ident));
+        from_impls.push(quote! {
+            impl ::std::convert::From<&#ident> for #ident {
+                fn from(value: &#ident) -> Self {
+                    ::std::clone::Clone::clone(value)
+                }
+            }
+        });
+    }
+
+    for arm in &union_enum.arms {
+        let variant = idents::ident(&arm.variant);
+        match &arm.kind {
+            UnionArmKind::Payload(ty) => {
+                let payload = crate::bridge3::ref_ty(ty, ctx).map_err(|u| SkipWarning {
+                    fqn: union_enum.rust_name.clone(),
+                    local: true,
+                    reason: format!(
+                        "generator bug: registered union arm failed to translate: {}",
+                        u.reason
+                    ),
+                })?;
+                variant_defs.push(quote! { #variant(#payload) });
+
+                let is_hc = matches!(
+                    crate::bridge3::resolve(ty, ctx.analysis),
+                    Ty::Class(n, _) if crate::native::is_host_callable(n)
+                );
+                if !matches!(ty, Ty::TypeVar(..)) {
+                    let key = payload.to_string();
+                    if seen_from.insert(key.clone()) {
+                        from_impls.push(quote! {
+                            impl #bounded_generics ::std::convert::From<#payload>
+                                for #ident #type_generics
+                            {
+                                fn from(value: #payload) -> Self {
+                                    Self::#variant(value)
+                                }
+                            }
+                        });
+                        if !is_generic && !is_hc {
+                            let enc = crate::native::encode(ty, &quote! { self }, ctx);
+                            slot_impls.push(quote! {
+                                impl crate::baml_bridge::SlotInput<#ident> for #payload {
+                                    fn encode_slot(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
+                                        #enc
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    let ref_key = format!("&{key}");
+                    if !is_hc && seen_from.insert(ref_key) {
+                        from_impls.push(quote! {
+                            impl #bounded_generics ::std::convert::From<&#payload>
+                                for #ident #type_generics
+                            {
+                                fn from(value: &#payload) -> Self {
+                                    Self::#variant(::std::clone::Clone::clone(value))
+                                }
+                            }
+                        });
+                        if !is_generic {
+                            let enc = crate::native::encode(ty, &quote! { *self }, ctx);
+                            slot_impls.push(quote! {
+                                impl crate::baml_bridge::SlotInput<#ident> for &#payload {
+                                    fn encode_slot(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
+                                        #enc
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    match crate::bridge3::resolve(ty, ctx.analysis) {
+                        Ty::String if seen_from.insert("&str".to_string()) => {
+                            from_impls.push(quote! {
+                                impl #bounded_generics ::std::convert::From<&::core::primitive::str>
+                                    for #ident #type_generics
+                                {
+                                    fn from(value: &::core::primitive::str) -> Self {
+                                        Self::#variant(::std::string::String::from(value))
+                                    }
+                                }
+                            });
+                            if !is_generic {
+                                slot_impls.push(quote! {
+                                    impl crate::baml_bridge::SlotInput<#ident> for &::core::primitive::str {
+                                        fn encode_slot(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
+                                            __w.slot_string(self);
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        Ty::Uint8Array if seen_from.insert("&[u8]".to_string()) => {
+                            from_impls.push(quote! {
+                                impl #bounded_generics ::std::convert::From<&[::core::primitive::u8]>
+                                    for #ident #type_generics
+                                {
+                                    fn from(value: &[::core::primitive::u8]) -> Self {
+                                        Self::#variant(value.to_vec())
+                                    }
+                                }
+                            });
+                            if !is_generic {
+                                slot_impls.push(quote! {
+                                    impl crate::baml_bridge::SlotInput<#ident> for &[::core::primitive::u8] {
+                                        fn encode_slot(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
+                                            __w.slot_bytes(self);
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            UnionArmKind::Literal(_) => {
+                variant_defs.push(quote! { #variant });
+            }
+        }
+    }
+
+    let old_names = union_enum.old_names.iter().map(|old| {
+        let old_ident = idents::ident(old);
+        let note = format!(
+            "renamed to `{name_str}`: a union is named by its members in alphabetical order"
+        );
+        quote! {
+            #[deprecated(note = #note)]
+            pub type #old_ident #type_generics = #ident #type_generics;
+        }
+    });
+
+    let conversions = crate::native::union_impls(union_enum, ctx);
+
+    Ok(quote! {
+        #derives
+        pub enum #ident #bounded_generics {
+            #(#variant_defs,)*
+        }
+
+        #(#old_names)*
+
+        #(#from_impls)*
+
+        #(#slot_impls)*
+
+        #conversions
     })
 }
 
