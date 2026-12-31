@@ -15,8 +15,8 @@ use bex2_abi::{OSWorker, write_out};
 use bex2_heap_types::{ClassKind, TypeHead, Value};
 
 use crate::reflect::{
-    alloc_kind_view, alloc_type_val, classify_native_type, read_string_arg, read_type_ty,
-    throw_compilation_error,
+    alloc_kind_view, alloc_type_val, alloc_union_view, classify_native_type, read_string_arg,
+    read_type_ty, throw_compilation_error,
     type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
     value_concrete_ty,
 };
@@ -75,18 +75,7 @@ pub unsafe extern "C" fn reflect_type_optional(
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let ty = read_type_ty(self_val).unwrap_or(RealizedTy::Unknown);
-    let mut members = match ty {
-        RealizedTy::Union(ms) => ms.into_vec(),
-        other => vec![other],
-    };
-    if !members.iter().any(|m| matches!(m, RealizedTy::Null)) {
-        members.push(RealizedTy::Null);
-    }
-    let mark = w.root_mark();
-    let union_ty_val = alloc_type_val(w, RealizedTy::Union(members.into_boxed_slice()));
-    let r_ty = w.push_root(union_ty_val);
-    let view = alloc_kind_view(w, TypeKind::Union, w.get_root(r_ty));
-    w.pop_roots_to(mark);
+    let view = alloc_union_view(w, vec![ty, RealizedTy::Null]);
     unsafe { write_out(out, view) };
 }
 

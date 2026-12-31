@@ -21,7 +21,7 @@ use bex2_heap_types::{
 use crate::{
     ops::{alloc_num_bigint, array_push, bigint_to_num, read_str},
     reflect::{
-        alloc_instance_with_fields, alloc_kind_view, alloc_type_val,
+        alloc_instance_with_fields, alloc_kind_view, alloc_type_val, alloc_union_view,
         callable::alloc_realized_fn_val,
         kind_class_name, program_of, read_array_elements, read_string_map_entries, read_type_ty,
         throw_compilation_error, throw_invalid_argument,
@@ -1642,15 +1642,11 @@ pub unsafe extern "C" fn reflect_union_new(
         throw_compilation_error(w, "E0001", "union type must have at least one member");
         return;
     }
-    let members: Box<[RealizedTy<TypeHead>]> = elems
+    let members = elems
         .into_iter()
         .map(|v| read_type_ty(v).unwrap_or(RealizedTy::Unknown))
         .collect();
-    let mark = w.root_mark();
-    let ty_val = alloc_type_val(w, RealizedTy::Union(members));
-    let r_ty = w.push_root(ty_val);
-    let view = alloc_kind_view(w, TypeKind::Union, w.get_root(r_ty));
-    w.pop_roots_to(mark);
+    let view = alloc_union_view(w, members);
     unsafe { write_out(out, view) };
 }
 

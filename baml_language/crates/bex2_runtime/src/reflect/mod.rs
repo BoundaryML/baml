@@ -808,6 +808,18 @@ pub(crate) fn value_fits_ty(w: &OSWorker, val: Value, expected: &RealizedTy<Type
     ctx.is_subtype(&Ty::from(&val_ty), &Ty::from(expected))
 }
 
+/// A `reflect.Union` view of the union of `members`, flat and without repeats.
+/// One distinct member still makes a (one-member) union, so the view's kind holds.
+pub(crate) fn alloc_union_view(w: &mut OSWorker, members: Vec<RealizedTy<TypeHead>>) -> Value {
+    let ty = match RealizedTy::Union(members.into()).flatten_union() {
+        union @ RealizedTy::Union(_) => union,
+        single => RealizedTy::Union(Box::new([single])),
+    };
+    // Type objects are interned and never move, so this needs no root.
+    let ty_val = alloc_type_val(w, ty);
+    alloc_kind_view(w, TypeKind::Union, ty_val)
+}
+
 /// Reads all `(String, Value)` entries from a BAML `map<string, V>` in insertion order
 /// via a consistent seqlock snapshot.
 ///

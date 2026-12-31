@@ -42,7 +42,10 @@ macro_rules! for_each_corpus_suite {
             e2e_baml_suite_type_kinds:
                 root = "baml_src",
                 suite = "type_kinds",
-                files = ["type_kinds/type_kinds.baml"],
+                files = [
+                    "type_kinds/type_kinds.baml",
+                    "type_kinds/union_view_members.baml",
+                ],
                 // Dynamic reflection tests (`Enum.new`, `Class.new`, `Package.compile`) are deferred.
                 excludes = [
                     "*runtime_package_*",
