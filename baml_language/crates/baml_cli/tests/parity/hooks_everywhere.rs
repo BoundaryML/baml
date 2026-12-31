@@ -26,11 +26,9 @@ class Broken {
         function to_string(self) -> string { `${1 / (self.v - 1)}` }
     }
 }
-const START: int = if (baml.env.get("PARITY_INIT") == "throw") { fail(1, 2) } else { 0 };
-
 function fail(a: int, b: int) -> int { throw Pair { a: Leaf { v: a }, b: Leaf { v: b } } }
 function fail_broken() -> int { throw Broken { v: 1 } }
-function sum(a: In, b: In) -> int { START + a.v * 10 + b.v }
+function sum(a: In, b: In) -> int { a.v * 10 + b.v }
 function first_two(list: In[]) -> int { list[0].v * 10 + list[1].v }
 "#,
     rows: &[
@@ -52,11 +50,5 @@ function first_two(list: In[]) -> int { list[0].v * 10 + list[1].v }
             &[],
             throws("error (uncaught exception): <unprintable exception>\n"),
         ),
-        argv(
-            "sum",
-            &["--a", "4", "--b", "2"],
-            throws("error (initialization failed): Pair { a: leaf 1, b: leaf 2 }\nTraceback "),
-        )
-        .env(&[("PARITY_INIT", "throw")]),
     ],
 };

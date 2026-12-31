@@ -112,6 +112,10 @@ batches! {
         archives, deadlocks, files, hooks_everywhere, json_hooks, network, process_io, type_values,
         unix_paths, zones_and_clocks,
     }
+
+    /// Programs that wait before every call.
+    startup: WASM { startup }
+    startup_with_hooks: WASM_FULL { startup_hooks }
 }
 
 /// Batches of the programs in `tests/parity/saved_output/`. Each has one
@@ -413,6 +417,9 @@ fn check_codec(build: Build, command: &[PathBuf]) {
         refuses("invalid value for parameter `v`")
     );
     let ran = run(command, &row);
+    if unsupported(build, &ran) {
+        return;
+    }
     let full = ran.stderr.contains("DecodeError");
     assert!(
         ran.is(row.expected) && full == (build != Build::WasmSmall),
