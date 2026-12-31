@@ -18,7 +18,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use crate::{
     ExitCode,
     cloud::CloudScope,
-    output::{run_command, run_raw},
+    output::{CommandContext, run_command, run_raw},
     recordings::{Backend, Query, RecordingsCommands},
 };
 
@@ -383,7 +383,10 @@ impl RuntimeCli {
         }
         // Resolve every output dial once, before any subcommand writes.
         crate::output::init(self.output)?;
-        let cx = crate::output::context(self.output.format, self.global.project_dir.clone());
+        let cx = CommandContext {
+            project_dir: self.global.project_dir.clone(),
+            format: self.output.format,
+        };
 
         if self.command.requires_agent_skill() {
             crate::skill_check::check(cx.project_dir.as_deref())?;

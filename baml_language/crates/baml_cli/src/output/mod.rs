@@ -185,17 +185,6 @@ fn policy() -> OutputPolicy {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The dispatcher's view of the resolved policy for one command.
-pub(crate) fn context(
-    format: OutputFormat,
-    project_dir: Option<std::path::PathBuf>,
-) -> CommandContext {
-    CommandContext {
-        project_dir,
-        format,
-    }
-}
-
 /// Resolved when the result is written, so a command that re-resolves the
 /// policy (`test` profiles) styles its result with the final one.
 fn stdout_style() -> Style {
