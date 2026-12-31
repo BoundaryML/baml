@@ -4477,6 +4477,29 @@ impl<'db> LoweringContext<'_, 'db> {
             ),
             Box::new([]),
         );
+        let sig_frame_params = self.enclosing_generic_params();
+        let sig_template = |this: &Self, tir_ty: &Tir2Ty| {
+            tir2_to_template(tir_ty, &this.runtime(), &sig_frame_params)
+        };
+        let sig_param_names: Vec<String> = body_params
+            .iter()
+            .map(|(name, _)| name.to_string())
+            .collect();
+        let sig_param_types: Vec<_> = body_params
+            .iter()
+            .map(|(_, ty)| sig_template(self, ty.as_ty()))
+            .collect();
+        let sig_display_param_types: Vec<String> = body_params
+            .iter()
+            .map(|(_, ty)| ty.as_ty().render_with(&self.display_viewpoint()))
+            .collect();
+        let sig_return_type = sig_template(self, tagged_string.as_ty());
+        let sig_display_return_type = tagged_string.as_ty().render_with(&self.display_viewpoint());
+        let sig_throws_tir = match &closure_ty {
+            RuntimeTy::Function { throws, .. } => throws.as_ty().clone(),
+            _ => Tir2Ty::Never,
+        };
+        let sig_throws_type = sig_template(self, &sig_throws_tir);
         let ret = self.declare_local(Some(Name::new("_0")), tagged_string);
 
         // Body params _1..=_n (the tag supplies their values when it calls body).
@@ -4563,7 +4586,28 @@ impl<'db> LoweringContext<'_, 'db> {
             }
         }
 
-        let make_closure = self.exit_closure(closure, expr_id, skipped_desugar, |_, _| {});
+        let make_closure =
+            self.exit_closure(closure, expr_id, skipped_desugar, |this, lambda_mir| {
+                let param_types = sig_param_types
+                    .iter()
+                    .map(|t| this.interner.intern_template(t))
+                    .collect();
+                let return_type = this.interner.intern_template(&sig_return_type);
+                let throws_type = this.interner.intern_template(&sig_throws_type);
+                lambda_mir.signature = Some(crate::ir::RuntimeSignature {
+                    docstring: None,
+                    display_type_params: Vec::new(),
+                    type_param_names: frame_type_param_names(&sig_frame_params),
+                    generic_param_bounds: Vec::new(),
+                    display_param_types: sig_display_param_types,
+                    display_return_type: sig_display_return_type,
+                    param_names: sig_param_names,
+                    param_has_default: vec![false; body_params.len()],
+                    param_types,
+                    return_type,
+                    throws_type,
+                });
+            });
         self.tagged_body_param_bindings = saved_tagged_body_params;
         let make_closure = make_closure?;
         let closure_local = self.checked_temp(closure_ty);
@@ -13024,11 +13068,31 @@ pub(crate) fn lower_tag_thunk_direct<'db>(
     let mut ctx = LoweringContext::new(db, interner, func_id, tag.owner, tables, expr_body, opt);
     let body = ctx.lower_tag_thunk_inner(tag)?;
     let lambdas = std::mem::take(&mut ctx.state.pending_lambdas);
+    let display_return_type =
+        Tir2Ty::Class(tag.tag_class.clone(), Box::new([])).render_with(&ctx.display_viewpoint());
+    let return_type = ctx.interner.intern_template(&baml_type::TyTemplate::Class(
+        tag.tag_class.clone(),
+        Box::new([]),
+    ));
+    let signature = Some(crate::ir::RuntimeSignature {
+        docstring: None,
+        display_type_params: Vec::new(),
+        type_param_names: Vec::new(),
+        generic_param_bounds: Vec::new(),
+        display_param_types: Vec::new(),
+        display_return_type,
+        param_names: Vec::new(),
+        param_has_default: Vec::new(),
+        param_types: Vec::new(),
+        return_type,
+        throws_type: baml_bcu::mir::TyTemplate::Never,
+    });
 
     let function = MirFunction {
         origin: baml_bcu::mir::FunctionOrigin::Internal,
         trace_passthrough: true,
         lambdas,
+        signature,
         ..crate::builder::bare_function(
             0,
             None,

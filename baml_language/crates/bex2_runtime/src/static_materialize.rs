@@ -945,6 +945,7 @@ pub unsafe fn materialize_static_metadata(
     fn_ptrs: &[*const u8],
     tables: &StaticRuntimeTables,
 ) -> MaterializedProgram {
+    crate::reflect::register_scheduler_future_ty_hook();
     let meta: StaticProgramMetadata =
         borsh::from_slice(meta_bytes).expect("failed to Borsh-decode StaticProgramMetadata");
     unsafe { materialize(&meta, fn_ptrs, tables) }

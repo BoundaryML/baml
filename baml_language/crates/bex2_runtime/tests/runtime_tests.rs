@@ -5212,3 +5212,626 @@ fn local_arrays_release_the_storage_they_outgrow() {
         "a released array is empty, not broken"
     );
 }
+
+#[test]
+fn callable_realized_ty_covers_all_callable_kinds() {
+    use baml_type::{FunctionParamMode, Name, RealizedFunctionParamTy, RealizedTy, TyTemplate};
+    use bex2_abi::{
+        StaticClassDesc, StaticFieldDesc, StaticFuncDesc, StaticPackageDesc, StaticPackageKind,
+        StaticParamDesc, StaticProgramMetadata, StaticTypeDesc, StaticWellKnown, TAG_OBJ_FUNCTION,
+        TAG_OBJ_TYPE,
+    };
+    use bex2_heap_types::{CalleeLayout, EntryPoint, Object, ThinArc, TypeHead};
+    use bex2_runtime::{
+        materialize_static_metadata,
+        reflect::{callable_realized_ty, value_concrete_ty},
+    };
+
+    unsafe extern "C" fn dummy_trampoline(
+        _w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+        _tas: *const Value,
+        _ntas: usize,
+    ) {
+        if !out.is_null() {
+            unsafe { *out = Value::NULL };
+        }
+    }
+
+    // Types:
+    // 0: Int, 1: String, 2: Bool, 3: Float, 4: Never, 5: TypeArgRef(0), 6: TypeArgRef(1),
+    // 7: Array(TypeArgRef(0)), 8: Class(Box, [TypeArgRef(0)]), 9: Class(Box, [TypeArgRef(1)])
+    let desc = StaticProgramMetadata {
+        root_package_idx: 0,
+        packages: vec![StaticPackageDesc {
+            kind: StaticPackageKind::Ordinary,
+            name: "test".to_owned(),
+            version: "0.0.0".to_owned(),
+            edges: Vec::new(),
+            surface: None,
+        }],
+        classes: vec![StaticClassDesc {
+            pkg_idx: 0,
+            name: "Box".to_owned(),
+            namespace_path: None,
+            docstring: None,
+            type_tag: 0x3000,
+            type_args: 1,
+            is_rust: false,
+            is_panic: false,
+            fields: vec![StaticFieldDesc {
+                name: "value".to_owned(),
+                alias: None,
+                docstring: None,
+                json_rename: None,
+                skip: false,
+                json_flatten: false,
+                json_fallback: false,
+                json_omit_null: false,
+                ty_idx: 5,
+                tags: Vec::new(),
+            }],
+            methods: Vec::new(),
+            cleanup: None,
+            tags: Vec::new(),
+        }],
+        enums: Vec::new(),
+        interfaces: Vec::new(),
+        type_aliases: Vec::new(),
+        types: vec![
+            StaticTypeDesc::Int,
+            StaticTypeDesc::String,
+            StaticTypeDesc::Bool,
+            StaticTypeDesc::Float,
+            StaticTypeDesc::Never,
+            StaticTypeDesc::TypeArgRef(0),
+            StaticTypeDesc::TypeArgRef(1),
+            StaticTypeDesc::Array(5),
+            StaticTypeDesc::Class(0, vec![5]),
+            StaticTypeDesc::Class(0, vec![6]),
+        ],
+        functions: vec![
+            // 0: Raw concrete fn(x: int, opt?: string) -> bool throws float
+            StaticFuncDesc {
+                pkg_idx: 0,
+                name: "plain".to_owned(),
+                entry_fn_ptr_idx: 0,
+                params: vec![
+                    StaticParamDesc {
+                        name: "x".to_owned(),
+                        is_kwarg: false,
+                        ty_idx: 0,
+                    },
+                    StaticParamDesc {
+                        name: "opt".to_owned(),
+                        is_kwarg: true,
+                        ty_idx: 1,
+                    },
+                ],
+                ret_ty_idx: Some(2),
+                throws_ty_idx: Some(3),
+                ..StaticFuncDesc::default()
+            },
+            // 1: Generic fn<T, U>(a: T, b: U) -> T[] throws U
+            StaticFuncDesc {
+                pkg_idx: 0,
+                name: "pair".to_owned(),
+                entry_fn_ptr_idx: 0,
+                type_arg_count: 2,
+                params: vec![
+                    StaticParamDesc {
+                        name: "a".to_owned(),
+                        is_kwarg: false,
+                        ty_idx: 5,
+                    },
+                    StaticParamDesc {
+                        name: "b".to_owned(),
+                        is_kwarg: false,
+                        ty_idx: 6,
+                    },
+                ],
+                ret_ty_idx: Some(7),
+                throws_ty_idx: Some(6),
+                ..StaticFuncDesc::default()
+            },
+            // 2: Generic lambda<T>(v: T) -> T throws never (1 capture)
+            StaticFuncDesc {
+                pkg_idx: 0,
+                name: "lam".to_owned(),
+                entry_fn_ptr_idx: 0,
+                type_arg_count: 1,
+                capture_count: 1,
+                params: vec![StaticParamDesc {
+                    name: "v".to_owned(),
+                    is_kwarg: false,
+                    ty_idx: 5,
+                }],
+                ret_ty_idx: Some(5),
+                throws_ty_idx: Some(4),
+                ..StaticFuncDesc::default()
+            },
+            // 3: Generic class method Box<T>.map<U>(self: Box<T>, u: U) -> Box<U> throws never
+            StaticFuncDesc {
+                pkg_idx: 0,
+                name: "Box.map".to_owned(),
+                entry_fn_ptr_idx: 0,
+                type_arg_count: 2,
+                params: vec![
+                    StaticParamDesc {
+                        name: "self".to_owned(),
+                        is_kwarg: false,
+                        ty_idx: 8,
+                    },
+                    StaticParamDesc {
+                        name: "u".to_owned(),
+                        is_kwarg: false,
+                        ty_idx: 6,
+                    },
+                ],
+                ret_ty_idx: Some(9),
+                throws_ty_idx: Some(4),
+                ..StaticFuncDesc::default()
+            },
+        ],
+        globals: Vec::new(),
+        strings: Vec::new(),
+        well_known: StaticWellKnown::default(),
+    };
+
+    let fn_ptr = (dummy_trampoline as *const ()).cast::<u8>();
+    let meta_bytes = borsh::to_vec(&desc).unwrap();
+    let mut class_slots: Vec<Option<ThinPtr<ClassObject>>> = vec![None; desc.classes.len()];
+    let mut type_slots: Vec<*const TypeObject> = vec![ptr::null(); desc.types.len()];
+    let mut func_slots: Vec<*const RawFunctionObject> = vec![ptr::null(); desc.functions.len()];
+    let tables = StaticRuntimeTables {
+        classes_ptr: AbiMutPtr::new(class_slots.as_mut_ptr().cast()),
+        class_count: class_slots.len() as u64,
+        enums_ptr: AbiMutPtr::new(ptr::null_mut()),
+        enum_count: 0,
+        variants_ptr: AbiMutPtr::new(ptr::null_mut()),
+        variant_count: 0,
+        interfaces_ptr: AbiMutPtr::new(ptr::null_mut()),
+        interface_count: 0,
+        types_ptr: AbiMutPtr::new(type_slots.as_mut_ptr().cast()),
+        type_count: type_slots.len() as u64,
+        funcs_ptr: AbiMutPtr::new(func_slots.as_mut_ptr().cast()),
+        func_count: func_slots.len() as u64,
+        strings_ptr: AbiMutPtr::new(ptr::null_mut()),
+        string_count: 0,
+        export_type_patches_ptr: AbiPtr::new(ptr::null()),
+        export_type_patch_count: 0,
+        class_symbol_slots_ptr: AbiPtr::new(ptr::null()),
+        enum_symbol_slots_ptr: AbiPtr::new(ptr::null()),
+    };
+    let _prog = unsafe { materialize_static_metadata(&meta_bytes, &[fn_ptr], &tables) };
+
+    let raw_fn_at = |i: usize| -> ThinPtr<bex2_heap_types::RawFunctionObject> {
+        let p = func_slots[i];
+        unsafe { ThinPtr::from_addr(NonNull::new(p.cast_mut().cast()).unwrap()) }
+    };
+    let box_cls: ThinPtr<ClassObject> = class_slots[0].unwrap();
+    let box_head = unsafe { TypeHead::new(*box_cls.as_ref().type_tag(), box_cls.cast::<Object>()) };
+    let entry = unsafe { EntryPoint::from_ptr(NonNull::new(fn_ptr.cast_mut()).unwrap()) };
+
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 128 * 1024);
+    let int_ty = w.sentinels().int_type;
+    let str_ty = w.sentinels().string_type;
+    let bool_ty = w.sentinels().bool_type;
+    let float_ty = w.sentinels().float_type;
+    let unk_ty = w.sentinels().unknown_type;
+
+    // 1. RawFunction
+    let raw_val = unsafe { Value::object(TAG_OBJ_FUNCTION, raw_fn_at(0).cast::<Object>()) };
+    let expected_raw = RealizedTy::Function {
+        params: Box::new([
+            RealizedFunctionParamTy {
+                name: Some(Name::new("x")),
+                ty: RealizedTy::Int,
+                mode: FunctionParamMode::Required,
+            },
+            RealizedFunctionParamTy {
+                name: Some(Name::new("opt")),
+                ty: RealizedTy::String,
+                mode: FunctionParamMode::Optional,
+            },
+        ]),
+        ret: Box::new(RealizedTy::Bool),
+        throws: Box::new(RealizedTy::Float),
+    };
+    assert_eq!(
+        callable_realized_ty(&w, raw_val),
+        Some(expected_raw.clone())
+    );
+    assert_eq!(value_concrete_ty(&w, raw_val), Some(expected_raw));
+
+    // 2. RealizedFunction (fully specialized vs partially specialized)
+    let bound2_layout = CalleeLayout::new([2, 0, 1, 0, 0, 0]);
+    let rf_full = unsafe {
+        let p = w.alloc_realized_function_with_entry(
+            bound2_layout,
+            entry,
+            raw_fn_at(1),
+            &[int_ty, str_ty],
+        );
+        Value::object(TAG_OBJ_FUNCTION, p.cast::<Object>())
+    };
+    assert_eq!(
+        callable_realized_ty(&w, rf_full),
+        Some(RealizedTy::Function {
+            params: Box::new([
+                RealizedFunctionParamTy {
+                    name: Some(Name::new("a")),
+                    ty: RealizedTy::Int,
+                    mode: FunctionParamMode::Required,
+                },
+                RealizedFunctionParamTy {
+                    name: Some(Name::new("b")),
+                    ty: RealizedTy::String,
+                    mode: FunctionParamMode::Required,
+                },
+            ]),
+            ret: Box::new(RealizedTy::List(Box::new(RealizedTy::Int))),
+            throws: Box::new(RealizedTy::String),
+        })
+    );
+
+    let bound1_layout = CalleeLayout::new([1, 0, 1, 0, 0, 0]);
+    let rf_partial = unsafe {
+        let p = w.alloc_realized_function_with_entry(
+            bound1_layout,
+            entry,
+            raw_fn_at(1),
+            &[int_ty, unk_ty],
+        );
+        Value::object(TAG_OBJ_FUNCTION, p.cast::<Object>())
+    };
+    assert_eq!(
+        callable_realized_ty(&w, rf_partial),
+        None,
+        "partially specialized RealizedFunction must not fabricate Unknown for unbound type args"
+    );
+
+    // 3. Closure (generic closure capturing T = String + synthetic_closure_fn_with_signature)
+    let str_ty_val = unsafe { Value::object(TAG_OBJ_TYPE, str_ty.cast::<Object>()) };
+    let clo_val = unsafe {
+        w.alloc_closure_from_values(
+            entry,
+            Some(raw_fn_at(2)),
+            bound1_layout,
+            &[str_ty_val],
+            &[Value::int(42)],
+        )
+    };
+    assert_eq!(
+        callable_realized_ty(&w, clo_val),
+        Some(RealizedTy::Function {
+            params: Box::new([RealizedFunctionParamTy {
+                name: Some(Name::new("v")),
+                ty: RealizedTy::String,
+                mode: FunctionParamMode::Required,
+            }]),
+            ret: Box::new(RealizedTy::String),
+            throws: Box::new(RealizedTy::Never),
+        })
+    );
+
+    let synth_raw = w.runtime().synthetic_closure_fn_with_signature(
+        0,
+        1,
+        &[("n".to_owned(), false, TyTemplate::Int)],
+        TyTemplate::Bool,
+        TyTemplate::String,
+    );
+    let synth_clo = unsafe {
+        w.alloc_closure_from_values(
+            entry,
+            Some(synth_raw),
+            CalleeLayout::EMPTY,
+            &[],
+            &[Value::int(1)],
+        )
+    };
+    assert_eq!(
+        callable_realized_ty(&w, synth_clo),
+        Some(RealizedTy::Function {
+            params: Box::new([RealizedFunctionParamTy {
+                name: Some(Name::new("n")),
+                ty: RealizedTy::Int,
+                mode: FunctionParamMode::Required,
+            }]),
+            ret: Box::new(RealizedTy::Bool),
+            throws: Box::new(RealizedTy::String),
+        })
+    );
+
+    // 4. BoundMethod on generic Box<int>.map<bool>
+    let int_ty_val = unsafe { Value::object(TAG_OBJ_TYPE, int_ty.cast::<Object>()) };
+    let box_inst = unsafe {
+        let inst = w.alloc_instance(box_cls, &[int_ty_val], &[Value::int(7)]);
+        bex2_heap::instance_to_value(inst)
+    };
+    let bm_val = unsafe {
+        w.alloc_bound_method_val(
+            entry,
+            raw_fn_at(3),
+            bound2_layout,
+            box_inst,
+            &[int_ty, bool_ty],
+        )
+    };
+    assert_eq!(
+        callable_realized_ty(&w, bm_val),
+        Some(RealizedTy::Function {
+            params: Box::new([RealizedFunctionParamTy {
+                name: Some(Name::new("u")),
+                ty: RealizedTy::Bool,
+                mode: FunctionParamMode::Required,
+            }]),
+            ret: Box::new(RealizedTy::Class(box_head, Box::new([RealizedTy::Bool]))),
+            throws: Box::new(RealizedTy::Never),
+        })
+    );
+
+    // 5. HostClosure
+    let handle = ThinArc::new(());
+    let hc_val = unsafe {
+        let hc = w.alloc_host_closure(
+            CalleeLayout::EMPTY,
+            entry,
+            handle,
+            bool_ty,
+            float_ty,
+            &[int_ty, str_ty],
+        );
+        Value::object(TAG_OBJ_FUNCTION, hc.cast::<Object>())
+    };
+    assert_eq!(
+        callable_realized_ty(&w, hc_val),
+        Some(RealizedTy::Function {
+            params: Box::new([
+                RealizedFunctionParamTy {
+                    name: None,
+                    ty: RealizedTy::Int,
+                    mode: FunctionParamMode::Required,
+                },
+                RealizedFunctionParamTy {
+                    name: None,
+                    ty: RealizedTy::String,
+                    mode: FunctionParamMode::Required,
+                },
+            ]),
+            ret: Box::new(RealizedTy::Bool),
+            throws: Box::new(RealizedTy::Float),
+        })
+    );
+}
+
+#[test]
+fn future_object_ty_populated_for_all_spawn_paths() {
+    use baml_type::{RealizedTy, TyTemplate};
+    use bex2_abi::{
+        StaticClassDesc, StaticFieldDesc, StaticPackageDesc, StaticPackageKind,
+        StaticProgramMetadata, StaticTypeDesc, StaticWellKnown, TAG_OBJ_FUNCTION, TAG_OBJ_TYPE,
+    };
+    use bex2_heap_types::{CalleeLayout, EntryPoint, FutureObject, Object, ThinArc};
+    use bex2_runtime::reflect::{
+        callable_future_ty_val, register_scheduler_future_ty_hook, value_concrete_ty,
+    };
+
+    unsafe extern "C" fn immediate_trampoline(
+        _w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+        _tas: *const Value,
+        _ntas: usize,
+    ) {
+        if !out.is_null() {
+            unsafe { *out = Value::int(99) };
+        }
+    }
+
+    register_scheduler_future_ty_hook();
+
+    // Build two Plan classes:
+    // 0: Plan<T, E> with 2 type args + 6 fields
+    // 1: UntypedPlan with 0 type args + 6 fields (exercises fallback to Plan.body)
+    let make_plan_fields = || {
+        [
+            "body",
+            "semaphores",
+            "cancel_tokens",
+            "root",
+            "os_thread",
+            "name",
+        ]
+        .into_iter()
+        .map(|n| StaticFieldDesc {
+            name: n.to_owned(),
+            alias: None,
+            docstring: None,
+            json_rename: None,
+            skip: false,
+            json_flatten: false,
+            json_fallback: false,
+            json_omit_null: false,
+            ty_idx: 0,
+            tags: Vec::new(),
+        })
+        .collect()
+    };
+    let desc = StaticProgramMetadata {
+        root_package_idx: 0,
+        packages: vec![StaticPackageDesc {
+            kind: StaticPackageKind::Ordinary,
+            name: "test".to_owned(),
+            version: "0.0.0".to_owned(),
+            edges: Vec::new(),
+            surface: None,
+        }],
+        classes: vec![
+            StaticClassDesc {
+                pkg_idx: 0,
+                name: "Plan".to_owned(),
+                namespace_path: None,
+                docstring: None,
+                type_tag: 0x3100,
+                type_args: 2,
+                is_rust: false,
+                is_panic: false,
+                fields: make_plan_fields(),
+                methods: Vec::new(),
+                cleanup: None,
+                tags: Vec::new(),
+            },
+            StaticClassDesc {
+                pkg_idx: 0,
+                name: "UntypedPlan".to_owned(),
+                namespace_path: None,
+                docstring: None,
+                type_tag: 0x3101,
+                type_args: 0,
+                is_rust: false,
+                is_panic: false,
+                fields: make_plan_fields(),
+                methods: Vec::new(),
+                cleanup: None,
+                tags: Vec::new(),
+            },
+        ],
+        enums: Vec::new(),
+        interfaces: Vec::new(),
+        type_aliases: Vec::new(),
+        types: vec![StaticTypeDesc::Unknown],
+        functions: Vec::new(),
+        globals: Vec::new(),
+        strings: Vec::new(),
+        well_known: StaticWellKnown::default(),
+    };
+    let (class_slots, _) = materialize_mini_program(&desc, &[]);
+    let typed_plan_cls: ThinPtr<ClassObject> = class_slots[0].unwrap();
+    let untyped_plan_cls: ThinPtr<ClassObject> = class_slots[1].unwrap();
+
+    let rt = bex2_abi::Runtime::new(0, StackMaps::empty(), ptr::null());
+    let sched = bex2_scheduler::Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    let mut w = OSWorker::new(Arc::clone(&rt));
+
+    let fn_ptr = (immediate_trampoline as *const ()).cast::<u8>();
+    let entry = unsafe { EntryPoint::from_ptr(NonNull::new(fn_ptr.cast_mut()).unwrap()) };
+    let int_ty = w.sentinels().int_type;
+    let str_ty = w.sentinels().string_type;
+    let bool_ty = w.sentinels().bool_type;
+    let float_ty = w.sentinels().float_type;
+    let int_ty_val = unsafe { Value::object(TAG_OBJ_TYPE, int_ty.cast::<Object>()) };
+    let str_ty_val = unsafe { Value::object(TAG_OBJ_TYPE, str_ty.cast::<Object>()) };
+
+    let assert_fut_ty =
+        |w: &OSWorker,
+         fut_val: Value,
+         expected_ok: RealizedTy<bex2_heap_types::TypeHead>,
+         expected_err: RealizedTy<bex2_heap_types::TypeHead>| {
+            let fut_ptr = value_as_raw_ptr(fut_val).cast::<FutureObject>();
+            let ty_ptr =
+                unsafe { (*fut_ptr).ty }.expect("FutureObject.ty must be populated (not None)");
+            let expected = RealizedTy::Future(Box::new(expected_ok), Box::new(expected_err));
+            let actual = unsafe { ty_ptr.as_ref().ty.clone() };
+            assert_eq!(actual, expected);
+            assert_eq!(value_concrete_ty(w, fut_val), Some(expected));
+        };
+
+    // 1. Plain spawn with explicit TypeObject (baml_rt_spawn_closure_typed path)
+    let raw_int_bool =
+        rt.synthetic_closure_fn_with_signature(0, 0, &[], TyTemplate::Int, TyTemplate::Bool);
+    let clo_int_bool = unsafe {
+        w.alloc_closure_from_values(entry, Some(raw_int_bool), CalleeLayout::EMPTY, &[], &[])
+    };
+    let explicit_ty_ptr = w.alloc_type(
+        None,
+        RealizedTy::Future(Box::new(RealizedTy::String), Box::new(RealizedTy::Float)),
+    );
+    let explicit_ty_val = unsafe { Value::object(TAG_OBJ_TYPE, explicit_ty_ptr.cast::<Object>()) };
+    let fut1 = unsafe { sched.spawn_closure_direct(&mut w, clo_int_bool, explicit_ty_val) };
+    assert_fut_ty(&w, fut1, RealizedTy::String, RealizedTy::Float);
+
+    // 2. Untyped spawn_closure_direct(..., Value::NULL) synthesizes from Closure signature
+    let fut2 = unsafe { sched.spawn_closure_direct(&mut w, clo_int_bool, Value::NULL) };
+    assert_fut_ty(&w, fut2, RealizedTy::Int, RealizedTy::Bool);
+
+    // 3. Untyped spawn_closure_direct(..., Value::NULL) with generic Closure capturing T = String
+    let raw_generic_clo = rt.synthetic_closure_fn_with_signature(
+        1,
+        0,
+        &[],
+        TyTemplate::TypeArgRef(0),
+        TyTemplate::Never,
+    );
+    let clo_generic = unsafe {
+        w.alloc_closure_from_values(
+            entry,
+            Some(raw_generic_clo),
+            CalleeLayout::new([1, 0, 1, 0, 0, 0]),
+            &[str_ty_val],
+            &[],
+        )
+    };
+    let fut3 = unsafe { sched.spawn_closure_direct(&mut w, clo_generic, Value::NULL) };
+    assert_fut_ty(&w, fut3, RealizedTy::String, RealizedTy::Never);
+
+    // 4. Untyped spawn_closure_direct(..., Value::NULL) with HostClosure
+    let hc_val = unsafe {
+        let hc = w.alloc_host_closure(
+            CalleeLayout::EMPTY,
+            entry,
+            ThinArc::new(()),
+            bool_ty,
+            float_ty,
+            &[],
+        );
+        Value::object(TAG_OBJ_FUNCTION, hc.cast::<Object>())
+    };
+    let fut4 = unsafe { sched.spawn_closure_direct(&mut w, hc_val, Value::NULL) };
+    assert_fut_ty(&w, fut4, RealizedTy::Bool, RealizedTy::Float);
+
+    // 5. Plan-bearing spawn with Plan<Int, String> type args
+    let empty_arr = w.alloc_array_val(0, w.sentinels().unknown_type);
+    let r_empty = w.push_root(empty_arr);
+    let r_clo = w.push_root(clo_int_bool);
+    let typed_plan = unsafe {
+        let e = w.get_root(r_empty);
+        let c = w.get_root(r_clo);
+        let inst = w.alloc_instance(
+            typed_plan_cls,
+            &[int_ty_val, str_ty_val],
+            &[c, e, e, Value::boolean(false), Value::NULL, Value::NULL],
+        );
+        bex2_heap::instance_to_value(inst)
+    };
+    let packed_typed: u64 = (0u64..6).fold(0u64, |acc, i| acc | ((2 + i) << (10 * i)));
+    let fut5 = unsafe { sched.spawn_plan_direct(&mut w, typed_plan, packed_typed) };
+    assert_fut_ty(&w, fut5, RealizedTy::Int, RealizedTy::String);
+
+    // 6. Plan-bearing spawn without Plan type args falls back to Plan.body signature
+    let untyped_plan = unsafe {
+        let e = w.get_root(r_empty);
+        let c = w.get_root(r_clo);
+        let inst = w.alloc_instance(
+            untyped_plan_cls,
+            &[],
+            &[c, e, e, Value::boolean(false), Value::NULL, Value::NULL],
+        );
+        bex2_heap::instance_to_value(inst)
+    };
+    let packed_untyped: u64 = (0u64..6).fold(0u64, |acc, i| acc | (i << (10 * i)));
+    let fut6 = unsafe { sched.spawn_plan_direct(&mut w, untyped_plan, packed_untyped) };
+    assert_fut_ty(&w, fut6, RealizedTy::Int, RealizedTy::Bool);
+
+    // 7. spawn_call_typed (baml_native_rt_call_start path)
+    let clo_val = w.get_root(r_clo);
+    let call_ty_val = callable_future_ty_val(&mut w, clo_val);
+    let fut7 = unsafe { sched.spawn_call_typed(&mut w, fn_ptr, &[], &[], call_ty_val) };
+    assert_fut_ty(&w, fut7, RealizedTy::Int, RealizedTy::Bool);
+
+    sched.detach();
+}

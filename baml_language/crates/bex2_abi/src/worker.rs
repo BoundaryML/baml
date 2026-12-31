@@ -22,9 +22,10 @@ use bex2_heap::{
 use bex2_heap_types::{
     AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, ArenaOption, CalleeLayout,
     CellObject, ClassField, ClassFieldAttributes, ClassKind, ClassObject, EntryPoint, EnumObject,
-    FunctionIdentity, Object, ObjectLayout, PackageKind, PackageObject, RawFunctionObject,
-    RawFunctionTypeParam, RawFunctionValueParam, RustInstanceData, RustPayloadKind, SharedStr,
-    ThinArc, ThinPtr, TombstoneObject, TypeObject, TypeTag, Value, write_header,
+    FunctionIdentity, FunctionSignatureMeta, Object, ObjectLayout, PackageKind, PackageObject,
+    RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam, RustInstanceData,
+    RustPayloadKind, SharedStr, ThinArc, ThinPtr, TombstoneObject, TypeHead, TypeObject, TypeTag,
+    Value, write_header,
 };
 use rustc_hash::FxHashMap;
 
@@ -201,6 +202,7 @@ pub struct Runtime {
     synthetic_well_known_lock: Mutex<()>,
     anonymous_rust_class: ThinPtr<ClassObject>,
     synthetic_closure_fns: Mutex<HashMap<SyntheticClosureKey, ThinPtr<RawFunctionObject>>>,
+    synthetic_signature_fns: Mutex<HashMap<SyntheticSignatureKey, ThinPtr<RawFunctionObject>>>,
     argv: RwLock<Option<Vec<String>>>,
     /// Monotonic `baml.spawn.TaskId` allocator scoped to this [`Runtime`] so IDs
     /// remain unique across slab recycling and scheduler replacement.
@@ -208,6 +210,15 @@ pub struct Runtime {
 }
 
 type SyntheticClosureKey = (u32, u32, Vec<Option<String>>);
+
+#[derive(PartialEq, Eq, Hash)]
+struct SyntheticSignatureKey {
+    type_arg_count: u32,
+    capture_count: u32,
+    params: Vec<(String, bool, TyTemplate<TypeHead>)>,
+    ret_ty: TyTemplate<TypeHead>,
+    throws_ty: TyTemplate<TypeHead>,
+}
 
 #[inline]
 fn load_class_ptr(slot: &AtomicPtr<u8>) -> Option<ThinPtr<ClassObject>> {
@@ -277,6 +288,7 @@ impl Runtime {
             synthetic_well_known_lock: Mutex::new(()),
             anonymous_rust_class,
             synthetic_closure_fns: Mutex::new(HashMap::new()),
+            synthetic_signature_fns: Mutex::new(HashMap::new()),
             argv: RwLock::new(None),
             next_task_id: AtomicU64::new(1),
         });
@@ -445,6 +457,99 @@ impl Runtime {
             type_args,
             value_args,
             None,
+            ArenaList::empty(),
+            capture_count,
+            0,
+            false,
+        ));
+        let arena = builder.finish();
+        unsafe { self.heap.register_owned_arena(arena, None) };
+        guard.insert(key, func);
+        func
+    }
+
+    /// Returns a cached arena-resident [`RawFunctionObject`] describing a synthetic
+    /// closure with an explicit [`FunctionSignatureMeta`] (parameter names/modes/types,
+    /// return type, and throws type) so runtime type reflection returns an exact
+    /// `RealizedTy::Function`.
+    pub fn synthetic_closure_fn_with_signature(
+        &self,
+        type_arg_count: u32,
+        capture_count: u32,
+        params: &[(String, bool, TyTemplate<TypeHead>)],
+        ret_ty: TyTemplate<TypeHead>,
+        throws_ty: TyTemplate<TypeHead>,
+    ) -> ThinPtr<RawFunctionObject> {
+        let key = SyntheticSignatureKey {
+            type_arg_count,
+            capture_count,
+            params: params.to_vec(),
+            ret_ty: ret_ty.clone(),
+            throws_ty: throws_ty.clone(),
+        };
+        let mut guard = self
+            .synthetic_signature_fns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(&existing) = guard.get(&key) {
+            return existing;
+        }
+        let mut sizer = PackageArenaSizer::new();
+        sizer.alloc_value::<PackageObject>();
+        sizer.alloc_slice::<RawFunctionTypeParam>(type_arg_count as usize);
+        if !params.is_empty() {
+            sizer.alloc_slice::<RawFunctionValueParam>(params.len());
+        }
+        sizer.alloc_value::<FunctionSignatureMeta>();
+        sizer.alloc_value::<RawFunctionObject>();
+        let mut builder = PackageArenaBuilder::new(sizer.capacity());
+        let arena_ptr = builder.arena_ptr();
+
+        let pkg = builder.write_object(PackageObject::new(
+            PackageKind::Ordinary,
+            SharedStr::from("$synthetic"),
+            SharedStr::from("0.0.0"),
+            arena_ptr,
+            ArenaList::empty(),
+            ArenaMap::empty(),
+            ArenaMap::empty(),
+            ArenaMap::empty(),
+            ArenaMap::empty(),
+            ArenaMap::empty(),
+            ArenaMap::empty(),
+            ArenaMap::empty(),
+            ArenaMap::empty(),
+            ArenaOption::None,
+            ArenaOption::None,
+        ));
+        let type_args = builder.write_slice((0..type_arg_count).map(|i| RawFunctionTypeParam {
+            name: SharedStr::from(format!("T{i}").as_str()),
+            bounds: ArenaList::empty(),
+        }));
+        let value_args =
+            if params.is_empty() {
+                ArenaList::empty()
+            } else {
+                builder.write_slice(params.iter().map(|(name, is_kwarg, ty)| {
+                    RawFunctionValueParam {
+                        name: SharedStr::from(name.as_str()),
+                        is_kwarg: *is_kwarg,
+                        ty: ty.clone(),
+                    }
+                }))
+            };
+        let signature = Some(builder.write_value(FunctionSignatureMeta { ret_ty, throws_ty }));
+        let entry = unsafe { EntryPoint::from_ptr(NonNull::dangling()) };
+        let func = builder.write_object(RawFunctionObject::new(
+            CalleeLayout::EMPTY,
+            entry,
+            FunctionIdentity::Init,
+            pkg,
+            None,
+            None,
+            type_args,
+            value_args,
+            signature,
             ArenaList::empty(),
             capture_count,
             0,
@@ -1225,5 +1330,78 @@ impl OSWorker {
             unsafe { self.alloc_closure_with_entry(layout, entry, func_ptr, &ty_ptrs, &cell_ptrs) };
         self.pop_roots_to(mark);
         unsafe { Value::object(TAG_OBJ_FUNCTION, clo.cast::<Object>()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_closure_fn_with_signature_reuses_cached_metadata() {
+        let rt = Runtime::new(0, StackMaps::default(), ptr::null());
+        let base_arenas = rt.heap.arena_count();
+
+        let params = vec![
+            ("x".to_string(), false, TyTemplate::Int),
+            ("opt".to_string(), true, TyTemplate::String),
+        ];
+        let first = rt.synthetic_closure_fn_with_signature(
+            0,
+            4,
+            &params,
+            TyTemplate::Bool,
+            TyTemplate::Never,
+        );
+        assert_eq!(rt.heap.arena_count(), base_arenas + 1);
+
+        // Repeated calls with the exact same signature reuse the same arena-resident
+        // RawFunctionObject without registering additional arenas.
+        for _ in 0..16 {
+            let again = rt.synthetic_closure_fn_with_signature(
+                0,
+                4,
+                &params,
+                TyTemplate::Bool,
+                TyTemplate::Never,
+            );
+            assert_eq!(again, first);
+            assert_eq!(rt.heap.arena_count(), base_arenas + 1);
+        }
+
+        // Distinct signatures allocate distinct cached entries.
+        let diff_kwarg = vec![
+            ("x".to_string(), false, TyTemplate::Int),
+            ("opt".to_string(), false, TyTemplate::String),
+        ];
+        let second = rt.synthetic_closure_fn_with_signature(
+            0,
+            4,
+            &diff_kwarg,
+            TyTemplate::Bool,
+            TyTemplate::Never,
+        );
+        assert_ne!(second, first);
+        assert_eq!(rt.heap.arena_count(), base_arenas + 2);
+
+        let third = rt.synthetic_closure_fn_with_signature(
+            1,
+            4,
+            &params,
+            TyTemplate::Bool,
+            TyTemplate::Never,
+        );
+        assert_ne!(third, first);
+        assert_eq!(rt.heap.arena_count(), base_arenas + 3);
+
+        let fourth = rt.synthetic_closure_fn_with_signature(
+            0,
+            4,
+            &params,
+            TyTemplate::String,
+            TyTemplate::Never,
+        );
+        assert_ne!(fourth, first);
+        assert_eq!(rt.heap.arena_count(), base_arenas + 4);
     }
 }
