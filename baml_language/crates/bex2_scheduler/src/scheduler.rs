@@ -568,7 +568,8 @@ impl BexScheduler {
         );
     }
 
-    #[inline]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn run_user_drops(&self, worker: &mut OSWorker) {
         let user_drops = &self.runtime.heap.user_drops;
         if !user_drops.is_empty() {
@@ -1040,6 +1041,8 @@ impl BexScheduler {
 
     /// Releases the `baml.sync.atomic` keys an aborted body left behind. Tasks
     /// that hold none skip the lock.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn release_atomic_keys(&self, t: &mut BexTask) {
         if std::mem::take(&mut t.atomic_lock_depth) > 0 {
             let task_gen = t.generation(Ordering::Acquire);

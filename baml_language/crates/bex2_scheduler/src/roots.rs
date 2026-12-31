@@ -188,12 +188,17 @@ impl BexScheduler {
         let mut task = 0;
         // SAFETY: Forwarded from the caller.
         let future = unsafe {
-            self.spawn_child(worker, Value::NULL, SpawnOptions::default(), |_, child| {
-                init.install(child);
-                child.is_package_init = true;
-                task = child.handle();
-                child.on_done = on_done.take();
-            })
+            self.spawn_child(
+                worker,
+                Value::NULL,
+                SpawnOptions::default(),
+                |_, child, _| {
+                    init.install(child);
+                    child.is_package_init = true;
+                    task = child.handle();
+                    child.on_done = on_done.take();
+                },
+            )
         };
         value_as_future(future)?;
         let pin = self.pin_values(vec![future]);

@@ -48,13 +48,13 @@ pub(super) fn capture_spawn_site(worker: &OSWorker) -> usize {
 
 /// What the `Plan` of a `spawn` can ask for. The default is a plain `spawn { ... }`.
 #[derive(Default)]
-pub(crate) struct SpawnOptions {
+pub(crate) struct SpawnOptions<'a> {
     name: Option<Arc<str>>,
     /// Not cancelled with the parent.
     is_root: bool,
     /// The task runs only there.
     os_thread: Option<Arc<OsThreadHandle>>,
-    cancel_tokens: Vec<Arc<CancelTokenInner>>,
+    cancel_tokens: &'a [Arc<CancelTokenInner>],
     /// The task starts once it holds a permit of each.
     semaphores: Vec<Arc<SemaphoreInner>>,
 }
@@ -94,7 +94,7 @@ impl BexScheduler {
                 worker,
                 future_ty_val,
                 SpawnOptions::default(),
-                |worker, child| {
+                |worker, child, _| {
                     child.entry = worker.get_root(r_entry);
                 },
             )
@@ -152,7 +152,7 @@ impl BexScheduler {
                 worker,
                 Value::NULL,
                 SpawnOptions::default(),
-                |worker, child| {
+                |worker, child, _| {
                     child.boot_args = (0..argc).map(|i| worker.get_root(mark + i)).collect();
                     child.boot_type_args = (argc..argc + ntypeargs)
                         .map(|i| worker.get_root(mark + i))
@@ -171,13 +171,13 @@ impl BexScheduler {
     /// `ty_source` gives the type of the future: see [`future_ty`].
     ///
     /// `install` runs after the last allocation, so it must read heap values
-    /// from roots and must not allocate.
+    /// from roots and must not allocate. It gets `ty_source` where that is now.
     pub(crate) unsafe fn spawn_child(
         &self,
         worker: &mut OSWorker,
         ty_source: Value,
-        options: SpawnOptions,
-        install: impl FnOnce(&OSWorker, &mut BexTask),
+        options: SpawnOptions<'_>,
+        install: impl FnOnce(&OSWorker, &mut BexTask, Value),
     ) -> Value {
         let SpawnOptions {
             name,
@@ -234,7 +234,7 @@ impl BexScheduler {
                     &mut cancel_wakes,
                 );
             }
-            for token in &cancel_tokens {
+            for token in cancel_tokens {
                 CancelNode::attach_ext_token(child_node, child_gen, token, &mut cancel_wakes);
             }
         }
@@ -242,6 +242,7 @@ impl BexScheduler {
 
         let ty = future_ty(worker, worker.get_root(r_ty));
         let future_val = worker.alloc_future_val_typed(child_handle, ty);
+        let ty_source = worker.get_root(r_ty);
         worker.pop_roots_to(mark);
 
         // SAFETY: `child` is not yet enqueued, exclusive access.
@@ -251,7 +252,7 @@ impl BexScheduler {
         child_ref.spawn_pc = spawn_pc;
         child_ref.os_thread = os_thread;
         unsafe { child_ref.inherit_embedder_data(parent) };
-        install(worker, child_ref);
+        install(worker, child_ref, ty_source);
         if !parent.is_null() && unsafe { (*parent).in_finalizer_scope } {
             child_ref.in_finalizer_scope = true;
         }
@@ -307,25 +308,22 @@ impl BexScheduler {
             (*instance_slots_ptr(value_as_raw_ptr(plan)).add(slot as usize)).get_relaxed()
         };
         // Nothing allocates on the heap before these are read.
+        let cancel_tokens = extract_rust_handle_arcs(field(plan_val, 2));
         let options = SpawnOptions {
             semaphores: extract_rust_handle_arcs(field(plan_val, 1)),
-            cancel_tokens: extract_rust_handle_arcs(field(plan_val, 2)),
+            cancel_tokens: &cancel_tokens,
             is_root: field(plan_val, 3).as_boolean().unwrap_or(false),
             os_thread: extract_rust_handle_arc(field(plan_val, 4)),
             // SAFETY: as above.
             name: unsafe { bex2_heap::read_string_str(field(plan_val, 5)) }.map(Arc::from),
         };
 
-        let mark = worker.root_mark();
-        let r_plan = worker.push_root(plan_val);
         // SAFETY: Forwarded from this function's contract.
-        let future = unsafe {
-            self.spawn_child(worker, plan_val, options, |worker, child| {
-                child.entry = field(worker.get_root(r_plan), 0);
+        unsafe {
+            self.spawn_child(worker, plan_val, options, |_, child, plan| {
+                child.entry = field(plan, 0);
             })
-        };
-        worker.pop_roots_to(mark);
-        future
+        }
     }
 }
 
