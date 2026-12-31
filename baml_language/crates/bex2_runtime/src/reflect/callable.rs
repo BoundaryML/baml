@@ -6,8 +6,8 @@ use bex2_abi::{
     write_out,
 };
 use bex2_heap_types::{
-    BoundMethodObject, CalleeLayout, ClosureObject, FunctionIdentity, HostClosureObject, Object,
-    ObjectLayout, RawFunctionObject, RealizedFunctionObject, ThinPtr, TypeHead, TypeObject, Value,
+    BoundMethodObject, CalleeLayout, ClosureObject, FunctionIdentity, Object, ObjectLayout,
+    RawFunctionObject, RealizedFunctionObject, ThinPtr, TypeHead, TypeObject, Value,
 };
 
 const CALLEE_LAYOUT_BOUND_TAS_TAG: u8 = 1;
@@ -304,33 +304,6 @@ fn extract_callable(
                 entry: bm_ref.entry().as_ptr().as_ptr().cast_const(),
                 prefix_arg: Some(recv),
                 bound_type_args: ta_ptrs,
-            })
-        }
-        ObjectLayout::HostClosure => {
-            let hc = unsafe {
-                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-            };
-            let hc_ref = unsafe { hc.as_ref() };
-            let params: Box<[RealizedFunctionParamTy<TypeHead>]> = hc_ref
-                .params()
-                .iter()
-                .map(|p| RealizedFunctionParamTy {
-                    name: None,
-                    ty: unsafe { p.as_ref().ty.clone() },
-                    mode: FunctionParamMode::Required,
-                })
-                .collect();
-            let ret = unsafe { hc_ref.return_ty().as_ref().ty.clone() };
-            let throws = unsafe { hc_ref.throws_ty().as_ref().ty.clone() };
-            Ok(ReconstructedCallable {
-                name: None,
-                docstring: None,
-                params,
-                ret,
-                throws,
-                entry: hc_ref.entry().as_ptr().as_ptr().cast_const(),
-                prefix_arg: Some(f_val),
-                bound_type_args: Vec::new(),
             })
         }
         _ => Err(CallableExtractError::NotCallable),
@@ -875,18 +848,6 @@ pub(crate) unsafe fn prepare_call_value(
                 cl_ref.entry().as_ptr().as_ptr().cast_const(),
                 Some(callee_val),
                 fn_call_layout(&func, 0),
-                Vec::new(),
-            )
-        }
-        ObjectLayout::HostClosure => {
-            let hc = unsafe {
-                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-            };
-            let hc_ref = unsafe { hc.as_ref() };
-            (
-                hc_ref.entry().as_ptr().as_ptr().cast_const(),
-                Some(callee_val),
-                CallLayout::positional(hc_ref.params().len()),
                 Vec::new(),
             )
         }

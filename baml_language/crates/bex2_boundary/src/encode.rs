@@ -709,8 +709,7 @@ pub fn handle_kind_of_value(v: Value) -> Option<u8> {
             ObjectLayout::Closure
             | ObjectLayout::BoundMethod
             | ObjectLayout::RawFunction
-            | ObjectLayout::RealizedFunction
-            | ObjectLayout::HostClosure,
+            | ObjectLayout::RealizedFunction,
         ) => Some(handle_kind::FUNCTION),
         Some(ObjectLayout::Future) => Some(handle_kind::FUTURE),
         Some(ObjectLayout::RustInstance) => Some(handle_kind::OBJECT),
@@ -770,7 +769,6 @@ fn value_kind_name(v: Value) -> &'static str {
             | ObjectLayout::RawFunction
             | ObjectLayout::RealizedFunction,
         ) => "function",
-        Some(ObjectLayout::HostClosure) => "host function",
         Some(ObjectLayout::Type) => "type",
         _ => "runtime object",
     }

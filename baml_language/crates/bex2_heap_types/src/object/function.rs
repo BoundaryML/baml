@@ -5,7 +5,7 @@ use baml_type::TyTemplate;
 use crate::{
     AbiSlot, CellObject, ClassObject, FnPtr, ImplRuleObject, InterfaceBound, InterfaceObject,
     LocalName, ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, TagEntry,
-    ThinAccess, ThinArc, ThinPtr, TypeHead, TypeObject, Value, arena::ArenaList,
+    ThinAccess, ThinPtr, TypeHead, TypeObject, Value, arena::ArenaList,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -256,27 +256,5 @@ unsafe impl ObjectTail for RealizedFunctionObject {
         // SAFETY: by the caller's contract the function is allocated.
         let function = unsafe { prefix.function.as_ref() };
         function.type_args.len()
-    }
-}
-
-#[derive(ThinAccess)]
-#[repr(C, align(16))]
-pub struct HostClosureObject {
-    pub(crate) header: ObjectHeader,
-    pub layout: CalleeLayout,
-    pub entry: EntryPoint,
-    pub handle: ThinArc<()>,
-    pub return_ty: ThinPtr<TypeObject>,
-    pub throws_ty: ThinPtr<TypeObject>,
-    pub arity: u64,
-    pub params: [ThinPtr<TypeObject>],
-}
-const _: () = assert!(::core::mem::offset_of!(HostClosureObject, entry) == 8);
-
-// SAFETY: the tail is the types of the parameters.
-#[expect(unsafe_code)]
-unsafe impl ObjectTail for HostClosureObject {
-    unsafe fn tail_len(prefix: &Self) -> u64 {
-        prefix.arity
     }
 }

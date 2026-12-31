@@ -5331,7 +5331,7 @@ fn callable_realized_ty_covers_all_callable_kinds() {
         StaticParamDesc, StaticProgramMetadata, StaticTypeDesc, StaticWellKnown, TAG_OBJ_FUNCTION,
         TAG_OBJ_TYPE,
     };
-    use bex2_heap_types::{CalleeLayout, EntryPoint, Object, ThinArc, TypeHead};
+    use bex2_heap_types::{CalleeLayout, EntryPoint, Object, TypeHead};
     use bex2_runtime::{
         materialize_static_metadata,
         reflect::{callable_realized_ty, value_concrete_ty},
@@ -5529,7 +5529,6 @@ fn callable_realized_ty_covers_all_callable_kinds() {
     let int_ty = w.sentinels().int_type;
     let str_ty = w.sentinels().string_type;
     let bool_ty = w.sentinels().bool_type;
-    let float_ty = w.sentinels().float_type;
     let unk_ty = w.sentinels().unknown_type;
 
     // 1. RawFunction
@@ -5683,39 +5682,6 @@ fn callable_realized_ty_covers_all_callable_kinds() {
             throws: Box::new(RealizedTy::Never),
         })
     );
-
-    // 5. HostClosure
-    let handle = ThinArc::new(());
-    let hc_val = unsafe {
-        let hc = w.alloc_host_closure(
-            CalleeLayout::EMPTY,
-            entry,
-            handle,
-            bool_ty,
-            float_ty,
-            &[int_ty, str_ty],
-        );
-        Value::object(TAG_OBJ_FUNCTION, hc.cast::<Object>())
-    };
-    assert_eq!(
-        callable_realized_ty(&w, hc_val),
-        Some(RealizedTy::Function {
-            params: Box::new([
-                RealizedFunctionParamTy {
-                    name: None,
-                    ty: RealizedTy::Int,
-                    mode: FunctionParamMode::Required,
-                },
-                RealizedFunctionParamTy {
-                    name: None,
-                    ty: RealizedTy::String,
-                    mode: FunctionParamMode::Required,
-                },
-            ]),
-            ret: Box::new(RealizedTy::Bool),
-            throws: Box::new(RealizedTy::Float),
-        })
-    );
 }
 
 #[test]
@@ -5723,9 +5689,9 @@ fn future_object_ty_populated_for_all_spawn_paths() {
     use baml_type::{RealizedTy, TyTemplate};
     use bex2_abi::{
         StaticClassDesc, StaticFieldDesc, StaticPackageDesc, StaticPackageKind,
-        StaticProgramMetadata, StaticTypeDesc, StaticWellKnown, TAG_OBJ_FUNCTION, TAG_OBJ_TYPE,
+        StaticProgramMetadata, StaticTypeDesc, StaticWellKnown, TAG_OBJ_TYPE,
     };
-    use bex2_heap_types::{CalleeLayout, EntryPoint, FutureObject, Object, ThinArc};
+    use bex2_heap_types::{CalleeLayout, EntryPoint, FutureObject, Object};
     use bex2_runtime::reflect::{
         callable_future_ty_val, register_scheduler_future_ty_hook, value_concrete_ty,
     };
@@ -5832,8 +5798,6 @@ fn future_object_ty_populated_for_all_spawn_paths() {
     let entry = unsafe { EntryPoint::from_ptr(NonNull::new(fn_ptr.cast_mut()).unwrap()) };
     let int_ty = w.sentinels().int_type;
     let str_ty = w.sentinels().string_type;
-    let bool_ty = w.sentinels().bool_type;
-    let float_ty = w.sentinels().float_type;
     let int_ty_val = unsafe { Value::object(TAG_OBJ_TYPE, int_ty.cast::<Object>()) };
     let str_ty_val = unsafe { Value::object(TAG_OBJ_TYPE, str_ty.cast::<Object>()) };
 
@@ -5892,22 +5856,7 @@ fn future_object_ty_populated_for_all_spawn_paths() {
     let fut3 = unsafe { sched.spawn_closure_direct(&mut w, clo_generic, Value::NULL) };
     assert_fut_ty(&w, fut3, RealizedTy::String, RealizedTy::Never);
 
-    // 4. Untyped spawn_closure_direct(..., Value::NULL) with HostClosure
-    let hc_val = unsafe {
-        let hc = w.alloc_host_closure(
-            CalleeLayout::EMPTY,
-            entry,
-            ThinArc::new(()),
-            bool_ty,
-            float_ty,
-            &[],
-        );
-        Value::object(TAG_OBJ_FUNCTION, hc.cast::<Object>())
-    };
-    let fut4 = unsafe { sched.spawn_closure_direct(&mut w, hc_val, Value::NULL) };
-    assert_fut_ty(&w, fut4, RealizedTy::Bool, RealizedTy::Float);
-
-    // 5. Plan-bearing spawn with Plan<Int, String> type args
+    // 4. Plan-bearing spawn with Plan<Int, String> type args
     let empty_arr = w.alloc_array_val(0, w.sentinels().unknown_type);
     let r_empty = w.push_root(empty_arr);
     let typed_plan = unsafe {
@@ -5921,10 +5870,10 @@ fn future_object_ty_populated_for_all_spawn_paths() {
         bex2_heap::instance_to_value(inst)
     };
     let packed_typed: u64 = (0u64..6).fold(0u64, |acc, i| acc | ((2 + i) << (10 * i)));
-    let fut5 = unsafe { sched.spawn_plan_direct(&mut w, typed_plan, packed_typed) };
-    assert_fut_ty(&w, fut5, RealizedTy::Int, RealizedTy::String);
+    let fut4 = unsafe { sched.spawn_plan_direct(&mut w, typed_plan, packed_typed) };
+    assert_fut_ty(&w, fut4, RealizedTy::Int, RealizedTy::String);
 
-    // 6. Plan-bearing spawn without Plan type args falls back to Plan.body signature
+    // 5. Plan-bearing spawn without Plan type args falls back to Plan.body signature
     let untyped_plan = unsafe {
         let e = w.get_root(r_empty);
         let c = w.get_root(r_clo);
@@ -5936,14 +5885,14 @@ fn future_object_ty_populated_for_all_spawn_paths() {
         bex2_heap::instance_to_value(inst)
     };
     let packed_untyped: u64 = (0u64..6).fold(0u64, |acc, i| acc | (i << (10 * i)));
-    let fut6 = unsafe { sched.spawn_plan_direct(&mut w, untyped_plan, packed_untyped) };
-    assert_fut_ty(&w, fut6, RealizedTy::Int, RealizedTy::Bool);
+    let fut5 = unsafe { sched.spawn_plan_direct(&mut w, untyped_plan, packed_untyped) };
+    assert_fut_ty(&w, fut5, RealizedTy::Int, RealizedTy::Bool);
 
-    // 7. spawn_call_typed (baml_native_rt_call_start path)
+    // 6. spawn_call_typed (baml_native_rt_call_start path)
     let clo_val = w.get_root(r_clo);
     let call_ty_val = callable_future_ty_val(&mut w, clo_val);
-    let fut7 = unsafe { sched.spawn_call_typed(&mut w, fn_ptr, &[], &[], call_ty_val) };
-    assert_fut_ty(&w, fut7, RealizedTy::Int, RealizedTy::Bool);
+    let fut6 = unsafe { sched.spawn_call_typed(&mut w, fn_ptr, &[], &[], call_ty_val) };
+    assert_fut_ty(&w, fut6, RealizedTy::Int, RealizedTy::Bool);
 
     sched.detach();
 }

@@ -27,11 +27,11 @@ use std::{
 use bex2_heap_types::ValueHeaderFlags;
 use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CellObject,
-    ClassObject, ClosureObject, EnumVariantObject, FutureFlags, FutureObject, HostClosureObject,
-    ImplRuleTableObject, InstanceObject, MapEntriesObject, MapEntry, MapIndexObject, MapObject,
-    Object, ObjectHeader, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject,
-    RustInstanceData, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject,
-    ThinArc, ThinPtr, TombstoneObject, TupleObject, TypeObject, Value, write_header,
+    ClassObject, ClosureObject, EnumVariantObject, FutureFlags, FutureObject, ImplRuleTableObject,
+    InstanceObject, MapEntriesObject, MapEntry, MapIndexObject, MapObject, Object, ObjectHeader,
+    ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
+    SmallStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr, TombstoneObject,
+    TupleObject, TypeObject, Value, write_header,
 };
 
 #[cfg(feature = "gc_verifier")]
@@ -131,10 +131,9 @@ const _: () = {
     assert!(std::mem::needs_drop::<BytesObject>());
     assert!(std::mem::needs_drop::<TypeObject>());
     assert!(std::mem::needs_drop::<RustInstanceObject>());
-    assert!(std::mem::needs_drop::<HostClosureObject>());
 
-    // Unsized GC-managed droppable objects (`RustInstanceObject`, `HostClosureObject`)
-    // carry `[ThinPtr<TypeObject>]` tails which own nothing.
+    // The unsized GC-managed droppable object (`RustInstanceObject`) carries a
+    // `[ThinPtr<TypeObject>]` tail which owns nothing.
     assert!(!std::mem::needs_drop::<ThinPtr<TypeObject>>());
 };
 
@@ -167,7 +166,6 @@ enum DeferredDrop {
     BytesArc(ThinArc<[u8]>),
     Type(TypeObject),
     RustInstance(RustInstanceData),
-    HostClosureHandle(ThinArc<()>),
     WatchedFuture(WatchedCallback),
 }
 
@@ -289,12 +287,6 @@ unsafe fn extract_deferred_drop(obj: ThinPtr<Object>) -> Option<DeferredDrop> {
                 unsafe { std::mem::replace(&mut (*prefix).payload, RustInstanceData::EMPTY) };
             unsafe { write_freed_tombstone(raw) };
             Some(DeferredDrop::RustInstance(data))
-        }
-        ObjectLayout::HostClosure => {
-            let prefix = prefix_mut!(raw, HostClosureObject);
-            let handle = unsafe { ptr::read(&raw const (*prefix).handle) };
-            unsafe { write_freed_tombstone(raw) };
-            Some(DeferredDrop::HostClosureHandle(handle))
         }
         ObjectLayout::Tombstone
         | ObjectLayout::Instance
@@ -869,19 +861,6 @@ unsafe fn scan_object_slots(
                 on_slot(SlotRef::Word((&raw mut *ty_arg).cast::<usize>()));
             }
         },
-        ObjectLayout::HostClosure => unsafe {
-            let prefix = prefix_mut!(addr as *mut u8, HostClosureObject);
-            on_slot(SlotRef::Word(
-                (&raw mut (*prefix).return_ty).cast::<usize>(),
-            ));
-            on_slot(SlotRef::Word(
-                (&raw mut (*prefix).throws_ty).cast::<usize>(),
-            ));
-            let mut hc = obj_ptr.cast::<HostClosureObject>().as_mut();
-            for param in hc.params_mut() {
-                on_slot(SlotRef::Word((&raw mut *param).cast::<usize>()));
-            }
-        },
         ObjectLayout::Tuple => unsafe {
             let mut tup = obj_ptr.cast::<TupleObject>().as_mut();
             let data = tup.data_mut();
@@ -1038,10 +1017,9 @@ fn deferred_drop_external_backing(deferred: &DeferredDrop) -> Option<usize> {
             (!sl.is_empty()).then_some(sl.as_ptr() as usize)
         }
         DeferredDrop::BytesArc(a) => (!a.is_empty()).then_some(a.as_ptr() as usize),
-        DeferredDrop::Type(_)
-        | DeferredDrop::RustInstance(_)
-        | DeferredDrop::HostClosureHandle(_)
-        | DeferredDrop::WatchedFuture(_) => None,
+        DeferredDrop::Type(_) | DeferredDrop::RustInstance(_) | DeferredDrop::WatchedFuture(_) => {
+            None
+        }
     }
 }
 

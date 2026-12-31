@@ -646,10 +646,6 @@ pub fn list_set(lib: &Library, handle: u64, index: u64, bytes: &[u8]) -> Result<
             let live_arr = scope.get(r_arr);
             let live_elem = scope.get(r_elem);
             if let Some(elem_tp) = Worker::list_elem_type(live_arr)
-                && !matches!(
-                    unsafe { bex2_abi::abi::value_layout(live_elem) },
-                    Some(bex2_embed::heap::ObjectLayout::HostClosure)
-                )
                 && !scope.worker().is_type(live_elem, elem_tp)
             {
                 return Err(set_last_error(
@@ -702,10 +698,6 @@ pub fn list_insert(lib: &Library, handle: u64, index: u64, bytes: &[u8]) -> Resu
             let live_arr = scope.get(r_arr);
             let live_elem = scope.get(r_elem);
             if let Some(elem_tp) = Worker::list_elem_type(live_arr)
-                && !matches!(
-                    unsafe { bex2_abi::abi::value_layout(live_elem) },
-                    Some(bex2_embed::heap::ObjectLayout::HostClosure)
-                )
                 && !scope.worker().is_type(live_elem, elem_tp)
             {
                 return Err(set_last_error(
@@ -759,10 +751,6 @@ pub fn list_push(lib: &Library, handle: u64, bytes: &[u8]) -> Result<(), i32> {
             let live_arr = scope.get(r_arr);
             let live_elem = scope.get(r_elem);
             if let Some(elem_tp) = Worker::list_elem_type(live_arr)
-                && !matches!(
-                    unsafe { bex2_abi::abi::value_layout(live_elem) },
-                    Some(bex2_embed::heap::ObjectLayout::HostClosure)
-                )
                 && !scope.worker().is_type(live_elem, elem_tp)
             {
                 return Err(set_last_error(
@@ -1142,11 +1130,7 @@ pub fn map_set(lib: &Library, handle: u64, key_bytes: &[u8], val_bytes: &[u8]) -
                     ));
                 }
                 let live_val = scope.get(r_val);
-                if !matches!(
-                    unsafe { bex2_abi::abi::value_layout(live_val) },
-                    Some(bex2_embed::heap::ObjectLayout::HostClosure)
-                ) && !scope.worker().is_type(live_val, vt)
-                {
+                if !scope.worker().is_type(live_val, vt) {
                     return Err(set_last_error(
                         RC_ERR_TYPE_MISMATCH,
                         "type_mismatch",
@@ -1905,8 +1889,7 @@ fn format_repr<'s>(
             ObjectLayout::Closure
             | ObjectLayout::BoundMethod
             | ObjectLayout::RawFunction
-            | ObjectLayout::RealizedFunction
-            | ObjectLayout::HostClosure,
+            | ObjectLayout::RealizedFunction,
         ) => budget.push_str("<function>"),
         Some(ObjectLayout::Future) => budget.push_str("<future>"),
         Some(ObjectLayout::Type) => {

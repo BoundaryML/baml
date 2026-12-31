@@ -32,11 +32,11 @@ use bex2_heap::ImmediateValue;
 use bex2_heap_types::{
     AbiPtr, ArenaOption, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject,
     BytesObject, CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject,
-    FutureObject, HostClosureObject, ImplRuleObject, InstanceObject, InterfaceObject,
-    MapEntriesObject, MapEntry, MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout,
-    RealizedFunctionObject, Ref, RustInstanceObject, SmallStringObject, StringObject,
-    StringSliceObject, ThinArc, ThinPtr, TupleObject, TypeHead, TypeObject, Value,
-    atomic_load_u128_relaxed, try_lock_object, unlock_object, usize_from_u64,
+    FutureObject, ImplRuleObject, InstanceObject, InterfaceObject, MapEntriesObject, MapEntry,
+    MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject,
+    Ref, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr,
+    TupleObject, TypeHead, TypeObject, Value, atomic_load_u128_relaxed, try_lock_object,
+    unlock_object, usize_from_u64,
 };
 use num_bigint::{BigInt, Sign};
 
@@ -992,17 +992,6 @@ pub(crate) unsafe fn hash_value_depth_fast(
                 unsafe { ThinPtr::<ClosureObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
             let id = lazy_identity_id(unsafe { clo.as_ref().identity_id() });
             Ok(fold_hash_u32(splitmix64(0x5be0_cd19_137e_2179 ^ id)))
-        }
-        ObjectLayout::HostClosure => {
-            let raw = value_as_raw_ptr(val);
-            let hc = unsafe {
-                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-            };
-            let handle_addr =
-                ptr::from_ref::<()>(unsafe { &**hc.as_ref().handle() }) as usize as u64;
-            Ok(fold_hash_u32(splitmix64(
-                0x6a09_e667_f3bc_c908 ^ handle_addr,
-            )))
         }
         other => Err(FastHashErr::Unhashable(format!(
             "TypeError: value with layout {other:?} is not hashable"
@@ -4091,24 +4080,6 @@ unsafe fn value_eq_core(
                 return Ok(false);
             }
             Ok(unsafe { type_ptr_slice_eq(mode.worker(), la_ref.type_args(), rb_ref.type_args()) })
-        }
-        ObjectLayout::HostClosure => {
-            let la = unsafe {
-                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(lhs).cast(),
-                ))
-            };
-            let rb = unsafe {
-                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(rhs).cast(),
-                ))
-            };
-            Ok(unsafe {
-                ptr::eq(
-                    &raw const **la.as_ref().handle(),
-                    &raw const **rb.as_ref().handle(),
-                )
-            })
         }
         ObjectLayout::RustInstance => {
             let la = unsafe {
@@ -10156,16 +10127,6 @@ pub(crate) unsafe fn hash_structural_depth_fast(
                 unsafe { ThinPtr::<ClosureObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
             let id = lazy_identity_id(unsafe { clo.as_ref().identity_id() });
             push_framed_hash_bytes(buf, 18, &id.to_le_bytes());
-            finish_scope(w, active, Ok(true))
-        }
-        Some(ObjectLayout::HostClosure) => {
-            let raw = value_as_raw_ptr(val);
-            let hc = unsafe {
-                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-            };
-            let handle_addr =
-                ptr::from_ref::<()>(unsafe { &**hc.as_ref().handle() }) as usize as u64;
-            push_framed_hash_bytes(buf, 19, &handle_addr.to_le_bytes());
             finish_scope(w, active, Ok(true))
         }
         _ => {

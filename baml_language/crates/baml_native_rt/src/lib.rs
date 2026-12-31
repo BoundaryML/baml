@@ -991,8 +991,7 @@ impl<'a> Ref<'a, Any> {
                 ObjectLayout::RawFunction
                 | ObjectLayout::Closure
                 | ObjectLayout::BoundMethod
-                | ObjectLayout::RealizedFunction
-                | ObjectLayout::HostClosure,
+                | ObjectLayout::RealizedFunction,
             ) => ValueKind::Func,
             Some(ObjectLayout::Type) => ValueKind::Type,
             _ => ValueKind::Other,

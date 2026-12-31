@@ -11,10 +11,10 @@ pub use bex2_heap::{
 };
 use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CellObject,
-    ClassObject, ClosureCapture, ClosureObject, EnumVariantObject, FutureObject, HostClosureObject,
-    InstanceObject, MapEntriesObject, MapIndexObject, MapObject, MapRecord, ObjectHeader,
-    RawFunctionObject, RealizedFunctionObject, RustInstanceObject, SmallStringObject, StringObject,
-    StringSliceObject, TombstoneObject, TupleObject, TupleSlot, Value,
+    ClassObject, ClosureCapture, ClosureObject, EnumVariantObject, FutureObject, InstanceObject,
+    MapEntriesObject, MapIndexObject, MapObject, MapRecord, ObjectHeader, RawFunctionObject,
+    RealizedFunctionObject, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject,
+    TombstoneObject, TupleObject, TupleSlot, Value,
 };
 
 pub const VALUE_SIZE: usize = 16;
@@ -271,9 +271,3 @@ const _: () = assert!(REALIZED_FUNCTION_LAYOUT_OFFSET == 2);
 const _: () = assert!(REALIZED_FUNCTION_ENTRY_OFFSET == CALLABLE_ENTRY_OFFSET);
 const _: () = assert!(REALIZED_FUNCTION_FUNCTION_OFFSET == 16);
 const _: () = assert!(REALIZED_FUNCTION_TYPE_ARGS_OFFSET == 24);
-
-pub const HOST_CLOSURE_LAYOUT_OFFSET: usize = offset_of!(HostClosureObject, layout);
-pub const HOST_CLOSURE_ENTRY_OFFSET: usize = offset_of!(HostClosureObject, entry);
-
-const _: () = assert!(HOST_CLOSURE_LAYOUT_OFFSET == 2);
-const _: () = assert!(HOST_CLOSURE_ENTRY_OFFSET == CALLABLE_ENTRY_OFFSET);

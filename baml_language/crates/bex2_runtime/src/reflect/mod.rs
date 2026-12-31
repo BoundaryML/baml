@@ -15,9 +15,9 @@ use bex2_abi::{
     value_as_raw_ptr, value_layout,
 };
 use bex2_heap_types::{
-    ArrayObject, BoundMethodObject, ClassObject, ClosureObject, EnumVariantObject,
-    HostClosureObject, InstanceObject, MapObject, Object, ObjectLayout, RawFunctionObject,
-    RealizedFunctionObject, RustInstanceObject, ThinPtr, TupleObject, TypeHead, TypeObject, Value,
+    ArrayObject, BoundMethodObject, ClassObject, ClosureObject, EnumVariantObject, InstanceObject,
+    MapObject, Object, ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceObject,
+    ThinPtr, TupleObject, TypeHead, TypeObject, Value,
 };
 
 use crate::{
@@ -574,28 +574,6 @@ pub fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<TypeH
                 .collect();
             reconstruct_raw_fn_ty(&func, &bound, true, ctx)
         }
-        ObjectLayout::HostClosure => {
-            let hc = unsafe {
-                ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-            };
-            let hc_ref = unsafe { hc.as_ref() };
-            let params: Box<[RealizedFunctionParamTy<TypeHead>]> = hc_ref
-                .params()
-                .iter()
-                .map(|p| RealizedFunctionParamTy {
-                    name: None,
-                    ty: unsafe { p.as_ref().ty.clone() },
-                    mode: FunctionParamMode::Required,
-                })
-                .collect();
-            let ret = unsafe { hc_ref.return_ty().as_ref().ty.clone() };
-            let throws = unsafe { hc_ref.throws_ty().as_ref().ty.clone() };
-            Some(RealizedTy::Function {
-                params,
-                ret: Box::new(ret),
-                throws: Box::new(throws),
-            })
-        }
         _ => None,
     }
 }
@@ -750,8 +728,7 @@ pub fn value_concrete_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<TypeHead
         ObjectLayout::RawFunction
         | ObjectLayout::RealizedFunction
         | ObjectLayout::Closure
-        | ObjectLayout::BoundMethod
-        | ObjectLayout::HostClosure => {
+        | ObjectLayout::BoundMethod => {
             Some(callable_realized_ty(w, val).unwrap_or(RealizedTy::Unknown))
         }
         ObjectLayout::Future => {

@@ -434,8 +434,7 @@ pub unsafe fn object_to_value(obj: ThinPtr<Object>) -> Value {
         ObjectLayout::RawFunction
         | ObjectLayout::RealizedFunction
         | ObjectLayout::Closure
-        | ObjectLayout::BoundMethod
-        | ObjectLayout::HostClosure => unsafe { Value::object(TAG_OBJ_FUNCTION, obj) },
+        | ObjectLayout::BoundMethod => unsafe { Value::object(TAG_OBJ_FUNCTION, obj) },
         ObjectLayout::Type => unsafe { Value::object(TAG_OBJ_TYPE, obj) },
         ObjectLayout::Cell => unsafe { Value::object(TAG_OBJ_CELL, obj) },
         _ => unsafe { Value::object(TAG_OBJ_GENERIC, obj) },

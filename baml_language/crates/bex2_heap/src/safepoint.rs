@@ -14,10 +14,10 @@ use baml_type::RealizedTy;
 use bex2_heap_types::{
     AbiAtomicUsize, AbiMutPtr, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject,
     BytesObject, CalleeLayout, CellObject, ClassObject, ClosureCapture, ClosureObject, EntryPoint,
-    FutureObject, HostClosureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject,
-    Object, ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceData,
-    RustInstanceObject, SharedStr, SmallStringObject, StringHash, StringObject, StringSliceObject,
-    ThinArc, ThinPtr, TupleObject, TupleSlot, TypeHead, TypeObject, Value, write_header,
+    FutureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, Object,
+    ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
+    SharedStr, SmallStringObject, StringHash, StringObject, StringSliceObject, ThinArc, ThinPtr,
+    TupleObject, TupleSlot, TypeHead, TypeObject, Value, write_header,
 };
 
 use crate::{
@@ -29,9 +29,9 @@ use crate::{
     large_object_space::LARGE_OBJECT_THRESHOLD,
     layout::{
         VALUE_ALIGN, array_storage_alloc_size, bigint_alloc_size, bound_method_alloc_size,
-        checked_align_up_16, closure_alloc_size, host_closure_alloc_size, instance_alloc_size,
-        map_entries_alloc_size, map_index_alloc_size, prefix_mut, realized_function_alloc_size,
-        rust_instance_alloc_size, thin_from_raw, tuple_alloc_size,
+        checked_align_up_16, closure_alloc_size, instance_alloc_size, map_entries_alloc_size,
+        map_index_alloc_size, prefix_mut, realized_function_alloc_size, rust_instance_alloc_size,
+        thin_from_raw, tuple_alloc_size,
     },
     proofs::{NoGc, StwGuard},
     roots::{GcHandle, GcWeakHandle},
@@ -2507,57 +2507,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         let ok = unsafe { ok_ty.as_ref().ty.clone() };
         let err = unsafe { err_ty.as_ref().ty.clone() };
         self.alloc_type(None, RealizedTy::Future(Box::new(ok), Box::new(err)))
-    }
-
-    pub fn alloc_host_closure(
-        &mut self,
-        layout: CalleeLayout,
-        entry: EntryPoint,
-        handle: ThinArc<()>,
-        return_ty: ThinPtr<TypeObject>,
-        throws_ty: ThinPtr<TypeObject>,
-        params: &[ThinPtr<TypeObject>],
-    ) -> ThinPtr<HostClosureObject> {
-        let ext_mark = self.external_root_mark();
-        let mut ret_word = return_ty.addr().as_ptr() as usize;
-        let mut throws_word = throws_ty.addr().as_ptr() as usize;
-        let mut param_words: Vec<usize> =
-            params.iter().map(|p| p.addr().as_ptr() as usize).collect();
-        unsafe {
-            self.push_external_word_root(&raw mut ret_word);
-            self.push_external_word_root(&raw mut throws_word);
-        }
-        for w in &mut param_words {
-            unsafe { self.push_external_word_root(&raw mut *w) };
-        }
-
-        let alloc_sz = host_closure_alloc_size(param_words.len());
-        let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::HostClosure);
-        self.pop_external_roots_to(ext_mark);
-
-        let return_ty = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(ret_word as *mut ())) };
-        let throws_ty =
-            unsafe { ThinPtr::from_addr(NonNull::new_unchecked(throws_word as *mut ())) };
-        let prefix = prefix_mut!(raw, HostClosureObject);
-        let hc = unsafe {
-            write_header(raw, ObjectLayout::HostClosure);
-            (&raw mut (*prefix).layout).write(layout);
-            (&raw mut (*prefix).entry).write(entry);
-            (&raw mut (*prefix).handle).write(handle);
-            (&raw mut (*prefix).return_ty).write(return_ty);
-            (&raw mut (*prefix).throws_ty).write(throws_ty);
-            (&raw mut (*prefix).arity).write(param_words.len() as u64);
-            let obj = thin_from_raw::<HostClosureObject>(raw);
-            let mut obj_mut = obj.as_mut();
-            for (dst, &w) in obj_mut.params_mut().iter_mut().zip(&param_words) {
-                *dst = ThinPtr::from_addr(NonNull::new_unchecked(w as *mut ()));
-            }
-            obj
-        };
-        if !self.heap.in_nursery(raw as usize) {
-            self.heap.dirty_card_range(raw as usize, alloc_sz);
-        }
-        hc
     }
 
     /// Interns an immutable [`TypeObject`] in the heap's immortal type arena (`NB-14`).

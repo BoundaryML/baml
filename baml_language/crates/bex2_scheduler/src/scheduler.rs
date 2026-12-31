@@ -22,9 +22,8 @@ use bex2_abi::{
 use bex2_heap::{OnGcCompleteHook, RootVisitor, StackMaps, instance_to_value};
 use bex2_heap_types::{
     ArrayObject, BigIntObject, BoundMethodObject, ClosureObject, FUTURE_CANCELLED, FUTURE_ERROR,
-    FUTURE_READY, FutureObject, HostClosureObject, InstanceObject, Object, ObjectHeaderFlags,
-    ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceObject, ThinPtr,
-    TypeObject, Value,
+    FUTURE_READY, FutureObject, InstanceObject, Object, ObjectHeaderFlags, ObjectLayout,
+    RawFunctionObject, RealizedFunctionObject, RustInstanceObject, ThinPtr, TypeObject, Value,
 };
 
 use crate::{
@@ -5199,8 +5198,7 @@ fn synthesize_future_ty_from_plan(
 }
 
 /// Resolves a `TypeObject(RealizedTy::Future(ret, throws))` from a callable
-/// `Value`, preferring the `bex2_runtime` hook when registered and falling back
-/// to direct `HostClosureObject` metadata otherwise.
+/// `Value` through the `bex2_runtime` hook, or `None` when none is registered.
 fn synthesize_future_ty_from_callable(
     worker: &mut OSWorker,
     callable: Value,
@@ -5216,17 +5214,7 @@ fn synthesize_future_ty_from_callable(
             return Some(ty);
         }
     }
-    let callable = worker.get_root(r_callable);
     worker.pop_roots_to(mark);
-    if unsafe { value_layout(callable) } == Some(ObjectLayout::HostClosure) {
-        let raw = value_as_raw_ptr(callable);
-        let hc =
-            unsafe { ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
-        let hc_ref = unsafe { hc.as_ref() };
-        let ok_ty = *hc_ref.return_ty();
-        let err_ty = *hc_ref.throws_ty();
-        return Some(worker.alloc_future_ty_from_parts(ok_ty, err_ty));
-    }
     None
 }
 
