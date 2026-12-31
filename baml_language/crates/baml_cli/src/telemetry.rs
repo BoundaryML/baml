@@ -16,7 +16,8 @@
 //! - A command never waits for the network and never fails because of telemetry.
 //! - `DO_NOT_TRACK` and `enabled = false` in `telemetry.toml` stop recording and
 //!   delete what is queued. A setting that cannot be read counts as opted out.
-//! - An event that could not be sent for a day is dropped.
+//! - An event that could not be sent for a day is dropped. So is a `live_` file
+//!   whose command was killed: it is never sent, since it may be incomplete.
 
 use std::{
     ffi::OsStr,
