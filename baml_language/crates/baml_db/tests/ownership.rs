@@ -302,3 +302,24 @@ fn spec() {
     }
     check(&shared, &parameters, programs);
 }
+
+/// Whether a value has to end depends on every class its own leads to. There
+/// are more ways through these classes than anything could walk.
+#[test]
+fn classes_that_all_refer_to_each_other() {
+    const CLASSES: usize = 24;
+    let mut classes = String::new();
+    for class in 0..CLASSES {
+        writeln!(classes, "class C{class} {{").unwrap();
+        for other in 0..CLASSES {
+            writeln!(classes, "  c{other}: C{other}?").unwrap();
+        }
+        classes.push_str("}\n");
+    }
+    let program = Program {
+        name: "gives one away".to_owned(),
+        line: 1,
+        code: "own kept = first;\nfirst;  // error".to_owned(),
+    };
+    check(&classes, "own first: C0", vec![program]);
+}

@@ -699,7 +699,7 @@ if (borrow [first, ..rest] = cart.items) { }  // error: a borrow can't name part
 **You don't want a value.** `_` names nothing. A new value ends with the line, and something that has a name stays where it is. To end that, write `drop prices;`.
 
 ```baml
-own _ = open_file();              // the file is closed here
+own _ = make();                   // the new list ends here
 own _ = prices;
 print(prices);                    // ok: nothing was taken
 ```

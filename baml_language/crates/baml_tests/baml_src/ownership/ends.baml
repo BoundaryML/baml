@@ -38,14 +38,14 @@ class Boom {
     message: string,
 }
 
-interface Named {
+interface Labelled {
     function name(self) -> string throws never;
 }
 
 class Tag {
     id: int,
 
-    implements Named {
+    implements Labelled {
         function name(self) -> string throws never {
             "tag"
         }
@@ -355,7 +355,7 @@ test "leaving through several blocks" {
 
 test "what is behind an interface, unknown or a type parameter" {
     {
-        own x: Named = Tag { id: 2901 };
+        own x: Labelled = Tag { id: 2901 };
         assert.equal(x.name(), "tag");
     }
     assert.equal(ended(2900), [1]);

@@ -452,54 +452,49 @@ pub fn class_has_drop<'db>(db: &'db dyn baml_compiler2_hir::Db, class: ClassRef<
 /// Whether something with a `drop` may be in a value of this type, so that the
 /// value has to end when its owner does.
 pub fn may_have_drop(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
-    /// `inside`: the classes and the aliases `ty` is a part of. What the type
-    /// parameters of a class stand for is looked at where they are given.
-    fn may(db: &dyn baml_compiler2_hir::Db, ty: &Ty, inside: &mut Vec<DeclName>) -> bool {
+    /// `seen`: the classes and the aliases that were looked into. `is_part`: `ty`
+    /// is from inside one of them. What the type parameters of a class stand for
+    /// is looked at where they are given.
+    fn may(
+        db: &dyn baml_compiler2_hir::Db,
+        ty: &Ty,
+        is_part: bool,
+        seen: &mut FxHashSet<DeclName>,
+    ) -> bool {
+        let mut may_in = |ty: &Ty| may(db, ty, is_part, seen);
         match ty {
             Ty::TypeAlias(head) => {
-                if inside.contains(head) {
-                    return false;
-                }
-                inside.push(head.clone());
-                let found = may(db, &unfold_alias(db, ty), inside);
-                inside.pop();
-                found
+                seen.insert(head.clone()) && may(db, &unfold_alias(db, ty), true, seen)
             }
             Ty::Class(head, args) => {
-                if args.iter().any(|arg| may(db, arg, inside)) {
+                if args.iter().any(may_in) {
                     return true;
                 }
                 let Some(class) = class_ref_of(db, head) else {
                     return false;
                 };
-                if class_has_drop(db, class) {
-                    return true;
-                }
-                if inside.contains(head) {
+                if !seen.insert(head.clone()) {
                     return false;
                 }
-                inside.push(head.clone());
-                let fields = class_fields(db, class);
-                let found = fields.iter().any(|(_, ty)| may(db, ty, inside));
-                inside.pop();
-                found
+                class_has_drop(db, class)
+                    || class_fields(db, class)
+                        .iter()
+                        .any(|(_, ty)| may(db, ty, true, seen))
             }
-            Ty::Union(members) | Ty::Tuple(members) => {
-                members.iter().any(|member| may(db, member, inside))
-            }
-            Ty::List(element) => may(db, element, inside),
-            Ty::Map { key, value } => may(db, key, inside) || may(db, value, inside),
-            Ty::TypeVar(_) => inside.is_empty(),
+            Ty::Union(members) | Ty::Tuple(members) => members.iter().any(may_in),
+            Ty::List(element) => may_in(element),
+            Ty::Map { key, value } => may_in(key) || may_in(value),
+            Ty::TypeVar(_) => !is_part,
             // The result or the error of a task that nobody awaited ends with its
             // future.
-            Ty::Future(result, error) => may(db, result, inside) || may(db, error, inside),
+            Ty::Future(result, error) => may_in(result) || may_in(error),
             // It may own what it captured.
             Ty::Function { .. } => true,
             Ty::Interface(..) | Ty::AssociatedTypeProjection { .. } | Ty::Unknown => true,
             _ => false,
         }
     }
-    may(db, ty, &mut Vec::new())
+    may(db, ty, false, &mut FxHashSet::default())
 }
 
 fn is_named_drop<'db>(db: &'db dyn baml_compiler2_hir::Db, function: FunctionLoc<'db>) -> bool {
