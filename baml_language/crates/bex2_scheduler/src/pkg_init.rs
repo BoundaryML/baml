@@ -1,8 +1,8 @@
 //! Once-guard for static program initialization ([`PackageInitTable`]), owned
-//! per-[`bex2_abi::Runtime`] on [`Scheduler`].
+//! per-[`bex2_abi::Runtime`] on [`Scheduler`](crate::scheduler::Scheduler).
 //!
 //! - `baml_program_init` runs inside a real [`BexTask`] after [`bex2_abi::Runtime`] +
-//!   [`OSWorker`] pool + [`Scheduler`] are up, so static `$init` can freely `spawn`,
+//!   [`OSWorker`] pool + [`Scheduler`](crate::scheduler::Scheduler) are up, so static `$init` can freely `spawn`,
 //!   `await`, `sleep`, suspend on async I/O, and migrate across [`OSWorker`]s.
 //! - Guarded per-[`bex2_abi::Runtime`] via `static_init_done: AtomicBool`
 //!   (NEVER a `.bss` process-global static). Once static init succeeds,
@@ -52,7 +52,7 @@ pub enum PackageInitState {
 unsafe impl Send for PackageInitState {}
 unsafe impl Sync for PackageInitState {}
 
-/// Per-[`bex2_abi::Runtime`] static `$init` coordinator owned by [`Scheduler`].
+/// Per-[`bex2_abi::Runtime`] static `$init` coordinator owned by [`Scheduler`](crate::scheduler::Scheduler).
 ///
 /// Completely separate from `Runtime.globals_ptr` so Cheney GC never scans
 /// completed guards and only visits `Failed.{error, context}` [`Value`]s.
