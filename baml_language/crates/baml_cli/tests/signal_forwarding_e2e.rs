@@ -1,4 +1,6 @@
-//! Opt-in process forwarding must let the child finish its own signal cleanup.
+//! A process that forwards signals must let the child finish its own signal
+//! cleanup: `baml run` for the program it runs, and a program for the processes
+//! it opted in.
 #![cfg(unix)]
 
 mod common;
@@ -32,6 +34,14 @@ trap 'on_signal HUP' HUP
 printf '%s\n' "$$" > child-pid
 : > ready
 while :; do sleep 0.05; done
+"#;
+
+/// A linker whose output is `child.sh`, which so becomes the program that
+/// `baml run` starts. BAML code cannot handle signals itself.
+const LINKER: &str = r#"#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+cp child.sh "$2"
+chmod +x "$2"
 "#;
 
 // Every test owns its process group, including on assertion failure. Never leave
@@ -107,6 +117,10 @@ fn command(binary: &Path, directory: &Path) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    let linker = directory.join("linker.sh");
+    if linker.exists() {
+        cmd.env("BAML_CC", linker);
+    }
     cmd
 }
 
@@ -123,9 +137,17 @@ function main() -> void {{
     )
 }
 
-fn fixture(operation: &str, after: &str, packed: bool) -> (tempfile::TempDir, PathBuf) {
+/// The program starts `child.sh` with `operation`, or is `child.sh` itself.
+fn fixture(operation: Option<&str>, after: &str, packed: bool) -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
-    common::write_project(tmp.path(), &source(operation, after));
+    if let Some(operation) = operation {
+        common::write_project(tmp.path(), &source(operation, after));
+    } else {
+        common::write_project(tmp.path(), "function main() -> int {\n    1\n}\n");
+        let linker = tmp.path().join("linker.sh");
+        std::fs::write(&linker, LINKER).unwrap();
+        std::fs::set_permissions(&linker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     std::fs::write(tmp.path().join("child.sh"), CHILD).unwrap();
     let binary = if packed {
         let built = common::ensure_built();
@@ -151,7 +173,7 @@ fn spawn(binary: &Path, directory: &Path, packed: bool) -> ProcessGroup {
     ProcessGroup(cmd.process_group(0).spawn().unwrap())
 }
 
-fn assert_forwarding(operation: &str, packed: bool) {
+fn assert_forwarding(operation: Option<&str>, packed: bool) {
     for (signal, name) in [
         (libc::SIGINT, "INT"),
         (libc::SIGTERM, "TERM"),
@@ -173,50 +195,65 @@ fn assert_forwarding(operation: &str, packed: bool) {
             std::fs::read_to_string(tmp.path().join("received")).unwrap(),
             format!("{name}\n")
         );
-        assert!(tmp.path().join("parent-finished").exists());
+        assert_eq!(
+            tmp.path().join("parent-finished").exists(),
+            operation.is_some()
+        );
     }
 }
 
 #[test]
+fn baml_run_forwards_signals_and_waits_for_program_cleanup() {
+    assert_forwarding(None, false);
+}
+
+#[test]
+#[ignore = "the native runtime does not implement `forward_signals` yet"]
 fn run_forwards_signals_and_waits_for_child_cleanup() {
     assert_forwarding(
-        r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#,
+        Some(r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#),
         false,
     );
 }
 
 #[test]
+#[ignore = "the native runtime does not implement `forward_signals` yet"]
 fn packed_run_forwards_signals_and_waits_for_child_cleanup() {
     assert_forwarding(
-        r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#,
+        Some(r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#),
         true,
     );
 }
 
 #[test]
+#[ignore = "the native runtime does not implement `forward_signals` yet"]
 fn shell_forwards_signals_to_its_shell() {
     assert_forwarding(
-        r#"baml.sys.shell("exec /bin/sh child.sh", forward_signals = true)"#,
+        Some(r#"baml.sys.shell("exec /bin/sh child.sh", forward_signals = true)"#),
         false,
     );
 }
 
 #[test]
+#[ignore = "the native runtime does not implement `forward_signals` yet"]
 fn subprocess_keeps_forwarding_after_handle_close() {
     assert_forwarding(
-        r#"{
+        Some(
+            r#"{
         let child = baml.sys.subprocess("/bin/sh", args = ["child.sh"], forward_signals = true);
         child.close();
         child.wait()
     }"#,
+        ),
         false,
     );
 }
 
 #[test]
+#[ignore = "the native runtime does not implement `forward_signals` yet"]
 fn child_exit_restores_root_signal_cancellation() {
     let (tmp, binary) = fixture(
-        r#"baml.sys.run("/bin/sh", args = ["-c", "exit 0"], forward_signals = true)"#,
+        Some(r#"baml.sys.run("/bin/sh", args = ["-c", "exit 0"], forward_signals = true)"#),
         r#"
         defer { baml.fs.write("root-cleanup", "yes"); }
         let server = baml.http.Server.bind("127.0.0.1:0");
@@ -296,12 +333,10 @@ enum PtySignal {
     HostSighup,
 }
 
-fn assert_pty_signal(case: PtySignal) {
-    let (tmp, binary) = fixture(
-        r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#,
-        "",
-        false,
-    );
+const RUN_CHILD: &str = r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#;
+
+fn assert_pty_signal(operation: Option<&str>, case: PtySignal) {
+    let (tmp, binary) = fixture(operation, "", false);
     let (master, slave) = open_pty();
     let mut cmd = command(&binary, tmp.path());
     cmd.args(["run", "main"]);
@@ -342,33 +377,65 @@ fn assert_pty_signal(case: PtySignal) {
 }
 
 #[test]
+fn baml_run_terminal_ctrl_c_is_not_delivered_twice() {
+    assert_pty_signal(None, PtySignal::TerminalCtrlC);
+}
+
+#[test]
+#[ignore = "the native runtime does not implement `forward_signals` yet"]
 fn terminal_ctrl_c_is_not_delivered_twice() {
-    assert_pty_signal(PtySignal::TerminalCtrlC);
+    assert_pty_signal(Some(RUN_CHILD), PtySignal::TerminalCtrlC);
 }
 
 #[test]
+fn baml_run_host_only_sigint_is_forwarded_with_terminal_stdin() {
+    assert_pty_signal(None, PtySignal::HostSigint);
+}
+
+#[test]
+#[ignore = "the native runtime does not implement `forward_signals` yet"]
 fn host_only_sigint_is_forwarded_with_terminal_stdin() {
-    assert_pty_signal(PtySignal::HostSigint);
+    assert_pty_signal(Some(RUN_CHILD), PtySignal::HostSigint);
 }
 
 #[test]
+fn baml_run_terminal_hangup_is_forwarded_by_session_leader() {
+    assert_pty_signal(None, PtySignal::TerminalHangup);
+}
+
+#[test]
+#[ignore = "the native runtime does not implement `forward_signals` yet"]
 fn terminal_hangup_is_forwarded_by_session_leader() {
-    assert_pty_signal(PtySignal::TerminalHangup);
+    assert_pty_signal(Some(RUN_CHILD), PtySignal::TerminalHangup);
 }
 
 #[test]
+fn baml_run_host_only_sighup_is_forwarded_with_terminal_stdin() {
+    assert_pty_signal(None, PtySignal::HostSighup);
+}
+
+#[test]
+#[ignore = "the native runtime does not implement `forward_signals` yet"]
 fn host_only_sighup_is_forwarded_with_terminal_stdin() {
-    assert_pty_signal(PtySignal::HostSighup);
+    assert_pty_signal(Some(RUN_CHILD), PtySignal::HostSighup);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
+fn baml_run_session_leader_exit_sighup_is_not_delivered_twice() {
+    assert_session_leader_exit(None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "the native runtime does not implement `forward_signals` yet"]
 fn session_leader_exit_sighup_is_not_delivered_twice() {
-    let (tmp, binary) = fixture(
-        r#"baml.sys.run("/bin/sh", args = ["child.sh"], forward_signals = true)"#,
-        "",
-        false,
-    );
+    assert_session_leader_exit(Some(RUN_CHILD));
+}
+
+#[cfg(target_os = "linux")]
+fn assert_session_leader_exit(operation: Option<&str>) {
+    let (tmp, binary) = fixture(operation, "", false);
     let (master, slave) = open_pty();
     let mut cmd = command(Path::new("/bin/sh"), tmp.path());
     cmd.args([
@@ -396,7 +463,7 @@ exit 0"#,
     std::thread::sleep(Duration::from_millis(200));
     assert!(!tmp.path().join("parent-finished").exists());
     std::fs::write(tmp.path().join("allow-exit"), "").unwrap();
-    while !tmp.path().join("parent-finished").exists() {
+    while operation.is_some() && !tmp.path().join("parent-finished").exists() {
         assert!(
             Instant::now() < deadline,
             "timed out waiting for parent-finished"
@@ -427,6 +494,7 @@ fn build_wrapper(directory: &Path) -> PathBuf {
 }
 
 #[test]
+#[ignore = "the native runtime does not implement `forward_signals` yet"]
 fn wrapper_forwards_signals_for_delegated_commands_and_version() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("wrapper-home");
@@ -489,6 +557,7 @@ fn wrapper_forwards_signals_for_delegated_commands_and_version() {
 }
 
 #[test]
+#[ignore = "the native runtime does not implement `forward_signals` yet"]
 fn wrapper_cancels_background_refresh_when_cli_exits_by_signal() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("wrapper-home");

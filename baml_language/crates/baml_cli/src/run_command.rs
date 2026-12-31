@@ -643,30 +643,7 @@ impl RunArgs {
                     &run_opts,
                     reporter,
                 )?;
-                let status = std::process::Command::new("node")
-                    .arg(&runner.entry_mjs)
-                    .args(&forwarded_args)
-                    .stdin(std::process::Stdio::inherit())
-                    .stdout(std::process::Stdio::inherit())
-                    .stderr(std::process::Stdio::inherit())
-                    .status()
-                    .with_context(|| {
-                        format!(
-                            "failed to execute `node {}` (ensure Node.js 22+ is installed on PATH)",
-                            runner.entry_mjs.display()
-                        )
-                    })?;
-                drop(runner);
-                if status.success() {
-                    Ok(crate::ExitCode::Success)
-                } else {
-                    match status.code() {
-                        Some(1) => Ok(crate::ExitCode::Failure),
-                        Some(2) => Ok(crate::ExitCode::Usage),
-                        Some(code) => std::process::exit(code),
-                        None => Ok(crate::ExitCode::Failure),
-                    }
-                }
+                crate::wasm_build::spawn_node_inherited(&runner.entry_mjs, &forwarded_args)
             }
         }
     }
@@ -795,7 +772,7 @@ impl RunArgs {
         child_args: &[String],
         reporter: &Reporter,
     ) -> Result<crate::ExitCode> {
-        let status = if self.wasm {
+        if self.wasm {
             let (output_override, forwarded_args) = prepare_cli_args(program, child_args, false)?;
             let effective_format = output_override.unwrap_or(self.output_format);
             let run_opts = crate::wasm_build::TempWasmRunOptions {
@@ -810,9 +787,7 @@ impl RunArgs {
                 &run_opts,
                 reporter,
             )?;
-            let st = crate::wasm_build::spawn_node_inherited(&runner.entry_mjs, &forwarded_args)?;
-            drop(runner);
-            st
+            crate::wasm_build::spawn_node_inherited(&runner.entry_mjs, &forwarded_args)
         } else {
             let (output_override, forwarded_args) = prepare_cli_args(program, child_args, true)?;
             let effective_format = output_override.unwrap_or(self.output_format);
@@ -826,10 +801,7 @@ impl RunArgs {
             )?;
             let mut cmd = std::process::Command::new(&exe.path);
             cmd.args(&forwarded_args)
-                .env(LOG_ENV, self.log.as_env_str())
-                .stdin(std::process::Stdio::inherit())
-                .stdout(std::process::Stdio::inherit())
-                .stderr(std::process::Stdio::inherit());
+                .env(LOG_ENV, self.log.as_env_str());
             if matches!(effective_format, OutputFormat::Json) {
                 cmd.env("BAML_CLI_OUTPUT_FORMAT", "json")
                     .env("BAML_LOG_STREAM", "stderr");
@@ -837,21 +809,8 @@ impl RunArgs {
                 cmd.env_remove("BAML_CLI_OUTPUT_FORMAT")
                     .env("BAML_LOG_STREAM", "stdout");
             }
-            let st = cmd.status().with_context(|| {
-                format!("failed to execute native binary {}", exe.path.display())
-            })?;
-            // Drop temporary directory before returning or exiting.
-            drop(exe);
-            st
-        };
-        if status.success() {
-            return Ok(crate::ExitCode::Success);
-        }
-        match status.code() {
-            Some(1) => Ok(crate::ExitCode::Failure),
-            Some(2) => Ok(crate::ExitCode::Usage),
-            Some(code) => std::process::exit(code),
-            None => Ok(crate::ExitCode::Failure),
+            crate::launch::run(&mut cmd)
+                .with_context(|| format!("failed to execute native binary {}", exe.path.display()))
         }
     }
 

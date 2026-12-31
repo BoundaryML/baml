@@ -35,5 +35,5 @@ fn main() {
             baml_cli::ExitCode::for_error(&e)
         }
     };
-    std::process::exit(exit_code.into());
+    exit_code.exit()
 }

@@ -11,7 +11,7 @@
 use std::{
     fmt, fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     str::FromStr,
 };
 
@@ -996,30 +996,17 @@ pub(crate) fn run_cloudflare_workers_recipe(
         reporter,
     )?;
 
-    let status = Command::new("node")
-        .args(["--experimental-vm-modules", "--no-warnings"])
-        .arg(&runner.runner_mjs)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .with_context(|| {
-            format!(
-                "failed to execute `node --experimental-vm-modules {}` (ensure Node.js 22+ is installed on PATH)",
-                runner.runner_mjs.display()
-            )
-        })?;
-
-    drop(runner);
-    if status.success() {
-        return Ok(crate::ExitCode::Success);
-    }
-    match status.code() {
-        Some(1) => Ok(crate::ExitCode::Failure),
-        Some(2) => Ok(crate::ExitCode::Usage),
-        Some(code) => std::process::exit(code),
-        None => Ok(crate::ExitCode::Failure),
-    }
+    crate::launch::run(
+        Command::new("node")
+            .args(["--experimental-vm-modules", "--no-warnings"])
+            .arg(&runner.runner_mjs),
+    )
+    .with_context(|| {
+        format!(
+            "failed to execute `node --experimental-vm-modules {}` (ensure Node.js 22+ is installed on PATH)",
+            runner.runner_mjs.display()
+        )
+    })
 }
 
 /// Convert `baml run --recipe cloudflare-workers <target> -- ...` arguments into

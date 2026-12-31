@@ -26,6 +26,7 @@ pub(crate) mod generate;
 pub(crate) mod help_command;
 pub(crate) mod ide_command;
 pub(crate) mod init_command;
+pub(crate) mod launch;
 pub(crate) mod lsp;
 pub(crate) mod macros;
 pub(crate) mod mir_command;
@@ -54,9 +55,9 @@ pub(crate) mod wasm_build;
 
 use anyhow::Result;
 
-/// Process exit status. Every command uses the same three; anything finer is
-/// in the command's output. `baml run` alone can also exit with the code the
-/// program chose.
+/// Process exit status. Every command uses the first three; anything finer is
+/// in the command's output. A command that runs a program can also end the way
+/// the program did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitCode {
     Success,
@@ -65,6 +66,10 @@ pub enum ExitCode {
     Failure,
     /// The invocation was wrong: bad flags or arguments.
     Usage,
+    /// The code the program exited with.
+    Program(i32),
+    /// The signal that stopped the program.
+    Signal(i32),
 }
 
 impl ExitCode {
@@ -76,14 +81,42 @@ impl ExitCode {
             Self::Failure
         }
     }
+
+    /// Ends this process. Only `main` does, so that whatever a command holds
+    /// (the telemetry of the invocation, temporary folders) is dropped first.
+    pub fn exit(self) -> ! {
+        #[cfg(unix)]
+        if let Self::Signal(signal) = self {
+            launch::signals::die_by(signal);
+        }
+        std::process::exit(self.into())
+    }
 }
 
-impl From<ExitCode> for u8 {
+impl From<std::process::ExitStatus> for ExitCode {
+    fn from(status: std::process::ExitStatus) -> Self {
+        #[cfg(unix)]
+        if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status)
+            && launch::signals::STOP.contains(&signal)
+        {
+            return Self::Signal(signal);
+        }
+        match status.code() {
+            Some(0) => Self::Success,
+            Some(code) => Self::Program(code),
+            None => Self::Failure,
+        }
+    }
+}
+
+impl From<ExitCode> for i32 {
     fn from(exit_code: ExitCode) -> Self {
         match exit_code {
             ExitCode::Success => 0,
             ExitCode::Failure => 1,
             ExitCode::Usage => 2,
+            ExitCode::Program(code) => code,
+            ExitCode::Signal(signal) => 128 + signal,
         }
     }
 }
@@ -113,18 +146,6 @@ macro_rules! usage_bail {
     };
 }
 pub(crate) use usage_bail;
-
-impl From<ExitCode> for i32 {
-    fn from(exit_code: ExitCode) -> Self {
-        u8::from(exit_code).into()
-    }
-}
-
-impl From<ExitCode> for u32 {
-    fn from(exit_code: ExitCode) -> Self {
-        u8::from(exit_code).into()
-    }
-}
 
 /// Run the CLI with the given arguments.
 ///

@@ -7,7 +7,7 @@ use std::{
     fs,
     io::Write as _,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -1523,20 +1523,13 @@ fn derive_wasm_compiler_path(output_base: &Path) -> PathBuf {
 pub(crate) fn spawn_node_inherited(
     entry_mjs: &Path,
     child_args: &[String],
-) -> Result<std::process::ExitStatus> {
-    Command::new("node")
-        .arg(entry_mjs)
-        .args(child_args)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .with_context(|| {
-            format!(
-                "failed to execute `node {}` (ensure Node.js 22+ is installed on PATH)",
-                entry_mjs.display()
-            )
-        })
+) -> Result<crate::ExitCode> {
+    crate::launch::run(Command::new("node").arg(entry_mjs).args(child_args)).with_context(|| {
+        format!(
+            "failed to execute `node {}` (ensure Node.js 22+ is installed on PATH)",
+            entry_mjs.display()
+        )
+    })
 }
 
 #[cfg(test)]
