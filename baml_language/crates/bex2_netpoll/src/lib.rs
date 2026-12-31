@@ -138,24 +138,6 @@ impl InFlightGuard<'_> {
         self.fd
     }
 
-    /// Lock-free hot-path helper: clears `READY_BIT` on `mode` while the descriptor's
-    /// generation is pinned by this `InFlightGuard`, returning the observed `readiness_gen`.
-    #[inline]
-    pub fn prepare(&self, mode: PollMode) -> u64 {
-        // SAFETY: Holding `in_flight` ref guarantees `self.desc` is alive at its exact `fd_generation`.
-        unsafe { &*self.desc }.prepare(mode)
-    }
-
-    #[inline]
-    pub fn prepare_read(&self) -> u64 {
-        self.prepare(PollMode::Read)
-    }
-
-    #[inline]
-    pub fn prepare_write(&self) -> u64 {
-        self.prepare(PollMode::Write)
-    }
-
     #[inline]
     pub fn readiness_gen(&self, mode: PollMode) -> u64 {
         // SAFETY: Holding `in_flight` ref guarantees `self.desc` is alive at its exact `fd_generation`.
@@ -268,7 +250,7 @@ impl OwnedPollHandle {
     }
 
     /// Generation-checked multi-waiter readiness poll comparing against `observed_gen`
-    /// captured by [`InFlightGuard::prepare`] BEFORE the non-blocking syscall returned `EAGAIN`.
+    /// captured by [`InFlightGuard::readiness_gen`] BEFORE the non-blocking syscall returned `EAGAIN`.
     #[inline]
     pub fn poll_ready_since(
         &self,

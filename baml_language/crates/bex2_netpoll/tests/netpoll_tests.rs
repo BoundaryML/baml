@@ -456,7 +456,7 @@ fn nb51_two_concurrent_waiters_both_woken_on_single_edge() {
 
     let obs_gen = {
         let g = handle.try_acquire().unwrap();
-        g.prepare_read()
+        g.readiness_gen(PollMode::Read)
     };
 
     let f1 = Arc::new(FlagWaker(AtomicBool::new(false)));
