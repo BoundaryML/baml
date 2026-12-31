@@ -42,9 +42,7 @@ use bex2_heap_types::{
     RustPayloadVTable, SharedValue, StringObject, ThinArc, ThinPtr, TypeObject, Value,
 };
 use bex2_runtime::{
-    alloc_abi::{
-        alloc_string_slice, baml_rt_collect, baml_rt_safepoint_or_overflow, baml_rt_safepoint_poll,
-    },
+    alloc_abi::{baml_rt_collect, baml_rt_safepoint_or_overflow, baml_rt_safepoint_poll},
     cli_entry::run_packed_cli,
     json::{parse_json_value, stringify_json_value},
     native_abi::{
@@ -2519,18 +2517,18 @@ fn safepoint_poll_never_throws_stack_overflow_and_restores_limit() {
 }
 
 #[test]
-fn alloc_string_slice_large_string_survives_gc() {
+fn string_slice_large_string_survives_gc() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
     let big = "a".repeat(EXTERNAL_BYTES_GC_THRESHOLD) + "TARGET_SLICE" + &"z".repeat(64);
     let ext = w.alloc_string_val(&big);
     assert_eq!(unsafe { value_layout(ext) }, Some(ObjectLayout::String));
 
     let out = unsafe {
-        alloc_string_slice(
+        string_slice(
             &mut w,
             ext,
-            EXTERNAL_BYTES_GC_THRESHOLD,
-            "TARGET_SLICE".len(),
+            i64::try_from(EXTERNAL_BYTES_GC_THRESHOLD).unwrap(),
+            i64::try_from(EXTERNAL_BYTES_GC_THRESHOLD + "TARGET_SLICE".len()).unwrap(),
         )
     };
     assert_eq!(
