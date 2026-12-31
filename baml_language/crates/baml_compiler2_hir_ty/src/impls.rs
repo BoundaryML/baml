@@ -201,18 +201,17 @@ fn impl_facts_cycle_result<'db>(
     ImplHeaderResolution::Cyclic
 }
 
-/// What one impl block's header says, as written: its for-target, and the
-/// interface it names. `None` for the interface when the target names none.
-pub(crate) struct ImplHead {
-    pub(crate) for_ty: baml_type::Ty,
-    pub(crate) interface: Option<baml_type::Interface>,
+/// What one impl block's header says, as written.
+pub struct ImplHead {
+    /// What `Self` denotes in the block: the for-target. An in-body block's is
+    /// its class applied to the class's generics.
+    pub for_ty: baml_type::Ty,
+    /// `None` when the target names no interface.
+    pub interface: Option<baml_type::Interface>,
 }
 
 /// Lower one impl block's header in its own frame.
-pub(crate) fn lower_impl_head<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    block: ImplLoc<'db>,
-) -> ImplHead {
+pub fn lower_impl_head<'db>(db: &'db dyn baml_compiler2_hir::Db, block: ImplLoc<'db>) -> ImplHead {
     let data = impl_block_data(db, block);
     let file = block.file(db);
     let ctx = crate::lower::lower_ctx_for_file(db, file)

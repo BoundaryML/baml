@@ -2047,24 +2047,6 @@ pub fn owner_impl_target<'db>(
     function_scope(db, function).impl_target.clone()
 }
 
-/// The type an impl block is FOR — what `Self` denotes inside it: the lowered
-/// for-target (an in-body block's is its class applied to the class's
-/// generics). Together with [`impl_frame`] and [`impl_generic_bounds`] this
-/// is the UNIFORM impl surface downstream consumers (emit's rule baking,
-/// MIR's display names) see.
-pub fn impl_self_ty<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    block: ImplLoc<'db>,
-) -> baml_type::Ty {
-    let data = impl_block_data(db, block);
-    reject_holes(
-        &lower_ctx_for_file(db, block.file(db))
-            .with_frame(impl_frame(db, block))
-            .with_bounds(impl_generic_bounds(db, block))
-            .lower_type_ref(&data.type_refs, data.for_target),
-    )
-}
-
 // -- Signatures ---------------------------------------------------------------
 
 /// A function's elaborated signature, lowered.
