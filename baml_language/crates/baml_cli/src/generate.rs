@@ -477,6 +477,21 @@ impl BridgeBuildArgs {
         Ok((bridges, diagnostics))
     }
 
+    /// The `outputs` that do not belong to `bridge` of `package`. An ad-hoc
+    /// bridge has none of its own.
+    fn outputs_of_others<'a>(
+        &self,
+        package: &Selected,
+        bridge: &LanguageBridgeDef,
+        outputs: &'a [Output],
+    ) -> impl Iterator<Item = &'a Output> {
+        outputs.iter().filter(move |output| {
+            self.language.is_some()
+                || output.package != package.root
+                || output.bridge != bridge.name
+        })
+    }
+
     /// Refuse to build `bridges` for `package` when one of them
     /// writes to the same folder as another configured bridge, of its own or of
     /// another package: the last one would replace the other's output.
@@ -488,14 +503,9 @@ impl BridgeBuildArgs {
     ) -> Result<()> {
         for bridge in bridges {
             let dir = baml_db::canonicalize_lossy(&bridge.output_dir);
-            let is_itself = |output: &Output| {
-                self.language.is_none()
-                    && output.package == package.root
-                    && output.bridge == bridge.name
-            };
-            let Some(other) = outputs
-                .iter()
-                .find(|output| output.dir == dir && !is_itself(output))
+            let Some(other) = self
+                .outputs_of_others(package, bridge, outputs)
+                .find(|output| output.dir == dir)
             else {
                 continue;
             };
@@ -522,7 +532,7 @@ impl BridgeBuildArgs {
         outputs: &[Output],
     ) -> Result<()> {
         let dir = baml_db::canonicalize_lossy(&bridge.output_dir);
-        for other in outputs {
+        for other in self.outputs_of_others(package, bridge, outputs) {
             let Ok(below) = other.dir.strip_prefix(&dir) else {
                 continue;
             };
@@ -1813,6 +1823,20 @@ mod tests {
                 .unwrap();
         }
         assert!(project.path().join("out/alien_sdk/__init__.py").is_file());
+    }
+
+    #[test]
+    fn a_destination_override_can_be_above_the_folder_the_bridge_has() {
+        let project = python_project("baml_sdk.experimental");
+        let folder = project.path().join("out/baml_sdk");
+        BridgeBuildArgs {
+            destination: Some(folder.clone()),
+            sdk_only: true,
+            ..Default::default()
+        }
+        .run(&CommandContext::for_test(Some(project.path())))
+        .unwrap();
+        assert!(folder.join("experimental/__init__.py").is_file());
     }
 
     fn python_files(directory: &std::path::Path) -> Vec<std::path::PathBuf> {
