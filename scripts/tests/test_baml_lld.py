@@ -5,6 +5,8 @@ import importlib.util
 import json
 import re
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -115,6 +117,17 @@ class BamlLldTests(unittest.TestCase):
             self.problems("x86_64-unknown-linux-gnu", elf(0x3E, [1]), license=False),
             ["missing licenses/baml-lld.txt"],
         )
+
+    def test_packaging_runs_on_a_python_without_libffi(self):
+        code = (
+            "import runpy, sys; sys.modules['ctypes'] = None; "
+            "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
+        name = subprocess.run(
+            [sys.executable, "-c", code, str(ROOT / "scripts" / "baml-lld"), "name", "--target", "aarch64-unknown-linux-gnu"],
+            check=True, stdout=subprocess.PIPE, text=True,
+        ).stdout.strip()  # fmt: skip
+        self.assertEqual(name, "baml-lld-aarch64-linux")
 
     def test_llvm_can_read_the_pinned_rustc_bitcode(self):
         # rustc 1.100.1 embeds LLVM 23.1.5. Bump both together.
