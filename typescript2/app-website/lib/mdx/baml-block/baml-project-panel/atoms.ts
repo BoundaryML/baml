@@ -102,7 +102,6 @@ export const diagnosticsAtom = atom((get) => {
   return runtime.diags?.errors() ?? [];
 });
 
-// todo debounce this.
 export const generatedFilesAtom = atom((get) => {
   const project = get(projectAtom);
   if (project === undefined) {

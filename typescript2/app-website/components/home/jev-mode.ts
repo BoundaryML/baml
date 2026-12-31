@@ -1,7 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: BAML source, whose template strings use ${}.
 
-// Jev mode: .feels() on every value, from one interface, one blanket implementation, and one Jev
-// function. Compiles on its own and is laid out as baml fmt writes it.
 export const JEV_MODE = [
   '// Every value can be asked how it feels.',
   'function inbox(email: string) -> string {',

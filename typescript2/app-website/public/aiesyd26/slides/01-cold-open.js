@@ -1,4 +1,3 @@
-// Act 0, the cold open. No title slide: a cold open starts straight in.
 (() => {
   const css = `
     <style>
