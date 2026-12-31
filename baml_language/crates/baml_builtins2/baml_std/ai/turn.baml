@@ -1,11 +1,4 @@
-// The client boundary: one operation. A client renders the input into its
-// wire format, makes one call, and returns canonical content. It never
-// writes the journal, executes a tool, or parses the output type.
-// Mirrors _planv2/pages/02_guides/03_clients/02_the_client_interface.md.
-
 class ModelTurnInput {
-    // The bound prompt template. The client supplies the output-format schema
-    // handle and receives one structural prompt.
     prompt: (OutputFormat) -> Prompt throws root.errors.PromptRenderError,
     journal: Journal,
     toolbox: root.tools.Toolbox,
@@ -25,13 +18,10 @@ class ModelTurn {
     parsed_output: ParsedOutput?,
     content: root.content.ModelBlock[],
     stop_reason: root.content.StopReason,
-    // The model that answered, as its response named it; null when unknown.
     resolved_model: root.events.ModelKey?,
-    // The answering client's `requested_model()`; null when unknown.
     requested_model: string?,
     // The calls this client made itself, oldest first. A wrapper makes none.
     calls: root.events.ModelCall[],
-    // The attempts of the clients this one wraps, oldest first.
     child_turns: ModelTurn[],
     error: (root.errors.Failure | baml.errors.Timeout)?,
 

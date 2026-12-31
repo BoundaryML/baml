@@ -1,10 +1,3 @@
-// Google Cloud authentication for the Vertex AI client.
-//
-// Thin facade over the pure-BAML Google Cloud OAuth2 / ADC resolver in
-// `ai.internal` (`ai/internal/auth_gcp.baml`). Reading a credentials file,
-// `GOOGLE_APPLICATION_CREDENTIALS` / `GOOGLE_APPLICATION_CREDENTIALS_CONTENT`,
-// and location and project options live in the Vertex AI client.
-
 /// Mints a Google Cloud OAuth2 access token for `scope`, returning the bare
 /// token (build `Bearer ${token}` yourself). Raises if no usable credential is
 /// found.

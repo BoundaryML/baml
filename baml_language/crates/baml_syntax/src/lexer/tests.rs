@@ -3,7 +3,6 @@ use text_size::TextRange;
 
 use super::lex;
 
-/// `(kind, text)` per token.
 fn toks(text: &str) -> Vec<(TokenKind, &str)> {
     let tokens = lex(text);
     tokens
@@ -12,7 +11,6 @@ fn toks(text: &str) -> Vec<(TokenKind, &str)> {
         .collect()
 }
 
-/// Like [`toks`] without trivia.
 fn sig(text: &str) -> Vec<(TokenKind, &str)> {
     toks(text)
         .into_iter()
@@ -34,7 +32,7 @@ fn every_fixed_spelling_lexes_to_its_kind() {
         if kind.is_keyword() || kind.is_contextual_keyword() || kind.is_punct() {
             let spelling = kind.describe();
             if kind == K::DollarLBrace {
-                continue; // only a token inside template text
+                continue;
             }
             assert_eq!(toks(spelling), vec![(kind, spelling)], "{spelling:?}");
         }
@@ -80,7 +78,6 @@ fn composites_that_are_not_tokens_split() {
 
 #[test]
 fn words_hyphens_and_dollars() {
-    // A `-` never joins a name: `a-b` subtracts.
     assert_eq!(
         sig("a-b a- -b x-y"),
         vec![
@@ -267,7 +264,6 @@ fn comments() {
         vec![(K::LineComment, "//# section"), (K::Newline, "\n")]
     );
     assert_eq!(toks("/// doc"), vec![(K::DocComment, "/// doc")]);
-    // A fourth slash makes a plain comment: `////` banners document nothing.
     assert_eq!(toks("////x"), vec![(K::LineComment, "////x")]);
     assert_eq!(toks("///#"), vec![(K::DocComment, "///#")]);
     assert_eq!(
@@ -276,7 +272,6 @@ fn comments() {
     );
     assert_eq!(toks("// baml:x"), vec![(K::LineComment, "// baml:x")]);
     assert_eq!(toks("// #"), vec![(K::LineComment, "// #")]);
-    // `//=…` is a comment (the previous lexer's token boundaries made it code).
     assert_eq!(toks("//====="), vec![(K::LineComment, "//=====")]);
     assert_eq!(toks("///="), vec![(K::DocComment, "///=")]);
     assert_eq!(
@@ -355,8 +350,6 @@ fn line_comments_sharing_the_directive_prefix() {
     assert_eq!(toks("///x"), vec![(K::DocComment, "///x")]);
 }
 
-/// A lone `#` is one token, so what follows it is lexed normally — the
-/// newline after it is still a newline.
 #[test]
 fn stray_hash() {
     assert_eq!(
@@ -390,7 +383,6 @@ fn strings() {
         vec![(K::String, "\"#! not a comment\"")]
     );
     assert_eq!(toks("\"http://x\""), vec![(K::String, "\"http://x\"")]);
-    // prefixes must touch the quote and be exactly `r`/`b`
     assert_eq!(
         sig(r#"r"\d+\"" b"x" r "x" rb"x" bar"x" 1r"x""#),
         vec![
@@ -406,7 +398,6 @@ fn strings() {
             (K::RawString, r#"r"x""#),
         ]
     );
-    // unterminated: trailing trivia stays outside, an escaped run stays inside
     assert_eq!(
         toks("\"ab  \n"),
         vec![
@@ -443,7 +434,6 @@ fn backtick_templates() {
             (K::BacktickEnd, "`"),
         ]
     );
-    // `$ {` and lone `$` are text; `\${` is escaped text; `$${x}` is `$` then an interpolation
     assert_eq!(
         toks("`$ {x} $`"),
         vec![
@@ -471,7 +461,6 @@ fn backtick_templates() {
             K::BacktickEnd,
         ]
     );
-    // escapes: `\`` is one tick of content; `\` + space then a tick closes
     assert_eq!(
         toks("`a\\`b`"),
         vec![
@@ -488,7 +477,6 @@ fn backtick_templates() {
             (K::BacktickEnd, "`")
         ]
     );
-    // braces inside a nested string or comment don't end the interpolation
     assert_eq!(
         sig("`${\"}\"}`")
             .iter()
@@ -515,7 +503,6 @@ fn backtick_templates() {
             K::BacktickEnd,
         ]
     );
-    // nested blocks and a nested template inside an interpolation
     assert_eq!(
         sig("`${ if c { `in` } }`")
             .iter()
@@ -535,7 +522,6 @@ fn backtick_templates() {
             K::BacktickEnd,
         ]
     );
-    // text spans lines, one chunk
     assert_eq!(
         toks("`a\n  b`"),
         vec![
@@ -556,7 +542,6 @@ fn backtick_templates() {
 
 #[test]
 fn multi_tick_templates() {
-    // anchored close: excess leading ticks are content
     assert_eq!(
         toks("```content````"),
         vec![
@@ -565,7 +550,6 @@ fn multi_tick_templates() {
             (K::BacktickEnd, "```")
         ]
     );
-    // shorter runs are content; N=1 closes at the first tick
     assert_eq!(
         toks("```a`b``c```"),
         vec![
@@ -574,7 +558,6 @@ fn multi_tick_templates() {
             (K::BacktickEnd, "```")
         ]
     );
-    // N=1 and a run of 2: the first tick is content, the last one closes (anchored close)
     assert_eq!(
         toks("`a``b"),
         vec![
@@ -584,7 +567,6 @@ fn multi_tick_templates() {
             (K::Word, "b")
         ]
     );
-    // a `` ``: `` `` `` is a 2-tick opener, not an empty 1-tick string
     assert_eq!(
         toks("``x``"),
         vec![
@@ -593,9 +575,6 @@ fn multi_tick_templates() {
             (K::BacktickEnd, "``")
         ]
     );
-    // BEP-049 §8 case 1: an N>=2 opener is greedy. With no close ahead the
-    // rest of the text is its content and the parser reports the missing
-    // close; the lexer never looks ahead for one.
     assert_eq!(
         toks("let x = ``\nfunction f() -> int { 1 }"),
         vec![
@@ -609,7 +588,6 @@ fn multi_tick_templates() {
             (K::TemplateChunk, "\nfunction f() -> int { 1 }"),
         ]
     );
-    // ...and a close later on (even on another line) is found
     assert_eq!(
         toks("``\nx``"),
         vec![
@@ -671,10 +649,6 @@ fn token_indices_line_up() {
     assert_eq!(tokens.len(), 8);
 }
 
-/// Whether `text` is something a token of `kind` can be: a fixed kind is its
-/// spelling, a variable kind has the shape its rule accepts. Guards the
-/// classification itself, which the round trip cannot (start offsets always
-/// concatenate back to the text).
 fn text_fits_kind(kind: TokenKind, text: &str) -> bool {
     let line_comment = |prefix: &str| text.starts_with(prefix) && !text.contains('\n');
     match kind {
@@ -719,7 +693,6 @@ fn text_fits_kind(kind: TokenKind, text: &str) -> bool {
     }
 }
 
-/// Every token of `text` fits its kind.
 fn kinds_fit(text: &str) {
     let tokens = lex(text);
     for i in tokens.iter() {
@@ -731,7 +704,6 @@ fn kinds_fit(text: &str) {
     }
 }
 
-/// Every `.baml` file the repo owns: each token fits its kind.
 #[test]
 fn corpus_kinds_fit() {
     let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -763,8 +735,6 @@ fn corpus_kinds_fit() {
     );
 }
 
-/// Deterministic fuzz: random strings over a BAML-ish alphabet never panic,
-/// always round-trip, and every token fits its kind.
 #[test]
 fn random_input_round_trips() {
     const ALPHABET: &[u8] = b"abXz_$-019 \t\n\r\"'`#!/*=<>?.:;,{}()[]|&^~+%@\\\xC3\xA9e";

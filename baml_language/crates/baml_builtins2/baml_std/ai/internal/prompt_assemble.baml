@@ -1,11 +1,3 @@
-// Pure-BAML structural prompt assembly (`ai.internal.assemble_prompt`) and
-// message helpers backing `ai.Prompt`. Nothing here except `assemble_prompt`
-// is part of the `ai.internal` non-underscore surface.
-
-/// Assemble a structural `ai.Prompt` from a tagged template's flattened
-/// `parts` and `values`. `ai.Role` values start new messages; media and
-/// `ai.CacheDelimiter` values remain structural until a provider lowers the
-/// prompt.
 function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt throws never {
     let pending: _PendingMessage[] = [];
     let current_role: _PendingRole? = null;
@@ -99,8 +91,6 @@ class _PendingMessage {
     parts: root.PromptPart[],
 }
 
-/// (internal) Copy an optional `uint8array` so stored/returned media parts do
-/// not share a mutable backing buffer with callers.
 function _clone_opt_bytes(bytes: uint8array?) -> uint8array? throws never {
     if let b: uint8array = bytes {
         b.slice(0, b.length())
@@ -109,7 +99,6 @@ function _clone_opt_bytes(bytes: uint8array?) -> uint8array? throws never {
     }
 }
 
-/// (internal) Clone a concrete `MediaPart` and its optional byte buffer.
 function _clone_media_part(media: root.MediaPart) -> root.MediaPart throws never {
     match (media) {
         let m: baml.media.Image => baml.media.Image {
@@ -143,8 +132,6 @@ function _clone_media_part(media: root.MediaPart) -> root.MediaPart throws never
     }
 }
 
-/// (internal) Deep-clone one `PromptMessage` so callers mutating the returned
-/// list, parts, media, or metadata cannot mutate the `ai.Prompt` it came from.
 function _clone_prompt_message(msg: root.PromptMessage) -> root.PromptMessage throws never {
     let parts: root.PromptPart[] = [];
     for (let part in msg.parts) {
@@ -170,7 +157,6 @@ function _clone_prompt_message(msg: root.PromptMessage) -> root.PromptMessage th
     }
 }
 
-/// (internal) Deep-clone a validated `baml.json.json` value.
 function _clone_json(value: baml.json.json) -> baml.json.json throws never {
     match (value) {
         let obj: map<string, baml.json.json> => {
@@ -191,9 +177,6 @@ function _clone_json(value: baml.json.json) -> baml.json.json throws never {
     }
 }
 
-/// (internal) Validate a `json` value carried by a prompt (`Role.metadata` or
-/// `CacheDelimiter.args`) by round-tripping through JSON text. Non-finite
-/// floats and cyclic structures panic with `baml.panics.UserPanic`.
 function _validate_and_clone_json(value: baml.json.json, what: string) -> baml.json.json
     throws never
 {
@@ -212,8 +195,6 @@ function _validate_and_clone_json(value: baml.json.json, what: string) -> baml.j
     }
 }
 
-/// (internal) Validate and clone a role's metadata map, stripping the reserved
-/// `__baml_synthetic_role` flag without mutating the caller's map.
 function _validate_and_clone_role_metadata(
     role_name: string,
     metadata: map<string, baml.json.json>,
@@ -237,7 +218,6 @@ function _validate_and_clone_role_metadata(
     (out, synthetic)
 }
 
-/// (internal) Validate and clone a `CacheDelimiter`'s `args`.
 function _validate_and_clone_cache_args(args: baml.json.json) -> baml.json.json throws never {
     if (args == null) {
         return null;
@@ -245,7 +225,6 @@ function _validate_and_clone_cache_args(args: baml.json.json) -> baml.json.json 
     _validate_and_clone_json(args, "the `args` of an `ai.CacheDelimiter`")
 }
 
-/// (internal) Append non-empty text, coalescing with a trailing string part.
 function _push_text(parts: root.PromptPart[], text: string) -> void throws never {
     if (text == "") {
         return;
@@ -260,9 +239,6 @@ function _push_text(parts: root.PromptPart[], text: string) -> void throws never
     parts.push(text);
 }
 
-/// (internal) Trim leading whitespace off a run of parts: whitespace-only text
-/// parts are dropped and the first non-empty text part is start-trimmed.
-/// `CacheDelimiter` is transparent; `MediaPart` stops the trim.
 function _trim_leading_text(parts: root.PromptPart[]) -> root.PromptPart[] throws never {
     let out: root.PromptPart[] = [];
     let done = false;
@@ -287,7 +263,6 @@ function _trim_leading_text(parts: root.PromptPart[]) -> root.PromptPart[] throw
     out
 }
 
-/// (internal) Trailing counterpart of `_trim_leading_text`.
 function _trim_trailing_text(parts: root.PromptPart[]) -> root.PromptPart[] throws never {
     let rev: root.PromptPart[] = [];
     let done = false;
@@ -321,7 +296,6 @@ function _trim_trailing_text(parts: root.PromptPart[]) -> root.PromptPart[] thro
     out
 }
 
-/// (internal) Merge adjacent string parts in order.
 function _merge_adjacent_parts(parts: root.PromptPart[]) -> root.PromptPart[] throws never {
     let out: root.PromptPart[] = [];
     for (let part in parts) {
@@ -334,9 +308,6 @@ function _merge_adjacent_parts(parts: root.PromptPart[]) -> root.PromptPart[] th
     out
 }
 
-/// (internal) Apply edge trimming (when `trim` holds), media-boundary trimming
-/// (when any `MediaPart` is present), adjacent-string merging, and the empty
-/// message `[""]` sentinel.
 function _finalize_parts(raw: root.PromptPart[], trim: bool) -> root.PromptPart[] throws never {
     let parts = if (trim) {
         _trim_trailing_text(_trim_leading_text(raw))
@@ -381,7 +352,6 @@ function _finalize_parts(raw: root.PromptPart[], trim: bool) -> root.PromptPart[
     merged
 }
 
-/// (internal) Readable text projection of a finalized part list.
 function _parts_to_text(parts: root.PromptPart[]) -> string throws never {
     let chunks: string[] = [];
     for (let part in parts) {
@@ -394,9 +364,6 @@ function _parts_to_text(parts: root.PromptPart[]) -> string throws never {
     chunks.join("")
 }
 
-/// (internal) Format a `MediaPart` to match `bex_vm_types::MediaValue`'s
-/// `Display` placeholder (`<kind>::url(..., loaded=false)` or
-/// `<kind>::base64(..., len=N)`).
 function _format_media_part(media: root.MediaPart) -> string throws never {
     let kind = match (media) {
         let _img: baml.media.Image => "image",
@@ -443,8 +410,6 @@ function _format_media_part(media: root.MediaPart) -> string throws never {
     }
 }
 
-/// (internal) Convert a user-defined `baml.media.Media` class instance to its
-/// concrete `MediaPart` wrapper when its `_mime_type` names a concrete kind.
 function _extract_user_media_part(value: unknown) -> root.MediaPart? throws never {
     if let media: baml.media.Media = value {
         if let raw_mime: string = media._mime_type {
@@ -490,7 +455,6 @@ function _extract_user_media_part(value: unknown) -> root.MediaPart? throws neve
     null
 }
 
-/// (internal) Whether `value` is already on the current recursion stack.
 function _in_active(active: unknown[], value: unknown) -> bool throws never {
     for (let item in active) {
         if (item == value) {
@@ -500,7 +464,6 @@ function _in_active(active: unknown[], value: unknown) -> bool throws never {
     false
 }
 
-/// (internal) Format a string as nested inside a container (`"..."` escaped).
 function _quote_nested_string(text: string) -> string throws never {
     let wrapped = string.from([text]);
     if (wrapped != "[<...>]" && wrapped.length() >= 2) {
@@ -511,7 +474,6 @@ function _quote_nested_string(text: string) -> string throws never {
     }
 }
 
-/// (internal) Format any value as nested inside a container.
 function _nested_string(value: unknown) -> string throws never {
     if let text: string = value {
         return _quote_nested_string(text);
@@ -519,7 +481,6 @@ function _nested_string(value: unknown) -> string throws never {
     string.from(value)
 }
 
-/// (internal) Strip namespace prefix and generic arguments from a class name.
 function _short_class_name(qualified: string) -> string throws never {
     let base = if let lt: int = qualified.index_of("<") {
         qualified.slice(0, lt)
@@ -566,8 +527,6 @@ function _matches_structural_class_string(
     actual == chunks.join("")
 }
 
-/// (internal) Whether `value` or any reachable child holds a structural prompt
-/// part (`MediaPart`, concrete user `Media`, or `CacheDelimiter`).
 function _contains_special(value: unknown, active: unknown[], depth: int) -> bool throws never {
     if (
         value == null
@@ -711,9 +670,6 @@ function _contains_special_class(cls: reflect.AnyClass, active: unknown[], depth
     false
 }
 
-/// (internal) Render an interpolated value into `parts`, preserving media and
-/// `CacheDelimiter` nodes structurally while honoring `baml.ToString`
-/// overrides at every depth.
 function _render_value_to_parts(
     value: unknown,
     nested: bool,

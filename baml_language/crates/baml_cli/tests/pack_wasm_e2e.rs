@@ -1,12 +1,3 @@
-//! End-to-end tests for the WebAssembly backend (`baml pack/run/test --wasm`):
-//! - Sidecar `.wasm` + `.mjs` + `.d.mts` packaging and direct ESM `instantiate()`
-//! - `--wasm-embed` single-file gzipped `.mjs` (`DecompressionStream("gzip")`)
-//! - Real `node:fs` host delegation vs browser `HostUnavailable("filesystem")` vs JS `createMemoryFs`
-//! - Deep recursion with wide frames (local allocator compaction stress)
-//! - 300-part template string concatenation (single-alloc `StringConcatMany` & V8 body size)
-//! - `BAML_GC_STRESS=1` moving-GC verification across closures, maps, arrays, exceptions, spawn/await
-//! - Cloudflare Workers (`workerd`) strict isolate simulation (and live `workerd serve` when installed)
-
 #![allow(clippy::print_stderr)]
 
 mod common;
@@ -91,8 +82,7 @@ function write_and_read(path: string, content: string) -> string {
     )
     .expect("write app.baml");
 
-    // 1. Pack sidecar `.wasm` + `.mjs` + `.d.mts` (multi-subcommand CLI)
-    let out_base = tmp.path().join("my app"); // intentionally includes a space to test URL encoding!
+    let out_base = tmp.path().join("my app");
     let status = baml_cli_cmd()
         .args([
             "build",
@@ -134,7 +124,6 @@ function write_and_read(path: string, content: string) -> string {
         "missing createMemoryFs in .d.mts"
     );
 
-    // 2. Test CLI subcommand execution on Node (including real `node:fs`!)
     let real_file = tmp.path().join("note.txt");
     let cli_out = Command::new("node")
         .arg(&mjs_path)
@@ -158,10 +147,6 @@ function write_and_read(path: string, content: string) -> string {
     );
     assert_eq!(std::fs::read_to_string(&real_file).unwrap(), "via-node-fs");
 
-    // 3. Test direct ESM `instantiate()`:
-    //    - `programInfo()`
-    //    - Default browser mode without `fs` -> raises `HostUnavailable`
-    //    - With JS `createMemoryFs` -> reads & writes in-memory without touching OS fs
     let harness = tmp.path().join("esm_test.mjs");
     std::fs::write(
         &harness,
@@ -218,7 +203,6 @@ console.log("ESM_OK");
     );
     assert_eq!(String::from_utf8_lossy(&esm_out.stdout).trim(), "ESM_OK");
 
-    // 4. Test `--wasm-embed` single-file gzipped `.mjs`
     let embed_base = tmp.path().join("embedded_app");
     let embed_status = baml_cli_cmd()
         .args([
@@ -385,9 +369,6 @@ fn stress_wide_frame_recursion_300_strings_and_gc_stress() {
     }
     let tmp = tempfile::tempdir().expect("tempdir");
 
-    // Build a function with 300 template string parts (tests `StringConcatMany` +
-    // spill-slot sharing staying well under V8's 7.65 MB body limit) AND deep
-    // recursion with wide live locals (tests local allocator compaction!).
     let mut parts = String::new();
     for i in 0..300 {
         if i > 0 {
@@ -461,8 +442,6 @@ fn cloudflare_workers_workerd_isolate_and_optional_real_workerd() {
     }
     let tmp = tempfile::tempdir().expect("tempdir");
 
-    // Multi-capability BAML app exercising Worker env bindings, concurrent
-    // spawn/await + timers, outbound fetch streaming, JSON, and host-fs error.
     let src = tmp.path().join("worker_app.baml");
     std::fs::write(
         &src,
@@ -517,15 +496,12 @@ function try_fs() -> bool {
     let dts_path = tmp.path().join("worker_app.d.mts");
     assert!(mjs_path.exists() && wasm_path.exists() && dts_path.exists());
 
-    // 1. Static bundler / workerd safety assertions on generated `.mjs` & `.d.mts`.
     let mjs_src = std::fs::read_to_string(&mjs_path).expect("read worker_app.mjs");
     let dts_src = std::fs::read_to_string(&dts_path).expect("read worker_app.d.mts");
     assert!(
         dts_src.contains("module?: WebAssembly.Module"),
         "expected WebAssembly.Module option in .d.mts:\n{dts_src}"
     );
-    // Ensure zero statically analyzable `node:*` import specifiers so Wrangler /
-    // esbuild bundle cleanly without `nodejs_compat`.
     for banned in [
         "\"node:fs\"",
         "\"node:fs/promises\"",
@@ -542,15 +518,6 @@ function try_fs() -> bool {
         );
     }
 
-    // 2. Strict Cloudflare Workers (`workerd`) isolate simulator using Node 22's
-    //    isolated `node:vm` `SourceTextModule` realm. Enforces:
-    //    - Zero Node globals (`process`, `Buffer`, `setImmediate`, `require` undefined)
-    //    - `navigator.userAgent === "Cloudflare-Workers"`
-    //    - Global-scope I/O ban during module evaluation (`setTimeout`, `MessageChannel`,
-    //      `fetch`, `crypto.getRandomValues`, `WebSocket`, `WebAssembly.compile*` throw)
-    //    - Permanent Wasm codegen ban (`WebAssembly.compile*` & `instantiate(bytes)` throw;
-    //      ONLY statically pre-compiled `WebAssembly.Module` instantiation is allowed)
-    //    - Real `export default { async fetch(request, env, ctx) }` multi-request lifecycle
     let harness = tmp.path().join("workerd_sim.mjs");
     std::fs::write(
         &harness,
@@ -819,9 +786,6 @@ console.log("WORKERD_SIM_OK");
         "WORKERD_SIM_OK"
     );
 
-    // 3. If the real `workerd` binary is installed (`BAML_WORKERD_BIN` or on PATH),
-    //    also boot a real `workerd serve` instance with NO `nodejs_compat` and hit
-    //    it over HTTP!
     let workerd_bin = std::env::var("BAML_WORKERD_BIN").unwrap_or_else(|_| "workerd".to_string());
     let has_workerd = Command::new(&workerd_bin)
         .arg("--version")
@@ -834,7 +798,6 @@ console.log("WORKERD_SIM_OK");
         return;
     }
 
-    // Start a tiny local HTTP echo server so `baml.http.fetch` works offline inside real `workerd`.
     let upstream = std::net::TcpListener::bind("127.0.0.1:0").expect("bind upstream");
     upstream
         .set_nonblocking(true)
@@ -867,7 +830,6 @@ console.log("WORKERD_SIM_OK");
         }
     });
 
-    // Reserve an ephemeral port for workerd.
     let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe");
     let worker_port = probe.local_addr().unwrap().port();
     drop(probe);
@@ -1592,19 +1554,6 @@ console.log("ADVERSARIAL_CF_WORKER_OK");
     );
 }
 
-/// Comprehensive Wasm E2E regression tests catching the reviewed issues on PR #6033:
-/// - `BamlRuntime.close()` rejects pending calls cleanly
-/// - Deadlock retires the runtime so abandoned calls cannot leak
-/// - HTTP timeout wakes paused body reader & delivers one Timeout
-/// - HTTP `user:pass@` URL converts to `Authorization: Basic` & explicit header wins
-/// - HTTP slow response headers (> `connect_timeout`, < `timeout`) succeed
-/// - `createMemoryFs` lock mutual exclusion + `timeout_ms <= 0` immediate rejection
-/// - Node FS: `remove_dir_all` rejects regular files, concurrent `File` reads serialize,
-///   and `baml.fs.lock` cleanly reports `HostUnavailable`
-/// - `sleep(0ns)` tight loop yields across multiple ticks under `fuel` + `tickBudgetMs`
-/// - Shared DAG `[x, x]` display formatting stays bounded
-/// - Large JSON fallback & duplicate named args stay linear (`O(n)`)
-/// - Staged publishing rollback when `.d.mts` is a directory preserves prior outputs
 #[test]
 fn build_wasm_review_regressions_e2e() {
     if !wasm_e2e_ready() {
@@ -1849,8 +1798,6 @@ function echo_val(v: int) -> int {
     let dts_path = tmp.path().join("regressions.d.mts");
     assert!(mjs_path.is_file() && wasm_path.is_file() && dts_path.is_file());
 
-    // 1. Staged publish rollback test: replace `<stem>.d.mts` with a directory
-    // and verify a failing repack leaves prior `.mjs` and `.wasm` intact.
     let rollback_base = tmp.path().join("rb_pkg");
     let rb_mjs = tmp.path().join("rb_pkg.mjs");
     let rb_wasm = tmp.path().join("rb_pkg.wasm");
@@ -2195,7 +2142,6 @@ function entry_token() -> string {
     )
     .expect("write cli_check.baml");
 
-    // 1. `--output-format json` emits valid JSON (`"hello"`), not bare `hello`.
     let json_out = baml_cli_cmd()
         .args([
             "run",
@@ -2219,7 +2165,6 @@ function entry_token() -> string {
         "\"hello\""
     );
 
-    // 2. Target mode preserves entry token in `baml.sys.argv()[1]`.
     let argv_out = baml_cli_cmd()
         .args([
             "run",
@@ -2241,7 +2186,6 @@ function entry_token() -> string {
         "entry_token"
     );
 
-    // 3. Expression mode preserves expression body in `baml.sys.argv()[1]`.
     let expr_out = baml_cli_cmd()
         .args(["run", "--wasm", "-e", "baml.sys.argv()[1]"])
         .output()
@@ -2416,7 +2360,6 @@ function try_fs() -> string {
     )
     .expect("write main.baml");
 
-    // 1. Build the Cloudflare Workers recipe bundle via `baml build --recipe cloudflare-workers`.
     let build = baml_cli_cmd()
         .args([
             "build",
@@ -2471,9 +2414,6 @@ function try_fs() -> string {
         "worker.mjs missing Workers fetch entrypoint:\n{worker_src}"
     );
 
-    // 4. Execute the emitted `worker.mjs` + `index.mjs` + `edge_app.wasm` inside
-    //    a strict Cloudflare Workers isolate (blocking dynamic Wasm compilation
-    //    and global-scope I/O).
     let harness = tmp.path().join("verify_worker_bundle.mjs");
     std::fs::write(
         &harness,
@@ -2754,7 +2694,6 @@ console.log("CF_RECIPE_BUNDLE_OK");
         "CF_RECIPE_BUNDLE_OK"
     );
 
-    // 5. Rebuilding preserves user edits to `worker.mjs` and `wrangler.jsonc`.
     let custom_marker = "// USER_CUSTOM_WORKER_MARKER\n";
     std::fs::write(&worker_mjs, format!("{custom_marker}{worker_src}")).expect("customize worker");
     let rebuild = baml_cli_cmd()
@@ -2794,7 +2733,6 @@ function try_fs() -> string {
     )
     .expect("write cf_app.baml");
 
-    // 1. `baml build --recipe cloudflare-workers` emits a full Workers bundle.
     let out_dir = tmp.path().join("dist_worker");
     let build = baml_cli_cmd()
         .args([
@@ -2820,7 +2758,6 @@ function try_fs() -> string {
     assert!(out_dir.join("worker.mjs").is_file());
     assert!(out_dir.join("wrangler.jsonc").is_file());
 
-    // 2. `baml run --recipe cloudflare-workers` runs in the Workers isolate.
     let run_ok = baml_cli_cmd()
         .env("CF_TAG", "edge")
         .args([
@@ -2846,7 +2783,6 @@ function try_fs() -> string {
     );
     assert_eq!(String::from_utf8_lossy(&run_ok.stdout).trim(), "edge:Ada:2");
 
-    // 3. `--output-format json` emits JSON.
     let run_json = baml_cli_cmd()
         .env("CF_TAG", "edge")
         .args([
@@ -2872,7 +2808,6 @@ function try_fs() -> string {
         "\"edge:Ada:2\""
     );
 
-    // 4. Filesystem is blocked inside `baml run --recipe cloudflare-workers`.
     let run_fs = baml_cli_cmd()
         .args([
             "run",
@@ -2940,7 +2875,6 @@ fn bridge_add_and_build_package_selector_e2e() {
     )
     .expect("write main.baml");
 
-    // 1. Add a Python bridge with implicit current package.
     let add = baml_cli_cmd()
         .args([
             "bridge",
@@ -2959,7 +2893,6 @@ fn bridge_add_and_build_package_selector_e2e() {
         String::from_utf8_lossy(&add.stderr)
     );
 
-    // 2. `baml bridge build` builds configured bridges.
     let build_cfg = baml_cli_cmd()
         .args(["bridge", "build"])
         .current_dir(&pkg_dir)
@@ -2972,7 +2905,6 @@ fn bridge_add_and_build_package_selector_e2e() {
     );
     assert!(tmp.path().join("py_cfg/baml_sdk/__init__.py").is_file());
 
-    // 3. Ad-hoc `baml bridge build -p demo_pkg --language python --destination ../py_adhoc`.
     let build_adhoc = baml_cli_cmd()
         .args([
             "bridge",
@@ -2994,7 +2926,6 @@ fn bridge_add_and_build_package_selector_e2e() {
     );
     assert!(tmp.path().join("py_adhoc/baml_sdk/__init__.py").is_file());
 
-    // 4. Mismatched `-p` fails with usage error (exit code 2).
     let wrong_pkg = baml_cli_cmd()
         .args([
             "bridge",
@@ -3227,8 +3158,6 @@ fn scrubbed_cli_command(cli: &Path, manifest_base_url: &str) -> Command {
         "BAML_SYSROOT",
         "CARGO_TARGET_DIR",
         "BAML_HOME",
-        // Strip Cargo-injected dynamic loader paths so rustup's `rust-lld`
-        // must work the same as when invoked directly by end users.
         "DYLD_FALLBACK_LIBRARY_PATH",
         "DYLD_LIBRARY_PATH",
     ] {
@@ -3294,8 +3223,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
     )
     .expect("write main.baml");
 
-    // 1. First run: `baml build --target wasm32-unknown-unknown -o raw_out/app.wasm`
-    //    downloads `lib/wasm32-unknown-unknown/` once and emits ONLY the `.wasm` file.
     let raw_out_dir = project.join("raw_out");
     let raw_wasm = raw_out_dir.join("app.wasm");
     let run1 = scrubbed_cli_command(&fake_cli, &server.uri())
@@ -3322,7 +3249,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
         b"\0asm",
         "raw output must be a valid WebAssembly binary"
     );
-    // Verify NO extra files (.mjs, .d.mts, worker.mjs, etc.) were emitted beside raw.wasm.
     let emitted_names: Vec<String> = std::fs::read_dir(&raw_out_dir)
         .expect("read raw_out")
         .filter_map(Result::ok)
@@ -3348,7 +3274,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
         "1st run must download wasm32 archive exactly once"
     );
 
-    // Verify Node compiles raw.wasm as a valid WebAssembly.Module.
     let node_check = Command::new("node")
         .args([
             "-e",
@@ -3367,8 +3292,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
         "RAW_WASM_VALID"
     );
 
-    // 2. Second run (`baml build --wasm` and `baml build --recipe cloudflare-workers`):
-    //    cache hit -> 0 additional archive downloads!
     let wasm_bundle = project.join("bundle/app");
     let run2 = scrubbed_cli_command(&fake_cli, &server.uri())
         .args(["build", "--wasm", "-o", wasm_bundle.to_str().unwrap()])
@@ -3410,9 +3333,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
         "cached wasm32 libs must not re-download on subsequent builds"
     );
 
-    // Execute the built `--wasm` CLI in Node and verify output.
-    // Also verify plain builds without `reflect.Package.compile` do NOT emit a
-    // `.compiler.wasm` sidecar (filtered out cleanly by reachability & linker).
     assert!(
         !project.join("bundle/app.compiler.wasm").exists(),
         "plain Wasm bundle must not emit `.compiler.wasm` when `reflect.Package.compile` is unused"
@@ -3429,10 +3349,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
     );
     assert_eq!(String::from_utf8_lossy(&exec_out.stdout).trim(), "lazy:Ada");
 
-    // 2b. If `baml_wasm_compiler.wasm` was bundled in the release archive, verify
-    //     that a `reflect.Package.compile` project works end-to-end through the
-    //     same lazily downloaded toolchain with ZERO dev overrides or env vars:
-    //     both `baml run --recipe node-wasm` and `baml build --wasm` -> `node`.
     if wasm_lib_dir.join("baml_wasm_compiler.wasm").is_file() {
         let reflect_project = work.path().join("reflect_pkg");
         std::fs::create_dir_all(reflect_project.join("baml_src")).expect("mkdir reflect baml_src");
@@ -3524,8 +3440,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
         );
     }
 
-    // 3. Negative cases: bad SHA-256, 404, and truncated archive fail cleanly
-    //    and leave NO half-extracted `lib/wasm32-unknown-unknown/` behind.
     let truncated = &archive_bytes[..archive_bytes.len().min(64)];
     let truncated_sha = sha256_hex(truncated);
     for (case_name, status_code, body, manifest_sha) in [
@@ -3582,9 +3496,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
     }
 }
 
-/// End-to-end verification of `baml test --recipe node-wasm`,
-/// `baml test --recipe cloudflare-workers`, `baml build --recipe node-wasm`,
-/// `baml run --recipe node-wasm`, and removal of `baml test --wasm`.
 #[test]
 fn test_recipe_node_wasm_and_cloudflare_workers_e2e() {
     if !wasm_e2e_ready() {
@@ -3624,7 +3535,6 @@ test "reads host filesystem" {{
     )
     .expect("write main.baml");
 
-    // 1. `baml test --wasm` is removed and rejected with usage exit code 2.
     let removed = baml_cli_cmd()
         .args(["test", "--wasm"])
         .current_dir(&project)
@@ -3638,8 +3548,6 @@ test "reads host filesystem" {{
         String::from_utf8_lossy(&removed.stderr)
     );
 
-    // 2. `baml test --recipe node-wasm` runs inside Node+Wasm where both
-    //    pure/env AND `baml.fs.read` tests pass.
     let test_node = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
         .args(["test", "--recipe", "node-wasm"])
@@ -3653,8 +3561,6 @@ test "reads host filesystem" {{
         String::from_utf8_lossy(&test_node.stderr)
     );
 
-    // 3. `baml test --recipe cloudflare-workers` passes pure/env tests inside the
-    //    strict Workers isolate...
     let test_cf_ok = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
         .args([
@@ -3674,8 +3580,6 @@ test "reads host filesystem" {{
         String::from_utf8_lossy(&test_cf_ok.stderr)
     );
 
-    // 4. ...and FAILS the filesystem test inside the Cloudflare Workers isolate
-    //    because `baml.fs` is unavailable there!
     let test_cf_fs = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
         .args([
@@ -3727,7 +3631,6 @@ test "reads host filesystem" {{
         "expected diagnostic identifying filesystem unavailability in report:\nreport: {report}\nstderr: {test_cf_fs_stderr}"
     );
 
-    // 5. `baml run --recipe node-wasm` and `baml build --recipe node-wasm` work end-to-end.
     let run_node = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
         .args([
@@ -3861,8 +3764,6 @@ impl impls::root::Namespace for Package {
     )
     .expect("write lib.rs");
 
-    // 1. `baml test --recipe node-wasm` compiles the Rust crate for wasm32-unknown-unknown,
-    //    links it with the BAML object + wasm runtime, and executes the tests in Node.
     let test_node = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
         .args(["test", "--recipe", "node-wasm"])
@@ -3876,8 +3777,6 @@ impl impls::root::Namespace for Package {
         String::from_utf8_lossy(&test_node.stderr)
     );
 
-    // 2. `baml test --recipe cloudflare-workers` runs the same Rust-backed BAML
-    //    tests inside the strict Workers V8 isolate.
     let test_cf = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
         .args(["test", "--recipe", "cloudflare-workers"])
@@ -3891,7 +3790,6 @@ impl impls::root::Namespace for Package {
         String::from_utf8_lossy(&test_cf.stderr)
     );
 
-    // 3. `baml build --wasm` emits `.wasm` + `.mjs` + `.d.mts` and runs cleanly in Node.
     let out_base = tmp.path().join("rust_wasm_out");
     let build_wasm = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
@@ -3929,7 +3827,6 @@ impl impls::root::Namespace for Package {
         "Grace:42!!|base,t-0,t-1"
     );
 
-    // 4. `baml build --target wasm32-unknown-unknown` emits only the raw `.wasm` binary.
     let raw_dir = tmp.path().join("raw_wasm_out");
     std::fs::create_dir_all(&raw_dir).expect("create raw_wasm_out");
     let raw_wasm = raw_dir.join("module.wasm");

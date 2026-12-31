@@ -75,10 +75,7 @@ pub enum TypeDesc<Head> {
     Unknown,
     Never,
     Type,
-    /// The type argument in this slot of whatever the template is
-    /// instantiated for.
     TypeArgRef(u32),
-    /// `(base as interface<args, assoc>).member`, not yet resolved.
     AssociatedTypeProjection {
         base: ImageTypeId,
         interface: Head,
@@ -88,7 +85,6 @@ pub enum TypeDesc<Head> {
     },
 }
 
-/// A parameter of a [`TypeDesc::Function`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub struct FunctionParamDesc {
     pub name: Option<String>,
@@ -97,8 +93,6 @@ pub struct FunctionParamDesc {
 }
 
 impl<Head> TypeDesc<Head> {
-    /// The same type with the declaration it names, if it names one,
-    /// renamed by `rename`, which may have no name for it.
     pub fn try_map_head<Renamed, E>(
         self,
         rename: impl FnOnce(Head) -> Result<Renamed, E>,

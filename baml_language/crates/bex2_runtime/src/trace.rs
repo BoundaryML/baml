@@ -29,13 +29,11 @@ use crate::{
 
 static NEXT_SPAN_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Opaque payload backing `trace.SpanId`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct NoopSpanId {
     id: u64,
 }
 
-/// Owned metadata entry value stored inside detached `NoopOptions`.
 #[derive(Debug, Clone)]
 enum MetaVal {
     String(String),
@@ -45,7 +43,6 @@ enum MetaVal {
     Null,
 }
 
-/// Detached tracing options payload backing `trace.Options`.
 #[derive(Debug, Clone, Default)]
 struct NoopOptions {
     /// Variant index into `trace.Mode` (`Hidden=0`, `Timing=1`, `Span=2`).
@@ -107,14 +104,12 @@ fn merge_metadata_arg(w: &mut OSWorker, dst: &mut Vec<(String, MetaVal)>, map_va
     w.pop_roots_to(mark);
 }
 
-/// Payload backing `trace.ReservedSpan`.
 #[derive(Debug, Clone)]
 struct NoopReservedSpan {
     id: u64,
     options: NoopOptions,
 }
 
-/// Payload backing `trace.Span`.
 #[derive(Debug)]
 struct NoopSpan {
     closed: AtomicBool,
@@ -287,11 +282,6 @@ fn alloc_settings_val(w: &mut OSWorker, opts: &NoopOptions) -> Value {
     settings_val
 }
 
-// ============================================================================
-// `trace.Options` methods (5)
-// ============================================================================
-
-/// `trace.Options._context(self, metadata, distinct_id) -> Options throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_7_Options_9__ucontext")]
 pub unsafe extern "C" fn trace_options_context(
     worker: *mut OSWorker,
@@ -314,7 +304,6 @@ pub unsafe extern "C" fn trace_options_context(
     unsafe { write_out(out, val) };
 }
 
-/// `trace.Options.mode(self, mode: Mode?) -> Options throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_7_Options_4_mode")]
 pub unsafe extern "C" fn trace_options_mode(
     worker: *mut OSWorker,
@@ -330,7 +319,6 @@ pub unsafe extern "C" fn trace_options_mode(
     unsafe { write_out(out, val) };
 }
 
-/// `trace.Options._span(self, inputs: bool?, output: bool?, error: bool?) -> Options throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_7_Options_6__uspan")]
 pub unsafe extern "C" fn trace_options_span(
     worker: *mut OSWorker,
@@ -341,7 +329,7 @@ pub unsafe extern "C" fn trace_options_span(
     let mut opts = read_rust_payload::<NoopOptions>(unsafe { arg_at(argv, 0) })
         .cloned()
         .unwrap_or_default();
-    opts.mode = Some(2); // Mode.Span
+    opts.mode = Some(2);
     opts.inputs = unsafe { arg_at(argv, 1) }.as_boolean();
     opts.output = unsafe { arg_at(argv, 2) }.as_boolean();
     opts.error = unsafe { arg_at(argv, 3) }.as_boolean();
@@ -349,7 +337,6 @@ pub unsafe extern "C" fn trace_options_span(
     unsafe { write_out(out, val) };
 }
 
-/// `trace.Options.inspect(self) -> Settings throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_7_Options_7_inspect")]
 pub unsafe extern "C" fn trace_options_inspect(
     worker: *mut OSWorker,
@@ -364,7 +351,6 @@ pub unsafe extern "C" fn trace_options_inspect(
     unsafe { write_out(out, val) };
 }
 
-/// `trace.Options.reserve(self) -> ReservedSpan throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_7_Options_7_reserve")]
 pub unsafe extern "C" fn trace_options_reserve(
     worker: *mut OSWorker,
@@ -375,17 +361,12 @@ pub unsafe extern "C" fn trace_options_reserve(
     let mut opts = read_rust_payload::<NoopOptions>(unsafe { arg_at(argv, 0) })
         .cloned()
         .unwrap_or_default();
-    opts.mode = Some(2); // Mode.Span
+    opts.mode = Some(2);
     let id = NEXT_SPAN_ID.fetch_add(1, Ordering::Relaxed);
     let val = alloc_trace_rust_instance(w, "ReservedSpan", NoopReservedSpan { id, options: opts });
     unsafe { write_out(out, val) };
 }
 
-// ============================================================================
-// `trace.ReservedSpan` methods (2)
-// ============================================================================
-
-/// `trace.ReservedSpan.id(self) -> SpanId throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_12_ReservedSpan_2_id")]
 pub unsafe extern "C" fn trace_reserved_span_id(
     worker: *mut OSWorker,
@@ -399,7 +380,6 @@ pub unsafe extern "C" fn trace_reserved_span_id(
     unsafe { write_out(out, val) };
 }
 
-/// `trace.ReservedSpan.inspect(self) -> Settings throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_12_ReservedSpan_7_inspect")]
 pub unsafe extern "C" fn trace_reserved_span_inspect(
     worker: *mut OSWorker,
@@ -414,11 +394,6 @@ pub unsafe extern "C" fn trace_reserved_span_inspect(
     unsafe { write_out(out, val) };
 }
 
-// ============================================================================
-// `trace` free functions (8)
-// ============================================================================
-
-/// `trace._options(mode: Mode?) -> Options throws never`
 #[unsafe(export_name = "__baml_rust_F_5_trace_0_9__uoptions")]
 pub unsafe extern "C" fn trace_options(worker: *mut OSWorker, argv: *const Value, out: *mut Value) {
     let w = unsafe { &mut *worker };
@@ -430,12 +405,11 @@ pub unsafe extern "C" fn trace_options(worker: *mut OSWorker, argv: *const Value
     unsafe { write_out(out, val) };
 }
 
-/// `trace._span(inputs: bool?, output: bool?, error: bool?) -> Options throws never`
 #[unsafe(export_name = "__baml_rust_F_5_trace_0_6__uspan")]
 pub unsafe extern "C" fn trace_span(worker: *mut OSWorker, argv: *const Value, out: *mut Value) {
     let w = unsafe { &mut *worker };
     let opts = NoopOptions {
-        mode: Some(2), // Mode.Span
+        mode: Some(2),
         inputs: unsafe { arg_at(argv, 0) }.as_boolean(),
         output: unsafe { arg_at(argv, 1) }.as_boolean(),
         error: unsafe { arg_at(argv, 2) }.as_boolean(),
@@ -445,7 +419,6 @@ pub unsafe extern "C" fn trace_span(worker: *mut OSWorker, argv: *const Value, o
     unsafe { write_out(out, val) };
 }
 
-/// `trace.current_span_id() -> SpanId? throws never`
 #[unsafe(export_name = "__baml_rust_F_5_trace_0_17_current_uspan_uid")]
 pub unsafe extern "C" fn trace_current_span_id(
     _worker: *mut OSWorker,
@@ -455,7 +428,6 @@ pub unsafe extern "C" fn trace_current_span_id(
     unsafe { write_out(out, Value::NULL) };
 }
 
-/// `trace._context(metadata, distinct_id) -> Options throws never`
 #[unsafe(export_name = "__baml_rust_F_5_trace_0_9__ucontext")]
 pub unsafe extern "C" fn trace_context(worker: *mut OSWorker, argv: *const Value, out: *mut Value) {
     let w = unsafe { &mut *worker };
@@ -472,7 +444,6 @@ pub unsafe extern "C" fn trace_context(worker: *mut OSWorker, argv: *const Value
     unsafe { write_out(out, val) };
 }
 
-/// `trace.current_context() -> Context throws never`
 #[unsafe(export_name = "__baml_rust_F_5_trace_0_16_current_ucontext")]
 pub unsafe extern "C" fn trace_current_context(
     worker: *mut OSWorker,
@@ -495,7 +466,6 @@ pub unsafe extern "C" fn trace_current_context(
     unsafe { write_out(out, ctx_val) };
 }
 
-/// `trace._start_span(target, inputs, parent, metadata, distinct_id) -> Span throws SpanError`
 #[unsafe(export_name = "__baml_rust_F_5_trace_0_13__ustart_uspan")]
 pub unsafe extern "C" fn trace_start_span(
     worker: *mut OSWorker,
@@ -513,7 +483,6 @@ pub unsafe extern "C" fn trace_start_span(
     unsafe { write_out(out, val) };
 }
 
-/// `trace._passthrough() -> Options | ReservedSpan throws never`
 #[unsafe(export_name = "__baml_rust_F_5_trace_0_13__upassthrough")]
 pub unsafe extern "C" fn trace_passthrough(
     worker: *mut OSWorker,
@@ -525,7 +494,6 @@ pub unsafe extern "C" fn trace_passthrough(
     unsafe { write_out(out, val) };
 }
 
-/// `trace._create_span(target, inputs, config) -> Span throws SpanError`
 #[unsafe(export_name = "__baml_rust_F_5_trace_0_14__ucreate_uspan")]
 pub unsafe extern "C" fn trace_create_span(
     worker: *mut OSWorker,
@@ -543,11 +511,6 @@ pub unsafe extern "C" fn trace_create_span(
     unsafe { write_out(out, val) };
 }
 
-// ============================================================================
-// `trace.Span` methods (7)
-// ============================================================================
-
-/// `trace.Span.id(self) -> SpanId? throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_4_Span_2_id")]
 pub unsafe extern "C" fn trace_span_id(
     _worker: *mut OSWorker,
@@ -557,7 +520,6 @@ pub unsafe extern "C" fn trace_span_id(
     unsafe { write_out(out, Value::NULL) };
 }
 
-/// `trace.Span.is_closed(self) -> bool throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_4_Span_10_is_uclosed")]
 pub unsafe extern "C" fn trace_span_is_closed(
     _worker: *mut OSWorker,
@@ -575,7 +537,6 @@ fn close_span_arg(argv: *const Value) {
     }
 }
 
-/// `trace.Span.finish<T>(self, value: T) -> void throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_4_Span_6_finish")]
 pub unsafe extern "C" fn trace_span_finish(
     _worker: *mut OSWorker,
@@ -586,7 +547,6 @@ pub unsafe extern "C" fn trace_span_finish(
     unsafe { write_out(out, Value::NULL) };
 }
 
-/// `trace.Span.fail<E>(self, error: E) -> void throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_4_Span_4_fail")]
 pub unsafe extern "C" fn trace_span_fail(
     _worker: *mut OSWorker,
@@ -597,7 +557,6 @@ pub unsafe extern "C" fn trace_span_fail(
     unsafe { write_out(out, Value::NULL) };
 }
 
-/// `trace.Span.fail_with_context<E>(self, error: E, context: baml.errors.Context) -> void throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_4_Span_19_fail_uwith_ucontext")]
 pub unsafe extern "C" fn trace_span_fail_with_context(
     _worker: *mut OSWorker,
@@ -608,7 +567,6 @@ pub unsafe extern "C" fn trace_span_fail_with_context(
     unsafe { write_out(out, Value::NULL) };
 }
 
-/// `trace.Span.close(self) -> void throws never`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_4_Span_5_close")]
 pub unsafe extern "C" fn trace_span_close(
     _worker: *mut OSWorker,
@@ -619,7 +577,6 @@ pub unsafe extern "C" fn trace_span_close(
     unsafe { write_out(out, Value::NULL) };
 }
 
-/// `trace.Span._activate(self) -> void throws SpanError`
 #[unsafe(export_name = "__baml_rust_M_5_trace_0_4_Span_10__uactivate")]
 pub unsafe extern "C" fn trace_span_activate(
     _worker: *mut OSWorker,
@@ -628,11 +585,6 @@ pub unsafe extern "C" fn trace_span_activate(
 ) {
     unsafe { write_out(out, Value::NULL) };
 }
-
-// ============================================================================
-// `ai.internal` wire credential sanitization (2) — matches `btel_settings::network`
-// with `Scrub::Log` (zero extra deps, 100% wasm32-compatible).
-// ============================================================================
 
 const REDACTED: &str = "REDACTED";
 
@@ -804,8 +756,6 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Percent-decodes a URL query parameter name (`%XX` and `+` → space) for
-/// credential classification without altering the original parameter spelling.
 fn percent_decode_query_name(name: &str) -> std::borrow::Cow<'_, str> {
     let bytes = name.as_bytes();
     if !bytes.contains(&b'%') && !bytes.contains(&b'+') {
@@ -919,7 +869,6 @@ fn sanitize_text_at(text: &str, depth: usize) -> String {
     out
 }
 
-/// `ai.internal._sanitize_text(text: string) -> string throws never`
 #[unsafe(export_name = "__baml_rust_F_2_ai_1_8_internal_16__usanitize_utext")]
 pub unsafe extern "C" fn ai_internal_sanitize_text(
     worker: *mut OSWorker,
@@ -941,7 +890,6 @@ pub unsafe extern "C" fn ai_internal_sanitize_text(
     unsafe { write_out(out, val) };
 }
 
-/// `ai.internal._sanitize_request_header(name: string, value: string) -> string throws never`
 #[unsafe(export_name = "__baml_rust_F_2_ai_1_8_internal_27__usanitize_urequest_uheader")]
 pub unsafe extern "C" fn ai_internal_sanitize_request_header(
     worker: *mut OSWorker,

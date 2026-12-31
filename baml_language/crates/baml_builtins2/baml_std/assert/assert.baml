@@ -1,5 +1,3 @@
-// Hard assertions — throw and stop execution on failure.
-
 /// Asserts that `condition` is `true`. Panics with a failure message if not.
 ///
 /// # Panics

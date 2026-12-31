@@ -33,35 +33,23 @@ pub struct DiscoveredRoot {
     pub files: Vec<PathBuf>,
 }
 
-/// Something about a project's files that has to change, or looks like a
-/// mistake. `baml check` refuses to run or warns; the editor shows it and serves
-/// what it can.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LayoutProblem {
-    /// The manifest to show it on. `None` if the problem is about another
-    /// file, or one that doesn't exist.
     pub manifest: Option<PathBuf>,
     pub message: String,
-    /// Whether `baml check` only warns about it.
     pub is_warning: bool,
 }
 
-/// What a folder leads to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Discovery {
-    /// In path order.
     pub roots: Vec<DiscoveredRoot>,
     pub problems: Vec<LayoutProblem>,
-    /// The folders of dependencies that can't be used. Something appearing
-    /// there can change that.
     pub missing: BTreeSet<PathBuf>,
 }
 
-/// A discovered root with its file contents read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedRoot {
     pub spec: RootSpec,
-    /// On-disk text of every file that was read.
     pub files: Vec<(PathBuf, String)>,
     /// Files deliberately not read because an editor buffer was open for
     /// them when the job started: the buffer is authoritative and disk is
@@ -71,17 +59,12 @@ pub struct LoadedRoot {
     pub unread: Vec<PathBuf>,
 }
 
-/// The host's filesystem, called only from executor jobs.
 pub trait ProjectFs: Send + Sync {
     fn read_to_string(&self, path: &Path) -> std::io::Result<String>;
 
-    /// Everything relevant to `folder`; see [`discover`].
     fn discover_roots(&self, folder: &Path) -> Discovery;
 }
 
-/// The `Workspace` root spec for a package that declares no name, such as one
-/// with only a `baml_src/`, or one minted for a document that lies outside
-/// every package.
 pub fn workspace_root_spec(path: PathBuf) -> RootSpec {
     RootSpec {
         path,
@@ -103,7 +86,6 @@ pub fn workspace_root_spec(path: PathBuf) -> RootSpec {
 pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
     let here = workspace::locate(files, folder);
     let mut packages = Packages::for_editor(files);
-    // Where this can't look matters only in a workspace, whose loader says so.
     let below = packages.project_files_below(folder).files;
     let folders_with = |name: &'static str| {
         below
@@ -125,14 +107,11 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
         });
     };
 
-    // A workspace inside another one is a problem of the outer one, which
-    // reports it.
     let tops: BTreeSet<PathBuf> = here
         .workspace
         .into_iter()
         .chain(folders_with(BAML_WORKSPACE_TOML))
         .collect();
-    // The packages whose problems are those of their workspace.
     let mut members: HashSet<PathBuf> = HashSet::new();
     for top in &tops {
         if top.ancestors().skip(1).any(|above| tops.contains(above)) {
@@ -146,13 +125,10 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
             add(problem, true);
         }
         members.extend(loaded.members);
-        // One that is a link is served from where it is.
         for package in workspace::package_folders(files, top) {
             packages.load(&files.real_path(&package).unwrap_or(package));
         }
     }
-    // Without a `baml.toml` a `baml_src/` makes a package by itself, but not
-    // inside another one.
     let without_manifest = below
         .iter()
         .flat_map(|path| path.ancestors().skip(1))
@@ -208,8 +184,6 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
     }
 }
 
-/// A filesystem-less host: reads fail with `Unsupported` and discovery finds
-/// nothing. Documents are still served from their editor buffers.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoFs;
 
@@ -229,7 +203,6 @@ impl ProjectFs for NoFs {
     }
 }
 
-/// The real filesystem, for native hosts.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NativeFs;
 
@@ -243,9 +216,6 @@ impl ProjectFs for NativeFs {
     }
 }
 
-/// Read a discovered root's files, skipping documents that are open (their
-/// buffers are authoritative). Unreadable files are dropped with a warning:
-/// a file the server cannot read is not part of the project.
 fn load_root(fs: &dyn ProjectFs, root: DiscoveredRoot, open: &HashSet<PathBuf>) -> LoadedRoot {
     let mut files = Vec::with_capacity(root.files.len());
     let mut unread = Vec::new();
@@ -354,8 +324,6 @@ mod tests {
             }
         }
 
-        /// The packages `folder` leads to, as `path: files`, and the messages
-        /// of the problems.
         fn discover(&self, folder: &str) -> (Vec<String>, Vec<String>) {
             let Discovery {
                 roots, problems, ..
@@ -394,14 +362,10 @@ mod tests {
             ("baml.toml", &named("p")),
             ("baml_src/a.baml", ""),
             ("baml_src/nested/b.baml", ""),
-            // A file outside the source folder is not one of the package's.
             ("stray.baml", ""),
-            // Neither is one of a package inside it.
             ("baml_src/inner/baml.toml", &named("inner")),
             ("baml_src/inner/baml_src/c.baml", ""),
-            // A folder with only a `baml_src/` is none of its own in here.
             ("tools/baml_src/d.baml", ""),
-            // Skipped folders are never scanned.
             ("node_modules/pkg/baml.toml", &named("pkg")),
             ("node_modules/old/baml_src/e.baml", ""),
         ]);
@@ -471,8 +435,6 @@ mod tests {
         );
     }
 
-    /// `baml check` refuses these projects. The editor shows why and serves
-    /// what it can.
     #[test]
     fn mistakes_are_reported_and_everything_readable_is_served() {
         let tree = Tree::new(&[

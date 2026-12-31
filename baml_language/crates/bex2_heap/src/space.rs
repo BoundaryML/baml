@@ -2,7 +2,6 @@
 
 use std::sync::OnceLock;
 
-/// Returns the host OS virtual memory page size in bytes (cached once).
 #[inline]
 pub fn os_page_size() -> usize {
     static PAGE_SIZE: OnceLock<usize> = OnceLock::new();

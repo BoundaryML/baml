@@ -48,7 +48,6 @@
       <item>implement</item>
     </list>
 
-    <!-- Control-flow keywords (lexer keyword tokens). -->
     <list name="controlflow">
       <item>if</item>
       <item>else</item>
@@ -78,7 +77,6 @@
       <item>with</item>
     </list>
 
-    <!-- Builtin primitive types (BUILTIN_TYPES in src/baml.ts). -->
     <list name="types">
       <item>int</item>
       <item>float</item>
@@ -102,8 +100,6 @@
       <item>null</item>
     </list>
 
-    <!-- Reserved root namespaces and special value roots: `root` / `baml`
-         (BUILTIN_NAMESPACES), `env` (environment access), `self`. -->
     <list name="builtins">
       <item>env</item>
       <item>self</item>
@@ -115,17 +111,13 @@
       <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
         <DetectSpaces/>
 
-        <!-- Comments: `//` to end of line, `/* ... */` (non-nesting). -->
         <Detect2Chars attribute="Comment" context="CommentLine" char="/" char1="/"/>
         <Detect2Chars attribute="Comment" context="CommentBlock" char="/" char1="*" beginRegion="Comment"/>
 
-        <!-- Attributes: `@name`, dotted paths allowed (`@sap.stream.Done`). -->
         <RegExpr attribute="Attribute" context="#stay" String="@[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*"/>
 
-        <!-- Environment variable access: `env.OPENAI_API_KEY`. -->
         <RegExpr attribute="Environment" context="#stay" String="\benv\.[A-Za-z_$][A-Za-z0-9_-]*"/>
 
-        <!-- Declarations whose name is worth colouring. -->
         <WordDetect attribute="Keyword" context="TypeDeclName" String="class"/>
         <WordDetect attribute="Keyword" context="TypeDeclName" String="enum"/>
         <WordDetect attribute="Keyword" context="TypeDeclName" String="interface"/>
@@ -138,17 +130,12 @@
         <keyword attribute="Constant" context="#stay" String="constants"/>
         <keyword attribute="Builtin" context="#stay" String="builtins"/>
 
-        <!-- Byte string: `b"..."`. The prefix is only special when adjacent
-             to the quote (`b "..."` is an identifier plus a string). -->
         <RegExpr attribute="Byte String" context="ByteString" String="\bb&quot;"/>
 
-        <!-- Raw string: `r"..."`. Same adjacency rule as byte strings. -->
         <RegExpr attribute="Raw String" context="RawQuotedString" String="\br&quot;"/>
 
-        <!-- Backtick string: `...`, ``...``, ... - any run of backticks. -->
         <RegExpr attribute="Backtick String" context="BacktickString" String="(`+)"/>
 
-        <!-- Plain double-quoted string. -->
         <DetectChar attribute="String" context="StringDQ" char="&quot;"/>
 
         <!-- Identifiers (lexer Word: hyphens are continuation chars, so
@@ -170,18 +157,14 @@
         <DetectChar attribute="Normal Text" context="#stay" char="{" beginRegion="Brace"/>
         <DetectChar attribute="Normal Text" context="#stay" char="}" endRegion="Brace"/>
 
-        <!-- Symbolic operators (|, ?, ->, =>, comparisons, arithmetic,
-             bitwise, assignment compounds all decompose into these). -->
         <AnyChar attribute="Operator" context="#stay" String="+-*/%=!&amp;|^~&lt;&gt;?"/>
       </context>
 
-      <!-- One-shot: the identifier after class/enum/interface. -->
       <context name="TypeDeclName" attribute="Normal Text" lineEndContext="#pop" fallthroughContext="#pop">
         <DetectSpaces/>
         <RegExpr attribute="Type Name" context="#pop" String="\$?[A-Za-z_][A-Za-z0-9_-]*"/>
       </context>
 
-      <!-- One-shot: the identifier after `function`. -->
       <context name="FunctionDeclName" attribute="Normal Text" lineEndContext="#pop" fallthroughContext="#pop">
         <DetectSpaces/>
         <RegExpr attribute="Function" context="#pop" String="\$?[A-Za-z_][A-Za-z0-9_-]*"/>
@@ -203,7 +186,6 @@
         <DetectChar attribute="String" context="#pop" char="&quot;"/>
       </context>
 
-      <!-- Escapes shared by `"..."` and backtick strings. -->
       <context name="StringEscapes" attribute="String" lineEndContext="#stay">
         <RegExpr attribute="Escape" context="#stay" String="\\[ntr0bf&quot;\\'/`$]"/>
         <RegExpr attribute="Escape" context="#stay" String="\\x[0-7][0-9A-Fa-f]"/>
@@ -228,17 +210,12 @@
         <DetectChar attribute="Raw String" context="#pop" char="&quot;"/>
       </context>
 
-      <!-- Backtick string body. Same escapes as `"..."`; `${ ... }`
-           interpolations re-enter expression highlighting. Closes
-           on the same backtick run that opened it, not a longer one. -->
       <context name="BacktickString" attribute="Backtick String" lineEndContext="#stay" dynamic="true">
         <IncludeRules context="StringEscapes"/>
         <Detect2Chars attribute="Template" context="BacktickInterp" char="$" char1="{"/>
         <RegExpr attribute="Backtick String" context="#pop" String="%1(?!`)" dynamic="true"/>
       </context>
 
-      <!-- `${ ... }` inside a backtick string: normal expression rules, with
-           brace nesting so inner blocks do not close the interpolation. -->
       <context name="BacktickInterp" attribute="Normal Text" lineEndContext="#stay">
         <DetectChar attribute="Template" context="#pop" char="}"/>
         <DetectChar attribute="Normal Text" context="BacktickInterp" char="{"/>

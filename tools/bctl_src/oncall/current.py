@@ -1,4 +1,3 @@
-"""Find the current release on-call assignee in the local schedule."""
 
 from datetime import date, datetime
 from pathlib import Path
@@ -8,7 +7,6 @@ from .parser import parse
 
 
 def current_oncall(today: date | None = None) -> list[str]:
-    """Return the release assignee, using today's Pacific date by default."""
     schedule_path = Path(__file__).parent / "data" / "schedule.oncall"
     schedule = parse(schedule_path.read_text())
     if today is None:

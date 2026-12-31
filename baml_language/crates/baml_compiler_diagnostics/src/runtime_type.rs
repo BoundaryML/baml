@@ -9,7 +9,6 @@ use std::fmt;
 
 use crate::{Diagnostic, DiagnosticId};
 
-/// The kind of repeated runtime-type member reported by E0012.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DuplicateMemberKind {
     Field,
@@ -25,12 +24,10 @@ impl fmt::Display for DuplicateMemberKind {
     }
 }
 
-/// Check a runtime-supplied name with the compiler lexer's identifier rules.
 pub fn is_baml_identifier(value: &str) -> bool {
     baml_syntax::lexer::is_identifier(value)
 }
 
-/// E0001 — the compiler's type-mismatch headline.
 pub fn mismatched_types() -> Diagnostic {
     Diagnostic::error(DiagnosticId::TypeMismatch, "mismatched types")
 }
@@ -86,7 +83,6 @@ pub fn scoped_type_escapes_block(name: &str) -> Diagnostic {
     )
 }
 
-/// E0001 — sealed reflection-kind values come only from an existing `type`.
 pub fn cannot_construct_reflection_kind(class_name: &str) -> Diagnostic {
     Diagnostic::error(
         DiagnosticId::TypeMismatch,
@@ -119,7 +115,6 @@ pub fn cannot_construct_builtin_companion(
     )
 }
 
-/// E0158 — the mounted callable has no location-free bytecode link contract.
 pub fn mounted_package_call_unsupported(path: &str) -> Diagnostic {
     Diagnostic::error(
         DiagnosticId::MountedPackageCallUnsupported,
@@ -129,7 +124,6 @@ pub fn mounted_package_call_unsupported(path: &str) -> Diagnostic {
     )
 }
 
-/// E0012 — a runtime type contains the same member more than once.
 pub fn duplicate_member(kind: DuplicateMemberKind, container: &str, member: &str) -> Diagnostic {
     Diagnostic::error(
         DiagnosticId::DuplicateField,

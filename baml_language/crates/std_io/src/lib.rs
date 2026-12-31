@@ -1,5 +1,3 @@
-//! Native BEP-092 implementation for `baml.io`.
-
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
 // Links the definitions of the `baml_native_rt_*` hooks into the test binary.
@@ -60,7 +58,6 @@ fn decode_line(mut line: Vec<u8>) -> Result<String, String> {
     })
 }
 
-/// Standard I/O on the operating system.
 #[cfg(not(target_family = "wasm"))]
 mod os {
     use std::{

@@ -1,5 +1,3 @@
-// Minimal WebSocket client surface for realtime providers.
-
 /// A WebSocket connection.
 rust "std_ws" class WebSocket {
     /// Send one frame: a `string` becomes a text frame, a `uint8array` a

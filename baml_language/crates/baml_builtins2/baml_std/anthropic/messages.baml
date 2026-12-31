@@ -1,9 +1,3 @@
-// The Anthropic Messages client. Construction is pure: credentials and base
-// URLs resolve from the environment at request time, never in `new()`.
-//
-// The wire model (typed request / response / SSE-event classes) lives in
-// `internal/messages.baml`; this file is the user-facing option surface.
-
 /// Extended-thinking configuration (`thinking` on the Messages request).
 ///
 /// `budget_tokens` must be smaller than the request's `max_tokens`, and
@@ -102,8 +96,6 @@ class Client {
     // to connect. Browser/Wasm does not enforce the transport limits.
     timeout: baml.time.Duration | ai.LlmTimeoutOptions | null,
 
-    // First-class typed parameters. Each is lowered into the typed request
-    // ONLY when non-null, so an unset option never reaches the wire.
     max_tokens: int,
     temperature: float?,
     top_p: float?,

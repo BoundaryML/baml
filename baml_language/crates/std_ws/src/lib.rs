@@ -115,13 +115,11 @@ pub(crate) fn validate_ws_url(url: &str) -> Result<Url, String> {
 /// frames. A longer one ends the connection with an `Io` error.
 pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Close codes an endpoint may send (RFC 6455 §7.4).
 pub(crate) fn sendable_close_code(code: i64) -> Option<u16> {
     let code = u16::try_from(code).ok()?;
     matches!(code, 1000..=1003 | 1007..=1013 | 3000..=4999).then_some(code)
 }
 
-/// Validates `close` arguments (RFC 6455 §7.4 & §5.5).
 pub(crate) fn check_close_args(code: i64, reason: &str) -> Result<u16, String> {
     let Some(close_code) = sendable_close_code(code) else {
         return Err(format!("{code} is not a valid WebSocket close code"));

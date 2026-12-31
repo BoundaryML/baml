@@ -107,10 +107,6 @@ class GenericClient {
         if let explicit: string = ai.wire.resolve_credential(self.base_url, null) {
             return explicit;
         }
-        // A `base_url = env.NAME` whose variable is not set must not degrade
-        // into a mystery request, so it raises the same error a plainly-unset
-        // base_url does — plus the names it consulted, so the ref's own
-        // variable is reported.
         throw root.internal._reject(
             "openai-generic",
             `openai.GenericClient requires base_url (a literal or env.NAME naming a set variable): the endpoint of the OpenAI-compatible server, e.g. "http://localhost:8000/v1". Checked: ${ai.wire.credential_sources(self.base_url, null)}`,

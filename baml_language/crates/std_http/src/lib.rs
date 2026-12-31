@@ -49,23 +49,18 @@ pub(crate) use native::LiveBody;
 
 /// Errors and limits of requests.
 pub(crate) mod messages {
-    /// Reading a response body a second time.
     pub(crate) const BODY_CONSUMED: &str = "Response body has already been consumed";
 
-    /// How much of a non-2xx body `send_sse` quotes in its error.
     pub(crate) const SSE_ERROR_BODY_LIMIT: usize = 8 * 1024;
 
-    /// The error `send_sse` raises for a non-2xx response, quoting its body.
     pub(crate) fn sse_status_error(status: i64, body: &str) -> String {
         format!("SSE request failed with status {status}: {body}")
     }
 }
 
-/// Shared WHATWG-compliant incremental Server-Sent Events parser.
 pub(crate) mod sse {
     use std::{fmt::Write as _, sync::Arc};
 
-    /// One parsed Server-Sent Event.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub(crate) struct SseEvent {
         pub(crate) event: String,
@@ -90,9 +85,7 @@ pub(crate) mod sse {
     }
 
     const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
-    /// Maximum retained byte length of a single incomplete or complete SSE line.
     pub(crate) const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
-    /// Maximum accumulated byte size of one pending SSE event before dispatch.
     pub(crate) const MAX_SSE_EVENT_BYTES: usize = 16 * 1024 * 1024;
     /// Maximum cumulative byte size of all dispatched events returned in one batch.
     /// Guards against CWE-400 amplification (e.g. a large sticky `id:` repeated
@@ -113,7 +106,6 @@ pub(crate) mod sse {
     #[derive(Default)]
     pub(crate) struct SseParser {
         buffer: Vec<u8>,
-        /// First byte in `buffer` not yet scanned for a line terminator.
         scan_pos: usize,
         bom_checked: bool,
         event_type: String,
@@ -132,7 +124,6 @@ pub(crate) mod sse {
     }
 
     impl SseParser {
-        /// Releases all buffered bytes, pending event storage, and sticky `id`.
         pub(crate) fn reset(&mut self) {
             *self = Self::default();
         }
@@ -151,8 +142,6 @@ pub(crate) mod sse {
             self.feed_chunk(chunk, false)
         }
 
-        /// Appends `chunk`, optionally marks EOF (flushing any partial final line),
-        /// and parses up to one bounded batch.
         pub(crate) fn feed_chunk(&mut self, chunk: &[u8], eof: bool) -> SseFeedResult {
             self.buffer.extend_from_slice(chunk);
             if eof {
@@ -170,8 +159,6 @@ pub(crate) mod sse {
             }
         }
 
-        /// Resumes parsing buffered bytes into a fresh batch after a previous
-        /// call returned `has_more = true`.
         pub(crate) fn drain_batch(&mut self, eof: bool) -> SseFeedResult {
             self.parse_batch(eof)
         }
@@ -185,14 +172,12 @@ pub(crate) mod sse {
         }
 
         fn parse_batch(&mut self, eof: bool) -> SseFeedResult {
-            // WHATWG HTML §9.2.6: strip one leading UTF-8 BOM (U+FEFF) from the stream.
             if !self.bom_checked {
                 if self.buffer.starts_with(&UTF8_BOM) {
                     self.buffer.drain(..3);
                     self.scan_pos = 0;
                     self.bom_checked = true;
                 } else if !eof && self.buffer.len() < 3 && UTF8_BOM.starts_with(&self.buffer) {
-                    // Could still be a partial BOM across chunk boundary; wait for more bytes.
                     return SseFeedResult::default();
                 } else if eof || !self.buffer.is_empty() {
                     self.bom_checked = true;
@@ -272,7 +257,6 @@ pub(crate) mod sse {
                     has_more: false,
                 };
             }
-            // Hold a trailing `\r` unscanned so the next chunk determines whether `\n` follows.
             self.scan_pos = if self.buffer.last() == Some(&b'\r') {
                 self.buffer.len() - 1
             } else {
@@ -373,7 +357,6 @@ pub(crate) mod sse {
                     value.clone_into(&mut self.event_type);
                 }
                 "data" => {
-                    // Account for the joining `\n` between data lines as well.
                     let added = value.len().saturating_add(usize::from(self.has_data));
                     self.event_bytes = self.event_bytes.saturating_add(added);
                     if self.event_bytes > MAX_SSE_EVENT_BYTES {
@@ -444,7 +427,6 @@ pub(crate) mod sse {
                 return Some((i, 1));
             }
             if b == b'\r' {
-                // Hold a trailing '\r' until the next chunk shows whether "\n" follows.
                 if i + 1 == bytes.len() {
                     return None;
                 }
@@ -455,9 +437,6 @@ pub(crate) mod sse {
         None
     }
 
-    // ── AWS EventStream (`application/vnd.amazon.eventstream`) ───────────────
-
-    /// The MIME type of a binary AWS event stream (Bedrock `ConverseStream`).
     pub(crate) const AWS_EVENTSTREAM_CONTENT_TYPE: &str = "application/vnd.amazon.eventstream";
     const EVENTSTREAM_PRELUDE_LEN: usize = 12;
     const EVENTSTREAM_MESSAGE_CRC_LEN: usize = 4;
@@ -486,7 +465,6 @@ pub(crate) mod sse {
         table
     };
 
-    /// Standard IEEE 802.3 CRC-32 (`0xEDB88320` reflected polynomial).
     pub(crate) fn crc32_ieee(bytes: &[u8]) -> u32 {
         let mut crc = 0xFFFF_FFFFu32;
         for &b in bytes {
@@ -557,7 +535,6 @@ pub(crate) mod sse {
         while pos < headers.len() {
             let name_len = usize::from(headers[pos]);
             pos += 1;
-            // Need `name_len` bytes for the header name plus 1 byte for the value type tag.
             if headers.len() - pos < name_len + 1 {
                 return Err("invalid header name length".to_string());
             }
@@ -628,8 +605,6 @@ pub(crate) mod sse {
         })
     }
 
-    /// Incremental decoder for binary AWS `EventStream` frames
-    /// (`application/vnd.amazon.eventstream`), producing [`SseEvent`]s.
     #[derive(Default)]
     pub(crate) struct AwsEventStreamDecoder {
         buffer: Vec<u8>,
@@ -808,7 +783,6 @@ pub(crate) mod sse {
         }
     }
 
-    /// Returns the `content-type` response header value (case-insensitive), if present.
     pub(crate) fn content_type_header(headers: &[(String, String)]) -> Option<&str> {
         headers
             .iter()
@@ -883,7 +857,7 @@ pub(crate) mod sse {
         for &(name, value) in headers {
             hdr_bytes.push(u8::try_from(name.len()).expect("header name fits u8"));
             hdr_bytes.extend_from_slice(name.as_bytes());
-            hdr_bytes.push(7); // String
+            hdr_bytes.push(7);
             let val_len = u16::try_from(value.len()).expect("header value fits u16");
             hdr_bytes.extend_from_slice(&val_len.to_be_bytes());
             hdr_bytes.extend_from_slice(value.as_bytes());
@@ -948,7 +922,6 @@ pub(crate) mod sse {
         #[test]
         fn decodes_event_exception_error_and_default_message_types() {
             let mut stream = Vec::new();
-            // Explicit :message-type = "event"
             stream.extend(encode_test_eventstream_frame(
                 &[
                     (":event-type", "contentBlockDelta"),
@@ -957,12 +930,10 @@ pub(crate) mod sse {
                 ],
                 br#"{"delta":{"text":"hi"}}"#,
             ));
-            // Omitted :message-type defaults to "event"
             stream.extend(encode_test_eventstream_frame(
                 &[(":event-type", "metadata")],
                 br#"{"usage":{"inputTokens":1}}"#,
             ));
-            // :message-type = "exception"
             stream.extend(encode_test_eventstream_frame(
                 &[
                     (":exception-type", "throttlingException"),
@@ -970,7 +941,6 @@ pub(crate) mod sse {
                 ],
                 br#"{"message":"slow down"}"#,
             ));
-            // :message-type = "error" (with empty :error-message at end of headers)
             stream.extend(encode_test_eventstream_frame(
                 &[
                     (":message-type", "error"),
@@ -1030,42 +1000,32 @@ pub(crate) mod sse {
                 buf.push(u8::try_from(name.len()).unwrap());
                 buf.extend_from_slice(name.as_bytes());
             };
-            // 0: Bool(true)
             push_name(&mut hdrs, "t");
             hdrs.push(0);
-            // 1: Bool(false)
             push_name(&mut hdrs, "f");
             hdrs.push(1);
-            // 2: Byte (1 byte)
             push_name(&mut hdrs, "b");
             hdrs.push(2);
             hdrs.push(0x7F);
-            // 3: Int16 (2 bytes)
             push_name(&mut hdrs, "i16");
             hdrs.push(3);
             hdrs.extend_from_slice(&(-300i16).to_be_bytes());
-            // 4: Int32 (4 bytes)
             push_name(&mut hdrs, "i32");
             hdrs.push(4);
             hdrs.extend_from_slice(&70_000i32.to_be_bytes());
-            // 5: Int64 (8 bytes)
             push_name(&mut hdrs, "i64");
             hdrs.push(5);
             hdrs.extend_from_slice(&(-5_000_000_000i64).to_be_bytes());
-            // 6: ByteArray (u16 len + bytes)
             push_name(&mut hdrs, "bin");
             hdrs.push(6);
             hdrs.extend_from_slice(&3u16.to_be_bytes());
             hdrs.extend_from_slice(&[0xDE, 0xAD, 0xBE]);
-            // 8: Timestamp (8 bytes)
             push_name(&mut hdrs, "ts");
             hdrs.push(8);
             hdrs.extend_from_slice(&1_700_000_000_000i64.to_be_bytes());
-            // 9: Uuid (16 bytes)
             push_name(&mut hdrs, "uuid");
             hdrs.push(9);
             hdrs.extend_from_slice(&[0xAB; 16]);
-            // 7: String headers placed AFTER all non-string headers
             push_name(&mut hdrs, ":event-type");
             hdrs.push(7);
             hdrs.extend_from_slice(&11u16.to_be_bytes());
@@ -1129,7 +1089,6 @@ pub(crate) mod sse {
 
         #[test]
         fn rejects_bad_prelude_crc_and_bad_message_crc() {
-            // Non-eventstream text fails fast on first 12 bytes
             let mut dec = StreamDecoder::for_content_type(Some(AWS_EVENTSTREAM_CONTENT_TYPE));
             let res = dec.feed(b"data: {\"a\":1}\n\n");
             assert!(
@@ -1140,7 +1099,6 @@ pub(crate) mod sse {
                 res.error
             );
 
-            // Corrupt prelude CRC in a valid frame
             let mut bad_prelude =
                 encode_test_eventstream_frame(&[(":event-type", "metadata")], b"{}");
             bad_prelude[11] ^= 0xFF;
@@ -1154,7 +1112,6 @@ pub(crate) mod sse {
                 res.error
             );
 
-            // Corrupt message CRC in a valid frame
             let mut bad_msg = encode_test_eventstream_frame(&[(":event-type", "metadata")], b"{}");
             let last = bad_msg.len() - 1;
             bad_msg[last] ^= 0xFF;
@@ -1179,7 +1136,6 @@ pub(crate) mod sse {
                 buf
             };
 
-            // total_len < 16
             let mut dec = StreamDecoder::for_content_type(Some(AWS_EVENTSTREAM_CONTENT_TYPE));
             let res = dec.feed(&make_prelude(15, 0));
             assert!(
@@ -1190,7 +1146,6 @@ pub(crate) mod sse {
                 res.error
             );
 
-            // total_len > MAX_EVENTSTREAM_FRAME_BYTES
             let mut dec = StreamDecoder::for_content_type(Some(AWS_EVENTSTREAM_CONTENT_TYPE));
             let oversized = u32::try_from(MAX_EVENTSTREAM_FRAME_BYTES + 1).unwrap();
             let res = dec.feed(&make_prelude(oversized, 0));
@@ -1202,7 +1157,6 @@ pub(crate) mod sse {
                 res.error
             );
 
-            // headers_len == 1
             let mut dec = StreamDecoder::for_content_type(Some(AWS_EVENTSTREAM_CONTENT_TYPE));
             let res = dec.feed(&make_prelude(20, 1));
             assert!(
@@ -1213,7 +1167,6 @@ pub(crate) mod sse {
                 res.error
             );
 
-            // headers_len > total_len - 16
             let mut dec = StreamDecoder::for_content_type(Some(AWS_EVENTSTREAM_CONTENT_TYPE));
             let res = dec.feed(&make_prelude(20, 5));
             assert!(
@@ -1224,7 +1177,6 @@ pub(crate) mod sse {
                 res.error
             );
 
-            // Unknown header value type (0x60) with valid CRCs
             let bad_type_hdr = [1u8, b'x', 0x60];
             let frame = encode_raw_eventstream_frame(&bad_type_hdr, b"{}");
             let mut dec = StreamDecoder::for_content_type(Some(AWS_EVENTSTREAM_CONTENT_TYPE));
@@ -1237,7 +1189,6 @@ pub(crate) mod sse {
                 res.error
             );
 
-            // Unrecognized :message-type
             let odd = encode_test_eventstream_frame(&[(":message-type", "weird")], b"");
             let mut dec = StreamDecoder::for_content_type(Some(AWS_EVENTSTREAM_CONTENT_TYPE));
             let res = dec.feed(&odd);
@@ -1254,7 +1205,6 @@ pub(crate) mod sse {
         fn rejects_truncated_and_malformed_frames_atomically() {
             let valid = encode_test_eventstream_frame(&[(":event-type", "metadata")], b"{}");
 
-            // Truncated inside prelude
             let mut dec = StreamDecoder::for_content_type(Some(AWS_EVENTSTREAM_CONTENT_TYPE));
             assert!(dec.feed(&valid[..5]).events.is_empty());
             let fin = dec.finish();
@@ -1286,8 +1236,6 @@ pub(crate) mod sse {
                 res.error
             );
 
-            // Valid `metadata` frame followed by a malformed frame (corrupted CRC)
-            // in the same batch must also fail atomically without emitting `metadata`.
             let mut corrupted = encode_test_eventstream_frame(
                 &[(":event-type", "contentBlockDelta")],
                 br#"{"delta":{"text":"x"}}"#,
@@ -1311,9 +1259,6 @@ pub(crate) mod sse {
                 res.error
             );
 
-            // Chunk-atomic validation must also hold across a batch pause:
-            // [9 MiB delta, metadata, 9 MiB delta, corrupted CRC frame] in one
-            // chunk must fail atomically instead of emitting `metadata` first.
             let big_payload = vec![b'a'; 9 * 1024 * 1024];
             let big_delta = encode_test_eventstream_frame(
                 &[
@@ -1344,7 +1289,6 @@ pub(crate) mod sse {
                 res.error
             );
 
-            // Same batch-pause check for a trailing truncated frame at EOF.
             let mut paused_trunc = Vec::with_capacity(big_delta.len() * 2 + valid.len() * 2);
             paused_trunc.extend_from_slice(&big_delta);
             paused_trunc.extend_from_slice(&valid);
@@ -1362,12 +1306,10 @@ pub(crate) mod sse {
                 res.error
             );
 
-            // Empty stream finishes cleanly
             let mut dec = StreamDecoder::for_content_type(Some(AWS_EVENTSTREAM_CONTENT_TYPE));
             let fin = dec.finish();
             assert!(fin.error.is_none() && fin.events.is_empty());
 
-            // Frame with no headers (headers_len == 0) and empty payload
             let empty_frame = encode_raw_eventstream_frame(&[], b"");
             let mut dec = StreamDecoder::for_content_type(Some(AWS_EVENTSTREAM_CONTENT_TYPE));
             let res = dec.feed_chunk(&empty_frame, true);
@@ -1379,9 +1321,6 @@ pub(crate) mod sse {
 
         #[test]
         fn pauses_and_drains_large_multi_frame_batches() {
-            // Two 9 MiB frames in one chunk exceed `MAX_SSE_BATCH_BYTES` (16 MiB)
-            // together, so the decoder pauses cleanly at the frame boundary and
-            // delivers the second frame via `drain_batch`.
             let payload = vec![b'a'; 9 * 1024 * 1024];
             let frame = encode_test_eventstream_frame(
                 &[
@@ -1438,8 +1377,6 @@ pub(crate) mod sse {
             assert_eq!(r2.events.len(), 1);
             assert_eq!(r2.events[0].data.len(), payload.len() * 3);
 
-            // A single 6 MiB payload of 0xFF expands to 18 MiB decoded,
-            // exceeding MAX_SSE_BATCH_BYTES (16 MiB) and must be rejected.
             let oversized = vec![0xFFu8; 6 * 1024 * 1024];
             let oversized_frame = encode_test_eventstream_frame(
                 &[

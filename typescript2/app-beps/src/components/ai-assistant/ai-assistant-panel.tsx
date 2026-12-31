@@ -68,13 +68,11 @@ export function AIAssistantPanel({
   const abortControllerRef = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  // Sort versions by version number (descending)
   const sortedVersions = [...versions].sort((a, b) => b.version - a.version);
   const currentVersionNumber =
     sortedVersions.find((version) => version._id === currentVersionId)?.version ??
     null;
 
-  // Auto-scroll to bottom as content streams
   useEffect(() => {
     if (contentRef.current) {
       contentRef.current.scrollTop = contentRef.current.scrollHeight;
@@ -97,15 +95,12 @@ export function AIAssistantPanel({
       setIsStreaming(true);
       setError(null);
 
-      // Add user message to chat
       const userMessage: Message = { role: "user", content: userQuestion };
       setMessages((prev) => [...prev, userMessage]);
 
-      // Start with empty assistant message
       setMessages((prev) => [...prev, { role: "assistant", content: "" }]);
 
       try {
-        // Build conversation history for follow-ups (exclude the current exchange)
         const conversationHistory = messages.map((m) => ({
           role: m.role,
           content: m.content,
@@ -149,7 +144,6 @@ export function AIAssistantPanel({
 
           const chunk = decoder.decode(value, { stream: true });
 
-          // Check for completion marker
           if (chunk.includes("---STREAM_COMPLETE---")) {
             const parts = chunk.split("---STREAM_COMPLETE---");
             const contentPart = parts[0];
@@ -170,17 +164,14 @@ export function AIAssistantPanel({
             break;
           }
 
-          // Check for error marker
           if (chunk.includes("---STREAM_ERROR---")) {
             const errorMatch = chunk.match(/---STREAM_ERROR---\n(.*)\n/);
             const errorMessage = errorMatch?.[1] || "Unknown streaming error";
             setError(errorMessage);
-            // Remove the empty assistant message
             setMessages((prev) => prev.slice(0, -1));
             break;
           }
 
-          // Normal content chunk
           setMessages((prev) => {
             const updated = [...prev];
             const lastIdx = updated.length - 1;
@@ -195,7 +186,6 @@ export function AIAssistantPanel({
         }
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") {
-          // Remove the empty assistant message on abort
           setMessages((prev) => {
             if (prev[prev.length - 1]?.role === "assistant" && prev[prev.length - 1]?.content === "") {
               return prev.slice(0, -1);
@@ -207,7 +197,6 @@ export function AIAssistantPanel({
 
         const errorMessage = err instanceof Error ? err.message : "Streaming failed";
         setError(errorMessage);
-        // Remove the empty assistant message
         setMessages((prev) => prev.slice(0, -1));
       } finally {
         setIsStreaming(false);
@@ -281,7 +270,6 @@ export function AIAssistantPanel({
           </TabsContent>
 
           <TabsContent value="chat" className="space-y-4">
-            {/* Version Selection (collapsible) */}
             <div className="space-y-2">
               <button
                 type="button"
@@ -341,7 +329,6 @@ export function AIAssistantPanel({
               )}
             </div>
 
-            {/* Quick Actions */}
             {!hasConversation && (
               <div className="flex gap-2">
                 <button
@@ -363,7 +350,6 @@ export function AIAssistantPanel({
               </div>
             )}
 
-            {/* Error Display */}
             {error && (
               <div className="flex items-start gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
                 <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
@@ -371,7 +357,6 @@ export function AIAssistantPanel({
               </div>
             )}
 
-            {/* Conversation */}
             {hasConversation && (
               <div
                 ref={contentRef}
@@ -408,7 +393,6 @@ export function AIAssistantPanel({
               </div>
             )}
 
-            {/* Input Form */}
             <form onSubmit={handleSubmit} className="space-y-3">
               <div className="relative">
                 <Textarea

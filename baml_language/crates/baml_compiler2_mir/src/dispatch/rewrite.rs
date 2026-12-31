@@ -1,6 +1,3 @@
-//! The dispatch rewrite: [`super::decide`] applied at every dispatch of a
-//! body.
-
 use baml_compiler2_hir::loc::FunctionLoc;
 use baml_compiler2_hir_ty::extern_loc::FunctionRef;
 use baml_type::{DeclName, ParamTy, Ty};
@@ -55,17 +52,12 @@ pub(crate) fn arguments_for_callee<'db>(
     arguments
 }
 
-/// What a rewrite reads a body's types in: the frame its type variables are
-/// slots of, and its package's aliases.
 pub(crate) struct Frame<'a> {
     runtime: RuntimeLowering<'a>,
     params: Vec<ParamTy>,
 }
 
 impl<'a> Frame<'a> {
-    /// The frame of the function `root` (a lambda's is its enclosing
-    /// function's), or of a global initializer when `None`, for a body
-    /// written in `file`, whose package's aliases it reads.
     pub(crate) fn of(
         db: &'a dyn crate::Db,
         root: Option<FunctionLoc<'a>>,
@@ -91,7 +83,6 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// Apply [`decide`] at every dispatch of `body`. Whether anything changed.
 pub(crate) fn resolve_dispatches(
     interner: &mut ModuleInterner<'_>,
     frame: &Frame<'_>,
@@ -218,7 +209,6 @@ fn resolve_statement<'db>(
             else {
                 return false;
             };
-            // The value one arm binds, on `receiver` declared `receiver_ty`.
             let bound = |interner: &mut ModuleInterner<'db>,
                          decision: &Decision<'db>,
                          receiver: Operand,
@@ -408,8 +398,6 @@ pub(crate) fn never_continuation<'db>(
     (Place::Local(push_local(body, RuntimeTy::Never)), dead)
 }
 
-/// Whether `function` is declared to return `never`, once the aliases of
-/// its return type are expanded as lowering expands them.
 pub(crate) fn returns_never(db: &dyn crate::Db, function: FunctionRef<'_>) -> bool {
     let ty = &baml_compiler2_hir_ty::callable::callable_signature(db, function).return_type;
     match ty {
@@ -422,7 +410,6 @@ pub(crate) fn returns_never(db: &dyn crate::Db, function: FunctionRef<'_>) -> bo
     }
 }
 
-/// `call`, a `virtual_call`, dispatching on `receiver` instead.
 fn with_receiver(call: &Terminator, receiver: Operand) -> Terminator {
     let mut call = call.clone();
     let Terminator::VirtualCall {
@@ -461,8 +448,6 @@ fn arm_tests(
         .collect()
 }
 
-/// The local `receiver` is, or a new one declared `ty` holding it, copied at
-/// the end of `block`.
 fn receiver_local(
     body: &mut MirFunctionBody,
     block: BlockId,
@@ -491,11 +476,6 @@ type SplitArmFn<'a, 'db> = &'a mut dyn FnMut(
     &DeclRuntimeTy,
 );
 
-/// Make `block` end in the per-member test of `receiver` and give each arm a
-/// block: `arm(interner, body, arm_block, decision, narrowed, narrowed_ty)` fills it,
-/// where `narrowed` holds the value as the arm's member. `tests` are the
-/// tests of every arm but the last ([`arm_tests`]); the last arm takes what
-/// is left.
 #[expect(clippy::too_many_arguments)]
 fn split<'db>(
     interner: &mut ModuleInterner<'db>,
@@ -588,7 +568,6 @@ fn push_local(body: &mut MirFunctionBody, ty: RuntimeTy) -> Local {
     local
 }
 
-/// A new block under the same handler, shielding and inline scope as `like`.
 fn push_block_like(body: &mut MirFunctionBody, like: BlockId) -> BlockId {
     let id = BlockId(body.blocks.len());
     let model = &body.blocks[like.0];
@@ -618,9 +597,6 @@ fn set_value(body: &mut MirFunctionBody, block: BlockId, index: usize, new: Rval
     }
 }
 
-/// Move what follows statement `index` of `block`, its terminator included,
-/// to a new block, and drop the statement itself; `block` is left without a
-/// terminator. The new block.
 fn split_block_after(body: &mut MirFunctionBody, block: BlockId, index: usize) -> BlockId {
     let continuation = push_block_like(body, block);
     let rest = body.blocks[block.0].statements.split_off(index + 1);

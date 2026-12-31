@@ -1,6 +1,3 @@
-//! `baml.http` on the operating system: hyper over `bex2_async_io` TCP and
-//! rustls.
-
 #![allow(clippy::used_underscore_items)]
 
 use std::{
@@ -78,10 +75,7 @@ mod server;
 /// The channel holds one chunk, so `write` waits until the connection took
 /// the previous one.
 pub(crate) struct StreamingBody {
-    /// `None` once ended. Dropping the last sender, `end` or the body itself,
-    /// ends the stream.
     sender: Option<tokio::sync::mpsc::Sender<HyperBytes>>,
-    /// `None` once served.
     pub(crate) receiver: Option<tokio::sync::mpsc::Receiver<HyperBytes>>,
 }
 
@@ -148,18 +142,10 @@ fn proxy_tls_config(custom: Option<&Arc<ClientConfig>>) -> Arc<ClientConfig> {
     Arc::new(cfg)
 }
 
-// ============================================================================
-// Pooled client: hyper-util's legacy `Client` over a `bex2_async_io` connector
-// ============================================================================
-
-/// The pooled HTTP/1.1 + HTTP/2 client one set of connection settings uses.
 type HttpClient = Client<BexConnector, Full<HyperBytes>>;
 
-/// How long an idle pooled connection stays open.
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// When an idle connection is first probed, and how often after that, so one
-/// whose peer is gone fails instead of hanging: reqwest's defaults.
 const KEEPALIVE: Duration = Duration::from_secs(15);
 const KEEPALIVE_RETRIES: u32 = 3;
 
@@ -360,7 +346,6 @@ impl tower_service::Service<Uri> for BexConnector {
     }
 }
 
-/// Runs one connect step within what is left of `deadline`.
 async fn within_deadline<F: std::future::Future>(
     deadline: Option<ConnectDeadline>,
     fut: F,
@@ -400,7 +385,6 @@ impl BexConnector {
         )
         .await?
         .map_err(|e| ConnectError::from_tcp(&e, self.connect_timeout))?;
-        // Best effort: a connection works without it.
         let _ = tcp.set_keepalive(KEEPALIVE, KEEPALIVE, KEEPALIVE_RETRIES);
 
         let mut proxy_io = match &proxy {
@@ -465,8 +449,6 @@ impl BexConnector {
     }
 }
 
-/// One connection in the pool: TCP, optionally TLS to a proxy, optionally TLS
-/// to the origin.
 struct PooledIo {
     io: MaybeTlsStream<MaybeTlsStream<AsyncTcpStream>>,
     h2: bool,
@@ -696,8 +678,6 @@ impl BodyStream for LiveBody {
     }
 }
 
-/// How often a request the server refused unprocessed is sent again: reqwest's
-/// default.
 const MAX_REFUSAL_RETRIES: usize = 2;
 
 /// Whether an HTTP/2 server turned the request away without processing it, so
@@ -920,16 +900,12 @@ mod tests {
             .expect("future panicked or exited without storing result")
     }
 
-    /// Waits for what a server task sends when it is done. A task that panics
-    /// drops its sender, which ends the wait.
     async fn server_result<T>(result: tokio::sync::oneshot::Receiver<T>) -> T {
         timeout(Duration::from_secs(5), result)
             .await
             .expect("the server task stalled")
             .expect("the server task panicked")
     }
-
-    /// Takes the body a server sends for `response`, as `serve` does.
     fn serve_body(response: &crate::http::_ResponseBody) -> Option<server::ServerBody> {
         match &mut *response.state.lock().unwrap() {
             BodyState::Streaming(body) => body.receiver.take().map(server::streaming_body),
@@ -950,7 +926,7 @@ mod tests {
             assert_eq!(&first[..], b"a");
             response.write(b"b".to_vec()).await.unwrap();
             response.end().await.unwrap();
-            response.end().await.unwrap(); // a no-op when already ended
+            response.end().await.unwrap();
             let second = body.frame().await.unwrap().unwrap().into_data().unwrap();
             assert_eq!(&second[..], b"b");
             assert!(body.frame().await.is_none(), "ended after the last chunk");
@@ -991,7 +967,6 @@ mod tests {
         run_on_bex_scheduler(2, async {
             let body = buffered_body(b"hello http".to_vec());
             assert_eq!(body.text().await.unwrap(), "hello http");
-            // Second read fails because body was consumed.
             assert!(matches!(body.bytes().await, Err(BytesError::Io(_))));
 
             let invalid_utf8 = buffered_body(vec![0xff, 0xfe]);
@@ -1057,7 +1032,6 @@ mod tests {
 
             let (listener_tx, listener_rx) = tokio::sync::oneshot::channel();
             let _server = spawn_native(async move {
-                // Hop 1: 302 redirect to /final
                 let (s1, _) = listener.accept().await.unwrap();
                 let mut buf = [0u8; 1024];
                 let _ = s1.read(&mut buf).await.unwrap();
@@ -1071,7 +1045,6 @@ mod tests {
                 s1.write_all(r1.as_bytes()).await.unwrap();
                 let _ = s1.shutdown(Shutdown::Write);
 
-                // Hop 2: 200 OK
                 let (s2, _) = listener.accept().await.unwrap();
                 let _ = s2.read(&mut buf).await.unwrap();
                 let r2 = concat!(
@@ -1362,7 +1335,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 )
                 .await;
 
-                // HTTPS via https:// TLS proxy + 100 Continue + 200 CONNECT + origin TLS
                 let (s_conn, _) = proxy_listener.accept().await.unwrap();
                 let mut proxy_tls = TlsStream::accept(s_conn, Arc::clone(&server_tls))
                     .await
@@ -1380,8 +1352,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhttps-proxy")
                     .await
                     .unwrap();
-                // Fails if the client, which has the whole response by now,
-                // closed the connection first.
                 let _ = origin_tls.shutdown().await;
 
                 let _ = captured_tx.send((req_http, req_connect, req_origin));
@@ -1462,7 +1432,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         let (first_limit, other_limit, after_drop) = run_on_bex_scheduler(2, async {
             let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            // Answers every request with the number of the connection it came on.
             let server = spawn_native(async move {
                 for connection in 0usize.. {
                     let Ok((stream, _)) = listener.accept().await else {
@@ -1495,8 +1464,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                     &transport,
                 )
             };
-            // The connections that served requests with this connect limit, each
-            // with a total limit of its own, up to the first one used again.
             let until_reused = |connect: u64| {
                 let send = &send;
                 async move {
@@ -1516,7 +1483,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             let first_limit = until_reused(2).await;
             let other_limit = until_reused(3).await;
 
-            // Drop a live body unread, then the pool still reuses connections.
             drop(
                 send(5, 2)
                     .await
@@ -1590,7 +1556,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 ..
             })
         ));
-        // A limit per step would end 1 second after the proxy answers, at 1.7.
         assert!(
             elapsed < Duration::from_millis(1600),
             "shared connect deadline exceeded: {elapsed:?}"
@@ -1608,7 +1573,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         assert!(matches!(from(&refused, Some(limit)), ConnectError::Tcp(_)));
     }
 
-    /// A request whose total limit has already passed opens no connection.
     #[test]
     fn no_request_starts_after_the_total_limit() {
         let (message, accepted) = run_on_bex_scheduler(2, async {
@@ -1640,8 +1604,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         assert!(!accepted, "a connection was opened");
     }
 
-    /// An HTTP/2 request the server refuses unprocessed is sent up to twice
-    /// more; any other reset is an error at once.
     #[test]
     fn refused_http2_requests_are_retried() {
         let seen = run_on_bex_scheduler(2, async {
@@ -1700,14 +1662,11 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         assert_eq!(seen, [(true, 3), (false, 3), (false, 1)]);
     }
 
-    /// A request that resumes after both limits passed names the one that
-    /// passed first.
     #[test]
     fn the_timeout_that_passed_first_is_reported() {
         let seen = run_on_bex_scheduler(2, async {
             let mut seen = Vec::new();
             for (total, connect) in [(100, 150), (150, 100)] {
-                // Accepts the connection but never answers the `CONNECT`.
                 let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                 let proxy_addr = proxy.local_addr().unwrap();
                 let transport = RequestTransportOptions::new(
@@ -1786,9 +1745,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         }
     }
 
-    /// Serves one chunked response on `listener`: `head` is the status line
-    /// and headers, then each of `chunks` after its delay. The connection
-    /// stays open until `release` is set.
     fn serve_chunked(
         listener: AsyncTcpListener,
         head: &'static str,
@@ -1839,7 +1795,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         Arc::new(SseReader::new(state, &resp.headers))
     }
 
-    /// Starts `count` concurrent `next` calls, each reporting its result.
     fn spawn_readers(
         inner: &Arc<SseReader>,
         count: usize,
@@ -1860,7 +1815,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         (results, tasks)
     }
 
-    /// Waits up to 5 seconds for `count` results.
     async fn wait_for_results(results: &Mutex<Vec<String>>, count: usize) -> Vec<String> {
         let start = Instant::now();
         loop {
@@ -1880,7 +1834,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             let release = Arc::new(AtomicBool::new(false));
             let _server = serve_chunked(listener, SSE_HEAD, Vec::new(), Arc::clone(&release));
 
-            // No timeout and a quiet stream: only `close` can end the wait.
             let inner = open_test_sse(addr, None).await;
             let (results, _tasks) = spawn_readers(&inner, 3);
             bex2_async_io::sleep(Duration::from_millis(100)).await;
@@ -1976,7 +1929,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 let addr = listener.local_addr().unwrap();
                 let release = Arc::new(AtomicBool::new(false));
                 let release_bg = Arc::clone(&release);
-                // Exactly the limit, with the body left open.
                 let _server = spawn_native(async move {
                     let (mut s, _) = listener.accept().await.unwrap();
                     let _ = read_headers(&mut s).await;
@@ -2052,7 +2004,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         );
         let mut combined = f1.clone();
         combined.extend_from_slice(&f2);
-        // Split right inside the first frame's prelude and mid-payload.
         let split1 = 7;
         let split2 = f1.len() + 10;
 

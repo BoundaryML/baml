@@ -1,4 +1,3 @@
-// Share scheduling between toolchain channels and the independently versioned wrapper.
 function passive_refresh(name: string, refresh: () -> null) -> null {
     let config = document(config_path());
     if let update: baml.toml.Table = table_at(config, "update", config_path()) {

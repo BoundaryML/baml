@@ -54,10 +54,6 @@ pub use crate::{
     json_text::parse_json,
 };
 
-// ============================================================================
-// The single worker
-// ============================================================================
-
 /// Storage for the stackless runtime's one worker.
 ///
 /// Compiled wasm code reads the worker's address from `BAML_WASM_WORKER`
@@ -72,44 +68,27 @@ pub struct WorkerCell(UnsafeCell<MaybeUninit<OSWorker>>);
 unsafe impl Sync for WorkerCell {}
 
 impl WorkerCell {
-    /// Address of the (possibly uninitialized) worker.
     pub const fn as_ptr(&self) -> *mut OSWorker {
         self.0.get().cast::<OSWorker>()
     }
 }
 
-/// The stackless runtime's worker. See [`WorkerCell`].
 #[unsafe(no_mangle)]
 pub static BAML_WASM_WORKER: WorkerCell = WorkerCell(UnsafeCell::new(MaybeUninit::uninit()));
 
-// ============================================================================
-// Configuration
-// ============================================================================
-
-/// Settings for [`init`].
 #[derive(Clone, Copy, Default)]
 pub struct EmbedConfig {
-    /// Initial size of each heap semi-space, in bytes (`0` for the default).
     pub initial_heap_size: usize,
-    /// Preemption fuel, time slice, and task stack size.
     pub stackless: StacklessConfig,
-    /// Monotonic clock in nanoseconds; required on wasm, which has no clock of
-    /// its own.
     pub clock: Option<MonotonicClockFn>,
-    /// Receives everything the program prints; `None` writes to the process's
-    /// stdout and stderr.
     pub output: Option<OutputWriterFn>,
-    /// Collect at every allocation (the `BAML_GC_STRESS` mode of native
-    /// builds, which read it from the environment).
     pub gc_stress: bool,
-    /// Unified host system-operation policy table (shared with native `bex2_embed`).
     pub sysops: bex2_abi::SysopPolicyTable,
 }
 
 static CONFIG: Mutex<Option<EmbedConfig>> = Mutex::new(None);
 static ARGV: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Applies `config` for the process. Call before [`Embedding::register_program`].
 pub fn init(config: &EmbedConfig) {
     config.stackless.apply();
     if let Some(clock) = config.clock {
@@ -122,61 +101,38 @@ pub fn init(config: &EmbedConfig) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(*config);
 }
 
-/// Sets what `baml.sys.args` returns (the stackless model has no process argv).
 pub fn set_argv(args: Vec<String>) {
     *ARGV
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = args;
 }
 
-/// The program arguments set with [`set_argv`].
 pub fn argv_snapshot() -> Vec<String> {
     ARGV.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
 }
 
-// ============================================================================
-// Program registration
-// ============================================================================
-
-/// Static metadata of a compiled module, materialized by
-/// [`Embedding::register_program`] with `baml_rt_init_static_metadata` before
-/// program initialization starts.
 #[derive(Clone, Copy)]
 pub struct StaticMetadataDesc {
-    /// Borsh-encoded `StaticProgramMetadata`.
     pub meta_ptr: *const u8,
-    /// Its length in bytes.
     pub meta_len: usize,
-    /// The function pointers the metadata refers to by index.
     pub fn_ptrs: &'static [*const u8],
-    /// The module's `StaticRuntimeTables`, which materialization fills in.
     pub tables: *const StaticRuntimeTables,
 }
 
-/// What [`Embedding::register_program`] needs from a compiled module.
 #[derive(Clone, Copy)]
 pub struct ProgramDesc {
-    /// The export table of the module.
     pub export_table: *const ExportTable,
-    /// Static metadata to materialize before initialization, if any.
     pub static_metadata: Option<StaticMetadataDesc>,
-    /// `baml_program_init`, if the program has one.
     pub init_fn: Option<ProgramInitFn>,
-    /// The program's init trampoline, if it has one (used instead of
-    /// `init_fn`, which must then be `None`).
     pub init_trampoline: Option<TrampolineFn>,
-    /// Number of program global slots.
     pub global_count: usize,
-    /// The module's site table (see `bex2_heap_types::site_table`).
     pub site_table: *const u32,
-    /// Global id of the module's first site (at least 1).
     pub site_base: u32,
 }
 
 impl Default for ProgramDesc {
-    /// A program with no exports, sites, metadata, or initialization.
     fn default() -> Self {
         Self {
             export_table: ptr::null(),
@@ -190,25 +146,18 @@ impl Default for ProgramDesc {
     }
 }
 
-/// Errors from the embedding API.
 #[derive(Debug, thiserror::Error)]
 pub enum EmbedError {
-    /// A program is already registered in this process.
     #[error("a program is already registered")]
     AlreadyRegistered,
-    /// The export table is missing or has the wrong version.
     #[error("invalid export table: {0}")]
     BadExportTable(String),
-    /// The site table was rejected.
     #[error("invalid site table: {0}")]
     BadSiteTable(#[from] SiteTableError),
-    /// No exported function has this name.
     #[error("no exported function named `{0}`")]
     UnknownFunction(String),
-    /// The arguments are not a JSON object or array matching the parameters.
     #[error("invalid arguments: {0}")]
     BadArguments(String),
-    /// Program initialization failed or has not finished.
     #[error("program initialization {0}")]
     Init(String),
 }
@@ -218,14 +167,11 @@ pub enum EmbedError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CallId(pub u64);
 
-/// The outcome of a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallOutcome {
-    /// The call has not finished.
     Pending,
     /// The call returned.
     Returned(CallResult),
-    /// The call, its argument parsing, or program initialization failed.
     Failed(Failure),
 }
 
@@ -242,7 +188,6 @@ enum Call {
     Finished(CallOutcome),
 }
 
-/// A registered program and its runtime. See the module documentation.
 pub struct Embedding {
     scheduler: Arc<Scheduler>,
     machine: Rc<Machine>,
@@ -314,8 +259,6 @@ impl Embedding {
                 heap_size,
             )
         };
-        // `baml.sys.argv` reads the runtime's own list; there is no process
-        // argv to fall back to in the stackless model.
         runtime.set_argv(argv_snapshot());
         let worker = BAML_WASM_WORKER.as_ptr();
         // SAFETY: registration happens once per process (`REGISTERED`), so the
@@ -380,7 +323,6 @@ impl Embedding {
         Ok(emb)
     }
 
-    /// The worker.
     pub fn worker(&mut self) -> &mut OSWorker {
         self.machine.worker()
     }
@@ -397,8 +339,6 @@ impl Embedding {
         self.scheduler.has_queued_items()
     }
 
-    /// Runs scheduled tasks until idle, `budget_ns` expires, or `stop()` returns
-    /// `true`.
     pub fn run_or_stop(&mut self, budget_ns: Option<u64>, stop: &dyn Fn() -> bool) -> DriverStatus {
         let deadline = match budget_ns {
             Some(b) if b > 0 => Some(monotonic_now_ns().saturating_add(b)),
@@ -618,18 +558,10 @@ impl Embedding {
         self.start(request, format)
     }
 
-    /// Returns `true` if call `id` has finished (ready to collect with [`Self::call_outcome`]).
     pub fn is_call_finished(&self, id: CallId) -> bool {
         matches!(self.calls.get(&id.0), Some(Call::Finished(_)))
     }
 
-    /// Cancels every active call (including running root tasks and any in-flight
-    /// resumable `FromJson`/`ToJson`/`ToString` hook roots and scheduler pins)
-    /// and drives one bounded cancellation-cleanup turn so parked native async
-    /// operations (such as dynamic module `_finish` loads) run their drop hooks.
-    ///
-    /// Returns `true` if the cleanup turn yielded and more cancellation work
-    /// remains queued.
     pub fn cancel_all_calls(&mut self) -> bool {
         // Dropping a call cancels its task and releases its pins.
         self.calls.clear();
@@ -644,8 +576,6 @@ impl Embedding {
         )
     }
 
-    /// The outcome of call `id`. A finished call's record is removed once its
-    /// outcome has been returned.
     pub fn call_outcome(&mut self, id: CallId) -> CallOutcome {
         if !self.is_call_finished(id) {
             return CallOutcome::Pending;

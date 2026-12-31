@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pack the BAML wrapper using an independent, explicit compiler and pack host."""
 
 import argparse
 import json

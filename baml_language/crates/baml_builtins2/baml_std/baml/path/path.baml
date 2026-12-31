@@ -22,6 +22,5 @@ function absolute(path: string, base: string? = null) -> string throws root.erro
     _absolute(path, base)
 }
 
-/// (internal) Native path resolution.
 //rust:async
 rust "std_core" function _absolute(path: string, base: string?) -> string throws root.errors.Io

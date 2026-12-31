@@ -10,17 +10,12 @@ export const MAX_QUESTION_LENGTH = 500;
 export const MAX_QUESTIONS = 1000;
 
 export const KEYS = {
-  /** Set of the ids marked answered. */
   answered: 'aiesyd26:answered',
-  /** Hash from id to the JSON `StoredQuestion`. */
   questions: 'aiesyd26:questions',
-  /** Counter bumped by every write, so clients can drop a cached read older than one they saw. */
   rev: 'aiesyd26:rev',
-  /** Hash from id to its upvote count. */
   votes: 'aiesyd26:votes',
 } as const;
 
-/** The questions, ranked, and the revision they were read at. */
 export interface Board {
   questions: Question[];
   rev: number;
@@ -41,10 +36,6 @@ interface StoredQuestion {
 
 let client: Redis | undefined;
 
-/**
- * The deployment's Redis, from the Vercel Marketplace's `KV_REST_API_URL` and `KV_REST_API_TOKEN`
- * (or Upstash's own `UPSTASH_REDIS_REST_*` names), or undefined when neither is set.
- */
 export function getRedis(): Redis | undefined {
   const url = process.env.KV_REST_API_URL ?? process.env.UPSTASH_REDIS_REST_URL;
   const token =
@@ -54,7 +45,6 @@ export function getRedis(): Redis | undefined {
   return client;
 }
 
-/** Whether an `Authorization: Bearer <password>` header carries the admin password. */
 export function isAdmin(
   authorization: string | null,
   password: string | undefined = process.env.AIESYD26_ADMIN_PASSWORD,
@@ -68,7 +58,6 @@ export function isAdmin(
   );
 }
 
-/** The trimmed question text, or undefined when it is empty, too long, or not a string. */
 export function parseQuestionText(input: unknown): string | undefined {
   if (typeof input !== 'string') return undefined;
   const text = input.trim();
@@ -76,7 +65,6 @@ export function parseQuestionText(input: unknown): string | undefined {
   return text;
 }
 
-/** Open questions before answered ones, then the most votes, then the oldest. */
 export function sortQuestions(questions: Question[]): Question[] {
   return [...questions].sort(
     (a, b) =>
@@ -125,7 +113,6 @@ redis.call('INCR', KEYS[2])
 return 1
 `;
 
-/** Stores a question and returns its id, or undefined when the board is full. */
 export async function addQuestion(
   redis: Redis,
   text: string,
@@ -150,7 +137,6 @@ redis.call('INCR', KEYS[3])
 return 1
 `;
 
-/** Adds one vote. Returns false when there is no such question. */
 export async function voteQuestion(redis: Redis, id: string): Promise<boolean> {
   const voted = await redis.eval<string[], number>(
     VOTE,
@@ -171,7 +157,6 @@ redis.call('INCR', KEYS[3])
 return 1
 `;
 
-/** Marks a question answered or open again. Returns false when there is no such question. */
 export async function setAnswered(
   redis: Redis,
   id: string,
@@ -193,7 +178,6 @@ redis.call('INCR', KEYS[4])
 return 1
 `;
 
-/** Deletes a question with its votes. Returns false when there was no such question. */
 export async function deleteQuestion(
   redis: Redis,
   id: string,

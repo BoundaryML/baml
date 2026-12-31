@@ -1,14 +1,3 @@
-//! Concurrency synchronization primitives for `bex2_scheduler`:
-//! - [`CancelNode`] & [`PaddedChildShard`]: zero-alloc inline intrusive cancellation
-//!   tree embedded in [`BexTask`], auto-promoting to 8 cache-line-padded shards
-//!   at `> 8` live children for $O(1)$ contention-free high-fanout spawn/unlink/cancel.
-//! - [`CancelTokenInner`]: explicit user-facing `baml.spawn.CancelToken` DAG
-//!   (`new`, `any`, `cancel`, `is_cancelled`), allocated lazily only when explicitly created.
-//! - [`SemaphoreInner`] & [`SemaphoreCoordinator`]: FIFO capacity-limited semaphores with
-//!   single-permit (`acquire`/`with`) and multi-semaphore atomic admission (`Plan.semaphores`).
-//! - [`AtomicLockTable`] & [`AtomicWaitTicket`]: reentrant per-`BexTask` canonical-order
-//!   identity locks over `InstanceObject`s using GC-relocation-invariant 27-bit header IDs.
-
 use std::{
     cell::UnsafeCell,
     collections::{HashMap, VecDeque},
@@ -54,16 +43,8 @@ pub unsafe fn snapshot_array_len_and_storage(
     (len, storage)
 }
 
-// ============================================================================
-// Lazy Sharded Intrusive CancelNode (Embedded Directly in BexTask)
-// ============================================================================
-
-/// Number of cache-line-isolated child shards allocated when a parent exceeds
-/// [`CANCEL_INLINE_MAX`] concurrently live children.
 pub const CANCEL_SHARD_COUNT: usize = 8;
 
-/// Maximum concurrently live children kept in the zero-alloc inline doubly-linked
-/// list before auto-promoting to 8 [`PaddedChildShard`]s.
 pub const CANCEL_INLINE_MAX: u16 = 8;
 
 const CANCEL_SHARD_NONE: u8 = 0xFE;
@@ -116,15 +97,10 @@ struct CancelInlineChildren {
     count: u16,
 }
 
-/// Result of detaching a finishing [`CancelNode`] from the cancellation tree.
 pub struct FinishCancelOutcome {
-    /// Still-live children that outlived this cleanly-exiting parent (`(child_node, child_gen)`).
     pub escaped_children: Vec<(*mut CancelNode, u32)>,
-    /// Live grandparent `(node, gen)` at the time of exit (null if root/detached).
     pub grandparent: (*mut CancelNode, u32),
-    /// Explicit `baml.spawn.CancelToken`s that were attached to this task.
     pub ext_tokens: Vec<Arc<CancelTokenInner>>,
-    /// `true` iff this node was already cancelled before finishing.
     pub was_cancelled: bool,
 }
 
@@ -176,7 +152,6 @@ impl Drop for CancelNode {
 }
 
 impl CancelNode {
-    /// Creates an inactive (`DEAD`) cancellation node ready to be bound to a slab slot.
     pub fn new(owner_task: *mut BexTask) -> Self {
         Self {
             flags: LoomAtomicU32::new(CANCEL_FLAG_DEAD),
@@ -211,7 +186,6 @@ impl CancelNode {
         unsafe { *self.owner_task.get() = owner_task };
     }
 
-    /// Returns the owning `*mut BexTask` pointer.
     #[inline]
     pub fn owner_task(&self) -> *mut BexTask {
         // SAFETY: `owner_task` is immutable after slab chunk initialization.
@@ -254,17 +228,11 @@ impl CancelNode {
         (self.flags.load(LoomOrdering::SeqCst) & CANCEL_FLAG_CANCELLED) != 0
     }
 
-    /// Returns `true` if this node has promoted to the 8-shard child table.
     #[inline]
     pub fn is_sharded(&self) -> bool {
         (self.flags.load(LoomOrdering::Acquire) & CANCEL_FLAG_SHARDED) != 0
     }
 
-    /// Attaches an explicit `baml.spawn.CancelToken` to this node.
-    ///
-    /// If `tok` is already cancelled, immediately cascades cancellation through
-    /// `self` and its subtree, pushing woken `(task, gen)` pairs into `to_wake`.
-    /// Returns `true` if the node is now cancelled.
     pub unsafe fn attach_ext_token(
         node: *mut Self,
         node_gen: u32,
@@ -374,7 +342,6 @@ impl CancelNode {
         let p = unsafe { &*parent };
         let c = unsafe { &*child };
 
-        // Fast path: parent already cancelled (for the expected generation).
         let fast_flags = p.flags.load(LoomOrdering::SeqCst);
         if (fast_flags & CANCEL_FLAG_CANCELLED) != 0
             && p.generation.load(LoomOrdering::Acquire) == parent_gen
@@ -489,7 +456,6 @@ impl CancelNode {
             return (c_flags & CANCEL_FLAG_CANCELLED) != 0;
         }
 
-        // Auto-promote inline list (8 children) -> 8 cache-line-padded shards!
         let mut shards_ptr = p.shards.load(LoomOrdering::Acquire);
         if shards_ptr.is_null() {
             let boxed: Box<[PaddedChildShard; CANCEL_SHARD_COUNT]> =
@@ -513,7 +479,6 @@ impl CancelNode {
             shards_ref[7].lock.lock(),
         ];
 
-        // Redistribute the existing 8 inline children round-robin across shards `0..8`.
         let mut cur = ic.head;
         let mut rr = 0usize;
         while !cur.is_null() {
@@ -538,7 +503,6 @@ impl CancelNode {
         ic.head = ptr::null_mut();
         ic.count = 0;
 
-        // Insert the new `child` into `shards_ref[worker_slot & 7]`.
         let dst_s = worker_slot & (CANCEL_SHARD_COUNT - 1);
         let child_cancelled = {
             let _cg = c.lock.lock();
@@ -585,7 +549,6 @@ impl CancelNode {
         // SAFETY: Caller guarantees `child` is valid.
         let c = unsafe { &*child };
         loop {
-            // Step 1: Read `(parent, parent_gen, shard)` under `c.lock` alone, then drop `c.lock`.
             let (parent, parent_gen, shard) = {
                 let _cg = c.lock.lock();
                 // SAFETY: Protected by `c.lock`.
@@ -599,7 +562,6 @@ impl CancelNode {
             let p = unsafe { &*parent };
 
             if shard == CANCEL_SHARD_INLINE {
-                // Step 2a: Inline parent — lock Level 2 (`p.lock`) -> Level 4 (`c.lock`).
                 let _pg = p.lock.lock();
                 let _cg = c.lock.lock();
                 // SAFETY: Holding `p.lock` and `c.lock`.
@@ -621,7 +583,6 @@ impl CancelNode {
                 }
                 // Parent promoted us to a shard or detached us: retry with updated link.
             } else if usize::from(shard) < CANCEL_SHARD_COUNT {
-                // Step 2b: Sharded parent — lock Level 3 (`p.shards[s]`) -> Level 4 (`c.lock`).
                 let shards_ptr = p.shards.load(LoomOrdering::Acquire);
                 debug_assert!(!shards_ptr.is_null());
                 // SAFETY: `shards_ptr` is non-null and valid for the slab's lifetime.
@@ -701,7 +662,6 @@ impl CancelNode {
         }
         to_wake.push((n.owner_task(), expected_gen));
 
-        // Drain inline children or all 8 shards in strict Level 2 -> Level 3 -> Level 4 order.
         if (prev & CANCEL_FLAG_SHARDED) == 0 {
             // SAFETY: Holding `n.lock`.
             let ic = unsafe { &mut *n.inline_children.get() };
@@ -895,10 +855,6 @@ impl CancelNode {
     }
 }
 
-// ============================================================================
-// Explicit CancelToken (baml.spawn.CancelToken — Lazily Allocated Only When Used)
-// ============================================================================
-
 struct CancelTokenState {
     children: Vec<Weak<CancelTokenInner>>,
     tasks: Vec<(*mut BexTask, u32)>,
@@ -907,9 +863,6 @@ struct CancelTokenState {
 // SAFETY: `CancelTokenState` is exclusively accessed while holding `CancelTokenInner::state`.
 unsafe impl Send for CancelTokenState {}
 
-/// Shared backing state for explicit `baml.spawn.CancelToken` (`CancelToken.new`
-/// and `CancelToken.any`). Plain `spawn { ... }` tasks do NOT allocate this;
-/// they use the zero-alloc inline [`CancelNode`] embedded in [`BexTask`].
 pub struct CancelTokenInner {
     cancelled: AtomicBool,
     state: Mutex<CancelTokenState>,
@@ -921,7 +874,6 @@ unsafe impl Send for CancelTokenInner {}
 unsafe impl Sync for CancelTokenInner {}
 
 impl CancelTokenInner {
-    /// Creates a fresh un-cancelled token.
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             cancelled: AtomicBool::new(false),
@@ -932,8 +884,6 @@ impl CancelTokenInner {
         })
     }
 
-    /// Creates a new token that fires when ANY input token in `parents` fires
-    /// (strictly one-directional: cancelling the child never affects parents).
     pub fn any(parents: &[Arc<Self>]) -> Arc<Self> {
         let child = Self::new();
         for p in parents {
@@ -951,11 +901,6 @@ impl CancelTokenInner {
         self.cancelled.load(Ordering::SeqCst)
     }
 
-    /// Links `parent -> child` so firing `parent` automatically fires `child`.
-    ///
-    /// If `parent` is already cancelled, immediately cascades cancellation through
-    /// `child` (and all of `child`'s descendants) via [`Self::fire`], returning any
-    /// `(task, task_gen)` pairs that must be woken.
     pub fn link_child(parent: &Arc<Self>, child: &Arc<Self>) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
         if Arc::ptr_eq(parent, child) {
@@ -971,7 +916,6 @@ impl CancelTokenInner {
             child.fire(&mut to_wake);
             return to_wake;
         }
-        // Compact dead weak links opportunistically.
         if guard.children.len() >= 16 {
             guard.children.retain(|w| w.strong_count() > 0);
         }
@@ -979,8 +923,6 @@ impl CancelTokenInner {
         to_wake
     }
 
-    /// Registers `(task, task_gen)` to be woken if this token fires.
-    /// Returns `true` if the token was ALREADY cancelled.
     pub fn register_task(&self, task: *mut BexTask, task_gen: u32) -> bool {
         if self.is_cancelled() {
             return true;
@@ -993,17 +935,11 @@ impl CancelTokenInner {
         false
     }
 
-    /// Removes `(task, task_gen)` when the task finishes cleanly.
     pub fn unregister_task(&self, task: *mut BexTask, task_gen: u32) {
         let mut guard = self.state.lock().unwrap();
         guard.tasks.retain(|&(t, g)| !(t == task && g == task_gen));
     }
 
-    /// Transitions this token from un-cancelled to cancelled, cascading to all
-    /// descendant tokens in the DAG, and appends all linked `(task, gen)` pairs
-    /// into `to_wake`.
-    ///
-    /// Returns `true` iff THIS token transitioned `false -> true`.
     pub fn fire(self: &Arc<Self>, to_wake: &mut Vec<(*mut BexTask, u32)>) -> bool {
         if self
             .cancelled
@@ -1046,11 +982,6 @@ impl CancelTokenInner {
     }
 }
 
-// ============================================================================
-// Semaphore & Multi-Semaphore Atomic Admission
-// ============================================================================
-
-/// Shared backing state for a single `baml.sync.Semaphore` instance.
 pub struct SemaphoreInner {
     pub id: u64,
     /// `u64`, not `usize`: the program's `int` must read back unchanged on wasm32.
@@ -1091,12 +1022,10 @@ impl SemaphoreInner {
     }
 }
 
-/// Hold object returned by `Semaphore._admit()` and referenced by `Permit`.
 pub struct PermitHold {
     pub semaphore: Arc<SemaphoreInner>,
     pub admitted: AtomicBool,
     pub released: AtomicBool,
-    /// Task currently parked inside `_wait_permit` waiting for this hold (if any).
     pub waiter: Mutex<Option<(*mut BexTask, u32)>>,
 }
 
@@ -1110,14 +1039,9 @@ impl PermitHold {
     }
 }
 
-/// Wrapper stored inside a `Permit` [`bex2_heap_types::RustInstanceObject`] so
-/// GC-reclaimed permits automatically release their slot back to the semaphore
-/// and wake any newly admitted waiters through `wake_gate`.
 pub struct PermitDropGuard {
     pub hold: Arc<PermitHold>,
-    /// Shared [`SemaphoreCoordinator`] kept alive by `Arc` so late GC drops are memory-safe.
     pub coordinator: Arc<SemaphoreCoordinator>,
-    /// Lifetime-safe wakeup gate to wake newly admitted waiters when GC reclaims a `Permit`.
     pub wake_gate: Arc<SchedulerWakeGate>,
 }
 
@@ -1134,9 +1058,6 @@ impl Drop for PermitDropGuard {
     }
 }
 
-/// Payload stored inside a semaphore permit [`bex2_heap_types::RustInstanceObject`]:
-/// either an unguarded `Arc<PermitHold>` (`baml.sync._admit`) or a GC-finalized
-/// [`PermitDropGuard`] (`baml.sync.Permit`).
 pub enum PermitHandle {
     Raw(Arc<PermitHold>),
     Guarded(PermitDropGuard),
@@ -1152,8 +1073,6 @@ impl PermitHandle {
     }
 }
 
-/// Entry in the per-semaphore FIFO admission queues (either a single-semaphore
-/// `PermitHold` or a multi-semaphore `Plan.semaphores` spawn waiter).
 enum SemWaitEntry {
     Single(Arc<PermitHold>),
     MultiSpawn {
@@ -1207,9 +1126,6 @@ impl SemaphoreCoordinator {
         SemaphoreInner::new(id, capacity)
     }
 
-    /// Implements `Semaphore._admit`: immediately takes a free slot if available
-    /// (free capacity is never head-of-line blocked by ungrantable multi-semaphore waiters),
-    /// otherwise enqueues a [`PermitHold`] on `waiters_by_sem[sem.id]`.
     pub fn admit_single(&self, sem: &Arc<SemaphoreInner>) -> Arc<PermitHold> {
         let mut map = self.reg.waiters_by_sem.lock().unwrap();
         let active = sem.active.load(Ordering::Relaxed);
@@ -1236,8 +1152,6 @@ impl SemaphoreCoordinator {
         hold
     }
 
-    /// Registers `(task, task_gen)` as waiting on `hold`.
-    /// Returns `true` if `hold` is ALREADY admitted (no need to park).
     pub fn register_permit_waiter(
         &self,
         hold: &Arc<PermitHold>,
@@ -1252,8 +1166,6 @@ impl SemaphoreCoordinator {
         false
     }
 
-    /// Releases a single-semaphore [`PermitHold`] (or withdraws it from the wait queue),
-    /// returning any `(task, gen)` pairs newly admitted by the freed slot.
     pub fn release_single(&self, hold: &Arc<PermitHold>) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
         let mut map = self.reg.waiters_by_sem.lock().unwrap();
@@ -1340,8 +1252,6 @@ impl SemaphoreCoordinator {
         Err((grouped, admitted))
     }
 
-    /// Withdraws a cancelled multi-semaphore spawn waiter (or releases its slots if
-    /// admission raced with cancellation), returning any tasks newly woken.
     pub fn cancel_or_withdraw_spawn(
         &self,
         task: *mut BexTask,
@@ -1394,8 +1304,6 @@ impl SemaphoreCoordinator {
         to_wake
     }
 
-    /// Releases all multi-semaphore slots held by a completed spawned task,
-    /// returning newly admitted tasks to wake.
     pub fn release_spawn_semaphores(
         &self,
         sems: &[(Arc<SemaphoreInner>, usize)],
@@ -1415,8 +1323,6 @@ impl SemaphoreCoordinator {
         to_wake
     }
 
-    /// Grants eligible waiters indexed under `sem_ids` without allowing ungrantable
-    /// multi-semaphore waiters to head-of-line block free capacity on other semaphores.
     fn drain_eligible_for_sems(
         map: &mut HashMap<u64, VecDeque<Arc<SemWaitEntry>>>,
         sem_ids: &[u64],
@@ -1449,7 +1355,6 @@ impl SemaphoreCoordinator {
                             }
                             queue.remove(idx);
                         } else {
-                            // Semaphore is now full: no further waiters on `sem_id` can fit.
                             break;
                         }
                     }
@@ -1479,7 +1384,6 @@ impl SemaphoreCoordinator {
                                 granted_multis.push(entry);
                             }
                         } else {
-                            // Ungrantable multi-semaphore waiter: skip without blocking free slots!
                             idx += 1;
                         }
                     }
@@ -1490,7 +1394,6 @@ impl SemaphoreCoordinator {
             }
         }
 
-        // Eagerly prune newly admitted multi-semaphore entries from their other semaphore queues.
         for granted in granted_multis {
             if let SemWaitEntry::MultiSpawn { semaphores, .. } = granted.as_ref() {
                 for (s, _) in semaphores {
@@ -1505,10 +1408,6 @@ impl SemaphoreCoordinator {
         }
     }
 }
-
-// ============================================================================
-// baml.sync.atomic (GC-Relocation-Safe Reentrant Canonical Identity Locking)
-// ============================================================================
 
 /// Returns (or atomically assigns) a permanent, GC-relocation-invariant non-zero
 /// identity ID stored in [`InstanceObject::identity_id`].
@@ -1549,8 +1448,6 @@ pub unsafe fn instance_identity_id(
     }
 }
 
-/// Extracts sorted, deduplicated canonical identity IDs from `key`
-/// (either a single `InstanceObject` or an `ArrayObject` of `InstanceObject`s).
 pub fn extract_atomic_key_ids(key: Value, heap: &Heap, next_id: &AtomicU32) -> Vec<u32> {
     let mut ids = Vec::new();
     match unsafe { value_layout(key) } {
@@ -1587,11 +1484,7 @@ pub fn extract_atomic_key_ids(key: Value, heap: &Heap, next_id: &AtomicU32) -> V
     ids
 }
 
-/// Wait ticket returned by `baml.sync._enter` when any requested key is held by
-/// another task.
 pub struct AtomicWaitTicket {
-    /// Sorted unique key IDs that still need to be acquired (excluding keys
-    /// already re-entered by `task`).
     pub needed_ids: Vec<u32>,
     pub task: *mut BexTask,
     pub task_gen: u32,
@@ -1618,7 +1511,6 @@ struct AtomicTableInner {
     waiters_by_key: HashMap<u32, VecDeque<Arc<AtomicWaitTicket>>>,
 }
 
-/// Reentrant per-[`BexTaskRef`] canonical-order lock table powering `baml.sync.atomic`.
 pub struct AtomicLockTable {
     next_identity_id: AtomicU32,
     inner: Mutex<AtomicTableInner>,
@@ -1638,19 +1530,11 @@ impl AtomicLockTable {
         }
     }
 
-    /// Exposes the identity ID generator so `_enter` / `_exit` resolve stable IDs.
     #[inline]
     pub fn identity_counter(&self) -> &AtomicU32 {
         &self.next_identity_id
     }
 
-    /// Implements `baml.sync._enter`:
-    /// - Immediately increments `depth` for any key ID already held by `(task, task_gen)`.
-    /// - If ALL remaining key IDs are free, acquires all of them immediately and returns `None`
-    ///   (free keys are NEVER blocked by ungrantable multi-key waiters, preventing nested
-    ///   canonical-order `atomic` deadlocks!).
-    /// - Otherwise enqueues an [`AtomicWaitTicket`] (holding NONE of the remaining
-    ///   keys while waiting) indexed under each needed key and returns `Some(ticket)`.
     pub fn enter(
         &self,
         task: *mut BexTask,
@@ -1701,10 +1585,6 @@ impl AtomicLockTable {
         Some(ticket)
     }
 
-    /// Every `(waiting_task, holding_task)` pair right now: a task queued in
-    /// `waiters_by_key` for a key currently held by another task in `locks`.
-    ///
-    /// Deduplicated per `(waiter, owner)` pair.
     pub fn blocked_by(&self) -> Vec<(BexTaskRef, BexTaskRef)> {
         let guard = self.inner.lock().unwrap();
         let mut pairs = Vec::new();
@@ -1732,13 +1612,11 @@ impl AtomicLockTable {
         pairs
     }
 
-    /// Checks whether `ticket` has already been granted (under table lock).
     pub fn is_granted(&self, ticket: &Arc<AtomicWaitTicket>) -> bool {
         let _guard = self.inner.lock().unwrap();
         ticket.granted.load(Ordering::SeqCst)
     }
 
-    /// Withdraws a cancelled wait ticket from its indexed key queues.
     pub fn cancel_ticket(&self, ticket: &Arc<AtomicWaitTicket>) -> Vec<(*mut BexTask, u32)> {
         let mut guard = self.inner.lock().unwrap();
         ticket.cancelled.store(true, Ordering::Release);
@@ -1753,9 +1631,6 @@ impl AtomicLockTable {
         Vec::new()
     }
 
-    /// Implements `baml.sync._exit`: decrements one level of hold for every key in `ids`
-    /// currently held by `(task, task_gen)` and grants eligible queued tickets indexed
-    /// on the released keys.
     pub fn exit(&self, task: *mut BexTask, task_gen: u32, ids: &[u32]) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
         if ids.is_empty() {
@@ -1781,8 +1656,6 @@ impl AtomicLockTable {
         to_wake
     }
 
-    /// Releases any leftover locks AND cancels/removes any queued wait tickets
-    /// owned by `(task, task_gen)` on abnormal task termination, waking newly eligible waiters.
     pub fn release_all_for_task(
         &self,
         task: *mut BexTask,
@@ -1855,10 +1728,8 @@ impl AtomicLockTable {
                     if ticket.needed_ids.len() > 1 {
                         granted_multis.push(ticket);
                     }
-                    // `key` is now held by `ticket`; stop scanning `key`.
                     break;
                 }
-                // Ungrantable multi-key waiter: skip without blocking `key`!
                 idx += 1;
             }
             if q.is_empty() {
@@ -1866,7 +1737,6 @@ impl AtomicLockTable {
             }
         }
 
-        // Eagerly prune granted multi-key tickets from their other key queues.
         for ticket in granted_multis {
             for &id in &ticket.needed_ids {
                 if let Some(q) = guard.waiters_by_key.get_mut(&id) {
@@ -1886,22 +1756,12 @@ impl Default for AtomicLockTable {
     }
 }
 
-// ============================================================================
-// Bounded / Rendezvous / Unbounded Channels (baml.sync.Channel<T>)
-// ============================================================================
-
-/// Lifecycle status of a parked [`ChannelWaiter`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChannelWaitStatus {
-    /// Queued in `ChannelState::{send_waiters, recv_waiters}`.
     Waiting,
-    /// Completed successfully (sender's value accepted, or receiver's `slot` populated).
     Completed,
-    /// Channel closed (and drained for receivers).
     Closed,
-    /// Waiter's deadline elapsed before a handoff committed.
     TimedOut,
-    /// Waiter's task was cancelled before a handoff committed.
     Cancelled,
 }
 
@@ -1934,8 +1794,6 @@ unsafe impl Send for ChannelWaiter {}
 unsafe impl Sync for ChannelWaiter {}
 
 impl ChannelWaiter {
-    /// Acquires a pooled [`ChannelWaiter`] when exclusively owned (`Arc::get_mut`),
-    /// falling back to a fresh `Arc::new` allocation otherwise.
     #[inline]
     #[allow(clippy::too_many_arguments)]
     fn acquire_pooled(
@@ -2116,7 +1974,6 @@ struct ChannelState {
 
 unsafe impl Send for ChannelState {}
 
-/// Outcome of a non-blocking [`ChannelInner::try_send`] (or `begin_send_wait` fast path).
 #[derive(Clone, Copy, Debug)]
 pub enum TrySendOutcome {
     Sent {
@@ -2127,7 +1984,6 @@ pub enum TrySendOutcome {
     Full,
 }
 
-/// Outcome of a non-blocking [`ChannelInner::try_recv`] (or `begin_recv_wait` fast path).
 #[derive(Clone, Copy, Debug)]
 pub enum TryRecvOutcome {
     Received {
@@ -2139,7 +1995,6 @@ pub enum TryRecvOutcome {
     Empty,
 }
 
-/// Outcome of [`ChannelInner::poll_or_withdraw_waiter`] in `resolve_active_wait`.
 pub(crate) enum WaiterPollResult {
     Completed { value: Value },
     Closed,
@@ -2148,7 +2003,6 @@ pub(crate) enum WaiterPollResult {
     StillWaiting,
 }
 
-/// Shared backing state for `baml.sync.Channel<T>` (bounded, rendezvous, or unbounded FIFO).
 pub struct ChannelInner {
     /// `u64`, not `usize`, for the reason given on [`SemaphoreInner::capacity`].
     pub capacity: Option<u64>,
@@ -2186,7 +2040,6 @@ impl ChannelInner {
         Self::new_inner(Some(capacity))
     }
 
-    /// Creates an unbounded FIFO channel.
     pub fn unbounded() -> Arc<Self> {
         Self::new_inner(None)
     }
@@ -2216,7 +2069,6 @@ impl ChannelInner {
         self.state.lock().send_waiters.len
     }
 
-    /// Counts queued waiters whose task has finished transitioning into `TASK_PARKED`.
     #[inline]
     pub fn parked_waiter_count(&self, is_send: bool) -> usize {
         let st = self.state.lock();
@@ -2243,8 +2095,6 @@ impl ChannelInner {
         count
     }
 
-    /// Pops the next live, non-expired, non-cancelled waiter from `queue`,
-    /// transitioning skipped waiters to `Cancelled`/`TimedOut` and appending them to `skipped_wakes`.
     fn pop_live_waiter(
         queue: &mut WaiterQueue,
         skipped_wakes: &mut Vec<(*mut BexTask, u32)>,
@@ -2358,7 +2208,6 @@ impl ChannelInner {
         }
     }
 
-    /// Non-blocking send; any expired/cancelled waiters skipped are appended to `skipped_wakes`.
     #[inline]
     pub fn try_send(
         &self,
@@ -2369,14 +2218,12 @@ impl ChannelInner {
         self.try_send_locked(&mut st, val, skipped_wakes)
     }
 
-    /// Non-blocking receive; any expired/cancelled waiters skipped are appended to `skipped_wakes`.
     #[inline]
     pub fn try_recv(&self, skipped_wakes: &mut Vec<(*mut BexTask, u32)>) -> TryRecvOutcome {
         let mut st = self.state.lock();
         Self::try_recv_locked(&mut st, skipped_wakes)
     }
 
-    /// Idempotently closes the channel, waking parked senders and (if drained) parked receivers.
     pub fn close(&self) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
         let mut st = self.state.lock();
@@ -2391,8 +2238,6 @@ impl ChannelInner {
         to_wake
     }
 
-    /// Attempts immediate send, returning `Ok(TrySendOutcome)` (`Full` only if `deadline_ns`
-    /// already elapsed) or `Err(waiter)` when atomically queued in `send_waiters`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_send_wait(
         &self,
@@ -2430,8 +2275,6 @@ impl ChannelInner {
         }
     }
 
-    /// Attempts immediate receive, returning `Ok(TryRecvOutcome)` (`Empty` only if `deadline_ns`
-    /// already elapsed) or `Err(waiter)` when atomically queued in `recv_waiters`.
     pub(crate) fn begin_recv_wait(
         &self,
         task: *mut BexTask,
@@ -2507,7 +2350,6 @@ impl ChannelInner {
             "ChannelWaiter resolved against wrong ChannelInner"
         );
 
-        // Lock-free fast path once `done` (`SeqCst`) is published.
         if waiter.is_done() {
             let d = unsafe { waiter.data_mut() };
             return Self::resolve_terminal_status(waiter, d)
@@ -2579,11 +2421,6 @@ impl TraceRustPayload for ChannelInner {
     }
 }
 
-// ============================================================================
-// Task Identity (baml.spawn.TaskId)
-// ============================================================================
-
-/// Opaque payload backing `baml.spawn.TaskId` (`clone_fn` enabled for `baml.deep_copy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TaskIdInner(pub u64);
 
@@ -2598,7 +2435,6 @@ mod channel_unit_tests {
         let ch = ChannelInner::bounded(0);
         let (mut cached, mut skipped) = (None, Vec::new());
         let future_dl = monotonic_now_ns().saturating_add(60_000_000_000);
-        // Enqueue a sender then push its deadline into the past before matching.
         let sw = ch
             .begin_send_wait(
                 Value::int(42),

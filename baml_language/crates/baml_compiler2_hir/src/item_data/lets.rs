@@ -20,20 +20,14 @@ pub struct LetData {
     /// The type-reference arena owned by this binding. Scoped to the item, so
     /// edits to sibling items cannot renumber these ids.
     pub type_refs: TypeRefStore,
-    /// Root of the written `: T`. `None` when the binding is unannotated, in
-    /// which case its type is its initializer's.
     pub annotation: Option<TypeRefId>,
     pub docstring: Option<String>,
 }
 
-/// Spans for a `Let`, parallel to [`LetData`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LetSourceMap {
-    /// Full source span of the declaration.
     pub span: TextRange,
-    /// Span of just the binding's name.
     pub name_span: TextRange,
-    /// Spans for every node in [`LetData::type_refs`].
     pub type_refs: TypeRefSourceMap,
 }
 

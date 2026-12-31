@@ -1,6 +1,3 @@
-//! Builds the runtime and standard library archives that `--native` links, and
-//! runs the CLI with them.
-
 use std::{
     collections::hash_map::DefaultHasher,
     fs::{self, File, TryLockError},
@@ -85,8 +82,6 @@ fn lock_build(path: &Path) -> File {
     }
 }
 
-/// Infer `(optional_target_triple, profile_name)` from `bin_dir` relative to
-/// Cargo's target directory (`target/<profile>` vs `target/<triple>/<profile>`).
 fn detect_target_and_profile(bin_dir: &Path, target_root: &Path) -> (Option<String>, String) {
     let norm_bin = fs::canonicalize(bin_dir).unwrap_or_else(|_| bin_dir.to_path_buf());
     let norm_root = fs::canonicalize(target_root).unwrap_or_else(|_| target_root.to_path_buf());

@@ -49,20 +49,14 @@ use crate::{
 /// Why a call failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureKind {
-    /// The function raised an exception or panic it did not handle.
     Uncaught,
-    /// Program initialization raised.
     Init,
-    /// The program raised `baml.panics.Exit`; `exit_code` is its code.
     Exit,
-    /// The arguments did not match the parameters (a usage error).
     Arguments,
-    /// The result could not be rendered.
     Render,
 }
 
 impl FailureKind {
-    /// Lowercase name used in host-facing JSON.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Uncaught => "uncaught",
@@ -79,7 +73,6 @@ impl FailureKind {
 pub struct Failure {
     /// Why the call failed.
     pub kind: FailureKind,
-    /// The rendered exception or panic, or the usage error; empty for `Exit`.
     pub message: String,
     /// The rendered `baml.errors.Context` of the exception, if it adds
     /// anything to `message`.

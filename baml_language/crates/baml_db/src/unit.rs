@@ -39,36 +39,23 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRootSpec};
 
-/// Where the compiled package's files are placed in the database. No output
-/// holds it: a file is known to the compiler by its [`SourcePath`].
 const UNIT_ROOT: &str = "<unit>";
 const MOUNT_PREFIX: &str = "<builtin>/mounts";
 
-/// What an edge leads to, with a package named by `Id`.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize,
 )]
 pub enum Target<Id> {
-    /// One of the language's packages.
     Language(LangPackage),
     Package(Id),
 }
 
-/// One package of a [`FullGraph`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FullPackage<Id> {
-    /// Its `.bmeta`, as stored.
     pub interface: Vec<u8>,
-    /// Every edge it declares, by name.
     pub edges: BTreeMap<String, Target<Id>>,
 }
 
-/// The packages of a build, as their resolver knows them.
-///
-/// `Id` is the resolver's identity for a package, whatever that is: a lock
-/// file's entry, a running program's package, a database's root. One graph
-/// serves the compile of every package of the build, each taking the part
-/// its own edges lead to ([`Self::sparse`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FullGraph<Id> {
     pub packages: BTreeMap<Id, FullPackage<Id>>,
@@ -101,8 +88,6 @@ pub struct SparseGraph {
     interfaces: Vec<Vec<u8>>,
 }
 
-/// Why a [`FullGraph`] holds no [`SparseGraph`]. A package is shown as its
-/// identity prints.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidGraph {
     #[error("edge `{edge}` leads to package {target}, which the graph does not hold")]
@@ -115,24 +100,20 @@ pub enum InvalidGraph {
     Unbound { package: String, reason: String },
 }
 
-/// A package the walk of a [`FullGraph`] has met.
 struct Met<'a, Id> {
     id: &'a Id,
     package: &'a FullPackage<Id>,
     meta: BcuMeta,
 }
 
-/// A breadth-first walk of a [`FullGraph`], so far.
 struct Walk<'a, Id> {
     graph: &'a FullGraph<Id>,
     slot_of: BTreeMap<&'a Id, DepSlot>,
-    /// Entry `k` of `table` is `met[k]`.
     met: Vec<Met<'a, Id>>,
     table: Dependencies,
 }
 
 impl<Id: Ord + Display> Walk<'_, Id> {
-    /// The slot of the package `edge` leads to, met now if it was not.
     fn meet(&mut self, edge: &str, id: &Id) -> Result<DepSlot, InvalidGraph> {
         let Some((id, package)) = self.graph.packages.get_key_value(id) else {
             return Err(InvalidGraph::NoSuchPackage {
@@ -157,14 +138,6 @@ impl<Id: Ord + Display> Walk<'_, Id> {
 }
 
 impl<Id: Ord + Clone + Display> FullGraph<Id> {
-    /// The part of this graph the compile of a package with `edges` can
-    /// read, and the identity here of each of its packages, in the order of
-    /// [`SparseGraph::interfaces`].
-    ///
-    /// # Errors
-    ///
-    /// [`InvalidGraph`] when the packages a compile would read are not all
-    /// here, or are not the ones their dependents were compiled against.
     pub fn sparse(
         &self,
         edges: &BTreeMap<String, Target<Id>>,
@@ -200,7 +173,6 @@ impl<Id: Ord + Clone + Display> FullGraph<Id> {
             }
         }
 
-        // A package's edges are the ones its own table left it by.
         let mut at = 0;
         while at < walk.met.len() {
             let package = walk.met[at].package;
@@ -212,7 +184,6 @@ impl<Id: Ord + Clone + Display> FullGraph<Id> {
                 .map(|edge| edge.name.clone())
                 .collect();
             for edge in passed_on {
-                // An edge that leads nowhere is left for the bind below.
                 if let Some(Target::Package(to)) = package.edges.get(edge.as_str()) {
                     let to = walk.meet(edge.as_str(), to)?;
                     walk.table.link(DepSlot::of_dependency_index(at), edge, to);
@@ -234,9 +205,6 @@ impl<Id: Ord + Clone + Display> FullGraph<Id> {
                 .collect(),
         };
 
-        // Each package was compiled against a set of packages, which its
-        // table records: where its edges led, which of them met, and the
-        // interface of each. These packages must be that set.
         for (index, met) in &met {
             let slot = Target::Package(DepSlot::of_dependency_index(*index));
             baml_type::wire::bind(&graph, slot, &met.meta.dependencies).map_err(|err| {
@@ -283,27 +251,21 @@ impl baml_type::wire::PackageGraph for SparseGraph {
 }
 
 impl SparseGraph {
-    /// The compiled package's edges that lead to a package of the language
-    /// under another name than its own.
     #[must_use]
     pub fn aliases(&self) -> &BTreeMap<String, LangPackage> {
         &self.aliases
     }
 
-    /// The compiled package's edges and the packages they lead to, as the
-    /// table an artifact stores. It holds no language package.
     #[must_use]
     pub fn table(&self) -> &Dependencies {
         &self.table
     }
 
-    /// The `.bmeta` of each entry of [`Self::table`], as stored.
     #[must_use]
     pub fn interfaces(&self) -> &[Vec<u8>] {
         &self.interfaces
     }
 
-    /// The edges of `slot`'s package, each with the entry it leads to.
     pub fn edges_of(&self, slot: DepSlot) -> impl Iterator<Item = (&Name, usize)> {
         self.table.edges_of(slot).iter().map(|edge| {
             let to = edge
@@ -315,18 +277,12 @@ impl SparseGraph {
     }
 }
 
-/// The switches of a unit's compile. Each is part of the input, and so of
-/// the key: the compile reads none from its process.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct UnitFlags {
-    /// Leave the package's `test` blocks out of the unit.
     pub exclude_tests: bool,
-    /// Go on past MIR the verifier refuses. The unit can then be wrong, and
-    /// its key is not the key of the unit compiled without this.
     pub unsafe_compilation: bool,
 }
 
-/// What [`UnitInput::new`] takes.
 #[derive(Debug, Clone, Default)]
 pub struct UnitParts {
     pub claim: PackageClaim,
@@ -335,7 +291,6 @@ pub struct UnitParts {
     /// compiler reads them (`\n`), and a diagnostic's offsets are into that
     /// text ([`UnitInput::files`]).
     pub files: BTreeMap<SourcePath, String>,
-    /// The `.bmeta` of every package of the language.
     pub language: BTreeMap<LangPackage, Vec<u8>>,
     pub graph: SparseGraph,
 }
@@ -354,8 +309,6 @@ struct Wire {
     graph: SparseGraph,
 }
 
-/// What bytes decode to, field for field a [`Wire`]: nothing about it is
-/// checked yet.
 #[derive(BorshDeserialize)]
 struct UncheckedWire {
     claim: PackageClaim,
@@ -365,8 +318,6 @@ struct UncheckedWire {
     graph: UncheckedGraph,
 }
 
-/// The fields of a [`SparseGraph`] as bytes spell them, which may be any
-/// graph.
 #[derive(BorshDeserialize)]
 struct UncheckedGraph {
     aliases: BTreeMap<String, LangPackage>,
@@ -375,7 +326,6 @@ struct UncheckedGraph {
 }
 
 impl UncheckedGraph {
-    /// The compiled package's own edges, each package named by its entry.
     fn own_edges(&self) -> BTreeMap<String, Target<u32>> {
         let aliases = self
             .aliases
@@ -388,8 +338,6 @@ impl UncheckedGraph {
         aliases.chain(packages).collect()
     }
 
-    /// This graph as a full one, each package named by its entry. Nothing
-    /// here assumes the graph is well formed.
     fn full(&self) -> FullGraph<u32> {
         FullGraph {
             packages: (0u32..)
@@ -412,7 +360,6 @@ impl UncheckedGraph {
     }
 }
 
-/// Why a value is not a [`UnitInput`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidUnitInput {
     #[error("the interface of language package `{0}` is missing")]
@@ -430,11 +377,6 @@ pub enum InvalidUnitInput {
 }
 
 impl UnitInput {
-    /// The input of `parts`.
-    ///
-    /// # Errors
-    ///
-    /// [`InvalidUnitInput`] when `parts` lacks a package of the language.
     pub fn new(parts: UnitParts) -> Result<Self, InvalidUnitInput> {
         let UnitParts {
             claim,
@@ -473,18 +415,11 @@ impl UnitInput {
         }))
     }
 
-    /// The input's one encoding.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         borsh::to_vec(&self.0).unwrap_or_else(|err| unreachable!("a Vec takes every write: {err}"))
     }
 
-    /// The input `bytes` encode.
-    ///
-    /// # Errors
-    ///
-    /// [`InvalidUnitInput`] when `bytes` are not what [`Self::encode`] gives
-    /// for a valid input.
     pub fn decode(bytes: &[u8]) -> Result<Self, InvalidUnitInput> {
         let UncheckedWire {
             claim,
@@ -513,8 +448,6 @@ impl UnitInput {
         Ok(input)
     }
 
-    /// What names this compile: the hash of the input and of the compiler
-    /// build that reads it.
     #[must_use]
     pub fn key(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
@@ -531,8 +464,6 @@ impl UnitInput {
         &self.0.claim
     }
 
-    /// Each file's path and its text as the compiler reads it, which is what
-    /// the offsets of a diagnostic count in.
     pub fn files(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0
             .files
@@ -540,20 +471,16 @@ impl UnitInput {
             .map(|(path, text)| (path.as_str(), text.as_str()))
     }
 
-    /// The packages its compile can read.
     #[must_use]
     pub fn graph(&self) -> &SparseGraph {
         &self.0.graph
     }
 }
 
-/// An error of the input's dependencies, which no source location has.
 pub(crate) fn mount_error(message: impl Into<String>) -> UnitDiagnostic {
     UnitDiagnostic::error("E_RUNTIME_MOUNT", message)
 }
 
-/// The `.bmeta` of every package of the language, made from its sources: what
-/// a caller with no stored ones gives as [`UnitParts::language`].
 #[must_use]
 pub fn language_interfaces() -> BTreeMap<LangPackage, Vec<u8>> {
     let mut db = ProjectDatabase::new();
@@ -573,7 +500,6 @@ pub fn language_interfaces() -> BTreeMap<LangPackage, Vec<u8>> {
         .collect()
 }
 
-/// A unit's two artifacts, as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitOutput {
     pub bmeta: Vec<u8>,
@@ -581,12 +507,9 @@ pub struct UnitOutput {
     pub warnings: Vec<UnitDiagnostic>,
 }
 
-/// A database that holds one [`UnitInput`] and nothing else.
 pub(crate) struct LoadedUnit {
     pub(crate) db: ProjectDatabase,
-    /// The compiled package.
     pub(crate) root: SourceRoot,
-    /// The interface of each of the language's packages.
     pub(crate) language: BTreeMap<LangPackage, BcuMeta>,
 }
 
@@ -693,7 +616,6 @@ impl LoadedUnit {
         Ok(Self { db, root, language })
     }
 
-    /// The compiled package checked, with its diagnostics as data.
     pub(crate) fn check(
         &self,
     ) -> (
@@ -802,8 +724,6 @@ impl LoadedUnit {
     }
 }
 
-/// The styled ranges of `text`, as data. One that does not lie on character
-/// boundaries of `text` is left out.
 fn highlights(
     text: &str,
     highlights: &[baml_compiler_diagnostics::DiagnosticMessageHighlight],
@@ -838,14 +758,6 @@ fn highlights(
         .collect()
 }
 
-/// Compile the package of `input` to its `.bmeta` and `.bcu`.
-///
-/// The output is a function of `input` and of the compiler build: the compile
-/// runs in a database made for it and reads nothing else.
-///
-/// # Errors
-///
-/// The compile's diagnostics, when one is an error.
 pub fn compile_unit(input: &UnitInput) -> Result<UnitOutput, Vec<UnitDiagnostic>> {
     let unit = LoadedUnit::new(input, false)?;
     let (world, diagnostics) = unit.check();
@@ -936,7 +848,6 @@ mod tests {
         }
     }
 
-    /// A package's own edges, and the graph they lead into.
     type Around = (BTreeMap<String, Target<u32>>, FullGraph<u32>);
 
     fn graph(edges: &[(&str, u32)], packages: &[(u32, FullPackage<u32>)]) -> Around {
@@ -977,14 +888,8 @@ mod tests {
         graph(&[("lib", 0)], &[(0, package(&lib.bmeta, &[]))])
     }
 
-    /// A package of a project: its name, its files, and its edges, each to
-    /// the place of another package of the project.
     type Package<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [(&'a str, u32)]);
 
-    /// Checks that each of `packages` compiled as a unit, from the units
-    /// before it, is byte for byte what one build of the project from source
-    /// gives for it. The last is the project's own package, which alone has
-    /// `aliases` and `exclude_tests`. Gives that package's `.bcu`.
     fn assert_units_are_the_build(
         packages: &[Package<'_>],
         aliases: &[(&str, LangPackage)],
@@ -1091,8 +996,6 @@ mod tests {
         units.pop().unwrap().bcu
     }
 
-    /// A unit compiled from its input alone is, byte for byte, what a build
-    /// of the whole project from source gives for that package.
     #[test]
     fn a_unit_is_what_the_project_build_gives() {
         assert_units_are_the_build(
@@ -1102,7 +1005,6 @@ mod tests {
         );
     }
 
-    /// The same where a package reaches another through two others.
     #[test]
     fn a_unit_over_a_shared_package_is_what_the_build_gives() {
         assert_units_are_the_build(
@@ -1117,7 +1019,6 @@ mod tests {
         );
     }
 
-    /// The same with the package's tests left out, which changes its unit.
     #[test]
     fn a_unit_without_its_tests_is_what_the_build_gives() {
         const TESTED: &[(&str, &str)] = &[(
@@ -1129,8 +1030,6 @@ mod tests {
         assert!(with != without, "leaving the tests out changes the unit");
     }
 
-    /// The same where the package reaches a package of the language under a
-    /// name of its own choosing.
     #[test]
     fn a_unit_with_an_aliased_language_package_is_what_the_build_gives() {
         const LOGS: &[(&str, &str)] = &[(
@@ -1156,7 +1055,6 @@ mod tests {
     )];
     const A: &[(&str, &str)] = &[("a.baml", "function run() -> int { c.take(b.make()) }")];
 
-    /// `b` and `c` over `d`, as interfaces: `(d, b, c)`.
     fn diamond_sides() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let d = compiled("d", D, &alone());
         let over_d = graph(&[("d", 0)], &[(0, package(&d, &[]))]);
@@ -1165,9 +1063,6 @@ mod tests {
         (d, b, c)
     }
 
-    /// Whether two edges lead to one package is the graph's to say, and no
-    /// interface's: one `d` under `b` and `c` is a `Foo` both know, and two
-    /// packages with `d`'s interface are two classes.
     #[test]
     fn two_packages_with_one_interface_are_two_packages() {
         let (d, b, c) = diamond_sides();
@@ -1196,8 +1091,6 @@ mod tests {
         assert!(errors.iter().any(UnitDiagnostic::is_error), "{errors:#?}");
     }
 
-    /// The identities a resolver uses, packages nothing reaches, and edges no
-    /// interface passes on change neither the graph nor the key.
     #[test]
     fn a_graph_has_one_sparse_form() {
         let (d, b, c) = diamond_sides();
@@ -1209,8 +1102,6 @@ mod tests {
                 (3, package(&d, &[])),
             ],
         );
-        // `d` declares an edge its interface does not pass on, `b` one more,
-        // another package is in reach of nothing, and every identity differs.
         let other = graph(
             &[("b", 70), ("c", 20)],
             &[
@@ -1230,8 +1121,6 @@ mod tests {
         assert_eq!(UnitInput::decode(&one.encode()).unwrap(), one);
     }
 
-    /// A package's dependents were compiled against one interface of it, and
-    /// a graph that offers another, or none, is refused.
     #[test]
     fn a_graph_holds_what_its_interfaces_were_compiled_against() {
         let (d, b, _) = diamond_sides();
@@ -1262,7 +1151,6 @@ mod tests {
             sparse(&graph(&[("ai", 1)], &[(1, package(&d, &[]))])),
             Err(InvalidGraph::ShadowsLanguagePackage("ai".to_owned()))
         );
-        // The edge every package has anyway is not part of the graph.
         let mut implied = graph(&[("d", 1)], &[(1, package(&d, &[]))]);
         let plain = sparse(&implied).unwrap();
         implied
@@ -1271,8 +1159,6 @@ mod tests {
         assert_eq!(sparse(&implied).unwrap(), plain);
     }
 
-    /// Bytes that decode to a valid input but are not its encoding are
-    /// refused, so a key names one byte string.
     #[test]
     fn a_second_spelling_of_an_input_does_not_decode() {
         let lib = compile_unit(&lib_input()).expect("lib compiles");
@@ -1300,9 +1186,6 @@ mod tests {
         );
     }
 
-    /// A package compiled where two edges met at one package was compiled
-    /// against that, and is refused where they lead to two, though every
-    /// interface is the one it read.
     #[test]
     fn a_graph_keeps_the_packages_a_dependent_saw_as_one() {
         let (d, b, c) = diamond_sides();
@@ -1337,7 +1220,6 @@ mod tests {
         ));
     }
 
-    /// A switch of the compile is part of what names it.
     #[test]
     fn a_flag_is_part_of_the_key() {
         let with = |flags| {
@@ -1366,8 +1248,6 @@ mod tests {
             })
         );
     }
-    /// A language interface that decodes but does not bind is an error of the
-    /// input, reported like any other.
     #[test]
     fn a_language_interface_that_does_not_bind_is_reported() {
         let mut language = language();
@@ -1401,9 +1281,6 @@ mod tests {
             "{errors:?}"
         );
     }
-    /// Line breaks are spelled one way in an input, so the same package
-    /// checked out with another line ending is the same input, and a
-    /// diagnostic's offsets are into the text the input holds.
     #[test]
     fn line_endings_are_not_part_of_an_input() {
         let unit = |source: &str| {

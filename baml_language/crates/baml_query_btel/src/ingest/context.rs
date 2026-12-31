@@ -39,8 +39,6 @@ impl Contexts {
                     }
                     Some(Event::FunctionCompletion(done) | Event::LateFunctionCompletion(done)) => {
                         self.unknown(done.id);
-                        // Completions carry the captured entry context, not the
-                        // context in effect when the function returned.
                         self.select(done.id, 0, 1, context);
                     }
                     Some(Event::ThreadAnnouncement(_)) => {
@@ -50,9 +48,6 @@ impl Contexts {
                     Some(Event::ThreadCompletion(_)) => {
                         self.select(section.thread_id, 0, 1, context);
                     }
-                    // A request's context is the sending frame's, at its
-                    // announcement; its events and completion can be read
-                    // on other threads, under other contexts.
                     Some(Event::NetworkAnnouncement(span)) => {
                         self.select(span.id, 0, 2, context);
                         self.select(span.id, 1, 2, context);

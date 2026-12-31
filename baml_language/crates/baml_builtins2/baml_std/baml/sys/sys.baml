@@ -4,7 +4,6 @@ type ProcessInput = string | uint8array;
 /// How a standard stream is connected to its parent.
 type Stdio = "inherit" | "pipe" | "ignore";
 
-/// (internal) Resolved arguments for the native process operations.
 class _ProcessOptions {
     cwd: string?,
     /// Set environment overrides; null removes a variable.
@@ -101,7 +100,6 @@ class ReadPipeLines {
     }
 }
 
-/// (internal) Drop one trailing carriage return so CRLF input produces clean lines.
 function _strip_carriage_return(line: uint8array) -> uint8array throws never {
     match (line.at(line.length() - 1)) {
         13 => line.slice(0, line.length() - 1),
@@ -153,7 +151,6 @@ class Subprocess {
     }
 }
 
-/// (internal) The OS process behind a `Subprocess`.
 rust "std_process" class _SubprocessState {
     /// `timeout_nanos` is `null` to wait without a limit.
     //rust:async
@@ -181,7 +178,6 @@ rust "std_process" class ReadPipe {
         }
     }
 
-    /// (internal) The Rust implementation of `read`.
     //rust:async
     rust function _read(self, limit: int) -> uint8array? throws root.errors.Io
 
@@ -198,11 +194,9 @@ rust "std_process" class WritePipe {
     //rust:async
     rust function close(self) -> void throws root.errors.Io
 
-    /// (internal) The Rust implementation of `write_some`.
     //rust:async
     rust function _write_some(self, data: uint8array) -> int throws root.errors.Io
 
-    /// (internal) The Rust implementation of `flush`.
     //rust:async
     rust function _flush(self) -> void throws root.errors.Io
 
@@ -267,7 +261,6 @@ function run(
     _run(program, args, options)
 }
 
-/// (internal) Direct command execution with resolved defaults.
 //rust:async
 rust "std_process" function _run(
     program: string,
@@ -312,7 +305,6 @@ function shell(
     _shell(command, options)
 }
 
-/// (internal) Shell execution with resolved defaults.
 //rust:async
 rust "std_process" function _shell(command: string, options: _ProcessOptions) -> ProcessOutput
     throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
@@ -355,7 +347,6 @@ function subprocess(
     })
 }
 
-/// (internal) Subprocess creation with resolved defaults.
 //rust:async
 rust "std_process" function _subprocess(
     program: string,
@@ -369,7 +360,6 @@ function sleep(delay: root.time.Duration) -> null throws never {
     _sleep(delay.to_nanoseconds())
 }
 
-/// (internal)
 //baml:trust_me_bro(suspend)
 function _sleep(delay_nanos: bigint) -> null throws never {
     `
@@ -525,7 +515,6 @@ rust "baml_runtime" class OsThread {
     }
 }
 
-/// (internal) Compares two `OsThread` handles by underlying OS thread identity.
 //baml:trust_me_bro
 function _os_thread_eq(lhs: OsThread, rhs: OsThread) -> bool throws never {
     `
@@ -536,7 +525,6 @@ function _os_thread_eq(lhs: OsThread, rhs: OsThread) -> bool throws never {
     `
 }
 
-/// (internal) Returns domain-tagged identity bytes for `OsThread.hash`.
 //baml:trust_me_bro
 function _os_thread_hash(thread: OsThread) -> uint8array throws never {
     `
@@ -547,7 +535,6 @@ function _os_thread_hash(thread: OsThread) -> uint8array throws never {
     `
 }
 
-/// (internal)
 //baml:trust_me_bro
 function _os_thread_spawn(name: string?, stack_size: int?) -> OsThread
     throws root.errors.InvalidArgument

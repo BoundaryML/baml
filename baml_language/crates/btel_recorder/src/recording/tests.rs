@@ -488,8 +488,6 @@ fn idle_processor_seals_on_the_recording_deadline_without_more_input() {
     clock.finish_thread();
     pool.close_admission();
     assert_eq!(worker.join().unwrap(), Ok(()));
-    // Nothing else was pending: the shutdown file carries only the settled
-    // clock and the end.
     let last = decode(&recv.try_recv().expect("terminal file"));
     assert_eq!(last.sequence, 2);
     assert!(last.end.is_some());
@@ -628,7 +626,6 @@ fn encoded_sections_survive_growth_and_thread_switches() {
         assert_eq!(event.self_await_ticks, u64::MAX);
         assert_eq!(event.node, u64::from(u32::MAX) << 1);
     }
-    // Subsequent files must open a new section even for the same selected thread.
     p.span(
         a,
         &mut SpanRecord::FunctionSpanAnnouncement {
@@ -689,7 +686,7 @@ fn batch_reservation_is_lazy_and_sealing_invalidates_unused_credit() {
     assert_eq!(p.builder.span_credit, 0);
     assert_eq!(p.builder.pending_span_reservation, 0);
     assert_eq!(p.builder.buffer.spans.capacity(), 0);
-    p.span(thread, &mut event); // Standalone callback must re-admit fresh storage.
+    p.span(thread, &mut event);
     p.flush();
     p.before_batch(1024);
     p.before_span_chunk(1);
@@ -724,8 +721,6 @@ fn size_hint_tracks_encoded_bodies_including_merge_growth_and_overflow() {
     })
     .unwrap()
     .with_source_snapshot(Some([255; 32]));
-    // Cover a span-only file, a mixed file and an aggregate-only file. In each,
-    // compare the cached hint with actual output, including protobuf wrappers.
     for round in 0..3 {
         if round == 1 {
             metadata(&mut p, thread, function, path);
@@ -745,9 +740,6 @@ fn size_hint_tracks_encoded_bodies_including_merge_growth_and_overflow() {
             );
         }
         if round > 0 {
-            // Cross count and errored varint boundaries, introduce previously
-            // omitted fixed64 and cancelled fields, then overflow: both
-            // aggregate rows must survive.
             for (count, duration, io, errored, cancelled) in [
                 (127, 0, 0, 127, 0),
                 (1, 9, 7, 1, 0),
@@ -861,7 +853,6 @@ fn population_outcomes_include_timing_only_calls_and_count_forwarded_spans_once(
         await_time: AwaitDuration::ZERO,
         captured_value: None,
     });
-    // A cancelled thread is not a cancelled function invocation.
     producer.write_span(SpanRecord::ThreadSpanCompletion {
         id: thread,
         parent_id: None,
@@ -874,7 +865,6 @@ fn population_outcomes_include_timing_only_calls_and_count_forwarded_spans_once(
     });
     drop(producer);
     pool.close_admission();
-    // The recording publisher admits one chunk per batch.
     assert!((0..8).any(|_| processor.process_available().complete));
     drop(processor);
     let mut totals = std::collections::BTreeMap::<u64, [u64; 3]>::new();
@@ -954,7 +944,6 @@ fn thread_heavy_files_seal_near_the_encoded_target() {
     assert_eq!(files.len(), 1);
     assert!(bytes_before_last_batch < target);
     assert!(files[0].bytes().len() >= target - settings::FILE_ENVELOPE_BYTES);
-    // A full batch can cross the soft threshold, but not by a factor of four.
     assert!(files[0].bytes().len() < target + 4096);
 }
 
@@ -1005,7 +994,6 @@ fn type_args_round_trip_at_minor_eight_beside_inputs() {
         },
     );
     p.flush_recording().unwrap();
-    // Both captures are retained for the CAS, inputs first.
     assert_eq!(*received.borrow(), [inputs_id, type_args_id]);
     let file = decode(&files.borrow()[0]);
     assert_eq!(
@@ -1026,7 +1014,6 @@ fn type_args_round_trip_at_minor_eight_beside_inputs() {
         }))
     );
 
-    // A call without type arguments keeps its file at the base minor.
     p.span(
         thread,
         &mut SpanRecord::FunctionSpanAnnouncement {
@@ -1072,7 +1059,6 @@ fn network_spans_round_trip_at_minor_seven() {
     })
     .unwrap();
     let span = allocate_telemetry_id();
-    // Longer than a fixed event: the strings reserve their own bytes.
     let url = format!(
         "https://example.com/{}",
         "a".repeat(4 * btel_core::recording::frame::MAX_EVENT_BYTES)
@@ -1171,7 +1157,6 @@ fn network_spans_round_trip_at_minor_seven() {
         ]
     );
 
-    // The minor belongs to the file that uses it.
     p.span(
         thread,
         &mut SpanRecord::FunctionSpanCompletionOk {
@@ -1219,8 +1204,6 @@ fn span_usage_rides_its_completion_at_minor_eleven() {
             entries: vec![entry],
         })),
     );
-    // Usage alone seals nothing: it waits for its node's completion, even
-    // across a flush.
     p.flush_recording().unwrap();
     assert!(files.borrow().is_empty());
     p.span(
@@ -1312,7 +1295,6 @@ fn captures_move_after_chunk_recycle_and_duplicates_release_before_file_flush() 
         RecordingConfig::default(),
         |file| files.borrow_mut().push(file),
         |snapshot| {
-            // Input allocation is already back in the bounded pool.
             assert_eq!(chunks.stats().free_chunks, 2);
             assert_eq!(snapshots.stats().in_use, 1, "duplicate was recycled");
             received.borrow_mut().push(snapshot);
@@ -1456,7 +1438,6 @@ fn known_function_metadata_is_published_once_and_unknown_functions_stay_placehol
         first[1].resolution,
         Some(Resolution::Unavailable(_))
     ));
-    // The second file resolves `known` through the first file's definition.
     let second = definitions(1);
     assert_eq!(second.len(), 1);
     assert_eq!(second[0].function_id, unknown.get());
@@ -1516,7 +1497,6 @@ fn flush_continues_the_recording_and_end_seals_it_once() {
     let thread = allocate_telemetry_id();
     p.span(thread, &mut thread_record(thread, &clock, false));
     p.flush_recording().unwrap();
-    // The run's thread completes and detaches before its completion is read.
     let mut completion = thread_record(thread, &clock, true);
     clock.finish_thread();
     p.span(thread, &mut completion);
@@ -1601,14 +1581,10 @@ fn an_unsettled_clock_keeps_the_recording_unsealed_until_it_settles() {
     clock.attach_thread();
     let thread = allocate_telemetry_id();
     builder.span(thread, &mut thread_record(thread, &clock, false));
-    // Input is exhausted but the run is still attached: no end claim. The
-    // attempt adds the latest status to the announcement's (no deduplication).
     let first = decode(&builder.end_recording().unwrap().unwrap());
     assert!(first.end.is_none());
     let status = clock_states(&first)[0].1;
     assert_eq!(clock_states(&first), [(epoch, status, false); 2]);
-    // The unsettled run is still exposed to invalidation, and each attempt
-    // reports its latest status.
     runtime.reset_after_restore();
     let restored = proto::TimingStatus::Restored as i32;
     let second = decode(&builder.end_recording().unwrap().unwrap());
@@ -1627,7 +1603,6 @@ fn clock_bookkeeping_holds_only_unsettled_runs_and_releases_them_once_final() {
     let mut builder = RecordingBuilder::new(btel_types::new_recording_id(), config()).unwrap();
     let runtime = ClockRuntime::new(ClockMode::Monotonic);
     let (_, _, path) = ids();
-    // Runs that settle before conversion are reported final inline and never kept.
     for _ in 0..64 {
         let clock = runtime.start_run();
         clock.attach_thread();
@@ -1653,7 +1628,6 @@ fn clock_bookkeeping_holds_only_unsettled_runs_and_releases_them_once_final() {
     for clock in &live {
         clock.finish_thread();
     }
-    // Settlement alone does not produce a file; the next sealed file reports it.
     assert!(builder.flush_recording().unwrap().is_none());
     builder.aggregate(delta(path));
     let second = decode(&builder.flush_recording().unwrap().unwrap());
@@ -1709,7 +1683,7 @@ fn processor_ends_the_recording_only_after_producers_stop_writing() {
                 let mut producer = pool.register_producer().unwrap();
                 producer.write_span(SpanRecord::ThreadSelected { thread_id: thread });
                 producer.write_span(thread_record(thread, &clock, false));
-                barrier.wait(); // Admission closes while this producer is bound.
+                barrier.wait();
                 barrier.wait();
                 for n in 0..100 {
                     producer.write_span(SpanRecord::FunctionSpanCompletionOk {
@@ -1842,9 +1816,6 @@ fn owned_span_uses_function_wire_shape_and_general_neutral_close() {
     assert_eq!(done.exited_at_ticks, 9);
 }
 
-/// A recording names its program, its process's platform, and each
-/// function's package; only one given a build names it in its header, and
-/// only a function whose package carries a build names it in its definition.
 #[test]
 fn package_identity_and_build_provenance_are_recorded() {
     use proto::function_definition::Resolution;
@@ -1953,7 +1924,6 @@ fn package_identity_and_build_provenance_are_recorded() {
         btel_core::recording::minor::PACKAGE_IDENTITY
     );
 
-    // A package compiled at run time: the header's build is not its own.
     let (header, definition) = record(false, Some([5; 16]));
     assert_eq!(header.build, None);
     assert_eq!(definition.build_id, Some(vec![5; 16]));
@@ -2018,11 +1988,9 @@ fn a_log_carries_its_line_and_raises_the_file_minor_only_with_one() {
     .unwrap()
     .with_function_metadata(table);
     let thread = allocate_telemetry_id();
-    // One log per file: (function, pc) and the line the event must carry.
     let cases = [
         (mapped, 4, Some(12)),
         (mapped, 29, Some(12)),
-        // Before the first mapped instruction, past the code, the sentinel.
         (mapped, 0, None),
         (mapped, 30, None),
         (mapped, u32::MAX, None),
@@ -2047,7 +2015,6 @@ fn a_log_carries_its_line_and_raises_the_file_minor_only_with_one() {
     assert_eq!(files.len(), cases.len());
     for (file, (function, pc, line)) in files.iter().zip(cases) {
         let file = decode(file);
-        // A file without a line stays readable at the minor logs came with.
         assert_eq!(
             file.header.unwrap().format_minor,
             if line.is_some() {
@@ -2115,14 +2082,11 @@ fn a_thread_error_travels_on_its_threads_completion_and_raises_the_file_minor() 
             captured_error: Some(error),
         },
     );
-    // The error waits for its own thread's completion, across a file and
-    // another thread's completion.
     p.flush_recording().unwrap();
     complete(&mut p, plain, InvocationOutcome::Errored);
     p.flush_recording().unwrap();
     complete(&mut p, failed, InvocationOutcome::Panicked);
     p.flush_recording().unwrap();
-    // A capture the pool refused leaves the completion without an error.
     p.span(
         uncaptured,
         &mut SpanRecord::ThreadSpanError {
@@ -2132,7 +2096,6 @@ fn a_thread_error_travels_on_its_threads_completion_and_raises_the_file_minor() 
     complete(&mut p, uncaptured, InvocationOutcome::Errored);
     p.flush_recording().unwrap();
 
-    // The error's snapshot is retained for the CAS like any capture.
     assert_eq!(*received.borrow(), [error_id]);
     let completions: Vec<(u32, u64, proto::ThreadCompletion)> = files
         .borrow()

@@ -40,7 +40,6 @@ def setup():
 
 
 def path(j, selector):
-    # The `.field` and `[index]` steps of a jq-style selector, as baml.json.path reads them.
     current = j
     i = 0
     while i < len(selector):

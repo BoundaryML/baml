@@ -529,8 +529,6 @@ impl Formatter {
     }
 }
 
-/// Qualified class display name for diagnostic error rendering (`pkg.ns.Name`,
-/// preserving `user.` and `baml.` prefixes identically to `bex_vm`).
 fn qualified_class_name(cls_ref: Ref<'_, ClassObject>) -> String {
     let pkg: Option<String> = cls_ref.package().and_then(|p| {
         let pkg_ref = unsafe { p.as_ref() };

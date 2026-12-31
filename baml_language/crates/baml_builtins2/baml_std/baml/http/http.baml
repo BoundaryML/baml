@@ -192,8 +192,6 @@ class Response {
     }
 }
 
-/// (internal) The body of a `Response`: a client response's, read at most
-/// once, or a server response's, buffered or written incrementally.
 rust "std_http" class _ResponseBody {
     //rust:async
     rust function text(self) -> string throws root.errors.Io | root.errors.Timeout
@@ -231,7 +229,6 @@ class SseStream {
     }
 }
 
-/// (internal) The open event stream behind an `SseStream`.
 rust "std_http" class _SseState {
     //rust:async
     rust function next(self) -> string? throws root.errors.Io | root.errors.Timeout
@@ -249,13 +246,10 @@ function _timeout_nanos(timeout: root.time.Duration?, default: root.time.Duratio
     (timeout ?? default).to_nanoseconds()
 }
 
-/// (internal) The end-to-end limit used when neither the `timeout` argument nor
-/// `Request.timeout` is set.
 function _default_timeout() -> root.time.Duration throws never {
     root.time.Duration.from_seconds(300)
 }
 
-/// (internal) The connection limit used when `Request.connect_timeout` is not set.
 function _default_connect_timeout() -> root.time.Duration throws never {
     root.time.Duration.from_seconds(10)
 }

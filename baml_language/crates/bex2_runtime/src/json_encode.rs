@@ -157,7 +157,6 @@ fn escape_json(text: &str, mut put: impl FnMut(&str)) {
     put("\"");
 }
 
-/// Appends a JSON-escaped string (including surrounding quotes) to `out`.
 pub fn write_escaped_str(out: &mut String, s: &str) {
     escape_json(s, |piece| out.push_str(piece));
 }
@@ -684,9 +683,6 @@ fn key_ty_is_serializable(ty: &RealizedTy<TypeHead>, within: &mut Vec<usize>) ->
     }
 }
 
-/// Returns `Err(SerializeErr)` if a map's static key type cannot hold JSON object keys
-/// (e.g. `map<float, string>`, `map<KeyClass, string>`, `map<int[], string>`),
-/// even when the map is empty.
 pub(crate) fn check_map_key_type_serializable(
     w: &OSWorker,
     map_ptr: *const MapObject,
@@ -723,9 +719,6 @@ fn enum_json_name(ev: &EnumVariantObject, aliased: bool) -> Result<&str, Seriali
     Ok(enum_variant_json_key(ev, aliased))
 }
 
-/// Encodes a single map key `Value` into a JSON object key string (`string`, `int`,
-/// `bigint`, `bool`, or `enum`), respecting enum variant naming and rejecting
-/// `@sap.Skip` variants under `Naming.Aliased`.
 pub(crate) unsafe fn encode_map_key_str(key: Value, aliased: bool) -> Result<String, SerializeErr> {
     let key = unwrap_cells(key).unwrap_or(key);
     if let Some(s) = unsafe { read_str(key) } {

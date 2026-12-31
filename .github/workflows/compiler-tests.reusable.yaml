@@ -90,7 +90,6 @@ jobs:
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         if: inputs.run-compiler-tests
         run: cargo fetch

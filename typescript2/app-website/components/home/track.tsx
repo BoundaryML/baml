@@ -9,7 +9,6 @@ import { SIGNUP } from './links';
 // scroll depth (all on by default, see instrumentation-client.ts). Every event is prefixed
 // `boundary_`, so the homepage's `boundary_section_viewed` keeps the name the earlier homepage used.
 
-/** Sends `boundary_<event>` to PostHog. A no-op when PostHog isn't initialized (no key, local dev). */
 export function track(
   event: string,
   properties?: Record<string, unknown>,
@@ -20,10 +19,6 @@ export function track(
   } catch {}
 }
 
-/**
- * Sends `boundary_section_viewed` once per section per page load, when the section first reaches
- * the middle of the viewport. Sections are the elements marked with `section()` from ./analytics.ts.
- */
 export function SectionViews() {
   useEffect(() => {
     const seen = new Set<string>();
@@ -47,7 +42,6 @@ export function SectionViews() {
   return null;
 }
 
-/** Tracks clicks on links to the early access page. */
 export function CtaClicks() {
   useEffect(() => {
     const signupUrl = new URL(SIGNUP, window.location.origin).href;
@@ -77,7 +71,6 @@ export function CtaClicks() {
   return null;
 }
 
-/** The `section()` name of the region an element sits in, for events that need to say where. */
 export function sectionOf(el: Element) {
   return (
     el.closest(`[${SECTION_ATTR}]`)?.getAttribute(SECTION_ATTR) ?? undefined

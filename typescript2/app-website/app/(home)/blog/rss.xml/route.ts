@@ -3,12 +3,8 @@ import { isoPostDate } from '../_lib/format';
 import { getPosts } from '../_lib/get-posts';
 import { isListed, topicLabel } from '../_lib/topics';
 
-// The blog's RSS 2.0 feed at /blog/rss.xml: every listed article and release, newest first. Archived
-// posts are left out, as they are on the index. Built at deploy time, like the posts themselves.
-
 export const dynamic = 'force-static';
 
-/** `text` with the five XML special characters escaped. */
 const escapeXml = (text: string) =>
   text
     .replace(/&/g, '&amp;')
@@ -17,11 +13,9 @@ const escapeXml = (text: string) =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
 
-/** A post date as RFC 822, the form RSS readers expect. */
 const rssDate = (date: string) =>
   new Date(`${isoPostDate(date)}T00:00:00Z`).toUTCString();
 
-/** The feed, as `application/rss+xml`. */
 export async function GET() {
   const posts = (await getPosts()).filter(isListed);
   const items = posts

@@ -1,11 +1,3 @@
-//! Live task introspection and stuck-task / deadlock reporting for
-//! [`BexScheduler`], powering `baml.future._task_report`,
-//! `baml.future._task_stack`, and `Future.stack_trace()`.
-//!
-//! Snapshots every unfinished [`BexTask`] inside a Stop-The-World safepoint
-//! (`SafepointCoordinator::with_stop_the_world`), then resolves debug frames,
-//! wait edges, and deadlock cycles after resuming all workers.
-
 use std::{
     collections::{HashMap, HashSet},
     ffi::c_void,
@@ -27,56 +19,39 @@ use crate::{
     task::{ActiveWait, BexTask, BexTaskRef, TASK_PARKED},
 };
 
-/// Maximum number of compiled stack frames captured per task.
 const MAX_CAPTURE_FRAMES: usize = 64;
 
-/// Maximum number of deadlock cycles named in a single report (matching VM).
 const MAX_CYCLES: usize = 16;
 
-/// A task as the report saw it.
 #[derive(Clone, Debug)]
 pub struct StuckTask {
-    /// The task id (`baml.spawn.TaskId`).
     pub id: NonZeroU64,
-    /// Where it was spawned (`Plan.name`, or the function it was spawned in);
-    /// `None` for a root task called from the host.
     pub origin: Option<Arc<str>>,
     pub waiting: Waiting,
     /// Its BAML stack, outermost first, `<builtin>/` stdlib frames omitted:
     /// `(file, 1-based line, function_name)`.
     pub frames: Vec<(String, i64, String)>,
-    /// Identity ID of the pending `FutureObject` it settles, if assigned.
     pub settles: Option<u32>,
 }
 
-/// What a task in the report is waiting for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Waiting {
-    /// Not parked: it was running, and paused for the report.
     Running,
-    /// Spawned, and not started yet: waiting for its `spawn with` semaphores,
-    /// if any, to admit it.
     Starting,
     /// `atomic` keys, held by these tasks. Empty when the keys it needs are
     /// free but it is queued behind other waiters.
     Keys(Vec<NonZeroU64>),
-    /// A slot of a semaphore, through `acquire` or `with`.
     Slot,
     /// The task that settles the future it awaits; `None` when no task does
     /// (a future from the host, or one already settling).
     Task(Option<NonZeroU64>),
-    /// The first of several futures to settle, and the tasks settling them.
     AnyTask(Vec<NonZeroU64>),
-    /// Any other runtime/IO wait: sleep, channel, I/O, or GC finalizer wait.
     SysOp(&'static str),
 }
 
-/// One link in a deadlock: a task, and how it waits on the next one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitsOn {
-    /// For a key the next task holds.
     Key,
-    /// For the next task to settle the future it awaits.
     Await,
 }
 
@@ -84,10 +59,8 @@ pub enum WaitsOn {
 pub const DEADLOCK_MESSAGE: &str =
     "deadlock: all BAML tasks are blocked with no pending timers or host operations";
 
-/// Every unfinished task, and each deadlock among them.
 #[derive(Clone, Debug, Default)]
 pub struct TaskReport {
-    /// Sorted by task id.
     pub tasks: Vec<StuckTask>,
     /// Each cycle once, starting from its lowest task id: `(task, how it
     /// waits on the next)`, the last link pointing back to the first task.
@@ -95,9 +68,6 @@ pub struct TaskReport {
 }
 
 impl TaskReport {
-    /// The task settling `future_id` and every task it waits on, directly or
-    /// through others, with the deadlocks among them: what is holding that
-    /// one task up. Empty when no task settles `future_id`.
     #[must_use]
     pub fn holding_up(&self, future_id: u32) -> Self {
         let Some(first) = self.task_settling(future_id) else {
@@ -129,7 +99,6 @@ impl TaskReport {
         Self { tasks, deadlocks }
     }
 
-    /// The task settling `future_id`, if one is still running.
     pub fn task_settling(&self, future_id: u32) -> Option<&StuckTask> {
         self.tasks
             .iter()
@@ -313,7 +282,6 @@ fn unblock(
     }
 }
 
-/// Nothing for an empty report.
 impl fmt::Display for TaskReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let count = self.tasks.len();
@@ -348,7 +316,6 @@ impl fmt::Display for TaskReport {
     }
 }
 
-/// `task N (spawned in f), what it waits for`, then its stack, a line per frame.
 impl fmt::Display for StuckTask {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "task {}", self.id)?;
@@ -390,10 +357,6 @@ impl fmt::Display for Describe<'_> {
         }
     }
 }
-
-// ============================================================================
-// STW Raw Snapshot Collection (Zero GC Allocations / Debug-Info Locks Under STW)
-// ============================================================================
 
 enum RawWait {
     Running,
@@ -557,8 +520,6 @@ fn resolve_spawn_origin(spawn_pc: usize) -> Option<String> {
         .and_then(bex2_abi::resolve_wasm_site_function_name)
 }
 
-/// Returns the non-zero identity ID of `task.future` iff `task.future` is still
-/// pending and attached to `task_handle`.
 unsafe fn pending_future_identity_id(task: &BexTask, task_handle: u64) -> Option<u32> {
     let fut = value_as_future(task.future)?;
     let fut_task_handle = unsafe { (*fut).task.load(Ordering::Acquire) };
@@ -751,9 +712,6 @@ impl BexScheduler {
         TaskReport::from_raw_snapshot(self.capture_stw_snapshot(worker))
     }
 
-    /// Answers `baml.future._task_report(future_id)`: formats the transitive
-    /// wait graph and deadlocks holding up the task settling `future_id`, or
-    /// `""` if no live task settles it.
     pub fn task_report_for_future(&self, worker: &mut OSWorker, future_id: i64) -> String {
         let Some(target_id) = u32::try_from(future_id).ok().filter(|&id| id != 0) else {
             return String::new();
@@ -770,9 +728,6 @@ impl BexScheduler {
         report.holding_up(target_id).to_string()
     }
 
-    /// Answers `baml.future._task_stack(future_id)`: captures the outermost-first
-    /// user stack frames `(file, line, function_name)` of the live task settling
-    /// `future_id`, or `None` if settled / not found.
     pub fn task_stack_for_future(
         &self,
         worker: &mut OSWorker,

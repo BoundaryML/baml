@@ -1,5 +1,3 @@
-//! Native BEP-092 implementation for `baml.env`.
-
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
 // Links the definitions of the `baml_native_rt_*` hooks into the test binary.
@@ -137,7 +135,6 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        // 1. Static env_overrides fast path.
         let mut overrides = HashMap::new();
         overrides.insert("STATIC_KEY".to_string(), b"from_override_map".to_vec());
         baml_native_rt::host::set_env_overrides(Some(Arc::new(overrides)));
@@ -156,7 +153,6 @@ mod tests {
             None
         );
 
-        // 2. Dynamic Host::env_get fallback when env_overrides is None.
         baml_native_rt::host::set_env_overrides(None);
         baml_native_rt::host::replace_host(Some(Arc::new(FakeEnvHost)));
         assert_eq!(
@@ -164,14 +160,12 @@ mod tests {
             Some("from_dynamic_host".to_string())
         );
 
-        // 3. Denied policy returns Io error.
         bex2_abi::set_active_sysop_policy(
             bex2_abi::SysopPolicyTable::from_profile(bex2_abi::SysopProfile::NativeFull)
                 .with(bex2_abi::SysopKind::Env, bex2_abi::SysopPolicy::Denied),
         );
         assert!(block_on(Natives::get("STATIC_KEY".to_string())).is_err());
 
-        // Restore defaults.
         baml_native_rt::host::replace_host(None);
         baml_native_rt::host::set_env_overrides(None);
         bex2_abi::set_active_sysop_policy(bex2_abi::SysopPolicyTable::from_profile(

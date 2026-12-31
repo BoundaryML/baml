@@ -74,7 +74,6 @@ export function BepExportAllDialog({ trigger }: BepExportAllDialogProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
-  // Fetch all BEPs for export when dialog opens
   const exportData = useQuery(
     api.export.getAllBepsForExport,
     isOpen ? {} : "skip"
@@ -94,15 +93,12 @@ export function BepExportAllDialog({ trigger }: BepExportAllDialogProps) {
         throw new Error("Failed to create ZIP folder");
       }
 
-      // Cast the export data to our expected type
       const data = exportData as unknown as ExportAllData;
 
-      // Generate all files with the current origin as API base
       const apiBaseUrl = typeof window !== "undefined" ? window.location.origin : "https://beps.boundaryml.com";
       const files = generateAllBepsExportFiles(data, apiBaseUrl);
 
       for (const file of files) {
-        // Handle nested paths by creating folders as needed
         const fileOptions = file.unixPermissions
           ? { unixPermissions: file.unixPermissions }
           : undefined;
@@ -119,10 +115,8 @@ export function BepExportAllDialog({ trigger }: BepExportAllDialogProps) {
         }
       }
 
-      // Generate the ZIP file with UNIX platform for permissions
       const content = await zip.generateAsync({ type: "blob", platform: "UNIX" });
 
-      // Download with date in filename
       const date = new Date().toISOString().split("T")[0];
       saveAs(content, `all-beps-${date}.zip`);
 
@@ -134,7 +128,6 @@ export function BepExportAllDialog({ trigger }: BepExportAllDialogProps) {
     }
   }, [exportData]);
 
-  // Calculate stats from export data for display
   const stats = exportData
     ? (() => {
         const data = exportData as unknown as ExportAllData;
@@ -182,7 +175,6 @@ export function BepExportAllDialog({ trigger }: BepExportAllDialogProps) {
           </div>
         ) : (
           <div className="space-y-4">
-            {/* Stats summary */}
             {stats && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between text-sm">
@@ -190,7 +182,6 @@ export function BepExportAllDialog({ trigger }: BepExportAllDialogProps) {
                   <span className="font-medium">{stats.total}</span>
                 </div>
 
-                {/* Status breakdown */}
                 <div className="space-y-2">
                   <Label className="text-xs text-muted-foreground">By Status:</Label>
                   <div className="flex flex-wrap gap-2">
@@ -224,7 +215,6 @@ export function BepExportAllDialog({ trigger }: BepExportAllDialogProps) {
               </div>
             )}
 
-            {/* Preview of structure */}
             <div className="rounded-md bg-muted p-3">
               <Label className="text-xs font-medium text-muted-foreground">
                 Archive structure:

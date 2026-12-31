@@ -642,7 +642,6 @@ mod tests {
             Natives::remove_dir_all(dir.to_string_lossy().into_owned())
                 .await
                 .unwrap();
-            // Idempotent remove_dir_all on missing path succeeds.
             Natives::remove_dir_all(dir.to_string_lossy().into_owned())
                 .await
                 .unwrap();
@@ -668,7 +667,6 @@ mod tests {
             assert!(handle.seek_from(Whence::Start, -1).await.is_err());
 
             handle.close().await.unwrap();
-            // Idempotent close succeeds; reads after close fail with Io.
             handle.close().await.unwrap();
             assert!(handle._read(4).await.is_err());
         });

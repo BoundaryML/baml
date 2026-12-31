@@ -25,7 +25,6 @@ export DEBIAN_FRONTEND=noninteractive        # in case anything shells out to ap
 export NEXT_TELEMETRY_DISABLED=1
 export NODE_OPTIONS="${NODE_OPTIONS:-} --max-old-space-size=6144"
 
-# Vercel runs this from typescript2/app-website/ (the project Root Directory).
 cd "${VERCEL_BUILD_SCRIPT_DIR}/.."
 
 echo "==> [1/3] Ensure pnpm is on PATH"

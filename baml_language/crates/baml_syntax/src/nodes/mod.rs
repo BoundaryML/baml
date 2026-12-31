@@ -24,8 +24,6 @@ pub use stmts::*;
 pub use templates::*;
 pub use types::*;
 
-// `Bogus` stands among the node types wherever they are listed (every `Any*`
-// union, `for_each_node_type!`), so it is reachable from here like the rest.
 pub use crate::tree::Bogus;
 use crate::{
     token::punct,
@@ -35,7 +33,6 @@ use crate::{
 crate::define_tree! {
     root: SourceFile,
     nodes {
-        // items
         SourceFile, FunctionDef, ReturnType, ThrowsClause,
         ClassDef, Field, EnumDef, EnumVariant, InterfaceDef, RequiresClause, MethodSig, AssocTypeDecl,
         AssocTypeDef,
@@ -47,27 +44,21 @@ crate::define_tree! {
         // types
         PathType, LiteralType, ParenType, TupleType, FunctionType, FunctionTypeParam, OptionalType, ArrayType,
         UnionType, QualifiedPath,
-        // patterns
         BindingPattern, WildcardPattern, DestructurePattern, FieldPattern, ArrayPattern, RestPattern,
         TypePattern, ParenPattern, TuplePattern, UnionPattern,
-        // expressions
         TupleExpr, TupleFieldExpr, Name, PathExpr, GenericApplyExpr, LiteralExpr, SiteTokenExpr, StringLit, FieldAccessExpr, OptionalFieldAccessExpr,
         UpcastExpr, EnvAccessExpr, CallExpr, ArgList, Arg, OptionalCallExpr, IndexExpr,
         OptionalIndexExpr, TaggedTemplateExpr, BinaryExpr, IsExpr, UnaryExpr, AwaitExpr, SpawnExpr,
         CatchExpr, CatchClause, CatchArm, ThrowExpr, ReturnExpr, BreakExpr, ContinueExpr, ParenExpr,
         Block, IfExpr, IfLetExpr, MatchExpr, MatchParen, MatchArm, LambdaExpr, QuoteExpr, ArrayLiteral, MapLiteral,
         MapEntry, ObjectLiteral, ObjectField, SpreadElement,
-        // statements
         ExprStmt, AssignStmt, EmptyStmt, LetStmt, TypeBindingStmt, DeferStmt, WhileStmt, WhileLetStmt, ForStmt,
         ForInHeader, ParenForInHeader, CForHeader, DocLine, Directive, LetItem,
-        // templates
         BacktickString, TemplateInterp, TemplateFor, TemplateForOpen, TemplateIf, TemplateIfOpen,
         TemplateElif, TemplateElse, TemplateEndTag,
-        // recovery
         Bogus,
     },
     pools {
-        // separator-led arms and segments
         UnionArm, PatternArm, BoundArm,
         AnyItem, AnyClassMember, AnyEnumMember, AnyInterfaceMember, AnyImplMember,
         AnyStmt, AnyObjectMember, AnyMapMember, AnyTemplatePart,

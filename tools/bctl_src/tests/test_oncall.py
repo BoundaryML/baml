@@ -1,4 +1,3 @@
-"""Tests for oncall parser, validation, and fill_horizon."""
 
 from __future__ import annotations
 

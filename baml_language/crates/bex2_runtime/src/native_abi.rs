@@ -1,6 +1,3 @@
-//! BEP-092 C-ABI runtime hooks exported by `bex2_runtime` and imported by `baml_native_rt`,
-//! plus startup static metadata materialization (`baml_rt_init_static_metadata`).
-
 use std::{
     cell::Cell,
     ffi::c_void,
@@ -42,10 +39,6 @@ use crate::static_materialize::{
 #[unsafe(no_mangle)]
 pub static baml_abi_v8_3e9b4a1c: u8 = 0;
 
-// ============================================================================
-// Static Metadata Materialization
-// ============================================================================
-
 type StaticMetaInitKey = (usize, usize, usize, usize);
 
 #[expect(
@@ -85,9 +78,6 @@ fn install_well_known(worker: *mut OSWorker, wk: MaterializedWellKnown, program_
     }
 }
 
-/// Decodes Borsh-encoded static program metadata, materializes its `'static`
-/// [`bex2_heap_types::PackageArena`], populates `tables`, and caches well-known
-/// builtin class/enum pointers on `worker.runtime().well_known`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_init_static_metadata(
     worker: *mut OSWorker,
@@ -131,9 +121,6 @@ pub unsafe extern "C" fn baml_rt_init_static_metadata(
     }
 }
 
-/// Registers the static `.rodata` [`CompiledFnSymbol`] table emitted by
-/// `baml_cranelift` for lock-free, async-signal-safe crash backtrace
-/// symbolication and cross-platform `baml.errors.StackTrace` capture.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_register_fn_symbols(
     entries: *const CompiledFnSymbol,
@@ -148,9 +135,6 @@ pub unsafe extern "C" fn baml_rt_register_fn_symbols(
     unsafe { register_compiled_fn_symbols(slice) };
 }
 
-/// Registers the static `.rodata.__baml_debug_info` Borsh payload emitted by
-/// `baml_cranelift` alongside `__baml_fn_symtab` for accurate source-file,
-/// line-number, and inline-scope `baml.errors.StackTrace` capture.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_register_debug_info(
     entries: *const CompiledFnSymbol,
@@ -165,10 +149,6 @@ pub unsafe extern "C" fn baml_rt_register_debug_info(
     let bytes = unsafe { std::slice::from_raw_parts(debug_ptr, debug_len) };
     register_native_debug_info(slice, bytes);
 }
-
-// ============================================================================
-// Strings & Bytes
-// ============================================================================
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_alloc_string(
@@ -205,7 +185,6 @@ pub unsafe extern "C" fn baml_native_rt_alloc_bytes(
     unsafe { write_out(out, val) };
 }
 
-/// Returns 0 if there is not enough memory.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_bytes_alloc_zeroed(
     worker: *mut OSWorker,
@@ -350,10 +329,6 @@ pub unsafe extern "C" fn baml_native_rt_argv_visit(
     }
 }
 
-// ============================================================================
-// Runtime TypeObject Constructors (BEP-092 container element/key/value types)
-// ============================================================================
-
 /// `kind`: `0=unknown, 1=null, 2=bool, 3=int, 4=float, 5=string, 6=uint8array, 7=bigint, 8=type, 9=never, 10=json`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_type_prim(
@@ -393,7 +368,6 @@ pub unsafe extern "C" fn baml_native_rt_type_prim(
     unsafe { write_out(out, val) };
 }
 
-/// Returns a `TypeObject` `Value` for a non-generic class (`is_enum == false`) or enum (`is_enum == true`) descriptor pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_type_named(
     worker: *mut OSWorker,
@@ -419,7 +393,6 @@ pub unsafe extern "C" fn baml_native_rt_type_named(
     unsafe { write_out(out, val) };
 }
 
-/// Writes the type whose only value is the string, int or bool in root `slot`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_type_literal(
     worker: *mut OSWorker,
@@ -475,10 +448,6 @@ pub unsafe extern "C" fn baml_native_rt_type_compound(
     let val = crate::reflect::alloc_type_val(w, ty);
     unsafe { write_out(out, val) };
 }
-
-// ============================================================================
-// Arrays, Maps, Tuples
-// ============================================================================
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_alloc_typed_array(
@@ -671,8 +640,6 @@ pub unsafe extern "C" fn baml_native_rt_array_pop(
     1
 }
 
-/// Inserts `elem` before position `idx`, or at the end if `idx` is the length.
-/// Returns `0` if `idx` is larger than that.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_array_insert(
     worker: *mut OSWorker,
@@ -690,7 +657,6 @@ pub unsafe extern "C" fn baml_native_rt_array_insert(
     u8::from(inserted)
 }
 
-/// Removes the element at `idx` and writes it to `out`. Returns `0` if there is none.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_array_remove(
     worker: *mut OSWorker,
@@ -913,10 +879,6 @@ pub unsafe extern "C" fn baml_native_rt_alloc_typed_tuple(
     unsafe { write_out(out, tup_val) };
 }
 
-// ============================================================================
-// Classes, Enums, and `rust class` Handles
-// ============================================================================
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_alloc_instance_by_class(
     worker: *mut OSWorker,
@@ -1031,10 +993,6 @@ pub unsafe extern "C" fn baml_native_rt_alloc_rust_object(
     w.pop_roots_to(mark);
 }
 
-// ============================================================================
-// GC Rooting & Exceptions
-// ============================================================================
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_root_mark(worker: *mut OSWorker) -> usize {
     unsafe { (*worker).root_mark() }
@@ -1100,8 +1058,6 @@ pub unsafe extern "C" fn baml_native_rt_set_exception(
     w.raise_exception(v);
 }
 
-///
-/// With `is_todo`, the panic is a `baml.panics.Todo`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_throw_panic(
     worker: *mut OSWorker,
@@ -1126,8 +1082,6 @@ pub unsafe extern "C" fn baml_native_rt_throw_panic(
     });
 }
 
-/// Creates an instance of the `baml.panics` class with index `class` in
-/// [`WellKnownClass`], whose fields are `fields`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_alloc_panic(
     worker: *mut OSWorker,
@@ -1169,17 +1123,11 @@ pub unsafe extern "C" fn baml_native_rt_allow_gc(worker: *mut OSWorker) {
     unsafe { (*worker).poll_safepoint() };
 }
 
-/// Returns `1` if the running task has used its time slice while other work
-/// waits, so an async Rust function should return `Pending` once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_should_yield(worker: *mut OSWorker) -> u8 {
     let w = unsafe { &*worker };
     u8::from(Scheduler::from_worker(w).is_some_and(|s| s.worker_should_yield(w)))
 }
-
-// ============================================================================
-// Generic Direct-Poll Async Bridge (`//rust:async` & `//rust:allow_object_writes + //rust:async`)
-// ============================================================================
 
 /// Return codes matching Cranelift's BEP-092 async poll loop.
 pub const NATIVE_ASYNC_DONE: u64 = 0;
@@ -1270,15 +1218,12 @@ impl AsyncOpOwner {
 static NEXT_ASYNC_OP_ID: AtomicU64 = AtomicU64::new(1);
 
 struct NativeAsyncOp {
-    /// Differs from that of every other operation, finished ones included.
     id: u64,
     wake_handle: Arc<NativeWakeHandle>,
     fut_ptr: *mut c_void,
     poll_fn: NativeAsyncPollFn,
     drop_fn: NativeAsyncDropFn,
-    /// Task-owned GC root table for `AsyncRoot<'s, M>` handles (`NB-85`).
     roots: Vec<Value>,
-    /// Slots of `roots` that may be used again.
     free_roots: Vec<u32>,
     /// Where the innermost `Baml::scoped` began. Slots before it are not reused,
     /// because the scope only releases what comes after.
@@ -1286,9 +1231,7 @@ struct NativeAsyncOp {
     /// Slots of cancelled calls. Any thread may cancel, so these wait here until
     /// the next call moves them to `free_roots`.
     cancelled_calls: Mutex<Vec<u32>>,
-    /// Owning active-op head (`&mut (*task).active_async_op` or `&mut (*worker).ext.active_async_op`).
     owner: Option<AsyncOpOwner>,
-    /// Older active `NativeAsyncOp` in the same owner's intrusive chain.
     prev_op: *mut c_void,
 }
 
@@ -1496,7 +1439,6 @@ pub unsafe extern "C" fn baml_native_rt_async_root_get(
     unsafe { write_out(out, v) };
 }
 
-/// Begins a scope of root slots and returns where the one around it began.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_async_scope_begin(op_ptr: *mut c_void) -> u32 {
     assert!(!op_ptr.is_null(), "null NativeAsyncOp in async_scope_begin");
@@ -1505,8 +1447,6 @@ pub unsafe extern "C" fn baml_native_rt_async_scope_begin(op_ptr: *mut c_void) -
     std::mem::replace(&mut op.scope_start, start)
 }
 
-/// Ends the innermost scope and releases its root slots. `outer` is what
-/// `baml_native_rt_async_scope_begin` returned.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_async_scope_end(op_ptr: *mut c_void, outer: u32) {
     assert!(!op_ptr.is_null(), "null NativeAsyncOp in async_scope_end");
@@ -1516,7 +1456,6 @@ pub unsafe extern "C" fn baml_native_rt_async_scope_end(op_ptr: *mut c_void, out
     op.free_roots.retain(|&slot| slot < start);
 }
 
-/// Releases one root slot of `op_ptr`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_async_root_free(op_ptr: *mut c_void, slot: u32) {
     assert!(!op_ptr.is_null(), "null NativeAsyncOp in async_root_free");
@@ -1524,7 +1463,6 @@ pub unsafe extern "C" fn baml_native_rt_async_root_free(op_ptr: *mut c_void, slo
     op.free_root(slot);
 }
 
-/// Returns a number that no other operation has, or had.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_async_id(op_ptr: *mut c_void) -> u64 {
     assert!(!op_ptr.is_null(), "null NativeAsyncOp in async_id");
@@ -1566,12 +1504,6 @@ pub unsafe extern "C" fn baml_native_rt_task_is_cancelled(worker: *mut OSWorker)
     }
 }
 
-// ============================================================================
-// Process-Wide Singleton IoPollerOps & NetWaitOps Hooks (Shared Across Staticlibs)
-// ============================================================================
-
-/// Registers the process-wide [`IoPollerOps`] vtable and singleton `state` pointer.
-/// Returns `1` if newly registered, `0` if already registered.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_register_io_poller(
     ops: *const IoPollerOps,
@@ -1590,8 +1522,6 @@ pub unsafe extern "C" fn baml_rt_io_poller_state() -> *mut c_void {
     io_poller_state()
 }
 
-/// Atomically returns the existing singleton `IoPollerOps` state or initializes it
-/// once via `init_fn` while registering `ops`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_io_poller_get_or_init(
     init_fn: unsafe extern "C" fn() -> *mut c_void,
@@ -1601,7 +1531,6 @@ pub unsafe extern "C" fn baml_rt_io_poller_get_or_init(
     unsafe { get_or_init_io_poller(init_fn, ops) }
 }
 
-/// Registers the process-wide [`NetWaitOps`] hooks used by naked `baml_rt_net_wait`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_register_net_wait_ops(ops: *const NetWaitOps) {
     // SAFETY: Caller guarantees `ops` is `'static`.
@@ -1639,8 +1568,6 @@ pub unsafe extern "C" fn baml_rt_blocking_pool_get_or_init(
 static GLOBAL_TOKIO_BRIDGE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static GLOBAL_TOKIO_BRIDGE_INIT_LOCK: Mutex<()> = Mutex::new(());
 
-/// Atomically returns the process-wide singleton `bex2_tokio_compat` runtime
-/// pointer or initializes it once via `init_fn` (multi-staticlib safe).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_tokio_bridge_get_or_init(
     init_fn: unsafe extern "C" fn() -> *mut c_void,
@@ -1700,13 +1627,11 @@ thread_local! {
     static NATIVE_RT_DEFERRED_PANIC: Cell<Option<(u8, String)>> = const { Cell::new(None) };
 }
 
-/// Replaces the current thread's active `baml_native_rt` poll context and returns the previous value.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_swap_poll_ctx(new_ctx: *mut c_void) -> *mut c_void {
     NATIVE_RT_POLL_CTX.with(|c| c.replace(new_ctx))
 }
 
-/// Reads the current thread's active `baml_native_rt` poll context.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_get_poll_ctx() -> *mut c_void {
     NATIVE_RT_POLL_CTX.with(Cell::get)
@@ -1728,8 +1653,6 @@ pub unsafe extern "C" fn baml_native_rt_sysop_policy(kind: u8) -> u8 {
     bex2_abi::active_sysop_policy_raw(kind)
 }
 
-/// Records a deferred panic message (UTF-8 `ptr[..len]`, `kind`: `0 = UserPanic`,
-/// `1 = AllocFailure`) for the current native call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_set_deferred_panic(kind: u8, ptr: *const u8, len: usize) {
     let msg = if len == 0 || ptr.is_null() {
@@ -1742,8 +1665,6 @@ pub unsafe extern "C" fn baml_native_rt_set_deferred_panic(kind: u8, ptr: *const
     NATIVE_RT_DEFERRED_PANIC.with(|c| c.set(Some((kind, msg))));
 }
 
-/// Takes any pending deferred panic without throwing, passing `(kind, ptr, len)` to `sink`.
-/// Returns `1` if a deferred panic was pending, `0` otherwise.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_take_deferred_panic(
     user_data: *mut c_void,
@@ -1757,15 +1678,11 @@ pub unsafe extern "C" fn baml_native_rt_take_deferred_panic(
     1
 }
 
-/// Drops the exception that the last runtime call raised. Returns 0 if there
-/// is none.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_drop_exception(worker: *mut OSWorker) -> u8 {
     u8::from(unsafe { (*worker).take_exception() }.is_some())
 }
 
-/// Takes any pending deferred panic message and throws it on `worker`.
-/// Returns `1` if a deferred panic was pending and thrown, `0` otherwise.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_take_and_throw_deferred_panic(worker: *mut OSWorker) -> u8 {
     let Some((kind, msg)) = NATIVE_RT_DEFERRED_PANIC.with(Cell::take) else {
@@ -1801,7 +1718,6 @@ pub unsafe extern "C" fn baml_native_rt_async_poll(
 
     let (waker_data, poll_fn, fut_ptr) = {
         let op = unsafe { &*op_ptr.cast::<NativeAsyncOp>() };
-        // Borrow `Arc<NativeWakeHandle>` raw pointer for the duration of `poll_fn` (`NB-76`).
         (
             Arc::as_ptr(&op.wake_handle).cast::<c_void>(),
             op.poll_fn,
@@ -1817,7 +1733,6 @@ pub unsafe extern "C" fn baml_native_rt_async_poll(
         } else {
             None
         };
-        // Completed (`DONE` or `THREW`): unlink roots in `RUNNING`, then drop `fut_ptr` in `IN_NATIVE`.
         unsafe { baml_native_rt_async_drop_on_worker(worker_header, op_ptr) };
         if let Some(slot) = out_root {
             unsafe { *out_value = worker.get_root(slot) };
@@ -1841,10 +1756,6 @@ pub unsafe extern "C" fn baml_native_rt_async_drop(op_ptr: *mut c_void) {
     }
 }
 
-// ============================================================================
-// GC-Rooted Runtime Type Reflection & Async Call Hooks
-// ============================================================================
-
 /// Discriminants matching `baml_native_rt::TypeKind`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_type_kind(worker: *mut OSWorker, ty_slot: usize) -> u8 {
@@ -1853,7 +1764,7 @@ pub unsafe extern "C" fn baml_native_rt_type_kind(worker: *mut OSWorker, ty_slot
     let w = unsafe { &*worker };
     let val = w.get_root(ty_slot);
     let Some(ty) = crate::reflect::read_type_ty(val) else {
-        return 21; // Other
+        return 21;
     };
     match crate::reflect::type_context::concrete_base(&ty).as_ref() {
         RealizedTy::Null => 0,
@@ -1913,7 +1824,6 @@ pub unsafe extern "C" fn baml_native_rt_value_is_type(
     u8::from(ok)
 }
 
-/// Writes the type of the value in `val_slot`, as `reflect.Type.of_value` gives it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_type_of(
     worker: *mut OSWorker,
@@ -2046,9 +1956,6 @@ impl Drop for CallWakeCallback {
     }
 }
 
-/// One-shot callback registered on a called task's `FutureObject` via
-/// `WAITER_KIND_CALLBACK`. Runs identically on both native multi-worker and
-/// stackless wasm32 with zero stack switching or watcher tasks.
 unsafe extern "C" fn call_settled_cb(ctx: *mut c_void) {
     if ctx.is_null() {
         return;
@@ -2174,9 +2081,6 @@ pub unsafe extern "C" fn baml_native_rt_call_cancel(op_ptr: *mut c_void, call: *
     op.lock_cancelled_calls().push(call.slot);
 }
 
-/// Raises a typed `baml.panics.UserPanic` (`"UNIMPLEMENTED_NATIVE_STDLIB: <name>"`)
-/// on `worker` and writes [`Value::NULL`] to `out`. Used by compiled calls to
-/// stdlib `rust function`s that are not yet linked or implemented in the native AOT runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_unimplemented_native_stdlib(
     worker: *mut OSWorkerHeader,
@@ -2198,13 +2102,6 @@ pub unsafe extern "C" fn baml_rt_unimplemented_native_stdlib(
     unsafe { write_out(out, Value::NULL) };
 }
 
-// ============================================================================
-// OsThread C-ABI Bridge (Shared Process-Wide Across All Staticlibs)
-// ============================================================================
-
-/// Spawns a dedicated OS thread with optional UTF-8 `name_ptr[..name_len]` and
-/// `stack_size` (0 = default). Returns an owned `Arc<OsThreadHandle>` raw pointer,
-/// or null if OS thread creation failed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_spawn(
     name_ptr: *const u8,
@@ -2224,8 +2121,6 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_spawn(
     }
 }
 
-/// Returns an owned `Arc<OsThreadHandle>` raw pointer to OS Thread 0 (`MAIN_THREAD`),
-/// or null if BAML does not own `main()` (embedded/bridge hosts).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_main() -> *const c_void {
     match bex2_scheduler::os_thread::main_thread() {
@@ -2234,7 +2129,6 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_main() -> *const c_void {
     }
 }
 
-/// Increments the strong count on an `OsThreadHandle` raw pointer and returns it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_clone(handle: *const c_void) -> *const c_void {
     if handle.is_null() {
@@ -2246,7 +2140,6 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_clone(handle: *const c_void) -
     handle
 }
 
-/// Decrements the strong count on an `OsThreadHandle` raw pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_drop(handle: *const c_void) {
     if handle.is_null() {
@@ -2257,7 +2150,6 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_drop(handle: *const c_void) {
     drop(unsafe { Arc::from_raw(ptr) });
 }
 
-/// Returns `1` if the calling OS thread IS `handle`, `0` otherwise.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_is_current(handle: *const c_void) -> u8 {
     if handle.is_null() {
@@ -2297,8 +2189,6 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_claim_loop(handle: *const c_vo
     h.inner().claim_loop()
 }
 
-/// Installs the active event loop wake target on `handle`.
-/// Returns `1` if the loop is now active, or `0` if shutdown was requested before entry.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_set_active_loop_wake(
     handle: *const c_void,
@@ -2319,7 +2209,6 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_set_active_loop_wake(
     u8::from(unsafe { h.inner().set_active_loop_wake(wake_fn, drop_fn, data) })
 }
 
-/// Restores `handle` from active event-loop mode back to idle mode.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_finish_loop(handle: *const c_void) {
     if handle.is_null() {
@@ -2330,7 +2219,6 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_finish_loop(handle: *const c_v
     h.inner().finish_loop();
 }
 
-/// Drains all pending callbacks and ready BAML task slices queued on `handle`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_drain(handle: *const c_void) {
     if handle.is_null() {
@@ -2341,8 +2229,6 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_drain(handle: *const c_void) {
     h.inner().drain_pending();
 }
 
-/// Extracts an owned `Arc<OsThreadHandle>` raw pointer from a BAML `baml.sys.OsThread` `Value`.
-/// Returns null if `val` is null or not a `baml.sys.OsThread` instance.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_from_raw(val: *const Value) -> *const c_void {
     if val.is_null() {
@@ -2355,9 +2241,6 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_from_raw(val: *const Value) ->
     }
 }
 
-/// Allocates a BAML `baml.sys.OsThread` `Value` wrapping a clone of `handle`.
-/// If `handle` is null (e.g. `wasm32` single-threaded handle), wraps the runtime's
-/// main/fallback `OsThreadHandle`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_to_raw(
     worker: *mut OSWorker,
@@ -2389,7 +2272,6 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_to_raw(
     unsafe { write_out(out, val) };
 }
 
-/// Returns `1` if `val` is a `baml.sys.OsThread` `RustInstanceObject`, `0` otherwise.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_matches(val: *const Value) -> u8 {
     if val.is_null() {
@@ -2402,7 +2284,6 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_matches(val: *const Value) -> 
     )
 }
 
-/// Writes the runtime `TypeObject` for `baml.sys.OsThread` to `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_type_object(
     worker: *mut OSWorker,

@@ -94,9 +94,7 @@ impl Message {
 
 struct OpSlot {
     queue: VecDeque<Message>,
-    /// The final message has been delivered (it may still be queued).
     finished: bool,
-    /// Every waiter since the last message.
     wakers: Vec<Waker>,
 }
 
@@ -247,7 +245,6 @@ pub fn live_op_count() -> usize {
 pub struct HostOp {
     id: OpId,
     abort: fn(OpId),
-    /// The final message has been returned to the caller.
     drained: bool,
 }
 
@@ -285,7 +282,6 @@ impl HostOp {
         self.id
     }
 
-    /// Forgets an operation the host never started, without calling its abort function.
     fn discard(self) {
         if let Some(slot) = ops().ops.get_mut(&self.id) {
             slot.finished = true;
@@ -384,8 +380,6 @@ pub fn payload_fits(len: usize) -> bool {
     // SAFETY: defined by `bex2_runtime`, which every program links.
     unsafe { baml_rt_payload_fits(len) }
 }
-
-// ── Public host functions ────────────────────────────────────────────────────
 
 /// Monotonic clock in nanoseconds. Only differences are meaningful.
 pub fn now_ns() -> i64 {
@@ -553,8 +547,6 @@ pub fn ws_release(socket: WsSocket) {
     imp::ws_release(socket);
 }
 
-// ── Thin Host-Delegated Filesystem Protocol (No In-Wasm VFS) ────────────────
-
 /// Filesystem operation codes for [`fs_op`].
 pub mod fs_proto {
     pub const READ_FILE: u32 = 1;
@@ -655,7 +647,6 @@ pub mod fs_proto {
         read_u64(cur).map(u64::cast_signed)
     }
 
-    /// Reads a single `u8` from `cur`, advancing it.
     pub fn read_u8(cur: &mut &[u8]) -> Option<u8> {
         let (&b, rest) = cur.split_first()?;
         *cur = rest;
@@ -701,8 +692,6 @@ pub fn fs_op(kind: u32, request: &[u8]) -> Option<HostOp> {
 pub fn fs_close_handle(handle: FsHandle) {
     imp::fs_close_handle(handle);
 }
-
-// ── wasm32: imports from the `baml_host` module ─────────────────────────────
 
 #[cfg(target_family = "wasm")]
 mod imp {
@@ -945,8 +934,6 @@ mod imp {
         unsafe { host_fs_close_handle(handle) }
     }
 }
-
-// ── Other targets: an in-process host for tests ──────────────────────────────
 
 #[cfg(not(target_family = "wasm"))]
 pub use imp::{Host, OsHost, env_get_async, replace_host, set_env_overrides, set_host};
@@ -1580,9 +1567,7 @@ mod tests {
                             b"secret store timed out".to_vec(),
                         );
                     }
-                    "HANG" => {
-                        // Leave pending to test cancellation on future drop.
-                    }
+                    "HANG" => {}
                     _ => return false,
                 }
                 true
@@ -1627,7 +1612,6 @@ mod tests {
             "completed ops must not trigger env_cancel"
         );
 
-        // Dropping a pending env_get_async future must immediately invoke env_cancel.
         let mut hang = Box::pin(env_get_async("HANG".to_owned()));
         assert!(hang.as_mut().poll(&mut cx).is_pending());
         drop(hang);

@@ -12,7 +12,6 @@ use wasm_encoder::{Instruction, ValType};
 
 use crate::util::to_u32;
 
-/// A virtual local of a [`Function`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LocalId(pub(crate) u32);
 
@@ -22,7 +21,6 @@ impl LocalId {
     }
 }
 
-/// A basic block of a [`Function`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockId(pub(crate) u32);
 
@@ -32,7 +30,6 @@ impl BlockId {
     }
 }
 
-/// A function of a [`crate::module::ModuleBuilder`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FuncId(pub(crate) u32);
 
@@ -42,7 +39,6 @@ impl FuncId {
     }
 }
 
-/// A data segment allocated in a [`crate::module::ModuleBuilder`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DataSegId(pub(crate) u32);
 
@@ -52,7 +48,6 @@ impl DataSegId {
     }
 }
 
-/// An interned function type in a [`crate::module::ModuleBuilder`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TypeId(pub(crate) u32);
 
@@ -62,7 +57,6 @@ impl TypeId {
     }
 }
 
-/// GC / liveness class of a virtual local.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LocalClass {
     /// `i64` header half of a 16-byte `Value`. Partner is `ValuePayload`.
@@ -79,7 +73,6 @@ pub enum LocalClass {
     FramePointer,
 }
 
-/// A parameter of a function (in BAML ABI, after the implicit `fp` param).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ParamKind {
     Value,
@@ -101,16 +94,13 @@ impl ParamKind {
     }
 }
 
-/// Calling convention of a defined function.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FunctionAbi {
     /// Compiled BAML function: wasm param 0 is caller's `fp`.
     Baml,
-    /// Raw signature (trampolines, adapters, init).
     Raw,
 }
 
-/// A 16-byte BAML `Value` held in two `i64` locals.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ValueLocal {
     pub header: LocalId,
@@ -124,26 +114,25 @@ pub(crate) struct LocalDecl {
     pub(crate) partner: Option<LocalId>,
 }
 
-/// Straight-line instruction inside a basic block.
 #[derive(Clone, Debug)]
 pub enum Inst {
-    /// A plain wasm instruction (no control-flow or raw call instructions).
     Wasm(Instruction<'static>),
-    /// Direct non-safepoint call.
     Call(FuncId),
-    /// Indirect non-safepoint call through table 0.
     CallIndirect(TypeId),
-    /// Push the indirect function table index of `FuncId` as `i32`.
     FuncTableIndex(FuncId),
-    /// Push the `OSWorker` address as `i32`.
     WorkerAddr,
     /// Push the address of `segment + offset` as `i32` (`.o` mode
     /// only, relocated).
-    DataAddr { segment: DataSegId, offset: u32 },
+    DataAddr {
+        segment: DataSegId,
+        offset: u32,
+    },
     /// Push the address of a named data symbol + `offset` as `i32` (`.o` mode
     /// only, relocated).
-    DataSymAddr { symbol: String, offset: u32 },
-    /// Push `my + offset` as `i32`.
+    DataSymAddr {
+        symbol: String,
+        offset: u32,
+    },
     FrameAddr(u32),
     /// Push `env.__baml_ro_base + offset_of(id) + addend` (scion mode only).
     ArenaRoAddr {
@@ -157,9 +146,7 @@ pub enum Inst {
     },
     /// Push `site_id` (`i32.const` in `.o` mode, or `env.__baml_site_base + id` in scion mode).
     SiteId(u32),
-    /// `return_call` (produced by the planner from [`Terminator::TailCall`]).
     ReturnCall(FuncId),
-    /// `return_call_indirect` (produced by the planner from [`Terminator::TailCall`]).
     ReturnCallIndirect(TypeId),
     /// Zero-bytecode liveness barrier keeping a boxed `(header, payload)` pair
     /// rooted across preceding safepoints; dropped during planning.
@@ -190,7 +177,6 @@ impl Inst {
     }
 }
 
-/// A call argument or return operand.
 #[derive(Clone, Copy, Debug)]
 pub enum Operand {
     Local(LocalId),
@@ -215,14 +201,12 @@ pub enum Operand {
     FuncTableIndex(FuncId),
 }
 
-/// Target of a safepoint or tail call.
 #[derive(Clone, Debug)]
 pub enum Callee {
     Direct(FuncId),
     Indirect { ty: TypeId, index: Box<Operand> },
 }
 
-/// Effects of a safepoint call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Effects {
     pub may_collect: bool,
@@ -242,7 +226,6 @@ impl Effects {
     }
 }
 
-/// How a suspendable call's result reaches its result locals upon resume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResumeDelivery {
     None,
@@ -263,7 +246,6 @@ impl ResumeDelivery {
     }
 }
 
-/// A call that is a safepoint (or needs an exception check).
 #[derive(Clone, Debug)]
 pub struct SafepointCall {
     pub callee: Callee,
@@ -275,7 +257,6 @@ pub struct SafepointCall {
     pub on_exception: Option<BlockId>,
 }
 
-/// Block terminator.
 #[derive(Clone, Debug)]
 pub enum Terminator {
     Goto(BlockId),
@@ -330,7 +311,6 @@ pub(crate) struct Block {
     pub(crate) term: Option<Terminator>,
 }
 
-/// How the resume thunk boxes this function's results into `worker.resume_value`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultBox {
     None,
@@ -339,7 +319,6 @@ pub enum ResultBox {
     Call(FuncId),
 }
 
-/// Action taken when the prologue stack check detects stack overflow.
 ///
 /// The check compares the new frame with `worker.stack_floor`, the end of the
 /// task's stack, except in [`Self::SuspendOrCall`].
@@ -360,10 +339,8 @@ pub enum OverflowAction {
     Block(BlockId),
 }
 
-/// First frame offset available for scratch space (after the 16-byte frame header).
 pub(crate) const FRAME_HEADER_SIZE: u32 = 16;
 
-/// One function under construction.
 #[derive(Clone, Debug)]
 pub struct Function {
     pub(crate) name: String,
@@ -380,7 +357,6 @@ pub struct Function {
     pub(crate) entry: BlockId,
     pub(crate) scratch_end: u32,
     pub(crate) overflow: Option<OverflowAction>,
-    /// Optional debug frame-chain index per block that terminates in a safepoint.
     pub(crate) block_debug_chain: FxHashMap<BlockId, u32>,
 }
 

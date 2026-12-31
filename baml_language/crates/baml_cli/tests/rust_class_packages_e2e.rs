@@ -28,8 +28,6 @@ fn rust_classes_of_two_packages() {
     }
 }
 
-/// Makes `to` the same as `from`, except for the output of baml and Cargo,
-/// which are kept for the next run.
 fn copy_sources(from: &Path, to: &Path) {
     let sources_in = |folder: &Path| {
         let entries = fs::read_dir(folder).unwrap().map(Result::unwrap);

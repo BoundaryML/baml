@@ -18,7 +18,6 @@ mod exports;
 
 /// Return codes of the host entry points (`baml_wasm_*`).
 pub mod status {
-    /// Success.
     pub const OK: i32 = 0;
     /// The call is still running (`baml_wasm_poll`).
     pub const PENDING: i32 = 0;

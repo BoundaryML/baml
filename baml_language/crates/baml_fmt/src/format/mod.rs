@@ -43,17 +43,13 @@ mod rules;
 pub use layout::ListItem;
 pub(crate) use rules::{control::diverges, exprs::ends_optional_chain};
 
-/// What a rule builds its document with.
 #[derive(Debug, Clone, Copy)]
 pub struct Formatter<'a> {
     pub docs: Docs<'a>,
     pub tree: &'a CompleteTree<'a>,
     pub index: &'a TreeIndex,
     pub comments: &'a Comments,
-    /// One level of indentation, for a rule that lays out a literal's lines
-    /// itself.
     pub indent_width: usize,
-    /// The widths past which a construct breaks though it would fit.
     pub heuristics: Heuristics,
 }
 
@@ -64,19 +60,11 @@ pub struct Formatter<'a> {
 /// the chain, the whole `if … else`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Heuristics {
-    /// `fn_call_width`: a call's, or a tuple's, arguments.
     pub call_args: u32,
-    /// `attr_fn_like_width`: an attribute's arguments.
     pub attr_args: u32,
-    /// `struct_lit_width`: an object literal's, or a class pattern's,
-    /// fields.
     pub object_fields: u32,
-    /// `array_width`: an array's elements — and a map's entries, a literal
-    /// rustfmt has no counterpart of.
     pub array_elements: u32,
-    /// `chain_width`: a member chain of two or more calls.
     pub chain: u32,
-    /// `single_line_if_else_max_width`: an `if … else` kept on one line.
     pub if_else: u32,
 }
 
@@ -97,7 +85,6 @@ impl Heuristics {
     }
 }
 
-/// The layout of one node type.
 pub trait FormatNode: NodeKindOf + Sized {
     /// The document for the node's own tokens and children. Its leading and
     /// trailing comments are not its business: [`Formatter::node`] puts them
@@ -123,18 +110,14 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// The document for the whole file.
     pub fn file(&self) -> Doc<'a> {
         self.node(self.tree.root())
     }
 
-    /// `id`'s layout, with its leading and trailing comments around it.
     pub fn node<T: FormatNode>(&self, id: Id<T>) -> Doc<'a> {
         self.with_comments(id, T::fmt(id, self))
     }
 
-    /// `doc`, a layout of node `id` built by its parent's rule, with the
-    /// node's leading and trailing comments around it.
     pub fn with_comments<T: NodeKindOf>(&self, id: Id<T>, doc: Doc<'a>) -> Doc<'a> {
         let any = AnyNodeId::of(id);
         self.docs.concat([
@@ -144,8 +127,6 @@ impl<'a> Formatter<'a> {
         ])
     }
 
-    /// [`Self::node`] for an alternative of a union whose alternatives are
-    /// all nodes.
     pub fn alt(&self, alternative: impl NodeUnion + Copy) -> Doc<'a> {
         self.any(alternative.node_id())
     }
@@ -160,15 +141,10 @@ impl<'a> Formatter<'a> {
         self.token_at(token.idx)
     }
 
-    /// [`Self::token`] by index, for a token a rule reaches without its
-    /// marker type.
     pub fn token_at(&self, token: TokenIdx) -> Doc<'a> {
         self.spelled(self.tree.token_text(token), token)
     }
 
-    /// [`Self::token`] with a canonical spelling in place of the token's
-    /// own: `->` for a `=>` arrow, `implements` for `implement`, an
-    /// operator's spelling for its tokens.
     pub fn spelled(&self, text: &'a str, token: TokenIdx) -> Doc<'a> {
         self.docs.concat([
             Doc::LINE_SUFFIX_BOUNDARY,
@@ -177,8 +153,6 @@ impl<'a> Formatter<'a> {
         ])
     }
 
-    /// The comments dangling after `token`, for a rule that does not print
-    /// the token itself to put where it would have been.
     pub fn comments_after(&self, token: TokenIdx) -> Doc<'a> {
         docs::dangling(
             self.docs,
@@ -188,9 +162,6 @@ impl<'a> Formatter<'a> {
         )
     }
 
-    /// [`Self::comments_after`] for an opening bracket nothing is spaced
-    /// from — `(`, `[`, `<` — so a block comment inside it is not either:
-    /// `f(/* c */)`.
     pub fn comments_inside(&self, token: TokenIdx) -> Doc<'a> {
         docs::dangling(
             self.docs,
@@ -210,19 +181,12 @@ impl<'a> Formatter<'a> {
         docs::closing(self.docs, self.tree, &comments)
     }
 
-    /// Whether the comments dangling after an opening bracket end with a
-    /// block comment that ended its line in the source — printed in place
-    /// after the bracket, it needs separating from what follows, which the
-    /// bracket's layout supplies (see [`Self::line_after_opener`]).
     pub fn opener_comment_ended_line(&self, token: TokenIdx) -> bool {
         self.dangling_after(token).last().is_some_and(|comment| {
             comment.kind == CommentKind::Block && comment.after.is_line_break()
         })
     }
 
-    /// The soft line between an unspaced opening bracket's comments and the
-    /// first thing inside the bracket: a space when flat if a block comment
-    /// there ended its line in the source (`g(/* c */ 1)`), else nothing.
     pub fn line_after_opener(&self, token: TokenIdx) -> Doc<'a> {
         if self.opener_comment_ended_line(token) {
             Doc::SOFT_LINE_OR_SPACE
@@ -231,8 +195,6 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// [`Self::line_after_opener`] where the bracket's contents never break
-    /// from it: a space or nothing.
     pub fn space_after_opener(&self, token: TokenIdx) -> Doc<'a> {
         if self.opener_comment_ended_line(token) {
             Doc::SPACE
@@ -241,8 +203,6 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// [`Self::comments_after`] for an opening brace, whose contents are
-    /// spaced from it: `{ /* c */ }`.
     pub fn comments_after_opener(&self, token: TokenIdx) -> Doc<'a> {
         docs::dangling(
             self.docs,
@@ -270,13 +230,10 @@ impl<'a> Formatter<'a> {
         ])
     }
 
-    /// The leading comments of node `id`, for a rule that prints the node
-    /// bare ([`Self::bare`]) and places its comments itself.
     pub fn leading_of(&self, id: AnyNodeId) -> Doc<'a> {
         docs::leading(self.docs, self.tree, self.comments.leading(id))
     }
 
-    /// The trailing comments of node `id` (see [`Self::leading_of`]).
     pub fn trailing_of(&self, id: AnyNodeId) -> Doc<'a> {
         docs::trailing(self.docs, self.tree, self.comments.trailing(id))
     }
@@ -294,7 +251,6 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// Whether a comment lies anywhere inside node `id`.
     pub fn has_comments_inside(&self, id: AnyNodeId) -> bool {
         let tokens = self.tree.tokens();
         self.tree
@@ -304,19 +260,15 @@ impl<'a> Formatter<'a> {
             .any(|token| crate::comments::is_comment(tokens.kind(token)))
     }
 
-    /// The source text of node `id`, its comments included.
     pub fn node_text(&self, id: AnyNodeId) -> &'a str {
         let span = self.tree.arenas().span(id);
         &self.tree.text()[self.tree.tokens().text_range(span)]
     }
 
-    /// Whether any comment dangles after `token`.
     pub fn has_comments_after(&self, token: TokenIdx) -> bool {
         !self.dangling_after(token).is_empty()
     }
 
-    /// The comments dangling after `token`, for a rule that prints them
-    /// itself (see [`Self::comments_after`]).
     pub fn dangling_after(&self, token: TokenIdx) -> &'a [SourceComment] {
         self.index
             .token_owner(token)
@@ -386,17 +338,12 @@ impl<'a> Formatter<'a> {
         self.docs.verbatim_pieces(pieces, source_indent)
     }
 
-    /// The indentation of the line `offset` is on: the width of its leading
-    /// blanks.
     fn line_indent(&self, offset: TextSize) -> u32 {
         let text = self.tree.text();
         let line_start = text[..offset.into()].rfind('\n').map_or(0, |i| i + 1);
         indent_of(&text[line_start..])
     }
 
-    /// One past the `BacktickEnd` that closes the `BacktickStart` at
-    /// `start`: the end of the template that owns it, whose span covers the
-    /// templates nested in its interpolations.
     fn backtick_end(&self, start: TokenIdx) -> TokenIdx {
         let template = self
             .index
@@ -406,27 +353,19 @@ impl<'a> Formatter<'a> {
     }
 }
 
-/// The width of `line`'s leading blanks.
 fn indent_of(line: &str) -> u32 {
     display_width(&line[..line.len() - line.trim_start_matches([' ', '\t']).len()])
 }
 
-/// `Formatter::any`: the dispatch over every node type, generated from the
-/// tree's list of them so that a node type without a rule does not compile.
 macro_rules! dispatch {
     ($($node:ident),* $(,)?) => {
         impl<'a> Formatter<'a> {
-            /// [`Self::node`] for a node of any type.
             pub fn any(&self, id: AnyNodeId) -> Doc<'a> {
                 match id.typed() {
                     $(AnyId::$node(id) => self.node::<nodes::$node>(id),)*
                 }
             }
 
-            /// [`Self::any`] without the node's leading and trailing
-            /// comments, for a rule that places them itself — inside the
-            /// indentation of a chain the node starts, say
-            /// ([`Self::leading_of`], [`Self::trailing_of`]).
             pub fn bare(&self, id: AnyNodeId) -> Doc<'a> {
                 match id.typed() {
                     $(AnyId::$node(id) => <nodes::$node as FormatNode>::fmt(id, self),)*

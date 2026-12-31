@@ -10,25 +10,20 @@ use crate::{
     type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore},
 };
 
-/// Span-free semantic data for an `interface` declaration.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct InterfaceData<'db> {
     pub name: Name,
-    /// Generic type parameters, each with its conjunction of bounds.
     pub generic_params: Vec<GenericParamData>,
     /// Every type reference in this interface's signature — bounds, `requires`
     /// targets, field types, and associated-type bounds and defaults. Scoped to
     /// the item.
     pub type_refs: TypeRefStore,
-    /// Targets of `requires I1, I2, …`.
     pub requires: Vec<TypeRefId>,
-    /// Field signatures. Interface fields cannot have default values.
     pub fields: Vec<FieldData>,
     pub associated_types: Vec<AssociatedTypeData>,
     /// Every method as a function item, default methods first. A required one
     /// has no body, which is the only difference.
     pub methods: Vec<FunctionLoc<'db>>,
-    /// True when this interface carries `//baml:in_class_only`.
     pub in_class_only: bool,
     pub docstring: Option<String>,
 }
@@ -40,18 +35,12 @@ pub struct AssociatedTypeData {
     pub default: Option<TypeRefId>,
 }
 
-/// Spans for an `Interface`, parallel to [`InterfaceData`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceSourceMap {
-    /// Full source span of the declaration.
     pub span: TextRange,
-    /// Span of the interface's name token.
     pub name_span: TextRange,
-    /// Spans for every node in [`InterfaceData::type_refs`].
     pub type_refs: TypeRefSourceMap,
-    /// Name span per field, parallel to [`InterfaceData::fields`].
     pub field_name_spans: Vec<TextRange>,
-    /// Parallel to [`InterfaceData::associated_types`].
     pub associated_type_spans: Vec<AssociatedTypeSourceMap>,
 }
 

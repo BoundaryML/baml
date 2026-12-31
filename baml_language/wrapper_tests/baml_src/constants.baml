@@ -1,4 +1,3 @@
-// Fixture identities and files shared by the OS fixture and all conformance tests.
 const BASE_VERSION = "0.11.0";
 const NEXT_VERSION = "0.12.0";
 const LATEST_VERSION = "0.13.0";

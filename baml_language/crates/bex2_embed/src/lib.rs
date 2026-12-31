@@ -25,26 +25,21 @@ pub mod inline;
 mod stack_switch;
 pub mod task;
 
-/// Contract version checked by embedders at startup.
 pub mod version {
-    /// `(major, minor)` embedder contract version.
     pub const CONTRACT_VERSION: (u16, u16) = (1, 0);
 
-    /// Returns the contract version implemented by this build of `bex2_embed`.
     #[must_use]
     pub const fn runtime_contract_version() -> (u16, u16) {
         CONTRACT_VERSION
     }
 }
 
-/// Static export table ABI structs (`ExportTable` v3, including `throws_ty`).
 pub mod exports {
     pub use bex2_abi::{
         EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam, ExportedType,
     };
 }
 
-/// Shared `ExportTable` v3 reader (identical across native and Wasm).
 pub mod describe {
     pub use bex2_abi::{
         DescribeError, FuncDescriptor, ParamDescriptor, ProgramExportInfo, TypeDescriptor,
@@ -52,8 +47,6 @@ pub mod describe {
     };
 }
 
-/// Unified host system-operation (`sysops`) capability model shared across
-/// native (`bex2_embed`) and WebAssembly (`bex2_runtime::embed`).
 pub mod sysops {
     use std::{collections::HashMap, sync::Arc};
 
@@ -69,15 +62,12 @@ pub mod sysops {
     pub use bex2_heap::{MonotonicClockFn, reset_monotonic_clock, set_monotonic_clock};
     pub use bex2_runtime::output::{OutputStream, OutputWriterFn, set_output_writer};
 
-    /// Binary mode for capabilities that only support native execution or denial.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum CapabilityMode {
         Native,
         Denied,
     }
 
-    /// Valid fulfillment modes for `baml.env`: makes `HostDelegated` without a
-    /// static map or provider unrepresentable at compile time.
     #[derive(Clone)]
     pub enum EnvMode {
         Native,
@@ -86,8 +76,6 @@ pub mod sysops {
         Denied,
     }
 
-    /// Valid fulfillment modes for delegatable I/O capabilities (`http`, `fs`,
-    /// `ws`): makes `HostDelegated` without a provider unrepresentable.
     #[derive(Clone)]
     pub enum DelegatedMode {
         Native,
@@ -95,10 +83,6 @@ pub mod sysops {
         Denied,
     }
 
-    /// Valid fulfillment modes for program output (`print` / `eprintln`).
-    /// Event-loop `HostDelegated` output is not representable here until a sink
-    /// exists; embedders choose OS stdout/stderr, a direct writer callback, or
-    /// denial.
     #[derive(Clone, Copy)]
     pub enum OutputMode {
         Native,
@@ -106,7 +90,6 @@ pub mod sysops {
         Denied,
     }
 
-    /// Valid fulfillment modes for monotonic clock reads.
     #[derive(Clone, Copy)]
     pub enum ClockMode {
         Native,
@@ -114,14 +97,6 @@ pub mod sysops {
         Denied,
     }
 
-    /// Validated host sysops configuration applied when embedding a BAML program.
-    ///
-    /// Invariants enforced by construction (via typed builders or
-    /// [`Self::try_from_wire`]):
-    /// - `Output` is never `SysopPolicy::HostDelegated`.
-    /// - `Env = HostDelegated` always has either `env_overrides` or a `host`
-    ///   provider installed (never silently falls back to process env).
-    /// - Any other `HostDelegated` capability has an explicit `host` provider.
     #[derive(Clone, Default)]
     pub struct HostSysops {
         policy: SysopPolicyTable,
@@ -264,9 +239,6 @@ pub mod sysops {
     }
 
     impl HostSysops {
-        /// Starts a native configuration from a [`SysopProfile`] (all
-        /// `HostDelegated` entries from `WasmSandboxed` require a provider via
-        /// [`Self::try_from_wire`] or the typed `with_*` builders).
         #[must_use]
         pub fn from_profile(profile: SysopProfile) -> Self {
             Self {
@@ -282,11 +254,6 @@ pub mod sysops {
             }
         }
 
-        /// Validates and builds a [`HostSysops`] from wire/C-ABI inputs
-        /// (e.g. `baml_lib_config`).
-        ///
-        /// Rejects unsupported `Output = HostDelegated` and any `HostDelegated`
-        /// capability missing its required provider (or static env map).
         pub fn try_from_wire(
             mut policy: SysopPolicyTable,
             host: Option<Arc<dyn SysopHost>>,
@@ -338,13 +305,11 @@ pub mod sysops {
             })
         }
 
-        /// Returns the validated [`SysopPolicyTable`].
         #[must_use]
         pub const fn policy(&self) -> SysopPolicyTable {
             self.policy
         }
 
-        /// Configures `baml.env` via a typed [`EnvMode`].
         #[must_use]
         pub fn with_env(mut self, mode: EnvMode) -> Self {
             match mode {
@@ -372,19 +337,16 @@ pub mod sysops {
             self
         }
 
-        /// Configures `baml.http` via [`DelegatedMode`].
         #[must_use]
         pub fn with_http(self, mode: DelegatedMode) -> Self {
             self.with_delegated_inner(SysopKind::Http, mode)
         }
 
-        /// Configures `baml.fs` / `baml.glob` via [`DelegatedMode`].
         #[must_use]
         pub fn with_filesystem(self, mode: DelegatedMode) -> Self {
             self.with_delegated_inner(SysopKind::Filesystem, mode)
         }
 
-        /// Configures `baml.ws` via [`DelegatedMode`].
         #[must_use]
         pub fn with_websocket(self, mode: DelegatedMode) -> Self {
             self.with_delegated_inner(SysopKind::WebSocket, mode)
@@ -414,7 +376,6 @@ pub mod sysops {
             self
         }
 
-        /// Configures program output via [`OutputMode`].
         #[must_use]
         pub fn with_output(mut self, mode: OutputMode) -> Self {
             match mode {
@@ -434,7 +395,6 @@ pub mod sysops {
             self
         }
 
-        /// Configures monotonic clock access via [`ClockMode`].
         #[must_use]
         pub fn with_clock(mut self, mode: ClockMode) -> Self {
             match mode {
@@ -454,8 +414,6 @@ pub mod sysops {
             self
         }
 
-        /// Configures a native-or-denied capability (`Args`, `Net`, `Process`,
-        /// `RuntimeCompile`, `Random`).
         #[must_use]
         pub fn with_capability(mut self, kind: SysopKind, mode: CapabilityMode) -> Self {
             let pol = match mode {
@@ -483,7 +441,6 @@ pub mod sysops {
             }))
         }
 
-        /// Applies this configuration to the active process/embedding.
         pub fn apply(&self) {
             set_active_sysop_policy(self.policy);
             match self.clock {
@@ -497,8 +454,6 @@ pub mod sysops {
     }
 }
 
-/// Extra Stop-The-World GC root registration for embedder-owned tables
-/// (e.g. handle tables and type-argument caches).
 pub mod roots {
     pub use crate::call::{RootVisitorFn, RootsRegistration};
 }

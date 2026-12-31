@@ -21,7 +21,7 @@ interface EditContextValue {
   trackDeletePage: (pageId: Id<"bepPages">, title: string) => void;
   discardChanges: () => void;
   hasChanges: boolean;
-  openedAt: number; // Timestamp when edit mode was entered (for conflict detection)
+  openedAt: number;
 }
 
 const EditContext = createContext<EditContextValue | null>(null);
@@ -46,7 +46,6 @@ export function BepEditProvider({ children }: { children: ReactNode }) {
       setChanges((prev) => {
         const next = new Map(prev);
         if (original === current) {
-          // No change, remove from tracking
           next.delete(String(pageId));
         } else {
           next.set(String(pageId), {
@@ -68,7 +67,7 @@ export function BepEditProvider({ children }: { children: ReactNode }) {
       setChanges((prev) => {
         const next = new Map(prev);
         next.set(tempId, {
-          pageId: "main", // Will be replaced on save
+          pageId: "main",
           originalContent: "",
           currentContent: content,
           status: "new",

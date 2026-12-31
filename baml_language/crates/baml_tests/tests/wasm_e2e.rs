@@ -200,8 +200,6 @@ fn compile_link_and_run_wasm(
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-/// Runs a corpus suite from `crates/baml_tests/<root_dir>` on the WebAssembly
-/// backend under `BAML_GC_STRESS=1` plus `envs`.
 fn run_wasm_baml_test_suite_from_root(
     root_dir: &str,
     suite_name: &str,
@@ -220,7 +218,6 @@ fn run_wasm_baml_test_suite_from_root(
     ))
 }
 
-/// Emits one `#[test]` per entry from [`corpus_suites::for_each_corpus_suite`].
 macro_rules! emit_wasm_corpus_suites {
     ($(
         $test:ident:
@@ -251,10 +248,6 @@ macro_rules! emit_wasm_corpus_suites {
 
 corpus_suites::for_each_corpus_suite!(emit_wasm_corpus_suites);
 
-// ============================================================================
-// HTTP client & SSE primitive suites via loopback Rust fixture server
-// ============================================================================
-
 struct HttpLoopbackFixture {
     base_url: String,
     closed_addr: String,
@@ -271,7 +264,6 @@ impl HttpLoopbackFixture {
         let server_addr = listener.local_addr().expect("local_addr").to_string();
         let base_url = format!("http://{server_addr}");
 
-        // Closed port for connection-refused tests.
         let closed_listener = TcpListener::bind("127.0.0.1:0").expect("bind closed port");
         let closed_addr = closed_listener
             .local_addr()
@@ -380,13 +372,11 @@ fn handle_http_conn(mut stream: TcpStream) {
         .into_owned();
 
     let (status, reason, content_type, resp_body): (u16, &str, &str, String) = match path {
-        // http_server/http_client.baml routes
         "/data" => (200, "OK", "text/plain", "Hello from HTTP!".to_string()),
         "/test" => (201, "Created", "text/plain", "ok".to_string()),
         "/ok" | "/endpoint" => (200, "OK", "text/plain", String::new()),
         "/not-found" => (404, "Not Found", "text/plain", String::new()),
         "/once" | "/body" => (200, "OK", "text/plain", "body".to_string()),
-        // streaming_sse_primitives/streaming_sse_primitives.baml routes
         "/sse/events" => (
             200,
             "OK",
@@ -632,7 +622,6 @@ fn wasm_object_activates_full_embed_codec_for_interface_rule_json_hooks() {
         obj.bytes.windows(needle.len()).any(|w| w == needle)
     }
 
-    // 1. Plain class with no custom JSON/Display hooks stays on the lean codec.
     let plain = r#"
 class Plain {
     x: int
@@ -646,8 +635,6 @@ function run(p: Plain) -> Plain {
         "plain class should not activate full embed codec"
     );
 
-    // 2. Generic class with custom FromJson (retained only as an interface rule)
-    //    must activate the full embed codec.
     let generic_from_json = r#"
 class GenericBox<T> {
     value: T,
@@ -666,8 +653,6 @@ function decode_box(b: GenericBox<int>) -> int {
         "generic-class FromJson interface rule must activate full embed codec"
     );
 
-    // 3. Specialized ToJson on a generic instantiation (retained only as an
-    //    interface rule) must activate the full embed codec.
     let specialized_to_json = r#"
 class Wrap<T> {
     value: T,
@@ -733,8 +718,6 @@ function run_unreachable() -> string throws never {
     );
 }
 
-/// BEP-104 multi-package runtime E2E on WebAssembly: mirrors
-/// `cranelift_e2e::e2e_default_impls_multipackage`.
 #[test]
 fn e2e_default_impls_multipackage() {
     if !wasm_e2e_ready("e2e_default_impls_multipackage") {
@@ -750,10 +733,6 @@ fn e2e_default_impls_multipackage() {
     );
 }
 
-/// Multi-package WASM parity test for BEP-105: cross-package `inline -> inline`
-/// chains, private helper calls from exported `inline` functions, and `-O0` vs
-/// `-O2` equivalence (regular helper stays pinned to `lib_a`; `inline` expands
-/// to `app` even at `-O0`).
 #[test]
 fn e2e_inline_functions_multipackage_o0_vs_o2() {
     if !wasm_e2e_ready("e2e_inline_functions_multipackage_o0_vs_o2") {
@@ -777,8 +756,6 @@ fn e2e_inline_functions_multipackage_o0_vs_o2() {
     );
 }
 
-/// True 3-hop transitive WASM parity test (`app -> lib_b -> lib_a`) where `app`
-/// does NOT directly depend on `lib_a`.
 #[test]
 fn e2e_inline_functions_three_hop_transitive_no_direct_dep() {
     if !wasm_e2e_ready("e2e_inline_functions_three_hop_transitive_no_direct_dep") {

@@ -1,4 +1,3 @@
-// Every BEP write the browser makes: checks who is signed in, then calls Convex as them.
 import { BEP_WRITES } from "@/lib/bep-writes";
 import { bcsCall } from "@/lib/bcs-convex";
 import { currentBepUser, json, jsonBody, refused } from "@/lib/beps-session";

@@ -45,7 +45,6 @@ struct ScionArenaEntry {
     resources: Option<Box<dyn Any + Send + Sync>>,
 }
 
-/// Parameters for registering a newly grafted [`bex2_abi::Scion`] in [`Registry`].
 pub(crate) struct RegisterScionParams {
     pub package_id: u32,
     pub arena: ThinPtr<PackageArena>,
@@ -80,7 +79,6 @@ struct Inner {
     interfaces: HashMap<u64, ThinPtr<InterfaceObject>>,
     aliases: HashMap<u64, ThinPtr<TypeAliasObject>>,
     packages: HashMap<u32, ThinPtr<PackageObject>>,
-    /// Hooks of classes created by dynamic packages, by type tag.
     class_hooks: HashMap<u64, ClassHooks>,
     /// Class tags owned by rolled-back packages whose hooks/rules remain live
     /// for escaped instances until [`Registry::release`]; never reusable by new
@@ -90,40 +88,29 @@ struct Inner {
     /// calls from escaped callables without exposing them in `loaded_packages()`
     /// or mount binding.
     rolled_back_packages: HashMap<u32, ThinPtr<PackageObject>>,
-    /// Per-package undo records for packages staged before `$init` completes.
     pending_rollbacks: HashMap<u32, PackageRollback>,
-    /// Rule tables installed as `dynamic_rules`, keyed by allocation pointer -> byte size.
     rule_tables: HashMap<usize, usize>,
-    /// Dynamic packages in load order.
     loaded: Vec<(u32, ThinPtr<PackageObject>)>,
-    /// Next unallocated nominal type tag for grafted scions.
     next_type_tag: u64,
     /// Nominal type-tag ranges `[base..end)` reserved by pending uncommitted
     /// scions, preventing collisions with concurrent scion loads.
     reserved_tag_ranges: Vec<(u64, u64)>,
-    /// Next unallocated runtime package id for grafted scions.
     next_package_id: u32,
-    /// Package IDs reserved by pending/live/rolled-back scions, preventing an ID
-    /// from being reused or overwritten.
     reserved_package_ids: HashSet<u32>,
-    /// Next unallocated type template index for grafted scions.
     next_type_index: u32,
     /// Type index ranges `[base..end)` reserved by pending uncommitted scions,
     /// removed on drop/abort or replaced by `scions` on commit.
     reserved_type_ranges: Vec<(u32, u32)>,
-    /// High-water mark of reserved global slot indices for grafted scions.
     next_global_slot: u32,
     /// Reclaimed `(base, count)` global slot ranges from failed/cancelled
     /// uncommitted scion grafts, kept sorted by `base` and merged.
     free_global_ranges: Vec<(u32, u32)>,
-    /// Live grafted scion arenas.
     scions: Vec<ScionArenaEntry>,
     /// Rolled-back scion arenas retained until [`Registry::release`] so escaped
     /// instances/callables never dangle.
     rolled_back_scions: Vec<ScionArenaEntry>,
 }
 
-/// The dynamic-package registry of a host program.
 #[derive(Default)]
 pub struct Registry {
     /// Lock-free fast-path guards so static-only programs never acquire `inner`.
@@ -217,9 +204,6 @@ impl Registry {
         None
     }
 
-    /// Publishes a dynamically registered package into `loaded_packages()`
-    /// once its `$init` has succeeded so subsequent compilations and lookups
-    /// can depend on it.
     pub fn publish_package(&self, package_id: u32, pkg: ThinPtr<PackageObject>) {
         let mut inner = self.write();
         inner.pending_rollbacks.remove(&package_id);
@@ -375,7 +359,6 @@ impl Registry {
             inner.next_global_slot = current_globals_len;
         }
 
-        // 1. Reserve a free `package_id`.
         let mut pkg_candidate = inner.next_package_id;
         while inner.packages.contains_key(&pkg_candidate)
             || inner.rolled_back_packages.contains_key(&pkg_candidate)
@@ -385,8 +368,6 @@ impl Registry {
         }
         let package_id = pkg_candidate;
 
-        // 2. Reserve a contiguous `[tag_base..tag_end)` nominal tag range
-        //    in a single sorted-interval sweep (avoiding O(N^2) rescanning on contiguous runs).
         let mut tag_base = inner.next_type_tag;
         let tag_end = if own_tags > 0 {
             let mut occupied: Vec<(u64, u64)> = inner
@@ -429,7 +410,6 @@ impl Registry {
             tag_base
         };
 
-        // 3. Reserve a contiguous `[type_base..type_end)` type-index range.
         let mut type_base = inner.next_type_index;
         let type_end = if type_count > 0 {
             loop {
@@ -458,7 +438,6 @@ impl Registry {
             type_base
         };
 
-        // 4. Reserve `[global_base..global_base + own_globals)` without growing `Runtime::globals`.
         let (global_base, new_next_global, free_pos) = if own_globals == 0 {
             (inner.next_global_slot, inner.next_global_slot, None)
         } else if let Some(pos) = inner
@@ -477,7 +456,6 @@ impl Registry {
             (base, next, None)
         };
 
-        // Commit all four reservations atomically (infallible past this point).
         inner.reserved_package_ids.insert(package_id);
         inner.next_package_id = package_id.saturating_add(1);
         if own_tags > 0 {
@@ -502,9 +480,6 @@ impl Registry {
         Some((package_id, tag_base, type_base, global_base))
     }
 
-    /// Releases all pending reservations held by an uncommitted scion graft
-    /// (package ID, nominal tag range, type-index range, and global slot range)
-    /// while leaving monotonic allocation cursors intact.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn release_uncommitted_scion_reservations(
         &self,
@@ -564,8 +539,6 @@ impl Registry {
         }
     }
 
-    /// Registers a grafted scion's arena, packages, class hooks, type templates,
-    /// and foreign-interface `impl_rules` (CAS-appended onto `dynamic_rules`).
     pub(crate) fn register_scion(&self, host: &MaterializedProgram, params: RegisterScionParams) {
         let mut inner = self.write();
         inner.index_host(host);
@@ -616,9 +589,6 @@ impl Registry {
                 }
             }
 
-            // Any `impl_rules` entry whose target `InterfaceObject` lives
-            // outside this scion's arena is a foreign interface: CAS-append the
-            // new rules onto `iface.dynamic_rules()`.
             for MapEntry {
                 key: iface_ptr,
                 value: rules_list,
@@ -744,7 +714,6 @@ impl Registry {
         drop(inner);
     }
 
-    /// A dynamically loaded (published) package by runtime id.
     pub fn package(&self, id: u32) -> Option<ThinPtr<PackageObject>> {
         let inner = self.read();
         inner
@@ -778,8 +747,6 @@ impl Registry {
         host_packages.get(id as usize).copied().or_else(dyn_pkg)
     }
 
-    /// Inverse of [`Self::package_by_runtime_id`]: returns the runtime id of a
-    /// live `PackageObject` (static host or dynamically grafted).
     pub(crate) fn runtime_id_of_package(
         &self,
         pkg: ThinPtr<PackageObject>,
@@ -802,14 +769,10 @@ impl Registry {
         dyn_id()
     }
 
-    /// The dynamically loaded packages, in load order, with their runtime ids.
     pub fn loaded_packages(&self) -> Vec<(u32, ThinPtr<PackageObject>)> {
         self.read().loaded.clone()
     }
 
-    /// Compiler diagnostics (warnings / infos) captured when a dynamically
-    /// grafted package was compiled, or empty for static / diagnostic-free
-    /// packages.
     pub(crate) fn package_diagnostics(
         &self,
         pkg: ThinPtr<PackageObject>,

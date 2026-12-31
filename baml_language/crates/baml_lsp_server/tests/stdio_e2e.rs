@@ -1,7 +1,3 @@
-//! In-process end-to-end transcript through the real runtime: the owner
-//! thread, the read pool, and the ingress scheduler are all live; only the
-//! stdio pipe is replaced by a capturing sink.
-
 use std::{
     path::Path,
     sync::Arc,
@@ -24,7 +20,6 @@ use parking_lot::Mutex;
 /// measure speed.
 const WAIT: Duration = Duration::from_secs(60);
 
-/// The transcript's live wire: everything the server sent, in order.
 #[derive(Clone, Default)]
 struct Wire {
     messages: Arc<Mutex<Vec<Message>>>,
@@ -43,8 +38,6 @@ impl Wire {
         self.messages.lock().clone()
     }
 
-    /// Block until `pick` finds something in the transcript, or fail loudly
-    /// with the whole transcript.
     fn wait_for<T>(&self, what: &str, pick: impl Fn(&[Message]) -> Option<T>) -> T {
         let started = Instant::now();
         loop {
@@ -95,8 +88,6 @@ impl Wire {
         })
     }
 
-    /// The newest `publishDiagnostics` for `uri` whose diagnostics satisfy
-    /// `accept`.
     fn diagnostics(
         &self,
         what: &str,
@@ -171,7 +162,6 @@ fn stdio_transcript_end_to_end() {
         }
     };
 
-    // initialize → initialized
     submit(request(
         1,
         "initialize",
@@ -196,7 +186,6 @@ fn stdio_transcript_end_to_end() {
     );
     submit(notification("initialized", serde_json::json!({})));
 
-    // didOpen the broken file → a non-empty publish for it.
     submit(notification(
         "textDocument/didOpen",
         serde_json::json!({
@@ -226,7 +215,6 @@ fn stdio_transcript_end_to_end() {
         "the unresolved type is an error: {published:?}"
     );
 
-    // didChange fixing the error → an empty publish for it.
     submit(notification(
         "textDocument/didChange",
         serde_json::json!({
@@ -241,7 +229,6 @@ fn stdio_transcript_end_to_end() {
     );
     assert_eq!(cleared.version, Some(2));
 
-    // formatting → a response (a document already formatted yields no edits).
     submit(request(
         2,
         "textDocument/formatting",
@@ -257,7 +244,6 @@ fn stdio_transcript_end_to_end() {
         formatted.error
     );
 
-    // shutdown → exit
     submit(request(3, "shutdown", serde_json::Value::Null));
     let shutdown = wire.response(3);
     assert!(
@@ -270,8 +256,6 @@ fn stdio_transcript_end_to_end() {
         SubmitResult::Exited { normal: true }
     ));
 
-    // Responses arrived in request order, and nothing was logged to the
-    // client at ERROR level.
     let transcript = wire.snapshot();
     let response_ids: Vec<RequestId> = transcript
         .iter()

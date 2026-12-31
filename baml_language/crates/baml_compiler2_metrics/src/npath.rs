@@ -164,7 +164,6 @@ impl NPath<'_> {
             .product()
     }
 
-    /// The number of `&&` and `||` operators in `id`, outside nested lambdas.
     fn boolean_complexity(&self, id: ExprId) -> BigUint {
         let operators = self
             .body

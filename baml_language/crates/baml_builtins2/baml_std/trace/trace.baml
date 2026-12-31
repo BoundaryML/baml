@@ -59,7 +59,6 @@ rust class Options {
         self._context(metadata, distinct_id)
     }
 
-    /// (internal) The native backing `context`; every argument is materialized.
     //rust:allow_object_writes
     rust function _context(
         self,
@@ -169,7 +168,6 @@ function context(
     _context(metadata, distinct_id)
 }
 
-/// (internal) The native backing `context`; every argument is materialized.
 //rust:allow_object_writes
 rust function _context(
     metadata: map<string, string | int | float | bool | null>,
@@ -257,11 +255,9 @@ rust function _start_span(
     distinct_id: string?,
 ) -> Span throws SpanError
 
-/// Internal: read this pass-through invocation's effective tracing controls.
 //rust:allow_object_writes
 rust function _passthrough() -> Options | ReservedSpan throws never
 
-/// Internal: create the operation using an already-claimed reservation, if any.
 //rust:allow_object_writes
 rust function _create_span(
     target: string | reflect.AnyFunction,

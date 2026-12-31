@@ -1,11 +1,3 @@
-//! JSON parsing, decoding, and serialization for BAML runtime values.
-//!
-//! Uses a single intermediate `JsonNode` representation across `json.decode`,
-//! `json.to`, `json.from`, `json.stringify`, `to_json_default`, and
-//! `from_json_structural_default` (zero stringify→reparse round-trips, preserves
-//! `NaN`/`±Infinity` for in-memory `json` values per `NB-24`, insertion-ordered
-//! objects, typed `json[]`/`map<string, json>` containers per `NB-41`).
-
 use std::{collections::HashSet, ptr::NonNull};
 
 use baml_type::RealizedTy;
@@ -34,7 +26,6 @@ use crate::{
 pub(crate) const CYCLIC_JSON_MSG: &str = "cyclic json value: the document contains itself";
 pub(crate) const MAX_NESTING_MSG: &str = "value nests more than 128 levels deep";
 
-/// Options controlling JSON decoding (`json.decode`, `json.to`, `from_json_structural_default`).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct JsonReadOpts {
     pub(crate) aliased: bool,
@@ -105,10 +96,6 @@ impl RootedActiveSet {
     }
 }
 
-/// Single intermediate JSON tree shared by decode, encode, `json.from`, and `json.to`.
-///
-/// Allows non-finite `f64` (`NaN`/`±Infinity`) for in-memory `json` values (`NB-24`)
-/// and preserves insertion order for objects.
 #[derive(Debug)]
 pub enum JsonNode {
     Null,
@@ -461,8 +448,6 @@ impl JsonNode {
         res
     }
 
-    /// Materializes this [`JsonNode`] iteratively into a dynamic BAML `json` [`Value`]
-    /// with typed `json[]` and `map<string, json>` containers (`NB-41`, `NB-24`).
     pub(crate) fn to_baml_json(&self, w: &mut OSWorker) -> Value {
         enum ToBamlFrame<'a> {
             Array {
@@ -660,7 +645,6 @@ fn program_of(w: &OSWorker) -> Option<&MaterializedProgram> {
     unsafe { ptr.as_ref() }
 }
 
-/// Returns the cached `baml.json.json` `TypeObject` pointer (or `unknown_type` if unavailable).
 #[inline]
 pub(crate) fn dynamic_json_elem_type(w: &OSWorker) -> ThinPtr<TypeObject> {
     program_of(w)
@@ -688,8 +672,6 @@ pub(crate) fn realized_ty_to_type_ptr(
     w.alloc_type(None, ty.clone())
 }
 
-/// JSON field key under `aliased` naming (`NB-23`):
-/// `@json.rename` always wins; `@alias` applies only when `aliased == true`.
 #[inline]
 pub(crate) fn field_json_key(field: &ClassField, aliased: bool) -> &str {
     field
@@ -700,8 +682,6 @@ pub(crate) fn field_json_key(field: &ClassField, aliased: bool) -> &str {
         .unwrap_or(&field.name)
 }
 
-/// JSON enum variant key under `aliased` naming (`NB-23`):
-/// `@json.rename` always wins; `@alias` applies only when `aliased == true`.
 #[inline]
 pub(crate) fn enum_variant_json_key(ev: &EnumVariantObject, aliased: bool) -> &str {
     ev.attrs
@@ -735,7 +715,6 @@ pub unsafe fn parse_json_value(
     result.map_err(DecodeErr::into_display_string)
 }
 
-/// If `exc` is already an instance of `baml.json.DecodeError`, extracts its `(message, path)`.
 pub(crate) unsafe fn extract_decode_error_instance(
     worker: &OSWorker,
     exc: Value,
@@ -766,10 +745,6 @@ pub(crate) unsafe fn extract_decode_error_instance(
         fatal: false,
     })
 }
-
-// ============================================================================
-// Typed JSON Error Construction
-// ============================================================================
 
 pub(crate) fn throw_json_parse_error(w: &mut OSWorker, message: &str) {
     w.throw_error(RtError::JsonParseError(message));

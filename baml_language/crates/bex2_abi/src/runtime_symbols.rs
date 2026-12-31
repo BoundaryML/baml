@@ -14,10 +14,8 @@ use crate::runtime_imports::{
     AbiType, Availability, RUNTIME_IMPORTS, RtImport, RtKind, RtRet, RuntimeImport,
 };
 
-/// Stable identifier for a `baml_rt_*` runtime function in a scion's fixup table.
 pub type RuntimeFunctionId = RtImport;
 
-/// Something outside a scion that its code refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum RuntimeSymbol {
     Function(RuntimeFunctionId),
@@ -25,8 +23,6 @@ pub enum RuntimeSymbol {
 }
 
 impl RtImport {
-    /// The runtime function compiled code imports as `name`, or `None` if the
-    /// runtime has none by that name.
     pub fn from_name(name: &str) -> Option<Self> {
         RUNTIME_IMPORTS
             .iter()
@@ -63,9 +59,6 @@ impl BorshDeserialize for RtImport {
     }
 }
 
-/// A C library routine the code generator may call on the code's behalf: to
-/// copy or compare memory, or for arithmetic the processor has no
-/// instruction for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum CRoutine {
     Memcmp,
@@ -85,7 +78,6 @@ pub enum CRoutine {
 }
 
 impl CRoutine {
-    /// Every routine, in the order of their numbers.
     pub const ALL: &'static [Self] = &[
         Self::Memcmp,
         Self::Memcpy,
@@ -103,7 +95,6 @@ impl CRoutine {
         Self::Truncf,
     ];
 
-    /// What the C library calls it.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Memcmp => "memcmp",
@@ -134,7 +125,6 @@ impl CRoutine {
 pub struct RuntimeAbi(u64);
 
 impl RuntimeAbi {
-    /// The digest of this build's runtime symbol table.
     pub const CURRENT: Self = Self::of(RUNTIME_IMPORTS, CRoutine::ALL);
 
     const fn of(functions: &[RuntimeImport], routines: &[CRoutine]) -> Self {

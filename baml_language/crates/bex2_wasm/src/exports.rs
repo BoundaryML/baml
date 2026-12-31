@@ -100,8 +100,6 @@ pub(crate) extern "C" fn baml_wasm_worker_addr() -> u32 {
     embed::BAML_WASM_WORKER.as_ptr() as usize as u32
 }
 
-/// Trampoline matching `host::set_foreign_completion_handler` (`fn(u32, u32, &[u8])`)
-/// for the unsafe `runtime_compile::complete_foreign` entry point.
 fn complete_foreign_trampoline(op: u32, status: u32, data: &[u8]) {
     // SAFETY: invoked only by the JS loader's `baml_wasm_complete` after
     // `WebAssembly.instantiate` succeeds with the live module's `BAML_PROGRAM`
@@ -192,7 +190,6 @@ fn wasm_sidecar_compile(req: &bex2_abi::CompilerRequest) -> bex2_abi::ScionCompi
     })
 }
 
-/// A call handle: a running call, or a call that failed/finished synchronously.
 enum Handle {
     Running(CallId),
     Finished(CallOutcome),
@@ -204,7 +201,6 @@ struct State {
     handles: HashMap<u32, Handle>,
     next_handle: u32,
     last_error: Option<String>,
-    /// The registered program's `PackDispatch` and `ExportTable` (0 if none).
     pack_dispatch: usize,
     export_table: usize,
 }
@@ -229,7 +225,6 @@ fn fail(state: &mut State, code: i32, message: impl Into<String>) -> i32 {
     code
 }
 
-/// Reads a host-provided byte range.
 unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if ptr.is_null() || len == 0 {
         &[]
@@ -252,7 +247,6 @@ pub(crate) extern "C" fn baml_wasm_alloc(len: usize) -> *mut u8 {
     unsafe { std::alloc::alloc(layout) }
 }
 
-/// Frees a buffer previously allocated by [`baml_wasm_alloc`].
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_free(ptr: *mut u8, len: usize) {
     if ptr.is_null() || len == 0 {
@@ -302,8 +296,6 @@ unsafe fn write_result(out: *mut u32, data: &[u8]) -> i32 {
     status::OK
 }
 
-// ── Clock and output ─────────────────────────────────────────────────────────
-
 fn host_clock() -> u64 {
     u64::try_from(host::now_ns()).unwrap_or(0)
 }
@@ -312,8 +304,6 @@ unsafe extern "C" fn host_output(stream: u32, ptr: *const u8, len: usize) {
     // SAFETY: the runtime passes a valid byte range.
     host::write(stream, unsafe { bytes(ptr, len) });
 }
-
-// ── Initialization ───────────────────────────────────────────────────────────
 
 /// Configuration accepted by `baml_wasm_init`, as a JSON object. Every field
 /// is optional.
@@ -392,8 +382,6 @@ fn parse_config(text: &[u8]) -> Result<Config, String> {
     Ok(cfg)
 }
 
-/// `baml_wasm_init(config_ptr, config_len) -> i32`: applies JSON configuration
-/// and installs the host clock, output writer, and panic hook.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_init(config_ptr: *const u8, config_len: usize) -> i32 {
     clear_alloc_fail();
@@ -441,13 +429,10 @@ pub(crate) unsafe extern "C" fn baml_wasm_init(config_ptr: *const u8, config_len
     })
 }
 
-/// Returns the linear-memory address of the linked program's `BAML_PROGRAM` descriptor.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn baml_wasm_program_descriptor() -> *const u32 {
     &raw const BAML_PROGRAM
 }
-
-// ── Program registration ─────────────────────────────────────────────────────
 
 /// Builds the embedding's program description from a descriptor.
 ///
@@ -558,8 +543,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_register_program(descriptor: *const u3
     }
 }
 
-/// `baml_wasm_program_info(out) -> i32`: writes a JSON description of the
-/// registered program's exported functions and pack dispatch mode to `out`.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_program_info(out: *mut u32) -> i32 {
     clear_alloc_fail();
@@ -612,8 +595,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_program_info(out: *mut u32) -> i32 {
     text.push_str("]}");
     unsafe { write_result(out, text.as_bytes()) }
 }
-
-// ── Calls ────────────────────────────────────────────────────────────────────
 
 /// How `baml_wasm_call` reads `mode`: the low bits say what is called, and the
 /// flags ask for one rendering of the result instead of both.
@@ -847,8 +828,6 @@ pub(crate) extern "C" fn baml_wasm_discard(handle: u32) {
     });
 }
 
-// ── Driver ───────────────────────────────────────────────────────────────────
-
 /// `baml_wasm_deadlock(out) -> i32`: called when no host operation or timer is
 /// pending. If the program can never go on, writes the message to report as
 /// `(ptr, len)` at `out` and returns `OK`. Returns `YIELDED` if tasks became
@@ -925,8 +904,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_last_error(out: *mut u32) -> i32 {
         Some(msg) => unsafe { write_result(out, msg.as_bytes()) },
     })
 }
-
-// ── Rust panics & allocation diagnostics ─────────────────────────────────────
 
 struct PanicMessage {
     len: Cell<usize>,

@@ -85,7 +85,6 @@ function parseJsonPreservingBigInts(src) {
   while (i < n) {
     const ch = src.charCodeAt(i);
     if (ch === 34) {
-      // Quoted string: copy verbatim (handling escapes).
       const start = i++;
       while (i < n) {
         const c = src.charCodeAt(i++);
@@ -125,7 +124,6 @@ function parseJsonPreservingBigInts(src) {
             continue;
           }
         } catch {
-          // Let `JSON.parse` surface any malformed number syntax.
         }
       }
       out += tok;
@@ -324,13 +322,8 @@ function makeDefaultSink(stream) {
 /** `baml_native_rt::host::HostFact`. */
 const HostFact = Object.freeze({ TIMEZONE: 1, PID: 2, STDERR_IS_TERMINAL: 3 });
 
-/** Longest delay `setTimeout` reliably honours (2^31 - 1 ms ~ 24.8 days). */
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
-/**
- * Calls `fn` after `delayMs` milliseconds, re-arming in steps for delays > 24.8 days.
- * Guards `Infinity` (never fires) and `NaN`/negative (clamps to 0).
- */
 function longTimeout(delayMs, fn) {
   if (delayMs === Infinity) return () => {};
   let remaining = Number.isFinite(delayMs) ? Math.max(0, delayMs) : 0;
@@ -938,7 +931,6 @@ export function nodeFsProvider({ fs, constants: c, os, path: { sep } }) {
   };
 }
 
-/** O(1) FIFO ring queue for WebSocket messages. */
 class WsQueue {
   #items = [];
   #head = 0;
@@ -1182,8 +1174,6 @@ export class BamlRuntime {
     return this.#exports;
   }
 
-  // ── Memory helpers (all pointers/lengths coerced with >>> 0) ───────────
-
   #u8() {
     return new Uint8Array(this.#memory.buffer);
   }
@@ -1245,7 +1235,6 @@ export class BamlRuntime {
         reason = `${reason} (${panic})`;
       }
     } catch {
-      // Keep original trap message.
     }
     const oom = panic?.match(/(?:out of memory|capacity overflow)[^\n]*/)?.[0];
     if (oom) {
@@ -1301,8 +1290,6 @@ export class BamlRuntime {
         return undefined;
     }
   }
-
-  // ── Imports (`baml_host`) ──────────────────────────────────────────────
 
   #imports() {
     const self = this;
@@ -1601,8 +1588,6 @@ export class BamlRuntime {
               }
               keepInstance = true;
             } finally {
-              // Single cleanup path for both normal and error returns; discard the
-              // sidecar instance on any Wasm trap or cleanup failure.
               let cleanedUp = false;
               if (keepInstance) {
                 try {
@@ -1780,8 +1765,6 @@ export class BamlRuntime {
     }
   }
 
-  // ── Completions ────────────────────────────────────────────────────────
-
   complete(op, status, data) {
     if (this.#closed) return;
     this.stats.completions++;
@@ -1850,11 +1833,8 @@ export class BamlRuntime {
     try {
       this.#exports.baml_wasm_complete(op >>> 0, Status.Error >>> 0, 0, 0);
     } catch {
-      // Best-effort cleanup if the Wasm instance has already trapped.
     }
   }
-
-  // ── Pull-based HTTP ────────────────────────────────────────────────────
 
   async #httpStart(op, req) {
     const view = new DataView(req.buffer, req.byteOffset, req.byteLength);
@@ -1996,8 +1976,6 @@ export class BamlRuntime {
     }
   }
 
-  // ── Thin Host-Delegated Filesystem ─────────────────────────────────────
-
   async #fsStart(op, kind, req) {
     let cancelled = false;
     const controller = new AbortController();
@@ -2032,8 +2010,6 @@ export class BamlRuntime {
       this.complete(op, Status.Error, encodeFsError(code, msg));
     }
   }
-
-  // ── WebSockets (O(1) ring buffer + Blob/close ordering fix) ────────────
 
   #wsOpen(op, req) {
     let spec;
@@ -2087,7 +2063,6 @@ export class BamlRuntime {
       try {
         ws.close();
       } catch {
-        // Already closing.
       }
     };
     entry.abort = abandon;
@@ -2200,7 +2175,6 @@ export class BamlRuntime {
       try {
         sock.ws.close();
       } catch {
-        // Already closing.
       }
     }
   }
@@ -2214,8 +2188,6 @@ export class BamlRuntime {
       this.complete(op, status, data);
     });
   }
-
-  // ── Driver (macrotask yield fairness + full trap protection) ───────────
 
   #kick() {
     // Do not preempt an explicit macrotask yield with a microtask.

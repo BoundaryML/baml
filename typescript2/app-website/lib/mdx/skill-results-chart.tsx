@@ -11,8 +11,6 @@ const TASKS = ['Regex', 'Chess', 'Conduit', 'GTFS'] as const;
 
 type Metric = keyof typeof SKILL_RESULTS;
 
-// NPath uses medians on a log scale, because a few runs reach values billions
-// of times larger than the rest.
 const METRICS: Record<Metric, { log?: boolean; name: string }> = {
   cognitive: { name: 'Cognitive complexity' },
   cyclomatic: { name: 'Cyclomatic complexity' },
@@ -52,7 +50,6 @@ function laneOffsets(positions: number[]): number[] {
   });
 }
 
-// Round axis values from 0 that end at or above max.
 function linearTicks(max: number): number[] {
   const rough = max / 4;
   const magnitude = 10 ** Math.floor(Math.log10(rough));
@@ -64,7 +61,6 @@ function linearTicks(max: number): number[] {
   );
 }
 
-// Powers of ten from 1 that end at or above max.
 function logTicks(max: number): number[] {
   const top = Math.ceil(Math.log10(max));
   const step = Math.ceil(top / 4);
@@ -94,8 +90,6 @@ function Legend() {
   );
 }
 
-// Each panel has its own scale: the question is how far each task drops, not
-// how the tasks compare, and GTFS would look flat beside Conduit otherwise.
 export function SkillResultsChart({ metric }: { metric: Metric }) {
   const definition = METRICS[metric];
   if (!definition) return null;

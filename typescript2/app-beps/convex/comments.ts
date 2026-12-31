@@ -4,10 +4,6 @@ import { requireServerSecret } from "./serverSecret";
 import { commentType } from "./schema";
 import { internal } from "./_generated/api";
 
-// ─────────────────────────────────────────────────────────────────────────────
-// QUERIES
-// ─────────────────────────────────────────────────────────────────────────────
-
 export const byBep = query({
   args: { bepId: v.id("beps") },
   handler: async (ctx, args) => {
@@ -16,7 +12,6 @@ export const byBep = query({
       .withIndex("by_bep", (q) => q.eq("bepId", args.bepId))
       .collect();
 
-    // Enrich with author info
     const enrichedComments = await Promise.all(
       comments.map(async (comment) => {
         const author = await ctx.db.get(comment.authorId);
@@ -37,7 +32,6 @@ export const byBep = query({
   },
 });
 
-// Get all comments for a BEP sorted by newest first (for comment feed view)
 export const allByBepNewestFirst = query({
   args: {
     bepId: v.id("beps"),
@@ -48,7 +42,6 @@ export const allByBepNewestFirst = query({
     let comments;
 
     if (args.versionId) {
-      // Filter by version
       comments = await ctx.db
         .query("comments")
         .withIndex("by_bep_version", (q) =>
@@ -56,22 +49,18 @@ export const allByBepNewestFirst = query({
         )
         .collect();
     } else {
-      // Get all comments for this BEP
       comments = await ctx.db
         .query("comments")
         .withIndex("by_bep", (q) => q.eq("bepId", args.bepId))
         .collect();
     }
 
-    // Filter out resolved if not requested
     if (!args.includeResolved) {
       comments = comments.filter((c) => !c.resolved);
     }
 
-    // Sort by createdAt descending (newest first)
     comments.sort((a, b) => b.createdAt - a.createdAt);
 
-    // Enrich with author info and page info
     const enrichedComments = await Promise.all(
       comments.map(async (comment) => {
         const author = await ctx.db.get(comment.authorId);
@@ -79,7 +68,6 @@ export const allByBepNewestFirst = query({
           ? await ctx.db.get(comment.resolvedBy)
           : null;
 
-        // Get page info if comment is on a page
         let pageName: string | undefined;
         let pageSlug: string | undefined;
         if (comment.pageId) {
@@ -90,7 +78,6 @@ export const allByBepNewestFirst = query({
           }
         }
 
-        // Get version info
         let versionNumber: number | undefined;
         if (comment.versionId) {
           const version = await ctx.db.get(comment.versionId);
@@ -99,7 +86,6 @@ export const allByBepNewestFirst = query({
           }
         }
 
-        // Get parent comment info for replies and find root comment
         let parentAuthorName: string | undefined;
         let rootCommentId: typeof comment._id | undefined;
         if (comment.parentId) {
@@ -107,7 +93,6 @@ export const allByBepNewestFirst = query({
           if (parentComment) {
             const parentAuthor = await ctx.db.get(parentComment.authorId);
             parentAuthorName = parentAuthor?.name ?? "Unknown";
-            // If parent has a parent, find the root; otherwise parent is the root
             rootCommentId = parentComment.parentId
               ? parentComment.parentId
               : comment.parentId;
@@ -139,13 +124,11 @@ export const byBepPage = query({
     versionId: v.optional(v.id("bepVersions")),
   },
   handler: async (ctx, args) => {
-    // Require versionId for proper version-scoped display
     if (!args.versionId) {
       console.warn("byBepPage called without versionId - returning empty array");
       return [];
     }
 
-    // Filter by version - get all comments for this BEP and version, then filter by page
     const versionComments = await ctx.db
       .query("comments")
       .withIndex("by_bep_version", (q) =>
@@ -173,8 +156,6 @@ export const byBepPage = query({
   },
 });
 
-// Get comment counts grouped by page for a BEP
-// Returns: { "_main": number, "page-slug": number, ... }
 export const countsByPage = query({
   args: {
     bepId: v.id("beps"),
@@ -184,7 +165,6 @@ export const countsByPage = query({
     let comments;
 
     if (args.versionId) {
-      // Filter by version
       comments = await ctx.db
         .query("comments")
         .withIndex("by_bep_version", (q) =>
@@ -192,13 +172,10 @@ export const countsByPage = query({
         )
         .collect();
     } else {
-      // No version specified - return empty counts
-      // All callers should now provide a versionId for proper version-scoped display
       console.warn("countsByPage called without versionId - returning empty counts");
       return {};
     }
 
-    // Only count top-level, unresolved comments
     const topLevelUnresolved = comments.filter(
       (c) => !c.parentId && !c.resolved
     );
@@ -206,14 +183,11 @@ export const countsByPage = query({
     const counts: Record<string, number> = {};
 
     for (const comment of topLevelUnresolved) {
-      // Determine the page key
       let pageKey: string;
       if (comment.pageId) {
-        // Comment on a page - get the slug
         const page = await ctx.db.get(comment.pageId);
         pageKey = page?.slug ?? "unknown";
       } else {
-        // Main content comment (no page)
         pageKey = "_main";
       }
 
@@ -247,14 +221,12 @@ export const getReplies = query({
   },
 });
 
-// Get linked issues and decisions for a comment
 export const getLinkedItems = query({
   args: { commentId: v.id("comments") },
   handler: async (ctx, args) => {
     const comment = await ctx.db.get(args.commentId);
     if (!comment) return { issues: [], decisions: [] };
 
-    // Find issues that reference this comment
     const allIssues = await ctx.db
       .query("openIssues")
       .withIndex("by_bep", (q) => q.eq("bepId", comment.bepId))
@@ -266,7 +238,6 @@ export const getLinkedItems = query({
         issue.relatedCommentIds?.includes(args.commentId)
     );
 
-    // Find decisions that reference this comment
     const allDecisions = await ctx.db
       .query("decisions")
       .withIndex("by_bep", (q) => q.eq("bepId", comment.bepId))
@@ -290,11 +261,9 @@ export const getLinkedItems = query({
   },
 });
 
-// Batch get linked items for multiple comments (more efficient for lists)
 export const getLinkedItemsBatch = query({
   args: { bepId: v.id("beps") },
   handler: async (ctx, args) => {
-    // Get all issues and decisions for this BEP
     const allIssues = await ctx.db
       .query("openIssues")
       .withIndex("by_bep", (q) => q.eq("bepId", args.bepId))
@@ -305,7 +274,6 @@ export const getLinkedItemsBatch = query({
       .withIndex("by_bep", (q) => q.eq("bepId", args.bepId))
       .collect();
 
-    // Build a map of commentId -> linked items
     const linkedByComment: Record<
       string,
       {
@@ -314,7 +282,6 @@ export const getLinkedItemsBatch = query({
       }
     > = {};
 
-    // Process issues
     for (const issue of allIssues) {
       const commentIds = new Set<string>();
       if (issue.sourceCommentId) commentIds.add(issue.sourceCommentId);
@@ -336,7 +303,6 @@ export const getLinkedItemsBatch = query({
       }
     }
 
-    // Process decisions
     for (const decision of allDecisions) {
       for (const commentId of decision.sourceCommentIds) {
         if (!linkedByComment[commentId]) {
@@ -352,10 +318,6 @@ export const getLinkedItemsBatch = query({
     return linkedByComment;
   },
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// MUTATIONS
-// ─────────────────────────────────────────────────────────────────────────────
 
 export const add = mutation({
   args: {
@@ -393,7 +355,6 @@ export const add = mutation({
       updatedAt: now,
     });
 
-    // Notify Slack about the new comment
     await ctx.scheduler.runAfter(0, internal.slack.notifyCommentAdded, {
       bepId: args.bepId,
       commentId,
@@ -422,7 +383,6 @@ export const remove = mutation({
   args: { secret: v.string(), id: v.id("comments") },
   handler: async (ctx, args) => {
     requireServerSecret(args.secret);
-    // Also delete all replies
     const replies = await ctx.db
       .query("comments")
       .withIndex("by_parent", (q) => q.eq("parentId", args.id))
@@ -464,10 +424,8 @@ export const toggleReaction = mutation({
     const userIndex = currentReactions.indexOf(args.userId);
 
     if (userIndex === -1) {
-      // Add reaction
       currentReactions.push(args.userId);
     } else {
-      // Remove reaction
       currentReactions.splice(userIndex, 1);
     }
 
@@ -505,10 +463,6 @@ export const unresolve = mutation({
   },
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// INTERNAL QUERIES (for actions)
-// ─────────────────────────────────────────────────────────────────────────────
-
 export const getById = internalQuery({
   args: { id: v.id("comments") },
   handler: async (ctx, args) => {
@@ -524,7 +478,6 @@ export const getById = internalQuery({
   },
 });
 
-// Get all comments for a specific version of a BEP
 export const byVersion = internalQuery({
   args: {
     bepId: v.id("beps"),

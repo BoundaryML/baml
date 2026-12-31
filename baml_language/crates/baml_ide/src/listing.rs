@@ -1,6 +1,3 @@
-//! `listing` — flat symbol listings for packages and namespaces, plus the
-//! structural name resolution behind `baml describe`.
-
 use std::collections::HashMap;
 
 use baml_base::{Name, SourceFile, line_index::LineIndex};
@@ -13,32 +10,18 @@ use text_size::{TextRange, TextSize};
 
 use crate::symbols::{Internals, Surface};
 
-// ── ResolvedTarget ────────────────────────────────────────────────────────────
-
-/// A structurally-resolved target for `baml describe <name>`.
-///
-/// Constructed via `resolve_target()` (within-package resolution) or by the
-/// CLI dispatcher (cross-package routing). Unrepresentable invalid states by
-/// construction.
 #[derive(Clone)]
 pub enum ResolvedTarget<'db> {
-    /// A whole package (e.g. the workspace package, `baml`, `testing`).
-    /// Resolved when the input is a bare package name or empty (= the
-    /// workspace package).
     Package(baml_base::SourceRoot),
-    /// A namespace within a package. `ns_path` is non-empty by construction.
     Namespace {
         package: baml_base::SourceRoot,
         ns_path: Vec<Name>,
     },
-    /// A specific item (class, enum, function, etc.).
     Item(Definition<'db>),
-    /// A named member (field, variant) of an item.
     Member {
         parent: Definition<'db>,
         member_name: Name,
     },
-    /// A BAML or crosswalk keyword (e.g. `"class"`, `"interface"`).
     Keyword(String),
 }
 
@@ -84,7 +67,6 @@ pub fn resolve_target<'db>(
 
     let segments: Vec<&str> = name.split('.').collect();
 
-    // Reject any segment that is empty (e.g., trailing dots).
     if segments.iter().any(|s| s.is_empty()) {
         return None;
     }
@@ -92,7 +74,6 @@ pub fn resolve_target<'db>(
     let n = segments.len();
     let pkg = package_items(db, package);
 
-    // Try k = n: entire path is a namespace.
     if n >= 1 {
         let ns_path: Vec<Name> = segments.iter().map(Name::new).collect();
         if is_valid_namespace(pkg, &ns_path) {
@@ -100,7 +81,6 @@ pub fn resolve_target<'db>(
         }
     }
 
-    // Try k = n-1: first n-1 segments are namespace, last is item name.
     if n >= 1 {
         let ns_path: Vec<Name> = segments[..n - 1].iter().map(Name::new).collect();
         let item_name = Name::new(segments[n - 1]);
@@ -118,7 +98,6 @@ pub fn resolve_target<'db>(
         }
     }
 
-    // Try k = n-2: first n-2 segments are namespace, n-1 is item, last is member.
     if n >= 2 {
         let ns_path: Vec<Name> = segments[..n - 2].iter().map(Name::new).collect();
         let item_name = Name::new(segments[n - 2]);
@@ -162,11 +141,9 @@ pub fn resolve_builtin_type_target<'db>(
     resolve_target(db, package, &target)
 }
 
-/// Check if the given namespace path exists in the package (either as an exact
-/// entry or as a parent of some child namespace).
 fn is_valid_namespace(pkg: &PackageItems<'_>, ns_path: &[Name]) -> bool {
     if ns_path.is_empty() {
-        return false; // root namespace is not returned as a Namespace target
+        return false;
     }
     let has_exact = pkg.namespaces.contains_key(ns_path);
     let has_children = pkg
@@ -176,40 +153,19 @@ fn is_valid_namespace(pkg: &PackageItems<'_>, ns_path: &[Name]) -> bool {
     has_exact || has_children
 }
 
-/// A single entry in a flat symbol listing.
 #[derive(Clone)]
 pub struct ListingEntry {
-    /// The label of the package that owns this symbol as the viewer sees it
-    /// (`baml` for the stdlib, the viewer's edge name for a dependency).
-    /// Display only; never read back ([`Self::is_own`] carries locality).
     pub package_name: Name,
-    /// Whether the symbol belongs to the viewer's own package, which
-    /// [`Self::fqn`] addresses without a package prefix.
     pub is_own: bool,
-    /// Symbol kind (class, function, enum, etc.).
     pub kind: DefinitionKind,
-    /// Namespace path components (e.g. `["llm"]` or `["foo", "bar"]`; empty = root namespace).
     pub ns_path: Vec<Name>,
-    /// Unqualified item name (e.g. `"Config"` or `"ExtractResume"`).
     pub item_name: Name,
-    /// The source file where this symbol is defined.
     pub file: SourceFile,
-    /// Relative file path string for display.
     pub file_path: String,
-    /// 1-based line number.
     pub line: usize,
 }
 
 impl ListingEntry {
-    /// Build the copy/paste-safe symbol path shown by `baml describe`.
-    ///
-    /// # Returns
-    ///
-    /// - The viewer's own package's entries as package-local paths (for
-    ///   example `"llm.Config"`).
-    /// - Other packages' entries as package-qualified paths (for example
-    ///   `"baml.iter.Range"`), so the emitted text can be passed back into
-    ///   `baml describe` verbatim.
     pub fn fqn(&self) -> String {
         let local_path = if self.ns_path.is_empty() {
             self.item_name.as_str().to_string()
@@ -226,11 +182,6 @@ impl ListingEntry {
     }
 }
 
-/// List all items in a package as a flat listing sorted by (namespace, `file_path`, line).
-///
-/// Iterates `package_items(db, package_id).namespaces` and chains
-/// `types` and `values` from each `NamespaceItems`. The FQN is constructed
-/// as `ns_path.join(".") + "." + item_name` (or bare `item_name` for root namespace).
 pub fn list_package_items(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -242,7 +193,6 @@ pub fn list_package_items(
     collect_entries_from_package(db, pkg, &package_name, package_id == viewer, internals)
 }
 
-/// Collect listing entries from a `PackageItems`, including all namespaces.
 fn collect_entries_from_package(
     db: &dyn baml_db::LocatedDb,
     pkg: &PackageItems<'_>,
@@ -254,8 +204,6 @@ fn collect_entries_from_package(
     let mut line_indexes = HashMap::new();
 
     for (ns_path, ns_items) in &pkg.namespaces {
-        // Collect from types (classes, enums, type aliases) and values
-        // (functions, clients, generators, etc.).
         for (name, def) in ns_items.types.iter().chain(ns_items.values.iter()) {
             if let Some(entry) = make_entry(
                 db,
@@ -274,10 +222,7 @@ fn collect_entries_from_package(
         }
     }
 
-    // Sort by (ns_path, file_path, line): root namespace first, then
-    // namespaces alphabetically, then by file path, then by source position.
     entries.sort_by(|a, b| {
-        // Compare ns_path lexicographically by joining segments.
         let a_ns: Vec<&str> = a.ns_path.iter().map(Name::as_str).collect();
         let b_ns: Vec<&str> = b.ns_path.iter().map(Name::as_str).collect();
         a_ns.cmp(&b_ns)
@@ -287,12 +232,6 @@ fn collect_entries_from_package(
     entries
 }
 
-/// List all items in a specific namespace within a package.
-///
-/// Returns `None` if the namespace path doesn't exist in `PackageItems::namespaces`.
-/// Returns `Some(entries)` sorted by `(file_path, line)` if found. Also
-/// includes items from child namespaces (e.g., `baml describe baml`
-/// includes `baml.env.GetEnv`).
 pub fn list_namespace_items(
     db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
@@ -304,7 +243,6 @@ pub fn list_namespace_items(
     let package_name = &crate::render::package_address(db, viewer, package_id);
     let is_own = package_id == viewer;
 
-    // Check that the requested namespace path exists or has children.
     let has_exact = pkg.namespaces.contains_key(namespace_path);
     let has_children = pkg
         .namespaces
@@ -319,7 +257,6 @@ pub fn list_namespace_items(
     let mut line_indexes = HashMap::new();
 
     for (ns_path, ns_items) in &pkg.namespaces {
-        // Include exact match and child namespaces.
         if ns_path.len() < namespace_path.len() {
             continue;
         }
@@ -372,9 +309,6 @@ fn is_listed(
     }
 }
 
-/// Build a single `ListingEntry` from a definition.
-/// The listed package as an entry records it: its label and whether it is
-/// the viewer's own.
 struct ListedPackage<'n> {
     name: &'n Name,
     is_own: bool,
@@ -408,10 +342,6 @@ fn make_entry<'db>(
     })
 }
 
-/// One-based line number of `offset` within `file`.
-///
-/// Line indexes are built once per file in `line_indexes` and shared across
-/// entries, so a listing never rescans a file's text per entry.
 fn entry_line<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     line_indexes: &mut HashMap<SourceFile, LineIndex<'db>>,
@@ -433,15 +363,11 @@ mod tests {
     use super::*;
     use crate::test_support::ProjectTest;
 
-    // ── Feature-specific helpers ─────────────────────────────────────────────
-
-    /// Run `list_package_items()` for the fixture's workspace package.
     fn list_package_items_user(project: &ProjectTest) -> Vec<ListingEntry> {
         let package_id = project.package;
         list_package_items(&project.db, project.package, package_id, Internals::Hide)
     }
 
-    /// Run `list_namespace_items()` for a workspace-package namespace.
     fn list_namespace_items_user(
         project: &ProjectTest,
         ns_segments: &[&str],
@@ -457,7 +383,6 @@ mod tests {
         )
     }
 
-    /// Format a `ListingEntry` for snapshot comparison.
     fn format_listing_entry(project: &ProjectTest, entry: &ListingEntry) -> String {
         let filename = entry.file.path(&project.db).file_name().to_string();
         format!(
@@ -467,8 +392,6 @@ mod tests {
             entry.line,
         )
     }
-
-    // ── Fixtures ─────────────────────────────────────────────────────────────
 
     fn make_multi_ns_project() -> ProjectTest {
         let mut builder = ProjectTest::builder();
@@ -518,17 +441,13 @@ class Baz {
         builder.build()
     }
 
-    // ── Package listing ──────────────────────────────────────────────────────
-
     #[test]
     fn list_package_items_multi_namespace() {
         let project = make_multi_ns_project();
         let entries = list_package_items_user(&project);
 
-        // Should include items from all namespaces.
         assert!(!entries.is_empty());
 
-        // Build snapshot.
         let listing: String = entries
             .iter()
             .map(|e| format_listing_entry(&project, e))
@@ -542,10 +461,7 @@ class Baz {
         let project = make_multi_ns_project();
         let entries = list_package_items_user(&project);
 
-        // Verify sorted by (ns_path, file_path, line): root namespace first,
-        // then namespaces alphabetically, then by file, then by span.
         let fqns: Vec<String> = entries.iter().map(ListingEntry::fqn).collect();
-        // Root items come before namespaced items.
         let root_end = fqns
             .iter()
             .position(|f| f.contains('.'))
@@ -563,17 +479,13 @@ class Baz {
         let project = make_multi_ns_project();
         let entries = list_package_items_user(&project);
 
-        // Root namespace items have bare names.
         assert!(entries.iter().any(|e| e.fqn() == "Point"));
 
-        // Namespaced items have qualified names.
         assert!(entries.iter().any(|e| e.fqn() == "llm.Config"));
         assert!(entries.iter().any(|e| e.fqn() == "llm.llm_identity"));
         assert!(entries.iter().any(|e| e.fqn() == "lorem.Resume"));
     }
 
-    /// A NAMED workspace root lists its own items without a package prefix:
-    /// locality is the viewer's identity, never the label the root carries.
     #[test]
     fn a_named_root_lists_its_own_items_bare() {
         use baml_db::{ProjectDatabase, SourceRootKind, SourceRootSpec, testing::TestDbExt};
@@ -590,9 +502,6 @@ class Baz {
         assert!(!fqns.iter().any(|fqn| fqn.starts_with("app.")), "{fqns:?}");
     }
 
-    /// A dependency is listed under the name the viewer reaches it by, not
-    /// the name it declares for itself: `bar.Point` is the path that resolves
-    /// from the viewer, and `foo.Point` is not.
     #[test]
     fn list_package_items_addresses_a_dependency_by_the_viewers_edge_name() {
         use baml_db::{ProjectDatabase, SourceRootKind, SourceRootSpec, testing::TestDbExt};
@@ -618,8 +527,6 @@ class Baz {
         assert!(!fqns.iter().any(|fqn| fqn.starts_with("foo.")), "{fqns:?}");
     }
 
-    /// Builtin package listings include the package segment so names can round-trip
-    /// through `baml describe` without callers needing to guess the package.
     #[test]
     fn list_package_items_builtin_fqns_include_package_name() {
         let project = make_multi_ns_project();
@@ -672,8 +579,6 @@ test "identity" {
         assert!(resolve_target(&project.db, pkg_id, internal_name.as_str()).is_none());
     }
 
-    // ── Namespace listing ────────────────────────────────────────────────────
-
     #[test]
     fn list_namespace_items_llm() {
         let project = make_multi_ns_project();
@@ -681,7 +586,6 @@ test "identity" {
         assert!(entries.is_some());
         let entries = entries.unwrap();
 
-        // Should only contain llm namespace items.
         assert!(entries.iter().all(|e| e.fqn().starts_with("llm.")));
         assert!(entries.iter().any(|e| e.fqn() == "llm.Config"));
         assert!(entries.iter().any(|e| e.fqn() == "llm.llm_identity"));
@@ -710,10 +614,6 @@ test "identity" {
         assert!(entries.iter().any(|e| e.fqn() == "lorem.Resume"));
     }
 
-    // ── Round-trip property tests ────────────────────────────────────────────
-
-    /// Critical invariant: every FQN emitted by listing must resolve back to its definition.
-    /// This prevents the class of bug where listings show paths that don't navigate.
     #[test]
     fn round_trip_listing_to_resolve() {
         let project = make_multi_ns_project();
@@ -731,14 +631,6 @@ test "identity" {
         }
     }
 
-    /// The round-trip property in the direction the `Internals::Hide`
-    /// listings never exercise: what a listing SHOWS must navigate, and a
-    /// listing asked to show internals shows `_`-prefixed stdlib helpers.
-    ///
-    /// Regression: exact resolution hid them while `describe`'s did-you-mean
-    /// (which asks [`Internals::for_query`]) offered them, so
-    /// `baml describe baml.time._tz_offset_at` reported "no symbol found"
-    /// and then suggested that exact path back.
     #[test]
     fn round_trip_listing_to_resolve_internals() {
         let project = make_multi_ns_project();
@@ -758,9 +650,6 @@ test "identity" {
         );
 
         for fqn in &internals {
-            // A builtin listing emits package-qualified paths; the CLI
-            // dispatcher routes the package and hands the rest to
-            // `resolve_target`, so the test addresses them the same way.
             let within_package = fqn
                 .strip_prefix("baml.")
                 .unwrap_or_else(|| unreachable!("a `baml` listing is package-qualified: {fqn}"));
@@ -773,7 +662,6 @@ test "identity" {
         }
     }
 
-    /// Same round-trip property on a project with a 2-deep namespace.
     #[test]
     fn round_trip_listing_to_resolve_deep_ns() {
         let project = make_deep_ns_project();
@@ -796,7 +684,6 @@ test "identity" {
         }
     }
 
-    /// For every namespace in the package, resolve its dotted form and get back Namespace.
     #[test]
     fn round_trip_namespace() {
         let project = make_multi_ns_project();
@@ -805,7 +692,7 @@ test "identity" {
 
         for ns_path in pkg.namespaces.keys() {
             if ns_path.is_empty() {
-                continue; // root namespace — not a Namespace target
+                continue;
             }
             let dotted: String = ns_path
                 .iter()
@@ -821,7 +708,6 @@ test "identity" {
         }
     }
 
-    /// Same namespace round-trip on a project with a 2-deep namespace.
     #[test]
     fn round_trip_namespace_deep() {
         let project = make_deep_ns_project();
@@ -852,7 +738,6 @@ test "identity" {
         );
     }
 
-    /// For every item, walk its file outline children and verify member round-trip.
     #[test]
     fn round_trip_member() {
         let project = make_multi_ns_project();
@@ -864,7 +749,6 @@ test "identity" {
         for entry in &entries {
             let item_fqn = entry.fqn();
 
-            // Look up the item's definition.
             let def = {
                 let pkg = package_items(&project.db, pkg_id);
                 pkg.lookup_type(&entry.ns_path, &entry.item_name)
@@ -872,7 +756,6 @@ test "identity" {
             };
             let Some(def) = def else { continue };
 
-            // Find item in outline and walk its children.
             let Some((item_file, item_name_span)) =
                 crate::syntax::definition_span(&project.db, def)
             else {

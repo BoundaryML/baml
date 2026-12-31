@@ -20,7 +20,6 @@
 /// toward zero rather than flooring, so a negative `Duration` rounds up: -1500
 /// nanoseconds reads back as -1 microsecond, not -2.
 class Duration {
-    /// (internal) The length of the timespan in nanoseconds. May be negative.
     _nanoseconds: bigint,
 
     /// The magnitude of `self`, with the sign discarded.

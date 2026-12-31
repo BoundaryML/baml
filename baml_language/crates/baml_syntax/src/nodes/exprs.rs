@@ -1,6 +1,3 @@
-//! Expressions. Every operand is a node: a lone identifier is a single-segment
-//! [`PathExpr`], a number or `true` is a [`LiteralExpr`].
-
 use super::{
     AnyPattern, AnyStmt, AnyType, BacktickString, DottedName, FileTree, GenericArgs, ParamList,
     QualifiedPath, ThrowsClause, TypeAscription, WithClause,
@@ -55,56 +52,44 @@ pub enum AnyExpr {
     Bogus(Id<Bogus>),
 }
 
-/// A name: an identifier, a contextual keyword, or a reserved word in a
-/// position that accepts it.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Name {
     pub token: Token![NameToken],
 }
 
-/// `x`, `user.name`, `baml.HttpMethod.Get` — what the segments refer to is
-/// decided by name resolution, not the parser.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PathExpr {
     pub head: Id<Name>,
     pub segments: List<PathSegment>,
 }
 
-/// `.name` after a path head, in expressions, types and attribute names
-/// alike. A dot with nothing after it is a segment with a missing name — a
-/// trailing dot is never valid, so the shape leaves no silent place for one.
 #[derive(Walk, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PathSegment {
     pub dot: Token!["."],
     pub name: Result<Id<Name>, Missing>,
 }
 
-/// `foo<T>`, `a.b<T>`, `f().g<T>`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GenericApplyExpr {
     pub base: AnyExpr,
     pub args: Id<GenericArgs>,
 }
 
-/// `1`, `1.5`, `10n`, `true`, `false`, `null`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LiteralExpr {
     pub token: Token![LiteralExprToken],
 }
 
-/// `__FILE__`, `__LINE__`, `__COLUMN__`, `__FUNCTION__`, `__PACKAGE_NAME__`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SiteTokenExpr {
     pub token: Token![SiteToken],
 }
 
-/// `"…"`, `r"…"` or `b"…"`; one token each.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StringLit {
     pub token: Token![StringToken],
 }
 
-/// `expr.name` on a computed base (`f().x`, `a[0].x`).
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FieldAccessExpr {
     pub base: AnyExpr,
@@ -112,7 +97,6 @@ pub struct FieldAccessExpr {
     pub name: Result<Id<Name>, Missing>,
 }
 
-/// `expr?.name`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OptionalFieldAccessExpr {
     pub base: AnyExpr,
@@ -120,13 +104,6 @@ pub struct OptionalFieldAccessExpr {
     pub name: Result<Id<Name>, Missing>,
 }
 
-/// `expr.upcast<T>()`: the view of a value at one of its interfaces. It is
-/// written like a call and is not one: the parentheses are part of the
-/// expression and hold nothing.
-///
-/// `expr.upcast<T>` without the parentheses is the same node, so that its base
-/// and target stay in the tree. The parser reports it, and reports arguments
-/// written between the parentheses; `call` is `None` only beside the former.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UpcastExpr {
     pub base: AnyExpr,
@@ -136,7 +113,6 @@ pub struct UpcastExpr {
     pub call: Option<Id<ArgList>>,
 }
 
-/// `env.NAME`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EnvAccessExpr {
     pub env: Token!["env"],
@@ -157,7 +133,6 @@ pub struct ArgList {
     pub r: Result<Token![")"], Missing>,
 }
 
-/// `value` or `label = value`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Arg {
     pub label: Option<ArgLabel>,
@@ -170,7 +145,6 @@ pub struct ArgLabel {
     pub eq: Token!["="],
 }
 
-/// `f?.(args)`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OptionalCallExpr {
     pub callee: AnyExpr,
@@ -186,7 +160,6 @@ pub struct IndexExpr {
     pub r: Result<Token!["]"], Missing>,
 }
 
-/// `a?.[i]`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OptionalIndexExpr {
     pub base: AnyExpr,
@@ -196,14 +169,12 @@ pub struct OptionalIndexExpr {
     pub r: Result<Token!["]"], Missing>,
 }
 
-/// `` tag`…` ``
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TaggedTemplateExpr {
     pub tag: AnyExpr,
     pub template: Id<BacktickString>,
 }
 
-/// `lhs op rhs`, assignment included.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BinaryExpr {
     pub lhs: AnyExpr,
@@ -211,7 +182,6 @@ pub struct BinaryExpr {
     pub rhs: Result<AnyExpr, Missing>,
 }
 
-/// `expr is pattern`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IsExpr {
     pub expr: AnyExpr,
@@ -219,8 +189,6 @@ pub struct IsExpr {
     pub pattern: Result<AnyPattern, Missing>,
 }
 
-/// `-x`, `!x`, `~x`; the operator is
-/// [`UnaryOp::from_kind`](crate::ops::UnaryOp::from_kind) of the token.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UnaryExpr {
     pub op: Token![UnaryOpToken],
@@ -233,7 +201,6 @@ pub struct AwaitExpr {
     pub operand: Result<AnyExpr, Missing>,
 }
 
-/// `spawn name with a, b { … }`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpawnExpr {
     pub kw: Token!["spawn"],
@@ -242,7 +209,6 @@ pub struct SpawnExpr {
     pub body: Result<Id<Block>, Missing>,
 }
 
-/// `expr catch (e) { … } catch_all (e) { … }`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CatchExpr {
     pub body: AnyExpr,
@@ -261,7 +227,6 @@ pub struct CatchClause {
     pub rbrace: Result<Token!["}"], Missing>,
 }
 
-/// `, trace` — the stack-trace binding of a catch clause.
 #[derive(Walk, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TraceBinding {
     pub comma: Token![","],
@@ -276,15 +241,12 @@ pub struct CatchArm {
     pub comma: Option<Token![","]>,
 }
 
-/// `throw payload` — a diverging expression; in statement position it is an
-/// `ExprStmt`. The payload is required.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ThrowExpr {
     pub kw: Token!["throw"],
     pub payload: Result<AnyExpr, Missing>,
 }
 
-/// `return` or `return value` — diverging; a statement is an `ExprStmt`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReturnExpr {
     pub kw: Token!["return"],
@@ -308,8 +270,6 @@ pub struct ParenExpr {
     pub r: Result<Token![")"], Missing>,
 }
 
-/// `{ stmt; stmt; tail }` — the tail is the final expression with no `;`,
-/// the block's value.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Block {
     pub l: Token!["{"],
@@ -318,8 +278,6 @@ pub struct Block {
     pub r: Result<Token!["}"], Missing>,
 }
 
-/// `if cond { … } else …` — `if (c)` keeps its parentheses as a
-/// [`ParenExpr`] condition.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IfExpr {
     pub kw: Token!["if"],
@@ -342,7 +300,6 @@ pub enum AnyElse {
     Bogus(Id<Bogus>),
 }
 
-/// `if let pattern = scrutinee { … } else …`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IfLetExpr {
     pub kw: Token!["if"],
@@ -365,8 +322,6 @@ pub struct MatchExpr {
 
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyMatchScrutinee {
-    /// `match (x: T) { … }` — the parentheses belong to the match, and may
-    /// carry a type ascription.
     Paren(Id<MatchParen>),
     Bare(AnyExpr),
     Bogus(Id<Bogus>),
@@ -395,8 +350,6 @@ pub struct MatchGuard {
     pub cond: Result<AnyExpr, Missing>,
 }
 
-/// `(params) -> R throws E { … }`. Generic parameters on a lambda are an
-/// error, kept as [`Bogus`] so they stay in the tree.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LambdaExpr {
     pub rejected_generics: Option<Id<Bogus>>,
@@ -452,8 +405,6 @@ pub struct ArrayElement {
     pub comma: Option<Token![","]>,
 }
 
-/// An element of a list literal: a value, or a `...list` whose elements are
-/// copied in at that position.
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyArrayElement {
     Expr(AnyExpr),
@@ -461,7 +412,6 @@ pub enum AnyArrayElement {
     Bogus(Id<Bogus>),
 }
 
-/// `map { k: v }` or `{ "k": v, ...rest }`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MapLiteral {
     pub map_kw: Option<Token!["map"]>,
@@ -470,8 +420,6 @@ pub struct MapLiteral {
     pub r: Result<Token!["}"], Missing>,
 }
 
-/// A member of a map literal: a `key: value` entry, or a `...map` whose
-/// entries are copied in at that position.
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyMapMember {
     Entry(Id<MapEntry>),
@@ -487,7 +435,6 @@ pub struct MapEntry {
     pub comma: Option<Token![","]>,
 }
 
-/// `Point { x: 1, ...rest }`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObjectLiteral {
     pub ctor: AnyObjectCtor,
@@ -510,8 +457,6 @@ pub enum AnyObjectMember {
     Bogus(Id<Bogus>),
 }
 
-/// `key: value`, or the shorthand `key`. A field is named by an identifier;
-/// a quoted key is reported by the parser (a map has no constructor).
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObjectField {
     pub key: AnyObjectKey,
@@ -531,9 +476,6 @@ pub struct FieldValue {
     pub value: Result<AnyExpr, Missing>,
 }
 
-/// `...expr`, in a constructed object, a map literal or a list literal. In a
-/// list literal the comma after it is the [`ArrayElement`]'s, as it is for
-/// every other element, and `comma` is `None`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpreadElement {
     pub dots: Token!["..."],

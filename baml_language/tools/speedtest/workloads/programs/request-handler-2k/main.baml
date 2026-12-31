@@ -1,11 +1,3 @@
-// An API service with the network removed, the shape of an application
-// written in BAML: each request is a request line and an optional JSON body.
-// The handler splits the line into method, path segments and query, routes
-// it, decodes the body into a typed class, validates it, reads and updates
-// accounts held in a map, and serializes a typed response. Malformed bodies,
-// unknown routes, missing accounts and overdrafts take the error paths.
-// 2,000 requests are built once in setup(); a job serves all of them against
-// a fresh service and folds every status and body length into a checksum.
 class Account { id: string, owner: string, balance: int, tags: string[] }
 class CreateAccount { owner: string, balance: int, tags: string[] }
 class Transfer { source: string, target: string, amount: int }

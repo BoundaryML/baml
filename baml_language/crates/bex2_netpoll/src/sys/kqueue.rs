@@ -86,7 +86,6 @@ impl SysWaker {
 
     #[inline]
     pub(crate) fn wake(&self) {
-        // Lock-free coalescing: emit `NOTE_TRIGGER` only on `false -> true`.
         if self.pending.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -346,7 +345,6 @@ impl SysPoller {
         if rc < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
-                // On `EINTR`, return 0 cleanly so the scheduler re-evaluates timers/shutdown.
                 return Ok(0);
             }
             return Err(err);

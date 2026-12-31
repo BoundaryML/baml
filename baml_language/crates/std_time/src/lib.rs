@@ -50,8 +50,6 @@ fn io_err(
     .into()
 }
 
-/// Converts nanoseconds since the Unix epoch into a `jiff::Timestamp`,
-/// saturating at `jiff::Timestamp::MIN..=jiff::Timestamp::MAX`.
 fn saturating_timestamp(ns: &NumBigInt) -> jiff::Timestamp {
     match i128::try_from(ns) {
         Ok(n) => jiff::Timestamp::from_nanosecond(n).unwrap_or(if n < 0 {

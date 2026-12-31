@@ -31,10 +31,6 @@ use std::{
 use super::{BamlType, Cast, Decode, Depth, Expected, IntoBaml, ReadOwned, Roots};
 use crate::{__glue::RawVal, BamlCtx};
 
-// ============================================================================
-// Public Error Types
-// ============================================================================
-
 /// Error returned when acquiring or driving OS Thread 0 (`OsThread::main()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MainThreadError {
@@ -87,10 +83,6 @@ impl fmt::Display for ThreadError {
 }
 
 impl Error for ThreadError {}
-
-// ============================================================================
-// Panic Payload Extraction & Thread-Local Pinned<T> Slab
-// ============================================================================
 
 fn safe_drop_panic_payload(payload: Box<dyn Any + Send>) {
     if let Err(secondary) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
@@ -220,8 +212,6 @@ fn with_slab_inline<T: 'static, R>(
     }
 }
 
-/// Removes `slot_id` from the current thread's slab and drops its value, or
-/// marks it `destroy_on_release` if currently borrowed on this thread's stack.
 fn destroy_slab_inline(slot_id: u64) {
     let removed = PINNED_SLAB
         .try_with(|slab| {
@@ -242,10 +232,6 @@ fn destroy_slab_inline(slot_id: u64) {
         safe_drop_panic_payload(p);
     }
 }
-
-// ============================================================================
-// Lightweight Zero-Dependency Oneshot (Sync + Async + Cancellation-Aware)
-// ============================================================================
 
 struct OneshotState<T> {
     value: Option<T>,
@@ -396,10 +382,6 @@ impl<T> Drop for OneshotRx<T> {
     }
 }
 
-// ============================================================================
-// Native FFI Declarations (Backed by `bex2_runtime` / `bex2_scheduler`)
-// ============================================================================
-
 mod value_ffi {
     use std::ffi::c_void;
 
@@ -485,10 +467,6 @@ mod native_ffi {
     }
 }
 
-// ============================================================================
-// WASM32 Single-Threaded State
-// ============================================================================
-
 #[cfg(target_arch = "wasm32")]
 mod wasm_state {
     use std::{cell::Cell, sync::OnceLock};
@@ -501,10 +479,6 @@ mod wasm_state {
 
     pub(super) static WASM_MAIN: OnceLock<OsThread> = OnceLock::new();
 }
-
-// ============================================================================
-// LoopContext & LoopComplete
-// ============================================================================
 
 type FinishCallback = Box<dyn FnOnce() + Send>;
 
@@ -593,10 +567,6 @@ impl LoopContext {
         self.complete.clone()
     }
 }
-
-// ============================================================================
-// OsThreadBuilder & OsThread
-// ============================================================================
 
 /// Builder for configuring a dedicated [`OsThread`]'s OS name and stack size.
 #[derive(Debug, Default)]
@@ -799,7 +769,6 @@ impl OsThread {
         if ok != 0 {
             Ok(())
         } else {
-            // Reclaim ownership cleanly when the thread has already stopped.
             let reclaimed = unsafe { Box::from_raw(data.cast::<F>()) };
             Err(*reclaimed)
         }
@@ -1070,8 +1039,6 @@ impl OsThread {
                     }
                 }
 
-                // Always release `in_loop` and restore `WakeTarget::Idle` when this job
-                // exits for any reason (early cancellation, setup error/panic, or run_loop exit).
                 let cleanup = LoopCleanupGuard {
                     thread: thread_for_job.clone(),
                 };
@@ -1136,10 +1103,6 @@ impl OsThread {
     }
 }
 
-// ============================================================================
-// BAML <-> Rust Value Marshaling (`baml.sys.OsThread` <-> `OsThread`)
-// ============================================================================
-
 unsafe impl BamlType for OsThread {
     type Ref<'a> = Self;
     type Held<'s> = Self;
@@ -1202,10 +1165,6 @@ unsafe impl IntoBaml<OsThread> for &OsThread {
         out
     }
 }
-
-// ============================================================================
-// Pinned<T>
-// ============================================================================
 
 /// A `Send + Sync + 'static` handle to a `!Send` value `T` living in a
 /// thread-local slab on one [`OsThread`].

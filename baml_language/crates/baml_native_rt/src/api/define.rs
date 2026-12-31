@@ -1,12 +1,3 @@
-//! Macros for the types of the generated crate.
-//!
-//! The generated code has the structs, enums and field accessors that people
-//! read. The macros add the `unsafe` impls, which are the same for every type.
-//!
-//! Types in an invocation are full paths, because a type parameter may be named
-//! like a type. `$symbol` is the static that holds the runtime's object.
-
-/// A BAML class: what `Ref`, `Handle` and `cast` need to know about it.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __baml_class {
@@ -45,7 +36,6 @@ macro_rules! __baml_class {
     };
 }
 
-/// A class whose Rust struct can hold everything that the BAML object holds.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __baml_owned_class {
@@ -86,8 +76,6 @@ macro_rules! __baml_owned_class {
     };
 }
 
-/// A class whose only field is `message: string`, which makes it short to wrap
-/// the error of a library.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __baml_message_class {
@@ -118,7 +106,6 @@ macro_rules! __baml_message_class {
     };
 }
 
-/// A BAML enum. The Rust enum has the same variants in the same order.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __baml_enum {
@@ -171,11 +158,6 @@ macro_rules! __baml_enum {
     };
 }
 
-/// A union. `objects` are the variants that look different as a `Ref`, as a
-/// `Handle` and as an owned value. The Rust enum has a type parameter for each,
-/// and its defaults make the type that stands for the BAML union.
-///
-/// No two variants match the same value, so their order does not matter.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __baml_union {
@@ -206,8 +188,6 @@ macro_rules! __baml_union {
         }
 
         impl $name {
-            /// Which values of the union's own type there are. A list is only
-            /// known to be one, and not what is in it.
             #[doc(hidden)]
             pub unsafe fn is_variant(raw: $crate::api::glue::RawVal) -> bool {
                 unsafe {
@@ -278,7 +258,6 @@ macro_rules! __baml_union {
     };
 }
 
-/// For a union whose variants can all be told from any other value.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __baml_union_cast {
@@ -291,7 +270,6 @@ macro_rules! __baml_union_cast {
     };
 }
 
-/// The impl that copies a whole union out of BAML, if Rust can hold it.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __baml_owned_union {
@@ -321,7 +299,6 @@ macro_rules! __baml_owned_union {
     };
 }
 
-/// What the package's `Throws` can be made from, whatever error it is for.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __baml_throws {
@@ -354,8 +331,6 @@ macro_rules! __baml_throws {
     };
 }
 
-/// Lets `?` turn the error `$from` into the error `$to` of the package's
-/// `Throws`, also when it comes from a call. `$convert` does it for the error.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __baml_throws_error {
@@ -378,8 +353,6 @@ macro_rules! __baml_throws_error {
     )*};
 }
 
-/// The address that the static `$symbol` holds, which the program fills in when
-/// it starts.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __baml_symbol {

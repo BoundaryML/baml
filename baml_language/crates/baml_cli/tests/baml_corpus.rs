@@ -4,7 +4,6 @@
 //! binary built by the outer invocation, including its profile and features.
 //! Compiler snapshots remain in `baml_tests::corpus`.
 
-/// Execute `baml test`
 #[test]
 fn baml_test() {
     run_baml_tests(

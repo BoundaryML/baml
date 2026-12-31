@@ -3,17 +3,9 @@
 ; nvim-treesitter) give precedence to the pattern that appears LATER in this
 ; file when several capture the same node.
 
-; ---------------------------------------------------------------------------
-; Catch-alls
-; ---------------------------------------------------------------------------
-
 (identifier) @variable
 (property_identifier) @property
 (tuple_index) @property
-
-; ---------------------------------------------------------------------------
-; Comments
-; ---------------------------------------------------------------------------
 
 [
   (comment)
@@ -22,10 +14,6 @@
 
 ((comment) @comment.documentation
   (#match? @comment.documentation "^///"))
-
-; ---------------------------------------------------------------------------
-; Literals
-; ---------------------------------------------------------------------------
 
 (boolean) @boolean
 (null) @constant.builtin
@@ -42,10 +30,6 @@
 
 (literal_type (string) @string)
 (literal_type (number) @number)
-
-; ---------------------------------------------------------------------------
-; Keywords
-; ---------------------------------------------------------------------------
 
 [
   "class"
@@ -90,10 +74,6 @@
 [
   "is"
 ] @keyword.operator
-
-; ---------------------------------------------------------------------------
-; Operators and punctuation
-; ---------------------------------------------------------------------------
 
 [
   "->"
@@ -154,10 +134,6 @@
 
 (wildcard_pattern) @variable.builtin
 
-; ---------------------------------------------------------------------------
-; Types
-; ---------------------------------------------------------------------------
-
 (type_path (identifier) @type)
 (named_type_argument name: (identifier) @property)
 (destructure_pattern type: (identifier) @type)
@@ -169,19 +145,11 @@
   (#match? @type.builtin
     "^(string|int|float|bool|null|image|audio|pdf|video|json|void|never|unknown|uint8array|bigint|map)$"))
 
-; ---------------------------------------------------------------------------
-; Properties and fields
-; ---------------------------------------------------------------------------
-
 (field_declaration name: (identifier) @property)
 (named_argument name: (identifier) @property)
 (field_link interface_field: (identifier) @property)
 (field_link class_field: (identifier) @property)
 (map_entry key: (string) @property)
-
-; ---------------------------------------------------------------------------
-; Parameters and bindings
-; ---------------------------------------------------------------------------
 
 (parameter name: (identifier) @variable.parameter)
 (binding_pattern name: (identifier) @variable)
@@ -198,10 +166,6 @@
 (for_statement
   pattern: (type_pattern (type_path (identifier) @variable)))
 
-; ---------------------------------------------------------------------------
-; Functions and methods
-; ---------------------------------------------------------------------------
-
 (call_expression
   function: (identifier) @function)
 
@@ -213,10 +177,6 @@
   function: (member_expression
     property: (property_identifier) @function.method))
 
-; ---------------------------------------------------------------------------
-; Declaration names
-; ---------------------------------------------------------------------------
-
 (class_declaration name: (identifier) @type)
 (enum_declaration name: (identifier) @type)
 (interface_declaration name: (identifier) @type)
@@ -224,10 +184,6 @@
 (function_declaration name: (identifier) @function)
 (associated_type_declaration name: (identifier) @type)
 (enum_variant name: (identifier) @constant)
-
-; ---------------------------------------------------------------------------
-; Builtin / special identifiers
-; ---------------------------------------------------------------------------
 
 ((identifier) @variable.builtin
   (#eq? @variable.builtin "self"))
@@ -257,10 +213,6 @@
   name: (attribute_name) @attribute)
 
 (attribute_name (identifier) @attribute)
-
-; ---------------------------------------------------------------------------
-; Backtick interpolation delimiters and block tags
-; ---------------------------------------------------------------------------
 
 (backtick_string
   [

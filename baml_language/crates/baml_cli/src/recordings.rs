@@ -1,11 +1,3 @@
-//! `baml local recordings` and `baml cloud recordings`: SQL over Btel
-//! recordings. The two take the same arguments and return the same report;
-//! the namespace picks the backend. `baml query` is the shortcut that picks
-//! for you.
-//!
-//! The first local query creates `<project>/.baml/btel/query.sqlite`; each
-//! query then applies only newly completed recording files before running.
-
 use std::{
     io::{self, Read as _, Write},
     path::{Path, PathBuf},
@@ -101,12 +93,9 @@ pub(crate) struct SchemaArgs {
     pub table: Option<String>,
 }
 
-/// Where a query runs.
 pub(crate) enum Backend<'a> {
     Local,
     Cloud(&'a CloudScope),
-    /// `baml query`: cloud when logged in or `BOUNDARY_API_KEY` is set,
-    /// otherwise local. Says which on stderr.
     Auto,
 }
 
@@ -115,14 +104,11 @@ pub(crate) struct Query<'a> {
     pub backend: Backend<'a>,
 }
 
-/// Rows plus the terminal outcome (indexed extents, evidence diagnostics).
-/// Diagnostics stay out of row data.
 #[derive(Debug, Serialize)]
 pub(crate) struct QueryReport {
     pub columns: Vec<Value>,
     pub rows: Vec<Vec<Value>>,
     pub outcome: Value,
-    /// The query failed or was cancelled; partial frames are not a result.
     #[serde(skip)]
     failed: bool,
 }
@@ -130,7 +116,6 @@ pub(crate) struct QueryReport {
 impl Report for QueryReport {
     const JSONL: bool = true;
 
-    /// A failed query has no result to show; the error is on stderr.
     fn is_silent(&self) -> bool {
         self.failed
     }
@@ -141,7 +126,6 @@ impl Report for QueryReport {
             .column_names()
             .enumerate()
             .map(|(index, name)| {
-                // A column of numbers, nulls aside, reads right-aligned.
                 let numeric = self
                     .rows
                     .iter()
@@ -173,7 +157,6 @@ impl Report for QueryReport {
         Table::new(columns, rows).write(out, style)
     }
 
-    /// One object per row, then a terminal `{"outcome": ...}` frame.
     fn jsonl(&self) -> Vec<Value> {
         let names: Vec<&str> = self.column_names().collect();
         self.rows
@@ -208,7 +191,6 @@ impl QueryReport {
         }
     }
 
-    /// A column name that more than one column carries, if any.
     fn duplicate_column(&self) -> Option<&str> {
         let mut seen = std::collections::HashSet::new();
         self.column_names().find(|name| !seen.insert(*name))
@@ -227,7 +209,6 @@ impl Command for Query<'_> {
             self.args.sql.clone()
         };
         let project_dir = cx.project_dir.as_deref();
-        // The cloud doesn't need to know which package it is.
         let settings_root = folder_or(find_project_root_from(project_dir)?, project_dir)?;
         let mut outcome = match self.cloud_session(&settings_root)? {
             Some(session) => {
@@ -244,7 +225,6 @@ impl Command for Query<'_> {
                         "note: querying local recordings; `baml cloud auth login` to query Boundary Cloud",
                     );
                 }
-                // Recordings are kept at the top of the workspace.
                 let root = one_project_root(project_dir, "baml local recordings query")?;
                 self.run_local(
                     &crate::project_load::baml_home(&folder_or(root, project_dir)?),
@@ -253,7 +233,6 @@ impl Command for Query<'_> {
             }
         }?;
         outcome.value.failed = outcome.status != ExitCode::Success;
-        // A JSON Lines row is an object keyed by column name.
         if cx.format == OutputFormat::Jsonl
             && !outcome.value.failed
             && let Some(name) = outcome.value.duplicate_column()
@@ -274,7 +253,6 @@ struct CloudSession {
 }
 
 impl Query<'_> {
-    /// The cloud session this query runs against, or `None` for local.
     fn cloud_session(&self, root: &Path) -> anyhow::Result<Option<CloudSession>> {
         let scope = match &self.backend {
             Backend::Local => return Ok(None),
@@ -483,7 +461,6 @@ impl Query<'_> {
     }
 }
 
-/// The relations a query can read.
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
 pub(crate) struct SchemaReport {
@@ -562,7 +539,6 @@ impl Command for SchemaArgs {
     }
 }
 
-/// `root`, or outside any project the folder the command runs for.
 fn folder_or(root: Option<PathBuf>, project_dir: Option<&Path>) -> anyhow::Result<PathBuf> {
     Ok(match root {
         Some(root) => root,
