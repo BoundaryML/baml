@@ -1,202 +1,273 @@
 #![cfg(baml_loom)]
 #![allow(unsafe_code)]
 
-use std::{cell::UnsafeCell as StdCell, ptr, sync::atomic::AtomicI64 as StdAtomicI64};
+use std::{
+    cell::UnsafeCell as StdCell, ptr, sync::atomic::AtomicI64 as StdAtomicI64, time::Duration,
+};
 
 use bex2_heap_types::Value;
 use bex2_scheduler::{
-    BexTask, CANCEL_INLINE_MAX, CancelNode, CancelTokenInner, ChaseLevDeque, IDLE_EMPTY,
-    NativeFutureState, OSWorkerParker, PushIdleOutcome, SchedulerParkState, SetPollerParkedOutcome,
-    StateWord, WaiterNode, WaiterTarget, WakeFlag,
+    BexTask, CANCEL_INLINE_MAX, CancelNode, CancelTokenInner, ChaseLevDeque, FastMutex,
+    GlobalQueue, IDLE_EMPTY, NativeFutureState, OSWorkerParker, ParkHost, RunItem,
+    SchedulerParkState, StateWord, TimerTarget, Timers, WaiterNode, WaiterTarget, WakeFlag,
+    Watchdog,
     future::{link_waiter, settle_waiters, unlink_waiter},
 };
 use loom::{
     cell::UnsafeCell,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
 };
+
+/// Workers that take items from the queue and park, on the scheduler's own code. loom
+/// reports a deadlock if every worker sleeps while an item is queued.
+struct WorkModel {
+    park_state: SchedulerParkState,
+    queue: GlobalQueue,
+    has_io_poller: bool,
+    /// Whether an item keeps its worker busy until every item has a worker.
+    items_block: bool,
+    all_started: OSWorkerParker,
+    kicks: OSWorkerParker,
+    left: AtomicUsize,
+}
+
+impl WorkModel {
+    fn new(workers: usize, items: usize, has_io_poller: bool, items_block: bool) -> Arc<Self> {
+        Arc::new(Self {
+            park_state: SchedulerParkState::new(workers),
+            queue: GlobalQueue::new(),
+            has_io_poller,
+            items_block,
+            all_started: OSWorkerParker::new(),
+            kicks: OSWorkerParker::new(),
+            left: AtomicUsize::new(items),
+        })
+    }
+
+    fn submit(&self, id: usize) {
+        self.queue
+            .push(RunItem::from_raw(ptr::without_provenance_mut(id * 16)).unwrap());
+        self.park_state.maybe_wake_worker(self);
+    }
+
+    fn worker(&self, slot: usize) {
+        let mut is_searching = false;
+        while !self.is_stopping() {
+            if self.queue.pop_one().is_some() {
+                if std::mem::take(&mut is_searching) {
+                    self.park_state.finish_search(self);
+                }
+                if self.left.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    self.park_state.wake_all_idle(self);
+                    self.all_started.unpark();
+                } else if self.items_block {
+                    self.all_started.park(None);
+                }
+            } else if !is_searching && self.park_state.try_start_searching(1) {
+                is_searching = true;
+            } else {
+                if self.park_state.give_up_search(self, &mut is_searching) {
+                    self.park_state.park(slot, self);
+                    is_searching = true;
+                }
+            }
+        }
+        if is_searching {
+            self.park_state.stop_searching();
+        }
+    }
+
+    /// Runs the workers while `items` are submitted.
+    fn run(workers: usize, items: usize, has_io_poller: bool, items_block: bool) {
+        let m = Self::new(workers, items, has_io_poller, items_block);
+        let threads: Vec<_> = (0..workers)
+            .map(|slot| {
+                let m = Arc::clone(&m);
+                thread::spawn(move || m.worker(slot))
+            })
+            .collect();
+        for id in 1..=items {
+            m.submit(id);
+        }
+        for t in threads {
+            t.join().unwrap();
+        }
+        let state = m.park_state.load(Ordering::SeqCst);
+        assert_eq!(state.num_searching, 0, "a searching count leaked");
+        assert_eq!(
+            state.idle_head, IDLE_EMPTY,
+            "a worker is still on the stack"
+        );
+        assert!(!state.poller_parked);
+    }
+}
+
+impl ParkHost for WorkModel {
+    fn is_stopping(&self) -> bool {
+        self.left.load(Ordering::SeqCst) == 0
+    }
+
+    fn has_work(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
+    fn has_io_poller(&self) -> bool {
+        self.has_io_poller
+    }
+
+    fn needs_poller(&self) -> bool {
+        false
+    }
+
+    fn poll(&self) {
+        self.kicks.park(None);
+    }
+
+    fn kick_poller(&self) {
+        self.kicks.unpark();
+    }
+}
 
 #[test]
 fn loom_scheduler_park_state_delicate_dance_no_lost_wakeup() {
     let mut builder = loom::model::Builder::new();
     builder.preemption_bound = Some(2);
-    builder.check(|| {
-        struct Model {
-            park_state: SchedulerParkState,
-            parkers: [OSWorkerParker; 2],
-            work_count: AtomicUsize,
-            consumed: AtomicUsize,
-            done: AtomicBool,
-        }
+    builder.check(|| WorkModel::run(2, 2, false, false));
+}
 
-        let m = Arc::new(Model {
-            park_state: SchedulerParkState::new(),
-            parkers: [OSWorkerParker::new(), OSWorkerParker::new()],
-            work_count: AtomicUsize::new(0),
-            consumed: AtomicUsize::new(0),
-            done: AtomicBool::new(false),
-        });
+/// New work wakes nobody while a worker searches. When that worker finds something else
+/// that keeps it busy, it has to wake another one.
+#[test]
+fn loom_scheduler_park_state_long_items_run_side_by_side() {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(2);
+    builder.check(|| WorkModel::run(2, 2, false, true));
+}
 
-        let spawn_worker = |slot: usize, m: Arc<Model>| {
+/// The preemption monitor must not sleep through the start of a run.
+#[test]
+fn loom_watchdog_notices_a_run_that_starts_as_it_falls_asleep() {
+    loom::model(|| {
+        let shared = Arc::new((Watchdog::default(), AtomicBool::new(false)));
+        let monitor = {
+            let shared = Arc::clone(&shared);
             thread::spawn(move || {
-                let mut is_searching = false;
-                loop {
-                    if m.done.load(Ordering::Acquire) {
-                        if is_searching {
-                            let _ = m.park_state.stop_searching();
-                        }
-                        break;
-                    }
-
-                    let mut claimed = false;
-                    let mut cur = m.work_count.load(Ordering::Acquire);
-                    while cur > 0 {
-                        match m.work_count.compare_exchange_weak(
-                            cur,
-                            cur - 1,
-                            Ordering::AcqRel,
-                            Ordering::Acquire,
-                        ) {
-                            Ok(_) => {
-                                claimed = true;
-                                break;
-                            }
-                            Err(actual) => cur = actual,
-                        }
-                    }
-
-                    if claimed {
-                        if is_searching {
-                            is_searching = false;
-                            if m.park_state.stop_searching() {
-                                m.park_state.maybe_wake_worker(&m.parkers, || {});
-                            }
-                        }
-                        if m.consumed.fetch_add(1, Ordering::AcqRel) + 1 == 2 {
-                            m.done.store(true, Ordering::SeqCst);
-                            m.park_state.wake_all_idle(&m.parkers, || {});
-                        }
-                        continue;
-                    }
-
-                    if !is_searching && m.park_state.try_start_searching(1) {
-                        is_searching = true;
-                        continue;
-                    }
-
-                    if is_searching {
-                        is_searching = false;
-                        if m.park_state.stop_searching() {
-                            fence(Ordering::SeqCst);
-                            if m.work_count.load(Ordering::SeqCst) > 0
-                                || m.done.load(Ordering::SeqCst)
-                            {
-                                continue;
-                            }
-                        }
-                    }
-
-                    if m.done.load(Ordering::SeqCst) || m.work_count.load(Ordering::SeqCst) > 0 {
-                        continue;
-                    }
-
-                    match m.park_state.push_idle(slot, &m.parkers) {
-                        PushIdleOutcome::BecameSearching => {
-                            is_searching = true;
-                            continue;
-                        }
-                        PushIdleOutcome::PushedIdle => {}
-                    }
-
-                    if m.done.load(Ordering::SeqCst) {
-                        m.park_state.wake_all_idle(&m.parkers, || {});
-                        is_searching = m.parkers[slot].park();
-                        continue;
-                    }
-                    if m.work_count.load(Ordering::SeqCst) > 0
-                        && m.park_state.try_pop_self_or_wake_top(slot, &m.parkers)
-                    {
-                        is_searching = true;
-                        continue;
-                    }
-
-                    is_searching = m.parkers[slot].park();
+                let (watchdog, is_running) = &*shared;
+                while !is_running.load(Ordering::Relaxed) {
+                    watchdog.sleep(|| is_running.load(Ordering::Relaxed).then_some(Duration::ZERO));
                 }
             })
         };
-
-        let w0 = spawn_worker(0, Arc::clone(&m));
-        let w1 = spawn_worker(1, Arc::clone(&m));
-
-        for _ in 0..2 {
-            m.work_count.fetch_add(1, Ordering::Release);
-            m.park_state.maybe_wake_worker(&m.parkers, || {});
-        }
-
-        w0.join().unwrap();
-        w1.join().unwrap();
-
-        assert_eq!(m.consumed.load(Ordering::SeqCst), 2);
-        let snap = m.park_state.load(Ordering::SeqCst);
-        assert_eq!(snap.num_searching, 0, "num_searching leaked: {snap:?}");
-        assert_eq!(
-            snap.idle_head, IDLE_EMPTY,
-            "idle_head not drained: {snap:?}"
-        );
+        let (watchdog, is_running) = &*shared;
+        is_running.store(true, Ordering::Relaxed);
+        watchdog.wake_if_asleep();
+        monitor.join().unwrap();
     });
 }
 
 #[test]
 fn loom_scheduler_park_state_poller_parked_no_lost_wakeup() {
-    loom::model(|| {
-        let park_state = Arc::new(SchedulerParkState::new());
-        let parkers = Arc::new([OSWorkerParker::new()]);
-        let poller_parker = Arc::new(OSWorkerParker::new());
-        let work_ready = Arc::new(AtomicBool::new(false));
-        let consumed = Arc::new(AtomicBool::new(false));
+    loom::model(|| WorkModel::run(1, 1, true, false));
+}
 
-        let ps = Arc::clone(&park_state);
-        let pp = Arc::clone(&poller_parker);
-        let wr = Arc::clone(&work_ready);
-        let cs = Arc::clone(&consumed);
+/// One worker is in the poller, and the other one on the idle stack.
+#[test]
+fn loom_scheduler_park_state_poller_and_idle_worker_no_lost_wakeup() {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(2);
+    builder.check(|| WorkModel::run(2, 1, true, false));
+}
 
-        let worker = thread::spawn(move || {
-            loop {
-                if wr.load(Ordering::Acquire) {
-                    cs.store(true, Ordering::Release);
-                    return;
-                }
-                match ps.set_poller_parked() {
-                    SetPollerParkedOutcome::BecameSearching => {
-                        let _ = ps.stop_searching();
-                        continue;
+/// A worker with nothing to do, in a process that starts to use I/O. loom reports a
+/// deadlock if it sleeps anywhere but in the I/O poller.
+struct IoModel {
+    park_state: SchedulerParkState,
+    has_io_poller: AtomicBool,
+    has_polled: OSWorkerParker,
+    kicks: OSWorkerParker,
+    is_stopping: AtomicBool,
+}
+
+impl IoModel {
+    /// Runs `main` beside the worker, and returns once the worker waits for I/O.
+    fn check(has_io_poller: bool, main: impl Fn(&Self) + Sync + Send + 'static) {
+        let mut builder = loom::model::Builder::new();
+        builder.preemption_bound = Some(3);
+        builder.check(move || {
+            let m = Arc::new(Self {
+                park_state: SchedulerParkState::new(1),
+                has_io_poller: AtomicBool::new(has_io_poller),
+                has_polled: OSWorkerParker::new(),
+                kicks: OSWorkerParker::new(),
+                is_stopping: AtomicBool::new(false),
+            });
+            let worker = {
+                let m = Arc::clone(&m);
+                thread::spawn(move || {
+                    let mut is_searching = false;
+                    while m.park_state.give_up_search(&*m, &mut is_searching) {
+                        m.park_state.park(0, &*m);
+                        is_searching = true;
                     }
-                    SetPollerParkedOutcome::Set => {
-                        if wr.load(Ordering::SeqCst) {
-                            ps.clear_poller_parked();
-                            cs.store(true, Ordering::Release);
-                            return;
-                        }
-                        let _ = pp.park();
-                        ps.clear_poller_parked();
-                    }
-                }
-            }
+                })
+            };
+            main(&m);
+            m.has_polled.park(None);
+            m.is_stopping.store(true, Ordering::SeqCst);
+            m.park_state.wake_all_idle(&*m);
+            worker.join().unwrap();
         });
+    }
+}
 
-        work_ready.store(true, Ordering::Release);
-        park_state.maybe_wake_worker(&*parkers, || {
-            poller_parker.unpark_plain();
-        });
+impl ParkHost for IoModel {
+    fn is_stopping(&self) -> bool {
+        self.is_stopping.load(Ordering::SeqCst)
+    }
 
-        worker.join().unwrap();
-        assert!(consumed.load(Ordering::Acquire));
-        let snap = park_state.load(Ordering::SeqCst);
-        assert!(!snap.poller_parked);
-        assert_eq!(snap.num_searching, 0);
+    fn has_work(&self) -> bool {
+        false
+    }
+
+    fn has_io_poller(&self) -> bool {
+        self.has_io_poller.load(Ordering::SeqCst)
+    }
+
+    fn needs_poller(&self) -> bool {
+        false
+    }
+
+    fn poll(&self) {
+        self.has_polled.unpark();
+        self.kicks.park(None);
+    }
+
+    fn kick_poller(&self) {
+        self.kicks.unpark();
+    }
+}
+
+/// The first I/O may start on an `OsThread`, whose tasks never wait in the poller.
+#[test]
+fn loom_idle_worker_notices_a_new_io_poller() {
+    IoModel::check(false, |m| {
+        m.has_io_poller.store(true, Ordering::SeqCst);
+        m.park_state.staff_poller(m);
+    });
+}
+
+/// The preemption monitor polls too, but never waits in the poller.
+#[test]
+fn loom_idle_worker_takes_over_from_a_monitor_that_polled() {
+    IoModel::check(true, |m| {
+        if m.park_state.try_claim_poller() {
+            m.park_state.release_poller(m);
+            m.park_state.staff_poller(m);
+        }
     });
 }
 
@@ -227,7 +298,7 @@ fn loom_chase_lev_deque_batch_steal_conservation() {
             thieves.push(thread::spawn(move || {
                 let local = ChaseLevDeque::<usize>::new();
                 for _ in 0..2 {
-                    if let Some(p) = v.steal_half_into(&local, |_| panic!("unexpected overflow")) {
+                    if let Some(p) = v.steal_half_into(&local) {
                         let idx = p as usize - 1;
                         s[idx].fetch_add(1, Ordering::Relaxed);
                         while let Some(q) = local.pop_bottom() {
@@ -502,6 +573,34 @@ fn loom_token_fire_races_finish() {
 // ============================================================================
 // 5. WakeFlag (Async Operation Polling)
 // ============================================================================
+
+/// Whoever holds a `FastMutex` is alone with the value and sees what the last holder
+/// wrote: loom reports a racing access. Two threads, because waiters that spin past each
+/// other exceed loom's limits.
+#[test]
+fn loom_fast_mutex_gives_the_value_to_one_thread_at_a_time() {
+    fn add(value: &UnsafeCell<usize>) {
+        value.with_mut(|value| unsafe { *value += 1 });
+    }
+    loom::model(|| {
+        let mutex = Arc::new(FastMutex::new(UnsafeCell::new(0)));
+        let other = {
+            let mutex = Arc::clone(&mutex);
+            thread::spawn(move || {
+                add(&mutex.lock());
+                mutex.try_lock().map(|value| add(&value)).is_some()
+            })
+        };
+        add(&mutex.lock());
+        let tries = [
+            mutex.try_lock().map(|value| add(&value)).is_some(),
+            other.join().unwrap(),
+        ];
+        let value = mutex.try_lock().expect("nobody holds it");
+        let added = 2 + tries.into_iter().filter(|&got_it| got_it).count();
+        value.with(|value| assert_eq!(unsafe { *value }, added));
+    });
+}
 
 /// Two wakers, because the second one must not hide the first one's data.
 #[test]
@@ -832,4 +931,163 @@ fn loom_native_future_wakeup_is_never_lost() {
 #[test]
 fn loom_native_future_cancellation_is_never_lost() {
     check_native_future(true);
+}
+
+/// Workers that only fire timers, on the code the scheduler parks with. There is no
+/// preemption monitor to make up for a missed wakeup: loom reports a deadlock if every
+/// worker sleeps while a timer is due.
+struct TimerModel {
+    park_state: SchedulerParkState,
+    timers: Timers,
+    /// Moves on only while a worker sleeps until a timer, and at most to `horizon`.
+    now: AtomicU64,
+    horizon: u64,
+    kicks: OSWorkerParker,
+    left: AtomicUsize,
+}
+
+impl TimerModel {
+    fn new(workers: usize, horizon: u64, timers_to_fire: usize) -> Arc<Self> {
+        Arc::new(Self {
+            park_state: SchedulerParkState::new(workers),
+            timers: Timers::new(2),
+            now: AtomicU64::new(0),
+            horizon,
+            kicks: OSWorkerParker::new(),
+            left: AtomicUsize::new(timers_to_fire),
+        })
+    }
+
+    /// Uses a different heap for each deadline.
+    fn arm(&self, deadline: u64) {
+        let target = TimerTarget::BexTask {
+            task: ptr::without_provenance_mut(16),
+            task_gen: 1,
+        };
+        if self
+            .timers
+            .arm(usize::try_from(deadline).unwrap() % 2, deadline, target)
+            .1
+        {
+            self.park_state.wake_for_earlier_timer(self);
+        }
+    }
+
+    fn worker(&self, slot: usize) {
+        let mut is_searching = self.park_state.try_start_searching(1);
+        loop {
+            let fired = self
+                .timers
+                .take_expired(None, self.now.load(Ordering::SeqCst))
+                .len();
+            if fired > 0 && self.left.fetch_sub(fired, Ordering::SeqCst) == fired {
+                self.park_state.wake_all_idle(self);
+            }
+            if is_searching {
+                self.park_state.stop_searching();
+            }
+            if self.is_stopping() {
+                return;
+            }
+            self.park_state.park(slot, self);
+            is_searching = true;
+        }
+    }
+
+    fn spawn_worker(model: &Arc<Self>, slot: usize) -> thread::JoinHandle<()> {
+        let model = Arc::clone(model);
+        thread::spawn(move || model.worker(slot))
+    }
+}
+
+impl ParkHost for TimerModel {
+    fn is_stopping(&self) -> bool {
+        self.left.load(Ordering::SeqCst) == 0
+    }
+
+    fn has_work(&self) -> bool {
+        false
+    }
+
+    fn has_io_poller(&self) -> bool {
+        false
+    }
+
+    fn needs_poller(&self) -> bool {
+        self.timers.next_deadline() != u64::MAX
+    }
+
+    fn poll(&self) {
+        let deadline = self.timers.next_deadline();
+        if deadline <= self.horizon {
+            self.now.fetch_max(deadline, Ordering::SeqCst);
+        } else {
+            self.kicks.park(None);
+        }
+    }
+
+    fn kick_poller(&self) {
+        self.kicks.unpark();
+    }
+}
+
+fn check_timers(model: impl Fn() + Sync + Send + 'static) {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(3);
+    builder.check(model);
+}
+
+/// Every check that sends a worker to sleep races with the timer being armed.
+#[test]
+fn loom_timer_armed_while_workers_park_is_watched() {
+    check_timers(|| {
+        let m = TimerModel::new(2, 1, 1);
+        let workers = [0, 1].map(|slot| TimerModel::spawn_worker(&m, slot));
+        m.arm(1);
+        for w in workers {
+            w.join().unwrap();
+        }
+    });
+}
+
+/// The worker may fire the first timer, and then see none, just before the second one
+/// is armed. The second one is later, but is then the earliest.
+#[test]
+fn loom_timer_armed_while_an_earlier_one_fires_is_watched() {
+    check_timers(|| {
+        let m = TimerModel::new(1, 2, 2);
+        m.arm(1);
+        let worker = TimerModel::spawn_worker(&m, 0);
+        m.arm(2);
+        worker.join().unwrap();
+    });
+}
+
+/// A busy worker's quick look at the poller makes the other one skip poller duty. The
+/// busy one then goes on with its own work, so it has to hand the duty back.
+#[test]
+fn loom_timer_is_watched_after_a_busy_worker_polled() {
+    check_timers(|| {
+        let m = TimerModel::new(1, 1, 1);
+        m.arm(1);
+        let worker = TimerModel::spawn_worker(&m, 0);
+        if m.park_state.try_claim_poller() {
+            m.park_state.release_poller(&*m);
+        }
+        worker.join().unwrap();
+    });
+}
+
+/// A worker sleeping until a distant timer must notice an earlier one.
+#[test]
+fn loom_earlier_timer_ends_the_sleep_until_a_later_one() {
+    check_timers(|| {
+        let m = TimerModel::new(2, 1, 1);
+        m.arm(2);
+        let workers = [0, 1].map(|slot| TimerModel::spawn_worker(&m, slot));
+        m.arm(1);
+        for w in workers {
+            w.join().unwrap();
+        }
+    });
 }

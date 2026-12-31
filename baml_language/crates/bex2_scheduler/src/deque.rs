@@ -153,13 +153,7 @@ impl<T> ChaseLevDeque<T> {
         }
     }
 
-    pub fn steal_half_into(
-        &self,
-        dst: &Self,
-        mut on_overflow: impl FnMut(*mut T),
-    ) -> Option<*mut T> {
-        let _ = &mut on_overflow;
-
+    pub fn steal_half_into(&self, dst: &Self) -> Option<*mut T> {
         let dst_tail = dst.tail.load(Ordering::Relaxed);
         // Acquire pairs with any thief of `dst` committing `dst.head.steal`.
         let (dst_steal, _) = unpack_head(dst.head.load(Ordering::Acquire));
@@ -247,14 +241,9 @@ impl<T> ChaseLevDeque<T> {
         }
     }
 
-    pub fn spill_half(&self, out: &mut Vec<*mut T>) {
-        let count = (self.len() / 2).clamp(1, DEQUE_CAPACITY / 2);
-        for _ in 0..count {
-            match self.pop_bottom() {
-                Some(item) => out.push(item),
-                None => break,
-            }
-        }
+    /// Pops the older half of the deque when `push_bottom` overflows (owner-only).
+    pub fn drain_half(&self) -> impl Iterator<Item = *mut T> {
+        (0..self.len().div_ceil(2)).map_while(|_| self.pop_bottom())
     }
 }
 

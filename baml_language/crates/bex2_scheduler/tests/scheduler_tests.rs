@@ -25,13 +25,12 @@ use bex2_heap_types::{
 };
 use bex2_scheduler::{
     BexStackArenaPool, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner, ChaseLevDeque,
-    DEQUE_CAPACITY, IDLE_EMPTY, MAX_POOLED_STACKS, OSWorkerParker, PushIdleOutcome,
-    RUNTIME_STACK_RESERVE, Scheduler, SchedulerParkState, TRIM_BATCH, TaskIdInner, WaiterNode,
-    WaiterTarget, atomic_key_id, baml_rt_channel_deadline_ns, baml_rt_channel_new,
-    baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast, baml_rt_future_id,
-    baml_rt_task_id_current, baml_rt_task_id_eq, extract_atomic_key_ids, extract_delay_nanos,
-    extract_rust_handle_arc, future_link_waiter, future_read_settled, future_settle, future_status,
-    future_unlink_waiter,
+    DEQUE_CAPACITY, IDLE_EMPTY, MAX_POOLED_STACKS, ParkHost, RUNTIME_STACK_RESERVE, Scheduler,
+    SchedulerParkState, TRIM_BATCH, TaskIdInner, WaiterNode, WaiterTarget, atomic_key_id,
+    baml_rt_channel_deadline_ns, baml_rt_channel_new, baml_rt_channel_try_recv_fast,
+    baml_rt_channel_try_send_fast, baml_rt_future_id, baml_rt_task_id_current, baml_rt_task_id_eq,
+    extract_atomic_key_ids, extract_delay_nanos, extract_rust_handle_arc, future_link_waiter,
+    future_read_settled, future_settle, future_status, future_unlink_waiter,
 };
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_scheduler::{
@@ -311,12 +310,7 @@ fn chase_lev_deque_multithreaded_steal_conservation() {
         handles.push(thread::spawn(move || {
             let local = ChaseLevDeque::<usize>::new();
             b.wait();
-            let steal = || {
-                v.steal_half_into(&local, |overflow| {
-                    s_sum.fetch_add(overflow as usize, Ordering::Relaxed);
-                    s_cnt.fetch_add(1, Ordering::Relaxed);
-                })
-            };
+            let steal = || v.steal_half_into(&local);
             loop {
                 if let Some(p) = local.pop_bottom().or_else(steal) {
                     s_sum.fetch_add(p as usize, Ordering::Relaxed);
@@ -343,8 +337,7 @@ fn chase_lev_deque_multithreaded_steal_conservation() {
     for i in 1..=TOTAL {
         let ptr = i as *mut usize;
         if let Err(unpushed) = victim.push_bottom(ptr) {
-            victim.spill_half(&mut spilled);
-            spilled.push(unpushed);
+            spilled.extend(victim.drain_half().chain([unpushed]));
         }
         if i % 3 == 0
             && let Some(p) = victim.pop_bottom()
@@ -1138,11 +1131,11 @@ fn later_arrivals_can_overtake_a_waiter_for_several_keys() {
 }
 
 #[test]
-fn nb58_batch_stack_preserves_fifo_and_conserves_items() {
-    use bex2_scheduler::{BexTaskSlab, RunItem, VyukovMpscQueue};
+fn nb58_global_queue_preserves_fifo_and_conserves_items() {
+    use bex2_scheduler::{BexTaskSlab, GlobalQueue, RunItem};
 
     let slab = Arc::new(BexTaskSlab::new());
-    let q = VyukovMpscQueue::new();
+    let q = GlobalQueue::new();
 
     let mut pushed = Vec::with_capacity(200);
     for _ in 0..200 {
@@ -1154,10 +1147,7 @@ fn nb58_batch_stack_preserves_fifo_and_conserves_items() {
     while let Some(item) = q.pop_one() {
         popped.push(item.as_bex_task().unwrap());
     }
-    assert_eq!(
-        popped, pushed,
-        "Treiber batch stack must deliver exact FIFO"
-    );
+    assert_eq!(popped, pushed, "the global queue must deliver exact FIFO");
 
     let mut batch_out = Vec::with_capacity(200);
     for &t in &pushed {
@@ -1192,7 +1182,7 @@ fn nb58_batch_stack_preserves_fifo_and_conserves_items() {
     }
     expected_set.sort_unstable();
 
-    let q = Arc::new(VyukovMpscQueue::new());
+    let q = Arc::new(GlobalQueue::new());
     let mut handles = Vec::new();
     for chunk in mp_tasks {
         let q_bg = Arc::clone(&q);
@@ -1224,47 +1214,51 @@ fn nb58_batch_stack_preserves_fifo_and_conserves_items() {
 fn nb60_indexed_timer_heap_and_scheduler_cancel_timer() {
     use std::{ffi::c_void, sync::atomic::AtomicUsize};
 
-    use bex2_scheduler::{TimerEntry, TimerHeap, TimerTarget, monotonic_now_ns};
+    use bex2_scheduler::{TimerHeap, TimerTarget, monotonic_now_ns};
 
     static FIRED: AtomicUsize = AtomicUsize::new(0);
     unsafe extern "C" fn cb(_ctx: *mut c_void) {
         FIRED.fetch_add(1, Ordering::SeqCst);
     }
 
-    let mut heap = TimerHeap::new();
+    let mut heap = TimerHeap::default();
     let mut handles = Vec::new();
     for i in 0..64u64 {
         let deadline = 1_000 + ((i * 37) % 64) * 10;
-        let (slab_idx, gen_val) = heap.push(TimerEntry {
-            deadline_ns: deadline,
-            seq: i,
-            target: TimerTarget::BexTask {
+        let handle = heap.push(
+            deadline,
+            TimerTarget::BexTask {
                 task: ((usize::try_from(i).unwrap() + 1) * 16) as *mut BexTask,
                 task_gen: u32::try_from(i).unwrap(),
             },
-        });
-        handles.push((i, slab_idx, gen_val));
+        );
+        handles.push((i, deadline, handle));
     }
     assert_eq!(heap.len(), 64);
 
-    for &(i, slab_idx, gen_val) in &handles {
+    for &(i, _, handle) in &handles {
         if i % 2 == 0 {
-            assert!(heap.cancel(slab_idx, gen_val).is_some());
-            assert!(heap.cancel(slab_idx, gen_val).is_none());
+            assert!(heap.cancel(handle));
+            assert!(!heap.cancel(handle));
         }
     }
     assert_eq!(heap.len(), 32);
 
     let mut expired = Vec::new();
-    let next = heap.drain_expired(u64::MAX, &mut expired);
-    assert_eq!(next, u64::MAX);
+    heap.drain_expired(u64::MAX, &mut expired);
+    assert_eq!(heap.peek_deadline(), u64::MAX);
     assert_eq!(expired.len(), 32);
+    let mut fired = Vec::new();
     for target in expired {
         match target {
-            TimerTarget::BexTask { task_gen, .. } => assert_eq!(task_gen % 2, 1),
+            TimerTarget::BexTask { task_gen, .. } => {
+                assert_eq!(task_gen % 2, 1);
+                fired.push(handles[task_gen as usize].1);
+            }
             TimerTarget::NativeCallback { .. } => panic!("unexpected callback"),
         }
     }
+    assert!(fired.is_sorted(), "timers must fire in deadline order");
 
     FIRED.store(0, Ordering::SeqCst);
     let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
@@ -1284,6 +1278,21 @@ fn nb60_indexed_timer_heap_and_scheduler_cancel_timer() {
     sched.poll_expired_timers();
     assert_eq!(FIRED.load(Ordering::SeqCst), 0);
     sched.detach();
+}
+
+#[test]
+fn cancelling_no_timer_leaves_the_armed_ones() {
+    use bex2_scheduler::{TimerHandle, TimerTarget, Timers};
+
+    unsafe extern "C" fn callback(_: *mut std::ffi::c_void) {}
+    let timers = Timers::new(1);
+    let target = TimerTarget::NativeCallback {
+        cb: callback,
+        ctx: ptr::null_mut(),
+    };
+    let (handle, _) = timers.arm(0, 1, target);
+    assert!(!timers.cancel(TimerHandle::NONE));
+    assert!(timers.cancel(handle));
 }
 
 #[test]
@@ -2848,23 +2857,40 @@ fn wake_all_idle_wakes_each_worker_once() {
     const WORKERS: usize = 8;
     const CALLS: usize = 500;
 
-    let park_state = SchedulerParkState::new();
-    let parkers: Vec<OSWorkerParker> = (0..WORKERS).map(|_| OSWorkerParker::new()).collect();
+    struct NoWork;
+    impl ParkHost for NoWork {
+        fn is_stopping(&self) -> bool {
+            false
+        }
+        fn has_work(&self) -> bool {
+            false
+        }
+        fn has_io_poller(&self) -> bool {
+            false
+        }
+        fn needs_poller(&self) -> bool {
+            false
+        }
+        fn poll(&self) {}
+        fn kick_poller(&self) {}
+    }
+
+    let park_state = SchedulerParkState::new(WORKERS);
     let done = AtomicBool::new(false);
     let pushed = AtomicUsize::new(0);
 
     std::thread::scope(|scope| {
         for slot in 0..WORKERS {
-            let (park_state, parkers, done, pushed) = (&park_state, &parkers, &done, &pushed);
+            let (park_state, done, pushed) = (&park_state, &done, &pushed);
             scope.spawn(move || {
                 while !done.load(Ordering::SeqCst) {
-                    let outcome = park_state.push_idle(slot, parkers);
-                    assert_eq!(outcome, PushIdleOutcome::PushedIdle);
+                    park_state.push_idle(slot);
                     pushed.fetch_add(1, Ordering::SeqCst);
                     if done.load(Ordering::SeqCst) {
-                        park_state.wake_all_idle(parkers, || {});
+                        park_state.wake_all_idle(&NoWork);
                     }
-                    parkers[slot].park();
+                    park_state.wait_until_popped(slot);
+                    park_state.stop_searching();
                 }
             });
         }
@@ -2873,20 +2899,21 @@ fn wake_all_idle_wakes_each_worker_once() {
             while pushed.load(Ordering::SeqCst) < call * WORKERS {
                 thread::yield_now();
             }
-            park_state.wake_all_idle(&parkers, || {});
+            park_state.wake_all_idle(&NoWork);
             most = most.max(pushed.load(Ordering::SeqCst).saturating_sub(call * WORKERS));
             if most > WORKERS {
                 break;
             }
         }
         done.store(true, Ordering::SeqCst);
-        park_state.wake_all_idle(&parkers, || {});
+        park_state.wake_all_idle(&NoWork);
         assert!(
             most <= WORKERS,
             "one call woke {WORKERS} workers at least {most} times"
         );
     });
-    assert_eq!(park_state.load(Ordering::SeqCst).idle_head, IDLE_EMPTY);
+    let state = park_state.load(Ordering::SeqCst);
+    assert_eq!((state.idle_head, state.num_searching), (IDLE_EMPTY, 0));
 }
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -3284,6 +3311,222 @@ fn task_woken_by_a_stolen_timer_runs_before_stolen_work() {
         0,
         "stolen tasks ran before the task whose timer had expired"
     );
+}
+
+/// The preemption monitor sleeps while all tasks wait, and is back in time to interrupt a
+/// task that then keeps the only worker busy.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn preemption_monitor_sleeps_while_nothing_runs() {
+    static OTHER_RAN: AtomicBool = AtomicBool::new(false);
+
+    /// How often the monitor thread of this process has gone to sleep.
+    fn monitor_waits() -> Option<i64> {
+        let threads = std::fs::read_dir("/proc/self/task").unwrap();
+        let status = threads
+            .filter_map(|t| std::fs::read_to_string(t.unwrap().path().join("status")).ok())
+            .find(|status| status.starts_with("Name:\tbex2-preempt"))?;
+        let line = status
+            .lines()
+            .find(|l| l.starts_with("voluntary_ctxt_switches"))?;
+        line.split_whitespace().last()?.parse().ok()
+    }
+    unsafe extern "C" fn other(
+        w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        OTHER_RAN.store(true, Ordering::SeqCst);
+        w
+    }
+    unsafe extern "C" fn root(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        w = unsafe { helper_spawn_global(w, other, 0) };
+        (w, _) = unsafe { helper_await_global(w, 0) };
+        OTHER_RAN.store(false, Ordering::SeqCst);
+
+        // A thread gets its name only once it runs, which takes a while on a busy machine.
+        let start = Instant::now();
+        let before = loop {
+            if let Some(waits) = monitor_waits() {
+                break waits;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "no monitor thread"
+            );
+            std::thread::yield_now();
+        };
+        w = unsafe { task_sleep_ns(w, 500_000_000, false) };
+        let waits = monitor_waits().unwrap() - before;
+
+        w = unsafe { helper_spawn_global(w, other, 1) };
+        let start = Instant::now();
+        while !OTHER_RAN.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(5) {
+            if unsafe { (*w).stack_limit().load(Ordering::SeqCst) } == usize::MAX {
+                w = unsafe { task_yield(w) };
+            }
+            std::hint::spin_loop();
+        }
+        assert!(
+            OTHER_RAN.load(Ordering::SeqCst),
+            "the running task was never interrupted"
+        );
+        unsafe { *out = Value::int(waits) };
+        w
+    }
+
+    let waits = run_int_root(1, 2, root);
+    assert!(waits < 20, "the monitor woke up {waits} times in 500 ms");
+}
+
+/// While a timer is armed, a task that waits forever is no deadlock. Once the timer has
+/// fired, it is one, although nothing has run since: the monitor has to look again.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn deadlock_is_found_when_the_last_timer_fires() {
+    use std::sync::OnceLock;
+
+    use bex2_scheduler::{SchedulerWakeGate, TaskReport};
+
+    static CLS: AtomicUsize = AtomicUsize::new(0);
+    static CHANNEL: OnceLock<(Arc<ChannelInner>, Arc<SchedulerWakeGate>)> = OnceLock::new();
+    static FIRED: AtomicBool = AtomicBool::new(false);
+    static REPORTS: AtomicUsize = AtomicUsize::new(0);
+    static EARLY_REPORTS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn callback(_ctx: *mut std::ffi::c_void) {
+        FIRED.store(true, Ordering::SeqCst);
+    }
+    fn on_deadlock(report: &TaskReport) {
+        assert_eq!(report.tasks.len(), 1);
+        REPORTS.fetch_add(1, Ordering::SeqCst);
+        if !FIRED.load(Ordering::SeqCst) {
+            EARLY_REPORTS.fetch_add(1, Ordering::SeqCst);
+        }
+        let (channel, gate) = CHANNEL.get().unwrap();
+        for (task, generation) in channel.close() {
+            unsafe { gate.wake_task(task, generation) };
+        }
+    }
+    unsafe extern "C" fn root(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cls = CLS.load(Ordering::Acquire) as *const u8;
+        let ch = unsafe { helper_channel_new(w, cls, 0) };
+        let sched = unsafe { &*bex2_scheduler::current_scheduler().unwrap() };
+        let inner = extract_rust_handle_arc::<ChannelInner>(ch).unwrap();
+        assert!(CHANNEL.set((inner, sched.wake_gate())).is_ok());
+        sched.on_deadlock(on_deadlock);
+        sched.arm_native_timer_cancellable(
+            monotonic_now_ns() + 200_000_000,
+            callback,
+            ptr::null_mut(),
+        );
+        let status;
+        (w, status, _) = unsafe { helper_channel_recv(w, ch, 0) };
+        unsafe { *out = Value::int(i64::from(status)) };
+        w
+    }
+
+    let closed = i64::from(CHANNEL_WAIT_CLOSED);
+    run_rust_class_test("baml.sync.Channel", &CLS, 1, root, closed);
+    assert_eq!(REPORTS.load(Ordering::SeqCst), 1);
+    assert_eq!(EARLY_REPORTS.load(Ordering::SeqCst), 0);
+}
+
+/// A burst of tasks leaves more stacks than the pool keeps. The preemption monitor, asleep
+/// by the time the first trim is due, still has to give their memory back.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn stacks_are_trimmed_while_nothing_runs() {
+    const BURST: usize = 2 * MAX_POOLED_STACKS;
+
+    unsafe extern "C" fn wait(
+        w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        unsafe { task_sleep_ns(w, 50_000_000, false) }
+    }
+    unsafe extern "C" fn root(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        for i in 0..BURST {
+            w = unsafe { helper_spawn_global(w, wait, i) };
+        }
+        for i in 0..BURST {
+            (w, _) = unsafe { helper_await_global(w, i) };
+        }
+        let sched = unsafe { &*bex2_scheduler::current_scheduler().unwrap() };
+        assert_ne!(sched.stacks.trim_deadline_ns(), u64::MAX);
+        // In one go, because every run wakes the monitor.
+        w = unsafe { task_sleep_ns(w, 2_000_000_000, false) };
+        assert_eq!(sched.stacks.trim_deadline_ns(), u64::MAX);
+        unsafe { *out = Value::int(i64::try_from(sched.stacks.warm_count()).unwrap()) };
+        w
+    }
+
+    let warm = run_int_root(1, BURST, root);
+    assert_eq!(warm, i64::try_from(MAX_POOLED_STACKS).unwrap());
+}
+
+/// The callback of a native timer has to run on time even if every worker is busy with a
+/// task that does not pause.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn timer_callback_runs_while_all_workers_are_busy() {
+    static FIRED: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn callback(_ctx: *mut std::ffi::c_void) {
+        FIRED.store(true, Ordering::SeqCst);
+    }
+    unsafe extern "C" fn nothing(
+        w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        w
+    }
+    unsafe extern "C" fn root(
+        mut w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        w = unsafe { helper_spawn_global(w, nothing, 0) };
+        (w, _) = unsafe { helper_await_global(w, 0) };
+        let sched = unsafe { &*bex2_scheduler::current_scheduler().unwrap() };
+        sched.arm_native_timer_cancellable(
+            bex2_scheduler::monotonic_now_ns() + 5_000_000,
+            callback,
+            ptr::null_mut(),
+        );
+        let start = Instant::now();
+        while !FIRED.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(5) {
+            std::hint::spin_loop();
+        }
+        unsafe { *out = Value::int(i64::from(FIRED.load(Ordering::SeqCst))) };
+        w
+    }
+
+    assert_eq!(run_int_root(1, 1, root), 1, "the timer never fired");
 }
 
 /// The worker blocked in the I/O poller also watches the timers. When it leaves
