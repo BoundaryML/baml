@@ -1835,23 +1835,6 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// [`Self::materialize_ty`] for an interface constraint.
-    fn materialize_interface(&mut self, iface: &InferInterface) -> baml_type::Interface {
-        baml_type::Interface::new(
-            iface.name.clone(),
-            iface
-                .generics
-                .iter()
-                .map(|ty| self.materialize_ty(ty))
-                .collect(),
-            iface
-                .associated_types
-                .iter()
-                .map(|(name, ty)| (name.clone(), self.materialize_ty(ty)))
-                .collect(),
-        )
-    }
-
     /// The finalized working result as the public plain one, the last step of
     /// `finish`: no interned handle escapes inference.
     fn materialize_result(&mut self, working: WorkingResult<'db>) -> InferenceResult<'db> {

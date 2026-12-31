@@ -1,5 +1,7 @@
 //! `finish`: settling the table and writing the result.
 
+use baml_type::interned::InterfaceVocabulary as _;
+
 use super::*;
 use crate::diagnostics::{
     DiagnosticLocation, RelatedLocation, RelatedNote, TirDiagnostic, TirTypeError,
@@ -1085,16 +1087,21 @@ impl<'db> InferenceContext<'db> {
                 arg,
                 bound,
                 required_for,
-            } => TirDiagnostic {
-                related: self.required_for_notes(expr, &required_for),
-                ..TirDiagnostic::error(
-                    expr,
-                    TirTypeError::BoundedTypeArgNotConcrete {
-                        arg: self.plain_finalized(&arg),
-                        bound: Box::new([self.materialize_interface(&bound)]),
-                    },
-                )
-            },
+            } => {
+                let bound = bound.map_types(|ty| self.finalize_ty(ty).into_ty());
+                let bound = baml_type::Interface::try_from(&bound)
+                    .unwrap_or_else(|_| unreachable!("a finalized type is closed"));
+                TirDiagnostic {
+                    related: self.required_for_notes(expr, &required_for),
+                    ..TirDiagnostic::error(
+                        expr,
+                        TirTypeError::BoundedTypeArgNotConcrete {
+                            arg: self.plain_finalized(&arg),
+                            bound: Box::new([bound]),
+                        },
+                    )
+                }
+            }
             PendingDiag::QualifierNotInterface { expr, target } => TirDiagnostic::error(
                 expr,
                 TirTypeError::InvalidInterfaceUpcastTarget {
