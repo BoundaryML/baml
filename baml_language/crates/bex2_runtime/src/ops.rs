@@ -2950,6 +2950,20 @@ pub(crate) unsafe fn map_rehash_locked(
     true
 }
 
+/// The capacity that a full map with room for `cap` entries, of which `live`
+/// were not deleted, is rebuilt with. The rebuild copies no more entries than it
+/// leaves free, so an insert costs `O(1)` amortized. Only a large and mostly
+/// empty map shrinks, as a smaller one is rebuilt more often.
+fn map_capacity_for(cap: usize, live: usize) -> usize {
+    if live.saturating_mul(2) >= cap {
+        cap.saturating_mul(2).max(4)
+    } else if cap > 1024 && live <= cap / 8 {
+        (live * 2).max(8).next_power_of_two()
+    } else {
+        cap
+    }
+}
+
 /// Inserts a new `(key, val, hash)` entry into locked `obj` at `bucket_opt`.
 /// Always unlocks `obj`. Returns `Ok(())` on success, `Err(Some(next_cap))` when a
 /// rehash is required first, or `Err(None)` on capacity overflow panic.
@@ -2976,12 +2990,7 @@ pub(crate) unsafe fn map_insert_new_locked(
         None => used >= cap,
     };
     if needs_rehash {
-        let next_cap = if live * 2 >= cap {
-            cap.saturating_mul(2).max(4)
-        } else {
-            cap.max(4)
-        };
-        return Err(Some(next_cap));
+        return Err(Some(map_capacity_for(cap, live)));
     }
 
     let Ok(used_u32) = u32::try_from(used) else {

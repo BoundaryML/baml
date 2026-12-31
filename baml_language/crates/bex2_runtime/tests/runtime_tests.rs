@@ -29,9 +29,9 @@ use bex2_heap::{EXTERNAL_BYTES_GC_THRESHOLD, STACK_MAP_VALUE, StackMaps, object_
 use bex2_heap_types::{
     AbiFn, AbiMutPtr, AbiPtr, ArrayObject, CalleeLayout, CellObject, ClassObject, ClosureObject,
     EntryPoint, EnumObject, EnumVariantObject, ImageTypeId, InstanceObject, InterfaceObject,
-    MapIndexObject, Object, ObjectHeader, ObjectLayout, RawFunctionObject, RustInstanceData,
-    RustInstanceObject, RustPayloadVTable, SharedValue, StringObject, ThinArc, ThinPtr, TypeDesc,
-    TypeObject, Value,
+    MapIndexObject, MapObject, Object, ObjectHeader, ObjectLayout, RawFunctionObject,
+    RustInstanceData, RustInstanceObject, RustPayloadVTable, SharedValue, StringObject, ThinArc,
+    ThinPtr, TypeDesc, TypeObject, Value,
 };
 use bex2_runtime::{
     alloc_abi::{baml_rt_collect, baml_rt_safepoint_or_overflow, baml_rt_safepoint_poll},
@@ -6561,4 +6561,40 @@ fn rust_map_remove_finds_keys_that_need_the_resumable_driver() {
             w.pop_roots_to(mark);
         }
     }
+}
+
+#[test]
+fn a_map_gives_back_the_room_of_deleted_entries() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 1 << 20);
+    let unk = w.sentinels().unknown_type;
+    let map = w.alloc_map_val(0, unk, unk);
+    let r_map = w.push_root(map);
+    let capacity = |w: &OSWorker| {
+        let map = value_as_raw_ptr(w.get_root(r_map)).cast::<MapObject>();
+        unsafe { *(*map).entries.as_ref().capacity() }
+    };
+    for i in 0..10_000 {
+        let map = w.get_root(r_map);
+        unsafe { map_set(&mut w, map, Value::int(i), Value::int(i)) };
+    }
+    assert_eq!(capacity(&w), 16_384);
+    for i in 10..10_000 {
+        let map = w.get_root(r_map);
+        unsafe { map_remove(&mut w, map, Value::int(i)) };
+    }
+    for i in 10_000..20_000 {
+        let map = w.get_root(r_map);
+        unsafe {
+            map_set(&mut w, map, Value::int(i), Value::int(i));
+            let map = w.get_root(r_map);
+            map_remove(&mut w, map, Value::int(i));
+        }
+    }
+    assert!(capacity(&w) <= 32, "{}", capacity(&w));
+    for i in 0..10 {
+        let map = w.get_root(r_map);
+        let found = unsafe { map_get_or_null(&mut w, map, Value::int(i)) };
+        assert_eq!(found.as_int(), Some(i));
+    }
+    assert_eq!(unsafe { map_len(w.get_root(r_map)) }, 10);
 }
