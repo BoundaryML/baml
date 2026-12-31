@@ -113,13 +113,11 @@ export const useRunTests = (maxBatchSize = 5) => {
         };
 
         const run = async () => {
-          // Create batches of tests to run
           const batches: { functionName: string; testName: string }[][] = [];
           for (let i = 0; i < tests.length; i += maxBatchSize) {
             batches.push(tests.slice(i, i + maxBatchSize));
           }
 
-          // Run each batch
           for (const batch of batches) {
             await Promise.allSettled(
               batch.map(async (test) => {

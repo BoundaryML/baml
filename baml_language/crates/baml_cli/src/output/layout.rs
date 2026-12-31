@@ -1,9 +1,3 @@
-//! The text layouts reports share: tables and labeled fields.
-//!
-//! A layout styles its own structure (headers and labels are dim); cells and
-//! values arrive already styled by the report, so widths are measured without
-//! escape codes. Under a heading, rows are indented by two spaces.
-
 use std::{
     borrow::Cow,
     io::{self, Write},
@@ -22,7 +16,6 @@ pub(crate) enum Align {
     Right,
 }
 
-/// A table column: its header and how its cells align.
 #[derive(Clone, Debug)]
 pub(crate) struct Column {
     header: Cow<'static, str>,
@@ -30,7 +23,6 @@ pub(crate) struct Column {
 }
 
 impl Column {
-    /// A left-aligned column.
     pub(crate) const fn text(header: &'static str) -> Self {
         Self {
             header: Cow::Borrowed(header),
@@ -38,7 +30,6 @@ impl Column {
         }
     }
 
-    /// A right-aligned column, for numbers.
     pub(crate) const fn number(header: &'static str) -> Self {
         Self {
             header: Cow::Borrowed(header),
@@ -54,8 +45,6 @@ impl Column {
     }
 }
 
-/// Rows under a dim header row, every column as wide as its widest cell.
-/// The header row is left out when every header is empty.
 pub(crate) struct Table<'a> {
     heading: Option<String>,
     columns: Cow<'a, [Column]>,
@@ -71,7 +60,6 @@ impl<'a> Table<'a> {
         }
     }
 
-    /// A heading line, as the report styled it, with the rows indented under it.
     pub(crate) fn heading(mut self, heading: impl Into<String>) -> Self {
         self.heading = Some(heading.into());
         self
@@ -111,7 +99,6 @@ impl<'a> Table<'a> {
     }
 }
 
-/// One thing's values: a dim label column, then each value.
 pub(crate) struct Fields {
     heading: Option<String>,
     fields: Vec<(Cow<'static, str>, String)>,
@@ -125,7 +112,6 @@ impl Fields {
         }
     }
 
-    /// A heading line, as the report styled it, with the fields indented under it.
     pub(crate) fn heading(mut self, heading: impl Into<String>) -> Self {
         self.heading = Some(heading.into());
         self
@@ -147,7 +133,6 @@ impl Fields {
     }
 }
 
-/// A dim line of secondary text.
 pub(crate) fn hint(out: &mut dyn Write, style: &Style, text: &str) -> io::Result<()> {
     writeln!(out, "{}", style.dim(text))
 }

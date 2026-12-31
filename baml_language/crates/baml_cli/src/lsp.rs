@@ -28,7 +28,6 @@ pub struct LanguageServerArgs {
     pub workspace: Vec<PathBuf>,
 }
 
-/// The language server speaks its protocol on stdin and stdout.
 impl RawCommand for LanguageServerArgs {
     fn run(&self, _cx: &CommandContext) -> Result<ExitCode> {
         run_server(

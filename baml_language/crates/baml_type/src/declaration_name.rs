@@ -21,16 +21,11 @@ use borsh::{BorshDeserialize, BorshSerialize};
 /// [`Self::Declared`] and compares the `TypeName`s it gets — visibly scoped to compiled declarations.
 #[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
 pub enum DeclarationName {
-    /// Declared in source: its path, spelled under its package's display
-    /// label. The label is not an identity, so neither is this name.
     Declared(crate::TypeName),
-    /// Created at runtime: an item name with no package or namespace path.
     Anonymous(crate::Name),
 }
 
 impl DeclarationName {
-    /// The user-facing display string (`ai.PromptMessage`, `Person`). An
-    /// anonymous declaration displays as its bare item name.
     #[must_use]
     pub fn display_name(&self) -> crate::Name {
         match self {
@@ -40,8 +35,6 @@ impl DeclarationName {
     }
 }
 
-/// The canonical rendering: a declared name renders fully qualified, an
-/// anonymous one as its bare item name (there is no qualification to render).
 impl std::fmt::Display for DeclarationName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

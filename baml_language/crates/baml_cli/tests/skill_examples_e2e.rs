@@ -1,15 +1,3 @@
-//! The bundled agent skills (`skills/*/SKILL.md`) teach by example, so every
-//! example must hold on this toolchain:
-//!
-//! every ```` ```baml ```` block compiles with no errors or warnings, is
-//! formatted, and its `test` blocks pass.
-//!
-//! Each block is a standalone program, like a rustdoc doctest: it is placed
-//! in a namespace of its own (`line_<n>/`), so blocks never see each
-//! other's declarations. The file is padded so that its line numbers are the
-//! block's line numbers in `SKILL.md`, which makes every diagnostic and test
-//! failure point straight at the skill.
-
 mod common;
 
 use std::{
@@ -25,27 +13,21 @@ use baml_db::{
 };
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
-/// One `skills/<name>/SKILL.md`.
 struct Skill {
-    /// Repo-relative path, as diagnostics display it.
     path: PathBuf,
     examples: Vec<Example>,
 }
 
-/// A ```` ```baml ```` block.
 struct Example {
-    /// 1-based `SKILL.md` line of the block's first code line.
     line: usize,
     code: String,
 }
 
 impl Example {
-    /// Workspace-relative path; the directory gives the block its namespace.
     fn rel_path(&self) -> PathBuf {
         PathBuf::from(format!("line_{}/example.baml", self.line))
     }
 
-    /// The code, preceded by blank lines so its line numbers match `SKILL.md`.
     fn padded(&self) -> String {
         "\n".repeat(self.line - 1) + &self.code
     }
@@ -84,7 +66,6 @@ fn line_of(source: &str, offset: usize) -> usize {
 
 fn parse_skill(path: PathBuf, source: &str) -> Skill {
     let mut examples = Vec::new();
-    // The open ```baml block: its first line and code, once its text arrives.
     let mut open: Option<Option<Example>> = None;
     for (event, range) in Parser::new(source).into_offset_iter() {
         match event {
@@ -119,7 +100,6 @@ fn parse_skill(path: PathBuf, source: &str) -> Skill {
     Skill { path, examples }
 }
 
-/// Writes `skill`'s examples as a BAML project.
 fn materialize(skill: &Skill) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(

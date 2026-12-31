@@ -70,8 +70,6 @@ pub(crate) fn collect_candidate(
                 .primary_span()
                 .and_then(|span| index_by_id.get(&span.file_id).copied())
                 .unwrap_or(checked);
-            // Re-attributed diagnostics can be produced by more than one
-            // file's check; the same one is published once.
             if target != checked && buckets[target].contains(&diagnostic) {
                 continue;
             }
@@ -90,7 +88,6 @@ pub(crate) fn collect_candidate(
         }
     }
 
-    // Texts of files outside the root that any span points into.
     let mut referenced: HashMap<FileId, ReferencedFile> = HashMap::new();
     for diagnostic in buckets.iter().flatten() {
         let spans = diagnostic
@@ -137,7 +134,6 @@ pub(crate) fn collect_candidate(
     }
 }
 
-/// One publish-ready document in one encoding.
 #[derive(Debug, Clone)]
 pub struct PublishableDocument {
     pub path: PathBuf,
@@ -284,7 +280,6 @@ pub fn publish_candidate(state: &mut GlobalState, candidate: &DiagnosticCandidat
         Some(root_state) => root_state
             .fence
             .admit(candidate.revision, root_state.last_mutated),
-        // The root was removed while the candidate computed.
         None => false,
     };
     if !admitted {
@@ -363,8 +358,6 @@ pub fn publish_candidate(state: &mut GlobalState, candidate: &DiagnosticCandidat
     publish_cleared(state, &vanished);
 }
 
-/// One empty publication per path to every initialized session, so markers
-/// for files that left the database (removed root, deleted file) clear.
 pub fn publish_cleared(state: &GlobalState, paths: &[PathBuf]) {
     for path in paths {
         let Some(uri) = publication_uri(state, path) else {
@@ -376,8 +369,6 @@ pub fn publish_cleared(state: &GlobalState, paths: &[PathBuf]) {
     }
 }
 
-/// Show what is wrong with the layout on the manifests concerned, in every
-/// initialized session, and clear the manifests that are fine now.
 pub fn publish_problems(state: &mut GlobalState) {
     state.drop_dead_folders();
     let mut messages: BTreeMap<PathBuf, BTreeSet<(bool, String)>> = BTreeMap::new();
@@ -408,7 +399,6 @@ pub fn publish_problems(state: &mut GlobalState) {
         let diagnostics: Vec<lsp_types::Diagnostic> = messages
             .into_iter()
             .map(|(is_warning, message)| lsp_types::Diagnostic {
-                // The whole first line.
                 range: lsp_types::Range::new(
                     lsp_types::Position::new(0, 0),
                     lsp_types::Position::new(1, 0),

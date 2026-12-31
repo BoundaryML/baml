@@ -33,7 +33,6 @@ jobs:
   notify-slack:
     name: Notify Slack on failure
     needs: [test]
-    # Only main may use the release environment's Slack token.
     if: >-
       ${{
         always() &&

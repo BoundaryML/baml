@@ -1,5 +1,3 @@
-// Input types for version analysis
-
 class VersionContent {
     version: int,
     title: string,
@@ -24,8 +22,6 @@ class VersionAnalysisInput {
     newVersion: VersionContent,
     feedbackItems: FeedbackItem[],
 }
-
-// Output types for analysis result
 
 enum FeedbackStatus {
     Addressed @description("The feedback was clearly addressed in the new version"),

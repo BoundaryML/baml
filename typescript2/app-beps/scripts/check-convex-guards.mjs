@@ -64,7 +64,6 @@ const directory = process.argv[2] ?? fileURLToPath(new URL("../convex", import.m
 const problems = [];
 let checked = 0;
 
-/** Whether `statement` is `requireServerSecret(...)`, with an argument `accepts` allows. */
 function isGuard(statement, accepts) {
   if (!statement || !ts.isExpressionStatement(statement)) return false;
   const call = statement.expression;
@@ -78,7 +77,6 @@ function isGuard(statement, accepts) {
   );
 }
 
-/** The names of a function's two parameters, or null when they are written any other way. */
 function parameters(node) {
   if (!node || !(ts.isArrowFunction(node) || ts.isFunctionExpression(node))) return null;
   if (node.asteriskToken || !ts.isBlock(node.body) || node.parameters.length !== 2) return null;
@@ -88,7 +86,6 @@ function parameters(node) {
   return plain ? node.parameters.map((each) => each.name.text) : null;
 }
 
-/** `mutation({ ..., handler: async (ctx, args) => { requireServerSecret(args.secret); ... } })` */
 function functionIsGuarded(call) {
   const [config] = call.arguments;
   if (call.arguments.length !== 1 || !ts.isObjectLiteralExpression(config)) return false;
@@ -111,7 +108,6 @@ function functionIsGuarded(call) {
   );
 }
 
-/** An HTTP action that starts by checking the secret in a `try` whose `catch` answers and stops. */
 function httpActionIsGuarded(call) {
   const [handler] = call.arguments;
   const names = parameters(handler);
@@ -136,7 +132,6 @@ function mentions(node, name) {
   return ts.forEachChild(node, (child) => mentions(child, name)) ?? false;
 }
 
-/** Whether an identifier only names a property (`ctx.db.query`, `{ query: 1 }`), not a value. */
 function isPropertyName(node) {
   const { parent } = node;
   return (
@@ -157,14 +152,12 @@ function checkFile(file) {
     problems.push(`${file}:${line + 1} ${message}`);
   };
 
-  // The build refuses these files too, but what they contain cannot be judged here.
   for (const each of source.parseDiagnostics) {
     const { line } = source.getLineAndCharacterOfPosition(each.start);
     const message = ts.flattenDiagnosticMessageText(each.messageText, " ");
     problems.push(`${file}:${line + 1} does not parse: ${message}`);
   }
 
-  /** The module that `from` names, such as "lib/prompts", or null when this scan does not read it. */
   function localModule(from) {
     // An extension could pick a different file of the same name.
     if (!from.startsWith(".") || EXTENSION.test(from)) return null;

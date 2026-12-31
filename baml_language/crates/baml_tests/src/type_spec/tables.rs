@@ -1,9 +1,3 @@
-//! Recorded-table assertions (S16): the fattened `InferenceResult`
-//! carries MIR's inputs alongside the types; these tests pin each
-//! table's entries on small bodies, keyed by source snippet. The
-//! corpus-scale check is the differential MIR gate; these pin the
-//! per-road recording semantics the gate builds on.
-
 use baml_compiler2_hir_ty::{
     infer::{CallTypeArgPlan, MemberResolution, MethodCallee, Receiver, infer_body},
     render::Viewpoint,
@@ -11,9 +5,6 @@ use baml_compiler2_hir_ty::{
 
 use crate::engine::TestDbExt;
 
-/// Every recorded member resolution in `source`, as sorted
-/// `(snippet, kind)` pairs - the snippet is the recorded expression's
-/// exact text, so assertions read as the language they pin.
 fn member_resolutions(source: &str) -> Vec<(String, String)> {
     let mut db = crate::compiler2_tir::support::make_db();
     let file = db.file("test.baml", source);
@@ -33,9 +24,6 @@ fn member_resolutions(source: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The dispatch MODE of a resolution. A class-inherent method spells its
-/// binding too, as the historical names did; an interface method's binding
-/// is the separate axis [`receiver`] reads.
 fn kind(resolution: &MemberResolution<'_>) -> &'static str {
     match resolution {
         MemberResolution::Field { .. } => "Field",
@@ -61,8 +49,6 @@ fn kind(resolution: &MemberResolution<'_>) -> &'static str {
     }
 }
 
-/// Every recorded METHOD resolution in `source` with whether the access
-/// binds its receiver, as sorted `(snippet, "Bound" | "Unbound")` pairs.
 fn method_receivers(source: &str) -> Vec<(String, &'static str)> {
     let mut db = crate::compiler2_tir::support::make_db();
     let file = db.file("test.baml", source);
@@ -152,8 +138,6 @@ function mr_calls() -> int throws never {
         resolutions.contains(&("mr_free".into(), "Free".into())),
         "direct call records Free at the callee: {resolutions:?}"
     );
-    // The call spelling and the value spelling both record the static
-    // as UnboundMethod (no receiver; `self` stays a parameter).
     assert_eq!(
         resolutions
             .iter()

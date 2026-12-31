@@ -1,6 +1,3 @@
-//! Native BEP-092 implementation for core BAML types (`String`, `Float`, `Int`,
-//! `Bigint`, `Uint8Array`, `baml.hash.DefaultHasher`, and `baml.path`).
-
 #![allow(
     non_snake_case,
     non_camel_case_types,
@@ -102,10 +99,6 @@ fn hex_nibble(b: u8) -> Option<u8> {
         _ => None,
     }
 }
-
-// ============================================================================
-// `baml.path`
-// ============================================================================
 
 trait PathPlatform {
     fn is_absolute(path: &str) -> bool;
@@ -287,10 +280,6 @@ mod web_path {
         out
     }
 }
-
-// ============================================================================
-// `baml.Bigint`
-// ============================================================================
 
 impl crate::bindings::Bigint::Rust for Natives {
     fn isqrt(
@@ -531,10 +520,6 @@ impl crate::bindings::Bigint::Rust for Natives {
     }
 }
 
-// ============================================================================
-// `baml.Float`
-// ============================================================================
-
 impl crate::bindings::Float::Rust for Natives {
     fn signum(this: f64) -> f64 {
         if this.is_nan() { 1.0 } else { this.signum() }
@@ -628,10 +613,6 @@ impl crate::bindings::Float::Rust for Natives {
     }
 }
 
-// ============================================================================
-// `baml.Int`
-// ============================================================================
-
 impl crate::bindings::Int::Rust for Natives {
     fn parse(
         text: &str,
@@ -644,10 +625,6 @@ impl crate::bindings::Int::Rust for Natives {
         })
     }
 }
-
-// ============================================================================
-// `baml.String`
-// ============================================================================
 
 impl crate::bindings::String::Rust for Natives {
     fn to_lower_case(this: &str) -> String {
@@ -823,10 +800,6 @@ impl crate::bindings::String::Rust for Natives {
     }
 }
 
-// ============================================================================
-// `baml.Uint8Array`
-// ============================================================================
-
 impl crate::bindings::Uint8Array::Rust for Natives {
     fn from_hex(
         hex: &str,
@@ -953,10 +926,6 @@ impl crate::bindings::Uint8Array::Rust for Natives {
         s
     }
 }
-
-// ============================================================================
-// `baml.hash.DefaultHasher`
-// ============================================================================
 
 impl crate::bindings::hash::DefaultHasher::Rust for crate::hash::DefaultHasher {
     fn new<'s>(

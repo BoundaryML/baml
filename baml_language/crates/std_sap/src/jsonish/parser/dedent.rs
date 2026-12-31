@@ -8,7 +8,6 @@ pub(super) fn dedent(s: &str) -> DedentedString {
     let mut prefix = "";
     let mut lines = s.lines();
 
-    // We first search for a non-empty line to find a prefix.
     for line in &mut lines {
         let mut whitespace_idx = line.len();
         for (idx, ch) in line.char_indices() {
@@ -18,15 +17,12 @@ pub(super) fn dedent(s: &str) -> DedentedString {
             }
         }
 
-        // Check if the line had anything but whitespace
         if whitespace_idx < line.len() {
             prefix = &line[..whitespace_idx];
             break;
         }
     }
 
-    // We then continue looking through the remaining lines to
-    // possibly shorten the prefix.
     for line in &mut lines {
         let mut whitespace_idx = line.len();
         for ((idx, a), b) in line.char_indices().zip(prefix.chars()) {
@@ -36,8 +32,6 @@ pub(super) fn dedent(s: &str) -> DedentedString {
             }
         }
 
-        // Check if the line had anything but whitespace and if we
-        // have found a shorter prefix
         if whitespace_idx < line.len() && whitespace_idx < prefix.len() {
             prefix = &line[..whitespace_idx];
         }

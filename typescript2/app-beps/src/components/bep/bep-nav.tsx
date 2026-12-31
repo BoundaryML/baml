@@ -84,9 +84,6 @@ export function BepNav({
   pageStatuses = {},
   onAddPage,
 }: BepNavProps) {
-  // Arrange sections as a tree: children (parentSlug) render under their
-  // parent, indented one step per ancestor. Children whose parent isn't
-  // visible stay at top level.
   const visibleSections = sections.filter(
     (s) => s.hasContent || pageStatuses[s.id] === "new"
   );
@@ -94,7 +91,6 @@ export function BepNav({
   const childrenByParent = new Map<string, Section[]>();
   const rootSections: Section[] = [];
   for (const section of visibleSections) {
-    // Self-referential pages (parentSlug === own id) render at top level
     if (
       section.parentSlug &&
       section.parentSlug !== section.id &&
@@ -130,7 +126,6 @@ export function BepNav({
     if (!nav) return;
     const active = nav.querySelector<HTMLElement>('[aria-current="page"]');
     if (!active) return;
-    // The scrollable ancestor is the sticky wrapper around this nav
     const container = nav.parentElement;
     if (!container || container.scrollHeight <= container.clientHeight) return;
     const containerTop = container.getBoundingClientRect().top;

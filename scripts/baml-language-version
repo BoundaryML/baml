@@ -390,11 +390,6 @@ def release_tags() -> list[str]:
 
 
 def newest_nightly_stamp(base: Version, tags: list[str]) -> tuple[str, str] | None:
-    """The (night, letter) of the newest nightly already published for `base`.
-
-    Nightlies sort by night and then by letter, so this pair is exactly what a
-    newly planned cut has to beat.
-    """
     prefix = f"baml-language-{base}-nightly."
     stamps = []
     for tag in tags:
@@ -481,7 +476,6 @@ def registry_versions_for(canonical: str) -> dict[str, str]:
         "swiftpm": canonical,
         "go": f"v{canonical}",
     }
-    # Keep the map and the declared registry set in lockstep.
     assert set(translations) == set(PLAN_REGISTRIES)
     return translations
 

@@ -9,7 +9,6 @@ pub(crate) fn parse(text: &str) -> serde_json::Result<Vec<ModelUsage>> {
     serde_json::from_str(text)
 }
 
-/// The stored column value; `None` without usage.
 pub(crate) fn to_json(entries: &[ModelUsage]) -> Option<String> {
     (!entries.is_empty()).then(|| serde_json::to_string(entries).expect("usage serializes"))
 }

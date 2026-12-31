@@ -59,7 +59,6 @@ export const SyntaxTypingAnimation = ({
     };
   }, [code, duration, started]);
 
-  // Update highlighted code when displayed text changes
   useEffect(() => {
     if (displayedText) {
       const highlightPartialCode = async () => {
@@ -70,7 +69,6 @@ export const SyntaxTypingAnimation = ({
           });
           setHighlightedCode(highlighted);
         } catch (error) {
-          // Fallback to plain text if highlighting fails
           setHighlightedCode(displayedText);
         }
       };

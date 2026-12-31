@@ -8,15 +8,10 @@
 ///
 /// Implement it in the class body; the class declares the five fields.
 interface Media requires reflect.AnyClass {
-    /// The URL the content lives at, if it has one.
     _url: string?,
-    /// The raw content, once known.
     _bytes: uint8array?,
-    /// The content as base64 text, once known.
     _base64: string?,
-    /// The MIME type, if known.
     _mime_type: string?,
-    /// The base name of the file the content was read from, if any.
     _name: string?,
 
     /// Returns the raw content: the held bytes, else the base64 text decoded,
@@ -49,7 +44,6 @@ interface Media requires reflect.AnyClass {
                 made
             },
         );
-        // The kept array stays the value's own.
         kept.slice(0, kept.length())
     }
 
@@ -117,8 +111,6 @@ interface Media requires reflect.AnyClass {
     }
 }
 
-/// The content at `url`. A `data:` URL is decoded in place; any other URL is
-/// fetched with a 30 second deadline.
 function _fetch(url: string?) -> uint8array
     throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
 {
@@ -208,7 +200,6 @@ function mime_for(source: string, fallback: string) -> string throws never {
     }
 }
 
-/// The last segment of `path`, or `null` when it has none.
 function _file_name(path: string) -> string? throws never {
     let trimmed = path;
     while (trimmed.length() > 1 && trimmed.ends_with("/")) {
@@ -225,9 +216,6 @@ function _file_name(path: string) -> string? throws never {
     base
 }
 
-/// The MIME types are equal, and either both have a URL and the URLs are
-/// equal, or neither has a URL and the content is equal. Nothing is fetched;
-/// the name is not compared.
 function _same(a: Media, b: Media) -> bool throws never {
     if (a._mime_type != b._mime_type) {
         return false;
@@ -243,13 +231,11 @@ function _same(a: Media, b: Media) -> bool throws never {
     }
     let a_bytes = _held_bytes(a);
     if (a_bytes == null && _held_bytes(b) == null) {
-        // Neither decodes: base64 text that is not valid is compared as text.
         return a._base64 == b._base64;
     }
     a_bytes == _held_bytes(b)
 }
 
-/// Hashes what `_same` compares: the URL if there is one, else the content.
 function _hash(m: Media, state: root.hash.Hasher) -> void throws never {
     if let url: string = m._url {
         state.write(url.to_utf8());
@@ -262,8 +248,6 @@ function _hash(m: Media, state: root.hash.Hasher) -> void throws never {
     }
 }
 
-/// The content without fetching: the held bytes, else the base64 text decoded.
-/// `null` when neither is held or the text is not valid base64.
 function _held_bytes(m: Media) -> uint8array? throws never {
     if let held: uint8array = m._bytes {
         return held;
@@ -276,10 +260,6 @@ function _held_bytes(m: Media) -> uint8array? throws never {
     null
 }
 
-/// The JSON form of `m`, a media value of `kind` (`image`, `audio`, `video` or
-/// `pdf`): `{"kind", "source", "value", "mime"}`, and `"name"` when it has one.
-/// `source` is `url` when it has a URL, whose text is `value`; else `base64`,
-/// with the content as base64 text (empty when it holds none).
 function _to_json(m: Media, kind: string) -> root.json.json throws never {
     let out: map<string, root.json.json> = map {};
     out["kind"] = kind;
@@ -303,8 +283,6 @@ function _to_json(m: Media, kind: string) -> root.json.json throws never {
     out
 }
 
-/// What a JSON media object of `kind` holds. `name` is kept only for base64
-/// content: a URL is not a file.
 class _Envelope {
     url: string?,
     base64: string?,

@@ -53,12 +53,9 @@ use crate::reach::{
     template_to_type_key,
 };
 
-/// Foreign-dependency resolution context for one dynamically compiled package.
 pub struct DynamicPackagePlan<'a> {
     pub program: &'a LinkedMirProgram,
-    /// Ordered [`ImageDependency`] table to store on [`bex2_abi::ArenaImage::dependencies`].
     pub dependencies: Vec<ImageDependency>,
-    /// Maps every non-root `PackageIdx` to its [`ImageDependencyId`] in `dependencies`.
     pub pkg_to_dep: FxHashMap<PackageIdx, ImageDependencyId>,
 }
 
@@ -152,8 +149,6 @@ impl<'a> DynamicPackagePlan<'a> {
             .unwrap_or_else(|| panic!("no ImageDependencyId for mounted package {pkg:?}"))
     }
 
-    /// Resolves a foreign nominal type (`Class`, `Enum`, `Interface`, or
-    /// `RecursiveTypeAlias`) to its [`HostSymbol::DependencyItem`].
     pub fn foreign_type_symbol<C>(
         &self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -179,8 +174,6 @@ impl<'a> DynamicPackagePlan<'a> {
         }
     }
 
-    /// Resolves a foreign nominal type's runtime `TypeTag` to a
-    /// [`HostSymbol::DependencyItem`].
     pub fn foreign_type_tag_symbol<C>(
         &self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -209,8 +202,6 @@ impl<'a> DynamicPackagePlan<'a> {
         }
     }
 
-    /// Resolves a foreign enum variant `(tid, variant_idx)` to a
-    /// [`HostSymbol::DependencyItem`].
     pub fn foreign_enum_variant_symbol<C>(
         &self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -386,7 +377,6 @@ impl<'a> DynamicPackagePlan<'a> {
         }
     }
 
-    /// Resolves a foreign global variable slot to a [`HostSymbol::DependencyItem`].
     pub fn foreign_global_symbol<C>(
         &self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -407,8 +397,6 @@ impl<'a> DynamicPackagePlan<'a> {
     }
 }
 
-/// All declarations and patch slots baked into an [`ArenaDefinition`] for one
-/// dynamically compiled scion package.
 pub struct BakedScionArena {
     pub root_package: Pointer<PackageObject>,
     pub own_globals: u32,
@@ -426,29 +414,18 @@ pub struct BakedScionArena {
     /// Per local interface that declares associated types or `requires`
     /// super-interfaces: `(iface_ptr, assoc_names, requires_type_ids)`.
     pub interface_meta: Vec<(Pointer<InterfaceObject>, Vec<String>, Vec<ImageTypeId>)>,
-    /// 1-to-1 with `reach.static_types`.
     pub types: Vec<Pointer<TypeObject>>,
-    /// 1-to-1 with `reach.static_types`: `ImageTypeId` of each `TypeKey`.
     pub type_desc_ids: Vec<ImageTypeId>,
     /// 1-to-1 with `reach.strings` for strings longer than `SmallStringObject::MAX_LEN`
     /// (`None` for short strings baked as `SmallStringObject` in `small_strings`).
     pub strings: Vec<Option<Pointer<StringObject>>>,
-    /// Maps `reach.strings` index (for strings `<= SmallStringObject::MAX_LEN`) to
-    /// its `SmallStringObject` in `read_only`.
     pub small_strings: FxHashMap<usize, IdIn<section::ReadOnly>>,
-    /// 1-to-1 with `reach.raw_bytes`.
     pub raw_bytes: Vec<IdIn<section::ReadOnly>>,
-    /// Lazily interned 8-byte pointer slots in `data` patched with `FixupValue::Address`.
     foreign_ptr_slots: FxHashMap<HostSymbol, IdIn<section::Data>>,
-    /// Lazily interned 8-byte `TypeTag` slots in `data` patched with `FixupValue::ForeignTag`.
     foreign_tag_slots: FxHashMap<HostSymbol, IdIn<section::Data>>,
-    /// Lazily interned 4-byte `u32` slots in `data` patched with `FixupValue::ForeignGlobal`.
     foreign_global_slots: FxHashMap<HostSymbol, IdIn<section::Data>>,
-    /// Lazily interned 8-byte `TypeTag` slots in `data` patched with `FixupValue::OwnTag`.
     own_tag_slots: FxHashMap<u32, IdIn<section::Data>>,
-    /// Lazily interned 4-byte `u32` slots in `data` patched with `FixupValue::OwnGlobal`.
     own_global_slots_data: FxHashMap<u32, IdIn<section::Data>>,
-    /// Lazily interned 4-byte `u32` slots in `data` patched with `FixupValue::OwnTypeIndex`.
     own_type_index_slots: FxHashMap<ImageTypeId, IdIn<section::Data>>,
 }
 
@@ -475,7 +452,6 @@ impl BakedScionArena {
         })
     }
 
-    /// Interns an 8-byte `data` slot patched at graft time with a foreign `TypeTag`.
     pub fn intern_foreign_tag<C>(
         &mut self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -490,7 +466,6 @@ impl BakedScionArena {
         })
     }
 
-    /// Interns a 4-byte `data` slot patched at graft time with a foreign `u32` global slot.
     pub fn intern_foreign_global<C>(
         &mut self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -520,7 +495,6 @@ impl BakedScionArena {
         })
     }
 
-    /// Interns a 4-byte `data` slot patched at graft time with an own `u32` global slot.
     pub fn intern_own_global<C>(
         &mut self,
         arena: &mut ArenaDefinition<C, HostSymbol>,
@@ -575,7 +549,6 @@ pub fn bake_dynamic_package_arena<C>(
     let root_pkg_idx = plan.root_package();
     let root_pkg = program.package(root_pkg_idx);
 
-    // 1. Reserve `Place`s for the root `PackageObject` and every local declaration.
     let root_pkg_place: Place<PackageObject> = Place::new(arena);
     let root_pkg_ptr = root_pkg_place.pointer();
     arena.packages.push(root_pkg_ptr.allocation());
@@ -656,7 +629,6 @@ pub fn bake_dynamic_package_arena<C>(
         }
     }
 
-    // Reserve local `RawFunctionObject`s for every local compiled function with a trampoline.
     let mut func_places: Vec<(
         FuncId,
         CompiledFuncId,
@@ -677,7 +649,6 @@ pub fn bake_dynamic_package_arena<C>(
         func_places.push((fid, cfid, sym, place));
     }
 
-    // Reserve local `RawFunctionObject`s for every local closure lambda with a trampoline.
     let mut lambda_places: Vec<(CompiledFuncId, Symbol<HostSymbol>, Place<RawFunctionObject>)> =
         Vec::new();
     let mut local_lambdas: FxHashMap<CompiledFuncId, Pointer<RawFunctionObject>> =
@@ -697,7 +668,6 @@ pub fn bake_dynamic_package_arena<C>(
         lambda_places.push((spec.id, sym, place));
     }
 
-    // Local global slot offsets (`0..own_globals`).
     let mut local_global_slots: FxHashMap<GlobalId, u32> = FxHashMap::default();
     let mut own_globals = 0u32;
     for raw_gid in root_pkg.global_range.clone() {
@@ -708,8 +678,6 @@ pub fn bake_dynamic_package_arena<C>(
             .expect("own global count fits u32");
     }
 
-    // Helper closures for `TypeDesc` construction using our reserved `Pointer`s
-    // and `plan.foreign_type_symbol`.
     let resolve_decl_head = |arena: &mut ArenaDefinition<C, HostSymbol>,
                              tid: TypeDefId|
      -> DeclarationSymbol<HostSymbol> {
@@ -764,7 +732,6 @@ pub fn bake_dynamic_package_arena<C>(
             intern_type_key(arena, &template_to_type_key(tmpl), &resolve_decl_head)
         };
 
-    // 2. Bake `TypeObject`s (1-to-1 with `reach.static_types`), `StringObject`s, and `raw_bytes`.
     let mut type_desc_ids = Vec::with_capacity(reach.static_types.len());
     let mut types = Vec::with_capacity(reach.static_types.len());
     for key in &*reach.static_types {
@@ -827,7 +794,6 @@ pub fn bake_dynamic_package_arena<C>(
         raw_bytes.push(id);
     }
 
-    // 3. Bake local `EnumVariantObject`s and `EnumObject`s.
     for (tid, v_idx, place) in variant_places {
         let (_, td) = program.type_def(tid);
         let LocalTypeDecl::Enum(en) = &td.decl else {
@@ -900,7 +866,6 @@ pub fn bake_dynamic_package_arena<C>(
         );
     }
 
-    // 4. Bake local `TypeAliasObject`s.
     for (tid, place) in alias_places {
         let (_, td) = program.type_def(tid);
         let LocalTypeDecl::RecursiveTypeAlias { definition } = &td.decl else {
@@ -921,7 +886,6 @@ pub fn bake_dynamic_package_arena<C>(
         );
     }
 
-    // 5. Bake local `RawFunctionObject`s.
     for (fid, cfid, sym, place) in func_places {
         let (_, lf) = program.func(fid);
         let spec = &reach.funcs[cfid.as_usize()];
@@ -1076,7 +1040,6 @@ pub fn bake_dynamic_package_arena<C>(
         );
     }
 
-    // 5b. Bake local closure lambda `RawFunctionObject`s.
     for (cfid, sym, place) in lambda_places {
         let spec = &reach.funcs[cfid.as_usize()];
         let mir_fn = spec.key.resolve(program);
@@ -1135,7 +1098,6 @@ pub fn bake_dynamic_package_arena<C>(
         );
     }
 
-    // 6. Bake local `ClassObject`s (including inherent methods + any hook adapters).
     for (tid, place) in class_places {
         let (_, td) = program.type_def(tid);
         let LocalTypeDecl::Class(cls) = &td.decl else {
@@ -1310,7 +1272,6 @@ pub fn bake_dynamic_package_arena<C>(
         }
     }
 
-    // 8. Bake local `InterfaceObject`s.
     let mut interface_meta: Vec<(Pointer<InterfaceObject>, Vec<String>, Vec<ImageTypeId>)> =
         Vec::new();
     for (tid, place) in iface_places {
@@ -1413,7 +1374,6 @@ pub fn bake_dynamic_package_arena<C>(
         );
     }
 
-    // 9. Bake the root `PackageObject` (sorted declaration `ArenaMap`s + edges + surface).
     let dependencies: Vec<EdgeRecipe<HostSymbol>> = root_pkg
         .edges
         .iter()
@@ -1974,7 +1934,6 @@ mod tests {
 
     #[test]
     fn bake_dynamic_package_with_foreign_dependency_and_lay_out() {
-        // Mounted `dep` package interface with one class `dep.sub.Item` and one function `dep.sub.make`.
         let mut dep_meta = testing::meta("dep");
         dep_meta
             .rows
@@ -2098,7 +2057,6 @@ mod tests {
             &FxHashMap::default(),
         );
 
-        // Intern a foreign pointer slot for `dep.sub.Item` and `dep.sub.make`.
         let dep_item_tid = TypeDefId::new(0);
         let dep_make_fid = FuncId::new(0);
         assert_eq!(

@@ -1,5 +1,3 @@
-//! Items, declarations, parameters, generics and attributes.
-
 use super::{
     AnyExpr, AnyType, ArgList, Block, LetStmt, Name, PathSegment, StringLit, TypeBindingStmt,
 };
@@ -22,33 +20,18 @@ pub enum AnyItem {
     Interface(Id<InterfaceDef>),
     ImplementsFor(Id<ImplementsFor>),
     TypeAlias(Id<TypeAliasDef>),
-    /// A top-level `let`/`const` global, with its docs.
     Let(Id<LetItem>),
-    /// A top-level `let type` parses here and is rejected by lowering.
     TypeBinding(Id<TypeBindingStmt>),
     Test(Id<TestDef>),
     Bogus(Id<Bogus>),
 }
 
-/// A file-scope `let`/`const` binding: the statement, documented. (In a body
-/// the statement stands alone; a `///` line there is an error.)
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LetItem {
     pub docs: List<AnyDoc>,
     pub stmt: Id<LetStmt>,
 }
 
-// ---------------------------------------------------------------------------
-// Functions
-// ---------------------------------------------------------------------------
-
-/// `function name<G>(params) -> R throws E { body }`. Also a class method,
-/// an interface default method, and an implements-block method.
-///
-/// `rust function name(params) -> R throws E`,
-/// `rust "<crate>" function name(params) -> R throws E`, and
-/// `builtin function …` have no body (`body` is `None`). Every other function
-/// has one, so its `body` is `Some`, missing or not.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionDef {
     pub docs: List<AnyDoc>,
@@ -65,7 +48,6 @@ pub struct FunctionDef {
     pub body: Option<Result<AnyFunctionBody, Missing>>,
 }
 
-/// `-> T` (or `=> T`, accepted in its place).
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReturnType {
     pub arrow: Token![AnyArrow],
@@ -84,13 +66,6 @@ pub enum AnyFunctionBody {
     Bogus(Id<Bogus>),
 }
 
-// ---------------------------------------------------------------------------
-// Classes, enums, interfaces, implementations
-// ---------------------------------------------------------------------------
-
-/// `class Name<G> { members }`, `rust class Name<G> { members }`, or
-/// `rust "<crate>" class Name<G> { members }`: a rust class, whose state is a
-/// Rust value.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClassDef {
     pub docs: List<AnyDoc>,
@@ -112,7 +87,6 @@ pub enum AnyClassMember {
     Bogus(Id<Bogus>),
 }
 
-/// `name: T,` — the member owns its separator.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Field {
     pub docs: List<AnyDoc>,
@@ -172,7 +146,6 @@ pub enum AnyInterfaceMember {
     Bogus(Id<Bogus>),
 }
 
-/// A required method: a signature without a body.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MethodSig {
     pub docs: List<AnyDoc>,
@@ -186,8 +159,6 @@ pub struct MethodSig {
     pub semi: Option<Token![";"]>,
 }
 
-/// `type Item extends Bound = Default,` declared in an interface: bound and
-/// default both optional.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssocTypeDecl {
     pub docs: List<AnyDoc>,
@@ -210,7 +181,6 @@ pub struct AssocDefault {
     pub ty: Result<AnyType, Missing>,
 }
 
-/// `type Item = T,` defined in an implementation: the binding is required.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssocTypeDef {
     pub docs: List<AnyDoc>,
@@ -221,7 +191,6 @@ pub struct AssocTypeDef {
     pub sep: Option<Token![MemberSep]>,
 }
 
-/// `implements I { … }` inside a class.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImplementsBlock {
     pub docs: List<AnyDoc>,
@@ -232,7 +201,6 @@ pub struct ImplementsBlock {
     pub r: Result<Token!["}"], Missing>,
 }
 
-/// `[default] implements<G> I for T { … }` at the top level.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImplementsFor {
     pub docs: List<AnyDoc>,
@@ -256,7 +224,6 @@ pub enum AnyImplMember {
     Bogus(Id<Bogus>),
 }
 
-/// `interface_field as class_field,`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InterfaceFieldLink {
     pub docs: List<AnyDoc>,
@@ -277,8 +244,6 @@ pub struct TypeAliasDef {
     pub semi: Option<Token![";"]>,
 }
 
-/// `test "name" with … { … }` / `testset …` — also a statement inside a
-/// testset's block.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TestDef {
     pub docs: List<AnyDoc>,
@@ -288,18 +253,12 @@ pub struct TestDef {
     pub body: Result<Id<Block>, Missing>,
 }
 
-/// `with a, b` — on tests, testsets and `spawn`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WithClause {
     pub kw: Token!["with"],
     pub items: Sep<AnyExpr, punct::Comma>,
 }
 
-// ---------------------------------------------------------------------------
-// Generics, parameters
-// ---------------------------------------------------------------------------
-
-/// Declaration-site `<T, U extends I>`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GenericParamList {
     pub l: Token!["<"],
@@ -313,13 +272,10 @@ pub struct GenericParam {
     pub bounds: Option<Id<GenericParamBounds>>,
 }
 
-/// `extends A & B` — on a generic parameter or a `let type` binding.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GenericParamBounds {
     pub kw: Token!["extends"],
     pub first: Result<AnyType, Missing>,
-    /// `& T` any number of times; a trailing `&` is an arm whose type is
-    /// missing.
     pub rest: List<BoundArm>,
 }
 
@@ -329,7 +285,6 @@ pub struct BoundArm {
     pub ty: Result<AnyType, Missing>,
 }
 
-/// Expression-side `foo<T, U>`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GenericArgs {
     pub l: Token!["<"],
@@ -337,7 +292,6 @@ pub struct GenericArgs {
     pub r: Result<Token![">"], Missing>,
 }
 
-/// Type-side `Foo<T, Item = U>`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TypeArgs {
     pub l: Token!["<"],
@@ -352,7 +306,6 @@ pub enum AnyTypeArg {
     Bogus(Id<Bogus>),
 }
 
-/// `Item = int` inside type arguments.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssocTypeBinding {
     pub name: Id<Name>,
@@ -367,7 +320,6 @@ pub struct ParamList {
     pub r: Result<Token![")"], Missing>,
 }
 
-/// `name: T = default`. `self` has no type.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Param {
     pub name: Id<Name>,
@@ -375,7 +327,6 @@ pub struct Param {
     pub default: Option<Id<DefaultValue>>,
 }
 
-/// `: T`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TypeAscription {
     pub colon: Result<Token![":"], Missing>,
@@ -388,13 +339,6 @@ pub struct DefaultValue {
     pub value: Result<AnyExpr, Missing>,
 }
 
-// ---------------------------------------------------------------------------
-// Attributes
-// ---------------------------------------------------------------------------
-
-/// `@name(args)`, written before the declaration it annotates: a class, an
-/// enum, an interface, a field or a variant. It is one of the declaration's
-/// [`AnyDoc`]s.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Attribute {
     pub at: Token!["@"],
@@ -427,9 +371,6 @@ pub enum AnyDoc {
     Bogus(Id<Bogus>),
 }
 
-/// One `///` line of a declaration's documentation. Its text is the token's
-/// text after the `///`, with one optional leading space; the lines of a
-/// declaration join with `\n`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DocLine {
     pub token: Token![DocComment],
@@ -444,14 +385,10 @@ pub struct Directive {
     pub kind: DirectiveKind,
 }
 
-/// Which directive a [`Directive`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DirectiveKind {
-    /// `//baml:tagged_string`
     TaggedString,
-    /// `//baml:trace_passthrough`
     TracePassthrough,
-    /// `//baml:in_class_only`
     InClassOnly,
     /// `//baml:trust_me_bro`: inline MIR body function (non-suspending).
     TrustMeBro,
@@ -460,8 +397,6 @@ pub enum DirectiveKind {
     /// `//baml:internal`: language-internal stdlib helper (callable inside its own
     /// defining package, hidden from external callers and public docs).
     Internal,
-    /// `//rust:async`: the Rust method of a rust function is async and may
-    /// suspend the task.
     RustAsync,
     /// `//rust:allow_object_writes`: the Rust method of a rust function can
     /// create and change BAML objects.
@@ -473,8 +408,6 @@ pub enum DirectiveKind {
 }
 
 impl DirectiveKind {
-    /// The directive a `//baml:<name>` or `//rust:<name>` comment names, if
-    /// any.
     pub fn of_comment(comment: &str) -> Option<Self> {
         if let Some(name) = comment.strip_prefix("//rust:") {
             return Some(match name.trim_end() {
@@ -494,8 +427,6 @@ impl DirectiveKind {
         })
     }
 
-    /// Whether this is a `//rust:` directive, which applies only to a rust
-    /// function.
     pub const fn is_rust(self) -> bool {
         matches!(self, Self::RustAsync | Self::RustObjectWrites)
     }
@@ -510,7 +441,6 @@ impl DirectiveKind {
             .strip_prefix("baml:$trace")
     }
 
-    /// The hook a trace value names: `=a.b.c`, each segment an identifier.
     pub fn trace_hook_path(value: &str) -> Option<&str> {
         let path = value.trim_start().strip_prefix('=')?.trim();
         let is_identifier = |segment: &str| {
@@ -524,12 +454,10 @@ impl DirectiveKind {
     }
 }
 
-/// The kind is the parser's reading of the token, not a part of the tree.
 impl<A> crate::tree::Walk<A> for DirectiveKind {
     fn walk(&self, _arena: &A, _field: &'static str, _visitor: &mut dyn crate::tree::Visitor) {}
 }
 
-/// `a.b.c` where only names are allowed (attribute paths, object keys).
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DottedName {
     pub head: Id<Name>,

@@ -10,7 +10,6 @@ use crate::{
 #[repr(C, align(16))]
 pub struct ArrayObject {
     pub(crate) header: ObjectHeader,
-    /// The element type.
     pub ty: ThinPtr<TypeObject>,
     pub len: u64,
     /// The storage object, not its first element.
@@ -42,7 +41,6 @@ unsafe impl WritableLayout for ArrayObject {}
 pub struct ArrayStorageObject {
     pub(crate) header: ObjectHeader,
     pub capacity: u64,
-    /// Length is `capacity`.
     pub data: [SharedValue],
 }
 const _: () = assert!(::core::mem::offset_of!(ArrayStorageObject, capacity) == 8);

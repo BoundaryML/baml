@@ -20,7 +20,6 @@ use std::{
 
 use crate::engine::{CAUSE_TIMED_OUT, CallCtl, Engine};
 
-/// An armed deadline: when it is due, and a sequence number that makes it unique.
 pub type DeadlineKey = (Instant, u64);
 
 #[derive(Default)]
@@ -30,7 +29,6 @@ struct State {
     thread: Option<JoinHandle<()>>,
 }
 
-/// The deadline timer of one library.
 pub struct DeadlineTimer {
     state: Mutex<State>,
     cv: Condvar,
@@ -83,7 +81,6 @@ impl DeadlineTimer {
         Ok(())
     }
 
-    /// Removes `ctl`'s entry (its call finished).
     pub fn disarm(&self, ctl: &CallCtl) {
         let key = lock(&ctl.armed).take();
         if let Some(key) = key {
@@ -91,7 +88,6 @@ impl DeadlineTimer {
         }
     }
 
-    /// Calls whose deadline is armed and not yet due (`baml_lib_stats` "deadlines").
     pub fn armed(&self) -> usize {
         lock(&self.state).entries.len()
     }
@@ -110,7 +106,6 @@ impl DeadlineTimer {
                     };
                     drop(st);
                     if let (Some(ctl), Some(engine)) = (w.upgrade(), self.engine.upgrade()) {
-                        // The entry is gone: the call's own disarm finds nothing.
                         let mut armed = lock(&ctl.armed);
                         if *armed == Some(key) {
                             *armed = None;
@@ -138,7 +133,6 @@ impl DeadlineTimer {
         }
     }
 
-    /// Stops and joins the timer thread. Deadlines still armed never fire.
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Release);
         let handle = {

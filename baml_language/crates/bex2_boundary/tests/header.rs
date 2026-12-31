@@ -15,7 +15,6 @@ use bex2_boundary::{format, hostfn, library, sysops};
 const HEADER: &str = include_str!("../baml_lib.h");
 const ABI: &str = include_str!("../src/abi.rs");
 
-/// Drops `/* ... */` and `// ...` comments.
 fn strip_c_comments(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut rest = src;
@@ -32,7 +31,6 @@ fn strip_c_comments(src: &str) -> String {
         .join("\n")
 }
 
-/// Drops `//` comments and `#[...]` attributes from Rust source.
 fn strip_rust(src: &str) -> String {
     src.lines()
         .map(|l| l.split_once("//").map_or(l, |(code, _)| code))
@@ -41,13 +39,11 @@ fn strip_rust(src: &str) -> String {
         .join("\n")
 }
 
-/// `const uint8_t *` and `const uint8_t*` are the same type.
 fn norm_c(ty: &str) -> String {
     let ty = ty.split_whitespace().collect::<Vec<_>>().join(" ");
     ty.replace(" *", "*").replace("* ", "*")
 }
 
-/// The C spelling of a Rust FFI type, as the header writes it.
 fn rust_to_c(ty: &str) -> String {
     let ty = ty.split_whitespace().collect::<Vec<_>>().join(" ");
     let (prefix, base) = if let Some(b) = ty.strip_prefix("*const ") {
@@ -76,13 +72,11 @@ fn rust_to_c(ty: &str) -> String {
     format!("{prefix}{base}*")
 }
 
-/// A function's return type and its parameters as `(name, type)`.
 type Sig = (String, Vec<(String, String)>);
 
 fn header_functions() -> BTreeMap<String, Sig> {
     let src = strip_c_comments(HEADER);
     let mut out = BTreeMap::new();
-    // A declaration ends at `;`; the ones we want contain `baml_lib_<name>(`.
     for decl in src.split(';') {
         let decl = decl.split_whitespace().collect::<Vec<_>>().join(" ");
         let Some(open) = decl.find("baml_lib_") else {
@@ -95,7 +89,6 @@ fn header_functions() -> BTreeMap<String, Sig> {
         if name.contains(' ') || decl.contains("typedef") || decl.contains("#define") {
             continue;
         }
-        // The return type is what precedes the name on its line.
         let before = decl[..open].rsplit(['}', '\n']).next().unwrap_or("");
         let ret = before
             .split_whitespace()
@@ -129,7 +122,6 @@ fn abi_functions() -> BTreeMap<String, Sig> {
         let rest = &src[i + "extern \"C\" fn ".len()..];
         let paren = rest.find('(').unwrap();
         let name = &rest[..paren];
-        // The parameter list ends at the parenthesis that closes it.
         let mut depth = 0;
         let mut close = 0;
         for (j, ch) in rest[paren..].char_indices() {
@@ -163,7 +155,6 @@ fn abi_functions() -> BTreeMap<String, Sig> {
     out
 }
 
-/// `typedef struct { fields } name;` as `name -> [(field, type)]`.
 fn header_records() -> BTreeMap<String, Vec<(String, String)>> {
     let src = strip_c_comments(HEADER);
     let mut out = BTreeMap::new();
@@ -186,8 +177,6 @@ fn header_records() -> BTreeMap<String, Vec<(String, String)>> {
     out
 }
 
-/// `#[repr(C)] pub struct Name { pub field: type, ... }` from abi.rs, keyed
-/// by the C name.
 fn abi_records() -> BTreeMap<String, Vec<(String, String)>> {
     let src = strip_rust(ABI);
     let mut out = BTreeMap::new();
@@ -216,7 +205,6 @@ fn abi_records() -> BTreeMap<String, Vec<(String, String)>> {
     out
 }
 
-/// Size of a record of these C field types under the C layout rules.
 fn c_size(fields: &[(String, String)]) -> usize {
     let size_of = |ty: &str| -> usize {
         match ty {
@@ -247,7 +235,7 @@ fn header_defines() -> BTreeMap<String, i64> {
             continue;
         };
         if name == "H" {
-            continue; // the include guard
+            continue;
         }
         let value = value.trim_start_matches('(').trim_end_matches(')');
         let value = value
@@ -259,7 +247,6 @@ fn header_defines() -> BTreeMap<String, i64> {
     out
 }
 
-/// The `pub const BAML_LIB_*: i32 = v;` constants of abi.rs.
 fn abi_return_codes() -> BTreeMap<String, i64> {
     let src = strip_rust(ABI);
     let mut out = BTreeMap::new();
@@ -305,7 +292,6 @@ fn header_records_match_abi() {
     for (name, fields) in &abi {
         assert_eq!(&header[name], fields, "{name}: fields (header vs abi.rs)");
     }
-    // The sizes hosts rely on (the README states them).
     assert_eq!(c_size(&header["baml_lib_config"]), 40);
     assert_eq!(c_size(&header["baml_lib_result"]), 40);
     assert_eq!(c_size(&header["baml_lib_event"]), 40);
@@ -396,14 +382,11 @@ fn header_constants_match_code() {
             "{name} twice"
         );
     }
-    // Both directions: a constant only in the header, or only in the code,
-    // fails here.
     assert_eq!(header_defines(), code, "#define values (header vs code)");
 }
 
 #[test]
 fn parsers_see_what_they_should() {
-    // Guards against a parser that silently finds nothing.
     assert!(header_functions().contains_key("baml_lib_call_sync"));
     assert_eq!(
         header_functions()["baml_lib_shutdown"],

@@ -37,14 +37,12 @@ use baml_base::Literal;
 
 use crate::{ClassCrossing, Function, Name, Symbol, SymbolPool, Ty};
 
-/// The byte shape of a type, as the native library reads and writes it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NTy {
     Int,
     Float,
     Bool,
     String,
-    /// `uint8array`.
     Bytes,
     Bigint,
     /// A bigint literal (its decimal value; always one): the bytes of a
@@ -93,11 +91,9 @@ pub enum NTy {
     /// `baml.host.Value`: a value the host owns, as tag 17 and the host's
     /// `u64` token, in typed positions too ([`NativeCaps::host_values`]).
     HostValue,
-    /// Open type parameter name (for parametric generic classes/functions).
     TypeParam(String),
     /// `reflect.Type` value crossing by description (tag 18).
     TypeVal,
-    /// `Future<T>` handle (`throws` carries the failure type).
     Future(Box<NTy>, Box<NThrows>),
 }
 
@@ -105,7 +101,6 @@ pub enum NTy {
 /// parameter, function or future in it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NFn {
-    /// `(name the program gave it, if any, shape)`, in order.
     pub params: Vec<(Option<String>, NTy)>,
     /// Parallel to `params`: true when the corresponding parameter is optional (`?`).
     pub optional: Vec<bool>,
@@ -113,55 +108,27 @@ pub struct NFn {
     pub throws: NThrows,
 }
 
-/// What a function type says it throws.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NThrows {
-    /// No `throws` clause: any thrown value, read as `unknown`.
     Undeclared,
-    /// `throws never`: nothing may be thrown.
     Never,
-    /// A thrown value must be of this type (self-describing on the wire).
     Ty(NTy),
 }
 
-/// What a generator's native runtime implements beyond plain values. The
-/// plan decides from it what is available and, when not, why; a generator
-/// switches a capability on when its runtime handles it, which changes
-/// nothing for the other generators.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-// Independent switches, one per thing a runtime may implement.
 #[allow(clippy::struct_excessive_bools)]
 pub struct NativeCaps {
     /// `timeout_ms` goes to the library (`baml_lib_call`), not a host timer.
     pub deadlines: bool,
-    /// Methods of the project's classes (`Class.method`, `self` first).
     pub methods: bool,
-    /// Values that cross as handles: opaque class instances.
     pub handles: bool,
-    /// Function values the library returns (called with target kind 1),
-    /// and passed back where the same function type is declared.
     pub function_values: bool,
-    /// Host functions: a host callable passed for a function-typed
-    /// parameter.
     pub host_functions: bool,
-    /// Host values (`baml.host.Value`, tag 17) and host errors (a reply
-    /// the library turns into `baml.errors.HostCallable`); `HostCallable` is
-    /// then a class with fields (its `_handle` is a host value).
     pub host_values: bool,
-    /// The host sends unions whose members the library cannot tell apart
-    /// by shape alone (two lists, two maps, two tuples of one length). It
-    /// either names the member (tag 16, one index into the flat member list
-    /// of that site: member orders follow the source, so they differ by
-    /// site), or sends the self-describing form where its tag already says
-    /// what today's SDK of its language picks (Python: a list is a list, a
-    /// tuple a tuple); the library then picks by today's rule and refuses
-    /// what today refuses (`[]` under `int[] | string[]`). Without it such
-    /// a function is not available.
     pub union_member_index: bool,
 }
 
 impl NativeCaps {
-    /// Plain values only.
     pub const NONE: Self = Self {
         deadlines: false,
         methods: false,
@@ -171,7 +138,6 @@ impl NativeCaps {
         host_values: false,
         union_member_index: false,
     };
-    /// Everything the library has.
     pub const ALL: Self = Self {
         deadlines: true,
         methods: true,
@@ -183,18 +149,13 @@ impl NativeCaps {
     };
 }
 
-/// What a function is to the library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FnKind {
     Free,
-    /// A static method of this class.
     Static(Name),
-    /// An instance method of this class: its first parameter is `self`.
     Instance(Name),
 }
 
-/// A method of an interface implementation, as the plan files it: the
-/// library's export name and the plan's key.
 #[derive(Clone, Copy)]
 struct Export<'a> {
     describe: &'a str,
@@ -211,9 +172,6 @@ pub struct NUnion {
     /// on the member types. A value that fits several members is matched in
     /// `members`' order (the order written).
     pub numbers: Vec<u32>,
-    /// The union is `baml.json.json` (the library's flat form of it): a
-    /// host value written through it must be json (json kinds only, string
-    /// keys, no NaN or infinity), as today's back end checks.
     pub json: bool,
 }
 
@@ -233,7 +191,6 @@ impl NUnion {
     }
 }
 
-/// One class the generated code encodes or decodes.
 #[derive(Clone, Debug)]
 pub struct NClass {
     pub name: Name,
@@ -242,28 +199,19 @@ pub struct NClass {
     /// class once (its fields over its parameters) and sends an instance's
     /// fields with the arguments substituted.
     pub args: Vec<NTy>,
-    /// The generic class's parameter names, in order (empty when `args` is).
     pub params: Vec<String>,
-    /// `(BAML field name, shape)` in declaration order, arguments
-    /// substituted.
     pub fields: Vec<(String, NTy)>,
 }
 
-/// One enum the generated code encodes or decodes.
 #[derive(Clone, Debug)]
 pub struct NEnum {
     pub name: Name,
-    /// Variant names in declaration order.
     pub variants: Vec<String>,
 }
 
-/// A function the library can run.
 #[derive(Clone, Debug)]
 pub struct NFunction {
-    /// `(BAML parameter name, shape)`, in order.
     pub params: Vec<(String, NTy)>,
-    /// Per parameter: whether it has a default (an omitted argument is
-    /// then fine).
     pub defaults: Vec<bool>,
     pub ret: NTy,
     pub kind: FnKind,
@@ -275,23 +223,13 @@ pub struct NFunction {
     pub describe_name: String,
 }
 
-/// Everything the native back end needs, computed once from the pool.
 #[derive(Clone, Debug, Default)]
 pub struct NativePlan {
-    /// Every free function and method of the pool, by its FQN
-    /// (`Name::to_string()`, plus `.<method>` for methods): the shapes when
-    /// the library can run it, else the reason it cannot.
     pub functions: BTreeMap<String, Result<NFunction, String>>,
-    /// Classes reached from a supported function, in a fixed order.
     pub classes: Vec<NClass>,
     pub enums: Vec<NEnum>,
-    /// Unions a host value is written as (self-describing, so one encoder
-    /// per member list is enough).
     pub unions: Vec<NUnion>,
-    /// Opaque classes reached from a supported function (their values are
-    /// handles), in a fixed order.
     pub handles: Vec<Name>,
-    /// What the generator's runtime implements.
     pub caps: NativeCaps,
     /// Functions whose only obstacle is a type parameter (their own, or
     /// their class's for a method of a generic class), by FQN: the
@@ -308,16 +246,11 @@ pub fn describe_name(name: &Name) -> String {
     name.render_dotted(true)
 }
 
-/// Why another package's function has no typed codec (a runtime binds it
-/// from `describe` when the library exports it).
 const OTHER_PACKAGE: &str = "the native library exports the project's own functions only";
 
-/// Why a generic function cannot run yet.
 const GENERIC: &str = "the library leaves out functions that reach a type parameter or a generic class until it passes type arguments";
 
 impl NativePlan {
-    /// Builds the plan for every function of `pool`, for a runtime with
-    /// the capabilities `caps`.
     pub fn build(pool: &SymbolPool, caps: NativeCaps) -> Self {
         Self::build_with_exports(pool, caps, &[])
     }
@@ -398,8 +331,6 @@ impl NativePlan {
         b.plan
     }
 
-    /// The function `fqn` (as keyed in [`Self::functions`]) when the library
-    /// can run it.
     pub fn function(&self, fqn: &str) -> Result<&NFunction, String> {
         match self.functions.get(fqn) {
             Some(Ok(f)) => Ok(f),
@@ -408,23 +339,18 @@ impl NativePlan {
         }
     }
 
-    /// The codec of class `name` with type arguments `args` (empty when
-    /// it is not generic).
     pub fn class(&self, name: &Name, args: &[NTy]) -> Option<&NClass> {
         self.classes
             .iter()
             .find(|c| &c.name == name && c.args == args)
     }
 
-    /// The index in [`Self::classes`] of class `name` with arguments `args`.
     pub fn class_index(&self, name: &Name, args: &[NTy]) -> Option<usize> {
         self.classes
             .iter()
             .position(|c| &c.name == name && c.args == args)
     }
 
-    /// The reasons functions were left out, for skip warnings: `(fqn,
-    /// reason)`.
     pub fn unsupported(&self) -> impl Iterator<Item = (&str, &str)> {
         self.functions
             .iter()
@@ -441,14 +367,10 @@ impl NativePlan {
         })
     }
 
-    /// The classes and enums (by `describe` name) a type reaches, through
-    /// class fields.
     fn reach(&self, t: &NTy, out: &mut BTreeSet<String>) {
         self.reach_from(t, out, &mut HashSet::new());
     }
 
-    /// [`Self::reach`], visiting each class codec (a class with its type
-    /// arguments) once: an instance can reach itself through its fields.
     fn reach_from(
         &self,
         t: &NTy,
@@ -615,8 +537,6 @@ impl NTy {
             }
             NTy::Handle(n) => format!("class:{}", describe_name(n)),
             NTy::HostValue => "host_value".into(),
-            // `describe` writes a whole parameter's or result's function
-            // type in full: parameter types (no names), result, throws.
             NTy::Function(f) => format!(
                 "fn({})->{}!{}",
                 f.params
@@ -645,7 +565,6 @@ impl NTy {
         }
     }
 
-    /// Returns `true` if this shape mentions any open [`NTy::TypeParam`].
     pub fn has_type_param(&self) -> bool {
         match self {
             NTy::TypeParam(_) => true,
@@ -666,7 +585,6 @@ impl NTy {
         }
     }
 
-    /// Substitutes open [`NTy::TypeParam`]s using `env`.
     #[must_use]
     pub fn substitute(&self, env: &HashMap<String, NTy>) -> NTy {
         if env.is_empty() {
@@ -732,8 +650,6 @@ fn literal_key(lit: &Literal) -> String {
     }
 }
 
-/// Puts decimal bigint values in one order (the generated code only tests
-/// membership) and drops repeats.
 fn sort_bigint_values(vals: &mut Vec<String>) {
     vals.sort();
     vals.dedup();
@@ -748,8 +664,6 @@ enum State {
 struct Builder<'a> {
     pool: &'a SymbolPool,
     plan: NativePlan,
-    /// Class → its outcome; `Visiting` while its fields are being lowered
-    /// (a recursive reference is fine: the class is a named codec).
     class_state: HashMap<(Name, Vec<NTy>), Result<State, String>>,
     enum_index: HashMap<Name, usize>,
     union_index: HashMap<(Vec<NTy>, bool), usize>,
@@ -758,9 +672,6 @@ struct Builder<'a> {
     alias_stack: Vec<Name>,
 }
 
-/// How many members of a union the library cannot tell apart by a value's
-/// own kind (lists, maps, tuples of one arity): with two, it refuses every
-/// value (the step-1 union rule).
 fn ambiguous_members(members: &[NTy]) -> Option<&'static str> {
     let lists = members.iter().filter(|m| matches!(m, NTy::List(_))).count();
     let maps = members.iter().filter(|m| matches!(m, NTy::Map(..))).count();
@@ -841,8 +752,6 @@ impl Builder<'_> {
             let mut params = Vec::new();
             let mut defaults = Vec::new();
             if let FnKind::Instance(class) = kind {
-                // The receiver, in its typed form (a handle for an opaque
-                // class).
                 let t = self
                     .class(class, &[])
                     .map_err(|e| format!("its class (`self`): {e}"))?;
@@ -908,8 +817,6 @@ impl Builder<'_> {
         result
     }
 
-    /// A whole parameter (`param`) or result: where a function type may
-    /// stand (the library takes and calls function values nowhere else).
     fn lower_whole(&mut self, ty: &Ty, param: bool) -> Result<NTy, String> {
         let caps = self.plan.caps;
         let mut t = ty;
@@ -931,8 +838,6 @@ impl Builder<'_> {
         else {
             return self.lower(ty);
         };
-        // A parameter takes a host callable (a host function) or a function
-        // value the library returned; a result is a function value.
         let usable = if param {
             caps.host_functions || caps.function_values
         } else {
@@ -944,9 +849,6 @@ impl Builder<'_> {
         self.function_type(params, ret, throws)
     }
 
-    /// A function type, whole or inside another value: the library issues
-    /// a function value under its position's declared type and takes one
-    /// back there, so both cross the same way.
     fn function_type(
         &mut self,
         params: &[crate::CallableParam],
@@ -1035,8 +937,6 @@ impl Builder<'_> {
         }
     }
 
-    /// A union a value of `t` is written through (host to library) whose
-    /// members the library cannot tell apart.
     fn ambiguous(&self, t: &NTy, seen: &mut HashSet<(Name, Vec<NTy>)>) -> Option<&'static str> {
         match t {
             NTy::Union(i) => {
@@ -1072,8 +972,6 @@ impl Builder<'_> {
         self.plan.handles.truncate(handles);
     }
 
-    /// Adds a lowered union member to `out`, flattening unions and
-    /// optionals (`nullable` collects every `null`).
     fn flatten_into(&self, m: NTy, out: &mut Vec<NTy>, nullable: &mut bool) {
         match m {
             NTy::Null => *nullable = true,
@@ -1132,8 +1030,6 @@ impl Builder<'_> {
             Ty::Bool => NTy::Bool,
             Ty::Null => NTy::Null,
             Ty::Uint8Array => NTy::Bytes,
-            // The library carries a bigint literal as a bigint (it has no
-            // literal form for it); the host checks the value.
             Ty::Literal(Literal::Bigint(n), _) => NTy::BigintLit(vec![n.to_string()]),
             Ty::Literal(lit, _) => NTy::Literal(lit.clone()),
             Ty::Media(kind) => match kind.concrete() {
@@ -1159,8 +1055,6 @@ impl Builder<'_> {
             },
             Ty::Class(name, args) => self.class(name, args)?,
             Ty::Enum(name) => self.enum_(name)?,
-            // One variant as a type: the library carries the enum; the host
-            // checks the variant.
             Ty::EnumVariant(name, variant) => {
                 self.enum_(name)?;
                 NTy::EnumLit(name.clone(), vec![variant.to_string()])
@@ -1386,8 +1280,6 @@ impl Builder<'_> {
             NTy::List(Box::new(NTy::Any)),
             NTy::Map(Box::new(NTy::String), Box::new(NTy::Any)),
         ];
-        // Numbered as the alias's own body, unrolled once (its inner
-        // references `unknown`).
         self.alias_stack.push(name.clone());
         let numbers = self.member_numbers(&Ty::TypeAlias(name.clone()), &members);
         self.alias_stack.pop();
@@ -1498,10 +1390,6 @@ impl Builder<'_> {
         Ok(NTy::Class(name.clone(), nargs))
     }
 
-    /// Why the library's pack check leaves out a function whose interface
-    /// type argument is `ty`: a type parameter, a generic class, a recursive
-    /// alias, a resource or prompt type, reached through type arguments,
-    /// containers, unions and the fields of classes that are not opaque.
     fn erased_below(&self, ty: &Ty, seen: &mut HashSet<Name>) -> Option<String> {
         match ty {
             Ty::TypeVar(_) => Some(GENERIC.into()),
@@ -1518,7 +1406,6 @@ impl Builder<'_> {
                 if !c.generic_params.is_empty() {
                     return Some(format!("class `{name}` is generic: {GENERIC}"));
                 }
-                // An opaque class is a handle: nothing below it crosses.
                 let opaque = matches!(c.crossing, ClassCrossing::Opaque);
                 if opaque || !seen.insert(name.clone()) {
                     return None;
@@ -1550,8 +1437,6 @@ impl Builder<'_> {
         }
     }
 
-    /// The fields of class `name` (`c`, with arguments `args`), lowered; a
-    /// field that cannot be is the class's outcome.
     fn class_fields(
         &mut self,
         name: &Name,
@@ -1612,8 +1497,6 @@ impl Builder<'_> {
     }
 }
 
-/// Whether `name` is the builtin `baml.json.json` (package `baml`,
-/// namespace `json`, name `json`; never a user alias spelled the same).
 fn is_json_alias(name: &Name) -> bool {
     !name.is_local()
         && name.package().as_str() == "baml"
@@ -1622,9 +1505,6 @@ fn is_json_alias(name: &Name) -> bool {
         && name.name().as_str() == "json"
 }
 
-/// `ty` with the class's type parameters (`params`, by name) replaced by
-/// `args`.
-/// `never | null` (an optional of `never`), however it is nested.
 fn is_optional_never(ty: &Ty) -> bool {
     fn members(ty: &Ty, out: &mut Vec<Ty>) {
         match ty {
@@ -1657,8 +1537,6 @@ fn subst(ty: &Ty, params: &[baml_base::Name], args: &[Ty]) -> Ty {
             .and_then(|i| args.get(i))
             .cloned()
             .unwrap_or_else(|| ty.clone()),
-        // Every node, the type arguments and associated types of an
-        // interface (`Iterator<Item = T>`) and function types included.
         other => other.map_children(&mut |t| subst(t, params, args)),
     }
 }
@@ -1725,24 +1603,17 @@ mod tests {
     fn capabilities_decide_what_is_available() {
         let effect = Ty::TypeVar(crate::ParamTy::new(0, "__effect_param_0".into()));
         let callback = fn_ty(vec![Ty::Int], Ty::String, effect);
-        // Without capabilities a callback is unavailable, with the reason
-        // the TypeScript SDK gives today.
         let err = plan_of(func(vec![callback.clone()], Ty::Int), vec![])
             .function("user.f")
             .unwrap_err();
         assert!(err.contains("function values need handles"), "{err}");
-        // With host functions it is a whole-parameter function type whose
-        // undeclared throws is `unknown`, as `describe` writes it.
         let plan = plan_with(func(vec![callback], Ty::Int), vec![], NativeCaps::ALL);
         let f = plan.function("user.f").unwrap();
         assert_eq!(f.params[0].1.key(&plan), "fn(int)->string!unknown");
-        // A function type inside another value crosses as a whole one does
-        // (the library issues it under its position's type).
         let nested = Ty::List(Box::new(fn_ty(vec![], Ty::Int, Ty::Never)));
         let plan = plan_with(func(vec![nested], Ty::Int), vec![], NativeCaps::ALL);
         let f = plan.function("user.f").unwrap();
         assert_eq!(f.params[0].1.key(&plan), "list(fn()->int!null)");
-        // A concrete nested function type is exact and accepted when capabilities allow it.
         let curried = Ty::List(Box::new(fn_ty(
             vec![fn_ty(vec![], Ty::Int, Ty::Never)],
             Ty::Int,
@@ -1753,7 +1624,6 @@ mod tests {
             plan.function("user.f").unwrap().params[0].1.key(&plan),
             "list(fn(fn()->int!null)->int!null)"
         );
-        // A future inside a function type is still rejected.
         let with_future = Ty::List(Box::new(fn_ty(
             vec![Ty::Future(Box::new(Ty::Int), Box::new(Ty::Never))],
             Ty::Int,
@@ -1763,7 +1633,6 @@ mod tests {
             .function("user.f")
             .unwrap_err();
         assert!(err.contains("exact"), "{err}");
-        // A result function type needs function values.
         let ret = fn_ty(vec![Ty::Int], Ty::Int, Ty::Never);
         let caps = NativeCaps {
             host_functions: true,
@@ -1779,8 +1648,6 @@ mod tests {
             plan.function("user.f").unwrap().ret.key(&plan),
             "fn(int)->int!null"
         );
-        // Two list members: refused by shape, usable when the host names
-        // the member.
         let two =
             Ty::Union(vec![Ty::List(Box::new(Ty::Int)), Ty::List(Box::new(Ty::String))].into());
         assert!(
@@ -1799,10 +1666,6 @@ mod tests {
         );
     }
 
-    /// A recursive alias is unrolled once, `unknown` where an alias being
-    /// unrolled is reached again, as the library describes it (`depth(xs:
-    /// RecList)` is `int | list<unknown>`); a class's fields unroll it on
-    /// their own.
     #[test]
     fn recursive_aliases_unroll_once_like_the_library() {
         let origin = || Origin {
@@ -1822,12 +1685,10 @@ mod tests {
         };
         let r = |n: &str| Ty::TypeAlias(name(n));
         let list = |t: Ty| Ty::List(Box::new(t));
-        // type RecList = int | RecList[]
         let rec = alias(
             "RecList",
             Ty::Union(vec![Ty::Int, list(r("RecList"))].into()),
         );
-        // type MutualA = int | MutualB[]; type MutualB = string | MutualA[]
         let ma = alias(
             "MutualA",
             Ty::Union(vec![Ty::Int, list(r("MutualB"))].into()),
@@ -1836,7 +1697,6 @@ mod tests {
             "MutualB",
             Ty::Union(vec![Ty::String, list(r("MutualA"))].into()),
         );
-        // type Tree = int | Holder; class Holder { inner: Tree }
         let tree = alias(
             "Tree",
             Ty::Union(vec![Ty::Int, Ty::Class(name("Holder"), Box::new([]))].into()),
@@ -1871,15 +1731,10 @@ mod tests {
             "union(int|list(union(list(unknown)|string)))"
         );
         assert_eq!(f.ret.key(&plan), "union(int|list(unknown))");
-        // Reached from inside `Tree`'s unrolling, `Holder.inner` is `Tree`
-        // unrolled again, not `unknown`.
         let holder = plan.class(&name("Holder"), &[]).unwrap();
         assert_eq!(holder.fields[0].1.key(&plan), "union(class:Holder|int)");
     }
 
-    /// A union's members keep the order written; their wire numbers are
-    /// the library's canonical order (rule 9: `int` before `string`, a
-    /// class before a list).
     #[test]
     fn union_members_carry_their_wire_numbers() {
         let plan = plan_with(
@@ -1903,9 +1758,6 @@ mod tests {
         assert_eq!(plan.unions[*i].numbers, vec![2, 1, 0]);
     }
 
-    /// The underscore means nothing: a class with an underscore field crosses
-    /// by its fields, underscore fields included; only an opaque (Rust-backed)
-    /// class is a handle.
     #[test]
     fn a_class_with_an_underscore_field_crosses_by_its_fields() {
         let prop = |n: &str, ty: Ty| crate::ClassProperty {
@@ -1983,7 +1835,6 @@ mod tests {
             panic!("{inner:?}")
         };
         assert!(plan.unions[i].json);
-        // `json?` is `json`; next to another member it is refused.
         let plan = plan_of(
             func(
                 vec![Ty::Union(
@@ -2030,7 +1881,6 @@ mod tests {
             vec![],
         );
         let f = plan.function("user.f").unwrap();
-        // Two literal members, as `describe` lists them (format 4).
         let NTy::Union(u) = f.params[0].1 else {
             panic!("expected a union, got {:?}", f.params[0].1)
         };
@@ -2044,7 +1894,6 @@ mod tests {
         assert_eq!(f.params[0].1.key(&plan), "union(lit:1n|lit:2n)");
         assert!(matches!(&f.ret, NTy::Optional(inner) if matches!(**inner, NTy::Union(_))));
 
-        // A plain `bigint` keeps the literals next to it, as the library does.
         let plan = plan_of(
             func(
                 vec![Ty::Union(vec![lit(1), Ty::Bigint, lit(2)].into())],
@@ -2109,7 +1958,6 @@ mod tests {
 
     #[test]
     fn a_union_through_an_alias_is_flattened_like_the_library() {
-        // type AB = int | string; f(x: AB | bool)
         let ab = Symbol::TypeAlias(TypeAlias {
             name: name("AB"),
             resolves_to: Ty::Union(vec![Ty::Int, Ty::String].into()),

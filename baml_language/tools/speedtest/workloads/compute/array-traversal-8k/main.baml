@@ -1,6 +1,3 @@
-// Array traversal (from the native-bench array_traversal case): over the same
-// 8,192 integers, sum with a for-in loop, sum by index, and rebuild the array
-// element by element. setup() builds the array once, untimed.
 function setup() -> int[] {
   let seed = 3;
   let out: int[] = [];

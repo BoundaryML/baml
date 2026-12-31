@@ -132,7 +132,6 @@ class WrapperTelemetry {
             "is_ci": self.is_ci,
             "robot": if (self.is_ci) { 1 } else { 0 },
         };
-        // Gap: maps do not yet provide a merge operation.
         for (let key in fields.keys()) {
             properties[key] = fields[key];
         }

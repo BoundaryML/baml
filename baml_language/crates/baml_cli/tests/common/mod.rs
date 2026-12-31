@@ -1,7 +1,5 @@
-// Shared harness for `baml-cli` end-to-end tests.
-
-#![allow(dead_code)] // Shared helpers; individual tests use a subset.
-#![allow(unreachable_pub)] // Integration-test module; `pub` items are intentional.
+#![allow(dead_code)]
+#![allow(unreachable_pub)]
 
 use std::{path::PathBuf, process::Command, sync::OnceLock};
 
@@ -24,9 +22,6 @@ pub fn install_matching_skill(dir: &std::path::Path) {
     std::fs::write(skill_dir.join("SKILL.md"), installed_skill_content()).unwrap();
 }
 
-/// Memoized host discovery for this test process. Nextest's filtered setup
-/// script prebuilds the host once for the whole run; plain `cargo test` falls
-/// back to one build shared by every case in its single process.
 static BUILT: OnceLock<BuiltPaths> = OnceLock::new();
 
 #[derive(Clone, Debug)]
@@ -34,8 +29,6 @@ pub struct BuiltPaths {
     pub baml_cli: PathBuf,
 }
 
-/// Path to this crate's own `baml-cli` binary, as built by the surrounding
-/// `cargo test` / nextest invocation (matching profile and feature set).
 pub fn baml_cli() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_baml-cli"))
 }
@@ -65,7 +58,6 @@ pub fn ensure_built() -> &'static BuiltPaths {
     })
 }
 
-/// `<name>` on Unix, `<name>.exe` on Windows.
 fn bin_name(name: &str) -> String {
     if cfg!(windows) {
         format!("{name}.exe")
@@ -74,9 +66,6 @@ fn bin_name(name: &str) -> String {
     }
 }
 
-/// Test binaries run under the `debug` profile unless built under
-/// `release`. `cfg!(debug_assertions)` is the conventional proxy; the
-/// workspace's `release` profile turns `debug_assertions` off.
 fn profile() -> String {
     if cfg!(debug_assertions) {
         "debug".to_string()
@@ -85,10 +74,6 @@ fn profile() -> String {
     }
 }
 
-/// Write a trivial `baml.toml` + `baml_src/main.baml` layout into `dir`.
-/// `baml pack` requires a `[package]` table on the project manifest, so
-/// we always emit one — the name is unused since `-o` overrides the
-/// artifact location, but the table itself has to be present.
 pub fn write_project(dir: &std::path::Path, main_source: &str) {
     std::fs::write(dir.join("baml.toml"), "[package]\nname = \"pack_e2e\"\n").unwrap();
     let src = dir.join("baml_src");
@@ -110,7 +95,6 @@ pub fn assert_no_compile_file_status(stderr: &str) {
     }
 }
 
-/// Seed an endpoint-scoped saved-login fixture without touching process env or user auth.
 pub fn write_saved_login(home: &std::path::Path, endpoint: &bcs_api::Endpoint, token: &str) {
     use sha2::Digest as _;
     let file = home.join("login/cache").join(format!(
@@ -153,7 +137,6 @@ pub const GIT_LOCAL_ENV_VARS: &[&str] = &[
     "GIT_COMMON_DIR",
 ];
 
-/// Remove [`GIT_LOCAL_ENV_VARS`] from `command`.
 pub fn isolate_git(command: &mut Command) -> &mut Command {
     for var in GIT_LOCAL_ENV_VARS {
         command.env_remove(var);

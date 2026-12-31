@@ -10,8 +10,6 @@ use baml_db::{
     unit::{FullGraph, UnitInput, UnitParts, compile_unit, language_interfaces},
 };
 
-/// Calls within the package that pass allocations along, which is what hot
-/// swapping changes the treatment of where it changes anything.
 const SOURCE: &str = "\
 class Point { x: int }
 function make(x: int) -> Point { Point { x: x } }

@@ -37,51 +37,37 @@
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
-/// Integer type tag.
 pub const INT: i64 = 0;
 
-/// String type tag.
 pub const STRING: i64 = 1;
 
-/// Boolean type tag.
 pub const BOOL: i64 = 2;
 
-/// Null type tag.
 pub const NULL: i64 = 3;
 
-/// Float type tag.
 pub const FLOAT: i64 = 4;
 
 /// Enum variant type tag (all variants share this).
 pub const ENUM: i64 = 5;
 
-/// List/array type tag.
 pub const LIST: i64 = 6;
 
-/// Map type tag.
 pub const MAP: i64 = 7;
 
-/// Function type tag.
 pub const FUNCTION: i64 = 8;
 
-/// Future type tag.
 pub const FUTURE: i64 = 9;
 
-/// `Type` meta-type tag.
 pub const TYPE: i64 = 10;
 
-/// Uint8Array type tag.
 pub const UINT8ARRAY: i64 = 12;
 
-/// Bigint type tag.
 pub const BIGINT: i64 = 13;
 
 pub const TUPLE: i64 = 14;
 
-/// Base value for class type tags (classes start at 100).
 pub const CLASS_BASE: i64 = 100;
 
-/// Unknown/invalid type tag.
 pub const UNKNOWN: i64 = -1;
 
 /// Pseudo-tag of every panic (an instance of a class declaring an in-body
@@ -150,9 +136,6 @@ impl TypeTag {
         Self(CLASS_BASE + index as i64)
     }
 
-    /// The integer this tag is spelled as in bytecode — the value the `TypeTag`
-    /// instruction compares against, and the form the primitive constants in
-    /// this module are written in.
     #[must_use]
     pub const fn as_i64(self) -> i64 {
         self.0

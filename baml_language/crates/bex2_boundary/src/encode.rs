@@ -33,12 +33,10 @@ use crate::{
     scan::{flat_view, is_host_value_type, substitute},
 };
 
-/// Status a thrown value ends a call with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThrownKind {
     Threw,
     Panicked,
-    /// `baml.panics.Exit { code }` / `baml.sys.exit(code)`.
     Exited(i64),
 }
 
@@ -90,7 +88,6 @@ pub fn runtime_panic_message(class: &str, fields: &[(&str, &str)]) -> Option<Str
     }
 }
 
-/// A field of a runtime panic, as reported to the host.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanicField {
     Str(String),
@@ -337,8 +334,6 @@ pub fn encode_stack_trace(context: Value, out: &mut Vec<u8>) {
     }
 }
 
-/// One encoding: the output, the containers on the current path (cycle
-/// check) and the handles issued (released again if the encoding fails).
 struct Enc<'o> {
     program: &'o Program,
     handles: &'o HandleTable,
@@ -364,7 +359,6 @@ impl Enc<'_> {
         r
     }
 
-    /// Undoes the output and handles written after `(mark, handles)`.
     fn roll_back(&mut self, mark: usize, handles: usize) {
         self.out.truncate(mark);
         for h in self.added.drain(handles..) {
@@ -409,9 +403,6 @@ impl Enc<'_> {
         Some(crate::describe::type_value_json(self.program, &tuple_ty).to_string())
     }
 
-    /// A `reflect.Type` value's description: the JSON form `describe`
-    /// writes types in (a recursive alias by name), which a host sends back
-    /// as it is and `baml_lib_instantiate` also reads.
     fn type_description(&self, v: Value) -> Result<String, String> {
         // SAFETY: header read of a live value.
         if unsafe { value_layout(v) } != Some(ObjectLayout::Type) {
@@ -433,7 +424,6 @@ impl Enc<'_> {
         Ok(())
     }
 
-    /// Tag 17 and the token (the typed and the self-describing form alike).
     fn put_host_value(&mut self, v: Value) -> Result<(), String> {
         let (token, hold) = host_value_hold(v)
             .ok_or("a host value without its token (not made by this library)")?;
@@ -443,8 +433,6 @@ impl Enc<'_> {
         Ok(())
     }
 
-    /// Enters a container: checks the depth and that the container is not
-    /// already on the path (a cycle).
     fn enter(&mut self, v: Value, depth: usize) -> Result<(), String> {
         if depth >= MAX_DEPTH {
             return Err(nested());
@@ -521,14 +509,12 @@ impl Enc<'_> {
         Ok(true)
     }
 
-    /// `v` as a value of declared type `ty`, in the typed form.
     fn typed(&mut self, ty: &Ty, v: Value, depth: usize) -> Result<(), String> {
         if depth == DEEP_DEPTH && off_deep_stack() {
             return on_deep_stack(|| self.typed(ty, v, depth));
         }
         match ty {
             Ty::Alias(_, body) => return self.typed(body, v, depth),
-            // `unknown` in `describe`: self-describing.
             Ty::AliasRef(_) => return self.dynamic(v, depth),
             _ => {}
         }
@@ -702,10 +688,6 @@ impl Enc<'_> {
             Ty::Unknown | Ty::Erased | Ty::Projection(..) | Ty::TypeParam(_) | Ty::Interface(_) => {
                 self.dynamic(v, depth)?;
             }
-            // A typed position: the handle is issued under its declared
-            // type, at any depth (a field, an element, a member), so it can
-            // be called (a function value of an exact type) and passed back
-            // where that type is declared.
             Ty::Function(_) => {
                 if !is_callable(v) {
                     return Err(mismatch("function", v));
@@ -719,7 +701,6 @@ impl Enc<'_> {
                 }
                 self.put_handle(v, Origin::Typed(ty.clone()))?;
             }
-            // By description: the JSON form `describe` writes types in.
             Ty::Type => {
                 let desc = self.type_description(v)?;
                 self.out.put_blob(desc.as_bytes())?;
@@ -850,7 +831,6 @@ impl Enc<'_> {
         }
     }
 
-    /// `v` in the self-describing form.
     fn dynamic(&mut self, v: Value, depth: usize) -> Result<(), String> {
         if depth == DEEP_DEPTH && off_deep_stack() {
             return on_deep_stack(|| self.dynamic(v, depth));
@@ -942,7 +922,6 @@ impl Enc<'_> {
                             self.instance_fields(id, &[], v, depth)
                         }
                         _ => {
-                            // A listed opaque class: tag 10, the type id, the handle.
                             self.out.put_u8(dyn_tag::INSTANCE);
                             self.out.put_u32(id);
                             self.put_handle(v, Origin::Object)
@@ -999,8 +978,6 @@ impl Enc<'_> {
         }
     }
 
-    /// The typed fields of an instance of listed class `id`, in declaration
-    /// order (a handle for an opaque class, tag 17 for a host value).
     fn instance_fields(
         &mut self,
         id: TypeId,
@@ -1112,9 +1089,6 @@ impl Enc<'_> {
         Ok(())
     }
 
-    /// A list of `int`, `float` or `bool` in the typed form, snapshotting the
-    /// backing storage once and writing each element directly without per-item
-    /// layout checks or recursive dispatch.
     fn scalar_list(&mut self, list: Value, elem_ty: &Ty, depth: usize) -> Result<(), String> {
         let len = Worker::list_len(list).unwrap_or(0);
         if len > 0 && depth + 1 >= MAX_DEPTH {
@@ -1165,7 +1139,6 @@ impl Enc<'_> {
             None => 0,
         };
         if written != len {
-            // Fits: `written < len`, and `len` fitted.
             #[allow(clippy::cast_possible_truncation)]
             let count = (written as u32).to_le_bytes();
             self.out[at..at + 4].copy_from_slice(&count);
@@ -1227,18 +1200,13 @@ impl Enc<'_> {
     }
 }
 
-/// How the elements of a container are written.
 #[derive(Clone, Copy)]
 enum Elem<'t> {
-    /// The typed form of this type.
     Typed(&'t Ty),
-    /// Self-describing.
     Dyn,
-    /// Self-describing, guided by this declared type (see `dynamic_as`).
     As(&'t Ty),
 }
 
-/// How the items of a tuple are written.
 #[derive(Clone, Copy)]
 enum Items<'t> {
     Typed(&'t [Ty]),
@@ -1246,13 +1214,11 @@ enum Items<'t> {
     As(&'t [Ty]),
 }
 
-/// The string a value holds, if it is one.
 fn str_of(v: Value) -> Option<&'static str> {
     // SAFETY: header read of a live value; encoding never allocates so the slice stays valid.
     unsafe { bex2_runtime::ops::read_string_bytes(v) }.and_then(|b| std::str::from_utf8(b).ok())
 }
 
-/// Copies the bytes of a `uint8array` (`BytesObject`).
 fn bytes_of(v: Value) -> Option<Vec<u8>> {
     use std::sync::atomic::Ordering;
     let slice = unsafe { bex2_runtime::ops::read_bytes_slice(v) }?;
@@ -1279,7 +1245,6 @@ fn snapshot_map(v: Value) -> Vec<(Value, Value)> {
     raw.into_iter().map(|(k, val, _)| (k, val)).collect()
 }
 
-/// `(negative, shortest little-endian magnitude bytes)` of a bigint (or an int).
 fn bigint_of(v: Value) -> Option<(bool, Vec<u8>)> {
     if let Some(i) = v.as_int() {
         let neg = i < 0;
@@ -1293,7 +1258,6 @@ fn bigint_of(v: Value) -> Option<(bool, Vec<u8>)> {
     Worker::bigint_le(v)
 }
 
-/// Magnitude bytes as `u64` limbs.
 fn limbs_of(mag: &[u8]) -> Vec<u64> {
     mag.chunks(8)
         .map(|c| {
@@ -1318,7 +1282,6 @@ fn is_callable(v: Value) -> bool {
     )
 }
 
-/// The class of an instance value (plain or Rust-backed), if it is one.
 pub fn class_of(v: Value) -> Option<ThinPtr<ClassObject>> {
     // SAFETY: header read of a live value; an instance's class pointer is
     // immutable.
@@ -1381,8 +1344,6 @@ fn qualified_enum_name(en: ThinPtr<EnumObject>) -> String {
     )
 }
 
-/// Whether `v`'s run-time kind can be a value of member `m` (a cheap
-/// filter before trying to write it; the typed write checks the rest).
 fn kind_fits(program: &Program, v: Value, m: &Ty) -> bool {
     // SAFETY: header read of a live value.
     let layout = unsafe { value_layout(v) };
@@ -1530,10 +1491,6 @@ fn instance_type_args_match(program: &Program, v: Value, expected: &[Ty]) -> boo
     true
 }
 
-/// Structural compatibility between a runtime type converted via [`ty_of_realized`]
-/// and a declared [`Ty`] (unwrapping aliases, accepting erased recursive
-/// self-references [`Ty::AliasRef`], and matching flattened unions
-/// order-independently).
 fn ty_matches(actual: &Ty, want: &Ty, depth: usize) -> bool {
     if depth > 64 {
         return false;
@@ -1580,7 +1537,6 @@ fn ty_matches(actual: &Ty, want: &Ty, depth: usize) -> bool {
     }
 }
 
-/// Whether run-time type `r` is the declared type `t`.
 fn realized_is(program: &Program, r: &RealizedTy<TypeHead>, t: &Ty, depth: usize) -> bool {
     if depth > 64 {
         return false;
@@ -1591,8 +1547,6 @@ fn realized_is(program: &Program, r: &RealizedTy<TypeHead>, t: &Ty, depth: usize
     }
 }
 
-/// A run-time type as a declared type, where the program lists what it
-/// names (`None` otherwise).
 fn ty_of_realized(program: &Program, r: &RealizedTy<TypeHead>, depth: usize) -> Option<Ty> {
     if depth > 64 {
         return None;

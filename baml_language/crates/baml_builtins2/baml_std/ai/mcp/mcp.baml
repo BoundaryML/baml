@@ -1,14 +1,3 @@
-// mcp — MCP servers as ordinary BAML tools. A library over public
-// primitives (baml.sys.subprocess, root.raw_tool), not part of
-// ai: the core namespace carries no protocol knowledge.
-//
-// One Connection is one server child process speaking JSON-RPC 2.0 over
-// stdio, one message per line. tools() projects the server's catalog into
-// root.Tool values whose handlers proxy tools/call, so MCP calls are
-// executed by the runner, journaled as ToolRequested/ToolCompleted, and
-// visible to on_event — with any client.
-// Mirrors _planv2/pages/03_how_to/06_use_mcp_tools_with_any_client.md.
-
 /// One JSON-RPC message as one line. Pure; tested with literal values.
 function rpc_line(id: int?, method: string, params: map<string, unknown>?) -> string {
     let m: map<string, unknown> = { "jsonrpc": "2.0", "method": method };
@@ -96,8 +85,6 @@ class Connection {
         };
     }
 
-    /// (internal) One request/response round-trip. Server notifications and unrelated
-    /// ids are skipped; a JSON-RPC error object throws.
     function _request(self, method: string, params: map<string, unknown>) -> json {
         let id = self.next_id;
         self.next_id += 1;

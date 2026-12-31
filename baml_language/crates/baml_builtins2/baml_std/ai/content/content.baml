@@ -1,10 +1,3 @@
-// Canonical content: the blocks a turn carries, normalized away from any one
-// provider's envelope. `Block` is what ANY turn may carry (a user turn, a tool
-// result, a model turn); `root.content.ModelBlock` adds what only a model turn produces.
-// Clients build these; the journal records them inside root.events.*.
-//
-// Mirrors _planv2/pages/04_reference/01_api.md (the `ai.content` namespace).
-
 /// A model turn is structured blocks, never a bare string and never an HTTP
 /// envelope.
 class Text {
@@ -30,11 +23,7 @@ class ToolUse {
 /// are null on input.
 class Media {
     media: root.MediaPart,
-    // The provider's own handle for this output, when it names one
-    // (Anthropic file ids, for example).
     provider_id: string?,
-    // The prompt the provider actually rendered, when it rewrites the ask
-    // (OpenAI image generation reports this).
     revised_prompt: string?,
 
     /// The payload's media kind by its MIME type: "image", "audio", "video",

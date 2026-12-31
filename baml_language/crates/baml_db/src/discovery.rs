@@ -1,5 +1,3 @@
-//! File discovery utilities.
-
 use std::{
     collections::HashSet,
     ffi::OsStr,
@@ -21,22 +19,16 @@ pub fn discover_baml_files(root: &Path) -> Vec<PathBuf> {
     collect_baml_files(&builder)
 }
 
-/// Discover every BAML file below `dir`, whichever package it belongs to.
-/// Walks like [`discover_baml_files`] otherwise.
 pub fn discover_baml_files_in_tree(dir: &Path) -> Vec<PathBuf> {
     collect_baml_files(&walker(dir))
 }
 
-/// Discover every Rust file of the package whose source folder is `root`.
-/// Walks like [`discover_baml_files`].
 pub fn discover_rust_files(root: &Path) -> Vec<PathBuf> {
     let mut builder = walker(root);
     stop_at_packages(&mut builder);
     collect_files(&builder, is_rust_file)
 }
 
-/// Discover every Rust file below `dir`, whichever package it belongs to.
-/// Walks like [`discover_baml_files`] otherwise.
 pub fn discover_rust_files_in_tree(dir: &Path) -> Vec<PathBuf> {
     collect_files(&walker(dir), is_rust_file)
 }
@@ -45,8 +37,6 @@ pub fn is_rust_file(path: &Path) -> bool {
     path.extension() == Some(OsStr::new("rs"))
 }
 
-/// The BAML files that [`discover_baml_files`] leaves out of `root` only because
-/// of an ignore file. Hidden ones are not among them.
 pub fn ignored_baml_files(root: &Path) -> Vec<PathBuf> {
     let mut builder = walker(root);
     builder.standard_filters(false).hidden(true);
@@ -57,7 +47,6 @@ pub fn ignored_baml_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Leave out every folder with its own `baml.toml`.
 fn stop_at_packages(builder: &mut WalkBuilder) {
     builder.filter_entry(|entry| {
         entry.depth() == 0 || !entry.path().is_dir() || !entry.path().join(BAML_TOML).is_file()
@@ -83,7 +72,6 @@ pub fn project_files_below(dir: &Path, skip: &'static [&'static str]) -> crate::
                     walked.files.push(entry.into_path());
                 }
             }
-            // Deleted while the walk was running.
             Err(error)
                 if error
                     .io_error()

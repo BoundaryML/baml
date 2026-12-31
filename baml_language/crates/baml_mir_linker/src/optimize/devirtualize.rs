@@ -33,21 +33,15 @@ use rustc_hash::FxHashMap;
 use super::{defines, predecessors, terminator_defines, terminator_unwind};
 use crate::types::PackageIdx;
 
-/// How far back a receiver is traced within single-predecessor chains.
 const MAX_TRACE: usize = 64;
 
-/// How many single-assignment copies `only_class` follows.
 const MAX_COPIES: usize = 8;
 
-/// Recursion depth guard for discharging impl generic parameter bounds.
 const MAX_BOUND_DEPTH: usize = 16;
 
-/// Read-only index of `program.impl_rules` keyed by `interface: TypeDefId`.
 pub(crate) struct ImplIndex<'a> {
     by_interface: FxHashMap<TypeDefId, Vec<&'a ImplRule>>,
     type_defs: &'a [(PackageIdx, LocalTypeDef)],
-    /// Each function's call layout, copied before `program.funcs` is
-    /// mutated in parallel.
     func_layouts: Vec<CallLayout>,
     /// True for dynamically linked programs with source-less mounted dependency
     /// stubs: explicit `impl_rules` from mounted packages are omitted, so a
@@ -55,14 +49,12 @@ pub(crate) struct ImplIndex<'a> {
     has_stub_packages: bool,
 }
 
-/// Concrete class a receiver is statically known to hold.
 #[derive(Clone, Debug)]
 pub(crate) struct KnownClass {
     pub(crate) class: TypeDefId,
     pub(crate) args: Vec<RealizedTy>,
 }
 
-/// Resolved target of a devirtualized interface method call.
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedMethod {
     pub(crate) func_id: FuncId,
@@ -151,8 +143,6 @@ impl<'a> ImplIndex<'a> {
         self.func_layouts.get(id.as_usize())
     }
 
-    /// Match a fully concrete class instantiation against `iface`, discharging
-    /// all generic parameter bounds on the rule.
     pub(crate) fn resolve_rule(
         &self,
         concrete: &RealizedTy,
@@ -226,7 +216,6 @@ impl<'a> ImplIndex<'a> {
                 continue;
             };
 
-            // Verify requested interface generic args match the instantiated rule.
             if !req_args.is_empty() {
                 let mut args_mismatch = false;
                 let mut args_indeterminate = false;
@@ -251,7 +240,6 @@ impl<'a> ImplIndex<'a> {
                 }
             }
 
-            // Verify requested associated-type bindings match.
             let mut assoc_mismatch = false;
             let mut assoc_indeterminate = false;
             for (req_name, req_ty) in req_assoc {
@@ -278,7 +266,6 @@ impl<'a> ImplIndex<'a> {
                 continue;
             }
 
-            // Discharge all generic parameter bounds on the rule.
             match self.discharge_bounds(rule, &bound_args, depth) {
                 BoundVerdict::Satisfied => return RuleMatch::Matched(rule, bound_args),
                 BoundVerdict::Refuted => continue,
@@ -295,10 +282,6 @@ impl<'a> ImplIndex<'a> {
         }
     }
 
-    /// Whether `param_ty` may satisfy `bound_iface` through a non-`impl_rules`
-    /// mechanism that `ImplIndex` does not evaluate (conditional tuple
-    /// `Compare`, compiler-derived `AnyClass`/`AnyFunction`, existential
-    /// `requires` chains, unions, aliases, or `unknown`/`never`).
     fn bound_could_hold_outside_rules(
         &self,
         param_ty: &RealizedTy,
@@ -316,8 +299,6 @@ impl<'a> ImplIndex<'a> {
         ) {
             return true;
         }
-        // `reflect.AnyClass` is satisfied by every class without an explicit
-        // `ImplRule`; `reflect.AnyFunction` is handled above.
         if matches!(param_ty, RealizedTy::Class(..))
             && self
                 .type_defs
@@ -345,9 +326,6 @@ impl<'a> ImplIndex<'a> {
                 continue;
             };
             for bound in bounds {
-                // BEP-104: a non-generic interface with `default implements<T> I for T`
-                // unconditionally satisfies any generic bound (including `unknown` or
-                // existential type arguments), matching `hir_ty` and `bex2_runtime`.
                 let has_default = bound.args.is_empty()
                     && bound.assoc.is_empty()
                     && self
@@ -382,8 +360,6 @@ impl<'a> ImplIndex<'a> {
                     continue;
                 };
 
-                // An interface existential directly matching the bound interface
-                // satisfies the bound.
                 if let RealizedTy::Interface(id, args, assoc) = param_ty
                     && *id == bound.interface
                     && args.len() == req_args.len()
@@ -463,10 +439,6 @@ impl<'a> ImplIndex<'a> {
             .map_or(ReducedProjection::Stuck, ReducedProjection::To)
     }
 
-    /// Resolve a concrete class's implementation of `method` on `iface`,
-    /// checking `rule.methods` first and falling back to the interface's
-    /// declared default method or (only when every explicit rule is provably
-    /// refuted) `default implements<T> I for T`.
     pub(crate) fn resolve_method(
         &self,
         class: &KnownClass,
@@ -485,7 +457,6 @@ impl<'a> ImplIndex<'a> {
                     });
                 }
 
-                // Fall back to interface default method (`[Self, interface_args..]`).
                 let (_, td) = self.type_defs.get(iface.name.as_usize())?;
                 let LocalTypeDecl::Interface(iface_decl) = &td.decl else {
                     return None;
@@ -509,9 +480,6 @@ impl<'a> ImplIndex<'a> {
                 })
             }
             RuleMatch::Refuted => {
-                // BEP-104: every explicit impl rule for `iface` was provably
-                // refuted — safe to fall back to `default implements<T> I for T`
-                // with `frame = [Self]`.
                 if iface.generics.is_empty()
                     && iface.associated_types.is_empty()
                     && let Some((_, td)) = self.type_defs.get(iface.name.as_usize())
@@ -533,7 +501,6 @@ impl<'a> ImplIndex<'a> {
         }
     }
 
-    /// Resolve the physical class field slot for an interface field access.
     pub(crate) fn resolve_field_slot(
         &self,
         class: &KnownClass,
@@ -546,7 +513,6 @@ impl<'a> ImplIndex<'a> {
             return None;
         };
 
-        // Verify the interface declaration's field_index matches `field` when present.
         if let Some((_, td)) = self.type_defs.get(iface.name.as_usize())
             && let LocalTypeDecl::Interface(iface_decl) = &td.decl
             && let Some(declared_field) = iface_decl.fields.get(field_index as usize)
@@ -560,9 +526,6 @@ impl<'a> ImplIndex<'a> {
     }
 }
 
-/// Run open-world coherence devirtualization across functions in parallel,
-/// reusing a prebuilt [`ImplIndex`]. When `filter` is `Some(mask)`, only
-/// functions with `mask[idx] == true` are revisited.
 pub(crate) fn devirtualize_funcs(
     index: &ImplIndex<'_>,
     funcs: &mut [(PackageIdx, LocalFunc)],
@@ -599,9 +562,6 @@ fn devirtualize_function(index: &ImplIndex<'_>, func: &mut MirFunction) {
     }
 }
 
-/// Devirtualize `VirtualFieldAccess` statements and `VirtualCall` terminators
-/// in a single block. `preds_cache` is populated lazily once per body when a
-/// virtual operation is encountered.
 pub(crate) fn devirtualize_block(
     index: &ImplIndex<'_>,
     body: &mut MirFunctionBody,
@@ -611,7 +571,6 @@ pub(crate) fn devirtualize_block(
 ) -> bool {
     let mut changed = false;
 
-    // 1. Virtual field reads -> direct `Place::Field` reads via `field_links`.
     let mut stmt_idx = 0;
     while stmt_idx < body.blocks[block.0].statements.len() {
         let maybe_access = match &body.blocks[block.0].statements[stmt_idx].kind {
@@ -686,7 +645,6 @@ pub(crate) fn devirtualize_block(
         stmt_idx += 1;
     }
 
-    // 2. Virtual method call terminator -> direct `Terminator::Call`.
     if devirtualize_call_terminator(index, body, arity, block, preds_cache).is_some() {
         changed = true;
     }
@@ -694,9 +652,6 @@ pub(crate) fn devirtualize_block(
     changed
 }
 
-/// If `block` ends in a `VirtualCall` whose receiver traces to a concrete
-/// class matching an `ImplRule` (or interface default), replace the terminator
-/// with a direct `Terminator::Call` and return the replaced `VirtualCall`.
 pub(crate) fn devirtualize_call_terminator(
     index: &ImplIndex<'_>,
     body: &mut MirFunctionBody,
@@ -729,7 +684,6 @@ pub(crate) fn devirtualize_call_terminator(
     let resolved = index.resolve_method(&class, &iface, &method)?;
     let target_layout = index.func_layout(resolved.func_id)?;
 
-    // Map value arguments into the target function's parameter layout.
     let value_slice = &args[ntypeargs..];
     let (values, trace_arg) = if has_trace {
         let (last, rest) = value_slice.split_last()?;
@@ -752,7 +706,6 @@ pub(crate) fn devirtualize_call_terminator(
         direct_values.push(trace);
     }
 
-    // Emit `LoadType` statements for the owner frame type arguments.
     let mut new_args: Vec<Operand> =
         Vec::with_capacity(resolved.owner_frame.len() + ntypeargs + direct_values.len());
     for tmpl in &resolved.owner_frame {
@@ -792,9 +745,6 @@ pub(crate) fn devirtualize_call_terminator(
     body.blocks[block.0].terminator.replace(direct)
 }
 
-/// Trace `receiver` backward from just before `at` to a concrete class
-/// construction (`AggregateKind::Class` with all `type_arg_templates` fully
-/// concrete).
 pub(crate) fn trace_concrete_class(
     body: &MirFunctionBody,
     arity: usize,
@@ -930,9 +880,6 @@ fn trace_along_chain(
     None
 }
 
-/// If `local` (non-parameter, non-captured) is written in exactly one place in
-/// `body` (by a concrete class literal or a copy chain from one), return that
-/// concrete class. Handles receivers constructed before a loop.
 fn only_class(body: &MirFunctionBody, arity: usize, mut local: Local) -> Option<KnownClass> {
     for _ in 0..MAX_COPIES {
         if local.0 <= arity || body.locals[local.0].is_captured {
@@ -1165,8 +1112,6 @@ fn same_type(a: &RealizedTy, b: &RealizedTy) -> TypeMatch {
     }
 }
 
-/// Realize a `TyTemplate` by substituting `TypeArgRef(slot)` from `bindings`.
-/// Returns `None` on out-of-range slots or unreduced projections.
 fn substitute_template_realized(tmpl: &TyTemplate, bindings: &[RealizedTy]) -> Option<RealizedTy> {
     let mut cloned = tmpl.clone();
     let mut out_of_bounds = false;

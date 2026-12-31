@@ -1,7 +1,3 @@
-// Shared helpers for client authors: transport with classification, the
-// output-format text, and tool schema lowering.
-// Mirrors _planv2/pages/02_guides/03_clients/03_writing_a_client.md.
-
 /// Collapse a client's `ai.Credential?` option to the value to put on the
 /// wire, reading the environment at REQUEST time (never at construction).
 ///
@@ -172,7 +168,6 @@ function send_as<T>(req: baml.http.Request, provider: string) -> T {
         },
     };
     if (!resp.ok()) {
-        // headers last: they are what fills RateLimited.retry_after_ms on a 429.
         throw root.errors.classify_http(provider, resp.status_code, text, headers = resp.headers);
     }
     baml.json.decode<T>(text) catch_all (e) {
@@ -309,26 +304,6 @@ function resolve_media_preview(media: baml.media.Media) -> ResolvedMedia {
         media.effective_mime_type(),
     )
 }
-
-// ---------------------------------------------------------------------------
-// Request-body passthrough (PLAN P0.3).
-//
-// Every client models its request as typed classes, serializes that to `json`,
-// and then applies the user's `request_body: json?` escape hatch as the LAST
-// step before the body is stringified. The merge is deep, and it copies the
-// engine's option semantics exactly:
-//
-//   * an override value that is a MAP merges recursively into a map already at
-//     that key (keys the override does not mention survive);
-//   * an override value of NULL DELETES the key — that is how a caller removes
-//     a default the client injected (`{"max_tokens": null}` drops max_tokens);
-//   * everything else (scalars, arrays) REPLACES wholesale — arrays are never
-//     element-merged or appended;
-//   * an override key absent from the base is added;
-//   * an override map landing on a non-map base value replaces it with the
-//     override's non-null entries.
-//
-// Nothing is mutated: `base` and `overrides` are left as the caller built them.
 
 /// Deep-merge a client's `request_body` passthrough into its serialized
 /// request. Call this as the LAST step of building the wire body:
@@ -552,7 +527,6 @@ function tool_name(j: root.Journal, id: string) -> string? {
 /// shows the original events.
 function degrade_tool_media(j: root.Journal, carries: string[]) -> root.Journal {
     let out: root.events.Event[] = [];
-    // moved out of the current run of tool results, each behind its note
     let attached: root.content.Block[] = [];
     for (let event in j.entries()) {
         match (event) {
@@ -650,7 +624,6 @@ function sanitize_for_client(
     requested_model: string,
 ) -> root.Journal {
     let out: root.events.Event[] = [];
-    // ids of tool calls emitted by the last assistant turn, still unanswered
     let pending: string[] = [];
     for (let event in j.entries()) {
         match (event) {

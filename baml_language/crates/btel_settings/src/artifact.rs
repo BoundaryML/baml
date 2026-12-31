@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::mode::AutoTelemetryLevel;
 
-/// Recording defaults for functions whose telemetry policy is automatic.
 #[derive(
     Clone,
     Copy,
@@ -51,7 +50,6 @@ impl RecordingLevel {
         }
     }
 
-    /// Case-insensitive. A boolean that enables recording keeps `default`.
     fn parse(value: &str, default: Self) -> Option<Self> {
         match baml_env::parse_bool(value) {
             Some(true) => Some(default),
@@ -116,8 +114,6 @@ pub struct ArtifactTelemetry {
     pub destination_overrides: DestinationOverrides,
     #[serde(default)]
     pub embedded: Option<Box<EmbeddedIngestion>>,
-    /// Set by `http_bodies = false`: network spans record no request or
-    /// response bodies, at any level.
     #[serde(default)]
     pub omit_http_bodies: bool,
     /// Set by `upload_source = false` under `[boundary]`: a build the
@@ -143,7 +139,6 @@ pub enum DestinationOverrides {
     },
 }
 
-/// API key embedded by the publisher. Debug output redacts it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
 #[serde(transparent)]
 pub struct EmbeddedCredential(String);
@@ -184,7 +179,6 @@ pub enum ArtifactKind {
 }
 
 impl ArtifactKind {
-    /// Subtable name under `[telemetry]`: `build` or `bridge`.
     fn subtable(self) -> &'static str {
         match self {
             Self::Pack => "build",
@@ -192,7 +186,6 @@ impl ArtifactKind {
         }
     }
 
-    /// Full dotted manifest namespace: `telemetry.build` or `telemetry.bridge`.
     pub fn table(self) -> &'static str {
         match self {
             Self::Pack => "telemetry.build",
@@ -215,7 +208,6 @@ const PRODUCER_FIELDS: &[&str] = &[
     "embed_telemetry_env",
 ];
 
-/// Build inputs are separate from the runtime policy serialized into artifacts.
 #[derive(Debug, Default)]
 pub struct BuildTelemetry {
     pub api_key_from_env_var: Option<String>,
@@ -282,15 +274,9 @@ impl BuildTelemetry {
     }
 }
 
-/// `[build]` holds non-telemetry runtime settings (`[build.gc]` and
-/// `[build.env_var_names]`) for built programs.
 const BUILD_SECTION_FIELDS: &[&str] = &["gc", "env_var_names"];
 const ENVVAR_FIELDS: &[&str] = &["BAML_TELEMETRY", "BOUNDARY_PROJECT", "BOUNDARY_API_KEY"];
-/// Non-telemetry environment variables a built program reads that
-/// `[build.env_var_names]` may rename.
 const BUILD_RUNTIME_ENVVAR_FIELDS: &[&str] = &["BAML_GC_GROWTH", "BAML_GC_MIN_GROWTH", "BAML_LOG"];
-/// Every variable a built program reads across `[build.env_var_names]` and
-/// `[telemetry.build.env_var_names]`, by its standard name.
 pub const PACK_ENVVAR_FIELDS: &[&str] = &[
     "BAML_TELEMETRY",
     "BOUNDARY_PROJECT",
@@ -300,8 +286,6 @@ pub const PACK_ENVVAR_FIELDS: &[&str] = &[
     "BAML_LOG",
 ];
 
-/// Validate publisher-owned namespaces before building artifacts.
-/// Other manifest tables (package, bridge, scripts, test) have their own parsers.
 fn validate_manifest_settings(manifest: &toml::Value) -> Result<(), PolicyError> {
     if manifest.get("pack").is_some() {
         return Err(PolicyError(
@@ -561,7 +545,6 @@ impl ArtifactTelemetry {
             }
             DestinationOverrides::Default | DestinationOverrides::Disabled => None,
         };
-        // Empty means unset, as it does for BOUNDARY_API_URL.
         let read_value = |read: &mut dyn FnMut(&str) -> Option<OsString>, name: &str| {
             baml_env::string_from(name, read(name)).map_err(|error| PolicyError(error.to_string()))
         };
@@ -608,7 +591,6 @@ impl ArtifactTelemetry {
         .then_some(name)
     }
 
-    /// Credential and destination variables cannot double as recording controls.
     fn destination_uses(&self, name: &str) -> bool {
         match &self.destination_overrides {
             DestinationOverrides::Named { project, api_key } => {
@@ -858,7 +840,6 @@ api_ur = "https://api.cloud.boundaryml.com""#,
             ),
         ] {
             let manifest: toml::Value = input.parse().unwrap();
-            // Both producers reject malformed publisher settings before building.
             for kind in [ArtifactKind::Pack, ArtifactKind::Bridge] {
                 assert_eq!(
                     ArtifactTelemetry::from_manifest(&manifest, kind)
@@ -870,7 +851,6 @@ api_ur = "https://api.cloud.boundaryml.com""#,
         }
     }
 
-    /// Both producers expose the standard control without baking ambient values.
     #[test]
     fn omitted_bindings_use_the_standard_control_for_both_producers() {
         for kind in [ArtifactKind::Pack, ArtifactKind::Bridge] {
@@ -896,7 +876,6 @@ api_ur = "https://api.cloud.boundaryml.com""#,
         }
     }
 
-    /// Legacy unbound policies retain their wire format and an off-only veto.
     #[test]
     fn legacy_policies_allow_opt_out_without_changing_stored_detail() {
         // v1 TOML and the original Borsh layout carry no binding provenance.
@@ -937,7 +916,6 @@ action = "warn"
         }
     }
 
-    /// A destination owns its name, but a distinct declared recording control works.
     #[test]
     fn destination_ownership_prevents_implicit_recording_controls() {
         for kind in [ArtifactKind::Pack, ArtifactKind::Bridge] {
@@ -1008,7 +986,6 @@ action = "warn"
         }
     }
 
-    /// Generated bridge metadata can cross hosts with different env-name rules.
     #[test]
     fn standard_destination_ownership_survives_cross_platform_metadata() {
         for destination_name in ["BAML_TELEMETRY", "baml_telemetry"] {
@@ -1038,7 +1015,6 @@ action = "warn"
         }
     }
 
-    /// Serialized metadata is untrusted even when it bypasses manifest validation.
     #[test]
     fn invalid_deserialized_bindings_disable_without_reading_credentials() {
         for name in [
@@ -1062,8 +1038,6 @@ action = "warn"
         }
     }
 
-    /// Default caller bindings are active only without embedded credentials.
-    /// An embedded artifact may explicitly repurpose an otherwise unused name.
     #[test]
     fn recording_names_respect_the_effective_destination_not_unused_defaults() {
         for name in ["BOUNDARY_PROJECT", "BOUNDARY_API_KEY"] {
@@ -1098,7 +1072,6 @@ action = "warn"
             recording_level_envvar: Some("ACME_TELEMETRY".into()),
             ..Default::default()
         };
-        // Empty and enabling booleans keep the level an unset variable gives.
         let unset = Some(AutoTelemetryLevel::High);
         for (values, level) in [
             (&["", "  ", "true", "1", "yes", "on", " On "][..], unset),
@@ -1219,12 +1192,10 @@ on_initial_telemetry_failure = "required""#,
                 );
             }
         }
-        // Each producer reads only its own table.
         let manifest: toml::Value =
             toml::from_str("[telemetry.build]\nhttp_bodies = false").unwrap();
         let bridge = ArtifactTelemetry::from_manifest(&manifest, ArtifactKind::Bridge).unwrap();
         assert!(!bridge.omit_http_bodies);
-        // A policy baked before the setting existed still loads, recording bodies.
         let mut baked = toml::Value::try_from(ArtifactTelemetry::default()).unwrap();
         baked.as_table_mut().unwrap().remove("omit_http_bodies");
         assert_eq!(

@@ -147,12 +147,6 @@ export default function CustomSidebar() {
               </div>
             </div>
           </ResizablePanel>
-          {/* <ResizableHandle withHandle />
-          <ResizablePanel defaultSize={25}>
-            <ScrollArea className="h-full" type="always">
-              <EnvVars />
-            </ScrollArea>
-          </ResizablePanel> */}
         </ResizablePanelGroup>
       </div>
     </div>

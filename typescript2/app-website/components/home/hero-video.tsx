@@ -12,33 +12,21 @@ import {
 import { Highlight, Prose, proseLines } from './code';
 import { HIGHLIGHT, RED } from './story';
 
-// Product videos, drawn live rather than recorded. Two windows sit side by side and hold still: an
-// editor with triage.baml open, and one terminal where you and then your agent run baml commands. A
-// script on one clock types into both, an optional caption runs along the bottom, and the chapters
-// under the frame show progress and seek. Version 22 walks the loop from writing a function to fixing
-// it from production. Version 24 has no captions; it highlights the code each query is about, and
-// shows an alert next to its function. Both files pass baml check. All data is example data.
-
 const W = 1200;
 const H = 720;
 
-/** `v` held between `lo` and `hi`, 0 and 1 by default. */
 export const clamp = (v: number, lo = 0, hi = 1) =>
   Math.min(hi, Math.max(lo, v));
-/** The part of `text` typed by time `t`, when typing starts at `at` and takes `ms`. */
 export const typed = (text: string, t: number, at: number, ms = 500) =>
   text.slice(0, Math.round(clamp((t - at) / ms) * text.length));
 const lastAt = <T extends { at: number }>(list: T[], t: number) =>
   list.reduce((found, item) => (item.at <= t ? item : found), list[0]);
-/** Whether `t` falls in [from, to). */
 export const within = (
   t: number,
   from: number,
   to = Number.POSITIVE_INFINITY,
 ) => t >= from && t < to;
 
-/** The video's clock: milliseconds into the loop, and a way to jump. Holds at `hold` under reduced
- *  motion, and doesn't run when `run` is false. */
 function useVideoClock(total: number, hold: number, run = true) {
   const [t, setT] = useState(0);
   const start = useRef(0);
@@ -67,13 +55,8 @@ function useVideoClock(total: number, hold: number, run = true) {
   return [t, seek] as const;
 }
 
-// ---- What a script describes -----------------------------------------------------------------------
-
 export type Tone = 'bad' | 'focus' | 'ok';
 
-/** Marks on the editor at one moment: tinted lines, underlined code with an optional count after it,
- *  a note at the end of a line, the alarm in the gutter, the typing caret, and lines added since the
- *  file was opened, which keep a diff marker under any other tint. */
 export type Deco = {
   added?: number[];
   alarm?: { firing: boolean; line: number };
@@ -99,12 +82,10 @@ export type Entry =
   | { at: number; kind: 'node'; render: (since: number) => ReactNode };
 
 export type Script = {
-  // A line along the bottom of the frame. A script without captions shows none.
   captions?: { at: number; text: string }[];
   chapters: { at: number; name: string }[];
   code: (t: number) => string[];
   deco: (t: number) => Deco;
-  // How tall the two windows are. A script that leaves it out gets TALL.
   height?: number;
   hold: number;
   label: string;
@@ -112,13 +93,9 @@ export type Script = {
   total: number;
 };
 
-// ---- Windows ---------------------------------------------------------------------------------------
-
 const TOP = 24;
 const TALL = 604;
 
-/** A window at a fixed position in the frame: a title bar with three dots and a title, over its
- *  content. */
 export function Window({
   children,
   className = 'border-white/12',
@@ -129,7 +106,6 @@ export function Window({
   y = TOP,
 }: {
   children: ReactNode;
-  // The border colour, and anything else that sets one window apart from another.
   className?: string;
   height: number;
   title: string;
@@ -148,7 +124,6 @@ export function Window({
             <span className="size-2.5 rounded-full bg-white/15" key={d} />
           ))}
         </span>
-        {/* The file name sits after the window buttons, where an editor puts its tab. */}
         <span className="ml-4 font-mono text-[12px] text-white/50">
           {title}
         </span>
@@ -164,8 +139,6 @@ const LINE_TINT: Record<Tone, string> = {
   ok: 'bg-(--color-pasture-200)/[0.18]',
 };
 
-// A line added in this session, as a diff shows it: the whole line in green, with a bar along its left
-// edge and a plus in the gutter.
 const ADDED =
   'bg-(--color-pasture-200)/15 shadow-[inset_3px_0_0_var(--color-pasture-200)]';
 
@@ -193,7 +166,6 @@ function Hint({ text, tone }: { text: string; tone?: Tone }) {
   );
 }
 
-/** An alarm clock icon, red and pinging while `firing` and green once resolved. */
 export function Alarm({ firing }: { firing: boolean }) {
   return (
     <span className="relative grid place-items-center size-4">
@@ -220,7 +192,6 @@ export function Alarm({ firing }: { firing: boolean }) {
   );
 }
 
-/** One source line with its marks, each followed by its count when it has one. */
 function Marked({
   line,
   marks,
@@ -255,7 +226,6 @@ function Marked({
   return <>{pieces}</>;
 }
 
-/** The editor's lines with line numbers, tinted, marked, and annotated as `deco` describes. */
 export function Editor({ deco, lines }: { deco: Deco; lines: string[] }) {
   const prose = proseLines(lines);
   return (
@@ -313,9 +283,6 @@ const OUT_TONE = {
   pass: 'text-white/70',
 };
 
-/** The terminal's entries up to time `t`. The lines start at the top of the window. Once they fill it,
- *  the newest line stays at the bottom and the oldest scroll off the top: the inner column is at least
- *  as tall as the window, and sits at its bottom. */
 export function Terminal({ entries, t }: { entries: Entry[]; t: number }) {
   const shown = entries.filter((e) => e.at <= t);
   return (
@@ -404,11 +371,8 @@ export function Terminal({ entries, t }: { entries: Entry[]; t: number }) {
   );
 }
 
-// ---- Widgets the terminal prints -------------------------------------------------------------------
-
 type Row = { bad?: boolean; good?: boolean; label: string; value: number };
 
-/** A labelled bar per row, revealed one row at a time. */
 export function Bars({
   format = (v) => v.toLocaleString('en-US'),
   rows,
@@ -457,7 +421,6 @@ const SARCASTIC = [
   'Sure, I will just wait another week.',
 ];
 
-/** The sarcastic inputs behind the alert, each labelled other, one more every 200 ms after `since`. */
 export function Inputs({ since }: { since: number }) {
   return (
     <div>
@@ -473,11 +436,6 @@ export function Inputs({ since }: { since: number }) {
   );
 }
 
-// ---- The player ------------------------------------------------------------------------------------
-
-/** Plays a script. `below` draws under the frame on the same clock, for anything that follows the video.
- *  `rail` replaces the chapter bar with the caller's own steps: it gets the clock and a way to seek, and
- *  sits beside the frame on wide screens and above it on narrow ones. */
 export function Player({
   below,
   rail,
@@ -487,8 +445,6 @@ export function Player({
   below?: (t: number) => ReactNode;
   rail?: (t: number, seek: (t: number) => void) => ReactNode;
   script: Script;
-  // Where the video is, when something outside it sets the time, such as scrolling. The video's own
-  // clock stops while this is set.
   time?: number;
 }) {
   const { captions, chapters, total } = script;
@@ -497,7 +453,6 @@ export function Player({
   const frame = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState(0);
   const tall = script.height ?? TALL;
-  // Without captions there is no strip to keep clear under the windows.
   const height = captions?.length ? H : TOP + tall + TOP;
 
   useLayoutEffect(() => {
@@ -512,7 +467,6 @@ export function Player({
 
   const chapter = lastAt(chapters, t);
   const caption = captions?.length ? lastAt(captions, t) : null;
-  // Fade in at the start of the loop and out at its end, like a video that repeats.
   const fade = Math.min(clamp(t / 400), clamp((total - t) / 500));
 
   return (
@@ -598,13 +552,9 @@ export function Player({
   );
 }
 
-// ---- The sample ------------------------------------------------------------------------------------
-
 export const FIRST = 'Classify this support ticket.';
 export const RULE = 'Read sarcasm as what the customer means.';
 
-/** triage.baml as baml fmt writes it. `prompt` is the prompt's first line, and `rule` is a line added
- *  under it, which moves every later line down one. */
 export function source(prompt: string, rule?: string) {
   return [
     'type Label = "billing" | "bug" | "other";',
@@ -634,7 +584,6 @@ export const span = (from: number, to: number) =>
 
 const LABEL_QUERY = `baml query "SELECT output_value AS label, count(*) FROM spans WHERE span_name = 'classify' GROUP BY label"`;
 export const OTHER_QUERY = `baml query "SELECT input FROM spans WHERE span_name = 'classify' AND output_value = 'other' LIMIT 3"`;
-// What baml pack prints: the package, the function it packs, and the platform.
 export const PACKED = 'Finished triage [route, aarch64-apple-darwin] in 4s';
 
 const LABELS = (since: number) => (
@@ -647,8 +596,6 @@ const LABELS = (since: number) => (
     since={since}
   />
 );
-
-// ---- Version 22: the loop --------------------------------------------------------------------------
 
 const LOOP_RULE_AT = 19300;
 
@@ -783,34 +730,26 @@ const LOOP: Script = {
   total: 34000,
 };
 
-/** Version 22: the player running the loop from writing a function to fixing it from production. */
 export default function HeroVideo() {
   return <Player script={LOOP} />;
 }
 
-// ---- Version 24: the code lights up ----------------------------------------------------------------
-
 const CODE_RULE_AT = 25000;
 
-// The first query watches: calls per minute keep arriving until the next command stops it at WATCH_END.
 export const WATCH_SHOWN = 1500;
 const WATCH_END = 5800;
 const WATCH_BARS = 36;
 const WATCH_BAR_MS = 650;
 
-/** Calls so far, `since` ms into the watch: three more with each bar. */
 export const watchedCalls = (since: number) =>
   1204 +
   Math.floor(clamp(since, 0, WATCH_END - WATCH_SHOWN) / WATCH_BAR_MS) * 3;
 
-/** Noise in [0, 1) for bar i, so the same bars come back each time the video loops. */
 function watchNoise(i: number) {
   const x = Math.sin(i * 12.9898 + 4.1) * 43758.5453;
   return x - Math.floor(x);
 }
 
-/** A live chart of calls per minute over a table of each function's calls and p50. The newest bar fills
- *  on the right while the chart slides left, and the call counts go up with it. */
 export function Watch({ since }: { since: number }) {
   const t = Math.min(since, WATCH_END - WATCH_SHOWN);
   const live = since < WATCH_END - WATCH_SHOWN;
@@ -885,7 +824,6 @@ function codeDeco(t: number): Deco {
   const deco: Deco = { ends, lines, marks };
   const fixed = t >= CODE_RULE_AT;
 
-  // Calls and latency per function, at the end of each function's first line.
   if (within(t, 600, 5800)) {
     marks.push({ line: 2, text: 'classify' }, { line: 10, text: 'route' });
     const calls = watchedCalls(t - WATCH_SHOWN).toLocaleString('en-US');
@@ -893,7 +831,6 @@ function codeDeco(t: number): Deco {
     if (t >= WATCH_SHOWN + 220)
       ends.push({ hint: `${calls} calls  1.3s`, line: 2 });
   }
-  // Labels, on the type that declares them.
   if (within(t, 5800, 11000)) {
     marks.push({ line: 2, text: 'classify' });
     if (t >= 6600) marks.push({ hint: '855', line: 0, text: '"billing"' });
@@ -901,14 +838,12 @@ function codeDeco(t: number): Deco {
     if (t >= 7040)
       marks.push({ hint: '31', line: 0, text: '"other"', tone: 'bad' });
   }
-  // Routes, on the return that produced each one.
   if (within(t, 11000, 16400)) {
     marks.push({ line: 10, text: 'route' });
     if (t >= 11800) marks.push({ hint: '74%', line: 15, text: '"support"' });
     if (t >= 12020)
       marks.push({ hint: '26%', line: 13, text: '"engineering"' });
   }
-  // The alert, from when it fires until it resolves.
   if (within(t, 17100, 31500)) {
     deco.alarm = { firing: true, line: 2 };
     ends.push({ hint: 'other 3.1%, above 2%', line: 2, tone: 'bad' });
@@ -917,7 +852,6 @@ function codeDeco(t: number): Deco {
     deco.alarm = { firing: false, line: 2 };
     ends.push({ hint: 'other 0.3%, resolved', line: 2, tone: 'ok' });
   }
-  // The agent reads the calls behind the alert, so the prompt that produced them lights up.
   if (within(t, 21300, CODE_RULE_AT)) {
     for (const i of span(4, 7)) lines[i] = 'focus';
     marks.push({ line: 0, text: '"other"', tone: 'bad' });
@@ -930,7 +864,6 @@ function codeDeco(t: number): Deco {
   return deco;
 }
 
-/** The alert on classify as a terminal line, firing at 3.1% or resolved at 0.3%. */
 export function AlertRow({ resolved }: { resolved?: boolean }) {
   return (
     <p className="flex items-center gap-2.5">
@@ -961,7 +894,6 @@ const CODE: Script = {
       ? source(FIRST, typed(RULE, t, CODE_RULE_AT, 900))
       : source(FIRST),
   deco: codeDeco,
-  // Tall enough for the file with the fix in it, so the terminal sits beside the code it lights up.
   height: 480,
   hold: 22500,
   label:
@@ -1027,7 +959,6 @@ const CODE: Script = {
   total: 38000,
 };
 
-/** Version 24: the player running the script where the code lights up with each query. */
 export function HeroVideoCode() {
   return <Player script={CODE} />;
 }

@@ -6,7 +6,6 @@ import { TeamOnly } from "../team-only";
 export const dynamic = "force-dynamic";
 export const metadata = { title: "BCS CLI token" };
 
-/** A fresh `bep bcs` token for the signed-in member, valid until their sign-in expires. */
 export default async function BcsToken() {
   const viewer = await currentViewer();
   if (!viewer) return <TeamOnly />;

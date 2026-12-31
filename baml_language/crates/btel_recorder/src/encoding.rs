@@ -75,7 +75,6 @@ impl EncodedSpans {
             self.select(thread, context);
         }
         match event {
-            // Usage has strings, so its rare completions leave the fixed-size path.
             Event::FunctionCompletion(m) if !m.usage.is_empty() => {
                 self.require(minor::MODEL_USAGE);
                 self.variable(field::span_event::FUNCTION_COMPLETION, &m);
@@ -150,7 +149,6 @@ impl EncodedSpans {
         self.required_minor = self.required_minor.max(minor);
     }
 
-    /// An event with strings, under a full-width length prefix.
     fn variable<M: prost::Message>(&mut self, member: u32, message: &M) {
         frame::event_with_text(&mut self.bytes, member, message);
     }
@@ -167,7 +165,6 @@ impl EncodedSpans {
         if btel_core::recording::CompletionFlags::manual_bit(flags) {
             self.require(minor::MANUAL_SPAN);
         }
-        // Indexing stays checked; only publishing initialized bytes is unsafe.
         let start = self.bytes.len();
         let region = &mut self.bytes.spare_capacity_mut()[..frame::MAX_COMPLETION_BYTES];
         let length = frame::function_completion(region, member, message);
@@ -186,7 +183,6 @@ impl EncodedSpans {
         if self.thread.is_some() {
             frame::close_padded(&mut self.bytes, self.section_length);
         } else {
-            // Remains open until sealing.
             frame::open(
                 &mut self.bytes,
                 field::recording_file::SPANS,
@@ -230,7 +226,6 @@ impl EncodedSpans {
     pub(crate) fn finish(&mut self) -> Vec<u8> {
         if self.thread.take().is_some() {
             frame::close_padded(&mut self.bytes, self.section_length);
-            // The spans' length, after the one-byte key at the start.
             frame::close_padded(&mut self.bytes, 1);
         }
         self.required_minor = 0;
@@ -261,8 +256,6 @@ mod tests {
         }
     }
 
-    /// A failed future that also used a model takes the usage path, and still
-    /// declares the minor that introduced its error.
     #[test]
     fn a_thread_error_requires_its_minor_with_or_without_usage() {
         for usage in [Vec::new(), vec![proto::ModelUsage::default()]] {
@@ -335,7 +328,6 @@ mod tests {
                 ..completion.clone()
             }),
             Event::LateFunctionCompletion(completion),
-            // Network events' strings reserve their own bytes; the rest fits.
             Event::NetworkAnnouncement(proto::NetworkAnnouncement {
                 id: u64::MAX,
                 parent_id: u64::MAX,

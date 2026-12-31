@@ -34,7 +34,6 @@ use crate::{
 pub(crate) mod contract;
 mod narrowing;
 
-/// Run all optimization passes on a MIR function.
 pub(crate) fn optimize_function(
     interner: &mut ModuleInterner<'_>,
     callee: &InlineCallee,
@@ -43,13 +42,9 @@ pub(crate) fn optimize_function(
 ) {
     let arity = func.arity;
     let MirFunctionKind::Bytecode(body) = &mut func.kind else {
-        return; // nothing to clean up on builtins
+        return;
     };
     optimize_body(body, arity, opt);
-    // Last, after every pass that can sharpen a dispatch operand's type or
-    // show a called value to be one function: name each dispatch the
-    // decision resolves and each function a value call reaches, and clean up
-    // after any it did.
     while resolve_dispatches(interner, callee, func)
         || match &mut func.kind {
             MirFunctionKind::Bytecode(body) => {
@@ -77,16 +72,12 @@ pub(crate) fn optimize_function(
     );
 }
 
-/// Apply the dispatch decision to every dispatch of `func`'s body, as
-/// optimization does last at every level: each one it resolves is named
-/// (`crate::dispatch`). Whether the body changed.
 pub fn resolve_dispatches(
     interner: &mut ModuleInterner<'_>,
     callee: &InlineCallee,
     func: &mut MirFunction,
 ) -> bool {
     let Some(file) = interner.inline_callee_file(callee) else {
-        // A `$init` only calls initializers and stores globals.
         return false;
     };
     let frame =
@@ -99,9 +90,6 @@ pub fn resolve_dispatches(
     }
 }
 
-/// [`verify`], as every compile runs it on every function it produces. MIR
-/// that breaks a rule can run as a wrong answer or a crash, so the compile
-/// stops there, unless [`crate::CompilerFlags::unsafe_compilation`].
 pub(crate) fn verify_compiled<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     subject: contract::Subject<'_>,
@@ -131,9 +119,6 @@ pub(crate) fn verify_compiled<'db>(
     }
 }
 
-/// What the user, often a coding agent, is told of a rule `subject` breaks:
-/// that it is no fault of the program, how to go on, and all a report of it
-/// needs. A short warning where the compile goes on.
 fn wrong_mir_report<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     subject: contract::Subject<'_>,
@@ -141,7 +126,6 @@ fn wrong_mir_report<'db>(
 ) -> String {
     let db = lookup.db();
     let contract::Subject::Function { callee, function } = subject;
-    // A lambda is part of the function it is in.
     let name = callee.root_func().map_or_else(
         || lookup.inline_callee_display_name(callee),
         |fid| lookup.func_display_name(fid),
@@ -213,9 +197,6 @@ MIR:
     )
 }
 
-/// Run the verifier on `subject`: panic on the first broken structural
-/// invariant (rules 1 to 16) or [asserted](contract::Rule::is_asserted)
-/// contract rule.
 pub fn verify<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), subject: contract::Subject<'_>) {
     verify_rules(lookup, subject, contract::Rule::is_asserted);
 }
@@ -240,7 +221,6 @@ fn verify_rules<'db>(
         let generics = enclosing_function(lookup, callee).map_or_else(Vec::new, |function| {
             baml_compiler2_hir_ty::lower::function_generic_frame(db, function)
         });
-        // The checker's type for a declared method's `self`.
         let checked_self = match callee {
             InlineCallee::Func(id) => match lookup.resolve_func(*id) {
                 Some(ResolvedFunc::Function(baml_compiler2_hir::loc::DeclRef::Source(
@@ -268,8 +248,6 @@ fn verify_rules<'db>(
     contract::assert_rules(lookup, subject, is_asserted);
 }
 
-/// The declared function `callee` is, or the one it was lowered inside.
-/// `None` for a global's initializer, a lambda of one, and a `$init`.
 pub(crate) fn enclosing_function<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     callee: &InlineCallee,
@@ -277,8 +255,6 @@ pub(crate) fn enclosing_function<'db>(
     lookup.enclosing_function(callee)
 }
 
-/// Run the cleanup passes again on a function and every lambda lowered
-/// inside it, after a pass that rewrote their bodies.
 pub(crate) fn optimize_function_tree(
     interner: &mut ModuleInterner<'_>,
     callee: &InlineCallee,
@@ -299,8 +275,6 @@ pub(crate) fn optimize_function_tree(
     }
 }
 
-/// Run all cleanup phases directly on a global initializer's body, before
-/// [`crate::lower::lower_global_initializer_direct`] makes it a function and verifies it.
 pub(crate) fn optimize_function_body(
     interner: &mut ModuleInterner<'_>,
     body: &mut MirFunctionBody,
@@ -308,7 +282,6 @@ pub(crate) fn optimize_function_body(
     file: baml_base::SourceFile,
 ) {
     optimize_body(body, 0, opt);
-    // Last, as for a function.
     let frame = crate::dispatch::Frame::of(interner.db(), None, file);
     while crate::dispatch::resolve_dispatches(interner, &frame, body)
         || call_known_functions(interner, None, body, 0)
@@ -396,7 +369,6 @@ pub(crate) fn call_known_functions<'db>(
     let defs = count_local_defs(body);
     let mut definitions: HashMap<Local, Operand> = HashMap::new();
     for statement in body.blocks.iter().flat_map(|block| &block.statements) {
-        // A change of type moves the same function value.
         if let crate::StatementKind::Assign {
             destination: Place::Local(local),
             value:
@@ -428,7 +400,6 @@ pub(crate) fn call_known_functions<'db>(
             }
         }
     };
-    // The function and the type arguments it carries.
     let rewrites: Vec<(
         usize,
         crate::FuncId,
@@ -509,7 +480,6 @@ pub(crate) fn call_known_functions<'db>(
             crate::dispatch::arguments_for_callee(db, *function, &args, Some(&layout), has_trace);
         let (args, ntypeargs) =
             crate::signature::direct_call_operands(interner, &callee, type_args, values);
-        // The function may return `never` where the value's type does not.
         let (destination, target) = crate::dispatch::never_continuation(
             interner,
             body,
@@ -558,10 +528,6 @@ fn optimize_body(body: &mut MirFunctionBody, arity: usize, opt: crate::OptLevel)
     reorder_blocks_rpo(body);
 }
 
-// ============================================================================
-// Phase 4: Post-optimization MIR validation
-// ============================================================================
-
 /// Reports each whole place, with how it is used, and each local mentioned
 /// outside a place. The locals inside a place are left to `place`.
 struct Uses<P, L> {
@@ -581,13 +547,6 @@ impl<P: FnMut(&Place, PlaceUse), L: FnMut(Local)> MirVisitor<'_> for Uses<P, L> 
     }
 }
 
-/// Verify MIR structural invariants after optimization.
-///
-/// Run through [`verify`]. Catches invariant drift between
-/// lowering, optimization, and downstream consumers. Modeled after V1's
-/// `verifier.rs`. `generics` is the enclosing function's generic frame, and
-/// `checked_self` the type checker's type for its `self` parameter, if any.
-/// `name` is rendered only inside a failing assertion.
 fn verify_mir<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     body: &MirFunctionBody,
@@ -601,8 +560,6 @@ fn verify_mir<'db>(
     let num_blocks = body.blocks.len();
     let num_locals = body.locals.len();
 
-    // 1. Block ID / index density: block.id must equal its position.
-    //    (Same as V1 verifier.rs:20-28)
     for (idx, block) in body.blocks.iter().enumerate() {
         assert!(
             block.id == BlockId(idx),
@@ -613,7 +570,6 @@ fn verify_mir<'db>(
         );
     }
 
-    // 2. Every block must be terminated.
     for block in &body.blocks {
         assert!(
             block.terminator.is_some(),
@@ -623,7 +579,6 @@ fn verify_mir<'db>(
         );
     }
 
-    // 3. All BlockId references in terminators must be in-range.
     for block in &body.blocks {
         if let Some(term) = &block.terminator {
             for succ in term.successors() {
@@ -638,8 +593,6 @@ fn verify_mir<'db>(
         }
     }
 
-    // 4. All Local references must be in-range.
-    //    Walk every Place/Operand in statements and terminators.
     let check_local = |l: Local, ctx: &str| {
         assert!(
             l.0 < num_locals,
@@ -656,11 +609,9 @@ fn verify_mir<'db>(
                     break;
                 }
                 Place::Capture(_) => {
-                    // Capture index — no local to check.
                     break;
                 }
                 Place::Deref(cell) => {
-                    // The value in a cell: a local's cell is a captured local's.
                     if let CellId::Local(l) = cell {
                         check_local(*l, ctx);
                         assert!(
@@ -696,7 +647,6 @@ fn verify_mir<'db>(
         }
     }
 
-    // 4b. Also check Local references in terminators.
     for block in &body.blocks {
         let blk = format!("{:?}", block.id);
         let mut uses = Uses {
@@ -708,8 +658,6 @@ fn verify_mir<'db>(
         }
     }
 
-    // 5. Exhaustive switches must have Unreachable otherwise block.
-    //    (Same as V1 verifier.rs:72-88)
     for block in &body.blocks {
         if let Some(Terminator::Switch {
             otherwise,
@@ -730,7 +678,6 @@ fn verify_mir<'db>(
         }
     }
 
-    // 7. Handler edges point at handler blocks, and landings name valid locals.
     for block in &body.blocks {
         for (edge, target) in [("unwind", block.unwind), ("handling", block.handling)] {
             let Some(target) = target else {
@@ -758,7 +705,6 @@ fn verify_mir<'db>(
         }
     }
 
-    // 9. Entry block must be valid.
     assert!(
         body.entry.0 < num_blocks,
         "entry block {:?} out of range in MIR function {}",
@@ -766,11 +712,8 @@ fn verify_mir<'db>(
         name,
     );
 
-    // 10. Every read is definitely assigned; every captured access has its cell.
     verify_definite_assignment(lookup, body, inline_scopes, arity, name);
 
-    // 11. The CFG is reducible: every loop is entered only at its header.
-    //     Lowering only builds such loops; this checks the passes kept it so.
     if let Err(blocks) = crate::reducible::check(body) {
         panic!(
             "irreducible control flow in MIR function {name}: a cycle with more than one entry \
@@ -778,8 +721,6 @@ fn verify_mir<'db>(
         );
     }
 
-    // 12. Every local's declared type is spelled in this function's terms,
-    //     and none says `null` of a local that holds something else.
     verify_local_types(body, generics, name, &|callee| {
         let Operand::Constant(
             crate::Constant::Function(func_id)
@@ -796,7 +737,6 @@ fn verify_mir<'db>(
         DeclRuntimeTy::try_from(declared).is_ok_and(|declared| excludes_null(&declared))
     });
 
-    // 13. No local is typed as a builtin's carrier class.
     let viewpoint = baml_compiler2_hir_ty::render::Viewpoint::canonical(db);
     verify_no_carrier_classes(
         body,
@@ -826,8 +766,6 @@ fn verify_mir<'db>(
         }
     }
 
-    // 15. A value is copied, and passed to a direct call, only at a type its
-    //     declaration allows.
     verify_operand_types(lookup, body, name);
 
     // 16. No slot of a tuple is written: a tuple is a value, and what a test
@@ -1000,10 +938,6 @@ fn verify_projection<'db>(
     );
 }
 
-/// Whether `ty` is a type a value of any other such type never is: a
-/// scalar, or a class with no type arguments. A copy or a call argument
-/// between two different ones is a value at a type its declaration rules
-/// out.
 fn is_exact_type(ty: &DeclRuntimeTy) -> bool {
     use baml_type::RuntimeTy;
     match ty {
@@ -1018,10 +952,6 @@ fn is_exact_type(ty: &DeclRuntimeTy) -> bool {
     }
 }
 
-/// Whether a value declared `held` may be used where `wanted` is declared,
-/// judged only between [exact types](is_exact_type): `None` when either is
-/// not one, or `held` is a literal or `never`, whose values the rule does
-/// not look at.
 fn exact_type_fits(wanted: &DeclRuntimeTy, held: &DeclRuntimeTy) -> Option<bool> {
     use baml_type::RuntimeTy;
     if matches!(held, RuntimeTy::Literal(..) | RuntimeTy::Never) {
@@ -1227,7 +1157,6 @@ fn verify_local_types(
     }
 }
 
-/// Whether `null` is no value of `ty`, going by its outermost form alone.
 fn excludes_null<H: baml_type::Head>(ty: &baml_type::RuntimeTy<H>) -> bool {
     use baml_type::RuntimeTy;
     matches!(
@@ -1281,7 +1210,6 @@ fn verify_definite_assignment<'db>(
     }
 
     impl State {
-        /// Intersect `other` into `self`; whether anything changed.
         fn meet(&mut self, other: &State) -> bool {
             let mut changed = false;
             for (mine, theirs) in self
@@ -1317,8 +1245,6 @@ fn verify_definite_assignment<'db>(
         }
     }
 
-    // A failed check prints the body, since the block id alone rarely says
-    // which lowering path is wrong.
     macro_rules! check {
         ($cond:expr, $($arg:tt)+) => {
             if !$cond {
@@ -1334,8 +1260,6 @@ fn verify_definite_assignment<'db>(
     let num_locals = body.locals.len();
     let is_captured = |local: Local| body.local(local).is_captured;
 
-    // What a terminator assigns on each outgoing edge. Handler edges from
-    // traps are not terminator edges; they are added from the blocks' `unwind`.
     let edges = |term: &Terminator| -> Vec<(BlockId, Option<Local>)> {
         let local_of = |place: &Place| match place {
             Place::Local(local) => Some(*local),
@@ -1401,8 +1325,6 @@ fn verify_definite_assignment<'db>(
         }
     };
 
-    // The locals the runtime writes when it enters a handler, and the handler
-    // each protected block traps to.
     let mut handler_defs: HashMap<BlockId, Vec<Local>> = HashMap::new();
     let mut trap_targets: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
     for (handler, landing) in body.handlers() {
@@ -1416,8 +1338,6 @@ fn verify_definite_assignment<'db>(
         }
     }
 
-    // Transfer function, without checks: the checks run once at the fixpoint.
-    // A store through a captured local's cell gives the binding its value.
     let transfer = |state: &mut State, kind: &crate::StatementKind| match kind {
         crate::StatementKind::Assign {
             destination: Place::Local(local),
@@ -1433,7 +1353,6 @@ fn verify_definite_assignment<'db>(
         }
         crate::StatementKind::FreshCell { local, carry_value } => {
             state.celled[local.0] = true;
-            // The new cell holds `null` unless the old value was carried.
             if !carry_value {
                 state.assigned[local.0] = false;
             }
@@ -1458,7 +1377,6 @@ fn verify_definite_assignment<'db>(
     let mut worklist: VecDeque<BlockId> = VecDeque::new();
     join(body.entry, &entry, &mut state_in, &mut worklist);
 
-    // A block's state at the end of its statements, from its entry state.
     let after_statements = |block: BlockId, state_in: &[Option<State>]| -> State {
         let mut state = state_in[block.0]
             .clone()
@@ -1492,7 +1410,6 @@ fn verify_definite_assignment<'db>(
         }
     }
 
-    // Checks, at the fixpoint, over every reached block.
     for (idx, block) in body.blocks.iter().enumerate() {
         let Some(mut state) = state_in[idx].clone() else {
             continue;
@@ -1576,8 +1493,6 @@ fn verify_definite_assignment<'db>(
             match &stmt.kind {
                 crate::StatementKind::Assign { destination, value } => {
                     match value {
-                        // A capture operand is the cell pointer: it needs the
-                        // cell, not a value in it.
                         crate::Rvalue::MakeClosure { captures, .. } => {
                             for capture in captures {
                                 match capture {
@@ -1658,7 +1573,6 @@ mod tests {
         Statement, StatementKind,
     };
 
-    /// A body whose only local (the return place) is declared `ty`.
     fn body_of(ty: crate::RuntimeTy) -> MirFunctionBody {
         let mut block = BasicBlock::new(BlockId(0));
         block.terminator = Some(Terminator::Return);
@@ -1719,11 +1633,8 @@ mod tests {
             .is_ok()
         };
 
-        // `baml.Float` IS `float`, and `baml.Array<T>` IS `T[]`, however deep.
         assert!(!verify(baml_float));
         assert!(!verify(crate::RuntimeTy::List(Box::new(baml_array_int))));
-        // A user's own `class Array<T>` is nominal, and so is the carrier
-        // applied at another arity, which the checker has already refused.
         assert!(verify(user_array_int));
         assert!(verify(baml_array_empty));
         assert!(verify(crate::RuntimeTy::Float));

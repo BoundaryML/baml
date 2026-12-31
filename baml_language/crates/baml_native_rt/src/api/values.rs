@@ -1,5 +1,3 @@
-//! How each BAML type looks in Rust.
-
 use std::{ffi::c_void, fmt, marker::PhantomData, sync::Arc};
 
 use bex2_heap_types::RustPayloadVTable;
@@ -13,10 +11,6 @@ use crate::{
     BamlCtx, ffi,
 };
 
-// ── Values that are the same everywhere ──────────────────────────────────────
-
-/// Types whose Rust value owns everything: `$value` stands for `$ty`, and
-/// reading one in place gives a `$read`.
 macro_rules! plain_values {
     ($($ty:ty => $value:ty, read as $read:ty, if $matches:expr;)*) => {$(
         unsafe impl BamlType for $ty {
@@ -81,7 +75,6 @@ pub fn is_string(raw: RawVal) -> bool {
     )
 }
 
-/// `never`, which no value has.
 unsafe impl BamlType for ! {
     type Ref<'a> = Self;
     type Held<'s> = Self;
@@ -130,9 +123,6 @@ pub unsafe fn is_tuple<const N: usize>(raw: RawVal) -> bool {
         && (N == 0 || unsafe { __glue::tuple_get_opt(raw, N - 1) }.is_some())
 }
 
-// ── Objects ──────────────────────────────────────────────────────────────────
-
-/// Types that are read through a [`Ref`] and kept as a [`Handle`].
 macro_rules! object_types {
     ($([$($g:tt)*] $ty:ty, exact: $exact:expr, $type_object:expr;)*) => {$(
         unsafe impl<$($g)*> BamlType for $ty {
@@ -219,8 +209,6 @@ unsafe impl<T: BamlType> IntoBaml<T> for &Handle<'_, T> {
     }
 }
 
-// ── Options ──────────────────────────────────────────────────────────────────
-
 unsafe impl<T: BamlType> BamlType for Option<T> {
     type Ref<'a> = Option<T::Ref<'a>>;
     type Held<'s> = Option<T::Held<'s>>;
@@ -259,8 +247,6 @@ unsafe impl<T, R: ReadOwned<T>> ReadOwned<Option<T>> for Option<R> {
     }
 }
 
-// ── Boxes ────────────────────────────────────────────────────────────────────
-
 // A class that contains itself holds the inner one in a box.
 
 unsafe impl<T, R: IntoBaml<T>> IntoBaml<T> for Box<R> {
@@ -278,8 +264,6 @@ unsafe impl<T, R: ReadOwned<T>> ReadOwned<T> for Box<R> {
         Self::new(unsafe { R::read(raw, depth) })
     }
 }
-
-// ── Tuples ───────────────────────────────────────────────────────────────────
 
 /// The parameters of a BAML function, as a tuple.
 ///
@@ -403,8 +387,6 @@ tuples!(A RA 0, B RB 1, C RC 2, D RD 3, E RE 4, F RF 5);
 tuples!(A RA 0, B RB 1, C RC 2, D RD 3, E RE 4, F RF 5, G RG 6);
 tuples!(A RA 0, B RB 1, C RC 2, D RD 3, E RE 4, F RF 5, G RG 6, H RH 7);
 
-// ── Lists and maps ───────────────────────────────────────────────────────────
-
 unsafe impl<T: BamlType, R: IntoBaml<T>> IntoBaml<Array<T>> for Vec<R> {
     unsafe fn pin(&mut self, roots: Roots) {
         for item in self {
@@ -483,8 +465,6 @@ unsafe impl<K, V, A: ReadOwned<K>, B: ReadOwned<V>> ReadOwned<Map<K, V>> for Vec
     }
 }
 
-// ── Rust classes ─────────────────────────────────────────────────────────────
-
 /// An object of a Rust class whose struct the generated crate cannot name.
 ///
 /// Use `.into()` to make one from an `Arc`, and [`get`](Self::get) to open it.
@@ -515,7 +495,6 @@ impl RustObject {
         }
     }
 
-    /// Adds an owner, if the struct can have one outside BAML's heap.
     unsafe fn share(
         data: *const c_void,
         vtable: &'static RustPayloadVTable,

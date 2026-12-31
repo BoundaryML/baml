@@ -39,7 +39,6 @@ class TelemetryQueue {
         let started = baml.time.Instant.now();
         let handle = try_lock(`${baml_home()}/.wrapper-telemetry-drain.lock`);
         if (handle == null) {
-            // Explicit helpers report contention; detached workers discard stderr.
             baml.io.eprintln("waiting for wrapper telemetry drain lock") catch (error) {
                 _ => null,
             };
@@ -79,7 +78,6 @@ class TelemetryQueue {
                 entry.name.starts_with("sealed_") && !entry.is_dir
             })
         ) {
-            // A competing helper can claim/remove a file after the listing.
             let outcome = self.deliver(entry.name) catch (error) {
                 baml.errors.Io => TelemetryDelivery.Rejected,
             };
@@ -128,7 +126,6 @@ class TelemetryQueue {
         let original = `${self.directory}/${name}`;
         let claimed = `${self.directory}/sending_${baml.sys.pid()}_${name}`;
         baml.fs.rename(original, claimed);
-        // Roll back the claim on any failure, including configuration failures.
         defer {
             if (baml.fs.exists(claimed)) {
                 baml.fs.rename(claimed, original);
@@ -155,7 +152,6 @@ class TelemetryQueue {
         while (host.ends_with("/")) {
             host = host.slice(0, host.length() - 1);
         }
-        // An unreadable queue file is local to this item; later files can still drain.
         let text = baml.fs.read(path) catch (error) {
             baml.errors.Io => {
                 return TelemetryDelivery.Rejected;
@@ -167,7 +163,6 @@ class TelemetryQueue {
         let remaining = lines.length();
         for (let line in lines) {
             remaining -= 1;
-            // Malformed orphaned records do not prevent later valid records from draining.
             let valid = baml.json.decode<baml.json.json>(line) catch (error) {
                 baml.json.ParseError | baml.json.DecodeError => {
                     continue;
@@ -189,7 +184,6 @@ class TelemetryQueue {
             if (!response.ok()) {
                 return TelemetryDelivery.Rejected;
             }
-            // Persist progress before attempting another event in this file.
             write_atomic(
                 path,
                 lines

@@ -26,7 +26,6 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BodyTypeRefId(TypeRefId);
 
-/// Spans for one body's type-reference arena.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BodyTypeRefSourceMap(TypeRefSourceMap);
 
@@ -36,57 +35,29 @@ impl BodyTypeRefSourceMap {
     }
 }
 
-/// All type references written in one body, keyed by the nodes that carry
-/// them. A missing key means the position had no written annotation.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BodyTypeRefs {
     pub store: TypeRefStore,
-    /// `Pattern::Type` nodes: `let x: T` ascriptions (as the bind's
-    /// sub-pattern) and bare type patterns in match arms.
     pub pattern_types: FxHashMap<PatId, BodyTypeRefId>,
-    /// Array-pattern `[...]: T` ascriptions.
     pub array_ascriptions: FxHashMap<PatId, BodyTypeRefId>,
-    /// Class-destructure generic args (`Box<int> { v }` patterns), in
-    /// written order. Never empty when present.
     pub pattern_class_args: FxHashMap<PatId, Box<[BodyTypeRefId]>>,
-    /// Destructure-head associated bindings (`Source<Item = int> { v }`
-    /// patterns), in written order. Never empty when present.
     pub pattern_assoc_bindings: FxHashMap<PatId, Box<[(Name, BodyTypeRefId)]>>,
-    /// Explicit expression-position type arguments (`Call`, `GenericApply`,
-    /// and `Object` constructors), in written order. Never empty when
-    /// present.
     pub expr_type_args: FxHashMap<ExprId, Box<[BodyTypeRefId]>>,
-    /// The written bounds of `let type T extends A & B = …` bindings, in
-    /// written order. Never empty when present: an unbounded binding has no
-    /// entry (its operand is an expression in the body arena).
     pub stmt_type_binding_bounds: FxHashMap<StmtId, Box<[BodyTypeRefId]>>,
-    /// Written annotations on match scrutinees (`match (value: T)`).
     pub match_scrutinee_types: FxHashMap<ExprId, BodyTypeRefId>,
-    /// `.upcast<T>()` targets.
     pub upcast_targets: FxHashMap<ExprId, BodyTypeRefId>,
-    /// The two written halves of a `(Base as Interface).item` reference.
     pub qualified_path_anchors: FxHashMap<ExprId, QualifiedPathTypeRefs>,
-    /// Lambda signature slots, keyed by the lambda expression.
     pub lambda_signatures: FxHashMap<ExprId, LambdaTypeRefs>,
 }
 
-/// The written halves of a fully-qualified item reference. Both are always
-/// present — the parser builds the node only when it saw both — which is what
-/// distinguishes this form from the two path spellings that leave one half to
-/// inference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QualifiedPathTypeRefs {
-    /// The `Self` type: `Base` in `(Base as Interface).item`.
     pub qself: BodyTypeRefId,
-    /// The interface the item is projected through.
     pub interface: BodyTypeRefId,
 }
 
-/// A lambda's written signature slots (each optional: lambdas may omit any
-/// of them and rely on expectation-driven inference).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LambdaTypeRefs {
-    /// Per declared parameter, in order.
     pub params: Box<[Option<BodyTypeRefId>]>,
     pub return_type: Option<BodyTypeRefId>,
     pub throws: Option<BodyTypeRefId>,

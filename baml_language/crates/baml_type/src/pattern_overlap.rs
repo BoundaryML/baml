@@ -27,9 +27,6 @@ use crate::{
     },
 };
 
-/// In-scope rigid type parameters mapped to their declared interface bounds
-/// (`T extends I` conjunctions). Relocated from the compiler's lowering scope -
-/// the oracle's `bounds` input and the param-env vocabulary share this shape.
 pub type TypeVarBoundsMap = rustc_hash::FxHashMap<ParamTy, Vec<Interface>>;
 
 /// How the oracle answers "does this realized type implement this interface?" —
@@ -42,7 +39,6 @@ pub type TypeVarBoundsMap = rustc_hash::FxHashMap<ParamTy, Vec<Interface>>;
 /// (type, interface) pair.
 pub type ImplementsOracle<'a> = &'a dyn Fn(&Ty, &Interface) -> bool;
 
-/// Everything [`pattern_overlap`] needs to know about the enclosing scope and program.
 pub struct PatternOverlapEnv<'a> {
     /// Every in-scope rigid type parameter (function generics, enclosing-type
     /// generics, and `"Self"` in interface-owned bodies). Shared by name across both
@@ -66,17 +62,12 @@ pub struct PatternOverlapEnv<'a> {
     /// unions at invariant positions (`Bar<TF>` vs `Bar<bool>` with
     /// `type TF = true | false` would be a wrong `No`).
     pub aliases: &'a dyn crate::unify::AliasMap,
-    /// Which roots hold the language packages (the well-known `reflect`
-    /// heads resolve by identity).
     pub lang: LangRoots,
-    /// Enum schemas for `nf`'s complete-variant folding.
     pub enum_variants: EnumVariants<'a>,
-    /// See [`ImplementsOracle`].
     pub implements: ImplementsOracle<'a>,
 }
 
 impl PatternOverlapEnv<'_> {
-    /// The alias-equivalence context over this scope's aliases.
     pub fn alias_ctx(&self) -> AliasEquivCtx<'_> {
         AliasEquivCtx {
             aliases: self.aliases,
@@ -146,8 +137,6 @@ fn pattern_overlap_at(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>, depth:
     result
 }
 
-/// The members a type contributes to a top-level union meet: a union's member list,
-/// any other type as the singleton `{ty}`.
 fn union_members(ty: &Ty) -> &[Ty] {
     match ty {
         Ty::Union(members) => members,
@@ -155,12 +144,6 @@ fn union_members(ty: &Ty) -> &[Ty] {
     }
 }
 
-/// One decomposed (non-union) pattern/member pair. Equality-unification decides the
-/// bulk — same-constructor pairs recurse into invariant argument positions, in-scope
-/// variables bind (shared by name across both sides), ground pairs compare
-/// canonically — and the pairs equality wrongly calls disjoint are rescued by the
-/// top-level meet ([`pattern_atom_meet`]). A surviving overlap is then checked
-/// against the rigid params' interface bounds, which can refute it to `No`.
 fn pattern_pair_overlap(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>) -> Overlap {
     debug_assert!(
         !matches!(pat, Ty::Union(..)) && !matches!(member, Ty::Union(..)),
@@ -213,24 +196,13 @@ fn pattern_pair_overlap(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>) -> O
     result
 }
 
-/// The top-level meets that value-set intersection has and equality-unification
-/// lacks. Only consulted after [`unify_into`] answered `No`, so equal or unifiable
-/// pairs never reach it.
 fn pattern_atom_meet(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>) -> Overlap {
-    // A literal shares its values with its base (`1 ⊂ int`), an enum variant with
-    // its enum — symmetric here, since intersection is.
     if is_literal_subtype(pat, member) || is_literal_subtype(member, pat) {
         return Overlap::Yes;
     }
     match (pat, member) {
-        // Error sentinels overlap nothing (mirrors `unify_into`): the type already
-        // carries its own diagnostic, and callers suppress cascading reports.
         (Ty::Error, _) | (_, Ty::Error) => Overlap::No,
-        // `unknown` is the top type: it shares values with every inhabited type
-        // (`never` was rejected before unification).
         (Ty::Unknown, _) | (_, Ty::Unknown) => Overlap::Yes,
-        // A residual projection could stand for any type (defensive mirror of the
-        // `unify_into` arm, which normally decides these pairs before the meet).
         (Ty::AssociatedTypeProjection { .. }, _) | (_, Ty::AssociatedTypeProjection { .. }) => {
             Overlap::Yes
         }
@@ -243,9 +215,6 @@ fn pattern_atom_meet(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>) -> Over
         // as impls), so the existential sets `I<int>` and `I<string>` share `C`'s
         // values.
         (Ty::Interface(..), Ty::Interface(..)) => Overlap::Yes,
-        // Concrete-vs-existential is membership (`C <: I` iff `C` implements `I`):
-        // possible, unless both sides are fully realized and the registry proves
-        // non-implementation.
         (iface @ Ty::Interface(..), other) | (other, iface @ Ty::Interface(..)) => {
             interface_membership_overlap(iface, other, env)
         }
@@ -254,8 +223,6 @@ fn pattern_atom_meet(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>) -> Over
         // still share values — a value whose concrete function type is a structural
         // subtype of both. Equality already failed above; conservatively possible.
         (Ty::Function { .. }, Ty::Function { .. }) => Overlap::Yes,
-        // Unreachable by construction (the caller decomposes unions); fail toward
-        // possible, the sound direction.
         (Ty::Union(..), _) | (_, Ty::Union(..)) => Overlap::Unknown,
         // Every remaining pair is genuinely disjoint: distinct concrete constructors
         // denote disjoint value sets, same-constructor pairs already recursed inside
@@ -334,8 +301,6 @@ fn pattern_bounds_refute(
     if bindings.is_empty() {
         return false;
     }
-    // Every rigid param resolved through the binding chains — a param's own witness,
-    // and the instantiation for sibling-param mentions in bound args.
     let witnesses: TypeBindings = env
         .vars
         .iter()
@@ -373,9 +338,6 @@ fn pattern_bounds_refute(
         if crate::RealizedTy::try_from(witness).is_err() {
             continue;
         }
-        // A single provably-unsatisfied bound kills the overlap. Only a
-        // fully-realized instantiated bound may refute; an unresolved bound arg
-        // keeps the bound conservatively assumed-to-hold.
         for bound in bounds {
             let bound = bound.map_tys(|t| crate::unify::substitute_ty(t, &witnesses));
             if bound.tys().all(|t| crate::RealizedTy::try_from(t).is_ok())
@@ -434,7 +396,6 @@ mod tests {
         Ty::Never
     }
 
-    /// Stub enum schema: `Cmp` has variants `Less`, `Equal`, `More`.
     fn stub_enum_variants(qtn: &DeclName) -> Option<Vec<Name>> {
         (qtn.name().as_str() == "Cmp")
             .then(|| vec![Name::new("Less"), Name::new("Equal"), Name::new("More")])
@@ -452,8 +413,6 @@ mod tests {
         Ty::TypeAlias(crate::test_roots::local(Name::new(name)))
     }
 
-    /// A nullary interface constraint (the bound / registry-request form, as opposed
-    /// to the [`interface`] helper's existential `Ty`).
     fn constraint(name: &str) -> Interface {
         Interface::new(
             crate::test_roots::local(Name::new(name)),
@@ -462,8 +421,6 @@ mod tests {
         )
     }
 
-    /// A zero-parameter function type with the given return type (`() -> ret`, never
-    /// throwing) — enough to exercise the function-type meets without param plumbing.
     fn fn_returning(ret: Ty) -> Ty {
         Ty::Function {
             params: Box::new([]),
@@ -480,8 +437,6 @@ mod tests {
         }
     }
 
-    /// The oracle with everything configurable; `implements` answers the registry's
-    /// membership question for fully-realized (type, interface) pairs.
     fn pattern_overlap_with(
         pat: &Ty,
         member: &Ty,
@@ -504,9 +459,6 @@ mod tests {
         )
     }
 
-    /// The oracle over an empty program: no aliases, no bounds, and a registry that
-    /// refutes every membership question (irrelevant unless the test involves
-    /// interface-existentials).
     fn pattern_overlap_plain(pat: &Ty, member: &Ty, vars: &[ParamTy]) -> Overlap {
         pattern_overlap_with(
             pat,
@@ -527,8 +479,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_var_vs_concrete_is_possible_both_directions() {
-        // An unbounded rigid var can realize to any type — the pattern-side and the
-        // member-side (scrutinee) directions are the same question.
         let vars = params(&["T"]);
         let t = Ty::type_var("T");
         assert_eq!(pattern_overlap_plain(&t, &Ty::int(), &vars), Overlap::Yes);
@@ -537,8 +487,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_var_vs_ctor_carrying_var_is_possible() {
-        // `T` vs `Box<U>` overlaps at `T := Box<U>` (vars may bind to var-bearing
-        // types; possibility, not a witness).
         let vars = params(&["T", "U"]);
         assert_eq!(
             pattern_overlap_plain(&Ty::type_var("T"), &class1("Box", Ty::type_var("U")), &vars),
@@ -548,8 +496,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_binding_consistency_across_positions() {
-        // `Pair<T, T>` requires one consistent realization: `Pair<int, string>`
-        // forces `T := int` then `T := string` — no common instance.
         let vars = params(&["T"]);
         let pat = class2("Pair", Ty::type_var("T"), Ty::type_var("T"));
         assert_eq!(
@@ -564,10 +510,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_vars_are_shared_by_name_across_sides() {
-        // Unlike coherence's renamed-apart impls, the pattern and the scrutinee live
-        // in one scope: their `T`s are the same variable. `Pair<T, string>` vs
-        // `Pair<T, T>` overlaps at `T := string`; `Pair<int, T>` vs `Pair<T, string>`
-        // forces `T := int` and `T := string` — disjoint.
         let vars = params(&["T"]);
         let t = || Ty::type_var("T");
         assert_eq!(
@@ -607,9 +549,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_literal_meets_base_at_top_level_only() {
-        // Top level compares value sets: `1 ⊂ int`, so they share values (both
-        // directions). Inside an invariant constructor argument the relation is
-        // equality, so `Box<1>` and `Box<int>` are disjoint types.
         let vars = params(&["T"]);
         assert_eq!(
             pattern_overlap_plain(&int_literal(1), &Ty::int(), &vars),
@@ -644,8 +583,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_union_decomposes_by_intersection() {
-        // Top-level unions meet by intersection, not union equality: one overlapping
-        // member pair suffices.
         let vars = params(&["T"]);
         assert_eq!(
             pattern_overlap_plain(
@@ -671,9 +608,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_never_overlaps_nothing() {
-        // The empty set has no common value with anything — not even itself
-        // (equality-unification would call two `never`s the same type; overlap must
-        // not).
         let vars = params(&["T"]);
         assert_eq!(
             pattern_overlap_plain(&never(), &Ty::type_var("T"), &vars),
@@ -701,12 +635,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_bounded_var_meets_unknown_member() {
-        // A rigid var pattern over an `unknown`-typed scrutinee member is possible
-        // regardless of the var's bounds: every realization's value set intersects
-        // the top type, so no witness is pinned and bound refutation must not fire
-        // (the `other is Self` shape inside an interface default method). In an
-        // invariant *argument* position the question is equality instead, and a
-        // bounded var genuinely cannot realize to `unknown` — refuted.
         let vars = params(&["T"]);
         let unknown = Ty::Unknown;
         let mut bounds = TypeVarBoundsMap::default();
@@ -738,14 +666,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_bounded_var_meets_existential_member() {
-        // A rigid var meeting an interface existential at the top level is
-        // membership over concrete implementors — always possible in the open
-        // world (a later package can add a type implementing both the
-        // existential's interface and the var's bound), in either orientation
-        // (the `other is Self` shape with an interface-typed scrutinee). The
-        // equality view — a bounded var cannot *realize to* an existential —
-        // still refutes in invariant argument positions
-        // (`pattern_overlap_bounded_var_cannot_realize_to_union_or_existential`).
         let vars = params(&["T"]);
         let mut bounds = TypeVarBoundsMap::default();
         bounds.insert(param("T"), vec![constraint("I")]);
@@ -776,8 +696,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_error_sentinel_overlaps_nothing() {
-        // An errored type carries its own diagnostic; the oracle must not stack an
-        // overlap claim (in either direction) on top of it.
         let vars = params(&["T"]);
         let error = Ty::Error;
         assert_eq!(
@@ -788,8 +706,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_projection_is_conservatively_possible() {
-        // A residual projection could stand for any type; identical projections are
-        // trivially possible too.
         let vars = params(&["T"]);
         let proj = projection(Ty::type_var("T"), "Iter", "Item");
         assert_eq!(
@@ -801,9 +717,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_bound_refutes_pinned_witness() {
-        // `T extends I` vs a member that pins `T := int`: the registry's answer for
-        // `int implements I` decides — bounds refute (`No`) but never confirm (a
-        // positive answer just leaves the possibility standing).
         let vars = params(&["T"]);
         let mut bounds = TypeVarBoundsMap::default();
         bounds.insert(param("T"), vec![constraint("I")]);
@@ -834,8 +747,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_bound_on_unpinned_witness_is_assumed_satisfiable() {
-        // `T extends I` vs `Box<U>` pins `T := Box<U>` — still variable-bearing, so
-        // the bound cannot refute in an open world.
         let vars = params(&["T", "U"]);
         let mut bounds = TypeVarBoundsMap::default();
         bounds.insert(param("T"), vec![constraint("I")]);
@@ -854,9 +765,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_bounded_var_cannot_realize_to_union_or_existential() {
-        // Bounded params must realize to *concrete* types (TYPE_SYSTEM.md, Generics
-        // on Functions), so a witness pinned to a union or an interface-existential
-        // refutes structurally — even with the registry answering yes to everything.
         let vars = params(&["T"]);
         let mut bounds = TypeVarBoundsMap::default();
         bounds.insert(param("T"), vec![constraint("I")]);
@@ -888,10 +796,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_union_cover_binding_is_not_refuted() {
-        // `Box<T[] | int>` vs `Box<string[] | int>` unifies via the union-covering
-        // search, which binds `T` to *one* of several possible witnesses; disproving
-        // the bound against that arbitrary pick would be unsound, so refutation is
-        // skipped for params occurring under a union (non-principality).
         let vars = params(&["T"]);
         let mut bounds = TypeVarBoundsMap::default();
         bounds.insert(param("T"), vec![constraint("I")]);
@@ -910,8 +814,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_membership_refutes_only_fully_realized_pairs() {
-        // Concrete-vs-existential is membership: the registry may refute a ground
-        // class, but a var-bearing side stays possible whatever the registry says.
         let vars = params(&["T"]);
         let bounds = TypeVarBoundsMap::default();
         let aliases = std::collections::HashMap::default();
@@ -953,10 +855,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_existential_pairs_are_always_possible() {
-        // Two existentials may always share a future common implementor (the orphan
-        // rule closes the world only for already-loaded pairs) — including same-name
-        // existentials with different args, since one type may implement both
-        // `I<int>` and `I<string>` coherently.
         let vars = params(&[]);
         assert_eq!(
             pattern_overlap_plain(
@@ -974,10 +872,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_function_types_meet_conservatively_at_top_level() {
-        // Function types are the structural-subtyping exception, so two non-equal
-        // function types can share values (a common structural subtype) — but at an
-        // invariant constructor argument the relation is equality, so `Box<fn>`s
-        // with different component types stay disjoint.
         let vars = params(&[]);
         assert_eq!(
             pattern_overlap_plain(&fn_returning(Ty::int()), &fn_returning(Ty::string()), &vars),
@@ -995,9 +889,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_alias_under_union_decomposes() {
-        // A union member that is itself an alias to a union must decompose through
-        // the alias — union *equality* (covering) on the raw pair would wrongly
-        // answer `No` for `string` vs `A = int | string`.
         let vars = params(&[]);
         let mut aliases = std::collections::HashMap::default();
         aliases.insert(
@@ -1019,9 +910,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_cyclic_alias_degrades_to_unknown() {
-        // Mutually-recursive union aliases can neither be proven overlapping nor
-        // disjoint by finite expansion; the depth cap degrades to `Unknown`
-        // (possible — the sound direction), never a hang or a wrong `No`.
         let vars = params(&[]);
         let mut aliases = std::collections::HashMap::default();
         aliases.insert(
@@ -1047,8 +935,6 @@ mod tests {
 
     #[test]
     fn pattern_overlap_normalizes_inputs_before_comparing() {
-        // `nf` folds finite bases inside invariant args (`true | false` → `bool`),
-        // so the spelled-out and folded forms are the same type, not a mismatch.
         let vars = params(&[]);
         assert_eq!(
             pattern_overlap_plain(

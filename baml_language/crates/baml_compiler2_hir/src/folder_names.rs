@@ -1,5 +1,3 @@
-//! Folders whose name cannot name a namespace.
-
 use baml_base::{
     SourceFile, SourceRoot, SourceRootKind, Span,
     namespace::{BAML_SRC_DIR, folder_names, is_transparent_folder},
@@ -11,15 +9,10 @@ use text_size::TextRange;
 
 use crate::package::visible_packages;
 
-/// A folder holding BAML files that has to be renamed before the names in its
-/// package mean anything.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct MisnamedFolder {
-    /// The folder, relative to its package: `baml_src/support/my-prompts`.
     pub path: String,
-    /// What is wrong and what to do about it.
     pub message: String,
-    /// The first file in the folder, where the error is shown.
     pub file: SourceFile,
 }
 
@@ -37,8 +30,6 @@ impl MisnamedFolder {
     }
 }
 
-/// The misnamed folders of `package`, one entry each, outer before inner. The
-/// standard library names its folders as it likes (`baml.env`).
 #[salsa::tracked(returns(ref))]
 pub fn misnamed_folders(db: &dyn crate::Db, package: SourceRoot) -> Vec<MisnamedFolder> {
     if package.kind(db) == SourceRootKind::Stdlib {
@@ -80,9 +71,6 @@ pub fn misnamed_folders(db: &dyn crate::Db, package: SourceRoot) -> Vec<Misnamed
     folders.into_values().flatten().collect()
 }
 
-/// Whether a misnamed folder keeps names from being resolved in `package`: one
-/// of its own, or one of a package it can see. The folder is then the error to
-/// report, and an unresolved name only a consequence of it.
 #[salsa::tracked]
 pub fn has_misnamed_folders_in_reach(db: &dyn crate::Db, package: SourceRoot) -> bool {
     visible_packages(db, package)
@@ -90,7 +78,6 @@ pub fn has_misnamed_folders_in_reach(db: &dyn crate::Db, package: SourceRoot) ->
         .any(|visible| !misnamed_folders(db, *visible).is_empty())
 }
 
-/// The error for the folder at `path`, called `name`, if it needs one.
 fn message(path: &str, name: &str, directly_in_package: bool) -> Option<String> {
     if let Some(rest) = name.strip_prefix("ns_") {
         let rename = format!("a namespace is named exactly like its folder: rename `{path}/`");
@@ -108,7 +95,6 @@ fn message(path: &str, name: &str, directly_in_package: bool) -> Option<String> 
     Some(format!("`{path}/` can't be a namespace: {problem}"))
 }
 
-/// Why `name` cannot name a namespace, and what to call the folder instead.
 fn problem(name: &str, directly_in_package: bool) -> Option<String> {
     if is_transparent_folder(name) {
         return None;
@@ -128,7 +114,6 @@ fn problem(name: &str, directly_in_package: bool) -> Option<String> {
     ))
 }
 
-/// A usable name close to `name`, where there is an obvious one.
 fn suggestion(name: &str, position: Position) -> Option<String> {
     if name == "test" {
         return Some("tests".to_string());

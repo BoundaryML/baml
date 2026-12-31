@@ -21,7 +21,7 @@ interface Version {
 
 interface BepVersionSelectProps {
   versions: Version[];
-  currentVersionNumber: number | null; // null = viewing current (latest)
+  currentVersionNumber: number | null;
   onVersionChange: (versionNumber: number | null) => void;
   disabled?: boolean;
 }
@@ -36,7 +36,6 @@ export function BepVersionSelect({
     return null;
   }
 
-  // Sort versions by version number descending (latest first)
   const sortedVersions = [...versions].sort((a, b) => b.version - a.version);
   const latestVersion = sortedVersions[0];
 
@@ -47,7 +46,6 @@ export function BepVersionSelect({
     });
   };
 
-  // Determine the display value
   const selectedValue =
     currentVersionNumber === null || currentVersionNumber === latestVersion.version
       ? "current"
@@ -74,7 +72,6 @@ export function BepVersionSelect({
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          {/* Current (latest) version option */}
           <SelectItem value="current">
             <div className="flex items-center gap-2">
               <span className="font-medium">v{latestVersion.version}</span>
@@ -82,7 +79,6 @@ export function BepVersionSelect({
             </div>
           </SelectItem>
 
-          {/* Historical versions (skip the latest since it's the "current" option) */}
           {sortedVersions.slice(1).map((version) => (
             <SelectItem key={version._id} value={`v-${version.version}`}>
               <div className="flex items-center gap-2">

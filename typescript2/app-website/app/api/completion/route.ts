@@ -2,7 +2,6 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { b } from '@/baml_client';
 import { postHogClient } from '@/lib/posthog';
 
-// GET route handler
 export async function POST(req: NextRequest) {
   console.log('starting completion');
   const { prefix, suffix, language } = await req.json();
@@ -23,9 +22,8 @@ export async function POST(req: NextRequest) {
     text = await b.Completion(prefix ?? '', suffix ?? '', language);
   }
 
-  // Only accept completion up until where suffix starts
   if (text && suffix) {
-    const suffixStart = suffix.trim().slice(0, 5); // Take first 5 chars of suffix
+    const suffixStart = suffix.trim().slice(0, 5);
     if (suffixStart) {
       const suffixIndex = text.indexOf(suffixStart);
       if (suffixIndex !== -1) {
@@ -35,7 +33,6 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // If text is empty or only whitespace after filtering, treat as no completion
   if (!text?.trim()) {
     text = '';
   }
@@ -43,7 +40,6 @@ export async function POST(req: NextRequest) {
   console.log('DID CHAT COMPLETION', text);
   console.log('DID CHAT COMPLETION' + text?.includes('N/A') ? 'N/A' : '');
   const result = text?.includes('N/A') ? '' : text;
-  // strip out the ---
   const result2 = result.replace(/---/g, '');
 
   const posthog = postHogClient();

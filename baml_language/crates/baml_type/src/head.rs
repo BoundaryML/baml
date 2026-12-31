@@ -1,11 +1,3 @@
-//! What the type algebra requires of a nominal head.
-//!
-//! A *head* is what a `Class`, `Enum`, `Interface`, or `TypeAlias` refers to —
-//! the `N` parameter of the [`Ty`](crate::Ty) family. The compiler spells it as
-//! a [`QualifiedTypeName`](crate::QualifiedTypeName); the runtime substitutes a
-//! heap-anchored handle. The algebra is written against this trait so one
-//! implementation serves both.
-
 /// A nominal type head the algebra can canonicalize over.
 ///
 /// Purely a bundle of bounds — a head is opaque to the algebra, which only ever
@@ -78,14 +70,11 @@ impl TaggedTypeName {
         Self { tag, name }
     }
 
-    /// This head's identity.
     #[must_use]
     pub fn tag(&self) -> crate::typetag::TypeTag {
         self.tag
     }
 
-    /// What this head is called. Display data — never an identity; compare
-    /// [`tag`](Self::tag) instead.
     #[must_use]
     pub fn name(&self) -> &crate::DeclarationName {
         &self.name
