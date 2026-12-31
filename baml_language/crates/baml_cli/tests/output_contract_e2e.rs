@@ -352,3 +352,14 @@ fn redirected_status_lines_are_plain_while_stdout_is_a_terminal() {
     assert!(stderr.contains("Checking"), "{stderr:?}");
     assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
 }
+
+/// Messages quote tokens such as `;` that are not code by themselves. That is
+/// no reason to report a problem with rendering them.
+#[test]
+fn a_colored_syntax_error_prints_only_itself() {
+    let dir = project("function f() -> int { let x = ; 1 }\n");
+    let output = baml(dir.path(), &["check", "--color", "always"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unexpected token"), "{stderr}");
+    assert!(!stderr.contains("error rendering diagnostics"), "{stderr}");
+}
