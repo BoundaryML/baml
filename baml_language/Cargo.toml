@@ -418,6 +418,10 @@ opt-level = 3
 [profile.dev.package.similar]
 opt-level = 3
 
+# Slow to optimize, and it only parses one short query per command.
+[profile.dev.package.sqlparser]
+opt-level = 0
+
 # Syntax trees and type interning are hot in every compiler check. None of
 # these packages depends on the embedded stdlib, so stdlib-only edits reuse
 # their optimized artifacts. Keep the dev profile's assertions and overflow

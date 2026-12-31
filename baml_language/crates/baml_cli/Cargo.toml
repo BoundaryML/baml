@@ -17,7 +17,6 @@ doctest = false
 workspace = true
 
 [dependencies]
-baml_artifact = { workspace = true }
 baml_bcu = { workspace = true }
 baml_builtins2 = { workspace = true }
 baml_cranelift = { workspace = true }
@@ -39,7 +38,6 @@ baml_version = { workspace = true }
 baml_wasm = { workspace = true }
 bcs_api = { workspace = true, features = [ "auth", "aws-crypto", "cloud" ] }
 btel_settings = { workspace = true }
-btel_types = { workspace = true }
 sdkgen_go = { workspace = true }
 sdkgen_python_pydantic2 = { workspace = true }
 sdkgen_rust = { workspace = true }
@@ -65,7 +63,6 @@ sha2 = { workspace = true }
 strsim = { workspace = true }
 tempfile = { workspace = true }
 text-size = { workspace = true }
-tokio = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 url = { workspace = true }
@@ -73,15 +70,7 @@ uuid = { workspace = true }
 webbrowser = { workspace = true }
 
 [features]
-default = [ "aws-crypto" ]
-aws-crypto = [  ]
-ring-crypto = [  ]
-native-tls = [  ]
-rustls = [ "aws-crypto" ]
 deadlock-watchdog = [ "baml_lsp_server/deadlock-watchdog" ]
-defaults = [  ]
-internal = [  ]
-skip-integ-tests = [  ]
 
 [dev-dependencies]
 baml_tests = { workspace = true }
