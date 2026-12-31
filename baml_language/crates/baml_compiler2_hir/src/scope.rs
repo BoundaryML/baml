@@ -11,7 +11,7 @@ use text_size::TextRange;
 use crate::item_data::ScopeOwner;
 
 /// Dense sequential index into the per-file scope arena.
-/// `FileScopeId(0)` is always the Project scope (outermost).
+/// `FileScopeId(0)` is always the file's scope (outermost).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FileScopeId(u32);
 
@@ -44,13 +44,7 @@ pub struct ScopeId<'db> {
 /// What kind of scope this is in the hierarchy.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ScopeKind {
-    /// The compilation unit — collects all packages.
-    Project,
-    /// A unit of code with its own root (user, baml, env, ...).
-    Package,
-    /// A named subdivision within a package — can nest.
-    Namespace,
-    /// A .baml file — child of Package or innermost Namespace.
+    /// A .baml file: the root scope.
     File,
     /// Class body (fields + methods).
     Class,
@@ -77,19 +71,17 @@ pub enum ScopeKind {
 /// A single scope node in the per-file scope tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scope<'db> {
-    /// Parent scope. `None` only for the Project root scope.
+    /// Parent scope. `None` only for the root scope.
     pub parent: Option<FileScopeId>,
     /// What kind of scope this is.
     pub kind: ScopeKind,
-    /// Optional name (packages, namespaces, items have names; blocks don't).
+    /// Optional name (items have names; the file and blocks don't).
     pub name: Option<Name>,
-    /// The item this scope was opened for, if any. `None` for structural scopes
-    /// (Project/Package/Namespace/File) and for expression scopes (`Block`,
-    /// `Lambda`, `MatchArm`, …).
+    /// The item this scope was opened for, if any. `None` for the file and for
+    /// expression scopes (`Block`, `Lambda`, `MatchArm`, …).
     pub owner: Option<ScopeOwner<'db>>,
     /// Source range of this scope. Used by `scope_at_offset()` to find the
-    /// innermost scope containing a cursor position. Structural scopes
-    /// (Project, Package, Namespace) use the file's full range.
+    /// innermost scope containing a cursor position.
     pub range: TextRange,
     /// Contiguous range of descendant scope IDs (DFS pre-order).
     /// All scopes in `descendants` are proper descendants of this scope.

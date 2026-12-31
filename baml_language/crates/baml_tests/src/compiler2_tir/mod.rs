@@ -953,36 +953,22 @@ pub(crate) mod support {
         }
     }
 
-    /// The dump's fully qualified item name: `package` (the file's package as
-    /// the program spells it — a package scope carries only a declared name,
-    /// which an unnamed workspace lacks) followed by the enclosing scopes.
+    /// The dump's fully qualified item name: `module`, the file's package and
+    /// namespace as the program spells them, followed by the enclosing scopes.
     fn qualified_name(
-        scopes: &[baml_compiler2_hir::scope::Scope<'_>],
-        scope_idx: usize,
-        package: &str,
+        index: &baml_compiler2_hir::semantic_index::FileSemanticIndex<'_>,
+        scope: baml_compiler2_hir::scope::FileScopeId,
+        module: &str,
     ) -> String {
-        let mut parts = Vec::new();
-        let mut cur = scope_idx;
-        loop {
-            let s = &scopes[cur];
-            match s.kind {
-                ScopeKind::Project => break,
-                ScopeKind::File => {}
-                ScopeKind::Package => parts.push(package.to_string()),
-                _ => {
-                    if let Some(ref name) = s.name {
-                        parts.push(name.to_string());
-                    }
-                }
-            }
-            if let Some(parent) = s.parent {
-                cur = parent.index() as usize;
-            } else {
-                break;
-            }
-        }
-        parts.reverse();
-        parts.join(".")
+        let enclosing = index.ancestor_scopes(scope);
+        let names = enclosing
+            .iter()
+            .rev()
+            .filter_map(|id| index.scopes[id.index() as usize].name.as_deref());
+        std::iter::once(module)
+            .chain(names)
+            .collect::<Vec<_>>()
+            .join(".")
     }
 
     /// Render a file's TIR output in the same format as the onion skin tool.
@@ -1006,6 +992,10 @@ pub(crate) mod support {
                 class_cycle_map.insert(member.clone(), cycle.cycle_path(|decl| vp.path(decl)));
             }
         }
+        let module = std::iter::once(vp.display_label(pkg_info.root).to_string())
+            .chain(pkg_info.namespace_path.iter().map(ToString::to_string))
+            .collect::<Vec<_>>()
+            .join(".");
         for (i, scope) in index.scopes.iter().enumerate() {
             let scope_id = index.scope_ids[i];
             let kind_str = match &scope.kind {
@@ -1017,12 +1007,7 @@ pub(crate) mod support {
                 ScopeKind::TypeAlias => "type",
                 _ => continue,
             };
-            let fqn = qualified_name(
-                &index.scopes,
-                i,
-                &baml_compiler2_hir_ty::render::Viewpoint::canonical(db)
-                    .display_label(pkg_info.root),
-            );
+            let fqn = qualified_name(index, scope_id.file_scope_id(db), &module);
 
             // ── Structural scopes (class/enum/type alias) ───────────
             if matches!(

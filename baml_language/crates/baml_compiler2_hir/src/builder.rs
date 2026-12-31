@@ -4,7 +4,7 @@
 //! collects `FileSymbolContributions`, and records expression→scope mappings
 //! with per-scope `ScopeBindings`.
 //!
-//! Scope chain: Project → Package → Namespace* → File → Items.
+//! The root scope is the file's; the items' open inside it.
 
 mod bodies;
 mod rust_decls;
@@ -65,32 +65,19 @@ impl<'db> SemanticIndexBuilder<'db> {
 
     /// Build the `FileSemanticIndex` from a list of AST items.
     ///
-    /// `file_range` is the full text range of the file (used for
-    /// Project/Package/Namespace/File scopes).
+    /// `file_range` is the full text range of the file, which the root scope
+    /// spans.
     pub(crate) fn build(
         mut self,
         items: &[ast::Item],
         file_range: TextRange,
     ) -> FileSemanticIndex<'db> {
-        // The structural scopes: Project → Package → Namespace* → File. The
-        // package's name, if it declares one, is only there for dumps.
-        self.push_scope(ScopeKind::Project, None, file_range);
-        let package_name = self.file.source_root(self.db).self_name(self.db);
-        self.push_scope(ScopeKind::Package, package_name, file_range);
-        for name in self.namespace_path.clone() {
-            self.push_scope(ScopeKind::Namespace, Some(name), file_range);
-        }
-        let file_name = Name::new(self.file.path(self.db).file_name());
-        self.push_scope(ScopeKind::File, Some(file_name), file_range);
-
+        self.push_scope(ScopeKind::File, None, file_range);
         for (index, item) in items.iter().enumerate() {
             self.lower_item(item, index);
         }
         self.validate_rust_decls(items);
-
-        while !self.scope_stack.is_empty() {
-            self.pop_scope();
-        }
+        self.pop_scope();
 
         // The tables are searched by key.
         self.index.expr_scopes.sort_by_key(|(key, _)| *key);
