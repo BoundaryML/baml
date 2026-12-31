@@ -299,6 +299,16 @@ function kind_of(x: unknown) -> bool throws never {
     true
 }
 
+// Reach builtins the native runtime implements under special dispatch (the
+// log emitter and a call through reflection): exported.
+function logged(x: int) -> int {
+    log.info("logged");
+    x + 1
+}
+function called_any(x: int) -> int {
+    reflect.call_any(logged, { "x": x })
+}
+
 // Reaches a builtin the native runtime does not implement: not exported.
 function span_now() -> bool throws never {
     let _ = reflect.Class.builder("Probe");

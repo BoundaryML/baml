@@ -2415,6 +2415,17 @@ fn functions_reaching_unimplemented_builtins_are_left_out() {
     // runtime implements since `bex2-stdlib-complete`.
     assert!(h.s.ids.contains_key("dur"));
     assert!(h.s.ids.contains_key("kind_of"));
+    // `logged` calls `log.info` and `called_any` calls `reflect.call_any`:
+    // codegen dispatches both natively, so both are exported and run.
+    for name in ["logged", "called_any"] {
+        assert!(
+            h.s.ids.contains_key(name),
+            "{name} is left out: {}",
+            h.s.describe["not_exported"]
+        );
+        let v = h.returned(name, h.sync(name, &W::new().arg().i64(6).bytes()));
+        assert_eq!(v, json!(7), "{name}");
+    }
 }
 
 type InstFn =

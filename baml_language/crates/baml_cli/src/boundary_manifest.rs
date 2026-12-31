@@ -639,12 +639,11 @@ pub(crate) fn plan_exports_for_targets(
                 // Runnable `rust function`s (those with a compiler-synthesized
                 // value wrapper in `lambdas[0]`) can be exported directly via
                 // `CompiledFuncKey::RustValue(fid)` trampolines.
-                MirFunctionKind::Builtin {
-                    rust: Some(meta), ..
-                } if !lf.body.lambdas.is_empty() && runs_natively(linked, pkg_idx, lf, meta).0 => {}
-                MirFunctionKind::Builtin {
-                    rust: Some(meta), ..
-                } if !runs_natively(linked, pkg_idx, lf, meta).0 => {
+                MirFunctionKind::Builtin { rust: Some(_), .. }
+                    if !lf.body.lambdas.is_empty() && native_support(linked, fid).is_ok() => {}
+                MirFunctionKind::Builtin { rust: Some(_), .. }
+                    if native_support(linked, fid).is_err() =>
+                {
                     // Fall through to `unimplemented.reach(fid)` below so the
                     // `not_exported` reason names the unimplemented builtin.
                 }
@@ -1948,12 +1947,10 @@ impl<'l> UnimplementedReach<'l> {
             return (None, low);
         }
         let linked = self.linked;
-        let (pkg, lf) = linked.func(fid);
+        let (_, lf) = linked.func(fid);
         let (found, low) = match &lf.body.kind {
-            MirFunctionKind::Builtin {
-                rust: Some(meta), ..
-            } => (
-                (!runs_natively(linked, *pkg, lf, meta).0).then(|| {
+            MirFunctionKind::Builtin { rust: Some(_), .. } => (
+                native_support(linked, fid).is_err().then(|| {
                     names_of(linked, fid).map_or_else(|| format!("#{raw}"), |(_, q, _)| q)
                 }),
                 usize::MAX,
@@ -2000,100 +1997,21 @@ impl<'l> UnimplementedReach<'l> {
     }
 }
 
-/// How a `rust function` runs in a native program: the rule of
-/// `classify_bep092_dispatch` in `baml_cranelift/src/reach.rs` (kept in
-/// step by hand). `true`: it runs (a symbol of the runtime or of a
-/// `lib<crate>.a`); `false`: calling it panics as an unimplemented builtin.
-fn runs_natively(
-    linked: &LinkedMirProgram,
-    pkg: PackageIdx,
-    lf: &baml_bcu::LocalFunc,
-    meta: &baml_bcu::RustFnMeta,
-) -> (bool, &'static str) {
-    let crate_name = meta.crate_name.as_deref().or_else(|| {
-        if let FuncKey::Method { class, .. } = &lf.key
-            && let LocalTypeDecl::Class(cls) = &linked.type_def(*class).1.decl
-        {
-            cls.rust.as_ref().and_then(|r| r.crate_name.as_deref())
-        } else {
-            None
-        }
-    });
-    match linked.package(pkg).kind {
-        PackageKind::Ordinary => (true, "external crate"),
-        PackageKind::Language(lang) => match crate_name.or_else(|| lang.default_rust_crate()) {
-            Some("baml_runtime") => (false, "rust \"baml_runtime\" (not in the native runtime)"),
-            Some(_) => (true, "external crate"),
-            None => {
-                let runtime_builtin = match lang {
-                    baml_db::LangPackage::Reflect => match &lf.key {
-                        FuncKey::Method { class, name } => {
-                            let td = &linked.type_def(*class).1;
-                            (td.namespace.is_empty()
-                                && !matches!(
-                                    (td.name.as_str(), name.as_str()),
-                                    ("Class", "_new" | "_extends" | "builder")
-                                        | ("Enum", "new")
-                                        | ("Interface", "implementation")
-                                        | ("Package", "_with_types")
-                                )
-                                && matches!(
-                                    td.name.as_str(),
-                                    "Type"
-                                        | "Class"
-                                        | "GenericClass"
-                                        | "Enum"
-                                        | "EnumVariant"
-                                        | "Union"
-                                        | "Literal"
-                                        | "Array"
-                                        | "Map"
-                                        | "Interface"
-                                        | "GenericInterface"
-                                        | "Primitive"
-                                        | "Function"
-                                        | "Tuple"
-                                        | "TypeAlias"
-                                        | "Package"
-                                ))
-                                || (td.namespace.len() == 1
-                                    && ((td.namespace[0].as_str() == "class"
-                                        && td.name.as_str() == "Field")
-                                        || (td.namespace[0].as_str() == "enum"
-                                            && td.name.as_str() == "Value")))
-                        }
-                        FuncKey::Free(ln) => {
-                            ln.namespace().is_empty()
-                                && matches!(ln.name().as_str(), "signature" | "_render_cause")
-                        }
-                        _ => false,
-                    },
-                    baml_db::LangPackage::Trace | baml_db::LangPackage::Ast => true,
-                    baml_db::LangPackage::Ai => match &lf.key {
-                        FuncKey::Free(ln) => {
-                            ln.namespace().len() == 1
-                                && ln.namespace()[0].as_str() == "internal"
-                                && matches!(
-                                    ln.name().as_str(),
-                                    "_sanitize_text" | "_sanitize_request_header"
-                                )
-                        }
-                        _ => false,
-                    },
-                    _ => false,
-                };
-                if runtime_builtin {
-                    (true, "runtime builtin")
-                } else {
-                    (false, "bare `rust function` of a language package")
-                }
-            }
+/// Whether a `rust function` runs in a native program, and why (not): the
+/// rule native codegen dispatches by.
+fn native_support(linked: &LinkedMirProgram, fid: FuncId) -> Result<&'static str, &'static str> {
+    baml_native_plan::reach::native_support(
+        linked,
+        fid,
+        baml_native_plan::reach::ReachOptions {
+            runtime_compile_natives: true,
+            ..Default::default()
         },
-    }
+    )
 }
 
 /// The standard library's coverage: every `rust function` of the language
-/// packages, by whether it runs natively ([`runs_natively`]).
+/// packages, by whether it runs natively ([`native_support`]).
 fn coverage(linked: &LinkedMirProgram) -> Json {
     let mut total = 0usize;
     let mut native = 0usize;
@@ -2108,18 +2026,19 @@ fn coverage(linked: &LinkedMirProgram) -> Json {
         let MirFunctionKind::Builtin { rust, .. } = &lf.body.kind else {
             continue;
         };
-        let Some(meta) = rust else {
+        if rust.is_none() {
             intrinsics += 1;
             continue;
-        };
+        }
         total += 1;
-        let (runs, why) = runs_natively(linked, *pkg, lf, meta);
+        let fid = FuncId::new(raw as u32);
+        let support = native_support(linked, fid);
+        let why = support.unwrap_or_else(|why| why);
         *by_reason.entry(why).or_default() += 1;
-        let name = names_of(linked, FuncId::new(raw as u32))
-            .map_or_else(|| format!("#{raw}"), |(_, q, _)| q);
+        let name = names_of(linked, fid).map_or_else(|| format!("#{raw}"), |(_, q, _)| q);
         let top = name.split('.').take(2).collect::<Vec<_>>().join(".");
         let e = by_package.entry(top).or_default();
-        if runs {
+        if support.is_ok() {
             native += 1;
             e.0 += 1;
         } else {

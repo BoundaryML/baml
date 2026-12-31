@@ -583,6 +583,23 @@ enum Bep092Dispatch<'a> {
     ExternalCrate(&'a str),
 }
 
+/// Whether the native runtime implements the `rust function` `fid`, and how.
+/// `Err` names why calling it would panic as an unimplemented builtin.
+pub fn native_support(
+    program: &LinkedMirProgram,
+    fid: FuncId,
+    options: ReachOptions,
+) -> Result<&'static str, &'static str> {
+    match classify_builtin(program, fid, options) {
+        Bep092Dispatch::NotBep092 => Err("not in the native runtime"),
+        Bep092Dispatch::ExternalCrate(_) => Ok("external crate"),
+        Bep092Dispatch::NativeIntrinsic
+        | Bep092Dispatch::ReflectRenderCause
+        | Bep092Dispatch::LogEmit
+        | Bep092Dispatch::RuntimeBuiltin => Ok("runtime builtin"),
+    }
+}
+
 fn classify_builtin(
     program: &LinkedMirProgram,
     fid: FuncId,
