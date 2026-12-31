@@ -20,8 +20,6 @@ import (
 // description, stable for one build only, so the generated code names
 // functions and types and looks the ids up when the library loads.
 type Manifest struct {
-	// DefaultLibrary is the file name (without lib prefix or extension) the
-	// library is looked for next to the executable.
 	DefaultLibrary string
 	// DefaultLibraryDir is an optional fallback directory (typically the
 	// generated SDK's directory) searched when the library is not found next
@@ -36,24 +34,13 @@ type Manifest struct {
 	// (self-describing) and held the host values it carries: a callback
 	// that returns the error throws that value on.
 	NewError func(kind, className, message string, value any, payload []byte, held any) error
-	// Classify tells a callback's error apart (see Failure).
 	Classify func(err error) Failure
-	// HostValue wraps a value Go sent as a host value in the Go type
-	// generated code and errors expose (baml_go.HostValue).
 	HostValue func(value any) any
 }
 
-// FuncSpec names one function as `describe` lists it, with the canonical
-// key (canonicalKey) of each parameter's type and of the result's, and the
-// type indices its values reach.
 type FuncSpec struct {
 	Name string
-	// Owner is the class of a method (its describe name): `describe` lists
-	// a method as `Class.method` with the class's id in method_of.
 	Owner string
-	// Interface is set for a method of an `implements` block: the
-	// interface with its arguments (implementsKey). Such a method is found
-	// by its class, name and interface.
 	Interface string
 	Params    []string
 	Returns   string
@@ -65,12 +52,10 @@ type FuncSpec struct {
 	Defaulted  []bool
 }
 
-// TypeSpec names one class (with its field names in declaration order and
-// the canonical key of each field's type) or one enum (with its variants).
 type TypeSpec struct {
 	Name       string
 	Enum       bool
-	Opaque     bool // an opaque class: crosses as a handle
+	Opaque     bool
 	Fields     []string
 	FieldTypes []string
 	Variants   []string
@@ -88,21 +73,14 @@ const DescribeFormat = 5
 // generated order, of the union site Parent).
 type SiteSpec struct {
 	Func int // function index whose result (or parameter, see Arg) holds the site, or -1
-	// Arg is 0 for the function's result, k+1 for its parameter k (an
-	// encode site: arguments name their union members with tag 16).
 	Arg    int
-	Type   int // type index whose field holds the site, when Func is -1
+	Type   int
 	Field  int
-	Parent int // site the path starts from, or -1
+	Parent int
 	Path   []string
-	// Members are the keys of the union's members in the order the
-	// generated code numbers its arms (see TypeNode.canonicalKey). nil: the site is
-	// decoded from the description (Reader.Dynamic).
 	Members []string
 }
 
-// Program is a generated package's view of its library: the manifest, the
-// loaded library, and the ids and union orders resolved from its description.
 type Program struct {
 	m Manifest
 
@@ -113,13 +91,12 @@ type Program struct {
 	lib      *Library
 	err      error
 	funcs    []funcSlot
-	typeIDs  []uint32 // type index → library type id
+	typeIDs  []uint32
 	sites    []site
-	decoders map[uint32]func(*Reader, int) any // library type id → decoder of a generated type
-	encoders map[uint32]int                    // library type id → type index
+	decoders map[uint32]func(*Reader, int) any
+	encoders map[uint32]int
 
-	pendingDecoders map[int]func(*Reader, int) any // type index → decoder, until load
-	// instances holds generic functions' instances (see InstanceOf).
+	pendingDecoders map[int]func(*Reader, int) any
 	instances   sync.Map
 	anyEncoders map[reflect.Type]func(*Writer, any, int)
 	tupleByKey  map[string]func(*Reader, int) any
@@ -130,28 +107,23 @@ type funcSlot struct {
 	id      uint32
 	mayWait bool
 	err     error
-	// discard reads a result nobody will (nil: it cannot hold a handle).
 	discard func(uint32, []byte)
 }
 
 type site struct {
 	node      *TypeNode
-	arms      []int       // library member index → generated arm
-	libIndex  []int       // generated arm → library member index (encode sites)
-	leaves    []*TypeNode // generated arm → the library's type of that member
-	optional  bool        // the library writes the union inside an optional
-	collapsed bool        // the library writes one member type, not a union
+	arms      []int
+	libIndex  []int
+	leaves    []*TypeNode
+	optional  bool
+	collapsed bool
 	err       error
 }
 
-// NewProgram wraps a manifest. Nothing is loaded until the first call or Load.
 func NewProgram(m Manifest) *Program {
 	return &Program{m: m}
 }
 
-// RegisterDecoder tells the program how to build the generated Go value of
-// type index t, for values the library sends self-describing (a thrown
-// class, a class inside `unknown`). Called from generated init code.
 func (p *Program) RegisterDecoder(t int, decode func(*Reader, int) any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -228,7 +200,6 @@ func (p *Program) Load(path string) error {
 	return p.load(path)
 }
 
-// DefaultPath is where the library is looked for when Load is not called.
 func (p *Program) DefaultPath() string {
 	if env := os.Getenv("BAML_LIBRARY"); env != "" {
 		return env
@@ -268,20 +239,14 @@ func (p *Program) ensure() error {
 	return p.err
 }
 
-// Library is the loaded library (nil before the first call or Load).
 func (p *Program) Library() *Library {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.lib
 }
 
-// load opens the library and checks it against the manifest. An error
-// opening it is returned and leaves the program unloaded. A library that
-// opens but does not match fails, at call time, the functions the mismatch
-// concerns (or every call, for an unknown describe format).
 func (p *Program) load(path string) error {
 	if os.Getenv("BAML_LIBRARY_ASYNC_ONLY") == "1" {
-		// For measurements: every call through baml_lib_call.
 		p.cfg.AsyncOnly = true
 	}
 	lib, err := Open(path, p.cfg)
@@ -326,8 +291,6 @@ func (p *Program) load(path string) error {
 	for i := range p.m.Sites {
 		p.resolveSite(i, typeErr)
 	}
-	// A site that cannot be resolved fails what holds it: its function, or
-	// the class whose field it is in.
 	for i := range p.m.Sites {
 		if p.sites[i].err == nil {
 			continue
@@ -342,7 +305,6 @@ func (p *Program) load(path string) error {
 			typeErr[spec.Type] = p.sites[i].err
 		}
 	}
-	// A mismatched type fails only the functions whose values reach it.
 	for i, spec := range p.m.Functions {
 		if p.funcs[i].err != nil {
 			continue
@@ -363,7 +325,6 @@ func (p *Program) load(path string) error {
 	return nil
 }
 
-// checkFunc finds a function and compares its signature with the manifest.
 func (p *Program) checkFunc(spec FuncSpec) funcSlot {
 	var f *FuncDesc
 	ok := false
@@ -400,7 +361,6 @@ func (p *Program) checkFunc(spec FuncSpec) funcSlot {
 	return funcSlot{id: f.ID, mayWait: f.MayWait, discard: p.discardFor(targetExport, uint64(f.ID))}
 }
 
-// checkType compares a class's fields, or an enum's variants, with the manifest.
 func (p *Program) checkType(spec TypeSpec, t *TypeDesc) error {
 	if spec.Opaque {
 		if t.Kind != "opaque" {
@@ -432,8 +392,6 @@ func (p *Program) checkType(spec TypeSpec, t *TypeDesc) error {
 	return nil
 }
 
-// siteRoot follows a site's parents to the site whose path starts at a
-// function result or a class field.
 func (p *Program) siteRoot(i int) int {
 	for n := 0; n < len(p.m.Sites) && p.m.Sites[i].Parent >= 0; n++ {
 		i = p.m.Sites[i].Parent
@@ -524,7 +482,6 @@ func (p *Program) resolveSite(i int, typeErr []error) {
 				node = nil
 			}
 		case strings.HasPrefix(step, "m") && spec.Parent >= 0:
-			// Member k of the parent union.
 			k, _ := strconv.Atoi(step[1:])
 			parent := &p.sites[spec.Parent]
 			if k < len(parent.leaves) {
@@ -600,8 +557,6 @@ func (p *Program) resolveSite(i int, typeErr []error) {
 	}
 }
 
-// discardFor is how a result or thrown payload nobody waits for is read, so
-// any handles it holds are released.
 func (p *Program) discardFor(kind uint32, target uint64) func(uint32, []byte) {
 	if kind == targetCallable {
 		return p.makeDiscard(nil, nil, true)
@@ -635,7 +590,6 @@ func (p *Program) makeDiscard(returns, throws *TypeNode, callable bool) func(uin
 	}
 }
 
-// TypeID is the library's id of type index t, for self-describing values.
 func (p *Program) TypeID(t int) uint32 { return p.typeIDs[t] }
 
 // Call is one call in progress. Generated code gets it from Begin (or
@@ -652,14 +606,12 @@ type Call struct {
 	timeoutMs   uint64
 	ctx         context.Context
 	cancel      context.CancelFunc
-	value       *Handle     // the function value a BeginValue call calls
-	returns     *TypeNode   // the declared result type of a function value
-	throws      *TypeNode   // the declared throws type of a function value or derived call
-	returnType  *TypeNode   // instantiated return type when WithTypeArg overrides are active
-	returnSlots []*TypeNode // instantiated tuple return slots when WithTypeArg overrides are active
-	// optionDeadline: the deadline sent is the WithOptions timeout's.
+	value       *Handle
+	returns     *TypeNode
+	throws      *TypeNode
+	returnType  *TypeNode
+	returnSlots []*TypeNode
 	optionDeadline bool
-	// options: the arguments start with an options block (cancel tokens).
 	options bool
 }
 
@@ -686,9 +638,6 @@ func (p *Program) Begin(ctx context.Context, fn int, timeout time.Duration, canc
 	if ctx == nil {
 		return nil, errors.New("BAML call: nil context")
 	}
-	// As with the default back end, a cancel token's own methods stay
-	// usable with a context that has ended: cancelling is how a caller gives
-	// up.
 	if fn >= 0 && fn < len(p.m.Functions) {
 		if name := p.m.Functions[fn].Name; name == "baml.spawn.CancelToken.cancel" || name == "baml.spawn.CancelToken.is_cancelled" {
 			ctx = context.WithoutCancel(ctx)
@@ -716,8 +665,6 @@ func (p *Program) Begin(ctx context.Context, fn int, timeout time.Duration, canc
 	return c, nil
 }
 
-// cancelTokens writes the options block of a call cancelled by tokens (its
-// arguments follow it).
 func (c *Call) cancelTokens(cancel []any) error {
 	if len(cancel) == 0 {
 		return nil
@@ -805,9 +752,6 @@ func (p *Program) ready() bool {
 	return ok
 }
 
-// panicBytes is a panic of class className as a self-describing instance,
-// or nil when the library does not list the class (it lists every
-// baml.panics class when host functions can be passed).
 func (p *Program) panicBytes(className, message string) []byte {
 	t, ok := p.lib.desc.typeByName(className)
 	if !ok || !panicClassWritable(t) {
@@ -864,8 +808,6 @@ func (c *Call) Run() (*Reader, error) {
 		}
 		return nil, err
 	}
-	// The context may have ended while the arguments were encoded: do not
-	// start a call nobody waits for.
 	if err := c.ctx.Err(); err != nil {
 		c.args.rollback()
 		c.release()
@@ -888,22 +830,14 @@ func (c *Call) Run() (*Reader, error) {
 		c.reader = Reader{B: data, prog: c.p, expectedType: c.returnType, expectedSlots: c.returnSlots}
 		return &c.reader, nil
 	}
-	// A thrown value under a declared union throws type names its member
-	// (tag 16): read it against that type (a function value's, or the
-	// exported function's).
 	throws := c.throws
 	if throws == nil && c.kind == targetExport {
 		if d := &c.p.lib.desc; c.target < uint64(len(d.Functions)) {
 			throws = d.Functions[c.target].Throws
 		}
 	}
-	// A cancel token ended the call (the context did not): today's error
-	// for a cancelled operation, as for a WithOptions timeout.
 	tokenCancelled := status == StatusCancelled && c.options && c.ctx.Err() == nil
 	if (tokenCancelled || status == StatusTimedOut && c.optionDeadline) && c.p.m.NewError != nil {
-		// The WithOptions timeout ended the call: today's error.
-		// With its bytes, so a callback that returns it passes it through
-		// as that panic, as with the default back end.
 		err = c.p.m.NewError("panic", "baml.panics.Cancelled", "operation cancelled", map[string]any{"message": "operation cancelled"}, c.p.panicBytes("baml.panics.Cancelled", "operation cancelled"), nil)
 		c.release()
 		return nil, err
@@ -913,7 +847,6 @@ func (c *Call) Run() (*Reader, error) {
 	return nil, err
 }
 
-// End checks the result was read completely and gives the buffers back.
 func (c *Call) End() error {
 	err := c.reader.Done()
 	c.release()
@@ -952,8 +885,6 @@ func (c *Call) release() {
 	callPool.Put(c)
 }
 
-// otherPackage reports whether name (as `describe` writes it) belongs to a
-// package other than the project's.
 func otherPackage(name string) bool {
 	for _, prefix := range []string{"baml.", "sys.", "ai.", "trace.", "reflect.", "openai.", "anthropic.", "vercel.", "google.", "aws."} {
 		if strings.HasPrefix(name, prefix) {

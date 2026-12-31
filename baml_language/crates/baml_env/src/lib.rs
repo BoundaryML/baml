@@ -54,7 +54,6 @@ pub mod agent {
         detect_with(super::os_var)
     }
 
-    /// Injectable form of [`detect`], without changing process environment.
     pub fn detect_with(
         mut read: impl FnMut(&str) -> Option<OsString>,
     ) -> Result<Option<String>, EnvError> {
@@ -93,8 +92,6 @@ pub mod agent {
         use super::*;
 
         #[test]
-        /// Each named marker yields only its fixed label, with empty/zero
-        /// handling and no disclosure of the marker's value.
         fn every_existing_marker_has_a_bounded_label() {
             for &(marker, label) in AGENT_ENV_VARS {
                 assert_eq!(
@@ -120,8 +117,6 @@ pub mod agent {
         }
 
         #[test]
-        /// The explicit `AI_AGENT` name outranks inherited named markers, while
-        /// overlapping named markers retain the reviewed deterministic order.
         fn explicit_harness_wins_over_named_markers() {
             assert_eq!(
                 detect_with(|name| match name {
@@ -144,8 +139,6 @@ pub mod agent {
         }
 
         #[test]
-        /// Empty, whitespace-only or zero explicit names fall through to named
-        /// markers; AGENT provides a final unknown-harness fallback.
         fn empty_explicit_names_fall_back_to_markers() {
             for value in ["", "  ", "0", " 0 "] {
                 assert_eq!(
@@ -162,8 +155,6 @@ pub mod agent {
         }
 
         #[test]
-        /// The dev override accepts shared boolean spellings while retaining
-        /// the CLI's error for an invalid setting.
         fn escape_hatch_retains_strict_cli_validation() {
             for value in ["true", "1", "on", "YES"] {
                 assert_eq!(
@@ -180,8 +171,6 @@ pub mod agent {
 
         #[cfg(unix)]
         #[test]
-        /// Named markers still classify a harness without decoding their values;
-        /// a non-Unicode explicit name falls through to those markers.
         fn non_unicode_named_markers_still_detect_harness() {
             use std::os::unix::ffi::OsStringExt as _;
             assert_eq!(
@@ -213,20 +202,15 @@ pub enum EnvError {
 
 static HOTSWAP: AtomicBool = AtomicBool::new(false);
 
-/// Turn function hot swapping on for this process (BEP-087), as `baml run
-/// --hot` does. Set once, before anything compiles, so escape analysis and the
-/// engine agree for the life of the process.
 pub fn set_hotswap_enabled() {
     HOTSWAP.store(true, Ordering::Relaxed);
 }
 
-/// Whether [`set_hotswap_enabled`] was called.
 pub fn hotswap_enabled() -> bool {
     HOTSWAP.load(Ordering::Relaxed)
 }
 
 static UNSAFE_COMPILATION: LazyLock<AtomicBool> = LazyLock::new(|| {
-    // Any other value, a misspelled one included, keeps the check.
     let asked = matches!(bool_var("BAML_UNSAFE_COMPILATION"), Ok(Some(true)));
     AtomicBool::new(asked)
 });
@@ -236,13 +220,10 @@ pub fn set_unsafe_compilation() {
     UNSAFE_COMPILATION.store(true, Ordering::Relaxed);
 }
 
-/// Whether a compile goes on after its MIR breaks a rule of the verifier:
-/// [`set_unsafe_compilation`] was called or `BAML_UNSAFE_COMPILATION` is set.
 pub fn unsafe_compilation() -> bool {
     UNSAFE_COMPILATION.load(Ordering::Relaxed)
 }
 
-/// Parse the shared boolean spelling; `None` for any other word.
 pub fn parse_bool(value: &str) -> Option<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Some(true),
@@ -251,7 +232,6 @@ pub fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
-/// Case-insensitive lookup of `value` in `choices`.
 pub fn parse_choice<T: Copy>(value: &str, choices: &[(&str, T)]) -> Option<T> {
     let value = value.trim();
     choices
@@ -266,17 +246,14 @@ pub fn os_var(name: &str) -> Option<OsString> {
     env::var_os(name)
 }
 
-/// Like [`os_var`] but as a `String`; `None` when unset or not unicode.
 pub fn raw_var(name: &str) -> Option<String> {
     env::var(name).ok()
 }
 
-/// Trimmed string value; `None` when unset or empty.
 pub fn string_var(name: &str) -> Result<Option<String>, EnvError> {
     string_from(name, env::var_os(name))
 }
 
-/// Boolean variable; `None` when unset or empty.
 pub fn bool_var(name: &str) -> Result<Option<bool>, EnvError> {
     bool_from(name, env::var_os(name))
 }
@@ -292,8 +269,6 @@ fn is_ci_value(value: &str) -> bool {
     !value.is_empty() && parse_bool(value) != Some(false)
 }
 
-/// Like the `*_var` accessor, over an already-read value (for callers with an
-/// injectable environment).
 pub fn string_from(name: &str, raw: Option<OsString>) -> Result<Option<String>, EnvError> {
     let Some(raw) = raw else { return Ok(None) };
     let value = raw.into_string().map_err(|_| EnvError::NotUnicode {
@@ -375,7 +350,6 @@ mod tests {
 
     #[test]
     fn raw_accessors_report_set_and_unset() {
-        // Cargo sets this for every test process.
         assert!(os_var("CARGO_MANIFEST_DIR").is_some());
         assert!(raw_var("CARGO_MANIFEST_DIR").is_some());
         assert_eq!(raw_var("BAML_ENV_TEST_NEVER_SET"), None);

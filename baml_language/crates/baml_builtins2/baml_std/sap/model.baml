@@ -1,7 +1,3 @@
-//! Model construction, validation, JSON inhabitance analysis, and default value
-//! derivation for pure-BAML Schema-Aligned Parsing.
-
-/// (internal) JSON inhabitance status of a type (`baml_type::json_inhabit::JsonStatus`).
 enum _JsonStatus {
     /// Some values have a JSON form.
     Json,
@@ -11,7 +7,6 @@ enum _JsonStatus {
     Empty,
 }
 
-/// (internal) Recognised built-in media classes (`baml.media.*`).
 enum _MediaKind {
     Image,
     Audio,
@@ -19,7 +14,6 @@ enum _MediaKind {
     Video,
 }
 
-/// (internal) Precomputed metadata for one non-skipped field of a class.
 class _FieldInfo {
     name: string,
     ty: reflect.Type,
@@ -28,13 +22,11 @@ class _FieldInfo {
     must_exist: bool,
 }
 
-/// (internal) Precomputed metadata for one `@sap.Skip` field of a class.
 class _SkippedFieldInfo {
     name: string,
     ty: reflect.Type,
 }
 
-/// (internal) Precomputed parse metadata for one concrete class instantiation.
 class _ClassInfo {
     ty: reflect.Type,
     name: string,
@@ -46,14 +38,12 @@ class _ClassInfo {
     unfillable_field: string?,
 }
 
-/// (internal) Precomputed metadata for one non-skipped variant of an enum.
 class _VariantInfo {
     name: string,
     aliases: string[],
     description: string?,
 }
 
-/// (internal) Precomputed parse metadata for an enum.
 class _EnumInfo {
     ty: reflect.Type,
     name: string,
@@ -63,7 +53,6 @@ class _EnumInfo {
     declared_count: int,
 }
 
-/// (internal) Precomputed model for parsing a target `reflect.Type`.
 class _ParseModel {
     target: reflect.Type,
     has_shapes: bool,
@@ -83,12 +72,10 @@ class _ParseModel {
     from_llm_output_iface: reflect.Type,
 }
 
-/// (internal) Maximum distinct shaped types or class instantiations one walk follows.
 function _max_reach_types() -> int throws never {
     1024
 }
 
-/// (internal) Returns the built-in media kind of `ty`, or `null` if not one of the four media classes.
 function _builtin_media_kind(ty: reflect.Type) -> _MediaKind? throws never {
     if (ty == reflect.Type.of<baml.media.Image>()) {
         return _MediaKind.Image;
@@ -105,7 +92,6 @@ function _builtin_media_kind(ty: reflect.Type) -> _MediaKind? throws never {
     null
 }
 
-/// (internal) True iff `cls` is a runtime-owned class that SAP cannot instantiate.
 function _is_runtime_owned_class(cls: reflect.Class) -> bool throws never {
     match (cls.class_kind()) {
         reflect.class.Kind.Rust => {
@@ -121,7 +107,6 @@ function _is_runtime_owned_class(cls: reflect.Class) -> bool throws never {
     decl == "ai.Prompt"
 }
 
-/// (internal) Checks if `ty` implements `baml.media.Media` (built-in or user-defined).
 function _is_media_class(ty: reflect.Type) -> bool throws never {
     if (_builtin_media_kind(ty) != null) {
         return true;
@@ -194,7 +179,6 @@ function _contains_under_ctor(
     }
 }
 
-/// (internal) True iff `cls` expands some type argument of `anc` under a non-union constructor.
 function _args_expand_non_regularly(anc: reflect.Class, cls: reflect.Class) -> bool throws never {
     let anc_args = anc.type_args();
     let cls_args = cls.type_args();
@@ -212,7 +196,6 @@ function _args_expand_non_regularly(anc: reflect.Class, cls: reflect.Class) -> b
     false
 }
 
-/// (internal) Mutable state used while walking a target type to build a `_ParseModel`.
 class _ModelBuilder {
     from_llm_output_iface: reflect.Type,
     shapes: map<reflect.Type, reflect.Type>,
@@ -392,7 +375,6 @@ class _ModelBuilder {
         if (self.seen_classes.has(ty)) {
             return;
         }
-        // Check non-regular recursive generic expansion on the active ancestry stack.
         for (let anc in self.ancestry) {
             if (anc.same_declaration(cls) && _args_expand_non_regularly(anc, cls)) {
                 throw baml.errors.ParseError {
@@ -406,7 +388,6 @@ class _ModelBuilder {
             };
         }
 
-        // Media classes: built-in four stay media targets; generic user media classes are rejected.
         let builtin_media = _builtin_media_kind(ty);
         if (builtin_media != null) {
             let _ = self.seen_classes.add(ty);
@@ -499,8 +480,6 @@ class _ModelBuilder {
     }
 }
 
-/// (internal) Combines `@sap.Description` and `///` docstring on an enum variant,
-/// matching `sys_types::rendered_enum_variant_description`.
 function _rendered_variant_description(v: reflect.enum.Value) -> string? throws never {
     let parts: string[] = [];
     if let d: Description = v.tag<Description>() {
@@ -521,7 +500,6 @@ function _rendered_variant_description(v: reflect.enum.Value) -> string? throws 
     parts.join(" ")
 }
 
-/// (internal) Checks if `shape_ty` reaches `target_shaped` without passing through a non-shaped class.
 function _shape_reaches(
     shapes: map<reflect.Type, reflect.Type>,
     ty: reflect.Type,
@@ -615,7 +593,6 @@ function _shape_reaches(
     }
 }
 
-/// (internal) Rejects any `FromLlmOutput` shape that reaches its own type without a class in between.
 function _reject_self_holding_shapes(shapes: map<reflect.Type, reflect.Type>) -> void
     throws baml.errors.ParseError
 {
@@ -630,7 +607,6 @@ function _reject_self_holding_shapes(shapes: map<reflect.Type, reflect.Type>) ->
     }
 }
 
-/// (internal) Builds and validates the `_ParseModel` for `target`.
 function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.ParseError {
     let iface = reflect.Type.of<FromLlmOutput<Shape = unknown>>();
     let builder = _ModelBuilder {
@@ -650,11 +626,9 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
     builder.visit(target);
     _reject_self_holding_shapes(builder.shapes);
 
-    // Solve JSON inhabitance fixpoints over reached classes, shaped types, and type aliases.
     let def_count = builder.def_order.length();
     let alias_count = builder.seen_aliases.length();
 
-    // 1. Greatest fixpoint of "has a value" (inhabited).
     let def_inhabited: map<reflect.Type, bool> = {};
     for (let d in builder.def_order) {
         let _ = def_inhabited.set(d, true);
@@ -712,7 +686,6 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
         }
     }
 
-    // Initialize statuses from inhabitance.
     let def_status: map<reflect.Type, _JsonStatus> = {};
     for (let d in builder.def_order) {
         let st = if (def_inhabited.get(d) == true) {
@@ -737,7 +710,6 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
     let outer_changed = true;
     while (outer_changed) {
         outer_changed = false;
-        // Greatest fixpoint of Json among inhabited definitions.
         let inner_changed = true;
         while (inner_changed) {
             inner_changed = false;
@@ -767,7 +739,6 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
             }
         }
 
-        // Least fixpoint of "has a finite JSON value" among Json definitions.
         let def_finite: map<reflect.Type, bool> = {};
         for (let d in builder.def_order) {
             let _ = def_finite.set(d, false);
@@ -849,7 +820,6 @@ function _build_model(target: reflect.Type) -> _ParseModel throws baml.errors.Pa
         from_llm_output_iface: iface,
     };
 
-    // Reject unparsable root targets.
     let root_status = _model_status(model, target);
     match (root_status) {
         _JsonStatus.Json => {},
@@ -1205,7 +1175,6 @@ function _def_body_finite(
     true
 }
 
-/// (internal) Queries the solved JSON inhabitance status of `ty` in a built `_ParseModel`.
 function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus throws never {
     match (ty.kind()) {
         let p: reflect.Primitive => {
@@ -1301,9 +1270,6 @@ function _model_status(model: _ParseModel, ty: reflect.Type) -> _JsonStatus thro
     }
 }
 
-// ─── Empty value (for `@sap.Skip` fields) ────────────────────────────────────
-
-/// (internal) True iff `ty` has an empty value that a `@sap.Skip` field can hold.
 function _has_empty_value(
     ty: reflect.Type,
     within_classes: reflect.Class[],
@@ -1397,14 +1363,12 @@ class _DefaultBox {
     value: unknown,
 }
 
-/// (internal) Allocates a typed empty array `E[]` for a runtime `reflect.Type` `elem_ty`.
 function _make_empty_array(elem_ty: reflect.Type) -> unknown throws never {
     let type E = elem_ty;
     let out: E[] = [];
     out
 }
 
-/// (internal) Allocates a typed empty map `map<K, V>` for runtime key & value types.
 function _make_empty_map(key_ty: reflect.Type, val_ty: reflect.Type) -> unknown throws never {
     let type K = key_ty;
     let type V = val_ty;
@@ -1412,8 +1376,6 @@ function _make_empty_map(key_ty: reflect.Type, val_ty: reflect.Type) -> unknown 
     out
 }
 
-/// (internal) Produces the empty value of `ty` for filling a `@sap.Skip` field,
-/// or `null` (absent `_DefaultBox`) if `ty` has none.
 function _empty_value(
     ty: reflect.Type,
     within_classes: reflect.Class[],
@@ -1537,9 +1499,6 @@ function _empty_value(
     }
 }
 
-// ─── BEP-075 streaming partial & missing defaults ────────────────────────────
-
-/// (internal) True iff `ty` is the `null` primitive type (expanding type aliases).
 function _is_null_type(ty: reflect.Type) -> bool throws never {
     match (ty.kind()) {
         let p: reflect.Primitive => {
@@ -1552,7 +1511,6 @@ function _is_null_type(ty: reflect.Type) -> bool throws never {
     }
 }
 
-/// (internal) True iff `ty` admits `null` (is `null` or a union containing `null`).
 function _is_optional_type(ty: reflect.Type, active_aliases: reflect.TypeAlias[]) -> bool
     throws never
 {
@@ -1586,8 +1544,6 @@ function _is_optional_type(ty: reflect.Type, active_aliases: reflect.TypeAlias[]
     }
 }
 
-/// (internal) BEP-075 field partial default while an enclosing object/tuple is incomplete.
-/// Returns `null` (no default -> `DefaultValue::Never`) when the container must wait.
 function _partial_default(
     model: _ParseModel,
     ty: reflect.Type,
@@ -1722,8 +1678,6 @@ function _partial_default(
     }
 }
 
-/// (internal) What a complete object/tuple may omit: `null` for nullable types,
-/// empty array for lists, and empty map for maps.
 function _missing_default(
     model: _ParseModel,
     ty: reflect.Type,

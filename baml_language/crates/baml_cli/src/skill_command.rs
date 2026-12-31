@@ -43,14 +43,11 @@ Examples:
     baml skill add --project-dir ./my-project")]
 pub(crate) struct SkillAddArgs {}
 
-/// Wrapper around [`SkillAddArgs`] for the deprecated `baml agent install` alias.
 pub(crate) struct DeprecatedAgentInstall<'a>(pub(crate) &'a SkillAddArgs);
 
-/// Where the skill was installed.
 #[derive(Debug, Serialize)]
 pub(crate) struct SkillAdded {
     pub root: PathBuf,
-    /// Skill files written, relative to `root`.
     pub skills: Vec<PathBuf>,
 }
 
@@ -174,7 +171,6 @@ fn detect_install_root_in(cwd: &Path, git_toplevel: Option<&Path>, home: Option<
     })
 }
 
-/// Canonicalized toplevel of the git repo containing `dir`, if any.
 fn git_toplevel(dir: &Path) -> Option<PathBuf> {
     let output = process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
@@ -388,7 +384,6 @@ mod tests {
     fn install_root_never_escapes_git_repo() {
         let tmp = tempfile::tempdir().unwrap();
         let outer = tmp.path().canonicalize().unwrap();
-        // A baml_src above the repo must not pull the install outside it.
         fs::create_dir_all(outer.join("baml_src")).unwrap();
         let toplevel = outer.join("repo");
         let cwd = toplevel.join("sub");
@@ -403,9 +398,6 @@ mod tests {
     fn install_root_ignores_git_toplevel_that_is_not_an_ancestor() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
-        // Dotfiles bare-repo pattern: exported GIT_DIR/GIT_WORK_TREE make git
-        // report a worktree (often $HOME) unrelated to the directory the user
-        // is actually in. The project markers next to cwd must still win.
         let foreign_worktree = base.join("home");
         let project = base.join("opt/project");
         let cwd = project.join("sub");
@@ -422,8 +414,6 @@ mod tests {
     fn install_root_ignores_git_toplevel_at_or_above_home() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
-        // A repo rooted at $HOME (dotfiles-as-git-repo) must not turn the
-        // stray-marker hole back on: the home boundary still applies.
         fs::create_dir_all(home.join("baml_src")).unwrap();
         let cwd = home.join("nomad");
         fs::create_dir_all(&cwd).unwrap();
@@ -437,7 +427,6 @@ mod tests {
     fn install_root_without_known_home_stays_at_cwd() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
-        // No git scope and no home boundary: never adopt a marker above cwd.
         fs::create_dir_all(base.join("baml_src")).unwrap();
         let cwd = base.join("a/b");
         fs::create_dir_all(&cwd).unwrap();
@@ -451,8 +440,6 @@ mod tests {
     fn install_root_ignores_stray_baml_src_at_home() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
-        // Regression: a stray ~/baml_src used to make installs from ~/some/dir
-        // land the skills in $HOME.
         fs::create_dir_all(home.join("baml_src")).unwrap();
         let cwd = home.join("nomad");
         fs::create_dir_all(&cwd).unwrap();

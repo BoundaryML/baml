@@ -1,5 +1,3 @@
-//! Build script that generates tests from the projects/ directory.
-//! Each folder becomes a test module with comprehensive compiler phase tests.
 #![allow(clippy::disallowed_methods)]
 
 use std::{
@@ -11,11 +9,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use walkdir::WalkDir;
 
-/// Creates an `include_str!(r"path")` expression.
-/// Since paths may contain backslashes on Windows, we need to be careful.
-/// Using a regular string literal with the path works fine.
 fn make_include_str(path: &str) -> TokenStream {
-    // Create a string literal - quote! will handle the escaping
     let lit = syn::LitStr::new(path, proc_macro2::Span::call_site());
     quote! {
         include_str!(#lit)
@@ -23,19 +17,16 @@ fn make_include_str(path: &str) -> TokenStream {
 }
 
 fn main() {
-    // Watch the projects directory for changes
     println!("cargo:rerun-if-changed=projects");
 
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
 
-    // Generate tests
     generate_tests(&manifest_dir);
 }
 
 fn generate_tests(manifest_dir: &str) {
     let projects_dir = Path::new(&manifest_dir).join("projects");
 
-    // Discover all projects
     let projects = discover_projects(&projects_dir);
     validate_diagnostic_error_hir_policy(&projects);
 
@@ -44,7 +35,6 @@ fn generate_tests(manifest_dir: &str) {
     // diffs in insta snapshot metadata).
     let dest_path = Path::new(&manifest_dir).join("src/generated_tests.rs");
 
-    // Group projects by tier
     let mut tier_groups: std::collections::BTreeMap<&'static str, Vec<TokenStream>> =
         std::collections::BTreeMap::new();
 
@@ -56,7 +46,6 @@ fn generate_tests(manifest_dir: &str) {
             .push(module);
     }
 
-    // Emit nested modules: mod broken_syntax { mod project1 { ... } mod project2 { ... } }
     let test_modules: TokenStream = tier_groups
         .into_iter()
         .map(|(tier_name, modules)| {
@@ -233,7 +222,6 @@ fn discover_projects(projects_dir: &Path) -> Vec<TestProject> {
         }
     }
 
-    // Sort by tier first, then by name within each tier
     projects.sort_by(|a, b| a.tier.cmp(&b.tier).then(a.name.cmp(&b.name)));
     projects
 }
@@ -248,7 +236,6 @@ fn discover_baml_files(dir: &Path) -> Vec<BamlFile> {
         if path.extension().and_then(|s| s.to_str()) == Some("baml") {
             let relative_path = path.strip_prefix(dir).unwrap().to_path_buf();
 
-            // Create safe test name from path
             let name = relative_path
                 .to_str()
                 .unwrap()
@@ -276,18 +263,11 @@ fn generate_project_tests(project: &TestProject, manifest_dir: &str) -> TokenStr
         project.name
     );
 
-    // All tiers get diagnostics (with tier-specific invariant assertions)
     let diagnostics_test = generate_diagnostics_test(project, project.tier);
 
-    // Tier-specific phases
     let (hir_test, formatter_tests) = match project.tier {
-        Tier::BrokenSyntax => {
-            // Tier 1: diagnostics only - no higher phases
-            (quote! {}, quote! {})
-        }
+        Tier::BrokenSyntax => (quote! {}, quote! {}),
         Tier::DiagnosticErrors => {
-            // Tier 2: diagnostics and formatter for every project, plus HIR
-            // snapshots for the focused invalid-program recovery policy.
             let hir = diagnostic_error_hir_snapshot_rationale(&project.name)
                 .map_or_else(TokenStream::new, |rationale| {
                     generate_hir_test(project, rationale)
@@ -297,15 +277,12 @@ fn generate_project_tests(project: &TestProject, manifest_dir: &str) -> TokenStr
         }
     };
 
-    // The typed syntax tree: for every broken-syntax project (the shape of
-    // recovery is the contract) and every parser_ project.
     let cst_test = if project.tier == Tier::BrokenSyntax || project.name.starts_with("parser_") {
         generate_cst_test(project)
     } else {
         quote! {}
     };
 
-    // parser_-prefixed tests: only for parser_ projects regardless of tier
     let parser_specific_tests = if project.name.starts_with("parser_") {
         generate_tree_lossless_test(project)
     } else {
@@ -313,7 +290,6 @@ fn generate_project_tests(project: &TestProject, manifest_dir: &str) -> TokenStr
     };
 
     quote! {
-        // A test is named after its file, whose folder may start with `_`.
         #[allow(non_snake_case)]
         mod #module_name {
             use baml_db::*;
@@ -332,8 +308,6 @@ fn generate_project_tests(project: &TestProject, manifest_dir: &str) -> TokenStr
     }
 }
 
-/// The typed tree and the parse errors of every file in the project, as the
-/// indented tree dump: what the parser makes of the text, recovery included.
 fn generate_cst_test(project: &TestProject) -> TokenStream {
     let file_dumps: TokenStream = project
         .files
@@ -458,7 +432,6 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
 
     let tier_assertion = match tier {
         Tier::BrokenSyntax => quote! {
-            // Tier 1 invariant: at least one file must have parse errors
             let has_parse_errors = diagnostics.iter().any(|d| {
                 d.phase == DiagnosticPhase::Parse
                     && d.severity == baml_compiler_diagnostics::Severity::Error
@@ -486,7 +459,6 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
             );
         },
         Tier::DiagnosticErrors => quote! {
-            // Tier 2 invariant: must have error diagnostics but no parse errors
             let parse_error_count = diagnostics.iter().filter(|d| {
                 d.phase == DiagnosticPhase::Parse
                     && d.severity == baml_compiler_diagnostics::Severity::Error
@@ -563,9 +535,6 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
 
             let (sources, file_paths) = crate::utils::sources_to_render(&db, &all_files);
 
-            // Diagnostic spans must tightly cover the offending construct, never
-            // the leading/trailing whitespace around it (see
-            // `assert_diagnostic_spans_exclude_trivia`).
             assert_diagnostic_spans_exclude_trivia(#project_name, &diagnostics, &sources);
 
             let config = RenderConfig::test();
@@ -596,7 +565,6 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
     }
 }
 
-// Parser-specific test generation functions
 fn generate_tree_lossless_test(project: &TestProject) -> TokenStream {
     let file_checks: TokenStream = project
         .files
@@ -623,7 +591,6 @@ fn generate_tree_lossless_test(project: &TestProject) -> TokenStream {
     quote! {
         #[test]
         fn test_09_tree_lossless() {
-            // The token array reconstructs the source exactly
             #file_checks
         }
     }
@@ -645,7 +612,6 @@ fn generate_formatter_test(baml_file: &BamlFile) -> TokenStream {
             // freshly-updated snapshot on CI only.
             let content = std::fs::read_to_string(#full_path)
                 .unwrap_or_else(|e| panic!("failed to read {}: {e}", #full_path));
-            // Normalize line endings for cross-platform compatibility
             let content = content.replace("\r\n", "\n");
             let options = baml_fmt::FormatOptions::default();
 
@@ -675,7 +641,6 @@ fn generate_formatter_test(baml_file: &BamlFile) -> TokenStream {
                 assert_snapshot!(#snapshot_name, first);
             });
 
-            // Format a second time – the output must be identical (idempotency).
             let second = match baml_fmt::format(&first, &options) {
                 Ok(formatted) => formatted,
                 Err(e) => {

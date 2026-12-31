@@ -143,8 +143,6 @@ function _as_types(types: root.TypeView[]) -> root.Type[] throws never {
     out
 }
 
-/// (internal) Class field rows with each view replaced by the `type` value it
-/// views; see `_as_types`.
 function _as_type_map(fields: map<string, root.TypeView>) -> map<string, root.Type> throws never {
     let rows: map<string, root.Type> = {};
     // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
@@ -627,8 +625,6 @@ class Package {
         self._with_types(mounted)
     }
 
-    /// (internal) Internal native backing `with_types`; every type is a `type`
-    /// value.
     //rust:allow_object_writes
     rust function _with_types(self, types: map<string, root.Type>) -> Package
         throws root.errors.CompilationError

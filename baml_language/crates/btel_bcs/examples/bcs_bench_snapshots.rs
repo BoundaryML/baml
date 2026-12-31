@@ -21,7 +21,6 @@ use btel_recorder::RecordingConfig;
 use btel_snapshot::{BexStr, BlobScratch, Limits, Shaper, Snapshot, SnapshotPool};
 use serde_json::{Value as Json, json};
 
-/// One value of the corpus, captured as the runtime captures it: shaped by its default policy.
 fn capture(pool: &SnapshotPool, value: &Json) -> io::Result<Snapshot> {
     let invalid = || {
         io::Error::new(

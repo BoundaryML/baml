@@ -4,7 +4,6 @@ use crate::{
     Builder, Limit, OwnedType, Shaper, Snapshot, SnapshotObject, SnapshotValue, TypeIdentity,
 };
 
-/// A host supplies spellings; the engine resolves them to real declarations.
 pub type HostType = baml_type::RecordedTy<String>;
 
 #[derive(Clone, Debug)]
@@ -92,8 +91,6 @@ fn add<'a>(
             if values.len() > *remaining {
                 return SnapshotValue::Truncated(Limit::Values);
             }
-            // A container's values are one run, so what it holds is built
-            // before it.
             let mut copied = Vec::with_capacity(values.len());
             for value in values {
                 if *remaining == 0 {
@@ -163,7 +160,6 @@ fn add<'a>(
                     declaration.identity.name(),
                     declaration.identity.tag(),
                     false,
-                    // A host value has no recorded definition at hand: named by tag.
                     None,
                 );
                 let Some(declaration) = builder.leaves().object(declaration) else {
@@ -204,7 +200,6 @@ fn add<'a>(
                 declaration.identity.name(),
                 declaration.identity.tag(),
                 true,
-                // A host value has no recorded definition at hand: named by tag.
                 None,
             );
             let Some(declaration) = builder.leaves().object(declared) else {
@@ -384,7 +379,6 @@ mod tests {
             SnapshotRoot::Value(SnapshotValue::Truncated(Limit::Depth))
         ));
         drop(snapshot);
-        // Adapters end a type nested past the limit with one Unknown.
         let mut deep = HostType::Unknown;
         for _ in 0..MAX_DEPTH {
             deep = HostType::List(Box::new(deep));

@@ -32,8 +32,6 @@ impl Clone for FunctionRegistration {
     }
 }
 
-/// Initial definitions use a dense vector. Observed dynamic definitions use a
-/// sharded weak map, with references repaired or removed by the runtime's GC.
 pub struct FunctionLookup<R> {
     ids: FunctionIdAllocator,
     static_functions: Vec<R>,
@@ -155,8 +153,6 @@ mod tests {
             .unwrap();
         let mut functions = Vec::new();
         for value in 0..1024 {
-            // Only every 64th definition is observed. Low-bit masking would
-            // collapse these registrations into one shard.
             for _ in 0..63 {
                 lookup.allocate_id().unwrap();
             }

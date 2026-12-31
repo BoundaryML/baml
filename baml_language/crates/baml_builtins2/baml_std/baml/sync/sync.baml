@@ -87,8 +87,6 @@ function atomic<R, E>(key: reflect.AnyClass | reflect.AnyClass[], fn: () -> R th
     fn()
 }
 
-/// (internal) `key` itself, or a copy of a list key: what the block holds,
-/// whatever `fn` does to the list.
 //baml:trust_me_bro
 function _held<K>(key: K) -> K throws never {
     `
@@ -99,9 +97,6 @@ function _held<K>(key: K) -> K throws never {
     `
 }
 
-/// (internal) Takes `key`'s objects, or re-enters those this task holds;
-/// returns null. When another task holds any of the rest, queues this one and
-/// returns its place in line.
 //baml:trust_me_bro
 function _enter(key: reflect.AnyClass | reflect.AnyClass[]) -> Ticket? throws never {
     `
@@ -112,7 +107,6 @@ function _enter(key: reflect.AnyClass | reflect.AnyClass[]) -> Ticket? throws ne
     `
 }
 
-/// (internal) Waits until the keys queued for by `_enter` are this task's.
 //baml:trust_me_bro(suspend)
 function _wait(ticket: Ticket) -> null throws never {
     `
@@ -125,10 +119,8 @@ function _wait(ticket: Ticket) -> null throws never {
     `
 }
 
-/// (internal) A task's place in line for the keys `_enter` queued it for.
 rust "baml_runtime" class Ticket {}
 
-/// (internal) Undoes one `_enter` of `key` by this task.
 //baml:trust_me_bro
 function _exit(key: reflect.AnyClass | reflect.AnyClass[]) -> void throws never {
     `
@@ -259,8 +251,6 @@ rust "baml_runtime" class Semaphore {
         fn()
     }
 
-    /// (internal) Takes a free slot, or queues for one, and returns the
-    /// permit for it.
     //baml:trust_me_bro
     function _admit(self) -> Permit throws never {
         `
@@ -300,7 +290,6 @@ implement<T, E> root.spawn.Modifier<T, E> for Semaphore {
     }
 }
 
-/// (internal) Whether the permit from `Semaphore._admit` has its slot.
 //baml:trust_me_bro
 function _admitted(permit: Permit) -> bool throws never {
     `
@@ -311,7 +300,6 @@ function _admitted(permit: Permit) -> bool throws never {
     `
 }
 
-/// (internal) Waits until the permit from `Semaphore._admit` has its slot.
 //baml:trust_me_bro(suspend)
 function _wait_permit(permit: Permit) -> null throws never {
     `
@@ -611,7 +599,6 @@ rust "baml_runtime" class Channel<T> {
         `
     }
 
-    /// (internal) Suspending recv with deadline, throwing `Timeout` or `ChannelClosed` on error.
     //baml:trust_me_bro(suspend)
     function _recv_timeout_raw(self, timeout_ns: bigint?, duration: root.time.Duration) -> T
         throws root.errors.Timeout | ChannelClosed

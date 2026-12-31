@@ -1,6 +1,3 @@
-//! Boundary device login for the CLI. Identity sessions use the shared native
-//! client.
-
 use std::{
     borrow::Cow,
     io::{self, Write},
@@ -42,8 +39,6 @@ impl AuthCommands {
         }
     }
 
-    /// Runs one auth command, reporting transport failures as actionable
-    /// Boundary diagnostics.
     pub fn run_one<C: Command>(command: &C, cx: &CommandContext) -> Result<ExitCode> {
         run_command(command, cx).map_err(|error| match error.downcast::<bcs_api::Error>() {
             Ok(source) => bcs_api::diagnostics::Context {
@@ -89,20 +84,8 @@ pub(crate) struct TokenArgs {}
 impl Command for LoginArgs {
     type Output = ();
 
-    /// Runs `baml cloud auth login`.
-    ///
-    /// Device-code login via the Boundary gateway. The persistent credential
-    /// goes to protected storage; temporary access stays in this process.
-    ///
-    /// Returns:
-    /// - `ExitCode::Success` once credentials are persisted.
-    ///
-    /// Errors:
-    /// - When authorization can't be started, the user denies the login,
-    ///   the code expires, or [`LOGIN_TIMEOUT`] elapses.
     fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
         let reporter = crate::reporter::Reporter::new();
-        // Check protected storage before asking the user to approve a login.
         let endpoint = login_endpoint(cx.project_dir.as_deref())?;
         let existing = bcs_api::store(&endpoint).read()?;
         // Only skip the flow when the stored session can still produce a
@@ -138,11 +121,6 @@ impl Command for LoginArgs {
     }
 }
 
-/// Runs the device authorization flow, persists the resulting session and
-/// returns the caller's email.
-///
-/// Errors when authorization can't be started or the poll ends in denial,
-/// expiry, or timeout.
 fn device_login(no_open: bool, endpoint: bcs_api::Endpoint) -> Result<String> {
     use bcs_api::{Client, LoginPoll, StoredSession};
     let reporter = crate::reporter::Reporter::new();
@@ -181,7 +159,6 @@ fn device_login(no_open: bool, endpoint: bcs_api::Endpoint) -> Result<String> {
     }
 }
 
-/// `baml cloud auth status` with the cloud scope it was invoked under.
 struct Status<'a> {
     scope: &'a CloudScope,
 }
@@ -268,11 +245,8 @@ impl Command for Status<'_> {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct AuthenticationStatus {
-    /// The verified saved login, if any.
     user: Option<String>,
-    /// Whether a verified `BOUNDARY_API_KEY` is in effect.
     api_key: bool,
-    /// The selected cloud project and where the selection came from.
     project: String,
     endpoint: String,
 }
@@ -338,7 +312,6 @@ impl Command for LogoutArgs {
     }
 }
 
-/// A valid access token.
 #[derive(Serialize)]
 #[serde(transparent)]
 pub(crate) struct Token(String);

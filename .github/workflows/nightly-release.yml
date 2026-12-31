@@ -39,8 +39,6 @@ on:
         default: false
 
 permissions:
-  # `actions: write` dispatches the release; the reads below (CI runs, release
-  # runs, commits, tags) need nothing beyond the default scopes.
   actions: write
   contents: read
 
@@ -55,8 +53,6 @@ defaults:
 jobs:
   dispatch-nightly:
     name: Dispatch nightly release
-    # A fork inherits the schedule but must never cut releases for the upstream
-    # registries (and its token could not dispatch this anyway).
     if: ${{ github.repository == 'BoundaryML/baml' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -219,8 +215,6 @@ jobs:
         if: ${{ steps.decide.outputs.dispatch == 'true' }}
         uses: actions/checkout@v7.0.1
         with:
-          # Compute the requested version from the exact source the release
-          # workflow will independently plan and verify.
           ref: ${{ steps.select.outputs.sha }}
           fetch-depth: 2
           persist-credentials: false

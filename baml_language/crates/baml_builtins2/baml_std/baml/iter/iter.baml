@@ -1,6 +1,3 @@
-// Hide primitive iterator bookkeeping and identity wrappers; user callbacks
-// and iterator consumers retain their own tracing.
-
 /// The sentinel `baml.iter.Iterator.next` returns when there are no elements
 /// left.
 ///

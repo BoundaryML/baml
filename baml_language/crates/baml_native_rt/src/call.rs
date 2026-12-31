@@ -1,5 +1,3 @@
-//! Calls from an async Rust function to a BAML function.
-
 use std::{
     ffi::c_void,
     sync::{Arc, Mutex, PoisonError},
@@ -10,7 +8,6 @@ use bex2_heap_types::StartedCall;
 
 use crate::{__glue::RawVal, BamlCtx, ExitNativeGuard, api::polling_worker, ffi};
 
-/// Root slot of what a [`CallTask`] finished with.
 pub(crate) enum CallOutcome {
     Returned(u32),
     Thrown(u32),
@@ -29,13 +26,11 @@ pub(crate) struct CallTask {
 unsafe impl Send for CallTask {}
 
 enum CallState {
-    /// The call could not start. Holds the slot of the panic.
     Failed(u32),
     Running(StartedCall),
     Finished,
 }
 
-/// Wakes the Rust future that waits for a call, from any thread.
 #[derive(Default)]
 struct CallWaker(Mutex<Option<Waker>>);
 

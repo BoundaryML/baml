@@ -8,10 +8,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-// Where a blob is kept is `btel-core`'s (`btel_core::cas::cas_path`): beneath the unversioned
-// CAS root, a directory per blob version, then one of 256 shard directories named by the ID's
-// first byte. All of them exist after about 1,600 blobs on average, and from then on publishing
-// a blob creates a file and no directory.
 use btel_core::cas::cas_path;
 use btel_snapshot::{Blob, BlobScratch, CasId, Snapshot};
 use rustc_hash::FxHashSet;
@@ -24,7 +20,6 @@ use crate::{LocalDeliveryError, io_error};
 pub(super) struct CasWriter {
     root: PathBuf,
     scratch: BlobScratch,
-    /// Bounded by [`KNOWN_BLOB_IDS`](btel_settings::local_files::KNOWN_BLOB_IDS).
     known: FxHashSet<CasId>,
 }
 
@@ -81,7 +76,6 @@ fn write_blob(
         Err(error) => return Err(io_error(&destination, &error)),
     }
     let directory = destination.parent().expect("sharded CAS path");
-    // The shard directory almost always exists: make it only when it does not.
     let temp = match partial_in(directory) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             fs::create_dir_all(directory).map_err(|e| io_error(directory, &e))?;
@@ -108,7 +102,6 @@ fn write_blob(
     }
 }
 
-/// A new file for a blob being written, beside where it will be published.
 fn partial_in(directory: &Path) -> io::Result<tempfile::NamedTempFile> {
     tempfile::Builder::new()
         .prefix(".btel-")
@@ -163,7 +156,6 @@ mod tests {
         let mut writer = CasWriter::new(root.path().to_owned());
         let first = snapshot(1);
         writer.write(&first).unwrap();
-        // Removed behind the writer: the next blob makes what it needs.
         fs::remove_dir_all(root.path().join(format!("v{}", btel_core::cas::VERSION))).unwrap();
         let second = snapshot(2);
         writer.write(&second).unwrap();

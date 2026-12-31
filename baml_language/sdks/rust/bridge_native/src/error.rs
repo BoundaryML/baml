@@ -30,12 +30,10 @@ pub enum Error<E = Infallible> {
     /// A value thrown by BAML code, decoded as the function's declared
     /// `throws` type.
     Thrown {
-        /// The thrown BAML value.
         value: Box<E>,
         /// BAML stack-trace lines, outermost first. The native library
         /// reports no trace yet, so this is empty.
         trace: Vec<String>,
-        /// The thrown value as the library sent it.
         thrown: ThrownValue,
     },
     /// A thrown value that is not the declared throws type.
@@ -46,7 +44,6 @@ pub enum Error<E = Infallible> {
         message: String,
         /// BAML stack-trace lines (empty on the native back end).
         trace: Vec<String>,
-        /// The thrown value as the library sent it.
         thrown: ThrownValue,
     },
     /// A BAML panic, a cancelled call or a call that ran out of time.
@@ -54,11 +51,9 @@ pub enum Error<E = Infallible> {
         /// Qualified name of the panic value's class (`baml.panics.UserPanic`,
         /// `baml.panics.Cancelled`, ...), when there is one.
         class_name: Option<String>,
-        /// The panic message.
         message: String,
         /// BAML stack-trace lines (empty on the native back end).
         trace: Vec<String>,
-        /// The panic value as the library sent it.
         thrown: ThrownValue,
     },
     /// An argument could not be written in the library's byte format.
@@ -75,10 +70,7 @@ pub enum Error<E = Infallible> {
     /// The library did not run the call (bad arguments, too many calls in
     /// flight, a deadline, a function that waits on a platform that cannot
     /// switch tasks), or ran it but could not copy its result.
-    Refused {
-        /// The library's message.
-        message: String,
-    },
+    Refused { message: String },
 }
 
 impl<E: fmt::Debug> fmt::Display for Error<E> {
@@ -170,7 +162,6 @@ impl<E> From<SdkError> for Error<E> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThrownValue {
     value: Arc<Value>,
-    /// The call ended `Panicked` (or `Cancelled`, `TimedOut`), not `Threw`.
     panic: bool,
     message: Arc<str>,
     /// The panic as the library wrote it (self-describing), passed back
@@ -237,29 +228,17 @@ impl std::error::Error for ThrownValue {}
 #[non_exhaustive]
 pub enum EncodeError {
     /// The value nests deeper than the library reads (256 levels).
-    TooDeep {
-        /// The nesting limit.
-        limit: usize,
-    },
+    TooDeep { limit: usize },
     /// The value names a class or enum the loaded library does not list.
-    UnknownType {
-        /// The qualified type name.
-        name: &'static str,
-    },
+    UnknownType { name: &'static str },
     /// A length does not fit the format's 32-bit counts.
     TooLong,
     /// The value is of a class or enum the loaded library defines
     /// differently than the SDK was generated for.
-    TypeMismatch {
-        /// Which type, and how it differs.
-        reason: String,
-    },
+    TypeMismatch { reason: String },
     /// A dynamic [`Value`] does not fit the type of the place
     /// it is sent to.
-    WrongValue {
-        /// The type the place has.
-        expected: String,
-    },
+    WrongValue { expected: String },
 }
 
 impl fmt::Display for EncodeError {
@@ -285,9 +264,7 @@ impl std::error::Error for EncodeError {}
 /// An argument that could not be encoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArgumentError {
-    /// The parameter the argument fills.
     pub name: String,
-    /// Why it could not be encoded.
     pub error: EncodeError,
 }
 
@@ -307,78 +284,57 @@ pub enum DecodeError {
     Truncated,
     /// Bytes were left after the value.
     TrailingBytes {
-        /// How many.
         count: usize,
     },
     /// A byte that must be 0 or 1 held something else.
     InvalidBool {
-        /// The byte.
         byte: u8,
     },
     /// A string was not UTF-8.
     InvalidUtf8,
     /// An enum value's index is past the variants the SDK knows.
     UnknownEnumVariant {
-        /// The enum's qualified name.
         enum_fqn: &'static str,
-        /// What arrived (`#<index>`).
         got: String,
     },
     /// A union's member index is past the members the SDK knows.
     InvalidUnionOptionIndex {
-        /// The generated union type.
         union: &'static str,
-        /// The index that arrived.
         index: u32,
-        /// How many members the SDK knows.
         arm_count: usize,
     },
     /// A self-describing value had a tag this SDK does not read.
     UnknownTag {
-        /// The tag.
         tag: u8,
     },
     /// A self-describing value names a type id the library does not list.
     UnknownTypeId {
-        /// The id.
         id: u32,
     },
     /// The value nests deeper than the format allows (256 levels).
     TooDeep,
     /// A value of another type than the one expected.
     WrongType {
-        /// What was expected.
         expected: &'static str,
-        /// What arrived.
         got: &'static str,
     },
     /// A class or enum of another name than the one expected.
     FqnMismatch {
-        /// What was expected.
         expected: &'static str,
-        /// The qualified name that arrived.
         got: String,
     },
-    // The variants below carry the names `baml_bridge::DecodeError` has, so
-    // code that matches on them compiles on both back ends. The native back
-    // end never returns them: classes cross by position (no missing field),
-    // bigints as bytes, and there are no handles or `json` yet.
     /// Not returned by the native back end.
     MissingField {
-        /// Expected class.
         class: &'static str,
-        /// Missing field.
         field: &'static str,
     },
     /// Not returned by the native back end.
     InvalidBigint {
-        /// Length of the offending value.
         len: usize,
     },
     /// A `json` value that has no JSON form (a `bigint` outside
     /// `i64`/`u64`, a non-finite float, a class, bytes, a handle, ...).
     NotJson {
-        /// What arrived instead.
         got: &'static str,
     },
     /// Not returned by the native back end.
@@ -387,9 +343,10 @@ pub enum DecodeError {
     /// than the SDK was generated for (it is never read as the SDK's type).
     /// A `baml.host.Value` token this process does not hold (it was let go,
     /// or another host sent it).
-    DeadHostValue { token: u64 },
+    DeadHostValue {
+        token: u64,
+    },
     TypeMismatch {
-        /// Which type, and how it differs.
         reason: String,
     },
 }

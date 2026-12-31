@@ -1,21 +1,4 @@
-//! End to end for the native back end of the Go generator: `baml bridge build`
-//! with `backend = "native"`, `baml build --shared` of the same
-//! project, then the Go tests in `fixtures/native_go/go` call the library
-//! through the generated package: callbacks (sync and async, re-entrant,
-//! from spawned tasks and after the call returned, failing, cancelled,
-//! thousands from concurrent calls), function values, methods, host values,
-//! handles (released while a call uses them, inside function types),
-//! deadlines, panics and failures nobody awaited. Each test runs the suite
-//! once: with the pure-Go loader, with cgo, and under the race detector.
-//!
-//! Go is not part of the workspace, so the tests run only when
-//! `BAML_NATIVE_E2E_GO` names a `go` binary (1.25 or later, with the modules
-//! of `sdks/go/baml_go` in its module cache), and say so when they skip.
-//!
-//! Functions that wait need task switching, which the native runtime has on
-//! aarch64 and x86-64.
 #![cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
-// The tests report Go test output and why they skip.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod common;
@@ -101,10 +84,6 @@ const STD_CRATES: &[&str] = &[
     "std_sap",
 ];
 
-/// The static libraries `pack --shared` links: `libbex2_boundary.a` (built
-/// with `library` in its own cargo invocation and copied aside, since a later
-/// build without the feature overwrites it) and the `libstd_*.a` archives.
-/// `BAML_BOUNDARY_LIB` and `BAML_NATIVE_STD_LIB_DIR` name prebuilt ones.
 fn ensure_libs() -> &'static Libs {
     static LIBS: OnceLock<Libs> = OnceLock::new();
     LIBS.get_or_init(|| {
@@ -186,8 +165,6 @@ fn ensure_libs() -> &'static Libs {
     })
 }
 
-/// Generates the Go package, packs the library and lays out the Go module,
-/// once.
 fn project() -> &'static Project {
     PROJECT.get_or_init(|| {
         let libs = ensure_libs();
@@ -215,10 +192,6 @@ fn project() -> &'static Project {
         } else {
             "libnative_go.so"
         });
-        // `baml.net.TcpStream`'s and `baml.csv.Reader`'s own and
-        // `implements` methods too (`<baml.net.TcpStream as
-        // baml.io.Read>.read`), for the interface methods and nested
-        // functions tests, with the default `baml.spawn.CancelToken`.
         let out = cli_with(
             &[
                 "build",
@@ -260,7 +233,6 @@ fn project() -> &'static Project {
     })
 }
 
-/// Runs the fixture's Go tests with `args`, or says why it skips.
 fn go_test(what: &str, args: &[&str]) {
     let Ok(go) = std::env::var("BAML_NATIVE_E2E_GO") else {
         eprintln!("skipping the Go native e2e ({what}): set BAML_NATIVE_E2E_GO to a go binary");

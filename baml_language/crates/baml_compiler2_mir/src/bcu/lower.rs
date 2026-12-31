@@ -126,8 +126,6 @@ pub(super) const PANIC_AND_ERROR_CLASSES: &[(LangItem, Option<WellKnownType>)] =
     (lang_item!(Baml: errors.UnknownError), None),
 ];
 
-/// Resolves and field-validates every well-known `baml.*` type when lowering
-/// [`LangPackage::Baml`], recording exact local [`TypeDefId`]s in the `.bcu`.
 fn collect_baml_well_known_types(
     local_type_defs: &[LocalTypeDef],
 ) -> Vec<(WellKnownType, TypeDefId)> {
@@ -170,7 +168,6 @@ fn collect_baml_well_known_types(
         }
     }
 
-    // Remaining well-known `baml.*` runtime types (JSON errors, DefaultHasher, Ordering).
     for (item, wk) in [
         (
             lang_item!(Baml: json.ParseError),
@@ -236,9 +233,6 @@ fn lower_package_tracked(
     Ok(Arc::new(module))
 }
 
-/// Declared functions of `root` that own a local `.bcu` slot after Step-1
-/// inline compaction (excludes call-site-sensitive `inline` functions, which
-/// have `uses_call_site == true`).
 #[salsa::tracked(returns(ref))]
 pub(crate) fn bcu_declared_functions(db: &dyn crate::Db, root: SourceRoot) -> Vec<FunctionLoc<'_>> {
     package_functions(db, root)
@@ -263,9 +257,6 @@ fn package_func_id_map(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<Functi
     map
 }
 
-/// Look up the [`FuncId`] assigned to a local declared function `func_loc`
-/// inside `lower_package(db, root, _)`, or `None` if it owns no slot (e.g.
-/// required interface method or call-site intrinsic).
 pub fn func_id_for_function<'db>(
     db: &'db dyn crate::Db,
     root: SourceRoot,
@@ -307,7 +298,6 @@ fn build_package_local_inner(
     let worker_base = interner.checkpoint();
     let lowering = RuntimeLowering::of(db, root);
 
-    // 1. Populate local nominal type definitions in reserved order.
     let local_type_count = interner.local_type_specs.len();
     let mut local_type_defs = Vec::with_capacity(local_type_count);
     for idx in 0..local_type_count {
@@ -344,7 +334,6 @@ fn build_package_local_inner(
         });
     }
 
-    // 2. Populate local globals in reserved order.
     let local_let_count = interner.local_lets.len();
     let mut local_globals = Vec::with_capacity(local_let_count);
     for idx in 0..local_let_count {
@@ -448,8 +437,6 @@ fn build_package_local_inner(
     .map_err(|fault| not_deterministic(db, root, fault))
 }
 
-/// The tables of `root` have no deterministic form: the compiler built a
-/// dependency table that no stored module may hold.
 fn not_deterministic(
     db: &dyn crate::Db,
     root: SourceRoot,
@@ -464,9 +451,6 @@ fn not_deterministic(
     }
 }
 
-/// Whether `count` functions are worked on across rayon workers: as
-/// `force_parallel` says (tests), else when there are enough of them, more
-/// than one thread, and the database hands out worker handles.
 fn fans_out(db: &dyn crate::Db, count: usize, force_parallel: Option<bool>) -> bool {
     match force_parallel {
         Some(flag) => flag && count > 0 && db.parallel_mir_db_handle().is_some(),
@@ -479,7 +463,6 @@ fn fans_out(db: &dyn crate::Db, count: usize, force_parallel: Option<bool>) -> b
     }
 }
 
-/// One database handle per worker for `count` functions of a fan-out.
 fn worker_handles(db: &dyn crate::Db, count: usize) -> Vec<Box<dyn crate::Db + Send>> {
     let num_workers = rayon::current_num_threads().min(count).max(1);
     (0..num_workers)

@@ -1,31 +1,17 @@
-//! Diagnostics emitted during CST → AST lowering.
-//!
-//! Uses `TextRange` (file-relative) — `FileId` is added at the conversion
-//! boundary in `check_file()`.
-
 use baml_base::{FileId, Span};
 use baml_compiler_diagnostics::diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity};
 use text_size::TextRange;
 
-/// The book chapter on patterns and destructuring, linked from
-/// [`LoweringDiagnostic::InvalidAssignmentTarget`].
 pub const DESTRUCTURING_DOCS_URL: &str = "https://developer.boundaryml.com/baml/book/patterns";
 
-/// Which keyword a test block was written with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestBlockKind {
     Test,
     Testset,
 }
 
-/// Diagnostic emitted during CST → AST lowering.
-///
-/// These are structural problems ("missing name token", "unparseable type")
-/// rather than semantic ones ("duplicate definition", "type mismatch").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoweringDiagnostic {
-    /// Builtin aliases have a fixed arity and no associated bindings. Report
-    /// these before AST lowering erases their written type arguments.
     InvalidBuiltinTypeArguments {
         name: String,
         expected: usize,
@@ -33,65 +19,65 @@ pub enum LoweringDiagnostic {
         associated_bindings: usize,
         span: TextRange,
     },
-    /// A type expression could not be parsed — lowered to `TypeExpr::Unknown`.
     UnparseableType {
-        context: String, // "field `Foo.bar`", "return type", "parameter `x`"
+        context: String,
         span: TextRange,
     },
-    /// A parameter default was parsed in a context that does not support defaults.
-    UnsupportedParameterDefault { context: String, span: TextRange },
+    UnsupportedParameterDefault {
+        context: String,
+        span: TextRange,
+    },
 
-    /// A `rust function` or `builtin function` with a body: it is implemented
-    /// outside BAML.
     BodyOnBodilessFunction {
         keyword: &'static str,
         span: TextRange,
     },
-    /// A `rust function` or `builtin function` in an interface, `implement`
-    /// or `implements` block.
     BodilessFunctionInBlock {
         keyword: &'static str,
         block: &'static str,
         span: TextRange,
     },
-    /// A `//rust:` directive on a function that is not a `rust function`.
-    RustDirectiveWithoutRustFunction { directive: String, span: TextRange },
-    /// A `rust function` or `builtin function` whose `throws` clause leaves
-    /// an open `_` slot: with no body, there is nothing to infer it from.
+    RustDirectiveWithoutRustFunction {
+        directive: String,
+        span: TextRange,
+    },
     OpenThrowsOnBodilessFunction {
         keyword: &'static str,
         span: TextRange,
     },
 
-    /// A `${}` interpolation with no expression inside.
-    EmptyInterpolation { span: TextRange },
+    EmptyInterpolation {
+        span: TextRange,
+    },
 
-    /// The `_` wildcard type was used in a position where it cannot be inferred
-    /// (a signature, field, or alias type, as opposed to a `let` binding
-    /// annotation or a `throws`-clause member).
-    WildcardTypeNotAllowed { context: String, span: TextRange },
+    WildcardTypeNotAllowed {
+        context: String,
+        span: TextRange,
+    },
 
-    /// A file-scope binding that does not bind exactly one name: a
-    /// destructure, a wildcard, an alias chain, or a `const … else`. A global
-    /// variable is one named binding (optionally annotated with `: T`);
-    /// `reason` says which rule the declaration broke.
     InvalidTopLevelLet {
         reason: &'static str,
         span: TextRange,
     },
 
-    /// A `let type` binding at file scope. It binds a runtime type for the
-    /// rest of a block, and a file has no block for it to bind in.
-    TopLevelLetType { span: TextRange },
+    TopLevelLetType {
+        span: TextRange,
+    },
 
     /// A `#[macro]` that was not run before the file was compiled.
-    UnexpandedMacro { span: TextRange },
+    UnexpandedMacro {
+        span: TextRange,
+    },
 
     /// A class or type alias named `quote`, where `quote { … }` can be the code of a macro.
-    TypeNamedQuote { span: TextRange },
+    TypeNamedQuote {
+        span: TextRange,
+    },
 
     /// `macro function` in a class.
-    MacroMethod { span: TextRange },
+    MacroMethod {
+        span: TextRange,
+    },
 
     /// A `test`/`testset` block in a body that is no testset's.
     TestOutsideTestset {
@@ -99,54 +85,39 @@ pub enum LoweringDiagnostic {
         span: TextRange,
     },
 
-    /// `const` currently parses as a non-immutable alias for `let`.
-    ConstBindingIntroducer { span: TextRange },
+    ConstBindingIntroducer {
+        span: TextRange,
+    },
 
     LetInConstDestructure {
         span: TextRange,
         const_span: TextRange,
     },
 
-    /// `let` introducing a global variable. A global is declared with `const`;
-    /// `let` declares a reassignable binding, which only a body has.
-    TopLevelLetIntroducer { span: TextRange },
+    TopLevelLetIntroducer {
+        span: TextRange,
+    },
 
-    /// `const` is reserved as future language surface and cannot be used as a
-    /// binding name.
-    ReservedConstBindingName { span: TextRange },
-    /// The left-hand side of an assignment (`=`, `+=`, …) is not a place:
-    /// e.g. `[x, y] = [1, 2]` or `P { a: a } = mk()`. BAML destructures with
-    /// `let` patterns (`let P { a, b } = v;`, `let P { a: let other_a, b } =
-    /// v;`); the left-hand side of an assignment is an expression, so these
-    /// are a class or array *literal*, not a pattern. Without this diagnostic
-    /// the store went into a temporary and the statement silently did
-    /// nothing. `destructure` is set for a plain `=` into a class or array
-    /// literal, which reads as a destructure; the message then links to
-    /// [`DESTRUCTURING_DOCS_URL`].
-    InvalidAssignmentTarget { span: TextRange, destructure: bool },
+    ReservedConstBindingName {
+        span: TextRange,
+    },
+    InvalidAssignmentTarget {
+        span: TextRange,
+        destructure: bool,
+    },
 
-    /// Parser recovery produced an object-literal node without a constructor
-    /// identifier. The AST cannot represent a constructor-less object, so the
-    /// expression lowers to `Missing` and this diagnostic preserves the error.
-    MissingObjectConstructor { span: TextRange },
-    /// Field declarations inside `implements` blocks are the obsolete
-    /// qualified-field model. Interface fields are satisfied by class fields
-    /// or explicit `field as class_field` links.
+    MissingObjectConstructor {
+        span: TextRange,
+    },
     InterfaceFieldDeclaredInImplementsBlock {
         interface_name: String,
         field_name: String,
         span: TextRange,
     },
 
-    /// Type arguments (`<...>`) were applied to an expression that is not a
-    /// plain function reference (e.g. `(foo)<int>`). Only a path reference to a
-    /// generic function may be specialized into a value (`foo<int>`).
-    TypeArgsOnNonPathBase { span: TextRange },
-    /// A numeric literal token failed validation (`baml_base::num_lit`):
-    /// uppercase base prefix, no digits after the prefix, a digit invalid
-    /// for the base, or an integer magnitude exceeding `i64::MAX`. For
-    /// `InvalidDigits` one diagnostic is pushed per offending digit, with
-    /// `span` covering just that digit.
+    TypeArgsOnNonPathBase {
+        span: TextRange,
+    },
     InvalidNumericLiteral {
         error: baml_base::num_lit::IntLitError,
         span: TextRange,
@@ -154,10 +125,6 @@ pub enum LoweringDiagnostic {
 }
 
 impl LoweringDiagnostic {
-    /// Convert to the shared `Diagnostic` type for rendering.
-    ///
-    /// `file_id` is the file this diagnostic was produced in — needed to
-    /// construct `Span` values from the stored `TextRange`s.
     pub fn to_diagnostic(&self, file_id: FileId) -> Diagnostic {
         let (id, severity, message, range, label) = match self {
             LoweringDiagnostic::InvalidBuiltinTypeArguments {
@@ -228,11 +195,6 @@ impl LoweringDiagnostic {
             ),
             LoweringDiagnostic::EmptyInterpolation { span } => (
                 DiagnosticId::InvalidSyntax,
-                // Advisory, not fatal: an empty `${}` renders to the empty
-                // string (a valid, if pointless, template). Pre-canary the HIR
-                // pipeline let this through; canary made severity authoritative,
-                // so keep it a warning to preserve the render-empty behavior
-                // (see bex_engine backtick_case_c_empty_interp_renders_empty).
                 Severity::Warning,
                 "empty interpolation ${} has no expression".to_string(),
                 *span,

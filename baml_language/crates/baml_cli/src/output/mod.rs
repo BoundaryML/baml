@@ -1,8 +1,3 @@
-//! Unified CLI output policy.
-//!
-//! A preset produces a concrete output policy. Explicit CLI flags override
-//! individual fields afterward.
-
 use std::{io::IsTerminal, path::Path, sync::RwLock};
 
 use baml_db::{
@@ -167,7 +162,6 @@ const DEFAULT_POLICY: OutputPolicy = OutputPolicy {
 
 static OUTPUT_POLICY: RwLock<OutputPolicy> = RwLock::new(DEFAULT_POLICY);
 
-/// Resolve and install the process-wide output policy before a command writes.
 pub(crate) fn init(args: OutputArgs) -> Result<(), baml_env::EnvError> {
     let policy = resolve(args, output_signals()?);
     console::set_colors_enabled_stderr(policy.stderr.color);
@@ -192,7 +186,6 @@ fn stdout_style() -> Style {
     Style::new(stdout.color, stdout.hyperlinks)
 }
 
-/// Styling for stderr-bound text: status, warnings, diagnostics.
 pub(crate) fn stderr_painter() -> crate::paint::Painter {
     let stderr = policy().stderr;
     crate::paint::Painter::new(stderr.color, stderr.hyperlinks)
@@ -202,8 +195,6 @@ pub(crate) fn progress() -> bool {
     policy().progress
 }
 
-/// How to render diagnostics about `files`. In a workspace, where most packages
-/// have a `main.baml`, paths are from its top.
 pub(crate) fn diagnostic_render_config<'a>(
     files: impl IntoIterator<Item = &'a Path>,
 ) -> RenderConfig {

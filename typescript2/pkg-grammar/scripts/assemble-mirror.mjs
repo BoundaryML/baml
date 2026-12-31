@@ -97,7 +97,6 @@ rmSync(out, { force: true, recursive: true });
 mkdirSync(resolve(out, 'grammars'), { recursive: true });
 mkdirSync(resolve(out, '.github/workflows'), { recursive: true });
 
-// Package artifacts.
 cpSync(distDir, resolve(out, 'dist'), { recursive: true });
 cpSync(
   resolve(pkgRoot, 'baml.tmLanguage.json'),
@@ -139,7 +138,6 @@ cpSync(
   resolve(out, '.github/workflows/publish.yml'),
 );
 
-// package.json, with the version stamped in.
 const pkg = JSON.parse(
   readFileSync(resolve(pkgRoot, 'mirror/package.json'), 'utf8'),
 );

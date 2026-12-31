@@ -1,5 +1,3 @@
-//! `baml cloud members` and `baml cloud invitations`.
-
 use anyhow::{Context as _, Result};
 use bcs_api::cloud::{
     members::{Invitation, Member, MemberStatus},
@@ -142,8 +140,6 @@ fn status(style: &Style, status: MemberStatus) -> String {
     }
 }
 
-/// The member `user` names in `organization`: an email, a user ID or a
-/// membership ID.
 fn find_member(cloud: &Cloud<'_>, organization: &str, user: &str) -> Result<Member> {
     cloud
         .client

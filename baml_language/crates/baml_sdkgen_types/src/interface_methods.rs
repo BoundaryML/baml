@@ -12,24 +12,20 @@ use std::collections::{BTreeMap, HashSet};
 
 use crate::{Function, MethodAccess, Name, Symbol, SymbolPool, Ty, describe_name};
 
-/// One method of one implementation of an interface on a class.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportedMethod {
     pub class: Name,
     pub interface: Name,
-    /// The interface's arguments (`Into<string>`), empty for a plain one.
     pub interface_args: Vec<Ty>,
     /// The signature; for an instance method `self` is not among the
     /// arguments. No docstring and no parameter defaults yet (the pool
     /// reads them from the `.bmeta` rows).
     pub function: Function,
     pub is_instance: bool,
-    /// The body is the interface's default.
     pub default: bool,
     /// The pool's verdict, except that a plain name a field of the class
     /// already has is view only (a host class cannot have both).
     pub access: MethodAccess,
-    /// The library's export name.
     pub describe_name: String,
     /// The key the native plan files it under:
     /// `<class FQN>.<as Interface<args>>.<method>`.
@@ -40,14 +36,10 @@ pub struct ExportedMethod {
 impl Eq for ExportedMethod {}
 
 impl ExportedMethod {
-    /// The interface as BAML writes it with `describe`'s names
-    /// (`Into<string>`).
     pub fn interface_text(&self) -> String {
         named_text(&self.interface, &self.interface_args)
     }
 
-    /// Each argument of the interface as BAML writes it (`["string"]` for
-    /// `Into<string>`).
     pub fn interface_arg_texts(&self) -> Vec<String> {
         self.interface_args.iter().filter_map(type_text).collect()
     }
@@ -138,10 +130,6 @@ pub fn exported_methods(pool: &SymbolPool) -> Vec<ExportedMethod> {
     out
 }
 
-/// `pool` (as a generator reads it, without interface tables) with each
-/// class's [`MethodAccess::Plain`] methods among its own, so a generator
-/// emits them like any method; and, by the FQN each now has
-/// (`<class>.<method>`), the export it calls.
 pub fn with_plain_methods(
     pool: &SymbolPool,
     exported: &[ExportedMethod],
@@ -178,9 +166,6 @@ fn named_text(name: &Name, args: &[Ty]) -> String {
     }
 }
 
-/// A type as BAML writes it with `describe`'s names, as the library spells
-/// an export name; `None` for what the export name does not spell
-/// unambiguously here (a union or optional, a literal, a function).
 fn type_text(ty: &Ty) -> Option<String> {
     Some(match ty {
         Ty::Null => "null".into(),

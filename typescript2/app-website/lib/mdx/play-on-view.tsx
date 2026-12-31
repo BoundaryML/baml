@@ -2,8 +2,6 @@
 
 import { type ReactNode, useEffect, useRef } from 'react';
 
-/** Sets `data-play` on its wrapper once it is mostly in view, so CSS animations keyed
- *  on `[data-play]` start when the reader can see them. */
 export function PlayOnView({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
 

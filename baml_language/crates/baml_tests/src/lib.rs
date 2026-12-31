@@ -1,5 +1,3 @@
-//! Test utilities and automatic tests for the BAML compiler.
-
 pub mod engine;
 pub mod stdlib_prefix;
 

@@ -53,7 +53,6 @@ type AnnotatedSnippetSvg = {
   height: number;
 };
 
-/** Render source text and annotation shapes as a standalone SVG. */
 export function renderAnnotatedSnippet({
   code,
   tokens,
@@ -180,7 +179,6 @@ export function renderAnnotatedSnippet({
           leaderX = x1;
           leaderY = bottom;
         } else if (a.a.line !== a.b.line) {
-          // A curly brace follows the outside edge of the code block.
           const blockWidth =
             Math.max(
               ...lines.slice(a.a.line, a.b.line + 1).map((l) => l.length),

@@ -1,6 +1,4 @@
 #![warn(clippy::disallowed_methods)]
-// This crate provides the BAML CLI: project build/check/test commands and
-// standalone execution via `baml run`.
 #![allow(
     dead_code,
     unreachable_pub,
@@ -60,15 +58,11 @@ use anyhow::Result;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitCode {
     Success,
-    /// The command ran and failed: compile errors, failing tests, an
-    /// unformatted file, a failed query, a network error.
     Failure,
-    /// The invocation was wrong: bad flags or arguments.
     Usage,
 }
 
 impl ExitCode {
-    /// The status an error that escaped a command exits with.
     pub fn for_error(error: &anyhow::Error) -> Self {
         if error.is::<UsageError>() {
             Self::Usage
@@ -126,10 +120,6 @@ impl From<ExitCode> for u32 {
     }
 }
 
-/// Run the CLI with the given arguments.
-///
-/// Dispatches to one of: `run`, `check`, `generate`, `test`, `pack`,
-/// `fmt`, ... `baml run` is the top-level entry for standalone execution.
 pub fn run_cli(argv: Vec<String>) -> Result<ExitCode> {
     let cli = commands::RuntimeCli::parse_from_smart(argv);
     cli.run()
@@ -139,8 +129,6 @@ pub fn run_cli(argv: Vec<String>) -> Result<ExitCode> {
 mod exit_code_tests {
     use super::*;
 
-    /// `baml run` target failures and the packed runtime (`baml_pack_host`,
-    /// which returns `std::process::ExitCode::FAILURE`) agree on `1`.
     #[test]
     fn failure_maps_to_one() {
         assert_eq!(i32::from(ExitCode::Failure), 1);

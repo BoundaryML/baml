@@ -1,5 +1,3 @@
-// Automatic installation, explicit repair, and failure recovery.
-
 testset "toolchain installation" {
     let candidate = root.harness.Candidate.from_environment();
 
@@ -856,7 +854,6 @@ testset "toolchain installation" {
         let second = spawn { fixture.run(candidate, ["toolchain", "install", value]) };
         let third = spawn { fixture.run(candidate, ["toolchain", "install", value]) };
         let fourth = spawn { fixture.run(candidate, ["toolchain", "install", value]) };
-        // Observe every child before asserting, including when an install fails.
         let outputs = [await first, await second, await third, await fourth];
         for (let output in outputs) {
             root.harness.require(output.ok(), `concurrent install failed: ${output.stderr.to_string()}`);

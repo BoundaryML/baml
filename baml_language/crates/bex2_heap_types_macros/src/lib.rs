@@ -1,5 +1,3 @@
-//! Procedural macros behind `bex2_heap_types`'s object layouts.
-
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
@@ -69,7 +67,6 @@ fn expand(input: &DeriveInput) -> Result<TokenStream2> {
 
     let getters = before_tail
         .iter()
-        // Every layout has `Ref::header`.
         .filter(|field| field.ident.as_ref().is_some_and(|ident| ident != "header"))
         .map(|field| {
             let docs: Vec<_> = docs(field).collect();
@@ -91,12 +88,8 @@ fn expand(input: &DeriveInput) -> Result<TokenStream2> {
         .as_ref()
         .map(|ident| format_ident!("{ident}_mut"));
 
-    // In a block, so that the two functions are in reach of the accessors
-    // and of nothing else.
     Ok(quote! {
         const _: () = {
-            /// A pointer to the object at `start`, with `len` elements in
-            /// its tail.
             fn with_tail_of(
                 start: ::core::ptr::NonNull<()>,
                 len: ::core::primitive::usize,
@@ -246,7 +239,6 @@ fn expand_bake(input: &DeriveInput) -> Result<TokenStream2> {
         ));
     }
 
-    // What each field is baked as: its own type unless it says otherwise.
     let baked_as = fields
         .iter()
         .map(|field| {
@@ -282,8 +274,6 @@ fn expand_bake(input: &DeriveInput) -> Result<TokenStream2> {
         }
     });
 
-    // Where the tail starts: after the field before it, at the alignment of
-    // its elements, as `repr(C)` places it.
     let tail_items = tail.map(|(field, element)| {
         let ident = &field.ident;
         let before = match (idents.last(), fields.last()) {
@@ -403,8 +393,6 @@ fn expand_bake_enum(input: &DeriveInput, data: &syn::DataEnum) -> Result<TokenSt
         let ident = &variant.ident;
         let mirror = format_ident!("__{ident}");
         mirror_names.push(mirror.clone());
-        // The fields, as a struct of them: named if the variant's are, and
-        // numbered if not.
         let (members, types): (Vec<syn::Member>, Vec<&Type>) = variant
             .fields
             .iter()
@@ -490,8 +478,6 @@ fn expand_bake_enum(input: &DeriveInput, data: &syn::DataEnum) -> Result<TokenSt
         const _: () = {
             #(#mirrors)*
 
-            /// Where a variant's fields start: after the byte that says
-            /// which it is, at the alignment of the most aligned variant.
             const FIELDS: usize = {
                 let mut align = 1;
                 #(if ::core::mem::align_of::<#mirror_names>() > align {
@@ -517,8 +503,6 @@ fn expand_bake_enum(input: &DeriveInput, data: &syn::DataEnum) -> Result<TokenSt
     })
 }
 
-/// A `bake` attribute where the derive reads none is an error, and not
-/// something that silently does nothing.
 fn refuse_bake_attribute(attributes: &[syn::Attribute]) -> Result<()> {
     match attributes.iter().find(|a| a.path().is_ident("bake")) {
         Some(attribute) => Err(Error::new_spanned(
@@ -530,7 +514,6 @@ fn refuse_bake_attribute(attributes: &[syn::Attribute]) -> Result<()> {
     }
 }
 
-/// A packed type's fields are not where the bytes are written for.
 fn refuse_packed(input: &DeriveInput) -> Result<()> {
     if has_repr(input, "packed") {
         return Err(Error::new_spanned(
@@ -541,7 +524,6 @@ fn refuse_packed(input: &DeriveInput) -> Result<()> {
     Ok(())
 }
 
-/// Whether a type's `repr` says `what`, among whatever else it says.
 fn has_repr(input: &DeriveInput, what: &str) -> bool {
     input
         .attrs
@@ -549,7 +531,6 @@ fn has_repr(input: &DeriveInput, what: &str) -> bool {
         .filter(|attribute| attribute.path().is_ident("repr"))
         .any(|attribute| {
             let mut found = false;
-            // Whatever else the `repr` says is not looked at.
             let _ = attribute.parse_nested_meta(|meta| {
                 found |= meta.path.is_ident(what);
                 if meta.input.peek(syn::token::Paren) {
@@ -563,7 +544,6 @@ fn has_repr(input: &DeriveInput, what: &str) -> bool {
         })
 }
 
-/// The documentation of a field, for the methods made from it.
 fn docs(field: &Field) -> impl Iterator<Item = &syn::Attribute> {
     field
         .attrs
@@ -571,13 +551,10 @@ fn docs(field: &Field) -> impl Iterator<Item = &syn::Attribute> {
         .filter(|attr| attr.path().is_ident("doc"))
 }
 
-// Rust tests: what a derive writes cannot be observed from BAML.
 #[cfg(test)]
 mod tests {
     use syn::{DeriveInput, parse_quote};
 
-    /// What the derive makes of `input`, with no spaces, or `Err` with what
-    /// it says is wrong.
     fn expand(input: &DeriveInput) -> Result<String, String> {
         super::expand(input)
             .map(|tokens| tokens.to_string().replace(' ', ""))

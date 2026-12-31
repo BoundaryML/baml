@@ -49,8 +49,6 @@ pub(crate) fn rust_view(pool: &SymbolPool) -> SymbolPool {
     view
 }
 
-/// `function` with the projections this SDK types kept, every other one
-/// `unknown`; the interfaces it keeps are added to `used`.
 fn typed_function(
     function: &Function,
     tables: &BTreeMap<&Name, &Interface>,
@@ -104,8 +102,6 @@ fn keep_typed(
     }
 }
 
-/// The interfaces each type parameter of `function` must implement, for the
-/// projections over it: `T` → `[Source]`.
 pub(crate) fn bounds(function: &Function) -> BTreeMap<String, Vec<Name>> {
     let mut out: BTreeMap<String, Vec<Name>> = BTreeMap::new();
     let mut walk = |ty: &Ty| {
@@ -136,7 +132,6 @@ thread_local! {
     static AMBIGUOUS: RefCell<HashSet<(String, String)>> = RefCell::new(HashSet::new());
 }
 
-/// Run `f` with the ambiguous pairs of `function`'s bounds set.
 pub(crate) fn with_signature<R>(
     function: &Function,
     pool: &SymbolPool,
@@ -161,7 +156,6 @@ pub(crate) fn with_signature<R>(
     out
 }
 
-/// Whether `T.member` must name its trait (`<T as Source>::Item`).
 pub(crate) fn is_ambiguous(param: &str, member: &str) -> bool {
     AMBIGUOUS.with(|a| {
         a.borrow()
@@ -183,22 +177,14 @@ pub(crate) fn is_ambiguous(param: &str, member: &str) -> bool {
 /// is exported by the library.
 #[derive(Default)]
 pub(crate) struct InterfaceMethods {
-    /// The library's name of each added method (`<Dog as Animal>.greet`),
-    /// by (class, method).
     pub(crate) library_names: HashMap<(Name, String), String>,
-    /// The hidden bindings the trait impls call, by (class, method).
     pub(crate) hidden: HashSet<(Name, String)>,
-    /// Per interface, its implementations' trait methods.
     pub(crate) traits: BTreeMap<Name, Vec<TraitImpl>>,
 }
 
-/// One implementation's part of its interface's trait.
 pub(crate) struct TraitImpl {
     pub(crate) class: Name,
-    /// Its position among the interface's implementations.
     pub(crate) index: usize,
-    /// The implementation's interface arguments, over the class's
-    /// parameters.
     pub(crate) interface_args: Vec<Ty>,
     /// (the interface method's name, its hidden binding's name)
     pub(crate) methods: Vec<(String, String)>,
@@ -302,7 +288,6 @@ pub(crate) fn add_interface_methods(
                             .unwrap_or_default()
                     )
                 };
-                // The plain method: the implementation's own signature.
                 if method.access == MethodAccess::Plain && used_names.insert(short.clone()) {
                     let mut function = rename_params(&method.function, &renames);
                     function.docstring = Some(doc(""));
@@ -310,8 +295,6 @@ pub(crate) fn add_interface_methods(
                         .insert((class.clone(), short.clone()), library.clone());
                     added.push((function, method.is_instance));
                 }
-                // The trait's binding: the interface's signature for this
-                // class (its throws included).
                 let Some(declared) = interface
                     .methods
                     .iter()
@@ -361,7 +344,6 @@ pub(crate) fn add_interface_methods(
                     });
             }
         }
-        // The interface's trait needs its table in the view.
         if out.traits.contains_key(interface_name) && !view.contains_key(interface_name) {
             view.insert(interface_name.clone(), Symbol::Interface(interface.clone()));
         }
@@ -428,8 +410,6 @@ fn rename_ty(t: &Ty, renames: &HashMap<String, baml_base::Name>) -> Ty {
     }
 }
 
-/// The prefix of a view method's name: the interface's name and arguments
-/// in snake case (`Animal` → `animal`, `Into<string>` → `into_string`).
 fn view_prefix(
     interface: &Interface,
     implementation: &baml_sdkgen_types::Implementation,
@@ -480,8 +460,6 @@ fn has_foreign_type_var(function: &Function, impl_params: &[&str]) -> bool {
     foreign
 }
 
-/// `function` over the class's type parameters instead of the
-/// implementation's, with every projection `unknown`.
 fn rename_params(function: &Function, renames: &HashMap<String, baml_base::Name>) -> Function {
     fn ty(t: &Ty, renames: &HashMap<String, baml_base::Name>) -> Ty {
         match t {

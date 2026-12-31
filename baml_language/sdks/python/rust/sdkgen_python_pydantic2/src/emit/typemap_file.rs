@@ -30,8 +30,6 @@ pub(crate) fn render_typemap_module(bodies: &BTreeMap<LeafPath, LeafBody>) -> St
     let mut classes: Vec<(String, String, String)> = Vec::new();
     let mut enums: Vec<(String, String, String)> = Vec::new();
     let mut aliases: Vec<(String, String, String)> = Vec::new();
-    // `(constant, module path expression)`, one per leaf with entries, so
-    // each module path is built once at import time.
     let mut module_constants: Vec<(String, String)> = Vec::new();
 
     for (leaf, body) in bodies {
@@ -85,10 +83,8 @@ pub(crate) fn render_typemap_module(bodies: &BTreeMap<LeafPath, LeafBody>) -> St
     out
 }
 
-/// Python variable the SDK root-level `_typemap.py` binds to its package's own name.
 pub(crate) const SDK_PACKAGE: &str = "_SDK_PACKAGE";
 
-/// Python expression for `leaf`'s module path, relative to [`SDK_PACKAGE`].
 pub(crate) fn module_path_expression(leaf: &LeafPath) -> String {
     if leaf.segments.is_empty() {
         SDK_PACKAGE.to_string()
@@ -100,7 +96,6 @@ pub(crate) fn module_path_expression(leaf: &LeafPath) -> String {
     }
 }
 
-/// `entries` are `(fqn, module path constant, attribute)`.
 fn write_entries(out: &mut String, name: &str, entries: &[(String, String, String)]) {
     if entries.is_empty() {
         writeln!(out, "{name} = {{}}").unwrap();

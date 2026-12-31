@@ -1,5 +1,3 @@
-//! Owned execution context, independent of whether telemetry is enabled.
-
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq)]

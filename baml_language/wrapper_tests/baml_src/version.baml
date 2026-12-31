@@ -1,5 +1,3 @@
-// Version reporting is best effort until the CLI starts; CLI exit codes are preserved.
-
 testset "version reporting" {
     let candidate = root.harness.Candidate.from_environment();
 
@@ -121,8 +119,6 @@ testset "version reporting" {
                 } else {
                     `/${BASE_VERSION}${extension}`
                 };
-                // A missing artifact avoids the Rust fetcher's existing 5xx retries,
-                // so this assertion measures version preparation attempts.
                 fixture.write(`server${path}.status`, if (failure == "manifest") { "500" } else { "404" });
                 let config = fixture.read(USER_CONFIG_FILE);
                 let project = fixture.read(PROJECT_MANIFEST_FILE);

@@ -1,26 +1,3 @@
-//! Multi-format rendering for diagnostics.
-//!
-//! This module provides rendering of unified `Diagnostic` types to various formats:
-//! - **Human**: Graphical CLI output with colors and source snippets
-//! - **Agent**: Compact exact locations without source diagrams
-//! - **Concise**: One-line format like `file:line:col: [E0001] message`
-//! - **LSP**: Converts to `lsp_types::Diagnostic` for editor integration
-//!
-//! ## Example
-//!
-//! ```ignore
-//! use baml_compiler_diagnostics::{Diagnostic, DiagnosticFormat, RenderConfig, render_diagnostic};
-//!
-//! let diag = Diagnostic::error(DiagnosticId::TypeMismatch, "Expected int, found string")
-//!     .with_primary_span(span);
-//!
-//! // Render for CLI
-//! let cli_output = render_diagnostic(&diag, &sources, &file_paths, &RenderConfig::default());
-//!
-//! // Render concise (for tests)
-//! let concise = render_diagnostic(&diag, &sources, &file_paths, &RenderConfig::concise());
-//! ```
-
 use std::{
     collections::HashMap,
     fmt,
@@ -46,24 +23,17 @@ use crate::{
     message::{DiagnosticIdentifierKind, DiagnosticMessageHighlight, DiagnosticMessageKind},
 };
 
-/// Output format for diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiagnosticFormat {
-    /// Full human output with colors and source context.
     #[default]
     Human,
-    /// Compact location-based output for coding agents.
     Agent,
-    /// Concise one-line format: `file:line:col: [E0001] message`
     Concise,
 }
 
-/// Configuration for rendering diagnostics.
 #[derive(Debug, Clone)]
 pub struct RenderConfig {
-    /// The output format.
     pub format: DiagnosticFormat,
-    /// Whether to use colors in output.
     pub color: bool,
     /// Show files below this folder by their path from it, instead of by the
     /// shortest path that tells them apart.
@@ -81,7 +51,6 @@ impl Default for RenderConfig {
 }
 
 impl RenderConfig {
-    /// Configuration for human CLI output, always colored.
     pub fn cli() -> Self {
         Self {
             format: DiagnosticFormat::Human,
@@ -90,7 +59,6 @@ impl RenderConfig {
         }
     }
 
-    /// Configuration for compact agent output.
     pub fn agent() -> Self {
         Self {
             format: DiagnosticFormat::Agent,
@@ -99,7 +67,6 @@ impl RenderConfig {
         }
     }
 
-    /// Configuration for test output without color.
     pub fn test() -> Self {
         Self {
             format: DiagnosticFormat::Human,
@@ -108,7 +75,6 @@ impl RenderConfig {
         }
     }
 
-    /// Configuration for concise one-line output.
     pub fn concise() -> Self {
         Self {
             format: DiagnosticFormat::Concise,
@@ -118,10 +84,6 @@ impl RenderConfig {
     }
 }
 
-/// Render a single diagnostic to a string.
-///
-/// The `file_paths` map is used to display filenames in the output instead of
-/// raw file IDs. Pass an empty map to fall back to file ID display.
 pub fn render_diagnostic(
     diagnostic: &Diagnostic,
     sources: &HashMap<FileId, String>,
@@ -151,10 +113,6 @@ pub fn render_diagnostic(
     }
 }
 
-/// Render multiple diagnostics to a string.
-///
-/// The `file_paths` map is used to display filenames in the output instead of
-/// raw file IDs. Pass an empty map to fall back to file ID display.
 pub fn render_diagnostics(
     diagnostics: &[Diagnostic],
     sources: &HashMap<FileId, String>,
@@ -1058,7 +1016,6 @@ fn owo_style(style: HighlightStyle) -> OwoStyle {
     output
 }
 
-/// Render one diagnostic as compact, location-first text for coding agents.
 fn render_agent(
     diagnostic: &Diagnostic,
     sources: &HashMap<FileId, String>,
@@ -1181,7 +1138,6 @@ fn format_span_with_path(span: Span, path: &str, sources: &HashMap<FileId, Strin
     }
 }
 
-/// Return a 1-based Unicode-scalar line and column for a byte offset.
 fn line_column(source: &str, byte_offset: usize) -> (usize, usize) {
     let mut offset = byte_offset.min(source.len());
     while !source.is_char_boundary(offset) {
@@ -1194,7 +1150,6 @@ fn line_column(source: &str, byte_offset: usize) -> (usize, usize) {
     (line, column)
 }
 
-/// The files of a render batch, and how to show them.
 #[derive(Clone, Copy)]
 struct FilePaths<'a> {
     paths: &'a HashMap<FileId, PathBuf>,
@@ -1220,9 +1175,6 @@ impl<'a> FilePaths<'a> {
     }
 }
 
-/// Use the shortest path suffix that uniquely identifies this file in the
-/// render batch. Most projects get a filename; duplicate filenames retain just
-/// enough parent directories to disambiguate them.
 fn shortest_unique_path(file_id: FileId, file_paths: &HashMap<FileId, PathBuf>) -> String {
     let Some(path) = file_paths.get(&file_id) else {
         return file_id.to_string();
@@ -1251,7 +1203,6 @@ fn display_agent_path(path: &Path) -> String {
         .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
-/// Render a diagnostic in concise one-line format.
 fn render_concise(
     diagnostic: &Diagnostic,
     sources: &HashMap<FileId, String>,
@@ -1311,7 +1262,7 @@ mod tests {
     fn test_span() -> Span {
         Span {
             file_id: FileId::new(0),
-            range: TextRange::new(6.into(), 9.into()), // "Foo"
+            range: TextRange::new(6.into(), 9.into()),
         }
     }
 
@@ -1326,7 +1277,7 @@ mod tests {
 
         assert!(output.contains("[E0011]"));
         assert!(output.contains("Duplicate class 'Foo'"));
-        assert!(output.contains("test.baml:1:7:")); // filename, line 1, column 7
+        assert!(output.contains("test.baml:1:7:"));
     }
 
     #[test]
@@ -1355,7 +1306,7 @@ mod tests {
 
         assert!(output.contains("Expected int, found string"));
         assert!(output.contains("E0001"));
-        assert!(output.contains("test.baml")); // Should show filename
+        assert!(output.contains("test.baml"));
     }
 
     #[test]
@@ -1367,7 +1318,6 @@ mod tests {
         let file_paths = make_file_paths();
         let output = render_diagnostic(&diag, &sources, &file_paths, &RenderConfig::test());
 
-        // Should show "test.baml:1:7" instead of "0:1:7"
         assert!(
             output.contains("test.baml"),
             "Expected filename in output, got: {output}"

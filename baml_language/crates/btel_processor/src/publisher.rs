@@ -1,4 +1,3 @@
-//! Synchronous processor/publisher boundary. No sink I/O or outgoing queue yet.
 use std::num::NonZeroUsize;
 
 use btel_records::SpanRecord;
@@ -29,8 +28,6 @@ pub trait Publisher<I, V> {
     const ERROR_EVIDENCE: bool = false;
 
     fn aggregate(&mut self, delta: AggregateDelta);
-    /// One sysop's time, charged to the innermost observed call path. Not
-    /// combined here: sysops are rare next to completions.
     fn sysop_time(
         &mut self,
         _call_path: btel_types::CallPathId,
@@ -42,12 +39,10 @@ pub trait Publisher<I, V> {
     fn after_detached_aggregate(&mut self) {}
     fn span(&mut self, thread: TelemetryId, record: &mut SpanRecord<I, V>);
     fn flush(&mut self);
-    /// Runs before a detached record with its original allocation recycled.
     fn before_detached_span(&mut self, _record: &SpanRecord<I, V>) {}
     /// Runs after each detached record, with no input chunk held. May apply
     /// delivery backpressure; never wait for captures in the remaining suffix.
     fn after_detached_span(&mut self) {}
-    /// Admission and delivery hooks run with no input chunk held.
     fn before_batch(&mut self, _max_records: usize) {}
     /// Actual span chunk length, including selectors, before visiting its records.
     /// Runs with the input chunk held; must not deliver files or block.
@@ -81,12 +76,10 @@ pub(crate) fn publish_aggregate<I, V, P: Publisher<I, V>>(
     }
 }
 
-/// Diagnostics across windows; temporal totals deliberately stay scoped to paths.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PublisherStats {
     pub aggregate_updates: u64,
     pub function_completions: u64,
-    /// Non-selector records passed through the borrowed callback.
     pub span_records: u64,
     pub flushed_nodes: u64,
 }
@@ -141,7 +134,6 @@ impl NoSinkPublisher {
                 *current = merged;
                 return;
             }
-            // Finish the existing window before arithmetic can overflow.
             self.flush_window();
         } else if self.aggregates.len() == self.max_nodes.get() {
             self.flush_window();

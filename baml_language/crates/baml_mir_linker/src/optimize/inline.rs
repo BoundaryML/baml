@@ -41,27 +41,19 @@ use super::{
 };
 use crate::types::{LinkedPackage, PackageIdx, PackageKind};
 
-/// The largest callee copied into a caller, in statements plus terminators.
 pub const MAX_CALLEE_SIZE: usize = 24;
 
-/// The largest higher-order callee (one that calls a function value) copied
-/// into a caller when the call site passes an inlineable closure.
 pub(crate) const MAX_HIGHER_ORDER_CALLEE_SIZE: usize = 96;
 
-/// Maximum inline nesting depth.
 pub const MAX_DEPTH: usize = 4;
 
-/// Maximum statement+terminator growth allowed per caller body.
 pub const MAX_GROWTH: usize = 400;
 
-/// Compact per-function metadata precomputed in parallel before inlining.
 struct FuncInlineMeta {
     is_io_builtin: bool,
     is_traced: bool,
 }
 
-/// Immutable snapshot of one eligible inlineable callee body (only built for
-/// functions that actually qualify as inline or higher-order callees).
 struct CalleeSnapshot {
     body: MirFunctionBody,
     inline_scopes: Vec<InlineScope>,
@@ -73,7 +65,6 @@ struct CalleeSnapshot {
     calls_a_value: bool,
 }
 
-/// Read-only inlining environment shared across all parallel workers.
 struct InlineContext<'a> {
     meta: Vec<FuncInlineMeta>,
     callees: FxHashMap<FuncId, CalleeSnapshot>,
@@ -90,7 +81,6 @@ pub(crate) fn inline_funcs(
     hotswap: bool,
     active_funcs: Option<&[bool]>,
 ) -> Vec<bool> {
-    // 1. Parallel pre-pass: extract compact metadata for every function.
     let meta: Vec<FuncInlineMeta> = funcs
         .par_iter()
         .map(|(_, lf)| {
@@ -114,7 +104,6 @@ pub(crate) fn inline_funcs(
         })
         .collect();
 
-    // 2. Parallel snapshot pass: clone ONLY eligible inlineable callee bodies.
     let eligible: Vec<(FuncId, CalleeSnapshot)> = funcs
         .par_iter()
         .enumerate()
@@ -123,7 +112,6 @@ pub(crate) fn inline_funcs(
                 return None;
             }
             let func_id = FuncId::new(u32::try_from(idx).expect("func index fits u32"));
-            // What a declared hook does is in the body, which `body_cost` reads.
             if lf.body.trace_passthrough
                 || lf.body.body_meta.is_some()
                 || matches!(lf.key, FuncKey::PackageInit)
@@ -177,7 +165,6 @@ pub(crate) fn inline_funcs(
         types,
     };
 
-    // 3. Parallel inlining pass over every function and its lambdas.
     funcs
         .par_iter_mut()
         .enumerate()
@@ -195,8 +182,6 @@ pub(crate) fn inline_funcs(
         .collect()
 }
 
-/// Whether `func` participates in tracing (`trace_passthrough`, `body_meta`
-/// `ModelInvoke`, or a `@trace(...)` declaration hook intrinsic/settings).
 fn is_traced(func: &MirFunction) -> bool {
     if func.trace_passthrough || func.has_trace_hook || func.body_meta.is_some() {
         return true;
@@ -325,17 +310,11 @@ struct Callee<'a> {
     inline_scopes: &'a [InlineScope],
     arity: usize,
     declared: &'a CallLayout,
-    /// Concrete templates for the callee's frame slots.
     frame: Vec<Option<TyTemplate>>,
-    /// Callee generic parameter names (from `signature.type_param_names`), or
-    /// `None` for a closure (which shares its caller's type variables).
     type_param_names: Option<&'a [String]>,
-    /// Concrete `RuntimeTy` for each callee frame slot, parallel to `frame`.
     type_args: Vec<Option<RuntimeTy>>,
     reads_frame_types: bool,
-    /// For a closure, the caller cell backing each capture index.
     cells: Vec<CellId>,
-    /// For a bound method, the receiver prepended ahead of the call's args.
     receiver: Option<Operand>,
     cost: usize,
 }
@@ -448,7 +427,6 @@ fn callee_of<'a>(
         _ => return None,
     };
 
-    // Recursion guard & inline depth / size limits.
     let chain = || {
         block
             .inline
@@ -634,7 +612,6 @@ fn splice(
         (call_block.unwind, call_block.handling, call_block.shielded);
     let parent_inline = call_block.inline;
 
-    // Resolve callee local types in the caller's type space before mutating anything.
     let Some(local_types) = resolve_callee_local_types(
         types.impl_index,
         body,
@@ -651,8 +628,6 @@ fn splice(
 
     let callee_defs = count_local_defs(callee_body);
 
-    // Allocate the inline scope for this call site (and any nested scopes if
-    // the callee itself already carried inline scopes).
     let scope_id =
         InlineScopeId::new(u32::try_from(inline_scopes.len()).expect("inline_scopes fit u32"));
     inline_scopes.push(InlineScope {
@@ -672,8 +647,6 @@ fn splice(
         });
     }
 
-    // Allocate caller locals for callee locals (aliasing immutable parameters
-    // directly when their types match).
     let mut local_map: Vec<Option<Local>> = Vec::with_capacity(callee_body.locals.len());
     let mut binds: Vec<Statement> = Vec::new();
     for (index, decl) in callee_body.locals.iter().enumerate() {
@@ -949,14 +922,12 @@ fn resolve_callee_local_types(
     first_argument: Option<&Operand>,
 ) -> Option<Vec<RuntimeTy>> {
     let Some(param_names) = type_param_names else {
-        // Closure: shares caller's type variables directly.
         return Some(callee_body.locals.iter().map(|l| l.ty.clone()).collect());
     };
 
     let mut args = initial_type_args.to_vec();
     args.resize(param_names.len(), None);
 
-    // Infer unbound generic parameters from `self`'s actual type when calling a method.
     if let Some(receiver_decl) = callee_body.locals.get(1)
         && receiver_decl
             .name

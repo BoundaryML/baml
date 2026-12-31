@@ -31,11 +31,9 @@ impl StringHash {
     }
 }
 
-/// A string short enough to hold its text itself.
 #[repr(C, align(16))]
 pub struct SmallStringObject {
     pub(crate) header: ObjectHeader,
-    /// How many bytes of `text` are the string.
     pub len: u8,
     pub text: [u8; 29],
 }
@@ -118,7 +116,6 @@ impl StringSliceObject {
     }
 }
 
-/// Immutable after creation.
 #[derive(Clone)]
 #[repr(transparent)]
 pub struct SharedStr(ThinArc<SharedStrInner>);
@@ -128,7 +125,6 @@ impl SharedStr {
         self.0.strong_count()
     }
 
-    /// Returns `true` if there are no other `SharedStr` references to the same backing.
     #[inline]
     pub fn is_unique(&self) -> bool {
         self.0.is_unique()

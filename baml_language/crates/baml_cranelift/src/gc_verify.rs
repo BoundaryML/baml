@@ -32,7 +32,6 @@ use cranelift_codegen::ir::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// A GC-rooting violation detected in CLIF IR before Cranelift register allocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GcSafepointViolation {
     pub func_name: String,
@@ -51,22 +50,17 @@ impl std::fmt::Display for GcSafepointViolation {
     }
 }
 
-/// Verifies that no derived raw heap pointer (`I64`) or unrooted `ExplicitSlot`
-/// holding a GC value is live across any safepoint call in `func`.
 pub(crate) fn verify_gc_safepoints(
     func: &Function,
     func_name: &str,
     non_safepoint_funcs: &FxHashSet<u32>,
     known_scalar_values: &FxHashSet<Value>,
 ) -> Result<(), GcSafepointViolation> {
-    // 1. Collect all blocks and track `ExplicitSlot` address aliases + byte offsets.
     let blocks: Vec<Block> = func.layout.blocks().collect();
     if blocks.is_empty() {
         return Ok(());
     }
 
-    // Maps `ir::Value -> (ExplicitSlot, offset_from_slot_base)` for addresses
-    // derived from `stack_addr` of an `ExplicitSlot`.
     let mut slot_alias: FxHashMap<Value, (StackSlot, i64)> = FxHashMap::default();
     let mut const_i64: FxHashMap<Value, i64> = FxHashMap::default();
     for &bb in &blocks {
@@ -149,7 +143,6 @@ pub(crate) fn verify_gc_safepoints(
                         }
                     }
                 }
-                // Propagate across branch/jump block arguments.
                 for_each_branch_arg(func, inst, |dst_param, src_val| {
                     let s = func.dfg.resolve_aliases(src_val);
                     if let Some(&info) = slot_alias.get(&s)
@@ -163,8 +156,6 @@ pub(crate) fn verify_gc_safepoints(
         }
     }
 
-    // 2. Forward taint analysis for derived `I64` raw heap pointers and store-populated
-    //    `ExplicitSlot`s.
     let mut tainted_vals: FxHashSet<Value> = FxHashSet::default();
     for &bb in &blocks {
         for inst in func.layout.block_insts(bb) {
@@ -187,7 +178,6 @@ pub(crate) fn verify_gc_safepoints(
         }
     }
 
-    // Propagate SSA taint through pointer-preserving ops & block params.
     let mut changed = true;
     while changed {
         changed = false;
@@ -232,7 +222,6 @@ pub(crate) fn verify_gc_safepoints(
         }
     }
 
-    // Identify `ExplicitSlot`s that receive a tainted `I64` or `I128` via `Store` / `AtomicStore`.
     let mut store_tainted_slots: FxHashSet<StackSlot> = FxHashSet::default();
     for &bb in &blocks {
         for inst in func.layout.block_insts(bb) {
@@ -247,8 +236,6 @@ pub(crate) fn verify_gc_safepoints(
         }
     }
 
-    // Identify `ExplicitSlot`s that are NEVER directly stored into, but are passed to a
-    // call (out-param slot) AND later loaded or passed to another call (e.g., `out_slot` / `out_tas`).
     let mut call_out_slots: FxHashSet<StackSlot> = FxHashSet::default();
     {
         let mut slot_loaded_from: FxHashSet<StackSlot> = FxHashSet::default();
@@ -289,7 +276,6 @@ pub(crate) fn verify_gc_safepoints(
         return Ok(());
     }
 
-    // 3. Build CFG successor & predecessor maps for dataflow analysis.
     let mut succs: FxHashMap<Block, Vec<Block>> = FxHashMap::default();
     let mut preds: FxHashMap<Block, Vec<Block>> = FxHashMap::default();
     for &bb in &blocks {
@@ -342,7 +328,6 @@ pub(crate) fn verify_gc_safepoints(
         }
     }
 
-    // 4. Backward liveness fixed point for tainted SSA values AND tracked `ExplicitSlot`s.
     let mut live_in_vals: FxHashMap<Block, FxHashSet<Value>> = FxHashMap::default();
     let mut live_out_vals: FxHashMap<Block, FxHashSet<Value>> = FxHashMap::default();
     let mut live_in_slots: FxHashMap<Block, FxHashSet<StackSlot>> = FxHashMap::default();
@@ -396,8 +381,6 @@ pub(crate) fn verify_gc_safepoints(
         }
     }
 
-    // 5. Final check per block: compute per-inst `written_before` forward and
-    //    walk backward to check every safepoint call's `live_after` set.
     for &bb in &blocks {
         let insts: Vec<Inst> = func.layout.block_insts(bb).collect();
         let mut written_before_inst: Vec<FxHashSet<StackSlot>> = Vec::with_capacity(insts.len());
@@ -417,7 +400,6 @@ pub(crate) fn verify_gc_safepoints(
         let mut cur_s = live_out_slots.remove(&bb).unwrap_or_default();
         for (idx, &inst) in insts.iter().enumerate().rev() {
             if is_safepoint_call(func, inst, non_safepoint_funcs) {
-                // Any tainted SSA value live strictly AFTER this safepoint is a GC bug!
                 if let Some(&bad_val) = cur_v.iter().min_by_key(|v| v.as_u32()) {
                     return Err(GcSafepointViolation {
                         func_name: func_name.to_owned(),
@@ -430,10 +412,6 @@ pub(crate) fn verify_gc_safepoints(
                     });
                 }
 
-                // Any store-tainted `ExplicitSlot` written BEFORE and live strictly AFTER this
-                // safepoint (without a Cranelift GC stack-map entry) is a GC bug!
-                // Any call-out `ExplicitSlot` live strictly AFTER a safepoint other than its
-                // own writing call is also a GC bug!
                 let call_slots = explicit_slots_in_call_args(func, inst, &slot_alias);
                 let rooted_slots = func.dfg.user_stack_map_entries(inst).unwrap_or(&[]);
                 for &slot in &cur_s {
@@ -483,12 +461,10 @@ fn step_backward(
     cur_v: &mut FxHashSet<Value>,
     cur_s: &mut FxHashSet<StackSlot>,
 ) {
-    // 1. Kill defined SSA results.
     for &res in func.dfg.inst_results(inst) {
         cur_v.remove(&res);
     }
 
-    // 2. Kill / use tracked `ExplicitSlot`s.
     if let Some((slot, off, _val)) = store_into_explicit_slot(func, inst, slot_alias) {
         if store_tainted_slots.contains(&slot) && off == 0 {
             // Offset-0 store starts a fresh spill sequence into `slot`, killing any
@@ -504,21 +480,17 @@ fn step_backward(
     if is_any_call(func, inst) {
         for slot in explicit_slots_in_call_args(func, inst, slot_alias) {
             if store_tainted_slots.contains(&slot) {
-                // Store-populated buffer is consumed (read) by this call.
                 cur_s.insert(slot);
             } else if call_out_slots.contains(&slot) {
                 if cur_s.contains(&slot) {
-                    // This call is the writer defining `slot` for downstream readers: kill `slot`!
                     cur_s.remove(&slot);
                 } else {
-                    // This call is a consumer (e.g. `call_indirect` reading `out_tas` written by an earlier call).
                     cur_s.insert(slot);
                 }
             }
         }
     }
 
-    // 3. Gen used tainted SSA values (regular args + branch args).
     for &arg in func.dfg.inst_args(inst) {
         let a = func.dfg.resolve_aliases(arg);
         if tainted_vals.contains(&a) {
@@ -616,7 +588,6 @@ fn call_value_args(func: &Function, inst: Inst) -> Vec<Value> {
     match func.dfg.insts[inst] {
         InstructionData::Call { args, .. } => args.as_slice(&func.dfg.value_lists).to_vec(),
         InstructionData::CallIndirect { args, .. } => {
-            // `args[0]` is the callee function pointer; `args[1..]` are call arguments.
             let slice = args.as_slice(&func.dfg.value_lists);
             slice.get(1..).unwrap_or(&[]).to_vec()
         }
@@ -641,7 +612,6 @@ fn explicit_slots_in_call_args(
 
 fn is_safepoint_call(func: &Function, inst: Inst, non_safepoint_funcs: &FxHashSet<u32>) -> bool {
     match func.dfg.insts[inst] {
-        // Tail calls never return to this frame, so nothing is live after them.
         InstructionData::Call {
             opcode: Opcode::ReturnCall,
             ..
@@ -692,8 +662,6 @@ mod tests {
         sig
     }
 
-    /// `u0:index(params) -> rets` whose body `body` emits, starting in the
-    /// entry block that holds the parameters; every block is sealed afterwards.
     fn build(
         index: u32,
         params: &[ir::Type],
@@ -714,7 +682,6 @@ mod tests {
         func
     }
 
-    /// Calls user function `id` of signature `(params) -> ()`.
     fn call_user_fn(
         builder: &mut FunctionBuilder<'_>,
         id: u32,
@@ -737,12 +704,10 @@ mod tests {
         builder.ins().call(callee, args);
     }
 
-    /// Calls the safepoint `id` with no arguments.
     fn safepoint(builder: &mut FunctionBuilder<'_>, id: u32) {
         call_user_fn(builder, id, &[], &[]);
     }
 
-    /// A 16-byte-aligned `size`-byte explicit stack slot's address.
     fn explicit_slot(builder: &mut FunctionBuilder<'_>, size: u32) -> Value {
         let slot = builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
@@ -752,12 +717,10 @@ mod tests {
         builder.ins().stack_addr(types::I64, slot, 0)
     }
 
-    /// Verifies `func` with every call a safepoint and no known scalar.
     fn verify(func: &Function, name: &str) -> Result<(), GcSafepointViolation> {
         verify_gc_safepoints(func, name, &FxHashSet::default(), &FxHashSet::default())
     }
 
-    /// Asserts the verifier rejects `func` with a detail containing `detail`.
     fn assert_rejected(func: &Function, name: &str, detail: &str, why: &str) {
         let err = verify(func, name).expect_err(why);
         assert!(err.detail.contains(detail), "{err}");
@@ -832,15 +795,12 @@ mod tests {
             |b, params| {
                 let (obj_val, int_val) = (params[0], params[1]);
 
-                // Known scalar unbox is allowed across safepoints.
                 let (_, scalar_i64) = b.ins().isplit(int_val);
                 known_scalars.insert(scalar_i64);
 
-                // Unpacking across a non-safepoint helper (id=20) is allowed.
                 let (h1, p1) = b.ins().isplit(obj_val);
                 call_user_fn(b, 20, &[types::I64, types::I64], &[h1, p1]);
 
-                // Passing unpacked (h, p) directly to a safepoint call with NO later uses is allowed.
                 call_user_fn(b, 10, &[types::I64, types::I64], &[h1, p1]);
 
                 b.ins().return_(&[scalar_i64]);
@@ -973,7 +933,6 @@ mod tests {
             let out_addr = explicit_slot(b, 16);
             call_user_fn(b, 10, &[types::I64], &[out_addr]);
 
-            // Immediately load into a GC-tracked I128 BEFORE the next safepoint!
             let h = b
                 .ins()
                 .load(types::I64, MemFlagsData::trusted(), out_addr, 0);
@@ -985,7 +944,6 @@ mod tests {
 
             safepoint(b, 11);
 
-            // Re-unpack fresh AFTER the safepoint — completely sound!
             let (_h2, p2) = b.ins().isplit(gc_val);
             b.ins().return_(&[p2]);
         });

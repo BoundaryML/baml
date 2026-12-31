@@ -1,5 +1,3 @@
-//! `#[derive(Node)]`, `#[derive(Walk)]`, `#[derive(AnyNode)]`.
-
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Fields, GenericParam, Type, spanned::Spanned as _};
@@ -10,7 +8,6 @@ use syn::{Data, DeriveInput, Fields, GenericParam, Type, spanned::Spanned as _};
 /// `define_tree!` is the real enforcement, this is the readable error.
 const FORBIDDEN: [&str; 5] = ["Vec", "Box", "String", "Rc", "Arc"];
 
-/// The first forbidden constructor in `ty`, generic arguments included.
 fn forbidden_in(ty: &Type) -> Option<&proc_macro2::Ident> {
     let Type::Path(path) = ty else {
         return None;
@@ -67,7 +64,6 @@ fn arena_param() -> proc_macro2::Ident {
     format_ident!("__Arena")
 }
 
-/// `impl<__Arena, …> Trait<__Arena> for Ty<…> where <every field type>: Walk<__Arena>`.
 fn walk_impl_header(
     input: &DeriveInput,
     fields: &Fields,
@@ -93,7 +89,6 @@ fn walk_impl_header(
                 .map(|predicate| quote! { #predicate }),
         );
     }
-    // Lifetime/const parameters never carry Walk bounds; type parameters do.
     for param in &input.generics.params {
         if let GenericParam::Type(ty) = param {
             let ident = &ty.ident;

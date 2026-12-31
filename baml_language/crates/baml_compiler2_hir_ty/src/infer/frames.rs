@@ -1,11 +1,3 @@
-//! The control frames of one inference run: the body owner's, and one for
-//! each lambda body, `defer` body and tagged-template flatten block the
-//! walk is inside. A frame owns the state a construct's body must not share
-//! with the code around it - whether the current point has diverged, and
-//! which loops are open - so entering one starts that state fresh and
-//! leaving one resumes the enclosing frame's, by construction rather than
-//! by a save/restore pair at each site.
-
 use std::num::NonZeroUsize;
 
 use baml_compiler2_hir::body::BodyOwnerId;
@@ -15,21 +7,13 @@ use rustc_hash::FxHashMap;
 use super::{Diverges, ExprId, FileScopeId, InferenceContext, UnitSite, flow::LoopFrame};
 use crate::diagnostics::{LoopControlBarrier, ReturnContext, TirTypeError};
 
-/// One frame of control state; see the module doc.
 pub(super) struct ControlFrame {
     pub kind: FrameKind,
-    /// Whether execution can proceed past the current point of the frame.
     pub diverges: Diverges,
-    /// The loops open in the frame, innermost last. A `break` or `continue`
-    /// binds to the last one; with none open there is nothing it can leave
-    /// (see [`InferenceContext::loop_control_escape`]).
     pub loops: Vec<LoopFrame>,
 }
 
 impl ControlFrame {
-    /// The bottom frame: the body owner's, with its declared return type as
-    /// the expectation every `return` written directly in the body meets,
-    /// keying its expressions under the owner's scope.
     pub(super) fn owner(return_ty: Option<Ty>, scope: Option<FileScopeId>) -> ControlFrame {
         ControlFrame::open(FrameKind::Callable {
             returns: ReturnFrame {
@@ -50,7 +34,6 @@ impl ControlFrame {
     }
 }
 
-/// What opened a frame.
 pub(super) enum FrameKind {
     /// The body owner (the bottom frame) or a lambda body: what a `return`
     /// leaves. `scope` is the metadata scope the frame's expressions key
@@ -63,9 +46,6 @@ pub(super) enum FrameKind {
         returns: ReturnFrame,
         scope: Option<FileScopeId>,
     },
-    /// A `defer` body (BEP-042). It runs at scope exit, so a `return`, or a
-    /// `break`/`continue` that binds to no loop opened inside it, would
-    /// escape it and is rejected.
     Defer,
     /// A tagged template's flatten block, with the tag's body-lambda
     /// parameters (`prompt`'s `role`/`ctx`), which are name-visible inside
@@ -82,7 +62,6 @@ pub(super) enum FrameKind {
     },
 }
 
-/// The return context of a callable frame.
 #[derive(Debug, Clone, Default)]
 pub(super) struct ReturnFrame {
     pub expected: Option<Ty>,
@@ -93,9 +72,6 @@ pub(super) struct ReturnFrame {
     pub scoped_bindings_floor: usize,
 }
 
-/// A value a frame returns, with the implicit units it carries when the
-/// frame expects no type: they are judged against the frame's other values
-/// when it closes ([`InferenceContext::join_units`]).
 #[derive(Debug, Clone)]
 pub(super) struct Returned {
     /// The expression that gives the value; a bare `return;` has none.
@@ -105,7 +81,6 @@ pub(super) struct Returned {
 }
 
 impl InferenceContext<'_> {
-    /// The innermost frame.
     pub(super) fn control_frame(&self) -> &ControlFrame {
         self.frames.last()
     }
@@ -114,12 +89,10 @@ impl InferenceContext<'_> {
         self.frames.last_mut()
     }
 
-    /// Opens a frame, with nothing diverged and no loop open in it.
     pub(super) fn enter_frame(&mut self, kind: FrameKind) {
         self.frames.push(ControlFrame::open(kind));
     }
 
-    /// Closes the innermost frame; the enclosing frame's state resumes.
     pub(super) fn leave_frame(&mut self) {
         let outer = NonZeroUsize::new(self.frames.len() - 1).unwrap_or_else(|| {
             unreachable!("`leave_frame` pairs with `enter_frame`; the owner frame is never left")
@@ -127,7 +100,6 @@ impl InferenceContext<'_> {
         self.frames.truncate(outer);
     }
 
-    /// Whether execution can proceed past the current point.
     pub(super) fn diverges(&self) -> Diverges {
         self.control_frame().diverges
     }
@@ -145,7 +117,6 @@ impl InferenceContext<'_> {
         })
     }
 
-    /// The frame a `return` written here leaves: the innermost callable.
     pub(super) fn return_frame(&self) -> &ReturnFrame {
         self.frames
             .iter()
@@ -218,16 +189,12 @@ impl InferenceContext<'_> {
                     return Some(TirTypeError::DeferControlFlowEscape { keyword });
                 }
                 FrameKind::Template { .. } => LoopControlBarrier::Template,
-                // A loop is open in some outer frame, so this callable is a
-                // lambda, not the owner.
                 FrameKind::Callable { .. } => LoopControlBarrier::Lambda,
             }
         };
         Some(TirTypeError::LoopControlOutsideLoop { keyword, barrier })
     }
 
-    /// The type of a tagged-template body parameter in scope, innermost
-    /// template winning.
     pub(super) fn template_param_ty(&self, name: &baml_type::Name) -> Option<Ty> {
         self.frames
             .iter()

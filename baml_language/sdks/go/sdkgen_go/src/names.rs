@@ -1,9 +1,3 @@
-//! Typed projection from BAML identities to Go identifiers.
-//!
-//! Name allocation is deliberately separate from rendering. The allocator
-//! consumes typed FQNs, declaration kinds, and visibility, and produces an
-//! opaque [`GoName`]. Raw strings are exposed only when source text is emitted.
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
@@ -80,7 +74,6 @@ pub(crate) enum GoVisibility {
     Exported,
 }
 
-/// The exact BAML identity used by the FFI boundary.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum BamlWireName {
     Symbol(Name),
@@ -89,7 +82,6 @@ pub(crate) enum BamlWireName {
         method: baml_base::Name,
     },
     Key(baml_base::Name),
-    /// Synthesized Go-only declarations have no independent BAML wire name.
     StructuralUnion,
     StructuralTuple,
     StructuralCallback,
@@ -108,7 +100,6 @@ impl fmt::Display for BamlWireName {
     }
 }
 
-/// A validated Go package name.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct GoPackageName(Box<str>);
 
@@ -127,7 +118,6 @@ impl GoPackageName {
     }
 }
 
-/// A validated Go identifier together with the package that owns it.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct GoIdent {
     package: GoPackageName,
@@ -159,7 +149,6 @@ impl GoIdent {
     }
 }
 
-/// A Go identifier rendered from the perspective of one package.
 pub(crate) struct GoIdentifier<'a> {
     identifier: &'a GoIdent,
     current_package: &'a GoPackageName,
@@ -180,8 +169,6 @@ impl fmt::Display for GoIdentifier<'_> {
     }
 }
 
-/// A projected name carries both the canonical Go identifier and the exact
-/// wire identity it represents. Neither side is reconstructed from the other.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct GoName {
     canonical: GoIdent,
@@ -189,7 +176,6 @@ pub(crate) struct GoName {
 }
 
 impl GoName {
-    /// The name without its package.
     pub(crate) fn base(&self) -> &str {
         &self.canonical.name
     }
@@ -362,18 +348,13 @@ pub(crate) struct GoUnionNames {
     variant_name: GoName,
     kind_name: GoName,
     arms: BTreeMap<GoTy, GoUnionArmNames>,
-    /// The names the union had before the shared naming rule, kept for one
-    /// release as deprecated aliases where they are still free.
     deprecated: Option<GoDeprecatedUnionNames>,
 }
 
-/// A union's former names (see [`GoUnionNames::deprecated`]).
 pub(crate) struct GoDeprecatedUnionNames {
     pub(crate) type_name: String,
     pub(crate) variant_name: String,
     pub(crate) kind_name: String,
-    /// Per member: its former wrapper, constructor, kind constant and `As`
-    /// method, each only where it changed.
     pub(crate) arms: BTreeMap<GoTy, [Option<String>; 4]>,
 }
 
@@ -442,8 +423,6 @@ impl GoNames {
                 Symbol::Class(_) => GoNameKind::Class,
                 Symbol::Enum(_) => GoNameKind::Enum,
                 Symbol::TypeAlias(_) => GoNameKind::TypeAlias,
-                // An interface is its view (`<Name>View`): the view name, its
-                // type parameters and its methods.
                 Symbol::Interface(interface) => {
                     requests.push(NameRequest::new(
                         fqn.clone(),
@@ -630,9 +609,6 @@ impl GoNames {
                 GoVisibility::Exported,
             ));
         }
-        // Each implementation of an interface on a class: the `As` method,
-        // a helper per method (its native call), and the plain methods the
-        // shared model gives the class.
         for implementation in crate::projections::class_implementations(pool) {
             let Some(Symbol::Class(class)) = pool.get(implementation.class_name) else {
                 continue;
@@ -699,8 +675,6 @@ impl GoNames {
                 | Symbol::Interface(_) => None,
             })
             .collect();
-        // An opaque class renders as a reference wrapper, whose own methods
-        // its instance methods must not take.
         let reference_classes = pool
             .iter()
             .filter_map(|(name, symbol)| match symbol {
@@ -735,7 +709,6 @@ impl GoNames {
             .unwrap_or_else(|| panic!("alias constructor not allocated for {alias} / {member:?}"))
     }
 
-    /// The canonical naming operation: `(FQN, kind, visibility) -> GoName`.
     pub(crate) fn project(
         &self,
         fqn: &BamlFqn,
@@ -916,8 +889,6 @@ impl GoNames {
         let namer = baml_sdkgen_types::UnionNamer::new(projection.pool());
         for package in packages.iter() {
             let package_name = package.go_name().clone();
-            // The shared names (rules 1 to 4): from each union's members
-            // only, two different unions of the package told apart.
             let keys = projection
                 .typed_unions_in(package.baml_name())
                 .cloned()
@@ -977,11 +948,8 @@ impl GoNames {
                         }
                     })
                     .collect::<Vec<_>>();
-                // The former names, before the shared rule.
                 let old_base = arm_components.join("Or");
                 let old_arm_components = arm_components;
-                // Each member's shared component, matched to the member by
-                // its Go projection; the former one where none matches.
                 let shared_components = key
                     .members()
                     .iter()
@@ -1093,7 +1061,6 @@ impl GoNames {
                     ));
                 }
             }
-            // The former names, where no current name took them (rule 8).
             for (key, old_base, old_components, base, components) in deprecated_pending {
                 let package_used = used.entry(package_name.clone()).or_default();
                 let mut take = |name: String| -> Option<String> {
@@ -1424,7 +1391,6 @@ fn tuple_type_component(key: &GoTupleKey, names: &GoNames) -> String {
 
 fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
     match ty {
-        // A recursive alias is named by the alias (it breaks the cycle).
         GoTy::RecursiveAlias(name) => names
             .project(
                 &BamlFqn::symbol(name),
@@ -1462,7 +1428,6 @@ fn union_type_component(ty: &GoTy, names: &GoNames) -> String {
             .canonical
             .name
             .to_string(),
-        // An opaque class too, with its arguments as a class has them.
         GoTy::Class(name, arguments) | GoTy::Opaque(name, arguments) => {
             let mut component = names
                 .project(
@@ -1822,9 +1787,6 @@ fn project_base(package: GoPackageName, request: &NameRequest) -> GoIdent {
     } else if value.starts_with(|ch: char| ch.is_ascii_digit()) {
         value.insert_str(0, "Baml");
     }
-    // Parameters are local identifiers, not declarations with package
-    // visibility. Their spelling is controlled by their kind; every generated
-    // declaration currently uses exported visibility.
     if matches!(request.kind, GoNameKind::Parameter) {
         lowercase_first(&mut value);
     }

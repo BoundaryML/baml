@@ -1,8 +1,3 @@
-//! Lock-free [`FutureObject`] settlement, single-word Treiber waiter stacks in
-//! [`FutureObject::state`], pooled refcounted [`WaiterNode`]s (`refs = 2`) with
-//! per-`OSWorker` local freelists (cap 64, batch-32 refill/spill), and
-//! [`AwaitAnyGroup`] coordination.
-
 use std::{
     ffi::c_void,
     mem::{align_of, size_of},
@@ -22,10 +17,8 @@ use bex2_heap_types::{
 
 use crate::task::BexTask;
 
-/// `WaiterNode::kind` for a single-future `await`.
 pub const WAITER_KIND_SINGLE: u32 = 0;
 
-/// `WaiterNode::kind` for an `AwaitAny` registration linked to an [`AwaitAnyGroup`].
 pub const WAITER_KIND_AWAIT_ANY: u32 = 1;
 
 /// `WaiterNode::kind` for a one-shot Rust callback invoked upon settlement
@@ -35,13 +28,10 @@ pub const WAITER_KIND_AWAIT_ANY: u32 = 1;
 /// stackless wasm without spawning a stackful watcher task.
 pub const WAITER_KIND_CALLBACK: u32 = 2;
 
-/// One-shot callback registered on a [`FutureObject`] via [`future_register_callback`].
 pub type FutureCallbackFn = unsafe extern "C" fn(ctx: *mut c_void);
 
-/// Per-`OSWorker` local `WaiterNode` freelist capacity (zero mutexes on hot churn).
 pub const LOCAL_WAITER_CACHE_CAP: usize = 64;
 
-/// Batch size moved between per-`OSWorker` local freelist and central [`WaiterPool`].
 pub const LOCAL_WAITER_CACHE_BATCH: usize = 32;
 
 /// Pooled refcounted waiter node (32 bytes, 8-byte aligned) registered on
@@ -56,11 +46,8 @@ pub const LOCAL_WAITER_CACHE_BATCH: usize = 32;
 /// - Ref 2 is owned by the waiting [`BexTask`] / [`AwaitAnyGroup`] (released on wakeup/cancel).
 #[repr(C, align(8))]
 pub struct WaiterNode {
-    /// Intrusive Treiber stack next pointer (or `0` at end).
     pub next: AtomicUsize,
-    /// Reference count (`2` on acquisition; returned to [`WaiterPool`] when it reaches `0`).
     pub refs: AtomicU32,
-    /// [`WAITER_KIND_SINGLE`], [`WAITER_KIND_AWAIT_ANY`], or [`WAITER_KIND_CALLBACK`].
     pub kind: u32,
     /// `*mut BexTask` (`WAITER_KIND_SINGLE`), `*mut AwaitAnyGroup` (`WAITER_KIND_AWAIT_ANY`),
     /// or `ctx: *mut c_void` (`WAITER_KIND_CALLBACK`).
@@ -70,7 +57,6 @@ pub struct WaiterNode {
     pub index_or_gen: u64,
 }
 
-// Two pointer-sized fields: 32 bytes on 64-bit targets, 24 on wasm32.
 const _: () = assert!(size_of::<WaiterNode>() == 16 + 2 * size_of::<usize>());
 const _: () = assert!(align_of::<WaiterNode>() >= 8);
 
@@ -80,11 +66,8 @@ unsafe impl Send for WaiterNode {}
 // SAFETY: Concurrent access is synchronized by `FutureObject::state` and `refs`.
 unsafe impl Sync for WaiterNode {}
 
-/// Shared coordination record for an active `Terminator::AwaitAny` suspension.
 pub struct AwaitAnyGroup {
-    /// Winning index into the input `futures` array (`-1` until first future settles).
     pub winner: AtomicI64,
-    /// Waiting [`BexTask`] pointer.
     pub task: *mut BexTask,
     /// Expected [`BexTask::generation`] to guard against recycled-slot ABA.
     pub task_gen: u32,
@@ -98,7 +81,6 @@ unsafe impl Send for AwaitAnyGroup {}
 unsafe impl Sync for AwaitAnyGroup {}
 
 impl AwaitAnyGroup {
-    /// Allocates a new `AwaitAnyGroup` with initial `refs = 1` (owned by the awaiting task).
     pub fn allocate(task: *mut BexTask, task_gen: u32) -> *mut Self {
         Box::into_raw(Box::new(Self {
             winner: AtomicI64::new(-1),
@@ -108,15 +90,12 @@ impl AwaitAnyGroup {
         }))
     }
 
-    /// Increments the reference count for an additional [`WaiterNode`] pointing here.
     #[inline]
     pub fn add_ref(&self) {
         // Relaxed: caller already holds a live reference so refcount cannot reach 0.
         self.refs.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Attempts to claim the winning index (`-1 -> idx`). Returns `true` iff this
-    /// call was the first settlement to win the race.
     #[inline]
     pub fn try_win(&self, idx: i64) -> bool {
         // SeqCst pairs with post-TASK_PARKING Dekker checks on ARM64.
@@ -125,7 +104,6 @@ impl AwaitAnyGroup {
             .is_ok()
     }
 
-    /// Loads the winning index (`>= 0`) if any future has settled, or `None`.
     #[inline]
     pub fn winner(&self) -> Option<i64> {
         // SeqCst pairs with `try_win` for ARM64 Dekker parking check.
@@ -133,7 +111,6 @@ impl AwaitAnyGroup {
         if w >= 0 { Some(w) } else { None }
     }
 
-    /// Releases one reference and frees the `AwaitAnyGroup` when `refs` hits `0`.
     #[inline]
     pub unsafe fn release(group: *mut Self) {
         if group.is_null() {
@@ -149,8 +126,6 @@ impl AwaitAnyGroup {
     }
 }
 
-/// Chunked non-moving pool of 32-byte [`WaiterNode`]s with per-`OSWorker` local
-/// freelists (cap 64, batch-32 refill/spill).
 const WAITERS_PER_SLAB: usize = 512;
 
 struct WaiterPoolState {
@@ -231,7 +206,6 @@ impl WaiterPool {
         guard.slabs.push(slab);
     }
 
-    /// Acquires a [`WaiterNode`] initialized with `refs = 2` from the central pool.
     pub fn acquire(&self, kind: u32, target: usize, index_or_gen: u64) -> *mut WaiterNode {
         let node = {
             let mut guard = self.inner.lock().unwrap();
@@ -245,8 +219,6 @@ impl WaiterPool {
         node
     }
 
-    /// Per-`OSWorker` fast-path [`WaiterNode`] acquisition using `local` freelist
-    /// (cap 64, batch-32 refill from central pool).
     #[inline]
     pub fn acquire_for_worker(
         &self,
@@ -289,8 +261,6 @@ impl WaiterPool {
         }
     }
 
-    /// Decrements `node.refs`; when it transitions `1 -> 0`, releases any linked
-    /// [`AwaitAnyGroup`] ref and returns `node` to the central pool.
     pub unsafe fn release(&self, node: *mut WaiterNode) {
         if node.is_null() {
             return;
@@ -307,8 +277,6 @@ impl WaiterPool {
         }
     }
 
-    /// Per-`OSWorker` fast-path [`WaiterNode`] release into `local` freelist
-    /// (cap 64, batch-32 spill to central pool).
     #[inline]
     pub unsafe fn release_for_worker(
         &self,
@@ -332,7 +300,6 @@ impl WaiterPool {
         }
     }
 
-    /// Spills `count` cached nodes from an `OSWorker`'s local freelist back to the central pool.
     pub fn spill_worker_cache(&self, local: &mut Vec<*mut WaiterNode>, count: usize) {
         let take = count.min(local.len());
         if take == 0 {
@@ -343,8 +310,6 @@ impl WaiterPool {
         guard.free_list.extend(local.drain(split_at..));
     }
 
-    /// Returns the number of currently live (acquired and not yet fully released)
-    /// [`WaiterNode`]s across all `OSWorker`s (for leak verification tests).
     #[inline]
     pub fn live_count(&self) -> usize {
         self.live_count.load(Ordering::Acquire)
@@ -356,10 +321,6 @@ impl Default for WaiterPool {
         Self::new()
     }
 }
-
-// ============================================================================
-// Lock-Free Single-Word FutureObject Operations
-// ============================================================================
 
 /// Returns the settlement status (`FUTURE_PENDING`, `FUTURE_READY`,
 /// `FUTURE_ERROR`, or `FUTURE_CANCELLED`) with `SeqCst` ordering so post-`TASK_PARKING`
@@ -375,7 +336,6 @@ pub unsafe fn future_status(future: *const FutureObject) -> u64 {
     }
 }
 
-/// Marks a settled [`FutureObject`] as observed (`FutureFlags::OBSERVED`).
 #[inline]
 pub unsafe fn future_mark_observed(future: *const FutureObject) {
     // SAFETY: Caller guarantees `future` is a valid `FutureObject` pointer.
@@ -493,7 +453,6 @@ pub unsafe fn future_settle_with_release(
     if (prev_flags & FUTURE_FLAG_SETTLING) != 0 {
         return false;
     }
-    // Stamp the settlement order before publishing the terminal state.
     let seq = FUTURE_SETTLE_SEQ.fetch_add(1, Ordering::Relaxed) & ((1 << 48) - 1);
     // SAFETY: as above.
     unsafe {
@@ -569,7 +528,6 @@ pub unsafe fn future_settle_with_release(
             _ => {}
         }
 
-        // Release the FutureObject's reference on `node`.
         release_fn(node);
         cur = next;
     }
@@ -577,8 +535,6 @@ pub unsafe fn future_settle_with_release(
     true
 }
 
-/// Atomically settles `future` and releases drained [`WaiterNode`]s directly to
-/// `waiter_pool`.
 pub unsafe fn future_settle(
     heap: &Heap,
     future: *mut FutureObject,
@@ -642,7 +598,6 @@ pub unsafe fn discard_unregistered_waiter(waiter_pool: &WaiterPool, node: *mut W
     }
 }
 
-/// Per-`OSWorker` variant of [`discard_unregistered_waiter`].
 #[inline]
 pub unsafe fn discard_unregistered_waiter_for_worker(
     waiter_pool: &WaiterPool,
@@ -656,7 +611,6 @@ pub unsafe fn discard_unregistered_waiter_for_worker(
     }
 }
 
-/// Returns a null-checked `*mut FutureObject` if `val` points to a [`FutureObject`].
 #[inline]
 pub fn value_as_future(val: Value) -> Option<*mut FutureObject> {
     // SAFETY: `value_layout` inspects `Value` tag bits and header safely.

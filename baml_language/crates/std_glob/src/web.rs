@@ -161,13 +161,13 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
     // - An existing regular file (or symlink to one) returns `[]`.
     let mut root_lstat_req = Vec::with_capacity(5 + root.len());
     fs_proto::push_str(&mut root_lstat_req, &root);
-    root_lstat_req.push(0); // lstat
+    root_lstat_req.push(0);
     let root_lstat = host_fs_call(fs_proto::STAT, &root_lstat_req).await?;
     let root_kind = match root_lstat.first().copied() {
         Some(fs_proto::KIND_SYMLINK) => {
             let mut follow_req = Vec::with_capacity(5 + root.len());
             fs_proto::push_str(&mut follow_req, &root);
-            follow_req.push(1); // follow root symlink
+            follow_req.push(1);
             match host_fs_call(fs_proto::STAT, &follow_req).await {
                 Ok(stat_bytes) => stat_bytes.first().copied(),
                 Err(HostErr::NotFound(msg)) => {
@@ -236,7 +236,7 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
             if was_symlink && cfg.follow_symlinks {
                 let mut stat_req = Vec::with_capacity(5 + entry_abs.len());
                 fs_proto::push_str(&mut stat_req, &entry_abs);
-                stat_req.push(1); // follow symlinks
+                stat_req.push(1);
                 match host_fs_call(fs_proto::STAT, &stat_req).await {
                     Ok(stat_bytes) => {
                         if let Some(&target_kind) = stat_bytes.first() {

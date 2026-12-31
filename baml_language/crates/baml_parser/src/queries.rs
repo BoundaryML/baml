@@ -14,7 +14,6 @@ use baml_syntax::{index::TreeIndex, nodes::FileTree};
 
 use crate::{ParseError, parse};
 
-/// A file's parse: its tree and its errors, each tracked on its own.
 #[salsa::tracked]
 pub struct TypedParse<'db> {
     #[tracked]
@@ -26,19 +25,16 @@ pub struct TypedParse<'db> {
     pub errors: Arc<[ParseError]>,
 }
 
-/// Parse `file`.
 #[salsa::tracked(returns(clone))]
 pub fn parse_typed(db: &dyn salsa::Database, file: SourceFile) -> TypedParse<'_> {
     let parsed = parse(file.text(db));
     TypedParse::new(db, Arc::new(parsed.tree), parsed.errors.into())
 }
 
-/// The tree of `file`.
 pub fn typed_tree(db: &dyn salsa::Database, file: SourceFile) -> Arc<FileTree> {
     parse_typed(db, file).tree(db)
 }
 
-/// The syntax errors of `file`; empty for a file that parses cleanly.
 pub fn typed_parse_errors(db: &dyn salsa::Database, file: SourceFile) -> Arc<[ParseError]> {
     parse_typed(db, file).errors(db)
 }

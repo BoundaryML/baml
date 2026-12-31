@@ -27,8 +27,6 @@
 //! for chunk lanes, [`crate::snapshot::overage_wait`] for capture storage.
 use std::time::Duration;
 
-/// How long to wait before allocating beyond the size, at `units` of
-/// overage: `base × (1 + units)²`. Saturates.
 pub fn wait(base: Duration, units: usize) -> Duration {
     let scale = units.saturating_add(1) as u128;
     let nanos = base.as_nanos().saturating_mul(scale.saturating_mul(scale));

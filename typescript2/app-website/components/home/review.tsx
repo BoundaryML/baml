@@ -24,12 +24,6 @@ import {
 } from '@/components/home/pinned';
 import { ramp } from '@/components/home/scroll';
 
-// Can agents write good BAML? Real tooling output throughout: the errors come from `baml check`, the
-// steps from baml-action, and the comment follows the action's render.baml. The metrics are
-// `baml codequality` on three versions of one example function.
-
-// A box's title is set like the stack section's ("We made observability fast."), in the display
-// face. The pixel font is kept for captions and the word "hyperobservability".
 function Box({ children, title }: { children: ReactNode; title: string }) {
   return (
     <div className="mt-4 md:mt-6 rounded-xl border border-rule bg-raised p-5">
@@ -38,8 +32,6 @@ function Box({ children, title }: { children: ReactNode; title: string }) {
     </div>
   );
 }
-
-// ---------- errors ----------
 
 const AGENT = `main.baml:15:5-19:6 error[E0062]: non-exhaustive match on type Label; missing: Label.Refund
 main.baml:23:17-23:31 error[E0007]: type \`Ticket\` has no member \`priorty\`
@@ -153,7 +145,6 @@ function HumanErrors() {
   );
 }
 
-// `baml check` as a person sees it, exactly as printed.
 const TERMINAL = `E0062
 
   × non-exhaustive match on type Label; missing: Label.Refund
@@ -298,11 +289,6 @@ function Errors() {
   );
 }
 
-// ---------- compile speed ----------
-
-// `baml check`, `go vet`, `tsc` (7.0.2) and `cargo check` on the same program written in each
-// language, about 30,000 lines, edited before every run so nothing is cached. Go had its standard
-// library compiled already. Median of three, in seconds.
 const LANGUAGES = ['TypeScript', 'Go', 'BAML', 'Rust'];
 const KINDS = [
   { name: 'Simple code', times: [0.1, 0.151, 0.259, 0.799] },
@@ -340,7 +326,6 @@ function CompilerName({ name }: { name: string }) {
 export function Speed() {
   const [at, setAt] = useState(0);
   const { times } = KINDS[at];
-  // BAML first, then the same order on every tab, so nothing jumps around.
   const rows = ['BAML', 'TypeScript', 'Go', 'Rust'].map((name) => ({
     name,
     s: times[LANGUAGES.indexOf(name)],
@@ -393,7 +378,6 @@ export function Speed() {
                     ? `${c.s.toFixed(2)} s`
                     : `${Math.round(c.s * 1000)} ms`}
                 </p>
-                {/* On a phone the ratio takes its own line under the row, so it's never clipped. */}
                 <p className="col-span-3 whitespace-nowrap text-right font-display text-[15px] font-medium tabular-nums text-head sm:col-span-1 sm:text-[17px]">
                   {lit ? (
                     <span className="text-[15px] font-normal text-clover">
@@ -428,10 +412,6 @@ export function Speed() {
   );
 }
 
-// ---------- baml run ----------
-
-// Real commands and output on an example project.
-// The usual way: write a scratch script, run it, read the output, then delete it or forget to.
 const RUN_WINS = [
   { big: '1 tool call', small: 'Instead of script, run, delete' },
   { big: 'LLM functions too', small: 'Try non-deterministic code' },
@@ -608,16 +588,12 @@ function Run() {
   );
 }
 
-// ---------- the research behind it ----------
-
 const POST = {
   href: '/blog/teaching-agents-to-write-maintainable-code',
   slug: 'teaching-agents-to-write-maintainable-code',
   title: 'Teaching Agents to Write Maintainable Code',
 };
 
-/** The post behind the section's answer, under the question: its before-and-after drawing, its title,
- *  and a link to the post. */
 function Research() {
   return (
     <a
@@ -642,8 +618,6 @@ function Research() {
   );
 }
 
-// ---------- the pull request comment ----------
-
 const GH = {
   border: '#30363d',
   canvas: '#0d1117',
@@ -651,7 +625,6 @@ const GH = {
   panel: '#161b22',
 };
 const AXES = ['Readable', 'Few branches', 'Few paths', 'Flat', 'Few exits'];
-// What each axis measures, shown on hover. The names are render.baml's for `baml codequality`'s metrics.
 const DEFINE: Record<string, string> = {
   'Few branches': 'Cyclomatic complexity: how many decisions a function makes.',
   'Few exits': 'How many places a function can return or throw.',
@@ -660,14 +633,11 @@ const DEFINE: Record<string, string> = {
   Flat: 'Nesting: how deep the ifs and loops go.',
   Readable: 'Cognitive complexity: how hard a function is to follow.',
 };
-// The same, by the metric names the comment's rows use.
 const DEFINE_ROW: Record<string, string> = {
   cognitive: DEFINE.Readable,
   NPath: DEFINE['Few paths'],
   nesting: DEFINE.Flat,
 };
-// A made-up pull request, to show what the comment does for you: an agent removes a feature, the
-// code gets worse anyway, the comment says so, and the agent's next push fixes it.
 const FIRST = [0.31, 0.52, 0.22, 0.6, 0.8];
 const SECOND = [1.35, 1.2, 1.3, 1.1, 1.1];
 const TOP = 1.45;
@@ -720,7 +690,6 @@ const PUSHES: { changes: Change[]; summary: string }[] = [
 
 const CHECKS = ['check', 'fmt', 'test', 'code health'];
 
-// The agent measures the problem, fixes it, checks its work, and pushes.
 const WORK: { key: string; node: ReactNode }[] = [
   {
     key: 'who',
@@ -734,14 +703,12 @@ const WORK: { key: string; node: ReactNode }[] = [
   },
   ...(
     [
-      // It measures first, so it knows what to fix.
       ['$', 'baml codequality', '✗ route_ticket cognitive 41', '#f85149'],
       ['▸', 'Edit', 'routing.baml', 'flatten route_ticket and escalate'],
       ['▸', 'Edit', 'prompts.baml', 'simplify build_prompt'],
       ['▸', 'Delete', 'legacy_router_shim.baml', ''],
       ['$', 'baml check', '✓ no errors', '#3fb950'],
       ['$', 'baml test', '✓ 14 passed', '#3fb950'],
-      // And measures again before it pushes.
       ['$', 'baml codequality', '✓ route_ticket cognitive 6', '#3fb950'],
       ['$', 'git push', 'a3f91c2', '#58a6ff'],
     ] as const
@@ -768,7 +735,6 @@ const WORK: { key: string; node: ReactNode }[] = [
                 {row[1]}
               </span>
               <span className="whitespace-nowrap text-[#58a6ff]">{row[2]}</span>
-              {/* The reason, where there's room for it. */}
               {row[3] && (
                 <span
                   className="hidden min-w-0 truncate sm:inline"
@@ -870,9 +836,6 @@ function Swatch({ color, label }: { color: string; label: string }) {
   );
 }
 
-// The PR story's stages, as points along `Comment`'s progress. It steps through them on its own once
-// in view; clicking a stage goes straight to it and stops the stepping.
-// Each step sets the comment animation and the time it stays on screen.
 const STAGES: { at: number; label: string; ms: number }[] = [
   { at: 0.31, label: 'Bad code is flagged', ms: 4500 },
   { at: 0.6, label: 'Your agent pushes a fix', ms: 4200 },
@@ -883,18 +846,14 @@ function Story() {
   const ref = useRef<HTMLDivElement>(null);
   const dot = useRef<HTMLSpanElement>(null);
   const seen = useInView(ref);
-  // The loop runs only while the figure is on screen, and not at all for reduced motion, where the
-  // steps change only when picked.
   const visible = useVisible(ref);
   const reduce = useReducedMotion();
   const [stage, setStage] = useState(0);
-  // A click holds its step while the pointer stays on the figure; leaving lets the loop carry on.
   const [held, setHeld] = useState(false);
   const at = useRef(0);
   useEffect(() => {
     at.current = stage;
   }, [stage]);
-  // Scrolled away: a hold left by a sideways exit lets go.
   useEffect(() => {
     if (!visible) setHeld(false);
   }, [visible]);
@@ -905,8 +864,6 @@ function Story() {
       el.style.opacity = '0';
       return;
     }
-    // The dot runs left to right under the steps, crossing each in its step's time, and when it
-    // reaches the end it starts again on the left with the first step: always forward.
     let start = performance.now();
     let frame = 0;
     const tick = (now: number) => {
@@ -918,7 +875,6 @@ function Story() {
         at.current = (at.current + 1) % STAGES.length;
       }
       const x = (at.current + t) / STAGES.length;
-      // Fades out at the right end and back in at the left, so the wrap reads as a loop.
       const edge = Math.min(
         1,
         x * STAGES.length * 4,
@@ -931,8 +887,6 @@ function Story() {
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
   }, [visible, held, reduce]);
-  // `Comment` reads its progress through `sweep`, so each stage's point is mapped back through it.
-  // Back to the first step it jumps, so the wrap doesn't play the whole story in reverse.
   const p = useTween(0.04 + STAGES[stage].at * 0.9, 1200, stage === 0);
   const steps = (
     <div className="mt-5">
@@ -965,7 +919,6 @@ function Story() {
           );
         })}
       </ol>
-      {/* The track the dot runs along, under the steps. */}
       <div
         aria-hidden
         className="relative mt-2 h-px overflow-x-clip bg-white/15"
@@ -997,7 +950,6 @@ function Comment({
   p,
   steps,
 }: {
-  // The agent works through the fix before it pushes.
   fixing: boolean;
   p: number;
   steps: ReactNode;
@@ -1012,17 +964,14 @@ function Comment({
     const frame = requestAnimationFrame(() => setWorking(true));
     return () => cancelAnimationFrame(frame);
   }, [fixing]);
-  // Start with the flagged metrics, then animate to the fixed metrics after the push.
   const commit = ramp(s, 0.5, 0.58);
   const fix = ramp(s, 0.6, 0.8);
   const pushed = fix > 0.5;
   const push = PUSHES[pushed ? 1 : 0];
   const now = FIRST.map((v, i) => v + (SECOND[i] - v) * fix);
   return (
-    // A box like the others in this section, so the story reads as one of them.
     <div className="mt-4 md:mt-6 rounded-xl border border-rule bg-raised p-5">
       <p className="v4-h3 text-head">Code quality, on every pull request.</p>
-      {/* CI/CD by default: the action that posts the comment, in one line. */}
       <p className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 font-mono text-[14px]">
         <span className="rounded-md bg-black/50 px-2.5 py-1 text-white">
           <span className="text-white/50">- uses: </span>
@@ -1088,7 +1037,6 @@ function Comment({
           </span>
         </div>
         <div className="relative">
-          {/* The agent works over the comment it is answering. */}
           <div
             aria-hidden={!fixing}
             className="absolute inset-x-0 -top-9 bottom-0 z-10 px-4 pt-4 transition-opacity duration-300 will-change-[opacity]"
@@ -1190,8 +1138,6 @@ function Comment({
     </div>
   );
 }
-
-// ---------- the section ----------
 
 export default function Review() {
   return (

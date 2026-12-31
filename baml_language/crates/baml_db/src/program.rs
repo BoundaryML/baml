@@ -1,6 +1,3 @@
-//! A program from its packages: every package lowered to `.bmeta` + `.bcu`
-//! and linked into a [`baml_mir_linker::LinkedMirProgram`].
-
 use std::{collections::HashMap, convert::Infallible};
 
 use baml_base::{FileId, Name, SourceRoot};
@@ -21,11 +18,8 @@ use crate::{
     outside::{home_of, outside_suffix},
 };
 
-/// Errors that can occur during MIR lowering of a package.
 #[derive(Debug)]
 pub enum LoweringError {
-    /// An internal invariant was violated during lowering (a compiler bug),
-    /// carrying a diagnostic message.
     Internal(String),
 }
 
@@ -91,8 +85,6 @@ pub struct CheckedWorld<'db> {
     root: SourceRoot,
 }
 
-/// A [`CheckedWorld`] that can go to another thread, where it gets a clone of
-/// the database it was checked in.
 #[derive(Debug, Clone, Copy)]
 pub struct CheckedRoot(SourceRoot);
 
@@ -113,12 +105,6 @@ impl std::fmt::Debug for CheckedWorld<'_> {
 }
 
 impl<'db> CheckedWorld<'db> {
-    /// Admits `root`'s world when `diagnostics`, collected from the database
-    /// at this revision, carry no error of it.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldHasErrors`] with the world's error diagnostics.
     pub fn check(
         diagnostics: &ProjectDiagnostics<'db>,
         root: SourceRoot,
@@ -144,30 +130,15 @@ impl<'db> CheckedWorld<'db> {
         Ok(Self { db, root })
     }
 
-    /// [`Self::check`] over freshly collected diagnostics.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::check`].
     pub fn collect(db: &'db ProjectDatabase, root: SourceRoot) -> Result<Self, WorldHasErrors> {
         Self::check(&ProjectDiagnostics::collect(db), root)
     }
 
-    /// This world without its database, to use on another thread with
-    /// [`CheckedRoot::in_db`].
     #[must_use]
     pub fn detach(&self) -> CheckedRoot {
         CheckedRoot(self.root)
     }
 
-    /// Compile the world through the pure `.bmeta` + O0 `.bcu` →
-    /// `baml_mir_linker` pipeline, returning the linked and optimized
-    /// [`baml_mir_linker::LinkedMirProgram`] prior to backend code emission.
-    ///
-    /// # Errors
-    ///
-    /// [`CompileProgramError`]: a package that fails to lower, a served
-    /// package with no source, or a MIR link failure.
     pub fn compile_linked_mir(
         &self,
         opt: OptLevel,
@@ -175,14 +146,6 @@ impl<'db> CheckedWorld<'db> {
         compile_program_linked_mir(self.db, self.root, opt)
     }
 
-    /// The world's packages as [`Self::compile_linked_mir`] links them, each
-    /// with its `.bmeta` and `.bcu` encoded to artifact bytes; link them with
-    /// [`SerializedProgram::decode_and_link`].
-    ///
-    /// # Errors
-    ///
-    /// [`CompileProgramError`]: a package that fails to lower or encode, or a
-    /// served package with no source.
     pub fn serialize(&self) -> Result<SerializedProgram, CompileProgramError> {
         program_packages(self.db, self.root, |_, meta, module| {
             Ok(SerializedArtifacts {
@@ -192,21 +155,17 @@ impl<'db> CheckedWorld<'db> {
         })
     }
 
-    /// The root package's interface as an artifact carries it.
     pub fn export_interface(&self) -> baml_compiler2_hir_ty::package_interface::BcuMeta {
         baml_compiler2_hir_ty::package_interface::export_interface(self.db, self.root)
     }
 }
 
-/// Why [`CheckedWorld::check`] refused a world: its error diagnostics.
 #[derive(Debug)]
 pub struct WorldHasErrors {
     errors: Vec<Diagnostic>,
 }
 
 impl WorldHasErrors {
-    /// The world's error diagnostics, in the collector's order. Never empty:
-    /// a world is refused only for an error.
     pub fn errors(&self) -> &[Diagnostic] {
         &self.errors
     }
@@ -225,20 +184,12 @@ impl std::fmt::Display for WorldHasErrors {
 
 impl std::error::Error for WorldHasErrors {}
 
-/// Why a program could not be built.
 #[derive(Debug)]
 pub enum CompileProgramError {
-    /// The world did not check clean, so nothing was emitted.
     WorldHasErrors(WorldHasErrors),
-    /// A package failed to lower.
     Emit(LoweringError),
-    /// The `.bcu` MIR modules failed to link.
     MirLink(MirLinkError),
-    /// A package's `.bmeta` or `.bcu` artifact failed to encode or decode.
     Artifact(baml_artifact::Error),
-    /// A package served from its interface — one with no source to emit —
-    /// has no compiled output in the store, so nothing can stand in the
-    /// program for it.
     ServedWithoutOutput { package: Name },
 }
 
@@ -284,33 +235,25 @@ impl From<baml_artifact::Error> for CompileProgramError {
     }
 }
 
-/// One package of a program, in program order: the identity and edges the
-/// linker binds it through, beside its artifacts.
 pub struct ProgramPackage<A> {
     pub display_name: Name,
     pub kind: baml_mir_linker::PackageKind,
     pub edges: Vec<PackageEdge>,
-    /// From [`outside_suffix`].
     pub symbol_suffix: Option<String>,
-    /// From [`rust_interface_digest`].
     pub rust_digest: Digest,
     pub artifacts: A,
 }
 
-/// A world's packages in program order, and the position of its root.
 pub struct ProgramPackages<A> {
     pub packages: Vec<ProgramPackage<A>>,
     pub root: PackageIdx,
 }
 
-/// A package's `.bmeta` and `.bcu` artifact bytes.
 pub struct SerializedArtifacts {
     pub bmeta: Vec<u8>,
     pub bcu: Vec<u8>,
 }
 
-/// A world as [`CheckedWorld::serialize`] writes it: everything the linker
-/// reads, free of the database.
 pub type SerializedProgram = ProgramPackages<SerializedArtifacts>;
 
 impl<A> ProgramPackages<A> {
@@ -345,13 +288,6 @@ impl<A> ProgramPackages<A> {
 }
 
 impl SerializedProgram {
-    /// Decodes every package's artifacts, then links and optimizes them as
-    /// [`CheckedWorld::compile_linked_mir`] does, with `hotswap` given here.
-    ///
-    /// # Errors
-    ///
-    /// [`CompileProgramError`]: artifacts that fail to decode, or a MIR link
-    /// failure.
     pub fn decode_and_link(
         &self,
         opt: OptLevel,
@@ -375,8 +311,6 @@ impl SerializedProgram {
     }
 }
 
-/// Compile `root`'s world through the pure per-package O0 `.bmeta` + `.bcu` →
-/// `baml_mir_linker::link` + `baml_mir_linker::optimize` pipeline.
 fn compile_program_linked_mir(
     db: &ProjectDatabase,
     root: SourceRoot,
@@ -418,9 +352,6 @@ pub(crate) fn program_roots(
     Ok(baml_compiler2_hir::package::program_order(db, root, &roots))
 }
 
-/// `root`'s world in program order, `artifacts` turning each package's root,
-/// interface (`.bmeta` shape) and O0 module (`.bcu` shape) into its
-/// artifacts.
 fn program_packages<'db, A>(
     db: &'db ProjectDatabase,
     root: SourceRoot,
@@ -617,7 +548,6 @@ mod tests {
                         rust function open(box: Box, key: dep.Key) -> string";
         write(&mut db, "/dep/main.baml", dep_code);
         write(&mut db, "/app/main.baml", app_code);
-        // `one/two/` comes before the file of `one/`.
         write(&mut db, "/app/one/z.baml", "function one() -> int { 1 }");
         write(
             &mut db,
@@ -628,8 +558,6 @@ mod tests {
         let before = digests(&db);
         let interface = baml_compiler2_hir_ty::package_interface::interface_digest(&db, app);
 
-        // Tests of both packages: in a file of their own, and nested ones next
-        // to other code.
         write(
             &mut db,
             "/dep/some.baml",
@@ -657,7 +585,6 @@ mod tests {
         db.add_test_driver(app, driver, "function drive() -> int { 1 }")
             .unwrap();
         assert_eq!(digests(&db), before);
-        // With these tests, `one/` is the first folder.
         write(
             &mut db,
             "/app/one/a.baml",
@@ -665,7 +592,6 @@ mod tests {
         );
         assert_eq!(digests(&db), before);
 
-        // A folder with only tests, and a driver in a folder of its own.
         write(
             &mut db,
             "/app/checks/some.baml",
@@ -677,7 +603,6 @@ mod tests {
             .unwrap();
         db.remove_file(driver);
         assert_eq!(digests(&db), before);
-        // Code of the user at the path of a driver, after it or in its place.
         let code = "function drive() -> int { 1 }";
         write(&mut db, "/app/runner/driver.baml", code);
         assert_ne!(digests(&db), before);
@@ -688,13 +613,11 @@ mod tests {
         assert_ne!(digests(&db), before);
         db.add_test_driver(app, folder, code).unwrap();
         assert_eq!(digests(&db), before);
-        // The digest of the whole interface still has them.
         assert_ne!(
             baml_compiler2_hir_ty::package_interface::interface_digest(&db, app),
             interface
         );
 
-        // Everything else that Rust is compiled against.
         for (from, to) in [
             ("size: int", "size: string"),
             ("size: int", "size: int\n color: int"),
@@ -753,7 +676,6 @@ mod tests {
         }
     }
 
-    /// An error with no span belongs to no file, and still refuses the world.
     #[test]
     fn a_span_less_error_refuses_the_world() {
         let (db, root) = clean_world_db();
@@ -765,7 +687,6 @@ mod tests {
         assert_eq!(refused.errors().len(), 1);
     }
 
-    /// The control: a span-less warning is no error.
     #[test]
     fn a_span_less_warning_admits_the_world() {
         let (db, root) = clean_world_db();

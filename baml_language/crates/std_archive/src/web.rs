@@ -15,13 +15,8 @@ use crate::{
     zip_is_regular,
 };
 
-/// Hard cap on cumulative path-bookkeeping memory in Wasm so archives with
-/// deeply nested paths cannot exhaust linear memory during validation.
 const WASM_MAX_PATH_METADATA_BYTES: usize = 4 * 1024 * 1024;
 
-/// Hard cap on total expanded archive bytes processed in Wasm linear memory
-/// so zip/gzip bombs fail cleanly with an `Io` error instead of exhausting
-/// Wasm memory.
 const WASM_MAX_EXPANDED_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) struct Web;
@@ -344,7 +339,7 @@ async fn host_write_extracted_file(path: &str, bytes: &[u8]) -> Result<(), Owned
 async fn host_mkdir_all(path: &str) -> Result<(), OwnedThrow<Io::Owned>> {
     let mut req = Vec::with_capacity(5 + path.len());
     fs_proto::push_str(&mut req, path);
-    req.push(1); // recursive
+    req.push(1);
     host_fs_call(fs_proto::MKDIR, &req).await?;
     Ok(())
 }
@@ -364,10 +359,9 @@ async fn extract_archive_host(
 
     host_mkdir_all(dest).await?;
 
-    // Reject non-directory destinations (including symlinks, regular files, or truncated stat).
     let mut stat_req = Vec::with_capacity(5 + dest.len());
     fs_proto::push_str(&mut stat_req, dest);
-    stat_req.push(0); // lstat (do not follow symlinks)
+    stat_req.push(0);
     let stat_data = host_fs_call(fs_proto::STAT, &stat_req).await?;
     if stat_data.first().copied() != Some(fs_proto::KIND_DIR) {
         return Err(io_err(
@@ -375,7 +369,6 @@ async fn extract_archive_host(
         ));
     }
 
-    // Reject non-empty destinations or truncated directory listings.
     let mut rd_req = Vec::with_capacity(4 + dest.len());
     fs_proto::push_str(&mut rd_req, dest);
     let rd_data = host_fs_call(fs_proto::READ_DIR, &rd_req).await?;

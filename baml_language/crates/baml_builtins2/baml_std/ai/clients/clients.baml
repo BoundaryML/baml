@@ -1,14 +1,3 @@
-// Reliability composes at the client boundary: wrapper clients.
-// Mirrors _planv2/pages/02_guides/03_clients/04_reliability.md.
-
-// ---------------------------------------------------------------------------
-// Dynamic client selection.
-//
-// A `client:` position accepts more than a constructed client: the same
-// "provider/model" shorthand the compiler understands, and a late-bound
-// `baml.env.Ref` so a deployment can pick its model with an environment
-// variable that is read at CALL time rather than snapshotted during `$init`.
-
 /// What a `client:` position accepts: an already-built client, a
 /// `"provider/model"` shorthand string, or a `baml.env.Ref` naming a variable
 /// that holds one. `ai.clients.resolve` turns any of them into a `ai.Client`.
@@ -180,10 +169,6 @@ class Backoff {
 
 // Streaming retries use the same safety judgment and backoff as invoke, but a
 // new stream may be opened only before the first text delta is returned.
-/// (internal) Map a classified failure or a member timeout to a failed attempt
-/// of `member`. It holds the call only when a response arrived. No response
-/// named a model and the call's timing was never measured, so both are null,
-/// never fabricated.
 function _failed_attempt(member: root.Client, f: Retryable) -> root.ModelTurn {
     let status: int? = match (f) {
         let e: root.errors.RateLimited => e.status_code,
@@ -236,8 +221,6 @@ function _failed_attempt(member: root.Client, f: Retryable) -> root.ModelTurn {
     }
 }
 
-/// (internal) A wrapper's turn over its member `attempts`, oldest first: it
-/// answers as the last one, which succeeded, and makes no call itself.
 function _wrapper_turn(attempts: root.ModelTurn[]) -> root.ModelTurn {
     let answered = attempts[attempts.length() - 1];
     root.ModelTurn {
@@ -266,14 +249,10 @@ function fallback_attempt<T, E>(member: int, client: string, body: () -> T throw
     body()
 }
 
-/// (internal) The tracing options of an attempt span: its inputs, and the
-/// error it ends with, as every span records it.
 function _attempt_trace() -> trace.Options throws never {
     trace.span(inputs = true, output = false)
 }
 
-/// (internal) An attempt that failed and may be tried again: kept apart from
-/// the turn it would have returned.
 class RetryCause {
     cause: Retryable,
 }
@@ -321,7 +300,7 @@ class Retry {
                     throw e;
                 }
             },
-            _ => throw e, // untyped failures are never retried
+            _ => throw e,
         };
         match (result) {
             let turn: root.ModelTurn => {
@@ -338,8 +317,6 @@ class Retry {
         }
     }
 
-    /// The safety gate is not overridable; the judgment is. `retry_if` judges
-    /// typed failures; a member timeout passes the gate and is always retried.
     function _wants_retry(self, cause: Retryable) -> bool {
         _may_try_again(cause) && match (cause) {
             let failure: root.errors.Failure => (self.retry_if)(failure),
@@ -575,7 +552,6 @@ class Fallback {
     ) -> root.ModelTurn {
         match (self.members.at(index)) {
             let c: root.Client => {
-                // The try's span ends here, before the next member's.
                 let result: root.ModelTurn | RetryCause = fallback_attempt(
                     index,
                     c.requested_model(),
@@ -660,7 +636,6 @@ class Fallback {
     implements root.stream.StreamingClient {
         function invoke_stream(self, input: root.ModelTurnInput) -> root.stream.TurnStream {
             let index = 0;
-            // Each open is a member try span, as for Retry.
             let open = () -> root.stream.TurnStream {
                 match (self.members.at(index)) {
                     let streaming: root.stream.StreamingClient => {
@@ -705,7 +680,6 @@ class Fallback {
                 member: () -> root.Client {
                     match (self.members.at(index)) {
                         let member: root.Client => member,
-                        // A stream is current only once `open` found its member.
                         null => baml.sys.panic("a fallback stream relayed without a member"),
                     }
                 },
@@ -721,9 +695,6 @@ class Fallback {
     }
 }
 
-/// (internal) `stream`, from `member`, relayed
-/// without retrying, so its turn is a child of the relay's, as a wrapper's
-/// turn has its member's.
 function _relayed(stream: root.stream.TurnStream, member: root.Client) -> root.stream.TurnStream {
     let relay = StreamRelay {
         open: () -> root.stream.TurnStream { stream },
@@ -835,7 +806,6 @@ class StreamRelay {
                         self.finished = true;
                         self.child_turns.push(turn);
                         let terminal: root.stream.Event[] = [
-                            // The member's usage is on its turn's calls.
                             root.stream.TurnMeta {
                                 stop_reason: turn.stop_reason,
                                 usage: null,

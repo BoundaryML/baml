@@ -94,9 +94,7 @@ function snapshotPreviewApi(): Plugin {
             let snapshot = '';
             try {
               snapshot = await readFile(snapshotPath(name), 'utf8');
-            } catch {
-              // Missing snapshots are represented as empty text in the UI.
-            }
+            } catch {}
 
             res.setHeader('content-type', 'application/json');
             res.end(
@@ -150,6 +148,5 @@ function snapshotPreviewApi(): Plugin {
 export default defineConfig({
   plugins: [regenerateGrammar(), snapshotPreviewApi()],
   root: resolve(pkgRoot, 'preview'),
-  // Allow importing the generated JSON that lives one level up from `preview/`.
   server: { fs: { allow: [pkgRoot] } },
 });

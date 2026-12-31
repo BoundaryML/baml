@@ -31,13 +31,10 @@ pub enum Describe {
     String,
     Bytes,
     Bigint,
-    /// A literal: by sort (bool, int, float, string, bigint), then value.
     Literal(LiteralKey),
     /// An enum by qualified name; the whole enum (`None`) before any of its
     /// variants, variants by index.
     Enum(String, Option<u32>),
-    /// A class by qualified name, then the number of type arguments, then
-    /// the arguments.
     Class(String, usize, Vec<Describe>),
     Interface(String),
     HostValue,
@@ -45,11 +42,7 @@ pub enum Describe {
     Map(Box<Describe>, Box<Describe>),
     Tuple(usize, Vec<Describe>),
     Optional(Box<Describe>),
-    /// A union inside a member: the number of members, then the members in
-    /// their own canonical order.
     Union(usize, Vec<Describe>),
-    /// The number of parameters, the parameters, the result, the thrown
-    /// type.
     Function(usize, Vec<Describe>, Box<Describe>, Box<Describe>),
     Future(Box<Describe>, Box<Describe>),
     Unknown,
@@ -60,7 +53,6 @@ pub enum Describe {
     Erased(Option<u32>),
 }
 
-/// A literal's place in the order: its sort, then its value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiteralKey(pub Literal);
 
@@ -121,7 +113,6 @@ impl UnionNamer<'_> {
         numbers
     }
 
-    /// The indexes of `members` in the canonical order.
     pub fn canonical_order(&self, members: &[&Ty], expanding: Option<&Name>) -> Vec<usize> {
         let mut stack: Vec<Name> = expanding.into_iter().cloned().collect();
         let keys: Vec<Describe> = members
@@ -133,9 +124,6 @@ impl UnionNamer<'_> {
         order
     }
 
-    /// A canonical member type as `describe` writes it. `expanding` holds
-    /// the recursive aliases being unrolled: a reference to one of them is
-    /// `unknown`.
     pub fn describe(&self, ty: &Ty, expanding: &mut Vec<Name>) -> Describe {
         let boxed = |d: Describe| Box::new(d);
         match ty {
@@ -183,8 +171,6 @@ impl UnionNamer<'_> {
                 Describe::Tuple(items.len(), items)
             }
             Ty::Union(items) => {
-                // Flat and canonical already: `null` makes it an optional of
-                // the rest.
                 let non_null: Vec<&Ty> = items.iter().filter(|t| !matches!(t, Ty::Null)).collect();
                 let rest = match non_null.as_slice() {
                     [] => Describe::Null,
@@ -248,8 +234,6 @@ impl UnionNamer<'_> {
     }
 }
 
-/// The qualified name `describe` gives a type: without the root package
-/// (`ns.Name`), with any other package (`baml.time.Duration`).
 fn qualified(name: &Name) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !name.is_local() {
@@ -260,8 +244,6 @@ fn qualified(name: &Name) -> String {
     parts.join(".")
 }
 
-/// Whether the class `name` is a host's own value (`baml.host.Value`),
-/// which `describe` writes as `host_value`.
 fn is_host_value(name: &Name, pool: &SymbolPool) -> bool {
     match pool.get(name) {
         Some(Symbol::Class(class)) => class.crossing == ClassCrossing::HostValue,

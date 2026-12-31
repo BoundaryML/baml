@@ -1,7 +1,5 @@
 use std::time::Duration;
 
-/// A duration flag value that may also be `none` (no limit). Shared by
-/// `--shutdown-timeout` and `--test-timeout` so they parse identically.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OptionalDuration(pub(crate) Option<Duration>);
 

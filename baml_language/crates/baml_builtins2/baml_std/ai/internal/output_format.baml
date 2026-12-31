@@ -1,11 +1,3 @@
-// Pure-BAML output-format schema builder, renderer, and media reachability
-// analysis backing `ai.OutputFormat._render`, `ai.internal.build_output_format`,
-// `ai.internal.render_output_format`, and `ai.internal.reaches_media`.
-
-// ============================================================================
-// Shared reflection & metadata helpers
-// ============================================================================
-
 enum _MediaKind {
     Image,
     Audio,
@@ -253,10 +245,6 @@ function _of_rendered_enum_variant_description(description: string?, docstring: 
     }
 }
 
-// ============================================================================
-// JSON inhabitance analysis (aliased naming, shared by render & reaches_media)
-// ============================================================================
-
 enum _JsonStatus {
     Json,
     NoJson,
@@ -325,8 +313,6 @@ type _JsonNode = _JsonNodeLeaf
     | _JsonNodeProduct
     | _JsonNodeDef;
 
-// Distinct shaped types one walk follows before refusing, matching the
-// historic `MAX_SHAPED_TYPES` bound in `ParseReach`.
 const _OF_MAX_SHAPED_TYPES = 1024;
 
 class _JsonInhabitance {
@@ -1204,10 +1190,6 @@ function _of_json_inhabit_of(root_ty: reflect.Type, reader: _JsonReader) -> _Jso
     analysis
 }
 
-// ============================================================================
-// ai.internal.reaches_media
-// ============================================================================
-
 function _reaches_media_walk(
     ty: reflect.Type,
     analysis: _JsonInhabitance,
@@ -1312,10 +1294,6 @@ function _reaches_media_impl(t: reflect.Type) -> bool throws baml.errors.Unsuppo
     let seen_aliases: reflect.TypeAlias[] = [];
     _reaches_media_walk(t, analysis, seen_classes, seen_shaped, seen_aliases)
 }
-
-// ============================================================================
-// OutputFormat content model & builder
-// ============================================================================
 
 class _OfEnumValue {
     name: string,
@@ -1981,7 +1959,6 @@ function _of_walk_ty(
             }
             let output_name = cls.declaration_name();
 
-            // Exact cycle check on ancestry stack.
             for (let start = 0; start < ancestry.length(); start += 1) {
                 if (ancestry[start].ty == ty) {
                     for (let i = start; i < ancestry.length(); i += 1) {
@@ -2254,10 +2231,6 @@ function _build_output_format_content(return_type: reflect.Type) -> _OutputForma
     }
     first
 }
-
-// ============================================================================
-// OutputFormat rendering
-// ============================================================================
 
 enum _OfSettingKind {
     Auto,
@@ -2620,9 +2593,9 @@ function _of_is_text_or_image_union(content: _OutputFormatContent, target: _Rend
         };
         if (is_str) {
             has_string = true;
-        } else if (_of_rt_is_null(variant)) {
-            // ignored
-        } else if (_of_rt_media_kind(content, variant) == _MediaKind.Image) {
+        } else if (_of_rt_is_null(variant)) {} else if (
+            _of_rt_media_kind(content, variant) == _MediaKind.Image
+        ) {
             has_image = true;
         } else {
             return false;
@@ -2770,7 +2743,6 @@ function _of_validate_hoisted_definition_names(
             let _ = by_rendered_name.set(rendered_name, def_key);
         }
     }
-    // Validate enums in declaration order for stable error reporting.
     for (let (let def_key, let enm) in content.enums.entries()) {
         if (!hoisted_enums.has(def_key)) {
             continue;
@@ -3323,7 +3295,6 @@ function _of_render_impl(
         }
     }
 
-    // String target with auto prefix returns only shape hints (or empty).
     let target_is_string = match (target) {
         let leaf: _RtLeaf => match (leaf.ty.kind()) {
             let p: reflect.Primitive => p.kind() == reflect.primitive.Kind.String,
@@ -3338,7 +3309,6 @@ function _of_render_impl(
         return _of_ok(hints.join("\n"));
     }
 
-    // Opaque `baml.json.json` alias always asks for arbitrary valid JSON.
     let target_is_json_alias = match (target) {
         let leaf: _RtLeaf => match (leaf.ty.kind()) {
             let alias: reflect.TypeAlias => _of_is_json_alias(alias),
@@ -3362,8 +3332,6 @@ function _of_render_impl(
 
     let prefix = _of_get_prefix(target, options, hoisted_classes);
 
-    // Simple primitives (int, bigint, float, bool) with Auto prefix: the prefix
-    // IS the full message (plus any shape hints).
     let target_is_simple_non_string_prim = match (target) {
         let leaf: _RtLeaf => match (leaf.ty.kind()) {
             let p: reflect.Primitive => match (p.kind()) {
@@ -3404,7 +3372,6 @@ function _of_render_impl(
         false
     };
 
-    // Render hoisted enum definitions.
     let enum_definitions: string[] = [];
     for (let name in hoisted_enums) {
         if let enm: _OfEnum = content.enums.get(name) {
@@ -3421,7 +3388,6 @@ function _of_render_impl(
         }
     }
 
-    // Render hoisted class definitions.
     let class_defs: string[] = [];
     let hoisted_prefix = if (
         options.hoisted_class_prefix.kind == _OfSettingKind.Always
@@ -3463,7 +3429,6 @@ function _of_render_impl(
         }
     }
 
-    // Render hoisted recursive type alias definitions.
     let alias_defs: string[] = [];
     for (let (let alias_name, let target_ty) in content.recursive_type_aliases.entries()) {
         let target_res = _of_render_type_hoisted(
@@ -3480,7 +3445,6 @@ function _of_render_impl(
         alias_defs.push(hoisted_prefix + alias_name + " = " + target_str);
     }
 
-    // Render the target type itself.
     let message_res = match (target) {
         let leaf: _RtLeaf => match (leaf.ty.kind()) {
             let cls: reflect.Class => {
@@ -3534,7 +3498,6 @@ function _of_render_impl(
     }
     let message = message_res.text;
 
-    // Assemble final output.
     let output = "";
     if (!enum_definitions.is_empty()) {
         output = output + enum_definitions.join("\n\n");

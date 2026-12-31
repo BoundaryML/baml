@@ -42,9 +42,6 @@ class WrapperReleasePackingTests(unittest.TestCase):
             directory = self.toolchains / f"toolchain-{target.triple}/unpacked/bin"
             directory.mkdir(parents=True)
         cli = self.toolchains / "toolchain-x86_64-unknown-linux-gnu/unpacked/bin/baml-cli"
-        # Exercise the real wrapper builder, archive writer, and Linux ELF
-        # layout gate, substituting only the compiler so every target can be
-        # checked without executing foreign code.
         cli.write_text(
             f"#!{sys.executable}\n"
             "import json, os, pathlib, struct, sys, tomllib\n"

@@ -1,9 +1,3 @@
-//! `baml telemetry` — inspect and change the CLI's telemetry preference.
-//! Direct rewrite of Next.js's `packages/next/src/cli/next-telemetry.ts`:
-//! same subcommand shape (`status` / `enable` / `disable`), same color
-//! palette (green for Enabled, red for Disabled, cyan for the docs URL),
-//! same output structure.
-
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -63,7 +57,6 @@ pub(crate) enum TelemetryCommand {
     Disable,
 }
 
-/// The telemetry preference after the action ran.
 #[derive(Debug, Serialize)]
 pub(crate) struct TelemetryStatus {
     pub enabled: bool,
@@ -105,8 +98,6 @@ impl Command for TelemetryArgs {
     fn run(&self, _cx: &CommandContext) -> Result<Outcome<TelemetryStatus>> {
         let config = telemetry::config_path();
         let reporter = crate::reporter::Reporter::new();
-        // Snapshot the pre-change state so `disable` can distinguish
-        // "already off" from "just turned off" (matches Next's UX).
         let was_enabled = telemetry::is_enabled();
         let save = |enabled: bool| {
             telemetry::set_enabled(enabled).with_context(|| {
@@ -156,7 +147,6 @@ mod tests {
         args: TelemetryArgs,
     }
 
-    /// `baml telemetry` with no subcommand shows the status.
     #[test]
     fn no_subcommand_parses() {
         let cli = TestCli::try_parse_from(Vec::<String>::new()).unwrap();

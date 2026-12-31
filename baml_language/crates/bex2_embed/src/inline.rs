@@ -1,10 +1,3 @@
-//! Direct inline execution on a pooled [`Guest`] mutator (host thread,
-//! `current_task == null`) for non-waiting BAML functions (~0.35 µs fast path).
-//!
-//! Any accidental park attempt inside an inline call sets
-//! [`bex2_abi::PARK_FLAG_INLINE_PARKED`] and unwinds cleanly with a catchable
-//! `HostContractViolation` panic rather than aborting the host process.
-
 use std::{ffi::c_void, ptr, sync::Arc};
 
 use bex2_abi::{
@@ -16,11 +9,8 @@ use bex2_scheduler::BexTaskStack;
 pub use crate::stack_switch::run_on_stack;
 use crate::{call::Engine, heap::Worker};
 
-/// Default stack size for a pooled [`Guest`] mutator (2 MiB usable + guard page).
 pub const DEFAULT_GUEST_STACK_BYTES: usize = 2 * 1024 * 1024;
 
-/// A registered GC mutator that is not a scheduler worker, paired with its own
-/// guard-paged stack. Pooled by the embedder; used by one host thread at a time.
 pub struct Guest {
     runtime: Arc<Runtime>,
     worker: Box<OSWorker>,
