@@ -615,6 +615,7 @@ impl ExprBody {
                 tail_expr: Some(tail),
                 ..
             } => self.display_expr_inner(*tail, depth + 1),
+            Expr::Scope { body, .. } => self.display_expr_inner(*body, depth + 1),
             Expr::Template { tag, .. } => match tag {
                 TemplateTag::Default { .. } => "`…`".to_string(),
                 TemplateTag::Custom { tag, .. } => {
@@ -1163,6 +1164,15 @@ pub enum Expr {
     Block {
         stmts: Vec<StmtId>,
         tail_expr: Option<ExprId>,
+    },
+    /// `scope { … }`: `body`, a block, and then the wait for its tasks.
+    Scope {
+        body: ExprId,
+        /// The launch (the call `spawn` lowers to) of every `spawn` that
+        /// belongs to this scope, in source order. One in a closure, a
+        /// `spawn` body, a `defer`, a tagged template or a nested `scope` does
+        /// not.
+        spawns: Vec<ExprId>,
     },
     // These nodes are constructed purely in the HIR layer AFTER
     // name resolution as we can't know if it's a member access

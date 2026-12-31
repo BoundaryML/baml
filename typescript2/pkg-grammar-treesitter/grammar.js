@@ -155,6 +155,8 @@ module.exports = grammar({
     [$._expression, $.spawn_expression],
     // `quote` alone is a name.
     [$.quote_identifier, $.quote_expression],
+    // `scope` alone is a name.
+    [$.scope_identifier, $.scope_expression],
   ],
 
   rules: {
@@ -690,16 +692,21 @@ module.exports = grammar({
         $.await_expression,
         $.spawn_expression,
         $.quote_expression,
+        $.scope_expression,
         $.throw_expression,
         $.return_expression,
         $.break_expression,
         $.continue_expression,
         alias($.const_identifier, $.identifier),
         alias($.quote_identifier, $.identifier),
+        alias($.scope_identifier, $.identifier),
       ),
 
     // `quote` is only a keyword before a block.
     quote_identifier: (_) => prec.dynamic(-1, 'quote'),
+
+    // `scope` is only a keyword before a block.
+    scope_identifier: (_) => prec.dynamic(-1, 'scope'),
 
     // The real lexer has no `const` keyword; `let const = x; const` is legal.
     const_identifier: (_) => prec.dynamic(-1, 'const'),
@@ -819,6 +826,7 @@ module.exports = grammar({
             choice(
               $.identifier,
               alias($.quote_identifier, $.identifier),
+              alias($.scope_identifier, $.identifier),
               $.member_expression,
             ),
           ),
@@ -1069,6 +1077,10 @@ module.exports = grammar({
     // `quote { ... }`: the code that a macro makes. `$name` in it is a splice.
     quote_expression: ($) =>
       prec.dynamic(1, seq('quote', field('body', $.block))),
+
+    // `scope { ... }`: a block that waits for the tasks spawned in it.
+    scope_expression: ($) =>
+      prec.dynamic(1, seq('scope', field('body', $.block))),
 
     throw_expression: ($) =>
       prec.right(seq('throw', field('value', $._expression))),

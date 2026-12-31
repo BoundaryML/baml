@@ -1243,6 +1243,8 @@ struct InferenceContext<'db> {
     /// block's normal exit and every `break`/`continue` edge through it run
     /// those defers, so the facts about those bindings end there.
     block_defer_writes: Vec<FxHashSet<BindingId>>,
+    /// Per open `scope`, its block and the spawns that belong to it.
+    open_scopes: Vec<(ExprId, Vec<ExprId>)>,
     /// What the walk decided about loops without an exit and jumps without
     /// a loop, for the reachability pass.
     loop_verdicts: flow::LoopVerdicts,
@@ -1334,6 +1336,7 @@ impl<'db> InferenceContext<'db> {
             chains: Vec::new(),
             property_shorthand_values: FxHashMap::default(),
             block_defer_writes: Vec::new(),
+            open_scopes: Vec::new(),
             loop_verdicts: flow::LoopVerdicts::default(),
             body_root: None,
             pending_truthy_conditions: Vec::new(),
@@ -1930,7 +1933,8 @@ fn value_tail(body: &ExprBody, mut expr: ExprId) -> ExprId {
     while let Expr::Block {
         tail_expr: Some(tail),
         ..
-    } = &body.exprs[expr]
+    }
+    | Expr::Scope { body: tail, .. } = &body.exprs[expr]
     {
         expr = *tail;
     }

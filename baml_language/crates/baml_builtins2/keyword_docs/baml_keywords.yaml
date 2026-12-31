@@ -1040,6 +1040,21 @@ spawn:
     }
     let result = await future
 
+scope:
+  summary: "A block that ends only when every task spawned in it has."
+  syntax: |
+    let total = scope {
+      let a = spawn { load("a") };
+      let b = spawn { load("b") };
+      (await a) + (await b)
+    };
+  details: |
+    `scope { ... }` is an expression: its value is the block's value. A `spawn` written in the block, also inside its `if`s, loops, `match`es and nested blocks, belongs to the innermost `scope` around it. The body of a closure, of another `spawn` or of a `defer` is not part of the block: a `spawn` there needs a `scope` of its own.
+
+    However the block is left, its `defer`s run first and then every task is waited for. A normal end, `return`, `break` and `continue` cancel nothing. If a task failed and nobody awaited it, its error is thrown at the `}`, after the tasks still running were cancelled and waited for. Leaving by an error, a panic or a cancellation cancels the unfinished tasks and waits for them before it goes on.
+
+    `scope` is a keyword only right before a `{` on the same line. Anywhere else it is an ordinary name. See `baml describe spawn` and `baml describe await`.
+
 await:
   summary: "Waits for a spawned future to complete and returns its result."
   syntax: |

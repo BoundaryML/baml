@@ -566,7 +566,33 @@ impl InferenceContext<'_> {
             self.carry_units(expr, units);
             ty
         };
+        // Before the block's `let type`s close: a task's error may name one.
+        if self
+            .open_scopes
+            .last()
+            .is_some_and(|(block, _)| *block == expr)
+        {
+            self.throw_task_errors();
+        }
         self.finish_scoped_type_bindings(body, type_scope, expr, tail_expr, ty, expected)
+    }
+
+    /// The end of the innermost open `scope`: it can throw what each of its
+    /// tasks can. Whether every such error was already caught at an `await`
+    /// is not something the types say, so all of them count.
+    fn throw_task_errors(&mut self) {
+        let Some((_, spawns)) = self.open_scopes.last().cloned() else {
+            return;
+        };
+        for spawn in spawns {
+            let Some(future) = self.result.type_of_expr.get(&spawn).cloned() else {
+                continue;
+            };
+            let future = self.resolve_future(&future);
+            if let InferTy::Future(_, error) = future.kind() {
+                self.record_throw(spawn, error);
+            }
+        }
     }
 
     /// `base.upcast<I>()`: the value viewed through a WRITTEN interface. The
@@ -914,6 +940,18 @@ impl InferenceContext<'_> {
             }
             Expr::Block { stmts, tail_expr } => {
                 self.infer_block(body, expr, stmts, *tail_expr, expected)
+            }
+            // The value of the block, through which the units travel too.
+            Expr::Scope {
+                body: block,
+                spawns,
+            } => {
+                self.open_scopes.push((*block, spawns.clone()));
+                let ty = self.infer_expr(body, *block, expected);
+                self.open_scopes.pop();
+                let units = self.take_units(*block);
+                self.carry_units(expr, units);
+                ty
             }
             Expr::If {
                 condition,

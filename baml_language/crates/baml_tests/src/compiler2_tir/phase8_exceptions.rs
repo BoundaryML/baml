@@ -109,6 +109,51 @@ function f() -> int throws never {
 }
 
 #[test]
+fn scope_throws_what_its_tasks_throw() {
+    let source = |throws: &str, body: &str| {
+        format!(
+            r#"function explode() -> int throws string {{
+  throw "boom"
+}}
+
+function f() -> int throws {throws} {{
+  {body}
+}}"#
+        )
+    };
+    for body in [
+        "scope { spawn { explode() }; 1 }",
+        "scope { if (true) { spawn { explode() }; } 1 }",
+        // The types do not say that the `await` always runs.
+        "scope { let job = spawn { explode() }; (await job) catch (e) { string => 2 } }",
+    ] {
+        assert_declared_throws_violation(
+            &tir_of(&source("never", body)),
+            "never",
+            "string",
+            "expected the scope to throw its task's error",
+        );
+        let declared = tir_of(&source("string", body));
+        assert!(
+            !declared.contains("!!") && !declared.contains("extraneous"),
+            "`{body}` throws string, got:\n{declared}"
+        );
+        let caught = format!("({body}) catch (e) {{ string => 3 }}");
+        let caught = tir_of(&source("never", &caught));
+        assert!(
+            !caught.contains("!!"),
+            "`{body}` can be caught, got:\n{caught}"
+        );
+    }
+    // A task that is not the scope's throws nothing there.
+    let outside = tir_of(&source(
+        "never",
+        "scope { let go = () -> { spawn { explode() } }; go(); 1 }",
+    ));
+    assert!(!outside.contains("!!"), "got:\n{outside}");
+}
+
+#[test]
 fn extraneous_throws_declaration_is_warning() {
     let output = tir_of(
         r#"function f() -> int throws string {

@@ -19,9 +19,9 @@ use baml_syntax::{
         GenericArgs, GenericParamList, IfExpr, IfLetExpr, IndexExpr, IsExpr, LambdaExpr,
         LiteralExpr, MapEntry, MapLiteral, MatchArm, MatchExpr, MatchGuard, MatchParen,
         ObjectField, ObjectLiteral, OptionalCallExpr, OptionalFieldAccessExpr, OptionalIndexExpr,
-        ParenExpr, PathExpr, PathSegment, QuoteExpr, ReturnExpr, SiteTokenExpr, SpawnExpr,
-        SpreadElement, TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding, TupleExpr,
-        TupleFieldExpr, TypeAscription, UnaryExpr, UpcastExpr, WithClause,
+        ParenExpr, PathExpr, PathSegment, QuoteExpr, ReturnExpr, ScopeExpr, SiteTokenExpr,
+        SpawnExpr, SpreadElement, TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding,
+        TupleExpr, TupleFieldExpr, TypeAscription, UnaryExpr, UpcastExpr, WithClause,
     },
     ops::{AssignOp, BinaryOp, IS_BINDING_POWER, PREFIX_BINDING_POWER, UnaryOpToken},
     token::{
@@ -675,7 +675,16 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
             None => AnyExpr::Bogus(rejected),
         });
     }
-    if at_quote(p.cur, r)
+    if at_word_block(p.cur, TokenKind::Scope, r)
+        && let Some(kw) = p.cur.eat::<ctx::Scope>()
+        && let Some(l) = p.cur.eat::<punct::LBrace>()
+    {
+        let body = block(p, l);
+        return Ok(AnyExpr::Scope(
+            p.alloc(Mark::of(kw), ScopeExpr { kw, body }),
+        ));
+    }
+    if at_word_block(p.cur, TokenKind::Quote, r)
         && let Some(kw) = p.cur.eat::<ctx::Quote>()
         && let Some(l) = p.cur.eat::<punct::LBrace>()
     {
@@ -687,13 +696,13 @@ fn primary(p: &mut Parser<'_, '_>, r: Restrictions) -> Result<AnyExpr, Missing> 
     Err(p.missing("expression"))
 }
 
-/// At `quote {` on one line, unless the braces are the body of the construct
-/// around it (`if quote { … }`) or can only hold the fields of an object:
-/// `quote { a: 1 }`, `quote { a, b }`, `quote { ...q }`. `quote { }` and
-/// `quote { a }` are code.
-fn at_quote(cur: Cursor<'_>, r: Restrictions) -> bool {
+/// At `quote {` or `scope {` on one line (`word` says which), unless the braces
+/// are the body of the construct around it (`if quote { … }`) or can only hold
+/// the fields of an object: `quote { a: 1 }`, `quote { a, b }`,
+/// `quote { ...q }`. `quote { }` and `quote { a }` are code.
+fn at_word_block(cur: Cursor<'_>, word: TokenKind, r: Restrictions) -> bool {
     let open = cur.pos() + 1;
-    cur.at(TokenKind::Quote)
+    cur.at(word)
         && cur.nth_is(1, TokenKind::LBrace)
         && !cur.newline_between_sig(cur.pos(), open)
         && (cur.nth_is(2, TokenKind::RBrace)

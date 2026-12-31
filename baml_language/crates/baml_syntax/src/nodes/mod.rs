@@ -55,7 +55,7 @@ crate::define_tree! {
         UpcastExpr, EnvAccessExpr, CallExpr, ArgList, Arg, OptionalCallExpr, IndexExpr,
         OptionalIndexExpr, TaggedTemplateExpr, BinaryExpr, IsExpr, UnaryExpr, AwaitExpr, SpawnExpr,
         CatchExpr, CatchClause, CatchArm, ThrowExpr, ReturnExpr, BreakExpr, ContinueExpr, ParenExpr,
-        Block, IfExpr, IfLetExpr, MatchExpr, MatchParen, MatchArm, LambdaExpr, QuoteExpr, ArrayLiteral, MapLiteral,
+        Block, IfExpr, IfLetExpr, MatchExpr, MatchParen, MatchArm, LambdaExpr, QuoteExpr, ScopeExpr, ArrayLiteral, MapLiteral,
         MapEntry, ObjectLiteral, ObjectField, SpreadElement,
         // statements
         ExprStmt, AssignStmt, EmptyStmt, LetStmt, TypeBindingStmt, DeferStmt, WhileStmt, WhileLetStmt, ForStmt,

@@ -19,7 +19,8 @@ use baml_syntax::{
     Token,
     nodes::{
         AnyElse, AnyExpr, AnyMatchScrutinee, AnyPattern, Block, CatchArm, CatchClause, CatchExpr,
-        ElseBranch, IfExpr, IfLetExpr, LambdaExpr, MatchArm, MatchExpr, MatchParen, SpawnExpr,
+        ElseBranch, IfExpr, IfLetExpr, LambdaExpr, MatchArm, MatchExpr, MatchParen, ScopeExpr,
+        SpawnExpr,
     },
     tree::{AnyNodeId, Id, NodeUnion as _},
 };
@@ -179,14 +180,15 @@ pub(crate) fn diverges(expr: AnyExpr) -> bool {
 }
 
 /// An expression in statement position — a statement's, or a block's tail:
-/// a block, an `if` chain or a `spawn` is always broken there, however
-/// short, as a `defer` is.
+/// a block, an `if` chain, a `spawn` or a `scope` is always broken there,
+/// however short, as a `defer` is.
 pub(in crate::format) fn statement<'a>(f: &Formatter<'a>, expr: AnyExpr) -> Doc<'a> {
     match expr {
         AnyExpr::Block(block) => f.expanded_block(block),
         AnyExpr::If(id) => f.with_comments(id, if_chain(f, IfHead::If(id), false)),
         AnyExpr::IfLet(id) => f.with_comments(id, if_chain(f, IfHead::IfLet(id), false)),
         AnyExpr::Spawn(id) => f.with_comments(id, spawn(f, id).hugged),
+        AnyExpr::Scope(id) => f.with_comments(id, scope(f, id).hugged),
         other => f.alt(other),
     }
 }
@@ -524,5 +526,22 @@ pub(super) fn spawn<'a>(f: &Formatter<'a>, id: Id<SpawnExpr>) -> Forms<'a> {
 impl FormatNode for SpawnExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         spawn(f, id).flat
+    }
+}
+
+/// `scope { … }`: laid out as a bare `spawn` is.
+pub(super) fn scope<'a>(f: &Formatter<'a>, id: Id<ScopeExpr>) -> Forms<'a> {
+    let node = f.tree.get(id);
+    let kw = f.docs.concat([f.keyword(node.kw), Doc::SPACE]);
+    let (flat, broken) = f.block_forms(node.body);
+    Forms {
+        flat: f.docs.concat([kw, flat]),
+        hugged: f.docs.concat([kw, broken]),
+    }
+}
+
+impl FormatNode for ScopeExpr {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        scope(f, id).flat
     }
 }

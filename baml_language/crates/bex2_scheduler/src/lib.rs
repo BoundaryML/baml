@@ -64,9 +64,9 @@ pub use deque::{ChaseLevDeque, DEQUE_CAPACITY};
 pub use future::{
     AwaitAnyGroup, FutureCallbackFn, LOCAL_WAITER_CACHE_BATCH, LOCAL_WAITER_CACHE_CAP,
     WAITER_KIND_AWAIT_ANY, WAITER_KIND_CALLBACK, WAITER_KIND_SINGLE, WaiterNode, WaiterPool,
-    future_identity_id, future_mark_observed, future_read_settled, future_register_callback,
-    future_settle, future_settle_with_release, future_status, future_try_push_waiter,
-    value_as_future,
+    future_identity_id, future_is_observed, future_mark_observed, future_read_settled,
+    future_register_callback, future_settle, future_settle_with_release, future_status,
+    future_try_push_waiter, value_as_future,
 };
 #[cfg(not(stackless))]
 pub use park::{
@@ -427,6 +427,17 @@ pub unsafe extern "C" fn baml_rt_future_id(fut_hdr: u64, fut_pay: u64) -> i64 {
         return 0;
     };
     i64::from(unsafe { future_identity_id(fut) })
+}
+
+/// `Future._failed_unobserved(self) -> bool`: whether the future settled with
+/// an error that no `await` has delivered yet.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_future_failed_unobserved(fut_hdr: u64, fut_pay: u64) -> u8 {
+    let val = value_from_parts(fut_hdr, fut_pay);
+    let Some(fut) = value_as_future(val) else {
+        return 0;
+    };
+    u8::from(unsafe { future_status(fut) == FUTURE_ERROR && !future_is_observed(fut) })
 }
 
 // ── baml.spawn.CancelToken methods ──────────────────────────────────────────

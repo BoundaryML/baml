@@ -24,10 +24,10 @@ use crate::{
     builder::MirBuilder,
     inference_provider::{MethodCallee, PathBase, Receiver},
     ir::{
-        AggregateKind, BasicBlock, BinOp, BlockId, Constant, IndexKind, IntrinsicOp, Landing,
-        Local, LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind, MirInternalError, Operand,
-        OperandKind, Place, Rvalue, SiteToken, Statement, StatementKind, SwitchKey, SyntheticKind,
-        Terminator, TypeTest,
+        AggregateKind, BasicBlock, BinOp, BlockId, Constant, InPlaceMutAllocHeapOp, IndexKind,
+        InlineHeapOp, IntrinsicOp, Landing, Local, LocalDecl, MirFunction, MirFunctionBody,
+        MirFunctionKind, MirInternalError, Operand, OperandKind, Place, Rvalue, SiteToken,
+        Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TypeTest,
     },
     optimize::{self, contract},
 };
@@ -107,6 +107,28 @@ struct ArmedDefer {
     body: AstExprId,
     /// `MirBuilder::unwind()` at arming.
     unwind: Option<BlockId>,
+}
+
+/// A `scope` whose block is being lowered.
+#[derive(Clone, Copy)]
+struct OpenScope {
+    /// The `Expr::Scope`.
+    expr: AstExprId,
+    /// The list of the futures of the tasks started in it so far.
+    tasks: Local,
+    /// Where the block unwinds to: it cancels the tasks, waits for them and
+    /// throws the error on.
+    pad: BlockId,
+}
+
+/// What a non-throwing exit runs on its way out of a block.
+#[derive(Clone, Copy)]
+enum Cleanup {
+    /// The body of a `defer`.
+    Defer(ArmedDefer),
+    /// The wait for the tasks of a `scope`. It comes after the `defer`s of
+    /// the scope's block, which are armed later.
+    Scope(OpenScope),
 }
 
 // ─── Type conversion: TIR RuntimeTy → baml_type::RuntimeTy ────────────────────────────────
@@ -1478,12 +1500,13 @@ struct BodyState {
     current_scope: FileScopeId,
     /// Metadata namespace for the expression arena currently being lowered.
     current_metadata_scope: MetadataScope,
-    /// Stack of armed `defer` bodies (BEP-042), parallel to lexical scopes.
-    /// Pushed by `lower_scoped_block` as each `defer` statement is reached;
+    /// Stack of armed `defer` bodies (BEP-042) and open `scope`s, parallel to
+    /// lexical scopes. Pushed by `lower_scoped_block` as each `defer`
+    /// statement is reached, and by `lower_scope_expr`;
     /// replayed (LIFO, re-lowered inline) at every non-throwing scope exit by
     /// `replay_defers_to_depth`. Swapped at lambda boundaries so a lambda body
     /// never replays the parent's defers.
-    defer_stack: Vec<ArmedDefer>,
+    defer_stack: Vec<Cleanup>,
     /// Stack of definitely-initialized locals in the current lexical scopes
     /// whose type may hold a `baml.Drop` finalizer. Emitted via
     /// `IntrinsicOp::KeepAlive` on every scope exit so GC stack maps keep the
@@ -2851,7 +2874,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     /// Re-lower the `defer` bodies armed at `[defer_depth..]` of
-    /// `defer_stack`, in reverse declaration order (LIFO) — BEP-042.
+    /// `defer_stack`, in reverse declaration order (LIFO) — BEP-042 — and
+    /// wait for the tasks of each `scope` opened there.
     ///
     /// Each body is re-lowered INLINE (block-duplication) into a throwaway
     /// temp so it reads the live enclosing locals at THIS exit point, per the
@@ -2867,19 +2891,29 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// enclosing `catch` — never its own pad, nor those of the defers armed
     /// after it, which have already run here. So a throw out of a replayed
     /// body runs the remaining (earlier-armed) defers once each, through
-    /// their pads, and never re-runs the body itself.
+    /// their pads, and never re-runs the body itself. The wait of a `scope`
+    /// unwinds to the scope's own pad instead: an error in it, a task's or the
+    /// waiting task's own cancellation, has still to cancel the tasks left.
     fn replay_defers_to_depth(&mut self, defer_depth: usize) -> Lowered<()> {
-        let defers: Vec<ArmedDefer> = self.state.defer_stack[defer_depth..].to_vec();
-        if defers.is_empty() {
+        let cleanups: Vec<Cleanup> = self.state.defer_stack[defer_depth..].to_vec();
+        if cleanups.is_empty() {
             return Ok(());
         }
         let exit_unwind = self.builder.unwind();
-        for armed in defers.into_iter().rev() {
+        for cleanup in cleanups.into_iter().rev() {
             if self.builder.is_current_terminated() {
                 break;
             }
-            self.builder.transition_unwind(armed.unwind);
-            self.lower_shielded_defer_body(armed.body)?;
+            match cleanup {
+                Cleanup::Defer(armed) => {
+                    self.builder.transition_unwind(armed.unwind);
+                    self.lower_shielded_defer_body(armed.body)?;
+                }
+                Cleanup::Scope(scope) => {
+                    self.builder.transition_unwind(Some(scope.pad));
+                    self.call_scope_function("_scope_join", scope.tasks);
+                }
+            }
         }
         self.builder.transition_unwind(exit_unwind);
         Ok(())
@@ -2907,6 +2941,125 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let result = f(self);
         self.builder.leave_shield(shield);
         result
+    }
+
+    /// Call `baml.spawn.<name>` with the list of a scope's tasks.
+    fn call_scope_function(&mut self, name: &str, tasks: Local) {
+        let ignored = Place::local(self.temp(RuntimeTy::Null));
+        let function = self.lang_function(baml_base::LangPackage::Baml, &["spawn"], name);
+        let callee = Operand::Constant(Constant::Function(self.interner.intern_func(function)));
+        let resume = self.builder.create_block();
+        self.builder.call(
+            callee,
+            vec![Operand::Copy(Place::Local(tasks))],
+            ignored,
+            resume,
+        );
+        self.builder.set_current_block(resume);
+    }
+
+    /// `scope { … }`: `body`, then the wait for the tasks it started.
+    ///
+    /// ```text
+    /// tasks = []
+    /// body                      // each spawn: `f = spawn plan; tasks.push(f)`
+    /// baml.spawn._scope_join(tasks)      // also before a jump out of the body
+    ///
+    /// pad (an error in either of the two above):
+    ///   shielded { baml.spawn._scope_abandon(tasks) }
+    ///   rethrow
+    /// ```
+    ///
+    /// The push is one infallible operation in the block the launch resumes
+    /// in, so nothing can leave the scope between the two with a task the
+    /// list does not have.
+    fn lower_scope_expr(
+        &mut self,
+        expr_id: AstExprId,
+        body: AstExprId,
+        spawns: &[AstExprId],
+        dest: Place,
+    ) -> Lowered<()> {
+        if spawns.is_empty() {
+            return self.lower_expr(body, dest);
+        }
+        let future_ty =
+            RuntimeTy::Future(Box::new(RuntimeTy::Unknown), Box::new(RuntimeTy::Unknown));
+        let template = self.ty_to_template(&Tir2Ty::from(&future_ty), &[]);
+        let template = self.intern_template(&template);
+        let tasks = self.temp(RuntimeTy::List(Box::new(future_ty)));
+        self.builder
+            .assign(Place::local(tasks), Rvalue::Array(template, Vec::new()));
+
+        let outer_unwind = self.builder.unwind();
+        let error = self.declare_local(None, RuntimeTy::Unknown);
+        let context_ty = self.error_context_ty();
+        let context = self.declare_local(None, context_ty);
+        let pad = self.builder.create_handler_block(Landing {
+            error_local: error,
+            context_local: context,
+        });
+        self.builder.transition_unwind(Some(pad));
+        let depth = self.state.defer_stack.len();
+        self.state.defer_stack.push(Cleanup::Scope(OpenScope {
+            expr: expr_id,
+            tasks,
+            pad,
+        }));
+
+        // The value goes to `dest` only once the wait is over: a task's error
+        // must leave what `dest` held.
+        let body_ty = self.expr_ty(body)?;
+        let value = self.checked_temp(body_ty.clone());
+        self.lower_expr(body, Place::local(value))?;
+        if !self.builder.is_current_terminated() {
+            self.replay_defers_to_depth(depth)?;
+        }
+        self.state.defer_stack.truncate(depth);
+        self.builder.transition_unwind(outer_unwind);
+        if !self.builder.is_current_terminated() && !matches!(body_ty, RuntimeTy::Never) {
+            self.assign_value(dest, Operand::Copy(Place::local(value)), &body_ty);
+        }
+
+        let saved_temps = std::mem::take(&mut self.state.temp_keep_alives);
+        let out_of_line = self.builder.begin_out_of_line(pad, outer_unwind, Some(pad));
+        self.shielded(|this| this.call_scope_function("_scope_abandon", tasks));
+        self.builder
+            .rethrow(Operand::Copy(Place::Local(error)), context);
+        self.builder.end_out_of_line(out_of_line);
+        self.state.temp_keep_alives = saved_temps;
+        Ok(())
+    }
+
+    /// Put the future a `spawn` just wrote into `future` on the list of the
+    /// `scope` it belongs to, if it belongs to one.
+    fn register_scope_task(&mut self, spawn: AstExprId, future: &Place) {
+        let tasks = self
+            .state
+            .defer_stack
+            .iter()
+            .rev()
+            .find_map(|cleanup| match cleanup {
+                Cleanup::Scope(scope) => match &self.body.exprs[scope.expr] {
+                    AstExpr::Scope { spawns, .. } if spawns.contains(&spawn) => Some(scope.tasks),
+                    _ => None,
+                },
+                Cleanup::Defer(_) => None,
+            });
+        let Some(tasks) = tasks else {
+            return;
+        };
+        let length = self.temp(RuntimeTy::Int);
+        self.builder.assign(
+            Place::local(length),
+            Rvalue::Heap {
+                op: InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush),
+                args: vec![
+                    Operand::Copy(Place::Local(tasks)),
+                    Operand::Copy(future.clone()),
+                ],
+            },
+        );
     }
 
     /// Every binding HIR registered in the scopes this body lowers has a
@@ -5234,7 +5387,7 @@ impl LoweringContext<'_, '_> {
                     // throw before it must not run it.
                     self.builder.transition_unwind(Some(pad));
                     // Registered for inline replay on the non-throwing exits.
-                    self.state.defer_stack.push(armed);
+                    self.state.defer_stack.push(Cleanup::Defer(armed));
                     defer_pads.push((pad, armed, self.state.keep_alive_stack.len()));
                 }
                 None => {
@@ -5816,6 +5969,10 @@ impl LoweringContext<'_, '_> {
 
             AstExpr::Block { stmts, tail_expr } => {
                 self.lower_scoped_block(expr_id, &stmts, tail_expr, dest)?;
+            }
+
+            AstExpr::Scope { body, spawns } => {
+                self.lower_scope_expr(expr_id, body, &spawns, dest)?;
             }
 
             AstExpr::Match {
@@ -7892,6 +8049,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 self.call_result_place(dest, |this| this.expr_ty(expr_id))?;
             self.builder.spawn(plan_operand, call_dest.clone(), target);
             self.builder.set_current_block(target);
+            self.register_scope_task(expr_id, &call_dest);
             self.store_call_result_in_new_block(call_dest, projection);
             return Ok(());
         }

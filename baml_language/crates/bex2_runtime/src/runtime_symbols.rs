@@ -175,6 +175,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::FutureCancel => baml_rt_future_cancel as *const (),
         RuntimeFunctionId::FutureState => baml_rt_future_state as *const (),
         RuntimeFunctionId::FutureId => baml_rt_future_id as *const (),
+        RuntimeFunctionId::FutureFailedUnobserved => baml_rt_future_failed_unobserved as *const (),
 
         RuntimeFunctionId::CancelTokenNew => baml_rt_cancel_token_new as *const (),
         RuntimeFunctionId::CancelTokenAny => baml_rt_cancel_token_any as *const (),

@@ -19,7 +19,7 @@ use crate::symbols;
 /// an item-position matter and are not offered inside a body.
 const EXPRESSION_KEYWORDS: &[&str] = &[
     "let", "const", "if", "else", "match", "for", "while", "return", "throw", "catch", "spawn",
-    "await", "defer", "break", "continue", "true", "false", "null",
+    "await", "scope", "defer", "break", "continue", "true", "false", "null",
 ];
 
 pub(crate) fn complete(

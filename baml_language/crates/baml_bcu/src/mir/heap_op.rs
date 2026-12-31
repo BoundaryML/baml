@@ -60,6 +60,7 @@ macro_rules! heap_op_table {
                 ArrayAt = array_at(arr, idx) escape ELEMENT => [array_at_fast];
                 FutureState = future_state(fut) => [future_state(M, Enum(FutureState), V(0))];
                 FutureId = future_id(fut) => [future_id(V(0))];
+                FutureFailedUnobserved = future_failed_unobserved(fut) => [future_failed_unobserved(V(0))];
                 CancelTokenIsCancelled = cancel_token_is_cancelled(tok) => [cancel_token_is_cancelled(V(0))];
                 SemaphoreCapacity = semaphore_capacity(sem) => [semaphore_capacity(V(0))];
                 SemaphoreActiveCount = semaphore_active_count(sem) => [semaphore_active_count(V(0))];

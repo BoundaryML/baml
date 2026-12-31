@@ -219,17 +219,7 @@ impl InferenceContext<'_> {
     /// `Future<unknown, unknown>`.
     pub(super) fn infer_await(&mut self, body: &ExprBody, expr: ExprId, future: ExprId) -> Ty {
         let fut = self.infer_expr(body, future, &Expectation::None);
-        let mut resolved = self.structurally_resolve(&fut);
-        // An await demands the future's ARGUMENTS, not only its head: `E`
-        // joins the effect channel right here, and an enclosing `catch`
-        // closes that channel during the walk, long before the finish
-        // fixpoint. A `Future<T, ?E>` whose `?E` is still pinned behind a
-        // pending obligation (`spawn with m { .. }` solves `Error` through
-        // `m`'s impl) would contribute a variable the catch cannot subtract
-        // from, and the error would never reach the enclosing surface.
-        if resolved.has_infer() {
-            resolved = self.force_occurring_vars(&resolved);
-        }
+        let mut resolved = self.resolve_future(&fut);
         if matches!(resolved.kind(), InferTy::InferVar { .. }) {
             let value = self.table.new_var_ty();
             let error = self.table.new_var_ty_of(unify::VarPolicy::Effect);
@@ -271,6 +261,24 @@ impl InferenceContext<'_> {
             .type_mismatches
             .insert(expr, (expected, resolved));
         Ty::error()
+    }
+
+    /// The type of a future whose error is about to join the effect channel.
+    ///
+    /// That demands the future's ARGUMENTS, not only its head: `E` joins the
+    /// channel right here, and an enclosing `catch` closes that channel during
+    /// the walk, long before the finish fixpoint. A `Future<T, ?E>` whose `?E`
+    /// is still pinned behind a pending obligation (`spawn with m { .. }`
+    /// solves `Error` through `m`'s impl) would contribute a variable the
+    /// catch cannot subtract from, and the error would never reach the
+    /// enclosing surface.
+    pub(super) fn resolve_future(&mut self, future: &Ty) -> Ty {
+        let resolved = self.structurally_resolve(future);
+        if resolved.has_infer() {
+            self.force_occurring_vars(&resolved)
+        } else {
+            resolved
+        }
     }
 
     /// One compound-assignment step: `lhs op rhs` through the operator

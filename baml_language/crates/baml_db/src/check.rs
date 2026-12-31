@@ -1921,6 +1921,17 @@ mod tests {
     }
 
     #[test]
+    fn a_type_named_scope_is_warned_about() {
+        let (db, file) = single_file(
+            "class scope { a: int, b: int }
+            function f(a: int, b: int, s: scope) -> scope[] { [scope { a, b }, scope { ...s }] }",
+        );
+        let found = found(&db, file);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].2, "scope");
+    }
+
+    #[test]
     fn b_1681_if_let_function_return_and_throws_unions_compile_without_parse_errors() {
         let source = "function Demo(x: unknown) -> int { if let callback: (int, image) -> string | int throws unknown = x { 1 } else { 0 } }";
         let (db, file) = single_file(source);

@@ -531,6 +531,37 @@ function f() -> int {
               (identifier))))))))
 
 ==================
+scope: a block, and a name
+==================
+
+function f() -> int {
+  scope { spawn { g(); } };
+  scope
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_path
+      (identifier))
+    (function_body
+      (expression_statement
+        (scope_expression
+          (block
+            (expression_statement
+              (spawn_expression
+                (block
+                  (expression_statement
+                    (call_expression
+                      (identifier)
+                      (arguments)))))))))
+      (expression_statement
+        (identifier)))))
+
+==================
 dollar-joined identifiers and $-prefixed members
 ==================
 

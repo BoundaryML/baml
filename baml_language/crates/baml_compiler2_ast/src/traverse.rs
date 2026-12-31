@@ -55,6 +55,7 @@ impl ExprBody {
                 out.push(BodyNode::Expr(*expr));
             }
             Expr::Throw { value } => out.push(BodyNode::Expr(*value)),
+            Expr::Scope { body, .. } => out.push(BodyNode::Expr(*body)),
             Expr::Await { future } => out.push(BodyNode::Expr(*future)),
             Expr::Return { value } => out.extend(value.map(BodyNode::Expr)),
             Expr::If {

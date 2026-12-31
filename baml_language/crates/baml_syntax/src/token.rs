@@ -250,6 +250,11 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("quote")]
     Quote,
+    /// `scope { … }`: a block that waits for its tasks. A name before anything
+    /// but a `{`.
+    #[group(contextual)]
+    #[token("scope")]
+    Scope,
 
     // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
     // ----- `crate::ops`); `${` is only produced inside template text.

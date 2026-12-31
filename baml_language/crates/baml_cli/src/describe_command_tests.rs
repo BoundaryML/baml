@@ -1684,6 +1684,12 @@ fn render_keyword_spawn() {
 }
 
 #[test]
+fn render_keyword_scope() {
+    let output = capture_keyword("scope");
+    insta::assert_snapshot!(output);
+}
+
+#[test]
 fn render_keyword_defer() {
     let output = capture_keyword("defer");
     insta::assert_snapshot!(output);

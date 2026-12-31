@@ -1823,6 +1823,9 @@
           "include": "#quote-expression"
         },
         {
+          "include": "#scope-expression"
+        },
+        {
           "include": "#spawn-expression"
         },
         {
@@ -2370,6 +2373,9 @@
         },
         {
           "include": "#quote-expression"
+        },
+        {
+          "include": "#scope-expression"
         },
         {
           "include": "#spawn-expression"
@@ -3744,6 +3750,24 @@
         },
         {
           "include": "#expression"
+        }
+      ]
+    },
+    "scope-expression": {
+      "name": "meta.expression.scope.baml",
+      "begin": "\\b(scope)\\b(?=\\s*\\{(?!\\s*\\$?[A-Za-z_][A-Za-z0-9_-]*(?:\\$[A-Za-z_][A-Za-z0-9_-]*)*\\s*:))",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.operator.expression.scope.baml"
+        }
+      },
+      "end": "(?<=\\})|(?=,|;|$)",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#code-block"
         }
       ]
     },

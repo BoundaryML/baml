@@ -74,7 +74,7 @@ pub(super) fn tagged_template_expr(
     {
         ctx.exprs[tag] = Expr::Path(baml_base::compiler_path!(ai.prompt));
     }
-    let segments = template_segments(ctx, v, node.template);
+    let segments = ctx.outside_scope(|ctx| template_segments(ctx, v, node.template));
     let prev_synth = std::mem::replace(&mut ctx.synthesizing, true);
     let body = ctx.elaborate_tagged_body(&segments, span);
     ctx.synthesizing = prev_synth;

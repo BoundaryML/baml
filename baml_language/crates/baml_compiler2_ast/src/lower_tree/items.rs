@@ -189,12 +189,14 @@ impl<'t> Items<'t> {
         self.function(id)
     }
 
-    /// `quote { … }` constructs the type `name` only where it cannot be code.
-    fn warn_type_named_quote(&mut self, name: Id<baml_syntax::nodes::Name>) {
-        if self.v.name(name).as_str() == "quote" {
-            self.diags.push(LoweringDiagnostic::TypeNamedQuote {
-                span: self.v.name_range(name),
-            });
+    /// `quote { … }` and `scope { … }` construct the type `name` only where
+    /// they cannot be blocks of code.
+    fn warn_type_named_like_a_block(&mut self, name: Id<baml_syntax::nodes::Name>) {
+        let span = self.v.name_range(name);
+        match self.v.name(name).as_str() {
+            "quote" => self.diags.push(LoweringDiagnostic::TypeNamedQuote { span }),
+            "scope" => self.diags.push(LoweringDiagnostic::TypeNamedScope { span }),
+            _ => {}
         }
     }
 
@@ -697,7 +699,7 @@ impl<'t> Items<'t> {
         };
         let generic_params = self.generic_params(class.generics);
         let class_name = v.name(name_id);
-        self.warn_type_named_quote(name_id);
+        self.warn_type_named_like_a_block(name_id);
         let self_type = ast::class_self_type(&class_name, &generic_params, v.name_range(name_id));
         let mut fields = Vec::new();
         let mut methods = Vec::new();
@@ -1131,7 +1133,7 @@ impl<'t> Items<'t> {
             return None;
         };
         let name = v.name(name_id);
-        self.warn_type_named_quote(name_id);
+        self.warn_type_named_like_a_block(name_id);
         let generic_params = self.generic_params(alias.generics);
         // `type A = ;` has a missing type; `type A` has none to lower.
         let type_expr = match (alias.eq, alias.ty) {

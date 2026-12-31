@@ -1084,6 +1084,34 @@ fn quoted_code_has_splices() {
     assert!(errors("function f() -> int { quote { quote { 1 } } }").contains("inside another"));
 }
 
+#[test]
+fn a_scope_is_a_block_and_scope_is_a_name() {
+    let text = "function f() -> int { let a = scope { let x = 1; x }; scope { }; g(scope { a }) }";
+    assert_eq!(errors(text), "");
+    assert_eq!(tree(text).matches("ScopeExpr").count(), 3);
+    let caught = "function f() -> int { scope { spawn { 1 }; 2 } catch (e) { _ => 3 } }";
+    assert_eq!(errors(caught), "");
+    assert!(tree(caught).contains("ScopeExpr"));
+    for source in [
+        "function f(scope: int) -> int { let y = scope + scope; scope }",
+        "function f() -> int { let scope = 1; scope }",
+        "function f(c: C) -> int { c.scope + c.scope() + scope(1) + scope[0] }",
+        "function scope() -> int { 1 }",
+        "class C { scope: int }",
+        "function f() -> C { C { scope: 1 } }",
+        // Braces with fields construct an object, and a body stays a body.
+        "function f() -> int { scope { a: 1 } }",
+        "function f() -> int { scope { a, b } }",
+        "function f() -> int { scope { ...q } }",
+        "function f() -> int { if scope { 1 } else { 2 } }",
+        "function f() -> int { while scope { 1 } 2 }",
+        "function f() -> int { let y = scope\n { 1 } }",
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        assert!(!tree(source).contains("ScopeExpr"), "{source}");
+    }
+}
+
 /// A field or a declared parameter needs its `:`; a lambda's parameter may
 /// leave out its type altogether.
 #[test]
