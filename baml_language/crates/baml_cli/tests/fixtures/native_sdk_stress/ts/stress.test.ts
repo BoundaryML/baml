@@ -214,13 +214,19 @@ describe("native stress", () => {
   });
 
   for (const [name, why] of [
-    ["gbox_or_int", "instance of a generic class"],
+    ["json_or_secret", "json"],
   ] as const) {
     it(`${name} says why it is not available`, async () => {
       await expect((s as any)[name](null)).rejects.toBeInstanceOf(NativeUnavailableError);
       await expect((s as any)[name](null)).rejects.toThrow(new RegExp(why));
     });
   }
+
+  it("gbox_or_int works across a union via RealizedTyPb handles", async () => {
+    expect(await (s as any).gbox_or_int(1)).toBe(1);
+    const box = await s.gbox_of(7);
+    expect(await (s as any).gbox_or_int(box)).toBe(1);
+  });
 
   it("unions of two lists, maps or tuples pick as today", async () => {
     const strList = new ListRef("string", ["a"]);

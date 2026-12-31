@@ -124,7 +124,7 @@ def test_names_that_collide():
 @pytest.mark.parametrize(
     "fn, why",
     [
-        (s.gbox_or_int, "instance of a generic class"),
+        (s.json_or_secret, "json"),
     ],
 )
 def test_unavailable_functions_say_why(fn, why):
@@ -133,9 +133,18 @@ def test_unavailable_functions_say_why(fn, why):
 
 
 def test_unavailable_async_binding_raises_when_awaited():
-    coro = s.gbox_or_int(1)
+    coro = s.json_or_secret(1)
     with pytest.raises(NativeUnavailableError):
         asyncio.run(coro)
+
+
+def test_gbox_or_int_works_with_realized_type_handles():
+    async def main():
+        assert await s.gbox_or_int(1) == 1
+        box = await s.gbox_of(7)
+        assert await s.gbox_or_int(box) == 1
+
+    asyncio.run(main())
 
 
 def test_a_recursive_alias_round_trips():
