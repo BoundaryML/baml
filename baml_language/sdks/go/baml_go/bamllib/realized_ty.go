@@ -9,6 +9,7 @@ package bamllib
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -1195,6 +1196,202 @@ func (t *RealizedTy) InhabitsJson() bool {
 		return len(t.Members) > 0
 	default:
 		return false
+	}
+}
+
+// DescribeJSON converts `t` into the describe JSON object accepted by
+// `bex2_boundary`'s `ty_from_describe` (used for `baml_lib_alloc_typed` and
+// generic type arguments).
+func (t *RealizedTy) DescribeJSON(p *Program) (any, error) {
+	if t == nil {
+		return nil, errors.New("nil RealizedTy cannot be converted to a type descriptor")
+	}
+	switch t.Kind {
+	case RealizedTyNull:
+		return map[string]any{"kind": "null"}, nil
+	case RealizedTyBool:
+		return map[string]any{"kind": "bool"}, nil
+	case RealizedTyInt:
+		return map[string]any{"kind": "int"}, nil
+	case RealizedTyFloat:
+		return map[string]any{"kind": "float"}, nil
+	case RealizedTyString:
+		return map[string]any{"kind": "string"}, nil
+	case RealizedTyUint8Array:
+		return map[string]any{"kind": "bytes"}, nil
+	case RealizedTyBigint:
+		return map[string]any{"kind": "bigint"}, nil
+	case RealizedTyUnknown:
+		return map[string]any{"kind": "unknown"}, nil
+	case RealizedTyNever:
+		return map[string]any{"kind": "never"}, nil
+	case RealizedTyType:
+		return map[string]any{"kind": "type"}, nil
+	case RealizedTyLiteral:
+		switch t.Literal.Kind {
+		case LiteralBool:
+			return map[string]any{"kind": "literal", "value": t.Literal.Bool}, nil
+		case LiteralInt:
+			return map[string]any{"kind": "literal", "value": t.Literal.Int}, nil
+		case LiteralFloat:
+			return map[string]any{"kind": "literal", "value": json.Number(t.Literal.Float)}, nil
+		case LiteralString:
+			return map[string]any{"kind": "literal", "value": t.Literal.String}, nil
+		case LiteralBigint:
+			if t.Literal.Bigint == nil {
+				return nil, errors.New("bigint literal RealizedTy has nil value")
+			}
+			return map[string]any{"kind": "literal", "value": t.Literal.Bigint.String(), "bigint": true}, nil
+		default:
+			return nil, fmt.Errorf("unsupported literal kind %d in RealizedTy", t.Literal.Kind)
+		}
+	case RealizedTyList:
+		of, err := t.Elem.DescribeJSON(p)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"kind": "list", "of": of}, nil
+	case RealizedTyMap:
+		k, err := t.Key.DescribeJSON(p)
+		if err != nil {
+			return nil, err
+		}
+		v, err := t.Value.DescribeJSON(p)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"kind": "map", "key": k, "value": v}, nil
+	case RealizedTyTuple:
+		items := make([]any, len(t.Elements))
+		for i, el := range t.Elements {
+			d, err := el.DescribeJSON(p)
+			if err != nil {
+				return nil, err
+			}
+			items[i] = d
+		}
+		return map[string]any{"kind": "tuple", "items": items}, nil
+	case RealizedTyUnion:
+		members := make([]any, len(t.Members))
+		for i, m := range t.Members {
+			d, err := m.DescribeJSON(p)
+			if err != nil {
+				return nil, err
+			}
+			members[i] = d
+		}
+		return map[string]any{"kind": "union", "members": members}, nil
+	case RealizedTyTypeAlias:
+		if t.Head.QualifiedName == "" {
+			return nil, errors.New("type alias RealizedTy has empty qualified name")
+		}
+		return map[string]any{"kind": "alias", "qualified_name": t.Head.QualifiedName}, nil
+	case RealizedTyClass, RealizedTyInterface, RealizedTyEnum, RealizedTyEnumVariant:
+		k := "class"
+		switch t.Kind {
+		case RealizedTyInterface:
+			k = "interface"
+		case RealizedTyEnum, RealizedTyEnumVariant:
+			k = "enum"
+		}
+		m := map[string]any{"kind": k}
+		if t.Head.DescribeTypeID != nil {
+			m["id"] = *t.Head.DescribeTypeID
+		} else if t.Head.QualifiedName != "" {
+			m["qualified_name"] = t.Head.QualifiedName
+		} else {
+			return nil, fmt.Errorf("%s RealizedTy has neither DescribeTypeID nor QualifiedName", k)
+		}
+		if t.Kind == RealizedTyClass && len(t.TypeArgs) > 0 {
+			args := make([]any, len(t.TypeArgs))
+			for i, a := range t.TypeArgs {
+				d, err := a.DescribeJSON(p)
+				if err != nil {
+					return nil, err
+				}
+				args[i] = d
+			}
+			m["args"] = args
+		}
+		if t.Kind == RealizedTyInterface && len(t.Generics) > 0 {
+			args := make([]any, len(t.Generics))
+			for i, g := range t.Generics {
+				d, err := g.DescribeJSON(p)
+				if err != nil {
+					return nil, err
+				}
+				args[i] = d
+			}
+			m["args"] = args
+		}
+		if t.Kind == RealizedTyEnumVariant {
+			if p == nil || p.lib == nil {
+				return nil, fmt.Errorf("enum variant %s.%s requires a loaded program to resolve variant index", t.Head.display(), t.Variant)
+			}
+			var td *TypeDesc
+			if t.Head.DescribeTypeID != nil && int(*t.Head.DescribeTypeID) < len(p.lib.desc.Types) {
+				td = &p.lib.desc.Types[*t.Head.DescribeTypeID]
+			} else if t.Head.QualifiedName != "" {
+				td, _ = p.lib.desc.typeByName(t.Head.QualifiedName)
+			}
+			if td == nil {
+				return nil, fmt.Errorf("enum %s is not listed by this native library", t.Head.display())
+			}
+			idx := -1
+			for i, v := range td.Variants {
+				if v == t.Variant {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				return nil, fmt.Errorf("variant %q is not in enum %s", t.Variant, td.QualifiedName)
+			}
+			m["id"] = td.ID
+			m["variant"] = idx
+		}
+		return m, nil
+	case RealizedTyFunction:
+		params := make([]any, len(t.Params))
+		for i, param := range t.Params {
+			if param.Mode == FunctionParamOptional {
+				return nil, errors.New("function RealizedTy with optional parameter cannot be represented in describe JSON")
+			}
+			d, err := param.Ty.DescribeJSON(p)
+			if err != nil {
+				return nil, err
+			}
+			params[i] = d
+		}
+		ret, err := t.Ret.DescribeJSON(p)
+		if err != nil {
+			return nil, err
+		}
+		sig := map[string]any{"params": params, "returns": ret}
+		if t.Throws != nil {
+			th, err := t.Throws.DescribeJSON(p)
+			if err != nil {
+				return nil, err
+			}
+			sig["throws"] = th
+		}
+		return map[string]any{"kind": "function", "signature": sig}, nil
+	case RealizedTyFuture:
+		of, err := t.Value.DescribeJSON(p)
+		if err != nil {
+			return nil, err
+		}
+		m := map[string]any{"kind": "future", "of": of}
+		if t.Throws != nil {
+			th, err := t.Throws.DescribeJSON(p)
+			if err != nil {
+				return nil, err
+			}
+			m["throws"] = th
+		}
+		return m, nil
+	default:
+		return nil, fmt.Errorf("cannot build a describe type for %s", t)
 	}
 }
 

@@ -1299,7 +1299,7 @@ mod shape {
                 let _ = write!(out, "lit:{value}n");
             }
             // Classes and enums by name: their bodies have their own shape.
-            DescribedTy::Class(id) | DescribedTy::Enum(id) => {
+            DescribedTy::Class(id) | DescribedTy::Enum(id) | DescribedTy::EnumVariant(id, _) => {
                 let name = linked.described(*id).map_or("?", |d| d.qualified.as_str());
                 let _ = write!(out, "@{name}");
             }
@@ -1352,7 +1352,7 @@ mod shape {
                 }
                 out.push('>');
             }
-            DescribedTy::Dynamic => out.push_str("unknown"),
+            DescribedTy::Dynamic | DescribedTy::Interface(_) => out.push_str("unknown"),
             DescribedTy::HostValue => out.push_str("hostvalue"),
             DescribedTy::Function {
                 params: Some(params),

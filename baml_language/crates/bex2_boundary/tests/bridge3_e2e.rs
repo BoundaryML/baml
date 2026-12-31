@@ -59,9 +59,27 @@ const KIND_LIST: u8 = 4;
 const KIND_MAP: u8 = 5;
 const KIND_TUPLE: u8 = 6;
 
-fn init_session() -> Session {
+struct GuardedSession {
+    // Field order matters: `session` drops (calling `baml_lib_shutdown`) before `_guard` unlocks.
+    session: Session,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl std::ops::Deref for GuardedSession {
+    type Target = Session;
+
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+
+fn init_session() -> GuardedSession {
+    let guard = common::serial();
     common::use_fixture("bridge3.baml");
-    Session::start()
+    GuardedSession {
+        session: Session::start(),
+        _guard: guard,
+    }
 }
 
 fn type_id(d: &Json, name: &str) -> u32 {
@@ -1970,4 +1988,268 @@ fn bridge3_rejected_and_discarded_host_calls_release_encoded_handles() {
         0,
         "rejected/discarded host calls must release all encoded argument handles"
     );
+}
+
+#[test]
+fn bridge3_map_set_consumes_runtime_exception_on_unhashable_key() {
+    let s = init_session();
+
+    let alloc_typed: Symbol<
+        '_,
+        unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u64) -> i32,
+    > = unsafe { common::lib().get(b"baml_lib_alloc_typed").unwrap() };
+    let map_set: Symbol<'_, unsafe extern "C" fn(u64, *const u8, usize, *const u8, usize) -> i32> =
+        unsafe { common::lib().get(b"baml_lib_map_set").unwrap() };
+    let map_get: Symbol<
+        '_,
+        unsafe extern "C" fn(
+            u64,
+            *const u8,
+            usize,
+            *mut u8,
+            *mut u8,
+            usize,
+            *mut usize,
+            *mut u64,
+        ) -> i32,
+    > = unsafe { common::lib().get(b"baml_lib_map_get").unwrap() };
+    let map_len: Symbol<'_, unsafe extern "C" fn(u64, *mut u64) -> i32> =
+        unsafe { common::lib().get(b"baml_lib_map_len").unwrap() };
+
+    // Allocate an empty `map<unknown, int>`.
+    let map_json = br#"{"kind":"map","key":{"kind":"unknown"},"value":{"kind":"int"}}"#;
+    let empty_map_payload = 0u32.to_le_bytes();
+    let mut map_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc_typed(
+                map_json.as_ptr(),
+                map_json.len(),
+                empty_map_payload.as_ptr(),
+                empty_map_payload.len(),
+                &raw mut map_h,
+            )
+        },
+        OK
+    );
+
+    // Obtain a cyclic `Team` handle that passes `unknown` decoding but fails runtime hashing.
+    let (res, cyc_bytes) = call_sync_flat(&s, fn_id(&s.describe, "make_cycle"), &empty_args());
+    assert_eq!(res.status, common::RETURNED);
+    let (cyc_h, _, _) = read_ref_handle(&cyc_bytes);
+
+    let mut cyc_key = Vec::new();
+    put_slot_handle(&mut cyc_key, cyc_h);
+    let mut val_one = Vec::new();
+    put_slot_int(&mut val_one, 1);
+
+    let rc = unsafe {
+        map_set(
+            map_h,
+            cyc_key.as_ptr(),
+            cyc_key.len(),
+            val_one.as_ptr(),
+            val_one.len(),
+        )
+    };
+    assert_eq!(rc, ERR_INVALID_OPERATION);
+    let err = last_error(&s);
+    assert_eq!(err["kind"], "map_error");
+    assert!(
+        !err["message"].as_str().unwrap_or("").is_empty(),
+        "expected formatted runtime exception message, got {err}"
+    );
+
+    // The guest worker returned to the pool must have NO pending exception:
+    // the very next valid write on the same map must succeed cleanly.
+    let mut valid_key = Vec::new();
+    put_slot_str(&mut valid_key, "ok");
+    let mut valid_val = Vec::new();
+    put_slot_int(&mut valid_val, 42);
+    assert_eq!(
+        unsafe {
+            map_set(
+                map_h,
+                valid_key.as_ptr(),
+                valid_key.len(),
+                valid_val.as_ptr(),
+                valid_val.len(),
+            )
+        },
+        OK
+    );
+
+    let mut len = 0u64;
+    assert_eq!(unsafe { map_len(map_h, &raw mut len) }, OK);
+    assert_eq!(len, 1);
+
+    let mut present = 0u8;
+    let mut out = [0u8; 64];
+    let mut out_len = 0usize;
+    let mut take_id = 0u64;
+    assert_eq!(
+        unsafe {
+            map_get(
+                map_h,
+                valid_key.as_ptr(),
+                valid_key.len(),
+                &raw mut present,
+                out.as_mut_ptr(),
+                out.len(),
+                &raw mut out_len,
+                &raw mut take_id,
+            )
+        },
+        OK
+    );
+    assert_eq!(present, 1);
+    assert_eq!(out[0], SLOT_INT);
+    assert_eq!(read_u64(&out[1..9]) as i64, 42);
+
+    assert_eq!(release(&s, cyc_h), OK);
+    assert_eq!(release(&s, map_h), OK);
+    assert_eq!(stats_handles(&s), 0);
+}
+
+#[test]
+fn bridge3_repr_bounds_dag_expansion() {
+    let s = init_session();
+
+    let alloc_typed: Symbol<
+        '_,
+        unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u64) -> i32,
+    > = unsafe { common::lib().get(b"baml_lib_alloc_typed").unwrap() };
+    let repr: Symbol<'_, unsafe extern "C" fn(u64, *mut u8, usize, *mut usize, *mut u64) -> i32> =
+        unsafe { common::lib().get(b"baml_lib_repr").unwrap() };
+
+    let list_json = br#"{"kind":"list","of":{"kind":"unknown"}}"#;
+    let mut layer_handles = Vec::with_capacity(6);
+
+    // Layer 0: 32 copies of `"x"`.
+    let mut leaf_payload = Vec::new();
+    put_u32(&mut leaf_payload, 32);
+    for _ in 0..32 {
+        put_slot_str(&mut leaf_payload, "x");
+    }
+    let mut prev_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc_typed(
+                list_json.as_ptr(),
+                list_json.len(),
+                leaf_payload.as_ptr(),
+                leaf_payload.len(),
+                &raw mut prev_h,
+            )
+        },
+        OK
+    );
+    layer_handles.push(prev_h);
+
+    // Layers 1..6: each contains 32 references to the previous layer (32^6 = 1,073,741,824 leaves).
+    for _ in 1..6 {
+        let mut payload = Vec::new();
+        put_u32(&mut payload, 32);
+        for _ in 0..32 {
+            put_slot_handle(&mut payload, prev_h);
+        }
+        let mut next_h = 0u64;
+        assert_eq!(
+            unsafe {
+                alloc_typed(
+                    list_json.as_ptr(),
+                    list_json.len(),
+                    payload.as_ptr(),
+                    payload.len(),
+                    &raw mut next_h,
+                )
+            },
+            OK
+        );
+        layer_handles.push(next_h);
+        prev_h = next_h;
+    }
+
+    let started = std::time::Instant::now();
+    let mut buf = vec![0u8; 4096];
+    let mut out_len = 0usize;
+    let mut take_id = 0u64;
+    let rc = unsafe {
+        repr(
+            prev_h,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &raw mut out_len,
+            &raw mut take_id,
+        )
+    };
+    let bytes = if rc == TOO_SMALL {
+        take_staged(&s, take_id, out_len)
+    } else {
+        assert_eq!(rc, OK, "repr failed with rc={rc}");
+        buf[..out_len].to_vec()
+    };
+    let elapsed = started.elapsed();
+
+    let repr_str = String::from_utf8(bytes).expect("repr must be valid UTF-8");
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "DAG repr took too long: {elapsed:?}"
+    );
+    assert!(
+        repr_str.len() <= 64 * 1024 + 3,
+        "DAG repr exceeded byte budget: len={}",
+        repr_str.len()
+    );
+    assert!(
+        repr_str.starts_with('[') && repr_str.ends_with(']') && repr_str.contains("..."),
+        "expected truncated list repr, got: {repr_str}"
+    );
+
+    // Also verify byte budget caps a single oversized string inside a container.
+    let str_list_json = br#"{"kind":"list","of":{"kind":"string"}}"#;
+    let big_str = "a".repeat(128 * 1024);
+    let mut big_payload = Vec::new();
+    put_u32(&mut big_payload, 1);
+    put_slot_str(&mut big_payload, &big_str);
+    let mut big_h = 0u64;
+    assert_eq!(
+        unsafe {
+            alloc_typed(
+                str_list_json.as_ptr(),
+                str_list_json.len(),
+                big_payload.as_ptr(),
+                big_payload.len(),
+                &raw mut big_h,
+            )
+        },
+        OK
+    );
+
+    let rc = unsafe {
+        repr(
+            big_h,
+            std::ptr::null_mut(),
+            0,
+            &raw mut out_len,
+            &raw mut take_id,
+        )
+    };
+    assert_eq!(rc, TOO_SMALL);
+    let big_repr = String::from_utf8(take_staged(&s, take_id, out_len)).unwrap();
+    assert!(
+        big_repr.len() <= 64 * 1024 + 3,
+        "oversized string repr exceeded byte budget: len={}",
+        big_repr.len()
+    );
+    assert!(
+        big_repr.ends_with("..."),
+        "expected byte-truncated repr to end with ellipsis"
+    );
+
+    assert_eq!(release(&s, big_h), OK);
+    for h in layer_handles {
+        assert_eq!(release(&s, h), OK);
+    }
+    assert_eq!(stats_handles(&s), 0);
 }

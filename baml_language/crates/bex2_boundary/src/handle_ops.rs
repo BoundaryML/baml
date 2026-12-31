@@ -999,6 +999,15 @@ pub fn map_set(lib: &Library, handle: u64, key_bytes: &[u8], val_bytes: &[u8]) -
             let live_key = scope.get(r_key);
             let live_val = scope.get(r_val);
             if !scope.worker().map_set(live_map, live_key, live_val) {
+                if let Some((exc, _ctx)) = scope.worker().take_exception() {
+                    let r_exc = scope.push(exc);
+                    let live_exc = scope.get(r_exc);
+                    let msg = scope
+                        .worker()
+                        .format(live_exc)
+                        .unwrap_or_else(|| "map set failed".to_string());
+                    return Err(set_last_error(RC_ERR_INVALID_OPERATION, "map_error", msg));
+                }
                 return Err(set_last_error(
                     RC_ERR_TYPE_MISMATCH,
                     "type_mismatch",
@@ -1311,6 +1320,80 @@ pub fn handle_weak_release(lib: &Library, weak: u64) -> i32 {
     }
 }
 
+const MAX_REPR_DEPTH: usize = 8;
+const MAX_REPR_ITEMS: usize = 32;
+const MAX_REPR_NODES: usize = 256;
+const MAX_REPR_BYTES: usize = 64 * 1024;
+
+/// Traversal-wide node and output-byte budget for [`format_repr`].
+struct ReprBudget {
+    remaining_nodes: usize,
+    out: String,
+    truncated: bool,
+}
+
+impl ReprBudget {
+    fn new() -> Self {
+        Self {
+            remaining_nodes: MAX_REPR_NODES,
+            out: String::new(),
+            truncated: false,
+        }
+    }
+
+    #[inline]
+    fn is_truncated(&self) -> bool {
+        self.truncated || self.out.len() >= MAX_REPR_BYTES
+    }
+
+    #[inline]
+    fn is_exhausted(&self) -> bool {
+        self.is_truncated() || self.remaining_nodes == 0
+    }
+
+    #[inline]
+    fn take_node(&mut self) -> bool {
+        if self.is_exhausted() {
+            return false;
+        }
+        self.remaining_nodes -= 1;
+        true
+    }
+
+    fn push_str(&mut self, s: &str) {
+        if self.truncated {
+            return;
+        }
+        let rem = MAX_REPR_BYTES.saturating_sub(self.out.len());
+        if s.len() <= rem {
+            self.out.push_str(s);
+            return;
+        }
+        let mut end = rem;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.out.push_str(&s[..end]);
+        self.out.push_str("...");
+        self.truncated = true;
+    }
+
+    fn finish(self) -> String {
+        self.out
+    }
+}
+
+impl std::fmt::Write for ReprBudget {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.push_str(s);
+        if self.truncated {
+            Err(std::fmt::Error)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 pub fn repr(lib: &Library, handle: u64) -> Result<OutputPayload, i32> {
     on_guest(lib, |worker| {
         let mut w = Worker::new(unsafe { &mut *worker });
@@ -1318,9 +1401,9 @@ pub fn repr(lib: &Library, handle: u64) -> Result<OutputPayload, i32> {
         let out = w.with_root_scope(|scope| {
             let r_val = scope.push(val);
             let mut ancestors = Vec::new();
-            let mut out = String::new();
-            format_repr(scope, r_val, 0, &mut ancestors, &mut out);
-            out
+            let mut budget = ReprBudget::new();
+            format_repr(scope, r_val, 0, &mut ancestors, &mut budget);
+            budget.finish()
         });
         Ok(OutputPayload {
             bytes: out.into_bytes(),
@@ -1334,25 +1417,29 @@ fn format_repr<'s>(
     r_val: Root<'s>,
     depth: usize,
     ancestors: &mut Vec<Root<'s>>,
-    out: &mut String,
+    budget: &mut ReprBudget,
 ) {
-    const MAX_REPR_DEPTH: usize = 8;
-    const MAX_REPR_ITEMS: usize = 32;
+    if !budget.take_node() {
+        if !budget.is_truncated() {
+            budget.push_str("...");
+        }
+        return;
+    }
     let val = scope.get(r_val);
     if val.is_null() {
-        out.push_str("null");
+        budget.push_str("null");
         return;
     }
     if let Some(b) = val.as_boolean() {
-        out.push_str(if b { "true" } else { "false" });
+        budget.push_str(if b { "true" } else { "false" });
         return;
     }
     if let Some(i) = val.as_int() {
-        out.push_str(&i.to_string());
+        let _ = std::fmt::Write::write_fmt(budget, format_args!("{i}"));
         return;
     }
     if let Some(f) = val.as_float() {
-        out.push_str(&f.to_string());
+        let _ = std::fmt::Write::write_fmt(budget, format_args!("{f}"));
         return;
     }
     let addr = value_as_raw_ptr(val) as usize;
@@ -1362,105 +1449,130 @@ fn format_repr<'s>(
     match unsafe { value_layout(val) } {
         Some(ObjectLayout::String | ObjectLayout::SmallString | ObjectLayout::StringSlice) => {
             if let Some(s) = scope.worker().str(val) {
-                let _ = std::fmt::Write::write_fmt(out, format_args!("{s:?}"));
+                let _ = std::fmt::Write::write_fmt(budget, format_args!("{s:?}"));
             } else {
-                out.push_str("<string>");
+                budget.push_str("<string>");
             }
         }
         Some(ObjectLayout::Bytes) => {
             let len = Worker::bytes_len(val).unwrap_or(0);
-            let _ = std::fmt::Write::write_fmt(out, format_args!("bytes(len={len})"));
+            let _ = std::fmt::Write::write_fmt(budget, format_args!("bytes(len={len})"));
         }
         Some(ObjectLayout::BigInt) => {
             if let Some(s) = scope.worker().format(val) {
-                out.push_str(&s);
-                out.push('n');
+                budget.push_str(&s);
+                budget.push_str("n");
             } else {
-                out.push_str("<bigint>");
+                budget.push_str("<bigint>");
             }
         }
         Some(ObjectLayout::EnumVariant) => {
             let ev = value_as_raw_ptr(val).cast::<bex2_heap_types::EnumVariantObject>();
             let name = unsafe { &*(*ev).name };
-            out.push_str(name);
+            budget.push_str(name);
         }
         Some(ObjectLayout::Instance) => {
             let cls_name = class_of(val)
                 .map(qualified_class_name)
                 .unwrap_or_else(|| "Instance".to_string());
             if is_cycle {
-                let _ = std::fmt::Write::write_fmt(out, format_args!("{cls_name}(<cycle>)"));
+                let _ = std::fmt::Write::write_fmt(budget, format_args!("{cls_name}(<cycle>)"));
                 return;
             }
-            if depth >= MAX_REPR_DEPTH {
-                let _ = std::fmt::Write::write_fmt(out, format_args!("{cls_name}(...)"));
+            if depth >= MAX_REPR_DEPTH || budget.is_exhausted() {
+                let _ = std::fmt::Write::write_fmt(budget, format_args!("{cls_name}(...)"));
                 return;
             }
             ancestors.push(r_val);
-            out.push_str(&cls_name);
-            out.push_str(" { ");
+            budget.push_str(&cls_name);
+            budget.push_str(" { ");
             if let Some(cls) = class_of(val) {
                 let fields = unsafe { cls.as_ref().fields() };
+                let mut hit_budget = false;
                 for (i, f) in fields.iter().take(MAX_REPR_ITEMS).enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
+                    if budget.is_exhausted() {
+                        if !budget.is_truncated() {
+                            if i > 0 {
+                                budget.push_str(", ");
+                            }
+                            budget.push_str("...");
+                        }
+                        hit_budget = true;
+                        break;
                     }
-                    out.push_str(&f.name);
-                    out.push_str(": ");
+                    if i > 0 {
+                        budget.push_str(", ");
+                    }
+                    budget.push_str(&f.name);
+                    budget.push_str(": ");
                     let live_inst = scope.get(r_val);
                     let fv = Worker::instance_field(live_inst, i).unwrap_or(Value::NULL);
                     let r_fv = scope.push(fv);
-                    format_repr(scope, r_fv, depth + 1, ancestors, out);
+                    format_repr(scope, r_fv, depth + 1, ancestors, budget);
                 }
-                if fields.len() > MAX_REPR_ITEMS {
-                    out.push_str(", ...");
+                if !hit_budget && fields.len() > MAX_REPR_ITEMS {
+                    budget.push_str(", ...");
                 }
             }
-            out.push_str(" }");
+            budget.push_str(" }");
             ancestors.pop();
         }
         Some(ObjectLayout::RustInstance) => {
             let cls_name = class_of(val)
                 .map(qualified_class_name)
                 .unwrap_or_else(|| "Opaque".to_string());
-            let _ = std::fmt::Write::write_fmt(out, format_args!("<{cls_name}>"));
+            let _ = std::fmt::Write::write_fmt(budget, format_args!("<{cls_name}>"));
         }
         Some(ObjectLayout::Array) => {
             if is_cycle {
-                out.push_str("[<cycle>]");
+                budget.push_str("[<cycle>]");
                 return;
             }
-            if depth >= MAX_REPR_DEPTH {
-                out.push_str("[...]");
+            if depth >= MAX_REPR_DEPTH || budget.is_exhausted() {
+                budget.push_str("[...]");
                 return;
             }
             ancestors.push(r_val);
-            let items = Worker::list_slice_values(val, 0, MAX_REPR_ITEMS).unwrap_or_default();
+            let limit = MAX_REPR_ITEMS.min(budget.remaining_nodes);
+            let items = Worker::list_slice_values(val, 0, limit).unwrap_or_default();
             let total = Worker::list_len(val).unwrap_or(items.len());
             let item_roots: Vec<Root<'s>> = items.into_iter().map(|it| scope.push(it)).collect();
-            out.push('[');
+            budget.push_str("[");
+            let mut shown = 0usize;
+            let mut hit_budget = false;
             for (i, &r_it) in item_roots.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
+                if budget.is_exhausted() {
+                    if !budget.is_truncated() {
+                        if i > 0 {
+                            budget.push_str(", ");
+                        }
+                        budget.push_str("...");
+                    }
+                    hit_budget = true;
+                    break;
                 }
-                format_repr(scope, r_it, depth + 1, ancestors, out);
+                if i > 0 {
+                    budget.push_str(", ");
+                }
+                format_repr(scope, r_it, depth + 1, ancestors, budget);
+                shown += 1;
             }
-            if total > item_roots.len() {
+            if !hit_budget && total > shown {
                 let _ = std::fmt::Write::write_fmt(
-                    out,
-                    format_args!(", ... ({} more)", total - item_roots.len()),
+                    budget,
+                    format_args!(", ... ({} more)", total - shown),
                 );
             }
-            out.push(']');
+            budget.push_str("]");
             ancestors.pop();
         }
         Some(ObjectLayout::Map) => {
             if is_cycle {
-                out.push_str("{<cycle>}");
+                budget.push_str("{<cycle>}");
                 return;
             }
-            if depth >= MAX_REPR_DEPTH {
-                out.push_str("{...}");
+            if depth >= MAX_REPR_DEPTH || budget.is_exhausted() {
+                budget.push_str("{...}");
                 return;
             }
             ancestors.push(r_val);
@@ -1468,51 +1580,83 @@ fn format_repr<'s>(
             let live_map = scope.get(r_val);
             let entries = scope.worker().map_entries(live_map).unwrap_or_default();
             let total = entries.len();
+            let limit = MAX_REPR_ITEMS.min(budget.remaining_nodes);
             let entry_roots: Vec<(Root<'s>, Root<'s>)> = entries
                 .into_iter()
-                .take(MAX_REPR_ITEMS)
+                .take(limit)
                 .map(|(k, v)| (scope.push(k), scope.push(v)))
                 .collect();
-            out.push('{');
+            budget.push_str("{");
+            let mut shown = 0usize;
+            let mut hit_budget = false;
             for (i, &(r_k, r_v)) in entry_roots.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
+                if budget.is_exhausted() {
+                    if !budget.is_truncated() {
+                        if i > 0 {
+                            budget.push_str(", ");
+                        }
+                        budget.push_str("...");
+                    }
+                    hit_budget = true;
+                    break;
                 }
-                format_repr(scope, r_k, depth + 1, ancestors, out);
-                out.push_str(": ");
-                format_repr(scope, r_v, depth + 1, ancestors, out);
+                if i > 0 {
+                    budget.push_str(", ");
+                }
+                format_repr(scope, r_k, depth + 1, ancestors, budget);
+                if budget.is_truncated() {
+                    hit_budget = true;
+                    break;
+                }
+                budget.push_str(": ");
+                format_repr(scope, r_v, depth + 1, ancestors, budget);
+                shown += 1;
             }
-            if total > entry_roots.len() {
+            if !hit_budget && total > shown {
                 let _ = std::fmt::Write::write_fmt(
-                    out,
-                    format_args!(", ... ({} more)", total - entry_roots.len()),
+                    budget,
+                    format_args!(", ... ({} more)", total - shown),
                 );
             }
-            out.push('}');
+            budget.push_str("}");
             ancestors.pop();
         }
         Some(ObjectLayout::Tuple) => {
             if is_cycle {
-                out.push_str("(<cycle>)");
+                budget.push_str("(<cycle>)");
                 return;
             }
-            if depth >= MAX_REPR_DEPTH {
-                out.push_str("(...)");
+            if depth >= MAX_REPR_DEPTH || budget.is_exhausted() {
+                budget.push_str("(...)");
                 return;
             }
             ancestors.push(r_val);
             let len = Worker::tuple_len(val).unwrap_or(0);
-            out.push('(');
+            budget.push_str("(");
+            let mut hit_budget = false;
             for i in 0..len.min(MAX_REPR_ITEMS) {
+                if budget.is_exhausted() {
+                    if !budget.is_truncated() {
+                        if i > 0 {
+                            budget.push_str(", ");
+                        }
+                        budget.push_str("...");
+                    }
+                    hit_budget = true;
+                    break;
+                }
                 if i > 0 {
-                    out.push_str(", ");
+                    budget.push_str(", ");
                 }
                 let live_tup = scope.get(r_val);
                 let item = Worker::tuple_get(live_tup, i).unwrap_or(Value::NULL);
                 let r_it = scope.push(item);
-                format_repr(scope, r_it, depth + 1, ancestors, out);
+                format_repr(scope, r_it, depth + 1, ancestors, budget);
             }
-            out.push(')');
+            if !hit_budget && len > MAX_REPR_ITEMS {
+                budget.push_str(", ...");
+            }
+            budget.push_str(")");
             ancestors.pop();
         }
         Some(
@@ -1521,13 +1665,13 @@ fn format_repr<'s>(
             | ObjectLayout::RawFunction
             | ObjectLayout::RealizedFunction
             | ObjectLayout::HostClosure,
-        ) => out.push_str("<function>"),
-        Some(ObjectLayout::Future) => out.push_str("<future>"),
+        ) => budget.push_str("<function>"),
+        Some(ObjectLayout::Future) => budget.push_str("<future>"),
         Some(ObjectLayout::Type) => {
             let realized = unsafe { &(*value_as_raw_ptr(val).cast::<TypeObject>()).ty };
-            let _ = std::fmt::Write::write_fmt(out, format_args!("<type {realized}>"));
+            let _ = std::fmt::Write::write_fmt(budget, format_args!("<type {realized}>"));
         }
-        _ => out.push_str("<object>"),
+        _ => budget.push_str("<object>"),
     }
 }
 

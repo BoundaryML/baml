@@ -595,7 +595,7 @@ func Test_every_supported_leaf_through_lists_and_maps(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lOptInt.Close()
-	lOptBig, err := baml_sdk.NewListRef[*big.Int](ctx, nil, big.NewInt(11))
+	lOptBig, err := baml_sdk.NewOptionalListRef[*big.Int](ctx, nil, big.NewInt(11))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -615,7 +615,7 @@ func Test_every_supported_leaf_through_lists_and_maps(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lOptBytes.Close()
-	lOptClass, err := baml_sdk.NewListRef[*baml_sdk.GoCodegenPrimitiveEdgesWirePrimitives](ctx, nil, classValue)
+	lOptClass, err := baml_sdk.NewOptionalListRef[*baml_sdk.GoCodegenPrimitiveEdgesWirePrimitives](ctx, nil, classValue)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -672,7 +672,7 @@ func Test_every_supported_leaf_through_lists_and_maps(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mOptInt.Close()
-	mOptBig, err := baml_sdk.NewMapRefFrom[string, *big.Int](ctx, map[string]*big.Int{"null": nil, "value": big.NewInt(14)})
+	mOptBig, err := baml_sdk.NewOptionalMapRefFrom[string, *big.Int](ctx, map[string]*big.Int{"null": nil, "value": big.NewInt(14)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -692,7 +692,7 @@ func Test_every_supported_leaf_through_lists_and_maps(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mOptBytes.Close()
-	mOptClass, err := baml_sdk.NewMapRefFrom[string, *baml_sdk.GoCodegenPrimitiveEdgesWirePrimitives](ctx, map[string]*baml_sdk.GoCodegenPrimitiveEdgesWirePrimitives{"null": nil, "value": classValue})
+	mOptClass, err := baml_sdk.NewOptionalMapRefFrom[string, *baml_sdk.GoCodegenPrimitiveEdgesWirePrimitives](ctx, map[string]*baml_sdk.GoCodegenPrimitiveEdgesWirePrimitives{"null": nil, "value": classValue})
 	if err != nil {
 		t.Fatal(err)
 	}

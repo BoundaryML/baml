@@ -787,15 +787,32 @@ impl NativeRenderer<'_> {
                 .to_string();
             let mut ctor_params = vec!["ctx context.Context".to_string()];
             let mut ctor_body = String::new();
+            let mut type_var_samples: BTreeMap<String, String> = BTreeMap::new();
             for (idx, (_, go_field, fty, _)) in fields.iter().enumerate() {
                 let pname = format!("arg{idx}_{}", go_field.to_lowercase());
                 let pty = self.go_type(fty, &owner);
+                if matches!(fty, GoTy::TypeVar(_)) {
+                    type_var_samples
+                        .entry(pty.clone())
+                        .or_insert_with(|| pname.clone());
+                }
                 ctor_params.push(format!("{pname} {pty}"));
                 ctor_body.push_str(
                     &self
                         .encode_slot_stmt(fty, &owner, &pname, "0", 2)
                         .replace('\u{1}', ""),
                 );
+            }
+            let mut ctor_type_args = String::new();
+            for var in &vars {
+                if let Some(sample) = type_var_samples.get(var) {
+                    let _ = write!(
+                        ctor_type_args,
+                        ", func(p *{LIB}.Program) (any, error) {{ return {LIB}.TypeArgOfValue[{var}](p, {sample}) }}"
+                    );
+                } else {
+                    let _ = write!(ctor_type_args, ", {LIB}.TypeArgOf[{var}]");
+                }
             }
             let _ = writeln!(
                 out,
@@ -804,7 +821,7 @@ impl NativeRenderer<'_> {
                  \tif err := {NATIVE}.Program.Ensure(); err != nil {{\n\
                  \t\treturn nil, err\n\
                  \t}}\n\
-                 \tdesc, err := {LIB}.ClassType({NATIVE}.Program, {slot}{type_args})\n\
+                 \tdesc, err := {LIB}.ClassType({NATIVE}.Program, {slot}{ctor_type_args})\n\
                  \tif err != nil {{\n\
                  \t\treturn nil, err\n\
                  \t}}\n\
@@ -1242,6 +1259,15 @@ impl NativeRenderer<'_> {
             ),
         );
         emit_if_free(
+            "NewOptionalListRef",
+            &format!(
+                "// NewOptionalListRef explicitly allocates a live BAML list with optional element type `T?` on the heap.\n\
+                 func NewOptionalListRef[T any](ctx context.Context, elems ...T) (*{LIB}.ListRef[T], error) {{\n\
+                 \treturn {LIB}.AllocOptionalListRef[T](ctx, {NATIVE}.Program, elems...)\n\
+                 }}"
+            ),
+        );
+        emit_if_free(
             "MapRef",
             &format!("type MapRef[K comparable, V any] = {LIB}.MapRef[K, V]"),
         );
@@ -1260,6 +1286,24 @@ impl NativeRenderer<'_> {
                 "// NewMapRefFrom explicitly allocates a live BAML map on the heap from a Go map.\n\
                  func NewMapRefFrom[K comparable, V any](ctx context.Context, m map[K]V) (*{LIB}.MapRef[K, V], error) {{\n\
                  \treturn {LIB}.AllocMapRefFrom[K, V](ctx, {NATIVE}.Program, m)\n\
+                 }}"
+            ),
+        );
+        emit_if_free(
+            "NewOptionalMapRef",
+            &format!(
+                "// NewOptionalMapRef explicitly allocates a live BAML map with optional value type `V?` on the heap from entries.\n\
+                 func NewOptionalMapRef[K comparable, V any](ctx context.Context, entries ...{LIB}.MapEntry[K, V]) (*{LIB}.MapRef[K, V], error) {{\n\
+                 \treturn {LIB}.AllocOptionalMapRef[K, V](ctx, {NATIVE}.Program, entries...)\n\
+                 }}"
+            ),
+        );
+        emit_if_free(
+            "NewOptionalMapRefFrom",
+            &format!(
+                "// NewOptionalMapRefFrom explicitly allocates a live BAML map with optional value type `V?` on the heap from a Go map.\n\
+                 func NewOptionalMapRefFrom[K comparable, V any](ctx context.Context, m map[K]V) (*{LIB}.MapRef[K, V], error) {{\n\
+                 \treturn {LIB}.AllocOptionalMapRefFrom[K, V](ctx, {NATIVE}.Program, m)\n\
                  }}"
             ),
         );

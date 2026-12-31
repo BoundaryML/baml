@@ -647,6 +647,7 @@ func readMediaSlotByName(r *Reader, qn string) (*string, []byte, *string, *strin
 		r.Failf("media type %q requires a loaded library", qn)
 		return nil, nil, nil, nil, nil
 	}
+	r.claimWireHandle(r.P-14, hid)
 	lib := r.prog.lib
 	defer lib.releaseRaw(hid)
 	t, ok := lib.desc.typeByName(qn)
@@ -1393,12 +1394,27 @@ func field(raw any, key string) any {
 
 // ---------------------------------------------------------------- generic instantiation & calls
 
+// typeDescriptorProvider is implemented by live dynamic handles whose runtime
+// shape is known only on the instance (such as *TupleRef).
+type typeDescriptorProvider interface {
+	TypeDescriptor() (any, error)
+}
+
 func TypeArgOf[T any](p *Program) (any, error) {
 	c, err := CodecFor[T]()
 	if err != nil {
 		return nil, err
 	}
 	return c.Type(p)
+}
+
+// TypeArgOfValue returns the describe JSON type descriptor for T, using a live
+// handle's runtime TypeDescriptor (such as *TupleRef) when present.
+func TypeArgOfValue[T any](p *Program, v T) (any, error) {
+	if tp, ok := any(v).(typeDescriptorProvider); ok && !IsNilInput(v) {
+		return tp.TypeDescriptor()
+	}
+	return TypeArgOf[T](p)
 }
 
 type TypeArg struct {

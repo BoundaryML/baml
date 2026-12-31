@@ -1767,3 +1767,76 @@ fn generic_future_union_collects_type_vars_and_emits_parameterized_enum() {
         "expected function to reference parameterized StringOrTFuture<T> in:\n{lib}"
     );
 }
+
+#[test]
+fn class_constructors_check_sdk_type_ok_before_allocation() {
+    let pair = name("user", &[], "Pair");
+    let boxed = name("user", &[], "Box");
+    let t_var = Ty::TypeVar(baml_sdkgen_types::ParamTy::new(
+        0,
+        baml_base::Name::new("T"),
+    ));
+
+    let mut pool = SymbolPool::new();
+    pool.insert(
+        pair.clone(),
+        class(&pair, vec![("a", Ty::Int), ("b", Ty::Int)]),
+    );
+    pool.insert(
+        boxed.clone(),
+        Symbol::Class(Class {
+            crossing: ClassCrossing::Fields,
+            name: boxed,
+            generic_params: vec![baml_base::Name::new("T")],
+            docstring: None,
+            properties: vec![ClassProperty {
+                name: baml_base::Name::new("value"),
+                docstring: None,
+                ty: t_var,
+                json_fallback: false,
+                json_flatten: false,
+                json_rename: None,
+            }],
+            static_methods: Vec::new(),
+            instance_methods: Vec::new(),
+            origin: origin(),
+            json_omit_nulls: false,
+        }),
+    );
+
+    let generated = generate(&pool);
+    assert!(generated.warnings.is_empty(), "{:?}", generated.warnings);
+    let lib = flat_sig(text(&generated, "src/lib.rs"));
+
+    // Non-generic constructor: check_sdk_type_ok must precede ObjectHandle::alloc.
+    let pair_impl = lib
+        .find("implPair{")
+        .unwrap_or_else(|| panic!("missing impl Pair in:\n{lib}"));
+    let pair_section = &lib[pair_impl..];
+    let pair_check = pair_section
+        .find("__linked.check_sdk_type_ok(")
+        .unwrap_or_else(|| panic!("missing check_sdk_type_ok in Pair::new:\n{pair_section}"));
+    let pair_alloc = pair_section
+        .find("crate::baml_bridge::ObjectHandle::alloc(__linked,__type_id")
+        .unwrap_or_else(|| panic!("missing ObjectHandle::alloc in Pair::new:\n{pair_section}"));
+    assert!(
+        pair_check < pair_alloc,
+        "Pair::new must call check_sdk_type_ok before ObjectHandle::alloc:\n{pair_section}"
+    );
+
+    // Generic constructor: check_sdk_type_ok must precede ObjectHandle::alloc_typed.
+    let box_impl = lib
+        .find("impl<T:crate::baml_bridge::BamlValue>Box<T>{")
+        .unwrap_or_else(|| panic!("missing impl<T> Box<T> in:\n{lib}"));
+    let box_section = &lib[box_impl..];
+    let box_check = box_section
+        .find("__linked.check_sdk_type_ok(")
+        .unwrap_or_else(|| panic!("missing check_sdk_type_ok in Box::new:\n{box_section}"));
+    let box_alloc = box_section
+        .find("crate::baml_bridge::ObjectHandle::alloc_typed(__linked,&__tj")
+        .unwrap_or_else(|| panic!("missing ObjectHandle::alloc_typed in Box::new:\n{box_section}"));
+    assert!(
+        box_check < box_alloc,
+        "Box::new must call check_sdk_type_ok before ObjectHandle::alloc_typed:\n{box_section}"
+    );
+}

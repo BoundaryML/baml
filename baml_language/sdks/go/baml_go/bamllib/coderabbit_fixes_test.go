@@ -3,7 +3,11 @@ package bamllib
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
+	"math/big"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,10 +22,12 @@ type stubCapi struct {
 	mu           sync.Mutex
 	released     []uint64
 	allocCalls   int
+	allocTypedFn func(b *opBuf) int32
 	fieldGetFn   func(handle uint64, expectedTypeID, fieldIdx uint32, b *opBuf) int32
 	fieldSetFn   func(handle uint64, expectedTypeID, fieldIdx uint32, b *opBuf) int32
 	listLenFn    func(handle uint64, b *opBuf) int32
 	listGetFn    func(handle, index uint64, b *opBuf) int32
+	listSliceFn  func(handle, start, end uint64, b *opBuf) int32
 	mapEntriesFn func(handle uint64, b *opBuf) int32
 	handleTypeFn func(handle uint64, b *opBuf) int32
 	realizedTyFn func(rtid uint32, b *opBuf) int32
@@ -40,6 +46,20 @@ func (s *stubCapi) alloc(typeID uint32, b *opBuf) int32 {
 	s.mu.Unlock()
 	b.outU64 = 1
 	return rcOK
+}
+
+func (s *stubCapi) allocTyped(b *opBuf) int32 {
+	if s.allocTypedFn != nil {
+		return s.allocTypedFn(b)
+	}
+	return rcErrInvalidOperation
+}
+
+func (s *stubCapi) listSlice(handle, start, end uint64, b *opBuf) int32 {
+	if s.listSliceFn != nil {
+		return s.listSliceFn(handle, start, end, b)
+	}
+	return rcErrInvalidOperation
 }
 
 func (s *stubCapi) fieldGet(handle uint64, expectedTypeID, fieldIdx uint32, b *opBuf) int32 {
@@ -480,5 +500,539 @@ func TestUnionOfPrefersExactIntOverFloatWidening(t *testing.T) {
 	}
 	if f, ok := got2.(float64); !ok || f != 42.0 {
 		t.Fatalf("UnionOf(float, string).Decode(SlotInt(42)) = %T(%v), want float64(42)", got2, got2)
+	}
+}
+
+// Finding 3 (round 2): JSON decoding must release EVERY transferred wire handle
+// count when decoding stops early (child error or depth guard), for both raw
+// and adopted JSON readers, without double-releasing.
+func TestJSONDecodeReleasesAllHandlesOnEarlyChildFailure(t *testing.T) {
+	const childA uint64 = 101
+	const childB uint64 = 102
+	const parentMap uint64 = 202
+
+	var elemSlot Writer
+	elemSlot.WriteSlotInt(7)
+
+	buildMapEntries := func(hA, hB uint64) []byte {
+		var w Writer
+		w.U32(2)
+		w.WriteSlotString("a")
+		w.B = append(w.B, encodeSlotRefHandle(hA, HandleKindList, ^uint32(0))...)
+		w.WriteSlotString("b")
+		w.B = append(w.B, encodeSlotRefHandle(hB, HandleKindList, ^uint32(0))...)
+		return w.B
+	}
+
+	t.Run("raw_success", func(t *testing.T) {
+		entries := buildMapEntries(childA, childB)
+		api := &stubCapi{
+			mapEntriesFn: func(handle uint64, b *opBuf) int32 { return copyIntoOpBuf(b, entries) },
+			listLenFn: func(handle uint64, b *opBuf) int32 {
+				b.outU64 = 1
+				return rcOK
+			},
+			listGetFn: func(handle, index uint64, b *opBuf) int32 { return copyIntoOpBuf(b, elemSlot.B) },
+		}
+		lib := newStubLib(api, Description{Format: DescribeFormat})
+		prog := &Program{loaded: true, lib: lib}
+
+		r := Reader{B: encodeSlotRefHandle(parentMap, HandleKindMap, ^uint32(0)), prog: prog}
+		got := r.ReadSlotJSON(0)
+		if err := r.Done(); err != nil {
+			t.Fatalf("ReadSlotJSON failed: %v", err)
+		}
+		want := map[string]any{"a": []any{int64(7)}, "b": []any{int64(7)}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %#v, want %#v", got, want)
+		}
+		wantReleases := []uint64{childA, childB, parentMap}
+		if !slices.Equal(api.released, wantReleases) {
+			t.Fatalf("released = %v, want %v", api.released, wantReleases)
+		}
+	})
+
+	t.Run("raw_first_child_fails", func(t *testing.T) {
+		entries := buildMapEntries(childA, childB)
+		api := &stubCapi{
+			mapEntriesFn: func(handle uint64, b *opBuf) int32 { return copyIntoOpBuf(b, entries) },
+			listLenFn: func(handle uint64, b *opBuf) int32 {
+				if handle == childA {
+					return rcErrInternal
+				}
+				b.outU64 = 1
+				return rcOK
+			},
+			listGetFn: func(handle, index uint64, b *opBuf) int32 { return copyIntoOpBuf(b, elemSlot.B) },
+		}
+		lib := newStubLib(api, Description{Format: DescribeFormat})
+		prog := &Program{loaded: true, lib: lib}
+
+		r := Reader{B: encodeSlotRefHandle(parentMap, HandleKindMap, ^uint32(0)), prog: prog}
+		_ = r.ReadSlotJSON(0)
+		if r.Err() == nil {
+			t.Fatal("expected error when first child listLen fails")
+		}
+		wantReleases := []uint64{childA, childB, parentMap}
+		if !slices.Equal(api.released, wantReleases) {
+			t.Fatalf("released = %v, want %v", api.released, wantReleases)
+		}
+	})
+
+	t.Run("adopted_first_child_fails", func(t *testing.T) {
+		entries := buildMapEntries(childA, childB)
+		api := &stubCapi{
+			mapEntriesFn: func(handle uint64, b *opBuf) int32 { return copyIntoOpBuf(b, entries) },
+			listLenFn: func(handle uint64, b *opBuf) int32 {
+				if handle == childA {
+					return rcErrInternal
+				}
+				b.outU64 = 1
+				return rcOK
+			},
+			listGetFn: func(handle, index uint64, b *opBuf) int32 { return copyIntoOpBuf(b, elemSlot.B) },
+		}
+		lib := newStubLib(api, Description{Format: DescribeFormat})
+		prog := &Program{loaded: true, lib: lib}
+		sharedMap := lib.newHandle(parentMap)
+		defer sharedMap.Release()
+
+		r := Reader{prog: prog}
+		_ = r.ReadHandleAsJSON(sharedMap, HandleKindMap, 0)
+		if r.Err() == nil {
+			t.Fatal("expected error when first child listLen fails")
+		}
+		if sharedMap.released.Load() {
+			t.Fatal("shared adopted parent map was unexpectedly released")
+		}
+		wantReleases := []uint64{childA, childB}
+		if !slices.Equal(api.released, wantReleases) {
+			t.Fatalf("released = %v, want %v", api.released, wantReleases)
+		}
+	})
+
+	t.Run("raw_duplicate_handle_id_early_failure", func(t *testing.T) {
+		entries := buildMapEntries(childA, childA)
+		api := &stubCapi{
+			mapEntriesFn: func(handle uint64, b *opBuf) int32 { return copyIntoOpBuf(b, entries) },
+			listLenFn:    func(handle uint64, b *opBuf) int32 { return rcErrInternal },
+		}
+		lib := newStubLib(api, Description{Format: DescribeFormat})
+		prog := &Program{loaded: true, lib: lib}
+
+		r := Reader{B: encodeSlotRefHandle(parentMap, HandleKindMap, ^uint32(0)), prog: prog}
+		_ = r.ReadSlotJSON(0)
+		if r.Err() == nil {
+			t.Fatal("expected error when first child fails")
+		}
+		wantReleases := []uint64{childA, childA, parentMap}
+		if !slices.Equal(api.released, wantReleases) {
+			t.Fatalf("released = %v, want %v", api.released, wantReleases)
+		}
+	})
+}
+
+func TestJSONDecodeReleasesHandlesOnDepthGuard(t *testing.T) {
+	const childA uint64 = 101
+	const childB uint64 = 102
+	const parent uint64 = 202
+
+	var mapEntries Writer
+	mapEntries.U32(2)
+	mapEntries.WriteSlotString("a")
+	mapEntries.B = append(mapEntries.B, encodeSlotRefHandle(childA, HandleKindList, ^uint32(0))...)
+	mapEntries.WriteSlotString("b")
+	mapEntries.B = append(mapEntries.B, encodeSlotRefHandle(childB, HandleKindList, ^uint32(0))...)
+
+	t.Run("standalone_ReadSlotJSON_depth_guard", func(t *testing.T) {
+		api := &stubCapi{}
+		lib := newStubLib(api, Description{Format: DescribeFormat})
+		prog := &Program{loaded: true, lib: lib}
+
+		r := Reader{B: encodeSlotRefHandle(childA, HandleKindList, ^uint32(0)), prog: prog}
+		_ = r.ReadSlotJSON(MaxDepth)
+		if r.Err() == nil || !strings.Contains(r.Err().Error(), "nested deeper") {
+			t.Fatalf("ReadSlotJSON(MaxDepth) err = %v, want depth guard error", r.Err())
+		}
+		if !slices.Equal(api.released, []uint64{childA}) {
+			t.Fatalf("released = %v, want [%d]", api.released, childA)
+		}
+	})
+
+	t.Run("raw_map_entries_depth_guard", func(t *testing.T) {
+		api := &stubCapi{
+			mapEntriesFn: func(handle uint64, b *opBuf) int32 { return copyIntoOpBuf(b, mapEntries.B) },
+		}
+		lib := newStubLib(api, Description{Format: DescribeFormat})
+		prog := &Program{loaded: true, lib: lib}
+
+		r := Reader{B: encodeSlotRefHandle(parent, HandleKindMap, ^uint32(0)), prog: prog}
+		_ = r.ReadSlotJSON(MaxDepth - 1)
+		if r.Err() == nil || !strings.Contains(r.Err().Error(), "nested deeper") {
+			t.Fatalf("ReadSlotJSON(MaxDepth-1) err = %v, want depth guard error", r.Err())
+		}
+		want := []uint64{childA, childB, parent}
+		if !slices.Equal(api.released, want) {
+			t.Fatalf("released = %v, want %v", api.released, want)
+		}
+	})
+
+	t.Run("adopted_map_entries_depth_guard", func(t *testing.T) {
+		api := &stubCapi{
+			mapEntriesFn: func(handle uint64, b *opBuf) int32 { return copyIntoOpBuf(b, mapEntries.B) },
+		}
+		lib := newStubLib(api, Description{Format: DescribeFormat})
+		prog := &Program{loaded: true, lib: lib}
+		sharedMap := lib.newHandle(parent)
+		defer sharedMap.Release()
+
+		r := Reader{prog: prog}
+		_ = r.ReadHandleAsJSON(sharedMap, HandleKindMap, MaxDepth-1)
+		if r.Err() == nil || !strings.Contains(r.Err().Error(), "nested deeper") {
+			t.Fatalf("ReadHandleAsJSON(MaxDepth-1) err = %v, want depth guard error", r.Err())
+		}
+		if sharedMap.released.Load() {
+			t.Fatal("shared adopted parent map was unexpectedly released")
+		}
+		want := []uint64{childA, childB}
+		if !slices.Equal(api.released, want) {
+			t.Fatalf("released = %v, want %v", api.released, want)
+		}
+	})
+
+	t.Run("raw_and_adopted_list_depth_guard", func(t *testing.T) {
+		childSlot := encodeSlotRefHandle(childA, HandleKindList, ^uint32(0))
+		api := &stubCapi{
+			listLenFn: func(handle uint64, b *opBuf) int32 {
+				b.outU64 = 1
+				return rcOK
+			},
+			listGetFn: func(handle, index uint64, b *opBuf) int32 {
+				return copyIntoOpBuf(b, childSlot)
+			},
+		}
+		lib := newStubLib(api, Description{Format: DescribeFormat})
+		prog := &Program{loaded: true, lib: lib}
+
+		r := Reader{B: encodeSlotRefHandle(parent, HandleKindList, ^uint32(0)), prog: prog}
+		_ = r.ReadSlotJSON(MaxDepth - 1)
+		if r.Err() == nil || !strings.Contains(r.Err().Error(), "nested deeper") {
+			t.Fatalf("raw list ReadSlotJSON(MaxDepth-1) err = %v, want depth guard error", r.Err())
+		}
+		if !slices.Equal(api.released, []uint64{childA, parent}) {
+			t.Fatalf("raw list released = %v, want [%d %d]", api.released, childA, parent)
+		}
+		api.released = nil
+
+		sharedList := lib.newHandle(parent)
+		defer sharedList.Release()
+		r2 := Reader{prog: prog}
+		_ = r2.ReadHandleAsJSON(sharedList, HandleKindList, MaxDepth-1)
+		if r2.Err() == nil || !strings.Contains(r2.Err().Error(), "nested deeper") {
+			t.Fatalf("adopted list ReadHandleAsJSON(MaxDepth-1) err = %v, want depth guard error", r2.Err())
+		}
+		if sharedList.released.Load() {
+			t.Fatal("shared adopted parent list was unexpectedly released")
+		}
+		if !slices.Equal(api.released, []uint64{childA}) {
+			t.Fatalf("adopted list released = %v, want [%d]", api.released, childA)
+		}
+	})
+
+	t.Run("list_slice_and_map_entries_early_decode_failure", func(t *testing.T) {
+		var sliceBuf Writer
+		sliceBuf.U32(2)
+		sliceBuf.WriteSlotInt(99) // wrong slot tag where *ListRef[int64] expects SlotRefHandle
+		sliceBuf.B = append(sliceBuf.B, encodeSlotRefHandle(childB, HandleKindList, ^uint32(0))...)
+
+		var badMapBuf Writer
+		badMapBuf.U32(2)
+		badMapBuf.WriteSlotInt(1) // wrong key tag where string key is expected
+		badMapBuf.B = append(badMapBuf.B, encodeSlotRefHandle(childA, HandleKindList, ^uint32(0))...)
+		badMapBuf.WriteSlotString("b")
+		badMapBuf.B = append(badMapBuf.B, encodeSlotRefHandle(childB, HandleKindList, ^uint32(0))...)
+
+		api := &stubCapi{
+			listSliceFn:  func(handle, start, end uint64, b *opBuf) int32 { return copyIntoOpBuf(b, sliceBuf.B) },
+			mapEntriesFn: func(handle uint64, b *opBuf) int32 { return copyIntoOpBuf(b, badMapBuf.B) },
+		}
+		lib := newStubLib(api, Description{Format: DescribeFormat})
+		prog := &Program{loaded: true, lib: lib}
+
+		lc, err := CodecFor[*ListRef[int64]]()
+		if err != nil {
+			t.Fatal(err)
+		}
+		lh := lib.newHandle(301)
+		defer lh.Release()
+		lr := WrapListRef(prog, lh, ListOps[*ListRef[int64]]{
+			DecodeElem: func(r *Reader) *ListRef[int64] { return lc.Decode(r, 0) },
+			EncodeElem: func(w *Writer, v *ListRef[int64]) { lc.Encode(w, v, 0) },
+		})
+		if _, err := lr.Slice(context.Background(), 0, 2); err == nil {
+			t.Fatal("expected ListRef.Slice error on mismatched element slot")
+		}
+		if !slices.Equal(api.released, []uint64{childB}) {
+			t.Fatalf("ListRef.Slice released = %v, want [%d]", api.released, childB)
+		}
+		api.released = nil
+
+		mh := lib.newHandle(302)
+		defer mh.Release()
+		mr := WrapMapRef(prog, mh, MapOps[string, *ListRef[int64]]{
+			EncodeKey: EncodeMapStringKey,
+			DecodeKey: DecodeMapStringKey,
+			DecodeVal: func(r *Reader) *ListRef[int64] { return lc.Decode(r, 0) },
+			EncodeVal: func(w *Writer, v *ListRef[int64]) { lc.Encode(w, v, 0) },
+		})
+		if _, err := mr.Entries(context.Background()); err == nil {
+			t.Fatal("expected MapRef.Entries error on mismatched key slot")
+		}
+		if !slices.Equal(api.released, []uint64{childA, childB}) {
+			t.Fatalf("MapRef.Entries released = %v, want [%d %d]", api.released, childA, childB)
+		}
+	})
+}
+
+// Finding 4: AllocListRef and AllocMapRef must not widen non-optional element
+// or value codecs to Optional based on nil contents; AllocOptionalListRef /
+// AllocOptionalMapRef / AllocOptionalMapRefFrom provide explicit optional types.
+func TestAllocListAndMapRefConsistentWithCodecs(t *testing.T) {
+	var allocatedTypeJSONs []string
+	var nextHID uint64 = 1000
+	api := &stubCapi{
+		allocTypedFn: func(b *opBuf) int32 {
+			allocatedTypeJSONs = append(allocatedTypeJSONs, string(b.inA))
+			nextHID++
+			b.outU64 = nextHID
+			return rcOK
+		},
+	}
+	lib := newStubLib(api, Description{Format: DescribeFormat})
+	prog := &Program{loaded: true, lib: lib}
+	ctx := context.Background()
+
+	// Non-optional element/value codecs must reject nil instead of silently
+	// widening the allocated runtime type away from BAMLCodec().
+	if _, err := AllocListRef[*ListRef[int64]](ctx, prog, nil); err == nil || !strings.Contains(err.Error(), "AllocOptionalListRef") {
+		t.Fatalf("AllocListRef[*ListRef[int64]](nil) err = %v, want non-optional nil rejection", err)
+	}
+	if _, err := AllocMapRef[string, *ListRef[int64]](ctx, prog, MapEntry[string, *ListRef[int64]]{Key: "k", Value: nil}); err == nil || !strings.Contains(err.Error(), "AllocOptionalMapRef") {
+		t.Fatalf("AllocMapRef[string, *ListRef[int64]](nil) err = %v, want non-optional nil rejection", err)
+	}
+	if _, err := AllocListRef[*big.Int](ctx, prog, nil); err == nil || !strings.Contains(err.Error(), "AllocOptionalListRef") {
+		t.Fatalf("AllocListRef[*big.Int](nil) err = %v, want non-optional nil rejection", err)
+	}
+	if _, err := AllocMapRefFrom[string, *fakeHandleClass](ctx, prog, map[string]*fakeHandleClass{"k": nil}); err == nil || !strings.Contains(err.Error(), "AllocOptionalMapRef") {
+		t.Fatalf("AllocMapRefFrom[string, *fakeHandleClass](nil) err = %v, want non-optional nil rejection", err)
+	}
+	if len(allocatedTypeJSONs) != 0 {
+		t.Fatalf("unexpected allocTyped calls on rejected nil inputs: %v", allocatedTypeJSONs)
+	}
+
+	// Already-optional pointer codecs (*int64) and `any` still accept nil and
+	// allocate types matching their declared codecs.
+	optIntList, err := AllocListRef[*int64](ctx, prog, nil)
+	if err != nil {
+		t.Fatalf("AllocListRef[*int64](nil) failed: %v", err)
+	}
+	defer optIntList.Release()
+	if got, want := allocatedTypeJSONs[len(allocatedTypeJSONs)-1], `{"kind":"list","of":{"kind":"optional","of":{"kind":"int"}}}`; got != want {
+		t.Fatalf("AllocListRef[*int64] typeJSON = %s, want %s", got, want)
+	}
+
+	optIntMap, err := AllocMapRef[string, *int64](ctx, prog, MapEntry[string, *int64]{Key: "k", Value: nil})
+	if err != nil {
+		t.Fatalf("AllocMapRef[string, *int64](nil) failed: %v", err)
+	}
+	defer optIntMap.Release()
+	if got, want := allocatedTypeJSONs[len(allocatedTypeJSONs)-1], `{"key":{"kind":"string"},"kind":"map","value":{"kind":"optional","of":{"kind":"int"}}}`; got != want {
+		t.Fatalf("AllocMapRef[string, *int64] typeJSON = %s, want %s", got, want)
+	}
+
+	anyList, err := AllocListRef[any](ctx, prog, nil)
+	if err != nil {
+		t.Fatalf("AllocListRef[any](nil) failed: %v", err)
+	}
+	defer anyList.Release()
+
+	// Explicit AllocOptionalListRef / AllocOptionalMapRef / AllocOptionalMapRefFrom
+	// always allocate optional element/value types, even when empty or containing nil.
+	emptyOptNested, err := AllocOptionalListRef[*ListRef[int64]](ctx, prog)
+	if err != nil {
+		t.Fatalf("AllocOptionalListRef[*ListRef[int64]]() failed: %v", err)
+	}
+	defer emptyOptNested.Release()
+	if got, want := allocatedTypeJSONs[len(allocatedTypeJSONs)-1], `{"kind":"list","of":{"kind":"optional","of":{"kind":"list","of":{"kind":"int"}}}}`; got != want {
+		t.Fatalf("AllocOptionalListRef empty typeJSON = %s, want %s", got, want)
+	}
+
+	nilOptNested, err := AllocOptionalListRef[*ListRef[int64]](ctx, prog, nil)
+	if err != nil {
+		t.Fatalf("AllocOptionalListRef[*ListRef[int64]](nil) failed: %v", err)
+	}
+	defer nilOptNested.Release()
+	if got, want := allocatedTypeJSONs[len(allocatedTypeJSONs)-1], `{"kind":"list","of":{"kind":"optional","of":{"kind":"list","of":{"kind":"int"}}}}`; got != want {
+		t.Fatalf("AllocOptionalListRef nil typeJSON = %s, want %s", got, want)
+	}
+
+	// Already-optional *int64 is not double-wrapped by AllocOptionalListRef.
+	optIntList2, err := AllocOptionalListRef[*int64](ctx, prog, nil)
+	if err != nil {
+		t.Fatalf("AllocOptionalListRef[*int64](nil) failed: %v", err)
+	}
+	defer optIntList2.Release()
+	if got, want := allocatedTypeJSONs[len(allocatedTypeJSONs)-1], `{"kind":"list","of":{"kind":"optional","of":{"kind":"int"}}}`; got != want {
+		t.Fatalf("AllocOptionalListRef[*int64] typeJSON = %s, want %s", got, want)
+	}
+
+	emptyOptMap, err := AllocOptionalMapRef[string, *ListRef[int64]](ctx, prog)
+	if err != nil {
+		t.Fatalf("AllocOptionalMapRef empty failed: %v", err)
+	}
+	defer emptyOptMap.Release()
+	if got, want := allocatedTypeJSONs[len(allocatedTypeJSONs)-1], `{"key":{"kind":"string"},"kind":"map","value":{"kind":"optional","of":{"kind":"list","of":{"kind":"int"}}}}`; got != want {
+		t.Fatalf("AllocOptionalMapRef empty typeJSON = %s, want %s", got, want)
+	}
+
+	nilOptMap, err := AllocOptionalMapRefFrom[string, *ListRef[int64]](ctx, prog, map[string]*ListRef[int64]{"k": nil})
+	if err != nil {
+		t.Fatalf("AllocOptionalMapRefFrom nil failed: %v", err)
+	}
+	defer nilOptMap.Release()
+	if got, want := allocatedTypeJSONs[len(allocatedTypeJSONs)-1], `{"key":{"kind":"string"},"kind":"map","value":{"kind":"optional","of":{"kind":"list","of":{"kind":"int"}}}}`; got != want {
+		t.Fatalf("AllocOptionalMapRefFrom nil typeJSON = %s, want %s", got, want)
+	}
+}
+
+// Finding 5: *TupleRef must not emit invalid {"kind":"tuple"} without "items";
+// static TypeArgOf[*TupleRef] rejects cleanly while live *TupleRef derives
+// {"kind":"tuple","items":[...]} from its RealizedType / allocation descriptor.
+func TestTupleRefTypeDescriptorAndTypeArgOf(t *testing.T) {
+	var allocatedTypeJSONs []string
+	var nextHID uint64 = 2000
+	api := &stubCapi{
+		allocTypedFn: func(b *opBuf) int32 {
+			allocatedTypeJSONs = append(allocatedTypeJSONs, string(b.inA))
+			nextHID++
+			b.outU64 = nextHID
+			return rcOK
+		},
+	}
+	lib := newStubLib(api, Description{
+		Format: DescribeFormat,
+		Types: []TypeDesc{
+			{ID: 0, Kind: "class", QualifiedName: "Box"},
+		},
+	})
+	prog := &Program{
+		loaded:  true,
+		lib:     lib,
+		typeIDs: []uint32{0},
+	}
+
+	// Static TypeArgOf[*TupleRef] has no shape and must fail cleanly rather
+	// than returning invalid {"kind":"tuple"}.
+	if desc, err := TypeArgOf[*TupleRef](prog); err == nil {
+		t.Fatalf("TypeArgOf[*TupleRef] unexpectedly succeeded with %#v", desc)
+	}
+	if desc, err := TypeArgOfValue[*TupleRef](prog, nil); err == nil {
+		t.Fatalf("TypeArgOfValue[*TupleRef](nil) unexpectedly succeeded with %#v", desc)
+	}
+
+	// A live *TupleRef with a cached RealizedTy derives {"kind":"tuple","items":[...]}.
+	h := lib.newHandle(401)
+	defer h.Release()
+	h.SetRealizedType(RTTuple(RTInt(), RTString(), RTBool()))
+	triple := WrapTupleRef(prog, h, nil)
+
+	desc, err := triple.TypeDescriptor()
+	if err != nil {
+		t.Fatalf("triple.TypeDescriptor() failed: %v", err)
+	}
+	raw, err := json.Marshal(desc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTriple := `{"items":[{"kind":"int"},{"kind":"string"},{"kind":"bool"}],"kind":"tuple"}`
+	if string(raw) != wantTriple {
+		t.Fatalf("triple.TypeDescriptor() = %s, want %s", raw, wantTriple)
+	}
+
+	// TypeArgOfValue[*TupleRef](prog, triple) supplies the full tuple shape,
+	// allowing ClassType (e.g. NewBox[*TupleRef](ctx, triple)) to succeed.
+	boxDesc, err := ClassType(prog, 0, func(p *Program) (any, error) {
+		return TypeArgOfValue(p, triple)
+	})
+	if err != nil {
+		t.Fatalf("ClassType(Box, triple) failed: %v", err)
+	}
+	boxRaw, err := json.Marshal(boxDesc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBox := `{"args":[` + wantTriple + `],"id":0,"kind":"class"}`
+	if string(boxRaw) != wantBox {
+		t.Fatalf("ClassType(Box, triple) = %s, want %s", boxRaw, wantBox)
+	}
+
+	// Nesting a live *TupleRef inside AllocTupleRef also emits its full items shape.
+	outer, err := AllocTupleRef(context.Background(), prog, triple, "tail")
+	if err != nil {
+		t.Fatalf("AllocTupleRef(triple, \"tail\") failed: %v", err)
+	}
+	defer outer.Release()
+	wantOuter := `{"items":[` + wantTriple + `,{"kind":"string"}],"kind":"tuple"}`
+	if got := allocatedTypeJSONs[len(allocatedTypeJSONs)-1]; got != wantOuter {
+		t.Fatalf("AllocTupleRef nested typeJSON = %s, want %s", got, wantOuter)
+	}
+
+	// Shaped *Tuple2Ref[int64, string] still works statically via TypeArgOf.
+	pairDesc, err := TypeArgOf[*Tuple2Ref[int64, string]](prog)
+	if err != nil {
+		t.Fatalf("TypeArgOf[*Tuple2Ref[int64, string]] failed: %v", err)
+	}
+	pairRaw, err := json.Marshal(pairDesc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"items":[{"kind":"int"},{"kind":"string"}],"kind":"tuple"}`; string(pairRaw) != want {
+		t.Fatalf("TypeArgOf[*Tuple2Ref[int64, string]] = %s, want %s", pairRaw, want)
+	}
+}
+
+// Finding 6: (*FutureRef[T]).BAMLCodec().Type must include "of" and propagate
+// errors from elem.Type(p).
+func TestFutureRefCodecTypeIncludesOfAndPropagatesErrors(t *testing.T) {
+	desc, err := TypeArgOf[*FutureRef[int64]](nil)
+	if err != nil {
+		t.Fatalf("TypeArgOf[*FutureRef[int64]] failed: %v", err)
+	}
+	raw, err := json.Marshal(desc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"kind":"future","of":{"kind":"int"}}`; string(raw) != want {
+		t.Fatalf("TypeArgOf[*FutureRef[int64]] = %s, want %s", raw, want)
+	}
+
+	nestedDesc, err := TypeArgOf[*FutureRef[*ListRef[string]]](nil)
+	if err != nil {
+		t.Fatalf("TypeArgOf[*FutureRef[*ListRef[string]]] failed: %v", err)
+	}
+	nestedRaw, err := json.Marshal(nestedDesc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"kind":"future","of":{"kind":"list","of":{"kind":"string"}}}`; string(nestedRaw) != want {
+		t.Fatalf("TypeArgOf[*FutureRef[*ListRef[string]]] = %s, want %s", nestedRaw, want)
+	}
+
+	// Element type errors must be propagated (never silently producing {"kind":"future","of":null}).
+	if bad, err := TypeArgOf[*FutureRef[any]](nil); err == nil {
+		t.Fatalf("TypeArgOf[*FutureRef[any]] unexpectedly succeeded with %#v", bad)
+	}
+	if bad, err := TypeArgOf[*FutureRef[*TupleRef]](nil); err == nil {
+		t.Fatalf("TypeArgOf[*FutureRef[*TupleRef]] unexpectedly succeeded with %#v", bad)
 	}
 }

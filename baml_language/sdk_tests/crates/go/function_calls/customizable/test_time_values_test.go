@@ -361,7 +361,7 @@ func Test_baml_time_nested_containers_and_baml_field_inspection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer instList.Close()
-	optDurList, err := baml_sdk.NewListRef[*baml.TimeDuration](ctx, nil, duration)
+	optDurList, err := baml_sdk.NewOptionalListRef[*baml.TimeDuration](ctx, nil, duration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func Test_baml_time_nested_containers_and_baml_field_inspection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dateMap.Close()
-	optPtMap, err := baml_sdk.NewMapRefFrom[string, *baml.TimePlainTime](ctx, map[string]*baml.TimePlainTime{"missing": nil, "last_ns": plainTime})
+	optPtMap, err := baml_sdk.NewOptionalMapRefFrom[string, *baml.TimePlainTime](ctx, map[string]*baml.TimePlainTime{"missing": nil, "last_ns": plainTime})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +386,7 @@ func Test_baml_time_nested_containers_and_baml_field_inspection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer offMap.Close()
-	optZdtList, err := baml_sdk.NewListRef[*baml.TimeZonedDateTime](ctx, zoned, nil, iana)
+	optZdtList, err := baml_sdk.NewOptionalListRef[*baml.TimeZonedDateTime](ctx, zoned, nil, iana)
 	if err != nil {
 		t.Fatal(err)
 	}

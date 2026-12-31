@@ -715,6 +715,7 @@ func (c *Call) Run() (*Reader, error) {
 			expectedType:  c.returnType,
 			expectedSlots: c.returnSlots,
 		}
+		c.reader.trackWireHandles(1)
 		return &c.reader, nil
 	}
 	tokenCancelled := status == StatusCancelled && c.options && c.ctx.Err() == nil
@@ -746,6 +747,7 @@ func (c *Call) release() {
 	}
 	c.args.reset()
 	c.reply.reset()
+	c.reader.releaseUnclaimedWireHandles()
 	c.reader = Reader{}
 	c.discard = nil
 	c.returnType = nil

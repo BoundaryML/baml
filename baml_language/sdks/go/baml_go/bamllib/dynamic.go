@@ -29,6 +29,8 @@ func (p *Program) statusError(ctx context.Context, status uint32, data []byte) e
 			kind = "panic"
 		}
 		r := Reader{B: data, ctx: ctx, prog: p, generic: true}
+		r.trackWireHandles(1)
+		defer r.releaseUnclaimedWireHandles()
 		className, message, value, refTypeID := r.thrown(kind)
 		valueEnd := r.P
 		trace := r.readTrace()
@@ -197,6 +199,11 @@ func (p *Program) qualify(name string) string {
 // `int64`, `float64`, `bool`, enum). Composite heap objects return their
 // registered `*Class` handle (when registered) or raw `*Handle`.
 func (r *Reader) ReadSlotAny(depth int) any {
+	if depth >= MaxDepth {
+		r.releaseCurrentSlotHandles()
+		r.Enter(depth)
+		return nil
+	}
 	if !r.Enter(depth) {
 		return nil
 	}
@@ -248,7 +255,7 @@ func (r *Reader) ReadSlotAny(depth int) any {
 			return nil
 		}
 		if r.discard {
-			if r.prog != nil && r.prog.lib != nil {
+			if r.prog != nil && r.prog.lib != nil && r.claimWireHandle(r.P-14, hid) {
 				r.prog.lib.releaseRaw(hid)
 			}
 			return nil
@@ -396,6 +403,9 @@ func (r *Reader) ReadHandleAsJSON(h *Handle, hkind uint8, depth int) any {
 		r.Failf("JSON handle decode requires a loaded program")
 		return nil
 	}
+	if !r.Enter(depth) {
+		return nil
+	}
 	ctx := r.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -414,7 +424,9 @@ func (r *Reader) ReadHandleAsJSON(h *Handle, hkind uint8, depth int) any {
 				return nil
 			}
 			er := Reader{B: raw, ctx: ctx, prog: r.prog}
+			er.trackWireHandles(1)
 			out[i] = er.ReadSlotJSON(depth + 1)
+			er.releaseUnclaimedWireHandles()
 			if er.err != nil {
 				r.Fail(er.err)
 				return nil
@@ -429,6 +441,8 @@ func (r *Reader) ReadHandleAsJSON(h *Handle, hkind uint8, depth int) any {
 	}
 	er := Reader{B: raw, ctx: ctx, prog: r.prog}
 	n := er.Len()
+	er.trackWireHandles(2 * n)
+	defer er.releaseUnclaimedWireHandles()
 	out := make(map[string]any, n)
 	for i := 0; i < n && er.err == nil; i++ {
 		k := er.ReadSlotString()
@@ -454,8 +468,12 @@ func (r *Reader) ReadRawHandleAsJSON(hid uint64, hkind uint8, depth int) any {
 		r.Failf("JSON handle decode requires a loaded program")
 		return nil
 	}
+	r.claimWireHandle(r.P-14, hid)
 	lib := r.prog.lib
 	defer lib.releaseRaw(hid)
+	if !r.Enter(depth) {
+		return nil
+	}
 	ctx := r.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -474,7 +492,9 @@ func (r *Reader) ReadRawHandleAsJSON(hid uint64, hkind uint8, depth int) any {
 				return nil
 			}
 			er := Reader{B: raw, ctx: ctx, prog: r.prog}
+			er.trackWireHandles(1)
 			out[i] = er.ReadSlotJSON(depth + 1)
+			er.releaseUnclaimedWireHandles()
 			if er.err != nil {
 				r.Fail(er.err)
 				return nil
@@ -489,6 +509,8 @@ func (r *Reader) ReadRawHandleAsJSON(hid uint64, hkind uint8, depth int) any {
 	}
 	er := Reader{B: raw, ctx: ctx, prog: r.prog}
 	n := er.Len()
+	er.trackWireHandles(2 * n)
+	defer er.releaseUnclaimedWireHandles()
 	out := make(map[string]any, n)
 	for i := 0; i < n && er.err == nil; i++ {
 		k := er.ReadSlotString()
@@ -505,6 +527,11 @@ func (r *Reader) ReadRawHandleAsJSON(hid uint64, hkind uint8, depth int) any {
 // ReadSlotJSON reads one flat Format v7 slot as a plain Go JSON value,
 // recursively decoding JSON list/map handles into `[]any` and `map[string]any`.
 func (r *Reader) ReadSlotJSON(depth int) any {
+	if depth >= MaxDepth {
+		r.releaseCurrentSlotHandles()
+		r.Enter(depth)
+		return nil
+	}
 	if !r.Enter(depth) {
 		return nil
 	}

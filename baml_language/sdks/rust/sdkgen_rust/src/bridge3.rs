@@ -1027,6 +1027,7 @@ pub(crate) fn emit_class_handle(
                 #(#new_converts)*
                 let __lib = crate::_native::library().map_err(crate::baml_bridge::Error::Sdk)?;
                 let __linked = __lib.linked();
+                __linked.check_sdk_type_ok(#sdk_type_idx)?;
                 #alloc_stmt
                 ::std::result::Result::Ok(#wrap_handle)
             }

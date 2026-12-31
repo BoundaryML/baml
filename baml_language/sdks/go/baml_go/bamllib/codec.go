@@ -539,18 +539,28 @@ func (w *Writer) reset() {
 	w.paramIndex = -1
 }
 
+// wireHandleSlot records one transferred SlotRefHandle wire count at a
+// specific byte offset in a Reader buffer so cleanup ownership is tracked
+// independently of reader progress.
+type wireHandleSlot struct {
+	offset  int
+	hid     uint64
+	claimed bool
+}
+
 // Reader reads flat Format v7 slots with a sticky error.
 type Reader struct {
 	B   []byte
 	P   int
 	err error
 
-	ctx     context.Context
-	prog    *Program
-	generic bool
-	held    []heldValue
-	handles []*Handle
-	discard bool
+	ctx         context.Context
+	prog        *Program
+	generic     bool
+	held        []heldValue
+	handles     []*Handle
+	discard     bool
+	wireHandles []wireHandleSlot
 
 	// expectedType and expectedSlots carry the instantiated return type when a
 	// generic call supplies WithTypeArg overrides.
@@ -895,6 +905,7 @@ func (r *Reader) AdoptHandle(id uint64) *Handle {
 		r.Failf("a zero handle")
 		return nil
 	}
+	r.claimWireHandle(r.P-14, id)
 	if r.discard {
 		r.prog.lib.releaseRaw(id)
 		return nil
@@ -1070,11 +1081,14 @@ func (r *Reader) SkipSlot() {
 		_ = r.blob()
 		_ = r.blob()
 	case SlotRefHandle:
+		offset := r.P - 1
 		hid := r.U64()
 		_ = r.U8()
 		_ = r.U32()
 		if r.err == nil && r.discard && r.prog != nil && r.prog.lib != nil {
-			r.prog.lib.releaseRaw(hid)
+			if r.claimWireHandle(offset, hid) {
+				r.prog.lib.releaseRaw(hid)
+			}
 		}
 	case SlotPanicRecord:
 		_ = r.blob()
@@ -1107,6 +1121,124 @@ func (r *Reader) Enter(depth int) bool {
 		return false
 	}
 	return true
+}
+
+// trackWireHandles scans slotCount flat Format v7 slots starting at r.P and
+// records every transferred SlotRefHandle wire count (keyed by byte offset so
+// duplicate handle ids are tracked separately). Call defer
+// r.releaseUnclaimedWireHandles() immediately after so any early error,
+// truncated read, or depth-guard rejection releases every unread handle count
+// exactly once.
+func (r *Reader) trackWireHandles(slotCount int) {
+	if r == nil || r.err != nil || r.prog == nil || r.prog.lib == nil || slotCount <= 0 {
+		return
+	}
+	sr := Reader{B: r.B, P: r.P, prog: r.prog}
+	for i := 0; i < slotCount && sr.err == nil && sr.P < len(sr.B); i++ {
+		sr.walkSlotHandles(func(offset int, hid uint64) {
+			if hid != 0 {
+				r.wireHandles = append(r.wireHandles, wireHandleSlot{offset: offset, hid: hid})
+			}
+		})
+	}
+}
+
+func (r *Reader) walkSlotHandles(fn func(offset int, hid uint64)) {
+	r.walkSlotHandlesDepth(0, fn)
+}
+
+func (r *Reader) walkSlotHandlesDepth(depth int, fn func(offset int, hid uint64)) {
+	if r.err != nil || depth >= MaxDepth {
+		return
+	}
+	offset := r.P
+	tag := r.U8()
+	if r.err != nil {
+		return
+	}
+	switch tag {
+	case SlotNull, SlotOmitted:
+	case SlotBool:
+		r.U8()
+	case SlotInt, SlotFloat, SlotEnum, SlotHandle, SlotHostFunction, SlotHostValue:
+		r.U64()
+	case SlotString, SlotBytes, SlotType:
+		_ = r.blob()
+	case SlotBigInt:
+		r.U8()
+		_ = r.blob()
+	case SlotUnlistedEnum:
+		_ = r.blob()
+		_ = r.blob()
+	case SlotRefHandle:
+		hid := r.U64()
+		_ = r.U8()
+		_ = r.U32()
+		if r.err == nil && hid != 0 {
+			fn(offset, hid)
+		}
+	case SlotPanicRecord:
+		_ = r.blob()
+		n := r.Len()
+		for i := 0; i < n && r.err == nil; i++ {
+			_ = r.blob()
+			r.walkSlotHandlesDepth(depth+1, fn)
+		}
+	default:
+		r.Failf("unknown wire slot tag %d", tag)
+	}
+}
+
+// claimWireHandle marks the tracked SlotRefHandle at offset as claimed by the
+// decoder so releaseUnclaimedWireHandles will not double-release it. Returns
+// false only if the slot was already claimed or hid == 0.
+func (r *Reader) claimWireHandle(offset int, hid uint64) bool {
+	if r == nil || hid == 0 {
+		return false
+	}
+	if len(r.wireHandles) == 0 {
+		return true
+	}
+	for i := range r.wireHandles {
+		if r.wireHandles[i].offset == offset && r.wireHandles[i].hid == hid {
+			if r.wireHandles[i].claimed {
+				return false
+			}
+			r.wireHandles[i].claimed = true
+			return true
+		}
+	}
+	return true
+}
+
+// releaseCurrentSlotHandles scans the single flat slot starting at r.P and
+// releases any unclaimed SlotRefHandle wire counts within it (used when a
+// depth guard rejects a slot before consuming it).
+func (r *Reader) releaseCurrentSlotHandles() {
+	if r == nil || r.err != nil || r.prog == nil || r.prog.lib == nil || r.P >= len(r.B) {
+		return
+	}
+	sr := Reader{B: r.B, P: r.P, prog: r.prog}
+	sr.walkSlotHandles(func(offset int, hid uint64) {
+		if r.claimWireHandle(offset, hid) {
+			r.prog.lib.releaseRaw(hid)
+		}
+	})
+}
+
+// releaseUnclaimedWireHandles releases every tracked SlotRefHandle wire count
+// in r that was not consumed during decoding.
+func (r *Reader) releaseUnclaimedWireHandles() {
+	if r == nil || r.prog == nil || r.prog.lib == nil || len(r.wireHandles) == 0 {
+		return
+	}
+	lib := r.prog.lib
+	for i := range r.wireHandles {
+		if !r.wireHandles[i].claimed && r.wireHandles[i].hid != 0 {
+			r.wireHandles[i].claimed = true
+			lib.releaseRaw(r.wireHandles[i].hid)
+		}
+	}
 }
 
 // ErrNoValue is returned when a never-returning function returned.

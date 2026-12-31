@@ -3,6 +3,7 @@ package bamllib
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"time"
@@ -341,7 +342,42 @@ func (*ListRef[T]) BAMLType() baml_go.BAMLType {
 	return baml_go.ListBAMLType(baml_go.TypeOf[T]())
 }
 
+// descAllowsNull reports whether a describe JSON type descriptor accepts null.
+func descAllowsNull(desc any) bool {
+	dm, ok := desc.(map[string]any)
+	if !ok {
+		return false
+	}
+	switch dm["kind"] {
+	case "optional", "null", "unknown":
+		return true
+	case "alias":
+		qn, _ := dm["qualified_name"].(string)
+		return qn == "baml.json.json"
+	case "union":
+		members, _ := dm["members"].([]any)
+		for _, m := range members {
+			if descAllowsNull(m) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func optionalDesc(desc any) any {
+	if dm, ok := desc.(map[string]any); ok && dm["kind"] == "optional" {
+		return desc
+	}
+	return map[string]any{"kind": "optional", "of": desc}
+}
+
 // AllocListRef explicitly allocates a live BAML list on the heap containing elems.
+// The runtime element type always matches CodecFor[T](); nil elements are rejected
+// when T's declared codec is non-optional (use AllocOptionalListRef for optional
+// elements of nillable pointer types such as *Class, *big.Int, or *ListRef).
 func AllocListRef[T any](ctx context.Context, prog *Program, elems ...T) (*ListRef[T], error) {
 	if err := prog.Ensure(); err != nil {
 		return nil, err
@@ -377,19 +413,49 @@ func AllocListRef[T any](ctx context.Context, prog *Program, elems ...T) (*ListR
 	if err != nil {
 		return nil, err
 	}
-	hasNil := false
 	for _, el := range elems {
-		if IsNilInput(el) {
-			hasNil = true
-			break
-		}
-	}
-	if hasNil {
-		if dm, ok := elemDesc.(map[string]any); !ok || dm["kind"] != "optional" {
-			elemDesc = map[string]any{"kind": "optional", "of": elemDesc}
+		if IsNilInput(el) && !descAllowsNull(elemDesc) {
+			return nil, fmt.Errorf("AllocListRef[%s]: nil element is not valid for non-optional element type; use AllocOptionalListRef for optional elements", reflect.TypeFor[T]())
 		}
 	}
 	typeJSON, err := json.Marshal(map[string]any{"kind": "list", "of": elemDesc})
+	if err != nil {
+		return nil, err
+	}
+	h, err := AllocTypedContainer(ctx, prog, typeJSON, len(elems), func(w *Writer) {
+		for _, el := range elems {
+			elemCodec.Encode(w, el, 0)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	ops := ListOps[T]{
+		DecodeElem: func(r *Reader) T { return elemCodec.Decode(r, 0) },
+		EncodeElem: func(w *Writer, v T) { elemCodec.Encode(w, v, 0) },
+	}
+	return WrapListRef(prog, h, ops), nil
+}
+
+// AllocOptionalListRef explicitly allocates a live BAML list whose runtime
+// element type is `T?` (wrapping T's descriptor in `optional` unless already
+// optional), even when elems is empty or contains no nil values.
+func AllocOptionalListRef[T any](ctx context.Context, prog *Program, elems ...T) (*ListRef[T], error) {
+	if err := prog.Ensure(); err != nil {
+		return nil, err
+	}
+	if reflect.TypeFor[T]() == reflect.TypeFor[any]() {
+		return AllocListRef[T](ctx, prog, elems...)
+	}
+	elemCodec, err := CodecFor[T]()
+	if err != nil {
+		return nil, err
+	}
+	elemDesc, err := elemCodec.Type(prog)
+	if err != nil {
+		return nil, err
+	}
+	typeJSON, err := json.Marshal(map[string]any{"kind": "list", "of": optionalDesc(elemDesc)})
 	if err != nil {
 		return nil, err
 	}
@@ -438,6 +504,8 @@ func (l *ListRef[T]) Get(ctx context.Context, index int) (T, error) {
 		return zero, err
 	}
 	r := Reader{B: raw, ctx: ctx, prog: l.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
 	out := l.ops.DecodeElem(&r)
 	if err := r.Done(); err != nil {
 		return zero, err
@@ -511,6 +579,8 @@ func (l *ListRef[T]) Pop(ctx context.Context) (T, bool, error) {
 		return zero, false, err
 	}
 	r := Reader{B: raw, ctx: ctx, prog: l.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
 	out := l.ops.DecodeElem(&r)
 	if err := r.Done(); err != nil {
 		return zero, false, err
@@ -530,6 +600,8 @@ func (l *ListRef[T]) Remove(ctx context.Context, index int) (T, error) {
 		return zero, err
 	}
 	r := Reader{B: raw, ctx: ctx, prog: l.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
 	out := l.ops.DecodeElem(&r)
 	if err := r.Done(); err != nil {
 		return zero, err
@@ -549,8 +621,10 @@ func (l *ListRef[T]) Slice(ctx context.Context, start, end int) ([]T, error) {
 	}
 	r := Reader{B: raw, ctx: ctx, prog: l.obj.prog}
 	n := r.Len()
+	r.trackWireHandles(n)
+	defer r.releaseUnclaimedWireHandles()
 	out := make([]T, n)
-	for i := range out {
+	for i := 0; i < n && r.Err() == nil; i++ {
 		out[i] = l.ops.DecodeElem(&r)
 	}
 	if err := r.Done(); err != nil {
@@ -805,16 +879,9 @@ func AllocMapRef[K comparable, V any](ctx context.Context, prog *Program, entrie
 	if err != nil {
 		return nil, err
 	}
-	hasNil := false
 	for _, e := range entries {
-		if IsNilInput(e.Value) {
-			hasNil = true
-			break
-		}
-	}
-	if hasNil {
-		if dm, ok := vd.(map[string]any); !ok || dm["kind"] != "optional" {
-			vd = map[string]any{"kind": "optional", "of": vd}
+		if IsNilInput(e.Value) && !descAllowsNull(vd) {
+			return nil, fmt.Errorf("AllocMapRef[%s, %s]: nil value is not valid for non-optional value type; use AllocOptionalMapRef for optional values", reflect.TypeFor[K](), reflect.TypeFor[V]())
 		}
 	}
 	typeJSON, err := json.Marshal(map[string]any{"kind": "map", "key": kd, "value": vd})
@@ -846,6 +913,64 @@ func AllocMapRefFrom[K comparable, V any](ctx context.Context, prog *Program, m 
 		entries = append(entries, MapEntry[K, V]{Key: k, Value: v})
 	}
 	return AllocMapRef(ctx, prog, entries...)
+}
+
+// AllocOptionalMapRef explicitly allocates a live BAML map whose runtime value
+// type is `V?` (wrapping V's descriptor in `optional` unless already optional),
+// even when entries is empty or contains no nil values.
+func AllocOptionalMapRef[K comparable, V any](ctx context.Context, prog *Program, entries ...MapEntry[K, V]) (*MapRef[K, V], error) {
+	if err := prog.Ensure(); err != nil {
+		return nil, err
+	}
+	if reflect.TypeFor[V]() == reflect.TypeFor[any]() {
+		return AllocMapRef[K, V](ctx, prog, entries...)
+	}
+	kc, err := CodecFor[K]()
+	if err != nil {
+		return nil, err
+	}
+	vc, err := CodecFor[V]()
+	if err != nil {
+		return nil, err
+	}
+	kd, err := kc.Type(prog)
+	if err != nil {
+		return nil, err
+	}
+	vd, err := vc.Type(prog)
+	if err != nil {
+		return nil, err
+	}
+	typeJSON, err := json.Marshal(map[string]any{"kind": "map", "key": kd, "value": optionalDesc(vd)})
+	if err != nil {
+		return nil, err
+	}
+	h, err := AllocTypedContainer(ctx, prog, typeJSON, len(entries), func(w *Writer) {
+		for _, e := range entries {
+			kc.Encode(w, e.Key, 0)
+			vc.Encode(w, e.Value, 0)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	ops := MapOps[K, V]{
+		EncodeKey: func(w *Writer, k K) { kc.Encode(w, k, 0) },
+		DecodeKey: func(r *Reader) K { return kc.Decode(r, 0) },
+		DecodeVal: func(r *Reader) V { return vc.Decode(r, 0) },
+		EncodeVal: func(w *Writer, v V) { vc.Encode(w, v, 0) },
+	}
+	return WrapMapRef(prog, h, ops), nil
+}
+
+// AllocOptionalMapRefFrom explicitly allocates a live BAML map with optional
+// runtime value type `V?` from a Go map.
+func AllocOptionalMapRefFrom[K comparable, V any](ctx context.Context, prog *Program, m map[K]V) (*MapRef[K, V], error) {
+	entries := make([]MapEntry[K, V], 0, len(m))
+	for k, v := range m {
+		entries = append(entries, MapEntry[K, V]{Key: k, Value: v})
+	}
+	return AllocOptionalMapRef(ctx, prog, entries...)
 }
 
 func (m *MapRef[K, V]) encodeKey(ctx context.Context, key K) ([]byte, error) {
@@ -893,6 +1018,8 @@ func (m *MapRef[K, V]) Get(ctx context.Context, key K) (V, bool, error) {
 		return zero, false, err
 	}
 	r := Reader{B: raw, ctx: ctx, prog: m.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
 	out := m.ops.DecodeVal(&r)
 	if err := r.Done(); err != nil {
 		return zero, false, err
@@ -940,6 +1067,8 @@ func (m *MapRef[K, V]) Delete(ctx context.Context, key K) (V, bool, error) {
 		return zero, false, err
 	}
 	r := Reader{B: raw, ctx: ctx, prog: m.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
 	out := m.ops.DecodeVal(&r)
 	if err := r.Done(); err != nil {
 		return zero, false, err
@@ -957,8 +1086,10 @@ func (m *MapRef[K, V]) Keys(ctx context.Context) ([]K, error) {
 	}
 	r := Reader{B: raw, ctx: ctx, prog: m.obj.prog}
 	n := r.Len()
+	r.trackWireHandles(n)
+	defer r.releaseUnclaimedWireHandles()
 	out := make([]K, n)
-	for i := range out {
+	for i := 0; i < n && r.Err() == nil; i++ {
 		out[i] = m.ops.DecodeKey(&r)
 	}
 	if err := r.Done(); err != nil {
@@ -979,8 +1110,10 @@ func (m *MapRef[K, V]) Entries(ctx context.Context) ([]MapEntry[K, V], error) {
 	}
 	r := Reader{B: raw, ctx: ctx, prog: m.obj.prog}
 	n := r.Len()
+	r.trackWireHandles(2 * n)
+	defer r.releaseUnclaimedWireHandles()
 	out := make([]MapEntry[K, V], n)
-	for i := range out {
+	for i := 0; i < n && r.Err() == nil; i++ {
 		k := m.ops.DecodeKey(&r)
 		v := m.ops.DecodeVal(&r)
 		out[i] = MapEntry[K, V]{Key: k, Value: v}
@@ -1222,6 +1355,8 @@ func (t *Tuple2Ref[T0, T1]) Item0(ctx context.Context) (T0, error) {
 		return zero, err
 	}
 	r := Reader{B: raw, ctx: ctx, prog: t.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
 	out := t.decode0(&r)
 	if err := r.Done(); err != nil {
 		return zero, err
@@ -1241,6 +1376,8 @@ func (t *Tuple2Ref[T0, T1]) Item1(ctx context.Context) (T1, error) {
 		return zero, err
 	}
 	r := Reader{B: raw, ctx: ctx, prog: t.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
 	out := t.decode1(&r)
 	if err := r.Done(); err != nil {
 		return zero, err
@@ -1269,8 +1406,9 @@ func (t *Tuple2Ref[T0, T1]) Equal(other *Tuple2Ref[T0, T1]) bool {
 
 // TupleRef is a general live handle for arbitrary-arity BAML tuples.
 type TupleRef struct {
-	obj      ObjectHandle
-	decoders []func(*Reader) any
+	obj       ObjectHandle
+	decoders  []func(*Reader) any
+	itemDescs []any
 }
 
 func WrapTupleRef(
@@ -1284,6 +1422,31 @@ func WrapTupleRef(
 	return InternWrapper(h, func(h *Handle) *TupleRef {
 		return &TupleRef{obj: NewObjectHandle(prog, h), decoders: decoders}
 	})
+}
+
+// TypeDescriptor returns the describe JSON descriptor
+// `{"kind":"tuple","items":[...]}` for this live *TupleRef, derived from its
+// canonical RealizedType (falling back to the allocation descriptor if cached).
+func (t *TupleRef) TypeDescriptor() (any, error) {
+	if t == nil {
+		return nil, errors.New("nil *bamllib.TupleRef has no runtime tuple shape")
+	}
+	rt, err := t.RealizedType()
+	if err == nil && rt != nil {
+		if rt.Kind != RealizedTyTuple {
+			return nil, fmt.Errorf("*bamllib.TupleRef handle has non-tuple realized type %s", rt)
+		}
+		return rt.DescribeJSON(t.obj.prog)
+	}
+	if t.itemDescs != nil {
+		items := make([]any, len(t.itemDescs))
+		copy(items, t.itemDescs)
+		return map[string]any{"kind": "tuple", "items": items}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot determine tuple shape for *bamllib.TupleRef: %w", err)
+	}
+	return nil, errors.New("*bamllib.TupleRef has no known tuple item types")
 }
 
 func (t *TupleRef) RealizedType() (*RealizedTy, error) {
@@ -1344,7 +1507,12 @@ func AllocTupleRef(ctx context.Context, prog *Program, elems ...any) (*TupleRef,
 		if err != nil {
 			return nil, err
 		}
-		desc, err := ec.typ(prog)
+		var desc any
+		if tp, ok := el.(typeDescriptorProvider); ok && !IsNilInput(el) {
+			desc, err = tp.TypeDescriptor()
+		} else {
+			desc, err = ec.typ(prog)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1365,13 +1533,19 @@ func AllocTupleRef(ctx context.Context, prog *Program, elems ...any) (*TupleRef,
 	if err != nil {
 		return nil, err
 	}
-	return WrapTupleRef(prog, h, decoders), nil
+	tr := WrapTupleRef(prog, h, decoders)
+	if tr != nil && tr.itemDescs == nil {
+		tr.itemDescs = itemDescs
+	}
+	return tr, nil
 }
 
 // BAMLCodec makes *TupleRef usable as a dynamic tuple handle codec.
 func (*TupleRef) BAMLCodec() (*Codec[*TupleRef], error) {
 	return &Codec[*TupleRef]{
-		Type:          kind("tuple"),
+		Type: func(*Program) (any, error) {
+			return nil, errors.New("unsupported Go type token *bamllib.TupleRef: arbitrary-arity tuple has no static item types (use *bamllib.Tuple2Ref[T0, T1], TypeArgOfValue with a live *TupleRef, or WithTypeArg)")
+		},
 		RealizedTy:    constRT(RTUnknown()),
 		MatchesHandle: func(_ *Program, actual *RealizedTy) bool { return actual != nil && actual.Kind == RealizedTyTuple },
 		FromHandle: func(r *Reader, h *Handle, actual *RealizedTy) (*TupleRef, error) {
@@ -1449,6 +1623,8 @@ func (t *TupleRef) Get(ctx context.Context, index int) (any, error) {
 		return nil, err
 	}
 	r := Reader{B: raw, ctx: ctx, prog: t.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
 	var out any
 	if index >= 0 && index < len(t.decoders) && t.decoders[index] != nil {
 		out = t.decoders[index](&r)
@@ -1555,7 +1731,13 @@ func (*FutureRef[T]) BAMLCodec() (*Codec[*FutureRef[T]], error) {
 		}
 	}
 	return &Codec[*FutureRef[T]]{
-		Type:       kind("future"),
+		Type: func(p *Program) (any, error) {
+			of, err := elem.Type(p)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"kind": "future", "of": of}, nil
+		},
 		RealizedTy: rtFn,
 		MatchesHandle: func(p *Program, actual *RealizedTy) bool {
 			if actual == nil || actual.Kind != RealizedTyFuture {
@@ -1628,6 +1810,8 @@ func (f *FutureRef[T]) Await(ctx context.Context) (T, error) {
 		return zero, f.obj.prog.statusError(ctx, status, data)
 	}
 	r := Reader{B: data, ctx: ctx, prog: f.obj.prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
 	out := f.decodeElem(&r)
 	if err := r.Done(); err != nil {
 		return zero, err
@@ -1735,6 +1919,8 @@ func ReadClassField[T any](ctx context.Context, prog *Program, h *Handle, slot i
 		return zero, err
 	}
 	r := Reader{B: raw, ctx: ctx, prog: prog}
+	r.trackWireHandles(1)
+	defer r.releaseUnclaimedWireHandles()
 	out := decode(&r)
 	if err := r.Done(); err != nil {
 		return zero, err
