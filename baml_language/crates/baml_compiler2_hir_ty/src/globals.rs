@@ -473,7 +473,7 @@ pub fn package_global_init_plan<'db>(
     // to it, and only its entries of the tables below are used.
     let mut component_of = vec![0; globals.len()];
     let mut members = vec![Vec::new(); globals.len()];
-    for component in strongly_connected_components(&edges) {
+    for component in baml_base::graph::strongly_connected_components(&edges) {
         let first = component[0];
         for &member in &component {
             component_of[member] = first;
@@ -512,62 +512,6 @@ pub fn package_global_init_plan<'db>(
     }
     debug_assert_eq!(order.len(), globals.len(), "the condensation is acyclic");
     GlobalInitPlan { order, cycles }
-}
-
-/// Tarjan's algorithm, iterative. Each component's members are sorted, so for
-/// globals a component's first member is its earliest in source order. A
-/// component comes after every component it has an edge to.
-pub fn strongly_connected_components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    const UNSEEN: usize = usize::MAX;
-    /// The index of a node whose component is complete: above every other, so
-    /// an edge to it lowers no `lowlink`.
-    const COMPLETE: usize = usize::MAX - 1;
-
-    let mut index_of = vec![UNSEEN; edges.len()];
-    let mut lowlink = vec![0usize; edges.len()];
-    let mut next_index = 0usize;
-    let mut stack = Vec::new();
-    let mut components = Vec::new();
-    for start in 0..edges.len() {
-        if index_of[start] != UNSEEN {
-            continue;
-        }
-        let mut work = vec![(start, 0usize)];
-        while let Some(&mut (node, ref mut edge)) = work.last_mut() {
-            if index_of[node] == UNSEEN {
-                index_of[node] = next_index;
-                lowlink[node] = next_index;
-                next_index += 1;
-                stack.push(node);
-            }
-            if let Some(&target) = edges[node].get(*edge) {
-                *edge += 1;
-                if index_of[target] == UNSEEN {
-                    work.push((target, 0));
-                } else {
-                    lowlink[node] = lowlink[node].min(index_of[target]);
-                }
-                continue;
-            }
-            work.pop();
-            if let Some(&(parent, _)) = work.last() {
-                lowlink[parent] = lowlink[parent].min(lowlink[node]);
-            }
-            if lowlink[node] == index_of[node] {
-                let mut members = Vec::new();
-                while let Some(member) = stack.pop() {
-                    index_of[member] = COMPLETE;
-                    members.push(member);
-                    if member == node {
-                        break;
-                    }
-                }
-                members.sort_unstable();
-                components.push(members);
-            }
-        }
-    }
-    components
 }
 
 /// The shortest cycle through `global`, which is on one, as the path a reader

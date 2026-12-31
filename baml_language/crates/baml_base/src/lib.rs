@@ -3,6 +3,7 @@ pub mod dedent;
 pub mod escape;
 pub mod expansion;
 pub mod files;
+pub mod graph;
 pub mod lang;
 pub mod language;
 pub mod line_index;

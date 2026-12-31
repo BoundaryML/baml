@@ -6,6 +6,8 @@ use std::{
     hash::Hash,
 };
 
+use baml_base::graph::cyclic_components;
+
 use crate::{DeclName, Ty};
 
 /// Every alias on a cycle where some alias stands for no finite type.
@@ -74,123 +76,22 @@ fn collect_alias_deps(ty: &Ty, aliases: &HashMap<DeclName, Ty>, deps: &mut HashS
 
 /// The cycles of `graph`: every group of nodes that all reach one another,
 /// and every node with an edge to itself. Nodes on no cycle are not returned.
-/// The order of the groups and of the nodes in each is deterministic. Every
+/// Each group is sorted, and the groups are in order of their first node. Every
 /// edge must lead to a node of the graph.
 pub fn cycles<N: Clone + Eq + Hash + Ord>(graph: &HashMap<N, HashSet<N>>) -> Vec<Vec<N>> {
-    let mut tarjan = Tarjan {
-        graph,
-        index: 0,
-        stack: Vec::new(),
-        state: graph
-            .keys()
-            .map(|node| {
-                (
-                    node.clone(),
-                    NodeState {
-                        index: UNVISITED,
-                        low_link: UNVISITED,
-                        on_stack: false,
-                    },
-                )
-            })
-            .collect(),
-        components: Vec::new(),
-    };
-
-    let mut nodes: Vec<_> = graph.keys().cloned().collect();
+    let mut nodes: Vec<&N> = graph.keys().collect();
     nodes.sort();
-
-    for node in &nodes {
-        if tarjan.state[node].index == UNVISITED {
-            tarjan.strong_connect(node);
-        }
-    }
-
-    tarjan.components.sort_by(|a, b| a[0].cmp(&b[0]));
-
-    tarjan.components
-}
-
-// ── Tarjan's SCC ─────────────────────────────────────────────────────────────
-//
-// Deterministic ordering via sorted traversal, component reversal, and
-// rotation to minimum element.
-
-const UNVISITED: usize = usize::MAX;
-
-#[derive(Clone, Copy)]
-struct NodeState {
-    index: usize,
-    low_link: usize,
-    on_stack: bool,
-}
-
-struct Tarjan<'g, N> {
-    graph: &'g HashMap<N, HashSet<N>>,
-    index: usize,
-    stack: Vec<N>,
-    state: HashMap<N, NodeState>,
-    components: Vec<Vec<N>>,
-}
-
-impl<N: Clone + Eq + Hash + Ord> Tarjan<'_, N> {
-    fn strong_connect(&mut self, node_id: &N) {
-        let mut node = NodeState {
-            index: self.index,
-            low_link: self.index,
-            on_stack: true,
-        };
-        self.index += 1;
-        self.state.insert(node_id.clone(), node);
-        self.stack.push(node_id.clone());
-
-        let mut successors: Vec<_> = self.graph[node_id].iter().collect();
-        successors.sort();
-
-        for successor_id in successors {
-            let mut successor = self.state[successor_id];
-            if successor.index == UNVISITED {
-                self.strong_connect(successor_id);
-                successor = self.state[successor_id];
-                node.low_link = std::cmp::min(node.low_link, successor.low_link);
-            } else if successor.on_stack {
-                node.low_link = std::cmp::min(node.low_link, successor.index);
-            }
-        }
-
-        self.state.insert(node_id.clone(), node);
-
-        if node.low_link == node.index {
-            let mut component = Vec::new();
-            while let Some(top) = self.stack.pop() {
-                if let Some(st) = self.state.get_mut(&top) {
-                    st.on_stack = false;
-                }
-                let is_root = &top == node_id;
-                component.push(top);
-                if is_root {
-                    break;
-                }
-            }
-
-            component.reverse();
-
-            let is_cycle = component.len() > 1
-                || (component.len() == 1 && self.graph[node_id].contains(node_id));
-
-            if is_cycle {
-                if let Some(min_idx) = component
-                    .iter()
-                    .enumerate()
-                    .min_by(|(_, a), (_, b)| a.cmp(b))
-                    .map(|(i, _)| i)
-                {
-                    component.rotate_left(min_idx);
-                }
-                self.components.push(component);
-            }
-        }
-    }
+    let position: HashMap<&N, usize> = nodes.iter().enumerate().map(|(at, &n)| (n, at)).collect();
+    let edges: Vec<Vec<usize>> = nodes
+        .iter()
+        .map(|&node| graph[node].iter().map(|target| position[target]).collect())
+        .collect();
+    let mut components = cyclic_components(&edges);
+    components.sort();
+    components
+        .into_iter()
+        .map(|component| component.into_iter().map(|at| nodes[at].clone()).collect())
+        .collect()
 }
 
 #[cfg(test)]

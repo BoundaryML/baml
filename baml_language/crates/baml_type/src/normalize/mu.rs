@@ -82,6 +82,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use baml_base::graph::{cyclic_components, strongly_connected_components};
+
 use super::{Head, MuDisplay, NormalParam, NormalTy, TypeContext, WrittenOrder};
 use crate::{FunctionParamMode, Name, Ty};
 
@@ -661,74 +663,36 @@ fn epsilon_close<H: Head>(auto: &mut Automaton<'_, H>, root: StateId) {
     }
 }
 
+/// The graph over `states`, which is sorted, with an edge to each state of
+/// `states` that `successors` gives.
+fn state_graph(
+    states: &[StateId],
+    successors: impl Fn(StateId) -> Vec<StateId>,
+) -> Vec<Vec<usize>> {
+    states
+        .iter()
+        .map(|&state| {
+            successors(state)
+                .into_iter()
+                .filter_map(|successor| states.binary_search(&successor).ok())
+                .collect()
+        })
+        .collect()
+}
+
 fn epsilon_sccs<H: Head>(auto: &Automaton<'_, H>, root: StateId) -> Vec<Vec<StateId>> {
-    struct Tarjan<'x, 'a, H: Head> {
-        auto: &'x Automaton<'a, H>,
-        index: BTreeMap<StateId, usize>,
-        low: BTreeMap<StateId, usize>,
-        on_stack: BTreeSet<StateId>,
-        stack: Vec<StateId>,
-        next: usize,
-        sccs: Vec<Vec<StateId>>,
-    }
-    impl<H: Head> Tarjan<'_, '_, H> {
-        fn visit(&mut self, s: StateId) {
-            self.index.insert(s, self.next);
-            self.low.insert(s, self.next);
-            self.next += 1;
-            self.stack.push(s);
-            self.on_stack.insert(s);
-            let Node::Union(members) = self.auto.node(s) else {
-                unreachable!("ε-SCCs are computed over union states only")
-            };
-            let eps: Vec<StateId> = members
-                .iter()
-                .map(|&m| self.auto.resolve(m))
-                .filter(|&r| r != s && matches!(self.auto.node(r), Node::Union(_)))
-                .collect();
-            for t in eps {
-                if !self.index.contains_key(&t) {
-                    self.visit(t);
-                    let l = self.low[&t].min(self.low[&s]);
-                    self.low.insert(s, l);
-                } else if self.on_stack.contains(&t) {
-                    let l = self.index[&t].min(self.low[&s]);
-                    self.low.insert(s, l);
-                }
-            }
-            if self.low[&s] == self.index[&s] {
-                let mut scc = Vec::new();
-                loop {
-                    let t = self
-                        .stack
-                        .pop()
-                        .unwrap_or_else(|| unreachable!("Tarjan stack underflow"));
-                    self.on_stack.remove(&t);
-                    scc.push(t);
-                    if t == s {
-                        break;
-                    }
-                }
-                scc.sort_unstable();
-                self.sccs.push(scc);
-            }
-        }
-    }
-    let mut t = Tarjan {
-        auto,
-        index: BTreeMap::new(),
-        low: BTreeMap::new(),
-        on_stack: BTreeSet::new(),
-        stack: Vec::new(),
-        next: 0,
-        sccs: Vec::new(),
-    };
-    for s in auto.reachable(root) {
-        if matches!(auto.node(s), Node::Union(_)) && !t.index.contains_key(&s) {
-            t.visit(s);
-        }
-    }
-    t.sccs
+    let mut unions = auto.reachable(root);
+    unions.retain(|&s| matches!(auto.node(s), Node::Union(_)));
+    let edges = state_graph(&unions, |s| {
+        children(auto.node(s))
+            .into_iter()
+            .map(|m| auto.resolve(m))
+            .collect()
+    });
+    strongly_connected_components(&edges)
+        .into_iter()
+        .map(|scc| scc.into_iter().map(|at| unions[at]).collect())
+        .collect()
 }
 
 /// Moore-style partition refinement to the coarsest bisimulation, then merge
@@ -1367,77 +1331,18 @@ fn convert<H: Head>(
 }
 
 fn cyclic_states<H: Head>(auto: &Automaton<'_, H>, root: StateId) -> BTreeSet<StateId> {
-    struct Tarjan<'x, 'a, H: Head> {
-        auto: &'x Automaton<'a, H>,
-        index: BTreeMap<StateId, usize>,
-        low: BTreeMap<StateId, usize>,
-        on_stack: BTreeSet<StateId>,
-        stack: Vec<StateId>,
-        next: usize,
-        cyclic: BTreeSet<StateId>,
-    }
-    impl<H: Head> Tarjan<'_, '_, H> {
-        fn visit(&mut self, s: StateId) {
-            self.index.insert(s, self.next);
-            self.low.insert(s, self.next);
-            self.next += 1;
-            self.stack.push(s);
-            self.on_stack.insert(s);
-            let succs: Vec<StateId> = children(self.auto.node(s))
-                .into_iter()
-                .map(|c| self.auto.resolve(c))
-                .collect();
-            let mut self_edge = false;
-            for t in succs {
-                if t == s {
-                    self_edge = true;
-                    continue;
-                }
-                if !self.index.contains_key(&t) {
-                    self.visit(t);
-                    let l = self.low[&t].min(self.low[&s]);
-                    self.low.insert(s, l);
-                } else if self.on_stack.contains(&t) {
-                    let l = self.index[&t].min(self.low[&s]);
-                    self.low.insert(s, l);
-                }
-            }
-            if self.low[&s] == self.index[&s] {
-                let mut scc = Vec::new();
-                loop {
-                    let t = self
-                        .stack
-                        .pop()
-                        .unwrap_or_else(|| unreachable!("Tarjan stack underflow"));
-                    self.on_stack.remove(&t);
-                    scc.push(t);
-                    if t == s {
-                        break;
-                    }
-                }
-                if scc.len() > 1 {
-                    self.cyclic.extend(scc);
-                } else if self_edge {
-                    self.cyclic.insert(s);
-                }
-            }
-        }
-    }
-    let mut t = Tarjan {
-        auto,
-        index: BTreeMap::new(),
-        low: BTreeMap::new(),
-        on_stack: BTreeSet::new(),
-        stack: Vec::new(),
-        next: 0,
-        cyclic: BTreeSet::new(),
-    };
-    for s in auto.reachable(root) {
-        if !t.index.contains_key(&s) {
-            t.visit(s);
-        }
-    }
-    t.cyclic
+    let states = auto.reachable(root);
+    let edges = state_graph(&states, |s| {
+        children(auto.node(s))
+            .into_iter()
+            .map(|c| auto.resolve(c))
+            .collect()
+    });
+    cyclic_components(&edges)
+        .into_iter()
+        .flatten()
+        .map(|at| states[at])
+        .collect()
 }
 
 /// The named-cut display renderer: recursion folds to an alias name at every
