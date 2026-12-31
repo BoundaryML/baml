@@ -2469,6 +2469,142 @@ fn eight_thread_seqlock_map_concurrent_readers_writers_and_gc_hammer() {
     }
 }
 
+/// Threads compare and hash containers that other threads lock and change.
+///
+/// Global 0 is a map whose writers only store what it already holds, so its
+/// hash and what it equals never change. One writer takes a key out of the map in
+/// global 1 and puts it back at the end, and all writers push to the array in
+/// global 2 and pop from it, so both are always in a state with a known hash.
+#[test]
+fn eight_thread_structural_eq_and_hash_under_writer_contention() {
+    const WRITERS: usize = 4;
+    const READERS: usize = 4;
+    const KEYS: i64 = 40;
+
+    /// `[key]`: finding it takes a structural comparison.
+    fn key(w: &mut OSWorker, i: i64) -> Value {
+        let ty = w.sentinels().unknown_type;
+        let arr = w.alloc_array_val(1, ty);
+        let root = w.push_root(arr);
+        unsafe { array_push(w, arr, Value::int(i)) };
+        let arr = w.get_root(root);
+        w.pop_roots_to(root);
+        arr
+    }
+    fn set(w: &mut OSWorker, slot: usize, i: i64, val: Value) {
+        let key = key(w, i);
+        let map = w.get_global(slot);
+        unsafe { map_set(w, map, key, val) };
+    }
+    fn remove(w: &mut OSWorker, slot: usize, i: i64) {
+        let key = key(w, i);
+        let map = w.get_global(slot);
+        unsafe { map_remove(w, map, key) };
+    }
+    fn hash(w: &mut OSWorker, slot: usize) -> u32 {
+        let val = w.get_global(slot);
+        unsafe { hash_value(w, val) }.expect("hashable")
+    }
+    fn eq(w: &mut OSWorker, a: usize, b: usize) -> bool {
+        let (a, b) = (w.get_global(a), w.get_global(b));
+        unsafe { value_eq(w, a, b) }
+    }
+
+    let runtime = Runtime::with_initial_heap_size(8, StackMaps::empty(), ptr::null(), 128 * 1024);
+    let iters = if runtime.heap.is_stress_gc() {
+        20
+    } else {
+        4000
+    };
+    let mut w = OSWorker::new(Arc::clone(&runtime));
+    let ty = w.sentinels().unknown_type;
+    // 3 and 4 equal 0 and, in the end, 1; 5 and 6 never equal 1 and 2.
+    for slot in [0, 1, 3, 4, 5] {
+        let map = w.alloc_map_val(0, ty, ty);
+        w.set_global(slot, map);
+        for i in 0..KEYS {
+            set(&mut w, slot, i, Value::int(i));
+        }
+    }
+    set(&mut w, 5, 0, Value::int(-1));
+    for (slot, first) in [(2, 1), (6, -1)] {
+        let arr = w.alloc_array_val(1, ty);
+        w.set_global(slot, arr);
+        for i in [first, 2, 3] {
+            let arr = w.get_global(slot);
+            unsafe { array_push(&mut w, arr, Value::int(i)) };
+        }
+    }
+    let fixed = hash(&mut w, 0);
+    let mut map_states = vec![hash(&mut w, 1)];
+    for i in 0..KEYS / 2 {
+        remove(&mut w, 1, i);
+        map_states.push(hash(&mut w, 1));
+        set(&mut w, 1, i, Value::int(i));
+    }
+    let mut array_states = vec![hash(&mut w, 2)];
+    for _ in 0..WRITERS {
+        let arr = w.get_global(2);
+        unsafe { array_push(&mut w, arr, Value::int(9)) };
+        array_states.push(hash(&mut w, 2));
+    }
+    for _ in 0..WRITERS {
+        let arr = w.get_global(2);
+        unsafe { array_pop(&mut w, arr) };
+    }
+    drop(w);
+
+    let barrier = Barrier::new(WRITERS + READERS);
+    let writing = AtomicUsize::new(WRITERS);
+    thread::scope(|scope| {
+        for id in 0..WRITERS {
+            let (runtime, barrier, writing) = (Arc::clone(&runtime), &barrier, &writing);
+            scope.spawn(move || {
+                let mut w = OSWorker::new(runtime);
+                barrier.wait();
+                for i in 0..iters {
+                    let same = i64::try_from(id * 7 + i).unwrap() % KEYS;
+                    set(&mut w, 0, same, Value::int(same));
+                    if id == 0 {
+                        remove(&mut w, 1, same / 2);
+                        set(&mut w, 1, same / 2, Value::int(same / 2));
+                    }
+                    let arr = w.get_global(2);
+                    unsafe { array_push(&mut w, arr, Value::int(9)) };
+                    let arr = w.get_global(2);
+                    unsafe { array_pop(&mut w, arr) };
+                }
+                writing.fetch_sub(1, Ordering::Release);
+            });
+        }
+        for _ in 0..READERS {
+            let (runtime, barrier, writing) = (Arc::clone(&runtime), &barrier, &writing);
+            let (map_states, array_states) = (&map_states, &array_states);
+            scope.spawn(move || {
+                let mut w = OSWorker::new(runtime);
+                barrier.wait();
+                while writing.load(Ordering::Acquire) > 0 {
+                    assert_eq!(hash(&mut w, 0), fixed);
+                    assert!(eq(&mut w, 0, 3) && eq(&mut w, 3, 0));
+                    assert!(map_states.contains(&hash(&mut w, 1)));
+                    assert!(array_states.contains(&hash(&mut w, 2)));
+                    assert!(!eq(&mut w, 1, 5) && !eq(&mut w, 5, 1));
+                    assert!(!eq(&mut w, 2, 6) && !eq(&mut w, 6, 2));
+                    let key = key(&mut w, KEYS - 1);
+                    let map = w.get_global(1);
+                    let found = unsafe { map_get_or_null(&mut w, map, key) };
+                    assert_eq!(found.as_int(), Some(KEYS - 1));
+                    w.poll_safepoint();
+                }
+            });
+        }
+    });
+
+    let mut w = OSWorker::new(runtime);
+    assert!(eq(&mut w, 0, 3) && eq(&mut w, 1, 4));
+    assert_eq!(hash(&mut w, 2), array_states[0]);
+}
+
 #[test]
 fn atomic_value_128_no_tearing_under_multithreaded_contention() {
     const THREADS: usize = 8;

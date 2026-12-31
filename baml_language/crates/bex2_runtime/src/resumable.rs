@@ -672,12 +672,13 @@ impl HashDriver {
 
     fn open_children(&mut self, w: &OSWorker, pool: &RootPool, r_val: usize, layout: ObjectLayout) {
         let val = pool.get(w, r_val);
+        let len = unsafe { Children::of(val, layout) }.len();
         let frame = HashFrame::Children {
             r_val,
             layout,
             idx: 0,
-            len: unsafe { Children::of(val, layout) }.len(),
-            acc: unsafe { HashAcc::children(val, layout) },
+            len,
+            acc: unsafe { HashAcc::children(val, layout, len) },
         };
         self.open(w, pool, r_val, frame);
     }

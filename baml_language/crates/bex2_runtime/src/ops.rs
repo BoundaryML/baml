@@ -627,8 +627,9 @@ pub(crate) enum HashAcc {
 }
 
 impl HashAcc {
-    pub(crate) unsafe fn children(val: Value, layout: ObjectLayout) -> Self {
-        let len = unsafe { Children::of(val, layout) }.len() as u64;
+    /// `len` must be from the same read of `val` as the children that follow.
+    pub(crate) unsafe fn children(val: Value, layout: ObjectLayout, len: usize) -> Self {
+        let len = len as u64;
         Self::Children(match layout {
             ObjectLayout::Tuple => 0x9e37_79b9_7f4a_7c15 ^ len,
             ObjectLayout::Array => 0x517c_c1b7_2722_0a95 ^ len,
@@ -730,8 +731,9 @@ unsafe fn hash_children(
             Ok(acc.finish())
         }
         _ => {
-            let mut acc = unsafe { HashAcc::children(val, layout) };
-            unsafe { Children::of(val, layout) }.try_each(|child| {
+            let children = unsafe { Children::of(val, layout) };
+            let mut acc = unsafe { HashAcc::children(val, layout, children.len()) };
+            children.try_each(|child| {
                 acc.add_child(hash(child)?);
                 Ok(())
             })?;
