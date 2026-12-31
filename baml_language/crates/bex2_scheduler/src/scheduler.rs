@@ -723,8 +723,10 @@ impl SchedulerWakeGate {
     }
 }
 
+#[cfg(not(stackless))]
 struct PollerClaimGuard<'a>(&'a AtomicBool);
 
+#[cfg(not(stackless))]
 impl<'a> PollerClaimGuard<'a> {
     #[inline]
     fn try_claim(flag: &'a AtomicBool) -> Option<Self> {
@@ -734,6 +736,7 @@ impl<'a> PollerClaimGuard<'a> {
     }
 }
 
+#[cfg(not(stackless))]
 impl Drop for PollerClaimGuard<'_> {
     #[inline]
     fn drop(&mut self) {
@@ -820,9 +823,11 @@ pub struct BexScheduler {
 
     /// Single-poller ownership flag ensuring at most 1 thread polls `IoPollerOps`
     /// (or `timer_parker.park_timeout` when pure-compute) at a time.
+    #[cfg(not(stackless))]
     poller_claimed: AtomicBool,
     /// Monotonic timestamp (ns) of the most recent `poll_nonblocking` or `poll_blocking`
     /// call; used to prevent I/O poller starvation when all `OSWorker`s are 100% CPU-busy.
+    #[cfg(not(stackless))]
     last_netpoll_ns: AtomicU64,
 
     shutdown: AtomicBool,
@@ -999,7 +1004,9 @@ impl BexScheduler {
             external_timers: Mutex::new(TimerHeap::new()),
             external_next_deadline_ns: AtomicU64::new(u64::MAX),
             next_timer_seq: AtomicU64::new(1),
+            #[cfg(not(stackless))]
             poller_claimed: AtomicBool::new(false),
+            #[cfg(not(stackless))]
             last_netpoll_ns: AtomicU64::new(0),
             shutdown: AtomicBool::new(false),
             #[cfg(not(target_family = "wasm"))]
