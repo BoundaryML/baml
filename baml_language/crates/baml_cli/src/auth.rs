@@ -5,7 +5,7 @@ use std::{
     borrow::Cow,
     io::{self, Write},
     path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use anyhow::{Context, Result};
@@ -162,7 +162,8 @@ fn device_login(no_open: bool, project_dir: Option<&Path>) -> Result<String> {
     let deadline = std::time::Instant::now() + LOGIN_TIMEOUT;
     let mut interval = Duration::from_secs(u64::from(device.interval_seconds.max(1)));
     loop {
-        if now_unix() >= device.expires_at || std::time::Instant::now() >= deadline {
+        // Boundary says when the code expires: this machine's clock may be wrong.
+        if std::time::Instant::now() >= deadline {
             return Err(bcs_api::Error::LoginExpired.into());
         }
         std::thread::sleep(
@@ -376,13 +377,6 @@ fn boundary_session(project_dir: Option<&Path>) -> Result<bcs_api::Session> {
     let session = Client::new(endpoint)?.refresh(&stored)?;
     store.write(&StoredSession::from(&session))?;
     Ok(session)
-}
-
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
