@@ -1138,9 +1138,11 @@ impl<'db> InferenceContext<'db> {
         }
         // A reducible projection reduces inside the canonical algebra; a
         // still-symbolic one proves against its declared bound through the
-        // algebra's projection-subtype rule (`associated_type_bound`).
+        // algebra's projection-subtype rule (`associated_type_bound`), or
+        // against that bound at its own base, which the algebra does not see.
         if matches!(ty.kind(), InferTy::AssociatedTypeProjection { .. }) {
-            return self.sub(ty, &interface.existential());
+            return self.sub(ty, &interface.existential())
+                || crate::impls::meets_bound(&self.facts, ty, interface) == Ok(true);
         }
         let rigid = crate::impls::RigidBounds::Judge(&self.facts);
         crate::impls::resolve_implementation(self.db, rigid, ty, interface).is_some()

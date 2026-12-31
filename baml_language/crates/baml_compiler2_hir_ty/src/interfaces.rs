@@ -131,8 +131,9 @@ pub fn normalized_alias_map(
 /// the interface `bound`. A bound is an *implements* relation, never the subset `is_subtype`: only
 /// concrete types implement interfaces, so a union/existential that passes a subtype check is not
 /// an implementor. A concrete type implements `bound` through its impls; a bounded type variable
-/// or associated-type projection is filled by a concrete type satisfying its own carried bound, so
-/// it satisfies `bound` iff one of those bounds is, or transitively requires, `bound`. An error
+/// or associated-type projection is filled by a concrete type satisfying its own carried bound
+/// (`type Item extends Container<Self.Key>` gives `T.Item` the bound `Container<T.Key>`), so it
+/// satisfies `bound` iff one of those bounds is, or transitively requires, `bound`. An error
 /// sentinel is treated as satisfying it (its own diagnostic covers it — no cascade).
 pub(crate) fn normalized_arg_implements_bound(
     ctx: &crate::facts::Facts<'_>,
@@ -144,8 +145,13 @@ pub(crate) fn normalized_arg_implements_bound(
         Ty::Error => return true,
         Ty::TypeVar(name) => ctx.type_var_bound(name),
         Ty::AssociatedTypeProjection {
-            interface, member, ..
-        } => ctx.associated_type_bound(interface, member.clone()),
+            base,
+            interface,
+            member,
+        } => crate::impls::realized_assoc_bound_plain(ctx.db, interface, base, member)
+            .and_then(|declared| declared.as_interface())
+            .into_iter()
+            .collect(),
         // A concrete argument implements the bound directly through its impls.
         _ => return ctx.implements_interface(arg, bound),
     };
