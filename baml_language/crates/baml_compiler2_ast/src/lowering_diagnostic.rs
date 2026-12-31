@@ -1,5 +1,6 @@
 use baml_base::{FileId, Span};
 use baml_compiler_diagnostics::diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity};
+use baml_words::SCOPE;
 use text_size::TextRange;
 
 pub const DESTRUCTURING_DOCS_URL: &str = "https://developer.boundaryml.com/baml/book/patterns";
@@ -231,11 +232,12 @@ impl LoweringDiagnostic {
             LoweringDiagnostic::TypeNamedScope { span } => (
                 DiagnosticId::InvalidSyntax,
                 Severity::Warning,
-                "`scope {}` and `scope { name }` wait for tasks, and do not construct a type \
-                 named `scope`"
-                    .to_string(),
+                format!(
+                    "`{SCOPE} {{}}` and `{SCOPE} {{ name }}` wait for tasks, and do not construct a \
+                     type named `{SCOPE}`"
+                ),
                 *span,
-                "rename it, or construct it with its path: `root.scope { ... }`",
+                "rename it, or construct it with its path, which starts with `root.`",
             ),
             LoweringDiagnostic::TypeNamedQuote { span } => (
                 DiagnosticId::InvalidSyntax,

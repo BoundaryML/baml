@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use baml_syntax::token::TokenIdx;
+use baml_syntax::token::{TokenIdx, TokenKind};
 
 use crate::parse;
 
@@ -582,9 +582,13 @@ fn rejected_spellings_of_upcast_name_the_accepted_one() {
     }
 }
 
+/// `upcast` is a keyword only in `.upcast<T>()`, and a keyword spelled by a
+/// constant only where the grammar gives it a meaning. Everywhere else a plain
+/// word may stand each reads as that word does: the tree and the diagnostics of
+/// each source below are those of the same source with an ordinary word in its
+/// place.
 #[test]
-fn upcast_is_an_ordinary_word_outside_the_view() {
-    const PLAIN: &str = "upcasx";
+fn contextual_keywords_are_ordinary_words_elsewhere() {
     let sources = [
         "function f() -> string { env.upcast }",
         "function f() -> string? { env.upcast ?? env.OTHER }",
@@ -645,26 +649,26 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         "//baml:upcast\nfunction f() -> int { 1 }",
     ];
     let mut differences = String::new();
-    for source in sources {
-        let word = parse(&source.replace("upcast", PLAIN));
-        let keyword = parse(source);
-        let as_word = |text: String| {
-            text.replace("Upcast \"upcast\"", &format!("Word \"{PLAIN}\""))
-                .replace("upcast", PLAIN)
+    for &kind in [TokenKind::Upcast].iter().chain(TokenKind::WORDS) {
+        let keyword = kind.describe();
+        // The same length as the keyword, so every range is comparable.
+        let plain = format!("{}0", &keyword[..keyword.len() - 1]);
+        let read = |source: &str, word: &str| {
+            let parse = parse(&source.replace("upcast", word));
+            format!("{}{:#?}", parse.tree.debug_tree(), parse.errors)
+                .replace(&format!("{kind:?} \"{keyword}\""), "Word \"_\"")
+                .replace(keyword, "_")
+                .replace(&plain, "_")
         };
-        let expected = format!("{}{:#?}", word.tree.debug_tree(), word.errors);
-        let found = as_word(format!(
-            "{}{:#?}",
-            keyword.tree.debug_tree(),
-            keyword.errors
-        ));
-        if expected != found {
-            let _ = writeln!(differences, "{source}");
+        for source in sources {
+            if read(source, keyword) != read(source, &plain) {
+                let _ = writeln!(differences, "`{keyword}`: {source}");
+            }
         }
     }
     assert!(
         differences.is_empty(),
-        "`upcast` does not read as a plain word in:\n{differences}"
+        "these do not read as a plain word:\n{differences}"
     );
 }
 

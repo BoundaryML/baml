@@ -1619,7 +1619,7 @@ fn is_drop_method_resolution<'db, T>(
             },
             ..
         } => {
-            method.as_str() == baml_base::DROP_METHOD
+            method.as_str() == baml_words::DROP_METHOD
                 && crate::layout::interface_is_drop(db, *interface)
         }
         MemberResolution::Method {
@@ -1628,7 +1628,7 @@ fn is_drop_method_resolution<'db, T>(
             },
             ..
         } => {
-            crate::callable::callable_display_name(db, *func).as_str() == baml_base::DROP_METHOD
+            crate::callable::callable_display_name(db, *func).as_str() == baml_words::DROP_METHOD
                 && crate::layout::impl_is_drop(db, *impl_block)
         }
         _ => false,

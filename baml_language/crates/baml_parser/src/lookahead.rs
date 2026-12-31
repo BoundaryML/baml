@@ -261,17 +261,19 @@ pub(crate) fn looks_like_paren_type_suffix(cur: Cursor<'_>) -> bool {
 }
 
 /// A word that no grammar rule reads as a keyword at the start of a name:
-/// `Word`, `upcast` (a keyword only in `.upcast<T>()`), and `default` (a
-/// contextual keyword only before `implements`). The positions that take a
+/// `Word`, `upcast` (a keyword only in `.upcast<T>()`), `default` (a
+/// contextual keyword only before `implements`), and the keywords spelled by a
+/// constant. The positions that take a
 /// plain word and not every contextual keyword (`env.NAME`, a bare `test` name)
-/// take this set, so `upcast` and `default` read there as they did before they
-/// had token kinds of their own.
+/// take this set, so these read there as they did before they had token kinds
+/// of their own.
 pub(crate) const PLAIN_WORD: KindSet = KindSet::new(&[
     TokenKind::Word,
     TokenKind::Upcast,
     TokenKind::Default,
     TokenKind::Inline,
-]);
+])
+.union(KindSet::new(TokenKind::WORDS));
 
 const ENDS_PROJECTION_SELF: KindSet = PATH_SEGMENT.union(KindSet::new(&[
     TokenKind::Greater,

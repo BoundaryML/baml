@@ -215,6 +215,10 @@ pub fn lex(text: &str) -> Tokens {
                     }
                 }
             }
+            TokenKind::Word => {
+                let kind = TokenKind::of_word(code.slice()).unwrap_or(TokenKind::Word);
+                out.push(kind, start);
+            }
             kind => out.push(kind, start),
         }
     }

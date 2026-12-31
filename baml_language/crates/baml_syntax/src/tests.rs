@@ -295,6 +295,7 @@ fn token_macro_resolves_spellings_kinds_and_sets() {
         PhantomData::<Token<ctx::Underscore>>,
     );
     same(PhantomData::<Token![Word]>, PhantomData::<Token<lit::Word>>);
+    same(PhantomData::<Token![Own]>, PhantomData::<Token<ctx::Own>>);
     same(
         PhantomData::<Token![LetIntroducer]>,
         PhantomData::<Token<LetIntroducer>>,

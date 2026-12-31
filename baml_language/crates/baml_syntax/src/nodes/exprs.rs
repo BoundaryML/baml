@@ -372,7 +372,7 @@ pub struct QuoteExpr {
 /// `scope { … }`: a block that ends only when every task spawned in it has.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ScopeExpr {
-    pub kw: Token!["scope"],
+    pub kw: Token![Scope],
     pub body: Id<Block>,
 }
 

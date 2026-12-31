@@ -21,6 +21,7 @@ use baml_syntax::{
     token::{TokenIdx, TokenKind},
     tree::{Id, List, Missing},
 };
+use baml_words::SCOPE;
 use text_size::TextRange;
 
 use super::{View, body, types};
@@ -176,7 +177,7 @@ impl<'t> Items<'t> {
         let span = self.v.name_range(name);
         match self.v.name(name).as_str() {
             "quote" => self.diags.push(LoweringDiagnostic::TypeNamedQuote { span }),
-            "scope" => self.diags.push(LoweringDiagnostic::TypeNamedScope { span }),
+            SCOPE => self.diags.push(LoweringDiagnostic::TypeNamedScope { span }),
             _ => {}
         }
     }
