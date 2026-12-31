@@ -11,15 +11,15 @@ Installs `mise` and tools pinned in `mise.toml`, sharing a `mise-baml3` cache sc
 ```yaml
 - uses: ./.github/actions/setup-mise
   with:
-    install_args: 'github:rustwasm/wasm-pack' # Optional, default: '' (installs all tools in mise.toml)
-    cache: 'true'                             # Optional, default: 'true'
+    install_args: 'sccache direnv' # Optional, default: '' (installs all tools in mise.toml)
+    cache: 'true'                  # Optional, default: 'true'
 ```
 
 Pass the narrowest `install_args` your job needs — installing everything in `mise.toml` pulls several `cargo:*` tools that may compile from source or hit crates.io rate limits.
 
 ### `setup-rust`
 
-Sets up the Rust toolchain for `baml_language` (including `rustfmt`, `rustup` bootstrap on Windows ARM64, `export-build-fingerprint`, and `Swatinem/rust-cache`). By default it also installs `cross` and `protoc`.
+Sets up the Rust toolchain for `baml_language` (including `rustfmt`, `rustup` bootstrap on Windows ARM64, `export-build-fingerprint`, and `Swatinem/rust-cache`).
 
 ```yaml
 - uses: ./.github/actions/setup-rust
@@ -30,9 +30,6 @@ Sets up the Rust toolchain for `baml_language` (including `rustfmt`, `rustup` bo
     enable-cache: 'true'       # Optional, default: 'true'
     prefix-key: 'key-1'        # Optional, default: 'key-1'
     cache-on-failure: 'false'  # Optional, default: 'false'
-    enable-wasm: 'false'       # Optional, default: 'false' (adds wasm32-unknown-unknown + wasm-pack via setup-mise)
-    enable-cross: 'true'       # Optional, default: 'true' (installs pinned cross-rs via cargo install)
-    skip-protoc: 'false'       # Optional, default: 'false' (runs setup-protoc unless 'true')
 ```
 
 ### `export-build-fingerprint`
@@ -53,14 +50,6 @@ Installs `musl-tools` via `apt-get` and exports `CC_<target>=musl-gcc` and `CARG
 - uses: ./.github/actions/setup-musl-cross
   with:
     target: 'x86_64-unknown-linux-musl' # Required
-```
-
-### `setup-protoc`
-
-Downloads pinned `protoc` `23.4` directly from GitHub Releases (without querying the GitHub API), verifies its SHA-256 checksum, and adds it to `GITHUB_PATH`. Supports Linux (X64/ARM64), macOS (X64/ARM64), and Windows (X64/ARM64). Called automatically by `setup-rust` unless `skip-protoc: 'true'`.
-
-```yaml
-- uses: ./.github/actions/setup-protoc
 ```
 
 ### `setup-node2`

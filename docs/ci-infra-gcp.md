@@ -51,7 +51,7 @@ Image references use upstream tags without digest pins so builds receive upstrea
 
 This cache changes image delivery only; image tags, entrypoints, mounts, runners, compilers, native-ARM vs. cross-compilation choices, and artifact policies are unchanged.
 
-Non-GHCR container images used elsewhere in CI are outside this cache—for example `archlinux:base-devel` in [release-baml-language.yml](../.github/workflows/release-baml-language.yml), `postgres:17-alpine` in [developer-docs.yml](../.github/workflows/developer-docs.yml), and `docker://rhysd/actionlint:1.7.12` in [github-actions-ci.yml](../.github/workflows/github-actions-ci.yml). This setup does not eliminate every repository dependency on GHCR or GitHub.
+Non-GHCR container images used elsewhere in CI are outside this cache—for example `archlinux:base-devel` in [release-baml-language.yml](../.github/workflows/release-baml-language.yml) and `postgres:17-alpine` in [developer-docs.yml](../.github/workflows/developer-docs.yml). This setup does not eliminate every repository dependency on GHCR or GitHub.
 
 ## Administrative Setup and Inspection
 

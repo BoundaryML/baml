@@ -1,19 +1,11 @@
 name: "Setup baml_language Rust"
-description: "Setup the baml_language Rust toolchain with caching and optional WASM support"
+description: "Setup the baml_language Rust toolchain with caching and build fingerprint"
 
 inputs:
   toolchain:
     description: "Rust toolchain version"
     required: false
     default: "1.100.1"
-  enable-wasm:
-    description: "Enable WASM support (adds the wasm32-unknown-unknown target and a prebuilt wasm-pack)"
-    required: false
-    default: "false"
-  enable-cross:
-    description: "Enable cross-rs for cross-compilation"
-    required: false
-    default: "true"
   targets:
     description: "Additional Rust targets to install (space-separated)"
     required: false
@@ -34,10 +26,6 @@ inputs:
     description: "Enable Rust cache"
     required: false
     default: "true"
-  skip-protoc:
-    description: "Skip protoc installation (useful for cross-compilation targets)"
-    required: false
-    default: "false"
 
 runs:
   using: "composite"
@@ -65,16 +53,6 @@ runs:
     - name: Export BAML build fingerprint
       uses: ./.github/actions/export-build-fingerprint
 
-    - name: Add additional targets
-      if: inputs.targets != ''
-      run: |
-        IFS=' ' read -ra TARGETS <<< "${{ inputs.targets }}"
-        for target in "${TARGETS[@]}"; do
-          echo "Installing target: $target"
-          rustup target add "$target"
-        done
-      shell: bash
-
     - name: Setup Rust cache
       if: inputs.enable-cache == 'true'
       uses: Swatinem/rust-cache@v2
@@ -82,25 +60,3 @@ runs:
         workspaces: ${{ inputs.workspace }}
         prefix-key: ${{ inputs.prefix-key }}
         cache-on-failure: ${{ inputs.cache-on-failure }}
-
-    - name: Add wasm32 target
-      if: inputs.enable-wasm == 'true'
-      run: rustup target add wasm32-unknown-unknown
-      shell: bash
-
-    # Prebuilt, at the version mise.toml pins. Building it with `cargo install`
-    # resolves its dependencies fresh, which breaks whenever one is yanked.
-    - name: Install wasm-pack
-      if: inputs.enable-wasm == 'true'
-      uses: ./.github/actions/setup-mise
-      with:
-        install_args: "github:rustwasm/wasm-pack"
-
-    - name: Install cross-rs
-      if: inputs.enable-cross == 'true'
-      run: cargo install cross --git https://github.com/cross-rs/cross --rev d5a5ead7397be7d49db1b12ed1a6f3583d42fb98 --locked
-      shell: bash
-
-    - name: Install Protoc
-      if: inputs.skip-protoc != 'true'
-      uses: ./.github/actions/setup-protoc
