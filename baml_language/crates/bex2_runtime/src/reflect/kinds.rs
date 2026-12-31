@@ -1,7 +1,6 @@
-//! Native implementations of `baml_std/reflect/kinds.baml` plus explicit panic
-//! stubs for dynamic nominal synthesis (`Class._new`, `Class._extends`,
-//! `Class.builder`, `Enum.new`, `Interface.implementation`, `reflect.class.*`,
-//! `reflect.interface.Implementation._field`).
+//! Native implementations of `baml_std/reflect/kinds.baml`. Dynamic nominal
+//! synthesis (`Class._new`, `Enum.new`, ...) has none: `classify_builtin` in
+//! `baml_native_plan` makes calls to it raise `UNIMPLEMENTED_NATIVE_STDLIB`.
 
 use std::ptr::NonNull;
 
@@ -129,28 +128,6 @@ macro_rules! export_as_type {
     };
 }
 
-macro_rules! export_dynamic_panic_stub {
-    ($fn_name:ident, $export:literal, $baml_name:literal) => {
-        #[unsafe(export_name = $export)]
-        pub unsafe extern "C" fn $fn_name(
-            worker: *mut OSWorker,
-            _argv: *const Value,
-            out: *mut Value,
-        ) {
-            unsafe { write_out(out, Value::NULL) };
-            let w = unsafe { &mut *worker };
-            crate::reflect::throw_user_panic(
-                w,
-                concat!(
-                    "dynamic reflection `",
-                    $baml_name,
-                    "` is not yet implemented in native AOT"
-                ),
-            );
-        }
-    };
-}
-
 // ============================================================================
 // `_as_type` for all 14 kind views
 // ============================================================================
@@ -229,22 +206,6 @@ export_as_type!(
 // ============================================================================
 // `reflect.Class`
 // ============================================================================
-
-export_dynamic_panic_stub!(
-    reflect_class_new,
-    "__baml_rust_M_7_reflect_0_5_Class_5__unew",
-    "reflect.Class._new"
-);
-export_dynamic_panic_stub!(
-    reflect_class_extends,
-    "__baml_rust_M_7_reflect_0_5_Class_9__uextends",
-    "reflect.Class._extends"
-);
-export_dynamic_panic_stub!(
-    reflect_class_builder,
-    "__baml_rust_M_7_reflect_0_5_Class_7_builder",
-    "reflect.Class.builder"
-);
 
 #[derive(Debug)]
 struct FieldSpec {
@@ -862,12 +823,6 @@ pub unsafe extern "C" fn reflect_generic_class_same_declaration(
 // ============================================================================
 // `reflect.Enum`
 // ============================================================================
-
-export_dynamic_panic_stub!(
-    reflect_enum_new,
-    "__baml_rust_M_7_reflect_0_4_Enum_3_new",
-    "reflect.Enum.new"
-);
 
 /// `reflect.Enum.get_value(value: unknown) -> string throws reflect.errors.InvalidArgument`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_10_get_uvalue")]
@@ -1895,12 +1850,6 @@ pub unsafe extern "C" fn reflect_map_value_type(
 // `reflect.Interface`
 // ============================================================================
 
-export_dynamic_panic_stub!(
-    reflect_interface_implementation,
-    "__baml_rust_M_7_reflect_0_9_Interface_14_implementation",
-    "reflect.Interface.implementation"
-);
-
 /// `reflect.Interface.declaration_name(self) -> string throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_9_Interface_17_declaration_uname")]
 pub unsafe extern "C" fn reflect_interface_declaration_name(
@@ -2441,53 +2390,3 @@ pub unsafe extern "C" fn reflect_type_alias_same_declaration(
         unsafe { *out = Value::boolean(head_a == head_b) };
     }
 }
-
-// ============================================================================
-// Dynamic builder & interface-witness panic stubs
-// ============================================================================
-
-export_dynamic_panic_stub!(
-    reflect_class_builder_field,
-    "__baml_rust_M_7_reflect_1_5_class_7_Builder_6__ufield",
-    "reflect.class.Builder._field"
-);
-export_dynamic_panic_stub!(
-    reflect_class_builder_fields_from,
-    "__baml_rust_M_7_reflect_1_5_class_7_Builder_12_fields_ufrom",
-    "reflect.class.Builder.fields_from"
-);
-export_dynamic_panic_stub!(
-    reflect_class_builder_type,
-    "__baml_rust_M_7_reflect_1_5_class_7_Builder_4_type",
-    "reflect.class.Builder.type"
-);
-export_dynamic_panic_stub!(
-    reflect_class_builder_build,
-    "__baml_rust_M_7_reflect_1_5_class_7_Builder_6__ubuild",
-    "reflect.class.Builder._build"
-);
-export_dynamic_panic_stub!(
-    reflect_class_pending_array,
-    "__baml_rust_M_7_reflect_1_5_class_11_PendingType_5_array",
-    "reflect.class.PendingType.array"
-);
-export_dynamic_panic_stub!(
-    reflect_class_pending_optional,
-    "__baml_rust_M_7_reflect_1_5_class_11_PendingType_8_optional",
-    "reflect.class.PendingType.optional"
-);
-export_dynamic_panic_stub!(
-    reflect_class_pending_union,
-    "__baml_rust_M_7_reflect_1_5_class_11_PendingType_6__uunion",
-    "reflect.class.PendingType._union"
-);
-export_dynamic_panic_stub!(
-    reflect_class_pending_resolved,
-    "__baml_rust_M_7_reflect_1_5_class_11_PendingType_8_resolved",
-    "reflect.class.PendingType.resolved"
-);
-export_dynamic_panic_stub!(
-    reflect_interface_impl_field,
-    "__baml_rust_M_7_reflect_1_9_interface_14_Implementation_6__ufield",
-    "reflect.interface.Implementation._field"
-);
