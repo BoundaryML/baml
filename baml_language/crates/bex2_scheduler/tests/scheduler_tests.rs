@@ -1,7 +1,7 @@
 #![cfg(not(stackless))]
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use std::time::Instant;
 use std::{
     alloc::{Layout, alloc_zeroed, dealloc},
@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
 use bex2_abi::{FUTURE_PENDING, OSWorker, Runtime, value_as_raw_ptr, value_to_parts};
 use bex2_heap::{StackMaps, class_alloc_size, instance_alloc_size};
@@ -36,7 +36,7 @@ use bex2_scheduler::{
         future_unlink_waiter,
     },
 };
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use bex2_scheduler::{
     NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, NativeAsyncOps, TelemetryHooks, baml_rt_channel_capacity,
     baml_rt_channel_close, baml_rt_channel_is_closed, baml_rt_channel_last_status,
@@ -46,7 +46,7 @@ use bex2_scheduler::{
     internals::{CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_TIMED_OUT, ChannelInner},
     monotonic_now_ns, register_native_async_ops, wake_task_from_io,
 };
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use bex2_scheduler_test_support::{
     RustRootTask, alloc_rust_task_closure, task_async_await, task_await_future, task_call_stub,
     task_sleep_ns, task_spawn_simple, task_yield,
@@ -85,7 +85,7 @@ impl TestClassBox {
         unsafe { ThinPtr::from_addr(self.ptr.cast()) }
     }
 
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     fn as_raw(&self) -> *const u8 {
         self.ptr.as_ptr().cast_const()
     }
@@ -249,7 +249,7 @@ fn trim_returns_only_stacks_that_went_unused() {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn nested_call_on_thread_stack_keeps_the_outer_frames() {
     unsafe extern "C" fn scribble(data: *mut std::ffi::c_void) {
         let mut buf = [0xEE_u8; 4096];
@@ -533,14 +533,14 @@ fn atomic_lock_identity_survives_moving_cheney_gc() {
 }
 
 /// `NativeAsyncOp` that another thread completes by setting `ready` and waking the task.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 struct ExternalOp {
     ready: AtomicBool,
     /// Polls that found the operation pending.
     pending_polls: AtomicUsize,
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 impl ExternalOp {
     const fn new() -> Self {
         Self {
@@ -578,7 +578,7 @@ impl ExternalOp {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn root_task_yield_sleep_async_await_and_telemetry_hooks() {
     static TELEM_SPAWN: AtomicUsize = AtomicUsize::new(0);
@@ -837,7 +837,7 @@ fn extract_delay_nanos_handles_twos_complement_bigint() {
     assert_eq!(extract_delay_nanos(huge), u64::MAX);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
     static WAITER_PARKED: AtomicBool = AtomicBool::new(false);
@@ -911,6 +911,46 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
             "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
             "mov rax, r15",
             "add rsp, 48",
+            "pop r15",
+            "pop rbx",
+            "pop rbp",
+            "ret",
+            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+            wait_fn = sym baml_rt_semaphore_wait_permit,
+        );
+    }
+
+    #[cfg(all(target_arch = "x86_64", windows))]
+    #[unsafe(naked)]
+    unsafe extern "C" fn bridge_wait_permit(
+        _worker: *mut OSWorker,
+        _held_hdr: u64,
+        _held_pay: u64,
+        _shielded: usize,
+    ) -> *mut OSWorker {
+        core::arch::naked_asm!(
+            "push rbp",
+            "mov rbp, rsp",
+            "push rbx",
+            "push r15",
+            "sub rsp, 80",
+            "mov r15, rcx",
+            "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
+            "mov [rsp + 32], r10",
+            "mov [rsp + 40], rbp",
+            "mov qword ptr [rsp + 48], 0",
+            "mov qword ptr [rsp + 56], 0",
+            "mov qword ptr [rsp + 64], 0",
+            "lea r10, [rsp + 32]",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
+            "mov rcx, rdx",
+            "mov rdx, r8",
+            "mov r8, r9",
+            "call {wait_fn}",
+            "mov r10, [rsp + 32]",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
+            "mov rax, r15",
+            "add rsp, 80",
             "pop r15",
             "pop rbx",
             "pop rbp",
@@ -1005,7 +1045,7 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn async_await_dekker_stress_never_loses_wakeup() {
     use std::sync::atomic::AtomicUsize;
 
@@ -1419,7 +1459,7 @@ fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn nb93_park_with_nonzero_rust_depth_hard_traps() {
     if std::env::var_os("BAML_NB93_TRAP_CHILD").is_some() {
         unsafe extern "C" fn park_with_rust_depth(
@@ -1463,7 +1503,7 @@ fn nb93_park_with_nonzero_rust_depth_hard_traps() {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn rust_closure_trampoline_under_anchor_enforces_rust_depth() {
     unsafe extern "C" fn observe_depth(
         worker: *mut OSWorker,
@@ -1545,7 +1585,7 @@ fn rust_closure_trampoline_under_anchor_enforces_rust_depth() {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn cancelled_parent_spawn_loop_skips_task_and_stack_allocation() {
     static SPAWN_HOOKS: AtomicUsize = AtomicUsize::new(0);
     static CHILD_RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -1635,7 +1675,7 @@ fn cancelled_parent_spawn_loop_skips_task_and_stack_allocation() {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn native_future_lifecycle_self_waker_shutdown_and_no_waker_drop() {
     use std::{
         future::Future,
@@ -1703,7 +1743,7 @@ fn native_future_lifecycle_self_waker_shutdown_and_no_waker_drop() {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn native_future_double_panic_payload_does_not_unwind() {
     use std::{
         future::Future,
@@ -1839,7 +1879,59 @@ unsafe extern "C" fn bridge_channel_wait(
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(all(target_arch = "x86_64", windows))]
+#[unsafe(naked)]
+unsafe extern "C" fn bridge_channel_wait(
+    _worker: *mut OSWorker,
+    _val_hdr: u64,
+    _val_pay: u64,
+    _ch_pay: u64,
+    _flags: usize,
+    _deadline_ns: usize,
+    _out_val: *mut Value,
+) -> *mut OSWorker {
+    core::arch::naked_asm!(
+        "push rbp",
+        "mov rbp, rsp",
+        "push rbx",
+        "push r15",
+        "sub rsp, 96",
+        "mov r15, rcx",
+        "mov rbx, [rbp + 64]",
+        "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
+        "mov [rsp + 48], r10",
+        "mov [rsp + 56], rbp",
+        "mov qword ptr [rsp + 64], 0",
+        "mov qword ptr [rsp + 72], 0",
+        "mov qword ptr [rsp + 80], 0",
+        "lea r10, [rsp + 48]",
+        "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
+        "mov rcx, rdx",
+        "mov rdx, r8",
+        "mov r8, r9",
+        "mov r9, [rbp + 48]",
+        "mov rax, [rbp + 56]",
+        "mov [rsp + 32], rax",
+        "call {wait_fn}",
+        "test rbx, rbx",
+        "jz 1f",
+        "mov [rbx + 0], rax",
+        "mov [rbx + 8], rdx",
+        "1:",
+        "mov r10, [rsp + 48]",
+        "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
+        "mov rax, r15",
+        "add rsp, 96",
+        "pop r15",
+        "pop rbx",
+        "pop rbp",
+        "ret",
+        ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+        wait_fn = sym baml_rt_channel_wait,
+    );
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 unsafe fn helper_channel_new(worker: *mut OSWorker, cls_raw: *const u8, cap: i64) -> Value {
     let (ty_h, ty_p) = value_to_parts(Value::NULL);
     let mut ch = Value::NULL;
@@ -1847,7 +1939,7 @@ unsafe fn helper_channel_new(worker: *mut OSWorker, cls_raw: *const u8, cap: i64
     ch
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 unsafe fn helper_spawn_global(
     worker: *mut OSWorker,
     f: unsafe extern "C" fn(*mut OSWorker, *const Value, usize, *mut Value) -> *mut OSWorker,
@@ -1859,13 +1951,13 @@ unsafe fn helper_spawn_global(
     w
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 unsafe fn helper_await_global(worker: *mut OSWorker, slot: usize) -> (*mut OSWorker, Value) {
     let fut = unsafe { (&*worker).get_global(slot) };
     unsafe { task_await_future(worker, fut, false) }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 unsafe fn helper_wait_waiters(
     mut worker: *mut OSWorker,
     ch_slot: usize,
@@ -1885,7 +1977,7 @@ unsafe fn helper_wait_waiters(
     worker
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn run_rust_class_test(
     class_name: &str,
     cls_addr: &AtomicUsize,
@@ -1909,7 +2001,7 @@ fn run_rust_class_test(
     sched.shutdown_background_workers(&mut worker);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 unsafe fn helper_channel_send(
     mut worker: *mut OSWorker,
     ch: Value,
@@ -1938,7 +2030,7 @@ unsafe fn helper_channel_send(
     (worker, status)
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 unsafe fn helper_channel_recv(
     mut worker: *mut OSWorker,
     ch: Value,
@@ -1966,7 +2058,7 @@ unsafe fn helper_channel_recv(
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn channel_bounded_unbounded_rendezvous_fifo_and_backpressure() {
     static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
     static RENDEZVOUS_SENT: AtomicBool = AtomicBool::new(false);
@@ -2094,7 +2186,7 @@ fn channel_bounded_unbounded_rendezvous_fifo_and_backpressure() {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn channel_close_wakes_parked_senders_and_drains_buffered_items() {
     static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
 
@@ -2165,7 +2257,7 @@ fn channel_close_wakes_parked_senders_and_drains_buffered_items() {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn channel_timeouts_early_wake_and_closed_wins_over_timeout() {
     static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
 
@@ -2235,7 +2327,7 @@ fn channel_timeouts_early_wake_and_closed_wins_over_timeout() {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn channel_cancellation_race_stress_zero_lost_items() {
     static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
     const TOTAL_ITEMS: usize = 200;
@@ -2370,7 +2462,7 @@ fn channel_cancellation_race_stress_zero_lost_items() {
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn channel_moving_gc_traces_buf_and_parked_waiter_slots_and_reclaims_unreachable() {
     static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
 
@@ -2477,7 +2569,7 @@ fn channel_moving_gc_traces_buf_and_parked_waiter_slots_and_reclaims_unreachable
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn task_id_monotonic_stable_across_yield_and_never_reused_across_slab_recycling() {
     use std::collections::HashSet;
 
@@ -2684,7 +2776,7 @@ fn direct_invocation_task_id_is_stable_and_unique_across_invocations_and_schedul
 }
 
 #[test]
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn channel_deadlines_at_commit_closed_finality_and_middle_waiter_fifo() {
     static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
     static NEXT_ITEM: AtomicI64 = AtomicI64::new(0);
@@ -2929,7 +3021,7 @@ fn wake_all_idle_wakes_each_worker_once() {
     assert_eq!((state.idle_head, state.num_searching), (IDLE_EMPTY, 0));
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn one_task_at_a_time_never_overlaps_tasks() {
     static RUNNING: AtomicUsize = AtomicUsize::new(0);
@@ -2993,7 +3085,7 @@ fn one_task_at_a_time_never_overlaps_tasks() {
     assert_eq!(OVERLAPS.load(Ordering::SeqCst), 0);
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn one_task_at_a_time_preempts_for_a_waiting_task() {
     static STARTED: AtomicBool = AtomicBool::new(false);
@@ -3114,7 +3206,7 @@ fn spawn_closure_direct_host_closure_populates_future_ty_without_runtime_hook() 
 // ----------------------------------------------------------------------------
 
 /// Runs `root` on a fresh `workers`-worker scheduler and returns its int result.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn run_int_root(
     workers: usize,
     globals: usize,
@@ -3131,7 +3223,7 @@ fn run_int_root(
 
 /// Two tasks that wake each other through channels must let a third, already
 /// queued task run on a one-worker scheduler.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn handoff_pair_does_not_starve_a_queued_task() {
     static CLS: AtomicUsize = AtomicUsize::new(0);
@@ -3261,7 +3353,7 @@ fn self_waking_native_future_does_not_starve_a_queued_one() {
 
 /// The root task starts before the preemption monitor does. Its first run must
 /// still be preempted for the task it spawned.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn first_run_of_the_root_task_is_preempted() {
     static CHILD_RAN: AtomicBool = AtomicBool::new(false);
@@ -3299,7 +3391,7 @@ fn first_run_of_the_root_task_is_preempted() {
 
 /// A worker that fires a timer armed on another worker runs the task it woke
 /// before any work it steals.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn task_woken_by_a_stolen_timer_runs_before_stolen_work() {
     static BLOCKER_STARTED: AtomicBool = AtomicBool::new(false);
@@ -3454,7 +3546,7 @@ fn preemption_monitor_sleeps_while_nothing_runs() {
 
 /// While a timer is armed, a task that waits forever is no deadlock. Once the timer has
 /// fired, it is one, although nothing has run since: the monitor has to look again.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn deadlock_is_found_when_the_last_timer_fires() {
     use std::sync::OnceLock;
@@ -3512,7 +3604,7 @@ fn deadlock_is_found_when_the_last_timer_fires() {
 
 /// A burst of tasks leaves more stacks than the pool keeps. The preemption monitor, asleep
 /// by the time the first trim is due, still has to give their memory back.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn stacks_are_trimmed_while_nothing_runs() {
     const BURST: usize = 2 * MAX_POOLED_STACKS;
@@ -3552,7 +3644,7 @@ fn stacks_are_trimmed_while_nothing_runs() {
 
 /// The callback of a native timer has to run on time even if every worker is busy with a
 /// task that does not pause.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn timer_callback_runs_while_all_workers_are_busy() {
     static FIRED: AtomicBool = AtomicBool::new(false);
@@ -3595,7 +3687,7 @@ fn timer_callback_runs_while_all_workers_are_busy() {
 
 /// The worker blocked in the I/O poller also watches the timers. When it leaves
 /// with a task to run, another worker must take over.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn timers_stay_watched_when_the_poller_takes_a_task() {
     use std::ffi::c_void;
@@ -3757,7 +3849,7 @@ fn preemption_monitor_does_not_keep_the_scheduler_alive() {
 
 /// A timer or future given a gate belongs to that gate's scheduler, even when
 /// the call comes from another scheduler's worker.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn a_gate_decides_the_scheduler_of_timers_and_futures() {
     use std::{ffi::c_void, sync::atomic::AtomicU64};
@@ -3862,7 +3954,7 @@ fn a_gate_decides_the_scheduler_of_timers_and_futures() {
 
 /// A task gives back its semaphores before its future settles, so code that
 /// awaited it never finds them still taken.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 mod semaphores_release_before_the_future_settles {
     use std::{ffi::c_void, sync::OnceLock};
 
@@ -3969,7 +4061,7 @@ mod semaphores_release_before_the_future_settles {
 /// Awaits that end early, here by cancellation as a timeout does, must leave
 /// nothing behind on a long-running future. A collection moves that future while
 /// it is awaited, so the wait has to follow it.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn cancelled_awaits_leave_no_waiter_on_the_future() {
     static AWAITING: AtomicUsize = AtomicUsize::new(0);
@@ -4148,7 +4240,7 @@ fn stack_arenas_opt_out_of_huge_pages() {
 // Ready, cancelled and shielded waits
 // ----------------------------------------------------------------------------
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 mod waits {
     use std::sync::{Mutex, MutexGuard};
 
@@ -4449,7 +4541,7 @@ mod waits {
 
 /// A task waiting for its turn is queued, and does not keep its worker from
 /// polling native futures.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn a_task_waiting_for_its_turn_does_not_block_its_worker() {
     static POLLED: AtomicBool = AtomicBool::new(false);
@@ -4499,7 +4591,7 @@ fn a_task_waiting_for_its_turn_does_not_block_its_worker() {
 
 /// Shutdown can drop a pinned task whose turn it is. The scheduler may run another
 /// root afterwards, as it does after `$init`, and that must still get a turn.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn a_dropped_pinned_task_gives_up_its_turn() {
     use std::sync::mpsc;

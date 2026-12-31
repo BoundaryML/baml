@@ -2,25 +2,26 @@
 //! naked parking stubs, which leave **no Rust frame** on the stack of a suspended
 //! task.
 //!
-//! Supported on `aarch64` and on `x86_64` with the `SysV` ABI. The register that
-//! holds the worker (`x21` / `r15`) is never part of a [`SwitchFrame`],
-//! because a task may resume on another worker.
+//! Supported on `aarch64` and `x86_64`. The register that holds the worker (`x21` / `r15`)
+//! is never part of a [`SwitchFrame`], because a task may resume on another worker.
 
 use core::{
     ffi::c_void,
     mem::{offset_of, size_of},
 };
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use bex2_abi::{
     OS_WORKER_CURRENT_TASK_OFFSET, OS_WORKER_RUST_DEPTH_OFFSET, OS_WORKER_SCHEDULER_SP_OFFSET,
 };
 use bex2_abi::{OSWorker, WORD_SIZE, value_from_parts, value_to_parts};
 use bex2_heap_types::Value;
 pub use imp::*;
+#[cfg(all(target_arch = "x86_64", windows))]
+use win64 as imp;
 
 use crate::task::BexTask;
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use crate::task::{
     PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
     PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
@@ -29,10 +30,7 @@ use crate::task::{
 
 /// Whether tasks and embedder guests have stacks of their own on this target.
 /// Elsewhere [`call_on_stack`] stays on the stack of its caller.
-pub const SWITCHES_STACKS: bool = cfg!(any(
-    target_arch = "aarch64",
-    all(target_arch = "x86_64", not(windows))
-));
+pub const SWITCHES_STACKS: bool = cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
 
 /// Exact 176-byte `AArch64` `SwitchFrame` pushed at the top of a suspended
 /// `BexTaskStack`.
@@ -119,7 +117,7 @@ const _: () = {
 };
 
 /// Fallback `SwitchFrame` for targets without stack switching (compile-time stub).
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct SwitchFrame {
@@ -129,7 +127,7 @@ pub(crate) struct SwitchFrame {
     pub(crate) res_pay: u64,
 }
 
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 pub(crate) const SWITCH_FRAME_SIZE: usize = size_of::<SwitchFrame>();
 
 impl SwitchFrame {
@@ -148,6 +146,29 @@ impl SwitchFrame {
 
 // The aarch64 stubs store both with one instruction.
 const _: () = assert!(offset_of!(BexTask, park_extra) == offset_of!(BexTask, park_arg) + WORD_SIZE);
+
+/// Calls `run(data)` on the stack that ends at `top`, and then comes back.
+///
+/// # Safety
+/// `top` must be 16-byte aligned. The memory from `lo` up to it must be large enough for
+/// `run`, and nothing else may use it meanwhile. `run` must not unwind.
+pub unsafe fn call_on_stack(
+    lo: *mut u8,
+    top: *mut u8,
+    run: unsafe extern "C" fn(*mut c_void),
+    data: *mut c_void,
+) {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        #[cfg(windows)]
+        crate::windows::call_on_stack(lo, top, run, data);
+        #[cfg(not(windows))]
+        {
+            let _ = lo;
+            switch_and_call(top, run, data);
+        }
+    }
+}
 
 /// Calls `run(data)` on the stack of the worker's thread, which is larger than
 /// that of a task and has a guard page. There `run` cannot call compiled code or
@@ -172,7 +193,11 @@ pub unsafe fn call_on_thread_stack(
                 (stack.stack_lo().addr()..stack.stack_hi().addr()).contains(&here)
             });
         if on_task_stack {
-            call_on_stack(*ext.scheduler_sp as *mut u8, run, data);
+            let top = *ext.scheduler_sp as *mut u8;
+            #[cfg(windows)]
+            crate::windows::call_on_thread_stack(top, run, data);
+            #[cfg(not(windows))]
+            switch_and_call(top, run, data);
         } else {
             run(data);
         }
@@ -218,7 +243,7 @@ pub(crate) fn on_thread_stack<R>(worker: &mut OSWorker, f: impl FnOnce(&mut OSWo
 /// [`bex2_abi::PARK_FLAG_INLINE_PARKED`] and sets a pending zero-alloc
 /// exception so the inline call unwinds cleanly instead of aborting the host
 /// process. All other invalid park states abort immediately.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[cold]
 #[inline(never)]
 unsafe extern "C" fn baml_rt_park_invalid_state(
@@ -290,7 +315,7 @@ macro_rules! park_stubs {
         $(#[$doc])*
         #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
         #[cfg_attr(
-            any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))),
+            any(target_arch = "aarch64", target_arch = "x86_64"),
             unsafe(naked)
         )]
         pub unsafe extern "C" fn $name($($arg)*) {
@@ -298,6 +323,9 @@ macro_rules! park_stubs {
         }
     )*};
 }
+
+#[cfg(all(target_arch = "x86_64", windows))]
+mod win64;
 
 // AArch64 (176-byte SwitchFrame, x21 = worker)
 
@@ -378,10 +406,9 @@ mod imp {
     /// Calls `run(data)` with the stack pointer at `top`, then comes back.
     ///
     /// # Safety
-    /// `top` must be the 16-byte aligned end of memory that is large enough for
-    /// `run` and that nothing else uses meanwhile. `run` must not unwind.
+    /// As for [`super::call_on_stack`].
     #[unsafe(naked)]
-    pub unsafe extern "C" fn call_on_stack(
+    pub(crate) unsafe extern "C" fn switch_and_call(
         top: *mut u8,
         run: unsafe extern "C" fn(*mut c_void),
         data: *mut c_void,
@@ -642,10 +669,9 @@ mod imp {
     /// Calls `run(data)` with the stack pointer at `top`, then comes back.
     ///
     /// # Safety
-    /// `top` must be the 16-byte aligned end of memory that is large enough for
-    /// `run` and that nothing else uses meanwhile. `run` must not unwind.
+    /// As for [`super::call_on_stack`].
     #[unsafe(naked)]
-    pub unsafe extern "C" fn call_on_stack(
+    pub(crate) unsafe extern "C" fn switch_and_call(
         top: *mut u8,
         run: unsafe extern "C" fn(*mut c_void),
         data: *mut c_void,
@@ -835,7 +861,7 @@ mod imp {
 
 // Targets that cannot switch stacks
 
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 mod imp {
     use super::{BexTask, OSWorker, c_void};
 
@@ -853,7 +879,7 @@ mod imp {
     ///
     /// # Safety
     /// As for `run`.
-    pub unsafe extern "C" fn call_on_stack(
+    pub(crate) unsafe extern "C" fn switch_and_call(
         _top: *mut u8,
         run: unsafe extern "C" fn(*mut c_void),
         data: *mut c_void,

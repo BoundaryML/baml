@@ -73,12 +73,10 @@ impl Guest {
 
             // Without a stack of its own the guest has no limit either: that of an
             // unrelated address would refuse calls at random.
-            let (stack_top, stack_limit) = self
-                .stack
-                .as_ref()
-                .map_or((ptr::null_mut(), ptr::null_mut()), |stack| {
-                    (stack.stack_hi(), stack.stack_limit())
-                });
+            let (stack_lo, stack_top, stack_limit) = self.stack.as_ref().map_or(
+                (ptr::null_mut(), ptr::null_mut(), ptr::null_mut()),
+                |stack| (stack.stack_lo(), stack.stack_hi(), stack.stack_limit()),
+            );
             self.worker.set_task_stack_limit(stack_limit);
 
             let mut f_opt = Some(f);
@@ -88,7 +86,7 @@ impl Guest {
             // SAFETY: `self.worker` outlives the call, and is bound to this thread.
             let ok = unsafe {
                 bex2_scheduler::with_active_os_worker(worker_ptr, || {
-                    run_on_stack(stack_top, &mut || {
+                    run_on_stack(stack_lo, stack_top, &mut || {
                         let func = f_opt.take().expect("run_on_stack invokes once");
                         let mut w = Worker::new(&mut *worker_ptr);
                         result = Some(func(&mut w));

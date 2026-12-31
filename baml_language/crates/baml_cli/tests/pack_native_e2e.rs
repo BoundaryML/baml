@@ -118,10 +118,8 @@ fn pack_native_json_args_cases() {
     });
 }
 
-/// The same table as `pack_wasm_e2e::json_args_hooks_match_native`. The hooks
-/// print, which waits, and nothing can wait on x64 Windows yet
-/// (`bex2_scheduler::switch`).
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+/// The same table as `pack_wasm_e2e::json_args_hooks_match_native`.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn pack_native_json_args_hooks() {
     let tmp = tempfile::tempdir().unwrap();
@@ -818,7 +816,7 @@ function main(path: string) -> bool throws baml.errors.Io {
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn pack_native_bigint_json_and_timing_class() {
     let built = ensure_native_built();
@@ -1019,7 +1017,7 @@ test "unreachable test using unimplemented builtin" {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn test_native_baml_url_suite_and_tree_shaking() {
     let built = ensure_native_built();
@@ -1108,7 +1106,7 @@ function main() -> string throws never {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn pack_native_reflect_package_compile_e2e() {
     let built = ensure_native_built();
@@ -1211,7 +1209,7 @@ function main() -> int throws never { 123 }
     }
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn test_native_subprocess_under_timeout_and_deep_spawn_recursion() {
     let built = ensure_native_built();
@@ -1220,9 +1218,9 @@ fn test_native_subprocess_under_timeout_and_deep_spawn_recursion() {
     let cmd_snippet = r#"baml.sys.run("cmd", args = ["/C", "echo hello"], stdout = "pipe")"#;
     #[cfg(not(windows))]
     let cmd_snippet = r#"baml.sys.run("echo", args = ["hello"], stdout = "pipe")"#;
-    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[cfg(target_pointer_width = "64")]
     let recurse_depth = 1500;
-    #[cfg(not(all(unix, target_pointer_width = "64")))]
+    #[cfg(not(target_pointer_width = "64"))]
     let recurse_depth = 200;
     common::write_project(
         project.path(),
@@ -1277,7 +1275,7 @@ test "spawn deep recursion" {{
 /// be attached as unconditional `ClassObject` `$hook.to_string` entries —
 /// otherwise formatting a non-matching instantiation (`Outer<Boxed<PkgB>>`)
 /// calls the specialized method with the wrong field layout and segfaults.
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn test_native_specialized_generic_to_string_does_not_crash_non_matching_instantiation() {
     let built = ensure_native_built();
@@ -1432,7 +1430,7 @@ test "specialized generic structural hooks fire when nested and stay safe for no
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn test_native_switches_virtual_dispatch_cap_and_nested_closures_under_gc_stress() {
     let built = ensure_native_built();
@@ -1584,7 +1582,7 @@ test "dense br_table, sparse bsearch, capped virtual dispatch, and nested closur
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn test_native_test_opt_levels() {
     let built = ensure_native_built();
@@ -1650,7 +1648,7 @@ test "pure math" {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn test_native_workspace_unified_single_binary() {
     let built = ensure_native_built();
@@ -1835,4 +1833,93 @@ fn test_native_workspace_unified_single_binary() {
             )
         });
     assert_eq!(report_iso["summary"]["passed"], 2, "{report_iso}");
+}
+
+/// Tasks have stacks of their own, which take a panic, an overflow and a collection while
+/// others wait.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[test]
+fn pack_native_tasks_sleep_panic_overflow_and_get_cancelled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = r#"
+function nap(ms: int) -> void {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
+}
+
+function quotient(a: int, b: int) -> string {
+    nap(1);
+    let q = (a / b) catch_all (e) {
+        baml.panics.DivisionByZero => -1,
+        _ => -2,
+    };
+    nap(1);
+    `${q}`
+}
+
+function depth(n: int) -> int {
+    if (n == 0) { 0 } else { 1 + depth(n - 1) }
+}
+
+function overflow() -> string {
+    let d = depth(100000000) catch_all (e) {
+        baml.panics.StackOverflow => -1,
+        _ => -2,
+    };
+    nap(1);
+    `${d} ${depth(1000)}`
+}
+
+function churn(seed: int) -> int {
+    let half = seed + 0.5;
+    let kept: string[] = [];
+    let i = 0;
+    while (i < 200) {
+        kept.push(`${seed}-${i}`);
+        if (i % 50 == 0) { nap(1); }
+        i += 1;
+    }
+    if (kept[199] == `${seed}-199` && half - seed == 0.5) { kept.length() } else { -1 }
+}
+
+function cancelled() -> string {
+    let sleeper = spawn { nap(60000); "woke" };
+    nap(5);
+    sleeper.cancel();
+    (await sleeper) catch_all (e) {
+        baml.panics.Cancelled => "cancelled",
+        _ => "other",
+    }
+}
+
+function main() -> string {
+    let good = spawn { quotient(42, 6) };
+    let bad = spawn { quotient(1, 0) };
+    let deep = spawn { overflow() };
+    let stopped = spawn { cancelled() };
+    let tasks: baml.future.Future<int, never>[] = [];
+    let i = 0;
+    while (i < 40) {
+        let seed = i;
+        tasks.push(spawn { churn(seed) });
+        i += 1;
+    }
+    let total = 0;
+    for (let task in tasks) { total += await task; }
+    `${await good} ${await bad} ${await deep} ${await stopped} ${total}`
+}
+"#;
+    let bin = build_json_args_native(tmp.path(), source, &["main"]);
+    for workers in ["1", "4"] {
+        let out = Command::new(&bin)
+            .arg("main")
+            .env("BAML_WORKERS", workers)
+            .env("BAML_TELEMETRY", "off")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "7 -1 -1 1000 cancelled 8000",
+            "{workers} workers: {out:?}"
+        );
+    }
 }

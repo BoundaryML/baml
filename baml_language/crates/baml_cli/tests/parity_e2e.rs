@@ -242,7 +242,6 @@ pub(crate) struct Row {
     env: &'static [(&'static str, &'static str)],
     stdin: &'static str,
     unix_only: bool,
-    deep: bool,
     expected: Outcome,
     known: [Option<Known>; 2],
 }
@@ -259,7 +258,6 @@ pub(crate) const fn argv(
         env: &[],
         stdin: "",
         unix_only: false,
-        deep: false,
         expected,
         known: [None; 2],
     }
@@ -287,13 +285,6 @@ impl Row {
     /// Skips this row on Windows.
     pub(crate) const fn on_unix(mut self) -> Self {
         self.unix_only = true;
-        self
-    }
-
-    /// Skips this row on native x64 Windows, where tasks run on the OS thread's
-    /// stack without a limit, so deep recursion ends the process.
-    pub(crate) const fn deep(mut self) -> Self {
-        self.deep = true;
         self
     }
 
@@ -426,9 +417,6 @@ fn check_codec(build: Build, command: &[PathBuf]) {
         refuses("invalid value for parameter `v`")
     );
     let ran = run(command, &row);
-    if unsupported(build, &ran) {
-        return;
-    }
     let full = ran.stderr.contains("DecodeError");
     assert!(
         ran.is(row.expected) && full == (build != Build::WasmSmall),
@@ -574,24 +562,6 @@ fn problem(row: &Row, build: Build, ran: &Ran) -> Option<String> {
     ))
 }
 
-/// Whether a native program stopped at a part of the scheduler that is a stub on
-/// this target: on Windows, nothing can wait yet (`bex2_scheduler::switch`), so
-/// calls that read files or the environment cannot run there.
-fn unsupported(build: Build, ran: &Ran) -> bool {
-    NO_TASK_STACKS
-        && build == Build::Native
-        && [
-            "not yet implemented on this target",
-            "not supported on Windows x86-64",
-        ]
-        .iter()
-        .any(|text| ran.stderr.contains(text))
-}
-
-/// Whether native tasks have no stacks of their own on this target, so that they
-/// cannot wait or notice that their stack is full.
-const NO_TASK_STACKS: bool = cfg!(all(windows, target_arch = "x86_64"));
-
 fn check(name: &str, wasm: &[Build], programs: &[(&str, Program)]) {
     if !wasm_ready(name) {
         return;
@@ -631,7 +601,6 @@ fn check(name: &str, wasm: &[Build], programs: &[(&str, Program)]) {
         .filter(|row| cfg!(unix) || !row.unix_only)
         .filter(|row| only.as_deref().is_none_or(|only| only == row.function))
         .flat_map(|row| builds.iter().zip(&commands).map(move |(b, c)| (row, *b, c)))
-        .filter(|(row, build, _)| !(row.deep && NO_TASK_STACKS && *build == Build::Native))
         .collect();
     let next = AtomicUsize::new(0);
     let problems = Mutex::new(Vec::new());
@@ -646,13 +615,6 @@ fn check(name: &str, wasm: &[Build], programs: &[(&str, Program)]) {
                     let ran = run(command, row);
                     if print {
                         eprintln!("{} {:?} on {build:?}: {ran}", row.function, row.args);
-                    }
-                    if unsupported(*build, &ran) {
-                        eprintln!(
-                            "not checked: {} {:?} on {build:?} needs what this target lacks",
-                            row.function, row.args
-                        );
-                        continue;
                     }
                     if let Some(problem) = problem(row, *build, &ran) {
                         problems.lock().unwrap().push((index, problem));

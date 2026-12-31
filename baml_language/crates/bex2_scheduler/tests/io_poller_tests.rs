@@ -1,10 +1,7 @@
 //! Tests of who polls for I/O, with a mock poller. It is process-wide, so every test needs
 //! a process of its own, as `cargo nextest` gives it.
 
-#![cfg(all(
-    not(stackless),
-    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))
-))]
+#![cfg(all(not(stackless), any(target_arch = "aarch64", target_arch = "x86_64")))]
 #![allow(unsafe_code, clippy::items_after_statements)]
 
 use std::{
