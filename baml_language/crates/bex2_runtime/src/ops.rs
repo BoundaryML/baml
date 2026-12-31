@@ -6212,8 +6212,26 @@ pub(crate) unsafe fn eval_bigint_op(
     let b = unsafe { bigint_to_num(rhs) };
     let zero = BigInt::from(0);
     let res = match op {
-        BigintOp::Add => a + b,
-        BigintOp::Sub => a - b,
+        BigintOp::Add | BigintOp::Sub => {
+            // A sum is at most one bit wider than its operands, so unlike a
+            // product it is cheap to build before measuring it.
+            let (res, message) = if op == BigintOp::Add {
+                (
+                    a + b,
+                    "bigint add: result would exceed the bigint size limit",
+                )
+            } else {
+                (
+                    a - b,
+                    "bigint sub: result would exceed the bigint size limit",
+                )
+            };
+            if res.bits() > baml_type::MAX_BIGINT_BITS {
+                w.throw_panic(RtPanic::AllocFailure(message));
+                return Value::NULL;
+            }
+            res
+        }
         BigintOp::Mul => {
             if a.bits().saturating_add(b.bits()) > baml_type::MAX_BIGINT_BITS {
                 w.throw_panic(RtPanic::AllocFailure(

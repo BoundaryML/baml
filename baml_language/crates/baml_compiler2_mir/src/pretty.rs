@@ -20,12 +20,12 @@
 //! }
 //! ```
 //!
-//! The syntax is [`baml_bcu::mir::text`] in [`MirTextStyle::Dump`]; this
+//! The syntax is [`baml_bcu::mir::text`]; this
 //! module names ids through [`BcuLookup`].
 
 use std::fmt;
 
-use baml_bcu::mir::text::{MirNames, MirPrinter, MirTextStyle};
+use baml_bcu::mir::text::{INDENT, MirNames, MirPrinter};
 use baml_compiler2_hir_ty::render::Viewpoint;
 
 use crate::{
@@ -63,7 +63,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Names<'a, 'db, L> {
         let _ = write(&mut MirPrinter {
             f: &mut out,
             names: self,
-            style: MirTextStyle::Dump,
         });
         out
     }
@@ -203,5 +202,5 @@ pub fn display_body<'db>(
     inline_scopes: &[InlineScope],
     arity: usize,
 ) -> String {
-    Names::of(lookup).print(|p| p.body(body, inline_scopes, arity, MirTextStyle::Dump.step()))
+    Names::of(lookup).print(|p| p.body(body, inline_scopes, arity, INDENT))
 }

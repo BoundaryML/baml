@@ -271,7 +271,6 @@ wasmparser = { version = "0.244", default-features = false, features = [ "std", 
 webbrowser = "1.0.5"
 stacker = "0.1"
 strum = { version = "0.26", features = [ "derive" ] }
-subenum = { version = "1.2.0" }
 wiremock = "0.6"
 web-time = "1.1.0"
 getrandom = { version = "0.2" }

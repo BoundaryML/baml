@@ -1954,7 +1954,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             let mir_bb = &self.body.blocks[bb_idx];
             self.builder.switch_to_block(self.blocks[bb_idx]);
-            self.set_mir_srcloc(mir_bb.inline, mir_bb.span);
+            self.set_mir_srcloc(mir_bb.inline, None);
             self.current_block_shielded = mir_bb.shielded;
             self.emit_sync_shielded_state(mir_bb.shielded);
             self.emit_sync_handling_ctx(mir_bb.handling);
@@ -1971,7 +1971,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 && matches!(mir_bb.terminator, Some(Terminator::Spawn { .. }))
             {
                 let counts = local_mention_counts
-                    .get_or_insert_with(|| patterns::count_all_local_non_drop_mentions(self.body));
+                    .get_or_insert_with(|| patterns::count_all_local_mentions(self.body));
                 patterns::match_plain_spawn_with_counts(
                     self.program,
                     self.reach,
@@ -1994,17 +1994,23 @@ impl<'a> FuncLowerer<'a, '_> {
                 {
                     continue;
                 }
-                self.set_mir_srcloc(mir_bb.inline, stmt.span.or(mir_bb.span));
+                self.set_mir_srcloc(mir_bb.inline, stmt.span);
                 self.lower_statement(&stmt.kind, unwind)?;
             }
 
-            self.set_mir_srcloc(mir_bb.inline, mir_bb.terminator_span.or(mir_bb.span));
+            self.set_mir_srcloc(mir_bb.inline, mir_bb.terminator_span);
             if let Some(chain) = ta_chain {
                 self.lower_type_arg_switch_chain(bb_idx, chain)?;
             } else {
                 match (&plain_spawn, &mir_bb.terminator) {
                     (Some(ps), Some(Terminator::Spawn { future, resume, .. })) => {
-                        self.lower_spawn(SpawnSource::Closure(ps), future, *resume, unwind)?;
+                        self.lower_spawn(
+                            bb_idx,
+                            SpawnSource::Closure(ps),
+                            future,
+                            *resume,
+                            unwind,
+                        )?;
                     }
                     (_, Some(term)) => self.lower_terminator(bb_idx, term, unwind)?,
                     (_, None) => {
@@ -2380,8 +2386,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
             }
             // Trace hooks are no-ops in AOT native mode.
-            StatementKind::Drop(_)
-            | StatementKind::Nop
+            StatementKind::Nop
             | StatementKind::Intrinsic {
                 op: IntrinsicOp::ApplyTraceHook | IntrinsicOp::BuiltinTraceHook(_),
                 ..
@@ -4114,11 +4119,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Val(rv),
                     ],
                 );
-                // Only division and shifts can raise.
-                if matches!(
-                    op_tag,
-                    BigintOp::Div | BigintOp::Mod | BigintOp::Shl | BigintOp::Shr
-                ) {
+                if op.can_trap(kind) {
                     self.emit_exception_check(unwind);
                 }
                 Ok(LoweredVal::Boxed(res))
@@ -4733,7 +4734,7 @@ impl<'a> FuncLowerer<'a, '_> {
         }
 
         let counts = local_mention_counts
-            .get_or_insert_with(|| patterns::count_all_local_non_drop_mentions(self.body));
+            .get_or_insert_with(|| patterns::count_all_local_mentions(self.body));
 
         let mut pred_count = vec![0usize; n_blocks];
         let mut skipped = vec![false; n_blocks];
@@ -5402,7 +5403,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
                 if let Some(res) = maybe_res {
                     self.write_place_val(destination, res, eff_unwind)?;
-                    self.builder.ins().jump(self.blocks[target.0], &[]);
+                    self.jump_edge(cur_bb, *target);
                 }
             }
             Terminator::CallValue {
@@ -5429,7 +5430,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.lower_indirect_call(callee_val, &[], value_arg_ops, eff_unwind)?
                 };
                 self.write_place(destination, res, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
             Terminator::VirtualCall {
                 has_trace,
@@ -5574,13 +5575,19 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                 };
                 self.write_place(destination, res, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
             Terminator::Spawn {
                 plan,
                 future,
                 resume,
-            } => self.lower_spawn(SpawnSource::Plan(plan), future, *resume, block_unwind)?,
+            } => self.lower_spawn(
+                cur_bb,
+                SpawnSource::Plan(plan),
+                future,
+                *resume,
+                block_unwind,
+            )?,
             Terminator::Await {
                 future,
                 destination,
@@ -5634,7 +5641,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
                 self.builder.switch_to_block(merge_bb);
                 self.write_place(destination, merge_res, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
             Terminator::HeapCall {
                 op,
@@ -5742,6 +5749,7 @@ impl<'a> FuncLowerer<'a, '_> {
     /// context switch).
     fn lower_spawn(
         &mut self,
+        cur_bb: usize,
         source: SpawnSource<'_>,
         future: &Place,
         resume: BlockId,
@@ -5776,7 +5784,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
         };
         self.write_place(future, fut_val, unwind)?;
-        self.builder.ins().jump(self.blocks[resume.0], &[]);
+        self.jump_edge(cur_bb, resume);
         Ok(())
     }
 

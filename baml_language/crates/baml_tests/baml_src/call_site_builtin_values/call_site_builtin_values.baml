@@ -79,3 +79,18 @@ test "await_any_as_first_class_value" {
     let _ = await f1;
     let _ = await f2;
 }
+
+// A function written in Rust is called through one that the linker makes. Its
+// `int`, `bool` and `float` arguments and results are passed unboxed.
+test "rust_functions_with_scalars_as_first_class_values" {
+    let get = reflect.Tuple.get_element;
+    assert.equal([0, 1].map((index: int) -> unknown { get((1.5, "a"), index) }), [1.5, "a"]);
+
+    let has_match = baml.regex.new("^[0-9]+$").has_match;
+    assert.equal(["12", "a1"].map(has_match), [true, false]);
+
+    let failed = get((1, 2), 7) catch (e) {
+        reflect.errors.InvalidArgument => "out of range"
+    };
+    assert.equal(failed, "out of range")
+}

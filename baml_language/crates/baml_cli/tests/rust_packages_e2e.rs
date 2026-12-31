@@ -1430,6 +1430,40 @@ fn rust_for_another_interface_is_not_linked() {
     project.works("", &["run", "main"]);
 }
 
+/// A program that compiles packages at run time keeps the methods of the classes
+/// that it lists, so it has to be linked with their Rust.
+#[test]
+fn a_rust_method_that_nothing_calls_in_a_program_that_compiles_packages() {
+    let project = Project::new();
+    project.write(
+        "baml_src/main.baml",
+        r#"class Greeter {
+    name: string,
+    rust function greet(self, text: string) -> string
+}
+
+function main() -> string throws unknown {
+    let host = reflect.Package.root();
+    let made = reflect.Package.compile(
+        { "main.baml": `function hello() -> string { "hi" }` },
+        packages = { "host": host },
+    );
+    made.get_function<() -> string>("root.hello")()
+}
+"#,
+    );
+    project.write(
+        "baml_src/lib.rs",
+        "use baml_auth::{BamlStr, Ref, impls, root::Greeter};\n\
+         baml_auth::link!(pub struct Package);\n\
+         impl impls::root::Greeter for Package {\n    \
+             fn greet(_greeter: Ref<'_, Greeter>, text: BamlStr) -> BamlStr { text }\n\
+         }\n",
+    );
+    let printed = project.works("", &["run", "main"]);
+    assert!(printed.contains("hi"), "{printed}");
+}
+
 #[test]
 fn a_new_file_gets_a_mod_line() {
     let project = Project::new();

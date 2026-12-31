@@ -7,6 +7,10 @@ fn user.erase() -> string {
 
     bb0: {
         _0 = const "ok";
+        goto -> bb1;
+    }
+
+    bb1: {
         return;
     }
 }
@@ -21,7 +25,10 @@ fn user.checked(t: reflect.Type) -> bool {
     let _5: null | Bound // annotated
     let _6: bool
     let _7: bool
-    let _8: null | Bound
+    let _8: string
+    let _9: reflect.Type
+    let _10: bool
+    let _11: null | Bound
 
     bb0: {
         bind_type(0 as 1, copy _1);
@@ -37,23 +44,38 @@ fn user.checked(t: reflect.Type) -> bool {
 
     bb2: {
         _0 = const false;
-        return;
+        goto -> bb8;
     }
 
     bb3: {
         _5 = widen const null; // null -> null | Bound
-        goto -> bb4;
+        _9 = load_type(#0);
+        _8 = call const fn user.erase<copy _9>() -> [bb4];
     }
 
     bb4: {
-        _8 = copy _5;
-        _7 = is_type(copy _8, null);
-        _6 = copy _7;
-        goto -> bb5;
+        _7 = string_eq copy _8, const "ok";
+        branch copy _7 -> [bb6, bb5];
     }
 
     bb5: {
+        _6 = const false;
+        goto -> bb7;
+    }
+
+    bb6: {
+        _11 = copy _5;
+        _10 = is_type(copy _11, null);
+        _6 = copy _10;
+        goto -> bb7;
+    }
+
+    bb7: {
         _0 = copy _6;
+        goto -> bb8;
+    }
+
+    bb8: {
         return;
     }
 }
@@ -64,6 +86,8 @@ fn user.guarded(t: reflect.Type) -> bool {
     let _1: reflect.Type // t // param
     let _2: reflect.Type
     let _3: bool
+    let _4: string
+    let _5: reflect.Type
 
     bb0: {
         bind_type(0 as 1, copy _1);
@@ -74,11 +98,20 @@ fn user.guarded(t: reflect.Type) -> bool {
 
     bb1: {
         _0 = const false;
-        return;
+        goto -> bb4;
     }
 
     bb2: {
-        _0 = const true;
+        _5 = load_type(#0);
+        _4 = call const fn user.erase<copy _5>() -> [bb3];
+    }
+
+    bb3: {
+        _0 = string_eq copy _4, const "ok";
+        goto -> bb4;
+    }
+
+    bb4: {
         return;
     }
 }

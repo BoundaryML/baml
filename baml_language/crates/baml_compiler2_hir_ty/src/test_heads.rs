@@ -116,7 +116,7 @@ thread_local! {
 }
 
 /// This thread's handle on the test database.
-fn db() -> &'static TestDb {
+pub(crate) fn db() -> &'static TestDb {
     DB.with(|db| *db)
 }
 

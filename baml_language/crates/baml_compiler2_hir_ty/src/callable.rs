@@ -5,7 +5,6 @@
 use std::borrow::Cow;
 
 use baml_base::Name;
-pub use baml_bcu::{ExternalCallTarget, ExternalLinkability};
 use baml_compiler2_hir::{
     body::{BodyOwnerId, FunctionBody, function_body},
     contributions::Definition,
@@ -25,6 +24,31 @@ use crate::{
         function_signature, signature_is_interface_contract,
     },
 };
+
+/// The stable, source-location-free identity of a callable exported across a
+/// package boundary. These names are exactly the material MIR needs to build
+/// its linked item reference; consumers must never fabricate a `FunctionLoc`
+/// for a source-less package.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ExternalCallTarget {
+    /// A free function, named as an item: its package, namespace, and name.
+    Free { function: DeclName },
+    /// A class-inherent method: the owning class as a head, and the method.
+    Method { class: DeclName, name: Name },
+    /// An interface method: the interface as a head, and the method.
+    Interface { interface: DeclName, method: Name },
+}
+
+impl ExternalCallTarget {
+    /// The item it is declared under: a free function itself, else its owner.
+    pub(crate) fn item(&self) -> &DeclName {
+        match self {
+            Self::Free { function } => function,
+            Self::Method { class, .. } => class,
+            Self::Interface { interface, .. } => interface,
+        }
+    }
+}
 
 /// A function's effect: plain (ground - inference never leaks variables,
 /// finalize defaults unconstrained effects to `never`). Wrapped for the

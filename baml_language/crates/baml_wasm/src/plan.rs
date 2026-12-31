@@ -120,9 +120,7 @@ pub(crate) struct PlanCtx<'a> {
     pub(crate) func_is_import: &'a [bool],
     pub(crate) func_results: &'a [usize],
     pub(crate) first_site_id: u32,
-    /// Table index of the resume thunk (dynamic `.wasm` mode), or `0` in `.o` mode.
-    pub(crate) thunk_table_index: u32,
-    /// `FuncId` of the resume thunk (relocatable `.o` mode), if any.
+    /// `FuncId` of the resume thunk, if any.
     pub(crate) thunk_func: Option<FuncId>,
 }
 
@@ -393,7 +391,6 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
             site_debug_chains.push(f.block_debug_chain.get(&bi).copied().unwrap_or(u32::MAX));
             site_entries.push(build_site_entry(
                 base_frame_size,
-                ctx.thunk_table_index,
                 ctx.thunk_func,
                 &info.spills,
                 &spill_slots,
@@ -410,7 +407,6 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
             site_debug_chains.push(f.block_debug_chain.get(&bi).copied().unwrap_or(u32::MAX));
             site_entries.push(build_site_entry(
                 base_frame_size,
-                0,
                 None,
                 &info.spills,
                 &spill_slots,
@@ -500,7 +496,6 @@ pub(crate) fn plan(f: &Function, ctx: &PlanCtx<'_>) -> Result<PlannedFunction, E
 
 fn build_site_entry(
     frame_size: u32,
-    thunk_table_index: u32,
     thunk_func: Option<FuncId>,
     spills: &[Spill],
     spill_slots: &FxHashMap<Spill, u32>,
@@ -522,7 +517,7 @@ fn build_site_entry(
     refs.sort_unstable_by_key(|r| r.offset);
     SiteEntry {
         frame_size,
-        thunk_table_index,
+        thunk_table_index: 0,
         thunk_func,
         refs,
     }

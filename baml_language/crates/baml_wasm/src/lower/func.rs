@@ -9,7 +9,7 @@ use baml_bcu::{
     },
 };
 use baml_native_plan::{
-    patterns::{count_all_local_non_drop_mentions, match_plain_spawn_with_counts},
+    patterns::{count_all_local_mentions, match_plain_spawn_with_counts},
     reach::{CallValAbi, CompiledFuncSpec},
     runtime_imports::RtImport,
     safepoint::analyze_safepoint_points,
@@ -936,14 +936,14 @@ impl FnCx<'_, '_> {
         for bb_idx in 0..self.body.blocks.len() {
             let mir_bb = &self.body.blocks[bb_idx];
             self.switch_to(self.blocks[bb_idx]);
-            self.set_mir_debug_loc(mir_bb.inline, mir_bb.span);
+            self.set_mir_debug_loc(mir_bb.inline, None);
             self.cur_shielded = mir_bb.shielded;
             self.sync_shielded(mir_bb.shielded);
             self.sync_handling(mir_bb.handling);
             self.unwind = self.validate_unwind(mir_bb.unwind)?;
             let plain_spawn = if matches!(mir_bb.terminator, Some(MirTerminator::Spawn { .. })) {
-                let counts = local_mention_counts
-                    .get_or_insert_with(|| count_all_local_non_drop_mentions(self.body));
+                let counts =
+                    local_mention_counts.get_or_insert_with(|| count_all_local_mentions(self.body));
                 match_plain_spawn_with_counts(
                     self.m.program,
                     self.m.reach,
@@ -960,11 +960,11 @@ impl FnCx<'_, '_> {
                 {
                     continue;
                 }
-                self.set_mir_debug_loc(mir_bb.inline, stmt.span.or(mir_bb.span));
+                self.set_mir_debug_loc(mir_bb.inline, stmt.span);
                 self.lower_statement(&stmt.kind)?;
                 self.release_scratch();
             }
-            self.set_mir_debug_loc(mir_bb.inline, mir_bb.terminator_span.or(mir_bb.span));
+            self.set_mir_debug_loc(mir_bb.inline, mir_bb.terminator_span);
             match &mir_bb.terminator {
                 Some(MirTerminator::Spawn { future, resume, .. }) if plain_spawn.is_some() => {
                     let ps = plain_spawn.expect("checked");
@@ -1008,7 +1008,7 @@ impl FnCx<'_, '_> {
                     let addr = self.scion_global_addr(g, *global);
                     self.store_val_plain(addr, 0, v);
                 } else {
-                    let slot = self.m.reloc.global_slot(*global);
+                    let slot = global.as_usize();
                     self.store_val_plain(g, u32_of(slot * bex2_abi::VALUE_SIZE), v);
                 }
             }
@@ -1042,7 +1042,7 @@ impl FnCx<'_, '_> {
                     ],
                 )?;
             }
-            StatementKind::Drop(_) | StatementKind::Nop => {}
+            StatementKind::Nop => {}
             StatementKind::Intrinsic { op, args } => match op {
                 IntrinsicOp::BindType { slot, .. } => {
                     let Some(first) = args.first() else {

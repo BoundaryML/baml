@@ -176,7 +176,7 @@ pub type WakeGateWakeFn =
 /// C-ABI function dropping an owned reference to an opaque `SchedulerWakeGate`.
 pub type WakeGateDropFn = unsafe extern "C" fn(gate: *const c_void);
 
-/// Null-default 4-function-pointer capability vtable registered at runtime by
+/// Null-default capability vtable registered at runtime by
 /// `bex2_netpoll`. Pure-compute binaries never register an `IoPollerOps` and
 /// link **zero** OS socket/poller symbols.
 #[repr(C)]
@@ -188,15 +188,23 @@ pub struct IoPollerOps {
         wake_cb: IoWakeCallbackFn,
         sched_ctx: *mut c_void,
     ) -> usize,
-    /// Blocking poll up to `timeout_ns` (`u64::MAX` = indefinite) inside `SAFEPOINT_IDLE`.
+    /// Blocking poll up to `timeout_ns` (`u64::MAX` = indefinite) inside `SAFEPOINT_IDLE`,
+    /// ended early by `wake(waker)`. `waker` may be null, and then nothing can wake it.
     pub poll_blocking: unsafe extern "C" fn(
         state: *mut c_void,
+        waker: *mut c_void,
         timeout_ns: u64,
         wake_cb: IoWakeCallbackFn,
         sched_ctx: *mut c_void,
     ) -> usize,
-    /// Lock-free coalesced wakeup kicking any `OSWorker` blocked in `poll_blocking`.
-    pub wake: unsafe extern "C" fn(state: *mut c_void),
+    /// Creates a waker for one `BexScheduler`, or returns null on failure. All schedulers
+    /// in a process share `state`, so a wake must name the scheduler it is for.
+    pub waker_new: unsafe extern "C" fn(state: *mut c_void) -> *mut c_void,
+    /// Frees a waker returned by `waker_new`.
+    pub waker_free: unsafe extern "C" fn(waker: *mut c_void),
+    /// Lock-free coalesced wakeup of the `poll_blocking` call that uses `waker`, or of the
+    /// next one if none is running.
+    pub wake: unsafe extern "C" fn(waker: *mut c_void),
     /// Returns non-zero if there are any currently registered I/O waiters.
     pub has_waiters: unsafe extern "C" fn(state: *mut c_void) -> u8,
 }
@@ -1220,7 +1228,9 @@ impl BexScheduler {
     /// Installs a per-scheduler [`IoPollerOps`] override (primarily for isolated tests).
     ///
     /// # Safety
-    /// `ops` and `state` must remain valid for the lifetime of this [`BexScheduler`].
+    /// `ops` and `state` must remain valid for the lifetime of this [`BexScheduler`], and
+    /// this must be called before its workers start ([`Self::ensure_workers_started`] or the
+    /// first task): a worker keeps the waker of the poller it first parks in.
     pub unsafe fn set_local_io_poller(&self, ops: *const IoPollerOps, state: *mut c_void) {
         self.local_io_poller_state.store(state, Ordering::Release);
         self.local_io_poller_ops

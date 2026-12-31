@@ -477,8 +477,7 @@ fn reading(
         Expr::MemberAccess { member, .. }
         | Expr::OptionalMemberAccess { member, .. }
         | Expr::QualifiedPath { member, .. } => member == name,
-        Expr::Object { fields, .. } => fields
-            .iter()
+        Expr::Object { members, .. } => baml_compiler2_ast::ObjectExprMember::fields(members)
             .any(|field| field.syntax == PropertySyntax::Shorthand && field.name == name),
         _ => false,
     };

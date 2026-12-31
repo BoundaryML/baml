@@ -801,6 +801,7 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
 
     unsafe extern "C" fn mock_poll_blocking(
         state: *mut c_void,
+        _waker: *mut c_void,
         timeout_ns: u64,
         wake_cb: IoWakeCallbackFn,
         sched_ctx: *mut c_void,
@@ -821,6 +822,12 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
         }
         unsafe { mock_poll_nonblocking(state, wake_cb, sched_ctx) }
     }
+
+    unsafe extern "C" fn waker_new(state: *mut c_void) -> *mut c_void {
+        state
+    }
+
+    unsafe extern "C" fn waker_free(_waker: *mut c_void) {}
 
     unsafe extern "C" fn mock_wake(state: *mut c_void) {
         let p = unsafe { &*state.cast::<MockPoller>() };
@@ -877,6 +884,8 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
     static MOCK_IO_OPS: IoPollerOps = IoPollerOps {
         poll_nonblocking: mock_poll_nonblocking,
         poll_blocking: mock_poll_blocking,
+        waker_new,
+        waker_free,
         wake: mock_wake,
         has_waiters: mock_has_waiters,
     };

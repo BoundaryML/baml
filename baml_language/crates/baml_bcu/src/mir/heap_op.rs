@@ -83,7 +83,7 @@ macro_rules! heap_op_table {
                 ArrayReverse = array_reverse(arr) escape FRESH => [array_reverse(M, V(0))];
                 ArraySlice = array_slice(arr, start, end) escape FRESH => [array_slice(M, V(0), I(1), I(2))];
                 MapEntries = map_entries(map) => [map_entries(M, V(0))];
-                MapEntryAt = map_entry_at(map, idx) => [map_entry_at(M, V(0), I(1))];
+                MapEntryAt = map_entry_at(map, idx) escape FRESH => [map_entry_at(M, V(0), I(1))];
                 BytesConcat = bytes_concat(bytes, other) escape CONCAT => [bytes_concat(M, V(0), V(1))];
                 BytesSlice = bytes_slice(bytes, start, end) escape FRESH => [bytes_slice(M, V(0), I(1), I(2))];
                 BytesToString = bytes_to_string(bytes) escape FRESH => [bytes_to_string_lossy(M, V(0))];
@@ -159,7 +159,7 @@ macro_rules! heap_op_table {
                 HashStructuralDefault = hash_structural_default(val, hasher) => [hash_structural_default(M, DefaultHasher, Iface(Equals, "hash"), V(0), V(1))];
                 StackTraceToString = stack_trace_to_string(trace) => [stack_trace_to_string(M, V(0))];
                 ErrorContextToString = error_context_to_string(ctx) => [error_context_to_string(M, V(0))];
-                EqualsEquals = equals_equals(lhs, rhs) => [value_eq(M, V(0), V(1))];
+                EqualsEquals = equals_equals(lhs, rhs) escape COMPARES => [value_eq(M, V(0), V(1))];
                 DispatchBinaryOp = dispatch_binary_op(op_tag, lhs, rhs) => [dispatch_binary_op(M, BinaryOps, I(0), V(1), V(2))];
                 OsThreadSpawn = os_thread_spawn(name, stack_size) => [os_thread_spawn(M, Class(OsThread), V(0), V(1))];
                 OsThreadMain = os_thread_main() => [os_thread_main(M, Class(OsThread))];
@@ -381,6 +381,10 @@ pub struct HeapEscapeEffect {
     pub compares_keys: bool,
     /// Whether this op may invoke user callbacks on `args[0]`'s elements.
     pub leaks_contents: bool,
+    /// Whether this op may invoke user `Equals` on its arguments. A value that
+    /// cannot change equals only another such value, so with one of those
+    /// among them it does not.
+    pub compares_args: bool,
 }
 
 impl HeapEscapeEffect {
@@ -395,11 +399,17 @@ impl HeapEscapeEffect {
             returns,
             compares_keys,
             leaks_contents,
+            compares_args: false,
         }
     }
 
     /// Only reads its arguments.
     pub const READS: Self = Self::new(&[], HeapEscapeReturn::Nothing, false, false);
+    /// Compares its arguments.
+    pub const COMPARES: Self = Self {
+        compares_args: true,
+        ..Self::READS
+    };
     /// Returns a fresh container of the receiver's elements.
     pub const FRESH: Self = Self::new(&[], HeapEscapeReturn::Fresh(&[]), false, false);
     /// Returns a fresh container of the receiver's and `args[1]`'s elements.
@@ -418,86 +428,28 @@ impl HeapEscapeEffect {
     pub const KEY_STORE: Self = Self::new(&[1, 2], HeapEscapeReturn::Element, true, false);
 }
 
-/// The escape effect of a builtin function, with its value arity (receiver
-/// included).
+/// The escape effect of a call, with its value arity (receiver included).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BuiltinEscapeEffect {
+pub struct CallEscapeEffect {
     pub arity: usize,
     pub effect: HeapEscapeEffect,
 }
 
-const fn builtin(arity: usize, effect: HeapEscapeEffect) -> BuiltinEscapeEffect {
-    BuiltinEscapeEffect { arity, effect }
-}
-
-/// Builtin escape effects by native key, with argument 0 the receiver, that
-/// every escape analysis models. An unlisted builtin is opaque, which is
-/// sound.
-const BUILTIN_ESCAPE_EFFECTS: &[(&str, BuiltinEscapeEffect)] = &[
-    ("baml.String.length", builtin(1, HeapEscapeEffect::READS)),
-    ("baml.Array.length", builtin(1, HeapEscapeEffect::READS)),
-    ("baml.Array.at", builtin(2, HeapEscapeEffect::ELEMENT)),
-    ("baml.Array.push", builtin(2, HeapEscapeEffect::STORES_ARG1)),
-    ("baml.Array.pop", builtin(1, HeapEscapeEffect::ELEMENT)),
-    (
-        "baml.Array.remove_at",
-        builtin(2, HeapEscapeEffect::ELEMENT),
-    ),
-    ("baml.Array.concat", builtin(2, HeapEscapeEffect::CONCAT)),
-    ("baml.Array.reverse", builtin(1, HeapEscapeEffect::FRESH)),
-    ("baml.Array.slice", builtin(3, HeapEscapeEffect::FRESH)),
-    ("baml.Array.clear", builtin(1, HeapEscapeEffect::READS)),
-    ("baml.Array.shift", builtin(1, HeapEscapeEffect::ELEMENT)),
-    (
-        "baml.Array.unshift",
-        builtin(2, HeapEscapeEffect::STORES_ARG1),
-    ),
-    (
-        "baml.Array.insert",
-        builtin(3, HeapEscapeEffect::STORES_ARG1),
-    ),
-    ("baml.Map.length", builtin(1, HeapEscapeEffect::READS)),
-    ("baml.Map.has", builtin(2, HeapEscapeEffect::KEY_LOOKUP)),
-    ("baml.Map.set", builtin(3, HeapEscapeEffect::KEY_STORE)),
-    ("baml.Map.get", builtin(2, HeapEscapeEffect::KEY_ELEMENT)),
-    ("baml.Map.index", builtin(2, HeapEscapeEffect::KEY_ELEMENT)),
-    ("baml.Map.delete", builtin(2, HeapEscapeEffect::KEY_ELEMENT)),
-    (
-        "baml.Map.get_or_insert",
-        builtin(3, HeapEscapeEffect::KEY_STORE),
-    ),
-    ("baml.Map.clear", builtin(1, HeapEscapeEffect::READS)),
-    ("baml.String.split", builtin(2, HeapEscapeEffect::FRESH)),
-    ("baml.String.chars", builtin(1, HeapEscapeEffect::FRESH)),
-    ("baml.String.lines", builtin(1, HeapEscapeEffect::FRESH)),
-    ("baml.String.to_utf8", builtin(1, HeapEscapeEffect::FRESH)),
+/// The escape effects of functions written in Rust, by native key, with
+/// argument 0 the receiver. They have no body to read an effect from: a
+/// function written in BAML gets its own from the heap ops it runs. An
+/// unlisted one is opaque, which is sound.
+pub const NATIVE_ESCAPE_EFFECTS: &[(&str, CallEscapeEffect)] = &[
+    ("baml.String.split", native(2, HeapEscapeEffect::FRESH)),
+    ("baml.String.lines", native(1, HeapEscapeEffect::FRESH)),
     (
         "baml.String.to_code_points",
-        builtin(1, HeapEscapeEffect::FRESH),
-    ),
-    (
-        "baml.Array.join",
-        builtin(2, HeapEscapeEffect::LEAKS_CONTENTS),
+        native(1, HeapEscapeEffect::FRESH),
     ),
 ];
 
-/// The rows of the shared table, then `extra`, the rows only one analysis
-/// models.
-pub fn builtin_escape_effects(
-    extra: &'static [(&'static str, BuiltinEscapeEffect)],
-) -> impl Iterator<Item = &'static (&'static str, BuiltinEscapeEffect)> {
-    BUILTIN_ESCAPE_EFFECTS.iter().chain(extra)
-}
-
-/// The escape effect of the builtin with `native_key`, in
-/// [`builtin_escape_effects`]`(extra)`.
-pub fn builtin_escape_effect(
-    native_key: &str,
-    extra: &'static [(&'static str, BuiltinEscapeEffect)],
-) -> Option<&'static BuiltinEscapeEffect> {
-    builtin_escape_effects(extra)
-        .find(|(name, _)| *name == native_key)
-        .map(|(_, effect)| effect)
+const fn native(arity: usize, effect: HeapEscapeEffect) -> CallEscapeEffect {
+    CallEscapeEffect { arity, effect }
 }
 
 #[cfg(test)]

@@ -16,11 +16,10 @@ use baml_bcu::{
     FuncId, FuncKey, GlobalId, LocalFunc, LocalInterfaceDecl, LocalTypeDecl, TypeDefId,
     WellKnownType, mangle_rust_free_fn, mangle_rust_method,
     mir::{
-        AggregateKind, BinOp, CallHeapOp, CellId, Constant, FallibleHeapOp, FuncUse,
-        FunctionOrigin, GlobalUse, IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody,
-        MirFunctionKind, MirVisitor, Operand, OperandKind, Place, PlaceUse, RealizedTy,
-        RuntimeSignature, RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate,
-        TyTemplateInterface, TypeTest,
+        AggregateKind, CallHeapOp, CellId, Constant, FallibleHeapOp, FuncUse, FunctionOrigin,
+        GlobalUse, IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind,
+        MirVisitor, Operand, Place, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue, StatementKind,
+        SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
     },
 };
 pub use baml_bcu::{RustCallAbi, ScalarAbi};
@@ -855,17 +854,40 @@ pub struct ReachOptions {
 /// Linker symbol name of `reflect.Package._compile`.
 pub const COMPILE_NATIVE_SYMBOL: &str = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile";
 
-/// Whether code reachable from `roots` calls `reflect.Package.compile`.
-pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots) -> bool {
-    let reach = analyze_with(
+/// The closure of `program` that has to be in the binary for `roots`, whichever
+/// back end builds it. The machine code and the Rust crates that are linked to it
+/// both come from this one result, so that neither refers to what the other left
+/// out.
+///
+/// A program that reaches `reflect.Package.compile` also keeps what only the code
+/// that it compiles later can use: the language packages, and every method and
+/// interface implementation of the packages that code can depend on.
+pub fn analyze_program(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
+    let reach = analyze_closed(program, roots);
+    if !reach.has_runtime_compile() {
+        return reach;
+    }
+    analyze_with(
+        program,
+        &seed_language_roots(program, roots),
+        ReachOptions {
+            open_world: true,
+            runtime_compile_natives: true,
+        },
+    )
+}
+
+/// The closure of `program` from `roots`, without what only code that it compiles
+/// at run time can use.
+pub fn analyze_closed(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
+    analyze_with(
         program,
         roots,
         ReachOptions {
-            runtime_compile_natives: true,
             open_world: false,
+            runtime_compile_natives: true,
         },
-    );
-    reach.has_runtime_compile()
+    )
 }
 
 impl ReachableSet {
@@ -874,6 +896,14 @@ impl ReachableSet {
         self.rust_fns()
             .any(|f| f.symbol_name == COMPILE_NATIVE_SYMBOL)
     }
+
+    /// The user and dependency packages whose Rust the binary needs.
+    pub fn user_rust_packages(&self) -> impl Iterator<Item = PackageIdx> {
+        self.needed_rust_crate_targets
+            .iter()
+            .filter(|target| !target.is_stdlib)
+            .map(|target| target.package)
+    }
 }
 
 /// Extends `roots` with all functions, nominal types, and globals declared in
@@ -881,7 +911,7 @@ impl ReachableSet {
 /// binary that reaches `reflect.Package.compile` exposes live stdlib objects
 /// (`PackageObject`, `ClassObject`, `RawFunctionObject`, etc.) to grafted
 /// scions without re-compiling stdlib at runtime.
-pub fn seed_language_roots(program: &LinkedMirProgram, roots: &CompileRoots) -> CompileRoots {
+fn seed_language_roots(program: &LinkedMirProgram, roots: &CompileRoots) -> CompileRoots {
     let mut r = roots.clone();
     for pkg in &program.packages {
         if matches!(pkg.kind, PackageKind::Language(_)) {
@@ -1001,20 +1031,6 @@ pub fn analyze_with(
     }
 
     // 3. Fixed-point reachability traversal.
-    state.run_worklist();
-
-    // 3b. If any package had its exports seeded for reflection (`reflect.Package.root()`
-    //     or `reflect.Package.current()`), include its `test_init` (if any) in `init_funcs`
-    //     so `$tests` globals are populated before `testing.registry()` / `Package.globals()`.
-    for &pkg_idx in &program.init_order {
-        if state.seeded_packages.contains(&pkg_idx)
-            && let Some(test_init) = program.package(pkg_idx).test_init
-            && !init_funcs.contains(&test_init)
-        {
-            init_funcs.push(test_init);
-            state.enqueue_func(test_init);
-        }
-    }
     state.run_worklist();
 
     // 4. Finalize deterministic sorted tables.
@@ -2770,15 +2786,6 @@ struct LocalThrows<'r> {
 }
 
 impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
-    /// A dropped place is not read.
-    fn visit_place(&mut self, place: &'m Place, use_: PlaceUse) -> ControlFlow<()> {
-        if use_ == PlaceUse::Drop {
-            ControlFlow::Continue(())
-        } else {
-            self.super_place(place, use_)
-        }
-    }
-
     /// An index can be out of bounds.
     fn visit_local(&mut self, _local: &Local, use_: LocalUse) -> ControlFlow<()> {
         if use_ == LocalUse::Index {
@@ -2804,13 +2811,7 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
             | Rvalue::MakeVirtualFunction { .. }
             | Rvalue::PackageConst(_) => true,
             Rvalue::Heap { op, .. } => op.may_throw(),
-            Rvalue::BinaryOp { op, kind, .. } => matches!(
-                (kind, op),
-                (
-                    OperandKind::Int | OperandKind::Bigint,
-                    BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr,
-                )
-            ),
+            Rvalue::BinaryOp { op, kind, .. } => op.can_trap(*kind),
             _ => false,
         };
         if throws {
@@ -2927,7 +2928,6 @@ pub fn format_func_display_name(
             format!("{pkg_name}.$global_init.{}", lg.name)
         }
         FuncKey::PackageInit => format!("{pkg_name}.$init"),
-        FuncKey::TestInit => format!("{pkg_name}.$test_init"),
         FuncKey::TagThunk {
             owner,
             member,
@@ -2947,16 +2947,13 @@ pub fn format_func_display_name(
 }
 
 /// Returns `true` iff [`format_func_display_name`] already prefixes the
-/// returned display name with `{pkg_name}.` (synthetic package/global/test
+/// returned display name with `{pkg_name}.` (synthetic package/global
 /// initializer keys). User functions in a namespace whose leading segment
 /// happens to equal `pkg_name` (e.g. `namespace app { function foo() }` inside
 /// package `app`) return `false` so their package prefix is preserved.
 #[inline]
 pub const fn func_display_name_includes_pkg(key: &FuncKey) -> bool {
-    matches!(
-        key,
-        FuncKey::GlobalInit(_) | FuncKey::PackageInit | FuncKey::TestInit
-    )
+    matches!(key, FuncKey::GlobalInit(_) | FuncKey::PackageInit)
 }
 
 /// Formats the human-readable package-qualified BAML function name
@@ -3137,8 +3134,6 @@ mod tests {
             locals: vec![LocalDecl {
                 name: None,
                 ty: local_ty,
-                span: None,
-                scope_span: None,
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
@@ -3205,10 +3200,7 @@ mod tests {
             name: Name::new(name),
             decl: LocalTypeDecl::Class(LocalClassDecl {
                 fields: Vec::new(),
-                description: None,
-                alias: None,
                 docstring: None,
-                stream_done: false,
                 redact: false,
                 is_panic: false,
                 declared_crossing: ClassCrossing::Fields,
@@ -3239,7 +3231,6 @@ mod tests {
             rust_digest: Default::default(),
             claimed_version: None,
             meta_digest: Digest::default(),
-            module_digest: Digest::default(),
             meta: BcuMeta {
                 claimed: ClaimedIdentity::default(),
                 compiler_version: String::new(),
@@ -3252,9 +3243,7 @@ mod tests {
             type_def_range,
             global_range: 0..0,
             func_range,
-            global_init_order: Vec::new(),
             init_func: None,
-            test_init: None,
         }
     }
 
@@ -3486,15 +3475,12 @@ mod tests {
             decl: LocalTypeDecl::Enum(LocalEnumDecl {
                 variants: vec![LocalEnumVariant {
                     name: Name::new("Ok"),
-                    description: None,
                     alias: None,
                     docstring: None,
                     skip: false,
                     json_rename: None,
                     tags: Vec::new(),
                 }],
-                description: None,
-                alias: None,
                 docstring: None,
                 tags: Vec::new(),
             }),

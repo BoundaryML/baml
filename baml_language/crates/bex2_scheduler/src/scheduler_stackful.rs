@@ -22,7 +22,7 @@ use bex2_heap::RootVisitor;
 use bex2_heap_types::Value;
 
 use super::{
-    ActiveOsWorkerGuard, BexScheduler, PollDispatchCtx, PollerClaimGuard, WorkerSlot,
+    ActiveOsWorkerGuard, BexScheduler, IoPollerOps, PollDispatchCtx, PollerClaimGuard, WorkerSlot,
     WorkerSlotGuard, force_major_gc, io_poller_wake_callback,
 };
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
@@ -52,6 +52,9 @@ const PREEMPT_POLL_MS: u64 = 5;
 const NETPOLL_WORKER_INTERVAL_NS: u64 = 1_000_000;
 /// Maximum staleness before `preempt_monitor_loop` polls `IoPollerOps::poll_nonblocking` (2 ms).
 const NETPOLL_PREEMPT_MONITOR_INTERVAL_NS: u64 = 2_000_000;
+/// Longest `IoPollerOps::poll_blocking` wait when no waker could be created (out of file
+/// descriptors), because nothing can end that wait early (10 ms).
+const NETPOLL_NO_WAKER_TIMEOUT_NS: u64 = 10_000_000;
 /// Bit set on `WorkerSlotExtra::preempt_guard` when an `OSWorker` is tearing down its loop.
 const PREEMPT_EXITING: usize = 1usize << (usize::BITS - 1);
 /// Default bounded timeout for draining `baml.Cleanup` finalizers on shutdown (`NB-49`).
@@ -172,6 +175,25 @@ impl WorkerSlotExtra {
     }
 }
 
+/// This scheduler's own waker for `IoPollerOps::poll_blocking`.
+struct IoPollerWaker {
+    raw: *mut c_void,
+    wake: unsafe extern "C" fn(waker: *mut c_void),
+    free: unsafe extern "C" fn(waker: *mut c_void),
+}
+
+// SAFETY: `IoPollerOps` wakers may be woken and freed from any thread.
+unsafe impl Send for IoPollerWaker {}
+// SAFETY: `IoPollerOps::wake` is thread-safe.
+unsafe impl Sync for IoPollerWaker {}
+
+impl Drop for IoPollerWaker {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from the matching `waker_new` and is freed once.
+        unsafe { (self.free)(self.raw) };
+    }
+}
+
 pub(super) struct SchedulerBackend {
     pub(super) self_weak: OnceLock<Weak<BexScheduler>>,
     pub(super) max_searching: u16,
@@ -191,6 +213,8 @@ pub(super) struct SchedulerBackend {
     /// lazy `BexNetPoller::global()` initialization wakes the timer sleeper and
     /// hands `poller_claimed` over to the real OS I/O poller (`SEED-02`).
     pub(super) timer_sleeper_parked: AtomicBool,
+    /// Created by the first worker that parks in `IoPollerOps::poll_blocking`.
+    io_poller_waker: OnceLock<IoPollerWaker>,
     /// Preemption monitor sleep/wake signal for instant shutdown.
     pub(super) preempt_mon_lock: Mutex<bool>,
     pub(super) preempt_mon_cv: Condvar,
@@ -226,6 +250,7 @@ impl SchedulerBackend {
             global_queue: VyukovMpscQueue::new(),
             timer_parker: OSWorkerParker::new(),
             timer_sleeper_parked: AtomicBool::new(false),
+            io_poller_waker: OnceLock::new(),
             preempt_mon_lock: Mutex::new(false),
             preempt_mon_cv: Condvar::new(),
             root_done: AtomicBool::new(false),
@@ -1317,9 +1342,13 @@ impl BexScheduler {
 
     #[inline]
     fn wake_poller_or_timer_sleeper(&self) {
-        if let Some((ops, state)) = self.active_io_poller() {
-            // SAFETY: Registered `IoPollerOps::wake` is thread-safe and lock-free coalesced.
-            unsafe { (ops.wake)(state) };
+        if self.active_io_poller().is_some() {
+            // With no waker yet, no worker is blocked in `poll_blocking`: `park_worker`
+            // creates it before `set_poller_parked`, whose fence pairs with our caller's.
+            if let Some(waker) = self.backend.io_poller_waker.get() {
+                // SAFETY: `waker` is live, and `IoPollerOps::wake` is thread-safe.
+                unsafe { (waker.wake)(waker.raw) };
+            }
             // If an `OSWorker` parked in `timer_parker` before `IoPollerOps` was
             // lazily registered, wake it too so it releases `poller_claimed` and
             // hands polling over to `ops.poll_blocking`.
@@ -1329,6 +1358,27 @@ impl BexScheduler {
         } else {
             self.backend.timer_parker.unpark_plain();
         }
+    }
+
+    /// Returns this scheduler's `IoPollerOps` waker, creating it on first use, or null if
+    /// it cannot be created now. The caller must hold `poller_claimed`.
+    fn io_poller_waker(&self, ops: &IoPollerOps, state: *mut c_void) -> *mut c_void {
+        if let Some(waker) = self.backend.io_poller_waker.get() {
+            return waker.raw;
+        }
+        // SAFETY: `state` belongs to `ops`.
+        let raw = unsafe { (ops.waker_new)(state) };
+        if raw.is_null() {
+            return raw;
+        }
+        self.backend
+            .io_poller_waker
+            .get_or_init(|| IoPollerWaker {
+                raw,
+                wake: ops.wake,
+                free: ops.waker_free,
+            })
+            .raw
     }
 
     /// Wakes a worker parked in pure-compute `timer_parker.park_timeout(...)`
@@ -1743,6 +1793,7 @@ impl BexScheduler {
         let mut bounced_off_poller_claim = false;
         if let Some(poller_guard) = PollerClaimGuard::try_claim(&self.poller_claimed) {
             if let Some((ops, state)) = self.active_io_poller() {
+                let waker = self.io_poller_waker(ops, state);
                 match self.backend.park_state.set_poller_parked() {
                     SetPollerParkedOutcome::BecameSearching => {
                         *is_searching = true;
@@ -1775,6 +1826,11 @@ impl BexScheduler {
                         } else {
                             earliest.saturating_sub(now)
                         };
+                        let timeout_ns = if waker.is_null() {
+                            timeout_ns.min(NETPOLL_NO_WAKER_TIMEOUT_NS)
+                        } else {
+                            timeout_ns
+                        };
                         let mut ctx = PollDispatchCtx {
                             sched: ptr::from_ref(self),
                             push_to_global: false,
@@ -1785,6 +1841,7 @@ impl BexScheduler {
                         let _ = unsafe {
                             (ops.poll_blocking)(
                                 state,
+                                waker,
                                 timeout_ns,
                                 io_poller_wake_callback,
                                 (&raw mut ctx).cast::<c_void>(),

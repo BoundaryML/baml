@@ -20,7 +20,7 @@
 //   to_int out of range                  -> baml.errors.InvalidArgument
 //   div/mod by zero                      -> baml.panics.DivisionByZero
 //   negative bit shift                   -> baml.panics.NegativeBitShift
-//   pow/shl/mul oversize                 -> baml.panics.AllocFailure
+//   pow/shl/mul/add/sub oversize         -> baml.panics.AllocFailure
 //
 // LEFT IN RUST (FFI boundary — pass host BexExternalValue args, not expressible
 // from a BAML call site; out-of-range host ints/bigints cannot be written as
@@ -761,6 +761,67 @@ test "test_bigint_mul_pre_flight_alloc_failure" {
     } catch (e) {
         baml.panics.AllocFailure => null
     }
+}
+
+// An over-cap operator written directly in the block that catches it, so the
+// panic is raised in the function that handles it instead of being noticed on
+// the way out of a call.
+function bigint_over_cap_unused_fn(a: bigint, b: bigint) -> string {
+    {
+        a * b;
+        "no panic"
+    } catch (e) {
+        baml.panics.AllocFailure => "AllocFailure"
+    }
+}
+
+function bigint_over_cap_mul_fn(a: bigint, b: bigint) -> string {
+    {
+        let product = a * b;
+        `${product == a}`
+    } catch (e) {
+        baml.panics.AllocFailure => "AllocFailure"
+    }
+}
+
+function bigint_over_cap_add_fn(a: bigint, b: bigint) -> string {
+    {
+        let sum = a + b;
+        `${sum == a}`
+    } catch (e) {
+        baml.panics.AllocFailure => "AllocFailure"
+    }
+}
+
+function bigint_over_cap_sub_fn(a: bigint, b: bigint) -> string {
+    {
+        let difference = a - b;
+        `${difference == a}`
+    } catch (e) {
+        baml.panics.AllocFailure => "AllocFailure"
+    }
+}
+
+test "test_bigint_mul_over_cap_is_caught_where_it_is_raised" {
+    let big = 1n << 200000000n;
+    assert.equal(bigint_over_cap_unused_fn(big, big), "AllocFailure")
+    assert.equal(bigint_over_cap_mul_fn(big, big), "AllocFailure")
+    assert.equal(bigint_over_cap_mul_fn(big, 1n), "true")
+}
+
+// 2^268435455 is the largest power of two within the cap; doubling it is not.
+test "test_bigint_add_over_cap_is_caught" {
+    let top = 1n << 268435455n;
+    assert.equal(bigint_over_cap_add_fn(top, top), "AllocFailure")
+}
+
+// Each check holds two values of the largest size at once, which is more than
+// the default WebAssembly heap.
+test "test_bigint_add_and_sub_at_the_cap" {
+    let top = 1n << 268435455n;
+    assert.equal(bigint_over_cap_sub_fn(-top, top), "AllocFailure")
+    assert.equal(bigint_over_cap_add_fn(top, 0n), "true")
+    assert.equal(bigint_over_cap_sub_fn(top, 0n), "true")
 }
 
 // (2n).pow(256n) is a 78-digit number — well within MAX_BIGINT_BITS.
