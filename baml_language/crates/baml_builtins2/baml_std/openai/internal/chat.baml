@@ -258,28 +258,22 @@ class ChatFilePart {
 /// delimiter, and everything up to and including that part is the cached
 /// prefix (`_chat_apply_cache_delimiter`).
 ///
-/// `args` is sent AS WRITTEN, including a `null` nested inside it. That is why
-/// `to_json` PARKS the extra keys under `_chat_directives_key()` rather than
-/// splatting them onto the part: the body then goes through
-/// `_chat_prune_nulls`, whose job is to drop the CLIENT's unset options, and it
-/// would take an authored `{"ttl": null}` with them. The parked key is opaque
-/// to that pass and `_chat_apply_directives` splices it back onto the part
-/// immediately afterwards, so the key never reaches the wire.
+/// `args` is sent AS WRITTEN, including a `null` nested inside it.
 class ChatExtraPart {
     part: ChatContentPart,
     extra: map<string, baml.json.json>,
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json {
-            let base = baml.json.from(self.part);
+            let base = baml.json.from(self.part, omit_nulls = true);
             match (base) {
                 let object: map<string, baml.json.json> => {
                     let out: map<string, baml.json.json> = {};
                     for (let (let key, let entry_value) in object.entries()) {
                         let _ = out.set(key, entry_value);
                     }
-                    if (self.extra.length() > 0) {
-                        let _ = out.set(_chat_directives_key(), baml.json.from(self.extra));
+                    for (let (let key, let entry_value) in self.extra.entries()) {
+                        let _ = out.set(key, entry_value);
                     }
                     out
                 },
@@ -287,10 +281,6 @@ class ChatExtraPart {
             }
         }
     }
-}
-
-function _chat_directives_key() -> string {
-    "__baml_directives"
 }
 
 type ChatContentPart = ChatTextPart | ChatImagePart | ChatAudioPart | ChatFilePart | ChatExtraPart;
@@ -894,79 +884,6 @@ function chat_lower_journal(
     out
 }
 
-/// (internal) Keys whose value is a document AUTHORED BY THE CALLER rather than a wire
-/// field this file owns. Inside them a `null` is data, not an unset option:
-///   * `parameters` — a tool's JSON Schema, where `{"default": null}` and
-///     `{"type": ["string", "null"]}` sibling nulls are meaningful, and where a
-///     strict-schema server validates what it was given.
-///   * `schema` — the output type's JSON Schema under
-///     `response_format.json_schema`, for the same reasons.
-///
-/// The `request_body` passthrough needs no entry here: it is merged AFTER the
-/// prune (`chat_render_body`), so it is never walked.
-function _chat_is_opaque_key(key: string) -> bool {
-    key == "parameters" || key == "schema" || key == _chat_directives_key()
-}
-
-/// (internal) Splice each parked directives object back onto the content part that carries
-/// it, dropping the reserved key. Runs right after `_chat_prune_nulls` and
-/// before the `request_body` passthrough merge, so the authored directives sit
-/// on the wire exactly as written and the caller's passthrough still wins last.
-function _chat_apply_directives(j: baml.json.json) -> baml.json.json {
-    match (j) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let entry_value) in object.entries()) {
-                if (key != _chat_directives_key()) {
-                    let _ = out.set(key, _chat_apply_directives(entry_value));
-                }
-            }
-            match (object.get(_chat_directives_key())) {
-                let directives: map<string, baml.json.json> => {
-                    for (let (let key, let entry_value) in directives.entries()) {
-                        let _ = out.set(key, entry_value);
-                    }
-                    null
-                },
-                _ => null,
-            };
-            out
-        },
-        let items: baml.json.json[] => { items.map((item) -> { _chat_apply_directives(item) }) },
-        _ => j,
-    }
-}
-
-/// (internal) Drop every null-valued map entry, recursively. Typed request classes declare
-/// their optional fields, and this is what keeps an unset one off the wire
-/// instead of sending `"seed": null`. Runs BEFORE the passthrough merge, so a
-/// user's explicit `null` override still deletes a key the client did set.
-/// `_chat_is_opaque_key` subtrees are copied verbatim (the aws/google rule).
-function _chat_prune_nulls(j: baml.json.json) -> baml.json.json {
-    match (j) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let value) in object.entries()) {
-                match (value) {
-                    null => null,
-                    _ => {
-                        if (_chat_is_opaque_key(key)) {
-                            let _ = out.set(key, value);
-                            null
-                        } else {
-                            let _ = out.set(key, _chat_prune_nulls(value));
-                            null
-                        }
-                    },
-                };
-            }
-            out
-        },
-        let items: baml.json.json[] => { items.map((item) -> { _chat_prune_nulls(item) }) },
-        _ => j,
-    }
-}
-
 /// (internal) Does the passthrough body mention `key` at all (even as an explicit null)?
 /// Used for the Azure max_tokens guard, where "the caller said something about
 /// this key" is the question, not "what did they say".
@@ -1170,7 +1087,7 @@ function chat_structured_output(
 }
 
 function chat_render_body(compat: ChatCompat, params: ChatParams, request: ChatRequest) -> string {
-    let body = _chat_apply_directives(_chat_prune_nulls(baml.json.from(request)));
+    let body = baml.json.from(request, omit_nulls = true);
     baml.json.stringify(ai.wire.merge_request_body(body, params.request_body))
 }
 

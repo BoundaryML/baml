@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------------------
 // Request classes (https://ai.google.dev/api/generate-content#request-body).
 //
-// Every optional field is dropped from the wire body by `_gm_strip_nulls`
-// before it is sent, which is what `#[serde(skip_serializing_if =
+// Every unset optional field is left out of the wire body by `omit_nulls`,
+// which is what `#[serde(skip_serializing_if =
 // "Option::is_none")]` did in the Rust builder: Gemini's `Part` is a union, so
 // a part carrying `{"text": "hi", "inlineData": null}` is not the same request
 // as one carrying `{"text": "hi"}`.
@@ -23,7 +23,7 @@ class GmFileData {
 /// Gemini has no tool-call ids: a call is correlated to its result by NAME.
 class GmFunctionCall {
     name: string,
-    args: map<string, unknown>,
+    args: baml.json.json,
 }
 
 /// `parts` carries the media a tool result produced (`inlineData` /
@@ -119,7 +119,7 @@ class GmContent {
 class GmFunctionDeclaration {
     name: string,
     description: string,
-    parametersJsonSchema: map<string, unknown>,
+    parametersJsonSchema: baml.json.json,
 }
 
 class GmTool {
@@ -229,36 +229,6 @@ class GmResponse {
     modelVersion: string?,
     responseId: string?,
     error: GmError?,
-}
-
-/// (internal) Keys whose values are documents supplied by the caller or by reflection, not
-/// wire fields we own: a `null` inside them is DATA (a JSON Schema default, a
-/// tool argument) and must survive.
-function _gm_is_opaque_key(key: string) -> bool {
-    key == "args" || key == "response" || key == "parametersJsonSchema"
-}
-
-function _gm_strip_nulls(value: baml.json.json, opaque: bool) -> baml.json.json {
-    if (opaque) {
-        return value;
-    }
-    match (value) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let entry) in object.entries()) {
-                match (entry) {
-                    null => null,
-                    _ => {
-                        let _ = out.set(key, _gm_strip_nulls(entry, _gm_is_opaque_key(key)));
-                        null
-                    },
-                };
-            }
-            out
-        },
-        let items: baml.json.json[] => { items.map((item) -> { _gm_strip_nulls(item, false) }) },
-        _ => value,
-    }
 }
 
 /// (internal) A query-string component. There is no percent-encoder in the stdlib, so this
@@ -560,7 +530,7 @@ function lower_journal(j: ai.Journal, fetch_url: bool, preview: bool = false) ->
                             parts.push(GmPart.of_function_call(
                                 GmFunctionCall {
                                     name: use.name,
-                                    args: use.args,
+                                    args: baml.json.from(use.args),
                                 },
                                 _gm_call_id_signature(use.id),
                             ));
@@ -699,7 +669,7 @@ function gemini_build_body(
             declarations.push(GmFunctionDeclaration {
                 name: t.name,
                 description: t.description,
-                parametersJsonSchema: t.input_schema,
+                parametersJsonSchema: baml.json.from(t.input_schema),
             });
         }
         tools = [
@@ -723,7 +693,7 @@ function gemini_build_body(
         generationConfig: generation_config,
         safetySettings: safety_settings,
     };
-    let base = _gm_strip_nulls(baml.json.from(request), false);
+    let base = baml.json.from(request, omit_nulls = true);
     baml.json.stringify(ai.wire.merge_request_body(base, request_body))
 }
 

@@ -9,7 +9,7 @@ class GwImagesRequest {
 
 /// One `files[]` element — the AI SDK's `ImageModelV4File`, which is a union of
 /// `{type:"file", mediaType, data}` (base64 bytes) and `{type:"url", url}`.
-/// Modeled as one class whose null fields are dropped before serialization, so
+/// Modeled as one class whose null fields `omit_nulls` leaves out, so
 /// each element reaches the wire as exactly one of those two shapes.
 ///
 /// (`mask`, the other editing input, has no first-class field: it is one image
@@ -52,32 +52,6 @@ class GwImagesResponse {
     warnings: GwImagesWarning[]?,
     providerMetadata: baml.json.json?,
     usage: GwImagesUsage?,
-}
-
-function _gw_images_drop_nulls(value: baml.json.json) -> baml.json.json {
-    match (value) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let entry) in object.entries()) {
-                match (entry) {
-                    null => null,
-                    _ => {
-                        let _ = out.set(key, _gw_images_drop_nulls(entry));
-                        null
-                    },
-                };
-            }
-            out
-        },
-        let items: baml.json.json[] => {
-            let out: baml.json.json[] = [];
-            for (let item in items) {
-                out.push(_gw_images_drop_nulls(item));
-            }
-            out
-        },
-        _ => value,
-    }
 }
 
 function _gw_images_media_rejected(kind: string) -> ai.errors.InvalidRequest {
@@ -281,7 +255,7 @@ function gateway_images_render(
         seed: c.seed,
         files: files,
     };
-    let base = _gw_images_drop_nulls(baml.json.from(request));
+    let base = baml.json.from(request, omit_nulls = true);
     let merged = ai.wire.merge_request_body(base, c.request_body);
     let url = _gw_images_with_query(
         `${_gw_images_trim_slash(c.resolved_base_url() ?? "https://ai-gateway.vercel.sh/v4/ai")}/image-model`,

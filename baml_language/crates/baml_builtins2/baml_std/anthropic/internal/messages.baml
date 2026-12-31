@@ -146,63 +146,6 @@ class Response {
     usage: Usage?,
 }
 
-/// (internal) Drop null-valued map entries, recursively. BAML serializes an unset optional
-/// field as an explicit `null`, which the Messages API rejects for several
-/// parameters; the typed request classes above therefore go through this on
-/// their way to the wire, which is exactly serde's `skip_serializing_if =
-/// "Option::is_none"` in the Rust builders this replaces.
-///
-/// Nulls INSIDE arrays are preserved (a JSON Schema `"enum": [null]` survives),
-/// and the three OPAQUE subtrees below are copied verbatim. The passthrough merge —
-/// where `null` means "delete this key" — still runs AFTER this, on the
-/// already-pruned base.
-///
-/// `input` (a replayed tool call's arguments) and `input_schema` (a tool's JSON
-/// Schema) are user/model JSON whose keys are DATA, not request parameters: a
-/// null there means "the model answered null" / `"default": null`, not "unset
-/// option". Pruning them rewrote conversation history on replay — every optional
-/// tool parameter the model answered with null silently vanished from the
-/// replayed tool_use, and the generated schema types optionals as
-/// `["string","null"]` and marks them required, so a null answer is the
-/// schema-conformant one.
-///
-/// `cache_control` is the `args` of a `${cache(args)}` in the prompt, which
-/// this client sends as written.
-function _anth_verbatim_subtree(key: string) -> bool {
-    key == "input" || key == "input_schema" || key == "cache_control"
-}
-
-function _anth_drop_nulls(j: baml.json.json) -> baml.json.json {
-    match (j) {
-        let obj: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let value) in obj.entries()) {
-                match (value) {
-                    null => null,
-                    _ => {
-                        let kept = if (_anth_verbatim_subtree(key)) {
-                            value
-                        } else {
-                            _anth_drop_nulls(value)
-                        };
-                        let _ = out.set(key, kept);
-                        null
-                    },
-                };
-            }
-            out
-        },
-        let arr: baml.json.json[] => {
-            let out: baml.json.json[] = [];
-            for (let element in arr) {
-                out.push(_anth_drop_nulls(element));
-            }
-            out
-        },
-        _ => j,
-    }
-}
-
 class Message {
     role: string,
     tool_results: bool,
@@ -794,7 +737,7 @@ function messages_body(
     preview: bool = false,
 ) -> string {
     let request = messages_request(params, input, stream, preview = preview);
-    let base = _anth_drop_nulls(baml.json.from(request));
+    let base = baml.json.from(request, omit_nulls = true);
     baml.json.stringify(ai.wire.merge_request_body(base, params.request_body))
 }
 

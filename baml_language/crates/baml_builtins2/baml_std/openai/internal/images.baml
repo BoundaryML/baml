@@ -57,37 +57,6 @@ class OaImagesResponse {
     usage: OaImagesUsage?,
 }
 
-/// (internal) The client's canonical id, shared by `ai.Client.id` and the error paths.
-/// (internal) Drop every null-valued key, recursively. A typed request class serializes
-/// its unset options as explicit nulls; the Images API wants them absent (and
-/// `merge_request_body`'s null-deletes-a-key contract only makes sense against a
-/// null-free base).
-function _oai_images_drop_nulls(value: baml.json.json) -> baml.json.json {
-    match (value) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let entry) in object.entries()) {
-                match (entry) {
-                    null => null,
-                    _ => {
-                        let _ = out.set(key, _oai_images_drop_nulls(entry));
-                        null
-                    },
-                };
-            }
-            out
-        },
-        let items: baml.json.json[] => {
-            let out: baml.json.json[] = [];
-            for (let item in items) {
-                out.push(_oai_images_drop_nulls(item));
-            }
-            out
-        },
-        _ => value,
-    }
-}
-
 function _oai_images_media_rejected(kind: string) -> ai.errors.InvalidRequest {
     let detail = `Images API only supports text prompts; found ${kind} input`;
     ai.errors.InvalidRequest {
@@ -232,7 +201,7 @@ function images_render(
         user: c.user,
         response_format: _oai_images_response_format(c.model, c.response_format),
     };
-    let base = _oai_images_drop_nulls(baml.json.from(request));
+    let base = baml.json.from(request, omit_nulls = true);
     let merged = ai.wire.merge_request_body(base, c.request_body);
     let url = _oai_images_with_query(
         `${_oai_images_trim_slash(c.resolved_base_url() ?? "https://api.openai.com/v1")}/images/generations`,

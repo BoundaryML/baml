@@ -166,83 +166,6 @@ class OaResponse {
     error: OaErrorBody?,
 }
 
-/// (internal) Drop every null-valued map entry, recursively. The typed request classes
-/// declare optional fields for everything the provider treats as absent, and
-/// `to_json` renders an unset optional as an explicit null — which is not the
-/// same request. This runs on the serialized typed request only, BEFORE the
-/// user's `request_body` merge (where a null legitimately means "delete").
-///
-/// It is a TYPED-LAYER pass and must never be the last word on an open-ended
-/// subtree: a tool's `parameters` is the caller's own JSON Schema, where
-/// `"default": null` / `"const": null` are legitimate members rather than unset
-/// optionals. Those subtrees are written back verbatim afterwards by
-/// `_restore_tool_schemas`; `request_body` is merged after the prune and
-/// never sees it at all.
-function _prune_nulls(value: baml.json.json) -> baml.json.json {
-    match (value) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let entry) in object.entries()) {
-                match (entry) {
-                    null => null,
-                    _ => {
-                        let _ = out.set(key, _prune_nulls(entry));
-                        null
-                    },
-                };
-            }
-            out
-        },
-        let items: baml.json.json[] => {
-            let out: baml.json.json[] = [];
-            for (let item in items) {
-                out.push(_prune_nulls(item));
-            }
-            out
-        },
-        _ => value,
-    }
-}
-
-/// (internal) Put the caller's tool schemas back over the pruned body, verbatim. The
-/// pruned `tools` array is positionally identical to the typed one (prune drops
-/// map ENTRIES, never array elements), so tool i's schema goes back at index i.
-/// Only `OaFunctionTool` carries a schema; a builtin tool has nothing to restore.
-function _restore_tool_schemas(body: baml.json.json, tools: OaTool[]?) -> baml.json.json {
-    let list: OaTool[] = tools ?? [];
-    if (list.length() == 0) {
-        return body;
-    }
-    match (body) {
-        let object: map<string, baml.json.json> => {
-            match (object.get("tools")) {
-                let wire: baml.json.json[] => {
-                    for (let (let index, let tool) in list.enumerate()) {
-                        match (tool) {
-                            let fn: OaFunctionTool => {
-                                match (wire.at(index)) {
-                                    let entry: map<string, baml.json.json> => {
-                                        let _ = entry.set("parameters", fn.parameters);
-                                        null
-                                    },
-                                    _ => null,
-                                };
-                                null
-                            },
-                            _ => null,
-                        };
-                    }
-                    null
-                },
-                _ => null,
-            };
-            null
-        },
-        _ => null,
-    };
-    body
-}
-
 function _percent_encode(raw: string) -> string {
     let out = "";
     for (let byte in raw.to_utf8().to_array()) {
@@ -506,11 +429,10 @@ function _set_cache_breakpoint(item: baml.json.json, breakpoint: OaCacheBreakpoi
 
 /// (internal) Write each recorded cache breakpoint onto its content part. The prompt's
 /// items are always the FIRST items of `input` (the journal's are appended
-/// after), and the null-prune drops map entries, never array elements, so the
-/// recorded indices still address the same parts.
+/// after), so the recorded indices still address the same parts.
 ///
-/// Applied to the SERIALIZED body, after the null-prune, because `args` is the
-/// caller's own JSON: an explicit null inside it is theirs, not an unset field.
+/// `args` is the caller's own JSON: an explicit null inside it is theirs, not
+/// an unset field.
 /// A second breakpoint on the same part replaces the first.
 function _apply_cache_breakpoints(
     body: baml.json.json,
@@ -685,22 +607,6 @@ function _text(c: root.ResponsesClient, structured: StructuredOutput?) -> OaText
     }
 }
 
-function _restore_format_schema(
-    body: baml.json.json,
-    structured: StructuredOutput?,
-) -> baml.json.json {
-    if let plan: StructuredOutput = structured {
-        if let object: map<string, baml.json.json> = body {
-            if let text: map<string, baml.json.json> = object.get("text") {
-                if let format: map<string, baml.json.json> = text.get("format") {
-                    let _ = format.set("schema", plan.schema);
-                }
-            }
-        }
-    }
-    body
-}
-
 function _structured_output(
     c: root.ResponsesClient,
     input: ai.ModelTurnInput,
@@ -807,17 +713,11 @@ function _request(
         tools: tools,
         tool_choice: _tool_choice(tools, wants_image),
     };
-    // typed request -> json -> drop unset optionals -> put the open-ended JSON
-    // back (tool schemas, the output type's schema, then the cache breakpoints
-    // that ride on a content part) -> user passthrough LAST.
-    let pruned = _restore_format_schema(
-        _restore_tool_schemas(_prune_nulls(baml.json.from(request)), tools),
-        structured,
-    );
-    let body = ai.wire.merge_request_body(
-        _apply_cache_breakpoints(pruned, breakpoints),
-        c.request_body,
-    );
+    // typed request -> json without its unset optionals -> the cache
+    // breakpoints that ride on a content part -> user passthrough LAST.
+    let base = baml.json.from(request, omit_nulls = true);
+    let body =
+        ai.wire.merge_request_body(_apply_cache_breakpoints(base, breakpoints), c.request_body);
     baml.http.Request {
         method: "POST",
         url: _url(c),
