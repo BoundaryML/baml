@@ -1,14 +1,13 @@
 use std::{
+    cmp::Reverse,
+    collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context as _, Result, bail};
 use baml_db::{ProjectDatabase, SourceFile, line_index::LineIndex};
-use baml_ide::{
-    DefinitionKind,
-    metrics::{FileMetrics, FunctionMetrics, ProjectMetrics, project_metrics},
-};
+use baml_ide::{DefinitionKind, metrics::project_metrics};
 use clap::{Args, ValueEnum};
 use num_bigint::BigUint;
 use serde::{Serialize, Serializer};
@@ -133,7 +132,7 @@ impl Metric {
         matches!(self, Self::Lines | Self::Tests | Self::TestLines)
     }
 
-    fn of_function(self, f: &FunctionMetrics) -> BigUint {
+    fn of_function(self, f: &FunctionRow) -> BigUint {
         match self {
             Self::Lines => f.lines.into(),
             Self::Tests | Self::TestLines => BigUint::ZERO,
@@ -148,7 +147,7 @@ impl Metric {
         }
     }
 
-    fn of_file(self, f: &FileMetrics) -> BigUint {
+    fn of_file(self, f: &FileRow) -> BigUint {
         match self {
             Self::Tests => f.tests.into(),
             Self::TestLines => f.test_lines.into(),
@@ -157,15 +156,7 @@ impl Metric {
     }
 }
 
-const FUNCTION_DEFAULT: [Metric; 6] = [
-    Metric::Cognitive,
-    Metric::Cyclomatic,
-    Metric::Nesting,
-    Metric::Npath,
-    Metric::Exits,
-    Metric::Lines,
-];
-
+/// The metrics without `--metrics`. `--functions` leaves out those of files.
 const FILE_DEFAULT: [Metric; 8] = [
     Metric::Cognitive,
     Metric::Cyclomatic,
@@ -193,7 +184,7 @@ pub(crate) struct CodeQualityReport {
 
 impl Serialize for CodeQualityReport {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.view.dump().serialize(serializer)
+        self.view.measured.serialize(serializer)
     }
 }
 
@@ -230,8 +221,8 @@ impl Command for CodeQualityArgs {
             "Finished",
             format!(
                 "measured {} function(s) in {} file(s)",
-                view.metrics.functions.len(),
-                view.metrics.files.len()
+                view.measured.functions.len(),
+                view.measured.files.len()
             ),
         );
         let show = if self.functions {
@@ -253,11 +244,10 @@ impl Command for CodeQualityArgs {
 impl CodeQualityArgs {
     fn selected(&self) -> Result<Vec<Metric>> {
         if self.metrics.is_empty() {
-            return Ok(if self.functions {
-                FUNCTION_DEFAULT.to_vec()
-            } else {
-                FILE_DEFAULT.to_vec()
-            });
+            return Ok(FILE_DEFAULT
+                .into_iter()
+                .filter(|metric| !(self.functions && metric.file_only()))
+                .collect());
         }
         if self.functions
             && let Some(metric) = self.metrics.iter().find(|m| m.file_only())
@@ -298,98 +288,82 @@ fn without_parents(path: &Path) -> std::io::Result<PathBuf> {
 
 pub(crate) struct View {
     session: ProjectSession,
-    metrics: ProjectMetrics,
+    measured: Measured,
 }
 
 impl View {
     pub(crate) fn new(session: ProjectSession, only: &[PathBuf]) -> Self {
         let db = &session.db;
-        let files = session.package.files(db).clone();
-        let mut metrics = project_metrics(db, &files);
-        let keep = |file: SourceFile| {
-            only.is_empty() || only.iter().any(|p| db.file_location(file).starts_with(p))
-        };
-        metrics.functions.retain(|f| keep(f.file));
-        metrics.files.retain(|f| keep(f.file));
-        Self { session, metrics }
-    }
-
-    fn db(&self) -> &ProjectDatabase {
-        &self.session.db
-    }
-
-    fn root(&self) -> &Path {
-        self.session.root()
-    }
-
-    fn path(&self, file: SourceFile) -> String {
-        let path = self.db().file_location(file);
-        path.strip_prefix(self.root())
-            .unwrap_or(path)
-            .display()
-            .to_string()
-    }
-
-    /// The first and the last line of a function, as the user wrote it.
-    fn lines(&self, f: &FunctionMetrics) -> (u32, u32) {
-        let lines = LineIndex::new(f.file.written_text(self.db()));
-        // The span's end is exclusive.
-        let last = u32::from(f.span.end()).saturating_sub(1);
-        (lines.line(f.span.start().into()) + 1, lines.line(last) + 1)
-    }
-
-    fn line(&self, f: &FunctionMetrics) -> u32 {
-        self.lines(f).0
-    }
-
-    pub(crate) fn dump(&self) -> Dump {
-        Dump {
-            functions: self
-                .metrics
-                .functions
-                .iter()
-                .map(|f| {
-                    let (start_line, end_line) = self.lines(f);
-                    FunctionRow {
-                        name: f.name.to_string(),
-                        file: self.path(f.file),
-                        start_line,
-                        end_line,
-                        lines: f.lines,
-                        params: f.params,
-                        cyclomatic: f.cyclomatic,
-                        cognitive: f.cognitive,
-                        nesting: f.nesting,
-                        npath: f.npath.clone(),
-                        exits: f.exits,
-                        fan_in: f.fan_in,
-                        fan_out: f.fan_out,
-                    }
+        let root = session.root();
+        let metrics = project_metrics(db, session.package.files(db));
+        // The path of each requested file, and where its lines start.
+        let sources: HashMap<SourceFile, (String, LineIndex<'_>)> = metrics
+            .files
+            .iter()
+            .filter_map(|f| {
+                let path = db.file_location(f.file);
+                let is_requested = only.is_empty() || only.iter().any(|p| path.starts_with(p));
+                let shown = path
+                    .strip_prefix(root)
+                    .unwrap_or(path)
+                    .display()
+                    .to_string();
+                let lines = LineIndex::new(f.file.written_text(db));
+                is_requested.then_some((f.file, (shown, lines)))
+            })
+            .collect();
+        let functions = metrics
+            .functions
+            .into_iter()
+            .filter_map(|f| {
+                let (path, lines) = sources.get(&f.file)?;
+                // The span's end is exclusive.
+                let last = u32::from(f.span.end()).saturating_sub(1);
+                Some(FunctionRow {
+                    source: f.file,
+                    name: f.name.to_string(),
+                    file: path.clone(),
+                    start_line: lines.line(f.span.start().into()) + 1,
+                    end_line: lines.line(last) + 1,
+                    lines: f.lines,
+                    params: f.params,
+                    cyclomatic: f.cyclomatic,
+                    cognitive: f.cognitive,
+                    nesting: f.nesting,
+                    npath: f.npath,
+                    exits: f.exits,
+                    fan_in: f.fan_in,
+                    fan_out: f.fan_out,
                 })
-                .collect(),
-            files: self
-                .metrics
-                .files
-                .iter()
-                .map(|f| FileRow {
-                    file: self.path(f.file),
+            })
+            .collect();
+        let files = metrics
+            .files
+            .into_iter()
+            .filter_map(|f| {
+                Some(FileRow {
+                    source: f.file,
+                    file: sources.get(&f.file)?.0.clone(),
                     lines: f.lines,
                     tests: f.tests,
                     test_lines: f.test_lines,
                 })
-                .collect(),
-        }
+            })
+            .collect();
+        drop(sources);
+        let measured = Measured { functions, files };
+        Self { session, measured }
     }
 
-    fn location(&self, painter: &Painter, f: &FunctionMetrics) -> String {
+    fn location(&self, painter: &Painter, f: &FunctionRow) -> String {
         painter.location(
-            self.db().file_location(f.file),
-            &self.path(f.file),
-            &self.line(f).to_string(),
+            self.session.db.file_location(f.source),
+            &f.file,
+            &f.start_line.to_string(),
         )
     }
 
-    fn name(painter: &Painter, f: &FunctionMetrics) -> String {
+    fn name(painter: &Painter, f: &FunctionRow) -> String {
         let kind = if f.name.contains('.') {
             DefinitionKind::Method
         } else {
@@ -404,14 +378,14 @@ impl View {
         painter: &Painter,
         metrics: &[Metric],
     ) -> std::io::Result<()> {
-        let functions = &self.metrics.functions;
+        let Measured { functions, files } = &self.measured;
 
         let mut overview = vec![
             vec!["functions".to_owned(), count(&functions.len().into())],
-            vec!["files".to_owned(), count(&self.metrics.files.len().into())],
+            vec!["files".to_owned(), count(&files.len().into())],
         ];
         overview.extend(metrics.iter().filter(|m| m.file_total()).map(|&m| {
-            let total: BigUint = self.metrics.files.iter().map(|f| m.of_file(f)).sum();
+            let total: BigUint = files.iter().map(|f| m.of_file(f)).sum();
             vec![m.label(), count(&total)]
         }));
         Table::new(vec![Column::text(""), Column::number("")], overview)
@@ -467,35 +441,25 @@ impl View {
         metrics: &[Metric],
         all: bool,
     ) -> std::io::Result<()> {
-        let functions_in = |file: SourceFile| -> Vec<&FunctionMetrics> {
-            self.metrics
-                .functions
-                .iter()
-                .filter(|f| f.file == file)
-                .collect()
-        };
-        let mut rows: Vec<(&FileMetrics, Vec<&FunctionMetrics>)> = self
-            .metrics
+        let mut functions: HashMap<SourceFile, Vec<&FunctionRow>> = HashMap::new();
+        for function in &self.measured.functions {
+            functions.entry(function.source).or_default().push(function);
+        }
+        let mut rows: Vec<(&FileRow, Vec<&FunctionRow>)> = self
+            .measured
             .files
             .iter()
-            .map(|file| (file, functions_in(file.file)))
+            .map(|file| (file, functions.remove(&file.source).unwrap_or_default()))
             .collect();
         let first = metrics[0];
-        let key = |(file, functions): &(&FileMetrics, Vec<&FunctionMetrics>)| {
-            if first.file_total() {
+        rows.sort_by_cached_key(|(file, functions)| {
+            let worst = if first.file_total() {
                 first.of_file(file)
             } else {
-                functions
-                    .iter()
-                    .map(|f| first.of_function(f))
-                    .max()
-                    .unwrap_or_default()
-            }
-        };
-        rows.sort_by(|a, b| {
-            key(b)
-                .cmp(&key(a))
-                .then_with(|| self.path(a.0.file).cmp(&self.path(b.0.file)))
+                let values = functions.iter().map(|f| first.of_function(f));
+                values.max().unwrap_or_default()
+            };
+            (Reverse(worst), &file.file)
         });
 
         let mut columns = vec![Column::number("functions")];
@@ -513,7 +477,7 @@ impl View {
                         maximum(functions, m)
                     }
                 }));
-                row.push(self.path(file.file));
+                row.push(file.file.clone());
                 row
             })
             .collect();
@@ -540,15 +504,9 @@ impl View {
         metrics: &[Metric],
         all: bool,
     ) -> std::io::Result<()> {
-        let mut rows: Vec<&FunctionMetrics> = self.metrics.functions.iter().collect();
+        let mut rows: Vec<&FunctionRow> = self.measured.functions.iter().collect();
         let first = metrics[0];
-        rows.sort_by(|a, b| {
-            first
-                .of_function(b)
-                .cmp(&first.of_function(a))
-                .then_with(|| self.path(a.file).cmp(&self.path(b.file)))
-                .then_with(|| self.line(a).cmp(&self.line(b)))
-        });
+        rows.sort_by_cached_key(|f| (Reverse(first.of_function(f)), &f.file, f.start_line));
 
         let mut columns: Vec<Column> = metrics
             .iter()
@@ -575,14 +533,18 @@ impl View {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub(crate) struct Dump {
+/// Every function and file with every metric, which is the `--output-format json`
+/// document.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct Measured {
     functions: Vec<FunctionRow>,
     files: Vec<FileRow>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct FunctionRow {
+    #[serde(skip)]
+    source: SourceFile,
     name: String,
     file: String,
     start_line: u32,
@@ -609,8 +571,10 @@ fn json_integer<S: Serializer>(n: &BigUint, serializer: S) -> Result<S::Ok, S::E
     number.serialize(serializer)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct FileRow {
+    #[serde(skip)]
+    source: SourceFile,
     file: String,
     lines: u32,
     tests: u32,
@@ -634,7 +598,7 @@ fn cut(
     Ok(())
 }
 
-fn total<F: std::borrow::Borrow<FunctionMetrics>>(functions: &[F], metric: Metric) -> String {
+fn total<F: std::borrow::Borrow<FunctionRow>>(functions: &[F], metric: Metric) -> String {
     if !metric.additive() {
         return "-".to_owned();
     }
@@ -645,7 +609,7 @@ fn total<F: std::borrow::Borrow<FunctionMetrics>>(functions: &[F], metric: Metri
     count(&sum)
 }
 
-fn average<F: std::borrow::Borrow<FunctionMetrics>>(functions: &[F], metric: Metric) -> String {
+fn average<F: std::borrow::Borrow<FunctionRow>>(functions: &[F], metric: Metric) -> String {
     if functions.is_empty() {
         return "-".to_owned();
     }
@@ -663,7 +627,7 @@ fn average<F: std::borrow::Borrow<FunctionMetrics>>(functions: &[F], metric: Met
     }
 }
 
-fn maximum<F: std::borrow::Borrow<FunctionMetrics>>(functions: &[F], metric: Metric) -> String {
+fn maximum<F: std::borrow::Borrow<FunctionRow>>(functions: &[F], metric: Metric) -> String {
     functions
         .iter()
         .map(|f| metric.of_function(f.borrow()))
@@ -750,10 +714,10 @@ mod tests {
         let only = requested(&session.db, &[link]).unwrap();
         let view = View::new(session, &only);
         let files: Vec<String> = view
-            .metrics
+            .measured
             .files
             .iter()
-            .map(|file| view.path(file.file))
+            .map(|row| row.file.clone())
             .collect();
         assert_eq!(files, ["baml_src/linked.baml"]);
     }
@@ -862,7 +826,7 @@ test \"pick\" {
             format!("function f(a: bool) -> int {{\n    let x = 0;\n{branches}    x\n}}\n");
         let dir = project(&[("main.baml", &source)]);
         let json = render(dir.path(), &[], |view, w, _| {
-            serde_json::to_writer(&mut *w, &view.dump())?;
+            serde_json::to_writer(&mut *w, &view.measured)?;
             Ok(())
         });
         let npath = format!("\"npath\":{}", BigUint::from(1u32) << 65);
@@ -879,7 +843,7 @@ test \"pick\" {
         // Normalized before serializing: JSON escapes a Windows `\` to `\\`,
         // which the replace in `render` would turn into `//`.
         let out = render(dir.path(), &[], |view, w, _| {
-            let mut dump = view.dump();
+            let mut dump = view.measured.clone();
             for f in &mut dump.functions {
                 f.file = f.file.replace(std::path::MAIN_SEPARATOR, "/");
             }

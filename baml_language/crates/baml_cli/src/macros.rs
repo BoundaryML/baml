@@ -1,6 +1,7 @@
 //! Runs macros ([`baml_macros`]) in executables of their own, which are kept.
 
 use std::{
+    cell::OnceCell,
     path::{Path, PathBuf},
     sync::{
         OnceLock,
@@ -68,28 +69,38 @@ pub(crate) fn expand(db: &mut ProjectDatabase) {
 /// [`expand`], which stops when `is_cancelled`, also in a macro that never ends. The
 /// database is then not fit to be used.
 pub(crate) fn expand_until(db: &mut ProjectDatabase, is_cancelled: &AtomicBool) {
-    let mut cache = baml_release::baml_home().join("cache").join("macros");
-    // Without a folder to keep the programs in, they are made each time.
-    let is_writable = std::fs::create_dir_all(&cache)
-        .and_then(|()| tempfile::tempfile_in(&cache))
-        .is_ok();
-    let temporary = (!is_writable).then(tempfile::tempdir);
-    if let Some(Ok(folder)) = &temporary {
-        cache = folder.path().to_path_buf();
-    }
-    let mut processes = Processes {
-        cache,
-        compiler: compiler_id(),
-        is_cancelled,
-    };
-    baml_macros::expand(db, &mut processes);
+    baml_macros::expand(db, &mut Processes::new(is_cancelled));
 }
 
 /// Runs each program as a process.
 struct Processes<'a> {
-    cache: PathBuf,
-    compiler: String,
+    /// Made for the first program: most projects use no macro.
+    cache: OnceCell<Cache>,
     is_cancelled: &'a AtomicBool,
+}
+
+/// Where the programs are kept.
+struct Cache {
+    folder: PathBuf,
+    /// `folder`, when it is deleted with this.
+    _temporary: Option<TempDir>,
+    compiler: String,
+}
+
+impl Cache {
+    fn open() -> Self {
+        let folder = baml_release::baml_home().join("cache").join("macros");
+        // Without a folder to keep the programs in, they are made each time.
+        let is_writable = std::fs::create_dir_all(&folder)
+            .and_then(|()| tempfile::tempfile_in(&folder))
+            .is_ok();
+        let temporary = (!is_writable).then(tempfile::tempdir).and_then(Result::ok);
+        Self {
+            folder: (temporary.as_ref()).map_or(folder, |folder| folder.path().to_path_buf()),
+            _temporary: temporary,
+            compiler: compiler_id(),
+        }
+    }
 }
 
 struct Program {
@@ -98,12 +109,23 @@ struct Program {
     _folder: Option<TempDir>,
 }
 
-impl Processes<'_> {
+impl<'a> Processes<'a> {
+    fn new(is_cancelled: &'a AtomicBool) -> Self {
+        Self {
+            cache: OnceCell::new(),
+            is_cancelled,
+        }
+    }
+
+    fn cache(&self) -> &Path {
+        &self.cache.get_or_init(Cache::open).folder
+    }
+
     /// Where the program for `key` is kept.
     fn path(&self, key: &str) -> PathBuf {
-        let name = hex::encode(Sha256::digest(format!("{} {key}", self.compiler)));
-        self.cache
-            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+        let cache = self.cache.get_or_init(Cache::open);
+        let name = hex::encode(Sha256::digest(format!("{} {key}", cache.compiler)));
+        (cache.folder).join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
     }
 }
 
@@ -116,7 +138,7 @@ impl Host for Processes<'_> {
         let folder = db.root_directory(package).as_os_str().as_encoded_bytes();
         let name = &hex::encode(Sha256::digest(folder))[..16];
         Some(Entry {
-            folder: self.cache.join(PACKAGES).join(name),
+            folder: self.cache().join(PACKAGES).join(name),
             code: format!(
                 "function {MAIN}() -> null {{ ast._serve(root.{}) }}\n",
                 baml_macros::MAIN
@@ -131,7 +153,7 @@ impl Host for Processes<'_> {
         }
         // Half a file, or one for another machine, is made again. This runs no
         // macro, so one that stops the program does not get here.
-        let ran = process::start(&path, &self.cache)
+        let ran = process::start(&path, self.cache())
             .map_err(|error| error.to_string())
             .and_then(|child| process::run(child, "[]", self.is_cancelled));
         if !matches!(ran, Ok(Answers { error: None, .. })) && !self.is_stopped() {
@@ -157,14 +179,14 @@ impl Host for Processes<'_> {
         let mut folder = tempfile::Builder::new();
         let folder = folder
             .prefix(BUILD)
-            .tempdir_in(&self.cache)
+            .tempdir_in(self.cache())
             .map_err(|error| format!("cannot make a folder: {error}"))?;
         let path = folder
             .path()
             .join(format!("macros{}", std::env::consts::EXE_SUFFIX));
         let has_rust = build(db, package, world, &path).map_err(|error| format!("{error:#}"))?;
-        remove_unused(&self.cache);
-        remove_unused(&self.cache.join(PACKAGES));
+        remove_unused(self.cache());
+        remove_unused(&self.cache().join(PACKAGES));
         // The key does not cover Rust code. The move is one step, so no other
         // process sees half a program.
         let kept = self.path(key);
@@ -368,4 +390,24 @@ fn start_rust(db: &ProjectDatabase, root: SourceRoot) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project_session::ProjectSession;
+
+    #[test]
+    fn a_project_without_macros_does_not_touch_the_cache() {
+        let project = tempfile::tempdir().unwrap();
+        let source = project.path().join("baml_src");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("main.baml"), "function main() -> int { 1 }\n").unwrap();
+        let session = ProjectSession::open(Some(project.path()), None, "baml check").unwrap();
+        let mut db = session.db;
+        let is_cancelled = AtomicBool::new(false);
+        let mut processes = Processes::new(&is_cancelled);
+        baml_macros::expand(&mut db, &mut processes);
+        assert!(processes.cache.get().is_none());
+    }
 }

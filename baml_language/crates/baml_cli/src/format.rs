@@ -109,6 +109,8 @@ impl Report for FormatReport {
     }
 
     fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
+        // A file can be left as it is, and then may not end its last line.
+        let mut is_line_open = false;
         for file in &self.files {
             match self.mode {
                 Mode::Write => {}
@@ -118,7 +120,11 @@ impl Report for FormatReport {
                 Mode::Check => {}
                 Mode::DryRun => {
                     if let Some(formatted) = &file.formatted {
-                        writeln!(out, "{formatted}")?;
+                        if is_line_open {
+                            writeln!(out)?;
+                        }
+                        write!(out, "{formatted}")?;
+                        is_line_open = !formatted.is_empty() && !formatted.ends_with('\n');
                     }
                 }
             }
@@ -388,6 +394,41 @@ mod tests {
             baml_fmt::format(nested_source, &FormatOptions::default()).unwrap()
         );
         assert_eq!(fs::read_to_string(ignored).unwrap(), ignored_source);
+    }
+
+    /// `baml fmt --dry-run main.baml > main.baml.new` is the formatted file.
+    #[test]
+    fn a_dry_run_prints_exactly_what_would_be_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main.baml");
+        let ignored = tmp.path().join("ignored.baml");
+        let source = "function main() -> int {   1 }\n";
+        let ignored_source = "function f() -> int {   1 }\n// baml-format: ignore";
+        fs::write(&main, source).unwrap();
+        fs::write(&ignored, ignored_source).unwrap();
+        let print = |paths: &[&PathBuf]| {
+            let args = FormatArgs {
+                paths: paths.iter().map(|path| path.to_path_buf()).collect(),
+                packages: PackagesArgs::default(),
+                dry_run: true,
+                check: false,
+            };
+            let outcome = args
+                .run(&CommandContext::for_test(Some(tmp.path())))
+                .unwrap();
+            let mut printed = Vec::new();
+            let style = crate::paint::Painter::new(false, false);
+            outcome.value.text(&mut printed, &style).unwrap();
+            String::from_utf8(printed).unwrap()
+        };
+
+        let formatted = baml_fmt::format(source, &FormatOptions::default()).unwrap();
+        assert_eq!(print(&[&main]), formatted);
+        assert_eq!(print(&[&ignored]), ignored_source);
+        assert_eq!(
+            print(&[&ignored, &main]),
+            format!("{ignored_source}\n{formatted}")
+        );
     }
 
     #[test]

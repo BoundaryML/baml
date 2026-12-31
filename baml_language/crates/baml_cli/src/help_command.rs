@@ -1,7 +1,7 @@
 use std::{fmt::Write as _, io};
 
 use anyhow::{Result, anyhow};
-use clap::Args;
+use clap::{Args, builder::StyledStr};
 use serde::Serialize;
 
 use crate::{
@@ -61,22 +61,17 @@ impl Command for HelpArgs {
         let rendered =
             render(&self.command).map_err(|error| crate::UsageError::new(error.to_string()))?;
         Ok(Outcome::ok(HelpText {
-            plain: rendered.help.to_string(),
-            ansi: rendered.help.ansi().to_string(),
+            plain: rendered.to_string(),
+            ansi: rendered.ansi().to_string(),
         }))
     }
 }
 
-#[derive(Debug)]
-struct RenderedHelp {
-    help: clap::builder::StyledStr,
-}
-
-fn render(query: &[String]) -> Result<RenderedHelp> {
+fn render(query: &[String]) -> Result<StyledStr> {
     render_from(query, RuntimeCli::command())
 }
 
-fn render_from(query: &[String], mut root: clap::Command) -> Result<RenderedHelp> {
+fn render_from(query: &[String], mut root: clap::Command) -> Result<StyledStr> {
     root.build();
 
     let command = find_command(query, &root).map_err(|(unmatched, nearest)| {
@@ -106,7 +101,7 @@ fn render_from(query: &[String], mut root: clap::Command) -> Result<RenderedHelp
 
     let is_root = query.is_empty();
     let mut command = command.clone();
-    let help = if is_root {
+    Ok(if is_root {
         command.render_help()
     } else {
         if command.get_after_long_help().is_none() {
@@ -124,20 +119,18 @@ fn render_from(query: &[String], mut root: clap::Command) -> Result<RenderedHelp
             command = command.after_long_help(after);
         }
         command.render_long_help()
-    };
-
-    Ok(RenderedHelp { help })
+    })
 }
 
 fn promote_examples(command: &mut clap::Command) {
     let Some(after) = command.get_after_long_help().map(ToString::to_string) else {
         return;
     };
-    let Some((before, examples, after)) = split_examples(&after) else {
+    let Some((before, examples)) = split_examples(&after) else {
         return;
     };
 
-    let mut styled_examples = clap::builder::StyledStr::new();
+    let mut styled_examples = StyledStr::new();
     let header = command.get_styles().get_header();
     let literal = command.get_styles().get_literal();
     let mut lines = examples.lines();
@@ -155,25 +148,20 @@ fn promote_examples(command: &mut clap::Command) {
         }
     }
 
-    let remaining = [before.trim(), after.trim()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let mut configured = std::mem::take(command)
+    *command = std::mem::take(command)
         .before_long_help(styled_examples)
-        .help_template(DETAILED_HELP_TEMPLATE);
-    configured = configured.after_long_help(remaining);
-    *command = configured;
+        .help_template(DETAILED_HELP_TEMPLATE)
+        .after_long_help(before.trim().to_string());
 }
 
-fn split_examples(help: &str) -> Option<(&str, &str, &str)> {
+/// What comes before the examples, which are last, and the examples.
+fn split_examples(help: &str) -> Option<(&str, &str)> {
     let start = if help.starts_with("Examples:\n") {
         0
     } else {
         help.rfind("\n\nExamples:\n")? + 2
     };
-    Some((&help[..start], &help[start..], ""))
+    Some(help.split_at(start))
 }
 
 #[cfg(test)]
@@ -186,7 +174,6 @@ pub(crate) fn render_for_test(query: &[&str]) -> String {
         RuntimeCli::command().term_width(100),
     )
     .unwrap()
-    .help
     .to_string()
 }
 
@@ -207,7 +194,7 @@ mod tests {
 
     #[test]
     fn root_help_is_concise() {
-        let help = render(&[]).unwrap().help.to_string();
+        let help = render(&[]).unwrap().to_string();
         assert!(help.contains("Usage: baml [OPTIONS] <COMMAND>"), "{help}");
         assert!(
             !help.contains("Overrides the selected output preset"),
@@ -273,7 +260,7 @@ mod tests {
 
     #[test]
     fn detailed_examples_follow_usage_and_use_clap_styles() {
-        let rendered = render(&["run".to_string()]).unwrap().help;
+        let rendered = render(&["run".to_string()]).unwrap();
         let plain = rendered.to_string();
         assert!(plain.find("Usage:").unwrap() < plain.find("Examples:").unwrap());
         assert!(plain.find("Examples:").unwrap() < plain.find("Arguments:").unwrap());
@@ -292,11 +279,7 @@ mod tests {
         let help = "Reference\n\nExamples:\n  Run tests:\n    baml test";
         assert_eq!(
             split_examples(help),
-            Some((
-                "Reference\n\n",
-                "Examples:\n  Run tests:\n    baml test",
-                ""
-            ))
+            Some(("Reference\n\n", "Examples:\n  Run tests:\n    baml test"))
         );
     }
 }

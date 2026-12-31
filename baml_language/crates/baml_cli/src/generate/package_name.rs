@@ -9,13 +9,8 @@ use baml_sdkgen_types::{
     is_safe_portable_segment,
 };
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum PackageNameError {
-    Unsupported,
-    Invalid(&'static str),
-}
-
-pub(super) fn validate(output_type: OutputType, name: &str) -> Result<(), PackageNameError> {
+/// The error says what the names of `output_type` can be.
+pub(super) fn validate(output_type: OutputType, name: &str) -> Result<(), &'static str> {
     let (valid, expected) = match output_type {
         OutputType::PythonPydantic | OutputType::PythonPydanticV1 => return validate_python(name),
         OutputType::Go => (
@@ -39,7 +34,7 @@ pub(super) fn validate(output_type: OutputType, name: &str) -> Result<(), Packag
     if valid && is_safe_portable_segment(name) {
         Ok(())
     } else {
-        Err(PackageNameError::Invalid(expected))
+        Err(expected)
     }
 }
 
@@ -50,17 +45,15 @@ fn is_directory_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-pub(super) fn relative_directory(output_type: OutputType, package_name: Option<&str>) -> PathBuf {
+/// Only the names of Python packages have a `.`, and each part is a folder.
+pub(super) fn relative_directory(package_name: Option<&str>) -> PathBuf {
     let name = package_name.unwrap_or(DEFAULT_PACKAGE_NAME);
-    match output_type {
-        OutputType::PythonPydantic | OutputType::PythonPydanticV1 => name.split('.').collect(),
-        _ => PathBuf::from(name),
-    }
+    name.split('.').collect()
 }
 
 const DISPOSABLE_ENTRIES: &[&str] = &["__pycache__", ".DS_Store", "Thumbs.db"];
 
-pub(super) fn ensure_claimable(generator: &str, directory: &Path) -> Result<()> {
+pub(super) fn ensure_claimable(bridge: &str, directory: &Path) -> Result<()> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -88,8 +81,8 @@ pub(super) fn ensure_claimable(generator: &str, directory: &Path) -> Result<()> 
         return Ok(());
     }
     anyhow::bail!(
-        "refusing to generate `{generator}` into {}: it already contains `{}`, and `baml \
-         generate` did not create the directory. Generating would overwrite files there and \
+        "refusing to generate `{bridge}` into {}: it already contains `{}`, and `baml \
+         bridge build` did not create the directory. Generating would overwrite files there and \
          git-ignore the whole directory. Set `package_name` to a name that does not collide with \
          your own code, or empty the directory first.",
         directory.display(),
@@ -116,38 +109,38 @@ pub(super) fn superseded_default_output(
     .then_some(previous)
 }
 
-fn validate_python(name: &str) -> Result<(), PackageNameError> {
+fn validate_python(name: &str) -> Result<(), &'static str> {
     if !name.split('.').all(|segment| {
         is_ascii_identifier(segment)
             && !PYTHON_KEYWORDS.contains(&segment)
             && is_safe_portable_segment(segment)
     }) {
-        return Err(PackageNameError::Invalid(
+        return Err(
             "expected a dotted Python import path such as `my_app._generated`; each segment must \
              be an ASCII identifier that is not a Python keyword or a reserved Windows file name",
-        ));
+        );
     }
     if name
         .split('.')
         .next()
         .is_some_and(|top| PYTHON_RUNTIME_PACKAGES.contains(&top))
     {
-        return Err(PackageNameError::Invalid(
+        return Err(
             "the top-level package would shadow the BAML Python runtime or one of its \
              dependencies (`baml_bridge`, `google`, `pydantic`, `pydantic_core`, \
              `typing_extensions`); choose a package outside them",
-        ));
+        );
     }
     if name.split('.').next().is_some_and(|top| {
         PYTHON_STDLIB_MODULES
             .split_whitespace()
             .any(|module| module == top)
     }) {
-        return Err(PackageNameError::Invalid(
+        return Err(
             "the top-level package would shadow a Python standard-library module, which the \
              generated SDK and the BAML runtime import; choose a package outside the standard \
              library",
-        ));
+        );
     }
     Ok(())
 }
@@ -164,7 +157,7 @@ const PYTHON_RUNTIME_PACKAGES: &[&str] = &[
 ];
 
 /// Python's standard-library top-level modules (`sys.stdlib_module_names`,
-/// CPython 3.15, without private names). With `output_dir` first on
+/// CPython 3.15, without private names). With `destination` first on
 /// `sys.path`, a generated SDK named like one of them shadows it for the
 /// SDK, the runtime and the application.
 const PYTHON_STDLIB_MODULES: &str = "\
@@ -211,9 +204,7 @@ mod tests {
         GENERATED_GITIGNORE, GeneratedOutputFile, OutputType, write_generated_output,
     };
 
-    use super::{
-        PackageNameError, ensure_claimable, relative_directory, superseded_default_output, validate,
-    };
+    use super::{ensure_claimable, relative_directory, superseded_default_output, validate};
 
     #[test]
     fn python_accepts_dotted_import_paths() {
@@ -260,10 +251,7 @@ mod tests {
             "my_app.COM1",
         ] {
             assert!(
-                matches!(
-                    validate(OutputType::PythonPydantic, invalid),
-                    Err(PackageNameError::Invalid(_))
-                ),
+                validate(OutputType::PythonPydantic, invalid).is_err(),
                 "accepted {invalid:?}"
             );
         }
@@ -313,10 +301,7 @@ mod tests {
             (OutputType::TypescriptNode, "CON"),
         ] {
             assert!(
-                matches!(
-                    validate(output_type, invalid),
-                    Err(PackageNameError::Invalid(_))
-                ),
+                validate(output_type, invalid).is_err(),
                 "{output_type} accepted {invalid:?}"
             );
         }
@@ -324,26 +309,15 @@ mod tests {
 
     #[test]
     fn directories_default_to_baml_sdk_and_nest_python_import_paths() {
-        for &output_type in OutputType::all() {
-            assert_eq!(
-                relative_directory(output_type, None),
-                PathBuf::from("baml_sdk")
-            );
-        }
+        assert_eq!(relative_directory(None), PathBuf::from("baml_sdk"));
         assert_eq!(
-            relative_directory(OutputType::PythonPydantic, Some("alien_sdk._generated")),
+            relative_directory(Some("alien_sdk._generated")),
             PathBuf::from("alien_sdk").join("_generated")
         );
         assert_eq!(
-            relative_directory(OutputType::PythonPydanticV1, Some("pkg")),
-            PathBuf::from("pkg")
+            relative_directory(Some("alien_api")),
+            PathBuf::from("alien_api")
         );
-        for output_type in [OutputType::Go, OutputType::Rust, OutputType::TypescriptNode] {
-            assert_eq!(
-                relative_directory(output_type, Some("alien_api")),
-                PathBuf::from("alien_api")
-            );
-        }
     }
 
     #[test]
