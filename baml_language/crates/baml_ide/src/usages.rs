@@ -560,10 +560,12 @@ fn collect_constructor_key_usages(
     use baml_type::Ty;
 
     for (expr_id, expr) in expr_body.exprs.iter() {
-        let Expr::Object { fields, .. } = expr else {
+        let Expr::Object { members, .. } = expr else {
             continue;
         };
-        let Some(field) = fields.iter().find(|field| field.name == *field_name) else {
+        let Some(field) = baml_compiler2_ast::ObjectExprMember::fields(members)
+            .find(|field| field.name == *field_name)
+        else {
             continue;
         };
 

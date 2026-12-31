@@ -1518,13 +1518,85 @@ function main_test() -> string throws never {
 }
 "#;
 
+    assert_single_worker_yields("single_worker_preempt", src);
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn e2e_concurrency_single_worker_preempts_a_loop_that_ends_in_a_call_or_an_await() {
+    let src = r#"
+class StopFlag {
+    done: bool
+}
+
+interface Step {
+    function step(self) -> int throws never
+}
+
+class One {
+    by: int
+
+    implements Step {
+        function step(self) -> int throws never { self.by }
+    }
+}
+
+class Two {
+    by: int
+
+    implements Step {
+        function step(self) -> int throws never { self.by + 1 }
+    }
+}
+
+function calls(flag: StopFlag, of: Step) -> null throws never {
+    // Nothing in here allocates, and a method this small does not poll.
+    while (!flag.done) {
+        of.step();
+    }
+}
+
+function awaits(flag: StopFlag, of: baml.future.Future<int, never>) -> null throws never {
+    while (!flag.done) {
+        await of;
+    }
+}
+
+function stop_soon(flag: StopFlag) -> null throws never {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(20));
+    flag.done = true;
+}
+
+function main_test() -> string throws never {
+    let steps: Step[] = [One { by: 1 }, Two { by: 1 }];
+    let flag = StopFlag { done: false };
+    let hog = spawn { calls(flag, steps[0]) };
+    await spawn { stop_soon(flag) };
+    await hog;
+
+    let ready = spawn { 1 };
+    await ready;
+    let second = StopFlag { done: false };
+    let hog = spawn { awaits(second, ready) };
+    await spawn { stop_soon(second) };
+    await hog;
+    `42|${flag.done}|${second.done}`
+}
+"#;
+    assert_single_worker_yields("single_worker_preempt_calls", src);
+}
+
+/// Runs `main_test` of `src` on one worker, where a task that never yields stops
+/// all others.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn assert_single_worker_yields(name: &str, src: &str) {
     let program = link_single_package(src, OptLevel::default());
     let obj = compile_root(
         &program,
-        Some(&single(&program, "main_test", "single_worker_preempt")),
+        Some(&single(&program, "main_test", name)),
         &CompileOptions::default(),
     );
-    let exe = Exe::link("single_worker_preempt", &obj);
+    let exe = Exe::link(name, &obj);
 
     let t0 = std::time::Instant::now();
     let mut child = std::process::Command::new(&exe.bin)
@@ -1533,7 +1605,7 @@ function main_test() -> string throws never {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .expect("spawn single_worker_preempt binary");
+        .expect("spawn binary");
 
     let hard_timeout = std::time::Duration::from_secs(10);
     loop {
@@ -1544,19 +1616,17 @@ function main_test() -> string throws never {
             let _ = child.kill();
             let _ = child.wait();
             panic!(
-                "single_worker_preempt timed out after {hard_timeout:?} — cooperative preemption failed to yield busy compiled loop on BAML_WORKERS=1"
+                "{name} timed out after {hard_timeout:?} — cooperative preemption failed to yield busy compiled loop on BAML_WORKERS=1"
             );
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 
-    let out = child
-        .wait_with_output()
-        .expect("collect single_worker_preempt output");
+    let out = child.wait_with_output().expect("collect output");
     let elapsed = t0.elapsed();
     assert!(
         out.status.success(),
-        "single_worker_preempt failed with status {:?}\nstdout: {}\nstderr: {}",
+        "{name} failed with status {:?}\nstdout: {}\nstderr: {}",
         out.status,
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)

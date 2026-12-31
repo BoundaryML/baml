@@ -128,8 +128,6 @@ impl MirBuilder {
         self.locals.push(LocalDecl {
             name,
             ty,
-            span: None,
-            scope_span: None,
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,
@@ -160,8 +158,6 @@ impl MirBuilder {
         self.locals.push(LocalDecl {
             name,
             ty,
-            span: None,
-            scope_span: None,
             is_captured: true,
             maybe_omitted: false,
             checked_unknown: false,

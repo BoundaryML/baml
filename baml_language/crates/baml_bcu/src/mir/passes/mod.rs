@@ -6,7 +6,6 @@
 //! that depends on it takes the caller's [`ClobberModel`](super::memory::ClobberModel).
 
 pub mod cleanup;
-pub mod effects;
 pub mod inline;
 pub mod keep_alive;
 pub mod loops;
@@ -48,8 +47,7 @@ pub fn defines(kind: &StatementKind, local: Local) -> bool {
     match kind {
         StatementKind::Assign { destination, .. } => destination.base_local() == Some(local),
         StatementKind::FreshCell { local: cell, .. } => *cell == local,
-        StatementKind::Drop(_)
-        | StatementKind::Intrinsic { .. }
+        StatementKind::Intrinsic { .. }
         | StatementKind::VirtualFieldStore { .. }
         | StatementKind::StoreGlobal { .. }
         | StatementKind::Nop => false,
@@ -107,8 +105,7 @@ pub fn count_local_defs(body: &MirFunctionBody) -> Vec<usize> {
                     }
                 }
                 StatementKind::FreshCell { local, .. } => defs[local.0] += 1,
-                StatementKind::Drop(_)
-                | StatementKind::Intrinsic { .. }
+                StatementKind::Intrinsic { .. }
                 | StatementKind::VirtualFieldStore { .. }
                 | StatementKind::StoreGlobal { .. }
                 | StatementKind::Nop => {}
@@ -159,8 +156,8 @@ pub fn count_in_terminator(term: &Terminator, uses: &mut [usize]) {
 }
 
 /// Count reads of every local across `body` (a bare `Place::Local` write is not
-/// counted, while reads in projections, derefs, operands, `Drop`, `FreshCell`,
-/// and handler landing slots are).
+/// counted, while reads in projections, derefs, operands, `FreshCell`, and
+/// handler landing slots are).
 pub fn count_local_uses(body: &MirFunctionBody) -> Vec<usize> {
     let mut uses = vec![0usize; body.locals.len()];
     for block in &body.blocks {
@@ -229,8 +226,8 @@ fn apply_subst_to_place_locals(p: &mut Place, subst: &FxHashMap<Local, Operand>)
     }
 }
 
-/// Substitutes read operands and the locals of read places; destinations and
-/// dropped places are left alone.
+/// Substitutes read operands and the locals of read places; destinations are
+/// left alone.
 struct ApplySubst<'a> {
     subst: &'a FxHashMap<Local, Operand>,
     changed: bool,

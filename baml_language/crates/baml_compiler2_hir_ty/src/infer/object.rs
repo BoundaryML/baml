@@ -19,17 +19,13 @@ impl<'db> InferenceContext<'db> {
         object: ExprId,
         expected: &Expectation,
         type_name: &baml_base::Path,
-        fields: &[ObjectExprField],
-        spreads: &[baml_compiler2_ast::SpreadField],
+        members: &[ObjectExprMember],
     ) -> Ty {
         let db = self.db;
         let Some((class, class_name, pinned)) = self.constructed_class(object, type_name) else {
             // The members are still walked, so their own errors report.
-            for field in fields {
-                self.infer_expr(body, field.value, &Expectation::None);
-            }
-            for spread in spreads {
-                self.infer_expr(body, spread.expr, &Expectation::None);
+            for member in members {
+                self.infer_expr(body, member.expr(), &Expectation::None);
             }
             return Ty::error();
         };
@@ -49,7 +45,20 @@ impl<'db> InferenceContext<'db> {
                 .map(|(_, ty)| Ty::from_plain(ty))
         };
         let hints = self.constructor_arg_hints(expected, &class_name, &instantiation);
-        for field in fields {
+        // A spread source must BE the constructed class at the same
+        // arguments (fields are invariant slots): checking against the
+        // object's own type both enforces that and lets `Left {
+        // ...source }` solve open instantiation slots from the source.
+        let object_ty =
+            crate::lower::class_ty(self.lang(), class_name.clone(), instantiation.clone());
+        for member in members {
+            let field = match member {
+                ObjectExprMember::Field(field) => field,
+                ObjectExprMember::Spread(spread) => {
+                    self.check_expr(body, *spread, &object_ty);
+                    continue;
+                }
+            };
             let mut field_ty = declared(&field.name);
             // An INTERFACE field of an implemented interface is not a
             // constructor key - interface fields are satisfied by class-owned
@@ -110,22 +119,14 @@ impl<'db> InferenceContext<'db> {
             }
         }
         // A valid spread has the exact class type and supplies every slot.
-        if spreads.is_empty() {
+        if ObjectExprMember::fields(members).count() == members.len() {
             self.report_missing_required_object_fields(
                 object,
                 &class_name,
                 &field_types,
                 &instantiation,
-                fields,
+                members,
             );
-        }
-        let object_ty = crate::lower::class_ty(self.lang(), class_name, instantiation);
-        // A spread source must BE the constructed class at the same
-        // arguments (fields are invariant slots): checking against the
-        // object's own type both enforces that and lets `Left {
-        // ...source }` solve open instantiation slots from the source.
-        for spread in spreads {
-            self.check_expr(body, spread.expr, &object_ty);
         }
         object_ty
     }
@@ -214,11 +215,11 @@ impl<'db> InferenceContext<'db> {
         class_name: &baml_type::DeclName,
         field_types: &[(baml_type::Name, baml_type::Ty)],
         instantiation: &[Ty],
-        fields: &[ObjectExprField],
+        members: &[ObjectExprMember],
     ) {
         let mut missing = Vec::new();
         for (name, field_ty) in field_types {
-            if fields.iter().any(|field| field.name == *name) {
+            if ObjectExprMember::fields(members).any(|field| field.name == *name) {
                 continue;
             }
             let field_ty = substitute_params(&Ty::from_plain(field_ty), instantiation);

@@ -363,8 +363,6 @@ mod tests {
             "#,
         );
 
-        let interned = |ty: Ty| baml_type::interned::Ty::from_plain(&ty);
-
         let class_ty = |class_name: &str| {
             let loc = *baml_compiler2_hir::item_data::file_classes(&db, file)
                 .iter()
@@ -395,20 +393,22 @@ mod tests {
         };
 
         let loud = baml_type::interned::InferInterface::from_constraint(&iface("Loud"));
+        let is_loud = |ty: &Ty| {
+            let ty = baml_compiler2_hir_ty::impls::interned_ty(ty);
+            baml_compiler2_hir_ty::impls::resolve_impl(&db, &ty, &loud).is_some()
+        };
 
         // H2: Widget implements Printable, so the bounded blanket
         // `Loud for T extends Printable` applies.
         assert!(
-            baml_compiler2_hir_ty::impls::resolve_impl(&db, &interned(class_ty("Widget")), &loud,)
-                .is_some(),
+            is_loud(&class_ty("Widget")),
             "Widget satisfies `T extends Printable`, so the blanket Loud impl applies"
         );
 
         // H2: Plain does not implement Printable, so the bound fails and the
         // blanket must not apply.
         assert!(
-            baml_compiler2_hir_ty::impls::resolve_impl(&db, &interned(class_ty("Plain")), &loud,)
-                .is_none(),
+            !is_loud(&class_ty("Plain")),
             "Plain does not implement Printable, so the bounded blanket Loud impl is rejected"
         );
 
@@ -422,12 +422,7 @@ mod tests {
             printable.associated_types,
         );
         assert!(
-            baml_compiler2_hir_ty::impls::resolve_impl(
-                &db,
-                &interned(printable_existential),
-                &loud,
-            )
-            .is_none(),
+            !is_loud(&printable_existential),
             "a bare blanket `for T` must not bind an interface-existential receiver"
         );
     }

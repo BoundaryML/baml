@@ -22,8 +22,8 @@ use baml_bcu::{
     FuncId, FuncKey, LocalFunc, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
         AggregateKind, BlockId, CallLayout, Constant, ImplRule, Local, LocalDecl, MirFunction,
-        MirFunctionBody, MirFunctionKind, Operand, Place, RealizedTy, RuntimeTy, Rvalue, Statement,
-        StatementKind, Terminator, TyTemplate, TyTemplateInterface,
+        MirFunctionBody, MirFunctionKind, Operand, Place, RealizedTy, RuntimeInterface, RuntimeTy,
+        Rvalue, Statement, StatementKind, Terminator, TyTemplate, TyTemplateInterface,
     },
 };
 use baml_type::Literal;
@@ -110,6 +110,16 @@ impl TypeMatch {
         }
         result
     }
+}
+
+/// What [`ImplIndex::reduce_projection`] makes of a projection.
+pub(crate) enum ReducedProjection {
+    /// The type the matching rule binds.
+    To(RealizedTy),
+    /// It mentions a type variable, so it cannot be decided yet.
+    Symbolic,
+    /// It is ground, and no rule is known to bind it.
+    Stuck,
 }
 
 enum BoundVerdict {
@@ -417,23 +427,40 @@ impl<'a> ImplIndex<'a> {
         }
     }
 
-    /// Attempt to reduce a ground associated-type projection
-    /// `(base as iface).member` via `program.impl_rules`.
+    /// Reduce the associated-type projection `(base as interface).member` via
+    /// `program.impl_rules`.
     pub(crate) fn reduce_projection(
         &self,
-        base: &RealizedTy,
-        iface_id: TypeDefId,
-        iface_args: &[RealizedTy],
-        iface_assoc: &[(Name, RealizedTy)],
+        base: &RuntimeTy,
+        interface: &RuntimeInterface,
         member: &Name,
-    ) -> Option<RealizedTy> {
-        let RuleMatch::Matched(rule, bound_args) =
-            self.resolve_rule_realized(base, iface_id, iface_args, iface_assoc, 0)
-        else {
-            return None;
+    ) -> ReducedProjection {
+        let ground = |ty: &RuntimeTy| RealizedTy::try_from(ty).ok();
+        let (Some(base), Some(args), Some(assoc)) = (
+            ground(base),
+            interface
+                .generics
+                .iter()
+                .map(ground)
+                .collect::<Option<Vec<_>>>(),
+            interface
+                .associated_types
+                .iter()
+                .map(|(n, t)| Some((n.clone(), ground(t)?)))
+                .collect::<Option<Vec<_>>>(),
+        ) else {
+            return ReducedProjection::Symbolic;
         };
-        let (_, assoc_tmpl) = rule.interface_assoc.iter().find(|(n, _)| n == member)?;
-        substitute_template_realized(assoc_tmpl, &bound_args)
+        let RuleMatch::Matched(rule, bound_args) =
+            self.resolve_rule_realized(&base, interface.name, &args, &assoc, 0)
+        else {
+            return ReducedProjection::Stuck;
+        };
+        rule.interface_assoc
+            .iter()
+            .find(|(n, _)| n == member)
+            .and_then(|(_, template)| substitute_template_realized(template, &bound_args))
+            .map_or(ReducedProjection::Stuck, ReducedProjection::To)
     }
 
     /// Resolve a concrete class's implementation of `method` on `iface`,
@@ -620,8 +647,6 @@ pub(crate) fn devirtualize_block(
             body.locals.push(LocalDecl {
                 name: None,
                 ty: class_ty.clone(),
-                span: None,
-                scope_span: None,
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
@@ -735,8 +760,6 @@ pub(crate) fn devirtualize_call_terminator(
         body.locals.push(LocalDecl {
             name: None,
             ty: RuntimeTy::Type,
-            span: None,
-            scope_span: None,
             is_captured: false,
             maybe_omitted: false,
             checked_unknown: false,

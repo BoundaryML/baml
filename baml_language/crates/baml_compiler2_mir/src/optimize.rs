@@ -2,9 +2,7 @@
 //!
 //! Runs after `MirBuilder::build()` and performs:
 //! 1. CFG cleanup, copy propagation, and dead store/local elimination to convergence
-//! 2. Scalar constant folding and branch simplification at O2, within that loop
-//! 3. Infallible operand-prefix materialization at O1 and above
-//! 4. RPO block reordering
+//! 2. RPO block reordering
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -15,20 +13,18 @@ use std::{
 
 pub(crate) use baml_bcu::mir::passes::{rewrite_locals_in_statement, rewrite_locals_in_terminator};
 use baml_bcu::mir::{
-    memory::ClobberModel,
     passes::{
         cleanup::{
             eliminate_dead_blocks, eliminate_dead_locals, merge_passthrough_blocks,
             propagate_copies, reorder_blocks_rpo,
         },
-        count_in_statement, count_in_terminator, count_local_defs, count_local_uses, effects,
-        for_each_place_in_statement, for_each_place_in_terminator,
+        count_local_defs, count_local_uses,
         keep_alive::simplify_keep_alives,
-        redundancy, rewrite_block_ids_in_terminator, rewrite_block_ids_in_terminator_with_map,
         values,
     },
     visit::{LocalUse, MirVisitor, PlaceUse},
 };
+use baml_compiler2_hir::loc::{DeclRef, FunctionLoc};
 
 use crate::{
     BcuLookup, BlockId, CellId, DeclRuntimeTy, InlineCallee, Local, MirFunction, MirFunctionBody,
@@ -36,10 +32,7 @@ use crate::{
 };
 
 pub(crate) mod contract;
-mod devirtualize;
-pub(crate) mod inline;
 mod narrowing;
-mod scalar_replace;
 
 /// Run all optimization passes on a MIR function.
 pub(crate) fn optimize_function(
@@ -52,29 +45,22 @@ pub(crate) fn optimize_function(
     let MirFunctionKind::Bytecode(body) = &mut func.kind else {
         return; // nothing to clean up on builtins
     };
-    optimize_body(
-        body,
-        arity,
-        opt,
-        (opt >= crate::OptLevel::Two).then_some(&mut *interner),
-    );
+    optimize_body(body, arity, opt);
     // Last, after every pass that can sharpen a dispatch operand's type or
     // show a called value to be one function: name each dispatch the
     // decision resolves and each function a value call reaches, and clean up
     // after any it did.
     while resolve_dispatches(interner, callee, func)
         || match &mut func.kind {
-            MirFunctionKind::Bytecode(body) => call_known_functions(interner, body, arity),
+            MirFunctionKind::Bytecode(body) => {
+                let enclosing = enclosing_function(interner, callee);
+                call_known_functions(interner, enclosing, body, arity)
+            }
             MirFunctionKind::Builtin { .. } => false,
         }
     {
         if let MirFunctionKind::Bytecode(body) = &mut func.kind {
-            optimize_body(
-                body,
-                arity,
-                opt,
-                (opt >= crate::OptLevel::Two).then_some(&mut *interner),
-            );
+            optimize_body(body, arity, opt);
         }
     }
     if let MirFunctionKind::Bytecode(body) = &mut func.kind {
@@ -231,6 +217,20 @@ MIR:
 /// invariant (rules 1 to 16) or [asserted](contract::Rule::is_asserted)
 /// contract rule.
 pub fn verify<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), subject: contract::Subject<'_>) {
+    verify_rules(lookup, subject, contract::Rule::is_asserted);
+}
+
+/// [`verify`] for a function of a linked program, of which fewer contract
+/// rules [hold](contract::Rule::is_asserted_when_linked).
+pub fn verify_linked<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), subject: contract::Subject<'_>) {
+    verify_rules(lookup, subject, contract::Rule::is_asserted_when_linked);
+}
+
+fn verify_rules<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    subject: contract::Subject<'_>,
+    is_asserted: fn(contract::Rule) -> bool,
+) {
     let db = lookup.db();
     let contract::Subject::Function {
         callee,
@@ -265,7 +265,7 @@ pub fn verify<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), subject: contract::S
             &display_name,
         );
     }
-    contract::assert_rules(lookup, subject);
+    contract::assert_rules(lookup, subject, is_asserted);
 }
 
 /// The declared function `callee` is, or the one it was lowered inside.
@@ -301,21 +301,19 @@ pub(crate) fn optimize_function_tree(
 
 /// Run all cleanup phases directly on a global initializer's body, before
 /// [`crate::lower::lower_global_initializer_direct`] makes it a function and verifies it.
-/// No scalar replacement runs on it.
 pub(crate) fn optimize_function_body(
     interner: &mut ModuleInterner<'_>,
     body: &mut MirFunctionBody,
     opt: crate::OptLevel,
     file: baml_base::SourceFile,
 ) {
-    // An initializer has no owning function to read class layouts as.
-    optimize_body(body, 0, opt, None);
+    optimize_body(body, 0, opt);
     // Last, as for a function.
     let frame = crate::dispatch::Frame::of(interner.db(), None, file);
     while crate::dispatch::resolve_dispatches(interner, &frame, body)
-        || call_known_functions(interner, body, 0)
+        || call_known_functions(interner, None, body, 0)
     {
-        optimize_body(body, 0, opt, None);
+        optimize_body(body, 0, opt);
     }
     let facts = baml_compiler2_hir_ty::facts::Facts::new(interner.db(), BcuLookup::root(interner));
     settle_type_changes(interner, &facts, body);
@@ -380,14 +378,21 @@ fn settle_type_changes<'db>(
 /// ([`crate::signature::direct_call_operands`]), as a call written in source
 /// passes them. A function whose call needs type arguments it does not
 /// carry, and a traced call of an I/O function, stay calls through a value.
+/// So does a call that an `inline` function (`enclosing`) makes of another one
+/// of its package: `inline` functions are expanded callees first, in the order
+/// of the direct calls the source writes, and this one has no place there.
 /// Whether the body changed.
 pub(crate) fn call_known_functions<'db>(
     interner: &mut ModuleInterner<'db>,
+    enclosing: Option<FunctionLoc<'db>>,
     body: &mut MirFunctionBody,
     arity: usize,
 ) -> bool {
     use crate::Constant;
     let db = interner.db();
+    let is_inline =
+        |function| baml_compiler2_hir_ty::inline_analysis::function_is_inline(db, function);
+    let expanding = enclosing.filter(|&function| is_inline(DeclRef::Source(function)));
     let defs = count_local_defs(body);
     let mut definitions: HashMap<Local, Operand> = HashMap::new();
     for statement in body.blocks.iter().flat_map(|block| &block.statements) {
@@ -448,6 +453,12 @@ pub(crate) fn call_known_functions<'db>(
                 _ => unreachable!("a known callee is a function constant"),
             };
             let function = interner.resolve_function_ref(func_id)?;
+            if let (Some(enclosing), DeclRef::Source(called)) = (expanding, function)
+                && called.file(db).source_root(db) == enclosing.file(db).source_root(db)
+                && is_inline(function)
+            {
+                return None;
+            }
             let frame = baml_compiler2_hir_ty::callable::callable_generic_frame(db, function)
                 .params
                 .len();
@@ -476,8 +487,6 @@ pub(crate) fn call_known_functions<'db>(
                 body.locals.push(crate::LocalDecl {
                     name: None,
                     ty: crate::RuntimeTy::type_type(),
-                    span: None,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,
@@ -522,28 +531,7 @@ pub(crate) fn call_known_functions<'db>(
     !rewrites.is_empty()
 }
 
-/// Whether `terminator` calls an I/O function, a suspension point.
-pub(super) fn calls_io_function<'db>(
-    lookup: &(impl BcuLookup<'db> + ?Sized),
-    terminator: &Terminator,
-) -> bool {
-    matches!(
-        terminator,
-        Terminator::Call {
-            callee: Operand::Constant(crate::Constant::Function(callee)),
-            ..
-        } if lookup
-            .resolve_function_ref(*callee)
-            .is_some_and(|function| crate::is_io_function(lookup.db(), function))
-    )
-}
-
-fn optimize_body(
-    body: &mut MirFunctionBody,
-    arity: usize,
-    opt: crate::OptLevel,
-    mut interner: Option<&mut ModuleInterner<'_>>,
-) {
+fn optimize_body(body: &mut MirFunctionBody, arity: usize, opt: crate::OptLevel) {
     loop {
         let size = |body: &MirFunctionBody| {
             (
@@ -558,51 +546,14 @@ fn optimize_body(
         let before = size(body);
         eliminate_dead_blocks(body);
         merge_passthrough_blocks(body);
-        if opt >= crate::OptLevel::Two {
-            values::fold_constants(body, arity);
-            eliminate_dead_blocks(body);
-            if let Some(interner) = interner.as_deref_mut() {
-                scalar_replace::run(interner, body, arity);
-            }
-        }
-        effects::remove_trivial_drops(body, ClobberModel::for_body(body));
-        values::eliminate_dead_stores(body, arity, opt, ClobberModel::for_body(body));
+        values::eliminate_dead_stores(body, arity, opt);
         propagate_copies(body, arity);
         simplify_keep_alives(body, arity);
-        eliminate_dead_locals(body, arity, ClobberModel::for_body(body));
+        eliminate_dead_locals(body, arity);
         merge_passthrough_blocks(body);
         if before == size(body) {
             break;
         }
-    }
-    if opt >= crate::OptLevel::Two {
-        // Callee summaries are off limits here: they read lowered MIR, and
-        // this body is still being lowered. A call is opaque, so whatever it
-        // is handed counts as shared. The facts are per local, and hoisting
-        // adds none. Without an interner, no heap read is hoisted.
-        let lookup = interner.as_deref();
-        let mut facts: Option<crate::escape::EscapeFacts> = None;
-        redundancy::optimize(
-            body,
-            arity,
-            ClobberModel::for_body,
-            |body| {
-                eliminate_dead_blocks(body);
-                eliminate_dead_locals(body, arity, ClobberModel::for_body(body));
-            },
-            &mut |body, place| {
-                lookup.is_some_and(|lookup| {
-                    facts
-                        .get_or_insert_with(|| {
-                            crate::escape::analyze_local(lookup, body, arity, opt)
-                        })
-                        .object_is_thread_local(place)
-                })
-            },
-        );
-    }
-    if opt >= crate::OptLevel::One {
-        values::materialize_operand_prefixes(body);
     }
     reorder_blocks_rpo(body);
 }
@@ -1089,7 +1040,7 @@ fn exact_type_fits(wanted: &DeclRuntimeTy, held: &DeclRuntimeTy) -> Option<bool>
 /// neither is judged; a call whose arguments are laid out by name, or
 /// passes optional ones, is not judged either.
 ///
-/// A copy in a block the inliner copied in is not judged: the callee's type
+/// A copy in a block that `inline` expansion copied in is not judged: the callee's type
 /// parameters are replaced by the call's types, which can make such a
 /// narrowing impossible (`let s: string = x` for an `x: T` called at `int`).
 /// The type test that guards it then never passes, so the copy never runs.
@@ -1488,7 +1439,6 @@ fn verify_definite_assignment<'db>(
             }
         }
         crate::StatementKind::Assign { .. }
-        | crate::StatementKind::Drop(_)
         | crate::StatementKind::Intrinsic { .. }
         | crate::StatementKind::VirtualFieldStore { .. }
         | crate::StatementKind::StoreGlobal { .. }
@@ -1666,8 +1616,7 @@ fn verify_definite_assignment<'db>(
                         read_local(&state, *local, "carrying re-cell of");
                     }
                 }
-                kind @ (crate::StatementKind::Drop(_)
-                | crate::StatementKind::Intrinsic { .. }
+                kind @ (crate::StatementKind::Intrinsic { .. }
                 | crate::StatementKind::VirtualFieldStore { .. }
                 | crate::StatementKind::StoreGlobal { .. }
                 | crate::StatementKind::Nop) => {
@@ -1688,7 +1637,7 @@ fn verify_definite_assignment<'db>(
                 let ControlFlow::Continue(()) = Uses {
                     place: |place: &Place, use_| match use_ {
                         PlaceUse::Write => write_place(&state, place),
-                        PlaceUse::Copy | PlaceUse::Move | PlaceUse::Read | PlaceUse::Drop => {
+                        PlaceUse::Copy | PlaceUse::Move | PlaceUse::Read => {
                             read_place(&state, place);
                         }
                     },
@@ -1720,8 +1669,6 @@ mod tests {
             locals: vec![LocalDecl {
                 name: None,
                 ty,
-                span: None,
-                scope_span: None,
                 is_captured: false,
                 maybe_omitted: false,
                 checked_unknown: false,
@@ -1853,7 +1800,7 @@ function scalar_replaced_alias() -> int {
         root.set_files(&mut db).to(vec![file]);
         db.roots = Some(SourceRootTable::new(&db, vec![root]));
 
-        for opt in [crate::OptLevel::Zero, crate::OptLevel::Two] {
+        for opt in [crate::OptLevel::Zero, crate::OptLevel::One] {
             let module = crate::lower_package(&db, root, opt)
                 .as_ref()
                 .expect("lowering through type alias succeeds");
@@ -1903,17 +1850,15 @@ function scalar_replaced_alias() -> int {
                 .map(|name| LocalDecl {
                     name: name.map(baml_base::Name::new),
                     ty: RuntimeTy::int(),
-                    span: None,
-                    scope_span: None,
                     is_captured: false,
                     maybe_omitted: false,
                     checked_unknown: false,
                 })
                 .collect(),
         };
-        for opt in [OptLevel::Zero, OptLevel::One, OptLevel::Two] {
+        for opt in [OptLevel::Zero, OptLevel::One] {
             let mut body = original.clone();
-            values::eliminate_dead_stores(&mut body, 0, opt, ClobberModel::for_body(&original));
+            values::eliminate_dead_stores(&mut body, 0, opt);
             let defs = count_local_defs(&body);
             assert_eq!(
                 defs[1],
@@ -1922,7 +1867,7 @@ function scalar_replaced_alias() -> int {
             );
             assert_eq!(defs[2], 1, "unnamed temporary at {opt:?}");
             if opt == OptLevel::Zero {
-                optimize_body(&mut body, 0, opt, None);
+                optimize_body(&mut body, 0, opt);
                 let named = body
                     .locals
                     .iter()
@@ -1931,73 +1876,5 @@ function scalar_replaced_alias() -> int {
                 assert_eq!(count_local_defs(&body)[named], 2);
             }
         }
-    }
-
-    /// `i = 0; while i < n { i = i + 1 }; return i`, with `n` in `_1`, `i` in
-    /// `_2`, and the test in `_3`.
-    fn counting_loop() -> MirFunctionBody {
-        let set = |destination, value| Statement {
-            kind: StatementKind::Assign {
-                destination: Place::Local(Local(destination)),
-                value,
-            },
-            span: None,
-        };
-        let int = |value| Operand::Constant(Constant::Int(value));
-        let binary = |op, right| Rvalue::BinaryOp {
-            op,
-            kind: OperandKind::Int,
-            left: Operand::copy_local(Local(2)),
-            right,
-        };
-        let goto = Terminator::Goto { target: BlockId(1) };
-        let branch = Terminator::Branch {
-            condition: Operand::copy_local(Local(3)),
-            then_block: BlockId(2),
-            else_block: BlockId(3),
-        };
-        let mut body = body_of(crate::RuntimeTy::int());
-        body.locals = vec![body.locals[0].clone(); 4];
-        body.blocks = [
-            (set(2, Rvalue::Use(int(0))), goto.clone()),
-            (
-                set(3, binary(BinOp::Lt, Operand::copy_local(Local(1)))),
-                branch,
-            ),
-            (set(2, binary(BinOp::Add, int(1))), goto),
-            (
-                set(0, Rvalue::Use(Operand::copy_local(Local(2)))),
-                Terminator::Return,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(id, (statement, terminator))| {
-            let mut block = BasicBlock::new(BlockId(id));
-            block.statements.push(statement);
-            block.terminator = Some(terminator);
-            block
-        })
-        .collect();
-        body
-    }
-
-    /// A body the inliner changed goes through the whole cleanup again, and
-    /// a copied callee has been through it once already.
-    #[test]
-    fn cleaning_up_a_cleaned_up_body_changes_nothing() {
-        let mut body = counting_loop();
-        optimize_body(&mut body, 1, crate::OptLevel::Two, None);
-        let once = format!("{body:?}");
-        assert_eq!(
-            body.blocks
-                .iter()
-                .filter(|block| matches!(block.terminator, Some(Terminator::Branch { .. })))
-                .count(),
-            2,
-            "the loop is rotated: {once}"
-        );
-        optimize_body(&mut body, 1, crate::OptLevel::Two, None);
-        assert_eq!(once, format!("{body:?}"));
     }
 }
