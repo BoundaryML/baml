@@ -301,7 +301,9 @@ pub fn suggest_similar_kinded(
         .into_iter()
         .map(|(p, kind)| {
             let p_lower = p.to_ascii_lowercase();
-            let mut score = strsim::jaro_winkler(&p_lower, &needle_lower);
+            let leaf_lower = p_lower.rsplit('.').next().unwrap_or(&p_lower);
+            let mut score = strsim::jaro_winkler(&p_lower, &needle_lower)
+                .max(strsim::jaro_winkler(leaf_lower, &needle_lower));
             if p_lower.contains(&needle_lower) {
                 score += 0.15;
             }

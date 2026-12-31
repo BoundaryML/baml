@@ -1031,6 +1031,14 @@ fn suggest_typo_in_item_name() {
     );
 }
 
+/// Someone who does not know the namespace types only the last segment.
+#[test]
+fn suggest_typo_in_the_last_segment_of_a_deep_path() {
+    let db = make_db(&[("shapes/deep/polygon.baml", "class Polygon { sides: int }")]);
+    let suggestions = suggest_similar(&db, package(&db), "Polygn", 5);
+    assert_eq!(suggestions[0], "shapes.deep.Polygon", "{suggestions:?}");
+}
+
 #[test]
 fn suggest_typo_in_namespace() {
     let db = multi_ns_project();
