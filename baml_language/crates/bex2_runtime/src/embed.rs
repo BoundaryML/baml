@@ -43,13 +43,17 @@ use bex2_scheduler::{
     snapshot_array_len_and_storage,
 };
 
-pub use crate::embed_json::{JsonVal, parse_json, parse_json_bytes, write_escaped_str};
 use crate::{
-    embed_json::{decode_value_lean, encode_value_json_lean, format_value_display_lean},
+    display::format_value_without_hooks,
+    json::JsonReadOpts,
+    json_decode::{decode_node, ty_at},
+    json_encode::{encode_text, throw_json_serialization_error},
     native_abi::baml_rt_init_static_metadata,
     ops::{HookKind, instance_class_ref, lookup_class_hook, raw_str, read_str},
     output::{OutputWriterFn, set_output_writer},
+    value_walk::HookLookup,
 };
+pub use crate::{json::JsonNode, json_encode::write_escaped_str, json_text::parse_json};
 
 // ============================================================================
 // Optional full resumable codec (linked only when custom hooks are present)
@@ -57,7 +61,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 struct FullCodecVtable {
-    start_parse: unsafe fn(&mut OSWorker, &JsonVal, *const TypeObject, &mut HookStepOut) -> u8,
+    start_parse: unsafe fn(&mut OSWorker, &JsonNode, *const TypeObject, &mut HookStepOut) -> u8,
     start_stringify: unsafe fn(&mut OSWorker, Value, &mut HookStepOut) -> u8,
     start_to_string: unsafe fn(&mut OSWorker, Value, &mut HookStepOut) -> u8,
     driver_resume: unsafe fn(&mut OSWorker, Value, Value, Value, &mut HookStepOut) -> u8,
@@ -77,18 +81,18 @@ fn full_codec() -> Option<FullCodecVtable> {
 /// On wasm32, `baml_wasm` emits a call to this hook automatically only when a
 /// program defines custom JSON/Display hooks or enables runtime compilation;
 /// otherwise `wasm-ld --gc-sections` strips the entire resumable/normalization
-/// subgraph (~480 KiB raw).
+/// subgraph (~410 KiB raw, ~130 KiB gzipped).
 pub fn install_full_codec() {
     unsafe fn start_parse(
         w: &mut OSWorker,
-        node: &JsonVal,
+        node: &JsonNode,
         ty: *const TypeObject,
         step: &mut HookStepOut,
     ) -> u8 {
         unsafe {
             crate::resumable::start_json_parse_from_node(
                 w,
-                node.to_serde_value(),
+                node,
                 ty,
                 crate::json::JsonReadOpts::default(),
                 step,
@@ -393,7 +397,7 @@ enum JobPoll {
 enum Phase {
     /// Parsing argument `next` of the call; `args` holds the parsed values.
     ParseArgs {
-        node_args: Vec<Option<JsonVal>>,
+        node_args: Vec<Option<JsonNode>>,
         next: usize,
         job: Option<Job>,
     },
@@ -433,6 +437,8 @@ pub struct Embedding {
     init_error: Option<Failure>,
     calls: HashMap<u64, Call>,
     next_call: u64,
+    /// A job started a hook since this was last taken.
+    spawned_hook: bool,
 }
 
 static REGISTERED: Mutex<bool> = Mutex::new(false);
@@ -534,6 +540,7 @@ impl Embedding {
             init_error: None,
             calls: HashMap::new(),
             next_call: 0,
+            spawned_hook: false,
         };
         if let Some(init) = desc.init_trampoline {
             // SAFETY: `init` is the module's init trampoline.
@@ -663,20 +670,20 @@ impl Embedding {
             .ok_or_else(|| EmbedError::UnknownFunction(name.to_owned()))?;
         // SAFETY: `func` points into the static export table.
         let params = unsafe { func_params(&*func) };
-        let parsed: JsonVal = if json_args.trim().is_empty() {
-            JsonVal::Object(Vec::new())
+        let mut parsed = if json_args.trim().is_empty() {
+            JsonNode::Object(Vec::new())
         } else {
             parse_json(json_args).map_err(EmbedError::BadArguments)?
         };
-        let mut node_args: Vec<Option<JsonVal>> = Vec::with_capacity(params.len());
-        match parsed {
-            JsonVal::Object(entries) => {
+        let mut node_args: Vec<Option<JsonNode>> = Vec::with_capacity(params.len());
+        match &mut parsed {
+            JsonNode::Object(entries) => {
                 node_args.resize(params.len(), None);
                 let pnames: Vec<&str> = params
                     .iter()
                     .map(|p| unsafe { raw_str(p.name_ptr.get(), usize_from_u64(p.name_len)) })
                     .collect();
-                for (k, v) in entries {
+                for (k, v) in std::mem::take(entries) {
                     if let Some(idx) = pnames.iter().position(|&pn| pn == k) {
                         node_args[idx] = Some(v);
                     } else {
@@ -684,7 +691,7 @@ impl Embedding {
                     }
                 }
             }
-            JsonVal::Array(items) => {
+            JsonNode::Array(items) => {
                 if items.len() > params.len() {
                     return Err(EmbedError::BadArguments(format!(
                         "expected at most {} arguments, got {}",
@@ -692,7 +699,7 @@ impl Embedding {
                         items.len()
                     )));
                 }
-                node_args.extend(items.into_iter().map(Some));
+                node_args.extend(std::mem::take(items).into_iter().map(Some));
                 node_args.resize(params.len(), None);
             }
             _ => {
@@ -907,7 +914,8 @@ impl Embedding {
             progressed = true;
         }
         self.calls.insert(id, call);
-        progressed
+        // A call that waits for a hook it just started is not stuck.
+        std::mem::take(&mut self.spawned_hook) || progressed
     }
 
     /// One step of argument parsing. `Ok` moves to the returned phase; `Err`
@@ -915,7 +923,7 @@ impl Embedding {
     fn step_parse_args(
         &mut self,
         call: &Call,
-        node_args: Vec<Option<JsonVal>>,
+        node_args: Vec<Option<JsonNode>>,
         mut next: usize,
         mut job: Option<Job>,
     ) -> Result<Phase, Phase> {
@@ -950,13 +958,9 @@ impl Embedding {
                     }
                 } else if let Some(node) = &node_args[next] {
                     let ty = params[next].ty.get();
-                    if let Some(scalar) = try_decode_scalar(self.worker(), node, ty) {
-                        scalar
-                    } else if let Some(codec) = full {
-                        let node = node.clone();
-                        let mut j = self.start_job(|w, step| unsafe {
-                            (codec.start_parse)(w, &node, ty, step)
-                        });
+                    if let Some(codec) = full {
+                        let mut j = self
+                            .start_job(|w, step| unsafe { (codec.start_parse)(w, node, ty, step) });
                         match self.poll_job(&mut j) {
                             JobPoll::Waiting => {
                                 return Err(Phase::ParseArgs {
@@ -968,15 +972,16 @@ impl Embedding {
                             JobPoll::Done(v) => v,
                         }
                     } else {
-                        let ty_ref = if ty.is_null() {
-                            &RealizedTy::Unknown
-                        } else {
-                            // SAFETY: export table types are static.
-                            unsafe { &(*ty).ty }
-                        };
-                        match decode_value_lean(self.worker(), node, ty_ref, 0) {
+                        // SAFETY: export table types are static.
+                        let ty = unsafe { ty_at(ty) };
+                        let w = self.worker();
+                        let (result, deferred) =
+                            decode_node(w, node, ty, JsonReadOpts::default(), None);
+                        w.pop_roots_to(deferred.r_pool);
+                        match result {
                             Ok(v) => v,
-                            Err(msg) => {
+                            Err(e) => {
+                                let msg = e.into_display_string();
                                 let pname = unsafe {
                                     raw_str(
                                         params[next].name_ptr.get(),
@@ -1047,17 +1052,23 @@ impl Embedding {
             let job = self.start_job(|w, step| unsafe { (codec.start_stringify)(w, value, step) });
             return Phase::RenderingResult { job, display };
         }
-        let mut json = String::new();
-        match unsafe { encode_value_json_lean(self.worker(), value, &mut json) } {
-            Ok(()) => {
+        let reason = match encode_text(self.worker(), value, HookLookup::class_only()) {
+            Ok(Some(json)) => {
                 let display = Some(display.unwrap_or_else(|| json.clone()));
-                Phase::Finished(CallOutcome::Returned { json, display })
+                return Phase::Finished(CallOutcome::Returned { json, display });
             }
-            Err(msg) => Phase::Finished(CallOutcome::Failed(Failure::new(
-                FailureKind::Render,
-                format!("failed to format return value: {msg}"),
-            ))),
-        }
+            Ok(None) => "this program was linked without support for custom to_json".to_owned(),
+            Err(err) => {
+                let worker = self.worker();
+                throw_json_serialization_error(worker, &err);
+                let thrown = worker.take_exception();
+                thrown.map_or(err.message, |(exc, _)| self.render_value_now(exc))
+            }
+        };
+        Phase::Finished(CallOutcome::Failed(Failure::new(
+            FailureKind::Render,
+            format!("failed to format return value: {reason}"),
+        )))
     }
 
     fn finish_render_result(&mut self, rendered: Value, display: Option<String>) -> CallOutcome {
@@ -1223,7 +1234,7 @@ impl Embedding {
     fn render_value_now(&mut self, value: Value) -> String {
         let worker = self.worker();
         // SAFETY: `value` is a live value.
-        unsafe { format_value_display_lean(worker, value) }
+        unsafe { format_value_without_hooks(worker, value) }
     }
 
     // ------------------------------------------------------------------
@@ -1277,6 +1288,7 @@ impl Embedding {
         // SAFETY: the step's `fn_ptr` is a compiled `TrampolineFn`.
         let trampoline: TrampolineFn = unsafe { std::mem::transmute(step.fn_ptr.get()) };
         job.hook = Some(unsafe { self.scheduler.spawn_root_task(trampoline, args, type_args) });
+        self.spawned_hook = true;
         JobPoll::Waiting
     }
 
@@ -1335,34 +1347,6 @@ impl Embedding {
     }
 }
 
-/// Fast path for simple scalar parameter types (`null`, `bool`, `int`, `float`, `string`)
-/// avoiding resumable JSON driver overhead on the happy path. Falls back to `None` on
-/// type mismatch so the full/lean JSON decoder produces the exact diagnostic error.
-fn try_decode_scalar(
-    worker: &mut OSWorker,
-    node: &JsonVal,
-    ty: *const TypeObject,
-) -> Option<Value> {
-    if ty.is_null() {
-        return None;
-    }
-    // SAFETY: export table types are static.
-    let realized = unsafe { &(*ty).ty };
-    match (realized, node) {
-        (RealizedTy::Null, JsonVal::Null) => Some(Value::NULL),
-        (RealizedTy::Bool, JsonVal::Bool(b)) => Some(Value::boolean(*b)),
-        (RealizedTy::Int, JsonVal::Int(n)) => Some(Value::int(*n)),
-        (RealizedTy::Float, JsonVal::Float(f)) => Some(Value::float(*f)),
-        (RealizedTy::Float, JsonVal::Int(n)) =>
-        {
-            #[allow(clippy::cast_precision_loss)]
-            Some(Value::float(*n as f64))
-        }
-        (RealizedTy::String, JsonVal::String(s)) => Some(worker.alloc_string_val(s)),
-        _ => None,
-    }
-}
-
 fn param_name(p: &ExportedParam) -> &'static str {
     // SAFETY: export table strings are static UTF-8.
     unsafe { raw_str(p.name_ptr.get(), usize_from_u64(p.name_len)) }
@@ -1381,40 +1365,40 @@ fn is_bool_like(ty: &RealizedTy<TypeHead>) -> bool {
 }
 
 /// Converts one command-line value to a JSON node for parameter type `ty`.
-fn cli_value_node(raw: &str, ty: *const TypeObject) -> Result<JsonVal, String> {
+fn cli_value_node(raw: &str, ty: *const TypeObject) -> Result<JsonNode, String> {
     if ty.is_null() {
-        return Ok(JsonVal::String(raw.to_owned()));
+        return Ok(JsonNode::String(raw.to_owned()));
     }
     // SAFETY: export table types are static.
     let ty = unsafe { &(*ty).ty };
-    let json_or_string = || parse_json(raw).unwrap_or_else(|_| JsonVal::String(raw.to_owned()));
+    let json_or_string = || parse_json(raw).unwrap_or_else(|_| JsonNode::String(raw.to_owned()));
     match ty {
         RealizedTy::String | RealizedTy::Literal(..) | RealizedTy::Enum(_) => {
-            Ok(JsonVal::String(raw.to_owned()))
+            Ok(JsonNode::String(raw.to_owned()))
         }
-        RealizedTy::Null if raw == "null" => Ok(JsonVal::Null),
+        RealizedTy::Null if raw == "null" => Ok(JsonNode::Null),
         RealizedTy::Null => Err(format!("expected `null`, got `{raw}`")),
         RealizedTy::Bool => match raw {
-            "true" | "1" => Ok(JsonVal::Bool(true)),
-            "false" | "0" => Ok(JsonVal::Bool(false)),
+            "true" | "1" => Ok(JsonNode::Bool(true)),
+            "false" | "0" => Ok(JsonNode::Bool(false)),
             _ => Err(format!("expected `true` or `false`, got `{raw}`")),
         },
         RealizedTy::Int => raw
             .parse::<i64>()
-            .map(JsonVal::Int)
+            .map(JsonNode::Int)
             .map_err(|e| format!("expected integer: {e}")),
         RealizedTy::Float => {
             let f = raw
                 .parse::<f64>()
                 .map_err(|e| format!("expected float: {e}"))?;
             if f.is_finite() {
-                Ok(JsonVal::Float(f))
+                Ok(JsonNode::Float(f))
             } else {
-                Ok(JsonVal::String(raw.to_owned()))
+                Ok(JsonNode::String(raw.to_owned()))
             }
         }
         RealizedTy::Union(members) if raw == "null" && members.iter().any(RealizedTy::is_null) => {
-            Ok(JsonVal::Null)
+            Ok(JsonNode::Null)
         }
         _ => Ok(json_or_string()),
     }
@@ -1575,7 +1559,7 @@ pub unsafe fn format_func_usage(
 
 /// Parses packed-executable style arguments into one JSON node per
 /// parameter (`None` for a defaulted parameter that was not given).
-fn cli_nodes(params: &[ExportedParam], argv: &[String]) -> Result<Vec<Option<JsonVal>>, String> {
+fn cli_nodes(params: &[ExportedParam], argv: &[String]) -> Result<Vec<Option<JsonNode>>, String> {
     let index = |name: &str| params.iter().position(|p| param_name(p) == name);
     let mut flags: Vec<Option<String>> = vec![None; params.len()];
     let mut json_args: Option<String> = None;
@@ -1626,13 +1610,14 @@ fn cli_nodes(params: &[ExportedParam], argv: &[String]) -> Result<Vec<Option<Jso
         }
         i += step;
     }
-    let json_obj = match json_args {
+    let mut json_obj = match json_args {
         Some(raw) => {
-            let parsed =
+            let mut parsed =
                 parse_json(&raw).map_err(|e| format!("invalid `--json-args` JSON: {e}"))?;
-            let JsonVal::Object(entries) = parsed else {
+            let JsonNode::Object(entries) = &mut parsed else {
                 return Err("`--json-args` must be a JSON object".into());
             };
+            let entries = std::mem::take(entries);
             if let Some((k, _)) = entries.iter().find(|(k, _)| index(k).is_none()) {
                 return Err(format!("unknown parameter `{k}` in `--json-args`"));
             }
@@ -1648,11 +1633,8 @@ fn cli_nodes(params: &[ExportedParam], argv: &[String]) -> Result<Vec<Option<Jso
                 cli_value_node(&raw, p.ty.get())
                     .map_err(|e| format!("invalid value for `--{name}`: {e}"))?,
             )
-        } else if let Some((_, node)) = json_obj
-            .as_ref()
-            .and_then(|entries| entries.iter().rev().find(|(k, _)| k == name))
-        {
-            Some(node.clone())
+        } else if let Some((_, node)) = json_obj.iter_mut().flatten().find(|(k, _)| k == name) {
+            Some(std::mem::replace(node, JsonNode::Null))
         } else if p.has_default != 0 {
             None
         } else {

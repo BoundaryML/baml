@@ -35,7 +35,9 @@ use bex2_scheduler::Scheduler;
 use bex2_scheduler::{DEADLOCK_MESSAGE, TaskReport};
 
 use crate::{
-    json::{JsonReadOpts, parse_enum_variant_str},
+    json::{JsonNode, JsonReadOpts},
+    json_decode::enum_variant,
+    json_text::parse_json,
     ops::{
         format_stack_trace_value, format_value_to_string, raw_str, read_inst_slot, read_str,
         snapshot_array_len_and_storage,
@@ -214,12 +216,12 @@ unsafe fn cli_parse_json_str(
 unsafe fn cli_parse_json_node(
     scheduler: &Arc<Scheduler>,
     worker: &mut OSWorker,
-    node: &serde_json::Value,
+    node: &JsonNode,
     ty: *const TypeObject,
 ) -> Result<Value, String> {
     let val = unsafe {
         run_driver_in_cli(scheduler, worker, |w, step| {
-            start_json_parse_from_node(w, node.clone(), ty, JsonReadOpts::default(), step)
+            start_json_parse_from_node(w, node, ty, JsonReadOpts::default(), step)
         })
     };
     if let Some((exc, _)) = worker.take_exception() {
@@ -637,22 +639,20 @@ unsafe fn parse_cli_arguments(
         return Err(format!("unexpected positional argument `{arg}`"));
     }
 
-    let json_obj: Option<serde_json::Map<String, serde_json::Value>> = match json_args_raw {
-        Some(raw) => {
-            let parsed: serde_json::Value = serde_json::from_str(&raw)
-                .map_err(|e| format!("invalid `--json-args` JSON: {e}"))?;
-            let serde_json::Value::Object(map) = parsed else {
-                return Err("`--json-args` must be a JSON object".to_string());
-            };
-            for k in map.keys() {
-                if !name_to_idx.contains_key(k.as_str()) {
-                    return Err(format!("unknown parameter `{k}` in `--json-args`"));
-                }
-            }
-            Some(map)
-        }
-        None => None,
+    let json_args = json_args_raw
+        .map(|raw| parse_json(&raw).map_err(|e| format!("invalid `--json-args` JSON: {e}")))
+        .transpose()?;
+    let json_entries = match &json_args {
+        Some(node) => node
+            .as_object()
+            .ok_or("`--json-args` must be a JSON object")?,
+        None => &[],
     };
+    for (k, _) in json_entries {
+        if !name_to_idx.contains_key(k.as_str()) {
+            return Err(format!("unknown parameter `{k}` in `--json-args`"));
+        }
+    }
 
     let mut root_indices = Vec::with_capacity(params.len());
     for (idx, param) in params.iter().enumerate() {
@@ -662,7 +662,7 @@ unsafe fn parse_cli_arguments(
                 unsafe { parse_cli_scalar_or_json(scheduler, worker, raw_val, param.ty.get()) }
                     .map_err(|e| format!("invalid value for `--{name}`: {e}"))?,
             )
-        } else if let Some(node) = json_obj.as_ref().and_then(|m| m.get(name)) {
+        } else if let Some(node) = JsonNode::object_get(json_entries, name) {
             Some(
                 unsafe { cli_parse_json_node(scheduler, worker, node, param.ty.get()) }
                     .map_err(|e| format!("invalid value for parameter `{name}`: {e}"))?,
@@ -716,7 +716,7 @@ unsafe fn parse_cli_scalar_or_json_ty(
         }
         RealizedTy::Enum(head) => {
             let en = unsafe { head.declaration().cast::<EnumObject>() };
-            if let Ok(v) = unsafe { parse_enum_variant_str(en, raw, false) } {
+            if let Some(v) = enum_variant(en, raw, false) {
                 return Ok(v);
             }
             unsafe { cli_parse_json_str(scheduler, worker, raw, outer_ty_obj) }

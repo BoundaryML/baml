@@ -96,6 +96,9 @@ batches! {
     /// Nothing here may make wasm link the full codec.
     codecs: WASM { arguments, enum_names, json_args, json_results, limits }
 
+    /// How uncaught values are shown, one of them a type.
+    display: WASM { display }
+
     /// Alone, because `is` checks and `baml.reflect` anywhere in the build make
     /// wasm link the canonical type comparison, which hides bugs.
     types: WASM { type_equality }
@@ -182,7 +185,6 @@ pub(crate) enum Build {
 }
 
 pub(crate) const NATIVE: &[Build] = &[Build::Native];
-pub(crate) const NATIVE_AND_WASM_FULL: &[Build] = &[Build::Native, Build::WasmFull];
 pub(crate) const WASM_SMALL: &[Build] = &[Build::WasmSmall];
 pub(crate) const WASM_FULL: &[Build] = &[Build::WasmFull];
 pub(crate) const WASM: &[Build] = &[Build::WasmSmall, Build::WasmFull];
@@ -192,6 +194,8 @@ pub(crate) enum Outcome {
     /// Exit 0 and exactly this on stdout, followed by one newline.
     /// `""` means no output at all, which is how `null` prints.
     Prints(&'static str),
+    /// Exit 0 and this many bytes on stdout, less one final newline.
+    PrintsBytes(usize),
     /// Exit 0 and the text of this saved file on stdout. Newlines at the end
     /// are ignored: `trailing_newline` in `json_results.rs` covers them.
     PrintsFile(&'static str),
@@ -335,6 +339,10 @@ impl Ran {
                 };
                 self.exit == Some(0) && self.stdout == line
             }
+            Outcome::PrintsBytes(count) => {
+                self.exit == Some(0)
+                    && self.stdout.strip_suffix('\n').unwrap_or(&self.stdout).len() == count
+            }
             Outcome::PrintsFile(text) => {
                 let text = text.replace("\r\n", "\n");
                 self.exit == Some(0)
@@ -349,10 +357,16 @@ impl Ran {
 
 impl std::fmt::Display for Ran {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = |text: &str| match text.char_indices().nth(2000) {
+            Some((end, _)) => format!("{:?}... ({} bytes)", &text[..end], text.len()),
+            None => format!("{text:?}"),
+        };
         write!(
             f,
-            "exit {:?}, stdout {:?}, stderr {:?}",
-            self.exit, self.stdout, self.stderr
+            "exit {:?}, stdout {}, stderr {}",
+            self.exit,
+            shown(&self.stdout),
+            shown(&self.stderr)
         )
     }
 }

@@ -1,6 +1,6 @@
 //! How JSON arguments are decoded.
 
-use crate::{NATIVE, NATIVE_AND_WASM_FULL, Program, WASM, WASM_SMALL, json, prints, refuses};
+use crate::{Program, json, prints, refuses};
 
 pub(crate) const PROGRAM: Program = Program {
     source: r#"
@@ -61,16 +61,8 @@ function aliased(v: Aliased) -> int { v.a ?? -1 }
 "#,
     rows: &[
         // Bigint literal types.
-        json!("big_lit", r#"{"v":5}"#, prints("true")).known(
-            WASM_SMALL,
-            refuses("value does not match literal type"),
-            "no bigint literals",
-        ),
-        json!("big_lit", r#"{"v":"5"}"#, prints("true")).known(
-            WASM_SMALL,
-            refuses("value does not match literal type"),
-            "no bigint literals",
-        ),
+        json!("big_lit", r#"{"v":5}"#, prints("true")),
+        json!("big_lit", r#"{"v":"5"}"#, prints("true")),
         json!(
             "big_lit",
             r#"{"v":6}"#,
@@ -101,11 +93,6 @@ function aliased(v: Aliased) -> int { v.a ?? -1 }
             "big_lit_wide",
             r#"{"v":-36893488147419103232}"#,
             prints("true")
-        )
-        .known(
-            WASM_SMALL,
-            refuses("value does not match literal type"),
-            "no bigint literals",
         ),
         json!(
             "big_lit_wide",
@@ -117,42 +104,22 @@ function aliased(v: Aliased) -> int { v.a ?? -1 }
             r#"{"v":4685472994722226110464}"#,
             refuses("invalid value for parameter `v`")
         ),
-        json!("big_lit_field", r#"{"v":{"v":5}}"#, prints("true")).known(
-            WASM_SMALL,
-            refuses("field `v`: value does not match literal type"),
-            "no bigint literals",
-        ),
-        json!("big_lit_union", r#"{"v":5}"#, prints("bigint")).known(
-            WASM_SMALL,
-            refuses("value did not match any member of union"),
-            "no bigint literals",
-        ),
+        json!("big_lit_field", r#"{"v":{"v":5}}"#, prints("true")),
+        json!("big_lit_union", r#"{"v":5}"#, prints("bigint")),
         // Map keys with non-string literal types.
-        json!("int_keys", r#"{"v":{"1":"a","2":"b"}}"#, prints("a")).known(
-            WASM_SMALL,
-            refuses("map key `1` did not match union key type"),
-            "no literal map keys except strings",
-        ),
+        json!("int_keys", r#"{"v":{"1":"a","2":"b"}}"#, prints("a")),
         json!(
             "int_keys",
             r#"{"v":{"3":"a"}}"#,
             refuses("invalid value for parameter `v`")
         ),
-        json!("bool_keys", r#"{"v":{"true":"a"}}"#, prints("a")).known(
-            WASM_SMALL,
-            refuses("unsupported map key `true`"),
-            "no literal map keys except strings",
-        ),
+        json!("bool_keys", r#"{"v":{"true":"a"}}"#, prints("a")),
         json!(
             "bool_keys",
             r#"{"v":{"false":"a"}}"#,
             refuses("invalid value for parameter `v`")
         ),
-        json!("big_keys", r#"{"v":{"5":"a"}}"#, prints("a")).known(
-            WASM_SMALL,
-            refuses("unsupported map key `5`"),
-            "no literal map keys except strings",
-        ),
+        json!("big_keys", r#"{"v":{"5":"a"}}"#, prints("a")),
         json!(
             "big_keys",
             r#"{"v":{"6":"a"}}"#,
@@ -164,105 +131,62 @@ function aliased(v: Aliased) -> int { v.a ?? -1 }
             refuses("invalid value for parameter `v`")
         ),
         // A missing field whose type is nullable only through an alias.
-        json!("json_field", r#"{"v":{"name":"x"}}"#, prints("none")).known(
-            WASM_SMALL,
-            refuses("missing required field `extra`"),
-            "does not see null behind an alias",
-        ),
-        json!("tree_field", r#"{"v":{"name":"x"}}"#, prints("none")).known(
-            WASM_SMALL,
-            refuses("missing required field `tree`"),
-            "does not see null behind an alias",
-        ),
+        json!("json_field", r#"{"v":{"name":"x"}}"#, prints("none")),
+        json!("tree_field", r#"{"v":{"name":"x"}}"#, prints("none")),
         // Bigint keys that are the same number: the last value wins.
-        json!("dup_keys", r#"{"v":{"1":"a","01":"b"}}"#, prints("1 b")).known(
-            WASM_SMALL,
-            prints("2 a"),
-            "compares bigint keys as text",
-        ),
+        json!("dup_keys", r#"{"v":{"1":"a","01":"b"}}"#, prints("1 b")),
         json!(
             "dup_keys",
             r#"{"v":{"1":"a","36893488147419103232":"b","036893488147419103232":"c"}}"#,
             prints("2 a")
-        )
-        .known(WASM_SMALL, prints("3 a"), "compares bigint keys as text"),
+        ),
         // Rust-backed classes cannot be built from JSON.
         json!(
             "regex",
             r#"{"v":{}}"#,
             refuses("invalid value for parameter `v`")
-        )
-        .known(
-            WASM_SMALL,
-            prints("ran"),
-            "builds a Rust-backed class from an object",
         ),
         json!(
             "regex_field",
             r#"{"v":{"name":"x","re":{}}}"#,
             refuses("invalid value for parameter `v`")
-        )
-        .known(
-            WASM_SMALL,
-            prints("ran"),
-            "builds a Rust-backed class from an object",
         ),
-        json!("regex_union", r#"{"v":{}}"#, prints("map")).known(
-            WASM_SMALL,
-            prints("regex"),
-            "builds a Rust-backed class from an object",
-        ),
+        json!("regex_union", r#"{"v":{}}"#, prints("map")),
         // A union takes the member that fits best, not the first that fits.
-        json!("class_union", r#"{"v":{"x":1,"y":2}}"#, prints("B 1 2")).known(
-            WASM_SMALL,
-            prints("A 1"),
-            "takes the first member that fits",
-        ),
+        json!("class_union", r#"{"v":{"x":1,"y":2}}"#, prints("B 1 2")),
         json!("class_union", r#"{"v":{"x":1}}"#, prints("A 1")),
-        json!("number_union", r#"{"v":1}"#, prints("int")).known(
-            WASM_SMALL,
-            prints("float"),
-            "takes the first member that fits",
-        ),
+        json!("number_union", r#"{"v":1}"#, prints("int")),
         json!("number_union", r#"{"v":1.5}"#, prints("float")),
-        json!("name_union", r#"{"v":"Red"}"#, prints("enum")).known(
-            WASM_SMALL,
-            prints("string"),
-            "takes the first member that fits",
-        ),
+        json!("name_union", r#"{"v":"Red"}"#, prints("enum")),
         json!("name_union", r#"{"v":"Blue"}"#, prints("string")),
-        json!("big_key_count", r#"{"v":{"5":1,"5":2}}"#, prints("1")).known(
-            WASM_SMALL,
-            prints("2"),
-            "keeps both of two equal keys",
-        ),
+        json!("big_key_count", r#"{"v":{"5":1,"5":2}}"#, prints("1")),
         // The type of a field declared as `T.Out` is the associated type.
-        json!("assoc", r#"{"h":{"v":1}}"#, prints("1")).known(NATIVE_AND_WASM_FULL, refuses("AssociatedTypeProjection"), "cannot decode an associated type"),
-        json!("assoc", r#"{"h":{"v":1.5}}"#, refuses("expected ")).known(NATIVE_AND_WASM_FULL, refuses("AssociatedTypeProjection"), "cannot decode an associated type"),
+        json!("assoc", r#"{"h":{"v":1}}"#, prints("1")),
+        json!("assoc", r#"{"h":{"v":1.5}}"#, refuses("expected integer")),
         json!("assoc", r#"{"h":{}}"#, refuses("missing required field `v`")),
         // `json` holds what the text says.
-        json!("echo_json", r#"{"v":{"zip":"02139"}}"#, prints(r#"{"zip":"02139"}"#)).known(WASM_SMALL, prints(r#"{"zip":2139}"#), "reads a string of digits in `json` as a bigint"),
-        json!("echo_json", r#"{"v":"007"}"#, prints("007")).known(WASM_SMALL, prints("7"), "reads a string of digits in `json` as a bigint"),
-        json!("json_kind", r#"{"v":"12"}"#, prints("string")).known(WASM_SMALL, prints("bigint"), "reads a string of digits in `json` as a bigint"),
+        json!("echo_json", r#"{"v":{"zip":"02139"}}"#, prints(r#"{"zip":"02139"}"#)),
+        json!("echo_json", r#"{"v":"007"}"#, prints("007")),
+        json!("json_kind", r#"{"v":"12"}"#, prints("string")),
         json!("echo_json", r#"{"v":{"b":1,"a":2,"b":3}}"#, prints(r#"{"b":3,"a":2}"#)),
-        json!("echo_json", r#"{"v":{"$serde_json::private::Number":"x"}}"#, prints(r#"{"$serde_json::private::Number":"x"}"#)).known(NATIVE, refuses("invalid `--json-args` JSON"), "takes the key that `serde_json` reserves for numbers"),
-        json!("unknown_list", r#"{"v":[1]}"#, prints("json[]")).known(WASM_SMALL, prints("unknown[]"), "gives lists in `unknown` the wrong element type"),
-        json!("unknown_map", r#"{"v":{"a":1}}"#, prints("map")).known(WASM_SMALL, prints("other"), "gives maps in `unknown` the wrong value type"),
+        json!("echo_json", r#"{"v":{"$serde_json::private::Number":"x"}}"#, prints(r#"{"$serde_json::private::Number":"x"}"#)),
+        json!("unknown_list", r#"{"v":[1]}"#, prints("json[]")),
+        json!("unknown_map", r#"{"v":{"a":1}}"#, prints("map")),
         // Deep but legal nesting.
         json!("deep_union", r#"{"v":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":"x"}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"#, prints("Deep")),
-        json!("deep_union", r#"{"v":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":"x"}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"#, prints("Deep")).known(WASM_SMALL, prints("map"), "counts union steps as nesting"),
+        json!("deep_union", r#"{"v":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":"x"}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"#, prints("Deep")),
         json!("nest", r#"{"v":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#, prints("ok")),
-        json!("nest", r#"{"v":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#, prints("ok")).known(WASM_SMALL, refuses("value did not match"), "counts union and alias steps as nesting"),
+        json!("nest", r#"{"v":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#, prints("ok")),
         json!("any", r#"{"v":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#, prints("ok")),
-        json!("any", r#"{"v":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#, refuses("invalid `--json-args` JSON")).known(WASM, prints("ok"), "allows one more level of nesting"),
+        json!("any", r#"{"v":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#, refuses("invalid `--json-args` JSON")),
         // Only the last of several equal keys counts.
-        json!("dup_value", r#"{"v":{"a":"x","a":1}}"#, prints("1")).known(WASM_SMALL, refuses("expected `int`"), "checks values that a later key replaces"),
+        json!("dup_value", r#"{"v":{"a":"x","a":1}}"#, prints("1")),
         json!("num", r#"{"v":"x","v":1}"#, prints("1")),
-        json!("num", r#"{"v":1e400,"v":1}"#, prints("1")).known(WASM, refuses("overflows float"), "checks numbers that a later key replaces"),
+        json!("num", r#"{"v":1e400,"v":1}"#, prints("1")),
         json!("int_key_text", r#"{"v":{"1":1,"01":2,"+1":3}}"#, prints("1 3")),
         // Large numbers. A float too large for its type is refused in any spelling.
-        json!("float_text", r#"{"v":1e309}"#, refuses("overflows float")),
-        json!("float_text", r#"{"v":1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}"#, refuses("invalid value for parameter `v`")).known(NATIVE_AND_WASM_FULL, prints("Infinity"), "turns a large integer into infinity"),
+        json!("float_text", r#"{"v":1e309}"#, refuses("number out of range")),
+        json!("float_text", r#"{"v":1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}"#, refuses("expected number")),
         json!("float_text", r#"{"v":36893488147419107329}"#, prints("36893488147419110000.0")),
         json!("big_equal", r#"{"v":-18446744073709551616,"w":"-018446744073709551616"}"#, prints("true")),
         json!("renamed", r#"{"v":{"a":1,"b":2}}"#, prints("2 1")),
