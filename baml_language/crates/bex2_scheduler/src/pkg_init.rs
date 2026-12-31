@@ -195,10 +195,3 @@ unsafe extern "C" fn program_init_trampoline(
     // SAFETY: `worker` is the running worker.
     unsafe { init(worker) };
 }
-
-#[cfg(not(stackless))]
-#[path = "pkg_init_stackful.rs"]
-mod stackful;
-
-#[cfg(not(stackless))]
-pub use stackful::*;

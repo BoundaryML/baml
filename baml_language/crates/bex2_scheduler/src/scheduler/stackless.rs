@@ -40,8 +40,9 @@ use bex2_heap::{FRAME_SITE_OFFSET, RunningStack, lookup_site, set_running_stack_
 use bex2_heap_types::Value;
 
 use super::{
-    ActiveOsWorkerGuard, BexScheduler, EXTERNAL_PUMPS, PollDispatchCtx, WorkerSlot,
-    WorkerSlotGuard, io_poller_wake_callback,
+    BexScheduler,
+    hooks::{EXTERNAL_PUMPS, PollDispatchCtx, io_poller_wake_callback},
+    worker::{ActiveOsWorkerGuard, WorkerSlot, WorkerSlotGuard},
 };
 pub(super) use crate::task_stack::{
     BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes,

@@ -215,7 +215,7 @@ pub unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
         PENDING_TAG = const ASYNC_START_PENDING,
         dispatch = sym dispatch_rust_async_closure_trampoline,
         async_await = sym crate::switch::baml_rt_async_await,
-        cleanup_inline_op = sym crate::scheduler::cleanup_rejected_inline_async_op,
+        cleanup_inline_op = sym crate::scheduler::hooks::cleanup_rejected_inline_async_op,
     );
 }
 
@@ -323,7 +323,7 @@ pub unsafe extern "C" fn baml_rt_rust_async_closure_trampoline(
         PENDING_TAG = const ASYNC_START_PENDING,
         dispatch = sym dispatch_rust_async_closure_trampoline,
         async_await = sym crate::switch::baml_rt_async_await,
-        cleanup_inline_op = sym crate::scheduler::cleanup_rejected_inline_async_op,
+        cleanup_inline_op = sym crate::scheduler::hooks::cleanup_rejected_inline_async_op,
     );
 }
 
