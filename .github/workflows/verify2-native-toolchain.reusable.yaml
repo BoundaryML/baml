@@ -3,7 +3,9 @@ name: BAML Release - Verify native toolchain
 # Pre-publish gate: installs the candidate wrapper and toolchain archives into
 # an empty BAML_HOME with the official installer, then checks, tests, runs and
 # packs the Rust extension examples (`pkg_regex`, `pkg_io` and `app` in `examples/rust_ext`)
-# with `--native` and runs the packed binaries. The checkout is sparse (no
+# with `--native` and runs the packed binaries. It also builds the pure BAML
+# programs in scripts/cross_link_fixtures with no compiler on PATH, which only
+# the bundled `baml-lld` and sysroot can link, and runs them. The checkout is sparse (no
 # `baml_language/`), so the toolchain cannot borrow a development checkout's
 # Rust SDK or prebuilt runtime archives.
 #
@@ -108,7 +110,7 @@ jobs:
             curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           fi
-      - name: Install, then check, test, run and pack the Rust extension examples
+      - name: Install, then verify the Rust extension examples and pure BAML programs
         env:
           TARGET: ${{ matrix.target }}
           VERSION: ${{ inputs.version }}

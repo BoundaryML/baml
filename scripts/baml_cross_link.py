@@ -92,10 +92,10 @@ def expected_output(program: str, target: str) -> list:
     return PURE_OUTPUT if program == "pure" else [f"target={target}", *STDLIB_CHECKS]
 
 
-def program_args(program: str, directory: str) -> list:
+def program_args(program: str, directory: str, url: str = HTTPS_URL) -> list:
     if program == "pure":
         return ["--name", "matrix"]
-    return ["--dir", directory, "--url", HTTPS_URL]
+    return ["--dir", directory, "--url", url]
 
 
 def binary_name(program: str, target: str) -> str:

@@ -12,7 +12,9 @@ examples to a directory outside any BAML checkout, then for each example runs
     baml build --native -o <bin>
     <bin>
 
-and checks the program output. Every BAML development override is removed
+and checks the program output. It then builds the pure BAML programs in
+scripts/cross_link_fixtures with no compiler on PATH, so with the toolchain's
+own linker, and runs them. Every BAML development override is removed
 from the environment, so the installed toolchain must carry everything
 native builds need (runtime and stdlib archives, the Rust SDK).
 
@@ -294,6 +296,24 @@ def verify_examples(baml: Path, examples: Path, env: dict, log: list) -> None:
         run([baml, "build", "-o", binary], project, env, log)
         out = run([binary, *main_args], project, env, log)
         check_output(package, "packed binary", out, expected)
+
+
+def verify_pure_baml(baml: Path, work: Path, env: dict, log: list, target: str) -> None:
+    """Pure BAML programs link with the toolchain's own linker and sysroot, not
+    the host's, so they build with no other program on PATH."""
+    path = [str(baml.parent)]
+    if windows():
+        path.append(str(Path(os.environ["SystemRoot"]) / "System32"))
+    build_env = {**env, "PATH": os.pathsep.join(path)}
+    for program in baml_cross_link.PROGRAMS:
+        project = work / "pure_baml" / program
+        shutil.copytree(baml_cross_link.FIXTURES / program, project)
+        binary = project / baml_cross_link.binary_name(program, target)
+        run([baml, "build", "-o", binary], project, build_env, log)
+        # The programs' HTTPS check has to work without the internet here.
+        url = f"{env['BAML_MANIFEST_BASE_URL']}/wrapper.json"
+        out = run([binary, *baml_cross_link.program_args(program, str(project), url)], project, env, log)
+        check_output(program, "binary", out, baml_cross_link.expected_output(program, target))
 
 
 PURE_BAML_MAIN = """function main(name: string = "cross") -> string {
@@ -620,6 +640,7 @@ def main() -> None:
         baml = install(env, work, args, log)
         examples = copy_examples(work / "examples")
         verify_examples(baml, examples, env, log)
+        verify_pure_baml(baml, work, env, log, args.target)
         if args.cross_target:
             cross_pack(baml, examples, env, log, args, args.cross_out.resolve())
         if args.verify_wasm or has_wasm_target_libs:
