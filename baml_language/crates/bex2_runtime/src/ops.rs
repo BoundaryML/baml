@@ -408,6 +408,17 @@ pub unsafe fn read_bytes_slice<'a>(val: Value) -> Option<&'a [AtomicU8]> {
     Some(b.as_atomic_slice())
 }
 
+/// The bytes of a `BytesObject` as they are now (`None` when empty). It shares
+/// the backing, which a later writer copies instead of changing, and it stays
+/// valid across a GC.
+#[inline]
+unsafe fn bytes_snapshot(val: Value) -> Option<ThinArc<[u8]>> {
+    if unsafe { value_layout(val) } != Some(ObjectLayout::Bytes) {
+        return None;
+    }
+    unsafe { &*value_as_raw_ptr(val).cast::<BytesObject>() }.clone_arc()
+}
+
 #[inline]
 pub(crate) fn copy_atomic_bytes(slice: &[AtomicU8]) -> Vec<u8> {
     slice.iter().map(|b| b.load(Ordering::Acquire)).collect()
@@ -7072,15 +7083,11 @@ pub unsafe extern "C" fn baml_rt_bytes_slice(
 ) {
     let w = unsafe { &mut *worker };
     let val = value_from_parts(hdr, pay);
-    let bytes = unsafe { read_bytes_slice(val).unwrap_or(&[]) };
+    let bytes = unsafe { bytes_snapshot(val) };
+    let bytes = bytes.as_deref().unwrap_or(&[]);
     let lo = clamp_slice_index(start, bytes.len());
-    let hi = clamp_slice_index(end, bytes.len());
-    let owned = if lo < hi {
-        copy_atomic_bytes(&bytes[lo..hi])
-    } else {
-        Vec::new()
-    };
-    let arc = ThinArc::<[u8]>::from(owned.as_slice());
+    let hi = clamp_slice_index(end, bytes.len()).max(lo);
+    let arc = ThinArc::<[u8]>::from(&bytes[lo..hi]);
     let res = w.alloc_bytes_arc_val(arc);
     unsafe { write_out(out, res) };
 }
@@ -7111,15 +7118,15 @@ pub unsafe extern "C" fn baml_rt_string_from_utf8(
 ) {
     let w = unsafe { &mut *worker };
     let val = value_from_parts(hdr, pay);
-    let bytes = copy_atomic_bytes(unsafe { read_bytes_slice(val).unwrap_or(&[]) });
-    let Ok(valid_str) = String::from_utf8(bytes) else {
+    let bytes = unsafe { bytes_snapshot(val) };
+    let Ok(valid_str) = std::str::from_utf8(bytes.as_deref().unwrap_or(&[])) else {
         w.throw_error(RtError::InvalidArgument(
             "string.from_utf8: invalid UTF-8 sequence",
         ));
         unsafe { write_out(out, Value::NULL) };
         return;
     };
-    let res = w.alloc_string_val(&valid_str);
+    let res = w.alloc_string_val(valid_str);
     unsafe { write_out(out, res) };
 }
 
@@ -7134,8 +7141,13 @@ pub unsafe extern "C" fn baml_rt_bytes_to_string_lossy(
 ) {
     let w = unsafe { &mut *worker };
     let val = value_from_parts(hdr, pay);
-    let bytes = copy_atomic_bytes(unsafe { read_bytes_slice(val).unwrap_or(&[]) });
-    let decoded = String::from_utf8_lossy(&bytes).into_owned();
+    let bytes = unsafe { bytes_snapshot(val) };
+    let bytes = bytes.as_deref().unwrap_or(&[]);
+    // `from_utf8` checks valid text several times faster than `from_utf8_lossy`.
+    let decoded = std::str::from_utf8(bytes).map_or_else(
+        |_| String::from_utf8_lossy(bytes),
+        std::borrow::Cow::Borrowed,
+    );
     let res = w.alloc_string_val(&decoded);
     unsafe { write_out(out, res) };
 }
