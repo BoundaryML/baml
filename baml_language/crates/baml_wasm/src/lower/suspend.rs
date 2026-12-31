@@ -5,6 +5,7 @@
 //! loop!) and inspects exact `RtImport` effects for `Rvalue::Heap`,
 //! `Terminator::HeapCall`, and `MirFunctionKind::Builtin`.
 
+use baml_base::graph::cyclic_components;
 use baml_bcu::mir::{
     BlockId as MirBlockId, Constant, MirFunctionBody, MirFunctionKind, Operand as MOp, Place,
     Rvalue, StatementKind, Terminator as MirTerminator, TyTemplate,
@@ -319,62 +320,10 @@ pub(crate) fn analyze_may_suspend(
 }
 
 fn recursive_components(succ: &[Vec<usize>]) -> Vec<u32> {
-    const UNVISITED: u32 = u32::MAX;
-    let n = succ.len();
-    let mut index = vec![UNVISITED; n];
-    let mut low = vec![0u32; n];
-    let mut on_stack = vec![false; n];
-    let mut stack: Vec<usize> = Vec::new();
-    let mut out = vec![u32::MAX; n];
-    let mut next_index = 0u32;
-    let mut next_comp = 0u32;
-    let mut call: Vec<(usize, usize)> = Vec::new();
-    for root in 0..n {
-        if index[root] != UNVISITED {
-            continue;
-        }
-        call.push((root, 0));
-        index[root] = next_index;
-        low[root] = next_index;
-        next_index += 1;
-        stack.push(root);
-        on_stack[root] = true;
-        while let Some(&mut (v, ref mut ei)) = call.last_mut() {
-            if let Some(&w) = succ[v].get(*ei) {
-                *ei += 1;
-                if index[w] == UNVISITED {
-                    index[w] = next_index;
-                    low[w] = next_index;
-                    next_index += 1;
-                    stack.push(w);
-                    on_stack[w] = true;
-                    call.push((w, 0));
-                } else if on_stack[w] {
-                    low[v] = low[v].min(index[w]);
-                }
-                continue;
-            }
-            call.pop();
-            if let Some(&(parent, _)) = call.last() {
-                low[parent] = low[parent].min(low[v]);
-            }
-            if low[v] == index[v] {
-                let mut members = Vec::new();
-                while let Some(w) = stack.pop() {
-                    on_stack[w] = false;
-                    members.push(w);
-                    if w == v {
-                        break;
-                    }
-                }
-                let recursive = members.len() > 1 || succ[v].contains(&v);
-                if recursive {
-                    for w in members {
-                        out[w] = next_comp;
-                    }
-                    next_comp += 1;
-                }
-            }
+    let mut out = vec![u32::MAX; succ.len()];
+    for (id, members) in (0..).zip(cyclic_components(succ)) {
+        for member in members {
+            out[member] = id;
         }
     }
     out
