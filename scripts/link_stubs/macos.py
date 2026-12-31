@@ -62,6 +62,18 @@ ARCHS = {
 # The compiler writes these into every BAML program, beside the archives.
 PROGRAM_SYMBOL_PREFIXES = ("___baml_class_", "___baml_enum_")
 
+# The compiler also writes these, and the archive for shared libraries
+# (`libbex2_boundary.a`) reads them.
+PROGRAM_SYMBOLS = {
+    "_baml_boundary_manifest",
+    "_baml_boundary_manifest_len",
+    "_baml_export_table",
+    "_baml_global_count",
+    "_baml_program_init",
+    "_baml_stack_maps",
+    "_baml_unwind_table",
+}
+
 # The linker defines `___dso_handle`.
 LINKER_SYMBOLS = {"___dso_handle"}
 
@@ -176,6 +188,7 @@ def system_imports(lib_dir: Path, cpu_type: int) -> dict[str, str]:
         for name, label in importers.items()
         if name not in defined
         and name not in LINKER_SYMBOLS
+        and name not in PROGRAM_SYMBOLS
         and not name.startswith(PROGRAM_SYMBOL_PREFIXES)
     }
 
