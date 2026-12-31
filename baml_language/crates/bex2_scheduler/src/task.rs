@@ -665,7 +665,6 @@ pub enum ActiveWait {
     },
     AsyncOp {
         op_ptr: *mut c_void,
-        shielded: bool,
     },
     /// Waiting for semaphore slots or `baml.sync.atomic` keys.
     Admission {
