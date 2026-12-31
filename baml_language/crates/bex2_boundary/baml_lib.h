@@ -83,7 +83,6 @@ extern "C" {
 #define BAML_LIB_ERR_TYPE_MISMATCH (-5)    /* handle kind, class id, or element type mismatch */
 #define BAML_LIB_ERR_INDEX_OUT_OF_BOUNDS (-6) /* list/tuple/bytes index out of bounds */
 #define BAML_LIB_ERR_KEY_NOT_FOUND (-7)    /* map key not found */
-#define BAML_LIB_ERR_CYCLE (-8)            /* cyclic object graph rejected by snapshot */
 #define BAML_LIB_ERR_INVALID_OPERATION (-9) /* invalid operation for handle kind or state */
 #define BAML_LIB_ERR_FIELD_NOT_FOUND (-10) /* field index or name not found */
 
@@ -565,7 +564,7 @@ int32_t baml_lib_instantiate(uint64_t func, const uint8_t *type_args, size_t typ
                              uint64_t *derived, uint8_t *out, size_t out_cap, size_t *out_len);
 
 /*
- * Bridge3 v1 handle operations (Format v6).
+ * Bridge3 handle operations (Format v7).
  *
  * Every variable-size output operation accepts a caller fast-path buffer
  * `(out, out_cap)` plus `out_len` and `out_take_id`:

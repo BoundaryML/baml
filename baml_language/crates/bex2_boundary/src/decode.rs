@@ -500,7 +500,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 }
                 let call = self.call;
                 let fn_ty = fn_ty.clone();
-                let v = crate::hostfn::new_host_closure(self.cx, call, id, &fn_ty, true)?;
+                let v = crate::hostfn::new_host_closure(self.cx, call, id, &fn_ty)?;
                 self.fns[idx].1 = true;
                 Ok(v)
             }

@@ -23,7 +23,6 @@ import {
   beginArgs,
   BamlAbortError,
   BamlCancelledError,
-  BamlCycleError,
   BamlError,
   BamlInvalidArgumentError,
   BamlPanic,
@@ -80,7 +79,6 @@ export {
   BamlAbortError,
   BamlCancelledError,
   BamlClientError,
-  BamlCycleError,
   BamlError,
   BamlInvalidArgumentError,
   BamlPanic,
@@ -1190,7 +1188,6 @@ const HANDLE_KIND_TUPLE = 6;
 const ERR_TYPE_MISMATCH = -5;
 const ERR_INDEX_OUT_OF_BOUNDS = -6;
 const ERR_KEY_NOT_FOUND = -7;
-const ERR_CYCLE = -8;
 const ERR_INVALID_OPERATION = -9;
 const ERR_FIELD_NOT_FOUND = -10;
 const STALE =
@@ -1672,7 +1669,6 @@ export class State {
     if (rc === ERR_TYPE_MISMATCH) throw new TypeMismatchError(msg || "type mismatch");
     if (rc === ERR_INDEX_OUT_OF_BOUNDS) throw new RangeError(msg || "index out of bounds");
     if (rc === ERR_KEY_NOT_FOUND) throw new BamlError(msg || "key not found");
-    if (rc === ERR_CYCLE) throw new BamlCycleError(msg || "cycle detected while snapshotting live object graph");
     if (rc === ERR_FIELD_NOT_FOUND) throw new FieldNotFoundError(msg || "field not found");
     if (rc === ERR_INVALID_OPERATION) throw new BamlError(msg || "invalid handle operation");
     throw new BamlError(msg || `native handle operation failed (${rc})`);

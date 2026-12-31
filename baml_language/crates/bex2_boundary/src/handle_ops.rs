@@ -48,7 +48,6 @@ pub const RC_ERR_INTERNAL: i32 = -4;
 pub const RC_ERR_TYPE_MISMATCH: i32 = -5;
 pub const RC_ERR_INDEX_OUT_OF_BOUNDS: i32 = -6;
 pub const RC_ERR_KEY_NOT_FOUND: i32 = -7;
-pub const RC_ERR_CYCLE: i32 = -8;
 pub const RC_ERR_INVALID_OPERATION: i32 = -9;
 pub const RC_ERR_FIELD_NOT_FOUND: i32 = -10;
 

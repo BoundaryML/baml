@@ -48,7 +48,6 @@ const (
 	rcErrTypeMismatch     = -5
 	rcErrIndexOutOfBounds = -6
 	rcErrKeyNotFound      = -7
-	rcErrCycle            = -8
 	rcErrInvalidOperation = -9
 	rcErrFieldNotFound    = -10
 

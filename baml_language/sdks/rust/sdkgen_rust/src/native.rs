@@ -1207,7 +1207,7 @@ pub(crate) fn opaque_class(
             }
         }
     };
-    let out = quote! {
+    quote! {
         #(#docs)*
         #[derive(Clone, PartialEq, Eq, Hash)]
         pub struct #ident(crate::baml_bridge::Handle);
@@ -1278,9 +1278,7 @@ pub(crate) fn opaque_class(
                 ::std::result::Result::Ok(::std::option::Option::None)
             }
         }
-    };
-    let ref_impls = crate::bridge3::emit_opaque_ref_impls(name, analysis);
-    quote! { #out #ref_impls }
+    }
 }
 
 /// Flat Format v7 codec impls of an enum (`tag::ENUM + type_id + variant_idx`).
@@ -1535,12 +1533,6 @@ fn union_impls_of(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> TokenStream {
                         got: "another union arm",
                     },
                 )
-            }
-        }
-
-        impl #impl_generics crate::baml_bridge::DecodeRef for #ident #ty_generics {
-            fn decode_ref(__r: &mut crate::baml_bridge::Reader<'_>) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
-                <Self as crate::baml_bridge::codec::Decode>::decode(__r)
             }
         }
     }
@@ -2325,13 +2317,6 @@ pub(crate) fn newtype_impls(
                     ::std::result::Result::Ok(
                         <#rust_body as crate::baml_bridge::codec::FromDynamic>::from_dynamic(__r)?.map(Self),
                     )
-                }
-            }
-            impl crate::baml_bridge::DecodeRef for #ident {
-                fn decode_ref(
-                    __r: &mut crate::baml_bridge::Reader<'_>,
-                ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
-                    <Self as crate::baml_bridge::codec::Decode>::decode(__r)
                 }
             }
         }

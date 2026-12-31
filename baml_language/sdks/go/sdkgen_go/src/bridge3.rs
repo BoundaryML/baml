@@ -1096,7 +1096,6 @@ impl<'a> NativeRenderer<'a> {
             "ErrKeyNotFound",
             "var ErrKeyNotFound = baml_go.ErrKeyNotFound",
         );
-        emit_if_free("ErrCycle", "var ErrCycle = baml_go.ErrCycle");
         emit_if_free(
             "ErrTypeMismatch",
             "var ErrTypeMismatch = baml_go.ErrTypeMismatch",

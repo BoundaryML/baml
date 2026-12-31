@@ -195,7 +195,6 @@ pub fn new_host_closure(
     call: u64,
     host_fn: u64,
     fn_ty: &FnTy,
-    _ref_mode: bool,
 ) -> Result<Value, String> {
     let reg = HostRegistry::current().ok_or("library not initialized")?;
     let sig = {

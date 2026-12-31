@@ -102,7 +102,6 @@ var (
 	ErrStaleHandle      = errors.New("BAML handle is stale or already released")
 	ErrIndexOutOfBounds = errors.New("BAML index out of bounds")
 	ErrKeyNotFound      = errors.New("BAML map key not found")
-	ErrCycle            = errors.New("BAML cyclic object graph cannot be snapshotted")
 	ErrTypeMismatch     = errors.New("BAML type mismatch")
 	ErrFieldNotFound    = errors.New("BAML field not found")
 	ErrInvalidOperation = errors.New("BAML invalid handle operation")

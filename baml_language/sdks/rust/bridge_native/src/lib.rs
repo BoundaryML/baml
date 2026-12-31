@@ -37,7 +37,7 @@ pub use error::{
 };
 pub use function::{BamlFunction, CallOptions, CancelHandle, FunctionArgs, Handle};
 pub use handles::{
-    DecodeMapKey, DecodeRef, FnRef, FutureAwait, FutureRef, ListRef, MapRef, ObjectHandle,
+    DecodeMapKey, FnRef, FutureAwait, FutureRef, ListRef, MapRef, ObjectHandle,
     RefObject, SlotInput, TupleRef, WeakHandle, WeakRef, handle_kind,
 };
 pub use host::{HostCallable, HostCallback, HostValue, markers};
@@ -70,7 +70,6 @@ pub trait BamlValue:
     + codec::Decode
     + codec::EncodeDynamic
     + codec::FromDynamic
-    + DecodeRef
     + Send
     + 'static
 {
@@ -82,7 +81,6 @@ impl<T> BamlValue for T where
         + codec::Decode
         + codec::EncodeDynamic
         + codec::FromDynamic
-        + DecodeRef
         + Send
         + 'static
 {

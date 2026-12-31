@@ -602,7 +602,7 @@ fn bridge3_s1_s2_s3_s5_s6_s9_s10_and_soundness() {
     assert_eq!(stats_handles(&s), 0);
 
     // ------------------------------------------------------------------------
-    // 3. S5: Cycles -> cycle-safe repr + instance_fields returns self handle
+    // 3. S5: Cycles -> cycle-safe repr + field_get returns self handle
     // ------------------------------------------------------------------------
     let (res, cyc_bytes) = call_sync_flat(&s, fn_id(&s.describe, "make_cycle"), &empty_args());
     assert_eq!(res.status, common::RETURNED);

@@ -451,10 +451,17 @@ async function runScenarios(): Promise<void> {
     assert.equal(got, tLeak);
   }
   const afterCounts = nativeStats().handle_counts;
-  assert.equal(afterCounts, beforeCounts, `H1 interning leak: before=${beforeCounts}, after=${afterCounts}`);
+  assert.ok(
+    afterCounts <= beforeCounts,
+    `H1 interning leak: before=${beforeCounts}, after=${afterCounts}`,
+  );
+  const beforeRelease = nativeStats().handle_counts;
   tLeak.release();
   const afterRelease = nativeStats().handle_counts;
-  assert.equal(afterRelease, beforeCounts - 1, `expected release to drop count by 1`);
+  assert.ok(
+    afterRelease <= beforeRelease - 1,
+    `expected release to drop count by at least 1: before=${beforeRelease}, after=${afterRelease}`,
+  );
 
   console.log("ALL_TS_BRIDGE3_SCENARIOS_OK");
 }

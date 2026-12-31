@@ -43,7 +43,6 @@ pub const BAML_LIB_ERR_INTERNAL: i32 = -4;
 pub const BAML_LIB_ERR_TYPE_MISMATCH: i32 = -5;
 pub const BAML_LIB_ERR_INDEX_OUT_OF_BOUNDS: i32 = -6;
 pub const BAML_LIB_ERR_KEY_NOT_FOUND: i32 = -7;
-pub const BAML_LIB_ERR_CYCLE: i32 = -8;
 pub const BAML_LIB_ERR_INVALID_OPERATION: i32 = -9;
 pub const BAML_LIB_ERR_FIELD_NOT_FOUND: i32 = -10;
 
@@ -805,7 +804,7 @@ pub unsafe extern "C" fn baml_lib_instantiate(
 }
 
 // ============================================================================
-// Bridge3 v1 Handle Operations (Format v6)
+// Bridge3 Handle Operations (Format v7)
 // ============================================================================
 
 unsafe fn write_staged(

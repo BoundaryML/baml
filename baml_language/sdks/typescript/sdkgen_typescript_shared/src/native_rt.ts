@@ -91,14 +91,6 @@ export class FieldNotFoundError extends BamlError {
   }
 }
 
-export class BamlCycleError extends BamlError {
-  readonly isCycleError = true;
-  constructor(message: string, detail?: BamlErrorDetail) {
-    super(message, detail);
-    this.name = "BamlCycleError";
-  }
-}
-
 export class BamlCancelledError extends BamlError {
   constructor(message: string, detail?: BamlErrorDetail) {
     super(message, detail);

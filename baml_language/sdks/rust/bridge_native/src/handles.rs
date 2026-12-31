@@ -1,6 +1,6 @@
 //! Bridge3 live handle types (`ObjectHandle`, `ListRef`, `MapRef`, `TupleRef`,
 //! `FutureRef`, `FnRef`, `WeakRef`) and Format v7 flat slot traits
-//! (`DecodeRef`, `SlotInput`, `RefObject`, `DecodeMapKey`).
+//! (`SlotInput`, `RefObject`, `DecodeMapKey`).
 //!
 //! Format v7 is strictly flat and handle-only: scalars and leaf values
 //! (`null`, `bool`, `int`, `float`, `string`, `bytes`, `bigint`, `enum`) cross
@@ -406,11 +406,6 @@ pub trait RefObject: Sized + Clone + PartialEq + Eq + Hash {
     }
 }
 
-/// Decodes a value from one flat Format v7 slot.
-pub trait DecodeRef: Sized {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError>;
-}
-
 /// Encodes a value into one flat Format v7 wire slot for target type `T`.
 ///
 /// Implemented for `T` and `&T` whenever `T: Encode`, plus ergonomic inline
@@ -607,82 +602,6 @@ fn run_staged_op(
     }
 }
 
-// ───────────── Primitive & Std DecodeRef Implementations ─────────────
-
-impl DecodeRef for i64 {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        i64::decode(r)
-    }
-}
-impl DecodeRef for f64 {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        f64::decode(r)
-    }
-}
-impl DecodeRef for bool {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        bool::decode(r)
-    }
-}
-impl DecodeRef for () {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        <()>::decode(r)
-    }
-}
-impl DecodeRef for String {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        String::decode(r)
-    }
-}
-impl DecodeRef for Vec<u8> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Vec::<u8>::decode(r)
-    }
-}
-impl DecodeRef for BigInt {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        BigInt::decode(r)
-    }
-}
-impl DecodeRef for HostValue {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        HostValue::decode(r)
-    }
-}
-impl DecodeRef for Value {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        super::value::decode_dynamic(r)
-    }
-}
-impl DecodeRef for super::Json {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        super::json::decode_json(r)
-    }
-}
-impl DecodeRef for super::HostCallable {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        <Self as FromDynamic>::from_dynamic(r)?.ok_or(DecodeError::WrongType {
-            expected: "baml.errors.HostCallable",
-            got: "another tag",
-        })
-    }
-}
-impl<T: DecodeRef> DecodeRef for Box<T> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        T::decode_ref(r).map(Box::new)
-    }
-}
-impl<T: DecodeRef> DecodeRef for Option<T> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let pos = r.position();
-        if r.u8()? == tag::NULL {
-            return Ok(None);
-        }
-        r.seek(pos);
-        Ok(Some(T::decode_ref(r)?))
-    }
-}
-
 // ───────────── ListRef<T> ─────────────
 
 pub struct ListRef<T> {
@@ -842,7 +761,7 @@ impl<T> ListRef<T> {
     }
 }
 
-impl<T: DecodeRef> ListRef<T> {
+impl<T: Decode> ListRef<T> {
     pub fn get(&self, index: usize) -> Result<T, Error> {
         let api = self.inner.linked.api()?;
         let _window = super::host::Window::open();
@@ -854,7 +773,7 @@ impl<T: DecodeRef> ListRef<T> {
             },
         )?;
         let mut r = Reader::new(&bytes, &self.inner.linked);
-        let v = T::decode_ref(&mut r)?;
+        let v = T::decode(&mut r)?;
         r.finish()?;
         Ok(v)
     }
@@ -888,7 +807,7 @@ impl<T: DecodeRef> ListRef<T> {
             }
         };
         let mut r = Reader::new(&bytes, &self.inner.linked);
-        let v = T::decode_ref(&mut r)?;
+        let v = T::decode(&mut r)?;
         r.finish()?;
         Ok(Some(v))
     }
@@ -904,7 +823,7 @@ impl<T: DecodeRef> ListRef<T> {
             },
         )?;
         let mut r = Reader::new(&bytes, &self.inner.linked);
-        let v = T::decode_ref(&mut r)?;
+        let v = T::decode(&mut r)?;
         r.finish()?;
         Ok(v)
     }
@@ -916,7 +835,7 @@ impl<T: DecodeRef> ListRef<T> {
         let count = r.count()?;
         let mut items = Vec::with_capacity(r.capacity(count));
         for _ in 0..count {
-            items.push(T::decode_ref(&mut r)?);
+            items.push(T::decode(&mut r)?);
         }
         r.finish()?;
         Ok(items)
@@ -940,11 +859,6 @@ impl<T> Decode for ListRef<T> {
             inner: handle,
             _marker: PhantomData,
         })
-    }
-}
-impl<T> DecodeRef for ListRef<T> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Self::decode(r)
     }
 }
 impl<T> EncodeDynamic for ListRef<T> {
@@ -1159,7 +1073,7 @@ impl<K, V> MapRef<K, V> {
     }
 }
 
-impl<K, V: DecodeRef> MapRef<K, V> {
+impl<K, V: Decode> MapRef<K, V> {
     pub fn get(&self, key: impl SlotInput<K>) -> Result<Option<V>, Error> {
         let api = self.inner.linked.api()?;
         let _window = super::host::Window::open();
@@ -1188,7 +1102,7 @@ impl<K, V: DecodeRef> MapRef<K, V> {
             return Ok(None);
         }
         let mut r = Reader::new(&bytes, &self.inner.linked);
-        let v = V::decode_ref(&mut r)?;
+        let v = V::decode(&mut r)?;
         r.finish()?;
         Ok(Some(v))
     }
@@ -1221,7 +1135,7 @@ impl<K, V: DecodeRef> MapRef<K, V> {
             return Ok(None);
         }
         let mut r = Reader::new(&bytes, &self.inner.linked);
-        let v = V::decode_ref(&mut r)?;
+        let v = V::decode(&mut r)?;
         r.finish()?;
         Ok(Some(v))
     }
@@ -1248,7 +1162,7 @@ impl<K: DecodeMapKey, V> MapRef<K, V> {
     }
 }
 
-impl<K: DecodeMapKey, V: DecodeRef> MapRef<K, V> {
+impl<K: DecodeMapKey, V: Decode> MapRef<K, V> {
     pub fn entries(&self) -> Result<Vec<(K, V)>, Error> {
         let _window = super::host::Window::open();
         let bytes = self.inner.map_entries_bytes()?;
@@ -1257,7 +1171,7 @@ impl<K: DecodeMapKey, V: DecodeRef> MapRef<K, V> {
         let mut out = Vec::with_capacity(r.capacity(count));
         for _ in 0..count {
             let k = K::decode_map_key(&mut r)?;
-            let v = V::decode_ref(&mut r)?;
+            let v = V::decode(&mut r)?;
             out.push((k, v));
         }
         r.finish()?;
@@ -1286,11 +1200,6 @@ impl<K, V> Decode for MapRef<K, V> {
             inner: handle,
             _marker: PhantomData,
         })
-    }
-}
-impl<K, V> DecodeRef for MapRef<K, V> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Self::decode(r)
     }
 }
 impl<K, V> EncodeDynamic for MapRef<K, V> {
@@ -1372,7 +1281,7 @@ impl<T> TupleRef<T> {
         Ok(self.len()? == 0)
     }
 
-    fn get_at<E: DecodeRef>(&self, index: usize) -> Result<E, Error> {
+    fn get_at<E: Decode>(&self, index: usize) -> Result<E, Error> {
         let api = self.inner.linked.api()?;
         let _window = super::host::Window::open();
         let bytes = run_staged_op(
@@ -1383,7 +1292,7 @@ impl<T> TupleRef<T> {
             },
         )?;
         let mut r = Reader::new(&bytes, &self.inner.linked);
-        let v = E::decode_ref(&mut r)?;
+        let v = E::decode(&mut r)?;
         r.finish()?;
         Ok(v)
     }
@@ -1401,11 +1310,6 @@ impl<T> Decode for TupleRef<T> {
             inner: handle,
             _marker: PhantomData,
         })
-    }
-}
-impl<T> DecodeRef for TupleRef<T> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Self::decode(r)
     }
 }
 impl<T> EncodeDynamic for TupleRef<T> {
@@ -1426,7 +1330,7 @@ impl<T> FromDynamic for TupleRef<T> {
 
 macro_rules! impl_tuple_ref_access {
     ($n:expr; $($t:ident $it:ident $idx:tt $getter:ident),+) => {
-        impl<$($t: DecodeRef),+> TupleRef<($($t,)+)> {
+        impl<$($t: Decode),+> TupleRef<($($t,)+)> {
             $(
                 pub fn $getter(&self) -> Result<$t, Error> {
                     self.get_at::<$t>($idx)
@@ -1563,7 +1467,7 @@ impl<T, E> Future for FutureAwait<T, E> {
 
 impl<T, E> FutureRef<T, E>
 where
-    T: DecodeRef + Send + 'static,
+    T: Decode + Send + 'static,
     E: FromDynamic + Send + 'static,
 {
     pub fn await_with_timeout(self, timeout_ms: u64) -> FutureAwait<T, E> {
@@ -1575,7 +1479,7 @@ where
                     linked,
                     handle,
                     timeout_ms,
-                    T::decode_ref,
+                    T::decode,
                     E::from_dynamic,
                 )
                 .await
@@ -1590,7 +1494,7 @@ where
 
 impl<T, E> IntoFuture for FutureRef<T, E>
 where
-    T: DecodeRef + Send + 'static,
+    T: Decode + Send + 'static,
     E: FromDynamic + Send + 'static,
 {
     type Output = Result<T, Error<E>>;
@@ -1621,11 +1525,6 @@ impl<T, E> Decode for FutureRef<T, E> {
             inner: handle,
             _marker: PhantomData,
         })
-    }
-}
-impl<T, E> DecodeRef for FutureRef<T, E> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Self::decode(r)
     }
 }
 impl<T, E> EncodeDynamic for FutureRef<T, E> {
@@ -1662,16 +1561,11 @@ impl<Args, Ret, Throws> Decode for BamlFunction<Args, Ret, Throws> {
         ))
     }
 }
-impl<Args, Ret, Throws> DecodeRef for BamlFunction<Args, Ret, Throws> {
-    fn decode_ref(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Self::decode(r)
-    }
-}
 
 impl<Args, Ret, Throws> BamlFunction<Args, Ret, Throws>
 where
     Args: super::FunctionArgs,
-    Ret: DecodeRef,
+    Ret: Decode,
     Throws: FromDynamic,
 {
     pub async fn call_ref(&self, args: Args) -> Result<Ret, Error<Throws>> {
@@ -1696,7 +1590,7 @@ where
                 args.encode_args(w);
                 Ok(())
             },
-            Ret::decode_ref,
+            Ret::decode,
             Throws::from_dynamic,
         )
         .await
@@ -1723,7 +1617,7 @@ where
                 args.encode_args(w);
                 Ok(())
             },
-            Ret::decode_ref,
+            Ret::decode,
             Throws::from_dynamic,
         )
     }

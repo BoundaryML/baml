@@ -265,7 +265,7 @@ fn function_bodies_call_the_library_by_number_with_a_checked_shape() {
     )));
     assert!(
         lib.contains(&flat_sig(
-            "|__r: &mut crate::baml_bridge::Reader<'_>| <crate::Person as crate::baml_bridge::DecodeRef>::decode_ref(__r),"
+            "|__r: &mut crate::baml_bridge::Reader<'_>| <crate::Person as crate::baml_bridge::codec::Decode>::decode(__r),"
         )),
         "{lib}"
     );
@@ -326,7 +326,7 @@ fn unknown_crosses_as_a_dynamic_value() {
     assert!(lib.contains(&flat("crate::baml_bridge::encode_dynamic(&x, __w);")));
     assert!(
         lib.contains(&flat(
-            "|__r: &mut crate::baml_bridge::Reader<'_>| <crate::baml_bridge::Value as crate::baml_bridge::DecodeRef>::decode_ref(__r,)"
+            "|__r: &mut crate::baml_bridge::Reader<'_>| <crate::baml_bridge::Value as crate::baml_bridge::codec::Decode>::decode(__r,)"
         )),
         "{lib}"
     );

@@ -48,8 +48,6 @@ func sentinelForCode(rc int32) error {
 		return baml_go.ErrIndexOutOfBounds
 	case rcErrKeyNotFound:
 		return baml_go.ErrKeyNotFound
-	case rcErrCycle:
-		return baml_go.ErrCycle
 	case rcErrInvalidOperation:
 		return baml_go.ErrInvalidOperation
 	case rcErrFieldNotFound:

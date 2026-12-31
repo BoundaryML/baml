@@ -67,7 +67,6 @@ const ERR_INVALID_ARG: i32 = -2;
 const ERR_TYPE_MISMATCH: i32 = -5;
 const ERR_INDEX_OUT_OF_BOUNDS: i32 = -6;
 const ERR_KEY_NOT_FOUND: i32 = -7;
-const ERR_CYCLE: i32 = -8;
 const ERR_INVALID_OPERATION: i32 = -9;
 const ERR_FIELD_NOT_FOUND: i32 = -10;
 
@@ -727,7 +726,6 @@ impl Linked {
             ERR_TYPE_MISMATCH => super::error::HandleError::TypeMismatch { message },
             ERR_INDEX_OUT_OF_BOUNDS => super::error::HandleError::IndexOutOfBounds { message },
             ERR_KEY_NOT_FOUND => super::error::HandleError::KeyNotFound { message },
-            ERR_CYCLE => super::error::HandleError::Cycle { message },
             ERR_INVALID_OPERATION | ERR_INVALID_ARG => {
                 super::error::HandleError::InvalidOperation { message }
             }
@@ -3056,7 +3054,6 @@ mod drain_tests {
         assert_eq!(ERR_TYPE_MISMATCH, -5);
         assert_eq!(ERR_INDEX_OUT_OF_BOUNDS, -6);
         assert_eq!(ERR_KEY_NOT_FOUND, -7);
-        assert_eq!(ERR_CYCLE, -8);
         assert_eq!(ERR_INVALID_OPERATION, -9);
         assert_eq!(ERR_FIELD_NOT_FOUND, -10);
         assert_eq!(super::super::tag::REF_HANDLE, 10);

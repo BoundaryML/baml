@@ -1025,14 +1025,6 @@ pub(crate) fn emit_class_handle(
             }
         }
 
-        impl #bounded_generics crate::baml_bridge::DecodeRef for #ident #type_generics {
-            fn decode_ref(
-                __r: &mut crate::baml_bridge::Reader<'_>,
-            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
-                <Self as crate::baml_bridge::codec::Decode>::decode(__r)
-            }
-        }
-
         impl #bounded_generics crate::baml_bridge::codec::EncodeDynamic for #ident #type_generics {
             fn encode_dynamic(&self, __w: &mut crate::baml_bridge::Writer<'_>) {
                 __w.slot_handle(self.0.handle());
@@ -1156,7 +1148,7 @@ pub(crate) fn decode_ref_expr(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
         }
         _ => {
             if let Ok(rty) = ref_ty(ty, ctx) {
-                quote! { <#rty as crate::baml_bridge::DecodeRef>::decode_ref(__r) }
+                quote! { <#rty as crate::baml_bridge::codec::Decode>::decode(__r) }
             } else {
                 quote! { crate::baml_bridge::codec::Decode::decode(__r) }
             }
@@ -1164,34 +1156,12 @@ pub(crate) fn decode_ref_expr(ty: &Ty, ctx: &TyCtx<'_>) -> TokenStream {
     }
 }
 
-/// Emits `DecodeRef` and `DecodeMapKey` for a generated native enum.
+/// Emits `DecodeMapKey` for a generated native enum.
 pub(crate) fn emit_enum_ref_impls(name: &Name, _enum_: &Enum, analysis: &Analysis) -> TokenStream {
     let ident = idents::ident(analysis.names.type_name(name));
     quote! {
-        impl crate::baml_bridge::DecodeRef for #ident {
-            fn decode_ref(
-                r: &mut crate::baml_bridge::Reader<'_>,
-            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
-                <Self as crate::baml_bridge::codec::Decode>::decode(r)
-            }
-        }
-
         impl crate::baml_bridge::DecodeMapKey for #ident {
             fn decode_map_key(
-                r: &mut crate::baml_bridge::Reader<'_>,
-            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
-                <Self as crate::baml_bridge::codec::Decode>::decode(r)
-            }
-        }
-    }
-}
-
-/// Emits `DecodeRef` for a generated opaque class.
-pub(crate) fn emit_opaque_ref_impls(name: &Name, analysis: &Analysis) -> TokenStream {
-    let ident = idents::ident(analysis.names.type_name(name));
-    quote! {
-        impl crate::baml_bridge::DecodeRef for #ident {
-            fn decode_ref(
                 r: &mut crate::baml_bridge::Reader<'_>,
             ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
                 <Self as crate::baml_bridge::codec::Decode>::decode(r)

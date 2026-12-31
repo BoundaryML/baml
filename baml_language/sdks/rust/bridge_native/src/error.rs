@@ -85,11 +85,6 @@ pub enum Error<E = Infallible> {
 }
 
 impl<E> Error<E> {
-    /// Returns `true` when this error is a cycle error.
-    pub fn is_cycle_error(&self) -> bool {
-        matches!(self, Error::Handle(HandleError::Cycle { .. }))
-    }
-
     /// Returns `true` when this error indicates a stale or released handle.
     pub fn is_stale_handle(&self) -> bool {
         matches!(self, Error::Handle(HandleError::StaleHandle { .. }))
@@ -107,8 +102,6 @@ pub enum HandleError {
     IndexOutOfBounds { message: String },
     /// A map key was not found.
     KeyNotFound { message: String },
-    /// A cycle was detected during a handle graph operation.
-    Cycle { message: String },
     /// The handle's runtime type did not match the expected type or field type.
     TypeMismatch { message: String },
     /// The requested field was not found on the instance.
@@ -135,13 +128,6 @@ impl fmt::Display for HandleError {
                 write!(f, "index out of bounds: {message}")
             }
             HandleError::KeyNotFound { message } => write!(f, "key not found: {message}"),
-            HandleError::Cycle { message } => {
-                if message.is_empty() {
-                    write!(f, "cycle detected while snapshotting BAML object graph")
-                } else {
-                    write!(f, "cycle detected: {message}")
-                }
-            }
             HandleError::TypeMismatch { message } => write!(f, "type mismatch: {message}"),
             HandleError::FieldNotFound { message } => write!(f, "field not found: {message}"),
             HandleError::InvalidOperation { message } => write!(f, "invalid operation: {message}"),

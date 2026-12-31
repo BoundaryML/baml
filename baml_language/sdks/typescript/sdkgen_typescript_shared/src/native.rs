@@ -327,7 +327,6 @@ const ROOT_ERRORS: &[&str] = &[
     "ReleasedHandleError",
     "TypeMismatchError",
     "FieldNotFoundError",
-    "BamlCycleError",
     "NativeUnavailableError",
     "BamlType",
     "abiInfo",
