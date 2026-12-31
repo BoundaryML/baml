@@ -555,9 +555,7 @@ unsafe fn extract_raw_wait(task: &BexTask) -> RawWait {
     }
     match &task.active_wait {
         ActiveWait::None => RawWait::Running,
-        ActiveWait::SingleFuture { .. } => unsafe {
-            awaited(std::slice::from_ref(&task.await_node))
-        },
+        ActiveWait::SingleFuture => unsafe { awaited(std::slice::from_ref(&task.await_node)) },
         ActiveWait::AwaitAny { nodes, .. } => unsafe { awaited(nodes) },
         ActiveWait::Admission { ticket, .. } if ticket.is_for_keys() => RawWait::Keys(Vec::new()),
         ActiveWait::Admission { .. } => RawWait::Slot,
@@ -585,7 +583,7 @@ unsafe fn extract_raw_wait(task: &BexTask) -> RawWait {
 /// The world is stopped.
 unsafe fn waits_for_tasks_only(task: &BexTask, live: &HashSet<u64>) -> bool {
     let nodes = match &task.active_wait {
-        ActiveWait::SingleFuture { .. } => std::slice::from_ref(&task.await_node),
+        ActiveWait::SingleFuture => std::slice::from_ref(&task.await_node),
         ActiveWait::AwaitAny { nodes, .. } => nodes,
         ActiveWait::Admission { .. } => return true,
         ActiveWait::Channel { timer } => return timer.is_none(),

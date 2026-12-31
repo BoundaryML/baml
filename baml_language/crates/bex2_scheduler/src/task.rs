@@ -653,9 +653,7 @@ pub enum ActiveWait {
     #[default]
     None,
     /// Waiting on the [`bex2_heap_types::FutureObject`] of [`BexTask::await_node`].
-    SingleFuture {
-        shielded: bool,
-    },
+    SingleFuture,
     /// Waiting on `AwaitAny` across an array of futures, for
     /// [`BexTask::await_winner`]. The nodes must not move while they are linked.
     AwaitAny {

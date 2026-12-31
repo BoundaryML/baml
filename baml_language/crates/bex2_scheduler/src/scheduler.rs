@@ -2325,13 +2325,6 @@ impl BexScheduler {
         let wait = std::mem::replace(&mut t.active_wait, ActiveWait::None);
         match wait {
             ActiveWait::None => WaitResolution::Resume,
-            ActiveWait::SingleFuture { shielded } => {
-                if self.park_on_single_future(worker, task, shielded) {
-                    WaitResolution::ReParked
-                } else {
-                    WaitResolution::Resume
-                }
-            }
             ActiveWait::AwaitAny { nodes, shielded } => {
                 // The nodes stay visible to the GC while they are linked.
                 t.active_wait = ActiveWait::AwaitAny { nodes, shielded };
@@ -2392,7 +2385,7 @@ impl BexScheduler {
                 }
             }
             ActiveWait::Channel { timer } => self.wait_on_channel(slot, worker, task, timer),
-            wait @ (ActiveWait::Sleep { .. } | ActiveWait::Admission { .. }) => {
+            wait => {
                 t.active_wait = wait;
                 match self.drive_wait(slot, worker, task) {
                     StepNext::ContinueSameTask => WaitResolution::Resume,
@@ -2460,6 +2453,24 @@ impl BexScheduler {
         // SAFETY: Exclusive ownership of `task`.
         let t = unsafe { &mut *task };
         match &mut t.active_wait {
+            ActiveWait::SingleFuture => {
+                let node = &raw mut t.await_node;
+                // SAFETY: `start_await` checked that it is a future. No safepoint is
+                // reached until it is last used, so it does not move. `node` is in a
+                // slab slot, which never moves.
+                unsafe {
+                    let fut = value_as_raw_ptr((*node).future).cast::<FutureObject>();
+                    if !future_link_waiter(fut, node) {
+                        Some(WaitEnd::Settled(fut))
+                    } else if !interrupted {
+                        None
+                    } else if future_unlink_waiter(fut, node) {
+                        Some(WaitEnd::Cancelled)
+                    } else {
+                        Some(WaitEnd::Settled(fut))
+                    }
+                }
+            }
             ActiveWait::Sleep { deadline_ns, timer } => {
                 if interrupted {
                     Some(WaitEnd::Cancelled)
@@ -2489,11 +2500,14 @@ impl BexScheduler {
     fn end_wait(&self, worker: &mut OSWorker, task: *mut BexTask, end: WaitEnd) {
         // SAFETY: Exclusive ownership of `task`.
         let t = unsafe { &mut *task };
-        if let ActiveWait::Sleep {
-            timer: Some(timer), ..
-        } = std::mem::take(&mut t.active_wait)
-        {
-            self.cancel_timer(timer);
+        match std::mem::take(&mut t.active_wait) {
+            ActiveWait::SingleFuture => t.await_node.future = Value::NULL,
+            ActiveWait::Sleep {
+                timer: Some(timer), ..
+            } => {
+                self.cancel_timer(timer);
+            }
+            _ => {}
         }
         match end {
             // It waited for its semaphores. `run_task_step` starts it, or
@@ -2501,6 +2515,8 @@ impl BexScheduler {
             _ if !t.has_started => {}
             // SAFETY: `task` has a valid `SwitchFrame`.
             WaitEnd::Value(value) => unsafe { t.set_switch_frame_result(value) },
+            WaitEnd::Settled(future) => self.deliver_settled_future(worker, task, future),
+            WaitEnd::Threw => {}
             WaitEnd::Cancelled => Self::set_task_cancelled_exception(worker, task),
         }
     }
@@ -2591,7 +2607,7 @@ impl BexScheduler {
                 self.handle_complete(slot, worker, task);
                 return StepNext::YieldToScheduler;
             }
-            PARK_OP_AWAIT_SLOW => return self.handle_await_slow(worker, task),
+            PARK_OP_AWAIT_SLOW => Self::start_await(worker, task),
             PARK_OP_AWAIT_ANY => return self.handle_await_any(worker, task),
             PARK_OP_SLEEP => Ok(Self::start_sleep(t)),
             PARK_OP_ASYNC_AWAIT => return self.handle_async_await(slot, worker, task),
@@ -2872,10 +2888,9 @@ impl BexScheduler {
         self.settle_and_free_spawned_task(slot, worker, task, status, value, context);
     }
 
-    fn handle_await_slow(&self, worker: &mut OSWorker, task: *mut BexTask) -> StepNext {
+    fn start_await(worker: &mut OSWorker, task: *mut BexTask) -> Result<ActiveWait, WaitEnd> {
         // SAFETY: Exclusive ownership of `task`.
         let t = unsafe { &mut *task };
-        let shielded = t.park_arg != 0 || t.shielded_depth > 0;
         let future = std::mem::take(&mut t.park_val0);
         if value_as_future(future).is_none() {
             let cause = t.handling_ctx;
@@ -2883,7 +2898,7 @@ impl BexScheduler {
                 .build_panic_with_cause(RtPanic::UserPanic("await: expected Future value"), cause);
             // SAFETY: `task` is suspended and still exclusively ours.
             unsafe { (*task).set_exception(exc, ctx) };
-            return StepNext::ContinueSameTask;
+            return Err(WaitEnd::Threw);
         }
         let target = WaiterTarget::Task {
             task,
@@ -2891,52 +2906,7 @@ impl BexScheduler {
             first_of: None,
         };
         t.await_node = WaiterNode::new(future, target);
-        if self.park_on_single_future(worker, task, shielded) {
-            StepNext::YieldToScheduler
-        } else {
-            StepNext::ContinueSameTask
-        }
-    }
-
-    /// Parks `task` on the future of its `await_node`, and returns `true`. If the
-    /// future has settled, delivers its result instead. Failing that, if the task
-    /// is cancelled, delivers that.
-    fn park_on_single_future(
-        &self,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-        shielded: bool,
-    ) -> bool {
-        // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let node = &raw mut t.await_node;
-        // SAFETY: `handle_await_slow` checked that it is a future. No safepoint is
-        // reached until it is last used, so it does not move.
-        let fut = unsafe { value_as_raw_ptr((*node).future) }.cast::<FutureObject>();
-        let cancelled = loop {
-            t.set_state(TASK_PARKING, Ordering::SeqCst);
-            // SAFETY: `fut` is valid, and `node` is in a slab slot, which never moves.
-            if !unsafe { future_link_waiter(fut, node) } {
-                break false;
-            }
-            t.active_wait = ActiveWait::SingleFuture { shielded };
-            if self.is_root_abandoned(task) || (!shielded && t.is_cancelled()) {
-                // SAFETY: As above.
-                break unsafe { future_unlink_waiter(fut, node) };
-            }
-            if self.commit_park(task) {
-                return true;
-            }
-        };
-        t.set_state(TASK_RUNNABLE, Ordering::Release);
-        t.active_wait = ActiveWait::None;
-        t.await_node.future = Value::NULL;
-        if cancelled {
-            Self::set_task_cancelled_exception(worker, task);
-        } else {
-            self.deliver_settled_future(worker, task, fut);
-        }
-        false
+        Ok(ActiveWait::SingleFuture)
     }
 
     fn deliver_settled_future(
@@ -3523,6 +3493,10 @@ impl Drop for BexScheduler {
 /// How a wait ended, and so how the task resumes.
 enum WaitEnd {
     Value(Value),
+    /// This future settled. Nothing was allocated since, so it is still there.
+    Settled(*mut FutureObject),
+    /// The exception is already set.
+    Threw,
     Cancelled,
 }
 
