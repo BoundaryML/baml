@@ -193,7 +193,6 @@ static OUTPUT_POLICY: RwLock<OutputPolicy> = RwLock::new(DEFAULT_POLICY);
 /// Resolve and install the process-wide output policy before a command writes.
 pub(crate) fn init(args: OutputArgs) -> Result<(), baml_env::EnvError> {
     let policy = resolve(args, output_signals()?);
-    console::set_colors_enabled(policy.stdout.color);
     console::set_colors_enabled_stderr(policy.stderr.color);
     *OUTPUT_POLICY
         .write()

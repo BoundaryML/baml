@@ -316,3 +316,44 @@ fn a_reader_that_stops_early_is_not_an_error() {
         assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{format}");
     }
 }
+
+/// Each stream's color follows that stream: `baml check 2>err.txt` at a color
+/// terminal writes no escape codes to the file.
+#[cfg(unix)]
+#[test]
+#[allow(unsafe_code)] // std cannot open a terminal.
+fn redirected_status_lines_are_plain_while_stdout_is_a_terminal() {
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+
+    let dir = project(SOURCE);
+    let (mut controller, mut terminal) = (0, 0);
+    // SAFETY: both pointers are valid for the call, and the rest may be null.
+    let opened = unsafe {
+        libc::openpty(
+            &raw mut controller,
+            &raw mut terminal,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0);
+    // SAFETY: `openpty` succeeded, so this owns two open descriptors.
+    let (_controller, terminal) = unsafe {
+        (
+            OwnedFd::from_raw_fd(controller),
+            OwnedFd::from_raw_fd(terminal),
+        )
+    };
+    let output = command(dir.path(), &["check"])
+        .env("TERM", "xterm-256color")
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .stdout(terminal)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Checking"), "{stderr:?}");
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+}

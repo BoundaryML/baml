@@ -1,8 +1,7 @@
 //! Cargo-style status reporter.
 //!
 //! Provides a [`Reporter`] that emits cargo-shaped status lines
-//! (`   Compiling 552 files`). `console::style` auto-strips ANSI when
-//! stderr is not a TTY, so piped output stays plain.
+//! (`   Compiling 552 files`), styled by stderr's own output policy.
 //!
 //! Verb formatting matches cargo: 12-char right-aligned, bold green for
 //! normal phases.
@@ -10,7 +9,7 @@
 // Status reporting is intrinsically `print*!` to stderr — that's the
 // whole job of this module. The workspace clippy ban exists to flag
 // stray dev-prints elsewhere, not the deliberate non-TTY fallbacks
-// inside `Reporter::status` / `spin` / `finish` / `warning`.
+// here.
 #![allow(clippy::print_stderr)]
 
 use std::{
@@ -22,11 +21,9 @@ use std::{
     time::Instant,
 };
 
-use console::{Color, Style};
 use indicatif::HumanDuration;
 
-/// BAML purple for bold status verbs and section headers.
-const VERB_COLOR: Color = Color::TrueColor(0xA8, 0x55, 0xF7);
+use crate::paint::Painter;
 
 static QUIET: AtomicBool = AtomicBool::new(false);
 
@@ -39,7 +36,6 @@ pub(crate) fn quiet() -> bool {
 }
 
 /// Print a plain status line on stderr, unless `-q` was given.
-#[allow(clippy::print_stderr)]
 pub(crate) fn print_note(message: impl std::fmt::Display) {
     if !quiet() {
         eprintln!("{message}");
@@ -58,14 +54,6 @@ pub(crate) fn print_warning_once(message: impl std::fmt::Display) {
     if is_new {
         print_warning(message);
     }
-}
-
-pub(crate) fn accent_style() -> Style {
-    Style::new().fg(VERB_COLOR).bold()
-}
-
-pub(crate) fn secondary_style() -> Style {
-    Style::new().dim()
 }
 
 /// Brand-purple clap help-text styling for `baml-cli`.
@@ -118,36 +106,38 @@ impl Reporter {
         }
     }
 
+    fn is_quiet(&self) -> bool {
+        self.quiet || quiet()
+    }
+
     /// Print a one-shot status line that stays in the scrollback —
     /// cargo's `   Compiling foo v0.1.0` shape.
     pub fn status(&self, verb: &str, msg: impl AsRef<str>) {
-        if self.quiet || QUIET.load(Ordering::Relaxed) {
-            return;
+        if !self.is_quiet() {
+            eprintln!("{}", format_status(verb, msg.as_ref()));
         }
-        let line = format_status(verb, msg.as_ref());
-        eprintln!("{line}");
     }
 
     /// Mark a new phase with a persistent cargo-style line.
     pub fn spin(&self, verb: &str, msg: impl AsRef<str>) {
-        if self.quiet || QUIET.load(Ordering::Relaxed) || !crate::output::progress() {
-            return;
+        if crate::output::progress() {
+            self.status(verb, msg);
         }
-        eprintln!("{}", format_status(verb, msg.as_ref()));
     }
 
     /// Print a final cargo-style "Finished" line with elapsed wall-clock time.
     pub fn finish(&self, verb: &str, msg: impl AsRef<str>) {
-        if self.quiet || QUIET.load(Ordering::Relaxed) {
-            return;
-        }
         // `{:#}` is `HumanDuration`'s alternate form — the compact
         // `5s` / `2m` / `1h` shape, matching cargo's `Finished` line.
         // The default `{}` form spells out `5 seconds`, which is too
         // wordy for a one-line status.
         let elapsed = HumanDuration(self.started.elapsed());
-        let line = format!("{} in {elapsed:#}", format_status(verb, msg.as_ref()));
-        eprintln!("{line}");
+        self.status(verb, format!("{} in {elapsed:#}", msg.as_ref()));
+    }
+
+    /// Print a warning, even when quiet.
+    pub fn warning(&self, msg: impl std::fmt::Display) {
+        print_warning(msg);
     }
 }
 
@@ -160,32 +150,20 @@ impl Default for Reporter {
 /// Format a single status line as cargo does it: 12-char right-aligned
 /// bold BAML-purple verb, then a space, then the
 /// payload. Padding is computed on the *unstyled* verb so ANSI escape
-/// bytes don't blow up column counts. `console::Style` strips the escape
-/// when stderr isn't a TTY, so piped output stays plain.
+/// bytes don't blow up column counts.
 fn format_status(verb: &str, msg: &str) -> String {
-    let padded = format!("{verb:>12}");
-    let styled = accent_style().apply_to(padded);
+    let styled = Painter::stderr().accent(format!("{verb:>12}"));
     format!("{styled} {msg}")
-}
-
-/// Bold-red `error` keyword, matching diagnostic headers.
-fn error_prefix() -> impl std::fmt::Display {
-    Style::new().red().bold().apply_to("error")
-}
-
-/// Bold-yellow `warning` keyword, matching diagnostic headers.
-fn warning_prefix() -> impl std::fmt::Display {
-    Style::new().yellow().bold().apply_to("warning")
 }
 
 /// Print a single-line error with a bold-red `error:` header to stderr.
 pub fn print_error(msg: impl std::fmt::Display) {
-    eprintln!("{}: {msg}", error_prefix());
+    eprintln!("{}: {msg}", Painter::stderr().bad("error"));
 }
 
 /// Print a one-line warning with a bold-yellow `warning:` header to stderr.
 pub fn print_warning(msg: impl std::fmt::Display) {
-    eprintln!("{}: {msg}", warning_prefix());
+    eprintln!("{}: {msg}", Painter::stderr().warn("warning"));
 }
 
 /// Print actionable Boundary diagnostics once, retaining their typed transport source.
@@ -193,7 +171,7 @@ pub fn print_anyhow_error(error: &anyhow::Error) {
     if let Some(reported) = error.downcast_ref::<bcs_api::diagnostics::ReportedError>() {
         print_error(&reported.diagnostic);
     } else {
-        eprintln!("{}: {error}", error_prefix());
+        print_error(error);
         let causes: Vec<_> = error.chain().skip(1).collect();
         if !causes.is_empty() {
             eprintln!();
@@ -202,17 +180,6 @@ pub fn print_anyhow_error(error: &anyhow::Error) {
                 eprintln!("    {i}: {cause}");
             }
         }
-    }
-}
-
-impl Reporter {
-    /// Print a warning. Mirrors the formatting of [`print_warning`].
-    pub fn warning(&self, msg: impl std::fmt::Display) {
-        let line = format!(
-            "{}: {msg}",
-            Style::new().yellow().bold().apply_to("warning")
-        );
-        eprintln!("{line}");
     }
 }
 
@@ -239,22 +206,5 @@ mod tests {
             stripped.starts_with("     Loading bar"),
             "got: {stripped:?}"
         );
-    }
-
-    #[test]
-    fn shared_styles_use_brand_accent_and_default_secondary_text() {
-        let accent = accent_style()
-            .force_styling(true)
-            .apply_to("accent")
-            .to_string();
-        assert!(accent.contains("\x1b[38;2;168;85;247m"), "{accent:?}");
-        assert!(!accent.contains("\x1b[38;5;"), "{accent:?}");
-
-        let secondary = secondary_style()
-            .force_styling(true)
-            .apply_to("secondary")
-            .to_string();
-        assert!(secondary.contains("\x1b[2m"), "{secondary:?}");
-        assert!(!secondary.contains("\x1b[38;"), "{secondary:?}");
     }
 }

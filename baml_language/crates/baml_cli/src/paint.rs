@@ -25,7 +25,7 @@ use baml_ide::{
     DefinitionKind, ModifierSet, SemanticToken, SemanticTokenType, metrics::written_declaration,
     semantic_highlight_style, semantic_tokens,
 };
-use console::Style;
+use console::{Color, Style};
 use text_size::{TextRange, TextSize};
 
 fn style_for(token_type: SemanticTokenType, modifiers: ModifierSet) -> Style {
@@ -337,14 +337,15 @@ impl Painter {
         style.force_styling(self.color).apply_to(text).to_string()
     }
 
-    /// A section header, in the brand accent.
+    /// A section header or status verb, in the brand purple.
     pub fn accent(&self, text: impl std::fmt::Display) -> String {
-        self.apply(crate::reporter::accent_style(), text)
+        const PURPLE: Color = Color::TrueColor(0xA8, 0x55, 0xF7);
+        self.apply(Style::new().fg(PURPLE).bold(), text)
     }
 
     /// Secondary text: hints, locations, column headers.
     pub fn dim(&self, text: impl std::fmt::Display) -> String {
-        self.apply(crate::reporter::secondary_style(), text)
+        self.apply(Style::new().dim(), text)
     }
 
     /// A state that is on or healthy.
@@ -352,7 +353,12 @@ impl Painter {
         self.apply(Style::new().green().bold(), text)
     }
 
-    /// A state that is off or failing.
+    /// A warning's label.
+    pub fn warn(&self, text: impl std::fmt::Display) -> String {
+        self.apply(Style::new().yellow().bold(), text)
+    }
+
+    /// An error's label, or a state that is off or failing.
     pub fn bad(&self, text: impl std::fmt::Display) -> String {
         self.apply(Style::new().red().bold(), text)
     }
@@ -569,7 +575,7 @@ mod tests {
     };
     use baml_ide::{ModifierSet, SemanticTokenType};
 
-    use super::{Highlighter, MessageHighlighter, highlight_str, style_for};
+    use super::{Highlighter, MessageHighlighter, Painter, highlight_str, style_for};
 
     /// One rendering effect of an SGR escape, decoded from its parameter list.
     /// Modeling decoded effects (not raw byte fragments) keeps the assertions
@@ -631,6 +637,18 @@ mod tests {
     const BOLD: Sgr = Sgr::Attr(1);
     const ITALIC: Sgr = Sgr::Attr(3);
     const YELLOW: Sgr = Sgr::Attr(33);
+
+    #[test]
+    fn shared_styles_use_brand_accent_and_default_secondary_text() {
+        let painter = Painter::new(true, false);
+        let accent = painter.accent("accent");
+        assert!(accent.contains("\x1b[38;2;168;85;247m"), "{accent:?}");
+        assert!(!accent.contains("\x1b[38;5;"), "{accent:?}");
+
+        let secondary = painter.dim("secondary");
+        assert!(secondary.contains("\x1b[2m"), "{secondary:?}");
+        assert!(!secondary.contains("\x1b[38;"), "{secondary:?}");
+    }
 
     /// Ordinary names must keep the terminal's default foreground: forcing a
     /// concrete color (the old white) breaks on light backgrounds.
