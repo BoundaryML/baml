@@ -1,0 +1,118 @@
+/// Makes a second, independent value of the same type.
+///
+/// A class implements `baml.Clone` to say that it can be cloned and how.
+/// Changing the clone never changes the original, so an implementation clones
+/// every field that can change. Nothing implements it implicitly: a class
+/// without an `implements baml.Clone` block has no `clone`.
+///
+/// ```baml
+/// class Cart {
+///   customer: string
+///   items: string[]
+///   implements baml.Clone {
+///     function clone(self) -> Self throws never {
+///       Cart { customer: self.customer, items: self.items.clone() }
+///     }
+///   }
+/// }
+///
+/// let saved = cart.clone();
+/// cart.items.push("tea");   // `saved.items` is unchanged
+/// ```
+///
+/// `int`, `bigint`, `float`, `bool`, `string` and `null` can't change, so their
+/// clone is the value itself. A `uint8array` clones its bytes. `T[]` implements
+/// `Clone` when `T` does, and `map<K, V>` when both `K` and `V` do.
+///
+/// Unlike `baml.deep_copy`, which copies any value structurally, `clone` runs
+/// the implementations. It doesn't track sharing: an object that a list holds
+/// twice becomes two objects.
+interface Clone {
+    /// Returns a value equal in content to `self` that shares nothing with it
+    /// that can change.
+    function clone(self) -> Self throws never;
+}
+
+implement Clone for int {
+    function clone(self) -> Self throws never {
+        self
+    }
+}
+
+implement Clone for bigint {
+    function clone(self) -> Self throws never {
+        self
+    }
+}
+
+implement Clone for float {
+    function clone(self) -> Self throws never {
+        self
+    }
+}
+
+implement Clone for bool {
+    function clone(self) -> Self throws never {
+        self
+    }
+}
+
+implement Clone for string {
+    function clone(self) -> Self throws never {
+        self
+    }
+}
+
+implement Clone for null {
+    function clone(self) -> Self throws never {
+        self
+    }
+}
+
+implement Clone for uint8array {
+    /// Returns a new array with the same bytes.
+    function clone(self) -> Self throws never {
+        self.slice(0, self.length())
+    }
+}
+
+implement<T extends Clone> Clone for T[] {
+    /// Returns a new array holding a clone of each element, in order.
+    ///
+    /// # Examples
+    /// ```baml
+    /// let rows = [[1], [2]];
+    /// let copy = rows.clone();
+    /// rows[0].push(9);   // copy is still [[1], [2]]
+    /// ```
+    function clone(self) -> Self throws never {
+        self.map((item: T) -> T throws never { item.clone() })
+    }
+}
+
+implement<K extends Clone, V extends Clone> Clone for map<K, V> {
+    /// Returns a new map holding a clone of each key and value, in the same
+    /// order.
+    ///
+    /// # Examples
+    /// ```baml
+    /// let stock = { "tea": [1, 2] };
+    /// let copy = stock.clone();
+    /// stock["tea"].push(3);   // copy["tea"] is still [1, 2]
+    /// ```
+    function clone(self) -> Self throws never {
+        // One read of the map, so a `clone` that writes to it changes nothing
+        // here.
+        let entries = self._entries();
+        let keys = entries.0;
+        let values = entries.1;
+        let out: map<K, V> = {};
+        let n = keys.length();
+        let i = 0;
+        while (i < n) {
+            out.set(keys[i].clone(), values[i].clone());
+            i += 1;
+        }
+        out
+    }
+}
