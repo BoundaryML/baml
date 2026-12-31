@@ -1126,33 +1126,33 @@ fn looks_like_path(target: &str) -> bool {
 }
 
 fn default_output_path(default_basename: &str, target_triple: &str) -> PathBuf {
-    let mut path = PathBuf::from(default_basename);
-    if native_link::is_windows_msvc(target_triple)
-        && path.extension().and_then(|ext| ext.to_str()) != Some("exe")
-    {
-        path.set_extension("exe");
+    if native_link::is_windows_msvc(target_triple) {
+        with_suffix(default_basename, ".exe")
+    } else {
+        PathBuf::from(default_basename)
     }
-    path
+}
+
+/// `name` ending in `suffix`. What follows another dot in `name` stays, so
+/// `tool.v1` and `tool.v2` give two files.
+fn with_suffix(name: &str, suffix: &str) -> PathBuf {
+    let stem = name.strip_suffix(suffix).unwrap_or(name);
+    PathBuf::from(format!("{stem}{suffix}"))
 }
 
 fn default_shared_output_path(default_basename: &str, target_triple: &str) -> PathBuf {
     if native_link::is_windows_msvc(target_triple) {
-        let mut path = PathBuf::from(default_basename);
-        if path.extension().and_then(|ext| ext.to_str()) != Some("dll") {
-            path.set_extension("dll");
-        }
-        return path;
+        return with_suffix(default_basename, ".dll");
     }
-    let ext = if target_triple.contains("apple-darwin") {
-        "dylib"
+    let suffix = if target_triple.contains("apple-darwin") {
+        ".dylib"
     } else {
-        "so"
+        ".so"
     };
     let stem = default_basename
         .strip_prefix("lib")
         .unwrap_or(default_basename);
-    let stem = stem.strip_suffix(&format!(".{ext}")).unwrap_or(stem);
-    PathBuf::from(format!("lib{stem}.{ext}"))
+    with_suffix(&format!("lib{stem}"), suffix)
 }
 // Tests
 // ============================================================================
@@ -1400,6 +1400,19 @@ mod tests {
         let msg = format!("{err}");
         assert!(msg.contains("unsupported pack target"), "got: {msg}");
         assert!(msg.contains("x86_64-unknown-linux-gnu"), "got: {msg}");
+    }
+
+    #[test]
+    fn default_windows_output_keeps_the_whole_name() {
+        let target = "x86_64-pc-windows-msvc";
+        assert_eq!(
+            default_output_path("tool.v1", target),
+            PathBuf::from("tool.v1.exe")
+        );
+        assert_eq!(
+            default_shared_output_path("tool.v1", target),
+            PathBuf::from("tool.v1.dll")
+        );
     }
 
     #[test]
