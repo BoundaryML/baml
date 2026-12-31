@@ -46,14 +46,14 @@ use bex2_runtime::{
     cli_entry::run_packed_cli,
     json::{parse_json_value, stringify_json_value},
     native_abi::{
-        NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_abi_v8_3e9b4a1c,
-        baml_native_rt_alloc_instance_by_class, baml_native_rt_alloc_rust_class_by_class,
-        baml_native_rt_array_new_typed, baml_native_rt_array_push, baml_native_rt_async_drop,
-        baml_native_rt_async_poll, baml_native_rt_async_root_get, baml_native_rt_async_root_push,
-        baml_native_rt_async_start, baml_native_rt_enter_native, baml_native_rt_exit_native,
-        baml_native_rt_get_root, baml_native_rt_map_new_typed, baml_native_rt_map_set,
-        baml_native_rt_pop_roots_to, baml_native_rt_push_root, baml_native_rt_root_mark,
-        baml_native_rt_throw_panic, baml_rt_init_static_metadata,
+        NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_native_rt_alloc_instance_by_class,
+        baml_native_rt_alloc_rust_class_by_class, baml_native_rt_array_new_typed,
+        baml_native_rt_array_push, baml_native_rt_async_drop, baml_native_rt_async_poll,
+        baml_native_rt_async_root_get, baml_native_rt_async_root_push, baml_native_rt_async_start,
+        baml_native_rt_enter_native, baml_native_rt_exit_native, baml_native_rt_get_root,
+        baml_native_rt_map_new_typed, baml_native_rt_map_set, baml_native_rt_pop_roots_to,
+        baml_native_rt_push_root, baml_native_rt_root_mark, baml_native_rt_throw_panic,
+        baml_rt_init_static_metadata,
     },
     ops::{
         MAX_RECURSION_DEPTH, alloc_num_bigint, array_concat, array_filled, array_get, array_join,
@@ -2942,25 +2942,9 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
 
 #[test]
 fn native_rt_constants_match_the_runtime() {
-    use std::{collections::BTreeSet, path::Path};
-
-    fn extract_abi_syms(src: &str) -> BTreeSet<String> {
-        let mut syms = BTreeSet::new();
-        for line in src.lines() {
-            if let Some(pos) = line.find("baml_abi_") {
-                let rest = &line[pos..];
-                let end = rest
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .unwrap_or(rest.len());
-                syms.insert(rest[..end].to_owned());
-            }
-        }
-        syms
-    }
+    use std::path::Path;
 
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let native_abi_rs = std::fs::read_to_string(manifest_dir.join("src/native_abi.rs"))
-        .expect("read bex2_runtime/src/native_abi.rs");
     let native_rt_rs = std::fs::read_to_string(manifest_dir.join("../baml_native_rt/src/lib.rs"))
         .expect("read baml_native_rt/src/lib.rs");
 
@@ -2980,15 +2964,6 @@ fn native_rt_constants_match_the_runtime() {
             .contains("pub use bex2_heap_types::{CARD_DIRTY, CARD_SHIFT, dirty_card_atomic};"),
         "baml_native_rt/src/lib.rs must re-export CARD_DIRTY, CARD_SHIFT, dirty_card_atomic from bex2_heap_types"
     );
-
-    // NB-76: verify link-time ABI hash static matches 1:1 between `native_abi.rs` and `baml_native_rt/src/lib.rs`.
-    let abi_exported = extract_abi_syms(&native_abi_rs);
-    let abi_imported = extract_abi_syms(&native_rt_rs);
-    assert!(
-        !abi_exported.is_empty() && abi_exported == abi_imported,
-        "NB-76 baml_abi_* link symbol mismatch: exported={abi_exported:?}, imported={abi_imported:?}"
-    );
-    assert_eq!(baml_abi_v8_3e9b4a1c, 0);
 }
 
 #[test]

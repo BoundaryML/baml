@@ -37,9 +37,8 @@ use crate::static_materialize::{
 ///
 /// Generated `glue.rs` crates reference this symbol via `baml_native_rt::__glue::verify_abi_link()`
 /// so linking an ABI-mismatched native crate against `bex2_runtime` fails at link time.
-/// SYNC: must match `baml_native_rt` (verified in `bex2_runtime/tests/runtime_tests.rs`).
-#[unsafe(no_mangle)]
-pub static baml_abi_v8_3e9b4a1c: u8 = 0;
+#[unsafe(export_name = bex2_heap_types::native_abi_symbol!())]
+pub static NATIVE_ABI: u8 = 0;
 
 // ============================================================================
 // Static Metadata Materialization

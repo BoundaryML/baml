@@ -1,6 +1,9 @@
 //! Checks the C functions that the crates linked into Rust packages import from
 //! `bex2_runtime` and `bex2_scheduler`. Those crates cannot depend on the
 //! runtime, so they declare what they call, and the linker compares only names.
+//!
+//! Also checks that the symbol which keeps objects built for different ABIs from
+//! linking changes with the ABI.
 
 #![cfg(not(target_family = "wasm"))]
 
@@ -10,10 +13,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::{
-    Abi, FnArg, ForeignItem, GenericArgument, ItemForeignMod, ItemStruct, ItemType, PathArguments,
-    ReturnType, Signature, Type, visit::Visit,
+    Abi, Attribute, FnArg, ForeignItem, GenericArgument, ItemForeignMod, ItemStruct, ItemType,
+    PathArguments, ReturnType, Signature, Type, visit::Visit,
 };
 
 /// The C functions and the types that one file declares.
@@ -308,5 +312,200 @@ fn signatures_that_differ_do_not_agree() {
             expected,
             "{definition}"
         );
+    }
+}
+
+/// The items that decide how compiled programs, Rust packages and the runtime
+/// lay out what they share: types, constants, and the macros that define them.
+struct AbiItems {
+    /// Whether only the types of serialized metadata count.
+    only_serialized: bool,
+    items: BTreeSet<String>,
+}
+
+impl AbiItems {
+    fn add(&mut self, attrs: &[Attribute], item: &impl ToTokens) {
+        let serialized = attrs.iter().any(|attr| {
+            attr.path().is_ident("derive")
+                && attr
+                    .to_token_stream()
+                    .to_string()
+                    .contains("BorshSerialize")
+        });
+        if serialized || !self.only_serialized {
+            let mut text = String::new();
+            write_tokens(item.to_token_stream(), &mut text);
+            self.items.insert(text);
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for AbiItems {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let is_test = |attr: &Attribute| attr.to_token_stream().to_string().contains("test");
+        if !module.attrs.iter().any(is_test) {
+            syn::visit::visit_item_mod(self, module);
+        }
+    }
+
+    fn visit_item_fn(&mut self, _: &'ast syn::ItemFn) {}
+
+    fn visit_impl_item_fn(&mut self, _: &'ast syn::ImplItemFn) {}
+
+    fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
+        self.add(&item.attrs, item);
+    }
+
+    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        self.add(&item.attrs, item);
+    }
+
+    fn visit_item_union(&mut self, item: &'ast syn::ItemUnion) {
+        self.add(&item.attrs, item);
+    }
+
+    fn visit_item_type(&mut self, item: &'ast ItemType) {
+        self.add(&item.attrs, item);
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        // `const _` holds assertions.
+        if item.ident != "_" {
+            self.add(&item.attrs, item);
+        }
+    }
+
+    fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
+        self.add(&item.attrs, item);
+    }
+
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        if item
+            .ident
+            .as_ref()
+            .is_none_or(|name| name != "native_abi_symbol")
+        {
+            self.add(&item.attrs, item);
+        }
+    }
+}
+
+/// Writes `tokens` without what does not change the ABI: comments, lints and
+/// visibility.
+fn write_tokens(tokens: TokenStream, out: &mut String) {
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        match &token {
+            TokenTree::Punct(punct) if punct.as_char() == '#' => {
+                if let Some(TokenTree::Group(group)) = tokens.peek()
+                    && let Some(TokenTree::Ident(name)) = group.stream().into_iter().next()
+                    && ["doc", "allow", "expect", "must_use", "inline"]
+                        .iter()
+                        .any(|skip| name == skip)
+                {
+                    tokens.next();
+                    continue;
+                }
+            }
+            TokenTree::Ident(ident) if ident == "pub" => {
+                if let Some(TokenTree::Group(group)) = tokens.peek()
+                    && let Some(TokenTree::Ident(scope)) = group.stream().into_iter().next()
+                    && ["crate", "super", "self", "in"]
+                        .iter()
+                        .any(|word| scope == word)
+                {
+                    tokens.next();
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if let TokenTree::Group(group) = &token {
+            let (open, close) = match group.delimiter() {
+                Delimiter::Parenthesis => ("( ", ") "),
+                Delimiter::Brace => ("{ ", "} "),
+                Delimiter::Bracket => ("[ ", "] "),
+                Delimiter::None => ("", ""),
+            };
+            out.push_str(open);
+            write_tokens(group.stream(), out);
+            out.push_str(close);
+        } else {
+            out.push_str(&token.to_string());
+            out.push(' ');
+        }
+    }
+}
+
+/// Change this when the ABI changes in a way that its declarations do not show,
+/// such as what a runtime function does with an argument.
+const ABI_REVISION: u32 = 0;
+
+#[test]
+fn the_abi_symbol_has_the_hash_of_the_abi() {
+    let mut abi = AbiItems {
+        only_serialized: false,
+        items: BTreeSet::new(),
+    };
+    for (name, only_serialized) in [
+        ("bex2_abi", false),
+        ("bex2_heap_types", false),
+        // The metadata of a program holds its types.
+        ("baml_type", true),
+    ] {
+        abi.only_serialized = only_serialized;
+        let mut files = Vec::new();
+        rust_files(&crates_dir().join(name).join("src"), &mut files);
+        for path in files {
+            let source = fs::read_to_string(&path).unwrap();
+            abi.visit_file(&syn::parse_file(&source).unwrap());
+        }
+    }
+    for (_, file) in declarations() {
+        for import in &file.imports {
+            abi.items
+                .insert(format!("{} {}", import.ident, file.c_signature(import)));
+        }
+    }
+    assert!(
+        abi.items.len() > 500,
+        "found only {} items",
+        abi.items.len()
+    );
+
+    // FNV-1a, which is the same everywhere.
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for item in [ABI_REVISION.to_string()].iter().chain(&abi.items) {
+        for byte in item.bytes().chain([0]) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    assert_eq!(
+        bex2_heap_types::native_abi_symbol!(),
+        format!("baml_abi_{hash:016x}"),
+        "the native ABI changed: put the name on the right in `native_abi_symbol!`"
+    );
+}
+
+#[test]
+fn comments_and_visibility_are_not_in_the_hash_of_the_abi() {
+    let text = |source: &str| {
+        let mut out = String::new();
+        write_tokens(source.parse().unwrap(), &mut out);
+        out
+    };
+    let plain = text("#[repr(C)] struct Header { tag: u8, len: u32 }");
+    assert_eq!(
+        plain,
+        text(
+            "/// Doc.\n#[repr(C)] #[allow(unused)] pub struct Header { /** The tag. */ pub(crate) tag: u8, pub len: u32 }"
+        )
+    );
+    for changed in [
+        "#[repr(C)] struct Header { len: u32, tag: u8 }",
+        "#[repr(C)] struct Header { tag: u8, len: u64 }",
+        "struct Header { tag: u8, len: u32 }",
+    ] {
+        assert_ne!(plain, text(changed));
     }
 }
