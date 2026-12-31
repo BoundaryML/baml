@@ -19,6 +19,7 @@ use bex2_heap_types::{
 };
 
 use crate::{
+    MaterializedProgram,
     ops::{alloc_num_bigint, array_push, bigint_to_num, read_str},
     reflect::{
         alloc_instance_with_fields, alloc_kind_view, alloc_type_val, alloc_union_view,
@@ -505,10 +506,16 @@ pub unsafe extern "C" fn reflect_class_instantiate(
     };
 
     // Refuse reflection kind view classes (`reflect.Class`, `reflect.Enum`, etc.).
-    if let Some(prog) = program_of(w)
+    let cls_ref = unsafe { cls_ptr.as_ref() };
+    if cls_ref.package().is_some()
+        && *cls_ref.package() == program_of(w).and_then(MaterializedProgram::reflect_package)
+        && cls_ref
+            .namespace_path()
+            .as_deref()
+            .is_none_or(str::is_empty)
         && TypeKind::ALL
             .iter()
-            .any(|k| prog.find_reflect_class("", kind_class_name(*k)) == Some(cls_ptr))
+            .any(|k| *kind_class_name(*k) == **cls_ref.name())
     {
         throw_invalid_argument(
             w,
@@ -519,7 +526,6 @@ pub unsafe extern "C" fn reflect_class_instantiate(
         return;
     }
 
-    let cls_ref = unsafe { cls_ptr.as_ref() };
     if cls_ref.kind().contains(ClassKind::RUST) {
         throw_invalid_argument(
             w,
