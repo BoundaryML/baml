@@ -1,12 +1,13 @@
-// Who signed in with GitHub, for BEP API tokens. Server only.
+// Who signed in with GitHub, and who may write to BEPs. Server only.
 //
 // The GitHub callback is the one place the server knows the viewer's real GitHub account; there it
-// sets this signed cookie for everyone who signs in. Only /api/token reads it: BEP API tokens go
-// to BoundaryML organization members (the BCS cookie, src/lib/bcs-auth.ts) and to the
-// collaborators outside the organization listed in BEPS_TOKEN_GUESTS. This cookie never grants
+// sets this signed cookie. BEP writes, AI calls and API tokens are for collaborators: BoundaryML
+// organization members (the BCS cookie, src/lib/bcs-auth.ts) and the people outside the
+// organization listed in BEPS_TOKEN_GUESTS. Everyone else can only read. This cookie never grants
 // access to BCS proposals: it is signed for a different use, and nothing in BCS reads it.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
+import { currentViewer } from "./bcs-auth";
 
 export const USER_COOKIE = "beps_user";
 const USER_SECONDS = 14 * 24 * 60 * 60;
@@ -31,7 +32,6 @@ function mac(payload: string, key: string): string {
   return createHmac("sha256", key).update(payload).digest("base64url");
 }
 
-/** The cookie's value for a GitHub account the callback just verified, or null when not configured. */
 export function signUser(user: BepsUser): string | null {
   const key = secret();
   if (!key) return null;
@@ -60,15 +60,14 @@ export function verifyUser(token: string | undefined): BepsUser | null {
   }
 }
 
-/** The GitHub account signed in on this request, from the callback's cookie. */
 export async function currentUser(): Promise<BepsUser | null> {
   const jar = await cookies();
   return verifyUser(jar.get(USER_COOKIE)?.value);
 }
 
 /**
- * Whether `login` is a collaborator outside the BoundaryML organization who may get a BEP API
- * token: BEPS_TOKEN_GUESTS lists their GitHub logins, comma-separated.
+ * Whether `login` is a collaborator outside the BoundaryML organization, who may write to BEPs and
+ * get an API token: BEPS_TOKEN_GUESTS lists their GitHub logins, comma-separated.
  */
 export function isTokenGuest(login: string): boolean {
   const guests = (process.env.BEPS_TOKEN_GUESTS ?? "")
@@ -76,4 +75,11 @@ export function isTokenGuest(login: string): boolean {
     .map((each) => each.trim().replace(/^@/, "").toLowerCase())
     .filter(Boolean);
   return guests.includes(login.toLowerCase());
+}
+
+export async function currentCollaborator(): Promise<BepsUser | null> {
+  const member = await currentViewer();
+  if (member) return { githubId: member.githubId, login: member.login };
+  const user = await currentUser();
+  return user && isTokenGuest(user.login) ? user : null;
 }

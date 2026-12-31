@@ -16,7 +16,65 @@
 )]
 use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_F_4_baml_1_7_archive_7_extract(
+pub extern "C" fn __baml_rust_F_4_baml_1_7_archive_9__uextract(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+) -> *mut ::core::ffi::c_void {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(ctx, || {
+            let val_0 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
+            };
+            let val_1 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize))
+            };
+            let val_2 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 2usize))
+            };
+            let val_3 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 3usize))
+            };
+            __glue::spawn_owned_async_result(ctx, async move {
+                <crate::Natives as crate::bindings::archive::Rust>::_extract(
+                    val_0, val_1, val_2, val_3,
+                )
+                .await
+            })
+        })
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_F_4_baml_1_7_archive_12__uread_ufile(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+) -> *mut ::core::ffi::c_void {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(ctx, || {
+            let val_0 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
+            };
+            let val_1 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize))
+            };
+            let val_2 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 2usize))
+            };
+            let val_3 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 3usize))
+            };
+            __glue::spawn_owned_async_result(ctx, async move {
+                <crate::Natives as crate::bindings::archive::Rust>::_read_file(
+                    val_0, val_1, val_2, val_3,
+                )
+                .await
+            })
+        })
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_F_4_baml_1_7_archive_9__uentries(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
 ) -> *mut ::core::ffi::c_void {
@@ -33,52 +91,8 @@ pub extern "C" fn __baml_rust_F_4_baml_1_7_archive_7_extract(
                 ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 2usize))
             };
             __glue::spawn_owned_async_result(ctx, async move {
-                <crate::Natives as crate::bindings::archive::Rust>::extract(val_0, val_1, val_2)
+                <crate::Natives as crate::bindings::archive::Rust>::_entries(val_0, val_1, val_2)
                     .await
-            })
-        })
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_F_4_baml_1_7_archive_10_read_ufile(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-) -> *mut ::core::ffi::c_void {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_async_start(ctx, || {
-            let val_0 = unsafe {
-                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
-            };
-            let val_1 = unsafe {
-                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize))
-            };
-            let val_2 = unsafe {
-                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 2usize))
-            };
-            __glue::spawn_owned_async_result(ctx, async move {
-                <crate::Natives as crate::bindings::archive::Rust>::read_file(val_0, val_1, val_2)
-                    .await
-            })
-        })
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_F_4_baml_1_7_archive_7_entries(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-) -> *mut ::core::ffi::c_void {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_async_start(ctx, || {
-            let val_0 = unsafe {
-                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
-            };
-            let val_1 = unsafe {
-                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize))
-            };
-            __glue::spawn_owned_async_result(ctx, async move {
-                <crate::Natives as crate::bindings::archive::Rust>::entries(val_0, val_1).await
             })
         })
     }

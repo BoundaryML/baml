@@ -3,7 +3,7 @@
 // while dispatching the exact class-method FQN over the bridge.
 
 class StaticPayload {
-  value string
+  value: string
 }
 
 enum StaticMood {
@@ -14,7 +14,7 @@ enum StaticMood {
 type StaticPayloadAlias = StaticPayload
 
 class StaticMethodError {
-  message string
+  message: string
 }
 
 class Edge {

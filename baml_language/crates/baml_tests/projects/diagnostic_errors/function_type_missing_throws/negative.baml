@@ -1,8 +1,8 @@
 type Alias = (x: int) -> int
 
 class Holder {
-  cb (value: int) -> int
-  opt_cb ((value: int) -> int)?
+  cb: (value: int) -> int
+  opt_cb: ((value: int) -> int)?
 }
 
 function let_annotation() -> int {

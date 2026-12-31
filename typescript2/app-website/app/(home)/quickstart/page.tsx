@@ -21,11 +21,6 @@ export const metadata = createMetadata({
   title: 'Quickstart',
 });
 
-// The install page, in the homepage's BAML lane, linked from the nav's bar and Platform menu and from
-// the footer. It offers one prompt to hand to a coding agent, then the same setup as numbered steps
-// for anyone who would rather run the commands, then what to write in BAML first, then where to go
-// once BAML is running: Boundary's cloud for production, Discord, and a few links.
-
 type Step = {
   after?: { body: ReactNode; commands: Command[] };
   body: ReactNode;
@@ -93,7 +88,13 @@ const STEPS: Step[] = [
     title: 'Run something',
   },
   {
-    body: 'This step is optional. Agents work through the CLI, and the playground runs in a browser.',
+    body: (
+      <>
+        This step is optional. Agents work through the CLI, and you can run
+        functions and tests from the terminal with <Cmd>baml run</Cmd> and{' '}
+        <Cmd>baml test</Cmd>.
+      </>
+    ),
     commands: [
       { cmd: 'baml ide install --code', note: 'VS Code' },
       { cmd: 'baml ide install --cursor', note: 'Cursor' },
@@ -102,7 +103,7 @@ const STEPS: Step[] = [
         note: 'another VS Code-based editor: writes a .vsix here to install',
       },
       { cmd: 'baml lsp', note: 'Zed, JetBrains, Neovim, or any LSP client' },
-      { cmd: 'baml playground', note: 'no editor at all' },
+      { cmd: 'baml test', note: 'no editor at all — run tests from the CLI' },
     ],
     title: 'Set up your editor',
   },
@@ -117,7 +118,6 @@ const HANDY_LINKS = [
   },
 ];
 
-// The smallest workflow that runs baml-action on pull requests. The action's README has the rest.
 const WORKFLOW = `name: BAML
 on: [pull_request]
 permissions:
@@ -134,7 +134,6 @@ const H2 =
   'font-display font-medium text-[24px] leading-[1.2] tracking-[-0.02em] text-head';
 const BODY = 'text-[16px] leading-[1.6] text-body';
 
-/** The quickstart: an agent prompt, the same setup as numbered steps, then production and help. */
 export default function QuickstartPage() {
   return (
     <PageShell>
@@ -154,7 +153,6 @@ export default function QuickstartPage() {
             Copy one prompt into Claude Code, Codex, or Cursor, and it runs the
             steps below for you.
           </p>
-          {/* The install unit spans the column so it lines up with the steps below. */}
           <div className="mt-6 [&>div]:max-w-none">
             <TryBaml />
           </div>

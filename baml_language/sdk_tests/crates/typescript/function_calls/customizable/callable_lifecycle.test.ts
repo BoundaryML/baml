@@ -1,14 +1,13 @@
-import { CancelToken } from "./baml_sdk/baml/spawn/index.js";
+import { CancelToken  } from "./baml_sdk/baml/spawn/index.js";
 /** Shared retained-callable and cancelled-waiter contracts.
  * No particular async closure API or callback cancellation mechanism is
  * required. Native-blocking regressions need an external process deadline.
  */
-import "./baml_sdk/index.js";
-import { BamlAbortError } from "@boundaryml/baml-bridge";
+import { BamlAbortError  } from "./baml_sdk/index.js";
 import { describe, expect, it } from "vitest";
 import * as baml from "./baml_sdk/host_callable_tests/index.js";
 
-describe("callable_lifecycle", () => {
+describe("callable_lifecycle", async () => {
   it("returned_closure_retains_host_callback", async () => {
     const calls: number[] = [];
     const callback = (value: number) => {
@@ -36,7 +35,7 @@ describe("callable_lifecycle", () => {
   });
 
   it("cancelled_waiter_stays_cancelled_when_callback_returns_late", async () => {
-    const ctx = CancelToken.new_sync();
+    const ctx = await CancelToken.new();
     let enter!: () => void;
     const entered = new Promise<void>((resolve) => {
       enter = resolve;
@@ -63,7 +62,7 @@ describe("callable_lifecycle", () => {
     const outcome = call.catch((error: unknown) => error);
     try {
       await entered;
-      ctx.cancel_sync();
+      await ctx.cancel();
       const cancellation = await outcome;
       expect(cancellation).toBeInstanceOf(BamlAbortError);
       release();
@@ -73,7 +72,7 @@ describe("callable_lifecycle", () => {
       expect(await baml.call_int_callback((value) => value, 2)).toBe(2);
     } finally {
       release();
-      ctx.cancel_sync();
+      await ctx.cancel();
       await outcome;
     }
   });

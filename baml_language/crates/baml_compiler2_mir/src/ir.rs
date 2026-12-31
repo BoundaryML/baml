@@ -1,5 +1,3 @@
-//! MIR data structures (re-exported from `baml_bcu`) and normal-form type helpers.
-
 use baml_base::Span;
 pub use baml_bcu::{
     BcuFileId, BcuModule, BcuSpan, FuncId, FuncKey, GlobalId, GlobalRef as BcuGlobalRef, LocalFunc,
@@ -16,7 +14,6 @@ use baml_type::DeclName;
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct MirInternalError {
     pub message: String,
-    /// The source being lowered when the inconsistency was found.
     pub span: Option<Span>,
 }
 
@@ -28,8 +25,6 @@ impl std::fmt::Display for MirInternalError {
 
 impl std::error::Error for MirInternalError {}
 
-/// Compiler-internal runtime type headed by [`DeclName`] (for `Facts` subtype
-/// queries, dispatch resolution, and contract checking).
 pub(crate) type DeclRuntimeTy = baml_type::RuntimeTy<DeclName>;
 
 /// `ty` in the checker's normal form: each union flat, without repeats or
@@ -45,7 +40,6 @@ pub(crate) fn normal_ty(
     })
 }
 
-/// The union of `members` as one type, in its [normal form](normal_ty).
 pub(crate) fn union_of(
     facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
     members: impl IntoIterator<Item = DeclRuntimeTy>,

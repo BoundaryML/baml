@@ -308,7 +308,7 @@ function f(items: int[], rows: string[][]) -> int {
         (number)))))
 
 ==================
-let else, defer, watch let
+let else, defer
 ==================
 
 function f(value: int | string) -> int {
@@ -317,7 +317,7 @@ function f(value: int | string) -> int {
     let cleanup = v;
     cleanup;
   }
-  watch let observed = v;
+  let observed = v;
   observed
 }
 

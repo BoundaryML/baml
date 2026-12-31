@@ -66,7 +66,6 @@ const fn unpack_head(packed: u64) -> (u32, u32) {
     (steal, real)
 }
 
-/// Cache-line-padded single-owner / multi-thief work-stealing deque.
 #[repr(C, align(128))]
 pub struct ChaseLevDeque<T> {
     head: AtomicU64,
@@ -85,7 +84,6 @@ unsafe impl<T> Send for ChaseLevDeque<T> {}
 unsafe impl<T> Sync for ChaseLevDeque<T> {}
 
 impl<T> ChaseLevDeque<T> {
-    /// Creates an empty work-stealing deque.
     pub fn new() -> Self {
         Self {
             head: AtomicU64::new(0),
@@ -98,7 +96,6 @@ impl<T> ChaseLevDeque<T> {
         }
     }
 
-    /// Approximate number of unclaimed entries currently in the deque.
     #[inline]
     pub fn len(&self) -> usize {
         let (_, real) = unpack_head(self.head.load(Ordering::Relaxed));
@@ -106,15 +103,11 @@ impl<T> ChaseLevDeque<T> {
         tail.wrapping_sub(real) as usize
     }
 
-    /// Returns `true` if the deque appears empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Pushes `item` onto the tail of the deque (owner-only).
-    ///
-    /// Returns `Err(item)` if the ring buffer has no free slot below `steal`.
     #[inline]
     pub fn push_bottom(&self, item: *mut T) -> Result<(), *mut T> {
         debug_assert!(!item.is_null());
@@ -131,7 +124,6 @@ impl<T> ChaseLevDeque<T> {
         Ok(())
     }
 
-    /// Pops the next item from the deque (owner-only).
     #[inline]
     pub fn pop_bottom(&self) -> Option<*mut T> {
         // Acquire observes any thief's update to `real` before reading `buffer`.
@@ -161,7 +153,6 @@ impl<T> ChaseLevDeque<T> {
         }
     }
 
-    /// Steals a single oldest item from the deque (safe for any thread).
     #[inline]
     pub fn steal_one(&self) -> Option<*mut T> {
         let mut attempts = 0u32;
@@ -170,7 +161,6 @@ impl<T> ChaseLevDeque<T> {
             let head = self.head.load(Ordering::Acquire);
             let (steal, real) = unpack_head(head);
             if steal != real {
-                // Another thief is currently copying a batch from this victim.
                 return None;
             }
             // Acquire pairs with owner's `tail.store(..., Release)` so `buffer[real]` is visible.
@@ -199,12 +189,6 @@ impl<T> ChaseLevDeque<T> {
         None
     }
 
-    /// Single-CAS batch half-steal: steals `n = max(1, avail / 2)` items (clamped
-    /// to `min(DEQUE_CAPACITY / 2, dst_free + 1)`), returning item 0 directly and
-    /// writing items `1..n` into `dst` (owned exclusively by the calling thief).
-    ///
-    /// Retries at most 3 times on CAS contention before yielding `None` so the
-    /// thief moves on to the next victim quickly.
     pub fn steal_half_into(
         &self,
         dst: &Self,
@@ -212,13 +196,11 @@ impl<T> ChaseLevDeque<T> {
     ) -> Option<*mut T> {
         let _ = &mut on_overflow;
 
-        // Compute free capacity in `dst` (owned exclusively by this thief).
         let dst_tail = dst.tail.load(Ordering::Relaxed);
         // Acquire pairs with any thief of `dst` committing `dst.head.steal`.
         let (dst_steal, _) = unpack_head(dst.head.load(Ordering::Acquire));
         let dst_used = dst_tail.wrapping_sub(dst_steal) as usize;
         let dst_free = DEQUE_CAPACITY.saturating_sub(dst_used);
-        // Item 0 is returned directly; items `1..n` go into `dst`.
         let max_can_take = dst_free.saturating_add(1).min(DEQUE_CAPACITY / 2);
 
         let mut attempts = 0u32;
@@ -227,7 +209,6 @@ impl<T> ChaseLevDeque<T> {
             let head = self.head.load(Ordering::Acquire);
             let (steal, real) = unpack_head(head);
             if steal != real {
-                // Another thief is already mid-steal on this victim.
                 return None;
             }
             // Acquire pairs with victim owner's `tail.store(..., Release)`.
@@ -242,7 +223,6 @@ impl<T> ChaseLevDeque<T> {
             debug_assert!(n >= 1);
             let next_real = real.wrapping_add(n);
 
-            // Single claim CAS reserving `[real .. real + n)` exclusively.
             if self
                 .head
                 .compare_exchange_weak(
@@ -303,8 +283,6 @@ impl<T> ChaseLevDeque<T> {
         }
     }
 
-    /// Spills half of the owner's deque (`DEQUE_CAPACITY / 2` oldest entries)
-    /// into `out` when `push_bottom` overflows (owner-only).
     pub fn spill_half(&self, out: &mut Vec<*mut T>) {
         let count = (self.len() / 2).clamp(1, DEQUE_CAPACITY / 2);
         for _ in 0..count {

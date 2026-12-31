@@ -109,7 +109,7 @@ test "pushing_to_source_does_not_mutate_rest" {
 }
 
 class ArbCell {
-    v int
+    v: int
 }
 
 function arb_rest_copy_is_shallow_elements_are_shared() -> int {
@@ -132,7 +132,7 @@ test "rest_copy_is_shallow_elements_are_shared" {
 // ─── or-arm rest bindings across a union scrutinee ───────────────────────────
 
 class ArbNumberBag {
-    field int[]
+    field: int[]
 }
 
 function arb_pick(v: ArbNumberBag | int[][]) -> int {

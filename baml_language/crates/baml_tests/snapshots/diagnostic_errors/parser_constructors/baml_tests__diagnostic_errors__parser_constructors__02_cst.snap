@@ -2,412 +2,418 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === array_constructor.baml ===
-SourceFile@0..475
-  items: ClassDef@0..31
+SourceFile@0..477
+  items: ClassDef@0..33
     kw: Class "class" @0..5
     name: Name@6..11
       token: Word "Point" @6..11
     l: LBrace "{" @12..13
-    members: Field@16..21
+    members: Field@16..22
       name: Name@16..17
         token: Word "x" @16..17
-      ty: PathType@18..21
-        head: Name@18..21
-          token: Word "int" @18..21
-    members: Field@24..29
-      name: Name@24..25
-        token: Word "y" @24..25
-      ty: PathType@26..29
-        head: Name@26..29
-          token: Word "int" @26..29
-    r: RBrace "}" @30..31
-  items: FunctionDef@33..100
-    kw: Function "function" @33..41
-    name: Name@42..53
-      token: Word "stringArray" @42..53
-    params: ParamList@53..55
-      l: LParen "(" @53..54
-      r: RParen ")" @54..55
-    ret: ReturnType@56..67
-      arrow: Arrow "->" @56..58
-      ty: ArrayType@59..67
-        inner: PathType@59..65
-          head: Name@59..65
-            token: Word "string" @59..65
-        l: LBracket "[" @65..66
-        r: RBracket "]" @66..67
-    body: Block@68..100
-      l: LBrace "{" @68..69
-      tail: ArrayLiteral@72..98
-        l: LBracket "[" @72..73
-        value: StringLit@73..80
-          token: String "\"hello\"" @73..80
-        comma: Comma "," @80..81
-        value: StringLit@82..89
-          token: String "\"world\"" @82..89
-        comma: Comma "," @89..90
-        value: StringLit@91..97
-          token: String "\"test\"" @91..97
-        r: RBracket "]" @97..98
-      r: RBrace "}" @99..100
-  items: FunctionDef@102..146
-    kw: Function "function" @102..110
-    name: Name@111..119
-      token: Word "intArray" @111..119
-    params: ParamList@119..121
-      l: LParen "(" @119..120
-      r: RParen ")" @120..121
-    ret: ReturnType@122..130
-      arrow: Arrow "->" @122..124
-      ty: ArrayType@125..130
-        inner: PathType@125..128
-          head: Name@125..128
-            token: Word "int" @125..128
-        l: LBracket "[" @128..129
-        r: RBracket "]" @129..130
-    body: Block@131..146
-      l: LBrace "{" @131..132
-      tail: ArrayLiteral@135..144
-        l: LBracket "[" @135..136
-        value: LiteralExpr@136..137
-          token: Integer "1" @136..137
-        comma: Comma "," @137..138
-        value: LiteralExpr@139..140
-          token: Integer "2" @139..140
-        comma: Comma "," @140..141
-        value: LiteralExpr@142..143
-          token: Integer "3" @142..143
-        r: RBracket "]" @143..144
-      r: RBrace "}" @145..146
-  items: FunctionDef@148..202
-    kw: Function "function" @148..156
-    name: Name@157..167
-      token: Word "floatArray" @157..167
-    params: ParamList@167..169
-      l: LParen "(" @167..168
-      r: RParen ")" @168..169
-    ret: ReturnType@170..180
-      arrow: Arrow "->" @170..172
-      ty: ArrayType@173..180
-        inner: PathType@173..178
-          head: Name@173..178
-            token: Word "float" @173..178
-        l: LBracket "[" @178..179
-        r: RBracket "]" @179..180
-    body: Block@181..202
-      l: LBrace "{" @181..182
-      tail: ArrayLiteral@185..200
-        l: LBracket "[" @185..186
-        value: LiteralExpr@186..189
-          token: Float "1.0" @186..189
-        comma: Comma "," @189..190
-        value: LiteralExpr@191..194
-          token: Float "2.0" @191..194
-        comma: Comma "," @194..195
-        value: LiteralExpr@196..199
-          token: Float "3.0" @196..199
-        r: RBracket "]" @199..200
-      r: RBrace "}" @201..202
-  items: FunctionDef@204..260
-    kw: Function "function" @204..212
-    name: Name@213..222
-      token: Word "boolArray" @213..222
-    params: ParamList@222..224
-      l: LParen "(" @222..223
-      r: RParen ")" @223..224
-    ret: ReturnType@225..234
-      arrow: Arrow "->" @225..227
-      ty: ArrayType@228..234
-        inner: PathType@228..232
-          head: Name@228..232
-            token: Word "bool" @228..232
-        l: LBracket "[" @232..233
-        r: RBracket "]" @233..234
-    body: Block@235..260
-      l: LBrace "{" @235..236
-      tail: ArrayLiteral@239..258
-        l: LBracket "[" @239..240
-        value: LiteralExpr@240..244
-          token: True "true" @240..244
-        comma: Comma "," @244..245
-        value: LiteralExpr@246..251
-          token: False "false" @246..251
-        comma: Comma "," @251..252
-        value: LiteralExpr@253..257
-          token: True "true" @253..257
-        r: RBracket "]" @257..258
-      r: RBrace "}" @259..260
-  items: FunctionDef@262..367
-    kw: Function "function" @262..270
-    name: Name@271..281
-      token: Word "pointArray" @271..281
-    params: ParamList@281..283
-      l: LParen "(" @281..282
-      r: RParen ")" @282..283
-    ret: ReturnType@284..294
-      arrow: Arrow "->" @284..286
-      ty: ArrayType@287..294
-        inner: PathType@287..292
-          head: Name@287..292
-            token: Word "Point" @287..292
-        l: LBracket "[" @292..293
-        r: RBracket "]" @293..294
-    body: Block@295..367
-      l: LBrace "{" @295..296
-      tail: ArrayLiteral@299..365
-        l: LBracket "[" @299..300
-        value: ObjectLiteral@300..320
-          ctor: PathExpr@300..305
-            head: Name@300..305
-              token: Word "Point" @300..305
-          l: LBrace "{" @306..307
-          members: ObjectField@308..313
-            key: DottedName@308..309
-              head: Name@308..309
-                token: Word "x" @308..309
-            colon: Colon ":" @309..310
-            value: LiteralExpr@311..312
-              token: Integer "1" @311..312
-            comma: Comma "," @312..313
-          members: ObjectField@314..318
-            key: DottedName@314..315
-              head: Name@314..315
-                token: Word "y" @314..315
-            colon: Colon ":" @315..316
-            value: LiteralExpr@317..318
-              token: Integer "2" @317..318
-          r: RBrace "}" @319..320
-        comma: Comma "," @320..321
-        value: ObjectLiteral@322..342
-          ctor: PathExpr@322..327
-            head: Name@322..327
-              token: Word "Point" @322..327
-          l: LBrace "{" @328..329
-          members: ObjectField@330..335
-            key: DottedName@330..331
-              head: Name@330..331
-                token: Word "x" @330..331
-            colon: Colon ":" @331..332
-            value: LiteralExpr@333..334
-              token: Integer "3" @333..334
-            comma: Comma "," @334..335
-          members: ObjectField@336..340
-            key: DottedName@336..337
-              head: Name@336..337
-                token: Word "y" @336..337
-            colon: Colon ":" @337..338
-            value: LiteralExpr@339..340
-              token: Integer "4" @339..340
-          r: RBrace "}" @341..342
-        comma: Comma "," @342..343
-        value: ObjectLiteral@344..364
-          ctor: PathExpr@344..349
-            head: Name@344..349
-              token: Word "Point" @344..349
-          l: LBrace "{" @350..351
-          members: ObjectField@352..357
-            key: DottedName@352..353
-              head: Name@352..353
-                token: Word "x" @352..353
-            colon: Colon ":" @353..354
-            value: LiteralExpr@355..356
-              token: Integer "5" @355..356
-            comma: Comma "," @356..357
-          members: ObjectField@358..362
-            key: DottedName@358..359
-              head: Name@358..359
-                token: Word "y" @358..359
-            colon: Colon ":" @359..360
-            value: LiteralExpr@361..362
-              token: Integer "6" @361..362
-          r: RBrace "}" @363..364
-        r: RBracket "]" @364..365
-      r: RBrace "}" @366..367
-  items: FunctionDef@414..475
-    kw: Function "function" @414..422
-    name: Name@423..433
-      token: Word "mixedArray" @423..433
-    params: ParamList@433..435
-      l: LParen "(" @433..434
-      r: RParen ")" @434..435
-    ret: ReturnType@436..455
-      arrow: Arrow "->" @436..438
-      ty: ArrayType@439..455
-        inner: ParenType@439..453
-          l: LParen "(" @439..440
-          inner: UnionType@440..452
-            first: PathType@440..443
-              head: Name@440..443
-                token: Word "int" @440..443
-            pipe: Pipe "|" @444..445
-            ty: PathType@446..452
-              head: Name@446..452
-                token: Word "string" @446..452
-          r: RParen ")" @452..453
-        l: LBracket "[" @453..454
-        r: RBracket "]" @454..455
-    body: Block@456..475
-      l: LBrace "{" @456..457
-      tail: ArrayLiteral@460..473
-        l: LBracket "[" @460..461
-        value: LiteralExpr@461..462
-          token: Integer "1" @461..462
-        comma: Comma "," @462..463
-        value: StringLit@464..469
-          token: String "\"two\"" @464..469
-        comma: Comma "," @469..470
-        value: LiteralExpr@471..472
-          token: Integer "3" @471..472
-        r: RBracket "]" @472..473
-      r: RBrace "}" @474..475
+      colon: Colon ":" @17..18
+      ty: PathType@19..22
+        head: Name@19..22
+          token: Word "int" @19..22
+    members: Field@25..31
+      name: Name@25..26
+        token: Word "y" @25..26
+      colon: Colon ":" @26..27
+      ty: PathType@28..31
+        head: Name@28..31
+          token: Word "int" @28..31
+    r: RBrace "}" @32..33
+  items: FunctionDef@35..102
+    kw: Function "function" @35..43
+    name: Name@44..55
+      token: Word "stringArray" @44..55
+    params: ParamList@55..57
+      l: LParen "(" @55..56
+      r: RParen ")" @56..57
+    ret: ReturnType@58..69
+      arrow: Arrow "->" @58..60
+      ty: ArrayType@61..69
+        inner: PathType@61..67
+          head: Name@61..67
+            token: Word "string" @61..67
+        l: LBracket "[" @67..68
+        r: RBracket "]" @68..69
+    body: Block@70..102
+      l: LBrace "{" @70..71
+      tail: ArrayLiteral@74..100
+        l: LBracket "[" @74..75
+        value: StringLit@75..82
+          token: String "\"hello\"" @75..82
+        comma: Comma "," @82..83
+        value: StringLit@84..91
+          token: String "\"world\"" @84..91
+        comma: Comma "," @91..92
+        value: StringLit@93..99
+          token: String "\"test\"" @93..99
+        r: RBracket "]" @99..100
+      r: RBrace "}" @101..102
+  items: FunctionDef@104..148
+    kw: Function "function" @104..112
+    name: Name@113..121
+      token: Word "intArray" @113..121
+    params: ParamList@121..123
+      l: LParen "(" @121..122
+      r: RParen ")" @122..123
+    ret: ReturnType@124..132
+      arrow: Arrow "->" @124..126
+      ty: ArrayType@127..132
+        inner: PathType@127..130
+          head: Name@127..130
+            token: Word "int" @127..130
+        l: LBracket "[" @130..131
+        r: RBracket "]" @131..132
+    body: Block@133..148
+      l: LBrace "{" @133..134
+      tail: ArrayLiteral@137..146
+        l: LBracket "[" @137..138
+        value: LiteralExpr@138..139
+          token: Integer "1" @138..139
+        comma: Comma "," @139..140
+        value: LiteralExpr@141..142
+          token: Integer "2" @141..142
+        comma: Comma "," @142..143
+        value: LiteralExpr@144..145
+          token: Integer "3" @144..145
+        r: RBracket "]" @145..146
+      r: RBrace "}" @147..148
+  items: FunctionDef@150..204
+    kw: Function "function" @150..158
+    name: Name@159..169
+      token: Word "floatArray" @159..169
+    params: ParamList@169..171
+      l: LParen "(" @169..170
+      r: RParen ")" @170..171
+    ret: ReturnType@172..182
+      arrow: Arrow "->" @172..174
+      ty: ArrayType@175..182
+        inner: PathType@175..180
+          head: Name@175..180
+            token: Word "float" @175..180
+        l: LBracket "[" @180..181
+        r: RBracket "]" @181..182
+    body: Block@183..204
+      l: LBrace "{" @183..184
+      tail: ArrayLiteral@187..202
+        l: LBracket "[" @187..188
+        value: LiteralExpr@188..191
+          token: Float "1.0" @188..191
+        comma: Comma "," @191..192
+        value: LiteralExpr@193..196
+          token: Float "2.0" @193..196
+        comma: Comma "," @196..197
+        value: LiteralExpr@198..201
+          token: Float "3.0" @198..201
+        r: RBracket "]" @201..202
+      r: RBrace "}" @203..204
+  items: FunctionDef@206..262
+    kw: Function "function" @206..214
+    name: Name@215..224
+      token: Word "boolArray" @215..224
+    params: ParamList@224..226
+      l: LParen "(" @224..225
+      r: RParen ")" @225..226
+    ret: ReturnType@227..236
+      arrow: Arrow "->" @227..229
+      ty: ArrayType@230..236
+        inner: PathType@230..234
+          head: Name@230..234
+            token: Word "bool" @230..234
+        l: LBracket "[" @234..235
+        r: RBracket "]" @235..236
+    body: Block@237..262
+      l: LBrace "{" @237..238
+      tail: ArrayLiteral@241..260
+        l: LBracket "[" @241..242
+        value: LiteralExpr@242..246
+          token: True "true" @242..246
+        comma: Comma "," @246..247
+        value: LiteralExpr@248..253
+          token: False "false" @248..253
+        comma: Comma "," @253..254
+        value: LiteralExpr@255..259
+          token: True "true" @255..259
+        r: RBracket "]" @259..260
+      r: RBrace "}" @261..262
+  items: FunctionDef@264..369
+    kw: Function "function" @264..272
+    name: Name@273..283
+      token: Word "pointArray" @273..283
+    params: ParamList@283..285
+      l: LParen "(" @283..284
+      r: RParen ")" @284..285
+    ret: ReturnType@286..296
+      arrow: Arrow "->" @286..288
+      ty: ArrayType@289..296
+        inner: PathType@289..294
+          head: Name@289..294
+            token: Word "Point" @289..294
+        l: LBracket "[" @294..295
+        r: RBracket "]" @295..296
+    body: Block@297..369
+      l: LBrace "{" @297..298
+      tail: ArrayLiteral@301..367
+        l: LBracket "[" @301..302
+        value: ObjectLiteral@302..322
+          ctor: PathExpr@302..307
+            head: Name@302..307
+              token: Word "Point" @302..307
+          l: LBrace "{" @308..309
+          members: ObjectField@310..315
+            key: DottedName@310..311
+              head: Name@310..311
+                token: Word "x" @310..311
+            colon: Colon ":" @311..312
+            value: LiteralExpr@313..314
+              token: Integer "1" @313..314
+            comma: Comma "," @314..315
+          members: ObjectField@316..320
+            key: DottedName@316..317
+              head: Name@316..317
+                token: Word "y" @316..317
+            colon: Colon ":" @317..318
+            value: LiteralExpr@319..320
+              token: Integer "2" @319..320
+          r: RBrace "}" @321..322
+        comma: Comma "," @322..323
+        value: ObjectLiteral@324..344
+          ctor: PathExpr@324..329
+            head: Name@324..329
+              token: Word "Point" @324..329
+          l: LBrace "{" @330..331
+          members: ObjectField@332..337
+            key: DottedName@332..333
+              head: Name@332..333
+                token: Word "x" @332..333
+            colon: Colon ":" @333..334
+            value: LiteralExpr@335..336
+              token: Integer "3" @335..336
+            comma: Comma "," @336..337
+          members: ObjectField@338..342
+            key: DottedName@338..339
+              head: Name@338..339
+                token: Word "y" @338..339
+            colon: Colon ":" @339..340
+            value: LiteralExpr@341..342
+              token: Integer "4" @341..342
+          r: RBrace "}" @343..344
+        comma: Comma "," @344..345
+        value: ObjectLiteral@346..366
+          ctor: PathExpr@346..351
+            head: Name@346..351
+              token: Word "Point" @346..351
+          l: LBrace "{" @352..353
+          members: ObjectField@354..359
+            key: DottedName@354..355
+              head: Name@354..355
+                token: Word "x" @354..355
+            colon: Colon ":" @355..356
+            value: LiteralExpr@357..358
+              token: Integer "5" @357..358
+            comma: Comma "," @358..359
+          members: ObjectField@360..364
+            key: DottedName@360..361
+              head: Name@360..361
+                token: Word "y" @360..361
+            colon: Colon ":" @361..362
+            value: LiteralExpr@363..364
+              token: Integer "6" @363..364
+          r: RBrace "}" @365..366
+        r: RBracket "]" @366..367
+      r: RBrace "}" @368..369
+  items: FunctionDef@416..477
+    kw: Function "function" @416..424
+    name: Name@425..435
+      token: Word "mixedArray" @425..435
+    params: ParamList@435..437
+      l: LParen "(" @435..436
+      r: RParen ")" @436..437
+    ret: ReturnType@438..457
+      arrow: Arrow "->" @438..440
+      ty: ArrayType@441..457
+        inner: ParenType@441..455
+          l: LParen "(" @441..442
+          inner: UnionType@442..454
+            first: PathType@442..445
+              head: Name@442..445
+                token: Word "int" @442..445
+            pipe: Pipe "|" @446..447
+            ty: PathType@448..454
+              head: Name@448..454
+                token: Word "string" @448..454
+          r: RParen ")" @454..455
+        l: LBracket "[" @455..456
+        r: RBracket "]" @456..457
+    body: Block@458..477
+      l: LBrace "{" @458..459
+      tail: ArrayLiteral@462..475
+        l: LBracket "[" @462..463
+        value: LiteralExpr@463..464
+          token: Integer "1" @463..464
+        comma: Comma "," @464..465
+        value: StringLit@466..471
+          token: String "\"two\"" @466..471
+        comma: Comma "," @471..472
+        value: LiteralExpr@473..474
+          token: Integer "3" @473..474
+        r: RBracket "]" @474..475
+      r: RBrace "}" @476..477
 === class_constructor.baml ===
-SourceFile@0..236
-  items: ClassDef@0..31
+SourceFile@0..240
+  items: ClassDef@0..33
     kw: Class "class" @0..5
     name: Name@6..11
       token: Word "Point" @6..11
     l: LBrace "{" @12..13
-    members: Field@16..21
+    members: Field@16..22
       name: Name@16..17
         token: Word "x" @16..17
-      ty: PathType@18..21
-        head: Name@18..21
-          token: Word "int" @18..21
-    members: Field@24..29
-      name: Name@24..25
-        token: Word "y" @24..25
-      ty: PathType@26..29
-        head: Name@26..29
-          token: Word "int" @26..29
-    r: RBrace "}" @30..31
-  items: ClassDef@33..68
-    kw: Class "class" @33..38
-    name: Name@39..44
-      token: Word "Vec2D" @39..44
-    l: LBrace "{" @45..46
-    members: Field@49..56
-      name: Name@49..50
-        token: Word "p" @49..50
-      ty: PathType@51..56
-        head: Name@51..56
-          token: Word "Point" @51..56
-    members: Field@59..66
-      name: Name@59..60
-        token: Word "q" @59..60
-      ty: PathType@61..66
-        head: Name@61..66
-          token: Word "Point" @61..66
-    r: RBrace "}" @67..68
-  items: FunctionDef@70..122
-    kw: Function "function" @70..78
-    name: Name@79..84
-      token: Word "point" @79..84
-    params: ParamList@84..86
-      l: LParen "(" @84..85
-      r: RParen ")" @85..86
-    ret: ReturnType@87..95
-      arrow: Arrow "->" @87..89
-      ty: PathType@90..95
-        head: Name@90..95
-          token: Word "Point" @90..95
-    body: Block@96..122
-      l: LBrace "{" @96..97
-      tail: ObjectLiteral@100..120
-        ctor: PathExpr@100..105
-          head: Name@100..105
-            token: Word "Point" @100..105
-        l: LBrace "{" @106..107
-        members: ObjectField@108..113
-          key: DottedName@108..109
-            head: Name@108..109
-              token: Word "x" @108..109
-          colon: Colon ":" @109..110
-          value: LiteralExpr@111..112
-            token: Integer "1" @111..112
-          comma: Comma "," @112..113
-        members: ObjectField@114..118
-          key: DottedName@114..115
-            head: Name@114..115
-              token: Word "y" @114..115
-          colon: Colon ":" @115..116
-          value: LiteralExpr@117..118
-            token: Integer "2" @117..118
-        r: RBrace "}" @119..120
-      r: RBrace "}" @121..122
-  items: FunctionDef@146..236
-    kw: Function "function" @146..154
-    name: Name@155..160
-      token: Word "vec2d" @155..160
-    params: ParamList@160..162
-      l: LParen "(" @160..161
-      r: RParen ")" @161..162
-    ret: ReturnType@163..171
-      arrow: Arrow "->" @163..165
-      ty: PathType@166..171
-        head: Name@166..171
-          token: Word "Vec2D" @166..171
-    body: Block@172..236
-      l: LBrace "{" @172..173
-      tail: ObjectLiteral@176..234
-        ctor: PathExpr@176..181
-          head: Name@176..181
-            token: Word "Vec2D" @176..181
-        l: LBrace "{" @182..183
-        members: ObjectField@184..208
-          key: DottedName@184..185
-            head: Name@184..185
-              token: Word "p" @184..185
-          colon: Colon ":" @185..186
-          value: ObjectLiteral@187..207
-            ctor: PathExpr@187..192
-              head: Name@187..192
-                token: Word "Point" @187..192
-            l: LBrace "{" @193..194
-            members: ObjectField@195..200
-              key: DottedName@195..196
-                head: Name@195..196
-                  token: Word "x" @195..196
-              colon: Colon ":" @196..197
-              value: LiteralExpr@198..199
-                token: Integer "1" @198..199
-              comma: Comma "," @199..200
-            members: ObjectField@201..205
-              key: DottedName@201..202
-                head: Name@201..202
-                  token: Word "y" @201..202
-              colon: Colon ":" @202..203
-              value: LiteralExpr@204..205
-                token: Integer "2" @204..205
-            r: RBrace "}" @206..207
-          comma: Comma "," @207..208
-        members: ObjectField@209..232
-          key: DottedName@209..210
-            head: Name@209..210
-              token: Word "q" @209..210
-          colon: Colon ":" @210..211
-          value: ObjectLiteral@212..232
-            ctor: PathExpr@212..217
-              head: Name@212..217
-                token: Word "Point" @212..217
-            l: LBrace "{" @218..219
-            members: ObjectField@220..225
-              key: DottedName@220..221
-                head: Name@220..221
-                  token: Word "x" @220..221
-              colon: Colon ":" @221..222
-              value: LiteralExpr@223..224
-                token: Integer "3" @223..224
-              comma: Comma "," @224..225
-            members: ObjectField@226..230
-              key: DottedName@226..227
-                head: Name@226..227
-                  token: Word "y" @226..227
-              colon: Colon ":" @227..228
-              value: LiteralExpr@229..230
-                token: Integer "4" @229..230
-            r: RBrace "}" @231..232
-        r: RBrace "}" @233..234
-      r: RBrace "}" @235..236
+      colon: Colon ":" @17..18
+      ty: PathType@19..22
+        head: Name@19..22
+          token: Word "int" @19..22
+    members: Field@25..31
+      name: Name@25..26
+        token: Word "y" @25..26
+      colon: Colon ":" @26..27
+      ty: PathType@28..31
+        head: Name@28..31
+          token: Word "int" @28..31
+    r: RBrace "}" @32..33
+  items: ClassDef@35..72
+    kw: Class "class" @35..40
+    name: Name@41..46
+      token: Word "Vec2D" @41..46
+    l: LBrace "{" @47..48
+    members: Field@51..59
+      name: Name@51..52
+        token: Word "p" @51..52
+      colon: Colon ":" @52..53
+      ty: PathType@54..59
+        head: Name@54..59
+          token: Word "Point" @54..59
+    members: Field@62..70
+      name: Name@62..63
+        token: Word "q" @62..63
+      colon: Colon ":" @63..64
+      ty: PathType@65..70
+        head: Name@65..70
+          token: Word "Point" @65..70
+    r: RBrace "}" @71..72
+  items: FunctionDef@74..126
+    kw: Function "function" @74..82
+    name: Name@83..88
+      token: Word "point" @83..88
+    params: ParamList@88..90
+      l: LParen "(" @88..89
+      r: RParen ")" @89..90
+    ret: ReturnType@91..99
+      arrow: Arrow "->" @91..93
+      ty: PathType@94..99
+        head: Name@94..99
+          token: Word "Point" @94..99
+    body: Block@100..126
+      l: LBrace "{" @100..101
+      tail: ObjectLiteral@104..124
+        ctor: PathExpr@104..109
+          head: Name@104..109
+            token: Word "Point" @104..109
+        l: LBrace "{" @110..111
+        members: ObjectField@112..117
+          key: DottedName@112..113
+            head: Name@112..113
+              token: Word "x" @112..113
+          colon: Colon ":" @113..114
+          value: LiteralExpr@115..116
+            token: Integer "1" @115..116
+          comma: Comma "," @116..117
+        members: ObjectField@118..122
+          key: DottedName@118..119
+            head: Name@118..119
+              token: Word "y" @118..119
+          colon: Colon ":" @119..120
+          value: LiteralExpr@121..122
+            token: Integer "2" @121..122
+        r: RBrace "}" @123..124
+      r: RBrace "}" @125..126
+  items: FunctionDef@150..240
+    kw: Function "function" @150..158
+    name: Name@159..164
+      token: Word "vec2d" @159..164
+    params: ParamList@164..166
+      l: LParen "(" @164..165
+      r: RParen ")" @165..166
+    ret: ReturnType@167..175
+      arrow: Arrow "->" @167..169
+      ty: PathType@170..175
+        head: Name@170..175
+          token: Word "Vec2D" @170..175
+    body: Block@176..240
+      l: LBrace "{" @176..177
+      tail: ObjectLiteral@180..238
+        ctor: PathExpr@180..185
+          head: Name@180..185
+            token: Word "Vec2D" @180..185
+        l: LBrace "{" @186..187
+        members: ObjectField@188..212
+          key: DottedName@188..189
+            head: Name@188..189
+              token: Word "p" @188..189
+          colon: Colon ":" @189..190
+          value: ObjectLiteral@191..211
+            ctor: PathExpr@191..196
+              head: Name@191..196
+                token: Word "Point" @191..196
+            l: LBrace "{" @197..198
+            members: ObjectField@199..204
+              key: DottedName@199..200
+                head: Name@199..200
+                  token: Word "x" @199..200
+              colon: Colon ":" @200..201
+              value: LiteralExpr@202..203
+                token: Integer "1" @202..203
+              comma: Comma "," @203..204
+            members: ObjectField@205..209
+              key: DottedName@205..206
+                head: Name@205..206
+                  token: Word "y" @205..206
+              colon: Colon ":" @206..207
+              value: LiteralExpr@208..209
+                token: Integer "2" @208..209
+            r: RBrace "}" @210..211
+          comma: Comma "," @211..212
+        members: ObjectField@213..236
+          key: DottedName@213..214
+            head: Name@213..214
+              token: Word "q" @213..214
+          colon: Colon ":" @214..215
+          value: ObjectLiteral@216..236
+            ctor: PathExpr@216..221
+              head: Name@216..221
+                token: Word "Point" @216..221
+            l: LBrace "{" @222..223
+            members: ObjectField@224..229
+              key: DottedName@224..225
+                head: Name@224..225
+                  token: Word "x" @224..225
+              colon: Colon ":" @225..226
+              value: LiteralExpr@227..228
+                token: Integer "3" @227..228
+              comma: Comma "," @228..229
+            members: ObjectField@230..234
+              key: DottedName@230..231
+                head: Name@230..231
+                  token: Word "y" @230..231
+              colon: Colon ":" @231..232
+              value: LiteralExpr@233..234
+                token: Integer "4" @233..234
+            r: RBrace "}" @235..236
+        r: RBrace "}" @237..238
+      r: RBrace "}" @239..240
 === map_constructor.baml ===
 SourceFile@0..368
   items: FunctionDef@0..99

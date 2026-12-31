@@ -20,11 +20,17 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    ffi::c_void,
     future::Future,
     pin::Pin,
     sync::{Mutex, PoisonError},
     task::{Context, Poll, Waker},
     time::Duration,
+};
+#[cfg(not(target_family = "wasm"))]
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, RwLock},
 };
 
 /// Identifier of an asynchronous host operation.
@@ -88,17 +94,34 @@ impl Message {
 
 struct OpSlot {
     queue: VecDeque<Message>,
-    /// The final message has been delivered (it may still be queued).
     finished: bool,
-    /// Every waiter since the last message.
     wakers: Vec<Waker>,
 }
 
 type ForeignHandler = fn(OpId, u32, &[u8]);
 
+#[cfg(not(target_family = "wasm"))]
+type EnvOverrides = HashMap<String, Vec<u8>>;
+
 struct HostState {
     ops: Mutex<OpTable>,
     foreign_handler: Mutex<Option<ForeignHandler>>,
+    #[cfg(not(target_family = "wasm"))]
+    host: RwLock<Option<Arc<dyn imp::Host>>>,
+    #[cfg(not(target_family = "wasm"))]
+    env_overrides: RwLock<Option<Arc<EnvOverrides>>>,
+    #[cfg(not(target_family = "wasm"))]
+    op_hosts: Mutex<HashMap<OpId, Arc<dyn imp::Host>>>,
+    #[cfg(not(target_family = "wasm"))]
+    ws_hosts: Mutex<HashMap<u32, Arc<dyn imp::Host>>>,
+    #[cfg(not(target_family = "wasm"))]
+    fs_hosts: Mutex<HashMap<FsHandle, Arc<dyn imp::Host>>>,
+    #[cfg(not(target_family = "wasm"))]
+    ws_open_ops: Mutex<HashSet<OpId>>,
+    #[cfg(not(target_family = "wasm"))]
+    fs_open_ops: Mutex<HashSet<OpId>>,
+    #[cfg(not(target_family = "wasm"))]
+    fs_close_ops: Mutex<HashMap<OpId, FsHandle>>,
 }
 
 struct OpTable {
@@ -114,12 +137,42 @@ impl HostState {
                 ops: BTreeMap::new(),
             }),
             foreign_handler: Mutex::new(None),
+            #[cfg(not(target_family = "wasm"))]
+            host: RwLock::new(None),
+            #[cfg(not(target_family = "wasm"))]
+            env_overrides: RwLock::new(None),
+            #[cfg(not(target_family = "wasm"))]
+            op_hosts: Mutex::new(HashMap::new()),
+            #[cfg(not(target_family = "wasm"))]
+            ws_hosts: Mutex::new(HashMap::new()),
+            #[cfg(not(target_family = "wasm"))]
+            fs_hosts: Mutex::new(HashMap::new()),
+            #[cfg(not(target_family = "wasm"))]
+            ws_open_ops: Mutex::new(HashSet::new()),
+            #[cfg(not(target_family = "wasm"))]
+            fs_open_ops: Mutex::new(HashSet::new()),
+            #[cfg(not(target_family = "wasm"))]
+            fs_close_ops: Mutex::new(HashMap::new()),
         }
     }
 }
 
 fn host_state() -> &'static HostState {
-    imp::host_state()
+    unsafe extern "C" {
+        fn baml_rt_host_ops_get_or_init(
+            init_fn: unsafe extern "C" fn() -> *mut c_void,
+        ) -> *mut c_void;
+    }
+
+    unsafe extern "C" fn init_global() -> *mut c_void {
+        Box::into_raw(Box::new(HostState::new())).cast::<c_void>()
+    }
+
+    // SAFETY: `bex2_runtime` coordinates one process-wide `HostState` pointer
+    // across `libbex2_runtime.a`, `libbex2_boundary.a`, and every `libstd_*.a`.
+    let raw = unsafe { baml_rt_host_ops_get_or_init(init_global) };
+    // SAFETY: Always initialized before returning.
+    unsafe { &*raw.cast::<HostState>() }
 }
 
 /// Installs the handler for completions whose id is at or above [`FOREIGN_OP_BASE`].
@@ -160,6 +213,8 @@ pub fn complete(op: OpId, status: u32, data: Vec<u8>) -> bool {
             data: format!("host sent unknown completion status {status}").into_bytes(),
         },
     };
+    #[cfg(not(target_family = "wasm"))]
+    imp::record_handle_on_complete(op, message.status, &message.data);
     let wakers = {
         let mut table = ops();
         let Some(slot) = table.ops.get_mut(&op) else {
@@ -190,7 +245,6 @@ pub fn live_op_count() -> usize {
 pub struct HostOp {
     id: OpId,
     abort: fn(OpId),
-    /// The final message has been returned to the caller.
     drained: bool,
 }
 
@@ -228,7 +282,6 @@ impl HostOp {
         self.id
     }
 
-    /// Forgets an operation the host never started, without calling its abort function.
     fn discard(self) {
         if let Some(slot) = ops().ops.get_mut(&self.id) {
             slot.finished = true;
@@ -274,6 +327,8 @@ impl Drop for HostOp {
             if should_abort {
                 (self.abort)(self.id);
             }
+            #[cfg(not(target_family = "wasm"))]
+            imp::forget_op_host(self.id);
             // Wake any shared readers (e.g. concurrent `SseStream` waiters) so
             // they observe closure instead of hanging forever.
             for waker in wakers {
@@ -314,7 +369,17 @@ impl Future for Sleep {
     }
 }
 
-// ── Public host functions ────────────────────────────────────────────────────
+/// Whether the program's heap can hold a string or byte string of `len` more
+/// bytes. Call it from a native async future before returning data a peer
+/// chose the size of: on wasm, whose heap is capped, allocating more than fits
+/// ends the program, where this lets the function raise an error instead.
+pub fn payload_fits(len: usize) -> bool {
+    unsafe extern "C" {
+        fn baml_rt_payload_fits(len: usize) -> bool;
+    }
+    // SAFETY: defined by `bex2_runtime`, which every program links.
+    unsafe { baml_rt_payload_fits(len) }
+}
 
 /// Monotonic clock in nanoseconds. Only differences are meaningful.
 pub fn now_ns() -> i64 {
@@ -346,6 +411,71 @@ pub fn env_get(key: &str) -> std::io::Result<Option<Vec<u8>>> {
     imp::env_get(key)
 }
 
+/// Looks up a variable of the process's own environment: the operating system's
+/// on native targets, whatever the embedder supplied on wasm.
+///
+/// Unlike [`env_get`] this never consults an installed native [`Host`], so it is
+/// what `SysopPolicy::Native` lookups use.
+pub fn process_env(key: &str) -> std::io::Result<Option<Vec<u8>>> {
+    if key.is_empty() || key.contains(['=', '\0']) {
+        return Ok(None);
+    }
+    imp::process_env(key)
+}
+
+/// The user's home directory: `HOME`, or `USERPROFILE` when that is unset.
+pub fn home_dir() -> std::io::Result<Option<String>> {
+    let home = match process_env("HOME")? {
+        Some(home) => Some(home),
+        None => process_env("USERPROFILE")?,
+    };
+    home.map(path_from_bytes).transpose()
+}
+
+/// The working directory. Fails with [`std::io::ErrorKind::Unsupported`] when
+/// the host has no filesystem and therefore no working directory.
+pub async fn current_dir() -> std::io::Result<String> {
+    path_from_bytes(imp::current_dir().await?)
+}
+
+fn path_from_bytes(bytes: Vec<u8>) -> std::io::Result<String> {
+    String::from_utf8(bytes).map_err(|_| std::io::Error::other("Path is not valid UTF-8"))
+}
+
+/// Facts about the process that a wasm host may or may not be able to supply.
+#[cfg(target_family = "wasm")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum HostFact {
+    /// IANA name, or a path ending in `zoneinfo/<name>`, of the system timezone.
+    Timezone = 1,
+    /// Decimal process id.
+    Pid = 2,
+    /// `1` when standard error is a terminal, otherwise `0`.
+    StderrIsTerminal = 3,
+}
+
+/// Asks the wasm host for `fact`; `None` when the host does not know.
+#[cfg(target_family = "wasm")]
+pub fn host_fact(fact: HostFact) -> Option<String> {
+    imp::host_fact(fact)
+}
+
+/// Reads one line of standard input. The final message is [`Status::End`] with
+/// the raw bytes, line terminator included (empty at end of input).
+///
+/// Returns `None` if the host has no standard input.
+#[cfg(target_family = "wasm")]
+pub fn stdin_read_line() -> Option<HostOp> {
+    let op = HostOp::register(imp::stdin_cancel);
+    if imp::stdin_read_line(op.id()) {
+        Some(op)
+    } else {
+        op.discard();
+        None
+    }
+}
+
 /// Starts an HTTP request. First [`Status::Data`] message is the response head;
 /// subsequent body chunks are delivered on demand via [`http_pull`].
 pub fn http_start(request: &[u8]) -> HostOp {
@@ -371,6 +501,11 @@ pub fn sleep(delay: Duration) -> Sleep {
 pub type WsSocket = u32;
 
 /// Starts opening a WebSocket. Returns `None` if the host has no WebSocket client.
+///
+/// `request` is JSON: `url`, `headers`, `timeout_ms`, and `max_message_bytes`,
+/// over which the host should drop a message instead of handing it over: it
+/// closes the connection and completes [`ws_recv`] with the byte 4 and the
+/// message's size (`u32` LE).
 pub fn ws_open(request: &[u8]) -> Option<HostOp> {
     let op = HostOp::register(imp::ws_cancel);
     if imp::ws_open(op.id(), request) {
@@ -393,9 +528,18 @@ pub fn ws_send(socket: WsSocket, binary: bool, data: &[u8]) -> bool {
     imp::ws_send(socket, binary, data)
 }
 
-/// Starts the closing handshake of `socket` with `code` and `reason`.
-pub fn ws_close(socket: WsSocket, code: u16, reason: &str) {
-    imp::ws_close(socket, code, reason);
+/// Starts the closing handshake of `socket` with `code` and `reason`. Returns
+/// false, leaving the socket open, if the host cannot send that code.
+pub fn ws_close(socket: WsSocket, code: u16, reason: &str) -> bool {
+    imp::ws_close(socket, code, reason)
+}
+
+/// Normalizes `input` with the host's WHATWG `URL`, relative to `base` if given.
+/// `None` if it is not a URL. Native code has the `url` crate, which would add
+/// 230 KiB to a wasm program.
+#[cfg(target_family = "wasm")]
+pub fn url_parse(input: &str, base: Option<&str>) -> Option<String> {
+    imp::url_parse(input, base.unwrap_or_default())
 }
 
 /// Releases `socket` when the program drops it.
@@ -403,19 +547,19 @@ pub fn ws_release(socket: WsSocket) {
     imp::ws_release(socket);
 }
 
-// ── Thin Host-Delegated Filesystem Protocol (No In-Wasm VFS) ────────────────
-
 /// Filesystem operation codes for [`fs_op`].
 pub mod fs_proto {
     pub const READ_FILE: u32 = 1;
     pub const WRITE_FILE: u32 = 2;
+    /// The reply is `kind: u8`, `size: u64`, `is_executable: u8`,
+    /// `has_mtime: u8`, `mtime_ms: i64`, and, if the host knows it, the
+    /// permission bits as `mode: u32`.
     pub const STAT: u32 = 3;
     pub const READ_DIR: u32 = 4;
     pub const MKDIR: u32 = 5;
     pub const REMOVE: u32 = 6;
     pub const RENAME: u32 = 7;
-    pub const COPY: u32 = 8;
-    pub const EXISTS: u32 = 9;
+    // 8, 9, 17, and 20 were COPY, EXISTS, FILE_FLUSH, and WRITE_ATOMIC.
     pub const CANONICALIZE: u32 = 10;
     pub const CWD: u32 = 11;
     pub const MAKE_TEMP_DIR: u32 = 12;
@@ -423,12 +567,14 @@ pub mod fs_proto {
     pub const FILE_READ: u32 = 14;
     pub const FILE_WRITE: u32 = 15;
     pub const FILE_SEEK: u32 = 16;
-    pub const FILE_FLUSH: u32 = 17;
     pub const CHMOD: u32 = 18;
     pub const SYMLINK: u32 = 19;
-    pub const WRITE_ATOMIC: u32 = 20;
     pub const LOCK: u32 = 21;
     pub const FILE_CLOSE: u32 = 22;
+    /// Changes the permissions and modification time of an open file. The
+    /// request is a handle, then `has_mode: u8`, `mode: u32`, `has_mtime: u8`,
+    /// and `mtime_ms: i64`.
+    pub const FILE_SET_ATTRIBUTES: u32 = 23;
 
     /// Flags for [`REMOVE`].
     pub const REMOVE_FILE: u8 = 0;
@@ -501,7 +647,6 @@ pub mod fs_proto {
         read_u64(cur).map(u64::cast_signed)
     }
 
-    /// Reads a single `u8` from `cur`, advancing it.
     pub fn read_u8(cur: &mut &[u8]) -> Option<u8> {
         let (&b, rest) = cur.split_first()?;
         *cur = rest;
@@ -548,34 +693,15 @@ pub fn fs_close_handle(handle: FsHandle) {
     imp::fs_close_handle(handle);
 }
 
-// ── wasm32: imports from the `baml_host` module ─────────────────────────────
-
 #[cfg(target_family = "wasm")]
 mod imp {
-    use std::{ffi::c_void, time::Duration};
+    use std::time::Duration;
 
-    use super::{FsHandle, HostState, MAX_ENV_VALUE_LEN, OpId};
+    use super::{FsHandle, HostFact, MAX_ENV_VALUE_LEN, OpId, Status, fs_proto};
 
     const ENV_GET_ATTEMPTS: usize = 4;
     const WS_SEND_TEXT: u32 = 1;
     const WS_SEND_BINARY: u32 = 2;
-
-    pub(super) fn host_state() -> &'static HostState {
-        unsafe extern "C" {
-            fn baml_rt_host_ops_get_or_init(
-                init_fn: unsafe extern "C" fn() -> *mut c_void,
-            ) -> *mut c_void;
-        }
-
-        unsafe extern "C" fn init_global() -> *mut c_void {
-            Box::into_raw(Box::new(HostState::new())).cast::<c_void>()
-        }
-
-        // SAFETY: `init_global` leaks a `'static` `HostState` shared across all archives.
-        let raw = unsafe { baml_rt_host_ops_get_or_init(init_global) };
-        // SAFETY: Always initialized before returning.
-        unsafe { &*raw.cast::<HostState>() }
-    }
 
     fn read_host_env(
         key: &str,
@@ -583,8 +709,17 @@ mod imp {
     ) -> std::io::Result<Option<Vec<u8>>> {
         let mut buf: Vec<u8> = vec![0; 256];
         for _ in 0..ENV_GET_ATTEMPTS {
-            let Ok(len) = usize::try_from(call(&mut buf)) else {
-                return Ok(None);
+            let len = match call(&mut buf) {
+                -1 => return Ok(None),
+                // `-2 - len`: the lookup failed, and `buf` holds the reason.
+                failed if failed < 0 => {
+                    buf.truncate(usize::try_from(-2 - failed).unwrap_or(0));
+                    return Err(std::io::Error::other(format!(
+                        "the host could not look up environment variable '{key}': {}",
+                        String::from_utf8_lossy(&buf)
+                    )));
+                }
+                len => usize::try_from(len).unwrap_or(usize::MAX),
             };
             if len <= buf.len() {
                 buf.truncate(len);
@@ -619,6 +754,12 @@ mod imp {
             out_ptr: *mut u8,
             out_cap: usize,
         ) -> i32;
+        #[link_name = "host_fact"]
+        fn host_host_fact(fact: u32, out_ptr: *mut u8, out_cap: usize) -> i32;
+        #[link_name = "stdin_read_line"]
+        fn host_stdin_read_line(op: u32) -> i32;
+        #[link_name = "stdin_cancel"]
+        fn host_stdin_cancel(op: u32);
         #[link_name = "http_start"]
         fn host_http_start(op: u32, req_ptr: *const u8, req_len: usize);
         #[link_name = "http_pull"]
@@ -638,7 +779,16 @@ mod imp {
         #[link_name = "ws_send"]
         fn host_ws_send(socket: u32, kind: u32, ptr: *const u8, len: usize) -> i32;
         #[link_name = "ws_close"]
-        fn host_ws_close(socket: u32, code: u32, reason_ptr: *const u8, reason_len: usize);
+        fn host_ws_close(socket: u32, code: u32, reason_ptr: *const u8, reason_len: usize) -> i32;
+        #[link_name = "url_parse"]
+        fn host_url_parse(
+            ptr: *const u8,
+            len: usize,
+            base_ptr: *const u8,
+            base_len: usize,
+            out_ptr: *mut u8,
+            out_cap: usize,
+        ) -> i32;
         #[link_name = "ws_release"]
         fn host_ws_release(socket: u32);
         #[link_name = "fs_op"]
@@ -669,6 +819,40 @@ mod imp {
         read_host_env(key, |buf| unsafe {
             host_env_get(key.as_ptr(), key.len(), buf.as_mut_ptr(), buf.len())
         })
+    }
+
+    pub(super) fn process_env(key: &str) -> std::io::Result<Option<Vec<u8>>> {
+        env_get(key)
+    }
+
+    pub(super) async fn current_dir() -> std::io::Result<Vec<u8>> {
+        let Some(mut op) = super::fs_op(fs_proto::CWD, &[]) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "the working directory is not available without a host filesystem provider",
+            ));
+        };
+        match op.next_message().await {
+            Some(msg) if msg.status == Status::End => Ok(msg.data),
+            Some(msg) => Err(std::io::Error::other(fs_proto::decode_error(&msg.data).1)),
+            None => Err(std::io::Error::other("host closed operation")),
+        }
+    }
+
+    pub(super) fn host_fact(fact: HostFact) -> Option<String> {
+        // Longer than any timezone name, zoneinfo path, or process id.
+        let mut buf = vec![0u8; 1024];
+        let len = unsafe { host_host_fact(fact as u32, buf.as_mut_ptr(), buf.len()) };
+        buf.truncate(usize::try_from(len).ok().filter(|len| *len <= buf.len())?);
+        String::from_utf8(buf).ok()
+    }
+
+    pub(super) fn stdin_read_line(op: OpId) -> bool {
+        unsafe { host_stdin_read_line(op) == 0 }
+    }
+
+    pub(super) fn stdin_cancel(op: OpId) {
+        unsafe { host_stdin_cancel(op) }
     }
 
     pub(super) fn http_start(op: OpId, request: &[u8]) {
@@ -708,8 +892,30 @@ mod imp {
         unsafe { host_ws_send(socket, kind, data.as_ptr(), data.len()) == 0 }
     }
 
-    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) {
-        unsafe { host_ws_close(socket, u32::from(code), reason.as_ptr(), reason.len()) }
+    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) -> bool {
+        unsafe { host_ws_close(socket, u32::from(code), reason.as_ptr(), reason.len()) == 0 }
+    }
+
+    pub(super) fn url_parse(input: &str, base: &str) -> Option<String> {
+        let mut out: Vec<u8> = vec![0; input.len() + base.len() + 64];
+        loop {
+            let len = unsafe {
+                host_url_parse(
+                    input.as_ptr(),
+                    input.len(),
+                    base.as_ptr(),
+                    base.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                )
+            };
+            let len = usize::try_from(len).ok()?;
+            let fits = len <= out.len();
+            out.resize(len, 0);
+            if fits {
+                return String::from_utf8(out).ok();
+            }
+        }
     }
 
     pub(super) fn ws_release(socket: u32) {
@@ -729,29 +935,23 @@ mod imp {
     }
 }
 
-// ── Other targets: an in-process host for tests ──────────────────────────────
-
 #[cfg(not(target_family = "wasm"))]
-pub use imp::{Host, OsHost, set_host};
+pub use imp::{Host, OsHost, env_get_async, replace_host, set_env_overrides, set_host};
 
 #[cfg(not(target_family = "wasm"))]
 mod imp {
     use std::{
+        collections::HashMap,
         hash::{BuildHasher as _, Hasher as _},
         io::Write as _,
         sync::{
-            Arc, OnceLock, PoisonError, RwLock,
+            Arc, OnceLock, PoisonError,
             atomic::{AtomicU64, Ordering},
         },
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
 
-    use super::{FsHandle, HostState, OpId, Status, complete};
-
-    pub(super) fn host_state() -> &'static HostState {
-        static STATE: OnceLock<HostState> = OnceLock::new();
-        STATE.get_or_init(HostState::new)
-    }
+    use super::{FsHandle, OpId, Status, complete, host_state};
 
     /// In-process host used on non-wasm targets (mainly unit tests of wasm host protocols).
     pub trait Host: Send + Sync + 'static {
@@ -773,6 +973,23 @@ mod imp {
 
         fn env_get(&self, key: &str) -> Option<Vec<u8>> {
             os_env_get(key)
+        }
+
+        /// Optional asynchronous env lookup hook. Hosts that complete lookups
+        /// via [`complete`] (with [`Status::Data`] for a present value,
+        /// [`Status::End`] for unset, or [`Status::Error`] / [`Status::Timeout`]
+        /// for failures) can return `true` so [`env_get_async`] awaits a
+        /// [`HostOp`](super::HostOp) without blocking a worker thread in
+        /// [`Self::env_get`].
+        fn env_start(&self, op: OpId, key: &str) -> bool {
+            let _ = (op, key);
+            false
+        }
+
+        /// Cancels an in-flight asynchronous env lookup started via
+        /// [`Self::env_start`].
+        fn env_cancel(&self, op: OpId) {
+            let _ = op;
         }
 
         fn http_start(&self, op: OpId, request: &[u8]) {
@@ -823,8 +1040,10 @@ mod imp {
             false
         }
 
-        fn ws_close(&self, socket: u32, code: u16, reason: &str) {
+        /// Returns false, leaving the socket open, if it cannot send `code`.
+        fn ws_close(&self, socket: u32, code: u16, reason: &str) -> bool {
             let _ = (socket, code, reason);
+            true
         }
 
         fn ws_release(&self, socket: u32) {
@@ -855,7 +1074,81 @@ mod imp {
             active == 0,
             "cannot replace host while {active} host operation(s) are still active"
         );
-        *HOST.write().unwrap_or_else(PoisonError::into_inner) = Some(host);
+        *host_state()
+            .host
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(host);
+    }
+
+    /// Replaces (or clears) the process-wide host without panicking when called
+    /// during embedding lifecycle transitions (init / shutdown).
+    pub fn replace_host(host: Option<Arc<dyn Host>>) {
+        *host_state()
+            .host
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = host;
+    }
+
+    /// Installs (or clears) a static Rust-side environment override snapshot.
+    /// When installed, `env_get` / `env_get_async` read directly from this map
+    /// in ~20 ns with zero cross-boundary FFI hops.
+    pub fn set_env_overrides(overrides: Option<Arc<HashMap<String, Vec<u8>>>>) {
+        *host_state()
+            .env_overrides
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = overrides;
+    }
+
+    /// Async environment lookup for `HostDelegated` `baml.env.get`:
+    /// checks the fast static `env_overrides` snapshot inline first, then
+    /// attempts non-blocking [`Host::env_start`] (releasing immediately on
+    /// cancellation and preserving host error/timeout payloads), falling back
+    /// to `bex2_blocking` + [`Host::env_get`] for synchronous hosts.
+    ///
+    /// Rejects the read with `Unsupported` if neither an override map nor an
+    /// explicit `Host` provider is installed (never falls back to process env).
+    pub async fn env_get_async(key: String) -> std::io::Result<Option<Vec<u8>>> {
+        if let Some(map) = host_state()
+            .env_overrides
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            return Ok(map.get(&key).cloned());
+        }
+        let Some(installed) = installed_host() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "host-delegated env provider is not installed",
+            ));
+        };
+        let mut op = super::HostOp::register(env_cancel);
+        bind_op_host(op.id(), &installed);
+        if installed.env_start(op.id(), &key) {
+            let msg = op.next_message().await;
+            return match msg {
+                Some(m) => match m.status {
+                    Status::Data => {
+                        op.discard();
+                        Ok(Some(m.data))
+                    }
+                    Status::End => Ok(None),
+                    Status::Error => Err(std::io::Error::other(m.text())),
+                    Status::Timeout => {
+                        Err(std::io::Error::new(std::io::ErrorKind::TimedOut, m.text()))
+                    }
+                },
+                None => Err(std::io::Error::other(
+                    "host environment lookup was cancelled before completing",
+                )),
+            };
+        }
+        op.discard();
+        bex2_blocking::spawn_blocking(move || Ok(installed.env_get(&key))).await
+    }
+
+    pub(super) fn env_cancel(op: OpId) {
+        op_host(op).env_cancel(op);
     }
 
     /// The host that uses the operating system for everything.
@@ -864,11 +1157,128 @@ mod imp {
 
     impl Host for OsHost {}
 
-    pub(super) static HOST: RwLock<Option<Arc<dyn Host>>> = RwLock::new(None);
+    fn installed_host() -> Option<Arc<dyn Host>> {
+        host_state()
+            .host
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 
     pub(super) fn host() -> Arc<dyn Host> {
-        let installed = HOST.read().unwrap_or_else(PoisonError::into_inner).clone();
-        installed.unwrap_or_else(|| Arc::new(OsHost))
+        installed_host().unwrap_or_else(|| Arc::new(OsHost))
+    }
+
+    fn bind_op_host(op: OpId, h: &Arc<dyn Host>) {
+        host_state()
+            .op_hosts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(op, Arc::clone(h));
+    }
+
+    fn op_host(op: OpId) -> Arc<dyn Host> {
+        host_state()
+            .op_hosts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&op)
+            .cloned()
+            .unwrap_or_else(host)
+    }
+
+    fn ws_host(socket: u32) -> Arc<dyn Host> {
+        host_state()
+            .ws_hosts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&socket)
+            .cloned()
+            .unwrap_or_else(host)
+    }
+
+    fn fs_host(handle: FsHandle) -> Arc<dyn Host> {
+        host_state()
+            .fs_hosts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&handle)
+            .cloned()
+            .unwrap_or_else(host)
+    }
+
+    pub(super) fn record_handle_on_complete(op: OpId, status: Status, data: &[u8]) {
+        let is_ws = host_state()
+            .ws_open_ops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&op);
+        if is_ws
+            && status == Status::End
+            && let Some(bytes) = data.get(..4)
+        {
+            let socket = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let h = op_host(op);
+            host_state()
+                .ws_hosts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(socket, h);
+        }
+        let is_fs = host_state()
+            .fs_open_ops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&op);
+        if is_fs
+            && status == Status::End
+            && let Some(bytes) = data.get(..4)
+        {
+            let handle = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let h = op_host(op);
+            host_state()
+                .fs_hosts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(handle, h);
+        }
+        let closed_handle = host_state()
+            .fs_close_ops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&op);
+        if let Some(handle) = closed_handle
+            && status == Status::End
+        {
+            host_state()
+                .fs_hosts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&handle);
+        }
+    }
+
+    pub(super) fn forget_op_host(op: OpId) {
+        host_state()
+            .op_hosts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&op);
+        host_state()
+            .ws_open_ops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&op);
+        host_state()
+            .fs_open_ops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&op);
+        host_state()
+            .fs_close_ops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&op);
     }
 
     pub(super) fn os_now_ns() -> i64 {
@@ -908,6 +1318,18 @@ mod imp {
         }
     }
 
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn process_env(key: &str) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(os_env_get(key))
+    }
+
+    #[allow(clippy::unused_async)]
+    pub(super) async fn current_dir() -> std::io::Result<Vec<u8>> {
+        Ok(std::env::current_dir()?
+            .into_os_string()
+            .into_encoded_bytes())
+    }
+
     pub(super) fn os_env_get(key: &str) -> Option<Vec<u8>> {
         if key.is_empty() || key.contains(['=', '\0']) {
             return None;
@@ -945,65 +1367,142 @@ mod imp {
         host().write(fd, bytes);
     }
 
-    #[allow(clippy::unnecessary_wraps)]
     pub(super) fn env_get(key: &str) -> std::io::Result<Option<Vec<u8>>> {
-        Ok(host().env_get(key))
+        if let Some(map) = host_state()
+            .env_overrides
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            return Ok(map.get(key).cloned());
+        }
+        if let Some(installed) = installed_host() {
+            return Ok(installed.env_get(key));
+        }
+        if crate::sysop::policy(crate::sysop::ENV) == crate::sysop::Policy::HostDelegated {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "host-delegated env provider is not installed",
+            ));
+        }
+        Ok(OsHost.env_get(key))
     }
 
     pub(super) fn http_start(op: OpId, request: &[u8]) {
-        host().http_start(op, request);
+        let h = host();
+        bind_op_host(op, &h);
+        h.http_start(op, request);
     }
 
     pub(super) fn http_pull(op: OpId, credits: u32) {
-        host().http_pull(op, credits);
+        op_host(op).http_pull(op, credits);
     }
 
     pub(super) fn http_abort(op: OpId) {
-        host().http_abort(op);
+        op_host(op).http_abort(op);
     }
 
     pub(super) fn timer_start(op: OpId, delay: Duration) {
-        host().timer_start(op, delay);
+        let h = host();
+        bind_op_host(op, &h);
+        h.timer_start(op, delay);
     }
 
     pub(super) fn timer_cancel(op: OpId) {
-        host().timer_cancel(op);
+        op_host(op).timer_cancel(op);
     }
 
     pub(super) fn ws_open(op: OpId, request: &[u8]) -> bool {
-        host().ws_open(op, request)
+        let h = host();
+        bind_op_host(op, &h);
+        host_state()
+            .ws_open_ops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(op);
+        let ok = h.ws_open(op, request);
+        if !ok {
+            forget_op_host(op);
+        }
+        ok
     }
 
     pub(super) fn ws_cancel(op: OpId) {
-        host().ws_cancel(op);
+        op_host(op).ws_cancel(op);
     }
 
     pub(super) fn ws_recv(op: OpId, socket: u32) {
-        host().ws_recv(op, socket);
+        let h = ws_host(socket);
+        bind_op_host(op, &h);
+        h.ws_recv(op, socket);
     }
 
     pub(super) fn ws_send(socket: u32, binary: bool, data: &[u8]) -> bool {
-        host().ws_send(socket, binary, data)
+        ws_host(socket).ws_send(socket, binary, data)
     }
 
-    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) {
-        host().ws_close(socket, code, reason);
+    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) -> bool {
+        ws_host(socket).ws_close(socket, code, reason)
     }
 
     pub(super) fn ws_release(socket: u32) {
-        host().ws_release(socket);
+        let h = host_state()
+            .ws_hosts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&socket)
+            .unwrap_or_else(host);
+        h.ws_release(socket);
     }
 
     pub(super) fn fs_op(op: OpId, kind: u32, request: &[u8]) -> bool {
-        host().fs_op(op, kind, request)
+        let h = match kind {
+            super::fs_proto::FILE_READ
+            | super::fs_proto::FILE_WRITE
+            | super::fs_proto::FILE_SEEK
+            | super::fs_proto::FILE_CLOSE
+            | super::fs_proto::FILE_SET_ATTRIBUTES => request
+                .get(..4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .map_or_else(host, fs_host),
+            _ => host(),
+        };
+        bind_op_host(op, &h);
+        if kind == super::fs_proto::OPEN {
+            host_state()
+                .fs_open_ops
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(op);
+        } else if kind == super::fs_proto::FILE_CLOSE
+            && let Some(bytes) = request.get(..4)
+        {
+            let handle = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            host_state()
+                .fs_close_ops
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(op, handle);
+        }
+        let ok = h.fs_op(op, kind, request);
+        if !ok {
+            forget_op_host(op);
+        }
+        ok
     }
 
     pub(super) fn fs_cancel(op: OpId) {
-        host().fs_cancel(op);
+        op_host(op).fs_cancel(op);
     }
 
     pub(super) fn fs_close_handle(handle: FsHandle) {
-        host().fs_close_handle(handle);
+        let h = host_state()
+            .fs_hosts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&handle)
+            .unwrap_or_else(host);
+        h.fs_close_handle(handle);
     }
 }
 
@@ -1037,5 +1536,87 @@ mod tests {
         drop(op);
         assert!(ABORTED.load(Ordering::SeqCst));
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn env_get_async_uses_host_op_and_preserves_errors_and_cancellation() {
+        struct AsyncEnvHost {
+            cancelled: Arc<Mutex<Vec<OpId>>>,
+        }
+
+        impl Host for AsyncEnvHost {
+            fn env_start(&self, op: OpId, key: &str) -> bool {
+                match key {
+                    "FOUND" => {
+                        complete(op, Status::Data as u32, b"val".to_vec());
+                    }
+                    "EMPTY" => {
+                        complete(op, Status::Data as u32, Vec::new());
+                    }
+                    "MISSING" => {
+                        complete(op, Status::End as u32, Vec::new());
+                    }
+                    "ERR" => {
+                        complete(op, Status::Error as u32, b"vault denied".to_vec());
+                    }
+                    "TIMEOUT" => {
+                        complete(
+                            op,
+                            Status::Timeout as u32,
+                            b"secret store timed out".to_vec(),
+                        );
+                    }
+                    "HANG" => {}
+                    _ => return false,
+                }
+                true
+            }
+
+            fn env_cancel(&self, op: OpId) {
+                self.cancelled.lock().unwrap().push(op);
+            }
+        }
+
+        let cancelled = Arc::new(Mutex::new(Vec::new()));
+        replace_host(Some(Arc::new(AsyncEnvHost {
+            cancelled: Arc::clone(&cancelled),
+        })));
+        set_env_overrides(None);
+
+        let waker = Waker::from(Arc::new(WakerFlag(Arc::new(AtomicUsize::new(0)))));
+        let mut cx = Context::from_waker(&waker);
+
+        let mut poll_ready = |key: &str| {
+            let mut fut = Box::pin(env_get_async(key.to_owned()));
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(res) => res,
+                Poll::Pending => panic!("expected immediate completion for {key}"),
+            }
+        };
+
+        assert_eq!(poll_ready("FOUND").unwrap(), Some(b"val".to_vec()));
+        assert_eq!(poll_ready("EMPTY").unwrap(), Some(Vec::new()));
+        assert_eq!(poll_ready("MISSING").unwrap(), None);
+
+        let err = poll_ready("ERR").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert_eq!(err.to_string(), "vault denied");
+
+        let timeout = poll_ready("TIMEOUT").unwrap_err();
+        assert_eq!(timeout.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(timeout.to_string(), "secret store timed out");
+
+        assert!(
+            cancelled.lock().unwrap().is_empty(),
+            "completed ops must not trigger env_cancel"
+        );
+
+        let mut hang = Box::pin(env_get_async("HANG".to_owned()));
+        assert!(hang.as_mut().poll(&mut cx).is_pending());
+        drop(hang);
+        assert_eq!(cancelled.lock().unwrap().len(), 1);
+
+        replace_host(None);
     }
 }

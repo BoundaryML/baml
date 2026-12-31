@@ -9,8 +9,7 @@
 use std::borrow::Cow;
 
 use baml_type::{
-    FunctionParamMode, Interface, Literal, Name, ParamTy, RealizedTy, StructuralInterface, Ty,
-    TyTemplate,
+    FunctionParamMode, Interface, Literal, Name, ParamTy, RealizedTy, Ty, TyTemplate,
     normalize::{ProjectionStep, TypeContext, WellKnownHead},
 };
 use bex2_heap_types::{
@@ -29,8 +28,6 @@ type Obligation = (
     Vec<(Name, RealizedTy<TypeHead>)>,
 );
 
-/// Read-only [`TypeContext`] backed directly by the immutable static
-/// [`MaterializedProgram`] (`PackageArena` objects).
 #[derive(Clone, Copy)]
 pub(crate) struct RuntimeTypeContext<'a> {
     program: Option<&'a MaterializedProgram>,
@@ -63,7 +60,6 @@ impl<'a> RuntimeTypeContext<'a> {
             .and_then(|pos| u32::try_from(pos).ok())
     }
 
-    /// Returns whether `concrete_ty` nominally implements `iface<requested_args, requested_assoc>`.
     pub(crate) fn type_implements(
         self,
         concrete_ty: &RealizedTy<TypeHead>,
@@ -89,12 +85,10 @@ impl<'a> RuntimeTypeContext<'a> {
         requested_assoc: &[(Name, RealizedTy<TypeHead>)],
         stack: &mut Vec<Obligation>,
     ) -> bool {
-        // An interface existential does not implement itself or another interface.
         if matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown) {
             return false;
         }
 
-        // `reflect.AnyClass` membership is restricted to class values only.
         if self
             .well_known(WellKnownHead::AnyClass)
             .is_some_and(|head| head == iface)
@@ -102,8 +96,6 @@ impl<'a> RuntimeTypeContext<'a> {
             return matches!(concrete_ty, RealizedTy::Class(..));
         }
 
-        // `reflect.AnyFunction` membership is restricted to function values,
-        // with covariant `Returns` and `Throws` associated-type pins (BEP-062).
         if self
             .well_known(WellKnownHead::AnyFunction)
             .is_some_and(|head| head == iface)
@@ -185,29 +177,23 @@ impl<'a> RuntimeTypeContext<'a> {
             }
         }
 
-        // Structural default fallback (no generic args, no assoc bindings).
         if requested_args.is_empty()
             && requested_assoc.is_empty()
-            && let Some(kind) = iface_ref.structural_default().get()
+            && *iface_ref.has_default_impl() != 0
         {
-            return match kind {
-                StructuralInterface::Compare => {
-                    self.tuple_compare_eligible(concrete_ty, iface, stack)
-                }
-                StructuralInterface::ToString
-                | StructuralInterface::Equals
-                | StructuralInterface::ToJson
-                | StructuralInterface::FromJson => {
-                    !matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown)
-                }
-            };
+            return !matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown);
+        }
+
+        if requested_args.is_empty()
+            && requested_assoc.is_empty()
+            && *iface_ref.is_tuple_compare() != 0
+        {
+            return self.tuple_compare_eligible(concrete_ty, iface, stack);
         }
 
         false
     }
 
-    /// Resolves `(self_ty, iface<iface_args>, method_idx)` to `(raw_fn, frame_type_args)`
-    /// for `Rvalue::MakeVirtualFunction` / `Rvalue::MakeVirtualBoundMethod`.
     pub(crate) fn resolve_virtual_method(
         self,
         self_ty: &RealizedTy<TypeHead>,
@@ -245,14 +231,23 @@ impl<'a> RuntimeTypeContext<'a> {
             return None;
         }
 
-        if let Some(kind) = iface_ref.structural_default().get()
+        if iface_args.is_empty()
+            && *iface_ref.has_default_impl() != 0
+            && let Some(default_fn) =
+                unsafe { iface_ref.default_impl_methods().as_slice_unchecked() }
+                    .get(idx)
+                    .copied()
+                    .flatten()
+        {
+            return Some((default_fn, vec![self_ty.clone()]));
+        }
+
+        if *iface_ref.is_tuple_compare() != 0
             && self.type_implements(self_ty, iface_head, iface_args, &[])
             && let Some(method_meta) = iface_ref.methods().get(idx)
             && let Some(default_fn) = method_meta.default_fn
         {
-            let is_zero_arg_native = kind.native_function_for(&method_meta.name).is_some()
-                && kind.native_type_arg_count() == 0;
-            let frame = if is_zero_arg_native {
+            let frame = if &*method_meta.name == "cmp" {
                 Vec::new()
             } else {
                 let mut f = Vec::with_capacity(1 + iface_args.len());
@@ -264,6 +259,41 @@ impl<'a> RuntimeTypeContext<'a> {
         }
 
         None
+    }
+
+    pub(crate) fn associated_type(
+        self,
+        concrete_ty: &RealizedTy<TypeHead>,
+        iface: TypeHead,
+        iface_args: &[RealizedTy<TypeHead>],
+        member_name: &str,
+    ) -> Option<RealizedTy<TypeHead>> {
+        if matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown) {
+            return None;
+        }
+        if self
+            .well_known(WellKnownHead::AnyFunction)
+            .is_some_and(|head| head == iface)
+        {
+            if !iface_args.is_empty() {
+                return None;
+            }
+            let RealizedTy::Function { ret, throws, .. } = concrete_ty else {
+                return None;
+            };
+            return match member_name {
+                "Returns" => Some((**ret).clone()),
+                "Throws" => Some((**throws).clone()),
+                _ => None,
+            };
+        }
+        let iface_ptr = as_interface_ptr(iface)?;
+        let name = Name::new(member_name);
+        let member_idx = self.assoc_index(iface_ptr, &name)?;
+        let (rule, bound_args) = self.resolve_implements_rule(concrete_ty, iface, iface_args)?;
+        let rule_assoc = unsafe { rule.interface_assoc.as_slice_unchecked() };
+        let binding = rule_assoc.iter().find(|b| b.member.raw() == member_idx)?;
+        binding.ty.substitute(&bound_args, &self).ok()
     }
 
     pub(crate) fn resolve_implements_rule(
@@ -339,8 +369,6 @@ impl<'a> RuntimeTypeContext<'a> {
         None
     }
 
-    /// Resolves the first [`ImplRuleObject`] in `iface_ptr` whose `for_ty_pattern`
-    /// matches `lhs_ty` and whose single `interface_args[0]` matches `rhs_ty`.
     pub(crate) fn resolve_binary_op_rule(
         self,
         lhs_ty: &RealizedTy<TypeHead>,
@@ -380,33 +408,47 @@ impl<'a> RuntimeTypeContext<'a> {
         if rule_iface_args.len() != requested_args.len() {
             return None;
         }
-        for (pat, arg) in rule_iface_args.iter().zip(requested_args.iter()) {
-            if !self.match_template(pat, arg, &mut bindings) {
-                return None;
+        // Only unify `rule.interface_args` when `for_ty_pattern` left type parameters
+        // unbound (`implements<T, E> Modifier<T, E> for Limit`). When every slot is
+        // already bound, `interface_request_matches` checks semantic equivalence after
+        // substituting (handling collapsed unions like `never | never == never`).
+        if bindings.slots.iter().any(Option::is_none) && !requested_args.is_empty() {
+            for (pat, arg) in rule_iface_args.iter().zip(requested_args.iter()) {
+                if !self.match_template(pat, arg, &mut bindings) {
+                    return None;
+                }
             }
         }
 
         let realized: Vec<RealizedTy<TypeHead>> =
             bindings.slots.into_iter().collect::<Option<_>>()?;
 
-        // Discharge every generic parameter bound recursively.
         for (slot_idx, bounds_list) in param_bounds.iter().enumerate() {
             let arg_ty = realized.get(slot_idx)?;
             let bounds = unsafe { bounds_list.as_slice_unchecked() };
             for bound in bounds {
                 let bound_iface_ref = unsafe { bound.interface.as_ref() };
+                let b_args_tmpls = unsafe { bound.args.as_slice_unchecked() };
+                let b_assoc_tmpls = unsafe { bound.assoc.as_slice_unchecked() };
+                // BEP-104: a non-generic interface with `default implements<T> I for T`
+                // is unconditionally satisfied by every type argument (including
+                // `unknown` and existential interfaces), matching `hir_ty`.
+                if b_args_tmpls.is_empty()
+                    && b_assoc_tmpls.is_empty()
+                    && *bound_iface_ref.has_default_impl() != 0
+                {
+                    continue;
+                }
                 let bound_head = unsafe {
                     TypeHead::new(
                         *bound_iface_ref.type_tag(),
                         bound.interface.cast::<Object>(),
                     )
                 };
-                let b_args_tmpls = unsafe { bound.args.as_slice_unchecked() };
                 let mut b_args = Vec::with_capacity(b_args_tmpls.len());
                 for t in b_args_tmpls {
                     b_args.push(t.substitute(&realized, &self).ok()?);
                 }
-                let b_assoc_tmpls = unsafe { bound.assoc.as_slice_unchecked() };
                 let mut b_assoc = Vec::with_capacity(b_assoc_tmpls.len());
                 for binding in b_assoc_tmpls {
                     let name = self.assoc_name(bound.interface, binding.member.raw())?;
@@ -593,9 +635,6 @@ impl<'a> RuntimeTypeContext<'a> {
         }
     }
 
-    /// Order-insensitive backtracking union match: every pattern member must pair
-    /// with a distinct concrete member with consistent type-variable bindings
-    /// (matching `bex_vm`'s `match_union`).
     fn match_union(
         self,
         patterns: &[TyTemplate<TypeHead>],
@@ -625,8 +664,6 @@ impl<'a> RuntimeTypeContext<'a> {
         let Some((first, rest)) = patterns.split_first() else {
             return true;
         };
-        // Give up as soon as the rest cannot all be placed, rather than after
-        // trying every order of them.
         let options = self.union_options(patterns, concretes, used, bindings);
         if !can_pair_up(&options, used) {
             return false;
@@ -645,8 +682,6 @@ impl<'a> RuntimeTypeContext<'a> {
         false
     }
 
-    /// The unused concrete members each pattern could match by itself, given the
-    /// variables bound so far. Never leaves out one that the search could use.
     fn union_options(
         self,
         patterns: &[TyTemplate<TypeHead>],
@@ -671,8 +706,6 @@ impl<'a> RuntimeTypeContext<'a> {
             .collect()
     }
 
-    /// The interfaces `cur` lists after `requires`, with its own arguments and
-    /// associated types filled in. `self_ty` is what `Self` stands for.
     fn direct_requires(
         self,
         cur: &Interface<TypeHead>,
@@ -768,6 +801,13 @@ impl TypeContext<TypeHead> for RuntimeTypeContext<'_> {
         Some(Ty::from(&alias.definition))
     }
 
+    fn interface_has_unconditional_default(&self, interface: &Interface<TypeHead>) -> bool {
+        interface.generics.is_empty()
+            && interface.associated_types.is_empty()
+            && as_interface_ptr(interface.name)
+                .is_some_and(|iface| *unsafe { iface.as_ref() }.has_default_impl() != 0)
+    }
+
     fn implements_interface(
         &self,
         concrete: &Ty<TypeHead>,
@@ -822,7 +862,6 @@ impl TypeContext<TypeHead> for RuntimeTypeContext<'_> {
                         .is_some_and(|(_, rt)| eq_ctx.equivalent(rt, st))
                 })
         };
-        // Breadth first, each interface once: several paths may lead to one.
         let mut seen = vec![sub.clone()];
         let mut next = 0;
         for _ in 0..MAX_REQUIRES_DEPTH {
@@ -904,7 +943,6 @@ impl TypeContext<TypeHead> for RuntimeTypeContext<'_> {
     }
 }
 
-/// The type variables bound so far while matching a pattern.
 struct TemplateBindings {
     slots: Vec<Option<RealizedTy<TypeHead>>>,
     /// Only ask whether each union's members could be paired up, without picking
@@ -922,11 +960,7 @@ impl TemplateBindings {
     }
 }
 
-/// Whether each pattern can have an unused union member of its own, where
-/// `options` lists the members each pattern could match. Asked before each step
-/// of a union match, so a dead end does not cost every order of the rest.
 fn can_pair_up(options: &[Vec<usize>], used: &[bool]) -> bool {
-    /// Gives `pattern` a member, moving the current owner elsewhere if needed.
     fn claim(
         pattern: usize,
         options: &[Vec<usize>],
@@ -952,8 +986,6 @@ fn can_pair_up(options: &[Vec<usize>], used: &[bool]) -> bool {
     (0..options.len()).all(|pattern| claim(pattern, options, &mut used.to_vec(), &mut owner))
 }
 
-/// Alias-expanding, nominal-opaque [`TypeContext`] for non-re-entrant structural
-/// equivalence inside impl-rule matching (exact twin of `bex_vm::StructuralEquivCtx`).
 #[derive(Clone, Copy)]
 pub(crate) struct StructuralEquivCtx<'a>(pub(crate) RuntimeTypeContext<'a>);
 

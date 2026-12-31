@@ -38,7 +38,6 @@ export function resolveBookPerspective(
   return available.includes(requested) ? requested : 'default';
 }
 
-/** Keys are optional semantic matches, while values are each version's heading IDs. */
 export function matchingSection(
   heading: string | undefined,
   previous: SectionKeys,
@@ -65,7 +64,6 @@ export interface BookVersionMetadata {
   sectionKeys?: SectionKeys;
 }
 
-/** Called while loading content and by CI, so broken mappings fail before publication. */
 export function validateBookVersions(versions: readonly BookVersionMetadata[]) {
   const seen = new Set<string>();
   for (const version of versions) {

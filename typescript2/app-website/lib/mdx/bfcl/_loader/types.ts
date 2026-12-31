@@ -1,7 +1,6 @@
-// types.ts
 export interface TestResult {
-  result: Array<{ [key: string]: string | any }> | string | null;
-  model_result_decoded: Array<{ [key: string]: string | any }> | null;
+  result: Array<{ [key: string]: unknown }> | string | null;
+  model_result_decoded: Array<{ [key: string]: unknown }> | null;
   input_token_count: number;
   output_token_count: number;
   latency: number;
@@ -14,7 +13,7 @@ export interface TestResult {
     >;
     system?: string;
     parsed?: string;
-    tools?: Array<Record<string, any>>;
+    tools?: Array<Record<string, unknown>>;
   };
   id: string;
   valid: boolean;
@@ -23,7 +22,7 @@ export interface TestResult {
     | [string]
     | [string, ...Array<{ [key: string]: { sub_error: string[] } }>];
   error_type: null | string;
-  ground_truth: Record<string, Record<string, any[]>>;
+  ground_truth: Record<string, Record<string, unknown[]>>;
   qualifier: 'FC' | 'baml' | 'bfcl' | 'FC-strict';
   model: string;
   test_type: string;
@@ -38,10 +37,10 @@ export type BCFLFunction = {
       string,
       {
         type: string;
-        [key: string]: any;
+        [key: string]: unknown;
       }
     >;
-    [key: string]: any;
+    [key: string]: unknown;
   };
 };
 

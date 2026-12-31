@@ -1,5 +1,5 @@
 class Box<T> {
-    value T
+    value: T
 }
 
 function unbox() -> int {

@@ -11,7 +11,7 @@
 // ─── bound_formatter_mapper ───────────────────────────────────────────────────
 
 class ClsFormatter {
-  prefix string
+  prefix: string
   function format(self, text: string) -> string { self.prefix + text }
 }
 
@@ -28,8 +28,8 @@ test "bound_formatter_mapper" {
 // ─── unbound_in_map ───────────────────────────────────────────────────────────
 
 class ClsEmployee {
-  first string
-  last string
+  first: string
+  last: string
   function full_name(self) -> string { self.first + " " + self.last }
 }
 
@@ -48,8 +48,8 @@ test "unbound_in_map" {
 // ─── bound_validator_mapped ───────────────────────────────────────────────────
 
 class ClsRangeCheck {
-  min int
-  max int
+  min: int
+  max: int
   function is_valid(self, n: int) -> bool { n >= self.min && n <= self.max }
 }
 
@@ -67,7 +67,7 @@ test "bound_validator_mapped" {
 
 // Uses a separate Counter class to avoid collision with assignments.Counter.
 class ClsCounter {
-  value int
+  value: int
   function increment(self) -> int { self.value += 1; self.value }
 }
 
@@ -99,12 +99,12 @@ test "repeated_bound_calls" {
 // ─── field_chain_bind ─────────────────────────────────────────────────────────
 
 class ClsEncoder {
-  charset string
+  charset: string
   function encode(self, data: string) -> string { "[" + self.charset + "]" + data }
 }
 
 class ClsConfig {
-  encoder ClsEncoder
+  encoder: ClsEncoder
 }
 
 function closures_field_chain_bind() -> string {
@@ -120,7 +120,7 @@ test "field_chain_bind" {
 // ─── strategy_swap ────────────────────────────────────────────────────────────
 
 class ClsCalculator {
-  op string
+  op: string
   function compute(self, a: int, b: int) -> int {
     if self.op == "add" { a + b } else { a * b }
   }
@@ -143,7 +143,7 @@ test "strategy_swap" {
 // ─── generic_unwrap ───────────────────────────────────────────────────────────
 
 class ClsBox<T> {
-  value T
+  value: T
   function unwrap(self) -> T { self.value }
 }
 
@@ -161,8 +161,8 @@ test "generic_unwrap" {
 
 // Separate class (ClsEmployee2) with a greet method, for the bound-method tests.
 class ClsEmployee2 {
-  first string
-  last string
+  first: string
+  last: string
   function greet(self, greeting: string) -> string { greeting + ", " + self.first }
 }
 
@@ -180,7 +180,7 @@ test "bound_in_lambda" {
 // ─── bound_throwing_method_reference_catches_error ───────────────────────────
 
 class ClsWorker {
-  factor int
+  factor: int
   function risky(self, value: int) -> int throws string {
     if (value < 0) { throw "negative" }
     self.factor * value

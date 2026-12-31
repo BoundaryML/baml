@@ -1,5 +1,3 @@
-/* The workshop guide's look (agent-workshop page/workshop.src.html): light only, white page, warm
-   grey ink, pale grey panels, serif headings, Geist for everything else, BAML purple for accents. */
 :root {
   --bg: #ffffff;
   --panel: #f9f9f9;
@@ -295,7 +293,6 @@ textarea.input {
   margin-left: auto;
 }
 
-/* The moderator's panel: a pale grey figure panel with the QR code to put on screen. */
 .panel {
   display: flex;
   gap: 28px;

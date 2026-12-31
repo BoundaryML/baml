@@ -19,8 +19,6 @@ use baml_sdkgen_types::{CallableParam, Class, Function, ParamTy, Symbol, SymbolP
 
 use crate::idents;
 
-/// Rewrite every function / method signature in `pool` with its synthetic
-/// effect params renamed, returning the rewritten pool.
 pub(crate) fn rename_effect_params(pool: &SymbolPool) -> SymbolPool {
     pool.iter()
         .map(|(name, symbol)| (name.clone(), rename_symbol(symbol)))
@@ -31,7 +29,7 @@ fn rename_symbol(symbol: &Symbol) -> Symbol {
     match symbol {
         Symbol::Function(function) => Symbol::Function(rename_function(function, &[])),
         Symbol::Class(class) => Symbol::Class(rename_class(class)),
-        Symbol::Enum(_) | Symbol::TypeAlias(_) => symbol.clone(),
+        Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Interface(_) => symbol.clone(),
     }
 }
 
@@ -51,9 +49,6 @@ fn rename_class(class: &Class) -> Class {
     class
 }
 
-/// Rewrite a single function's synthetic effect params, returning a modified
-/// clone (or the original when it has none). `class_params` are the enclosing
-/// class's generics (for a method), reserved so a nice name never shadows one.
 fn rename_function(function: &Function, class_params: &[String]) -> Function {
     let renames = effect_renames(function, class_params);
     if renames.is_empty() {
@@ -71,11 +66,6 @@ fn rename_function(function: &Function, class_params: &[String]) -> Function {
     function
 }
 
-/// The callback function type at a parameter's root: the parameter type
-/// itself, or the sole function member of an optional callback (`cb: ((v:
-/// int) -> int)?`, which reaches codegen as a `Function | null` union). These
-/// are exactly the shapes the compiler opens to a synthetic effect param, so
-/// they are exactly the ones that need a readable name here.
 pub(crate) fn callback_root(ty: &Ty) -> Option<&Ty> {
     match ty {
         Ty::Function { .. } => Some(ty),
@@ -94,10 +84,6 @@ pub(crate) fn callback_root(ty: &Ty) -> Option<&Ty> {
     }
 }
 
-/// Build the `__effect_param_N` → readable-name map: each direct callback
-/// parameter whose inferred `throws` is a typevar absent from the declared
-/// generics contributes `<PascalCase(param)>Error`, de-collided against the
-/// declared generics and each other.
 fn effect_renames(function: &Function, class_params: &[String]) -> HashMap<String, String> {
     let declared: HashSet<String> = function
         .generic_params
@@ -115,9 +101,6 @@ fn effect_renames(function: &Function, class_params: &[String]) -> HashMap<Strin
             continue;
         };
         let effect = effect.as_str();
-        // Only synthetic effect params — a callback-throws typevar absent from
-        // the declared generics — are renamed; a callback whose `throws` names
-        // a user generic keeps that name.
         if declared.contains(effect) || renames.contains_key(effect) {
             continue;
         }
@@ -131,8 +114,6 @@ fn effect_renames(function: &Function, class_params: &[String]) -> HashMap<Strin
     renames
 }
 
-/// Structurally rewrite `ty`, renaming any `TypeVar` whose name is in
-/// `renames`. Everything else is cloned unchanged.
 fn rename_typevars(ty: &Ty, renames: &HashMap<String, String>) -> Ty {
     match ty {
         Ty::TypeVar(name) => match renames.get(name.as_str()) {
@@ -184,7 +165,6 @@ fn rename_typevars(ty: &Ty, renames: &HashMap<String, String>) -> Ty {
                 .map(|(n, t)| (n.clone(), rename_typevars(t, renames)))
                 .collect(),
         ),
-        // Leaves — no nested `Ty` to rewrite.
         Ty::Int
         | Ty::Bigint
         | Ty::Float
@@ -198,6 +178,7 @@ fn rename_typevars(ty: &Ty, renames: &HashMap<String, String>) -> Ty {
         | Ty::TypeAlias(..)
         | Ty::Media(..)
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Type
         | Ty::Resource
         | Ty::PromptAst
@@ -238,7 +219,6 @@ mod tests {
             generic_params: Vec::new(),
             docstring: None,
             arguments: vec![FunctionArgument {
-                injected: false,
                 name: BaseName::new(arg_name),
                 docstring: None,
                 ty,
@@ -276,9 +256,6 @@ mod tests {
         assert!(callback_root(&listed).is_none());
     }
 
-    /// An optional callback's synthetic effect param gets the same readable
-    /// name the immediate form gets — otherwise `__effect_param_0` would leak
-    /// into the generated Rust generic.
     #[test]
     fn optional_callback_effect_param_is_renamed() {
         let immediate = rename_function(&function_taking("cb", callback_ty()), &[]);

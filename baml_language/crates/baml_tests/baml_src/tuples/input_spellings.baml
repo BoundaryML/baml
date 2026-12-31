@@ -40,14 +40,14 @@ test "tuple_json_parentheses_do_not_default_or_evaluate" {
 }
 
 test "tuple_sap_parenthesized_input" {
-    assert.equal(baml.sap.parse<(int, string)>(`(1, "a")`), (1, "a"));
-    assert.equal(baml.sap.parse<(int, string?)>(`(1,)`), (1, null));
-    assert.equal(baml.sap.parse<(int, string)>(`(1, "a", true)`), (1, "a"))
+    assert.equal(sap.parse<(int, string)>(`(1, "a")`), (1, "a"));
+    assert.equal(sap.parse<(int, string?)>(`(1,)`), (1, null));
+    assert.equal(sap.parse<(int, string)>(`(1, "a", true)`), (1, "a"))
 }
 
 test "tuples_of_null_are_data_for_output_schemas" {
-    assert.is_true(TrRender@render_prompt<(null,)>().text().includes("[null]"));
+    assert.is_true(TrRender_render_prompt<(null,)>().text().includes("[null]"));
     let type Empty = reflect.Tuple.new([]);
-    assert.is_true(TrRender@render_prompt<Empty>().text().includes("[]"));
+    assert.is_true(TrRender_render_prompt<Empty>().text().includes("[]"));
     assert.equal(baml.json.stringify(baml.json.decode<Empty>(`()`)), "[]")
 }

@@ -5,18 +5,17 @@ packages:
 # pnpm 11 promotes un-approved postinstall builds to errors. Approve the
 # transitive build-script dependencies the lockfile currently pulls in.
 allowBuilds:
-  '@bufbuild/buf': true
-  '@mongodb-js/zstd': true
+  "@mongodb-js/zstd": true
   # downloads a prebuilt binary; @posthog/nextjs-config shells out to it
-  '@posthog/cli': true
+  "@posthog/cli": true
   # downloads the Prisma schema engine used by generate and migrations
-  '@prisma/engines': true
+  "@prisma/engines": true
   # telemetry only
-  '@scarf/scarf': false
+  "@scarf/scarf": false
   # native binding for Tailwind v4
-  '@tailwindcss/oxide': true
+  "@tailwindcss/oxide": true
   # postinstall is only an advisory VERCEL_ANALYTICS_ID env check
-  '@vercel/speed-insights': false
+  "@vercel/speed-insights": false
   # postinstall only prints a funding banner
   core-js: false
   # postinstall only prints an informational message in Russian time zones
@@ -25,7 +24,7 @@ allowBuilds:
   msw: true
   # native build needs system liblzma headers, which CI/Vercel images lack.
   # Was `pnpm.neverBuiltDependencies` in package.json before pnpm 11 stopped
-  # reading that field; just-bash (app-promptfiddle) works without it.
+  # reading that field.
   node-liblzma: false
   # installs Prisma CLI engine metadata
   prisma: true
@@ -37,23 +36,20 @@ allowBuilds:
   tree-sitter-cli: true
   unrs-resolver: true
 
-catalog:
-  jotai: ^2.10.0
-
 minimumReleaseAgeExclude:
-  - '@prisma/adapter-pg@7.10.0'
-  - '@prisma/client-runtime-utils@7.10.0'
-  - '@prisma/client@7.10.0'
-  - '@prisma/config@7.10.0'
-  - '@prisma/debug@7.10.0'
-  - '@prisma/driver-adapter-utils@7.10.0'
-  - '@prisma/engines@7.10.0'
-  - '@prisma/fetch-engine@7.10.0'
-  - '@prisma/get-platform@7.10.0'
+  - "@prisma/adapter-pg@7.10.0"
+  - "@prisma/client-runtime-utils@7.10.0"
+  - "@prisma/client@7.10.0"
+  - "@prisma/config@7.10.0"
+  - "@prisma/debug@7.10.0"
+  - "@prisma/driver-adapter-utils@7.10.0"
+  - "@prisma/engines@7.10.0"
+  - "@prisma/fetch-engine@7.10.0"
+  - "@prisma/get-platform@7.10.0"
   - prisma@7.10.0
 
 # Force all packages to use the same version of @types/react to avoid
 # JSX component type incompatibility errors (e.g., "cannot be used as JSX component")
 overrides:
-  '@types/react': 18.3.26
-  '@types/react-dom': 18.3.7
+  "@types/react": 18.3.26
+  "@types/react-dom": 18.3.7

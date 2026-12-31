@@ -1,7 +1,3 @@
-//! Native `reflect.*` runtime builtins over `bex2_heap_types` [`PackageArena`](bex2_heap_types::PackageArena)
-//! objects, delegating all type equivalence, subtyping, canonicalization, and
-//! JSON inhabitance directly to `baml_type`.
-
 pub mod callable;
 pub mod kinds;
 pub mod package;
@@ -85,23 +81,44 @@ pub(crate) fn alloc_instance_with_fields(
     unsafe { bex2_heap::instance_to_value(inst) }
 }
 
-/// Maps a [`TypeKind`] to the class name inside the root of the `reflect` package.
 pub(crate) const fn kind_class_name(kind: TypeKind) -> &'static str {
     match kind {
         TypeKind::Class => "Class",
+        TypeKind::GenericClass => "GenericClass",
         TypeKind::Enum => "Enum",
+        TypeKind::EnumVariant => "EnumVariant",
         TypeKind::Union => "Union",
         TypeKind::Literal => "Literal",
         TypeKind::Array => "Array",
         TypeKind::Map => "Map",
         TypeKind::Interface => "Interface",
+        TypeKind::GenericInterface => "GenericInterface",
         TypeKind::Primitive => "Primitive",
         TypeKind::Function => "Function",
         TypeKind::Tuple => "Tuple",
+        TypeKind::TypeAlias => "TypeAlias",
     }
 }
 
-/// Allocates an instance of `reflect.<Kind>` wrapping `ty_val` in its `_ty` slot.
+pub(crate) fn classify_native_type(ty: &RealizedTy<TypeHead>) -> TypeKind {
+    baml_type::type_kind::classify_type_with(
+        ty,
+        |head| {
+            type_context::as_class_ptr(*head)
+                .map_or(0, |cls| usize::from(unsafe { *cls.as_ref().type_args() }))
+        },
+        |head| {
+            type_context::as_interface_ptr(*head).map_or((0, 0), |iface| {
+                let r = unsafe { iface.as_ref() };
+                (
+                    usize::from(*r.type_args()),
+                    usize::from(*r.associated_types()),
+                )
+            })
+        },
+    )
+}
+
 pub(crate) fn alloc_kind_view(w: &mut OSWorker, kind: TypeKind, ty_val: Value) -> Value {
     let name = kind_class_name(kind);
     let cls = program_of(w)
@@ -110,12 +127,10 @@ pub(crate) fn alloc_kind_view(w: &mut OSWorker, kind: TypeKind, ty_val: Value) -
     alloc_instance_with_fields(w, cls, &[], &[ty_val])
 }
 
-/// Throws a typed `baml.panics.UserPanic`.
 pub(crate) fn throw_user_panic(w: &mut OSWorker, message: &str) {
     w.throw_panic(bex2_abi::RtPanic::UserPanic(message));
 }
 
-/// Throws `reflect.errors.InvalidArgument { message }`.
 pub(crate) fn throw_invalid_argument(w: &mut OSWorker, message: &str) {
     let mark = w.root_mark();
     let msg_val = w.alloc_string_val(message);
@@ -276,7 +291,6 @@ fn alloc_related_info_array(
     res
 }
 
-/// Allocates a `reflect.Diagnostic[]` array from structured compiler diagnostics.
 pub(crate) fn alloc_diagnostics_array(
     w: &mut OSWorker,
     diags: &[crate::runtime_compile::CompileDiagnostic],
@@ -340,8 +354,6 @@ pub(crate) fn alloc_diagnostics_array(
     res
 }
 
-/// Throws `reflect.errors.CompilationError` with one diagnostic per entry of
-/// `diags`; the error's message is the first diagnostic's.
 pub(crate) fn throw_compilation_errors(
     w: &mut OSWorker,
     diags: &[crate::runtime_compile::CompileDiagnostic],
@@ -378,7 +390,6 @@ pub(crate) fn throw_compilation_errors(
     w.raise_exception(err);
 }
 
-/// Throws `reflect.errors.CompilationError { message, diagnostics: [Diagnostic] }`.
 pub(crate) fn throw_compilation_error(w: &mut OSWorker, code: &str, message: &str) {
     let mark = w.root_mark();
     let msg_val = w.alloc_string_val(message);
@@ -424,16 +435,16 @@ pub(crate) fn throw_compilation_error(w: &mut OSWorker, code: &str, message: &st
         let r_rel = w.push_root(rel_arr);
 
         let diag_fields = [
-            w.get_root(r_code), // code
-            Value::NULL,        // span
-            w.get_root(r_msg),  // message
-            w.get_root(r_sev),  // severity
-            Value::NULL,        // phase
-            w.get_root(r_msg),  // headline
-            Value::NULL,        // primary_label
-            w.get_root(r_hl),   // message_highlights
-            w.get_root(r_ann),  // annotations
-            w.get_root(r_rel),  // related_info
+            w.get_root(r_code),
+            Value::NULL,
+            w.get_root(r_msg),
+            w.get_root(r_sev),
+            Value::NULL,
+            w.get_root(r_msg),
+            Value::NULL,
+            w.get_root(r_hl),
+            w.get_root(r_ann),
+            w.get_root(r_rel),
         ];
         let diag = alloc_instance_with_fields(w, diag_cls, &[], &diag_fields);
         let r_diag = w.push_root(diag);
@@ -486,7 +497,7 @@ pub(crate) fn view_type_val(
         );
         return None;
     };
-    let actual = baml_type::type_kind::classify_type(&ty);
+    let actual = classify_native_type(&ty);
     if actual != expected {
         throw_user_panic(
             w,
@@ -502,42 +513,6 @@ pub(crate) fn view_type_val(
     Some((ty_val, ty))
 }
 
-/// Allocates a `reflect.Meta { alias, description, docstring, other, skip }` instance.
-pub(crate) fn alloc_meta(
-    w: &mut OSWorker,
-    alias: Option<&str>,
-    description: Option<&str>,
-    docstring: Option<&str>,
-    skip: bool,
-) -> Value {
-    let cls = program_of(w)
-        .and_then(|p| p.find_reflect_class("", "Meta"))
-        .expect("reflect.Meta class missing from static metadata");
-    let mark = w.root_mark();
-    let alias_v = alias.map_or(Value::NULL, |s| w.alloc_string_val(s));
-    let r_alias = w.push_root(alias_v);
-    let desc_v = description.map_or(Value::NULL, |s| w.alloc_string_val(s));
-    let r_desc = w.push_root(desc_v);
-    let doc_v = docstring.map_or(Value::NULL, |s| w.alloc_string_val(s));
-    let r_doc = w.push_root(doc_v);
-    let str_ty = w.sentinels().string_type;
-    let other_v = w.alloc_map_val(0, str_ty, str_ty);
-    let r_other = w.push_root(other_v);
-
-    let fields = [
-        w.get_root(r_alias),
-        w.get_root(r_desc),
-        w.get_root(r_doc),
-        w.get_root(r_other),
-        Value::boolean(skip),
-    ];
-    let inst = alloc_instance_with_fields(w, cls, &[], &fields);
-    w.pop_roots_to(mark);
-    inst
-}
-
-/// Reconstructs the concrete BAML [`RealizedTy<TypeHead>`] of a callable object
-/// (`RawFunction`, `RealizedFunction`, `Closure`, `BoundMethod`, `HostClosure`).
 pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<TypeHead>> {
     let layout = unsafe { value_layout(val) }?;
     let raw = value_as_raw_ptr(val);
@@ -647,8 +622,6 @@ fn reconstruct_raw_fn_ty(
     })
 }
 
-/// Computes the concrete value type of `val` (never a literal type) for
-/// `reflect.Type.of_value(val)` (BEP-066 K-12 / K-13).
 pub(crate) fn value_concrete_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<TypeHead>> {
     if val.is_null() {
         return Some(RealizedTy::Null);
@@ -758,8 +731,6 @@ pub(crate) fn value_concrete_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<T
     }
 }
 
-/// Computes the most-specific singleton type of `val` (preserving literal values
-/// and enum variants) for membership tests via `TypeContext::is_subtype`.
 pub(crate) fn value_singleton_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<TypeHead>> {
     if let Some(b) = val.as_boolean() {
         return Some(RealizedTy::Literal(Literal::Bool(b), Freshness::Regular));
@@ -803,8 +774,6 @@ pub(crate) fn value_singleton_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<
     value_concrete_ty(w, val)
 }
 
-/// Exact canonical membership test using `baml_type::normalize::TypeContext::is_subtype`
-/// (zero re-implemented subtyping!).
 pub(crate) fn value_fits_ty(w: &OSWorker, val: Value, expected: &RealizedTy<TypeHead>) -> bool {
     if matches!(expected, RealizedTy::Unknown) {
         return true;
@@ -841,7 +810,6 @@ pub(crate) fn read_string_map_entries(
     Some(out)
 }
 
-/// Reads all `Value` elements from a BAML array snapshot.
 pub(crate) fn read_array_elements(arr_val: Value) -> Option<Vec<Value>> {
     if unsafe { value_layout(arr_val) } != Some(ObjectLayout::Array) {
         return None;

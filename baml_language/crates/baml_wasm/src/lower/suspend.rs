@@ -6,13 +6,13 @@
 //! `Terminator::HeapCall`, and `MirFunctionKind::Builtin`.
 
 use baml_bcu::mir::{
-    BlockId as MirBlockId, Constant, IntrinsicOp, MirFunctionBody, MirFunctionKind, Operand as MOp,
-    Place, Rvalue, StatementKind, Terminator as MirTerminator, TyTemplate,
+    BlockId as MirBlockId, Constant, MirFunctionBody, MirFunctionKind, Operand as MOp, Place,
+    Rvalue, StatementKind, Terminator as MirTerminator, TyTemplate,
 };
 use baml_mir_linker::LinkedMirProgram;
 use baml_native_plan::{
     heap_ops::{HeapLowering, Lowering},
-    patterns::{TailCallFrame, is_tail_position_call, pack_plan_slots, plan_layout},
+    patterns::{pack_plan_slots, plan_layout},
     reach::ReachableSet,
     runtime_imports::RtImport,
     safepoint::analyze_safepoint_points,
@@ -30,11 +30,14 @@ use crate::ir::Operand;
 
 pub(crate) struct SuspendAnalysis {
     pub(crate) may_suspend: Vec<bool>,
+    /// Functions that can be active more than once in a task: those on a cycle of
+    /// direct calls, and those that call a function the analysis cannot name. Every
+    /// unbounded call chain goes through them, so they are the ones that suspend
+    /// when the engine's stack budget is used up.
+    pub(crate) may_recurse: Vec<bool>,
     pub(crate) recursive_scc: Vec<u32>,
 }
 
-/// Checks whether a place (or nested base/index) indexes into a container that
-/// may invoke a BAML hook (Map `hash`/`eq`, which runs via `resumable_op`).
 fn place_may_suspend(place: &Place) -> bool {
     match place {
         Place::Index { base, kind, .. } => {
@@ -101,7 +104,8 @@ fn rvalue_may_suspend(rv: &Rvalue) -> bool {
         | Rvalue::LoadType { .. }
         | Rvalue::MakeGenericFunction { .. }
         | Rvalue::Uint8Array(_)
-        | Rvalue::CurrentPackage => false,
+        | Rvalue::Site(_)
+        | Rvalue::PackageConst(_) => false,
     }
 }
 
@@ -131,7 +135,7 @@ fn body_has_map_place_index(body: &MirFunctionBody) -> bool {
                         return true;
                     }
                 }
-                StatementKind::FreshCell { .. } | StatementKind::Drop(_) | StatementKind::Nop => {}
+                StatementKind::FreshCell { .. } | StatementKind::Nop => {}
             }
         }
         if let Some(term) = &bb.terminator {
@@ -203,8 +207,11 @@ fn body_has_map_place_index(body: &MirFunctionBody) -> bool {
     false
 }
 
-/// Computes exact per-function `may_suspend` and recursive call-graph SCCs in a
-/// single pass (zero whole-module retry loop).
+/// Whether `op` runs BAML code that the call graph does not show.
+fn calls_unknown_baml(lowering: Lowering) -> bool {
+    matches!(lowering, Lowering::Rt { rt, .. } if rt.effects().calls_baml())
+}
+
 pub(crate) fn analyze_may_suspend(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -212,18 +219,14 @@ pub(crate) fn analyze_may_suspend(
 ) -> SuspendAnalysis {
     let n = reach.funcs.len();
     let mut may = vec![false; n];
+    let mut recurse = vec![false; n];
     let mut callers: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut callees: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut tail_candidates: Vec<(usize, usize)> = Vec::new();
-    let any_frame = TailCallFrame {
-        has_unwind_handler: false,
-        tracks_shield_state: false,
-        saves_handling_context: false,
-    };
 
     for (i, spec) in reach.funcs.iter().enumerate() {
         let body = spec.mir_body(program);
         let mut local = body_has_map_place_index(body);
+        let mut unknown_callee = local;
         if polls
             && !analyze_safepoint_points(body)
                 .backedge_poll_edges
@@ -233,26 +236,21 @@ pub(crate) fn analyze_may_suspend(
         }
         for bb in &body.blocks {
             for st in &bb.statements {
-                match &st.kind {
-                    StatementKind::Assign { value, .. } => {
-                        if rvalue_may_suspend(value) {
-                            local = true;
-                        }
-                    }
-                    StatementKind::Intrinsic {
-                        op: IntrinsicOp::Log(_),
-                        ..
-                    } => local = true,
-                    _ => {}
+                if let StatementKind::Assign { value, .. } = &st.kind
+                    && rvalue_may_suspend(value)
+                {
+                    local = true;
+                    unknown_callee = true;
                 }
             }
             match &bb.terminator {
-                Some(
-                    MirTerminator::Await { .. }
-                    | MirTerminator::CallValue { .. }
-                    | MirTerminator::VirtualCall { .. },
-                ) => local = true,
+                Some(MirTerminator::Await { .. }) => local = true,
+                Some(MirTerminator::CallValue { .. } | MirTerminator::VirtualCall { .. }) => {
+                    local = true;
+                    unknown_callee = true;
+                }
                 Some(MirTerminator::HeapCall { op, .. }) => {
+                    unknown_callee |= calls_unknown_baml(op.lowering());
                     let susp = match op.lowering() {
                         Lowering::Rt { rt, .. } => {
                             rt.effects().may_suspend() || rt.effects().calls_baml()
@@ -268,12 +266,7 @@ pub(crate) fn analyze_may_suspend(
                         local = true;
                     }
                 }
-                Some(MirTerminator::Call {
-                    callee,
-                    destination,
-                    target,
-                    ..
-                }) => match callee {
+                Some(MirTerminator::Call { callee, .. }) => match callee {
                     MOp::Constant(
                         Constant::Function(fid)
                         | Constant::GlobalInitializer(fid)
@@ -284,35 +277,29 @@ pub(crate) fn analyze_may_suspend(
                                 let c = c.as_usize();
                                 callers[c].push(i);
                                 callees[i].push(c);
-                                if polls
-                                    && is_tail_position_call(
-                                        body,
-                                        spec,
-                                        &reach.funcs[c],
-                                        destination,
-                                        *target,
-                                        any_frame,
-                                    )
-                                {
-                                    tail_candidates.push((i, c));
-                                }
                             }
                         }
-                        MirFunctionKind::Builtin { .. } => local = true,
+                        MirFunctionKind::Builtin { .. } => {
+                            local = true;
+                            unknown_callee = true;
+                        }
                     },
-                    _ => local = true,
+                    _ => {
+                        local = true;
+                        unknown_callee = true;
+                    }
                 },
                 _ => {}
             }
         }
         may[i] = local;
+        recurse[i] = unknown_callee;
     }
 
     let recursive_scc = recursive_components(&callees);
-    for (i, c) in tail_candidates {
-        if recursive_scc[i] != u32::MAX && recursive_scc[i] == recursive_scc[c] {
-            may[i] = true;
-        }
+    for i in 0..n {
+        recurse[i] |= recursive_scc[i] != u32::MAX;
+        may[i] |= recurse[i];
     }
 
     let mut work: Vec<usize> = (0..n).filter(|&i| may[i]).collect();
@@ -326,6 +313,7 @@ pub(crate) fn analyze_may_suspend(
     }
     SuspendAnalysis {
         may_suspend: may,
+        may_recurse: recurse,
         recursive_scc,
     }
 }
@@ -393,7 +381,6 @@ fn recursive_components(succ: &[Vec<usize>]) -> Vec<u32> {
 }
 
 impl FnCx<'_, '_> {
-    /// `await future`: inline read of a ready future, else `baml_rt_await_slow`.
     pub(crate) fn lower_await(
         &mut self,
         bb: usize,
@@ -433,7 +420,6 @@ impl FnCx<'_, '_> {
         Ok(())
     }
 
-    /// `spawn plan` through `baml_rt_spawn_plan_direct`.
     pub(crate) fn lower_spawn(
         &mut self,
         bb: usize,
@@ -452,7 +438,6 @@ impl FnCx<'_, '_> {
         Ok(())
     }
 
-    /// Modifier-free `spawn { body }` through `baml_rt_spawn_closure_typed`.
     pub(crate) fn lower_plain_spawn(
         &mut self,
         bb: usize,

@@ -49,12 +49,12 @@ test "map_and_builder_witnessed_classes_are_definition_equal" {
     let witness = reflect.Interface.implementation<Named>().field("name", class_field = "display_name");
     let map_t = reflect.Class.new(
         "Person",
-        { "display_name": string.type().meta(description = "public name") },
+        { "display_name": string.type() },
         implementations = [witness],
     );
 
     let builder = reflect.Class.builder("Person");
-    builder.field("display_name", string.type().meta(description = "public name"));
+    builder.field("display_name", string.type());
     let builder_t = builder.build(implementations = [witness]);
 
     assert.is_true(map_t.as_type() != builder_t.as_type());

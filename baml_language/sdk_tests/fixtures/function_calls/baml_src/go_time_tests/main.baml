@@ -3,34 +3,34 @@
 // directions without introducing a second, host-specific datetime model.
 
 class TimeEnvelope {
-  instant baml.time.Instant
-  duration baml.time.Duration
-  plain_date baml.time.PlainDate
-  plain_time baml.time.PlainTime
-  plain_date_time baml.time.PlainDateTime
-  time_zone_offset baml.time.TimeZoneOffset
-  zoned_date_time baml.time.ZonedDateTime
+  instant: baml.time.Instant
+  duration: baml.time.Duration
+  plain_date: baml.time.PlainDate
+  plain_time: baml.time.PlainTime
+  plain_date_time: baml.time.PlainDateTime
+  time_zone_offset: baml.time.TimeZoneOffset
+  zoned_date_time: baml.time.ZonedDateTime
 
-  optional_instant baml.time.Instant?
-  instant_list baml.time.Instant[]
-  optional_duration_list baml.time.Duration?[]
-  plain_date_map map<string, baml.time.PlainDate>
-  optional_plain_time_map map<string, baml.time.PlainTime?>
-  plain_date_time_list baml.time.PlainDateTime[]
-  time_zone_offset_map map<string, baml.time.TimeZoneOffset>
-  optional_zoned_date_time_list baml.time.ZonedDateTime?[]
+  optional_instant: baml.time.Instant?
+  instant_list: baml.time.Instant[]
+  optional_duration_list: baml.time.Duration?[]
+  plain_date_map: map<string, baml.time.PlainDate>
+  optional_plain_time_map: map<string, baml.time.PlainTime?>
+  plain_date_time_list: baml.time.PlainDateTime[]
+  time_zone_offset_map: map<string, baml.time.TimeZoneOffset>
+  optional_zoned_date_time_list: baml.time.ZonedDateTime?[]
 }
 
 class TimeFields {
-  instant_ns bigint
-  duration_ns bigint
-  plain_date_days int
-  plain_time_ns int
-  plain_date_time_ns bigint
-  time_zone_offset_ns int
-  zoned_date_time_ns bigint
-  zoned_date_time_offset_ns int?
-  zoned_date_time_iana string?
+  instant_ns: bigint
+  duration_ns: bigint
+  plain_date_days: int
+  plain_time_ns: int
+  plain_date_time_ns: bigint
+  time_zone_offset_ns: int
+  zoned_date_time_ns: bigint
+  zoned_date_time_offset_ns: int?
+  zoned_date_time_iana: string?
 }
 
 function round_trip_instant(value: baml.time.Instant) -> baml.time.Instant {

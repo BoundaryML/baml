@@ -2,7 +2,7 @@
 //!
 //! Shared by two callers that must agree exactly:
 //!
-//! - `bex_vm`'s `baml.regex` builtins, which compile and run patterns at
+//! - `std_regex`, the `baml.regex` builtins, which compile and run patterns at
 //!   runtime.
 //! - The compiler's TIR pass, which compiles a *constant* pattern argument at
 //!   build time so a bad pattern is a source diagnostic instead of a runtime
@@ -29,36 +29,13 @@
 //! offsets in one pass over the subject rather than re-counting from the start
 //! for each one.
 
-// =============================================================================
-// Errors
-// =============================================================================
-
-/// Why a pattern was rejected. Mirrors `baml.regex.ErrorKind`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// The pattern does not parse.
     Syntax,
-    /// The pattern parses, but uses a construct the selected dialect does not
-    /// support.
     Unsupported,
-    /// The compiled program exceeds the engine's size limit.
     TooLarge,
 }
 
-impl ErrorKind {
-    /// The `baml.regex.ErrorKind` variant name for this kind.
-    #[must_use]
-    pub const fn variant_name(self) -> &'static str {
-        match self {
-            ErrorKind::Syntax => "Syntax",
-            ErrorKind::Unsupported => "Unsupported",
-            ErrorKind::TooLarge => "TooLarge",
-        }
-    }
-}
-
-/// A rejected pattern, with the engine's own diagnostic and, where the engine
-/// reports one, the byte span of the offending construct within the pattern.
 #[derive(Clone, Debug)]
 pub struct BuildError {
     pub kind: ErrorKind,
@@ -73,13 +50,8 @@ pub struct BuildError {
 /// a match a longer search would have found.
 #[derive(Clone, Copy, Debug)]
 pub struct SearchAborted {
-    /// Short phrase naming what ran out, for the caller's error message.
     pub reason: &'static str,
 }
-
-// =============================================================================
-// Matches
-// =============================================================================
 
 /// A match, as byte spans into the subject.
 ///
@@ -92,29 +64,17 @@ pub struct RawMatch {
 }
 
 impl RawMatch {
-    /// Byte span of the whole match.
     #[must_use]
     pub fn span(&self) -> (usize, usize) {
         self.groups.first().copied().flatten().unwrap_or((0, 0))
     }
 }
 
-// =============================================================================
-// Compiled program
-// =============================================================================
-
-/// One of the two backing engines. Both are immutable after construction and
-/// `Send + Sync`, which is what lets a compiled pattern be shared freely.
 enum Engine {
     Safe(Box<regex::Regex>),
     Backtracking(Box<fancy_regex::Regex>),
 }
 
-/// A compiled pattern.
-///
-/// `Debug` prints the source pattern and dialect; neither engine's compiled
-/// program has a readable representation, and the pattern is the part a
-/// diagnostic wants anyway.
 pub struct Program {
     engine: Engine,
     /// Anchored twin used by [`Program::find_exact`], checked at construction
@@ -125,14 +85,11 @@ pub struct Program {
     /// while a longer one covering the whole subject exists. `\A` / `\z` (not
     /// `^` / `$`) so `(?m)` cannot reinterpret them as line boundaries.
     anchored: Engine,
-    /// Capture group names by group number; `None` for an unnamed group.
     names: Vec<Option<String>>,
     pattern: String,
     backtracking: bool,
 }
 
-/// Two programs are the same regex when they compile the same pattern in the
-/// same dialect; the compiled engines are a function of those two.
 impl PartialEq for Program {
     fn eq(&self, other: &Self) -> bool {
         self.pattern == other.pattern && self.backtracking == other.backtracking
@@ -162,25 +119,6 @@ impl std::fmt::Debug for Program {
 }
 
 impl Program {
-    /// Bytes the program's pattern text and capture names occupy. The
-    /// compiled automata are not sized: the regex engines do not report
-    /// what they allocate.
-    pub fn retained_bytes(&self) -> usize {
-        self.pattern.capacity()
-            + self.names.capacity() * size_of::<Option<String>>()
-            + self
-                .names
-                .iter()
-                .flatten()
-                .map(String::capacity)
-                .sum::<usize>()
-    }
-
-    /// Compile `pattern`. `backtracking` selects the dialect.
-    ///
-    /// # Errors
-    /// [`BuildError`] if the pattern is malformed, uses a construct outside the
-    /// selected dialect, or compiles to a program past the engine's size limit.
     pub fn compile(pattern: &str, backtracking: bool) -> Result<Self, BuildError> {
         let engine = build_engine(pattern, backtracking)?;
         if backtracking && let Some(start) = whole_pattern_recursion(pattern) {
@@ -212,22 +150,16 @@ impl Program {
         })
     }
 
-    /// The pattern this program was compiled from.
     #[must_use]
     pub fn pattern(&self) -> &str {
         &self.pattern
     }
 
-    /// Capture group names by group number; `None` for an unnamed group.
     #[must_use]
     pub fn names(&self) -> &[Option<String>] {
         &self.names
     }
 
-    /// Does the pattern match anywhere in `subject`?
-    ///
-    /// # Errors
-    /// [`SearchAborted`] if a backtracking search exhausts its budget.
     pub fn is_match(&self, subject: &str) -> Result<bool, SearchAborted> {
         match &self.engine {
             Engine::Safe(re) => Ok(re.is_match(subject)),
@@ -235,18 +167,10 @@ impl Program {
         }
     }
 
-    /// The leftmost match, if any.
-    ///
-    /// # Errors
-    /// [`SearchAborted`] if a backtracking search exhausts its budget.
     pub fn find_first(&self, subject: &str) -> Result<Option<RawMatch>, SearchAborted> {
         find_first_with(&self.engine, subject)
     }
 
-    /// The match covering all of `subject`, if any.
-    ///
-    /// # Errors
-    /// [`SearchAborted`] if a backtracking search exhausts its budget.
     pub fn find_exact(&self, subject: &str) -> Result<Option<RawMatch>, SearchAborted> {
         Ok(
             find_first_with(&self.anchored, subject)?
@@ -254,10 +178,6 @@ impl Program {
         )
     }
 
-    /// Every non-overlapping match, leftmost-first.
-    ///
-    /// # Errors
-    /// [`SearchAborted`] if a backtracking search exhausts its budget.
     pub fn find_all(&self, subject: &str) -> Result<Vec<RawMatch>, SearchAborted> {
         match &self.engine {
             Engine::Safe(re) => Ok(re
@@ -322,12 +242,6 @@ impl Program {
     }
 }
 
-// =============================================================================
-// Free helpers
-// =============================================================================
-
-/// Escape every metacharacter in `literal` so the result matches `literal`
-/// itself when embedded in a pattern.
 #[must_use]
 pub fn escape(literal: &str) -> String {
     regex::escape(literal)
@@ -392,11 +306,6 @@ pub fn char_offsets(s: &str, bytes: &[usize]) -> Vec<usize> {
     out
 }
 
-// =============================================================================
-// Engine plumbing
-// =============================================================================
-
-/// Compile the selected dialect and normalize its construction errors.
 fn build_engine(pattern: &str, backtracking: bool) -> Result<Engine, BuildError> {
     if backtracking {
         fancy_regex::Regex::new(pattern)
@@ -474,7 +383,6 @@ fn syntax_span(pattern: &str) -> Option<(usize, usize)> {
     Some((span.start.offset, span.end.offset))
 }
 
-/// Classify backtracking-engine failures, preserving source byte spans when available.
 fn fancy_build_error(err: fancy_regex::Error) -> BuildError {
     match err {
         // `Error`'s own Display prefixes the position ("Parsing error at
@@ -510,7 +418,6 @@ fn fancy_build_error(err: fancy_regex::Error) -> BuildError {
     }
 }
 
-/// Return capture names by group number, including the unnamed whole-match slot.
 fn capture_names(engine: &Engine) -> Vec<Option<String>> {
     match engine {
         Engine::Safe(re) => re.capture_names().map(|n| n.map(str::to_owned)).collect(),
@@ -518,7 +425,6 @@ fn capture_names(engine: &Engine) -> Vec<Option<String>> {
     }
 }
 
-/// Find captures with either engine without swallowing a backtracking abort.
 fn find_first_with(engine: &Engine, subject: &str) -> Result<Option<RawMatch>, SearchAborted> {
     match engine {
         Engine::Safe(re) => Ok(re.captures(subject).map(|caps| raw_from_safe(&caps))),
@@ -529,7 +435,6 @@ fn find_first_with(engine: &Engine, subject: &str) -> Result<Option<RawMatch>, S
     }
 }
 
-/// Copy safe-engine capture byte spans, retaining nonparticipating groups as `None`.
 fn raw_from_safe(caps: &regex::Captures<'_>) -> RawMatch {
     RawMatch {
         groups: caps
@@ -539,7 +444,6 @@ fn raw_from_safe(caps: &regex::Captures<'_>) -> RawMatch {
     }
 }
 
-/// Copy backtracking capture byte spans using the same layout as the safe engine.
 fn raw_from_fancy(caps: &fancy_regex::Captures<'_, str>) -> RawMatch {
     RawMatch {
         groups: caps
@@ -549,7 +453,6 @@ fn raw_from_fancy(caps: &fancy_regex::Captures<'_, str>) -> RawMatch {
     }
 }
 
-/// Convert engine exhaustion into a stable reason for the VM panic boundary.
 fn runtime_abort(err: &fancy_regex::Error) -> SearchAborted {
     let reason = match err {
         fancy_regex::Error::RuntimeError(fancy_regex::RuntimeError::BacktrackLimitExceeded) => {
@@ -599,8 +502,6 @@ mod tests {
     fn unbounded_recursion_is_rejected_at_compile_time() {
         let err = Program::compile("(?<expr>\\g<expr>a|a)", true).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Syntax);
-        // The engine's `Error` wrapper prefix is dropped; the reason stands
-        // on its own.
         assert!(
             !err.message.starts_with("Error compiling regex"),
             "{}",
@@ -656,7 +557,6 @@ mod tests {
 
     #[test]
     fn char_offsets_handles_unsorted_multibyte_input() {
-        // "😀hé" — byte offsets 0, 4, 5, 7.
         let s = "😀hé";
         assert_eq!(char_offsets(s, &[7, 0, 5, 4]), vec![3, 0, 2, 1]);
     }

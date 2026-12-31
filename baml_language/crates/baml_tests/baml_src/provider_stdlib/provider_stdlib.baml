@@ -1,7 +1,7 @@
 class ProviderSchemaExample {
-  name string
-  nickname string?
-  tags string[]
+  name: string
+  nickname: string?
+  tags: string[]
 }
 
 function provider_schema() -> json {
@@ -32,16 +32,20 @@ test "provider stdlib exposes typed JSON paths and schemas" {
 
 /// The kind of place the user trains in.
 enum ProviderSchemaGymType {
-  COMMERCIAL @description("Commercial gym")
-  GARAGE @description("Garage gym")
+  @sap.Description(text = "Commercial gym")
+  COMMERCIAL
+  @sap.Description(text = "Garage gym")
+  GARAGE
   CUSTOM
 }
 
+@sap.Description(text = "A gym to save for the user.")
 class ProviderSchemaGym {
-  @@description("A gym to save for the user.")
-  name string @description("Short gym name.")
-  gym_type ProviderSchemaGymType @description("Where the user trains.")
-  notes string?
+  @sap.Description(text = "Short gym name.")
+  name: string
+  @sap.Description(text = "Where the user trains.")
+  gym_type: ProviderSchemaGymType
+  notes: string?
 }
 
 /// Saves a gym.
@@ -73,12 +77,12 @@ test "a reflected tool schema carries class, field and enum documentation" {
 }
 
 class ProviderSchemaAddress {
-  city string
+  city: string
 }
 
 class ProviderSchemaVenue {
-  name string
-  address ProviderSchemaAddress?
+  name: string
+  address: ProviderSchemaAddress?
 }
 
 /// Books a venue.
@@ -129,8 +133,9 @@ test "a reflected tool keeps same-name parameter definitions distinct" {
 }
 
 class ProviderSchemaNode {
-  value string @description("Keep #/$defs/Node as documentation.")
-  next ProviderSchemaNode?
+  @sap.Description(text = "Keep #/$defs/Node as documentation.")
+  value: string
+  next: ProviderSchemaNode?
 }
 
 test "a reflected tool rebases recursive refs without changing documentation" {
@@ -159,7 +164,7 @@ test "provider stdlib JSON paths preserve brackets in quoted keys" {
 }
 
 test "provider stdlib exposes schema aligned parsing" {
-  assert.equal(baml.sap.parse<int>("42"), 42)
+  assert.equal(sap.parse<int>("42"), 42)
 }
 
 /// Takes any JSON the model sends.

@@ -12,7 +12,7 @@ consumers actually clone and build.
 | --------------------- | ---------------------------------------------------------------- |
 | `grammar.js`          | The grammar. Committed.                                          |
 | `tree-sitter.json`    | tree-sitter 0.25 config (name `baml`, scope `source.baml`).      |
-| `queries/*.scm`       | Highlight + injection queries (jinja injected into prompts).     |
+| `queries/*.scm`       | Highlight + injection queries.                                   |
 | `test/corpus/*.txt`   | Corpus tests, organized by feature area.                         |
 | `mirror/README.md`    | README template for the mirror repo.                             |
 | `src/`, `bindings/`   | **Generated — gitignored.** Recreated by `tree-sitter generate`. |
@@ -50,12 +50,8 @@ When the language changes, update the grammar against (in priority order):
 
 ## Design decisions
 
-- **No external scanner.** Raw strings `#"…"#` are supported for 1–8 hash
-  levels with plain tokens: the body is a high-lexical-precedence
-  "anything-but-quote" chunk plus a bare `"` token, and the closing `"#…#`
-  delimiter beats the bare quote by longest-match — exactly the real
-  parser's "N hashes close N hashes" rule. Backtick strings use the same
-  trick for 1–3 tick ladders.
+- **No external scanner.** Backtick strings are supported for 1–3 tick
+  ladders with plain tokens.
 - Statements are `;`-optional (the real parser is newline-tolerant);
   ambiguities this creates are resolved with GLR conflicts plus dynamic
   precedence (constructor literals, config entries in test bodies).

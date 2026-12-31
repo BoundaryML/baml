@@ -20,12 +20,12 @@
 //! }
 //! ```
 //!
-//! The syntax is [`baml_bcu::mir::text`] in [`MirTextStyle::Dump`]; this
+//! The syntax is [`baml_bcu::mir::text`]; this
 //! module names ids through [`BcuLookup`].
 
 use std::fmt;
 
-use baml_bcu::mir::text::{MirNames, MirPrinter, MirTextStyle};
+use baml_bcu::mir::text::{INDENT, MirNames, MirPrinter};
 use baml_compiler2_hir_ty::render::Viewpoint;
 
 use crate::{
@@ -34,9 +34,6 @@ use crate::{
     TyTemplateInterface, TypeDefId,
 };
 
-/// MIR's heads are module-local [`TypeDefId`]s; a dump resolves them to
-/// [`baml_type::DeclName`] via [`BcuLookup`] and names them canonically
-/// ([`Viewpoint::wire_head`]).
 struct Names<'a, 'db, L: BcuLookup<'db> + ?Sized> {
     viewpoint: Viewpoint<'db>,
     lookup: &'a L,
@@ -63,7 +60,6 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Names<'a, 'db, L> {
         let _ = write(&mut MirPrinter {
             f: &mut out,
             names: self,
-            style: MirTextStyle::Dump,
         });
         out
     }
@@ -156,8 +152,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> MirNames for Names<'_, 'db, L> {
             .unwrap_or_default()
     }
 
-    /// The types a value changes between, after the instruction that changes
-    /// it: `unknown -> int`. A side no declaration types is `?`.
     fn type_change(
         &self,
         body: &MirFunctionBody,
@@ -186,7 +180,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> MirNames for Names<'_, 'db, L> {
     }
 }
 
-/// Pretty print a MIR function.
 pub fn display_function<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     callee: &InlineCallee,
@@ -195,13 +188,11 @@ pub fn display_function<'db>(
     Names::of(lookup).print(|p| p.function(callee, func, 0))
 }
 
-/// Pretty print a function body on its own: its locals and blocks, without
-/// the signature header.
 pub fn display_body<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     body: &MirFunctionBody,
     inline_scopes: &[InlineScope],
     arity: usize,
 ) -> String {
-    Names::of(lookup).print(|p| p.body(body, inline_scopes, arity, MirTextStyle::Dump.step()))
+    Names::of(lookup).print(|p| p.body(body, inline_scopes, arity, INDENT))
 }

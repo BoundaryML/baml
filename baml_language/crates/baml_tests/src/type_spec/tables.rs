@@ -1,9 +1,3 @@
-//! Recorded-table assertions (S16): the fattened `InferenceResult`
-//! carries MIR's inputs alongside the types; these tests pin each
-//! table's entries on small bodies, keyed by source snippet. The
-//! corpus-scale check is the differential MIR gate; these pin the
-//! per-road recording semantics the gate builds on.
-
 use baml_compiler2_hir_ty::{
     infer::{CallTypeArgPlan, MemberResolution, MethodCallee, Receiver, infer_body},
     render::Viewpoint,
@@ -11,9 +5,6 @@ use baml_compiler2_hir_ty::{
 
 use crate::engine::TestDbExt;
 
-/// Every recorded member resolution in `source`, as sorted
-/// `(snippet, kind)` pairs - the snippet is the recorded expression's
-/// exact text, so assertions read as the language they pin.
 fn member_resolutions(source: &str) -> Vec<(String, String)> {
     let mut db = crate::compiler2_tir::support::make_db();
     let file = db.file("test.baml", source);
@@ -33,9 +24,6 @@ fn member_resolutions(source: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The dispatch MODE of a resolution. A class-inherent method spells its
-/// binding too, as the historical names did; an interface method's binding
-/// is the separate axis [`receiver`] reads.
 fn kind(resolution: &MemberResolution<'_>) -> &'static str {
     match resolution {
         MemberResolution::Field { .. } => "Field",
@@ -61,8 +49,6 @@ fn kind(resolution: &MemberResolution<'_>) -> &'static str {
     }
 }
 
-/// Every recorded METHOD resolution in `source` with whether the access
-/// binds its receiver, as sorted `(snippet, "Bound" | "Unbound")` pairs.
 fn method_receivers(source: &str) -> Vec<(String, &'static str)> {
     let mut db = crate::compiler2_tir::support::make_db();
     let file = db.file("test.baml", source);
@@ -88,12 +74,23 @@ fn method_receivers(source: &str) -> Vec<(String, &'static str)> {
     out
 }
 
+/// Every type error in the bodies of `source`.
+fn type_errors(source: &str) -> Vec<baml_compiler2_hir_ty::diagnostics::TirTypeError> {
+    let mut db = crate::compiler2_tir::support::make_db();
+    let file = db.file("test.baml", source);
+    baml_compiler2_hir::body::file_body_owners(&db, file)
+        .into_iter()
+        .flat_map(|owner| infer_body(&db, owner).diagnostics.iter())
+        .map(|diag| diag.error.clone())
+        .collect()
+}
+
 #[test]
 fn records_field_and_bound_method() {
     let resolutions = member_resolutions(
         r#"
 class Person {
-    name string
+    name: string
     function get_name(self) -> string throws never {
         self.name
     }
@@ -141,8 +138,6 @@ function mr_calls() -> int throws never {
         resolutions.contains(&("mr_free".into(), "Free".into())),
         "direct call records Free at the callee: {resolutions:?}"
     );
-    // The call spelling and the value spelling both record the static
-    // as UnboundMethod (no receiver; `self` stays a parameter).
     assert_eq!(
         resolutions
             .iter()
@@ -158,13 +153,13 @@ fn records_interface_dispatch_modes() {
     let resolutions = member_resolutions(
         r#"
 interface Named {
-    name string
+    name: string
     function describe(self) -> string throws never
 }
 class Dog {
-    dog_name string
+    dog_name: string
     implements Named {
-        name links dog_name
+        name as dog_name
         function describe(self) -> string throws never {
             "dog"
         }
@@ -208,7 +203,7 @@ interface Counter {
     function start(self) -> int throws never
 }
 class Tally {
-    n int
+    n: int
     implements Counter {
         function start(self) -> int throws never {
             self.n
@@ -255,6 +250,98 @@ function mr_unbound(t: Tally) -> int throws never {
     );
 }
 
+/// A receiver whose element type is still open when the call is checked
+/// (`[]`, solved by a later push) resolves the member through the one impl
+/// that applies: a virtual slot of the interface, bound to the receiver.
+#[test]
+fn records_a_method_found_before_its_receiver_is_solved() {
+    let source = r#"
+interface Counted {
+    function count(self) -> int throws never
+    function make() -> int throws never
+}
+implement<T> Counted for T[] {
+    function count(self) -> int throws never {
+        self.length()
+    }
+    function make() -> int throws never {
+        7
+    }
+}
+function mr_open() -> int throws never {
+    let xs = [];
+    let n = xs.count();
+    xs.push(1);
+    n
+}
+"#;
+    let kinds = member_resolutions(source);
+    let receivers = method_receivers(source);
+    assert!(
+        kinds.contains(&("xs.count".into(), "InterfaceVirtualMethod".into()))
+            && receivers.contains(&("xs.count".into(), "Bound")),
+        "the call on an unsolved receiver is recorded: {kinds:?} / {receivers:?}"
+    );
+
+    let selfless = type_errors(&source.replace("xs.count()", "xs.make()"));
+    assert!(
+        matches!(
+            selfless.as_slice(),
+            [baml_compiler2_hir_ty::diagnostics::TirTypeError::SelflessInstanceMember { .. }]
+        ),
+        "a `self`-less method is no member of a value, solved or not: {selfless:?}"
+    );
+}
+
+/// `default.x` names the interface's own member, read off the method's `self`:
+/// a method is the default body itself, never the virtual slot, which would
+/// run the override; a field is the interface's, not the class's namesake.
+#[test]
+fn records_members_of_the_default_receiver() {
+    let source = r#"
+interface Named {
+    name: string
+    function greet(self) -> string throws never {
+        "hello"
+    }
+    function hi(self) -> string throws never
+}
+class Person {
+    nickname: string
+    name: int
+    implements Named {
+        name as nickname
+        function greet(self) -> string throws never {
+            "override"
+        }
+        function hi(self) -> string throws never {
+            let f = default.greet;
+            default.greet() + default.name
+        }
+    }
+}
+"#;
+    let kinds = member_resolutions(source);
+    let receivers = method_receivers(source);
+    let named = |snippet: &str| -> Vec<&str> {
+        kinds
+            .iter()
+            .filter(|(found, _)| found == snippet)
+            .map(|(_, kind)| kind.as_str())
+            .collect()
+    };
+    assert_eq!(
+        named("default.greet"),
+        ["InterfaceConcreteMethod", "InterfaceConcreteMethod"],
+        "called and read as a value: {kinds:?}"
+    );
+    assert_eq!(named("default.name"), ["InterfaceVirtualField"]);
+    assert!(
+        receivers.contains(&("default.greet".into(), "Bound")),
+        "the method's `self` is bound: {receivers:?}"
+    );
+}
+
 #[test]
 fn records_variant() {
     let resolutions = member_resolutions(
@@ -278,13 +365,13 @@ function mr_variant() -> Status throws never {
 fn records_path_ladders() {
     let source = r#"
 class City {
-    name string
+    name: string
 }
 class Address {
-    city City
+    city: City
 }
 class Person {
-    address Address
+    address: Address
     function home(self) -> City throws never {
         self.address.city
     }
@@ -305,17 +392,16 @@ function mr_chain(p: Person) -> string throws never {
         for (&expr, path) in &result.path_resolutions {
             let range = source_map.expr_span(expr);
             let snippet = source[range].to_string();
-            let rendered: Vec<String> = path
-                .segments
-                .iter()
-                .map(|segment| {
-                    let ty = segment.ty.render_with(&Viewpoint::canonical(&db));
-                    match &segment.resolution {
-                        Some(resolution) => format!("{ty}/{}", kind(resolution)),
-                        None => ty,
-                    }
-                })
-                .collect();
+            let rendered: Vec<String> =
+                std::iter::once(path.base_ty.render_with(&Viewpoint::canonical(&db)))
+                    .chain(path.members.iter().map(|segment| {
+                        let ty = segment.ty.render_with(&Viewpoint::canonical(&db));
+                        match &segment.resolution {
+                            Some(resolution) => format!("{ty}/{}", kind(resolution)),
+                            None => ty,
+                        }
+                    }))
+                    .collect();
             ladders.push((snippet, rendered.join(" -> ")));
         }
     }
@@ -676,7 +762,7 @@ function pd_take(a: int, tag: string = "t", n: int = 1 + 2, bad: int = "x") -> i
         .enumerate()
         .filter_map(|(index, default)| {
             let default = default.as_ref()?;
-            let expr = default.expr.expr();
+            let expr = default.expr();
             let ty = result
                 .type_of_expr
                 .get(&expr)
@@ -803,7 +889,7 @@ fn assign_target_chain_records() {
     // them - and the field's type is the value's expectation.
     let source = r#"
 class FaNode {
-    value int
+    value: int
 }
 function fa_probe(n: FaNode) -> int throws never {
     n.value = 5;
@@ -830,14 +916,14 @@ fn union_field_access_records_virtual_view() {
     // virtual read instead of falling back to a tag switch.
     let source = r#"
 interface UvHasSound {
-    sound string
+    sound: string
 }
 class UvCat {
-    sound string
+    sound: string
     implements UvHasSound {}
 }
 class UvDog {
-    sound string
+    sound: string
     implements UvHasSound {}
 }
 function uv_probe(animal: UvCat | UvDog) -> string throws never {
@@ -876,8 +962,7 @@ function pa_probe() -> int {
             continue;
         };
         let result = infer_body(&db, owner);
-        let body = baml_compiler2_hir::body::body(&db, owner);
-        let Some(arena) = body.expr_body() else {
+        let Some(arena) = baml_compiler2_hir::body::body(&db, owner) else {
             continue;
         };
         for (pat_id, _) in arena.patterns.iter() {

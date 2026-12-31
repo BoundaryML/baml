@@ -42,13 +42,9 @@ class SystemRandom {
         SystemRandom {}
     }
 
-    /// (internal) The Rust implementation of `random`.
-    //baml:effects Random
     //rust:async
     rust "std_random" function _random(self, bytes: int) -> uint8array throws never
 
-    /// (internal) The Rust implementation of `random_int`.
-    //baml:effects Random
     //rust:async
     rust "std_random" function _random_int(self) -> int throws never
 
@@ -94,11 +90,9 @@ rust "std_random" class Xoshiro256PlusPlus {
     //rust:allow_object_writes
     rust function _new(seed: uint8array) -> Xoshiro256PlusPlus throws never
 
-    /// (internal) The Rust implementation of `random`.
     //rust:allow_object_writes
     rust function _random(self, bytes: int) -> uint8array throws never
 
-    /// (internal) The Rust implementation of `random_int`.
     //rust:allow_object_writes
     rust function _random_int(self) -> int throws never
 
@@ -141,11 +135,9 @@ rust "std_random" class ChaCha20 {
     //rust:allow_object_writes
     rust function _new(seed: uint8array) -> ChaCha20 throws never
 
-    /// (internal) The Rust implementation of `random`.
     //rust:allow_object_writes
     rust function _random(self, bytes: int) -> uint8array throws never
 
-    /// (internal) The Rust implementation of `random_int`.
     //rust:allow_object_writes
     rust function _random_int(self) -> int throws never
 

@@ -6,7 +6,6 @@
 
 use std::path::{Path, PathBuf};
 
-/// The names that read a raw interface.
 const GATED: [&str; 4] = [
     "mounted_interface(",
     "package_interface(",
@@ -14,15 +13,14 @@ const GATED: [&str; 4] = [
     "ExportedType::",
 ];
 
-/// Paths under `crates/` allowed to name a gated symbol, and why.
-const ALLOWED: [(&str, &str); 14] = [
+const ALLOWED: [(&str, &str); 13] = [
     (
         "baml_bcu/src/meta.rs",
         "the wire schema: defines ExportedType and PackageInterface",
     ),
     (
-        "baml_bcu/src/text.rs",
-        "renders and parses PackageInterface rows in text format",
+        "baml_bcu/src/meta_tests.rs",
+        "builds PackageInterface rows to round-trip and digest them",
     ),
     (
         "baml_compiler2_hir_ty/src/",
@@ -54,14 +52,13 @@ const ALLOWED: [(&str, &str); 14] = [
     ),
     ("baml_ide/src/describe.rs", "renders rows on purpose"),
     ("baml_ide/src/info.rs", "renders rows on purpose"),
-    ("baml_ide/src/symbols.rs", "renders rows on purpose"),
-    (
-        "bex_project/src/runtime_compile.rs",
-        "the runtime exporter: builds the projected interface of a mount",
-    ),
     (
         "baml_db/src/check.rs",
         "coherence replay over mounted rows, recorded for the coherence epic",
+    ),
+    (
+        "baml_sdkpool/src/",
+        "builds the SDK generators' symbol pool purely from .bmeta package interfaces",
     ),
 ];
 
@@ -128,8 +125,6 @@ fn interface_rows_are_read_by_identity_outside_hir_ty() {
     );
 }
 
-/// Every allowlist entry still names a gated symbol; one that no longer does
-/// is a stale exemption to delete.
 #[test]
 fn every_allowlist_entry_is_still_earning_its_place() {
     let sources = production_sources();

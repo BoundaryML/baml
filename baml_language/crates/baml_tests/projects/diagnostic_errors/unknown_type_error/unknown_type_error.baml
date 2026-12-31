@@ -32,7 +32,7 @@ function UnknownFieldAccess(raw: unknown) -> string {
 }
 
 class Envelope {
-  payload unknown
+  payload: unknown
 }
 
 function UnknownNestedFieldAccess(envelope: Envelope) -> string {

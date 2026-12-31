@@ -1,5 +1,3 @@
-// Minimal WebSocket client surface for realtime providers.
-
 /// A WebSocket connection.
 rust "std_ws" class WebSocket {
     /// Send one frame: a `string` becomes a text frame, a `uint8array` a
@@ -9,14 +7,17 @@ rust "std_ws" class WebSocket {
     ///
     /// - `baml.errors.Io` if the connection is already closed, or the send
     ///   fails.
-    //baml:effects Net
     //rust:async
     rust function send(self, data: string | uint8array) -> void throws root.errors.Io
 
     /// Block until the next frame arrives.
     ///
-    /// A text frame is a `string` and a binary frame a `uint8array`. Pings are
+    /// A text frame is a `string` and a binary frame a `uint8array`, of at most
+    /// 64 MiB: a longer message ends the connection with an `Io` error. Pings are
     /// answered here automatically, and neither ping nor pong frames surface.
+    /// The `WebSocket` of Node, which WebAssembly programs use there, drops a
+    /// U+FEFF at the start of a text frame.
+    ///
     /// Once the connection ends — closed by either party, or dropped — this
     /// returns the same `CloseEvent` on every call, so a receive loop
     /// terminates on the first one rather than blocking forever.
@@ -24,7 +25,6 @@ rust "std_ws" class WebSocket {
     /// # Throws
     ///
     /// - `baml.errors.Io` if the connection fails while receiving.
-    //baml:effects Net
     //rust:async
     rust function next(self) -> string | uint8array | CloseEvent throws root.errors.Io
 
@@ -38,8 +38,9 @@ rust "std_ws" class WebSocket {
     /// - `baml.errors.InvalidArgument` if `code` is not one an endpoint may
     ///   send (RFC 6455: 1000-1003, 1007-1013, 3000-3999, 4000-4999; not the
     ///   undefined codes or the inferred-only 1004/1005/1006/1015), or if
-    ///   `reason` exceeds 123 bytes, the most a close frame can carry.
-    //baml:effects Net
+    ///   `reason` exceeds 123 bytes, the most a close frame can carry. The
+    ///   `WebSocket` of a WebAssembly host sends only 1000 and 3000-4999: any
+    ///   other code throws there too, and the connection stays open.
     //rust:async
     rust function close(self, code: int, reason: string) -> void throws root.errors.InvalidArgument
 }
@@ -55,7 +56,13 @@ class CloseEvent {
     reason: string,
 }
 
-/// Open a WebSocket connection with additional request headers.
+/// Open a WebSocket connection with additional request headers. If a header is
+/// given twice in different case, the last one is sent.
+///
+/// A program whose host opens the connection, as every WebAssembly program is,
+/// refuses to send `authorization` or `cookie` over `ws://`, which is not
+/// encrypted; use `wss://`. The `WebSocket` of a browser cannot send headers at
+/// all, and no host says why a server refused the handshake.
 ///
 /// # Throws
 ///
@@ -73,7 +80,6 @@ function connect(
     )
 }
 
-//baml:effects Net
 //rust:async
 rust "std_ws" function _connect(
     url: string,
@@ -83,6 +89,5 @@ rust "std_ws" function _connect(
 
 /// (internal) The server side of a connection `baml.http.Server` upgraded to
 /// WebSocket. Each connection can be taken once.
-//baml:effects Net
 //rust:async
 rust "std_ws" function _accept_upgraded(conn: root.http._Upgraded) -> WebSocket

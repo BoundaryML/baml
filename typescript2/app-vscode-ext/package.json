@@ -9,11 +9,6 @@
     "commands": [
       {
         "category": "BAML",
-        "command": "baml.openPlayground",
-        "title": "Open Playground"
-      },
-      {
-        "category": "BAML",
         "command": "baml.openLogs",
         "title": "Open Logs"
       },

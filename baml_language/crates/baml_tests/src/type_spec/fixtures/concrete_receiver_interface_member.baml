@@ -8,7 +8,7 @@ interface Speak {
 }
 
 class Dog {
-    sound string
+    sound: string
     implements Speak {
         function speak(self) -> string throws never {
             "woof"

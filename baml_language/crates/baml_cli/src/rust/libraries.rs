@@ -20,18 +20,12 @@ use baml_rust_workspace::package::VERSIONS_CRATE;
 
 use super::{RustDirs, cargo::Cargo, real_path, relative, slashes};
 
-/// The feature of a crate in `.baml/rust/versions/` that turns on the libraries
-/// which its package always uses.
 pub(super) const USED_FEATURE: &str = "baml_used";
 
-/// The crate that all Rust of baml packages is compiled with.
 const RUNTIME: &str = "baml_native_rt";
 
-/// The crates of a Cargo workspace whose libraries end up in programs.
 pub(super) struct Members {
-    /// Those that the users wrote for their packages.
     own: Vec<Member>,
-    /// Those that stand for packages outside the project.
     outside: Vec<Member>,
 }
 
@@ -60,7 +54,6 @@ struct MetadataDependency {
 }
 
 impl Members {
-    /// Those of the Cargo workspace in `dir`, in the project at `home`.
     pub(super) fn read(cargo: &Cargo, dir: &Path, home: &Path) -> Result<Self> {
         let command = || {
             let mut command = cargo.command(dir);
@@ -103,12 +96,10 @@ impl Members {
         Ok(members)
     }
 
-    /// The names of the crates that the users wrote.
     pub(super) fn own(&self) -> impl Iterator<Item = &str> {
         self.own.iter().map(|member| &*member.name)
     }
 
-    /// The `[dependencies]` on all of them, for a crate in `folder`.
     pub(super) fn dependencies(&self, folder: &Path) -> toml::Table {
         let mut dependencies = toml::Table::new();
         for member in self.own.iter().chain(&self.outside) {
@@ -116,7 +107,6 @@ impl Members {
             let path = slashes(&relative(folder, &member.dir));
             dependency.insert("path".into(), path.into());
             if member.name.starts_with(VERSIONS_CRATE) {
-                // Their libraries are optional, so that nothing compiles them.
                 let features: Vec<&str> = [USED_FEATURE, RUNTIME]
                     .into_iter()
                     .filter(|feature| member.features.iter().any(|name| name == feature))

@@ -18,7 +18,7 @@
 //   visible in the diff.
 
 class Box<T> {
-    value T
+    value: T
 
     function from_json(j: baml.json.json) -> Box<T> throws baml.json.ParseError | baml.json.DecodeError {
         Box<T> { value: baml.json.to<T>(baml.json.field(j, "value")) }

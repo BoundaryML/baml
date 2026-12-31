@@ -1,7 +1,5 @@
 // Test case for comments in type positions
 
-const TestClient = openai.ResponsesClient.new();
-
 // This function has comments around the return type
 function FunctionWithComments(
   a: string,
@@ -13,13 +11,11 @@ function FunctionWithComments(
 string
 // Comment after return type
 {
-  client: TestClient
-  prompt: `test`
+  a
 }
 
 // Another test - comment immediately after arrow
 function CommentAfterArrow() -> // inline comment
 string {
-  client: TestClient
-  prompt: `test`
+  "test"
 }

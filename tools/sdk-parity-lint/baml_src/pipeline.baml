@@ -33,17 +33,19 @@ function build_inventory_for(
                     message: `duplicate ${test_case.sdk_test_id} in ${sdk_env}: ${previous} and ${test_case.source_file}:${test_case.source_line}`,
                 };
             }
-            let _ = ids.set(test_case.sdk_test_id, `${test_case.source_file}:${test_case.source_line}`);
+            let _ = ids.set(
+                test_case.sdk_test_id,
+                `${test_case.source_file}:${test_case.source_line}`,
+            );
             inventory_tests.push(inventory_test(test_case));
         }
     }
-    inventory_tests
-        .sort_by_key(
-            (test_case) -> {
-                test_case.sdk_test_id
-            },
-        );
-    SdkInventory { sdk_env: sdk_env, source_root: config.source_root, tests: inventory_tests }
+    inventory_tests.sort_by_key((test_case) -> { test_case.sdk_test_id });
+    SdkInventory {
+        sdk_env: sdk_env,
+        source_root: config.source_root,
+        tests: inventory_tests,
+    }
 }
 
 function render_inventory_output(sdk_env: string, repo_root: string = ".") -> string {
@@ -51,10 +53,16 @@ function render_inventory_output(sdk_env: string, repo_root: string = ".") -> st
     let ast_grep_version = verify_ast_grep(normalized_repo_root);
     let configs = source_configs(normalized_repo_root);
     let source_directory = sdk_source_directory(sdk_env);
-    let scan = scan_source(normalized_repo_root, source_config_for(configs, source_directory));
+    let scan = scan_source(
+        normalized_repo_root,
+        source_config_for(configs, source_directory),
+    );
     let tests = discover_tests([scan]);
     apply_typescript_runtime_gates(tests, [scan]);
-    render_inventory(build_inventory_for(sdk_env, configs, tests), ast_grep_version)
+    render_inventory(
+        build_inventory_for(sdk_env, configs, tests),
+        ast_grep_version,
+    )
 }
 
 function render_parity_output(repo_root: string = ".") -> RenderedParity {

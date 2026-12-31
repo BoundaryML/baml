@@ -55,17 +55,19 @@ class WireDefault {
     type: "use-default",
 }
 
+@baml.json.OmitNulls
 class WireVpc {
     type: "byo-vpc",
-    vpc_id_field: string @json.rename("vpc-id"),
-    subnets: string[]? @json.rename("subnet_ids"),
-
-    @@json.omit_nulls
+    @baml.json.Rename(key = "vpc-id")
+    vpc_id_field: string,
+    @baml.json.Rename(key = "subnet_ids")
+    subnets: string[]?,
 }
 
 class WireOther {
     type: "UNKNOWN",
-    raw: map<string, json> @json.fallback,
+    @baml.json.Fallback
+    raw: map<string, json>,
 }
 
 // A tag whose kind differs between a member and the fallback.
@@ -75,7 +77,8 @@ class WireStringCode {
 
 class WireNumberOther {
     code: 0,
-    raw: map<string, json> @json.fallback,
+    @baml.json.Fallback
+    raw: map<string, json>,
 }
 
 class WireCoded {
@@ -83,16 +86,16 @@ class WireCoded {
 }
 
 enum WireMode {
-    Fast @json.rename("fast-mode")
+    @baml.json.Rename(key = "fast-mode")
+    Fast
     Slow
 }
 
+@baml.json.OmitNulls
 class WireSettings {
     network: (WireDefault | WireVpc | WireOther)?,
     mode: WireMode,
     name: string?,
-
-    @@json.omit_nulls
 }
 
 // A union member reached through an alias keeps its tag.
@@ -102,18 +105,17 @@ class WireAliased {
     network: WireDefaultAlias | WireOther,
 }
 
-// An optional literal under `@@json.omit_nulls`.
+// An optional literal under `@baml.json.OmitNulls`.
+@baml.json.OmitNulls
 class WireOptionalTag {
     mode: "forward"?,
     name: string,
-
-    @@json.omit_nulls
 }
 
+@baml.json.OmitNulls
 class WireConfig {
     id: string,
     kind: string?,
-    extra: map<string, json> @json.flatten,
-
-    @@json.omit_nulls
+    @baml.json.Flatten
+    extra: map<string, json>,
 }

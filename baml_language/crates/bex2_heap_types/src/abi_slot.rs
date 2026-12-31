@@ -28,10 +28,8 @@
 //! (4 bytes on `wasm32`, 8 bytes on 64-bit).
 
 use std::{
-    ffi::c_void,
     fmt,
     hash::{Hash, Hasher},
-    num::{NonZeroU32, NonZeroUsize},
     ops::{Deref, DerefMut},
     ptr::{self, NonNull},
     sync::{
@@ -71,8 +69,6 @@ pub struct AbiSlot<T> {
 }
 
 impl<T> AbiSlot<T> {
-    /// Stores `value` in an 8-byte slot. `T` must be pointer-sized; this is
-    /// checked at compile time.
     #[inline]
     pub const fn new(value: T) -> Self {
         const {
@@ -91,7 +87,6 @@ impl<T> AbiSlot<T> {
         }
     }
 
-    /// The stored value.
     #[inline]
     pub const fn get(self) -> T
     where
@@ -100,19 +95,6 @@ impl<T> AbiSlot<T> {
         self.value
     }
 
-    /// A reference to the stored value, usable in a `const fn`.
-    #[inline]
-    pub const fn as_inner(&self) -> &T {
-        &self.value
-    }
-
-    /// The stored value, consuming the slot.
-    #[inline]
-    pub fn into_inner(self) -> T {
-        self.value
-    }
-
-    /// Replaces the stored value.
     #[inline]
     pub fn set(&mut self, value: T) {
         self.value = value;
@@ -169,11 +151,6 @@ impl<T> From<T> for AbiSlot<T> {
     }
 }
 
-// ============================================================================
-// Domain-Specific Zero-Cost `#[repr(transparent)]` ABI Newtypes
-// ============================================================================
-
-/// A nullable `*const T` stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 pub struct AbiPtr<T>(AbiSlot<*const T>);
 
@@ -245,22 +222,11 @@ impl<T> AbiPtr<T> {
     }
 
     #[inline]
-    pub const fn as_ptr(self) -> *const T {
-        self.0.get()
-    }
-
-    #[inline]
     pub fn is_null(self) -> bool {
         self.0.get().is_null()
     }
-
-    #[inline]
-    pub fn set(&mut self, ptr: *const T) {
-        self.0.set(ptr);
-    }
 }
 
-/// A nullable `*mut T` stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 pub struct AbiMutPtr<T>(AbiSlot<*mut T>);
 
@@ -332,11 +298,6 @@ impl<T> AbiMutPtr<T> {
     }
 
     #[inline]
-    pub const fn as_ptr(self) -> *mut T {
-        self.0.get()
-    }
-
-    #[inline]
     pub fn is_null(self) -> bool {
         self.0.get().is_null()
     }
@@ -347,7 +308,6 @@ impl<T> AbiMutPtr<T> {
     }
 }
 
-/// An [`AtomicPtr<T>`] stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 pub struct AbiAtomicPtr<T>(AbiSlot<AtomicPtr<T>>);
 
@@ -389,7 +349,6 @@ impl<T> AbiAtomicPtr<T> {
     }
 }
 
-/// An [`AtomicUsize`] stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 #[derive(Debug, Default)]
 pub struct AbiAtomicUsize(AbiSlot<AtomicUsize>);
@@ -416,7 +375,6 @@ impl AbiAtomicUsize {
     }
 }
 
-/// An [`Arc<T>`] stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 pub struct AbiArc<T>(AbiSlot<Arc<T>>);
 
@@ -457,19 +415,8 @@ impl<T> AbiArc<T> {
     pub fn new(arc: Arc<T>) -> Self {
         Self(AbiSlot::new(arc))
     }
-
-    #[inline]
-    pub fn as_inner(&self) -> &Arc<T> {
-        self.0.as_inner()
-    }
-
-    #[inline]
-    pub fn into_inner(self) -> Arc<T> {
-        self.0.into_inner()
-    }
 }
 
-/// A `usize` stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
 pub struct AbiUsize(AbiSlot<usize>);
@@ -526,7 +473,6 @@ impl AbiUsize {
     }
 }
 
-/// A C-ABI function pointer `F` stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct AbiFn<F: Copy>(AbiSlot<F>);
@@ -557,8 +503,6 @@ impl<F: Copy> AbiFn<F> {
     }
 }
 
-/// An optional shared reference `Option<&'a T>` stored in an 8-byte ABI slot
-/// on 32- and 64-bit targets (preserving the null niche).
 #[repr(transparent)]
 pub struct AbiOptRef<'a, T>(AbiSlot<Option<&'a T>>);
 
@@ -597,11 +541,6 @@ impl<'a, T> AbiOptRef<'a, T> {
     }
 
     #[inline]
-    pub const fn some(value: &'a T) -> Self {
-        Self::new(Some(value))
-    }
-
-    #[inline]
     pub const fn none() -> Self {
         Self::new(None)
     }
@@ -612,13 +551,6 @@ impl<'a, T> AbiOptRef<'a, T> {
     }
 }
 
-// ============================================================================
-// Native-Width Function Pointer & u64 Conversion
-// ============================================================================
-
-/// Converts a `u64` length, count or address from a fixed-width layout to a
-/// `usize`. Lossless on 64-bit targets; on 32-bit targets it panics if the
-/// value does not fit, which means the structure it came from is corrupt.
 #[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub const fn usize_from_u64(n: u64) -> usize {
@@ -644,53 +576,14 @@ unsafe impl Send for FnPtr {}
 unsafe impl Sync for FnPtr {}
 
 impl FnPtr {
-    /// Wraps a non-null code pointer (or wasm table index with null provenance).
     #[inline]
     pub const fn from_ptr(ptr: NonNull<u8>) -> Self {
         Self(ptr)
     }
 
-    /// Wraps a nullable raw code pointer, returning `None` for null.
-    #[inline]
-    pub const fn from_raw(ptr: *const c_void) -> Option<Self> {
-        match NonNull::new(ptr.cast_mut().cast::<u8>()) {
-            Some(nn) => Some(Self(nn)),
-            None => None,
-        }
-    }
-
-    /// Wraps a non-zero wasm indirect-function-table index.
-    #[inline]
-    pub const fn from_table_index(index: NonZeroU32) -> Self {
-        // On 32-bit and 64-bit targets every NonZeroU32 fits losslessly in NonZeroUsize.
-        let Some(nz) = NonZeroUsize::new(index.get() as usize) else {
-            unreachable!()
-        };
-        Self(NonNull::without_provenance(nz))
-    }
-
-    /// Returns the underlying non-null pointer.
     #[inline]
     pub const fn as_ptr(self) -> NonNull<u8> {
         self.0
-    }
-
-    /// Returns the underlying raw `*const c_void`.
-    #[inline]
-    pub const fn as_raw(self) -> *const c_void {
-        self.0.as_ptr().cast_const().cast::<c_void>()
-    }
-
-    /// Returns the underlying `u32` indirect-function-table index.
-    ///
-    /// Intended for wasm32 (and 32-bit stackless tests); panics if the address
-    /// does not fit in `u32`.
-    #[inline]
-    #[allow(clippy::cast_possible_truncation)]
-    pub fn as_table_index(self) -> u32 {
-        let addr = self.0.as_ptr() as usize;
-        u32::try_from(addr)
-            .unwrap_or_else(|_| panic!("FnPtr {addr:#x} does not fit in a u32 table index"))
     }
 }
 
@@ -714,14 +607,12 @@ const _: () = assert!(size_of::<Option<AbiSlot<FnPtr>>>() == 8);
 #[cfg(test)]
 mod tests {
     use std::{
-        num::NonZeroU32,
         ptr::NonNull,
         sync::{Arc, atomic::Ordering},
     };
 
     use super::{
         AbiArc, AbiAtomicPtr, AbiAtomicUsize, AbiMutPtr, AbiOptRef, AbiPtr, AbiSlot, AbiUsize,
-        FnPtr,
     };
 
     #[test]
@@ -735,7 +626,6 @@ mod tests {
         assert_eq!(raw, (&raw mut x) as usize as u64);
 
         let cp = AbiPtr::new(&raw const x);
-        assert_eq!(cp.as_ptr(), &raw const x);
         assert!(!cp.is_null());
         assert!(AbiPtr::<u32>::null().is_null());
 
@@ -751,22 +641,8 @@ mod tests {
         let u = AbiUsize::new(42);
         assert_eq!(u.get(), 42);
 
-        let r = AbiOptRef::some(&x);
-        assert_eq!(r.get().copied(), Some(7));
         assert!(AbiOptRef::<u32>::none().get().is_none());
 
         assert_eq!(size_of::<Option<AbiSlot<NonNull<u32>>>>(), 8);
-    }
-
-    #[test]
-    fn fn_ptr_table_index_roundtrip() {
-        let idx = NonZeroU32::new(42).unwrap();
-        let fp = FnPtr::from_table_index(idx);
-        assert_eq!(fp.as_table_index(), 42);
-        assert_eq!(FnPtr::from_raw(fp.as_raw()), Some(fp));
-        assert_eq!(FnPtr::from_raw(std::ptr::null()), None);
-        let w = AbiSlot::new(fp);
-        assert_eq!(size_of_val(&w), 8);
-        assert_eq!(w.get(), fp);
     }
 }

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"baml.local/sdk/baml_sdk"
-	"github.com/boundaryml/baml-go"
+	"baml.local/sdk/baml_sdk/baml_go"
 )
 
 var (

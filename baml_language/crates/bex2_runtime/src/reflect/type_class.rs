@@ -1,5 +1,3 @@
-//! Native implementations of `reflect.Type.*` (`baml_std/reflect/type.baml`).
-
 use std::collections::{HashMap, HashSet};
 
 use baml_type::{
@@ -9,13 +7,14 @@ use baml_type::{
         JsonVariant,
     },
     template::TyTemplateOrigins,
-    type_kind::{TypeKind, classify_type},
+    type_kind::TypeKind,
 };
-use bex2_abi::OSWorker;
+use bex2_abi::{OSWorker, write_out};
 use bex2_heap_types::{ClassKind, TypeHead, Value};
 
 use crate::reflect::{
-    alloc_kind_view, alloc_type_val, read_type_ty, throw_compilation_error,
+    alloc_kind_view, alloc_type_val, classify_native_type, read_string_arg, read_type_ty,
+    throw_compilation_error,
     type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
     value_concrete_ty,
 };
@@ -29,35 +28,27 @@ unsafe fn arg_at(argv: *const Value, idx: usize) -> Value {
     }
 }
 
-/// `reflect.Type.of_value(value: unknown) -> reflect.Type throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_9_of_uvalue")]
 pub unsafe extern "C" fn reflect_type_of_value(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let val = unsafe { arg_at(argv, 0) };
     let ty = value_concrete_ty(w, val).unwrap_or(RealizedTy::Unknown);
     let res = alloc_type_val(w, ty);
-    if !out.is_null() {
-        unsafe { *out = res };
-    }
+    unsafe { write_out(out, res) };
 }
 
-/// `reflect.Type.array(self) -> reflect.Array throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_5_array")]
 pub unsafe extern "C" fn reflect_type_array(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let inner = read_type_ty(self_val).unwrap_or(RealizedTy::Unknown);
@@ -66,21 +57,16 @@ pub unsafe extern "C" fn reflect_type_array(
     let r_ty = w.push_root(arr_ty_val);
     let view = alloc_kind_view(w, TypeKind::Array, w.get_root(r_ty));
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = view };
-    }
+    unsafe { write_out(out, view) };
 }
 
-/// `reflect.Type.optional(self) -> reflect.Union throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_8_optional")]
 pub unsafe extern "C" fn reflect_type_optional(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let ty = read_type_ty(self_val).unwrap_or(RealizedTy::Unknown);
@@ -96,63 +82,48 @@ pub unsafe extern "C" fn reflect_type_optional(
     let r_ty = w.push_root(union_ty_val);
     let view = alloc_kind_view(w, TypeKind::Union, w.get_root(r_ty));
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = view };
-    }
+    unsafe { write_out(out, view) };
 }
 
-/// `reflect.Type.kind(self) -> reflect.TypeKind throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_4_kind")]
 pub unsafe extern "C" fn reflect_type_kind(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let ty = read_type_ty(self_val).expect("reflect.Type.kind receiver must be TypeObject");
-    let kind = classify_type(&ty);
+    let kind = classify_native_type(&ty);
     let mark = w.root_mark();
     let r_self = w.push_root(self_val);
     let view = alloc_kind_view(w, kind, w.get_root(r_self));
     w.pop_roots_to(mark);
-    if !out.is_null() {
-        unsafe { *out = view };
-    }
+    unsafe { write_out(out, view) };
 }
 
-/// `reflect.Type._to_string_impl(self) -> string throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_18__uto_ustring_uimpl")]
 pub unsafe extern "C" fn reflect_type_to_string_impl(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let text = read_type_ty(self_val).map_or_else(|| "<type: ?>".to_owned(), |ty| ty.to_string());
     let s = w.alloc_string_val(&text);
-    if !out.is_null() {
-        unsafe { *out = s };
-    }
+    unsafe { write_out(out, s) };
 }
 
-/// `reflect.Type._implements(self, other: reflect.Type) -> bool throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_12__uimplements")]
 pub unsafe extern "C" fn reflect_type_implements(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let other_val = unsafe { arg_at(argv, 1) };
@@ -168,16 +139,42 @@ pub unsafe extern "C" fn reflect_type_implements(
     }
 }
 
-/// `reflect.Type.to_baml(self) -> string throws reflect.errors.CompilationError`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_18__uassociated_utype")]
+pub unsafe extern "C" fn reflect_type_associated_type(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    unsafe { write_out(out, Value::NULL) };
+    let w = unsafe { &mut *worker };
+    let self_val = unsafe { arg_at(argv, 0) };
+    let iface_val = unsafe { arg_at(argv, 1) };
+    let name_val = unsafe { arg_at(argv, 2) };
+    let resolved = match (
+        read_type_ty(self_val),
+        read_type_ty(iface_val),
+        read_string_arg(name_val),
+    ) {
+        (Some(self_ty), Some(RealizedTy::Interface(iface_head, iface_args, _)), Some(name)) => {
+            let ctx = RuntimeTypeContext::from_worker(w);
+            ctx.associated_type(&self_ty, iface_head, &iface_args, &name)
+        }
+        _ => None,
+    };
+    let result = match resolved {
+        Some(ty) => alloc_type_val(w, ty),
+        None => Value::NULL,
+    };
+    unsafe { write_out(out, result) };
+}
+
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_8_to_ubaml")]
 pub unsafe extern "C" fn reflect_type_to_baml(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(ty) = read_type_ty(self_val) else {
@@ -188,9 +185,7 @@ pub unsafe extern "C" fn reflect_type_to_baml(
     match render_baml_source(ctx, &ty) {
         Ok(rendered) => {
             let s = w.alloc_string_val(&rendered);
-            if !out.is_null() {
-                unsafe { *out = s };
-            }
+            unsafe { write_out(out, s) };
         }
         Err(msg) => {
             throw_compilation_error(w, "E0001", &msg);
@@ -198,16 +193,13 @@ pub unsafe extern "C" fn reflect_type_to_baml(
     }
 }
 
-/// `reflect.Type._validate_renderable(self) -> void throws reflect.errors.CompilationError`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Type_22__uvalidate_urenderable")]
 pub unsafe extern "C" fn reflect_type_validate_renderable(
     worker: *mut OSWorker,
     argv: *const Value,
     out: *mut Value,
 ) {
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(ty) = read_type_ty(self_val) else {
@@ -223,14 +215,8 @@ pub unsafe extern "C" fn reflect_type_validate_renderable(
         throw_compilation_error(w, "E0001", &msg);
         return;
     }
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
+    unsafe { write_out(out, Value::NULL) };
 }
-
-// ============================================================================
-// Render validation (`JsonInhabitance` + `TyTemplateOrigins`) & `to_baml`
-// ============================================================================
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct RealizedClassKey {
@@ -544,7 +530,7 @@ fn render_baml_source(
                 let fty =
                     f.ty.substitute(&key.args, &ctx)
                         .unwrap_or(RealizedTy::Unknown);
-                let _ = writeln!(buf, "  {} {}", &*f.name, render_ty_source(&fty));
+                let _ = writeln!(buf, "  {}: {}", &*f.name, render_ty_source(&fty));
             }
             buf.push('}');
             sections.push(buf);

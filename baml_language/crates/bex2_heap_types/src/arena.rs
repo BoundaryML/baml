@@ -16,7 +16,6 @@ use crate::{Object, ObjectTail, Ref, ThinAccess, ThinPtr};
 #[derive(ThinAccess)]
 #[repr(C, align(16))]
 pub struct PackageArena {
-    /// Size of `contents` in bytes
     pub size: u64,
     /// Frees the arena: whatever allocated it provides this.
     /// `None` for an arena that nothing frees.
@@ -29,7 +28,6 @@ pub struct PackageArena {
     /// constants, that is no more writable than they are once the arena is
     /// built. The one registered last is released first.
     pub drops: ArenaList<ArenaDrop>,
-    /// What is where in `contents`.
     pub sections: ArenaSections,
     // Cells, because what an arena's data holds is written while the arena
     // is borrowed: a field of a declaration that can change is changed, a
@@ -45,18 +43,15 @@ unsafe impl ObjectTail for PackageArena {
     }
 }
 
-/// A run of bytes inside an arena's `contents` that has its own access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct ArenaSection {
     /// Byte offset from the start of the arena.
     pub offset: u64,
-    /// Length in bytes. Zero when the arena has no such section.
     pub len: u64,
 }
 
 impl ArenaSection {
-    /// The addresses this section covers in `arena`.
     pub fn range_in(self, arena: ThinPtr<PackageArena>) -> Range<usize> {
         let to_usize =
             |n: u64| usize::try_from(n).unwrap_or_else(|_| unreachable!("an arena is in memory"));
@@ -90,19 +85,15 @@ impl ImageExtents {
     /// whatever the page size turns out to be.
     pub const MAX_PAGE: u64 = 65536;
 
-    /// How far before the start of the code the constants start: their
-    /// length, rounded up so that they are aligned wherever the code is.
     pub const fn read_only_before_text(self) -> Option<u64> {
         self.read_only.checked_next_multiple_of(Self::MAX_ALIGN)
     }
 
-    /// How far after the start of the code the data starts.
     pub const fn data_after_text(self) -> Option<u64> {
         self.text.checked_next_multiple_of(Self::MAX_PAGE)
     }
 }
 
-/// What is where in an arena's `contents`, in the order it is laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct ArenaSections {
@@ -110,10 +101,7 @@ pub struct ArenaSections {
     /// list of what it releases and before the code, and like those fields
     /// are not writable once the arena is built.
     pub read_only: ArenaSection,
-    /// Machine code. Executable and not writable once the arena is built.
     pub text: ArenaSection,
-    /// An image's static data, then declarations and other mutable data.
-    /// Stays writable.
     pub data: ArenaSection,
 }
 
@@ -124,7 +112,6 @@ pub struct ArenaSections {
 struct ArenaStart;
 
 impl PackageArena {
-    /// Byte offset of `contents` from the start of a [`PackageArena`].
     #[expect(unsafe_code)]
     pub const fn contents_offset() -> usize {
         #[repr(C, align(16))]
@@ -140,8 +127,6 @@ impl PackageArena {
         }
     }
 
-    /// Constructs a wide `*mut PackageArena` from an aligned base pointer and
-    /// `contents` byte length.
     pub const fn ptr_from_raw(base: NonNull<u8>, contents_len: usize) -> *mut Self {
         ptr::slice_from_raw_parts_mut(base.cast::<ArenaStart>().as_ptr(), contents_len) as *mut Self
     }
@@ -169,8 +154,6 @@ impl PackageArena {
         unsafe {
             (&raw mut (*ptr).size).write(size);
             (&raw mut (*ptr).cleanup).write(cleanup);
-            // No elements yet, at a place that has room for more: see
-            // `push_drop`.
             (&raw mut (*ptr).drops).write(ArenaList {
                 len: 0,
                 ptr: match drops {
@@ -182,8 +165,6 @@ impl PackageArena {
         }
     }
 
-    /// Returns the list as a reference with the arena's lifetime if the list is in the arena.
-    /// If the list is not from this arena (and is not empty), returns `None`.
     #[expect(unsafe_code)]
     pub fn list_to_ref<'a, T>(&'a self, list: &'a ArenaList<T>) -> Option<&'a [T]> {
         let list = list.as_ptr();
@@ -252,7 +233,6 @@ impl PackageArena {
     pub unsafe fn release(arena: ThinPtr<Self>) {
         // SAFETY: by the caller's contract the arena is this call's alone.
         let fields = unsafe { arena.as_ref() };
-        // Only read: a built arena's fields are not writable.
         let (drops, cleanup) = (fields.drops().as_ptr(), *fields.cleanup());
         // Dropped once everything has been released, and also if one release
         // panics: the rest are then released as the panic unwinds, and the
@@ -270,15 +250,12 @@ impl PackageArena {
         }
     }
 
-    /// A pointer to the arena with none of its contents: its other fields are
-    /// reached through it.
     const fn without_contents(arena: ThinPtr<Self>) -> *mut Self {
         ptr::slice_from_raw_parts_mut(arena.addr().cast::<ArenaStart>().as_ptr(), 0) as *mut Self
     }
 }
 
 impl<'h> Ref<'h, PackageArena> {
-    /// The arena with its contents: a thin reference has no length for it.
     #[expect(unsafe_code)]
     pub fn get(self) -> &'h PackageArena {
         let start = self.addr().cast::<ArenaStart>().as_ptr().cast_const();
@@ -295,19 +272,14 @@ impl<'h> Ref<'h, PackageArena> {
     }
 }
 
-/// What is left to release of an arena, and the arena to free after it.
 struct Pending {
-    /// The first of the arena's list of drops.
     first: *const ArenaDrop,
-    /// How many of the list are left: the last of them is the next to
-    /// release.
     remaining: usize,
     arena: ThinPtr<PackageArena>,
     cleanup: Option<unsafe fn(ThinPtr<PackageArena>)>,
 }
 
 impl Pending {
-    /// Takes the next thing to release off the list.
     #[expect(unsafe_code)]
     fn take(&mut self) -> Option<ArenaDrop> {
         self.remaining = self.remaining.checked_sub(1)?;
@@ -339,10 +311,8 @@ impl Drop for Pending {
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct ArenaDrop {
-    /// Releases what `target` owns.
     release: unsafe fn(NonNull<()>, usize),
     target: NonNull<()>,
-    /// How many elements `target` is, if it is a list.
     len: usize,
 }
 
@@ -414,12 +384,9 @@ pub struct ArenaList<T> {
 }
 
 impl<T> ArenaList<T> {
-    /// Where the length is in a list, for what bakes one.
     pub(crate) const LEN_OFFSET: usize = ::core::mem::offset_of!(Self, len);
-    /// Where the pointer is in a list, for what bakes one.
     pub(crate) const POINTER_OFFSET: usize = ::core::mem::offset_of!(Self, ptr);
 
-    /// An empty list (no pointer, length 0).
     pub const fn empty() -> Self {
         Self { len: 0, ptr: None }
     }
@@ -443,8 +410,6 @@ impl<T> ArenaList<T> {
         }
     }
 
-    /// The `len` elements that start at `first`, for a test: what builds an
-    /// arena is not written yet.
     #[cfg(test)]
     #[expect(unsafe_code)]
     pub(crate) const fn for_test(first: NonNull<T>, len: u64) -> Self {
@@ -466,7 +431,6 @@ impl<T> ArenaList<T> {
         self.len() == 0
     }
 
-    /// A list with no elements may give a null pointer.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a word is 64 bits on every target this crate is built for"
@@ -553,7 +517,6 @@ impl<K, V> From<(K, V)> for MapEntry<K, V> {
     }
 }
 
-// TODO: this is a terrible `O(n)` implementation that should be fixed
 #[repr(transparent)]
 pub struct ArenaMap<K, V>(ArenaList<MapEntry<K, V>>);
 
@@ -564,14 +527,6 @@ impl<K, V> ArenaMap<K, V> {
 
     pub const fn from_list(list: ArenaList<MapEntry<K, V>>) -> Self {
         Self(list)
-    }
-
-    pub const fn as_list(&self) -> &ArenaList<MapEntry<K, V>> {
-        &self.0
-    }
-
-    pub const fn len(&self) -> u64 {
-        self.0.len()
     }
 
     pub const fn is_empty(&self) -> bool {
@@ -595,9 +550,6 @@ impl<K, V> ArenaMap<K, V> {
     }
 }
 
-// Rust tests: where a list is in memory, and what an arena releases, cannot
-// be observed from BAML. That each thing is released exactly once is checked
-// by running them under Miri, which fails on a leak and on a second release.
 #[cfg(test)]
 mod tests {
     use std::{
@@ -611,15 +563,11 @@ mod tests {
     use super::{ArenaDrop, ArenaList, ArenaStart, PackageArena};
     use crate::{BytesObject, ThinArc, ThinPtr};
 
-    /// An arena whose contents are `DATA` zero bytes, and where its contents start.
     struct Arena(NonNull<u8>);
 
     impl Arena {
         const DATA: usize = 256;
-        /// Where in the contents the list of drops is: room for three, at
-        /// the end.
         const DROPS: usize = Self::DATA - 3 * mem::size_of::<ArenaDrop>();
-        // More than the fields before the contents take up on any target.
         const LAYOUT: Layout = match Layout::from_size_align(128 + Self::DATA, 16) {
             Ok(layout) => layout,
             Err(_) => unreachable!(),
@@ -665,7 +613,6 @@ mod tests {
             unsafe { self.thin().as_ref().get() }
         }
 
-        /// Where a `T` that is `offset` bytes into the contents goes.
         #[expect(unsafe_code)]
         fn at<T>(&self, offset: usize) -> *mut T {
             // SAFETY: only the address of the field is taken, and the
@@ -676,7 +623,6 @@ mod tests {
             place
         }
 
-        /// Four numbers at the start of the contents.
         #[expect(unsafe_code)]
         fn numbers(&self) -> *mut u64 {
             let numbers = self.at::<u64>(0);
@@ -692,7 +638,6 @@ mod tests {
         }
     }
 
-    /// Frees the memory of an arena when dropped.
     struct Freed(NonNull<u8>);
 
     impl Drop for Freed {
@@ -718,15 +663,11 @@ mod tests {
         // SAFETY: every address below is in the allocation.
         unsafe {
             assert_eq!(in_arena(list(numbers.add(2), 2)), Some(vec![3, 4]));
-            // Starts in the arena and runs past its end.
             let last = numbers.byte_add(Arena::DATA - 8);
             assert_eq!(in_arena(list(last, 1)), Some(vec![0]));
             assert_eq!(in_arena(list(last, 2)), None);
-            // Starts where the arena ends.
             assert_eq!(in_arena(list(numbers.byte_add(Arena::DATA), 1)), None);
-            // Starts in the fields before the contents.
             assert_eq!(in_arena(list(numbers.sub(1), 2)), None);
-            // In the arena, and not where a number can be.
             assert_eq!(in_arena(list(numbers.byte_add(1), 1)), None);
         }
         arena.free();
@@ -739,7 +680,6 @@ mod tests {
         let numbers = arena.numbers();
         let in_arena = |list: ArenaList<u64>| arena.get().list_to_ref(&list).is_some();
 
-        // Its size in bytes is more than a word counts.
         assert!(!in_arena(list(numbers, (1 << 61) + 1)));
         // Its size is counted, and where it would end is not.
         // SAFETY: the address is in the allocation.
@@ -760,11 +700,9 @@ mod tests {
         arena.free();
     }
 
-    /// Says in `ORDER` that it was dropped.
     struct Noted(u8);
 
     thread_local! {
-        /// What has been released, in the order it was.
         static ORDER: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
     }
 
@@ -783,15 +721,12 @@ mod tests {
         }
     }
 
-    /// The cleanup of the arenas below: notes that it ran and frees the
-    /// arena.
     #[expect(unsafe_code)]
     unsafe fn cleanup(arena: ThinPtr<PackageArena>) {
         note(u8::MAX);
         drop(Freed(arena.addr().cast()));
     }
 
-    /// Writes `noted` into the arena at `at`, and registers a drop for them.
     #[expect(unsafe_code)]
     fn register_noted(arena: &Arena, at: usize, noted: &[u8]) {
         // SAFETY: `at` leaves room in the contents for the bytes before the
@@ -815,7 +750,6 @@ mod tests {
         ORDER.with(|order| order.set(Vec::new()));
         let arena = Arena::new(Some(cleanup));
         register_noted(&arena, 0, &[1, 2]);
-        // An object that owns bytes outside the arena.
         let bytes = ThinArc::<[u8]>::from(&[7, 8][..]);
         // SAFETY: at 96 there is room in the contents for an object, at its
         // alignment, before the list of drops; nothing else is using the
@@ -834,9 +768,7 @@ mod tests {
         // SAFETY: nothing refers into the arena, and it is released once.
         unsafe { PackageArena::release(arena.thin()) };
 
-        // The last registered first, then the cleanup.
         assert_eq!(ORDER.with(Cell::take), [3, 1, 2, u8::MAX]);
-        // The object in the arena gave up its bytes.
         assert_eq!(bytes.strong_count(), 1);
     }
 

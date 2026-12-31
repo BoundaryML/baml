@@ -15,8 +15,24 @@
 // Without --version the template's 0.0.0-dev placeholder is kept; the sync
 // workflow always stamps a real version.
 
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -42,7 +58,9 @@ if (values.version && !/^\d+\.\d+\.\d+$/.test(values.version)) {
 
 const distDir = resolve(pkgRoot, 'dist');
 if (!existsSync(resolve(distDir, 'index.js'))) {
-  console.error('dist/index.js missing; run `pnpm --filter @b/pkg-grammar build` first');
+  console.error(
+    'dist/index.js missing; run `pnpm --filter @b/pkg-grammar build` first',
+  );
   process.exit(1);
 }
 
@@ -64,7 +82,10 @@ const canonical = (path) => {
 };
 const overlaps = (a, b) => {
   const rel = relative(a, b);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  );
 };
 const realOut = canonical(out);
 const realRepo = canonical(repoRoot);
@@ -72,21 +93,32 @@ if (overlaps(realRepo, realOut) || overlaps(realOut, realRepo)) {
   console.error(`--out must not overlap the repository: ${out}`);
   process.exit(1);
 }
-rmSync(out, { recursive: true, force: true });
+rmSync(out, { force: true, recursive: true });
 mkdirSync(resolve(out, 'grammars'), { recursive: true });
 mkdirSync(resolve(out, '.github/workflows'), { recursive: true });
 
-// Package artifacts.
 cpSync(distDir, resolve(out, 'dist'), { recursive: true });
-cpSync(resolve(pkgRoot, 'baml.tmLanguage.json'), resolve(out, 'grammars/baml.tmLanguage.json'));
-cpSync(resolve(pkgRoot, 'language-configuration.json'), resolve(out, 'language-configuration.json'));
+cpSync(
+  resolve(pkgRoot, 'baml.tmLanguage.json'),
+  resolve(out, 'grammars/baml.tmLanguage.json'),
+);
+cpSync(
+  resolve(pkgRoot, 'language-configuration.json'),
+  resolve(out, 'language-configuration.json'),
+);
 
 // Derived grammar formats. The mirror paths are frozen API — bat/Package
 // Control consume grammars/baml.sublime-syntax, and the KDE upstream PR
 // tracks syntaxes/baml.xml.
-cpSync(resolve(pkgRoot, 'baml.sublime-syntax'), resolve(out, 'grammars/baml.sublime-syntax'));
+cpSync(
+  resolve(pkgRoot, 'baml.sublime-syntax'),
+  resolve(out, 'grammars/baml.sublime-syntax'),
+);
 mkdirSync(resolve(out, 'syntaxes'), { recursive: true });
-cpSync(resolve(pkgRoot, 'syntaxes/baml.xml'), resolve(out, 'syntaxes/baml.xml'));
+cpSync(
+  resolve(pkgRoot, 'syntaxes/baml.xml'),
+  resolve(out, 'syntaxes/baml.xml'),
+);
 
 // Canonical sample: the fixture every grammar port validates against, at a
 // stable path registries (Shiki samples/, hljs demos) can reference.
@@ -101,13 +133,20 @@ cpSync(
 cpSync(resolve(repoRoot, 'LICENSE'), resolve(out, 'LICENSE'));
 cpSync(resolve(pkgRoot, 'mirror/README.md'), resolve(out, 'README.md'));
 cpSync(resolve(pkgRoot, 'mirror/SUPPORT.md'), resolve(out, 'SUPPORT.md'));
-cpSync(resolve(pkgRoot, 'mirror/publish.yml'), resolve(out, '.github/workflows/publish.yml'));
+cpSync(
+  resolve(pkgRoot, 'mirror/publish.yml'),
+  resolve(out, '.github/workflows/publish.yml'),
+);
 
-// package.json, with the version stamped in.
-const pkg = JSON.parse(readFileSync(resolve(pkgRoot, 'mirror/package.json'), 'utf8'));
+const pkg = JSON.parse(
+  readFileSync(resolve(pkgRoot, 'mirror/package.json'), 'utf8'),
+);
 if (values.version) {
   pkg.version = values.version;
 }
-writeFileSync(resolve(out, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`);
+writeFileSync(
+  resolve(out, 'package.json'),
+  `${JSON.stringify(pkg, null, 2)}\n`,
+);
 
 console.log(`assembled mirror at ${out} (version ${pkg.version})`);

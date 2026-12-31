@@ -234,8 +234,6 @@ impl Roots {
         raw
     }
 
-    /// Runs `f` with the index of `slot` on the worker's root stack, which is
-    /// what the runtime's functions take. Releases what `f` leaves there.
     unsafe fn with_worker_slot<R>(self, slot: u32, f: impl FnOnce(usize) -> R) -> R {
         let _guard = unsafe { __glue::RootMarkGuard::enter(self.ctx) };
         f(if self.op.is_null() {

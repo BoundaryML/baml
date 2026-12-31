@@ -8,15 +8,7 @@ pub mod bindings;
 #[cfg(not(test))]
 mod glue;
 
-#[cfg(not(target_family = "wasm"))]
-mod os;
-#[cfg(any(target_family = "wasm", test))]
-mod web;
-
-#[cfg(not(target_family = "wasm"))]
-type Platform = os::Os;
-#[cfg(target_family = "wasm")]
-type Platform = web::Web;
+mod walk;
 
 #[cfg(test)]
 mod test_backing {
@@ -28,9 +20,10 @@ mod test_backing {
 use std::{future::Future, sync::Arc};
 
 use regex::Regex;
+use std_rawfs::Fs;
 
 use crate::bindings::{
-    Any, AsyncCx, AsyncGcThrow, AsyncRoot, OwnedThrow, Str,
+    Any, AsyncCx, AsyncGcThrow, AsyncPanic, AsyncRoot, OwnedThrow, Str,
     errors::{Io, ParseError},
     glob::ScanOptions,
 };
@@ -43,16 +36,6 @@ pub mod glob {
     use super::GlobPattern;
 
     pub struct Glob(pub(crate) Arc<GlobPattern>);
-}
-
-trait GlobPlatform {
-    async fn scan(pattern: Arc<GlobPattern>, cfg: ScanConfig) -> Result<Vec<String>, ScanErr>;
-}
-
-pub(crate) enum ScanErr {
-    Io(String),
-    #[allow(dead_code)]
-    Unavailable(String),
 }
 
 impl crate::bindings::glob::Rust for Natives {
@@ -102,20 +85,17 @@ impl crate::bindings::glob::Glob::Rust for crate::glob::Glob {
         });
 
         let pattern = Arc::clone(&self.0);
-        match Platform::scan(pattern, cfg).await {
-            Ok(paths) => Ok(cx.with_gc(|gc| gc.alloc_async(paths))),
-            Err(ScanErr::Io(message)) => Err(AsyncGcThrow::Error(
-                cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
-            )),
-            Err(ScanErr::Unavailable(message)) => Err(AsyncGcThrow::Panic(
-                crate::bindings::AsyncPanic::HostUnavailable(cx.with_gc(|gc| {
-                    gc.alloc_async(crate::bindings::panics::HostUnavailable::Owned {
-                        resource: "filesystem".to_string(),
-                        message,
-                    })
-                })),
-            )),
-        }
+        let paths = Fs::run("baml.glob.Glob.scan", move |fs| async move {
+            walk::walk(fs, &pattern, &cfg).await
+        })
+        .await;
+        cx.with_gc(|gc| match paths.map_err(std_rawfs::Error::into_baml) {
+            Ok(paths) => Ok(gc.alloc_async(paths)),
+            Err(Ok(io)) => Err(AsyncGcThrow::Error(gc.alloc_async(io))),
+            Err(Err(unavailable)) => Err(AsyncGcThrow::Panic(AsyncPanic::HostUnavailable(
+                gc.alloc_async(unavailable),
+            ))),
+        })
     }
 
     fn matches(&self, path: String) -> impl Future<Output = bool> + Send {
@@ -169,8 +149,7 @@ impl GlobPattern {
             }
             MatchTarget::Absolute => abs,
         };
-        let matched = self.re.is_match(path);
-        if self.negated { !matched } else { matched }
+        self.is_match(path)
     }
 }
 
@@ -204,7 +183,6 @@ fn glob_to_regex(glob: &str) -> Result<(Regex, bool), String> {
             }
             b'*' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
                 i += 2;
-                // Consume trailing slash after `**` so `**/foo` matches `foo` at root too.
                 if i < bytes.len() && bytes[i] == b'/' {
                     re.push_str("(?:.*/)?");
                     i += 1;
@@ -228,7 +206,6 @@ fn glob_to_regex(glob: &str) -> Result<(Regex, bool), String> {
                     class.push('^');
                     i += 1;
                 }
-                // Allow `]` as first char in class.
                 if i < bytes.len() && bytes[i] == b']' {
                     class.push(']');
                     i += 1;
@@ -246,7 +223,6 @@ fn glob_to_regex(glob: &str) -> Result<(Regex, bool), String> {
                     i += 1;
                     re.push_str(&class);
                 } else {
-                    // Unterminated bracket — treat as literal.
                     re.push_str(&regex::escape(&glob[start..]));
                 }
             }

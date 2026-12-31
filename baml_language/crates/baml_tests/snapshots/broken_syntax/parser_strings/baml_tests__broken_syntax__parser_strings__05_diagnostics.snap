@@ -2,127 +2,196 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
-  [hir] E0037
+  [type] E0015
 
-  × `@alias` expects exactly one string argument
-   ╭─[nested_quotes.baml:4:27]
- 4 │   double_in_single string @alias('She said "hello"')
-   ·                           ─────────────┬────────────
-   ·                                        ╰── invalid builtin declaration
+  × unknown tag `alias`
+   ╭─[nested_quotes.baml:3:4]
+ 3 │   @alias("He said 'hello'")
+   ·    ─────
+   ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+   ╭─[nested_quotes.baml:5:4]
+ 5 │   @alias('She said "hello"')
+   ·    ─────
    ╰────
 
   [parse] E0010
 
   × unexpected token
-   ╭─[nested_quotes.baml:4:34]
- 4 │   double_in_single string @alias('She said "hello"')
-   ·                                  ┬
-   ·                                  ╰── expected `attribute argument`, found `error`
+   ╭─[nested_quotes.baml:5:10]
+ 5 │   @alias('She said "hello"')
+   ·          ┬
+   ·          ╰── expected `expression`, found `error`
    ╰────
 
-  [type] E0003
+  [type] E0015
 
-  × unresolved name: `GPT4`
-    ╭─[nested_quotes.baml:12:11]
- 12 │   client: GPT4
-    ·           ────
+  × unknown tag `alias`
+   ╭─[nested_quotes.baml:7:4]
+ 7 │   @alias("The \"quote\" is here")
+   ·    ─────
+   ╰────
+
+  [type] E0015
+
+  × unknown tag `description`
+   ╭─[nested_quotes.baml:9:4]
+ 9 │   @description("It's \"really\" 'complex'")
+   ·    ───────────
+   ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+    ╭─[nested_quotes.baml:11:4]
+ 11 │   @alias("{\"key\": \"value\"}")
+    ·    ─────
     ╰────
 
-  [hir] E0037
+  [type] E0015
 
-  × `@description` argument must be a string literal, got `#"raw string"#`
-   ╭─[raw_strings.baml:3:30]
- 3 │   simple string @description(#"raw string"#)
-   ·                              ───────┬──────
-   ·                                     ╰── invalid builtin declaration
+  × unknown tag `alias`
+   ╭─[simple_strings.baml:3:4]
+ 3 │   @alias("hello")
+   ·    ─────
    ╰────
 
-  [parse] E0098
+  [type] E0015
 
-  × removed language feature
-   ╭─[raw_strings.baml:3:30]
- 3 │   simple string @description(#"raw string"#)
-   ·                              ───────┬──────
-   ·                                     ╰── Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
+  × unknown tag `description`
+   ╭─[simple_strings.baml:5:4]
+ 5 │   @description("")
+   ·    ───────────
    ╰────
 
-  [hir] E0037
+  [type] E0015
 
-  × `@description` argument must be a string literal, got `#"contains "quotes" easily"#`
-   ╭─[raw_strings.baml:4:35]
- 4 │   with_quotes string @description(#"contains "quotes" easily"#)
-   ·                                   ──────────────┬─────────────
-   ·                                                 ╰── invalid builtin declaration
+  × unknown tag `alias`
+   ╭─[simple_strings.baml:7:4]
+ 7 │   @alias("hello world")
+   ·    ─────
    ╰────
 
-  [parse] E0098
+  [type] E0015
 
-  × removed language feature
-   ╭─[raw_strings.baml:4:35]
- 4 │   with_quotes string @description(#"contains "quotes" easily"#)
-   ·                                   ──────────────┬─────────────
-   ·                                                 ╰── Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
+  × unknown tag `description`
+   ╭─[simple_strings.baml:9:4]
+ 9 │   @description("line1\nline2\ttab")
+   ·    ───────────
    ╰────
 
-  [hir] E0037
+  [type] E0015
 
-  × `@description` argument must be a string literal, got `##"contains #"hash"# inside"##`
-   ╭─[raw_strings.baml:5:34]
- 5 │   multi_hash string @description(##"contains #"hash"# inside"##)
-   ·                                  ───────────────┬──────────────
-   ·                                                 ╰── invalid builtin declaration
-   ╰────
-
-  [parse] E0098
-
-  × removed language feature
-   ╭─[raw_strings.baml:5:34]
- 5 │   multi_hash string @description(##"contains #"hash"# inside"##)
-   ·                                  ───────────────┬──────────────
-   ·                                                 ╰── Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
-   ╰────
-
-  [hir] E0037
-
-  × `@description` argument must be a string literal, got `###"
-  │     This is a multiline
-  │     raw string with "quotes"
-  │     and #hashes#
-  │   "###`
-    ╭─[raw_strings.baml:6:33]
-  6 │ ╭─▶   multiline string @description(###"
-  7 │ │       This is a multiline
-  8 │ │       raw string with "quotes"
-  9 │ │       and #hashes#
- 10 │ ├─▶   "###)
-    · ╰──── invalid builtin declaration
+  × unknown tag `alias`
+    ╭─[simple_strings.baml:11:4]
+ 11 │   @alias("She said \"hello\"")
+    ·    ─────
     ╰────
 
-  [parse] E0098
+  [type] E0015
 
-  × removed language feature
-    ╭─[raw_strings.baml:6:33]
-  6 │ ╭─▶   multiline string @description(###"
-  7 │ │       This is a multiline
-  8 │ │       raw string with "quotes"
-  9 │ │       and #hashes#
- 10 │ ├─▶   "###)
-    · ╰──── Hash string literals like `#"..."#` are no longer supported. Use quoted strings or backtick strings instead.
+  × unknown tag `alias`
+   ╭─[unicode_strings.baml:4:4]
+ 4 │   @alias("🎉")
+   ·    ─────
+   ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+   ╭─[unicode_strings.baml:6:4]
+ 6 │   @alias("🎉🎊🎈")
+   ·    ─────
+   ╰────
+
+  [type] E0015
+
+  × unknown tag `description`
+   ╭─[unicode_strings.baml:8:4]
+ 8 │   @description("Hello 👋 World 🌍")
+   ·    ───────────
+   ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+    ╭─[unicode_strings.baml:12:4]
+ 12 │   @alias("你好世界")
+    ·    ─────
     ╰────
 
-  [type] E0003
+  [type] E0015
 
-  × unresolved name: `GPT4`
-    ╭─[raw_strings.baml:14:11]
- 14 │   client: GPT4
-    ·           ────
+  × unknown tag `alias`
+    ╭─[unicode_strings.baml:14:4]
+ 14 │   @alias("مرحبا بالعالم")
+    ·    ─────
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+    ╭─[unicode_strings.baml:16:4]
+ 16 │   @alias("こんにちは世界")
+    ·    ─────
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+    ╭─[unicode_strings.baml:18:4]
+ 18 │   @alias("Привет мир")
+    ·    ─────
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `description`
+    ╭─[unicode_strings.baml:22:4]
+ 22 │   @description("α + β = γ")
+    ·    ───────────
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+    ╭─[unicode_strings.baml:24:4]
+ 24 │   @alias("Price: €100 or $120 or ¥1000")
+    ·    ─────
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `description`
+    ╭─[unicode_strings.baml:26:4]
+ 26 │   @description("→ ← ↑ ↓ ⇒ ⇐")
+    ·    ───────────
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+    ╭─[unicode_strings.baml:30:4]
+ 30 │   @alias("Hello​World")
+    ·    ─────
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+    ╭─[unicode_strings.baml:32:4]
+ 32 │   @alias("‏Hello World‏")
+    ·    ─────
     ╰────
 
   [parse] E0010
 
   × unexpected token
-    ╭─[unicode_strings.baml:25:10]
- 25 │ function 处理文本(输入: string) -> string {
+    ╭─[unicode_strings.baml:37:10]
+ 37 │ function 处理文本(输入: string) -> string {
     ·          ─┬
     ·           ╰── expected `function name`, found `error`
     ╰────
@@ -130,8 +199,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × unexpected token
-    ╭─[unicode_strings.baml:25:15]
- 25 │ function 处理文本(输入: string) -> string {
+    ╭─[unicode_strings.baml:37:15]
+ 37 │ function 处理文本(输入: string) -> string {
     ·                   ─┬
     ·                    ╰── expected `parameter name`, found `error`
     ╰────
@@ -139,8 +208,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × unexpected token
-    ╭─[unicode_strings.baml:28:25]
- 28 │     Process the text: ${输入}
+    ╭─[unicode_strings.baml:39:25]
+ 39 │     Process the text: ${输入}
     ·                         ─┬
     ·                          ╰── expected `expression`, found `error`
     ╰────
@@ -148,8 +217,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × unexpected token
-    ╭─[unicode_strings.baml:28:26]
- 28 │     Process the text: ${输入}
+    ╭─[unicode_strings.baml:39:26]
+ 39 │     Process the text: ${输入}
     ·                           ─┬
     ·                            ╰── expected `expression`, found `error`
     ╰────

@@ -1,8 +1,3 @@
-//! Shared, embedded language-reference documentation.
-//!
-//! The CLI and editor tooling consume these typed registries instead of
-//! maintaining presentation-specific keyword and attribute tables.
-
 use std::{collections::HashMap, sync::LazyLock};
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -49,14 +44,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn schema_attributes_and_intrinsic_types_have_topics() {
-        for spec in baml_base::SCHEMA_ATTRIBUTE_SPECS {
-            assert!(
-                language_topic(spec.name).is_some(),
-                "missing topic for schema attribute `{}`",
-                spec.name
-            );
-        }
+    fn intrinsic_types_have_topics() {
         for name in ["void", "never", "unknown"] {
             assert!(language_topic(name).is_some(), "missing topic for `{name}`");
         }

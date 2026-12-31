@@ -72,31 +72,27 @@ const GPT4o = openai.ResponsesClient.new(
 );
 
 class GuessResponse {
-  game_won bool
-  text string
+  game_won: bool
+  text: string
 }
 
 function GenerateFamousPersonName(previous_names: string[]) -> string {
-  client: GPT4o
-  prompt: `
+  GPT4o.requested_model() + `
     ${previous_names}
   `
 }
 
 function SimulateHumanGuess(history: string[]) -> string {
-  client: GPT4o
-  prompt: `
+  GPT4o.requested_model() + `
     ${history}
   `
 }
 
 function TakeGuess(user_guess: string, famous_person_name: string, history: string[]) -> GuessResponse {
-  client: GPT4o
-  prompt: `
+  GPT4o.requested_model() + `
     ${user_guess}
     ${famous_person_name}
     ${history}
-    ${ctx.output_format()}
   `
 }
 

@@ -3,8 +3,7 @@
 // of these instead of a real endpoint, so the whole suite stays offline.
 //
 // Two servers, both pure BAML on top of `baml.http.Server` (the pattern is
-// proven in http_server/http_server.baml and in
-// sdk_tests/fixtures/llm_functions/baml_src/replay/replay_server.baml):
+// proven in http_server/http_server.baml):
 //
 //   * `mock_json_serve(responses, body)` — answers every request with a canned
 //     JSON body and records what the client actually sent, so a test can assert
@@ -12,8 +11,7 @@
 //   * `mock_sse_serve(events, body)` — replays a canned SSE event list, one
 //     event per socket write with a real inter-event delay, so a streaming
 //     client sees genuine partials. A single buffered write is delivered in one
-//     socket read and masks host-driven streaming bugs — see the long comment at
-//     replay/replay_server.baml:21-28.
+//     socket read and masks host-driven streaming bugs.
 //
 // Both are path- and method-agnostic: one server answers `/responses`,
 // `/v1/messages`, `/v1beta/models/x:generateContent`, … so the same helper works

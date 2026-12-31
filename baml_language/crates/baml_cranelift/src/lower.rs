@@ -16,39 +16,45 @@
 use baml_bcu::{
     BcuSpan, FuncId, LocalTypeDecl, TypeDefId, WellKnownType,
     mir::{
-        AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, FallibleHeapOp, IndexKind,
-        InlineScopeId, IntrinsicOp, Landing, Local, MirFunctionBody, MirFunctionKind, Operand,
-        OperandKind, Place, RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate,
-        TyTemplateInterface, TypeTest, UnaryOp,
+        AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, FallibleHeapOp,
+        InPlaceMutAllocHeapOp, IndexKind, InlineHeapOp, InlineScopeId, IntrinsicOp, Landing, Local,
+        MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, RuntimeTy, Rvalue,
+        StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest, UnaryOp,
     },
 };
-use baml_mir_linker::LinkedMirProgram;
+use baml_mir_linker::{
+    LinkedMirProgram,
+    escape::{EscapeFacts, ProgramEscape, Release},
+};
 use baml_native_plan::{
     patterns::{self, PlainSpawnMatch, StdlibInlineMethod, TailCallFrame},
     safepoint::{SafepointPlan, analyze_safepoint_points},
+    threads::ThreadModel,
 };
 use baml_type::{Literal, typetag};
 use bex2_abi::{
-    ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, BOUND_METHOD_ENTRY_OFFSET,
-    BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET,
-    CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
-    FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
-    HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
-    HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
-    HOOK_STEP_TYPE_ARGS_ARR_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET,
-    INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
-    LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
-    OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET,
-    OS_WORKER_ASYNC_FAST_RESULT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
-    OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
-    OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
-    PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET,
-    PREPARED_CALL_ARGS_SIZE, PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET,
-    PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_SLOTS_OFFSET,
-    RUST_INSTANCE_TYPE_ARGS_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL,
-    TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET,
-    TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
-    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_class_tag,
+    ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_CAPACITY_OFFSET, ARRAY_STORAGE_DATA_OFFSET,
+    ARRAY_STORAGE_LARGE_MIN_CAPACITY, BOUND_METHOD_ENTRY_OFFSET, BOUND_METHOD_RECEIVER_OFFSET,
+    BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET, CLOSURE_CAPTURES_OFFSET,
+    CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET, FUTURE_VALUE_OFFSET,
+    HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE, HOOK_STEP_FN_PTR_OFFSET,
+    HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET,
+    HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_TYPE_ARGS_ARR_OFFSET,
+    INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET, INSTANCE_SLOTS_OFFSET,
+    INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET,
+    OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
+    OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_ASYNC_FAST_RESULT_OFFSET,
+    OS_WORKER_CARD_TABLE_BIAS_OFFSET, OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET,
+    OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET,
+    OS_WORKER_THROWN_VALUE_OFFSET, PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET,
+    PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
+    PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
+    RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_SLOTS_OFFSET, RUST_INSTANCE_TYPE_ARGS_OFFSET,
+    RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING,
+    TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET,
+    TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE,
+    VIRTUAL_FRAME_ARGS_APPENDED_OFFSET, VIRTUAL_FRAME_ARGS_COUNT_OFFSET, VIRTUAL_FRAME_ARGS_SIZE,
+    VIRTUAL_FRAME_ARGS_SPILLED_OFFSET, WORD_SIZE, instance_alloc_size, truncate_class_tag,
     truncate_enum_tag,
 };
 use bex2_heap_types::{
@@ -84,17 +90,14 @@ use crate::{
     },
 };
 
-/// An ABI offset or size as a CLIF memory offset.
 pub(crate) fn off(x: impl TryInto<i32, Error: std::fmt::Debug>) -> i32 {
     x.try_into().unwrap()
 }
 
-/// An ABI offset, size or constant as a CLIF `i64` immediate.
 pub(crate) fn imm(x: impl TryInto<i64, Error: std::fmt::Debug>) -> i64 {
     x.try_into().unwrap()
 }
 
-/// An `ExplicitSlot` of `bytes` bytes aligned to `1 << align_shift`.
 pub(crate) fn explicit_slot(
     b: &mut FunctionBuilder<'_>,
     bytes: usize,
@@ -108,7 +111,6 @@ pub(crate) fn explicit_slot(
     ))
 }
 
-/// Where a heap op checks for a pending exception relative to boxing its result.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExcCheck {
     Never,
@@ -116,16 +118,13 @@ enum ExcCheck {
     AfterBox,
 }
 
-/// What a runtime helper call produced, by its [`RtRet`].
 #[derive(Clone, Copy)]
 enum Called {
     Void,
     Val(LoweredVal),
-    /// A `TrampolineFn` pointer and the `PreparedCallArgs` slot it reads.
     Prepared(ir::Value, ir::StackSlot),
 }
 
-/// The Rust type a call to a helper with return-shape marker `Self` yields.
 trait RtVal: 'static {
     type Val;
     fn take(called: Called) -> Self::Val;
@@ -157,6 +156,58 @@ rt_vals! {
     Prepared: (ir::Value, ir::StackSlot) = Called::Prepared(p, slot) => (p, slot);
 }
 
+pub(crate) struct SharingAnalysis {
+    pub(crate) escape: ProgramEscape,
+    pub(crate) threads: ThreadModel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sharing {
+    /// Another thread may access the object at the same time: `Value` slots
+    /// are relaxed atomics, containers are locked.
+    Shared,
+    Local,
+}
+
+struct AccessSharing {
+    single_threaded: bool,
+    facts: EscapeFacts,
+}
+
+impl AccessSharing {
+    fn when(&self, proven_local: bool) -> Sharing {
+        if self.single_threaded || proven_local {
+            Sharing::Local
+        } else {
+            Sharing::Shared
+        }
+    }
+
+    fn of(&self, place: &Place) -> Sharing {
+        self.when(self.facts.object_is_thread_local(place))
+    }
+
+    fn of_operand(&self, operand: &Operand) -> Sharing {
+        self.when(self.proven_local(operand))
+    }
+
+    fn of_receiver(&self, args: &[Operand]) -> Sharing {
+        args.first()
+            .map_or(Sharing::Shared, |arg| self.of_operand(arg))
+    }
+
+    fn proven_local(&self, operand: &Operand) -> bool {
+        match operand {
+            Operand::Copy(place) | Operand::Move(place) => self.facts.object_is_thread_local(place),
+            Operand::Constant(_) => false,
+        }
+    }
+
+    fn of_unknown(&self) -> Sharing {
+        self.when(false)
+    }
+}
+
 /// Zero-cost witness that an allocated heap pointer resides strictly in the
 /// nursery (inline TLAB bump-allocation path, `alloc_size <= LARGE_OBJECT_THRESHOLD`),
 /// whose cards are unconditionally pre-dirtied (`NB-06`). Only
@@ -177,8 +228,6 @@ struct ValidUnwindTarget {
     landing: Landing,
 }
 
-/// One deduplicated MIR source location (`inline` scope + `span`) tagged on
-/// Cranelift IR instructions via `FunctionBuilder::set_srcloc`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct MirSourceLoc {
     pub(crate) inline: Option<InlineScopeId>,
@@ -195,14 +244,14 @@ pub(crate) struct LoweredFunction {
     pub(crate) known_scalar_values: rustc_hash::FxHashSet<ir::Value>,
 }
 
-/// Lowers one reachable MIR function (or flattened lambda) into a finalized
-/// Cranelift [`ir::Function`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn lower_mir_function(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     spec: &CompiledFuncSpec,
     profile: RuntimeProfile,
+    sharing: &SharingAnalysis,
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
 ) -> Result<LoweredFunction, UnsupportedMir> {
@@ -213,6 +262,12 @@ pub(crate) fn lower_mir_function(
 
     let body = spec.mir_body(program);
     let safepoints = analyze_safepoint_points(body);
+    let access = AccessSharing {
+        single_threaded: sharing.threads == ThreadModel::Single,
+        facts: sharing
+            .escape
+            .facts(&program.type_defs, body, spec.key.resolve(program).arity),
+    };
 
     let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
     let mut lowerer = FuncLowerer {
@@ -222,6 +277,7 @@ pub(crate) fn lower_mir_function(
         spec,
         body,
         profile,
+        access,
         builder: &mut builder,
         closure_var: None,
         type_arg_vars: Vec::with_capacity(spec.type_arity),
@@ -260,8 +316,6 @@ pub(crate) fn lower_mir_function(
     })
 }
 
-/// Ensures every non-alias `I128` value (representing a 16-byte `Value`) in
-/// `builder.func` is registered with `declare_value_needs_stack_map`.
 fn resolve_and_register_stack_map_values(builder: &mut FunctionBuilder<'_>) {
     let mut to_mark = Vec::new();
     let mut cursor = builder.func.layout.entry_block();
@@ -295,14 +349,12 @@ fn resolve_and_register_stack_map_values(builder: &mut FunctionBuilder<'_>) {
     }
 }
 
-/// A branch target: a MIR block, or a fresh CLIF block.
 #[derive(Clone, Copy)]
 enum Edge {
     Mir(BlockId),
     Block(ir::Block),
 }
 
-/// Where a safepoint poll sits: the function prologue or a loop backedge.
 #[derive(Clone, Copy)]
 enum SafepointSite {
     Prologue,
@@ -316,13 +368,9 @@ enum SafepointSite {
 /// `I128` boxing/spill/reload overhead around loops and safepoints.
 #[derive(Clone, Copy)]
 enum LocalVar {
-    /// GC-tracked 16-byte `Value` (`types::I128` + `declare_var_needs_stack_map`).
     Boxed(Variable),
-    /// Unboxed `int` (`types::I64`, no stack map).
     Int(Variable),
-    /// Unboxed `float` (`types::F64`, no stack map).
     Float(Variable),
-    /// Unboxed `bool` (`types::I64`, `0` or `1`, no stack map).
     Bool(Variable),
 }
 
@@ -350,69 +398,50 @@ mod gc_guard {
         HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL,
         HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_TYPE_ARGS_ARR_OFFSET, InstBuilder, IntCC,
         LoweredVal, MemFlagsData, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
-        ObjectLayout, PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, TYPE_ID_MASK,
+        ObjectLayout, PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, Sharing, TYPE_ID_MASK,
         TruncatedTypeTag, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, Variable, imm, ir,
         off, trampoline_sig, types,
     };
 
-    /// Zero-cost newtype wrapping a GC-tracked 16-byte `Value` (`types::I128`).
     #[derive(Clone, Copy)]
     #[repr(transparent)]
     pub(super) struct GcVal(ir::Value);
 
     impl GcVal {
-        /// Wraps a newly produced `I128` `ir::Value` and registers it with
-        /// Cranelift's GC stack-map tracker.
         fn from_tracked(builder: &mut FunctionBuilder<'_>, val: ir::Value) -> Self {
             debug_assert_eq!(builder.func.dfg.value_type(val), types::I128);
             builder.declare_value_needs_stack_map(val);
             Self(val)
         }
 
-        /// Converts to a `BlockArg` for jumping to an `I128` block parameter.
         pub(super) fn as_block_arg(self) -> ir::BlockArg {
             self.0.into()
         }
 
-        /// Returns the raw `I128` `ir::Value` for storing into a stack-mapped
-        /// `I128` `Variable` or `select.i128`.
         pub(super) fn as_tracked_i128(self) -> ir::Value {
             self.0
         }
     }
 
-    /// Typed call argument for runtime, trampoline, and internal BAML calls.
     #[derive(Clone, Copy)]
     pub(super) enum RtArg<'a> {
-        /// Loads the pinned `mutator: *mut OSWorker` register right before the call.
         Mutator,
-        /// Unpacks a GC-tracked `Value` into `(header: I64, payload: I64)`.
         Val(GcVal),
-        /// Unpacks ONLY `payload: I64` (e.g. `*const TypeObject`) right before the call.
         Payload(GcVal),
-        /// Allocates a fresh 16-byte-aligned `ExplicitSlot`, spills all `GcVal`s
-        /// into it right before the call, and passes the base pointer (or `0` if empty).
         ValSlice(&'a [GcVal]),
-        /// Like [`Self::ValSlice`], passing TWO args: `(ptr: I64, len: I64)`.
         ValSliceWithLen(&'a [GcVal]),
-        /// Passes a non-GC scalar (`I64`, `I32`, `I8`, `F64`, or `.rodata` pointer).
         Raw(ir::Value),
     }
 
-    /// The `(argv, argc)` of a `TrampolineFn` call.
     #[derive(Clone, Copy)]
     pub(super) enum Argv<'a> {
-        /// Spilled right before the call.
         Vals(&'a [GcVal]),
         Raw(ir::Value, ir::Value),
     }
 
-    /// The `(type_args, type_arg_count)` of a `TrampolineFn` call.
     #[derive(Clone, Copy)]
     pub(super) enum TypeArgv<'a> {
         Raw(ir::Value, ir::Value),
-        /// The callee's bound type arguments when it has any (a non-zero count),
-        /// else these call-site ones, spilled right before the call.
         BoundOr(Option<(ir::Value, ir::Value)>, &'a [GcVal]),
     }
 
@@ -421,7 +450,14 @@ mod gc_guard {
         GcVal::from_tracked(builder, v)
     }
 
-    /// A 16-byte-aligned `ExplicitSlot` for `count` (at least one) `Value`s.
+    /// Emits a zero-runtime-cost SSA use of `val` so `FunctionBuilder::finalize`
+    /// keeps `val` rooted in GC stack maps across every preceding safepoint up
+    /// to this program point. The dead `isplit` result is eliminated after
+    /// `finalize()` has already inserted the spill and attached stack-map entries.
+    pub(super) fn emit_keep_alive(builder: &mut FunctionBuilder<'_>, val: GcVal) {
+        let _ = builder.ins().isplit(val.0);
+    }
+
     fn value_array_slot(builder: &mut FunctionBuilder<'_>, count: usize) -> ir::StackSlot {
         super::explicit_slot(builder, count.max(1) * VALUE_SIZE, 4)
     }
@@ -488,7 +524,6 @@ mod gc_guard {
             .store(mem, p, base, byte_offset + off(VALUE_PAYLOAD_OFFSET));
     }
 
-    /// Spills `vals` into a fresh slot and returns its address, or `0` when empty.
     fn spill_vals(builder: &mut FunctionBuilder<'_>, vals: &[GcVal]) -> ir::Value {
         if vals.is_empty() {
             return builder.ins().iconst(types::I64, 0);
@@ -501,7 +536,6 @@ mod gc_guard {
         base
     }
 
-    /// [`spill_vals`] followed by the count (the same `0` when empty).
     fn spill_vals_with_len(
         builder: &mut FunctionBuilder<'_>,
         vals: &[GcVal],
@@ -535,7 +569,6 @@ mod gc_guard {
         raw
     }
 
-    /// Calls `fn_ptr` as a `TrampolineFn` whose result lands in the zeroed `out` slot.
     fn emit_trampoline_call(
         builder: &mut FunctionBuilder<'_>,
         sig: ir::SigRef,
@@ -571,14 +604,10 @@ mod gc_guard {
     }
 
     impl FuncLowerer<'_, '_> {
-        /// Packs `(header: I64, payload: I64)` into a GC-tracked `I128` `Value`.
         pub(super) fn pack_val(&mut self, hdr: ir::Value, pay: ir::Value) -> GcVal {
             pack_val(self.builder, hdr, pay)
         }
 
-        /// Unboxes the scalar payload (`I64`) of a known-scalar (`int`/`float`/`bool`)
-        /// `I128` `Value`, marking it exempt from GC-pointer taint in the debug CLIF
-        /// safepoint verifier.
         pub(super) fn unpack_known_scalar(&mut self, val: GcVal) -> ir::Value {
             let (_, pay) = self.builder.ins().isplit(val.0);
             #[cfg(any(debug_assertions, test))]
@@ -595,7 +624,6 @@ mod gc_guard {
             GcVal::from_tracked(self.builder, p)
         }
 
-        /// A 16-byte-aligned `ExplicitSlot` for `count` (at least one) `Value`s.
         pub(super) fn value_array_slot(&mut self, count: usize) -> ir::StackSlot {
             value_array_slot(self.builder, count)
         }
@@ -611,9 +639,6 @@ mod gc_guard {
             sr
         }
 
-        /// Calls a runtime helper the way its [`RtRet`] says: `Out` helpers
-        /// write into a zeroed slot, `Resumable` ones run the `HookStepOut`
-        /// driver loop. Exception checks are the caller's.
         pub(super) fn call_rt_spec(
             &mut self,
             spec: &RuntimeCallSpec,
@@ -654,7 +679,6 @@ mod gc_guard {
             }
         }
 
-        /// Calls an internal `CallConv::Tail` BAML function, or tail-calls it.
         pub(super) fn call_baml(
             &mut self,
             cl_id: super::CraneliftFuncId,
@@ -670,7 +694,6 @@ mod gc_guard {
             }
         }
 
-        /// Calls `fn_ptr` as a 6-argument `TrampolineFn` and loads its result.
         pub(super) fn call_trampoline(
             &mut self,
             fn_ptr: ir::Value,
@@ -831,7 +854,6 @@ mod gc_guard {
             store_value_at(self.builder, base, byte_offset, val);
         }
 
-        /// Unbarriered slot initialization gated on [`FreshNurseryPtr`] (`NB-06`).
         pub(super) fn store_fresh_nursery_slot(
             &mut self,
             base: FreshNurseryPtr,
@@ -859,13 +881,54 @@ mod gc_guard {
             GcVal::from_tracked(self.builder, val)
         }
 
-        /// Relaxed atomic store followed by a card mark (the write barrier).
+        pub(super) fn load_value(
+            &mut self,
+            base: ir::Value,
+            byte_offset: i32,
+            sharing: Sharing,
+        ) -> GcVal {
+            match sharing {
+                Sharing::Shared => self.load_value_atomic(base, byte_offset),
+                Sharing::Local => self.load_value_at(base, byte_offset),
+            }
+        }
+
+        pub(super) fn store_value(
+            &mut self,
+            base: ir::Value,
+            byte_offset: i32,
+            val: GcVal,
+            sharing: Sharing,
+        ) {
+            match sharing {
+                Sharing::Shared => self.store_value_atomic(base, byte_offset, val),
+                Sharing::Local => {
+                    let addr = self.value_addr(base, byte_offset);
+                    store_value_at(self.builder, addr, 0, val);
+                    self.emit_card_mark(addr);
+                }
+            }
+        }
+
+        /// Stores a global slot: globals are roots, so no card mark.
+        pub(super) fn store_value_global(
+            &mut self,
+            base: ir::Value,
+            byte_offset: i32,
+            val: GcVal,
+            sharing: Sharing,
+        ) {
+            match sharing {
+                Sharing::Shared => self.store_value_atomic_global(base, byte_offset, val),
+                Sharing::Local => store_value_at(self.builder, base, byte_offset, val),
+            }
+        }
+
         pub(super) fn store_value_atomic(&mut self, base: ir::Value, byte_offset: i32, val: GcVal) {
             let addr = self.store_value_atomic_unbarriered(base, byte_offset, val);
             self.emit_card_mark(addr);
         }
 
-        /// Relaxed atomic store into a global slot: globals are roots, so no card mark.
         pub(super) fn store_value_atomic_global(
             &mut self,
             base: ir::Value,
@@ -917,19 +980,16 @@ mod gc_guard {
             self.builder.switch_to_block(done_bb);
         }
 
-        /// The type id (`TYPE_ID_MASK` bits) of a `Value` header.
         pub(super) fn type_id(&mut self, hdr: ir::Value) -> ir::Value {
             self.builder.ins().band_imm_u(hdr, imm(TYPE_ID_MASK))
         }
 
-        /// Whether type id `tid` is `tag`.
         pub(super) fn tid_is(&mut self, tid: ir::Value, tag: TruncatedTypeTag) -> ir::Value {
             self.builder
                 .ins()
                 .icmp_imm_s(IntCC::Equal, tid, i64::from(tag.raw()))
         }
 
-        /// Whether the `Value` with header `hdr` has type tag `tag`.
         pub(super) fn has_tag(&mut self, hdr: ir::Value, tag: TruncatedTypeTag) -> ir::Value {
             let tid = self.type_id(hdr);
             self.tid_is(tid, tag)
@@ -937,7 +997,23 @@ mod gc_guard {
 
         /// Wait-free 128-bit snapshot of an array's `(len, storage_ptr)` + fence
         /// (matches `bex2_scheduler::snapshot_array_len_and_storage`).
-        pub(super) fn snapshot_array(&mut self, arr_ptr: ir::Value) -> (ir::Value, ir::Value) {
+        pub(super) fn snapshot_array(
+            &mut self,
+            arr_ptr: ir::Value,
+            sharing: Sharing,
+        ) -> (ir::Value, ir::Value) {
+            if sharing == Sharing::Local {
+                let mem = MemFlagsData::trusted();
+                let len = self
+                    .builder
+                    .ins()
+                    .load(types::I64, mem, arr_ptr, off(ARRAY_LEN_OFFSET));
+                let ptr = self
+                    .builder
+                    .ins()
+                    .load(types::I64, mem, arr_ptr, off(ARRAY_PTR_OFFSET));
+                return (len, ptr);
+            }
             let len_ptr_addr = self
                 .builder
                 .ins()
@@ -951,15 +1027,19 @@ mod gc_guard {
             self.builder.ins().isplit(raw_lp)
         }
 
-        /// Atomically loads element `idx` of an array storage.
-        pub(super) fn load_array_elem(&mut self, storage_ptr: ir::Value, idx: ir::Value) -> GcVal {
+        pub(super) fn load_array_elem(
+            &mut self,
+            storage_ptr: ir::Value,
+            idx: ir::Value,
+            sharing: Sharing,
+        ) -> GcVal {
             let byte_off = self.builder.ins().ishl_imm_u(idx, 4);
             let elem_base = self
                 .builder
                 .ins()
                 .iadd_imm_s(storage_ptr, imm(ARRAY_STORAGE_DATA_OFFSET));
             let elem_addr = self.builder.ins().iadd(elem_base, byte_off);
-            self.load_value_atomic(elem_addr, 0)
+            self.load_value(elem_addr, 0, sharing)
         }
 
         pub(super) fn emit_is_object_with_layout(
@@ -983,7 +1063,6 @@ mod gc_guard {
             )
         }
 
-        /// Whether the object at `ptr` has `layout`.
         pub(super) fn layout_is(&mut self, ptr: ir::Value, layout: ObjectLayout) -> ir::Value {
             let obj_layout = self.builder.ins().load(
                 types::I8,
@@ -996,8 +1075,6 @@ mod gc_guard {
                 .icmp_imm_s(IntCC::Equal, obj_layout, i64::from(layout as u8))
         }
 
-        /// `if cond { then } else { otherwise }` as a `ty` value, with the `then`
-        /// block cold when `cold_then`.
         pub(super) fn emit_if(
             &mut self,
             cond: ir::Value,
@@ -1057,7 +1134,6 @@ mod gc_guard {
 use gc_guard::{Argv, GcVal, NoSafepoint, RtArg, TypeArgv};
 
 impl NoSafepoint<'_, '_> {
-    /// The `typetag` paired with `key`'s value in `pairs`, else `typetag::UNKNOWN`.
     fn select_typetag(
         &mut self,
         key: ir::Value,
@@ -1072,7 +1148,6 @@ impl NoSafepoint<'_, '_> {
         res
     }
 
-    /// `worker.globals_ptr`, the base of the global `Value` slots.
     fn globals_ptr(&mut self) -> ir::Value {
         let m = self.mutator();
         self.ins().load(
@@ -1084,8 +1159,6 @@ impl NoSafepoint<'_, '_> {
     }
 }
 
-/// Splits a call's `args` into its leading `ntypeargs` type arguments and its
-/// value arguments, dropping the trailing trace operand.
 fn split_call_args(
     args: &[Operand],
     has_trace: bool,
@@ -1095,7 +1168,6 @@ fn split_call_args(
     args.split_at(ntypeargs.min(args.len()))
 }
 
-/// The signed integer condition of a comparison operator.
 fn int_cc(op: BinOp) -> IntCC {
     match op {
         BinOp::Eq => IntCC::Equal,
@@ -1108,7 +1180,6 @@ fn int_cc(op: BinOp) -> IntCC {
     }
 }
 
-/// A static-metadata pointer table keyed by `TypeDefId`.
 #[derive(Clone, Copy)]
 enum MetaTable {
     Class,
@@ -1116,34 +1187,24 @@ enum MetaTable {
     Interface,
 }
 
-/// Where an indirect call's leading receiver argument comes from.
 #[derive(Clone, Copy)]
 enum Receiver {
-    /// The closure object itself.
     Callee,
-    /// The bound method's receiver.
     Bound,
-    /// No receiver.
     None,
 }
 
-/// The value arguments of a direct call.
 #[derive(Clone, Copy)]
 enum DirectArgs<'x> {
-    /// MIR operands, evaluated straight into each parameter's ABI.
     Operands(&'x [Operand]),
-    /// Already-boxed values, unpacked into each parameter's ABI.
     Boxed(&'x [GcVal]),
 }
 
-/// SSA result of lowering a MIR expression before deciding whether the destination
-/// needs a boxed GC-tracked `I128` `Value` or an unboxed scalar register.
 #[derive(Clone, Copy)]
 enum LoweredVal {
     Boxed(GcVal),
     Int(ir::Value),
     Float(ir::Value),
-    /// `types::I8` or `types::I64` (`0` or `1`).
     Bool(ir::Value),
 }
 
@@ -1154,6 +1215,7 @@ struct FuncLowerer<'a, 'b> {
     spec: &'a CompiledFuncSpec,
     body: &'a MirFunctionBody,
     profile: RuntimeProfile,
+    access: AccessSharing,
     builder: &'b mut FunctionBuilder<'a>,
 
     closure_var: Option<Variable>,
@@ -1165,18 +1227,11 @@ struct FuncLowerer<'a, 'b> {
     data_gvs: FxHashMap<DataId, ir::GlobalValue>,
     trampoline_sig_ref: Option<ir::SigRef>,
     safepoints: SafepointPlan,
-    /// Per-function `I8` state tracking whether this frame currently holds a
-    /// `+1` `task.shielded_depth` increment (only allocated if any block has `shielded == true`).
     shielded_var: Option<Variable>,
-    /// `true` while lowering a `BasicBlock` with `shielded == true`.
     current_block_shielded: bool,
-    /// Per-function GC-tracked `I128` variable saving the caller's `worker.ext.handling_ctx`
-    /// (only allocated when any block in this function has `block.handling.is_some()`).
     saved_handling_ctx_var: Option<Variable>,
-    /// Deduplicated MIR `(inline, span)` table indexed by Cranelift `SourceLoc::bits()`.
     source_locs: Vec<MirSourceLoc>,
     source_loc_map: FxHashMap<MirSourceLoc, u32>,
-    /// `I64` payloads produced by explicit known-scalar unboxes (`int`/`float`/`bool`).
     #[cfg(any(debug_assertions, test))]
     known_scalar_values: rustc_hash::FxHashSet<ir::Value>,
 }
@@ -1228,7 +1283,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().symbol_value(types::I64, gv)
     }
 
-    /// Loads an 8-byte thin pointer from a runtime `.bss` pointer table at slot `idx`.
     fn load_table_ptr(&mut self, table_did: DataId, idx: usize) -> ir::Value {
         let base = self.data_addr(table_did);
         self.builder.ins().load(
@@ -1239,7 +1293,6 @@ impl<'a> FuncLowerer<'a, '_> {
         )
     }
 
-    /// Resolves a scion [`PtrSource`] to a runtime thin pointer (`i64`).
     fn resolve_ptr_source(&mut self, src: PtrSource) -> ir::Value {
         match src {
             PtrSource::DirectAddr(did) => self.data_addr(did),
@@ -1252,8 +1305,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Loads a 4-byte unsigned `u32` from a graft-patched scion `data` slot and
-    /// zero-extends it to `i64`.
     fn load_scion_u32_slot(&mut self, did: DataId) -> ir::Value {
         let addr = self.data_addr(did);
         let v32 = self
@@ -1263,7 +1314,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().uextend(types::I64, v32)
     }
 
-    /// Loads an 8-byte `i64` from a graft-patched scion `data` slot.
     fn load_scion_u64_slot(&mut self, did: DataId) -> ir::Value {
         let addr = self.data_addr(did);
         self.builder
@@ -1271,8 +1321,6 @@ impl<'a> FuncLowerer<'a, '_> {
             .load(types::I64, MemFlagsData::trusted(), addr, 0)
     }
 
-    /// Truncates a dynamic 64-bit nominal `TypeTag` to a 32-bit `Value` header
-    /// tag (`if tag <= u32::MAX { tag } else { fallback }`, plus `| PANIC_BIT` if `is_panic`).
     fn emit_truncate_nominal_tag(
         &mut self,
         raw_tag: ir::Value,
@@ -1296,7 +1344,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Loads slot `idx` of table `t`, which must be declared.
     fn load_slot(&mut self, t: RuntimeTable, idx: usize) -> ir::Value {
         let did = self
             .symbols
@@ -1305,7 +1352,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.load_table_ptr(did, idx)
     }
 
-    /// Loads slot `idx` of table `t`, or `None` when `t` is not declared.
     fn try_load_slot(&mut self, t: RuntimeTable, idx: usize) -> Option<ir::Value> {
         let did = self.symbols.table(t)?;
         Some(self.load_table_ptr(did, idx))
@@ -1320,7 +1366,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Loads the `t` metadata pointer of `tid`, which must be in the table.
     fn load_meta_ptr(&mut self, t: MetaTable, tid: TypeDefId) -> ir::Value {
         if let Some(scion) = &self.symbols.scion {
             let src = match t {
@@ -1334,7 +1379,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.load_slot(table, idx[&tid] as usize)
     }
 
-    /// Loads the `t` metadata pointer of `tid`, or null when it has none.
     fn load_optional_meta_ptr(&mut self, t: MetaTable, tid: Option<TypeDefId>) -> ir::Value {
         if let Some(scion) = &self.symbols.scion {
             let src = tid.and_then(|id| match t {
@@ -1379,7 +1423,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.try_load_slot(RuntimeTable::Funcs, idx)
     }
 
-    /// The `RawFunctionObject` pointer of `fid`, which must have one.
     fn raw_func_ptr(&mut self, fid: FuncId, construct: &str) -> Result<ir::Value, UnsupportedMir> {
         match self.load_raw_func_ptr(fid) {
             Some(ptr) => Ok(ptr),
@@ -1390,7 +1433,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// A function value: the raw function, or it realized with `type_args`.
     fn func_val(&mut self, ptr: ir::Value, type_args: &[GcVal]) -> GcVal {
         if type_args.is_empty() {
             return self.ptr_val(TAG_OBJ_FUNCTION.raw(), ptr);
@@ -1468,7 +1510,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.pack_val(h, ptr)
     }
 
-    /// Calls the runtime helper `f` selects; what it returns follows from its row.
     fn call_rt<R: RtVal>(
         &mut self,
         f: impl FnOnce(&'a RuntimeFuncs) -> &'a Rt<R>,
@@ -1478,7 +1519,6 @@ impl<'a> FuncLowerer<'a, '_> {
         R::take(self.call_rt_spec(spec, args))
     }
 
-    /// [`Self::call_rt`] followed by an exception check.
     fn call_rt_checked<R: RtVal>(
         &mut self,
         f: impl FnOnce(&'a RuntimeFuncs) -> &'a Rt<R>,
@@ -1490,7 +1530,6 @@ impl<'a> FuncLowerer<'a, '_> {
         val
     }
 
-    /// Boxes a runtime helper's result (`null` for `Void`).
     fn box_called(&mut self, called: Called) -> GcVal {
         match called {
             Called::Val(v) => self.box_lowered_val(v),
@@ -1499,7 +1538,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Whether the current block is shielded from cancellation, as an `I64` flag.
     fn shielded_flag(&mut self) -> ir::Value {
         self.builder
             .ins()
@@ -1515,8 +1553,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// The value carried by `abi`'s CLIF `words` (a call result or an incoming
-    /// parameter).
     fn abi_val(&mut self, abi: CallValAbi, words: &[ir::Value]) -> LoweredVal {
         match abi {
             CallValAbi::Boxed => LoweredVal::Boxed(self.pack_val(words[0], words[1])),
@@ -1540,7 +1576,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.box_lowered_val(lv)
     }
 
-    /// The `i64` payload of `v`, with a float's bits reinterpreted.
     fn lowered_i64(&mut self, v: LoweredVal) -> ir::Value {
         match v {
             LoweredVal::Int(n) | LoweredVal::Bool(n) => n,
@@ -1552,7 +1587,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// The `f64` of `v`, with an integer payload's bits reinterpreted.
     fn lowered_f64(&mut self, v: LoweredVal) -> ir::Value {
         let bits = match v {
             LoweredVal::Float(f) => return f,
@@ -1564,7 +1598,6 @@ impl<'a> FuncLowerer<'a, '_> {
             .bitcast(types::F64, MemFlagsData::new(), bits)
     }
 
-    /// A local's value as is, or any other operand boxed.
     fn local_or_boxed(
         &mut self,
         op: &Operand,
@@ -1578,8 +1611,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// A local as a `Bool`-ABI `I8`: a bool or boxed payload narrowed, an int or
-    /// float tested for truthiness.
     fn read_local_bool_i8(&mut self, l: Local) -> ir::Value {
         match self.read_local_val(l) {
             v @ (LoweredVal::Bool(_) | LoweredVal::Boxed(_)) => {
@@ -1619,7 +1650,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.def_var(var, v);
     }
 
-    /// Declares a variable of type `ty` that is tracked by the stack maps.
     fn declare_mapped_var(&mut self, ty: ir::Type) -> Variable {
         let var = self.builder.declare_var(ty);
         self.builder.declare_var_needs_stack_map(var);
@@ -1627,7 +1657,6 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     fn lower_body(&mut self) -> Result<(), UnsupportedMir> {
-        // 1. Pre-create Cranelift blocks for every MIR basic block + one prologue entry block.
         let prologue = self.builder.create_block();
         self.builder
             .append_block_params_for_function_params(prologue);
@@ -1635,8 +1664,6 @@ impl<'a> FuncLowerer<'a, '_> {
             self.blocks.push(self.builder.create_block());
         }
 
-        // Identify locals that must stay `LocalVar::Boxed` because they hold a
-        // `CellObject`, participate in `Rvalue::IsOmitted`, or receive landing-pad values.
         let mut must_box = vec![false; self.body.locals.len()];
         let mut mark = |l: Local| {
             if let Some(b) = must_box.get_mut(l.0) {
@@ -1660,14 +1687,11 @@ impl<'a> FuncLowerer<'a, '_> {
             }
         }
 
-        // 2. Declare GC-tracked `I128` variables for frame type args, and either
-        // unboxed scalar (`I64`/`F64`) or GC-tracked `I128` variables for MIR locals.
         for _ in 0..self.spec.type_arity {
             let tvar = self.declare_mapped_var(types::I128);
             self.type_arg_vars.push(tvar);
         }
         for (idx, local) in self.body.locals.iter().enumerate() {
-            // A parameter stays unboxed only if it is passed unboxed.
             let param_abi = idx.checked_sub(1).and_then(|p| self.spec.param_abis.get(p));
             let unboxed = !local.is_captured && !local.maybe_omitted && !must_box[idx];
             let lv = match (&local.ty, param_abi) {
@@ -1685,7 +1709,6 @@ impl<'a> FuncLowerer<'a, '_> {
             self.local_vars.push(lv);
         }
 
-        // 3. Emit entry prologue.
         self.builder.switch_to_block(prologue);
         let mut params = self.builder.block_params(prologue).to_vec().into_iter();
         let mut param = || params.next().expect("signature declares every word");
@@ -1698,14 +1721,12 @@ impl<'a> FuncLowerer<'a, '_> {
             self.closure_var = Some(cvar);
         }
 
-        // Copy incoming runtime type arguments into `type_arg_vars[0..type_arity]`.
         for t_idx in 0..self.spec.type_arity {
             let (hdr, pay) = (param(), param());
             let tval = self.pack_val(hdr, pay);
             self.def_gc_var(self.type_arg_vars[t_idx], tval);
         }
 
-        // Initialize all locals (`Value::NULL` for boxed GC slots, `0`/`0.0` for unboxed scalars).
         let (mut null, mut zero_i64, mut zero_f64) = (None, None, None);
         for idx in 0..self.local_vars.len() {
             let (var, zero) = match self.local_vars[idx] {
@@ -1726,8 +1747,6 @@ impl<'a> FuncLowerer<'a, '_> {
             self.builder.def_var(var, zero);
         }
 
-        // Copy incoming arguments into `Local(1..=arity)`, keeping unboxed scalar
-        // parameters directly in unboxed `LocalVar`s with zero boxing.
         let spec = self.spec;
         for (p_idx, &abi) in spec.param_abis.iter().enumerate() {
             let words: Vec<ir::Value> = (0..abi.clif_types().len()).map(|_| param()).collect();
@@ -1738,7 +1757,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
         debug_assert_eq!(params.len(), 0);
 
-        // Wrap any captured parameter in a fresh `CellObject` (matching VM preamble semantics).
         let body = self.body;
         for (idx, local) in body
             .locals
@@ -1780,15 +1798,11 @@ impl<'a> FuncLowerer<'a, '_> {
         let entry_bb = self.blocks[self.body.entry.0];
         self.builder.ins().jump(entry_bb, &[]);
 
-        // 4. Detect chains of parameterized `TypeTest::Class` checks on the same
-        //    `(scrutinee, class_id)` (e.g. `Id<T1> | Id<T2> | ...`) so Cranelift
-        //    emits ONE outer tag check + ONE `type_args[slot]` canonical_id load
-        //    + ONE `br_table` / binary search instead of N `baml_rt_is_type` calls.
         let mut local_mention_counts: Option<Vec<usize>> = None;
         let (type_arg_chains, skipped_blocks) =
             self.detect_type_arg_switch_chains(&mut local_mention_counts);
+        let releases = self.access.facts.releases(self.body);
 
-        // 5. Lower every MIR basic block.
         for bb_idx in 0..self.body.blocks.len() {
             if skipped_blocks.get(bb_idx).copied().unwrap_or(false) {
                 self.builder.switch_to_block(self.blocks[bb_idx]);
@@ -1797,11 +1811,12 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             let mir_bb = &self.body.blocks[bb_idx];
             self.builder.switch_to_block(self.blocks[bb_idx]);
-            self.set_mir_srcloc(mir_bb.inline, mir_bb.span);
+            self.set_mir_srcloc(mir_bb.inline, None);
             self.current_block_shielded = mir_bb.shielded;
             self.emit_sync_shielded_state(mir_bb.shielded);
             self.emit_sync_handling_ctx(mir_bb.handling);
             let unwind = self.validate_unwind(mir_bb.unwind)?;
+            self.emit_releases(&releases[bb_idx]);
 
             let ta_chain = type_arg_chains.get(&bb_idx);
 
@@ -1813,7 +1828,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 && matches!(mir_bb.terminator, Some(Terminator::Spawn { .. }))
             {
                 let counts = local_mention_counts
-                    .get_or_insert_with(|| patterns::count_all_local_non_drop_mentions(self.body));
+                    .get_or_insert_with(|| patterns::count_all_local_mentions(self.body));
                 patterns::match_plain_spawn_with_counts(
                     self.program,
                     self.reach,
@@ -1836,17 +1851,23 @@ impl<'a> FuncLowerer<'a, '_> {
                 {
                     continue;
                 }
-                self.set_mir_srcloc(mir_bb.inline, stmt.span.or(mir_bb.span));
+                self.set_mir_srcloc(mir_bb.inline, stmt.span);
                 self.lower_statement(&stmt.kind, unwind)?;
             }
 
-            self.set_mir_srcloc(mir_bb.inline, mir_bb.terminator_span.or(mir_bb.span));
+            self.set_mir_srcloc(mir_bb.inline, mir_bb.terminator_span);
             if let Some(chain) = ta_chain {
                 self.lower_type_arg_switch_chain(bb_idx, chain)?;
             } else {
                 match (&plain_spawn, &mir_bb.terminator) {
                     (Some(ps), Some(Terminator::Spawn { future, resume, .. })) => {
-                        self.lower_spawn(SpawnSource::Closure(ps), future, *resume, unwind)?;
+                        self.lower_spawn(
+                            bb_idx,
+                            SpawnSource::Closure(ps),
+                            future,
+                            *resume,
+                            unwind,
+                        )?;
                     }
                     (_, Some(term)) => self.lower_terminator(bb_idx, term, unwind)?,
                     (_, None) => {
@@ -1856,7 +1877,6 @@ impl<'a> FuncLowerer<'a, '_> {
             }
         }
 
-        // 5. Seal all blocks once all CFG edges are emitted.
         self.builder.seal_all_blocks();
         Ok(())
     }
@@ -1940,9 +1960,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(cont_bb);
     }
 
-    /// Resolves `edge` from MIR block `cur_bb` into a Cranelift destination block,
-    /// returning an optional backedge safepoint trampoline `(tramp_bb, dest_bb)`
-    /// that the caller must populate after emitting the branch/table.
     fn resolve_edge_target(
         &mut self,
         cur_bb: usize,
@@ -1965,9 +1982,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Branches on `cond` from MIR block `cur_bb`. A loop backedge to a MIR
-    /// block goes through a fresh trampoline block that polls for a safepoint
-    /// first; trampolines are filled after the branch, `then` first.
     fn brif_edges(&mut self, cur_bb: usize, cond: ir::Value, then: Edge, otherwise: Edge) {
         let [(then_bb, then_tramp), (else_bb, else_tramp)] =
             [then, otherwise].map(|edge| self.resolve_edge_target(cur_bb, edge));
@@ -1979,8 +1993,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Jumps to MIR block `target`, polling for a safepoint first when the edge
-    /// is a loop backedge.
     fn jump_edge(&mut self, cur_bb: usize, target: BlockId) {
         if self
             .safepoints
@@ -1992,8 +2004,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().jump(self.blocks[target.0], &[]);
     }
 
-    /// Validates an optional MIR unwind handler block, requiring [`Landing`]
-    /// metadata so an exception can never be silently discarded (`NB-37`).
     fn validate_unwind(
         &self,
         raw_unwind: Option<BlockId>,
@@ -2014,9 +2024,6 @@ impl<'a> FuncLowerer<'a, '_> {
             .transpose()
     }
 
-    /// Emits a check for `worker.header.has_exception != 0`. On exception,
-    /// routes to `unwind_block` (loading `thrown_value` & `thrown_context` into
-    /// its landing locals and clearing the exception flag) or returns early.
     fn emit_exception_check(&mut self, unwind_block: Option<ValidUnwindTarget>) {
         let mem = MemFlagsData::trusted();
         let exc_off = off(OS_WORKER_HAS_EXCEPTION_OFFSET);
@@ -2035,7 +2042,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(cont_bb);
     }
 
-    /// Synchronizes `task.shielded_depth` upon entering a basic block with `want_shielded`.
     fn emit_sync_shielded_state(&mut self, want_shielded: bool) {
         let Some(svar) = self.shielded_var else {
             return;
@@ -2066,15 +2072,11 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(cont_bb);
     }
 
-    /// Releases any `+1` `task.shielded_depth` held by this frame and restores
-    /// the caller's `worker.ext.handling_ctx`, before returning or unwinding out
-    /// of the function.
     fn emit_frame_exit(&mut self) {
         self.emit_sync_shielded_state(false);
         self.emit_sync_handling_ctx(None);
     }
 
-    /// Synchronizes `worker.ext.handling_ctx` for a basic block's lexical `handling` scope.
     fn emit_sync_handling_ctx(&mut self, handling: Option<BlockId>) {
         let Some(saved_var) = self.saved_handling_ctx_var else {
             return;
@@ -2089,7 +2091,6 @@ impl<'a> FuncLowerer<'a, '_> {
         });
     }
 
-    /// Transfers control on a known active exception to `unwind_block` or returns.
     fn emit_unwind_transfer(&mut self, unwind_block: Option<ValidUnwindTarget>) {
         if let Some(handler) = unwind_block {
             let (err_val, ctx_val) = self.no_safepoint(|ns| {
@@ -2100,7 +2101,6 @@ impl<'a> FuncLowerer<'a, '_> {
             });
             self.write_local_boxed(handler.landing.error_local, err_val);
             self.write_local_boxed(handler.landing.context_local, ctx_val);
-            // Clear pending exception on worker before entering catch handler.
             let null = self.null_val();
             let target_bb = self.blocks[handler.block.0];
             self.no_safepoint(|ns| {
@@ -2144,19 +2144,20 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             StatementKind::StoreGlobal { global, value } => {
                 let val = self.lower_operand(value, unwind)?;
+                let sharing = self.access.of_unknown();
                 if let Some(scion) = &self.symbols.scion {
                     let slot_idx = self.load_scion_u32_slot(scion.global_slot_slots[global]);
                     self.no_safepoint(|ns| {
                         let byte_off = ns.ins().imul_imm_s(slot_idx, imm(VALUE_SIZE));
                         let globals_ptr = ns.globals_ptr();
                         let addr = ns.ins().iadd(globals_ptr, byte_off);
-                        ns.store_value_atomic_global(addr, 0, val);
+                        ns.store_value_global(addr, 0, val, sharing);
                     });
                 } else {
                     let slot_off = off(global.as_usize() * VALUE_SIZE);
                     self.no_safepoint(|ns| {
                         let globals_ptr = ns.globals_ptr();
-                        ns.store_value_atomic_global(globals_ptr, slot_off, val);
+                        ns.store_value_global(globals_ptr, slot_off, val, sharing);
                     });
                 }
             }
@@ -2170,6 +2171,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 let recv = self.lower_operand(receiver, unwind)?;
                 let val = self.lower_operand(value, unwind)?;
                 let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
+                let iface_args =
+                    self.eval_ty_templates(&iface.generics, "StatementKind::VirtualFieldStore")?;
                 let fidx = self
                     .builder
                     .ins()
@@ -2180,24 +2183,12 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Mutator,
                         RtArg::Val(recv),
                         RtArg::Raw(iface_ptr),
+                        RtArg::ValSliceWithLen(&iface_args),
                         RtArg::Raw(fidx),
                         RtArg::Val(val),
                     ],
                     unwind,
                 );
-            }
-            StatementKind::Intrinsic {
-                op: IntrinsicOp::Log(_),
-                args,
-            } => {
-                if let Some(first) = args.first() {
-                    let val = self.lower_operand(first, unwind)?;
-                    self.call_rt_checked(
-                        |r| &r.eprintln,
-                        &[RtArg::Mutator, RtArg::Val(val)],
-                        unwind,
-                    );
-                }
             }
             StatementKind::Intrinsic {
                 op: IntrinsicOp::BindType { slot, .. },
@@ -2221,9 +2212,16 @@ impl<'a> FuncLowerer<'a, '_> {
                 let tval = self.lower_operand(first, unwind)?;
                 self.def_gc_var(self.type_arg_vars[slot_idx], tval);
             }
-            // Trace hooks are no-ops in AOT native mode.
-            StatementKind::Drop(_)
-            | StatementKind::Nop
+            StatementKind::Intrinsic {
+                op: IntrinsicOp::KeepAlive,
+                args,
+            } => {
+                for arg in args {
+                    let val = self.lower_operand(arg, unwind)?;
+                    gc_guard::emit_keep_alive(self.builder, val);
+                }
+            }
+            StatementKind::Nop
             | StatementKind::Intrinsic {
                 op: IntrinsicOp::ApplyTraceHook | IntrinsicOp::BuiltinTraceHook(_),
                 ..
@@ -2290,7 +2288,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// The truthiness of `op` as an `I8`.
     fn eval_operand_bool_i8(
         &mut self,
         op: &Operand,
@@ -2309,7 +2306,6 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(self.builder.ins().iconst(types::I8, i64::from(truthy)))
     }
 
-    /// The truthiness of `v` (the value of `operand`) as an `I8`.
     fn truthy_i8(&mut self, v: LoweredVal, operand: &Operand) -> ir::Value {
         match v {
             LoweredVal::Int(n) | LoweredVal::Bool(n) => {
@@ -2319,7 +2315,6 @@ impl<'a> FuncLowerer<'a, '_> {
                 let z = self.builder.ins().f64const(0.0);
                 self.builder.ins().fcmp(FloatCC::NotEqual, f, z)
             }
-            // Static type fast paths for known scalars (1 instruction, zero branching).
             LoweredVal::Boxed(val) => match operand {
                 Operand::Copy(place) | Operand::Move(place) => match self.static_place_ty(place) {
                     Some(RuntimeTy::Bool | RuntimeTy::Int) => {
@@ -2389,19 +2384,20 @@ impl<'a> FuncLowerer<'a, '_> {
                 Ok(self.func_val(ptr, &ta_vals))
             }
             Constant::GlobalItem(gid) => {
+                let sharing = self.access.of_unknown();
                 if let Some(scion) = &self.symbols.scion {
                     let slot_idx = self.load_scion_u32_slot(scion.global_slot_slots[gid]);
                     Ok(self.no_safepoint(|ns| {
                         let byte_off = ns.ins().imul_imm_s(slot_idx, imm(VALUE_SIZE));
                         let globals_ptr = ns.globals_ptr();
                         let addr = ns.ins().iadd(globals_ptr, byte_off);
-                        ns.load_value_atomic(addr, 0)
+                        ns.load_value(addr, 0, sharing)
                     }))
                 } else {
                     let slot_off = off(gid.as_usize() * VALUE_SIZE);
                     Ok(self.no_safepoint(|ns| {
                         let globals_ptr = ns.globals_ptr();
-                        ns.load_value_atomic(globals_ptr, slot_off)
+                        ns.load_value(globals_ptr, slot_off, sharing)
                     }))
                 }
             }
@@ -2427,8 +2423,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Runs `f` on the address of field `field` of the object at place `base`:
-    /// an `InstanceObject` slot (after its type arguments) or a `TupleObject` slot.
     fn with_field_addr<R>(
         &mut self,
         base: &Place,
@@ -2438,7 +2432,6 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<R, UnsupportedMir> {
         let base_val = self.read_place(base, unwind)?;
         let tuple_off = imm(TUPLE_DATA_OFFSET + field * TUPLE_SLOT_SIZE + TUPLE_SLOT_VALUE_OFFSET);
-        // Fast path: if static MIR type tells us the exact class or tuple, avoid dynamic dispatch.
         let static_off = match self.static_place_ty(base) {
             Some(RuntimeTy::Class(cid, _)) => match &self.program.type_def(*cid).1.decl {
                 LocalTypeDecl::Class(cls) => {
@@ -2452,7 +2445,6 @@ impl<'a> FuncLowerer<'a, '_> {
         };
         let off = match static_off {
             Some(off) => self.builder.ins().iconst(types::I64, off),
-            // General path: inspect ObjectHeader::layout at runtime. If `Instance`, add `instance.type_args`.
             None => self.no_safepoint(|ns| {
                 let (hdr, ptr) = ns.unpack_val(base_val);
                 let is_inst = ns.emit_is_object_with_layout(hdr, ptr, ObjectLayout::Instance);
@@ -2513,7 +2505,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Runs `f` on the object pointer of `cell` (`access` names the use in errors).
     fn with_cell_ptr<R>(
         &mut self,
         cell: CellId,
@@ -2552,14 +2543,16 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     fn load_cell_value(&mut self, cell: CellId) -> Result<GcVal, UnsupportedMir> {
+        let sharing = self.access.of_unknown();
         self.with_cell_ptr(cell, "read", |ns, ptr| {
-            ns.load_value_atomic(ptr, off(CELL_VALUE_OFFSET))
+            ns.load_value(ptr, off(CELL_VALUE_OFFSET), sharing)
         })
     }
 
     fn store_cell_value(&mut self, cell: CellId, val: GcVal) -> Result<(), UnsupportedMir> {
+        let sharing = self.access.of_unknown();
         self.with_cell_ptr(cell, "write", |ns, ptr| {
-            ns.store_value_atomic(ptr, off(CELL_VALUE_OFFSET), val);
+            ns.store_value(ptr, off(CELL_VALUE_OFFSET), val, sharing);
         })
     }
 
@@ -2576,8 +2569,9 @@ impl<'a> FuncLowerer<'a, '_> {
             }),
             Place::Deref(cell) => self.load_cell_value(*cell),
             Place::Field { base, field } => {
+                let sharing = self.access.of(base);
                 self.with_field_addr(base, *field, unwind, |ns, addr| {
-                    ns.load_value_atomic(addr, 0)
+                    ns.load_value(addr, 0, sharing)
                 })
             }
             Place::Index { base, index, kind } => {
@@ -2612,13 +2606,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Inline wait-free fast path for `arr[idx]` on `ObjectLayout::Array` with
-    /// non-negative in-bounds `idx`: checks `ObjectHeader::layout == Array`,
-    /// snapshots `(len, storage_ptr)` via a single 128-bit atomic load + fence,
-    /// checks `idx < len` (unsigned), and loads `storage.data[idx]` atomically.
-    ///
-    /// Negative indices, OOB errors, `uint8array`, and any other layout fall
-    /// back to the cold `baml_rt_array_get` helper.
     fn emit_array_get_fast(
         &mut self,
         base: &Place,
@@ -2629,6 +2616,7 @@ impl<'a> FuncLowerer<'a, '_> {
         const _: () = assert!(VALUE_SIZE == 16);
 
         let known_list = matches!(self.static_place_ty(base), Some(RuntimeTy::List(_)));
+        let sharing = self.access.of(base);
         let (slow_bb, merge_bb, merge_val) = self.no_safepoint(|ns| {
             let (ah, ap) = ns.unpack_val(base_val);
             let is_array = if known_list {
@@ -2647,19 +2635,17 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(is_array, bounds_bb, &[], slow_bb, &[]);
 
             ns.switch_to_block(bounds_bb);
-            let (len_u64, storage_ptr) = ns.snapshot_array(ap);
+            let (len_u64, storage_ptr) = ns.snapshot_array(ap, sharing);
             let in_bounds = ns.ins().icmp(IntCC::UnsignedLessThan, idx_i64, len_u64);
             ns.ins().brif(in_bounds, load_bb, &[], slow_bb, &[]);
 
-            // Fast wait-free element load (zero locks, zero calls, zero safepoints).
             ns.switch_to_block(load_bb);
-            let fast_val = ns.load_array_elem(storage_ptr, idx_i64);
+            let fast_val = ns.load_array_elem(storage_ptr, idx_i64, sharing);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
             (slow_bb, merge_bb, merge_val)
         });
 
-        // Cold fallback: negative indices, OOB panics, `uint8array`, non-array layouts.
         self.builder.switch_to_block(slow_bb);
         let slow_val = self.call_rt_checked(
             |r| &r.array_get,
@@ -2674,11 +2660,12 @@ impl<'a> FuncLowerer<'a, '_> {
         merge_val
     }
 
-    /// Inline wait-free lowering for `PureHeapOp::ArrayAt` (`heap.array_at(arr, idx)`):
-    /// atomically snapshots `(len, storage_ptr)` via ONE 128-bit load + fence, resolves
-    /// negative indices against that same `len`, and returns `storage.data[resolved]` or
-    /// `Value::NULL` on out-of-bounds (`NB-127`).
-    fn emit_array_at_fast(&mut self, arr_val: GcVal, idx_i64: ir::Value) -> GcVal {
+    fn emit_array_at_fast(
+        &mut self,
+        arr_val: GcVal,
+        idx_i64: ir::Value,
+        sharing: Sharing,
+    ) -> GcVal {
         const _: () = assert!(VALUE_SIZE == 16);
 
         let null_val = self.null_val();
@@ -2695,7 +2682,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(is_array, bounds_bb, &[], oob_bb, &[]);
 
             ns.switch_to_block(bounds_bb);
-            let (len_u64, storage_ptr) = ns.snapshot_array(ap);
+            let (len_u64, storage_ptr) = ns.snapshot_array(ap, sharing);
 
             // Resolve negative index against the same snapshotted `len_u64`.
             // For `idx < -len` (including `i64::MIN`), `idx + len` remains negative so
@@ -2707,7 +2694,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(in_bounds, load_bb, &[], oob_bb, &[]);
 
             ns.switch_to_block(load_bb);
-            let fast_val = ns.load_array_elem(storage_ptr, resolved);
+            let fast_val = ns.load_array_elem(storage_ptr, resolved, sharing);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
             ns.switch_to_block(oob_bb);
@@ -2716,6 +2703,119 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.switch_to_block(merge_bb);
             merge_val
         })
+    }
+
+    fn emit_array_push(
+        &mut self,
+        arr: &Operand,
+        item: &Operand,
+        unwind: Option<ValidUnwindTarget>,
+    ) -> Result<ir::Value, UnsupportedMir> {
+        let sharing = self.access.of_operand(arr);
+        let proven_local = self.access.proven_local(arr);
+        let known_list = matches!(self.static_operand_ty(arr), Some(RuntimeTy::List(_)));
+        let arr_val = self.lower_operand(arr, unwind)?;
+        let item = self.lower_operand(item, unwind)?;
+        if sharing == Sharing::Shared {
+            return Ok(self.call_rt(
+                |r| &r.array_push,
+                &[RtArg::Mutator, RtArg::Val(arr_val), RtArg::Val(item)],
+            ));
+        }
+        let (slow_bb, merge_bb) = self.no_safepoint(|ns| {
+            let (ah, ap) = ns.unpack_val(arr_val);
+            let is_array = if known_list {
+                ns.layout_is(ap, ObjectLayout::Array)
+            } else {
+                ns.emit_is_object_with_layout(ah, ap, ObjectLayout::Array)
+            };
+            let room_bb = ns.create_block();
+            let store_bb = ns.create_block();
+            let slow_bb = ns.create_block();
+            let merge_bb = ns.create_block();
+            ns.set_cold_block(slow_bb);
+            ns.append_block_param(merge_bb, types::I64);
+            ns.ins().brif(is_array, room_bb, &[], slow_bb, &[]);
+
+            ns.switch_to_block(room_bb);
+            let (len, storage) = ns.snapshot_array(ap, Sharing::Local);
+            let cap = ns.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                storage,
+                off(ARRAY_STORAGE_CAPACITY_OFFSET),
+            );
+            let has_room = ns.ins().icmp(IntCC::UnsignedLessThan, len, cap);
+            ns.ins().brif(has_room, store_bb, &[], slow_bb, &[]);
+
+            ns.switch_to_block(store_bb);
+            let byte_off = ns.ins().ishl_imm_u(len, 4);
+            let data = ns.ins().iadd_imm_s(storage, imm(ARRAY_STORAGE_DATA_OFFSET));
+            let slot = ns.ins().iadd(data, byte_off);
+            ns.store_value(slot, 0, item, Sharing::Local);
+            let new_len = ns.ins().iadd_imm_s(len, 1);
+            ns.ins()
+                .store(MemFlagsData::trusted(), new_len, ap, off(ARRAY_LEN_OFFSET));
+            ns.ins().jump(merge_bb, &[new_len.into()]);
+            (slow_bb, merge_bb)
+        });
+
+        self.builder.switch_to_block(slow_bb);
+        let args = [RtArg::Mutator, RtArg::Val(arr_val), RtArg::Val(item)];
+        let slow_len = if proven_local {
+            self.call_rt(|r| &r.array_push_local, &args)
+        } else {
+            self.call_rt(|r| &r.array_push, &args)
+        };
+        self.builder.ins().jump(merge_bb, &[slow_len.into()]);
+
+        self.builder.switch_to_block(merge_bb);
+        Ok(self.builder.block_params(merge_bb)[0])
+    }
+
+    fn emit_releases(&mut self, releases: &[Release]) {
+        for &release in releases {
+            let value = self.read_local_boxed(release.local());
+            let (release_bb, next_bb) = self.no_safepoint(|ns| {
+                let (hdr, ptr) = ns.unpack_val(value);
+                let release_bb = ns.create_block();
+                let next_bb = ns.create_block();
+                let worth_a_call = match release {
+                    Release::FieldsOf(_) => {
+                        ns.emit_is_object_with_layout(hdr, ptr, ObjectLayout::Instance)
+                    }
+                    Release::Array(_) => {
+                        let is_array = ns.emit_is_object_with_layout(hdr, ptr, ObjectLayout::Array);
+                        let size_bb = ns.create_block();
+                        ns.ins().brif(is_array, size_bb, &[], next_bb, &[]);
+                        ns.switch_to_block(size_bb);
+                        let mem = MemFlagsData::trusted();
+                        let storage = ns.ins().load(types::I64, mem, ptr, off(ARRAY_PTR_OFFSET));
+                        let cap = ns.ins().load(
+                            types::I64,
+                            mem,
+                            storage,
+                            off(ARRAY_STORAGE_CAPACITY_OFFSET),
+                        );
+                        ns.ins().icmp_imm_s(
+                            IntCC::UnsignedGreaterThanOrEqual,
+                            cap,
+                            imm(ARRAY_STORAGE_LARGE_MIN_CAPACITY),
+                        )
+                    }
+                };
+                ns.ins().brif(worth_a_call, release_bb, &[], next_bb, &[]);
+                (release_bb, next_bb)
+            });
+            self.builder.switch_to_block(release_bb);
+            let args = [RtArg::Mutator, RtArg::Val(value)];
+            match release {
+                Release::Array(_) => self.call_rt(|r| &r.array_release_local, &args),
+                Release::FieldsOf(_) => self.call_rt(|r| &r.array_release_fields, &args),
+            }
+            self.builder.ins().jump(next_bb, &[]);
+            self.builder.switch_to_block(next_bb);
+        }
     }
 
     fn write_place_val(
@@ -2746,8 +2846,9 @@ impl<'a> FuncLowerer<'a, '_> {
             Place::Capture(idx) => self.store_cell_value(CellId::Capture(*idx), val),
             Place::Deref(cell) => self.store_cell_value(*cell, val),
             Place::Field { base, field } => {
+                let sharing = self.access.of(base);
                 self.with_field_addr(base, *field, unwind, |ns, addr| {
-                    ns.store_value_atomic(addr, 0, val);
+                    ns.store_value(addr, 0, val, sharing);
                 })
             }
             Place::Index { base, index, kind } => {
@@ -2803,8 +2904,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Lowers `rvalue`: scalar results stay unboxed, everything else is a
-    /// boxed `Value`.
     fn lower_rvalue(
         &mut self,
         rvalue: &Rvalue,
@@ -2997,16 +3096,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 frame,
             } => {
                 const CONSTRUCT: &str = "Rvalue::MakeBoundMethod";
-                let cfid = self.reach.compiled_func_id(*func).ok_or_else(|| {
-                    self.unsupported(
-                        CONSTRUCT,
-                        format!(
-                            "target method FuncId({}) is not a compiled bytecode function",
-                            func.raw()
-                        ),
-                    )
-                })?;
-                let target_type_arity = self.reach.funcs[cfid.0 as usize].type_arity;
+                let cfid_opt = self.reach.compiled_func_id(*func);
+                let target_has_type_args =
+                    cfid_opt.is_none_or(|cfid| self.reach.funcs[cfid.0 as usize].type_arity > 0);
                 let raw_fn_ptr = self.raw_func_ptr(*func, CONSTRUCT)?;
                 let recv = self.lower_operand(receiver, unwind)?;
                 match frame {
@@ -3024,7 +3116,7 @@ impl<'a> FuncLowerer<'a, '_> {
                             ],
                         )
                     }
-                    baml_bcu::mir::BoundFrame::Receiver if target_type_arity > 0 => {
+                    baml_bcu::mir::BoundFrame::Receiver if target_has_type_args => {
                         let zero = self.builder.ins().iconst(types::I64, 0);
                         let use_recv = self.builder.ins().iconst(types::I8, 1);
                         self.call_rt(
@@ -3040,19 +3132,37 @@ impl<'a> FuncLowerer<'a, '_> {
                         )
                     }
                     _ => {
-                        let tramp_fref = self.func_ref(self.symbols.trampolines[&cfid]);
-                        let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
-                        let layout_id = self.builder.ins().iconst(types::I64, 0);
-                        self.call_rt(
-                            |r| &r.alloc_bound_method,
-                            &[
-                                RtArg::Mutator,
-                                RtArg::Raw(fn_ptr),
-                                RtArg::Raw(raw_fn_ptr),
-                                RtArg::Raw(layout_id),
-                                RtArg::Val(recv),
-                            ],
-                        )
+                        if let Some(cfid) = cfid_opt
+                            && let Some(&tramp_id) = self.symbols.trampolines.get(&cfid)
+                        {
+                            let tramp_fref = self.func_ref(tramp_id);
+                            let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
+                            let layout_id = self.builder.ins().iconst(types::I64, 0);
+                            self.call_rt(
+                                |r| &r.alloc_bound_method,
+                                &[
+                                    RtArg::Mutator,
+                                    RtArg::Raw(fn_ptr),
+                                    RtArg::Raw(raw_fn_ptr),
+                                    RtArg::Raw(layout_id),
+                                    RtArg::Val(recv),
+                                ],
+                            )
+                        } else {
+                            let zero = self.builder.ins().iconst(types::I64, 0);
+                            let use_recv = self.builder.ins().iconst(types::I8, 0);
+                            self.call_rt(
+                                |r| &r.alloc_bound_method_typed,
+                                &[
+                                    RtArg::Mutator,
+                                    RtArg::Raw(raw_fn_ptr),
+                                    RtArg::Val(recv),
+                                    RtArg::Raw(zero),
+                                    RtArg::Raw(zero),
+                                    RtArg::Raw(use_recv),
+                                ],
+                            )
+                        }
                     }
                 }
             }
@@ -3064,6 +3174,8 @@ impl<'a> FuncLowerer<'a, '_> {
             } => {
                 let recv = self.lower_operand(receiver, unwind)?;
                 let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
+                let iface_args =
+                    self.eval_ty_templates(&iface.generics, "Rvalue::VirtualFieldAccess")?;
                 let fidx = self
                     .builder
                     .ins()
@@ -3074,6 +3186,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Mutator,
                         RtArg::Val(recv),
                         RtArg::Raw(iface_ptr),
+                        RtArg::ValSliceWithLen(&iface_args),
                         RtArg::Raw(fidx),
                     ],
                     unwind,
@@ -3175,11 +3288,26 @@ impl<'a> FuncLowerer<'a, '_> {
                     unwind,
                 )
             }
-            Rvalue::CurrentPackage => {
+            Rvalue::Site(token) => {
+                return Err(self.unsupported(
+                    "Rvalue::Site",
+                    format!("unresolved Rvalue::Site({token:?}) reached Cranelift lowering"),
+                ));
+            }
+            Rvalue::PackageConst(slot) => {
+                let pkg_idx = baml_mir_linker::PackageIdx::new(slot.0);
                 let idx_val = if let Some(scion) = &self.symbols.scion {
-                    self.load_scion_u32_slot(scion.own_package_id_slot)
+                    if pkg_idx == self.program.root_package {
+                        self.load_scion_u32_slot(scion.own_package_id_slot)
+                    } else if let Some(&dep_slot) = scion.dep_package_id_slots.get(&pkg_idx) {
+                        self.load_scion_u32_slot(dep_slot)
+                    } else {
+                        return Err(self.unsupported(
+                            "Rvalue::PackageConst",
+                            format!("missing scion dependency package id slot for {pkg_idx:?}"),
+                        ));
+                    }
                 } else {
-                    let (pkg_idx, _) = self.program.func(self.spec.key.root());
                     self.builder
                         .ins()
                         .iconst(types::I64, i64::from(pkg_idx.raw()))
@@ -3190,7 +3318,15 @@ impl<'a> FuncLowerer<'a, '_> {
                     unwind,
                 )
             }
+            Rvalue::Heap {
+                op: InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush),
+                args,
+            } if args.len() == 2 => {
+                let new_len = self.emit_array_push(&args[0], &args[1], unwind)?;
+                self.scalar_val(ScalarAbi::Int, new_len)
+            }
             Rvalue::Heap { op, args } => {
+                let receiver = self.access.of_receiver(args);
                 let eval_args = self.lower_operands(args, unwind)?;
                 let check = if op.may_throw() {
                     ExcCheck::AfterBox
@@ -3199,14 +3335,20 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
                 let lowering = op.lowering();
                 self.check_heap_args(op.name(), lowering, &eval_args)?;
-                self.lower_heap_op(lowering, check, &[], &eval_args, dest_place, unwind)?
+                self.lower_heap_op(
+                    lowering,
+                    check,
+                    &[],
+                    &eval_args,
+                    receiver,
+                    dest_place,
+                    unwind,
+                )?
             }
         };
         Ok(LoweredVal::Boxed(boxed))
     }
 
-    /// The interface metadata pointer, the method index (`I32`) and the
-    /// interface's type arguments of `iface.method`.
     fn virtual_method_ref(
         &mut self,
         iface: &TyTemplateInterface,
@@ -3249,7 +3391,6 @@ impl<'a> FuncLowerer<'a, '_> {
 
         let eval_caps = self.lower_operands(captures, unwind)?;
 
-        // The closure binds the explicit type arguments, else the enclosing frame's.
         let bound = if arity == 0 {
             Vec::new()
         } else if !type_arg_templates.is_empty() {
@@ -3299,7 +3440,6 @@ impl<'a> FuncLowerer<'a, '_> {
         ))
     }
 
-    /// An array literal of `elems`, with element type `elem_ty`.
     fn lower_array_literal(
         &mut self,
         elem_ty: GcVal,
@@ -3510,7 +3650,6 @@ impl<'a> FuncLowerer<'a, '_> {
                 // so Cheney GC never reads uninitialized memory).
                 let null = self.null_val();
                 self.no_safepoint(|ns| {
-                    // The fresh witness, or else the pointer to store through the barrier.
                     let base = fresh.ok_or_else(|| ns.unpack_val(inst_val).1);
                     let slots = (0..generic_count)
                         .map(|gi| eval_type_args.get(gi).copied().unwrap_or(null))
@@ -3777,11 +3916,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Val(rv),
                     ],
                 );
-                // Only division and shifts can raise.
-                if matches!(
-                    op_tag,
-                    BigintOp::Div | BigintOp::Mod | BigintOp::Shl | BigintOp::Shr
-                ) {
+                if op.can_trap(kind) {
                     self.emit_exception_check(unwind);
                 }
                 Ok(LoweredVal::Boxed(res))
@@ -3789,7 +3924,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Traps with `trap(arg0, 0)` in a cold block when `cond` holds.
     fn emit_trap_if(
         &mut self,
         cond: ir::Value,
@@ -3819,11 +3953,7 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(cont_bb);
     }
 
-    /// The truthiness of a boxed `Value` of unknown type as an `I8`.
     fn lower_is_truthy_i8(&mut self, val: GcVal) -> ir::Value {
-        // General path: inline immediate scalar checks (`null`, `omitted`, `bool`, `int`,
-        // `float`) and delegate object layouts (strings, arrays, maps, bytes, bigints,
-        // cells, instances, etc.) to leaf non-allocating `baml_rt_is_truthy`.
         let (obj_bb, merge_bb) = self.no_safepoint(|ns| {
             let (h, p) = ns.unpack_val(val);
             let tid = ns.type_id(h);
@@ -3939,7 +4069,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Computes the `baml_type::typetag::*` `i64` tag of any runtime `Value`.
     fn emit_type_tag_i64(&mut self, val: GcVal) -> ir::Value {
         const _: () = assert!(INSTANCE_TYPE_TAG_OFFSET == RUST_INSTANCE_TYPE_TAG_OFFSET);
 
@@ -3962,7 +4091,6 @@ impl<'a> FuncLowerer<'a, '_> {
 
             ns.ins().brif(is_obj, obj_bb, &[], imm_bb, &[]);
 
-            // Immediate scalar (`<= TAG_OMITTED`): map `TruncatedTypeTag` -> `typetag::*`.
             ns.switch_to_block(imm_bb);
             let imm_res = ns.select_typetag(
                 tid,
@@ -3976,7 +4104,6 @@ impl<'a> FuncLowerer<'a, '_> {
             );
             ns.ins().jump(merge_bb, &[imm_res.into()]);
 
-            // Heap object: inspect `ObjectHeader::layout` at `[ptr + 0]`.
             ns.switch_to_block(obj_bb);
             let mem = MemFlagsData::trusted();
             let layout = ns
@@ -3995,7 +4122,6 @@ impl<'a> FuncLowerer<'a, '_> {
             let is_inst_like = ns.ins().bor(is_inst, is_rust_inst);
             ns.ins().brif(is_inst_like, inst_bb, &[], other_obj_bb, &[]);
 
-            // Instance / RustInstance: read `type_tag` directly at offset +8 (zero class deref).
             ns.switch_to_block(inst_bb);
             let raw_tag = ns
                 .ins()
@@ -4005,7 +4131,6 @@ impl<'a> FuncLowerer<'a, '_> {
             let cls_tag = ns.ins().select(is_anon, unknown_tag, raw_tag);
             ns.ins().jump(merge_bb, &[cls_tag.into()]);
 
-            // Other heap objects: map `ObjectLayout` -> `baml_type::typetag::*`.
             ns.switch_to_block(other_obj_bb);
             let res = ns.select_typetag(
                 layout,
@@ -4045,10 +4170,6 @@ impl<'a> FuncLowerer<'a, '_> {
         })
     }
 
-    /// Materializes a [`TyTemplate`] into a runtime `Value` (`tag::TYPE`).
-    ///
-    /// Resolves direct `TyTemplate::TypeArgRef(slot)` from the current frame's
-    /// `type_arg_vars[slot]` and static ground templates from `__baml_types_table`.
     fn eval_ty_template_val(
         &mut self,
         tmpl: &TyTemplate,
@@ -4077,8 +4198,6 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(self.eval_compound_ty_template(tmpl, &frame_tas))
     }
 
-    /// The type that `tmpl`, from the signature of a callee, stands for in a
-    /// call with `type_args`.
     fn eval_callee_ty_template(&mut self, tmpl: &TyTemplate, type_args: &[GcVal]) -> GcVal {
         if let TyTemplate::TypeArgRef(slot) = tmpl {
             return type_args[*slot as usize];
@@ -4115,9 +4234,6 @@ impl<'a> FuncLowerer<'a, '_> {
         val: GcVal,
         test: &TypeTest,
     ) -> Result<ir::Value, UnsupportedMir> {
-        // Inline immediate primitive & trivial type tests (1-2 instructions, zero
-        // `baml_rt_is_type` call and zero `___baml_types_table` load); all nominal,
-        // union, container, and interface tests remain single-source-of-truth in Rust.
         if let TypeTest::Template(tmpl) = test {
             let tag = match tmpl {
                 TyTemplate::Unknown | TyTemplate::Never => {
@@ -4163,9 +4279,6 @@ impl<'a> FuncLowerer<'a, '_> {
                 if args.is_empty() {
                     return Ok(head);
                 }
-                // Only an instance of the class goes on to have its type
-                // arguments evaluated and compared by the runtime, which
-                // checks the class first too.
                 let args_bb = self.builder.create_block();
                 let merge_bb = self.builder.create_block();
                 self.builder.append_block_param(merge_bb, types::I8);
@@ -4297,8 +4410,6 @@ impl<'a> FuncLowerer<'a, '_> {
         })
     }
 
-    /// The length of an array, map, tuple or bytes object (inline loads) or of a
-    /// string (`baml_rt_string_len`).
     fn emit_len_i64(&mut self, val: GcVal) -> ir::Value {
         const LEN_FIELDS: [(ObjectLayout, usize, ir::Type); 4] = [
             (ObjectLayout::Array, ARRAY_LEN_OFFSET, types::I64),
@@ -4313,8 +4424,6 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .load(types::I8, mem, ptr, off(OBJECT_HEADER_LAYOUT_OFFSET));
 
-            // `[load_0, check_1, load_1, check_2, ...]`: each check tests the
-            // next layout and falls through to the string case.
             let bbs: Vec<ir::Block> = (1..2 * LEN_FIELDS.len())
                 .map(|_| ns.create_block())
                 .collect();
@@ -4365,8 +4474,6 @@ impl<'a> FuncLowerer<'a, '_> {
             return (chains, Vec::new());
         }
 
-        // Fast pre-check: only build predecessor/mention tables if the body
-        // contains at least one parameterized `TypeTest::Class` test.
         let has_candidate = self.body.blocks.iter().any(|bb| match &bb.terminator {
             Some(Terminator::NarrowBind {
                 test: TypeTest::Class { args, .. },
@@ -4396,7 +4503,7 @@ impl<'a> FuncLowerer<'a, '_> {
         }
 
         let counts = local_mention_counts
-            .get_or_insert_with(|| patterns::count_all_local_non_drop_mentions(self.body));
+            .get_or_insert_with(|| patterns::count_all_local_mentions(self.body));
 
         let mut pred_count = vec![0usize; n_blocks];
         let mut skipped = vec![false; n_blocks];
@@ -4672,9 +4779,6 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.emit_i64_switch_edges(cur_bb, canon_id, switch_entries, chain.otherwise_block);
 
-        // Cold fallback when a runtime type-arg slot has `canonical_id == 0`
-        // (e.g. an unnormalized equivalent union like `int | 1` or `true | false`):
-        // check arms in order via `baml_rt_is_type`.
         self.builder.switch_to_block(fallback_bb);
         for (arm, &target_edge) in chain.arms.iter().zip(&arm_edges) {
             let tmpl = TyTemplate::Class(chain.class_id, arm.arg_templates.clone());
@@ -4705,13 +4809,6 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(())
     }
 
-    /// Lowers `Terminator::Switch` using:
-    /// - Runtime tag comparison chain for dynamic scions with `SwitchKey::Class` arms
-    ///   (whose type tags are patched at load time),
-    /// - Fast linear `icmp_imm_s` chain for `< 6` unique static arms,
-    /// - Cranelift `br_table` jump table for dense static ranges (`span` in `6..=512`,
-    ///   density `>= 33%`),
-    /// - O(log N) balanced binary search tree for sparse static switches (`>= 6` arms).
     fn lower_switch_terminator(
         &mut self,
         cur_bb: usize,
@@ -4767,7 +4864,6 @@ impl<'a> FuncLowerer<'a, '_> {
         mut entries: Vec<(i64, Edge)>,
         otherwise: BlockId,
     ) {
-        // Small switches (< 6 arms): fast linear icmp chain.
         if entries.len() < 6 {
             for &(key_i64, target_edge) in &entries {
                 let eq = self
@@ -4787,7 +4883,6 @@ impl<'a> FuncLowerer<'a, '_> {
         let max_val = entries[entries.len() - 1].0;
         let span_i128 = i128::from(max_val) - i128::from(min_val) + 1;
 
-        // Dense range (>= 33% density, span in [6, 512]): Cranelift `br_table` jump table.
         if (6..=512).contains(&span_i128) && (entries.len() * 3) as i128 >= span_i128 {
             let span = usize::try_from(span_i128).expect("span in 6..=512");
             let mut resolved: FxHashMap<BlockId, ir::Block> = FxHashMap::default();
@@ -4853,7 +4948,6 @@ impl<'a> FuncLowerer<'a, '_> {
             return;
         }
 
-        // Sparse range (>= 6 arms): O(log N) balanced binary search tree.
         self.emit_switch_bsearch(cur_bb, disc_i64, &entries, otherwise);
     }
 
@@ -5065,7 +5159,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
                 if let Some(res) = maybe_res {
                     self.write_place_val(destination, res, eff_unwind)?;
-                    self.builder.ins().jump(self.blocks[target.0], &[]);
+                    self.jump_edge(cur_bb, *target);
                 }
             }
             Terminator::CallValue {
@@ -5092,7 +5186,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.lower_indirect_call(callee_val, &[], value_arg_ops, eff_unwind)?
                 };
                 self.write_place(destination, res, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
             Terminator::VirtualCall {
                 has_trace,
@@ -5237,13 +5331,19 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                 };
                 self.write_place(destination, res, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
             Terminator::Spawn {
                 plan,
                 future,
                 resume,
-            } => self.lower_spawn(SpawnSource::Plan(plan), future, *resume, block_unwind)?,
+            } => self.lower_spawn(
+                cur_bb,
+                SpawnSource::Plan(plan),
+                future,
+                *resume,
+                block_unwind,
+            )?,
             Terminator::Await {
                 future,
                 destination,
@@ -5275,7 +5375,6 @@ impl<'a> FuncLowerer<'a, '_> {
 
                     ns.ins().brif(is_ready, fast_bb, &[], slow_bb, &[]);
 
-                    // Fast path: load `future.value` via relaxed 128-bit atomic load.
                     ns.switch_to_block(fast_bb);
                     let fast_val = ns.load_value_atomic(fp, off(FUTURE_VALUE_OFFSET));
                     ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
@@ -5283,7 +5382,6 @@ impl<'a> FuncLowerer<'a, '_> {
                     (slow_bb, merge_bb, merge_res)
                 });
 
-                // Cold slow path: call naked `baml_rt_await_slow(fh, fp, shielded_flag)`.
                 self.builder.switch_to_block(slow_bb);
                 let shielded = self.shielded_flag();
                 let slow_val = self.call_rt_checked(
@@ -5297,7 +5395,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
                 self.builder.switch_to_block(merge_bb);
                 self.write_place(destination, merge_res, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
             Terminator::HeapCall {
                 op,
@@ -5308,7 +5406,6 @@ impl<'a> FuncLowerer<'a, '_> {
                 unwind,
             } => {
                 let eff_unwind = self.validate_unwind(*unwind)?.or(block_unwind);
-                // Non-resumable fast paths for primitive-keyed map HeapCalls.
                 if args.len() >= 2
                     && patterns::is_prim_map_access(
                         self.static_operand_ty(&args[0]),
@@ -5361,10 +5458,9 @@ impl<'a> FuncLowerer<'a, '_> {
                         _ => {}
                     }
                 }
+                let receiver = self.access.of_receiver(args);
                 let type_arg_vals = self.lower_operands(type_args, eff_unwind)?;
                 let eval_args = self.lower_operands(args, eff_unwind)?;
-                // A fallible op's result is boxed before the check; a suspending
-                // op checks first.
                 let check = match op {
                     CallHeapOp::Fallible(_) => ExcCheck::AfterBox,
                     CallHeapOp::Suspend(_) => ExcCheck::BeforeBox,
@@ -5376,7 +5472,8 @@ impl<'a> FuncLowerer<'a, '_> {
                     check,
                     &type_arg_vals,
                     &eval_args,
-                    None,
+                    receiver,
+                    Some(destination),
                     eff_unwind,
                 )?;
                 self.write_place(destination, result, eff_unwind)?;
@@ -5386,8 +5483,6 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(())
     }
 
-    /// Resolves `baml.spawn.Plan`'s class and generic parameter count and the
-    /// field indices of `[body, semaphores, cancel_tokens, root, os_thread, name]`.
     fn plan_layout(&self) -> Result<(TypeDefId, usize, [usize; 6]), UnsupportedMir> {
         patterns::plan_layout(self.program, self.reach).ok_or_else(|| {
             self.unsupported(
@@ -5397,12 +5492,9 @@ impl<'a> FuncLowerer<'a, '_> {
         })
     }
 
-    /// Lowers a `spawn`: a [`SpawnSource::Plan`] via `baml_rt_spawn_plan_direct`,
-    /// or a modifier-free `spawn { body }` directly via
-    /// `baml_rt_spawn_closure_typed` (zero `Plan` allocation, zero `SwitchFrame`
-    /// context switch).
     fn lower_spawn(
         &mut self,
+        cur_bb: usize,
         source: SpawnSource<'_>,
         future: &Place,
         resume: BlockId,
@@ -5437,7 +5529,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
         };
         self.write_place(future, fut_val, unwind)?;
-        self.builder.ins().jump(self.blocks[resume.0], &[]);
+        self.jump_edge(cur_bb, resume);
         Ok(())
     }
 
@@ -5520,7 +5612,6 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(self.pad_type_args(provided, type_arity))
     }
 
-    /// The first `type_arity` of `provided`, padded with one shared `Unknown`.
     fn pad_type_args(&mut self, provided: &[GcVal], type_arity: usize) -> Vec<GcVal> {
         let mut unknown_ty: Option<GcVal> = None;
         (0..type_arity)
@@ -5554,11 +5645,6 @@ impl<'a> FuncLowerer<'a, '_> {
             .collect()
     }
 
-    /// Lowers a direct call to `fid`. Bytecode callees take unboxed scalar
-    /// arguments and return values in native registers; with
-    /// [`DirectArgs::Boxed`] the result is boxed before the exception check.
-    /// Returns `Ok(None)` if lowered via `return_call` (which terminates the
-    /// current block).
     fn lower_direct_call(
         &mut self,
         fid: FuncId,
@@ -5589,7 +5675,6 @@ impl<'a> FuncLowerer<'a, '_> {
             let val = self.lower_builtin_call(fid, type_arg_vals, &eval_args, unwind)?;
             return Ok(Some(LoweredVal::Boxed(val)));
         }
-        // Inline trivial single-op `baml.*` stdlib wrappers directly at the call site.
         if let DirectArgs::Operands(ops) = args
             && let Some(method) = patterns::classify_stdlib_inline_method(self.program, fid)
         {
@@ -5609,19 +5694,17 @@ impl<'a> FuncLowerer<'a, '_> {
                     return Ok(Some(LoweredVal::Int(r)));
                 }
                 (StdlibInlineMethod::ArrayPush, [a, item]) => {
-                    let arr = self.lower_operand(a, unwind)?;
-                    let it = self.lower_operand(item, unwind)?;
-                    let new_len = self.call_rt(
-                        |r| &r.array_push,
-                        &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(it)],
-                    );
+                    let new_len = self.emit_array_push(a, item, unwind)?;
                     return Ok(Some(LoweredVal::Int(new_len)));
                 }
                 (StdlibInlineMethod::ArrayAt, [a, idx]) => {
+                    let sharing = self.access.of_operand(a);
                     let arr = self.lower_operand(a, unwind)?;
                     let i = self.lower_operand_val(idx, unwind)?;
                     let i = self.lowered_i64(i);
-                    return Ok(Some(LoweredVal::Boxed(self.emit_array_at_fast(arr, i))));
+                    return Ok(Some(LoweredVal::Boxed(
+                        self.emit_array_at_fast(arr, i, sharing),
+                    )));
                 }
                 (StdlibInlineMethod::MapHas, [m, k])
                     if patterns::is_prim_map_access(
@@ -5758,7 +5841,6 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(Some(res))
     }
 
-    /// The closure-environment and type-argument prefix of an internal call.
     fn internal_call_header(
         &mut self,
         callee: &CompiledFuncSpec,
@@ -5784,7 +5866,6 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(rt_args)
     }
 
-    /// Lowers a direct call to the builtin `fid` with already-evaluated `eval_args`.
     fn lower_builtin_call(
         &mut self,
         fid: FuncId,
@@ -5808,6 +5889,11 @@ impl<'a> FuncLowerer<'a, '_> {
                     unwind,
                 ))
             }
+            BuiltinCallee::LogEmit => Ok(self.call_rt_checked(
+                |r| &r.log_emit,
+                &[RtArg::Mutator, RtArg::ValSliceWithLen(eval_args)],
+                unwind,
+            )),
             BuiltinCallee::Rust(spec) => {
                 self.lower_bep092_rust_call(spec, type_arg_vals, eval_args, unwind)
             }
@@ -5819,7 +5905,6 @@ impl<'a> FuncLowerer<'a, '_> {
                     key()
                 ),
             )),
-            // Reach registers no panic-message blob for an empty native key.
             BuiltinCallee::Unimplemented(sym) if reach.raw_bytes.get(sym.as_bytes()).is_none() => {
                 Err(self.unsupported(
                     "BuiltinCall",
@@ -5905,7 +5990,6 @@ impl<'a> FuncLowerer<'a, '_> {
         ret_val
     }
 
-    /// Reads the `(type_args, type_arg_count)` bound into `callee_val` right before calling it.
     fn bound_type_args(
         &mut self,
         callee_val: GcVal,
@@ -5944,15 +6028,11 @@ impl<'a> FuncLowerer<'a, '_> {
         method_idx: u32,
         unwind: Option<ValidUnwindTarget>,
     ) -> GcVal {
-        // Size `type_buf_slot` tightly from the interface's actual max
-        // `frame_type_args` across its default method (if any) and all
-        // reachable implementors — 0 stack bytes for non-generic interfaces
-        // with no default method (`NB-42`).
         let mut max_frame_type_args = 0usize;
         if let LocalTypeDecl::Interface(idecl) = &self.program.type_def(iface_id).1.decl
             && let Some(m) = idecl.methods.get(method_idx as usize)
         {
-            let has_default = m.default.is_some() || idecl.structural_default.is_some();
+            let has_default = m.default.is_some() || idecl.has_fallback_default();
             if has_default {
                 max_frame_type_args = max_frame_type_args.max(1 + eval_iface_args.len());
             }
@@ -5963,7 +6043,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 max_frame_type_args = max_frame_type_args.max(rule.generic_arity);
             }
         }
-        if self.symbols.scion.is_some() || self.reach.has_runtime_compile() {
+        // A package loaded later can bring an implementor with any number of them. Those
+        // that do not fit in 16 come back in `VirtualFrameArgs::spilled`.
+        let open_world = self.symbols.scion.is_some() || self.reach.has_runtime_compile();
+        if open_world {
             max_frame_type_args = max_frame_type_args.max(16);
         }
 
@@ -5971,7 +6054,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
 
         let total_type_buf_slots = max_frame_type_args + eval_type_args.len();
-        let (type_buf_base, cap_val, n_frame_addr) = if total_type_buf_slots == 0 {
+        let (type_buf_base, cap_val, frame_addr) = if total_type_buf_slots == 0 {
             let zero = self.builder.ins().iconst(types::I64, 0);
             (zero, zero, zero)
         } else if max_frame_type_args == 0 {
@@ -5986,9 +6069,21 @@ impl<'a> FuncLowerer<'a, '_> {
                 .builder
                 .ins()
                 .iconst(types::I64, imm(max_frame_type_args));
-            let n_frame_slot = explicit_slot(self.builder, WORD_SIZE, 3);
-            let n_frame_ptr = self.builder.ins().stack_addr(types::I64, n_frame_slot, 0);
-            (base, cap, n_frame_ptr)
+            let frame_slot = explicit_slot(self.builder, VIRTUAL_FRAME_ARGS_SIZE, 3);
+            let frame_addr = self.builder.ins().stack_addr(types::I64, frame_slot, 0);
+            if open_world {
+                let appended = self
+                    .builder
+                    .ins()
+                    .iconst(types::I64, imm(eval_type_args.len()));
+                self.builder.ins().store(
+                    MemFlagsData::trusted(),
+                    appended,
+                    frame_addr,
+                    off(VIRTUAL_FRAME_ARGS_APPENDED_OFFSET),
+                );
+            }
+            (base, cap, frame_addr)
         };
 
         let fn_ptr = self.call_rt_checked(
@@ -6001,37 +6096,56 @@ impl<'a> FuncLowerer<'a, '_> {
                 RtArg::Raw(midx_val),
                 RtArg::Raw(type_buf_base),
                 RtArg::Raw(cap_val),
-                RtArg::Raw(n_frame_addr),
+                RtArg::Raw(frame_addr),
             ],
             unwind,
         );
 
-        let total_ntypeargs = if max_frame_type_args == 0 {
+        let (type_args, total_ntypeargs) = if max_frame_type_args == 0 {
             self.no_safepoint(|ns| {
                 for (i, &tv) in eval_type_args.iter().enumerate() {
                     ns.store_value_at(type_buf_base, off(i * VALUE_SIZE), tv);
                 }
             });
-            self.builder
+            let len = self
+                .builder
                 .ins()
-                .iconst(types::I64, imm(eval_type_args.len()))
+                .iconst(types::I64, imm(eval_type_args.len()));
+            (type_buf_base, len)
         } else {
-            let n_frame =
+            let mut load_field = |o| {
                 self.builder
                     .ins()
-                    .load(types::I64, MemFlagsData::trusted(), n_frame_addr, 0);
-            if eval_type_args.is_empty() {
+                    .load(types::I64, MemFlagsData::trusted(), frame_addr, off(o))
+            };
+            let n_frame = load_field(VIRTUAL_FRAME_ARGS_COUNT_OFFSET);
+            let type_args = if open_world {
+                // A `select`, not a branch: a join here can cost an enclosing loop a GC
+                // spill for each variable the loop leaves unchanged.
+                let spilled = load_field(VIRTUAL_FRAME_ARGS_SPILLED_OFFSET);
+                let is_spilled =
+                    self.builder
+                        .ins()
+                        .icmp(IntCC::UnsignedGreaterThan, n_frame, cap_val);
+                self.builder
+                    .ins()
+                    .select(is_spilled, spilled, type_buf_base)
+            } else {
+                type_buf_base
+            };
+            let total = if eval_type_args.is_empty() {
                 n_frame
             } else {
                 self.no_safepoint(|ns| {
                     let frame_bytes = ns.ins().imul_imm_s(n_frame, imm(VALUE_SIZE));
-                    let method_base = ns.ins().iadd(type_buf_base, frame_bytes);
+                    let method_base = ns.ins().iadd(type_args, frame_bytes);
                     for (i, &tv) in eval_type_args.iter().enumerate() {
                         ns.store_value_at(method_base, off(i * VALUE_SIZE), tv);
                     }
                     ns.ins().iadd_imm_s(n_frame, imm(eval_type_args.len()))
                 })
-            }
+            };
+            (type_args, total)
         };
 
         // Pass `eval_args` in their original positional order matching the
@@ -6039,14 +6153,12 @@ impl<'a> FuncLowerer<'a, '_> {
         let res = self.call_trampoline(
             fn_ptr,
             Argv::Vals(eval_args),
-            TypeArgv::Raw(type_buf_base, total_ntypeargs),
+            TypeArgv::Raw(type_args, total_ntypeargs),
         );
         self.emit_exception_check(unwind);
         res
     }
 
-    /// Lowers a `Terminator::VirtualCall` carrying named/optional slots in
-    /// `layout` via `baml_rt_virtual_call_prepare` + scheduler-safe `call_indirect`.
     #[allow(clippy::too_many_arguments)]
     fn lower_virtual_call_with_layout(
         &mut self,
@@ -6085,8 +6197,6 @@ impl<'a> FuncLowerer<'a, '_> {
         )
     }
 
-    /// Lowers an indirect `Terminator::CallValue` carrying named/optional slots in
-    /// `layout` via `baml_rt_call_value_prepare` + scheduler-safe `call_indirect`.
     fn lower_indirect_call_with_layout(
         &mut self,
         callee_val: GcVal,
@@ -6196,9 +6306,6 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(done_res)
     }
 
-    /// Emits a call to `baml_rt_unimplemented_native_stdlib(worker, name_ptr, name_len, out)`
-    /// for core heap ops not yet backed by a dedicated `baml_rt_*` runtime symbol,
-    /// and ALWAYS immediately checks & unwinds the raised panic.
     fn emit_unimplemented_native_stdlib(
         &mut self,
         op_name: &str,
@@ -6214,8 +6321,6 @@ impl<'a> FuncLowerer<'a, '_> {
         )
     }
 
-    /// Rejects heap op `name` when it has fewer value arguments than its
-    /// [`Lowering`] reads.
     fn check_heap_args(
         &self,
         name: &str,
@@ -6242,14 +6347,14 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(())
     }
 
-    /// Lowers a heap op from its [`Lowering`], checking for a pending exception
-    /// where `check` says.
+    #[allow(clippy::too_many_arguments)]
     fn lower_heap_op(
         &mut self,
         lowering: Lowering,
         check: ExcCheck,
         type_args: &[GcVal],
         args: &[GcVal],
+        receiver: Sharing,
         dest_place: Option<&Place>,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
@@ -6257,7 +6362,7 @@ impl<'a> FuncLowerer<'a, '_> {
             Lowering::Rt { rt, args, .. } => (rt, args),
             Lowering::ArrayAtFast => {
                 let idx = self.unpack_known_scalar(args[1]);
-                return Ok(self.emit_array_at_fast(args[0], idx));
+                return Ok(self.emit_array_at_fast(args[0], idx, receiver));
             }
             Lowering::ChannelTryRecv => {
                 return Ok(self.lower_channel_try_recv(args[0], unwind));
@@ -6339,7 +6444,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     Opnd::DestListElemTy => RtArg::Payload(self.eval_dest_list_elem_type_val(
                         dest_place,
                         true,
-                        "AllocHeapOp::ArrayFilled",
+                        "FallibleHeapOp::ArrayFilled",
                     )?),
                     Opnd::K(_) | Opnd::Shielded => {
                         let k = match opnd {
@@ -6406,8 +6511,6 @@ impl<'a> FuncLowerer<'a, '_> {
         );
     }
 
-    /// Lowers non-blocking `channel_try_recv(ch)` returning `T` directly on success
-    /// or throwing `ChannelEmpty` / `ChannelClosed` on the cold error path.
     fn lower_channel_try_recv(&mut self, ch: GcVal, unwind: Option<ValidUnwindTarget>) -> GcVal {
         let out_slot = explicit_slot(self.builder, VALUE_SIZE, 4);
         let out_ptr = self.builder.ins().stack_addr(types::I64, out_slot, 0);
@@ -6440,9 +6543,6 @@ impl<'a> FuncLowerer<'a, '_> {
         merge_res
     }
 
-    /// Emits `park_bb` for both `channel_send` (`send_val = Some(v)`) and
-    /// `channel_recv*` (`send_val = None`), routing targets without green-thread
-    /// stack switching cleanly to `baml_rt_channel_wait_unsupported`.
     #[allow(clippy::too_many_arguments)]
     fn emit_channel_park_block(
         &mut self,
@@ -6495,8 +6595,6 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Lowers suspending `channel_send(ch, val, timeout_ns)` with a zero-switch fast
-    /// path and cold `PARK_OP_CHANNEL_WAIT` slow path.
     fn lower_channel_send(
         &mut self,
         ch: GcVal,
@@ -6544,8 +6642,6 @@ impl<'a> FuncLowerer<'a, '_> {
         merge_res
     }
 
-    /// Lowers suspending `channel_recv(ch)` (`timeout = None`) and
-    /// `channel_recv_timeout(ch, timeout_ns, duration)` (`timeout = Some(...)`).
     fn lower_channel_recv(
         &mut self,
         ch: GcVal,
@@ -6626,9 +6722,6 @@ impl<'a> FuncLowerer<'a, '_> {
         merge_res
     }
 
-    /// Lowers a direct call to a BEP-092 `rust function` (bare scalar C ABI,
-    /// marshaled `(ctx, argv, out)` sync / `//rust:allow_object_writes` ABI, or direct-poll
-    /// `(ctx, argv) -> *mut c_void` `//rust:async` ABI).
     fn lower_bep092_rust_call(
         &mut self,
         spec: &Bep092RustFnSpec,
@@ -6750,18 +6843,12 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 }
 
-/// What a `Terminator::Spawn` spawns.
 #[derive(Clone, Copy)]
 enum SpawnSource<'p> {
     Plan(&'p Operand),
     Closure(&'p PlainSpawnMatch),
 }
 
-// ============================================================================
-// Parameterized-Class Union Switch Helpers (`TypeObject::canonical_id`)
-// ============================================================================
-
-/// One arm of a collapsed same-class generic-arg switch (`C<T_0> | C<T_1> | ...`).
 struct TypeArgSwitchArm {
     canon_id: i64,
     arg_templates: Box<[TyTemplate]>,
@@ -6769,9 +6856,6 @@ struct TypeArgSwitchArm {
     narrow_dest: Option<Local>,
 }
 
-/// Collapsed chain of `TypeTest::Class` checks testing the same
-/// `(scrut_local, class_id)` across distinct concrete type arguments at
-/// `vary_slot`.
 struct TypeArgSwitchChain {
     scrut_local: Local,
     class_id: TypeDefId,
@@ -6797,8 +6881,6 @@ struct TypeArgStep {
 }
 
 impl NoSafepoint<'_, '_> {
-    /// Returns an `I8` boolean indicating whether `inst_ptr` carries at least
-    /// `arity` inline type-argument slots.
     fn emit_instance_type_arg_count_ge(
         &mut self,
         inst_ptr: ir::Value,
@@ -6821,9 +6903,6 @@ impl NoSafepoint<'_, '_> {
             .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, count64, imm(arity))
     }
 
-    /// Loads type-argument slot `slot_idx` from `inst_ptr` along with an `I8`
-    /// validity flag confirming the slot holds a non-null `TypeObject` pointer
-    /// (and `TAG_OBJ_TYPE` header for boxed BAML instance slots).
     fn load_checked_instance_type_arg_ptr(
         &mut self,
         inst_ptr: ir::Value,
@@ -6903,9 +6982,6 @@ fn fast_template_canonical_ids(args: &[TyTemplate]) -> Option<Vec<i64>> {
     args.iter().map(fast_template_canonical_id).collect()
 }
 
-/// Returns `Some(false)` for a standard BAML `InstanceObject`, `Some(true)` for
-/// a BEP-092 `RustInstanceObject`, or `None` if `class_id` is not eligible for
-/// direct inline type-arg slot loading with `expected_arity`.
 fn class_type_args_layout(
     program: &LinkedMirProgram,
     class_id: TypeDefId,
@@ -6936,9 +7012,6 @@ fn operand_local_id(op: &Operand) -> Option<Local> {
     }
 }
 
-/// Extract a single parameterized `TypeTest::Class` dispatch step from `bb_idx`.
-/// When `require_pure_continuation` is `true`, no unrelated statements may
-/// precede the type test in `bb_idx` so the block can be safely subsumed.
 fn extract_type_arg_step(
     program: &LinkedMirProgram,
     body: &MirFunctionBody,

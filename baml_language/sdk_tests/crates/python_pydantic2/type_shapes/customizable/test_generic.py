@@ -20,7 +20,7 @@ streams, no `Done` union — just `WrapperMethods<T>.get_value(self)
 fix lands, this test goes green without touching the streaming path.
 """
 
-def test_generic_generic():
+async def test_generic_generic():
     """`WrapperMethods<string>.get_value_or_marker()` should still round-trip
     a string when the declared return is `T | WrapperMarker`.
 
@@ -41,13 +41,13 @@ def test_generic_generic():
     [Void { ... }, Class(... WrapperMarker ...)]" — the same shape as
     the streaming smoke's error.
     """
-    from baml_sdk.generics import make_wrapper_methods_sync
+    from baml_sdk.generics import make_wrapper_methods
 
-    w = make_wrapper_methods_sync("hello")
-    assert w.get_value_or_marker_sync() == "hello"
+    w = await make_wrapper_methods("hello")
+    assert await w.get_value_or_marker() == "hello"
 
 
-def test_generic_generic_wrapper_get_value():
+async def test_generic_generic_wrapper_get_value():
     """`WrapperMethods<string>.get_value()` should round-trip a string.
 
     Equivalent BAML:
@@ -67,7 +67,7 @@ def test_generic_generic_wrapper_get_value():
     returned `WrapperMethods<string>`, the re-encoded receiver has empty
     class args and the call is rejected at the inbound boundary.
     """
-    from baml_sdk.generics import make_wrapper_methods_sync
+    from baml_sdk.generics import make_wrapper_methods
 
-    w = make_wrapper_methods_sync("hello")
-    assert w.get_value_sync() == "hello"
+    w = await make_wrapper_methods("hello")
+    assert await w.get_value() == "hello"

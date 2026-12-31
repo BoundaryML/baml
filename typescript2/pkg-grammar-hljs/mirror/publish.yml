@@ -59,15 +59,14 @@ jobs:
             assert.equal(hljs.getLanguage("baml").name, "BAML");
             const code = [
               "function Classify(text: string) -> string {",
-              "  client GPT4",
-              "  prompt #\"Say hi to {{ text }}\"#",
+              "  `Say hi to ${text}`",
               "}",
             ].join("\n");
             const result = hljs.highlight(code, { language: "baml" });
             assert.equal(result.illegal, false);
             assert.ok(result.relevance > 0, "relevance must be positive");
             assert.ok(result.value.includes("hljs-keyword"), "keywords must highlight");
-            assert.ok(result.value.includes("hljs-template-variable"), "Jinja must highlight");
+            assert.ok(result.value.includes("hljs-subst"), "interpolation must highlight");
             const pkg = JSON.parse(readFileSync("package.json", "utf8"));
             assert.equal(pkg.name, "@boundaryml/baml-highlightjs");
             assert.notEqual(pkg.version, "0.0.0-dev", "package.json version was never stamped");

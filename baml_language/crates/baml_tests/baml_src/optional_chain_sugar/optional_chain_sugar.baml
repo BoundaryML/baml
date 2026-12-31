@@ -6,11 +6,11 @@
 // chained node and missed the sugar shape.
 
 class Plain {
-    n int
+    n: int
 }
 
 class Named {
-    n int
+    n: int
 
     implements baml.ToString {
         function to_string(self) -> string throws never {

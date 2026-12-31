@@ -17,26 +17,19 @@
 
 use baml_syntax::token::TokenKind;
 
-/// A non-trivia token of the ambiguous expression.
 pub(crate) struct SigToken<'a> {
     pub(crate) kind: TokenKind,
     pub(crate) text: &'a str,
-    /// Whether whitespace or a comment separated this token from the previous
-    /// one; rendered as a single space.
     pub(crate) space_before: bool,
 }
 
-/// Upper bound on complete parses explored. Real expressions have a handful.
 const MAX_PARSES: usize = 256;
 
 #[derive(Debug)]
 enum Item {
-    /// Rendered parameter list of a function type; the `->` is implied.
     Head(String),
     Throws,
-    /// A pipe, identified by its index in the token slice.
     Pipe(usize),
-    /// Rendered text, and whether it is a parenthesized function type.
     Atom(String, bool),
 }
 
@@ -50,16 +43,12 @@ enum Node {
     },
 }
 
-/// A union and the item indices of the pipes that join its members.
 #[derive(Clone, Debug)]
 struct Union {
     members: Vec<Node>,
     pipes: Vec<usize>,
 }
 
-/// Which union a pipe joins in one parse: the return (`false`) or throws
-/// (`true`) operand of the function whose head is at the given item, or the
-/// top level.
 type Owner = Option<(usize, bool)>;
 
 /// For each token index in `pipes`, two groupings of the whole expression that
@@ -124,7 +113,11 @@ fn items(tokens: &[SigToken<'_>]) -> Option<Vec<Item>> {
             _ => {
                 let start = i;
                 while i < tokens.len()
-                    && !matches!(tokens[i].kind, TokenKind::Pipe | TokenKind::Throws)
+                    && (!matches!(tokens[i].kind, TokenKind::Pipe | TokenKind::Throws)
+                        // `errors.throws`: a segment, not the clause.
+                        || (tokens[i].kind == TokenKind::Throws
+                            && i > start
+                            && tokens[i - 1].kind == TokenKind::Dot))
                 {
                     match tokens[i].kind {
                         TokenKind::Arrow => return None,
@@ -142,8 +135,6 @@ fn items(tokens: &[SigToken<'_>]) -> Option<Vec<Item>> {
     Some(items)
 }
 
-/// Whether `tokens[start..=end]` is a function type in one or more pairs of
-/// parentheses, like `((C) -> D)`. The parser treats it as a function member.
 fn wraps_function(tokens: &[SigToken<'_>], mut start: usize, mut end: usize) -> bool {
     while tokens[start].kind == TokenKind::LParen && matching_close(tokens, start) == Some(end) {
         start += 1;
@@ -169,7 +160,6 @@ fn is_open(kind: TokenKind) -> bool {
     )
 }
 
-/// Index of the token closing the group opened at `open`.
 fn matching_close(tokens: &[SigToken<'_>], open: usize) -> Option<usize> {
     let mut depth = 0usize;
     for (i, token) in tokens.iter().enumerate().skip(open) {
@@ -344,7 +334,6 @@ fn render_node(items: &[Item], node: &Node) -> String {
 fn render_operand(items: &[Item], union: &Union) -> String {
     let has_function = union.members.iter().any(|member| match member {
         Node::Fn { .. } => true,
-        // A lone parenthesized function is already delimited.
         Node::Atom(item) => union.members.len() > 1 && matches!(items[*item], Item::Atom(_, true)),
     });
     let rendered = render_union(items, union, true);

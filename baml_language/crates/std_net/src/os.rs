@@ -1,5 +1,3 @@
-//! `baml.net` on the operating system: sockets on `bex2_async_io`.
-
 #[cfg(not(test))]
 use std::ffi::c_void;
 use std::{cell::Cell, io, net::Shutdown, sync::atomic::Ordering, time::Duration};
@@ -33,7 +31,6 @@ thread_local! {
     /// Reusable per-thread 16 KiB TCP read scratch buffer (never zero-filled per read;
     /// taken out of the `Cell` during each call for re-entrancy safety).
     static TCP_READ_SCRATCH: Cell<Option<Box<[u8; READ_SCRATCH_LEN]>>> = const { Cell::new(None) };
-    /// Reusable per-thread 64 KiB UDP receive scratch buffer.
     static UDP_RECV_SCRATCH: Cell<Option<Box<[u8; MAX_UDP_DATAGRAM_BYTES]>>> = const { Cell::new(None) };
 }
 
@@ -92,7 +89,6 @@ pub mod net {
         }
     }
 
-    /// Zero-Tokio TCP listener backed by `bex2_netpoll`.
     pub struct TcpListener {
         pub(crate) listener: AsyncTcpListener,
         pub(crate) closed: AtomicBool,
@@ -112,7 +108,6 @@ pub mod net {
         }
     }
 
-    /// Full-duplex zero-Tokio UDP socket backed by `bex2_netpoll`.
     pub struct UdpSocket {
         pub(crate) socket: AsyncUdpSocket,
         pub(crate) closed: AtomicBool,
@@ -164,10 +159,6 @@ fn duration_to_owned(dur: Duration) -> BamlDuration::Owned {
         _nanoseconds: BigInt(bytes),
     }
 }
-
-// ============================================================================
-// Optimistic Immediate-Completion Fast-Path Shims for TcpStream Data Plane
-// ============================================================================
 
 /// Optimistic non-blocking `TcpStream._read(limit)` C-ABI shim:
 /// - On immediate data / EOF (`try_read` succeeds): allocates the exact `n`-byte
@@ -295,12 +286,9 @@ pub unsafe extern "C" fn baml_std_net_tcp_write_some_fast(
     }
 }
 
-// ============================================================================
-// BEP-092 Trait Implementations (Zero Tokio, Zero Mutex, Direct BexNetPoller)
-// ============================================================================
-
 impl crate::bindings::net::TcpListener::Rust for crate::net::TcpListener {
     async fn bind(addr: String) -> Result<Self, OwnedThrow<Io::Owned>> {
+        baml_native_rt::sysop::require(baml_native_rt::sysop::NET, "net").map_err(io_owned)?;
         let listener = AsyncTcpListener::bind(&addr)
             .await
             .map_err(|e| io_owned(format!("Failed to bind TCP listener '{addr}': {e}")))?;
@@ -341,6 +329,8 @@ impl crate::bindings::net::TcpListener::Rust for crate::net::TcpListener {
 
 impl crate::bindings::net::TcpStream::Rust for crate::net::TcpStream {
     async fn _connect(addr: String, timeout_nanos: BigInt) -> Result<Self, ConnectError> {
+        baml_native_rt::sysop::require(baml_native_rt::sysop::NET, "net")
+            .map_err(|message| ConnectError::Io(Io::Owned { message }))?;
         let limit_opt = optional_timeout_from_nanos(&timeout_nanos);
         let stream = if let Some(limit) = limit_opt {
             match timeout(limit, AsyncTcpStream::connect(&addr)).await {
@@ -444,6 +434,7 @@ impl crate::bindings::net::TcpStream::Rust for crate::net::TcpStream {
 
 impl crate::bindings::net::UdpSocket::Rust for crate::net::UdpSocket {
     async fn bind(addr: String) -> Result<Self, OwnedThrow<Io::Owned>> {
+        baml_native_rt::sysop::require(baml_native_rt::sysop::NET, "net").map_err(io_owned)?;
         let sock = AsyncUdpSocket::bind(&addr)
             .await
             .map_err(|e| io_owned(format!("Failed to bind UDP socket '{addr}': {e}")))?;
@@ -594,7 +585,7 @@ mod tests {
         future::Future,
         ptr,
         sync::{
-            Arc, Condvar, Mutex,
+            Arc, Condvar, Mutex, PoisonError,
             atomic::{AtomicBool, AtomicUsize, Ordering},
         },
     };
@@ -609,6 +600,8 @@ mod tests {
     use bex2_heap_types::Value;
     #[cfg(unix)]
     use bex2_scheduler::{BexScheduler, task_sleep_ns};
+    #[cfg(unix)]
+    use futures::channel::oneshot;
 
     use super::*;
     #[cfg(unix)]
@@ -621,13 +614,27 @@ mod tests {
     #[cfg(unix)]
     static STOP_FLAG_PTR: AtomicUsize = AtomicUsize::new(0);
 
+    /// Lets the root task exit when dropped, so that a future that panics ends
+    /// the test instead of leaving the root task waiting forever.
+    #[cfg(unix)]
+    struct StopOnDrop(Arc<AtomicBool>);
+    #[cfg(unix)]
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
     #[cfg(unix)]
     fn run_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
     where
         F: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
-        let _guard = TEST_SCHED_LOCK.lock().unwrap();
+        // A failed test poisons the lock; the others can still run.
+        let _guard = TEST_SCHED_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let _ = bex2_netpoll::BexNetPoller::global();
 
         let done = Arc::new((Mutex::new(None::<T>), Condvar::new()));
@@ -640,13 +647,13 @@ mod tests {
         let mut main_worker = OSWorker::new(Arc::clone(&rt));
 
         let _handle = sched.spawn_native_future(async move {
+            let _stop = StopOnDrop(stop_root_bg);
             let val = fut.await;
             {
                 let (lock, cv) = &*done_bg;
                 *lock.lock().unwrap() = Some(val);
                 cv.notify_all();
             }
-            stop_root_bg.store(true, Ordering::Release);
         });
 
         STOP_FLAG_PTR.store(Arc::as_ptr(&stop_root) as usize, Ordering::Release);
@@ -673,7 +680,7 @@ mod tests {
         lock.lock()
             .unwrap()
             .take()
-            .expect("future completed before root exited")
+            .expect("the test future panicked")
     }
 
     fn bigint_i64(n: i64) -> BigInt {
@@ -700,8 +707,7 @@ mod tests {
                 .unwrap();
             let addr = listener.listener.local_addr().unwrap().to_string();
 
-            let server_done = Arc::new(AtomicBool::new(false));
-            let server_done_bg = Arc::clone(&server_done);
+            let (server_done_tx, server_done) = oneshot::channel();
             let _server = spawn_native(async move {
                 let peer = listener.accept().await.unwrap();
                 let data = peer._read(64).await.unwrap().unwrap();
@@ -709,7 +715,7 @@ mod tests {
                 peer._write_some(b"pong".to_vec()).await.unwrap();
                 peer.close().await.unwrap();
                 listener.close().await.unwrap();
-                server_done_bg.store(true, Ordering::Release);
+                let _ = server_done_tx.send(());
             });
 
             let client = crate::net::TcpStream::_connect(addr, bigint_i64(2_000_000_000))
@@ -720,9 +726,7 @@ mod tests {
             assert_eq!(client._read(64).await.unwrap(), None);
             client.close().await.unwrap();
 
-            while !server_done.load(Ordering::Acquire) {
-                bex2_async_io::sleep(Duration::from_millis(1)).await;
-            }
+            server_done.await.unwrap();
         });
     }
 
@@ -763,17 +767,14 @@ mod tests {
             let expected_c2s = client_to_server.clone();
             let expected_s2c = server_to_client.clone();
 
-            let server_ok = Arc::new(AtomicBool::new(false));
-            let server_ok_bg = Arc::clone(&server_ok);
+            let (server_ok_tx, server_ok) = oneshot::channel();
             let _server = spawn_native(async move {
                 let peer = Arc::new(listener.accept().await.unwrap());
-                // Shrink socket buffers to force kernel backpressure in both directions!
                 let _ = peer.stream.set_send_buffer_size(8 * 1024);
                 let _ = peer.stream.set_recv_buffer_size(8 * 1024);
 
                 let writer_peer = Arc::clone(&peer);
-                let write_done = Arc::new(AtomicBool::new(false));
-                let write_done_bg = Arc::clone(&write_done);
+                let (write_done_tx, write_done) = oneshot::channel();
                 let _w = spawn_native(async move {
                     let mut off = 0;
                     while off < server_to_client.len() {
@@ -785,10 +786,9 @@ mod tests {
                         assert!(n > 0);
                         off += usize::try_from(n).unwrap();
                     }
-                    write_done_bg.store(true, Ordering::Release);
+                    let _ = write_done_tx.send(());
                 });
 
-                // Concurrently read on the EXACT same `std_net::net::TcpStream`!
                 let mut got = Vec::with_capacity(TOTAL_BYTES);
                 while got.len() < TOTAL_BYTES {
                     let chunk = peer._read(4096).await.unwrap().expect("unexpected EOF");
@@ -796,12 +796,10 @@ mod tests {
                 }
                 assert_eq!(got, expected_c2s);
 
-                while !write_done.load(Ordering::Acquire) {
-                    bex2_async_io::sleep(Duration::from_millis(1)).await;
-                }
+                write_done.await.unwrap();
                 peer.close().await.unwrap();
                 listener.close().await.unwrap();
-                server_ok_bg.store(true, Ordering::Release);
+                let _ = server_ok_tx.send(());
             });
 
             let client = Arc::new(
@@ -813,8 +811,7 @@ mod tests {
             let _ = client.stream.set_recv_buffer_size(8 * 1024);
 
             let writer_client = Arc::clone(&client);
-            let client_write_done = Arc::new(AtomicBool::new(false));
-            let client_write_done_bg = Arc::clone(&client_write_done);
+            let (client_write_done_tx, client_write_done) = oneshot::channel();
             let _cw = spawn_native(async move {
                 let mut off = 0;
                 while off < client_to_server.len() {
@@ -826,10 +823,9 @@ mod tests {
                     assert!(n > 0);
                     off += usize::try_from(n).unwrap();
                 }
-                client_write_done_bg.store(true, Ordering::Release);
+                let _ = client_write_done_tx.send(());
             });
 
-            // Simultaneously read on the SAME `std_net::net::TcpStream` while writer hammers it!
             let mut got = Vec::with_capacity(TOTAL_BYTES);
             while got.len() < TOTAL_BYTES {
                 let chunk = client._read(4096).await.unwrap().expect("unexpected EOF");
@@ -837,13 +833,9 @@ mod tests {
             }
             assert_eq!(got, expected_s2c);
 
-            while !client_write_done.load(Ordering::Acquire) {
-                bex2_async_io::sleep(Duration::from_millis(1)).await;
-            }
+            client_write_done.await.unwrap();
             client.close().await.unwrap();
-            while !server_ok.load(Ordering::Acquire) {
-                bex2_async_io::sleep(Duration::from_millis(1)).await;
-            }
+            server_ok.await.unwrap();
         });
     }
 
@@ -872,7 +864,6 @@ mod tests {
             assert_eq!(dg.data, b"hello udp");
             assert!(dg.addr.starts_with("127.0.0.1:"));
 
-            // Recv with short timeout on quiet socket times out cleanly.
             let err = recv_sock
                 ._recv_from(bigint_i64(20_000_000))
                 .await

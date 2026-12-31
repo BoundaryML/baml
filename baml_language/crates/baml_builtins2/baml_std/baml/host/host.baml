@@ -20,7 +20,6 @@
 ///
 /// `handle` is the host closure being called: the VM passes it, never a
 /// program.
-//baml:effects Process
 //baml:trust_me_bro(suspend)
 function _call_host_value<T, E>(
     handle: reflect.AnyFunction<Returns = T, Throws = E>,

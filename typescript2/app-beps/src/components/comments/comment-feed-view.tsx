@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { useQuery, useMutation } from "convex/react";
+import { useQuery } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { useUser } from "@/components/providers/user-provider";
@@ -57,7 +58,7 @@ interface FeedComment {
   authorName: string;
   authorAvatarUrl?: string;
   parentId?: Id<"comments">;
-  rootCommentId?: Id<"comments">; // The root of the thread for proper reply handling
+  rootCommentId?: Id<"comments">;
   type: string;
   content: string;
   anchor?: {
@@ -90,7 +91,6 @@ function extractMarkdownContext(
   const lines = content.split("\n");
   const anchorTextLower = anchorText.toLowerCase().trim();
 
-  // Find the line that contains the anchor text
   let matchLineIndex = -1;
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].toLowerCase().includes(anchorTextLower.slice(0, 50))) {
@@ -100,7 +100,6 @@ function extractMarkdownContext(
   }
 
   if (matchLineIndex === -1) {
-    // Try to find a partial match
     const words = anchorTextLower.split(/\s+/).filter(w => w.length > 3);
     for (let i = 0; i < lines.length; i++) {
       const lineLower = lines[i].toLowerCase();
@@ -114,7 +113,6 @@ function extractMarkdownContext(
 
   if (matchLineIndex === -1) return null;
 
-  // Get surrounding lines for context
   const startLine = Math.max(0, matchLineIndex - contextLines);
   const endLine = Math.min(lines.length, matchLineIndex + contextLines + 1);
 
@@ -228,11 +226,11 @@ function FeedCommentCard({
   getContentForPage?: (pageSlug: string | null) => string | undefined;
 }) {
   const { userId, user } = useUser();
-  const toggleReaction = useMutation(api.comments.toggleReaction);
-  const resolveComment = useMutation(api.comments.resolve);
-  const unresolveComment = useMutation(api.comments.unresolve);
-  const deleteComment = useMutation(api.comments.remove);
-  const addComment = useMutation(api.comments.add);
+  const toggleReaction = useBepMutation(api.comments.toggleReaction);
+  const resolveComment = useBepMutation(api.comments.resolve);
+  const unresolveComment = useBepMutation(api.comments.unresolve);
+  const deleteComment = useBepMutation(api.comments.remove);
+  const addComment = useBepMutation(api.comments.add);
 
   const [showReplyForm, setShowReplyForm] = useState(false);
   const [replyContent, setReplyContent] = useState("");
@@ -273,7 +271,6 @@ function FeedCommentCard({
     const content = replyEditorRef.current?.getMarkdown() || replyContent;
     if (!userId || !content.trim() || !versionId) return;
     try {
-      // Reply to the root comment of the thread, not to nested replies
       const replyToId = comment.rootCommentId ?? comment._id;
       
       await addComment({
@@ -321,7 +318,6 @@ function FeedCommentCard({
       )}
       data-comment-id={comment._id}
     >
-      {/* Location badge - shows which page/section this comment is on */}
       <div className="flex items-center gap-2 text-xs text-muted-foreground mb-3 flex-wrap">
         <div className="flex items-center gap-1">
           <Clock className="h-3 w-3" />
@@ -356,7 +352,6 @@ function FeedCommentCard({
         )}
       </div>
 
-      {/* Anchor context - the markdown segment being referenced */}
       {comment.anchor && (
         <div className="mb-3 p-3 bg-muted/50 rounded-md border-l-4 border-amber-400">
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground mb-1">
@@ -385,11 +380,9 @@ function FeedCommentCard({
         </div>
       )}
 
-      {/* Main comment content */}
       <div className="flex gap-3">
         <Avatar name={comment.authorName} />
         <div className="flex-1 min-w-0">
-          {/* Header */}
           <div className="flex items-center gap-2 flex-wrap mb-1">
             <span className="font-medium text-sm">{comment.authorName}</span>
             <TypeBadge type={comment.type} />
@@ -400,14 +393,12 @@ function FeedCommentCard({
             )}
           </div>
 
-          {/* Quoted text (from inline comments) */}
           {quotedText && (
             <div className="text-xs text-muted-foreground/70 italic border-l-2 border-amber-400 pl-2 my-2 line-clamp-2">
               &ldquo;{quotedText}&rdquo;
             </div>
           )}
 
-          {/* Content */}
           <div className="prose prose-sm dark:prose-invert max-w-none">
             <BepContent
               content={stripQuoteLines(comment.content)}
@@ -415,7 +406,6 @@ function FeedCommentCard({
             />
           </div>
 
-          {/* Actions */}
           <div className="flex items-center gap-1 mt-3">
             <Button
               variant="ghost"
@@ -504,7 +494,6 @@ function FeedCommentCard({
             )}
           </div>
 
-          {/* Reply form */}
           {showReplyForm && !readOnly && (
             <div className="mt-4 flex gap-2">
               <Avatar name={user?.name ?? "You"} size="sm" />
@@ -568,9 +557,9 @@ function FeedThreadCard({
   getContentForPage?: (pageSlug: string | null) => string | undefined;
 }) {
   const { userId, user } = useUser();
-  const addComment = useMutation(api.comments.add);
-  const resolveComment = useMutation(api.comments.resolve);
-  const unresolveComment = useMutation(api.comments.unresolve);
+  const addComment = useBepMutation(api.comments.add);
+  const resolveComment = useBepMutation(api.comments.resolve);
+  const unresolveComment = useBepMutation(api.comments.unresolve);
 
   const [showReplyForm, setShowReplyForm] = useState(false);
   const [replyContent, setReplyContent] = useState("");
@@ -636,7 +625,6 @@ function FeedThreadCard({
       )}
       data-comment-id={rootComment._id}
     >
-      {/* Thread header with location and activity info */}
       <div className="flex items-center gap-2 text-xs text-muted-foreground px-4 py-2 bg-muted/30 border-b flex-wrap">
         <div className="flex items-center gap-1">
           <Clock className="h-3 w-3" />
@@ -673,7 +661,6 @@ function FeedThreadCard({
         )}
       </div>
 
-      {/* Anchor context - the markdown segment being referenced */}
       {rootComment.anchor && (
         <div className="mx-4 mt-3 p-3 bg-muted/50 rounded-md border-l-4 border-amber-400">
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground mb-1">
@@ -702,7 +689,6 @@ function FeedThreadCard({
         </div>
       )}
 
-      {/* Root comment */}
       <div className="p-4">
         <div className="flex gap-3">
           <Avatar name={rootComment.authorName} />
@@ -736,7 +722,6 @@ function FeedThreadCard({
         </div>
       </div>
 
-      {/* Replies */}
       {replies.length > 0 && (
         <div className="border-t">
           <button
@@ -777,7 +762,6 @@ function FeedThreadCard({
         </div>
       )}
 
-      {/* Actions */}
       <div className="border-t px-4 py-2 bg-muted/20 flex items-center gap-2">
         <Button
           variant="ghost"
@@ -812,7 +796,6 @@ function FeedThreadCard({
         )}
       </div>
 
-      {/* Reply form */}
       {showReplyForm && (
         <div className="border-t p-4 bg-muted/10">
           <div className="flex gap-2">
@@ -885,15 +868,12 @@ export function CommentFeedView({
     [bepContent, bepPages]
   );
 
-  // Group comments into threads and sort by latest activity
   const threads = useMemo(() => {
     if (!comments) return [];
 
-    // Separate root comments and replies
     const rootComments = comments.filter((c) => !c.parentId);
     const replies = comments.filter((c) => c.parentId);
 
-    // Build thread map: rootId -> { root, replies, latestActivity }
     const threadMap = new Map<
       string,
       {
@@ -903,7 +883,6 @@ export function CommentFeedView({
       }
     >();
 
-    // Add root comments
     for (const root of rootComments) {
       threadMap.set(root._id as string, {
         root: root as FeedComment,
@@ -912,25 +891,21 @@ export function CommentFeedView({
       });
     }
 
-    // Add replies to their threads
     for (const reply of replies) {
       const rootId = (reply.rootCommentId ?? reply.parentId) as string;
       const thread = threadMap.get(rootId);
       if (thread) {
         thread.replies.push(reply as FeedComment);
-        // Update latest activity if this reply is newer
         if (reply.createdAt > thread.latestActivity) {
           thread.latestActivity = reply.createdAt;
         }
       }
     }
 
-    // Sort replies within each thread by time (oldest first for reading order)
     for (const thread of threadMap.values()) {
       thread.replies.sort((a, b) => a.createdAt - b.createdAt);
     }
 
-    // Convert to array and sort threads by latest activity (newest first)
     const threadArray = Array.from(threadMap.values());
     threadArray.sort((a, b) => b.latestActivity - a.latestActivity);
 
@@ -948,13 +923,11 @@ export function CommentFeedView({
     );
   }
 
-  // Count threads, not individual comments
   const resolvedThreads = threads.filter((t) => t.root.resolved).length;
   const unresolvedThreads = threads.filter((t) => !t.root.resolved).length;
 
   return (
     <div className="space-y-4">
-      {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <MessageSquare className="h-5 w-5 text-muted-foreground" />
@@ -982,13 +955,11 @@ export function CommentFeedView({
         </div>
       </div>
 
-      {/* Live feed indicator */}
       <div className="flex items-center gap-2 text-xs text-muted-foreground bg-muted/30 rounded-lg px-3 py-2">
         <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
         Live feed - threads with newest activity first
       </div>
 
-      {/* Threads list */}
       {threads.length > 0 ? (
         <div className="space-y-4">
           {threads.map((thread) => (

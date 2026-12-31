@@ -1,24 +1,9 @@
-// Pure-BAML AWS SigV4 request signing and AWS credential / region resolution.
-//
-// Replaces the Rust `sys_auth::aws` + `forks/aws-sigv4` + `forks/aws-config`
-// stack using `baml.crypto.HmacSha256`, `baml.crypto.Sha256`, `baml.time`,
-// `baml.env`, `baml.fs`, `baml.http`, `baml.sys`, and `baml.json`.
-//
-// Every declaration in this file is prefixed with `_` so `ai.internal` stays
-// hidden from public package listings.
-
-// ---------------------------------------------------------------------------
-// Data types
-// ---------------------------------------------------------------------------
-
-/// (internal) Resolved AWS credentials used for SigV4 signing.
 class _AwsCredentials {
     access_key_id: string,
     secret_access_key: string,
     session_token: string?,
 }
 
-/// (internal) Parsed URL components for SigV4 canonicalization.
 class _AwsUrlParts {
     scheme: string,
     authority: string,
@@ -26,31 +11,23 @@ class _AwsUrlParts {
     query: string,
 }
 
-/// (internal) Percent-encoded query key/value pair for SigV4 sorting.
 class _AwsQueryParam {
     key: string,
     value: string,
 }
 
-/// (internal) Response from an internal credential-endpoint HTTP request.
 class _AwsHttpResponse {
     status: int,
     body: string,
     url: string,
 }
 
-/// (internal) Resolved SSO portal metadata for a profile.
 class _AwsSsoTarget {
     start_url: string,
     region: string,
     cache_key: string,
 }
 
-// ---------------------------------------------------------------------------
-// Low-level helpers: bytes, SHA-256, SHA-1, UTC date/time formatting
-// ---------------------------------------------------------------------------
-
-/// (internal) Builds a `uint8array` from byte values already in `0..=255`.
 function _aws_bytes_from_ints(bytes: int[]) -> uint8array throws never {
     let n = bytes.length();
     let out = baml.Uint8Array.zeroes(n) catch (_) {
@@ -64,14 +41,12 @@ function _aws_bytes_from_ints(bytes: int[]) -> uint8array throws never {
     out
 }
 
-/// (internal) Lowercase hex SHA-256 digest of `data`.
 function _aws_sha256_hex(data: uint8array) -> string throws never {
     let h = baml.crypto.Sha256.new();
     h.update(data);
     h.finish().to_hex()
 }
 
-/// (internal) 32-bit left rotation on an unsigned 32-bit value stored in `int`.
 function _aws_rotl32(x: int, n: int) -> int throws never {
     ((x << n) | (x >> (32 - n))) & 0xFFFFFFFF
 }
@@ -193,7 +168,6 @@ function _aws_sha1_hex(data: uint8array) -> string throws never {
     _aws_bytes_from_ints(digest).to_hex()
 }
 
-/// (internal) Zero-pads a non-negative integer to 2 digits.
 function _aws_pad2(n: int) -> string throws never {
     if (n < 10) {
         `0${n}`
@@ -202,7 +176,6 @@ function _aws_pad2(n: int) -> string throws never {
     }
 }
 
-/// (internal) Zero-pads a non-negative integer to 4 digits.
 function _aws_pad4(n: int) -> string throws never {
     if (n < 10) {
         `000${n}`
@@ -215,8 +188,6 @@ function _aws_pad4(n: int) -> string throws never {
     }
 }
 
-/// (internal) Civil date `(year, month, day)` from days since 1970-01-01
-/// via Howard Hinnant's algorithm.
 function _aws_civil_from_days(days: int) -> (int, int, int) throws never {
     let z = days + 719468;
     let era = if (z >= 0) {
@@ -235,7 +206,6 @@ function _aws_civil_from_days(days: int) -> (int, int, int) throws never {
     (year, m, d)
 }
 
-/// (internal) Formats a Unix timestamp (seconds, clamped at 0) as `YYYYMMDD`.
 function _aws_format_date(unix_secs: int) -> string throws never {
     let secs = if (unix_secs < 0) { 0 } else { unix_secs };
     let days = secs / 86400;
@@ -243,7 +213,6 @@ function _aws_format_date(unix_secs: int) -> string throws never {
     `${_aws_pad4(y)}${_aws_pad2(m)}${_aws_pad2(d)}`
 }
 
-/// (internal) Formats a Unix timestamp (seconds, clamped at 0) as `YYYYMMDDTHHMMSSZ`.
 function _aws_format_date_time(unix_secs: int) -> string throws never {
     let secs = if (unix_secs < 0) { 0 } else { unix_secs };
     let days = secs / 86400;
@@ -255,7 +224,6 @@ function _aws_format_date_time(unix_secs: int) -> string throws never {
     `${_aws_pad4(y)}${_aws_pad2(m)}${_aws_pad2(d)}T${_aws_pad2(hh)}${_aws_pad2(mm)}${_aws_pad2(ss)}Z`
 }
 
-/// (internal) Current UTC Unix timestamp in seconds (clamped at 0).
 function _aws_now_unix_secs() -> int throws never {
     let secs = baml.time.Instant.now().to_timestamp_seconds().to_int() catch (_) {
         baml.errors.InvalidArgument => 0,
@@ -267,11 +235,6 @@ function _aws_now_unix_secs() -> int throws never {
     }
 }
 
-// ---------------------------------------------------------------------------
-// SigV4 URL parsing, RFC 3986 percent-encoding, canonicalization, signing
-// ---------------------------------------------------------------------------
-
-/// (internal) True for RFC 3986 unreserved bytes: `A-Z a-z 0-9 - . _ ~`.
 function _aws_is_unreserved_byte(b: int) -> bool throws never {
     (b >= 48 && b <= 57)
         || (b >= 65 && b <= 90)
@@ -282,7 +245,6 @@ function _aws_is_unreserved_byte(b: int) -> bool throws never {
         || b == 126
 }
 
-/// (internal) ASCII byte for an uppercase hex digit (`0..=15`).
 function _aws_hex_upper_byte(nibble: int) -> int throws never {
     if (nibble < 10) {
         48 + nibble
@@ -291,7 +253,6 @@ function _aws_hex_upper_byte(nibble: int) -> int throws never {
     }
 }
 
-/// (internal) Numeric value `0..=15` for an ASCII hex digit, or `-1`.
 function _aws_hex_value(b: int) -> int throws never {
     if (b >= 48 && b <= 57) {
         b - 48
@@ -304,8 +265,6 @@ function _aws_hex_value(b: int) -> int throws never {
     }
 }
 
-/// (internal) Percent-encodes UTF-8 bytes of `s` using the RFC 3986 unreserved
-/// set. When `encode_slash` is false (`GREEDY_SET`), `/` is kept verbatim.
 function _aws_percent_encode(s: string, encode_slash: bool) -> string throws never {
     let raw = s.to_utf8();
     let len = raw.length();
@@ -325,8 +284,6 @@ function _aws_percent_encode(s: string, encode_slash: bool) -> string throws nev
     _aws_bytes_from_ints(out).to_string()
 }
 
-/// (internal) Percent-decodes (lossily as UTF-8) then re-encodes with `BASE_SET`,
-/// matching `forks/aws-sigv4`'s `decode_then_encode`.
 function _aws_percent_decode_then_encode(s: string) -> string throws never {
     let raw = s.to_utf8();
     let len = raw.length();
@@ -349,8 +306,6 @@ function _aws_percent_decode_then_encode(s: string) -> string throws never {
     _aws_percent_encode(decoded_str, true)
 }
 
-/// (internal) Returns true iff `scheme` (already lowercased) matches RFC 3986
-/// `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`.
 function _aws_is_valid_scheme(scheme: string) -> bool throws never {
     if (scheme.is_empty()) {
         return false;
@@ -451,13 +406,10 @@ function _aws_parse_url_impl(url: string, require_canonical_ascii_host: bool) ->
     }
 }
 
-/// (internal) Splits `url` for SigV4 signing, requiring canonical ASCII hostnames.
 function _aws_parse_url(url: string) -> _AwsUrlParts throws baml.errors.AccessError {
     _aws_parse_url_impl(url, true)
 }
 
-/// (internal) Removes ASCII TAB (`0x09`), LF (`0x0A`), and CR (`0x0D`), matching
-/// WHATWG URL input preprocessing (`url::Url` / Fetch).
 function _aws_strip_url_tab_newline(s: string) -> string throws never {
     let raw = s.to_utf8();
     let len = raw.length();
@@ -518,8 +470,6 @@ function _aws_url_serialize_path(path: string, is_special_scheme: bool) -> strin
     _aws_bytes_from_ints(out).to_string()
 }
 
-/// (internal) Formats 8 canonical lowercase IPv6 groups in RFC 5952 compressed
-/// bracketed form (`[0:0:0:0:0:0:0:1]` -> `[::1]`), matching `url::Url` / Fetch.
 function _aws_format_ipv6(groups: string[]) -> string throws never {
     let best_start = -1;
     let best_len = 0;
@@ -606,22 +556,18 @@ function _aws_host_header(parts: _AwsUrlParts) -> string throws never {
     }
 }
 
-/// (internal) Returns true iff `seg` is a single-dot path segment (`.` or `%2e`
-/// case-insensitively), matching WHATWG URL path normalization.
 function _aws_is_single_dot_segment(seg: string) -> bool throws never {
     let lower = seg.to_lower_case();
     lower == "." || lower == "%2e"
 }
 
-/// (internal) Returns true iff `seg` is a double-dot path segment (`..`, `.%2e`,
-/// `%2e.`, or `%2e%2e` case-insensitively), matching WHATWG URL path normalization.
 function _aws_is_double_dot_segment(seg: string) -> bool throws never {
     let lower = seg.to_lower_case();
     lower == ".." || lower == ".%2e" || lower == "%2e." || lower == "%2e%2e"
 }
 
 /// (internal) RFC 3986 / WHATWG dot-segment removal (including encoded `%2e`
-/// variants), matching `url::Url` + `normalize_uri_path` in `forks/aws-sigv4`.
+/// variants) for SigV4 canonical URI paths.
 ///
 /// Runs transport dot-segment resolution BEFORE collapsing repeated slashes so
 /// `/a//%2e%2e/b` removes the preceding empty segment (yielding `/a/b`, matching
@@ -644,7 +590,6 @@ function _aws_normalize_uri_path(uri_path: string) -> string throws never {
         return with_slash;
     }
 
-    // Pass 1: WHATWG URL dot-segment resolution preserving empty segments.
     let raw_segments = with_slash.slice(1, with_slash.length()).split("/");
     let resolved: string[] = [];
     let idx = 0;
@@ -667,7 +612,6 @@ function _aws_normalize_uri_path(uri_path: string) -> string throws never {
         idx += 1;
     }
 
-    // Pass 2: SigV4 repeated-slash collapsing (preserving trailing slash if any).
     let ends_with_slash = resolved.length() > 0 && resolved[resolved.length() - 1] == "";
     let collapsed: string[] = [];
     for (let segment in resolved) {
@@ -692,16 +636,10 @@ function _aws_canonicalize_path_for_scheme(path: string, scheme: string) -> stri
     _aws_percent_encode(normalized, false)
 }
 
-/// (internal) Applies transport-compatible `https` path serialization,
-/// normalizes dot-segments, and double-encodes `path` (SigV4 default settings:
-/// `UriPathNormalizationMode::Enabled` + `PercentEncodingMode::Double`).
 function _aws_canonicalize_path(path: string) -> string throws never {
     _aws_canonicalize_path_for_scheme(path, "https")
 }
 
-/// (internal) Builds the SigV4 canonical query string: strips raw TAB/LF/CR
-/// (matching WHATWG URL preprocessing), decode-then-encodes each key and value,
-/// sorts by `(key, value)`, and joins with `&`.
 function _aws_canonicalize_query(query: string) -> string throws never {
     let cleaned = _aws_strip_url_tab_newline(query);
     if (cleaned.is_empty()) {
@@ -745,8 +683,6 @@ function _aws_canonicalize_query(query: string) -> string throws never {
     encoded.join("&")
 }
 
-/// (internal) Trims leading/trailing ASCII spaces and collapses internal runs
-/// of ASCII spaces to a single space, matching `trim_all` in `forks/aws-sigv4`.
 function _aws_trim_all(value: string) -> string throws never {
     let chars = value.chars();
     let n = chars.length();
@@ -777,8 +713,6 @@ function _aws_trim_all(value: string) -> string throws never {
     out.join("")
 }
 
-/// (internal) Headers excluded from SigV4 signing (altered by proxies or
-/// computed during signing).
 function _aws_is_excluded_header(lower_name: string) -> bool throws never {
     lower_name == "authorization"
         || lower_name == "user-agent"
@@ -786,7 +720,6 @@ function _aws_is_excluded_header(lower_name: string) -> bool throws never {
         || lower_name == "transfer-encoding"
 }
 
-/// (internal) Appends a header value to the grouped header map.
 function _aws_push_header(grouped: map<string, string[]>, name: string, value: string) -> void
     throws never
 {
@@ -797,8 +730,6 @@ function _aws_push_header(grouped: map<string, string[]>, name: string, value: s
     }
 }
 
-/// (internal) Derives the SigV4 signing key:
-/// `HMAC(HMAC(HMAC(HMAC("AWS4"+secret, date), region), service), "aws4_request")`.
 function _aws_signing_key(
     secret: string,
     date_stamp: string,
@@ -817,9 +748,6 @@ function _aws_is_signer_owned_header(lower_name: string) -> bool throws never {
     lower_name == "host" || lower_name == "x-amz-date" || lower_name == "x-amz-security-token"
 }
 
-/// (internal) Computes SigV4 signature headers (`x-amz-date`, `authorization`,
-/// and `x-amz-security-token` for session credentials) at a deterministic UTC
-/// Unix timestamp `unix_secs`.
 function _aws_sign_headers_at(
     method: string,
     url: string,
@@ -886,12 +814,6 @@ function _aws_sign_headers_at(
     out
 }
 
-// ---------------------------------------------------------------------------
-// INI parser and shared config / credentials profile loading
-// ---------------------------------------------------------------------------
-
-/// (internal) Strips a `#` or `;` comment when at start-of-line or preceded by
-/// ASCII space or tab, matching `forks/aws-config/src/ini.rs`.
 function _aws_strip_ini_comment(line: string) -> string throws never {
     let chars = line.chars();
     let n = chars.length();
@@ -908,8 +830,6 @@ function _aws_strip_ini_comment(line: string) -> string throws never {
     line
 }
 
-/// (internal) Parses AWS INI config/credentials text into
-/// `section_name -> (key -> value)`. Malformed lines are skipped leniently.
 function _aws_parse_ini(text: string) -> map<string, map<string, string>> throws never {
     let sections: map<string, map<string, string>> = {};
     let current: string? = null;
@@ -950,7 +870,6 @@ function _aws_parse_ini(text: string) -> map<string, map<string, string>> throws
     sections
 }
 
-/// (internal) Reads an environment variable, returning `null` if unavailable.
 function _aws_env(key: string) -> string? throws never {
     baml.env.get(key) catch (_) {
         baml.errors.Io => null,
@@ -958,7 +877,6 @@ function _aws_env(key: string) -> string? throws never {
     }
 }
 
-/// (internal) Reads a UTF-8 file, returning `null` if unreadable.
 function _aws_read_file(path: string) -> string? throws never {
     baml.fs.read(path) catch (_) {
         baml.errors.Io => null,
@@ -966,7 +884,6 @@ function _aws_read_file(path: string) -> string? throws never {
     }
 }
 
-/// (internal) Active profile name: explicit override, else `AWS_PROFILE`, else `"default"`.
 function _aws_active_profile_name(profile_override: string?) -> string throws never {
     if let p: string = profile_override {
         if (!p.is_empty()) {
@@ -981,7 +898,6 @@ function _aws_active_profile_name(profile_override: string?) -> string throws ne
     "default"
 }
 
-/// (internal) Home directory from `HOME`, falling back to `USERPROFILE` on Windows.
 function _aws_home_dir() -> string? throws never {
     if let h: string = _aws_env("HOME") {
         if (!h.is_empty()) {
@@ -996,7 +912,6 @@ function _aws_home_dir() -> string? throws never {
     null
 }
 
-/// (internal) Shared config file path (`AWS_CONFIG_FILE` or `~/.aws/config`).
 function _aws_config_path() -> string? throws never {
     if let p: string = _aws_env("AWS_CONFIG_FILE") {
         if (!p.is_empty()) {
@@ -1009,8 +924,6 @@ function _aws_config_path() -> string? throws never {
     null
 }
 
-/// (internal) Shared credentials file path (`AWS_SHARED_CREDENTIALS_FILE` or
-/// `~/.aws/credentials`).
 function _aws_credentials_path() -> string? throws never {
     if let p: string = _aws_env("AWS_SHARED_CREDENTIALS_FILE") {
         if (!p.is_empty()) {
@@ -1023,8 +936,6 @@ function _aws_credentials_path() -> string? throws never {
     null
 }
 
-/// (internal) Maps a `~/.aws/config` section name to a profile name, or `null`
-/// for non-profile sections (`sso-session`, `services`, bare non-default).
 function _aws_config_section_to_profile(section: string) -> string? throws never {
     if (section == "default") {
         return "default";
@@ -1035,7 +946,6 @@ function _aws_config_section_to_profile(section: string) -> string? throws never
     null
 }
 
-/// (internal) Merges `entries` into `profiles[name]`.
 function _aws_merge_section(
     profiles: map<string, map<string, string>>,
     name: string,
@@ -1054,8 +964,6 @@ function _aws_merge_section(
     }
 }
 
-/// (internal) Loads and merges profiles from the shared config file (lower
-/// precedence) and credentials file (higher precedence).
 function _aws_load_profiles() -> map<string, map<string, string>> throws never {
     let profiles: map<string, map<string, string>> = {};
 
@@ -1082,7 +990,6 @@ function _aws_load_profiles() -> map<string, map<string, string>> throws never {
     profiles
 }
 
-/// (internal) Loads `[sso-session NAME]` sections from the shared config file.
 function _aws_load_sso_sessions() -> map<string, map<string, string>> throws never {
     let sessions: map<string, map<string, string>> = {};
     if let path: string = _aws_config_path() {
@@ -1099,8 +1006,6 @@ function _aws_load_sso_sessions() -> map<string, map<string, string>> throws nev
     sessions
 }
 
-/// (internal) Resolves `region` from `profiles`, following `source_profile`
-/// links with cycle detection.
 function _aws_resolve_region_from_profiles(
     profiles: map<string, map<string, string>>,
     selected_profile: string,
@@ -1133,11 +1038,6 @@ function _aws_resolve_region_from_profiles(
     result
 }
 
-// ---------------------------------------------------------------------------
-// JSON credential parsing, command splitting, and HTTP helper
-// ---------------------------------------------------------------------------
-
-/// (internal) Case-insensitive string field lookup on a JSON object.
 function _aws_json_string_field(val: baml.json.json, field: string) -> string? throws never {
     let target = field.to_lower_case();
     match (val) {
@@ -1155,7 +1055,6 @@ function _aws_json_string_field(val: baml.json.json, field: string) -> string? t
     }
 }
 
-/// (internal) Case-insensitive integer field lookup on a JSON object.
 function _aws_json_int_field(val: baml.json.json, field: string) -> int? throws never {
     let target = field.to_lower_case();
     match (val) {
@@ -1173,7 +1072,6 @@ function _aws_json_int_field(val: baml.json.json, field: string) -> int? throws 
     }
 }
 
-/// (internal) Parses `text` as JSON, surfacing syntax failures as `AccessError`.
 function _aws_parse_json(text: string, context: string) -> baml.json.json
     throws baml.errors.AccessError
 {
@@ -1186,8 +1084,6 @@ function _aws_parse_json(text: string, context: string) -> baml.json.json
     }
 }
 
-/// (internal) Parses a credential JSON object where the session token is
-/// optional (`SSO` `roleCredentials`).
 function _aws_credentials_from_value(val: baml.json.json) -> _AwsCredentials
     throws baml.errors.AccessError
 {
@@ -1213,7 +1109,6 @@ function _aws_credentials_from_value(val: baml.json.json) -> _AwsCredentials
     }
 }
 
-/// (internal) Parses `credential_process` JSON output (`Version == 1`).
 function _aws_parse_credential_process(stdout: string) -> _AwsCredentials
     throws baml.errors.AccessError
 {
@@ -1244,9 +1139,6 @@ function _aws_parse_credential_process(stdout: string) -> _AwsCredentials
     }
 }
 
-/// (internal) Parses refreshable JSON credentials returned by ECS container
-/// endpoints and EC2 IMDS (requires `Token`/`SessionToken` and
-/// `Expiration`/`ExpiresAt`).
 function _aws_parse_refreshable_credentials(body: string) -> _AwsCredentials
     throws baml.errors.Io | baml.errors.AccessError
 {
@@ -1292,8 +1184,6 @@ function _aws_parse_refreshable_credentials(body: string) -> _AwsCredentials
     }
 }
 
-/// (internal) Parses a boolean environment variable (`1/true/yes/on` vs
-/// `0/false/no/off`, case-insensitive), returning `null` if invalid.
 function _aws_parse_env_bool(raw: string) -> bool? throws never {
     match (raw.trim().to_lower_case()) {
         "1" | "true" | "yes" | "on" => true,
@@ -1302,9 +1192,6 @@ function _aws_parse_env_bool(raw: string) -> bool? throws never {
     }
 }
 
-/// (internal) Splits a `credential_process` command line into argv tokens
-/// without invoking a shell, honoring single/double quotes and backslash
-/// escapes (matching `sys_auth/src/io_bridge.rs::split_command`).
 function _aws_split_command(command: string) -> string[]? throws never {
     let chars = command.chars();
     let n = chars.length();
@@ -1381,8 +1268,6 @@ function _aws_split_command(command: string) -> string[]? throws never {
     }
 }
 
-/// (internal) Bounded 5-second HTTP round trip for AWS credential endpoints
-/// (SSO, ECS container endpoint, EC2 IMDS).
 function _aws_http_request(
     method: string,
     url: string,
@@ -1432,13 +1317,6 @@ function _aws_http_request(
     }
 }
 
-// ---------------------------------------------------------------------------
-// AWS credential provider chain
-// ---------------------------------------------------------------------------
-
-/// (internal) Validates explicit static credentials all-or-nothing: returns
-/// credentials when both keys are set, `null` when all three are unset, or
-/// throws `AccessError` naming the missing fields without touching IO.
 function _aws_credentials_from_options(
     access_key_id: string?,
     secret_access_key: string?,
@@ -1468,8 +1346,6 @@ function _aws_credentials_from_options(
     };
 }
 
-/// (internal) Provider 1: environment variables (`AWS_ACCESS_KEY_ID`,
-/// `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN`).
 function _aws_creds_from_env() -> _AwsCredentials? throws never {
     let akid = _aws_env("AWS_ACCESS_KEY_ID");
     let secret = _aws_env("AWS_SECRET_ACCESS_KEY");
@@ -1494,8 +1370,6 @@ function _aws_creds_from_env() -> _AwsCredentials? throws never {
     null
 }
 
-/// (internal) Resolves SSO credentials from `~/.aws/sso/cache/<sha1>.json` and
-/// the SSO portal `GetRoleCredentials` endpoint.
 function _aws_creds_from_sso(profile: map<string, string>) -> _AwsCredentials
     throws baml.errors.Io | baml.errors.AccessError
 {
@@ -1606,8 +1480,6 @@ function _aws_creds_from_sso(profile: map<string, string>) -> _AwsCredentials
     _aws_credentials_from_value(role_creds)
 }
 
-/// (internal) Runs a profile's `credential_process` when opted in via
-/// `BAML_AWS_CREDENTIAL_PROCESS=1`.
 function _aws_run_credential_process(command: string) -> _AwsCredentials
     throws baml.errors.Io | baml.errors.AccessError
 {
@@ -1671,8 +1543,6 @@ function _aws_run_credential_process(command: string) -> _AwsCredentials
     _aws_parse_credential_process(out.stdout.to_string())
 }
 
-/// (internal) Provider 2: shared config/credentials profile (static keys,
-/// `credential_process`, or SSO cache).
 function _aws_creds_from_profile(profile_override: string?) -> _AwsCredentials?
     throws baml.errors.Io | baml.errors.AccessError
 {
@@ -1691,7 +1561,6 @@ function _aws_creds_from_profile(profile_override: string?) -> _AwsCredentials?
             }
         }
 
-        // Static credentials.
         if let access: string = p.get("aws_access_key_id") {
             if let secret: string = p.get("aws_secret_access_key") {
                 if (!access.is_empty() && !secret.is_empty()) {
@@ -1710,14 +1579,12 @@ function _aws_creds_from_profile(profile_override: string?) -> _AwsCredentials?
             }
         }
 
-        // credential_process.
         if let command: string = p.get("credential_process") {
             if (!command.is_empty()) {
                 return _aws_run_credential_process(command);
             }
         }
 
-        // SSO.
         if (p.has("sso_account_id") && p.has("sso_role_name")) {
             return _aws_creds_from_sso(p);
         }
@@ -1736,7 +1603,6 @@ function _aws_creds_from_profile(profile_override: string?) -> _AwsCredentials?
     null
 }
 
-/// (internal) Parses a strict decimal IPv4 octet (`0..=255`, no leading `+`/`-`).
 function _aws_parse_ipv4_octet(s: string) -> int? throws never {
     if (s.is_empty() || s.length() > 3 || !s.is_ascii_numeric()) {
         return null;
@@ -1777,9 +1643,6 @@ function _aws_parse_port_num(port: string) -> int? throws never {
     }
 }
 
-/// (internal) Returns true iff `port` is transport-valid in a WHATWG URL:
-/// either empty (`http://host:/path`, default port) or an ASCII decimal port
-/// whose numeric value is in `0..=65535` (allowing arbitrary leading zeros).
 function _aws_is_valid_port(port: string) -> bool throws never {
     port.is_empty() || _aws_parse_port_num(port) != null
 }
@@ -1813,9 +1676,6 @@ function _aws_is_valid_region(region: string) -> bool throws never {
     true
 }
 
-/// (internal) Returns true iff `host` is a non-empty ASCII hostname / IPv4
-/// literal (`[A-Za-z0-9.-]+`) that requires no percent-decoding or IDNA
-/// punycode transformation (so lowercasing matches transport Host headers).
 function _aws_is_canonical_ascii_host(host: string) -> bool throws never {
     if (host.is_empty()) {
         return false;
@@ -1837,10 +1697,6 @@ function _aws_is_canonical_ascii_host(host: string) -> bool throws never {
     true
 }
 
-/// (internal) Extracts the normalized lowercase host from an authority string,
-/// rejecting userinfo (`@`), whitespace, empty hosts, malformed IPv6 literals,
-/// or invalid ports. When `require_canonical_ascii` is true, also rejects
-/// percent-encoded or non-ASCII hostnames.
 function _aws_extract_host_no_userinfo(authority: string, require_canonical_ascii: bool) -> string?
     throws never
 {
@@ -1899,8 +1755,6 @@ function _aws_extract_host_no_userinfo(authority: string, require_canonical_asci
     authority.to_lower_case()
 }
 
-/// (internal) Parses one 16-bit IPv6 hex group (`1..=4` hex digits) into its
-/// lowercase canonical form with leading zeros stripped (`"0000"` -> `"0"`).
 function _aws_canonical_ipv6_group(group: string) -> string? throws never {
     if (group.is_empty() || group.length() > 4) {
         return null;
@@ -1922,9 +1776,6 @@ function _aws_canonical_ipv6_group(group: string) -> string? throws never {
     group.to_lower_case().slice(start, group.length())
 }
 
-/// (internal) Expands a bracketed IPv6 literal (`[...]`) into its 8 canonical
-/// lowercase hex groups (supporting `::` compression and trailing dotted-quad
-/// IPv4 suffixes), or returns `null` if malformed.
 function _aws_expand_ipv6(host: string) -> string[]? throws never {
     if (!host.starts_with("[") || !host.ends_with("]")) {
         return null;
@@ -2038,10 +1889,6 @@ function _aws_expand_ipv6(host: string) -> string[]? throws never {
     groups
 }
 
-/// (internal) Expands a bracketed IPv6 literal (`[...]`) into its 8 canonical
-/// lowercase hex groups and returns true iff it equals `::1` (loopback),
-/// `fd00:ec2::23` (AWS EKS Pod Identity Agent IPv6), or `fd00:ec2::254`
-/// (AWS EC2 IMDSv2 link-local IPv6).
 function _aws_ipv6_is_loopback_or_eks(host: string) -> bool throws never {
     let groups = match (_aws_expand_ipv6(host)) {
         let gs: string[] => gs,
@@ -2068,12 +1915,6 @@ function _aws_ipv6_is_loopback_or_eks(host: string) -> bool throws never {
     is_loopback || is_eks
 }
 
-/// (internal) Validates `AWS_CONTAINER_CREDENTIALS_FULL_URI` in pure BAML
-/// (compatible with both the legacy VM and native/Wasm runtimes) before
-/// attaching the container authorization token: `https` is allowed for any
-/// host; `http` is allowed only for loopback (`localhost`, `127.0.0.0/8`,
-/// `[::1]`) and AWS ECS/EKS link-local container endpoints (`169.254.170.2`,
-/// `169.254.170.23`, `[fd00:ec2::23]`, `[fd00:ec2::254]`).
 function _aws_validate_container_full_uri(full_uri: string) -> void throws baml.errors.AccessError {
     let parts = _aws_parse_url_impl(full_uri, false) catch (_) {
         baml.errors.AccessError => throw baml.errors.AccessError {
@@ -2117,7 +1958,6 @@ function _aws_validate_container_full_uri(full_uri: string) -> void throws baml.
     };
 }
 
-/// (internal) Provider 3: ECS / container metadata endpoint.
 function _aws_creds_from_container() -> _AwsCredentials?
     throws baml.errors.Io | baml.errors.AccessError
 {
@@ -2192,7 +2032,6 @@ function _aws_creds_from_container() -> _AwsCredentials?
     _aws_parse_refreshable_credentials(resp.body)
 }
 
-/// (internal) Provider 4: EC2 instance metadata service (IMDSv2 with IMDSv1 fallback).
 function _aws_creds_from_imds() -> _AwsCredentials?
     throws baml.errors.Io | baml.errors.AccessError
 {
@@ -2234,8 +2073,6 @@ function _aws_creds_from_imds() -> _AwsCredentials?
     _aws_parse_refreshable_credentials(creds_resp.body)
 }
 
-/// (internal) Resolves AWS credentials: explicit options first (all-or-nothing),
-/// else the default AWS provider chain.
 function _aws_resolve_credentials(
     profile: string?,
     access_key_id: string?,
@@ -2276,10 +2113,6 @@ function _aws_resolve_credentials(
         message: `AWS credentials: no AWS credentials found: tried: ${tried.join(", ")}`,
     };
 }
-
-// ---------------------------------------------------------------------------
-// Public `ai.internal` entry points (consumed by `aws.internal.*`)
-// ---------------------------------------------------------------------------
 
 /// (internal) SigV4-signs `request` for `service` and returns it with the signature
 /// headers applied (`authorization`, `x-amz-date`, and `x-amz-security-token`
@@ -2342,14 +2175,6 @@ function _aws_sign_request(
     }
 }
 
-/// (internal) Resolves the AWS region: `region` when set, else `AWS_REGION`,
-/// `AWS_DEFAULT_REGION`, or the active profile's `region` key.
-///
-/// Discovery is best-effort and never fails.
-///
-/// # Returns
-///
-/// The region, or `null` when it is not discoverable.
 function _aws_resolve_region(region: string?, profile: string?) -> string? throws never {
     if let r: string = region {
         return r;

@@ -1,16 +1,5 @@
 function sdk_environments() -> string[] {
-    [
-        "python_pydantic2",
-        "typescript_node",
-        "typescript_web_chromium",
-        "typescript_web_cloudflare_workers",
-        "cpp",
-        "csharp",
-        "rust",
-        "go",
-        "java",
-        "swift",
-    ]
+    ["python_pydantic2", "typescript_node", "rust", "go"]
 }
 
 function make_source_config(
@@ -74,31 +63,13 @@ function source_configs(repo_root: string) -> SourceConfig[] {
             `${rules_root}/typescript.yml`,
             "**/customizable/**/*.ts",
             ".ts",
-            ["typescript-test", "typescript-modified-test", "typescript-runtime-test"],
+            [
+                "typescript-test",
+                "typescript-modified-test",
+                "typescript-runtime-test",
+            ],
             "ID",
             "",
-        ),
-        make_source_config(
-            "cpp",
-            "cpp",
-            "baml_language/sdk_tests/crates/cpp",
-            `${rules_root}/cpp.yml`,
-            "**/customizable/**/*.cc",
-            ".cc",
-            ["cpp-test"],
-            null,
-            "",
-        ),
-        make_source_config(
-            "csharp",
-            "csharp",
-            "baml_language/sdk_tests/crates/csharp",
-            `${rules_root}/csharp.yml`,
-            "**/src/**/*.rs",
-            ".rs",
-            ["csharp-test"],
-            "NAME",
-            "test_",
         ),
         make_source_config(
             "rust",
@@ -121,28 +92,6 @@ function source_configs(repo_root: string) -> SourceConfig[] {
             ["go-test"],
             "NAME",
             "Test_",
-        ),
-        make_source_config(
-            "java",
-            "java",
-            "baml_language/sdk_tests/crates/java",
-            `${rules_root}/java.yml`,
-            "**/customizable/**/*.java",
-            ".java",
-            ["java-test"],
-            "NAME",
-            "test_",
-        ),
-        make_source_config(
-            "swift",
-            "swift",
-            "baml_language/sdk_tests/crates/swift",
-            `${rules_root}/swift.yml`,
-            "**/customizable/**/*.swift",
-            ".swift",
-            ["swift-test"],
-            "NAME",
-            "test_",
         ),
     ]
 }
@@ -169,10 +118,6 @@ function sdk_source_directory(sdk_env: string) -> string {
 function sdk_runtime(sdk_env: string) -> string? {
     if (sdk_env == "typescript_node") {
         "node"
-    } else if (sdk_env == "typescript_web_chromium") {
-        "web"
-    } else if (sdk_env == "typescript_web_cloudflare_workers") {
-        "workers"
     } else {
         null
     }

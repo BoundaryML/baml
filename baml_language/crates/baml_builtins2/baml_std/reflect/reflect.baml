@@ -10,28 +10,6 @@ class Arg {
     type: root.Type,
 }
 
-/// Metadata baked into reflected schema definitions.
-class Meta {
-    alias: string?,
-    description: string?,
-    docstring: string?,
-    other: map<string, string>,
-    /// True when a class field or enum variant is marked `@skip`: it is left
-    /// out of prompts, output schemas and parsing. Always false for the
-    /// metadata of a class or enum itself.
-    skip: bool,
-}
-
-/// A value paired with schema metadata. For type values this lets metadata be
-/// attached without mutating the minted definition.
-class WithMeta<T> {
-    ty: T,
-    alias: string?,
-    description: string?,
-    docstring: string?,
-    other: map<string, string>,
-}
-
 /// A source range attached to a compiler diagnostic. Compile- and eval-door
 /// diagnostics carry their source range; structured construction diagnostics
 /// report `span = null`, including constructors invoked from BAML.
@@ -126,22 +104,6 @@ interface TypeView {
         self.as_type().kind()
     }
 
-    /// Pair this type value with schema metadata without changing its identity.
-    function meta(
-        self,
-        alias: string? = null,
-        description: string? = null,
-        docstring: string? = null,
-        other: map<string, string>? = null,
-    ) -> root.WithMeta<root.Type> throws never {
-        self.as_type().meta(
-            alias = alias,
-            description = description,
-            docstring = docstring,
-            other = other,
-        )
-    }
-
     /// True iff this type nominally implements the interface `other`. Any
     /// concrete type can: a class, an enum, a primitive, a list, a map, ...
     /// `other` pins the interface's associated types (an omitted one takes
@@ -157,6 +119,13 @@ interface TypeView {
     /// when `other` is not a concrete type.
     function implemented_by(self, other: root.TypeView) -> bool throws never {
         self.as_type().implemented_by(other)
+    }
+
+    /// The realized associated type named `name` on this type's implementation
+    /// of `iface`, or `null` if this type does not implement `iface` or `iface`
+    /// declares no such associated type.
+    function associated_type(self, iface: root.TypeView, name: string) -> root.Type? throws never {
+        self.as_type().associated_type(iface, name)
     }
 }
 
@@ -174,51 +143,33 @@ function _as_types(types: root.TypeView[]) -> root.Type[] throws never {
     out
 }
 
-/// (internal) Class field rows with each view replaced by the `type` value it
-/// views, and each `WithMeta` row kept as is; see `_as_types`.
-function _as_field_rows(
-    fields: map<string, root.TypeView | root.WithMeta<root.Type>>,
-) -> map<string, root.Type | root.WithMeta<root.Type>> throws never {
-    let rows: map<string, root.Type | root.WithMeta<root.Type>> = {};
+function _as_type_map(fields: map<string, root.TypeView>) -> map<string, root.Type> throws never {
+    let rows: map<string, root.Type> = {};
     // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
     for (let i = 0; i < fields.length(); i += 1) {
-        let pair: (string, root.TypeView | root.WithMeta<root.Type>) = fields._entry_at(i) else {
+        let pair: (string, root.TypeView) = fields._entry_at(i) else {
             continue;
         };
-        rows[pair.0] = match (pair.1) {
-            let view: root.TypeView => view.as_type(),
-            let row => row,
-        };
+        rows[pair.0] = pair.1.as_type();
     }
     rows
 }
 
-/// (internal) Shallow copy of an optional `map<string, string>`, defaulting to `{}`.
-function _copy_string_map(other: map<string, string>?) -> map<string, string> throws never {
-    let copied: map<string, string> = {};
-    if let src: map<string, string> = other {
-        // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
-        for (let i = 0; i < src.length(); i += 1) {
-            let pair: (string, string) = src._entry_at(i) else {
-                continue;
-            };
-            copied[pair.0] = pair.1;
-        }
-    }
-    copied
-}
-
 /// The closed set of reflection views for a runtime `type` value.
 type TypeKind = root.Class
+    | root.GenericClass
     | root.Enum
+    | root.EnumVariant
     | root.Union
     | root.Literal
     | root.Array
     | root.Map
     | root.Interface
+    | root.GenericInterface
     | root.Primitive
     | root.Function
-    | root.Tuple;
+    | root.Tuple
+    | root.TypeAlias;
 
 /// Implemented automatically by every function value, with its parameter
 /// list erased. `Returns` pins the held function's return type and `Throws`
@@ -324,8 +275,9 @@ interface AnyClass {
                 return root.class.Field {
                     name: field.name,
                     type: field.type,
-                    meta: field.meta,
                     _owner: self,
+                    _owner_ty: field._owner_ty,
+                    _index: field._index,
                 };
             }
         }
@@ -362,8 +314,9 @@ interface AnyClass {
             fields.push(root.class.Field {
                 name: field.name,
                 type: field.type,
-                meta: field.meta,
                 _owner: self,
+                _owner_ty: field._owner_ty,
+                _index: field._index,
             })
         }
         fields
@@ -383,19 +336,37 @@ interface AnyClass {
         root.Type.of_value(self)
     }
 
-    /// The class declaration's schema metadata, or empty metadata when the
-    /// runtime type is not a class.
-    function attributes(self) -> root.Meta throws never {
+    /// This class declaration's `///` documentation comment, or `null` if
+    /// none was written (or when the runtime type is not a class).
+    function docstring(self) -> string? throws never {
         let class_type: root.Class = root.Type.of_value(self).as_class() else {
-            return root.Meta {
-                alias: null,
-                description: null,
-                docstring: null,
-                other: {},
-                skip: false,
-            };
+            return null;
         };
-        class_type.metadata()
+        class_type.docstring()
+    }
+
+    /// True iff this value's class carries a tag of class `T`. Allocates nothing.
+    function has_tag<T extends root.ClassTag>(self) -> bool throws never {
+        let class_type: root.Class = root.Type.of_value(self).as_class() else {
+            return false;
+        };
+        class_type.has_tag<T>()
+    }
+
+    /// Returns a fresh instance of tag `T` attached to this value's class, or `null`.
+    function tag<T extends root.ClassTag>(self) -> T? throws never {
+        let class_type: root.Class = root.Type.of_value(self).as_class() else {
+            return null;
+        };
+        class_type.tag<T>()
+    }
+
+    /// Returns fresh instances of all tags attached to this value's class, in declaration order.
+    function tags(self) -> root.ClassTag[] throws never {
+        let class_type: root.Class = root.Type.of_value(self).as_class() else {
+            return [];
+        };
+        class_type.tags()
     }
 }
 
@@ -419,6 +390,41 @@ class Signature {
     errors: root.Type,
     /// The function's doc comment (joined `///` lines); null when absent.
     docstring: string?,
+    /// (internal) The declaration this signature was read from, for tag
+    /// lookup; null when it has no tags.
+    _func: AnyFunction?,
+
+    /// True iff the function carries a tag of class `T`. Allocates nothing.
+    //rust:allow_object_writes
+    rust function has_tag<T extends FunctionTag>(self) -> bool throws never
+
+    /// (internal) Zero-arg pure builder thunk for tag `T`, or `null`.
+    //rust:allow_object_writes
+    rust function _tag_builder<T extends FunctionTag>(self) -> (() -> T throws never)? throws never
+
+    /// (internal) All zero-arg pure tag builder thunks, in declaration order.
+    //rust:allow_object_writes
+    rust function _tag_builders(self) -> (() -> FunctionTag throws never)[] throws never
+
+    /// Returns a fresh instance of tag `T` attached to the function, or `null`.
+    function tag<T extends FunctionTag>(self) -> T? throws never {
+        let build = self._tag_builder<T>();
+        if (build == null) {
+            return null;
+        }
+        build()
+    }
+
+    /// Returns fresh instances of all tags attached to the function, in
+    /// declaration order. Empty for a lambda or a host callable.
+    function tags(self) -> FunctionTag[] throws never {
+        let builders = self._tag_builders();
+        let out: FunctionTag[] = [];
+        for (let i = 0; i < builders.length(); i += 1) {
+            out.push(builders[i]());
+        }
+        out
+    }
 }
 
 /// Thrown by `reflect.call_any` when the supplied arguments or returned value
@@ -434,7 +440,8 @@ class InvalidArgumentError {
     got: root.Type,
 }
 
-/// One-shot compiler output consumed by Package._finish.
+/// One-shot compiler output consumed by Package._finish: a package, or the next
+/// program of macros to run (`Package._macro_step`).
 rust class CompileArtifact {}
 
 /// (internal) A value through which a package's tests are reached. The
@@ -450,7 +457,15 @@ class Package {
     _inner: unknown,
 
     /// The package lexically enclosing this call site.
-    builtin function current() -> Package throws never
+    //baml:trust_me_bro
+    inline function current() -> Package throws never {
+        `
+            bb0: {
+                _0 = site_package();
+                return;
+            }
+        `
+    }
 
     /// The program's root package: the one the host loaded, whichever
     /// package the call is written in.
@@ -459,6 +474,9 @@ class Package {
 
     /// Compiles `files` into an isolated package, resolving its dependencies
     /// against `packages`.
+    ///
+    /// The macros that the source uses run in this program first: those it
+    /// declares, and those of `packages`.
     ///
     /// # Parameters
     ///
@@ -474,18 +492,43 @@ class Package {
     function compile(files: map<string, string>, packages: map<string, Package> = {}) -> Package
         throws unknown
     {
-        let artifact = Package._compile(files, packages);
-        Package._finish(artifact, packages)
+        // The macros take time, and someone else can change these meanwhile.
+        let files = { ...files };
+        let packages = { ...packages };
+        let answers: map<string, string> = {};
+        while (true) {
+            // The compiler keeps nothing between two calls. It gets as far as the
+            // next run of macros that `answers` does not have.
+            let artifact = Package._compile(files, packages, answers);
+            let step: string[] = Package._macro_step(artifact) else {
+                return Package._finish(artifact, packages);
+            };
+            let answer = {
+                let main = Package._finish(artifact, packages)
+                    .get_function<(string) -> string throws unknown>("root._baml_macro_main");
+                main(step[1])
+            } catch_all_panics (e) {
+                _ => ast._all_failed(e),
+            };
+            answers.set(step[0] + step[1], answer);
+        }
     }
 
-    //baml:effects none
+    /// (internal) The compiler's output for `files`, whose macros returned `answers`
+    /// so far, each by the name of its program and the argument in a row.
     //rust:async
     rust function _compile(
         files: map<string, string>,
         packages: map<string, Package>,
+        answers: map<string, string>,
     ) -> CompileArtifact throws root.errors.CompilationError
 
-    //baml:dispatches none
+    /// (internal) The name of a program of macros to run before the rest can be
+    /// compiled, and the argument for it, or `null` when `artifact` is the package.
+    /// `artifact` is the program then.
+    //rust:allow_object_writes
+    rust function _macro_step(artifact: CompileArtifact) -> string[]? throws never
+
     //rust:allow_object_writes
     //rust:async
     rust function _finish(artifact: CompileArtifact, packages: map<string, Package>) -> Package
@@ -499,8 +542,10 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package exports no class called
     ///   `name`.
-    function get_class(self, name: string) -> root.Class throws root.errors.NotFound {
-        let found: root.Class = self.find_class(name) else {
+    function get_class(self, name: string) -> root.Class | root.GenericClass
+        throws root.errors.NotFound
+    {
+        let found: root.Class | root.GenericClass = self.find_class(name) else {
             throw root.errors.NotFound {
                 message: "no class named " + name + " in this package",
             };
@@ -511,7 +556,7 @@ class Package {
     /// The exported class called `name`, or `null` if the package exports
     /// none.
     //rust:allow_object_writes
-    rust function find_class(self, name: string) -> root.Class? throws never
+    rust function find_class(self, name: string) -> (root.Class | root.GenericClass)? throws never
 
     /// The exported enum called `name`. A name the package exports as some
     /// other kind of declaration is a miss. `find_enum` returns `null` instead
@@ -542,8 +587,10 @@ class Package {
     ///
     /// - `reflect.errors.NotFound` if the package exports no interface called
     ///   `name`.
-    function get_interface(self, name: string) -> root.Interface throws root.errors.NotFound {
-        let found: root.Interface = self.find_interface(name) else {
+    function get_interface(self, name: string) -> root.Interface | root.GenericInterface
+        throws root.errors.NotFound
+    {
+        let found: root.Interface | root.GenericInterface = self.find_interface(name) else {
             throw root.errors.NotFound {
                 message: "no interface named " + name + " in this package",
             };
@@ -554,7 +601,8 @@ class Package {
     /// The exported interface called `name`, or `null` if the package exports
     /// none.
     //rust:allow_object_writes
-    rust function find_interface(self, name: string) -> root.Interface? throws never
+    rust function find_interface(self, name: string) -> (root.Interface | root.GenericInterface)?
+        throws never
 
     /// A package that exports everything this one does, plus `types` under
     /// the given names, for a later `Package.compile` to mount: a bare class,
@@ -577,8 +625,6 @@ class Package {
         self._with_types(mounted)
     }
 
-    /// (internal) Internal native backing `with_types`; every type is a `type`
-    /// value.
     //rust:allow_object_writes
     rust function _with_types(self, types: map<string, root.Type>) -> Package
         throws root.errors.CompilationError
@@ -619,7 +665,7 @@ class Package {
 
     /// Exported class types, keyed by package-local name.
     //rust:allow_object_writes
-    rust function classes(self) -> map<string, root.Class> throws never
+    rust function classes(self) -> map<string, root.Class | root.GenericClass> throws never
 
     /// Exported enum types, keyed by package-local name.
     //rust:allow_object_writes
@@ -627,7 +673,8 @@ class Package {
 
     /// Exported interface types, keyed by package-local name.
     //rust:allow_object_writes
-    rust function interfaces(self) -> map<string, root.Interface> throws never
+    rust function interfaces(self) -> map<string, root.Interface | root.GenericInterface>
+        throws never
 
     /// Exported free-function signatures, keyed by package-local name.
     //rust:allow_object_writes
@@ -693,7 +740,6 @@ class Package {
 /// (internal) Structural error rendering that keeps `reflect` a root
 /// package. This is the dependency-free counterpart of `string.from`: its VM
 /// implementation shares the same renderer without importing `baml`.
-//baml:dispatches to_string
 //rust:allow_object_writes
 //rust:async
 rust function _render_cause(value: unknown) -> string throws never
@@ -717,7 +763,6 @@ rust function signature(f: AnyFunction) -> Signature throws never
 /// results and an exhaustive catch; a bare `AnyFunction` returns `unknown`
 /// and throws `unknown` (which covers `InvalidArgumentError` and
 /// `reflect.errors.CompilationError`).
-//baml:dispatches none
 //rust:allow_object_writes
 //rust:async
 rust function call_any<R, E>(

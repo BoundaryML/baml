@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id, Doc } from "../../../convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
@@ -61,8 +61,8 @@ export function DecisionCard({ decision, currentVersionNumber, onNavigateToComme
   const [editRationale, setEditRationale] = useState(decision.rationale || "");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const updateDecision = useMutation(api.decisions.update);
-  const deleteDecision = useMutation(api.decisions.remove);
+  const updateDecision = useBepMutation(api.decisions.update);
+  const deleteDecision = useBepMutation(api.decisions.remove);
 
   const formatDate = (timestamp: number) => {
     return new Date(timestamp).toLocaleDateString("en-US", {
@@ -217,7 +217,6 @@ export function DecisionCard({ decision, currentVersionNumber, onNavigateToComme
             </p>
           )}
 
-          {/* Source Comments */}
           {decision.sourceComments && decision.sourceComments.length > 0 && (
             <div className="mt-3 pt-3 border-t border-dashed border-green-300 dark:border-green-800">
               <div className="flex items-center gap-1 text-xs text-muted-foreground mb-2">

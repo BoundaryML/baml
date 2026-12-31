@@ -1,3 +1,21 @@
+import type {
+  WasmFunctionResponse,
+  WasmLLMFailure,
+  WasmLLMResponse,
+  WasmTestResponse,
+} from '@gloo-ai/baml-schema-wasm-web';
+import { useAtom, useAtomValue } from 'jotai';
+import {
+  AlertCircle,
+  Brain,
+  CheckCircle,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Cpu,
+  XCircle,
+} from 'lucide-react';
+import { useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -6,25 +24,14 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import type {
-  WasmFunctionResponse,
-  WasmLLMFailure,
-  WasmLLMResponse,
-  WasmTestResponse,
-} from '@gloo-ai/baml-schema-wasm-web';
-import { useAtom, useAtomValue } from 'jotai';
-import { Brain, ChevronDown, Clock, Cpu } from 'lucide-react';
-import { ChevronUp } from 'lucide-react';
-import { AlertCircle, CheckCircle, XCircle } from 'lucide-react';
-import { useState } from 'react';
 import {
   type DoneTestStatusType,
   type TestState,
   testCaseResponseAtom,
 } from '../../atoms';
 import { FunctionTestName } from '../../function-test-name';
-import RenderText from '../LongText';
 import { Loader } from '../components';
+import RenderText from '../long-text';
 import { selectedHistoryIndexAtom, testHistoryAtom } from './atoms';
 
 interface TestId {
@@ -38,25 +45,32 @@ const TestPanel = () => {
   );
   const testHistory = useAtomValue(testHistoryAtom);
 
-  // forgive me for this any
-  const getHistoryButtonColor = (test: any, isSelected: boolean) => {
+  const getHistoryButtonColor = (
+    test: {
+      response?: {
+        status?: TestState['status'];
+        response_status?: DoneTestStatusType;
+      };
+    },
+    isSelected: boolean,
+  ) => {
     const status = test.response?.status as TestState['status'];
     const finalState = test.response?.response_status as DoneTestStatusType;
 
     const baseClasses = isSelected
       ? {
-          running: 'bg-blue-300',
+          default: 'bg-gray-300 text-gray-950',
           error: 'bg-red-300 text-red-950',
+          running: 'bg-blue-300',
           success: 'bg-green-300 text-green-950',
           warning: 'bg-yellow-300 text-yellow-950',
-          default: 'bg-gray-300 text-gray-950',
         }
       : {
-          running: 'border-blue-200 border hover:bg-blue-100',
+          default: 'border-gray-200 border hover:bg-gray-100',
           error: 'border-red-200 border hover:bg-red-100',
+          running: 'border-blue-200 border hover:bg-blue-100',
           success: 'border-green-200 border hover:bg-green-100',
           warning: 'border-yellow-200 border hover:bg-yellow-100',
-          default: 'border-gray-200 border hover:bg-gray-100',
         };
 
     if (status === 'running') {
@@ -102,12 +116,14 @@ const TestPanel = () => {
                 <div className="flex gap-1">
                   {testHistory.slice(-7).map((test, index) => (
                     <button
-                      key={index}
-                      onClick={() => setSelectedHistoryIndex(index)}
                       className={`h-6 min-w-6 rounded px-1.5 text-xs  ${getHistoryButtonColor(
                         test,
                         selectedHistoryIndex === index,
                       )}`}
+                      // biome-ignore lint/suspicious/noArrayIndexKey: history entries are indexed by position
+                      key={index}
+                      onClick={() => setSelectedHistoryIndex(index)}
+                      type="button"
                     >
                       {testHistory.length - index}
                     </button>
@@ -129,11 +145,11 @@ const TestPanel = () => {
                     : 'No timestamp available'}
                 </div>
                 <TestResult
+                  historicalResponse={selectedTest.response}
                   testId={{
                     functionName: selectedTest.functionName,
                     testName: selectedTest.testName,
                   }}
-                  historicalResponse={selectedTest.response}
                 />
               </>
             );
@@ -232,8 +248,12 @@ const TestResult = ({
           testName={testId.testName}
         />
         <TestStatus
+          finalState={
+            'response_status' in displayResponse
+              ? displayResponse.response_status
+              : undefined
+          }
           status={displayResponse.status}
-          finalState={(displayResponse as any)?.response_status}
         />
       </div>
 
@@ -250,8 +270,8 @@ const TestResult = ({
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Badge
-                        variant="outline"
                         className="flex items-center space-x-1"
+                        variant="outline"
                       >
                         <Brain className="h-3 w-3" />
                         <span>
@@ -267,8 +287,8 @@ const TestResult = ({
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Badge
-                      variant="outline"
                       className="flex items-center space-x-1 sm:hidden lg:flex"
+                      variant="outline"
                     >
                       <Clock className="h-3 w-3" />
                       <span>
@@ -420,18 +440,6 @@ const RenderDoneResponse: React.FC<{
   return null;
 };
 
-// const RenderLLMResponse: React.FC<{ response: WasmLLMFailure }> = ({ response }) => {
-//   return (
-//     <div className="text-xs space-y-0.5">
-//       <div className="text-muted-foreground">Client: <span className="text-foreground">{response.client_name()}</span></div>
-//       <div className="text-muted-foreground">Model: <span className="text-foreground">{response.model || 'N/A'}</span></div>
-//       <div className="text-muted-foreground">Latency: <span className="text-foreground">{response.latency_ms.toString()}ms</span></div>
-//       <div className="text-muted-foreground">Error Code: <span className="text-foreground">{response.code}</span></div>
-//       <div className="text-muted-foreground">Message: <span className="text-foreground">{response.message}</span></div>
-//     </div>
-//   );
-// }
-
 function RenderLLMFailure({ response }: { response: WasmLLMFailure }) {
   const [isExpanded, setIsExpanded] = useState(false);
 
@@ -445,10 +453,10 @@ function RenderLLMFailure({ response }: { response: WasmLLMFailure }) {
       </div>
       <div>
         <Button
-          variant="ghost"
-          size="sm"
-          onClick={toggleExpand}
           className="h-auto p-0 font-normal"
+          onClick={toggleExpand}
+          size="sm"
+          variant="ghost"
         >
           {isExpanded ? (
             <>
@@ -473,7 +481,7 @@ function RenderLLMFailure({ response }: { response: WasmLLMFailure }) {
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Badge variant="outline" className="flex items-center space-x-1">
+              <Badge className="flex items-center space-x-1" variant="outline">
                 <Brain className="h-3 w-3" />
                 <span>{response.client_name()}</span>
               </Badge>
@@ -489,8 +497,8 @@ function RenderLLMFailure({ response }: { response: WasmLLMFailure }) {
             <Tooltip>
               <TooltipTrigger asChild>
                 <Badge
-                  variant="outline"
                   className="flex items-center space-x-1"
+                  variant="outline"
                 >
                   <Cpu className="h-3 w-3" />
                   <span>{response.model}</span>
@@ -506,7 +514,7 @@ function RenderLLMFailure({ response }: { response: WasmLLMFailure }) {
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Badge variant="outline" className="flex items-center space-x-1">
+              <Badge className="flex items-center space-x-1" variant="outline">
                 <Clock className="h-3 w-3" />
                 <span>{response.latency_ms.toString()}ms</span>
               </Badge>

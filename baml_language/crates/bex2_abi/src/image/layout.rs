@@ -1,6 +1,3 @@
-//! Laying an arena out: giving every definition its place in its section,
-//! and listing every fixup at its place.
-
 use std::{convert::Infallible, marker::PhantomData};
 
 use bex2_heap_types::{
@@ -12,20 +9,11 @@ use super::{
     ArenaDefinition, DataContents, ImageAddress, ImageFixup, ImageTarget, LaidOutImage, Section,
 };
 
-/// A function's machine code, as far as laying an arena out is concerned:
-/// how long it is, and what its bytes are once everything has a place.
-///
-/// How far apart the sections end up is only something code cares about,
-/// so nothing here says: code that encodes distances knows it for itself.
 pub trait ImageCode: Sized {
     type Error;
 
-    /// How many bytes of the text it takes.
     fn size(&self) -> usize;
 
-    /// Its bytes, for being `function` in an arena laid out as `layout`
-    /// says. There are as many of them as [`Self::size`] said: the layout
-    /// was made from that.
     fn into_bytes(
         self,
         function: IdIn<section::Text>,
@@ -33,7 +21,6 @@ pub trait ImageCode: Sized {
     ) -> Result<Vec<u8>, Self::Error>;
 }
 
-/// An arena with no code in it.
 impl ImageCode for Infallible {
     type Error = Infallible;
 
@@ -46,7 +33,6 @@ impl ImageCode for Infallible {
     }
 }
 
-/// Where each definition of an arena is in its image.
 #[derive(Debug)]
 pub struct ImageLayout {
     text: SectionLayout,
@@ -80,7 +66,6 @@ impl ImageLayout {
             .chain(layout.fixups(&read_only))
             .chain(layout.fixups(&data))
             .collect::<Result<_, _>>()?;
-        // One more than the largest offset any of them names.
         let own_tags = (fixups.iter())
             .filter_map(|fixup| match fixup.value {
                 FixupValue::OwnTag { offset } => Some(offset),
@@ -93,7 +78,8 @@ impl ImageLayout {
                 | FixupValue::OwnGlobal { .. }
                 | FixupValue::ForeignGlobal(_)
                 | FixupValue::OwnTypeIndex(_)
-                | FixupValue::OwnPackageId => None,
+                | FixupValue::OwnPackageId
+                | FixupValue::DependencyPackageId(_) => None,
             })
             .max()
             .map_or(Some(0), |largest| largest.checked_add(1))
@@ -117,7 +103,6 @@ impl ImageLayout {
         Ok((image, layout))
     }
 
-    /// Where `allocation` is.
     pub fn address(
         &self,
         allocation: impl Into<AllocationId>,
@@ -133,7 +118,6 @@ impl ImageLayout {
         }
     }
 
-    /// The size of each section.
     pub fn extents(&self) -> ImageExtents {
         ImageExtents {
             read_only: self.read_only.len() as u64,
@@ -150,7 +134,6 @@ impl ImageLayout {
         }
     }
 
-    /// What `symbol` is called once the arena is laid out.
     fn target<Outside, Id: Into<AllocationId>>(
         &self,
         symbol: Symbol<Outside, Id>,
@@ -161,8 +144,6 @@ impl ImageLayout {
         })
     }
 
-    /// The fixups that the definitions of `section` hold, each at its
-    /// place in the image.
     fn fixups<'a, S: InSection, C, Outside: Copy>(
         &'a self,
         section: &'a Defined<S, C, Outside>,
@@ -182,8 +163,6 @@ impl ImageLayout {
         })
     }
 
-    /// The bytes of `section` in the image: those of each of its
-    /// definitions that has any, at its place, and zeros between them.
     fn bytes<S: InSection, C: Contents<S, E>, E, Outside>(
         &self,
         section: Defined<S, C, Outside>,
@@ -196,8 +175,6 @@ impl ImageLayout {
             (placed.offsets.iter().zip(section.definitions)).enumerate()
         {
             if let Extent::Bytes(len) = definition.contents.extent() {
-                // In bounds: it was placed inside the section for `len`
-                // bytes.
                 (definition.contents).write(IdIn::new(index), self, &mut image[offset..][..len])?;
             }
         }
@@ -205,10 +182,7 @@ impl ImageLayout {
     }
 }
 
-/// A section every name of which is defined, as something an image can
-/// hold.
 struct Defined<S, C, Outside> {
-    /// By the number of its name.
     definitions: Vec<Definition<C, Outside>>,
     section: PhantomData<fn() -> S>,
 }
@@ -242,17 +216,13 @@ impl<S: InSection, C, Outside> Defined<S, C, Outside> {
     }
 }
 
-/// How much of its section a definition takes.
 #[derive(Clone, Copy)]
 enum Extent {
-    /// This many bytes, which are in the image.
     Bytes(usize),
-    /// This many bytes of zeros, which are not.
     Zeros(usize),
 }
 
 impl Extent {
-    /// How many bytes, whether or not they are in the image.
     const fn size(self) -> usize {
         match self {
             Self::Bytes(size) | Self::Zeros(size) => size,
@@ -260,18 +230,9 @@ impl Extent {
     }
 }
 
-/// What the section `S` holds, which takes some of it.
-///
-/// `E` is what can be wrong with an arena's code.
 trait Contents<S, E>: Sized {
-    /// How much of its section it takes.
     fn extent(&self) -> Extent;
 
-    /// Writes its bytes in the image, for being `allocation` in an arena
-    /// laid out as `layout` says.
-    ///
-    /// Only something whose [`Self::extent`] is [`Extent::Bytes`] is asked,
-    /// and `into` is that many bytes: the ones the layout gave it.
     fn write(
         self,
         allocation: IdIn<S>,
@@ -293,7 +254,6 @@ impl<Code: ImageCode> Contents<section::Text, Code::Error> for Code {
     ) -> Result<(), LayOutError<Code::Error>> {
         let bytes = (self.into_bytes(function, layout))
             .map_err(|error| LayOutError::Code { function, error })?;
-        // Fails if it is not as long as it said it would be.
         into.copy_from_slice(&bytes);
         Ok(())
     }
@@ -321,32 +281,24 @@ impl<S, E> Contents<S, E> for DataContents {
     fn write(self, _: IdIn<S>, _: &ImageLayout, into: &mut [u8]) -> Result<(), LayOutError<E>> {
         match self {
             Self::Bytes(bytes) => into.copy_from_slice(&bytes),
-            // Not asked: zeros have no bytes in the image.
             Self::Zeros(_) => {}
         }
         Ok(())
     }
 }
 
-/// Where each definition of one section is in it.
 #[derive(Debug)]
 struct SectionLayout {
-    /// The offset of each definition, by its number.
     offsets: Vec<usize>,
-    /// How many bytes of the section are in the image.
     initialized: usize,
-    /// How many bytes of zeros follow those, which are not.
     zeroed: usize,
 }
 
 impl SectionLayout {
-    /// Places each definition of `section`. The ones with bytes come
-    /// first, in the order they were named, then the ones that are zeros.
     fn new<S, C: Contents<S, E>, E, Outside>(
         section: &Defined<S, C, Outside>,
     ) -> Result<Self, LayOutError<E>> {
         let mut run = Run::default();
-        // Zeros have no place until everything with bytes has one.
         let mut offsets = (section.definitions.iter())
             .map(|definition| match definition.contents.extent() {
                 Extent::Bytes(size) => run.push(definition.align, size),
@@ -367,23 +319,17 @@ impl SectionLayout {
         })
     }
 
-    /// How long the section is.
     const fn len(&self) -> usize {
         self.initialized + self.zeroed
     }
 }
 
-/// Things placed one after another.
 #[derive(Default)]
 struct Run {
-    /// The offset after the last of them.
     end: usize,
 }
 
 impl Run {
-    /// Places something `size` bytes long and aligned to `align` after the
-    /// last, and gives its offset. `None` if that is past what an offset
-    /// can be.
     fn push(&mut self, align: usize, size: usize) -> Option<usize> {
         let offset = self.end.checked_next_multiple_of(align)?;
         self.end = offset.checked_add(size)?;
@@ -391,8 +337,6 @@ impl Run {
     }
 }
 
-/// Why an arena could not be laid out. `E` is what can be wrong with its
-/// code.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LayOutError<E> {
     #[error("{0:?} was reserved and never defined")]
@@ -418,13 +362,10 @@ pub enum LayOutError<E> {
     NotOfTheArena(#[from] NotOfTheArena),
 }
 
-/// A name the arena did not give: its number is past what its section
-/// holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("{0:?} is not a name of this arena")]
 pub struct NotOfTheArena(pub AllocationId);
 
-// Rust tests: laying an arena out is not something BAML code can do.
 #[cfg(test)]
 mod tests {
     use bex2_heap_types::{ImageTextId, ImageTypeId, TypeDesc};
@@ -459,7 +400,6 @@ mod tests {
         let outside = HostSymbol::Dependency(ImageDependencyId(0));
         let address = |target| FixupValue::Address { target, addend: 0 };
 
-        // Two declarations that each hold the other's address.
         let package = arena.data.reserve();
         let class = arena.data.reserve();
         let ty = arena.type_desc(TypeDesc::Class {
@@ -467,8 +407,6 @@ mod tests {
             type_args: Vec::new(),
         });
         let elsewhere = arena.type_desc(TypeDesc::Enum(Symbol::External(outside)));
-        // A type is wider than an address, so each is last in what holds
-        // it.
         let realized = FixupValue::Realized(ty);
         let template = FixupValue::Template(elsewhere);
         let class_len = 16 + realized.size();
@@ -505,8 +443,6 @@ mod tests {
         arena.packages.push(package);
 
         let (image, layout) = ImageLayout::lay_out(arena).unwrap();
-        // In the order they were named, whatever order they were defined
-        // in.
         assert_eq!(layout.address(package), Ok(in_data(0)));
         let class_at = package_len.next_multiple_of(8) as u64;
         assert_eq!(layout.address(class), Ok(in_data(class_at)));
@@ -598,7 +534,6 @@ mod tests {
             }
         );
 
-        // A fixup past the end of what holds it, and two over each other.
         for fixups in [
             vec![(12, FixupValue::Arena)],
             vec![
@@ -617,14 +552,12 @@ mod tests {
 
     #[test]
     fn a_name_of_another_arena_is_an_error() {
-        // Three names, where the arena laid out has one.
         let mut other = CodeLess::default();
         other.data.reserve();
         other.data.reserve();
         let foreign = other.data.reserve();
         let not_of_the_arena = LayOutError::NotOfTheArena(NotOfTheArena(foreign.into()));
 
-        // As what an address is of.
         let mut arena = CodeLess::default();
         let address = FixupValue::Address {
             target: Symbol::Defined(foreign.into()),
@@ -633,13 +566,11 @@ mod tests {
         arena.data.push(bytes(8, vec![(0, address)]));
         assert_eq!(ImageLayout::lay_out(arena).unwrap_err(), not_of_the_arena);
 
-        // As the declaration a type names.
         let mut arena = CodeLess::default();
         arena.data.push(bytes(8, Vec::new()));
         arena.type_desc(TypeDesc::Enum(Symbol::Defined(foreign)));
         assert_eq!(ImageLayout::lay_out(arena).unwrap_err(), not_of_the_arena);
 
-        // As a package.
         let mut arena = CodeLess::default();
         arena.data.push(bytes(8, Vec::new()));
         arena.packages.push(foreign);

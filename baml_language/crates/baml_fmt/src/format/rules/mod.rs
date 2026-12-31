@@ -23,13 +23,6 @@ mod stmts;
 mod templates;
 mod types;
 
-/// Items are separated by one blank line, except that a run of globals keeps
-/// the grouping it was written with: adjacent `let`s stay adjacent, and a
-/// blank line the author put between two of them stays. The blank line goes
-/// where the author put one among the comments before an item: a comment
-/// written right after the previous item, with the blank line after it,
-/// stays with that item. Comments before the first item come first; a file
-/// with nothing but comments is those comments.
 impl FormatNode for SourceFile {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let d = f.docs;
@@ -71,7 +64,6 @@ impl FormatNode for Bogus {
     }
 }
 
-/// The node types that print as written until their rule exists.
 macro_rules! verbatim {
     ($($node:ident),* $(,)?) => {
         $(impl FormatNode for nodes::$node {
@@ -83,8 +75,6 @@ macro_rules! verbatim {
 }
 
 verbatim! {
-    // items
-    RemovedItem, JinjaArg,
     // the parts of a template, printed by the template as a whole
     TemplateInterp, TemplateFor, TemplateForOpen, TemplateIf, TemplateIfOpen, TemplateElif,
     TemplateElse, TemplateEndTag,

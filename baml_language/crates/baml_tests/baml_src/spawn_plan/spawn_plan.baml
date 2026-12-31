@@ -394,7 +394,7 @@ test "a bound method is a task's body" {
 
 // A body may also be a function whose parameters all have defaults: the task
 // starts it with those defaults, as a call through the `() -> T` value would.
-// (Every LLM function has such parameters.) Each kind below enters the task
+// Each kind below enters the task
 // differently: a function, a specialized generic function, a static method,
 // and a stdlib method.
 function with_default(x: int = 3) -> int throws never { x }

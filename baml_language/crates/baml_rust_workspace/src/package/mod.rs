@@ -33,36 +33,29 @@ use crate::{
     mod_lines, slashes,
 };
 
-/// The generated crate of package `auth` is `baml_auth`.
 const TYPES_PREFIX: &str = "baml_";
 const CONNECTORS_PREFIX: &str = "connectors_";
 
-/// What `link!` calls the user's `Package`, whatever its name is.
 const PACKAGE_ALIAS: &str = "BamlPackage";
 
-/// The feature that makes each `baml_todo!` a compile error.
 pub const STRICT_FEATURE: &str = "strict";
 
 /// The crate in `.baml/rust/versions/`. Cargo only writes the versions of
 /// libraries into the user's `Cargo.lock` that a crate in their workspace names.
 pub const VERSIONS_CRATE: &str = "outside_versions";
 
-/// A package with Rust functions or Rust classes.
 pub struct PackageInput<'a> {
     pub name: &'a str,
     /// What tells it from another package with the same name. Only the names of
     /// its Cargo packages have it. Rust code never sees it.
     pub suffix: Option<&'a str>,
     pub own: PackageId,
-    /// The package itself and everything it depends on.
     pub packages: HashMap<PackageId, VisiblePackage<'a>>,
     pub functions: Vec<RustFunction<'a>>,
 }
 
-/// A `rust function` of the package, as the compiler describes it.
 pub struct RustFunction<'a> {
     pub namespace: Vec<Name>,
-    /// The class that it is a method of.
     pub class: Option<Name>,
     pub name: Name,
     pub meta: &'a RustFnMeta,
@@ -70,7 +63,6 @@ pub struct RustFunction<'a> {
 }
 
 impl RustFunction<'_> {
-    /// As BAML writes it, such as `root.oauth.login`.
     fn path(&self) -> String {
         std::iter::once("root")
             .chain(self.namespace.iter().map(Name::as_str))
@@ -81,21 +73,14 @@ impl RustFunction<'_> {
     }
 }
 
-/// Where the crates are, for the paths in their `Cargo.toml` files.
 pub struct Locations {
-    /// The folder of `baml_native_rt`.
     pub runtime: PathBuf,
-    /// From the folder of the connectors to that of the package's own crate.
     pub user_crate: PathBuf,
-    /// The name in the package's own `Cargo.toml`.
     pub user_crate_name: String,
-    /// From the folder of the connectors to that of the types.
     pub types_crate: PathBuf,
-    /// Whether the user's workspace has the crate [`VERSIONS_CRATE`].
     pub has_versions: bool,
 }
 
-/// A crate to write to a folder. Paths are relative to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratedCrate {
     pub name: String,
@@ -106,7 +91,6 @@ pub struct GeneratedCrate {
 pub struct GeneratedPackage {
     pub types: GeneratedCrate,
     pub connectors: GeneratedCrate,
-    /// The first `lib.rs` of the package.
     pub starter: String,
 }
 
@@ -133,7 +117,6 @@ pub enum PackageError {
     NamedLikePrimitive(String),
 }
 
-/// The name of the crate with the types of `package`.
 #[must_use]
 pub fn types_crate_name(package: &str) -> String {
     format!("{TYPES_PREFIX}{}", cargo_slug(package))
@@ -150,20 +133,17 @@ pub fn user_crate_name(package: &str) -> String {
     }
 }
 
-/// The name of the crate that connects `package` to compiled BAML.
 #[must_use]
 pub fn connectors_crate_name(package: &str) -> String {
     format!("{CONNECTORS_PREFIX}{}", cargo_slug(package))
 }
 
-/// [`connectors_crate_name`] of the package that has the types crate `types`.
 #[must_use]
 pub fn connectors_of_types_crate(types: &str) -> String {
     let package = types.strip_prefix(TYPES_PREFIX).unwrap_or(types);
     format!("{CONNECTORS_PREFIX}{package}")
 }
 
-/// `name`, with the suffix of a package that is not a part of the project.
 #[must_use]
 pub fn suffixed(name: &str, suffix: Option<&str>) -> String {
     match suffix {
@@ -172,11 +152,6 @@ pub fn suffixed(name: &str, suffix: Option<&str>) -> String {
     }
 }
 
-/// Generates the crates of a package.
-///
-/// # Errors
-/// If the package uses a name that Rust cannot have, or a kind of Rust function
-/// that does not work yet.
 pub fn generate_package(
     input: &PackageInput<'_>,
     locations: &Locations,
@@ -231,8 +206,6 @@ pub fn generate_package(
 
 const DO_NOT_EDIT: &str = "// Written by baml. Your changes would be lost.\n\n";
 
-// ── Crates ───────────────────────────────────────────────────────────────────
-
 /// Stands in for the types crate `name` of a package that baml has not looked at
 /// yet, so that Cargo can load a workspace with it.
 #[must_use]
@@ -251,12 +224,10 @@ pub fn placeholder_crate(name: &str, runtime: &Path, has_versions: bool) -> Gene
     }
 }
 
-/// A path as a string in a TOML file, with its quotes.
 fn toml_path(path: &Path) -> toml::Value {
     slashes(path).into()
 }
 
-/// `lib` is what Rust code calls the crate `name`.
 fn types_manifest(name: &str, lib: &str, runtime: &Path, has_versions: bool) -> String {
     let runtime = toml_path(runtime);
     let lib = lib_name(name, lib);
@@ -289,7 +260,6 @@ fn types_manifest(name: &str, lib: &str, runtime: &Path, has_versions: bool) -> 
     )
 }
 
-/// The line for `[lib]` in a crate that Rust code calls something else.
 fn lib_name(name: &str, lib: &str) -> String {
     if name == lib {
         return String::new();
@@ -334,7 +304,6 @@ fn connectors_manifest(
     )
 }
 
-/// What the connectors call the package's own crate, whatever its name is.
 const USER_CRATE: &str = "user_crate";
 
 fn types_crate(types: &Types<'_>, traits: &Traits) -> Result<String, PackageError> {
@@ -437,7 +406,6 @@ fn connectors_crate(types: &Types<'_>, traits: &Traits, types_name: &str) -> Str
     format!("{DO_NOT_EDIT}{code}")
 }
 
-/// The modules of a generated crate.
 #[derive(Default)]
 struct Module {
     items: Vec<TokenStream>,
@@ -451,7 +419,6 @@ impl Module {
         })
     }
 
-    /// Whether there is a module with the name of this item.
     fn has(&self, path: &ItemPath) -> bool {
         let parent = path
             .modules
@@ -471,9 +438,6 @@ impl Module {
     }
 }
 
-// ── Macros ───────────────────────────────────────────────────────────────────
-
-/// `baml_todo!` and `link!`, which run in the package's own crate.
 fn macros(traits: &Traits, types: &Types<'_>) -> String {
     let krate = quote!($crate);
     let namespace_of = |class: &ItemPath| {
@@ -510,7 +474,6 @@ fn macros(traits: &Traits, types: &Types<'_>) -> String {
                 );
                 continue;
             }
-            // The same class in another trait has to be the same struct.
             let target = match item.owner {
                 Owner::RustClass => format!(
                     "<$package as {}>::{}",
@@ -566,14 +529,10 @@ macro_rules! link {{
     )
 }
 
-/// A path without the spaces that tokens get.
 fn spell(path: &TokenStream) -> String {
     path.to_string().replace(' ', "")
 }
 
-// ── Starter code ─────────────────────────────────────────────────────────────
-
-/// The first `lib.rs`, with a `baml_todo!` in every function.
 fn starter(types: &Types<'_>, traits: &Traits, types_name: &str) -> String {
     let syntax = Syntax::short(types);
     let package = format_ident!("Package");
@@ -634,7 +593,7 @@ fn starter(types: &Types<'_>, traits: &Traits, types_name: &str) -> String {
 mod tests {
     use baml_base::{RustDirectives, RustPayloadKind};
     use baml_bcu::{
-        ExportedClassBody, ExportedFieldAttrs, ExternalCallTarget, ExternalLinkability,
+        ExportedClassBody, ExportedFieldAttrs,
         mir::{RuntimeSignature, TyTemplate},
     };
 
@@ -647,7 +606,6 @@ mod tests {
 
     const OWN: PackageId = PackageId(0);
 
-    /// `a.b.C` in the package itself, without the `root`.
     fn head(path: &str) -> TypeName {
         let mut names: Vec<Name> = path.split('.').map(Name::new).collect();
         let name = names.pop().unwrap();
@@ -655,13 +613,20 @@ mod tests {
     }
 
     fn class(body: ExportedClassBody<TypeName>) -> ExportedType {
+        let crossing = match &body {
+            ExportedClassBody::Fields(_) => baml_type::ClassCrossing::Fields,
+            ExportedClassBody::RustType(kind) => baml_type::ClassCrossing::of_kind(*kind),
+        };
         ExportedType::Class {
             qtn: head("Class"),
+            docstring: None,
             body,
             methods: Vec::new(),
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),
             is_panic: false,
+            crossing,
+            json_omit_nulls: false,
         }
     }
 
@@ -683,21 +648,20 @@ mod tests {
         }
     }
 
-    /// A Rust function without parameters.
     fn function(name: &str, return_type: Ty) -> ExportedFunction {
         ExportedFunction {
             name: Name::new(name),
+            docstring: None,
             params: Vec::new(),
             return_type,
             callable_throws: Ty::Never,
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),
             builtin_kind: None,
-            target: ExternalCallTarget::Free {
-                function: head(name),
-            },
-            linkability: ExternalLinkability::Linkable,
-            effects: baml_bcu::ExportedEffects::default(),
+            is_language_internal: false,
+            is_tagged_template_tag: false,
+            inline: None,
+            origin: baml_bcu::mir::FunctionOrigin::UserDefined,
         }
     }
 
@@ -719,7 +683,6 @@ mod tests {
         interface.functions.insert(Vec::new(), functions.into());
     }
 
-    /// Every function in `interface` is a Rust function.
     fn generate(
         interface: &PackageInterface,
         runtime: &str,

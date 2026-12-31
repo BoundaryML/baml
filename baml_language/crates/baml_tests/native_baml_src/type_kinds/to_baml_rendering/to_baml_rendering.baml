@@ -1,5 +1,5 @@
 // `to_baml` renders a generic class with its type argument substituted and
-// leaves out `@skip` fields and values. Native only: the VM renders the
+// leaves out `@sap.Skip` fields and values. Native only: the VM renders the
 // declared `T[]` and keeps skipped fields and values.
 
 class Holder<T> {
@@ -8,21 +8,23 @@ class Holder<T> {
 
 class User {
     name: string,
-    secret: string @skip,
+    @sap.Skip
+    secret: string,
 }
 
 enum Status {
     Active,
-    Hidden @skip,
+    @sap.Skip
+    Hidden,
 }
 
 test "to_baml substitutes a generic class's type argument" {
-    assert.contains(reflect.Type.of<Holder<int>>().to_baml(), "items int[]")
+    assert.contains(reflect.Type.of<Holder<int>>().to_baml(), "items: int[]")
 }
 
 test "to_baml leaves out skipped fields" {
     let source = reflect.Type.of<User>().to_baml();
-    assert.contains(source, "name string")
+    assert.contains(source, "name: string")
     assert.is_true(!source.includes("secret"))
 }
 

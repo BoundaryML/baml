@@ -1,6 +1,5 @@
 'use client';
 
-// Inspired by react-hot-toast library
 import * as React from 'react';
 
 import type { ToastActionElement, ToastProps } from '@/components/ui/toast';
@@ -17,9 +16,9 @@ type ToasterToast = ToastProps & {
 
 const actionTypes = {
   ADD_TOAST: 'ADD_TOAST',
-  UPDATE_TOAST: 'UPDATE_TOAST',
   DISMISS_TOAST: 'DISMISS_TOAST',
   REMOVE_TOAST: 'REMOVE_TOAST',
+  UPDATE_TOAST: 'UPDATE_TOAST',
 } as const;
 
 let count = 0;
@@ -63,8 +62,8 @@ const addToRemoveQueue = (toastId: string) => {
   const timeout = setTimeout(() => {
     toastTimeouts.delete(toastId);
     dispatch({
-      type: 'REMOVE_TOAST',
       toastId: toastId,
+      type: 'REMOVE_TOAST',
     });
   }, TOAST_REMOVE_DELAY);
 
@@ -90,8 +89,6 @@ export const reducer = (state: State, action: Action): State => {
     case 'DISMISS_TOAST': {
       const { toastId } = action;
 
-      // ! Side effects ! - This could be extracted into a dismissToast() action,
-      // but I'll keep it here for simplicity
       if (toastId) {
         addToRemoveQueue(toastId);
       } else {
@@ -144,26 +141,26 @@ function toast({ ...props }: Toast) {
 
   const update = (props: ToasterToast) =>
     dispatch({
-      type: 'UPDATE_TOAST',
       toast: { ...props, id },
+      type: 'UPDATE_TOAST',
     });
-  const dismiss = () => dispatch({ type: 'DISMISS_TOAST', toastId: id });
+  const dismiss = () => dispatch({ toastId: id, type: 'DISMISS_TOAST' });
 
   dispatch({
-    type: 'ADD_TOAST',
     toast: {
       ...props,
       id,
-      open: true,
       onOpenChange: (open) => {
         if (!open) dismiss();
       },
+      open: true,
     },
+    type: 'ADD_TOAST',
   });
 
   return {
-    id: id,
     dismiss,
+    id: id,
     update,
   };
 }
@@ -183,9 +180,9 @@ function useToast() {
 
   return {
     ...state,
+    dismiss: (toastId?: string) => dispatch({ toastId, type: 'DISMISS_TOAST' }),
     toast,
-    dismiss: (toastId?: string) => dispatch({ type: 'DISMISS_TOAST', toastId }),
   };
 }
 
-export { useToast, toast };
+export { toast, useToast };

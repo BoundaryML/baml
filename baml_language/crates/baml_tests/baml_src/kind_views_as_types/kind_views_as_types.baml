@@ -4,11 +4,10 @@
 // `TypeView` methods. None of these need `.as_type()`.
 
 /// An item of a tag list.
+@sap.Alias(name = "Entry")
+@sap.Description(text = "One item")
 class Item {
     label: string,
-
-    @@alias("Entry")
-    @@description("One item")
 }
 
 class Note {
@@ -66,14 +65,13 @@ test "a class kind and an array of it are field types" {
         "Tags",
         {
             "items": item.array(),
-            "first": item.meta(description = "the first item"),
+            "first": item,
             "mood": mood_enum().optional(),
         },
     );
     let fields = tags.fields();
     assert.equal(fields[0].type, reflect.Type.of<Item[]>());
     assert.equal(fields[1].type, Item.type());
-    assert.equal(fields[1].meta.description, "the first item");
     assert.equal(fields[2].type, reflect.Type.of<Mood?>())
 }
 
@@ -107,7 +105,7 @@ test "type operations run on a class kind" {
     let note = Note.type().as_class() ?? throw "Note is a class";
     assert.equal(item.array().as_type(), reflect.Type.of<Item[]>());
     assert.equal(item.optional().as_type(), reflect.Type.of<Item?>());
-    assert.equal(note.to_baml(), "class kind_views_as_types.Note {\n  body string\n}");
+    assert.equal(note.to_baml(), "class kind_views_as_types.Note {\n  body: string\n}");
     assert.is_true(item.kind() is reflect.Class)
 }
 
@@ -122,11 +120,13 @@ test "implements and implemented_by take kinds on both sides" {
 }
 
 test "class and enum kinds read their metadata" {
-    let meta = item_class().metadata();
-    assert.equal(meta.alias, "Entry");
-    assert.equal(meta.description, "One item");
-    assert.equal(meta.docstring, "An item of a tag list.");
-    assert.equal(mood_enum().metadata().skip, false)
+    let cls = item_class();
+    let alias_tag = cls.tag<sap.Alias>();
+    let desc_tag = cls.tag<sap.Description>();
+    assert.equal(if (alias_tag != null) { alias_tag.name } else { null }, "Entry");
+    assert.equal(if (desc_tag != null) { desc_tag.text } else { null }, "One item");
+    assert.equal(cls.docstring(), "An item of a tag list.");
+    assert.equal(mood_enum().tags().length(), 0)
 }
 
 test "class and enum kinds are named like their type" {
@@ -159,7 +159,7 @@ test "a class value and its class kind share a name" {
 }
 
 test "a TypeView parameter takes reflect.Type and every kind" {
-    let expected = "class kind_views_as_types.Note kind_views_as_types.Note | null class kind_views_as_types.Note {\n  body string\n}";
+    let expected = "class kind_views_as_types.Note kind_views_as_types.Note | null class kind_views_as_types.Note {\n  body: string\n}";
     assert.equal(described(Note.type()), expected);
     assert.equal(described(Note.type().as_class() ?? throw "Note is a class"), expected);
     assert.equal(

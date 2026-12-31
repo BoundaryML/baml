@@ -2,92 +2,93 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === COMPILER2 DIAGNOSTICS ===
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@custom`; valid on a class field: `@description`, `@alias`, `@skip`, `@stream.done`, `@stream.must_exist`, `@json.rename`, `@json.flatten`, `@json.fallback`, `@trace.redact`
-   ╭─[unknown_attributes.baml:5:15]
- 5 │   name string @custom("field-extra")
-   ·               ───────────┬──────────
-   ·                          ╰── unknown attribute
+  × unknown tag `vendor.tag`
+   ╭─[unknown_attributes.baml:4:2]
+ 4 │ @vendor.tag
+   ·  ──────────
    ╰────
 
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@@vendor.tag`; valid on a class: `@@description`, `@@alias`, `@@stream.done`, `@@json.omit_nulls`, `@@trace.redact`
-   ╭─[unknown_attributes.baml:6:3]
- 6 │   @@vendor.tag
-   ·   ──────┬─────
-   ·         ╰── unknown attribute
+  × unknown tag `custom`
+   ╭─[unknown_attributes.baml:6:4]
+ 6 │   @custom("field-extra")
+   ·    ──────
    ╰────
 
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@custom`; valid on an enum variant: `@description`, `@alias`, `@skip`, `@json.rename`
-    ╭─[unknown_attributes.baml:10:7]
- 10 │   Red @custom("variant-extra")
-    ·       ────────────┬───────────
-    ·                   ╰── unknown attribute
+  × unknown tag `custom`
+    ╭─[unknown_attributes.baml:10:2]
+ 10 │ @custom("enum-extra")
+    ·  ──────
     ╰────
 
-  [hir] E0015
+  [type] E0015
 
-  × unknown attribute `@@custom`; valid on an enum: `@@description`, `@@alias`
-    ╭─[unknown_attributes.baml:11:3]
- 11 │   @@custom("enum-extra")
-    ·   ───────────┬──────────
-    ·              ╰── unknown attribute
+  × unknown tag `custom`
+    ╭─[unknown_attributes.baml:12:4]
+ 12 │   @custom("variant-extra")
+    ·    ──────
     ╰────
 
-  [hir] E0015
+  [hir] E0016
 
-  × unknown attribute `@custom`; no attribute is valid on an interface field
-    ╭─[unknown_attributes.baml:16:17]
- 16 │   label: string @custom
-    ·                 ───┬───
-    ·                    ╰── unknown attribute
+  × tags are not allowed on an interface; `@custom` cannot be attached here
+    ╭─[unknown_attributes.baml:17:1]
+ 17 │ @custom
+    · ───┬───
+    ·    ╰── tags are not allowed here
     ╰────
 
-  [hir] E0015
+  [hir] E0016
 
-  × unknown attribute `@@custom`; no attribute is valid on an interface
-    ╭─[unknown_attributes.baml:17:3]
- 17 │   @@custom
-    ·   ────┬───
-    ·       ╰── unknown attribute
+  × tags are not allowed on an interface field; `@custom` cannot be attached here
+    ╭─[unknown_attributes.baml:19:3]
+ 19 │   @custom
+    ·   ───┬───
+    ·      ╰── tags are not allowed here
     ╰────
 
   [parse] E0010
 
   × invalid syntax
-    ╭─[unknown_attributes.baml:20:1]
- 20 │ @@internal.uses(vm)
-    · ─────────┬─────────
-    ·          ╰── a `@@` attribute is written inside the body of the class, enum or interface it describes
+    ╭─[unknown_attributes.baml:24:1]
+ 24 │ @custom
+    · ───┬───
+    ·    ╰── attributes can only be attached to functions, classes, enums, class fields and enum variants
     ╰────
 
-  [hir] E0037
+  [type] E0015
 
-  × `@description` expects exactly one string argument
-    ╭─[unknown_attributes.baml:27:12]
- 27 │   a string @description
-    ·            ──────┬─────
-    ·                  ╰── invalid builtin declaration
+  × unknown tag `internal.uses`
+    ╭─[unknown_attributes.baml:27:2]
+ 27 │ @internal.uses(vm)
+    ·  ─────────────
     ╰────
 
-  [hir] E0037
+  [type] E0015
 
-  × `@description` argument must be a string literal, got `unquoted`
-    ╭─[unknown_attributes.baml:28:25]
- 28 │   b string @description(unquoted)
-    ·                         ────┬───
-    ·                             ╰── invalid builtin declaration
+  × unknown tag `description`
+    ╭─[unknown_attributes.baml:34:4]
+ 34 │   @description
+    ·    ───────────
     ╰────
 
-  [hir] E0038
+  [type] E0015
 
-  × `@skip` does not take any arguments
-    ╭─[unknown_attributes.baml:29:12]
- 29 │   c string @skip("why")
-    ·            ──────┬─────
-    ·                  ╰── invalid builtin declaration
+  × unknown tag `description`
+    ╭─[unknown_attributes.baml:36:4]
+ 36 │   @description(unquoted)
+    ·    ───────────
+    ╰────
+
+  [type] E0015
+
+  × unknown tag `skip`
+    ╭─[unknown_attributes.baml:38:4]
+ 38 │   @skip("why")
+    ·    ────
     ╰────

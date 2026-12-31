@@ -36,7 +36,6 @@ jobs:
         working-directory: packaging/github-actions/setup-baml
         run: npm test
 
-      # The sync publishes setup-baml before baml-action and pins it there.
       - name: Test mirror sync
         run: bash packaging/github-actions/mirror/test.sh
 
@@ -153,8 +152,12 @@ jobs:
         uses: actions/checkout@v7
         with:
           sparse-checkout: |
+            .github/actionlint.yaml
+            .github/actions/setup-mise
             .github/workflows
+            mise.toml
             packaging/github-actions
+          sparse-checkout-cone-mode: false
           filter: blob:none
 
       - name: Set up BAML
@@ -176,10 +179,13 @@ jobs:
         working-directory: packaging/github-actions/baml-action
         run: shellcheck scripts/*.sh
 
-      - name: Lint workflows and action metadata
-        uses: docker://rhysd/actionlint:1.7.12
+      - name: Setup actionlint
+        uses: ./.github/actions/setup-mise
         with:
-          args: -color .github/workflows/github-actions-ci.yml .github/workflows/sync-github-actions-mirror.yml
+          install_args: actionlint
+
+      - name: Lint workflows and action metadata
+        run: actionlint -color .github/workflows/github-actions-ci.yml .github/workflows/sync-github-actions-mirror.yml
 
   baml-action-passing:
     name: baml-action passing project (${{ matrix.os }})

@@ -1,11 +1,11 @@
-//! File management with Salsa 2022 API.
-//!
-//! Defines the core structures for accessing file contents and paths, and the
-//! source-root model that partitions those files into packages
-//! (rust-analyzer's `SourceRoot` shape).
+#[cfg(feature = "salsa")]
+use std::sync::Arc;
 
 #[cfg(feature = "salsa")]
-use crate::{FileId, Name, SourcePath};
+use text_size::TextRange;
+
+#[cfg(feature = "salsa")]
+use crate::{Expansion, FileId, Name, SourcePath};
 
 /// What kind of package a [`SourceRoot`] holds. Drives editability,
 /// diagnostics publication, dependency resolution policy, and the position
@@ -15,13 +15,8 @@ use crate::{FileId, Name, SourcePath};
 /// `Stdlib` < `Dependency` < `Workspace` < `Dynamic`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SourceRootKind {
-    /// Embedded stdlib source (`baml_builtins2`). Read-only, never published
-    /// to editors as diagnostics, and always first in every index space.
     Stdlib,
-    /// A read-only source-bearing dependency package resolved at build time
-    /// (a `[dependencies]` entry — path, registry, ...).
     Dependency,
-    /// A user project: editable, diagnosed, watched, emitted.
     Workspace,
     /// A package loaded at run time (a runtime mount's stub units).
     /// Always last, so runtime-loaded code never
@@ -40,8 +35,6 @@ pub enum SourceRootKind {
 #[cfg(feature = "salsa")]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Dependency {
-    /// The spelling `root`'s items are qualified by inside the depending
-    /// package (`baml` in `baml.Array`).
     pub name: Name,
     pub root: SourceRoot,
 }
@@ -61,16 +54,11 @@ pub struct Dependency {
     Debug, Clone, Default, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize,
 )]
 pub struct ClaimedIdentity {
-    /// URL of the package repository. `None` is the default repository.
     pub registry: Option<String>,
-    /// The publishing organization. `None` for a local, dynamically loaded,
-    /// or builtin package.
     pub organization: Option<String>,
     pub name: Option<String>,
 }
 
-/// All that a package's manifest claims (BEP-085): which package it is, which
-/// its interface states, and which version, which only its compiled unit does.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize,
 )]
@@ -100,40 +88,20 @@ pub struct SourceRoot {
     #[returns(clone)]
     pub kind: SourceRootKind,
 
-    /// The package's own name: `[package].name` from its manifest, or the
-    /// language-fixed name of a stdlib package. `None` for an unnamed package
-    /// (a project with no manifest, a runtime-compiled package).
-    ///
-    /// Display metadata and the default name a dependent spells this package
-    /// by; never compared for identity — the root id is the identity, and the
-    /// name a package is reached by lives on the depending package's edge
-    /// ([`Dependency::name`]).
     #[returns(clone)]
     pub self_name: Option<Name>,
 
-    /// Files in this root. A `ProjectDatabase` keeps them in path order, so a
-    /// package's artifacts do not depend on the order its files were loaded in.
     #[returns(ref)]
     pub files: Vec<SourceFile>,
 
-    /// Omit test/testset registrars from the compiler's semantic input. Used
-    /// by SDK generation so test bodies, closures, constants, and interface
-    /// rows never enter the persisted program. Normal compilation includes
-    /// tests by default.
     #[default]
     #[returns(clone)]
     pub exclude_tests: bool,
 
-    /// The file that a test runner has added to run the package's tests. It is
-    /// one of [`Self::files`], and nothing that it declares is the user's.
     #[default]
     #[returns(clone)]
     pub test_driver: Option<SourceFile>,
 
-    /// What the package's manifest claims it is. Empty for a package with
-    /// no manifest. Unlike [`Self::self_name`] it names nothing the compiler
-    /// resolves or renders: it is metadata the package's hashes cover. A
-    /// package served from its interface has no version here.
     #[default]
     #[returns(clone)]
     pub claim: PackageClaim,
@@ -147,9 +115,6 @@ pub struct SourceRoot {
     #[returns(ref)]
     pub interface: Option<Vec<u8>>,
 
-    /// The packages this package may reach, each under the name it spells
-    /// them by. The whole dependency graph is the union of these per-root
-    /// edge lists; a root reaches nothing it does not list.
     #[returns(ref)]
     pub dependencies: Vec<Dependency>,
 }
@@ -157,8 +122,6 @@ pub struct SourceRoot {
 #[cfg(feature = "salsa")]
 impl std::fmt::Debug for SourceRoot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Id-only by design: printing `files` would recurse through
-        // `SourceFile::source_root` — see the comment on the struct.
         f.debug_tuple("SourceRoot")
             .field(&salsa::plumbing::AsId::as_id(self))
             .finish()
@@ -205,28 +168,15 @@ pub struct SourceRootTable {
     pub roots: Vec<SourceRoot>,
 }
 
-/// Input structure representing a source file in the compilation.
-///
-/// This is a salsa input, which means it's the primary way to provide
-/// source text to the compiler. The struct itself just stores an ID,
-/// with the actual data stored in the salsa database.
 #[cfg(feature = "salsa")]
 #[salsa::input(debug)]
 pub struct SourceFile {
-    /// Source text for the file
     #[returns(ref)]
     pub text: String,
 
-    /// Where the file is within its package. Where it is on disk is not an
-    /// input of the compiler.
     #[returns(ref)]
     pub path: SourcePath,
 
-    /// The FileId associated with this source file.
-    ///
-    /// Used to create lightweight Span values that can be embedded in tokens.
-    /// This allows spans to identify their source file without carrying
-    /// the full SourceFile reference (which is a Salsa-tracked entity).
     #[returns(clone)]
     pub file_id: FileId,
 
@@ -239,4 +189,31 @@ pub struct SourceFile {
     /// this field re-set — the owning root may have changed.
     #[returns(clone)]
     pub source_root: SourceRoot,
+
+    /// How [`Self::text`] was made from the file on disk, when the file uses
+    /// macros. Compiler phases read `text` alone. Whatever shows a place in the
+    /// file to a person reads [`Self::written_text`] and [`Self::written_range`].
+    #[default]
+    #[returns(ref)]
+    pub expansion: Option<Arc<Expansion>>,
+}
+
+#[cfg(feature = "salsa")]
+impl SourceFile {
+    /// The text the user wrote: [`Self::text`] before its macros were run.
+    pub fn written_text(self, db: &dyn salsa::Database) -> &str {
+        match self.expansion(db) {
+            Some(expansion) => &expansion.written,
+            None => self.text(db),
+        }
+    }
+
+    /// Where the code at `range` of [`Self::text`] is in [`Self::written_text`].
+    /// For code that a macro wrote, that is the `#[...]`.
+    pub fn written_range(self, db: &dyn salsa::Database, range: TextRange) -> TextRange {
+        match self.expansion(db) {
+            Some(expansion) => expansion.written_range(range),
+            None => range,
+        }
+    }
 }

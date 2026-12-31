@@ -1,21 +1,3 @@
-//! Shared BAML `Ty` → TypeScript type-expression translation. Pure function;
-//! Phase 4 emitters call this from every type position (class fields,
-//! function args, return types, type-alias bodies, method signatures).
-//!
-//! Rule sources:
-//! - `00a-spec-codegen-mappings.md` §"Exhaustive Ty conversions"
-//! - Python prior art: `sdkgen_python_pydantic2/src/translate_ty.rs`
-//!
-//! Returns a `TranslatedType { expr, imports }`: `expr` is a TS type
-//! expression; `imports` is the set of cross-leaf `LeafPath`s the expr
-//! references as a **root-relative dotted path** (e.g. `lorem.Resume`).
-//! Phase 4 materializes these as a single root-namespace import per leaf
-//! (`import type * as <rootns> from ".."`) and prefixes the dotted path.
-//!
-//! TypeScript resolves forward/recursive references in class bodies and
-//! type aliases natively, so — unlike the Python port — there is no
-//! self-ref quoting or `defer_name_refs`.
-//!
 use std::collections::BTreeSet;
 
 use baml_base::{Literal, MediaKind};
@@ -29,17 +11,16 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct TranslateCtx<'a> {
     pub(crate) current_leaf: LeafPath,
-    /// The program's declarations, consulted for how a referenced class
-    /// crosses the boundary.
     pub(crate) pool: &'a SymbolPool,
 }
 
 impl TranslateCtx<'_> {
-    /// How the class `name` crosses the boundary, if the program declares it.
     fn crossing(&self, name: &Name) -> Option<ClassCrossing> {
         match self.pool.get(name)? {
             Symbol::Class(class) => Some(class.crossing),
-            Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Function(_) => None,
+            Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Function(_) | Symbol::Interface(_) => {
+                None
+            }
         }
     }
 }
@@ -59,9 +40,6 @@ impl TranslatedType {
     }
 }
 
-/// Translate a host-provided value type and collect its cross-leaf imports.
-/// Host callbacks accept immediate or Promise results, independently of their
-/// throws contract; callable arguments supplied by BAML use closure types.
 pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
     match ty {
         Ty::Int => TranslatedType::bare("number"),
@@ -71,20 +49,18 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
         Ty::Bool => TranslatedType::bare("boolean"),
         Ty::Null => TranslatedType::bare("null"),
         Ty::Uint8Array => TranslatedType::bare("Uint8Array"),
-        Ty::Unknown | Ty::Interface(..) => TranslatedType::bare("unknown"),
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } | Ty::Interface(..) => {
+            TranslatedType::bare("unknown")
+        }
         Ty::Never => TranslatedType::bare("never"),
-        // `_BamlHandle` is the runtime opaque-handle type; Phase 4 emits the
-        // `import type { BamlHandle as _BamlHandle }` when this token appears.
         Ty::Type => TranslatedType::bare("BamlType"),
         Ty::Resource | Ty::PromptAst | Ty::Future(..) => TranslatedType::bare("unknown"),
 
         Ty::Literal(Literal::Int(value), ..) => TranslatedType::bare(format!("{value}")),
-        // `bigint` literal types use the `n` suffix in TypeScript: `42n`.
         Ty::Literal(Literal::Bigint(value), ..) => TranslatedType::bare(format!("{value}n")),
         Ty::Literal(Literal::String(value), ..) => TranslatedType::bare(ts_string(value)),
         Ty::Literal(Literal::Bool(true), ..) => TranslatedType::bare("true"),
         Ty::Literal(Literal::Bool(false), ..) => TranslatedType::bare("false"),
-        // Float literals have no TS literal-type form; widen to `number`.
         Ty::Literal(Literal::Float(_), ..) => TranslatedType::bare("number"),
 
         Ty::Media(MediaKind::Image) => media_ref("Image", ctx),
@@ -96,7 +72,6 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
         Ty::List(inner) => {
             let needs_parentheses = matches!(inner.as_ref(), Ty::Union(..) | Ty::Function { .. });
             let inner = translate_ty(inner, ctx);
-            // Postfix `[]` binds tighter than unions and function arrows.
             let elem = if needs_parentheses {
                 format!("({})", inner.expr)
             } else {
@@ -158,14 +133,10 @@ pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> TranslatedType {
         }
 
         Ty::Class(name, args) => {
-            // Host token positions intentionally erase the distinct reflected
-            // kind hierarchy (H-9). All `reflect.<Kind>` values cross
-            // the bridge as the same opaque `BamlType` definition handle.
             if is_reflect_kind_type(name) {
                 return TranslatedType::bare("BamlType");
             }
             match ctx.crossing(name) {
-                // A host's own value crosses as the host's handle to it.
                 Some(ClassCrossing::HostValue) => {
                     debug_assert!(args.is_empty(), "`{name}` takes no type arguments");
                     return TranslatedType::bare("_BamlHandle");
@@ -311,22 +282,8 @@ fn media_ref(bare: &str, ctx: &TranslateCtx) -> TranslatedType {
     render_name_ref(&name, ctx)
 }
 
-/// The namespace alias Phase 4 binds to the package root, used to reach
-/// root-namespace symbols from a non-root leaf (`_bamlRoot.Foo`). Phase 4
-/// emits `import type * as _bamlRoot from "<rel-to-root>"` whenever the
-/// root `LeafPath` (empty segments) appears in `imports`.
 pub(crate) const ROOT_ALIAS: &str = "_bamlRoot";
 
-/// Render a class/enum/alias name reference.
-///
-/// The emitted identifier is the BAML name verbatim.
-///
-/// - Same leaf → bare name, no import.
-/// - Root-namespace symbol referenced from a non-root leaf → `_bamlRoot.Name`
-///   plus the root `LeafPath` (empty segments) in `imports`.
-/// - Otherwise → root-relative dotted path (`lorem.Resume`,
-///   `vendor.aws.s3.Bucket`) plus the routed
-///   `LeafPath` in `imports`.
 fn render_name_ref(name: &Name, ctx: &TranslateCtx) -> TranslatedType {
     let routed = route(name);
     let ident = name.name().as_str();
@@ -335,8 +292,6 @@ fn render_name_ref(name: &Name, ctx: &TranslateCtx) -> TranslatedType {
     }
     let mut imports = BTreeSet::new();
     if routed.segments.is_empty() {
-        // Root-namespace symbol from a non-root leaf (the same-leaf case is
-        // caught above, so `ctx.current_leaf` is non-root here).
         imports.insert(routed);
         TranslatedType {
             expr: format!("{ROOT_ALIAS}.{ident}"),
@@ -575,7 +530,6 @@ mod tests {
         assert!(translated.expr.contains("callSync("));
     }
 
-    /// Every throws shape keeps the same successful callback result contract.
     #[test]
     fn callback_promise_support_is_independent_of_throws() {
         for throws in [
@@ -598,7 +552,6 @@ mod tests {
         }
     }
 
-    /// Factories await their own result separately from each nested callback.
     #[test]
     fn nested_host_callbacks_keep_promises_at_each_return_boundary() {
         let callback = callable(vec![callable_param(Ty::String)], Box::new(Ty::String));
@@ -616,7 +569,6 @@ mod tests {
 
     #[test]
     fn returned_callables_are_async_and_host_callbacks_may_be() {
-        // A function BAML returns: `f(x)` is a Promise; `f.callSync(x)` blocks.
         let adder = callable(
             vec![baml_sdkgen_types::CallableParam {
                 name: Some(BaseName::new("x")),
@@ -640,8 +592,6 @@ mod tests {
         );
         assert!(returned.expr.ends_with("): number }"), "{}", returned.expr);
 
-        // A host callback may return the value or a Promise of it, and a
-        // function BAML passes to it is a BAML closure, typed as above.
         let hof = callable(
             vec![baml_sdkgen_types::CallableParam {
                 name: Some(BaseName::new("f")),
@@ -699,7 +649,6 @@ mod tests {
         assert!(translated.expr.ends_with(", string]"));
     }
 
-    /// Forces this test file to be updated whenever a `Ty` variant is added.
     fn check_exhaustive(ty: &Ty) {
         match ty {
             Ty::Int
@@ -722,6 +671,7 @@ mod tests {
             | Ty::Union(..)
             | Ty::Tuple(..)
             | Ty::Unknown
+            | Ty::AssociatedTypeProjection { .. }
             | Ty::Function { .. }
             | Ty::Future(..)
             | Ty::Never
@@ -761,7 +711,6 @@ mod tests {
     fn translate_ty_matrix() {
         let cls = |pkg, ns: &[&str], n| class_ty(name(pkg, ns, n), vec![]);
         let cases: Vec<Case> = vec![
-            // ── Primitives ──
             Case {
                 label: "int",
                 ty: Ty::Int,
@@ -832,7 +781,6 @@ mod tests {
                 expected_expr: "baml.Options",
                 expected_imports: &[&["baml"]],
             },
-            // ── Literals ──
             Case {
                 label: "lit_int",
                 ty: literal(Literal::Int(42)),
@@ -875,7 +823,6 @@ mod tests {
                 expected_expr: "number",
                 expected_imports: &[],
             },
-            // ── Media ──
             Case {
                 label: "media_image_from_user",
                 ty: media(MediaKind::Image),
@@ -918,7 +865,6 @@ mod tests {
                 expected_expr: "unknown",
                 expected_imports: &[],
             },
-            // ── Containers ──
             Case {
                 label: "optional_string",
                 ty: union(vec![Ty::String, Ty::Null]),
@@ -1008,7 +954,6 @@ mod tests {
                 expected_expr: "(() => boolean | Promise<boolean>) | null",
                 expected_imports: &[],
             },
-            // ── Name refs (same / cross leaf) ──
             Case {
                 label: "class_same_leaf",
                 ty: cls("user", &["lorem"], "Resume"),
@@ -1079,7 +1024,6 @@ mod tests {
                 expected_expr: "T",
                 expected_imports: &[],
             },
-            // ── Generics ──
             Case {
                 label: "generic_same_leaf",
                 ty: class_ty(name("user", &["lorem"], "Box"), vec![Ty::Int]),
@@ -1131,7 +1075,6 @@ mod tests {
                 expected_expr: "{ [key: string]: V }",
                 expected_imports: &[],
             },
-            // ── Callable ──
             Case {
                 label: "callable_zero",
                 ty: callable(vec![], boxed(Ty::Bool)),

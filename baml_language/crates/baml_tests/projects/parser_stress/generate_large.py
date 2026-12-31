@@ -7,9 +7,9 @@ def generate_large_file():
     # Generate 1000 classes
     for i in range(1, 1001):
         lines.append(f"class User{i} {{")
-        lines.append(f"  name string @alias(\"user_{i}_name\")")
-        lines.append(f"  email string @description(\"Email for user {i}\")")
-        lines.append(f"  age int")
+        lines.append(f"  name: string @alias(\"user_{i}_name\")")
+        lines.append(f"  email: string @description(\"Email for user {i}\")")
+        lines.append(f"  age: int")
         lines.append(f"}}")
         lines.append("")
     
@@ -24,7 +24,7 @@ def generate_large_file():
     
     # Generate 100 functions
     for i in range(1, 101):
-        lines.append(f"function Process{i}(input string) -> string {{")
+        lines.append(f"function Process{i}(input: string) -> string {{")
         lines.append(f"  client GPT4")
         lines.append(f'  prompt "Process input {i}: {{{{ input }}}}"')
         lines.append(f"}}")

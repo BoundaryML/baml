@@ -2,8 +2,10 @@ packages:
   - baml
   - reflect
   - trace
+  - sap
   - testing
   - assert
+  - ast
   - log
   - ai
   - openai

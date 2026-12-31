@@ -41,26 +41,15 @@
 //! the message assertions below fail. They pass once the gate is replaced
 //! by the subset check.
 
-use super::support::{make_db, render_tir};
-use crate::engine::TestDbExt;
+use super::support::tir_of;
 
-/// Stable prefix of the subset-rejection diagnostic. The full message is
-/// "rest pattern `..` can only carry a binding; write `..let name` or
-/// `..let name: T[]`".
 const REST_BINDING_ONLY: &str = "rest pattern `..` can only carry a binding";
 
-/// The old blanket-gate message. Must not appear anywhere once ungated.
 const OLD_GATE: &str = "rest pattern `..` cannot carry a sub-pattern";
-
-// ============================================================================
-// Positive: binding shapes that must compile clean
-// ============================================================================
 
 #[test]
 fn rest_binding_types_slice_as_element_list() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
@@ -70,7 +59,6 @@ function f(xs: int[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         !output.contains(REST_BINDING_ONLY) && !output.contains(OLD_GATE),
@@ -89,9 +77,7 @@ function f(xs: int[]) -> int {
 /// be rejected even though `int[]` is a subtype of the slice type.
 #[test]
 fn rest_binding_narrowing_ascription_is_rejected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: (int | string)[]) -> int {
     match (xs) {
@@ -101,10 +87,9 @@ function f(xs: (int | string)[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
-        output.contains("type mismatch"),
+        output.contains("`, found `"),
         "narrowing the rest slice is statically dead; must be diagnosed, got:\n{output}"
     );
 }
@@ -114,9 +99,7 @@ function f(xs: (int | string)[]) -> int {
 /// `string` would be read as an `int`.
 #[test]
 fn rest_binding_ascription_must_take_every_instantiation() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f<T>(xs: T[]) -> int {
     match (xs) {
@@ -125,16 +108,11 @@ function f<T>(xs: T[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
     assert!(
-        output.contains("expected T[], got int[]"),
+        output.contains("expected `T[]`, found `int[]`"),
         "an ascription that only some `T[]` satisfy must be rejected, got:\n{output}"
     );
 }
-
-// ============================================================================
-// Or-patterns: rest bindings participate in the same-names rule
-// ============================================================================
 
 /// The same-names rule for or-patterns is a HIR diagnostic, so this test
 /// goes through `collect_diagnostics` rather than the TIR renderer.
@@ -162,15 +140,9 @@ function main() -> int { 0 }
     );
 }
 
-// ============================================================================
-// Refutability and exhaustiveness
-// ============================================================================
-
 #[test]
 fn rest_binding_with_prefix_is_refutable_in_let() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]) -> int {
     let [let a, ..let r] = xs
@@ -178,7 +150,6 @@ function f(xs: int[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains("refutable pattern in"),
@@ -186,15 +157,9 @@ function f(xs: int[]) -> int {
     );
 }
 
-// ============================================================================
-// Rejected shapes: targeted diagnostic, no cascades
-// ============================================================================
-
 #[test]
 fn rest_bare_type_pattern_is_rejected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
@@ -204,23 +169,20 @@ function f(xs: int[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains(REST_BINDING_ONLY),
         "`..int` reads element-wise but would type-check against the slice; reject it, got:\n{output}"
     );
     assert!(
-        !output.contains("type mismatch"),
+        !output.contains("`, found `"),
         "the shape rejection must preempt the slice-type mismatch cascade, got:\n{output}"
     );
 }
 
 #[test]
 fn rest_list_type_pattern_is_rejected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
@@ -230,7 +192,6 @@ function f(xs: int[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains(REST_BINDING_ONLY),
@@ -240,9 +201,7 @@ function f(xs: int[]) -> int {
 
 #[test]
 fn rest_structural_array_is_rejected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
@@ -252,7 +211,6 @@ function f(xs: int[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains(REST_BINDING_ONLY),
@@ -262,12 +220,10 @@ function f(xs: int[]) -> int {
 
 #[test]
 fn rest_class_destructure_is_rejected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 class Box {
-    value int
+    value: int
 }
 
 function f(boxes: Box[]) -> int {
@@ -278,7 +234,6 @@ function f(boxes: Box[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains(REST_BINDING_ONLY),
@@ -288,9 +243,7 @@ function f(boxes: Box[]) -> int {
 
 #[test]
 fn rest_or_pattern_is_rejected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
@@ -300,7 +253,6 @@ function f(xs: int[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains(REST_BINDING_ONLY),
@@ -310,9 +262,7 @@ function f(xs: int[]) -> int {
 
 #[test]
 fn rest_bind_chain_with_structural_tail_is_rejected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
@@ -322,7 +272,6 @@ function f(xs: int[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains(REST_BINDING_ONLY),
@@ -332,9 +281,7 @@ function f(xs: int[]) -> int {
 
 #[test]
 fn rest_binding_non_list_ascription_is_type_mismatch() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f() -> int {
     let [..let rest: int] = [1, 2]
@@ -342,10 +289,9 @@ function f() -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
-        output.contains("type mismatch: expected int[], got int"),
+        output.contains("expected `int[]`, found `int`"),
         "the rest slice is int[]; ascribing int is a plain mismatch, got:\n{output}"
     );
     assert!(
@@ -354,15 +300,9 @@ function f() -> int {
     );
 }
 
-// ============================================================================
-// Nested-rest torture: exactly one diagnostic, no crashes, no cascades
-// ============================================================================
-
 #[test]
 fn nested_bare_rest_is_rejected_once() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
@@ -372,7 +312,6 @@ function f(xs: int[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert_eq!(
         output.matches(REST_BINDING_ONLY).count(),
@@ -383,9 +322,7 @@ function f(xs: int[]) -> int {
 
 #[test]
 fn nested_rest_binding_is_rejected_without_name_cascade() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
@@ -395,7 +332,6 @@ function f(xs: int[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains(REST_BINDING_ONLY),
@@ -409,9 +345,7 @@ function f(xs: int[]) -> int {
 
 #[test]
 fn rest_empty_array_is_rejected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
@@ -421,7 +355,6 @@ function f(xs: int[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains(REST_BINDING_ONLY),
@@ -431,9 +364,7 @@ function f(xs: int[]) -> int {
 
 #[test]
 fn rest_nested_array_with_inner_rest_is_rejected() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
@@ -443,7 +374,6 @@ function f(xs: int[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         output.contains(REST_BINDING_ONLY),
@@ -457,9 +387,7 @@ function f(xs: int[]) -> int {
 
 #[test]
 fn deeply_nested_rest_reports_single_diagnostic() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
@@ -469,7 +397,6 @@ function f(xs: int[]) -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert_eq!(
         output.matches(REST_BINDING_ONLY).count(),
@@ -480,9 +407,7 @@ function f(xs: int[]) -> int {
 
 #[test]
 fn rest_binding_on_non_list_scrutinee_has_no_name_cascade() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         r#"
 function f() -> int {
     let [..let r] = 42
@@ -490,7 +415,6 @@ function f() -> int {
 }
 "#,
     );
-    let output = render_tir(&db, file);
 
     assert!(
         !output.contains("unresolved name"),

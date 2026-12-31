@@ -24,7 +24,6 @@ impl Snapshot {
             .map(string_bytes)
             .chain(graph.fields.iter().map(|entry| string_bytes(&entry.key)))
             .chain(graph.bigints.iter().map(|bigint| {
-                // The shared allocation: its two counts and the bigint.
                 (2 * size_of::<usize>() + size_of::<BigInt>())
                     .saturating_add(bigint_limb_bytes(&bigint.value))
             }))
@@ -36,8 +35,6 @@ impl Snapshot {
             )
             .chain(graph.types.iter().map(|ty| type_bytes(&ty.ty)))
             .chain(graph.definitions.iter().map(|group| {
-                // The shared allocation: its two counts, the blob and its
-                // bytes and child list.
                 (2 * size_of::<usize>() + size_of::<btel_types::DefinitionBlob>())
                     .saturating_add(group.bytes().len())
                     .saturating_add(array_bytes::<usize>(group.children().len()))
@@ -50,8 +47,6 @@ impl Snapshot {
 }
 
 impl Snapshot {
-    /// Bytes the capture's items occupy in its arenas, without spare capacity
-    /// or the leaves' own backing.
     pub fn live_arena_bytes(&self) -> usize {
         let graph = &self.0.graph;
         let shape = &self.0.shape;
@@ -70,7 +65,6 @@ impl Snapshot {
     }
 }
 
-/// A string's backing, which reports `None` only when its size overflows.
 fn string_bytes(text: &bex_str::BexStr) -> usize {
     text.retained_heap_bytes().unwrap_or(usize::MAX)
 }
@@ -220,20 +214,19 @@ mod tests {
     }
 
     #[test]
-    fn accounts_full_shared_slice_parents_for_values_and_keys() {
+    fn accounts_shared_text_in_full_for_values_and_keys() {
         let pool = SnapshotPool::unbounded(Limits::default());
         let source = bex_str::BexStr::from("a".repeat(100_000));
-        let slice = source.byte_slice(0..100);
         let mut snapshot = scalar(&pool);
         let Storage { graph, meter, .. } = &mut *snapshot.0;
         graph.strings.reserve(1, meter);
         graph.fields.reserve(1, meter);
         let before = snapshot.retained_bytes();
         let Storage { graph, meter, .. } = &mut *snapshot.0;
-        graph.strings.push(slice.clone(), meter);
+        graph.strings.push(source.clone(), meter);
         graph.fields.push(
             crate::FieldEntry {
-                key: slice,
+                key: source.clone(),
                 value: SnapshotValue::Null,
             },
             meter,
@@ -248,7 +241,6 @@ mod tests {
     fn a_bigint_is_charged_its_limbs_as_a_value_and_as_a_type_literal() {
         let pool = SnapshotPool::unbounded(Limits::default());
         let before = scalar(&pool).retained_bytes();
-        // 200 bits: four limbs of eight bytes.
         let big = num_bigint::BigInt::from(1) << 199_u32;
         let mut snapshot = scalar(&pool);
         let Storage { graph, meter, .. } = &mut *snapshot.0;

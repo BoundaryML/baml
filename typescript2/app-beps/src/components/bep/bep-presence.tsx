@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect } from "react";
-import { useQuery, useMutation } from "convex/react";
+import { useQuery } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { cn } from "@/lib/utils";
@@ -11,7 +12,6 @@ interface BepPresenceProps {
   userId: Id<"users">;
 }
 
-// Heartbeat interval in milliseconds (every 15 seconds)
 const HEARTBEAT_INTERVAL = 15000;
 
 function getInitials(name: string): string {
@@ -23,7 +23,6 @@ function getInitials(name: string): string {
     .slice(0, 2);
 }
 
-// Generate a consistent color from a string
 function stringToColor(str: string): string {
   const colors = [
     "bg-red-500",
@@ -52,27 +51,22 @@ function stringToColor(str: string): string {
 
 export function BepPresence({ bepId, userId }: BepPresenceProps) {
   const viewers = useQuery(api.presence.getViewers, { bepId });
-  const heartbeat = useMutation(api.presence.heartbeat);
-  const leave = useMutation(api.presence.leave);
+  const heartbeat = useBepMutation(api.presence.heartbeat);
+  const leave = useBepMutation(api.presence.leave);
 
-  // Send heartbeat on mount and periodically
   useEffect(() => {
-    // Initial heartbeat
     heartbeat({ bepId, userId });
 
-    // Periodic heartbeat
     const interval = setInterval(() => {
       heartbeat({ bepId, userId });
     }, HEARTBEAT_INTERVAL);
 
-    // Cleanup on unmount
     return () => {
       clearInterval(interval);
       leave({ bepId, userId });
     };
   }, [bepId, userId, heartbeat, leave]);
 
-  // Filter out current user from viewers
   const otherViewers = viewers?.filter((v) => v.userId !== userId) ?? [];
 
   if (otherViewers.length === 0) {

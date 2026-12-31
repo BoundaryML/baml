@@ -9,7 +9,7 @@
 //                                          the *enclosing* alias gets the quote)
 
 class Other {
-  v int
+  v: int
 }
 
 // Self-ref bare + nested in list (`RecList` covers both — same body) and in
@@ -22,14 +22,14 @@ type RecListWithOther = int | Other | RecListWithOther[]
 
 // Class self-ref bare. Codegen quotes the `next` field's type as `"Node"`.
 class Node {
-  next Node
+  next: Node
 }
 
 // Generic self-ref preserves args inside the quotes — `GNode<T>[]` →
 // list element `"Node[T]"`. We name the class `GNode` to keep it
 // distinct from the non-generic `Node` above.
 class GNode<T> {
-  children GNode<T>[]
+  children: GNode<T>[]
 }
 
 function round_trip_other(o: Other) -> Other {

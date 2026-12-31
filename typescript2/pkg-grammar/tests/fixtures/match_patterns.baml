@@ -1,15 +1,15 @@
 class PatternRecord {
-  id int
-  label string
+  id: int
+  label: string
 }
 
 class PatternEnvelope {
-  record PatternRecord
-  tags string[]
+  record: PatternRecord
+  tags: string[]
 }
 
 class Destructure {
-  field string
+  field: string
 }
 
 type PatternInput = string | int | float | bool | null | PatternRecord | PatternEnvelope | Destructure | string[]

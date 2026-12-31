@@ -288,11 +288,11 @@ test "tuple_reflection" {
 
 
 function tp_sap_pair(raw: string) -> (int, string) {
-    baml.sap.parse<(int, string)>(raw)
+    sap.parse<(int, string)>(raw)
 }
 
 function tp_sap_pairs_inhabit(raw: string) -> bool {
-    let parsed: unknown = baml.sap.parse<(int, string)[]>(raw);
+    let parsed: unknown = sap.parse<(int, string)[]>(raw);
     match (parsed) {
         let _pairs: (int, string)[] => true,
         _ => false,

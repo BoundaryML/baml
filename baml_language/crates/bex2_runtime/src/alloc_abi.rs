@@ -1,9 +1,8 @@
-//! Cross-platform C-ABI allocation, Stop-The-World GC, and safepoint/overflow
-//! entrypoints exported to Cranelift-compiled BAML code.
-
 use std::ptr::NonNull;
 
-use bex2_abi::{OSWorker, small_string_as_str, value_as_raw_ptr, value_from_parts, value_layout};
+use bex2_abi::{
+    OSWorker, small_string_as_str, value_as_raw_ptr, value_from_parts, value_layout, write_out,
+};
 use bex2_heap_types::{
     CalleeLayout, ClassObject, EntryPoint, ObjectLayout, RawFunctionObject, SmallStringObject,
     StringObject, StringSliceObject, ThinPtr, TypeObject, Value,
@@ -21,14 +20,11 @@ const fn callee_layout_from_u64(raw: u64) -> CalleeLayout {
     CalleeLayout::new([b[0], b[1], b[2], b[3], b[4], b[5]])
 }
 
-/// Slow-path raw bump allocation called from Cranelift-compiled code when the
-/// worker's private TLAB is exhausted.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc(worker: *mut OSWorker, size: usize) -> *mut u8 {
     unsafe { (*worker).alloc_raw(size) }
 }
 
-/// Allocates a class instance initialized to `null` slots.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_instance(
     worker: *mut OSWorker,
@@ -41,13 +37,9 @@ pub unsafe extern "C" fn baml_rt_alloc_instance(
         Some(cls) => unsafe { (*worker).alloc_instance_val(cls) },
         None => Value::NULL,
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-/// Allocates a string (`SmallStringObject` if `<= 29` bytes, `StringObject` backed
-/// by `SharedStr` otherwise) from a UTF-8 `(ptr, len)` byte slice.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_string(
     worker: *mut OSWorker,
@@ -62,15 +54,9 @@ pub unsafe extern "C" fn baml_rt_alloc_string(
     };
     let s = std::str::from_utf8(bytes).unwrap_or("");
     let val = unsafe { (*worker).alloc_string_val(s) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-/// Allocates a substring slice referencing `parent` by UTF-8 byte `[byte_offset .. byte_offset + byte_len)`.
-///
-/// Produces a `SmallStringObject` when the slice fits in `<= 29` bytes, or a
-/// `StringSliceObject` sharing the underlying `SharedStr` otherwise.
 pub unsafe fn alloc_string_slice(
     w: &mut OSWorker,
     parent: Value,
@@ -144,7 +130,6 @@ pub unsafe fn alloc_string_slice(
     }
 }
 
-/// Allocates an empty `ArrayObject` with initial capacity `cap`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_array(
     worker: *mut OSWorker,
@@ -157,12 +142,9 @@ pub unsafe extern "C" fn baml_rt_alloc_array(
     let w = unsafe { &mut *worker };
     let ty = elem_ty.unwrap_or_else(|| w.sentinels().unknown_type);
     let val = w.alloc_array_val(cap, ty);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-/// Allocates an empty `MapObject` with initial capacity `cap`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_map(
     worker: *mut OSWorker,
@@ -179,13 +161,9 @@ pub unsafe extern "C" fn baml_rt_alloc_map(
     let kty = key_ty.unwrap_or_else(|| w.sentinels().unknown_type);
     let vty = val_ty.unwrap_or_else(|| w.sentinels().unknown_type);
     let val = w.alloc_map_val(cap, kty, vty);
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-/// Allocates a `TupleObject` from `len` element values and optional `len`
-/// element `TypeObject` values (`elem_tys`, or null to default each slot to `unknown`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_tuple(
     worker: *mut OSWorker,
@@ -219,12 +197,9 @@ pub unsafe extern "C" fn baml_rt_alloc_tuple(
         }
         w.alloc_tuple_val(&pairs)
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-/// Allocates a `ClosureObject` from `type_arg_count` type arguments and `cap_count` captured values.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn baml_rt_alloc_closure(
@@ -259,12 +234,9 @@ pub unsafe extern "C" fn baml_rt_alloc_closure(
             caps,
         )
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-/// Allocates a `CellObject` holding `initial`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_cell(
     worker: *mut OSWorker,
@@ -273,12 +245,9 @@ pub unsafe extern "C" fn baml_rt_alloc_cell(
     out: *mut Value,
 ) {
     let val = unsafe { (*worker).alloc_cell_val(value_from_parts(initial_hdr, initial_pay)) };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-/// Allocates a `BoundMethodObject` binding `receiver`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_bound_method(
     worker: *mut OSWorker,
@@ -303,12 +272,9 @@ pub unsafe extern "C" fn baml_rt_alloc_bound_method(
         },
         None => Value::NULL,
     };
-    if !out.is_null() {
-        unsafe { *out = val };
-    }
+    unsafe { write_out(out, val) };
 }
 
-/// Explicitly triggers a Stop-The-World Cheney garbage-collection cycle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_collect(worker: *mut OSWorker) {
     unsafe { (*worker).collect(0) };
@@ -318,7 +284,6 @@ pub unsafe extern "C" fn baml_rt_collect(worker: *mut OSWorker) {
 mod safepoint_abi {
     use bex2_abi::{OSWorkerHeader, RtPanic};
 
-    /// Cold slow-path handler invoked from compiled function prologues (`fp < worker.stack_limit`).
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(
         worker_header: *mut OSWorkerHeader,
@@ -360,7 +325,6 @@ mod safepoint_abi {
         0
     }
 
-    /// Cold slow-path handler invoked from compiled loop backedge safepoint polls.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn baml_rt_safepoint_poll(worker_header: *mut OSWorkerHeader) -> u8 {
         // SAFETY: Caller passes the live pinned `*mut OSWorker`.
@@ -385,8 +349,6 @@ mod safepoint_abi {
 mod safepoint_abi {
     use bex2_abi::{OSWorker, OSWorkerHeader};
 
-    /// Stackless model: prologue slow path, called only when a new frame would
-    /// start below `worker.stack_limit`. Raises `baml.panics.StackOverflow`.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(
         worker_header: *mut OSWorkerHeader,

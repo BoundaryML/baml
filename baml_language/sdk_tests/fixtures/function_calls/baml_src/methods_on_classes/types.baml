@@ -7,7 +7,7 @@
 // `self`) plus instance methods (`who` / `greet`, both taking `self`).
 
 class Greeter {
-  name string
+  name: string
 
   // Instance method, no extra args: returns a field off `self`.
   function who(self) -> string {

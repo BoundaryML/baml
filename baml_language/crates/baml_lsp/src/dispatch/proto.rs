@@ -11,8 +11,6 @@ use lsp_types::{DocumentSymbol, SymbolKind};
 
 use crate::{paths, position_codec::PositionCodec, snapshot::Snapshot};
 
-/// The LSP location for an ide-layer location, in the session's encoding.
-/// `None` when the target path cannot be represented as a URI.
 pub(super) fn location(
     snap: &Snapshot,
     target: baml_ide::resolve::Location,
@@ -67,9 +65,6 @@ pub(super) fn hover_markdown(info: &TypeInfo) -> String {
         }
         TypeInfo::Function {
             note: Some(note), ..
-        }
-        | TypeInfo::LocalVar {
-            note: Some(note), ..
         } => {
             out.push_str("\n\n");
             out.push_str(note);
@@ -89,8 +84,6 @@ pub(super) fn hover_markdown(info: &TypeInfo) -> String {
     out
 }
 
-/// The LSP symbol kind for a definition kind. LSP has no alias notion, so it
-/// maps to the nearest renderable icon.
 pub(super) fn symbol_kind(kind: DefinitionKind) -> SymbolKind {
     match kind {
         DefinitionKind::Class => SymbolKind::CLASS,
@@ -108,7 +101,6 @@ pub(super) fn symbol_kind(kind: DefinitionKind) -> SymbolKind {
     }
 }
 
-/// An outline item (and its children) as a `DocumentSymbol` tree.
 pub(super) fn document_symbol(item: &OutlineItem, codec: &PositionCodec<'_>) -> DocumentSymbol {
     #[expect(
         deprecated,
@@ -151,8 +143,6 @@ pub(super) fn completion_item(
         (baml_ide::CompletionInsert::Snippet(snippet), true) => {
             (snippet.clone(), Some(lsp_types::InsertTextFormat::SNIPPET))
         }
-        // A client without snippet support gets the placeholders collapsed,
-        // never the literal `${1:…}` markers.
         (insert, _) => (insert.plain_text(), None),
     };
     lsp_types::CompletionItem {

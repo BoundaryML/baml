@@ -12,15 +12,14 @@ export default function Video({
 }) {
   return (
     <div className="flex w-full justify-center">
-      {/* {title} */}
       <video
-        width={width ?? '100%'}
-        height={height ?? 'auto'}
-        className=""
         autoPlay
-        playsInline
-        muted
+        className=""
+        height={height ?? 'auto'}
         loop
+        muted
+        playsInline
+        width={width ?? '100%'}
       >
         <source src={src} type="video/mp4" />
         <p>Error rendering video</p>

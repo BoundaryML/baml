@@ -52,8 +52,6 @@ pub fn completions(
     let Some(context) = CompletionContext::new(db, file, offset) else {
         return Vec::new();
     };
-    // The fragment already typed. The accumulator reads it to decide whether
-    // the reader is reaching for a package's internals on purpose.
     let typed = &file.text(db)[context.source_range];
     let mut out = Completions::new(db, file, context.source_range, typed);
     match &context.analysis {
@@ -61,7 +59,7 @@ pub fn completions(
             kind,
             qualifier: Some(target),
         } => {
-            members::complete(db, target, *kind, &mut out);
+            members::complete(db, file, target, *kind, &mut out);
         }
         CompletionAnalysis::Path {
             kind: PathKind::Expr,
@@ -87,8 +85,8 @@ pub fn completions(
         CompletionAnalysis::Item { container } => {
             declarations::complete_items(*container, &mut out);
         }
-        CompletionAnalysis::Attribute { position } => {
-            declarations::complete_attributes(*position, &mut out);
+        CompletionAnalysis::Attribute { positions } => {
+            declarations::complete_attributes(db, file, positions, &mut out);
         }
         CompletionAnalysis::Unsupported => {}
     }
@@ -204,8 +202,6 @@ function f(p: Point) -> int {
 
     #[test]
     fn a_bounded_type_variable_offers_the_members_its_bound_declares() {
-        // The payoff of enumerating in the owner's param env: `T` has
-        // members only because the function declared the bound.
         let test = CursorTest::new(
             r#"function biggest<T extends baml.ops.Compare>(a: T, b: T) -> T throws never {
     a.<[CURSOR]
@@ -292,40 +288,6 @@ function f(seed: int) -> int throws never {
         assert_eq!(
             items.iter().find(|item| item.label == "baml").unwrap().kind,
             CompletionKind::Package
-        );
-    }
-
-    #[test]
-    fn a_synthesized_companion_is_never_offered() {
-        // `summarize@stream` and friends resolve, but no reader can write an
-        // `@` in a name, so an enumeration of what to WRITE drops them.
-        let test = CursorTest::new(
-            r#"function summarize(input: string) -> string {
-    client: "openai/gpt-4o"
-    prompt: `Summarize ${input}`
-}
-
-function f() -> int throws never {
-    <[CURSOR]
-    0
-}
-"#,
-        );
-        let labels = labels(&complete(&test))
-            .into_iter()
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        assert!(
-            labels.iter().any(|label| label == "summarize"),
-            "the function itself completes: {labels:?}"
-        );
-        assert!(
-            !labels.iter().any(|label| label.contains('@')),
-            "no companion spelling is offerable: {:?}",
-            labels
-                .iter()
-                .filter(|label| label.contains('@'))
-                .collect::<Vec<_>>()
         );
     }
 
@@ -513,10 +475,6 @@ function f() -> int throws never {
         );
         let http = items.iter().find(|item| item.label == "http").unwrap();
         assert_eq!(http.kind, CompletionKind::Package);
-        assert!(
-            !labels.iter().any(|label| label.contains('$')),
-            "no companion spellings"
-        );
     }
 
     #[test]
@@ -541,10 +499,6 @@ function f() -> int throws never {
 
     #[test]
     fn a_dependencys_items_are_offered_under_their_qualifier_not_bare() {
-        // The language's rule: a bare name reaches what the file's own
-        // namespace declares, and everything else is written qualified. The
-        // list says the same thing — the package name, and the items one
-        // qualifier along.
         let test = CursorTest::new(
             r#"class Point {
     x: int
@@ -573,7 +527,6 @@ function f() -> int throws never {
             );
         }
 
-        // And it is still there, one qualifier along.
         let qualified = CursorTest::new(
             r#"function f() -> int throws never {
     baml.<[CURSOR]
@@ -590,8 +543,6 @@ function f() -> int throws never {
 
     #[test]
     fn prose_is_not_code() {
-        // Typing in a comment or a string is writing prose; a suggestion
-        // list there is noise, and worse, it is noise that accepts on Tab.
         for (what, source) in [
             (
                 "line comment",
@@ -603,7 +554,7 @@ function f() -> int throws never {
             ),
             (
                 "backtick prose",
-                "function chat(msg: string) -> string {\n    client: \"openai/gpt-4o\"\n                     prompt: `hello <[CURSOR] world`\n}\n",
+                "function chat(msg: string) -> string {\n    `hello <[CURSOR] world`\n}\n",
             ),
         ] {
             let test = CursorTest::new(source);
@@ -617,18 +568,15 @@ function f() -> int throws never {
 
     #[test]
     fn a_prompt_interpolation_is_code() {
-        // The other half of the same rule: `${…}` inside a template IS an
-        // expression, and completes like one — including its members.
-        let values = CursorTest::new(
-            "function chat(msg: string) -> string {\n    client: \"openai/gpt-4o\"\n                 prompt: `hi ${<[CURSOR]}`\n}\n",
-        );
+        let values =
+            CursorTest::new("function chat(msg: string) -> string {\n    `hi ${<[CURSOR]}`\n}\n");
         assert!(
             labels(&complete(&values)).contains(&"msg"),
             "the prompt's own parameter completes inside the hole"
         );
 
         let members = CursorTest::new(
-            "function chat(msg: string) -> string {\n    client: \"openai/gpt-4o\"\n                 prompt: `hi ${msg.<[CURSOR]}`\n}\n",
+            "function chat(msg: string) -> string {\n    `hi ${msg.<[CURSOR]}`\n}\n",
         );
         assert!(
             labels(&complete(&members)).contains(&"to_upper_case"),
@@ -666,8 +614,6 @@ function f() -> int throws never {
             "`?.` reads a member of the non-null payload"
         );
 
-        // The plain dot offers structural methods on the optional itself,
-        // not the non-null payload's string methods.
         let plain = CursorTest::new(
             r#"function f(a: string?) -> int throws never {
     a.<[CURSOR]
@@ -745,8 +691,6 @@ function f() -> int throws never {
         let test = CursorTest::new("class Foo {\n    bar: <[CURSOR]\n}\n");
         let items = complete(&test);
         let labels = labels(&items);
-        // The class itself is legal (self-referential fields are types),
-        // and so are builtins and package roots; values are not offered.
         for expected in ["Foo", "int", "baml"] {
             assert!(
                 labels.contains(&expected),
@@ -754,8 +698,6 @@ function f() -> int throws never {
             );
         }
     }
-
-    // ── The type rung: statics, UFCS, and what a type is NOT ────────────────
 
     #[test]
     fn a_type_qualifier_offers_statics_and_instance_methods() {
@@ -768,13 +710,10 @@ function f() -> int throws never {
         );
         let items = complete(&test);
         let labels = labels(&items);
-        // `new` has no `self`: it is reached HERE and nowhere else.
         assert!(
             labels.contains(&"new"),
             "statics belong to the type: {labels:?}"
         );
-        // `next` has one: UFCS makes the receiver an argument, so the type
-        // reaches it too (`Range.next(r)` is `r.next()`).
         assert!(
             labels.contains(&"next"),
             "UFCS reaches instance methods: {labels:?}"
@@ -799,8 +738,6 @@ function f() -> int {
         );
         let items = complete(&test);
         let labels = labels(&items);
-        // UFCS turns a `self` receiver into an argument; a field has no
-        // argument to become, and `Point.x` is `unresolved name`.
         assert!(
             !labels.contains(&"x"),
             "a field is not a member of the type: {labels:?}"
@@ -852,7 +789,7 @@ function f() -> int {
     #[test]
     fn hash_completion_follows_universal_equals() {
         let structural = CursorTest::new(
-            r#"class Key { id int }
+            r#"class Key { id: int }
 function f(value: Key) -> void {
     value.<[CURSOR]
 }
@@ -860,11 +797,9 @@ function f(value: Key) -> void {
         );
         assert!(labels(&complete(&structural)).contains(&"hash"));
 
-        // `hash` is part of universal `baml.ops.Equals`, so classes with an
-        // explicit `implements baml.ops.Equals` block also offer `hash`.
         let custom_equals = CursorTest::new(
             r#"class Key {
-    id int
+    id: int
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.id == other.id }
         function hash(self, state: baml.hash.Hasher) -> void throws never { self.id.hash(state) }
@@ -883,9 +818,6 @@ function f(value: Key) -> void {
 
     #[test]
     fn an_enum_type_offers_its_impl_methods() {
-        // An enum is a concrete type like any other: it cannot carry an
-        // in-body block, but in-body is not special — the methods its impls
-        // provide are members, reached through the type like a class's.
         let test = CursorTest::new(
             r#"enum Status { Active Done }
 
@@ -928,9 +860,6 @@ function f() -> int {
             labels.contains(&"abs"),
             "instance methods are reached here: {labels:?}"
         );
-        // The checker rejects `n.max_value()` ("no `self` receiver, so it
-        // cannot be called on a value"), so offering it would propose a
-        // call that cannot compile.
         assert!(
             !labels.contains(&"max_value"),
             "a static is reached through the type, not a value: {labels:?}"
@@ -960,25 +889,11 @@ function f() -> int {
                 .and_then(|item| item.detail)
                 .unwrap_or_else(|| unreachable!("`{name}` is offered on an int"))
         };
-        // BUG: `Self` should read as `int` on both rungs. `clamp` comes from
-        // `baml.ops.Compare`'s defaults rather than `class Int`, so it is
-        // declared in terms of `Self`, and the renderer has no receiver to
-        // substitute: `render::member` calls `resolved_function_sig_parts(db,
-        // function, None)`, and `MemberCandidate` carries no substituted
-        // signature. Both halves the substitution needs are already known
-        // where candidates are enumerated (the receiver and the realized
-        // `MemberSource::Interface`), and `FnSigParts` already has the
-        // `SigSlot::Resolved` variants the mounted-function path fills.
-        // Pinned as rendered so the rung DIFFERENCE stays covered; restore
-        // `int` with that fix.
 
-        // The reader already wrote the receiver, so it is not a parameter
-        // they still have to pass.
         assert_eq!(
             detail(&through_value, "clamp"),
             "function clamp(min: Self, max: Self) -> Self throws never"
         );
-        // Through the type it is the first argument, and reads like one.
         assert_eq!(
             detail(&through_type, "clamp"),
             "function clamp(self, min: Self, max: Self) -> Self throws never"
@@ -996,8 +911,6 @@ function f() -> int {
         );
         let items = complete(&test);
         let labels = labels(&items);
-        // `baml.Int` is where `int`'s methods live, and `int` is how it is
-        // written. Listing the carrier teaches a spelling nobody uses.
         for carrier in [
             "Int",
             "Bigint",
@@ -1012,9 +925,6 @@ function f() -> int {
                 "`{carrier}` is reached as its alias, not by its carrier path: {labels:?}"
             );
         }
-        // The containers have no such alias: neither `int[].filled` nor
-        // `map<string, int>.of` parses, so hiding the carrier would leave
-        // their statics with no spelling at all.
         for carrier in ["Array", "Map"] {
             assert!(
                 labels.contains(&carrier),
@@ -1027,11 +937,6 @@ function f() -> int {
         );
     }
 
-    /// `reflect.Type`'s class name IS the builtin's canonical spelling
-    /// (`TYPE_SYSTEM.md`), not a stand-in for one, so the carrier rule must
-    /// not reach it — there is nothing else to write.
-    /// `image`, `audio`, `video` and `pdf` name the ordinary classes
-    /// `baml.media.Image` and the rest, so both spellings are offered.
     #[test]
     fn media_classes_are_offered_under_their_path_and_their_alias() {
         const ALIASES: [&str; 4] = ["image", "audio", "video", "pdf"];
@@ -1048,10 +953,7 @@ function f() -> int {
         }
 
         for source in [
-            // A type position...
             "function f(a: <[CURSOR]) -> int throws never { 0 }\n",
-            // ...and a value position, where the alias roots
-            // `image.from_base64(..)`.
             "function f() -> int {\n    let a = <[CURSOR]\n    0\n}\n",
         ] {
             let test = CursorTest::new(source);
@@ -1103,8 +1005,6 @@ function f() -> int {
         assert_eq!(int_item.kind, CompletionKind::BuiltinType);
     }
 
-    // ── Type positions (C3) ─────────────────────────────────────────────────
-
     #[test]
     fn a_type_annotation_offers_types_not_values() {
         let test = CursorTest::new(
@@ -1127,7 +1027,6 @@ function f() -> int {
                 "missing `{expected}`: {labels:?}"
             );
         }
-        // What resolves as a VALUE does not resolve as a type.
         for absent in ["helper", "seed", "let", "return"] {
             assert!(
                 !labels.contains(&absent),
@@ -1138,8 +1037,6 @@ function f() -> int {
 
     #[test]
     fn a_match_arm_is_a_type_position() {
-        // A pattern IS a type (BEP-015); this position used to offer value
-        // completions — locals and functions the checker would reject.
         let test = CursorTest::new(
             r#"class Circle { r: int }
 
@@ -1177,8 +1074,6 @@ function f(x: int | Circle) -> int {
             .find(|item| item.label == "Elem")
             .unwrap_or_else(|| unreachable!("the enclosing function's parameter is in scope"));
         assert_eq!(elem.kind, CompletionKind::TypeParam);
-        // Local-analogue ranking: the declared parameter outranks package
-        // types and builtins.
         assert_eq!(items.first().map(|item| item.label.as_str()), Some("Elem"));
     }
 
@@ -1268,8 +1163,6 @@ function f() -> int throws <[CURSOR]
         );
     }
 
-    // ── Item positions and attributes (C4) ──────────────────────────────────
-
     #[test]
     fn top_level_offers_declaration_keywords() {
         let test = CursorTest::new("<[CURSOR]\n\nclass Later {\n    x: int\n}\n");
@@ -1286,8 +1179,6 @@ function f() -> int throws <[CURSOR]
         ] {
             assert!(labels.contains(&keyword), "missing `{keyword}`: {labels:?}");
         }
-        // Expression keywords and names do not open a declaration, and a
-        // global is declared with `const`, never `let`.
         for absent in ["return", "await", "Later", "let"] {
             assert!(
                 !labels.contains(&absent),
@@ -1296,9 +1187,6 @@ function f() -> int throws <[CURSOR]
         }
         let class = items.iter().find(|item| item.label == "class").unwrap();
         assert_eq!(class.kind, CompletionKind::Keyword);
-        // Accepting a declaration writes its skeleton with tab stops; the
-        // plain-text downgrade collapses to `class Name { }`-shaped text
-        // for clients without snippet support.
         assert_eq!(
             class.insert,
             CompletionInsert::Snippet("class ${1:Name} {\n\t$0\n}".to_string())
@@ -1336,9 +1224,6 @@ function f() -> int throws <[CURSOR]
             labels_iface.contains(&"function") && labels_iface.contains(&"type"),
             "associated types and methods: {labels_iface:?}"
         );
-        // The interface method skeleton is the bodyless required form and
-        // spells `throws` — interface signatures must declare one (E0170),
-        // so the snippet teaches the rule.
         let function = items.iter().find(|item| item.label == "function").unwrap();
         assert_eq!(
             function.insert,
@@ -1350,19 +1235,19 @@ function f() -> int throws <[CURSOR]
 
     #[test]
     fn attribute_position_offers_the_compilers_names() {
-        let test = CursorTest::new("class C {\n    x: int @<[CURSOR]\n}\n");
+        let test = CursorTest::new("class C {\n    @<[CURSOR]\n    x: int\n}\n");
         let items = complete(&test);
         let labels = labels(&items);
         for name in [
-            "alias",
-            "description",
-            "skip",
-            "stream.done",
-            "stream.must_exist",
-            "json.rename",
-            "json.flatten",
-            "json.fallback",
-            "trace.redact",
+            "sap.Alias",
+            "sap.Description",
+            "sap.Skip",
+            "sap.stream.Done",
+            "sap.stream.MustExist",
+            "baml.json.Rename",
+            "baml.json.Flatten",
+            "baml.json.Fallback",
+            "trace.Redact",
         ] {
             assert!(labels.contains(&name), "missing `{name}`: {labels:?}");
         }
@@ -1375,31 +1260,33 @@ function f() -> int throws <[CURSOR]
 
     #[test]
     fn an_attribute_position_offers_only_what_has_meaning_there() {
-        // The menu is the schema table filtered to the position: the
-        // streaming attributes belong to class fields and classes, `skip` to
-        // members, and an interface, its fields, and a function take none.
         let cases: [(&str, &[&str]); 6] = [
             (
-                "enum E {\n    A @<[CURSOR]\n}\n",
-                &["alias", "description", "json.rename", "skip"],
-            ),
-            (
-                "class C {\n    x: int\n    @@<[CURSOR]\n}\n",
+                "enum E {\n    @<[CURSOR]\n    A\n}\n",
                 &[
-                    "alias",
-                    "description",
-                    "json.omit_nulls",
-                    "stream.done",
-                    "trace.redact",
+                    "baml.json.Rename",
+                    "sap.Alias",
+                    "sap.Description",
+                    "sap.Skip",
                 ],
             ),
             (
-                "enum E {\n    A\n    @@<[CURSOR]\n}\n",
-                &["alias", "description"],
+                "@<[CURSOR]\nclass C {\n    x: int\n}\n",
+                &[
+                    "baml.json.OmitNulls",
+                    "sap.Alias",
+                    "sap.Description",
+                    "sap.stream.Done",
+                    "trace.Redact",
+                ],
             ),
-            ("interface I {\n    x: int @<[CURSOR]\n}\n", &[]),
-            ("interface I {\n    @@<[CURSOR]\n}\n", &[]),
-            ("@@<[CURSOR]\nfunction f() -> int {\n    1\n}\n", &[]),
+            (
+                "@<[CURSOR]\nenum E {\n    A\n}\n",
+                &["sap.Alias", "sap.Description"],
+            ),
+            ("interface I {\n    @<[CURSOR]\n    x: int\n}\n", &[]),
+            ("@<[CURSOR]\ninterface I {\n}\n", &[]),
+            ("@<[CURSOR]\nfunction f() -> int {\n    1\n}\n", &[]),
         ];
         for (source, expected) in cases {
             let test = CursorTest::new(source);
@@ -1411,31 +1298,220 @@ function f() -> int throws <[CURSOR]
     }
 
     #[test]
+    fn an_attribute_before_nothing_yet_is_completed_too() {
+        let labels_in = |source: &str| {
+            let test = CursorTest::new(source);
+            let mut labels: Vec<String> = complete(&test)
+                .iter()
+                .map(|item| item.label.clone())
+                .collect();
+            labels.sort_unstable();
+            labels
+        };
+        let field = labels_in("class C {\n    @<[CURSOR]\n    x: int\n}\n");
+        assert!(!field.is_empty());
+        assert_eq!(
+            labels_in("class C {\n    x: int\n    @<[CURSOR]\n}\n"),
+            field
+        );
+        assert_eq!(
+            labels_in("class C {\n    x: int\n    @sap.<[CURSOR]\n}\n"),
+            field
+        );
+        // At the top level that may be a class, an enum or a function, so a
+        // tag for any of them is offered, once.
+        let tags = r#"
+class ForClass {
+    implements reflect.Tag {}
+    implements reflect.ClassTag {
+        function build_tag() -> Self throws never { ForClass {} }
+    }
+}
+class ForEnum {
+    implements reflect.Tag {}
+    implements reflect.EnumTag {
+        function build_tag() -> Self throws never { ForEnum {} }
+    }
+}
+class ForFunction {
+    implements reflect.Tag {}
+    implements reflect.FunctionTag {
+        function build_tag() -> Self throws never { ForFunction {} }
+    }
+}
+"#;
+        let mut either = labels_in(&format!("{tags}@<[CURSOR]\nclass C {{}}\n"));
+        assert!(either.contains(&"ForClass".to_string()));
+        either.extend(labels_in(&format!("{tags}@<[CURSOR]\nenum E {{ A }}\n")));
+        assert!(either.contains(&"ForEnum".to_string()));
+        let function = labels_in(&format!("{tags}@<[CURSOR]\nfunction f() -> int {{ 1 }}\n"));
+        assert!(function.contains(&"ForFunction".to_string()));
+        assert!(!function.contains(&"ForClass".to_string()));
+        assert_eq!(
+            labels_in(&format!(
+                "{tags}class C {{\n    @<[CURSOR]\n    function m(self) -> int {{ 1 }}\n}}\n"
+            )),
+            function
+        );
+        either.extend(function);
+        either.sort_unstable();
+        either.dedup();
+        assert_eq!(labels_in(&format!("{tags}@<[CURSOR]\n")), either);
+    }
+
+    #[test]
+    fn only_an_attributes_name_is_completed_with_tags() {
+        let offers_tags = |source: &str| {
+            complete(&CursorTest::new(source))
+                .iter()
+                .any(|item| item.kind == CompletionKind::Attribute)
+        };
+        for source in [
+            "class C {\n    @sap.Alias(<[CURSOR])\n    x: int\n}\n",
+            "class C {\n    @sap.Alias(na<[CURSOR])\n    x: int\n}\n",
+            "class C {\n    @sap.Alias(name = <[CURSOR])\n    x: int\n}\n",
+            "@tag(na<[CURSOR])\nclass C {}\n",
+            "@tag(na<[CURSOR])\n",
+            "@tag(<[CURSOR])\n",
+            "@a.b(1, [f(2), na<[CURSOR]])\n",
+            "class C {\n    x: int\n    @tag(na<[CURSOR])\n}\n",
+            "enum E {\n    A\n    @tag(na<[CURSOR])\n}\n",
+        ] {
+            let source = format!("function nameless() -> int {{ 1 }}\n{source}");
+            assert!(!offers_tags(&source), "in {source:?}");
+            let items = complete(&CursorTest::new(&source));
+            assert!(
+                items.iter().any(|item| item.label == "nameless"),
+                "in {source:?}: {:?}",
+                labels(&items)
+            );
+        }
+        for source in [
+            "class C {\n    @tag(C { x: na<[CURSOR] })\n    x: int\n}\n",
+            "class C {\n    @tag(a.<[CURSOR])\n    x: int\n}\n",
+            "@tag(C { x: na<[CURSOR] })\n",
+            "class C { x: int @<[CURSOR] }\n",
+            "class C { x: int @sap.<[CURSOR] }\n",
+            "class C { x: int @sap.stream.<[CURSOR] }\n",
+            "enum E { A @sap.<[CURSOR] }\n",
+            "@.<[CURSOR]\n",
+        ] {
+            let items = complete(&CursorTest::new(source));
+            assert!(items.is_empty(), "in {source:?}: {:?}", labels(&items));
+        }
+        for source in [
+            "@sa<[CURSOR]\n",
+            "@sap.Skip @<[CURSOR]\nclass C {}\n",
+            "class C {\n    @sa<[CURSOR](name = \"y\")\n    x: int\n}\n",
+            "class C {\n    @sap.Skip @<[CURSOR] x: int\n}\n",
+        ] {
+            assert!(offers_tags(source), "in {source:?}");
+        }
+    }
+
+    #[test]
     fn a_dotted_attribute_fragment_replaces_the_whole_name() {
-        // `@stream.⎸` is ONE dotted attribute name: accepting `stream.done`
-        // must replace `stream.` too, not splice `stream.stream.done`.
-        let test = CursorTest::new("class C {\n    x: int @stream.<[CURSOR]\n}\n");
+        let test = CursorTest::new("class C {\n    @sap.stream.<[CURSOR]\n    x: int\n}\n");
         let items = complete(&test);
         let done = items
             .iter()
-            .find(|item| item.label == "stream.done")
+            .find(|item| item.label == "sap.stream.Done")
             .unwrap_or_else(|| unreachable!("the dotted names are offered"));
         let text = test.cursor.file.text(&test.db);
-        assert_eq!(&text[done.source_range], "stream.");
+        assert_eq!(&text[done.source_range], "sap.stream.");
+    }
+
+    #[test]
+    fn user_defined_tag_classes_complete_by_position_interface() {
+        let field_test = CursorTest::new(
+            r#"
+class MyFieldTag {
+    implements reflect.Tag {}
+    implements reflect.FieldTag {
+        function build_tag() -> Self throws never {
+            MyFieldTag {}
+        }
+    }
+}
+
+class MyClassTag {
+    implements reflect.Tag {}
+    implements reflect.ClassTag {
+        function build_tag() -> Self throws never {
+            MyClassTag {}
+        }
+    }
+}
+
+class PlainClass {
+    x: int,
+}
+
+class User {
+    @<[CURSOR]
+    name: string
+}
+"#,
+        );
+        let field_items = complete(&field_test);
+        let field_labels = labels(&field_items);
+        assert!(
+            field_labels.contains(&"MyFieldTag"),
+            "user-defined FieldTag should appear in `@` completions: {field_labels:?}"
+        );
+        assert!(
+            !field_labels.contains(&"MyClassTag"),
+            "ClassTag must not appear in field `@` completions: {field_labels:?}"
+        );
+        assert!(
+            !field_labels.contains(&"PlainClass"),
+            "non-tag class must not appear in `@` completions: {field_labels:?}"
+        );
+
+        let class_test = CursorTest::new(
+            r#"
+class MyFieldTag {
+    implements reflect.Tag {}
+    implements reflect.FieldTag {
+        function build_tag() -> Self throws never {
+            MyFieldTag {}
+        }
+    }
+}
+
+class MyClassTag {
+    implements reflect.Tag {}
+    implements reflect.ClassTag {
+        function build_tag() -> Self throws never {
+            MyClassTag {}
+        }
+    }
+}
+
+@<[CURSOR]
+class User {
+    name: string,
+}
+"#,
+        );
+        let class_items = complete(&class_test);
+        let class_labels = labels(&class_items);
+        assert!(
+            class_labels.contains(&"MyClassTag"),
+            "user-defined ClassTag should appear in class `@` completions: {class_labels:?}"
+        );
+        assert!(
+            !class_labels.contains(&"MyFieldTag"),
+            "FieldTag must not appear in class `@` completions: {class_labels:?}"
+        );
     }
 
     #[test]
     fn an_enum_body_offers_nothing() {
-        // Variant names are the reader's own; there is nothing to offer.
         let test = CursorTest::new("enum E {\n    A\n    <[CURSOR]\n}\n");
         assert!(complete(&test).is_empty());
     }
 
-    /// Until BAML has `public`/`private`, a leading `_` is how the stdlib
-    /// marks a helper as its own business. The tests below are the rule's
-    /// two halves: the stdlib's internals stay out of the list, and
-    /// everything in the reader's own source — or asked for by name —
-    /// stays in.
     #[test]
     fn the_stdlibs_internal_members_are_not_offered() {
         let test = CursorTest::new(
@@ -1477,8 +1553,6 @@ function f() -> int throws <[CURSOR]
                     labels(&items)
                 )
             });
-        // The `_` the reader typed is part of what an accepted item
-        // replaces, or the insert would read `t.__to_string_impl`.
         assert_eq!(
             &test.cursor.file.text(&test.db)[internal.source_range],
             "_",
@@ -1540,8 +1614,6 @@ function f() -> int throws <[CURSOR]
 
     #[test]
     fn the_readers_own_internals_are_always_offered() {
-        // The reader's own source, so the convention has nothing to hide:
-        // a member through a dot, a top-level item, and a local.
         let test = CursorTest::new(
             r#"class Point {
     x: int

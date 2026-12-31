@@ -5,7 +5,7 @@
 // so per-instantiation arms compose to exhaustive coverage - the same
 // member attribution bare type patterns already get.
 class PgBox<T> {
-    value T
+    value: T
 }
 
 function pg_field(box: PgBox<int> | PgBox<string>) -> int throws never {

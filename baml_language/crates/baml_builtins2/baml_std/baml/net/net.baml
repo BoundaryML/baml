@@ -16,14 +16,10 @@ rust "std_net" class TcpStream {
         TcpStream._connect(addr, timeout?.to_nanoseconds() ?? 0n)
     }
 
-    /// (internal)
-    //baml:effects Net
     //rust:async
     rust function _connect(addr: string, timeout_nanos: bigint) -> TcpStream
         throws root.errors.Io | root.errors.Timeout
 
-    /// (internal) The Rust implementation of `read`.
-    //baml:effects Net
     //rust:async
     rust function _read(self, limit: int) -> uint8array? throws root.errors.Io
 
@@ -34,8 +30,6 @@ rust "std_net" class TcpStream {
         }
     }
 
-    /// (internal) The Rust implementation of `write_some`.
-    //baml:effects Net
     //rust:async
     rust function _write_some(self, data: uint8array) -> int throws root.errors.Io
 
@@ -50,7 +44,6 @@ rust "std_net" class TcpStream {
     }
 
     /// Closes the connection.
-    //baml:effects Net
     //rust:async
     rust function close(self) -> null throws root.errors.Io
 }
@@ -73,22 +66,18 @@ rust "std_net" class TcpStream {
 rust "std_net" class TcpListener {
     /// Binds to `addr` (e.g. `"127.0.0.1:8080"`) and returns a listener ready to
     /// accept incoming connections.
-    //baml:effects Net
     //rust:async
     rust function bind(addr: string) -> TcpListener throws root.errors.Io
 
     /// Waits for the next incoming connection and returns it as a `TcpStream`.
-    //baml:effects Net
     //rust:async
     rust function accept(self) -> TcpStream throws root.errors.Io
 
     /// The address the listener is bound to, e.g. `"127.0.0.1:54321"`. After
     /// binding port `0`, this is the port the OS chose.
-    //baml:effects Net
     //rust:async
     rust function local_addr(self) -> string throws root.errors.Io
 
-    //baml:effects Net
     //rust:async
     rust function close(self) -> null throws root.errors.Io
 }
@@ -98,13 +87,11 @@ rust "std_net" class TcpListener {
 rust "std_net" class UdpSocket {
     /// Binds to `addr` (e.g. `"0.0.0.0:0"` for an OS-assigned ephemeral port) and
     /// returns the socket.
-    //baml:effects Net
     //rust:async
     rust function bind(addr: string) -> UdpSocket throws root.errors.Io
 
     /// The address the socket is bound to, e.g. `"127.0.0.1:54321"`. After
     /// binding port `0`, this is the port the OS chose.
-    //baml:effects Net
     //rust:async
     rust function local_addr(self) -> string throws root.errors.Io
 
@@ -121,8 +108,6 @@ rust "std_net" class UdpSocket {
         self._send_to(data, addr, timeout?.to_nanoseconds() ?? 0n)
     }
 
-    /// (internal)
-    //baml:effects Net
     //rust:async
     rust function _send_to(self, data: uint8array, addr: string, timeout_nanos: bigint) -> int
         throws root.errors.Io | root.errors.Timeout
@@ -139,14 +124,11 @@ rust "std_net" class UdpSocket {
         self._recv_from(timeout?.to_nanoseconds() ?? 0n)
     }
 
-    /// (internal)
-    //baml:effects Net
     //rust:async
     rust function _recv_from(self, timeout_nanos: bigint) -> Datagram
         throws root.errors.Io | root.errors.Timeout
 
     /// Closes the socket.
-    //baml:effects Net
     //rust:async
     rust function close(self) -> null throws root.errors.Io
 }

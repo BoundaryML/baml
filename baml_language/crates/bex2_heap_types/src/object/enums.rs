@@ -1,6 +1,6 @@
 use crate::{
-    Bake, ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, ThinAccess, ThinPtr,
-    TypeTag,
+    Bake, ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, TagEntry, ThinAccess,
+    ThinPtr, TypeTag, arena::ArenaList,
 };
 
 #[derive(ThinAccess, Bake)]
@@ -11,27 +11,14 @@ pub struct EnumObject {
     pub count: u32,
     pub type_tag: TypeTag,
     pub name: SharedStr,
-    /// The owning package, or `None` if this is an anonymous enum.
     pub package: Option<ThinPtr<PackageObject>>,
     /// `None` if this is an anonymous enum or if it is empty.
     ///
     /// For `pkg.path1.path2.MyEnum` this is `"path1.path2"`
     pub namespace_path: Option<SharedStr>,
     pub docstring: Option<SharedStr>,
-    pub attrs: EnumAttributes,
-    /// Of length [`EnumObject::count`]
+    pub tags: ArenaList<TagEntry>,
     pub variants: [ThinPtr<EnumVariantObject>],
-}
-
-#[derive(Bake)]
-#[repr(C)]
-pub struct EnumAttributes {
-    /// Enum-level description.
-    pub description: Option<SharedStr>,
-    /// Enum-level serialization alias.
-    pub alias: Option<SharedStr>,
-    /// TODO
-    pub other: (),
 }
 
 // SAFETY: the tail is the variants.
@@ -54,6 +41,7 @@ pub struct EnumVariantObject {
     pub name: SharedStr,
     pub docstring: Option<SharedStr>,
     pub attrs: EnumVariantAttributes,
+    pub tags: ArenaList<TagEntry>,
 }
 
 impl EnumVariantObject {
@@ -64,6 +52,7 @@ impl EnumVariantObject {
         name: SharedStr,
         docstring: Option<SharedStr>,
         attrs: EnumVariantAttributes,
+        tags: ArenaList<TagEntry>,
     ) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::EnumVariant),
@@ -73,6 +62,7 @@ impl EnumVariantObject {
             name,
             docstring,
             attrs,
+            tags,
         }
     }
 }
@@ -80,12 +70,7 @@ impl EnumVariantObject {
 #[derive(Bake)]
 #[repr(C)]
 pub struct EnumVariantAttributes {
-    /// Variant-level description.
-    pub description: Option<SharedStr>,
-    /// Variant-level serialization alias.
     pub alias: Option<SharedStr>,
     pub skip: bool,
     pub json_rename: Option<SharedStr>,
-    /// TODO
-    pub other: (),
 }

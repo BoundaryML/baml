@@ -1,6 +1,5 @@
 use std::{
     ffi::c_void,
-    marker::{PhantomData, PhantomPinned},
     sync::atomic::{AtomicU32, AtomicU64},
 };
 
@@ -18,20 +17,13 @@ pub struct FutureObject {
     /// written once with `value` already in place: a reader loads the state
     /// first, then the value.
     pub state: AtomicU64,
-    /// What the task returned, or what it threw. `null` until it settles.
     pub value: SharedValue,
     /// The packed handle of the task settling it (`generation << 32 | slab
     /// index`, see `bex2_scheduler::pack_task_handle`), or zero. Cleared
     /// atomically when the future settles or cancels.
     pub task: AtomicU64,
-    /// The bits of [`FutureFlags`]. Any task that awaits the future may set
-    /// one, at the same time as another.
     pub flags: AtomicU64,
-    /// What the error it settled with travels with, for the `await` that
-    /// throws it again. `None` until then.
     pub trace: Option<ThinPtr<Object>>,
-    /// Realized `Future<T, E>` runtime type of this future, or `None` for
-    /// internal package-init/untyped futures.
     pub ty: Option<ThinPtr<TypeObject>>,
 }
 const _: () = assert!(::core::mem::size_of::<FutureObject>() == 64);
@@ -60,11 +52,8 @@ impl FutureObject {
     }
 }
 
-/// The state of a future whose task returned.
 pub const FUTURE_READY: u64 = 1;
-/// The state of a future whose task threw.
 pub const FUTURE_ERROR: u64 = 2;
-/// The state of a future whose task was cancelled.
 pub const FUTURE_CANCELLED: u64 = 3;
 /// The bits of the state that say it is settled. Tasks are aligned, so the
 /// address of a waiting task has neither.
@@ -80,21 +69,11 @@ bitflags! {
     }
 }
 
-/// A task of the scheduler. Not a heap object: the collector leaves the
-/// address alone.
-#[repr(C)]
-pub struct OpaqueBexTask {
-    _opaque: [u8; 0],
-    _not_send_sync_unpin: PhantomData<(*mut u8, PhantomPinned)>,
-}
-
 /// A BAML call that a Rust function started, filled by `baml_native_rt_call_start`.
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct StartedCall {
-    /// `FutureObject::task` of the call, for cancelling it.
     pub task: u64,
-    /// The scheduler that runs it.
     pub scheduler: AbiPtr<c_void>,
     /// Root slot, in the Rust function's async operation, of its future and
     /// later its result.

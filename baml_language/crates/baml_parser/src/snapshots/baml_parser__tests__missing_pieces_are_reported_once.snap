@@ -12,6 +12,7 @@ SourceFile@0..51
         name: Name@10..11
           token: Word "x" @10..11
         ascription: TypeAscription@<empty>
+          colon: <missing @11>
           ty: <missing @11>
       r: RParen ")" @11..12
     ret: ReturnType@13..15
@@ -36,7 +37,7 @@ SourceFile@0..51
     r: RBrace "}" @50..51
 ---
 UnexpectedToken { expected: "function name", found: "'('", range: 9..10 }
-UnexpectedToken { expected: "type annotation", found: "')'", range: 11..12 }
+UnexpectedToken { expected: "':'", found: "')'", range: 11..12 }
 UnexpectedToken { expected: "type", found: "'{'", range: 16..17 }
 UnexpectedToken { expected: "'}'", found: "class", range: 18..23 }
 UnexpectedToken { expected: "class name", found: "'{'", range: 24..25 }

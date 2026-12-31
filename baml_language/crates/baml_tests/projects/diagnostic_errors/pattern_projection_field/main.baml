@@ -13,7 +13,7 @@ class IntOut {
 }
 
 class Holder<T extends HasOut> {
-    v T.Out
+    v: T.Out
 }
 
 // `Holder<IntOut>.v` is an `int`: a `string` binding there never matches.

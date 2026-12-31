@@ -2,33 +2,43 @@
 //! Attributes "don't exist"
 //! Union / Optional / Null invariance guaranteed
 
-mod descriptor;
 pub use baml_type::json_tags;
-mod embedded_bytecode;
-mod errors;
 mod generator_fields;
+mod interface_methods;
 mod naming;
+mod native;
 mod output_writer;
+mod projections;
 mod routing;
 mod skip_warning;
 mod string_literal;
 mod symbols;
 mod ty;
 mod type_queries;
+mod union_names;
+mod union_order;
 pub use baml_base::dependency_root_segments;
 pub use baml_type::ClassCrossing;
-pub use descriptor::*;
-pub use embedded_bytecode::embedded_bytecode_base64;
-pub use errors::*;
 pub use generator_fields::*;
+pub use interface_methods::*;
 pub use naming::{Candidate, Case, allocate_distinct, allocate_one};
+pub use native::{
+    FnKind, NClass, NEnum, NFn, NFunction, NThrows, NTy, NUnion, NativeCaps, NativePlan,
+    describe_name,
+};
 pub use output_writer::*;
-pub use routing::namespace_segments;
+pub use projections::*;
+pub use routing::{RuntimeImport, namespace_segments};
 pub use skip_warning::SkipWarning;
 pub use string_literal::quoted_string;
 pub use symbols::*;
 pub use ty::*;
 pub use type_queries::{is_nullable, public_interface_tokens};
+pub use union_names::{
+    MAX_NAMED_MEMBERS, NAMED_MEMBERS_OF_A_LONG_UNION, UnionMember, UnionNamer, UnionShape, Words,
+    name_unions,
+};
+pub use union_order::{Describe, LiteralKey};
 
 /// Macro to define an askama template function with less boilerplate.
 ///
@@ -46,7 +56,6 @@ pub use type_queries::{is_nullable, public_interface_tokens};
 /// ```
 #[macro_export]
 macro_rules! render_fn {
-    // Entry point
     (
         $(#[$doc:meta])*
         $vis:vis fn $fn_name:ident($($params:tt)*) -> String;
@@ -62,7 +71,6 @@ macro_rules! render_fn {
         );
     };
 
-    // Reference parameter (handles optional trailing comma/more params)
     (@parse
         doc_attrs = [$(#[$doc:meta])*],
         vis = [$vis:vis],
@@ -83,7 +91,6 @@ macro_rules! render_fn {
         );
     };
 
-    // Non-reference parameter (handles optional trailing comma/more params)
     (@parse
         doc_attrs = [$(#[$doc:meta])*],
         vis = [$vis:vis],
@@ -104,7 +111,6 @@ macro_rules! render_fn {
         );
     };
 
-    // Done: generate the function
     (@parse
         doc_attrs = [$(#[$doc:meta])*],
         vis = [$vis:vis],

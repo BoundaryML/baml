@@ -4,13 +4,23 @@
 // keyless by construction, while user-supplied auth headers pass through.
 // Ported from the Rust `request_preview_credentials.rs` suite.
 
-function PreviewShape() -> string {
-    client: "openai/gpt-4o-mini"
-    prompt: `hello`
+function PreviewShape_spec() -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "PreviewShape",
+        target_function: PreviewShape,
+        args: {},
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`hello`,
+    }
+}
+
+function PreviewShape(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    PreviewShape_spec().call(client = client, on_event = on_event)
 }
 
 function _preview_input() -> ai.ModelTurnInput {
-    let spec = PreviewShape@spec();
+    let spec = PreviewShape_spec();
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal.new(spec),

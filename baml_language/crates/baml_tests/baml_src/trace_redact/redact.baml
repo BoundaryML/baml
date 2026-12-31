@@ -1,15 +1,16 @@
-// `@trace.redact` and `@@trace.redact`: telemetry records a redaction in
+// `@trace.Redact` on a field and on a class: telemetry records a redaction in
 // place of the value. The program behaves the same; the recording is checked
 // by `bex_engine/tests/redaction_recording.rs`, since BAML cannot read it.
 
+@trace.Redact
 class TraceRedactCredentials {
     key: string,
-    @@trace.redact
 }
 
 class TraceRedactClient {
     name: string,
-    token: string @trace.redact,
+    @trace.Redact
+    token: string,
     credentials: TraceRedactCredentials,
 }
 

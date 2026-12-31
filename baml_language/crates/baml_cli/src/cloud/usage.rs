@@ -1,5 +1,3 @@
-//! `baml cloud usage`.
-
 use std::{
     borrow::Cow,
     io::{self, Write},
@@ -46,12 +44,10 @@ pub(crate) struct UsageGetArgs {
     pub days: u32,
 }
 
-/// An organization's usage over a period.
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
 pub(crate) struct UsageReport(Usage);
 
-/// A data volume Boundary may not have measured yet.
 fn volume(style: &Style, volume: Option<i64>) -> String {
     volume.map_or_else(|| style.dim("-"), count_bytes)
 }

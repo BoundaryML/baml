@@ -8,6 +8,7 @@
 /// inside it rather than carrying into a date: `23:00:00` plus two hours is
 /// `01:00:00`, with nothing recording that a day boundary was crossed. Leap
 /// seconds are not representable, so `second` is `[0, 59]`.
+@sap.Description(text = "An ISO 8601 time of day, for example 07:32:00")
 class PlainTime {
     /// (internal) Nanoseconds since midnight.
     ///
@@ -82,11 +83,6 @@ class PlainTime {
         }
     }
 
-    /// (internal) ISO 8601 time-of-day formatter behind `to_string`.
-    ///
-    /// Infallible: it reduces the nanosecond count into `[0, 24h)` before
-    /// formatting, so even a `PlainTime` assembled field-by-field outside the
-    /// class invariant renders rather than failing.
     function _to_string_impl(self) -> string throws never {
         _format_clock(_wrap_into_day(0n + self._nanoseconds))
     }
@@ -157,26 +153,6 @@ class PlainTime {
             }
         }
     }
-    implements root.FromLlmOutput {
-        type Shape = string;
-
-        /// Builds a `PlainTime` from a time of day a model wrote, accepting exactly what
-        /// `PlainTime.parse` accepts.
-        ///
-        /// # Throws
-        ///
-        /// - `baml.json.DecodeError` if `PlainTime.parse` rejects the string.
-        function from_llm_output(shape: string) -> Self throws root.json.DecodeError {
-            PlainTime.parse(shape) catch (_) {
-                root.errors.ParseError { message } => {
-                    throw root.json.DecodeError {
-                        message: message,
-                        path: "",
-                    };
-                },
-            }
-        }
-    }
     implements root.ToJson {
         /// Encodes `self` as the same ISO 8601 time-of-day string `to_string`
         /// produces.
@@ -191,8 +167,6 @@ class PlainTime {
             root.json.from(self.to_string())
         }
     }
-
-    @@description("An ISO 8601 time of day, for example 07:32:00")
 }
 
 implement root.ops.Add<Duration> for PlainTime {
@@ -258,20 +232,9 @@ implement root.ops.Subtract<PlainTime> for PlainTime {
     }
 }
 
-/// (internal) Reduces `total_ns` to nanoseconds-since-midnight in `[0, 24h)`,
-/// re-establishing `PlainTime._nanoseconds`'s invariant after arithmetic.
-///
-/// Written `((n % day) + day) % day` rather than `n % day` because `%` keeps
-/// the sign of its left operand: a negative `total_ns` would otherwise stay
-/// negative.
-///
-/// # Returns
-///
-/// The wrapped count, always in `[0, 24h)` and therefore always an `int`.
 function _wrap_into_day(total_ns: bigint) -> int throws never {
     let day_ns = 86400000000000n;
     let wrapped = ((total_ns % day_ns) + day_ns) % day_ns;
-    // `wrapped` is in `[0, 24h)`, i.e. under 2^47 ns, so it always fits an int.
     { wrapped.to_int() } catch (e) {
         root.errors.InvalidArgument => {
             root.sys.panic(
@@ -281,7 +244,6 @@ function _wrap_into_day(total_ns: bigint) -> int throws never {
     }
 }
 
-/// (internal) Validates clock components and returns nanoseconds since midnight.
 function _clock_nanos(
     hour: int,
     minute: int,
@@ -328,7 +290,6 @@ function _clock_nanos(
         + nanosecond
 }
 
-/// (internal) Formats nanoseconds since midnight in `[0, 24h)` as `HH:MM:SS[.frac]`.
 function _format_clock(time_ns: int) -> string throws never {
     let h = time_ns / 3600000000000;
     let m = time_ns / 60000000000 % 60;
@@ -347,7 +308,6 @@ function _format_clock(time_ns: int) -> string throws never {
     base + "." + padded.slice(0, end)
 }
 
-/// (internal) Parses `HH:MM:SS[.digits]` into nanoseconds since midnight, or `null`.
 function _parse_time_nanos(s: string) -> int? throws never {
     let len = s.length();
     if (len < 8 || s.at(2) != ":" || s.at(5) != ":") {

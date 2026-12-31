@@ -5,7 +5,7 @@
 // static/UFCS spelling (`BmvCounter.bump`) keeps the full signature -
 // there the receiver arrives as the written first argument.
 class BmvCounter {
-    n int
+    n: int
 
     function bump(self, d: int) -> int throws never {
         self.n + d

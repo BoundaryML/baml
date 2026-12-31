@@ -3,30 +3,60 @@
 // `codex` shell script that records its argv, stdin, schema file and images,
 // then replays a scripted event stream; they register only on unix.
 
-function CodexGreet(name: string) -> string {
-    client: "codex/gpt-test"
-    prompt: `
+function CodexGreet_spec(name: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CodexGreet",
+        target_function: CodexGreet,
+        args: { "name": name },
+        default_client: codex.CodexClient.new(model = "gpt-test"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("system")}
         Be brief.
         ${role("user")}
         Greet ${name}
-    `
+    `,
+    }
 }
 
-function CodexLook(picture: image) -> string {
-    client: "codex/gpt-test"
-    prompt: `
+function CodexGreet(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CodexGreet_spec(name = name).call(client = client, on_event = on_event)
+}
+
+function CodexLook_spec(picture: image) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CodexLook",
+        target_function: CodexLook,
+        args: { "picture": picture },
+        default_client: codex.CodexClient.new(model = "gpt-test"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Look at ${picture} then answer
-    `
+    `,
+    }
 }
 
-function CodexRead(doc: pdf) -> string {
-    client: "codex/gpt-test"
-    prompt: `
+function CodexLook(picture: image, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CodexLook_spec(picture = picture).call(client = client, on_event = on_event)
+}
+
+function CodexRead_spec(doc: pdf) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "CodexRead",
+        target_function: CodexRead,
+        args: { "doc": doc },
+        default_client: codex.CodexClient.new(model = "gpt-test"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Read ${doc}
-    `
+    `,
+    }
+}
+
+function CodexRead(doc: pdf, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    CodexRead_spec(doc = doc).call(client = client, on_event = on_event)
 }
 
 class CodexAnswer {
@@ -34,12 +64,22 @@ class CodexAnswer {
     note: string?,
 }
 
-function CodexSum(a: int, b: int) -> CodexAnswer {
-    client: "codex/gpt-test"
-    prompt: `
+function CodexSum_spec(a: int, b: int) -> ai.FunctionSpec<CodexAnswer> {
+    ai.FunctionSpec<CodexAnswer> {
+        spec_name: "CodexSum",
+        target_function: CodexSum,
+        args: { "a": a, "b": b },
+        default_client: codex.CodexClient.new(model = "gpt-test"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Add ${a} and ${b}
-    `
+    `,
+    }
+}
+
+function CodexSum(a: int, b: int, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> CodexAnswer {
+    CodexSum_spec(a = a, b = b).call(client = client, on_event = on_event)
 }
 
 function codex_render<T>(spec: ai.FunctionSpec<T>) -> ai.Prompt {
@@ -193,7 +233,7 @@ function codex_envelope<T>(spec: ai.FunctionSpec<T>) -> json {
 // Strict mode: every object lists all its properties as required and closes
 // itself; the envelope's final arm holds T's strict schema.
 function codex_envelope_shape() -> string {
-    let schema = codex_envelope(CodexSum@spec(1, 2));
+    let schema = codex_envelope(CodexSum_spec(1, 2));
     let final_schema =
         baml.json.path<json>(schema, ".properties.outcome.anyOf[0].properties.final");
     let call = baml.json.path<json>(
@@ -220,7 +260,7 @@ test "codex_envelope_is_strict" {
 
 // A non-object output type rides strict mode's object root as `value`.
 function codex_envelope_wraps_scalars() -> string {
-    let schema = codex_envelope(CodexGreet@spec("Ada"));
+    let schema = codex_envelope(CodexGreet_spec("Ada"));
     baml.json.path<string>(
         schema,
         ".properties.outcome.anyOf[0].properties.final.properties.value.type",
@@ -364,7 +404,7 @@ function codex_prompt<T>(spec: ai.FunctionSpec<T>, suffix: string) -> string {
 
 // A text-only prompt reads exactly as `text()` renders it, suffix included.
 function codex_text_prompt() -> bool {
-    let spec = CodexGreet@spec("Ada");
+    let spec = CodexGreet_spec("Ada");
     codex_prompt(spec, "\n\nsuffix") == `${codex_render(spec).text()}\n\nsuffix|`
 }
 
@@ -374,7 +414,7 @@ test "codex_text_prompt_matches_text" {
 
 function codex_image_prompt() -> string {
     codex_prompt(
-        CodexLook@spec(baml.media.Image.from_base64("SGVsbG8=", "IMAGE/PNG")),
+        CodexLook_spec(baml.media.Image.from_base64("SGVsbG8=", "IMAGE/PNG")),
         "",
     )
 }
@@ -394,7 +434,7 @@ function codex_journal_image_prompt() -> string {
     let picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
     let journal = root.llm_mock.media_journal("codex/gpt-test", picture);
     let parts = ai.internal.harness_parts(
-        codex_render(CodexLook@spec(picture)),
+        codex_render(CodexLook_spec(picture)),
         ai.internal.transcript(journal),
     );
     let input = codex.internal.prompt_input(parts, dir);
@@ -430,7 +470,7 @@ function codex_prompt_error<T>(spec: ai.FunctionSpec<T>) -> string {
 test "codex_rejects_pdf" {
     assert.equal(
         codex_prompt_error(
-            CodexRead@spec(baml.media.Pdf.from_base64("JVBERg==", "application/pdf")),
+            CodexRead_spec(baml.media.Pdf.from_base64("JVBERg==", "application/pdf")),
         ),
         "InvalidRequest: codex does not support pdf prompt input",
     )
@@ -438,7 +478,7 @@ test "codex_rejects_pdf" {
 
 test "codex_rejects_unsupported_image_mime" {
     let got = codex_prompt_error(
-        CodexLook@spec(baml.media.Image.from_base64("PHN2Zy8+", "image/svg+xml")),
+        CodexLook_spec(baml.media.Image.from_base64("PHN2Zy8+", "image/svg+xml")),
     );
     assert.contains(
         got,
@@ -553,7 +593,7 @@ function codex_process_answer() -> string {
         0,
     );
     defer { baml.fs.remove_dir_all(run.dir) }
-    let turn = run.client.invoke(codex_input(CodexSum@spec(2, 3), ai.tools.Toolbox.new([])));
+    let turn = run.client.invoke(codex_input(CodexSum_spec(2, 3), ai.tools.Toolbox.new([])));
     let answer = codex_answer(turn);
     let schema = baml.json.parse(codex_recorded(run, "schema.json"));
     let argv = codex_recorded(run, "argv").trim().split("\n");
@@ -563,7 +603,7 @@ function codex_process_answer() -> string {
         (answer.note == null).to_string(),
         baml.json.stringify(baml.json.path<json>(schema, ".required")),
         argv[argv.length() - 1],
-        (codex_recorded(run, "stdin") == codex_render(CodexSum@spec(2, 3)).text()).to_string(),
+        (codex_recorded(run, "stdin") == codex_render(CodexSum_spec(2, 3)).text()).to_string(),
         (usage.cached_input_tokens ?? -1).to_string(),
     ]
     .join("|")
@@ -573,7 +613,7 @@ function codex_process_big_prompt() -> bool {
     let run = codex_fake([codex_message({ "value": "hi" }), CODEX_DONE], 0);
     defer { baml.fs.remove_dir_all(run.dir) }
     let name = "Ada".repeat(400000);
-    let turn = run.client.invoke(codex_input(CodexGreet@spec(name), ai.tools.Toolbox.new([])));
+    let turn = run.client.invoke(codex_input(CodexGreet_spec(name), ai.tools.Toolbox.new([])));
     let parsed = turn.parsed_output ?? baml.sys.panic("no parsed output");
     let greeting = match (parsed.value) {
         let s: string => s,
@@ -596,7 +636,7 @@ function codex_process_tool_call() -> string {
     let tb = ai.tools.Toolbox.new([
         ai.tools.raw_tool("lookup", "Look up a fact", schema, codex_echo),
     ]);
-    let turn = run.client.invoke(codex_input(CodexSum@spec(2, 3), tb));
+    let turn = run.client.invoke(codex_input(CodexSum_spec(2, 3), tb));
     let recorded_schema = baml.json.parse(codex_recorded(run, "schema.json"));
     let calls = turn.tool_uses();
     [
@@ -626,7 +666,7 @@ function codex_process_final_with_tools() -> string {
     let tb = ai.tools.Toolbox.new([
         ai.tools.raw_tool("lookup", "Look up a fact", schema, codex_echo),
     ]);
-    let turn = run.client.invoke(codex_input(CodexSum@spec(2, 3), tb));
+    let turn = run.client.invoke(codex_input(CodexSum_spec(2, 3), tb));
     let answer = codex_answer(turn);
     `${answer.answer}|${answer.note ?? "-"}`
 }
@@ -637,7 +677,7 @@ function codex_process_image() -> string {
     defer { baml.fs.remove_dir_all(run.dir) }
     let picture = baml.media.Image.from_base64("SGVsbG8=", "image/png");
     let _ = run.client.invoke(
-        codex_input(CodexLook@spec(picture), ai.tools.Toolbox.new([])),
+        codex_input(CodexLook_spec(picture), ai.tools.Toolbox.new([])),
     );
     let argv = codex_recorded(run, "argv").trim().split("\n");
     let image_arg = argv.find((a: string) -> bool { a.starts_with("--image=") }) ?? "";
@@ -657,7 +697,7 @@ function codex_process_error(events: string[], exit_code: int) -> string {
     let run = codex_fake(events, exit_code);
     defer { baml.fs.remove_dir_all(run.dir) }
     let _ = run.client.invoke(
-        codex_input(CodexSum@spec(2, 3), ai.tools.Toolbox.new([])),
+        codex_input(CodexSum_spec(2, 3), ai.tools.Toolbox.new([])),
     ) catch_all (e) {
         let p: ai.errors.ProviderError => {
             return `ProviderError: ${p.message}`;
@@ -691,7 +731,7 @@ function codex_process_timeout() -> string {
     );
     let started = baml.time.Instant.now();
     let _ = client.invoke(
-        codex_input(CodexSum@spec(2, 3), ai.tools.Toolbox.new([])),
+        codex_input(CodexSum_spec(2, 3), ai.tools.Toolbox.new([])),
     ) catch_all (e) {
         let t: baml.errors.Timeout => {
             return `Timeout|${started.elapsed().to_milliseconds() < 10000n}`;

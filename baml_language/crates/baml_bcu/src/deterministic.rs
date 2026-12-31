@@ -62,8 +62,7 @@
 //! - **Local types, globals and functions** keep their positions. Their order
 //!   is the package's own: its files in path order, and each file's items in
 //!   source order.
-//! - **The file table**, impl rules and the global initializer order keep the
-//!   order lowering gave them.
+//! - **The file table** and impl rules keep the order lowering gave them.
 //! - **Every type** keeps its shape, and a union its members' order.
 //!
 //! So the form is necessary for a module's bytes to be deterministic,
@@ -85,7 +84,7 @@ use borsh::BorshSerialize;
 
 use crate::{
     BcuMeta, BcuModule, BcuModuleTables, FuncId, FuncKey, GlobalId, NotDeterministic, TypeDefId,
-    ids::{Id, SymbolTable, WireRef},
+    ids::{BcuFileId, Id, SymbolTable, WireRef},
     mir::{FuncUse, GlobalUse, MirVisitorMut, RealizedTy, RuntimeTy, TyTemplate},
 };
 
@@ -130,12 +129,10 @@ impl BcuModuleTables {
         }
         self.visit_all(&mut Renumber {
             slots: &slots,
+            files: None,
             types: &types,
             globals: &globals,
         });
-        for (_, global) in &mut self.global_init_order {
-            *global = globals[global.as_usize()];
-        }
         for (_, type_def) in &mut self.well_known_types {
             *type_def = types[type_def.as_usize()];
         }
@@ -144,16 +141,11 @@ impl BcuModuleTables {
         // ids, which are final only now.
         let funcs = reorder_imports(&mut self.funcs, |import| encoded(import));
         self.visit_all(&mut RenumberFuncs(&funcs));
-        for (func, _) in &mut self.global_init_order {
-            *func = funcs[func.as_usize()];
-        }
-        for func in self.init_func.iter_mut().chain(&mut self.test_init) {
+        if let Some(func) = &mut self.init_func {
             *func = funcs[func.as_usize()];
         }
     }
 
-    /// Which rule of the [deterministic form](crate::deterministic) these tables
-    /// break, or `None` when they are in that form.
     pub(crate) fn arrangement_fault(&self) -> Option<&'static str> {
         if let Some(fault) = self.dependencies.arrangement_fault() {
             return Some(fault);
@@ -172,7 +164,6 @@ impl BcuModuleTables {
             .then_some("its imported functions are not in key order")
     }
 
-    /// Walks everything in the module that holds an id or a type.
     fn visit_all(&mut self, visitor: &mut impl MirVisitorMut) {
         for type_def in self.type_defs.locals_mut() {
             visitor.visit_local_type_def(type_def);
@@ -210,11 +201,121 @@ impl BcuMeta {
                 Ok(name.map_key(|slot| slots.remap(*slot)))
             })
             .unwrap_or_else(|never| match never {});
+        if !self.inline_mir.is_empty() {
+            canonicalize_inline_mir(&mut self.inline_mir, &mut self.rows, &slots);
+        }
         self
     }
 }
 
-/// Where each dependency slot went. `SELF` stays where it is.
+fn canonicalize_inline_mir(
+    section: &mut crate::meta::InlineMirSection,
+    rows: &mut crate::meta::PackageInterface<baml_type::WireName>,
+    slots: &SlotMap,
+) {
+    use crate::meta::InlineBodyId;
+
+    for (_, slot) in &mut section.foreign_file_owners {
+        *slot = slots.remap(*slot);
+    }
+    for td in &mut section.type_defs {
+        td.0 = td.0.map_key(|s| slots.remap(*s));
+    }
+    for g in &mut section.globals {
+        g.0 = g.0.map_key(|s| slots.remap(*s));
+    }
+
+    let file_count = section.files.len();
+    let mut file_owners: Vec<DepSlot> = vec![DepSlot::SELF; file_count];
+    for &(fid, slot) in &section.foreign_file_owners {
+        if let Some(entry) = file_owners.get_mut(fid.as_usize()) {
+            *entry = slot;
+        }
+    }
+    let mut file_order: Vec<usize> = (0..file_count).collect();
+    file_order.sort_by(|&a, &b| {
+        file_owners[a]
+            .0
+            .cmp(&file_owners[b].0)
+            .then_with(|| section.files[a].cmp(&section.files[b]))
+    });
+    let mut file_remap: Vec<BcuFileId> = vec![BcuFileId::new(0); file_count];
+    let old_files = std::mem::take(&mut section.files);
+    let old_line_starts = std::mem::take(&mut section.file_line_starts);
+    section.foreign_file_owners.clear();
+    for (new_idx, &old_idx) in file_order.iter().enumerate() {
+        let new_id = BcuFileId::new(u32::try_from(new_idx).expect("file index fits u32"));
+        file_remap[old_idx] = new_id;
+        section.files.push(old_files[old_idx].clone());
+        if let Some(ls) = old_line_starts.get(old_idx) {
+            section.file_line_starts.push(ls.clone());
+        }
+        let owner = file_owners[old_idx];
+        if !owner.is_self() {
+            section.foreign_file_owners.push((new_id, owner));
+        }
+    }
+
+    let type_remap = sort_vec_by_key(&mut section.type_defs, |t| t.0.clone(), TypeDefId::new);
+    let global_remap = sort_vec_by_key(&mut section.globals, |g| g.0.clone(), GlobalId::new);
+
+    let mut renumber = Renumber {
+        slots,
+        files: Some(&file_remap),
+        types: &type_remap,
+        globals: &global_remap,
+    };
+    for key in &mut section.funcs {
+        renumber.visit_func_key(key);
+    }
+    for body in &mut section.bodies {
+        renumber.visit_function(body);
+    }
+
+    let func_remap = sort_vec_by_key(&mut section.funcs, encoded, FuncId::new);
+    let mut renumber_funcs = RenumberFuncs(&func_remap);
+    for body in &mut section.bodies {
+        renumber_funcs.visit_function(body);
+    }
+
+    let old_bodies = std::mem::take(&mut section.bodies);
+    let mut body_remap: Vec<Option<InlineBodyId>> = vec![None; old_bodies.len()];
+    let mut next_body = |old: InlineBodyId| -> InlineBodyId {
+        if let Some(mapped) = body_remap[old.as_usize()] {
+            return mapped;
+        }
+        let new_id =
+            InlineBodyId::new(u32::try_from(section.bodies.len()).expect("bodies fit u32"));
+        section.bodies.push(old_bodies[old.as_usize()].clone());
+        body_remap[old.as_usize()] = Some(new_id);
+        new_id
+    };
+    rows.for_each_inline_mut(|inline| {
+        inline.body = next_body(inline.body);
+    });
+}
+
+fn sort_vec_by_key<T, K: Ord, I: Copy>(
+    items: &mut Vec<T>,
+    mut key: impl FnMut(&T) -> K,
+    make_id: impl Fn(u32) -> I,
+) -> Vec<I> {
+    let mut keyed: Vec<(K, usize, T)> = std::mem::take(items)
+        .into_iter()
+        .enumerate()
+        .map(|(old, item)| (key(&item), old, item))
+        .collect();
+    keyed.sort_by(|(a, _, _), (b, _, _)| a.cmp(b));
+    let mut remap: Vec<I> = (0..keyed.len())
+        .map(|i| make_id(u32::try_from(i).expect("table ids fit u32")))
+        .collect();
+    for (new, (_, old, item)) in keyed.into_iter().enumerate() {
+        remap[old] = make_id(u32::try_from(new).expect("table ids fit u32"));
+        items.push(item);
+    }
+    remap
+}
+
 struct SlotMap(Vec<usize>);
 
 impl SlotMap {
@@ -224,15 +325,10 @@ impl SlotMap {
     }
 }
 
-/// The Borsh bytes of `value`: a total order for a wire type that declares
-/// none, and one that depends on nothing but the value.
 fn encoded<T: BorshSerialize>(value: &T) -> Vec<u8> {
     borsh::to_vec(value).expect("writing to memory does not fail")
 }
 
-/// Rewrites each import of `table` with `rewrite`, orders the imports by the
-/// key it answers, and returns the new id of every id of the table. A local
-/// keeps its id.
 fn reorder_imports<K, Local, Import, Key: Ord>(
     table: &mut SymbolTable<K, Local, Import>,
     mut rewrite: impl FnMut(&mut Import) -> Key,
@@ -255,14 +351,22 @@ fn reorder_imports<K, Local, Import, Key: Ord>(
     new_ids
 }
 
-/// Moves every slot, type id and global id to its final number.
+/// Moves every slot, type id and global id to its final number, and every
+/// file id if the files move.
 struct Renumber<'a> {
     slots: &'a SlotMap,
+    files: Option<&'a [BcuFileId]>,
     types: &'a [TypeDefId],
     globals: &'a [GlobalId],
 }
 
 impl MirVisitorMut for Renumber<'_> {
+    fn visit_file(&mut self, id: &mut BcuFileId) {
+        if let Some(files) = self.files {
+            *id = files[id.as_usize()];
+        }
+    }
+
     fn visit_type_def(&mut self, id: &mut TypeDefId) {
         *id = self.types[id.as_usize()];
     }
@@ -283,21 +387,29 @@ impl MirVisitorMut for Renumber<'_> {
         ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
     }
 
+    fn visit_rvalue(&mut self, rvalue: &mut crate::mir::Rvalue) {
+        if let crate::mir::Rvalue::PackageConst(slot) = rvalue {
+            *slot = self.slots.remap(*slot);
+        }
+        self.super_rvalue(rvalue);
+    }
+
     fn visit_func_key(&mut self, key: &mut FuncKey) {
         match key {
             FuncKey::Free(name) => *name = name.map_key(|slot| self.slots.remap(*slot)),
             FuncKey::ImplMethod { slot, .. } => *slot = self.slots.remap(*slot),
             FuncKey::Method { .. }
             | FuncKey::InterfaceDefault { .. }
+            | FuncKey::DefaultImplMethod { .. }
             | FuncKey::GlobalInit(_)
             | FuncKey::PackageInit
-            | FuncKey::TestInit => {}
+            | FuncKey::TagThunk { .. }
+            | FuncKey::FunctionTagThunk { .. } => {}
         }
         self.super_func_key(key);
     }
 }
 
-/// Moves every function id to its final number.
 struct RenumberFuncs<'a>(&'a [FuncId]);
 
 impl MirVisitorMut for RenumberFuncs<'_> {
@@ -316,8 +428,6 @@ mod tests {
 
     use crate::{BcuModule, BcuModuleTables, FuncKey, TypeDefRef, ids::SymbolTable};
 
-    /// A table whose entries are each reached by one edge of the artifact's
-    /// own package, in the order given.
     fn direct(edges: &[(&str, [u8; 32])]) -> Dependencies {
         let mut table = Dependencies::default();
         for (edge, digest) in edges {
@@ -334,9 +444,6 @@ mod tests {
         )
     }
 
-    /// Two dependencies and what a lowering imported from them, in the order
-    /// it happened to meet them: the later edge first, and names unsorted.
-    /// The two have one interface digest, so only their edges tell them apart.
     fn tables() -> BcuModuleTables {
         BcuModuleTables {
             meta_digest: [7; 32],
@@ -363,9 +470,7 @@ mod tests {
                 ],
             ),
             impl_rules: Vec::new(),
-            global_init_order: Vec::new(),
             init_func: None,
-            test_init: None,
             well_known_types: Vec::new(),
         }
     }
@@ -377,8 +482,6 @@ mod tests {
             module.dependencies,
             direct(&[("alpha", [9; 32]), ("zeta", [9; 32])])
         );
-        // The dependency that was slot 1 is slot 0 now, and each import moved
-        // with it.
         let types: Vec<&WireName> = module
             .type_defs
             .imports()
@@ -396,7 +499,6 @@ mod tests {
                 FuncKey::Free(import(1, "run"))
             ]
         );
-        // A module's tables are in deterministic form already.
         assert_eq!(module.clone().into_tables().finish().unwrap(), module);
     }
 
@@ -429,9 +531,6 @@ mod tests {
         assert_eq!(other.finish().unwrap(), tables().finish().unwrap());
     }
 
-    /// `app` reaches `net` through `http` and through `auth`, and `http`
-    /// through its own edge: a transitive entry listed before what it is
-    /// reached through, with a language package last.
     fn diamond() -> BcuModuleTables {
         let mut dependencies = Dependencies::default();
         let net = dependencies.add_package([1; 32]);
@@ -455,8 +554,6 @@ mod tests {
         expected.add_language(baml_base::LangPackage::Baml);
         let auth = expected.add_direct(Name::new("auth"), [3; 32]);
         let http = expected.add_direct(Name::new("http"), [2; 32]);
-        // Its least path is `auth.sockets`; both edges are kept, each on the
-        // slot its start moved to.
         let net = expected.add_via(auth, Name::new("sockets"), [1; 32]);
         expected.link(http, Name::new("net"), net);
         assert_eq!(module.dependencies, expected);
@@ -466,19 +563,15 @@ mod tests {
     fn a_table_that_is_not_its_own_breadth_first_numbering_is_refused() {
         let arranged = diamond().finish().unwrap().dependencies.clone();
         assert_eq!(arranged.arrangement_fault(), None);
-        // The same packages and edges with two entries exchanged.
         let mut exchanged = arranged.clone();
         exchanged.entries.swap(1, 2);
         for edge in &mut exchanged.own {
             edge.to = DepSlot(5 - edge.to.0);
         }
-        // An entry no edge leads to.
         let mut unreached = arranged.clone();
         unreached.add_package([8; 32]);
-        // A slot's edges out of name order.
         let mut unsorted = arranged.clone();
         unsorted.own.reverse();
-        // A language package after a package.
         let mut late = arranged;
         late.entries.rotate_left(1);
         for table in [exchanged, unreached, unsorted, late] {
@@ -486,25 +579,30 @@ mod tests {
         }
     }
 
-    /// An interface whose one throw set names a type of each of `diamond`'s
-    /// packages, by the slots `diamond` issued them.
+    /// An interface whose one value has a type that names a type of two of
+    /// `diamond`'s packages, by the slots `diamond` issued them.
     fn interface() -> crate::BcuMeta {
-        let thrown = |slot: u32, name: &str| {
+        let class = |slot: u32, name: &str| {
             baml_type::Ty::Class(
                 WireName::qualified(DepSlot(slot), Vec::new(), Name::new(name)),
                 Box::new([]),
             )
         };
         let mut rows = crate::PackageInterface::<WireName>::default();
-        rows.throw_sets.direct.insert(
-            Name::new("run"),
-            [thrown(1, "Refused"), thrown(3, "Denied")].into(),
+        rows.values.entry(Vec::new()).or_default().insert(
+            Name::new("last"),
+            crate::ExportedValue {
+                name: Name::new("last"),
+                ty: baml_type::Ty::Union(Box::new([class(1, "Refused"), class(3, "Denied")])),
+            },
         );
         crate::BcuMeta {
             claimed: baml_base::ClaimedIdentity::default(),
             compiler_version: "test".to_owned(),
             dependencies: diamond().dependencies,
             rows,
+            inline_mir: crate::InlineMirSection::default(),
+            quote_files: Vec::new(),
         }
     }
 
@@ -515,16 +613,18 @@ mod tests {
             arranged.dependencies,
             diamond().finish().unwrap().dependencies
         );
-        // `net` was slot 1 and is slot 4; `auth` was slot 3 and is slot 2.
-        let thrown: Vec<String> = arranged.rows.throw_sets.direct[&Name::new("run")]
+        let value = arranged.rows.lookup_value(&[], &Name::new("last")).unwrap();
+        let baml_type::Ty::Union(members) = &value.ty else {
+            panic!("a union, not {:?}", value.ty)
+        };
+        let named: Vec<String> = members
             .iter()
             .map(|ty| match ty {
                 baml_type::Ty::Class(name, _) => format!("{}.{}", name.key().0, name.name()),
-                other => panic!("a class was thrown, not {other:?}"),
+                other => panic!("a class, not {other:?}"),
             })
             .collect();
-        assert_eq!(thrown, ["2.Denied", "4.Refused"]);
-        // Arranged already: nothing moves again.
+        assert_eq!(named, ["4.Refused", "2.Denied"]);
         assert_eq!(arranged.clone().in_deterministic_form(), arranged);
     }
 

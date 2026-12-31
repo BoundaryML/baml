@@ -1,3 +1,9 @@
+/// Whether a class's state is BAML-managed fields or Rust-owned native state.
+enum Kind {
+    Baml,
+    Rust,
+}
+
 /// One field of a class: its name, its declared type, and its schema
 /// metadata.
 ///
@@ -8,15 +14,45 @@
 class Field {
     name: string,
     type: root.Type,
-    meta: root.Meta,
     /// Present only for handles returned from `reflect.AnyClass.list_fields`,
     /// `get_field` or `find_field`. Type-side descriptors returned by
     /// `reflect.Class.fields()` are intentionally ownerless.
     _owner: unknown?,
+    _owner_ty: root.Type?,
+    _index: int,
 
-    /// This field's schema metadata. Same value as the `meta` field.
-    function metadata(self) -> root.Meta throws never {
-        self.meta
+    /// This field's `///` documentation comment, or `null` if none was written.
+    //rust:allow_object_writes
+    rust function docstring(self) -> string? throws never
+
+    /// True iff this field carries a tag of class `T`. Allocates nothing.
+    //rust:allow_object_writes
+    rust function has_tag<T extends root.FieldTag>(self) -> bool throws never
+
+    //rust:allow_object_writes
+    rust function _tag_builder<T extends root.FieldTag>(self) -> (() -> T throws never)?
+        throws never
+
+    //rust:allow_object_writes
+    rust function _tag_builders(self) -> (() -> root.FieldTag throws never)[] throws never
+
+    /// Returns a fresh instance of tag `T` attached to this field, or `null`.
+    function tag<T extends root.FieldTag>(self) -> T? throws never {
+        let build = self._tag_builder<T>();
+        if (build == null) {
+            return null;
+        }
+        build()
+    }
+
+    /// Returns fresh instances of all tags attached to this field, in declaration order.
+    function tags(self) -> root.FieldTag[] throws never {
+        let builders = self._tag_builders();
+        let out: root.FieldTag[] = [];
+        for (let i = 0; i < builders.length(); i += 1) {
+            out.push(builders[i]());
+        }
+        out
     }
 
     /// Read this field from its bound owner. An ownerless type-side descriptor
@@ -33,10 +69,8 @@ class Field {
     }
 }
 
-/// (internal) A `Builder`'s state: the class it is defining, field by field.
 rust class _BuilderState {}
 
-/// (internal) How a `PendingType` is built from its roots.
 enum _PendingOp {
     Direct,
     Array,
@@ -53,15 +87,9 @@ class Builder {
     _resolved: root.Type?,
 
     /// Append one field in definition order.
-    ///
-    /// A recursive field carries metadata the same way a resolved one does:
-    /// `PendingType.meta(...)` produces the `WithMeta<PendingType>` row, and the
-    /// metadata survives the atomic group build.
-    function field(
-        self,
-        name: string,
-        ty: root.TypeView | root.WithMeta<root.Type> | PendingType | root.WithMeta<PendingType>,
-    ) -> Builder throws root.errors.CompilationError {
+    function field(self, name: string, ty: root.TypeView | PendingType) -> Builder
+        throws root.errors.CompilationError
+    {
         let row = match (ty) {
             let view: root.TypeView => view.as_type(),
             let other => other,
@@ -69,14 +97,9 @@ class Builder {
         self._field(name, row)
     }
 
-    /// (internal) Internal native backing `field`; a field type that is not
-    /// pending is a `type` value.
     //rust:allow_object_writes
-    rust function _field(
-        self,
-        name: string,
-        ty: root.Type | root.WithMeta<root.Type> | PendingType | root.WithMeta<PendingType>,
-    ) -> Builder throws root.errors.CompilationError
+    rust function _field(self, name: string, ty: root.Type | PendingType) -> Builder
+        throws root.errors.CompilationError
 
     /// Append every field of `some_class`, in declaration order, with all of
     /// its metadata: alias, description, docstring, other and skip.
@@ -98,7 +121,6 @@ class Builder {
         self._build(implementations)
     }
 
-    /// (internal) Internal native backing `build`; all arguments have been materialized.
     //rust:allow_object_writes
     rust function _build(self, implementations: root.interface.Implementation[]) -> root.Class
         throws root.errors.CompilationError
@@ -132,31 +154,10 @@ class PendingType {
         self._union(members)
     }
 
-    /// (internal) Internal native backing `union`; a member that is not
-    /// pending is a `type` value.
     //rust:allow_object_writes
     rust function _union(self, others: (root.Type | PendingType)[]) -> PendingType throws never
 
     /// Return the frozen type, or null while any referenced builder is pending.
     //rust:allow_object_writes
     rust function resolved(self) -> root.Type? throws never
-
-    /// Pair this pending reference with schema metadata, mirroring `reflect.Type.meta`.
-    /// Only `Builder.field` accepts the result.
-    function meta(
-        self,
-        alias: string? = null,
-        description: string? = null,
-        docstring: string? = null,
-        other: map<string, string>? = null,
-    ) -> root.WithMeta<PendingType> throws never {
-        let wrapped: root.WithMeta<PendingType> = root.WithMeta {
-            ty: self,
-            alias: alias,
-            description: description,
-            docstring: docstring,
-            other: root._copy_string_map(other),
-        };
-        wrapped
-    }
 }

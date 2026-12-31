@@ -13,11 +13,11 @@ import {
   PostalAddress,
   ProfileOwner,
   WirePayment,
-  round_trip_complex_profile_sync,
+  round_trip_complex_profile,
 } from "./baml_sdk/complex_models/index.js";
 
-describe("roundtrip complex_models", () => {
-  it("complex_models_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class", () => {
+describe("roundtrip complex_models", async () => {
+  it("complex_models_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class", async () => {
     const home = new PostalAddress({
       line1: "1 Compiler Way",
       line2: null,
@@ -109,10 +109,10 @@ describe("roundtrip complex_models", () => {
       flags: [7, "manual-review", true],
     });
 
-    expect(round_trip_complex_profile_sync(profile)).toEqual(profile);
+    expect(await round_trip_complex_profile(profile)).toEqual(profile);
   });
 
-  it("complex_models_round_trip_complex_profile_accepts_plain_object_literals_no_class_constructors", () => {
+  it("complex_models_round_trip_complex_profile_accepts_plain_object_literals_no_class_constructors", async () => {
     // The encoder treats a plain object and a `new X({...})` instance
     // identically — both become a tagless `map_value` that the engine coerces
     // to the declared parameter type. So the whole graph can be one nested
@@ -226,7 +226,7 @@ describe("roundtrip complex_models", () => {
       flags: [7, "manual-review", true],
     };
 
-    const result = round_trip_complex_profile_sync(profile);
+    const result = await round_trip_complex_profile(profile);
 
     // `toEqual` passes because it checks *structural* equality: it recurses
     // through field values and ignores both object identity and the

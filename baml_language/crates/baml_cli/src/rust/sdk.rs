@@ -1,5 +1,3 @@
-//! Finds the Rust support code that ships with baml.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -52,8 +50,6 @@ fn resolve_rust_sdk_in(
         searched.push(format!("{label} rust SDK (`{}`)", rust_dir.display()));
     }
 
-    // Local BAML repo checkout fallback: walk ancestors of `exe_dir`, then
-    // compile-time `CARGO_MANIFEST_DIR`.
     for start in env.exe_dir.as_deref().into_iter().chain(manifest_dir) {
         for ancestor in start.ancestors() {
             if let Some(sdk) = inspect_repo_checkout(ancestor) {

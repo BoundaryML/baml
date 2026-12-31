@@ -128,8 +128,7 @@ function parse_baseline(contents: string, source: string, sdk_envs: string[]) ->
             };
         }
         let sdk_test_id = cells[0];
-        if let _separator: int = sdk_test_id.index_of("/") {
-        } else {
+        if let _separator: int = sdk_test_id.index_of("/") {} else {
             throw baml.errors.ParseError {
                 message: `invalid test ID in baseline ${source}: ${sdk_test_id}`,
             };
@@ -140,7 +139,12 @@ function parse_baseline(contents: string, source: string, sdk_envs: string[]) ->
             };
         }
         let _ = seen.set(sdk_test_id, true);
-        let required_envs = required_environments_from_cell(cells[cells.length() - 2], sdk_envs, sdk_test_id, source);
+        let required_envs = required_environments_from_cell(
+            cells[cells.length() - 2],
+            sdk_envs,
+            sdk_test_id,
+            source,
+        );
         let parity_cells: ParityCell[] = [];
         let has_required_gap = false;
         let env_index = 0;
@@ -157,25 +161,20 @@ function parse_baseline(contents: string, source: string, sdk_envs: string[]) ->
                 has_required_gap = true;
                 required_gap_count += 1;
             }
-            parity_cells
-                .push(
-                    ParityCell {
-                        sdk_env: sdk_envs[env_index],
-                        present: present,
-                        required: required,
-                    },
-                );
+            parity_cells.push(ParityCell {
+                sdk_env: sdk_envs[env_index],
+                present: present,
+                required: required,
+            });
             env_index += 1;
         }
-        rows.push(
-            ParityRow {
-                sdk_test_id: sdk_test_id,
-                cells: parity_cells,
-                required_envs: required_envs,
-                reason: cells[cells.length() - 1],
-                has_required_gap: has_required_gap,
-            },
-        );
+        rows.push(ParityRow {
+            sdk_test_id: sdk_test_id,
+            cells: parity_cells,
+            required_envs: required_envs,
+            reason: cells[cells.length() - 1],
+            has_required_gap: has_required_gap,
+        });
         index += 1;
     }
     if (rows.length() == 0) {
@@ -183,7 +182,11 @@ function parse_baseline(contents: string, source: string, sdk_envs: string[]) ->
             message: `baseline parity table has no test rows: ${source}`,
         };
     }
-    ParityReport { sdk_envs: sdk_envs, rows: rows, required_gap_count: required_gap_count }
+    ParityReport {
+        sdk_envs: sdk_envs,
+        rows: rows,
+        required_gap_count: required_gap_count,
+    }
 }
 
 function parity_pair_key(sdk_test_id: string, sdk_env: string) -> string {
@@ -195,7 +198,10 @@ function missing_pair_map(report: ParityReport) -> map<string, ParityPair> {
     for (let row in report.rows) {
         for (let cell in row.cells) {
             if (cell.required && !cell.present) {
-                let pair = ParityPair { sdk_test_id: row.sdk_test_id, sdk_env: cell.sdk_env };
+                let pair = ParityPair {
+                    sdk_test_id: row.sdk_test_id,
+                    sdk_env: cell.sdk_env,
+                };
                 let _ = pairs.set(parity_pair_key(pair.sdk_test_id, pair.sdk_env), pair);
             }
         }
@@ -216,12 +222,9 @@ function present_declaration_count(report: ParityReport) -> int {
 }
 
 function sorted_pairs(pairs: ParityPair[]) -> ParityPair[] {
-    pairs
-        .sort_by_key(
-            (pair) -> {
-                parity_pair_key(pair.sdk_test_id, pair.sdk_env)
-            },
-        );
+    pairs.sort_by_key((pair) -> {
+        parity_pair_key(pair.sdk_test_id, pair.sdk_env)
+    });
     pairs
 }
 
@@ -254,13 +257,10 @@ function compare_to_baseline(baseline: ParityReport, current: ParityReport) -> P
             if let current_row: ParityRow = current_by_id.get(baseline_row.sdk_test_id) {
                 for (let sdk_env in baseline_row.required_envs) {
                     if (!array_contains(current_row.required_envs, sdk_env)) {
-                        weakened
-                            .push(
-                                ParityPair {
-                                    sdk_test_id: baseline_row.sdk_test_id,
-                                    sdk_env: sdk_env,
-                                },
-                            );
+                        weakened.push(ParityPair {
+                            sdk_test_id: baseline_row.sdk_test_id,
+                            sdk_env: sdk_env,
+                        });
                     }
                 }
             }

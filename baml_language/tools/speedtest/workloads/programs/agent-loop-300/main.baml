@@ -1,11 +1,3 @@
-// An agent loop over recorded model responses, the shape of a BAML program
-// around its LLM calls with the network removed: each response is decoded with
-// typed JSON deserialize into a union of tool-call classes (string-literal
-// discriminants, an optional field, a literal-union field), dispatched with
-// match, and folded into per-conversation state (a map scratchpad and a message
-// history). Malformed responses (truncated JSON, unknown tool, missing field)
-// throw, are caught and retried; too many retries abandon the conversation
-// with a custom error class. 300 conversations, 3 passes.
 class Search { tool: "search", query: string, limit: int? }
 class Calc { tool: "calc", op: "add" | "sub" | "mul", a: int, b: int }
 class Finish { tool: "finish", answer: string, confidence: "low" | "medium" | "high" }
@@ -63,9 +55,6 @@ function run_conversation(turns: string[]) -> AgentState {
   }
   state
 }
-// The recorded responses: 300 conversations of 2-7 tool calls ending in a
-// finish, with truncated JSON, unknown tools and missing fields mixed in,
-// built from a seeded LCG.
 class Rng {
   seed: int
 }

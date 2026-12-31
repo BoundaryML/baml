@@ -1,17 +1,3 @@
-//! Zero-cost compile-time heap access proofs modeled after `bex_heap`'s
-//! `PermitProof` / `HeapGuard` discipline.
-//!
-//! All proof types in this module are zero-sized (`size_of == 0`):
-//! - [`NoGc<'h>`]: witnesses that the current mutator is in `RUNNING` state and
-//!   cannot trigger an allocation, safepoint, or GC for lifetime `'h` (because
-//!   it borrows `&Mutator` while allocating/collecting require `&mut Mutator`).
-//! - [`StwGuard<'stw>`]: witnesses that ALL registered mutators are parked at
-//!   safepoints or pinned with `SAFEPOINT_STW_HOLD`. Gates all exclusive STW
-//!   operations (Minor GC, Major GC, card clearing, Immix block manipulation,
-//!   and future STW hot-swapping).
-//! - [`ImmediateValue`]: newtype proving a [`Value`] is an immediate scalar
-//!   (`NULL`, `OMITTED`, `bool`, `int`, `float`), allowing barrier-free stores.
-
 use std::marker::PhantomData;
 
 use bex2_heap_types::Value;
@@ -82,32 +68,6 @@ const _: () = assert!(std::mem::size_of::<ImmediateValue>() == std::mem::size_of
 
 impl ImmediateValue {
     pub const NULL: Self = Self(Value::NULL);
-    pub const OMITTED: Self = Self(Value::OMITTED);
-
-    #[inline]
-    pub const fn boolean(v: bool) -> Self {
-        Self(Value::boolean(v))
-    }
-
-    #[inline]
-    pub const fn int(v: i64) -> Self {
-        Self(Value::int(v))
-    }
-
-    #[inline]
-    pub const fn float(v: f64) -> Self {
-        Self(Value::float(v))
-    }
-
-    /// Converts `val` into an [`ImmediateValue`] if `!val.is_object()`.
-    #[inline]
-    pub const fn try_from_value(val: Value) -> Option<Self> {
-        if val.is_object() {
-            None
-        } else {
-            Some(Self(val))
-        }
-    }
 
     #[inline]
     pub const fn into_value(self) -> Value {

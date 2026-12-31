@@ -14,9 +14,7 @@ crate-type = [ "rlib", "staticlib" ]
 
 [features]
 default = [  ]
-# Enables strict GC and value-tag invariant assertions.
 checks = [ "bex2_heap/checks", "bex2_scheduler/checks" ]
-# Enables full-heap generational GC invariant verification and dead-memory poisoning.
 gc_verifier = [ "bex2_heap/gc_verifier", "bex2_scheduler/gc_verifier" ]
 # Retained for build-script compatibility; C `main` forwarding to `baml_rt_main`
 # is emitted directly by `baml_cranelift` for packed executables.
@@ -34,7 +32,6 @@ bex2_scheduler = { workspace = true, features = [ "c_abi" ] }
 borsh = { workspace = true }
 num-bigint = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
 thiserror = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -42,6 +39,7 @@ libc = { workspace = true }
 
 [dev-dependencies]
 borsh = { workspace = true }
+serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
 
 [package.metadata.ci]
 wasm_support = true

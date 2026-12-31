@@ -50,11 +50,15 @@ fn user.score(query: string, max_results: int, filter: string | null) -> int {
 
     bb7: {
         _0 = int_add copy _4, const 1_i64;
-        return;
+        goto -> bb9;
     }
 
     bb8: {
         _0 = copy _4;
+        goto -> bb9;
+    }
+
+    bb9: {
         return;
     }
 }
@@ -83,6 +87,10 @@ fn user.is_null(value: int | null) -> bool {
 
     bb3: {
         _0 = is_type(copy _2, null);
+        goto -> bb4;
+    }
+
+    bb4: {
         return;
     }
 }
@@ -90,32 +98,12 @@ fn user.is_null(value: int | null) -> bool {
 fn user.omitted_middle() -> int {
     // Locals:
     let _0: int // _0 // return
-    let _1: string | null
-    let _2: string | null // filter
-    let _3: bool
 
     bb0: {
-        _1 = widen const "recent"; // string -> string | null
-        goto -> bb1;
+        _0 = call const fn user.score(const "cats", max_results: <omitted>, filter: const "recent") -> [bb1];
     }
 
-    bb1 [inlined user.score]: {
-        _2 = copy _1;
-        goto -> bb2;
-    }
-
-    bb2 [inlined user.score]: {
-        _3 = is_type(copy _2, null);
-        branch copy _3 -> [bb4, bb3];
-    }
-
-    bb3 [inlined user.score]: {
-        _0 = const 11_i64;
-        return;
-    }
-
-    bb4 [inlined user.score]: {
-        _0 = const 10_i64;
+    bb1: {
         return;
     }
 }
@@ -123,21 +111,12 @@ fn user.omitted_middle() -> int {
 fn user.explicit_null() -> bool {
     // Locals:
     let _0: bool // _0 // return
-    let _1: int | null
-    let _2: int | null // value
 
     bb0: {
-        _1 = widen const null; // null -> int | null
-        goto -> bb1;
+        _0 = call const fn user.is_null(value: const null) -> [bb1];
     }
 
-    bb1 [inlined user.is_null]: {
-        _2 = copy _1;
-        goto -> bb2;
-    }
-
-    bb2 [inlined user.is_null]: {
-        _0 = is_type(copy _2, null);
+    bb1: {
         return;
     }
 }

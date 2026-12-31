@@ -4,8 +4,8 @@
 // the shape that broke.
 
 class QualPoint {
-    x int
-    y int
+    x: int
+    y: int
 }
 
 function first_x(points: root.qualified_literals.QualPoint[]) -> int {

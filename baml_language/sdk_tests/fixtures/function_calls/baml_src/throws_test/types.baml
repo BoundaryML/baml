@@ -8,8 +8,8 @@
 // thrown error / panic / exit propagates out through the wrapper.
 
 class MyError {
-  code int
-  detail string
+  code: int
+  detail: string
 }
 
 // User-throw arm: `e.value` must be the declared `MyError` instance.

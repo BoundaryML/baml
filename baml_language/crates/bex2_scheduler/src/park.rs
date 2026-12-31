@@ -1,11 +1,3 @@
-//! Unified [`SchedulerParkState`] (`num_searching` + `need_searching` + LIFO
-//! `idle_head` + `poller_parked`), 128-byte-aligned per-`OSWorker`
-//! [`OSWorkerParker`], wait-free Vyukov intrusive MPSC global queue, and
-//! cache-friendly 4-ary min-heap [`TimerHeap`].
-//!
-//! Uses `crate::sync_primitives` so Gate 1 `loom` model checks exhaustively
-//! verify the exact production `SchedulerParkState` + `OSWorkerParker` protocol.
-
 use std::{
     cell::UnsafeCell,
     ffi::c_void,
@@ -23,11 +15,6 @@ use crate::{
     task::{BexTask, NativeFutureTask, RUN_ITEM_TAG_NATIVE_FUTURE, RunItem},
 };
 
-// ============================================================================
-// SchedulerParkState (Single-Word Packed AtomicU64)
-// ============================================================================
-
-/// Sentinel `idle_head` / `next_idle` value indicating an empty LIFO idle stack.
 pub const IDLE_EMPTY: u16 = 0xFFFF;
 
 const SHIFT_IDLE_HEAD: u32 = 16;
@@ -35,7 +22,6 @@ const SHIFT_IDLE_ABA: u32 = 32;
 const BIT_POLLER_PARKED: u64 = 1 << 48;
 const BIT_NEED_SEARCHING: u64 = 1 << 49;
 
-/// Unpacked snapshot of [`SchedulerParkState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParkStateSnapshot {
     pub num_searching: u16,
@@ -76,7 +62,6 @@ impl ParkStateSnapshot {
     }
 }
 
-/// Outcome of attempting to push an idle `OSWorker` onto `SchedulerParkState::idle_head`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PushIdleOutcome {
     /// Worker was pushed onto `idle_head` and MUST NOT return until popped/unparked.
@@ -86,12 +71,9 @@ pub enum PushIdleOutcome {
     BecameSearching,
 }
 
-/// Outcome of attempting to claim the single `poller_parked` slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetPollerParkedOutcome {
-    /// Successfully set `poller_parked = 1`.
     Set,
-    /// `need_searching` was set concurrently; caller claimed a searching token instead.
     BecameSearching,
 }
 
@@ -107,7 +89,6 @@ pub struct SchedulerParkState {
 }
 
 impl SchedulerParkState {
-    /// Creates an initial park state with `0` searching workers and empty LIFO idle stack.
     pub fn new() -> Self {
         let init = ParkStateSnapshot {
             num_searching: 0,
@@ -121,14 +102,11 @@ impl SchedulerParkState {
         }
     }
 
-    /// Loads the current unpacked snapshot.
     #[inline]
     pub fn load(&self, order: Ordering) -> ParkStateSnapshot {
         ParkStateSnapshot::unpack(self.raw.load(order))
     }
 
-    /// Returns `true` if a worker is currently parked in `IoPollerOps::poll_blocking`
-    /// or `timer_parker.park_timeout`.
     #[inline]
     pub fn is_poller_parked(&self) -> bool {
         (self.raw.load(Ordering::SeqCst) & BIT_POLLER_PARKED) != 0
@@ -266,8 +244,6 @@ impl SchedulerParkState {
         }
     }
 
-    /// Clears `poller_parked = 0` after returning from `IoPollerOps::poll_blocking`
-    /// or `timer_parker.park_timeout`.
     #[inline]
     pub fn clear_poller_parked(&self) {
         let mut cur = self.raw.load(Ordering::SeqCst);
@@ -416,32 +392,45 @@ impl SchedulerParkState {
         }
     }
 
-    /// Drains ALL currently idle `OSWorker`s from `idle_head` and unparks every
-    /// one with `unpark_plain()` (no `num_searching` token), plus invokes `wake_poller()`.
+    /// Unparks every `OSWorker` that is idle at this moment, once, with
+    /// `unpark_plain()` (no `num_searching` token), and invokes `wake_poller()`.
     /// Used on `root_done` / `shutdown` teardown.
+    ///
+    /// The whole idle stack is detached in one CAS. Popping workers until the stack
+    /// is empty may never end: a background worker that finds nothing to do (before
+    /// `shutdown` is set) pushes itself again, and on an idle machine it does so as
+    /// fast as it is popped. A worker that pushes itself after the CAS needs no wakeup,
+    /// because its recheck after `push_idle` sees what the caller stored before.
     pub fn wake_all_idle(&self, parkers: &[OSWorkerParker], wake_poller: impl FnOnce()) {
         // Explicit SeqCst fence pairs with `push_idle` / `set_poller_parked` so
         // `done = true; wake_all_idle()` never races past a concurrently parking worker
         // (full Dekker barrier under hardware and `loom`).
         fence(Ordering::SeqCst);
-        loop {
-            let cur = self.raw.load(Ordering::SeqCst);
+        let mut cur = self.raw.load(Ordering::SeqCst);
+        let mut idle = loop {
             let s = ParkStateSnapshot::unpack(cur);
             if s.idle_head == IDLE_EMPTY {
-                break;
+                break IDLE_EMPTY;
             }
-            let w = s.idle_head as usize;
-            let next = parkers[w].next_idle.load(Ordering::Acquire);
             let mut new_s = s;
-            new_s.idle_head = next;
+            new_s.idle_head = IDLE_EMPTY;
             new_s.idle_aba = s.idle_aba.wrapping_add(1);
-            if self
-                .raw
-                .compare_exchange_weak(cur, new_s.pack(), Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-            {
-                parkers[w].unpark_plain();
+            match self.raw.compare_exchange_weak(
+                cur,
+                new_s.pack(),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break s.idle_head,
+                Err(actual) => cur = actual,
             }
+        };
+        while idle != IDLE_EMPTY {
+            let parker = &parkers[idle as usize];
+            // Read the link first: once unparked, the worker may push itself again and
+            // overwrite it. Until then nobody else can, because it is on no stack.
+            idle = parker.next_idle.load(Ordering::Acquire);
+            parker.unpark_plain();
         }
         wake_poller();
     }
@@ -452,10 +441,6 @@ impl Default for SchedulerParkState {
         Self::new()
     }
 }
-
-// ============================================================================
-// OSWorkerParker (128-Byte Cache-Line-Aligned Per-Worker LIFO Parker)
-// ============================================================================
 
 const PARKER_EMPTY: u32 = 0;
 const PARKER_NOTIFIED_SEARCHING: u32 = 1;
@@ -469,9 +454,7 @@ const PARKER_NOTIFIED_PLAIN: u32 = 3;
 /// `unpark_plain()` (which only happens after popping this slot from `idle_head`).
 #[repr(C, align(128))]
 pub struct OSWorkerParker {
-    /// Intrusive LIFO link for `SchedulerParkState::idle_head` (`IDLE_EMPTY` = tail).
     pub next_idle: AtomicU16,
-    /// Atomic parker state (`EMPTY | NOTIFIED_SEARCHING | PARKED | NOTIFIED_PLAIN`).
     state: AtomicU32,
     #[cfg(any(not(target_os = "linux"), baml_loom))]
     lock: Mutex<()>,
@@ -491,13 +474,11 @@ impl OSWorkerParker {
         }
     }
 
-    /// Unparks this worker and transfers a `num_searching` token to it.
     #[inline]
     pub fn unpark_searching(&self) {
         self.unpark_with(PARKER_NOTIFIED_SEARCHING);
     }
 
-    /// Unparks this worker WITHOUT transferring a `num_searching` token (e.g. shutdown).
     #[inline]
     pub fn unpark_plain(&self) {
         self.unpark_with(PARKER_NOTIFIED_PLAIN);
@@ -535,7 +516,6 @@ impl OSWorkerParker {
     /// Parks indefinitely until woken by `unpark_searching()` (returns `true`) or
     /// `unpark_plain()` (returns `false`). Immune to spurious OS wakeups.
     pub fn park(&self) -> bool {
-        // Fast path: consume an already-delivered notification with zero syscalls/locks.
         if let Some(is_searching) = self.try_consume_notification() {
             return is_searching;
         }
@@ -703,12 +683,7 @@ impl Default for OSWorkerParker {
     }
 }
 
-// ============================================================================
-// Wait-Free-Consumer Treiber Batch Stack Global Run Queue (FIFO Reversal)
-// ============================================================================
-
 struct ConsumerInbox {
-    /// Already-reversed FIFO local inbox drained from `head` (pop from `front`).
     front: *mut u8,
     back: *mut u8,
 }
@@ -721,11 +696,8 @@ struct ConsumerInbox {
 /// entire stack in ONE wait-free `head.swap(null, AcqRel)` and reverses it locally
 /// into `inbox` for strict FIFO ordering without ever spinning under `consumer_lock`.
 pub struct VyukovMpscQueue {
-    /// Lock-free Treiber stack head (most-recently-pushed item).
     head: StdAtomicPtr<u8>,
-    /// Consumer-only reversed FIFO inbox (protected by `consumer_lock`).
     inbox: UnsafeCell<ConsumerInbox>,
-    /// Consumer-only lock serializing `inbox` pops (NEVER spins on producers!).
     consumer_lock: SpinLock,
     /// Approximate queued item count (incremented BEFORE push and decremented AFTER pop
     /// so `has_items(SeqCst)` never misses an in-flight push in the Delicate Dance).
@@ -766,7 +738,6 @@ impl VyukovMpscQueue {
         }
     }
 
-    /// Lock-free $O(1)$ intrusive push (zero locks, zero heap allocation).
     #[inline]
     pub fn push(&self, item: RunItem) {
         // Increment `approx_len` BEFORE publishing to `head` so Delicate Dance `SeqCst`
@@ -777,7 +748,6 @@ impl VyukovMpscQueue {
         unsafe { self.push_chain(raw, raw) };
     }
 
-    /// Lock-free batch push preserving exact slice FIFO order with a single CAS loop.
     #[inline]
     pub fn push_batch(&self, items: &[RunItem]) {
         if items.is_empty() {
@@ -817,19 +787,16 @@ impl VyukovMpscQueue {
         }
     }
 
-    /// Returns `true` if `approx_len > 0` (checked with `order`, e.g. `SeqCst` in Delicate Dance).
     #[inline]
     pub fn has_items(&self, order: StdOrdering) -> bool {
         self.approx_len.load(order) > 0
     }
 
-    /// Approximate queued count (for batch sizing).
     #[inline]
     pub fn approx_len(&self) -> usize {
         self.approx_len.load(StdOrdering::Acquire)
     }
 
-    /// Pops one [`RunItem`] from the global queue (consumer-serialized, wait-free batch drain).
     #[inline]
     pub fn pop_one(&self) -> Option<RunItem> {
         if self.approx_len.load(StdOrdering::Acquire) == 0 {
@@ -844,8 +811,6 @@ impl VyukovMpscQueue {
         res
     }
 
-    /// Pops one [`RunItem`] and opportunistically pulls up to `max_extra` more items
-    /// into `on_extra` under one consumer-lock acquisition.
     pub fn pop_batch(
         &self,
         max_extra: usize,
@@ -877,7 +842,6 @@ impl VyukovMpscQueue {
         if stack.is_null() {
             return;
         }
-        // Reverse detached LIFO stack into FIFO chain `(rev_head ..= rev_tail)`.
         let mut rev_head: *mut u8 = ptr::null_mut();
         let rev_tail = stack;
         while !stack.is_null() {
@@ -929,11 +893,6 @@ impl Default for VyukovMpscQueue {
     }
 }
 
-// ============================================================================
-// Indexed Cancellable 4-Ary Min-Heap Timer Queue (Per-OSWorker & External)
-// ============================================================================
-
-/// Sentinel `worker_slot` identifying the scheduler's `external_timers` heap.
 pub const TIMER_SLOT_EXTERNAL: u8 = 0xFF;
 
 const HEAP_IDX_NONE: u32 = u32::MAX;
@@ -975,7 +934,6 @@ impl TimerHandle {
     }
 }
 
-/// Target woken when a timer expires.
 #[derive(Clone, Copy)]
 pub enum TimerTarget {
     BexTask {
@@ -1016,8 +974,6 @@ struct HeapNode {
     slab_idx: u32,
 }
 
-/// Indexed cache-friendly 4-ary min-heap (`log_4(N)` depth = half the tree height of a
-/// binary heap) supporting `O(log_4 N)` push, pop, AND generation-checked cancellation!
 pub struct TimerHeap {
     entries: Vec<HeapNode>,
     slots: Vec<TimerSlot>,
@@ -1050,7 +1006,6 @@ impl TimerHeap {
             .map_or(u64::MAX, |n| n.entry.deadline_ns)
     }
 
-    /// Inserts `entry` in `O(log_4 N)`, returning `(slab_idx, gen)` for `O(log_4 N)` cancellation.
     #[inline]
     #[allow(clippy::cast_possible_truncation)]
     pub fn push(&mut self, entry: TimerEntry) -> (u32, u32) {
@@ -1072,14 +1027,11 @@ impl TimerHeap {
         (slab_idx, generation)
     }
 
-    /// Pops the earliest timer in `O(log_4 N)`.
     #[inline]
     pub fn pop(&mut self) -> Option<TimerEntry> {
         self.remove_at(0)
     }
 
-    /// Cancels an armed timer by `(slab_idx, expected_gen)` in `O(log_4 N)`.
-    /// Returns `Some(entry)` iff the timer was still armed and removed BEFORE firing.
     #[inline]
     pub fn cancel(&mut self, slab_idx: u32, expected_gen: u32) -> Option<TimerEntry> {
         let slot = self.slots.get(slab_idx as usize)?;
@@ -1097,7 +1049,6 @@ impl TimerHeap {
             return None;
         }
         let removed = self.entries.swap_remove(idx);
-        // Invalidate removed slot and recycle with bumped non-zero generation.
         let slot = &mut self.slots[removed.slab_idx as usize];
         slot.heap_idx = HEAP_IDX_NONE;
         slot.generation = slot.generation.wrapping_add(1).max(1);

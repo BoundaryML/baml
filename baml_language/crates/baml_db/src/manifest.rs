@@ -23,7 +23,6 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use toml::Spanned;
 
-/// The whole `baml.toml`.
 #[derive(Debug, Default, Deserialize)]
 pub struct BamlToml {
     /// `[package]`. Optional at the type level so the lenient
@@ -32,20 +31,15 @@ pub struct BamlToml {
     /// [`read_package`](crate::workspace::read_package)).
     pub package: Option<Package>,
 
-    /// `[dependencies]` — the packages this package reaches, keyed by the
-    /// name it spells them with. Cargo's shape: the key is the edge name.
     #[serde(default)]
     pub dependencies: IndexMap<String, DependencySpec>,
 
-    /// `[scripts]` — cargo-style aliases for `baml run`.
     #[serde(default)]
     pub scripts: IndexMap<String, Script>,
 
-    /// `[bridge.<name>]` subtables. The table key is the bridge name.
     #[serde(default)]
     pub bridge: IndexMap<String, Spanned<BridgeManifest>>,
 
-    /// `[test]` — saved `baml test` invocations.
     #[serde(default)]
     pub test: TestManifest,
 
@@ -55,11 +49,8 @@ pub struct BamlToml {
     pub unknown: IndexMap<String, toml::Value>,
 }
 
-/// The whole `baml.workspace.toml`. An empty one is valid.
 #[derive(Debug, Default, Deserialize)]
 pub struct WorkspaceToml {
-    /// `[dependencies]` that packages opt into with `{ workspace = true }`.
-    /// Paths start from the folder holding this file.
     #[serde(default)]
     pub dependencies: IndexMap<String, DependencySpec>,
 
@@ -71,17 +62,10 @@ pub struct WorkspaceToml {
 /// command's option schema. They are parsed by clap at invocation time.
 #[derive(Debug, Default, Deserialize)]
 pub struct TestManifest {
-    /// Profile used by bare `baml test`. No profile is applied when absent.
     pub default: Option<String>,
 
-    /// `[test.profiles.<name>]` tables.
     #[serde(default)]
     pub profiles: IndexMap<String, TestProfileManifest>,
-
-    /// `[test.incremental]`: what the project vouches for about its tests,
-    /// which `baml test` then need not prove when it narrows to a change.
-    #[serde(default)]
-    pub incremental: TestIncrementalManifest,
 
     #[serde(flatten)]
     pub unknown: IndexMap<String, toml::Value>,
@@ -93,23 +77,6 @@ pub struct TestProfileManifest {
     /// intentionally an array, never a shell command string.
     #[serde(default)]
     pub args: Vec<String>,
-
-    #[serde(flatten)]
-    pub unknown: IndexMap<String, toml::Value>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct TestIncrementalManifest {
-    /// Tests never affect each other through globals: each global's value is
-    /// what its own initializer built, and nothing changes it afterwards.
-    #[serde(default)]
-    pub assume_isolated_globals: bool,
-
-    /// Effects (`FsRead`, `Clock`, `Process`, ...) that incremental selection
-    /// ignores: no test runs on every run, shares external state, or reads the
-    /// sources because of them.
-    #[serde(default)]
-    pub ignore_effects: Vec<String>,
 
     #[serde(flatten)]
     pub unknown: IndexMap<String, toml::Value>,
@@ -135,34 +102,24 @@ pub struct Package {
     #[serde(default)]
     pub prelude: bool,
 
-    /// `[package].version`: the version the package claims to be.
     pub version: Option<String>,
 
-    /// `[package].organization`: who the package claims to be published by.
     pub organization: Option<String>,
 
-    /// `[package].registry`: URL of the package repository the package claims
-    /// to be published on. The default repository when omitted.
     pub registry: Option<String>,
 
     #[serde(flatten)]
     pub unknown: IndexMap<String, toml::Value>,
 }
 
-/// A `[scripts]` entry. Mirrors Cargo's `[alias]`: a bare string is
-/// whitespace-tokenized, an array is taken verbatim (so values can contain
-/// spaces).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum Script {
-    /// `dev = "-f main"` — split on whitespace.
     Line(String),
-    /// `dev = ["-f", "main"]` — each element is one argument.
     Tokens(Vec<String>),
 }
 
 impl Script {
-    /// Expand into `baml run` argument tokens.
     pub fn tokens(&self) -> Vec<String> {
         match self {
             Script::Line(s) => s.split_whitespace().map(str::to_string).collect(),
@@ -171,12 +128,6 @@ impl Script {
     }
 }
 
-/// One `[dependencies]` entry. The edge name is the table key.
-///
-/// It has exactly one of `path`, relative to the folder holding the manifest,
-/// and `workspace = true`, which takes the entry of the same name from
-/// `baml.workspace.toml`. [`crate::workspace`] checks that and finds the
-/// package.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(expecting = "a table such as `{ path = \"../auth\" }`")]
 pub struct DependencySpec {
@@ -193,47 +144,36 @@ pub struct DependencySpec {
 /// bridge rules.
 #[derive(Debug, Deserialize)]
 pub struct BridgeManifest {
-    /// Target SDK language (e.g. `"python"`, `"python/pydantic"`,
-    /// `"typescript/node"`, `"go"`, `"rust"`).
     pub language: Option<Spanned<String>>,
 
-    /// Destination directory the bridge writes into, resolved relative to the
-    /// project root. Defaults to the project root.
     #[serde(default)]
     pub destination: Option<String>,
 
-    /// e.g. `"preserve-case"`, `"language"`.
     pub naming_convention: Option<Spanned<String>>,
+
+    /// Calling mode for generated functions and methods: `"async"` or `"sync"`.
+    pub client_mode: Option<Spanned<String>>,
 
     /// Import path of the generated SDK root. Required only by Go because
     /// generated subpackages must import one another by module path.
     pub sdk_import_path: Option<Spanned<String>>,
 
-    /// Name of the generated SDK in the target language's terms (a dotted
-    /// Python import path, a Go package, a Rust crate, a TypeScript
-    /// directory). Also names the directory under `destination`. Defaults to
-    /// `baml_sdk`.
     pub package_name: Option<Spanned<String>>,
 
-    /// Maximum non-null union arity represented as a closed generated Go
-    /// union. Larger unions use `any`. Go-only; defaults to 3.
     pub max_typed_union_arity: Option<Spanned<i64>>,
 
     #[serde(flatten)]
     pub unknown: IndexMap<String, toml::Value>,
 }
 
-/// Parse `baml.toml` text into the typed manifest.
 pub fn parse(content: &str) -> Result<BamlToml, toml::de::Error> {
     toml::from_str(content)
 }
 
-/// Parse `baml.workspace.toml` text.
 pub fn parse_workspace(content: &str) -> Result<WorkspaceToml, toml::de::Error> {
     toml::from_str(content)
 }
 
-/// What a project's manifest may not have.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ManifestError {
     #[error(
@@ -242,9 +182,6 @@ pub enum ManifestError {
     PreludeUnsupported { path: std::path::PathBuf },
 }
 
-/// Refuse the manifest tables only the standard library's own manifests may
-/// carry (`[package].prelude`). Path `[dependencies]` are allowed so user
-/// packages can compose local BAML libraries.
 pub fn reject_stdlib_only_tables(
     manifest: &BamlToml,
     toml_path: &std::path::Path,
@@ -261,9 +198,6 @@ pub fn reject_stdlib_only_tables(
     Ok(())
 }
 
-/// What the manifest claims the package is (BEP-085): `[package]`'s name,
-/// version, organization and registry, as written. A blank value claims
-/// nothing, the same as an omitted one.
 pub fn package_claim(manifest: &BamlToml) -> baml_base::PackageClaim {
     let stated = |value: &Option<String>| {
         value
@@ -286,10 +220,6 @@ pub fn package_claim(manifest: &BamlToml) -> baml_base::PackageClaim {
         .unwrap_or_default()
 }
 
-/// Human-readable warnings for keys we didn't recognize, so a typo
-/// (`[scriptz]`, `nmae = ...`, `outpt_type = ...`) surfaces instead of being
-/// silently ignored. Each warning is non-fatal — forward-compatible
-/// manifests must still load.
 pub fn unknown_field_warnings(manifest: &BamlToml) -> Vec<String> {
     let mut warnings = Vec::new();
     for key in manifest.unknown.keys() {
@@ -316,11 +246,6 @@ pub fn unknown_field_warnings(manifest: &BamlToml) -> Vec<String> {
     for key in manifest.test.unknown.keys() {
         warnings.push(format!("ignoring unrecognized key `{key}` in [test]"));
     }
-    for key in manifest.test.incremental.unknown.keys() {
-        warnings.push(format!(
-            "ignoring unrecognized key `{key}` in [test.incremental]"
-        ));
-    }
     for (name, profile) in &manifest.test.profiles {
         for key in profile.unknown.keys() {
             warnings.push(format!(
@@ -331,7 +256,6 @@ pub fn unknown_field_warnings(manifest: &BamlToml) -> Vec<String> {
     warnings
 }
 
-/// The same for `baml.workspace.toml`.
 pub fn unknown_workspace_field_warnings(workspace: &WorkspaceToml) -> Vec<String> {
     workspace
         .unknown
@@ -445,34 +369,12 @@ mod tests {
     }
 
     #[test]
-    fn parses_test_incremental_facts() {
-        let m = parse(
-            "[test.incremental]\nassume_isolated_globals = true\n\
-             ignore_effects = [\"Process\", \"Random\"]\nfuture = 1\n",
-        )
-        .unwrap();
-        assert!(m.test.incremental.assume_isolated_globals);
-        assert_eq!(m.test.incremental.ignore_effects, vec!["Process", "Random"]);
-        assert!(
-            unknown_field_warnings(&m)
-                .iter()
-                .any(|w| w.contains("`future` in [test.incremental]"))
-        );
-        let m = parse("[package]\nname = \"app\"\n").unwrap();
-        assert!(!m.test.incremental.assume_isolated_globals);
-        assert!(m.test.incremental.ignore_effects.is_empty());
-    }
-
-    #[test]
     fn rejects_profile_args_as_a_shell_string() {
         assert!(parse("[test.profiles.regular]\nargs = \"-x '*::integration::*'\"\n").is_err());
     }
 
     #[test]
     fn parsing_succeeds_with_unexpected_key() {
-        // An unrecognized key must not fail deserialization: forward-compatible
-        // manifests still load. The key is captured for a warning (see
-        // `unknown_field_warnings`), never denied.
         let result = parse("[package]\nname = \"app\"\nfuture_feature = true\n");
         assert!(
             result.is_ok(),
@@ -490,11 +392,6 @@ mod tests {
 
     #[test]
     fn toolchain_key_is_known_and_not_warned() {
-        // `[toolchain]` is consumed by the `baml` wrapper, not this binary, so
-        // it lands in `unknown` — but it's a legitimate key, not a typo, and
-        // must not produce a warning. This mirrors a real manifest: a
-        // `[toolchain]` table sitting alongside `[package]`. A genuine
-        // top-level typo (`nmae`, before any table header) still warns.
         let m = parse(
             "nmae = \"typo\"\n\n[package]\nname = \"a\"\n\n[toolchain]\nchannel = \"nightly\"\n",
         )
@@ -521,6 +418,7 @@ mod tests {
              [bridge.lang_python]\n\
              language = \"python/pydantic\"\n\
              naming_convention = \"preserve-case\"\n\
+             client_mode = \"async\"\n\
              destination = \"../python\"\n\
              sdk_import_path = \"example.com/project/baml_sdk\"\n\
              package_name = \"my_app._generated\"\n",
@@ -533,6 +431,7 @@ mod tests {
             g.get_ref().package_name.as_ref().unwrap().get_ref(),
             "my_app._generated"
         );
+        assert_eq!(g.get_ref().client_mode.as_ref().unwrap().get_ref(), "async");
         assert!(g.get_ref().unknown.is_empty());
         assert_eq!(
             g.get_ref().language.as_ref().unwrap().get_ref(),

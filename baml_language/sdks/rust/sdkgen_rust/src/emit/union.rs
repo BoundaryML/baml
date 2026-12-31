@@ -35,20 +35,13 @@ use quote::quote;
 use crate::{
     SkipWarning, idents,
     translate_ty::{self, TyCtx},
-    unions::{UnionArmKind, UnionEnum},
+    unions::{Conversion, UnionArmKind, UnionEnum},
     wire_ty,
 };
 
-/// Emit the enum + `From` impls + conversions for one synthesized union.
-///
-/// A translation failure here means the registry and the translator
-/// disagree on the supported subset — a generator bug; the caller
-/// escalates rather than skipping.
 pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStream, SkipWarning> {
     let ident = idents::ident(&union_enum.rust_name);
 
-    // `<T: BamlValue, …>` on the enum + impl headers, `<T, …>` on the
-    // referenced type. Empty for a fully concrete union.
     let param_idents: Vec<_> = union_enum
         .generic_params
         .iter()
@@ -57,9 +50,14 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
     let (bounded_generics, type_generics) = if param_idents.is_empty() {
         (TokenStream::new(), TokenStream::new())
     } else {
-        let bounded = param_idents
-            .iter()
-            .map(|id| quote! { #id: ::baml_bridge::BamlValue });
+        // Native: a union generic over a callback's error type only reads
+        // it back (`BamlThrows`); its codecs ask for `BamlValue` themselves.
+        let bound = if ctx.analysis.backend == crate::Backend::Native {
+            quote! { crate::baml_bridge::BamlThrows }
+        } else {
+            quote! { crate::baml_bridge::BamlValue }
+        };
+        let bounded = param_idents.iter().map(|id| quote! { #id: #bound });
         (quote! { <#(#bounded),*> }, quote! { <#(#param_idents),*> })
     };
 
@@ -72,14 +70,10 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
     let mut baml_ty_options = Vec::new();
     let mut serialize_arms = Vec::new();
     let mut deserialize_trials = Vec::new();
-    // Each class an arm can be, with the arm's read: the tree below chooses
-    // among them, and a class behind an alias reads as its arm.
     let mut tagged_arms: Vec<(Vec<(String, baml_base::Literal)>, TokenStream)> = Vec::new();
     let mut fallback_arm = None;
     let name_str = union_enum.rust_name.as_str();
     let arity = union_enum.arms.len();
-    // Each arm is the exact type it declares, a type variable arm spelled as
-    // the Rust type the enum is instantiated with.
     let own_type_var = wire_ty::own_type_var(&union_enum.generic_params);
     for (index, arm) in union_enum.arms.iter().enumerate() {
         let variant = idents::ident(&arm.variant);
@@ -87,15 +81,18 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
             UnionArmKind::Payload(ty) => {
                 let payload = translate_ty::translate(ty, ctx).map_err(|u| SkipWarning {
                     fqn: union_enum.rust_name.clone(),
-                    // A synthesized union has no package of its own, and a
-                    // generator bug is always worth listing.
                     local: true,
                     reason: format!(
                         "generator bug: registered union arm failed to translate: {}",
                         u.reason
                     ),
                 })?;
-                let arm_ty = wire_ty::wire_ty(ty, ctx, &own_type_var).map_err(|u| SkipWarning {
+                let arm_ty = if ctx.analysis.backend == crate::Backend::Native {
+                    Ok(TokenStream::new())
+                } else {
+                    wire_ty::wire_ty(ty, ctx, &own_type_var)
+                }
+                .map_err(|u| SkipWarning {
                     fqn: union_enum.rust_name.clone(),
                     local: true,
                     reason: format!(
@@ -105,8 +102,6 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
                 })?;
                 baml_ty_options.push(arm_ty.clone());
                 variant_defs.push(quote! { #variant(#payload) });
-                // A `TypeVar` arm gets no `From` (coherence — see the module
-                // docs); it is constructed by naming the variant.
                 if !matches!(ty, Ty::TypeVar(..)) {
                     from_impls.push(quote! {
                         impl #bounded_generics ::std::convert::From<#payload>
@@ -120,7 +115,7 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
                 }
                 encode_arms.push(quote! {
                     Self::#variant(value) => {
-                        ::baml_bridge::baml_value::internal::__BamlValuePrivate::to_baml_in(
+                        crate::baml_bridge::baml_value::internal::__BamlValuePrivate::to_baml_in(
                             value,
                             &options[#index],
                             encoder,
@@ -129,7 +124,7 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
                 });
                 throw_arms.push(quote! {
                     Self::#variant(value) => {
-                        ::baml_bridge::baml_value::internal::__BamlValuePrivate::throw_in(
+                        crate::baml_bridge::baml_value::internal::__BamlValuePrivate::throw_in(
                             value,
                             &options[#index],
                             encoder,
@@ -137,16 +132,16 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
                     }
                 });
                 indexed_decodes.push(quote! {
-                    if ::baml_bridge::decode::selected_type_matches(&#arm_ty, &selected_type) {
-                        return <#payload as ::baml_bridge::baml_value::internal::__BamlValuePrivate>::from_baml(v)
+                    if crate::baml_bridge::decode::selected_type_matches(&#arm_ty, &selected_type) {
+                        return <#payload as crate::baml_bridge::baml_value::internal::__BamlValuePrivate>::from_baml(v)
                             .map(Self::#variant);
                     }
                 });
                 trial_decodes.push(quote! {
                     if let ::std::option::Option::Some(value) =
-                        ::baml_bridge::decode::trial::<#payload>(&v)
+                        crate::baml_bridge::decode::trial::<#payload>(&v)
                     {
-                        ::baml_bridge::decode::release(v);
+                        crate::baml_bridge::decode::release(v);
                         return ::std::result::Result::Ok(Self::#variant(value));
                     }
                 });
@@ -175,61 +170,65 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
                     }
                 });
             }
-            UnionArmKind::StringLiteral(value) => {
-                let value = value.as_str();
-                baml_ty_options.push(quote! {
-                    ::baml_bridge::baml_value::internal::literal_string_ty(#value)
-                });
+            UnionArmKind::Literal(literal) => {
+                let lit = literal_parts(literal);
+                let (wire_ty, base, value, outbound, serialize, json_is, is_it) = (
+                    &lit.wire_ty,
+                    &lit.base,
+                    &lit.value,
+                    &lit.outbound,
+                    &lit.serialize,
+                    &lit.json_is,
+                    &lit.is_it,
+                );
+                baml_ty_options.push(wire_ty.clone());
                 variant_defs.push(quote! { #variant });
                 encode_arms.push(quote! {
                     Self::#variant => {
-                        ::baml_bridge::baml_value::internal::__BamlValuePrivate::to_baml(
-                            &<::std::string::String as ::std::convert::From<&str>>::from(#value),
+                        crate::baml_bridge::baml_value::internal::__BamlValuePrivate::to_baml(
+                            &#value,
                             encoder,
                         )
                     }
                 });
                 throw_arms.push(quote! {
                     Self::#variant => {
-                        ::baml_bridge::baml_value::internal::__BamlValuePrivate::throw_in(
-                            &<::std::string::String as ::std::convert::From<&str>>::from(#value),
+                        crate::baml_bridge::baml_value::internal::__BamlValuePrivate::throw_in(
+                            &#value,
                             &options[#index],
                             encoder,
                         )
                     }
                 });
                 indexed_decodes.push(quote! {
-                    if ::baml_bridge::decode::selected_type_matches(
-                        &::baml_bridge::baml_value::internal::literal_string_ty(#value),
-                        &selected_type,
-                    ) {
-                        let value = <::std::string::String as ::baml_bridge::baml_value::internal::__BamlValuePrivate>::from_baml(v)?;
-                        if value == #value {
+                    if crate::baml_bridge::decode::selected_type_matches(&#wire_ty, &selected_type) {
+                        let __value = <#base as crate::baml_bridge::baml_value::internal::__BamlValuePrivate>::from_baml(v)?;
+                        if #is_it {
                             return ::std::result::Result::Ok(Self::#variant);
                         }
                         return ::std::result::Result::Err(
-                            ::baml_bridge::decode::no_union_arm(#name_str, &::baml_bridge::wire::BamlOutboundValue {
+                            crate::baml_bridge::decode::no_union_arm(#name_str, &crate::baml_bridge::wire::BamlOutboundValue {
                                 value: ::std::option::Option::Some(
-                                    ::baml_bridge::wire::baml_outbound_value::Value::StringValue(value),
+                                    crate::baml_bridge::wire::baml_outbound_value::Value::#outbound(__value),
                                 ),
                             }),
                         );
                     }
                 });
                 trial_decodes.push(quote! {
-                    if let ::std::option::Option::Some(value) =
-                        ::baml_bridge::decode::trial::<::std::string::String>(&v)
-                        && value == #value
+                    if let ::std::option::Option::Some(__value) =
+                        crate::baml_bridge::decode::trial::<#base>(&v)
+                        && #is_it
                     {
-                        ::baml_bridge::decode::release(v);
+                        crate::baml_bridge::decode::release(v);
                         return ::std::result::Result::Ok(Self::#variant);
                     }
                 });
                 serialize_arms.push(quote! {
-                    Self::#variant => serializer.serialize_str(#value)
+                    Self::#variant => #serialize
                 });
                 deserialize_trials.push(quote! {
-                    if json.as_str() == ::std::option::Option::Some(#value) {
+                    if #json_is {
                         return ::std::result::Result::Ok(Self::#variant);
                     }
                 });
@@ -237,26 +236,39 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
         }
     }
 
-    // Only a payload arm fills a slot from the union's; a string-literal arm
-    // is a string that implies its own type.
+    // A value that fits several arms is matched to the first of them in the
+    // order the union is written (rule 9), not the variants' order.
+    let in_trial_order = |per_arm: Vec<TokenStream>| -> Vec<TokenStream> {
+        union_enum
+            .trial_order
+            .iter()
+            .filter_map(|&index| per_arm.get(index).cloned())
+            .collect()
+    };
+    let trial_decodes = in_trial_order(trial_decodes);
+    let deserialize_trials = in_trial_order(deserialize_trials);
+
     let has_payload = union_enum
         .arms
         .iter()
         .any(|arm| matches!(arm.kind, UnionArmKind::Payload(_)));
-    // A thrown union value is thrown as its arm, filling the arm's slot: an
-    // arm that is a host error the runtime transports is raised.
     let to_baml_in = if has_payload {
         quote! {
             fn to_baml_in(
                 &self,
-                slot: &::baml_bridge::wire::BamlTy,
-                encoder: &mut ::baml_bridge::baml_value::internal::Encoder,
+                _slot: &crate::baml_bridge::wire::BamlTy,
+                encoder: &mut crate::baml_bridge::baml_value::internal::Encoder,
             ) -> ::std::result::Result<
-                ::baml_bridge::wire::InboundValue,
-                ::baml_bridge::EncodeError,
+                crate::baml_bridge::wire::InboundValue,
+                crate::baml_bridge::EncodeError,
             > {
+                // Each member's slot from the enum's own type: the declared
+                // union lists the same members, but in the order it is
+                // written there (and a recursive alias names it), while the
+                // variants follow the name's order.
+                let __own = <Self as crate::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty();
                 let options =
-                    ::baml_bridge::baml_value::internal::union_slot_options::<Self>(slot, #arity);
+                    crate::baml_bridge::baml_value::internal::union_slot_options::<Self>(&__own, #arity);
                 match self {
                     #(#encode_arms,)*
                 }
@@ -264,14 +276,19 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
 
             fn throw_in(
                 &self,
-                slot: &::baml_bridge::wire::BamlTy,
-                encoder: &mut ::baml_bridge::baml_value::internal::Encoder,
+                _slot: &crate::baml_bridge::wire::BamlTy,
+                encoder: &mut crate::baml_bridge::baml_value::internal::Encoder,
             ) -> ::std::result::Result<
-                ::baml_bridge::baml_value::internal::HostThrow,
-                ::baml_bridge::EncodeError,
+                crate::baml_bridge::baml_value::internal::HostThrow,
+                crate::baml_bridge::EncodeError,
             > {
+                // Each member's slot from the enum's own type: the declared
+                // union lists the same members, but in the order it is
+                // written there (and a recursive alias names it), while the
+                // variants follow the name's order.
+                let __own = <Self as crate::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty();
                 let options =
-                    ::baml_bridge::baml_value::internal::union_slot_options::<Self>(slot, #arity);
+                    crate::baml_bridge::baml_value::internal::union_slot_options::<Self>(&__own, #arity);
                 match self {
                     #(#throw_arms,)*
                 }
@@ -281,11 +298,11 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
         quote! {
             fn to_baml_in(
                 &self,
-                _slot: &::baml_bridge::wire::BamlTy,
-                encoder: &mut ::baml_bridge::baml_value::internal::Encoder,
+                _slot: &crate::baml_bridge::wire::BamlTy,
+                encoder: &mut crate::baml_bridge::baml_value::internal::Encoder,
             ) -> ::std::result::Result<
-                ::baml_bridge::wire::InboundValue,
-                ::baml_bridge::EncodeError,
+                crate::baml_bridge::wire::InboundValue,
+                crate::baml_bridge::EncodeError,
             > {
                 match self {
                     #(#encode_arms,)*
@@ -296,7 +313,7 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
 
     let has_serde = union_enum.arms.iter().all(|arm| match &arm.kind {
         UnionArmKind::Payload(ty) => ctx.analysis.has_serde(ty),
-        UnionArmKind::StringLiteral(_) => true,
+        UnionArmKind::Literal(_) => true,
     });
     let serde_impls = if has_serde {
         let no_arm = format!("value matches no arm of union `{name_str}`");
@@ -315,7 +332,7 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
         let serialize_generics = if param_idents.is_empty() {
             TokenStream::new()
         } else {
-            quote! { <#(#param_idents: ::baml_bridge::BamlValue + ::serde::Serialize),*> }
+            quote! { <#(#param_idents: crate::baml_bridge::BamlValue + ::serde::Serialize),*> }
         };
         quote! {
             #[cfg(feature = "serde")]
@@ -331,13 +348,13 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
             }
 
             #[cfg(feature = "serde")]
-            impl<'de #(, #param_idents: ::baml_bridge::BamlValue + ::serde::Deserialize<'de>)*>
+            impl<'de #(, #param_idents: crate::baml_bridge::BamlValue + ::serde::Deserialize<'de>)*>
                 ::serde::Deserialize<'de> for #ident #type_generics
             {
                 fn deserialize<__D: ::serde::Deserializer<'de>>(
                     deserializer: __D,
                 ) -> ::std::result::Result<Self, __D::Error> {
-                    let json = <::baml_bridge::serde_json::Value as ::serde::Deserialize>::deserialize(
+                    let json = <crate::baml_bridge::serde_json::Value as ::serde::Deserialize>::deserialize(
                         deserializer,
                     )?;
                     #by_tag
@@ -358,6 +375,52 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
             _ => None,
         }));
 
+    let conversions = if ctx.analysis.backend == crate::Backend::Native {
+        crate::native::union_impls(union_enum, ctx)
+    } else {
+        quote! {
+        impl #bounded_generics crate::baml_bridge::baml_value::internal::__BamlValuePrivate
+            for #ident #type_generics
+        {
+            fn to_baml(
+                &self,
+                encoder: &mut crate::baml_bridge::baml_value::internal::Encoder,
+            ) -> ::std::result::Result<
+                crate::baml_bridge::wire::InboundValue,
+                crate::baml_bridge::EncodeError,
+            > {
+                self.to_baml_in(
+                    &<Self as crate::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty(),
+                    encoder,
+                )
+            }
+
+            #to_baml_in
+
+            fn from_baml(
+                v: crate::baml_bridge::wire::BamlOutboundValue,
+            ) -> ::std::result::Result<Self, crate::baml_bridge::DecodeError> {
+                let (selected_type, v) = crate::baml_bridge::decode::union_selected(v)?;
+                if let ::std::option::Option::Some(selected_type) = selected_type {
+                    #(#indexed_decodes)*
+                    return ::std::result::Result::Err(
+                        crate::baml_bridge::decode::refuse_union(#name_str, v),
+                    );
+                }
+                let v = crate::baml_bridge::decode::unwrap(v);
+                #(#trial_decodes)*
+                ::std::result::Result::Err(crate::baml_bridge::decode::refuse_union(#name_str, v))
+            }
+
+            fn baml_ty() -> crate::baml_bridge::wire::BamlTy {
+                crate::baml_bridge::baml_value::internal::union_ty(::std::vec![
+                    #(#baml_ty_options,)*
+                ])
+            }
+        }
+        }
+    };
+
     Ok(quote! {
         #derives
         pub enum #ident #bounded_generics {
@@ -368,51 +431,10 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
 
         #serde_impls
 
-        impl #bounded_generics ::baml_bridge::baml_value::internal::__BamlValuePrivate
-            for #ident #type_generics
-        {
-            fn to_baml(
-                &self,
-                encoder: &mut ::baml_bridge::baml_value::internal::Encoder,
-            ) -> ::std::result::Result<
-                ::baml_bridge::wire::InboundValue,
-                ::baml_bridge::EncodeError,
-            > {
-                self.to_baml_in(
-                    &<Self as ::baml_bridge::baml_value::internal::__BamlValuePrivate>::baml_ty(),
-                    encoder,
-                )
-            }
-
-            #to_baml_in
-
-            fn from_baml(
-                v: ::baml_bridge::wire::BamlOutboundValue,
-            ) -> ::std::result::Result<Self, ::baml_bridge::DecodeError> {
-                let (selected_type, v) = ::baml_bridge::decode::union_selected(v)?;
-                if let ::std::option::Option::Some(selected_type) = selected_type {
-                    #(#indexed_decodes)*
-                    return ::std::result::Result::Err(
-                        ::baml_bridge::decode::refuse_union(#name_str, v),
-                    );
-                }
-                let v = ::baml_bridge::decode::unwrap(v);
-                #(#trial_decodes)*
-                ::std::result::Result::Err(::baml_bridge::decode::refuse_union(#name_str, v))
-            }
-
-            fn baml_ty() -> ::baml_bridge::wire::BamlTy {
-                ::baml_bridge::baml_value::internal::union_ty(::std::vec![
-                    #(#baml_ty_options,)*
-                ])
-            }
-        }
+        #conversions
     })
 }
 
-/// The code that returns the member `tree` picks for the object `json`, and
-/// falls out of the end for a tag value no member has. The same tree the
-/// compiler checked and the engine walks.
 fn pick_by_tag(
     tree: &TagTree<baml_base::Literal>,
     reads: &[&TokenStream],
@@ -430,7 +452,6 @@ fn pick_by_tag(
         let next = pick_by_tag(next, reads, fallback);
         quote! { ::std::option::Option::Some(__tag) if #holds => { #next } }
     });
-    // Any literal this key could hold says what kind it can be.
     let kinds = arms
         .iter()
         .map(|(literal, _)| literal)
@@ -466,7 +487,6 @@ fn pick_by_tag(
     }
 }
 
-/// Whether `__tag` holds `literal`.
 fn literal_holds(literal: &baml_base::Literal) -> TokenStream {
     match literal {
         baml_base::Literal::String(expected) => {
@@ -481,7 +501,6 @@ fn literal_holds(literal: &baml_base::Literal) -> TokenStream {
         }
         baml_base::Literal::Float(expected) => {
             let expected = expected.parse::<f64>().unwrap_or(f64::NAN);
-            // As the engine compares a float literal.
             quote! {
                 __tag
                     .as_f64()
@@ -490,4 +509,112 @@ fn literal_holds(literal: &baml_base::Literal) -> TokenStream {
         }
         baml_base::Literal::Bigint(_) => quote! { false },
     }
+}
+
+struct LiteralParts {
+    wire_ty: TokenStream,
+    base: TokenStream,
+    value: TokenStream,
+    outbound: TokenStream,
+    serialize: TokenStream,
+    json_is: TokenStream,
+    is_it: TokenStream,
+}
+
+fn literal_parts(literal: &baml_base::Literal) -> LiteralParts {
+    let internal = quote! { crate::baml_bridge::baml_value::internal };
+    let wire_literal = quote! { crate::baml_bridge::wire::baml_ty_literal::Literal };
+    match literal {
+        baml_base::Literal::String(text) => {
+            let text = text.as_str();
+            LiteralParts {
+                wire_ty: quote! { #internal::literal_string_ty(#text) },
+                base: quote! { ::std::string::String },
+                value: quote! { <::std::string::String as ::std::convert::From<&str>>::from(#text) },
+                outbound: quote! { StringValue },
+                serialize: quote! { serializer.serialize_str(#text) },
+                json_is: quote! { json.as_str() == ::std::option::Option::Some(#text) },
+                is_it: quote! { __value == #text },
+            }
+        }
+        baml_base::Literal::Int(int) => LiteralParts {
+            wire_ty: quote! { #internal::literal_ty(#wire_literal::IntValue(#int)) },
+            base: quote! { ::core::primitive::i64 },
+            value: quote! { #int },
+            outbound: quote! { IntValue },
+            serialize: quote! { serializer.serialize_i64(#int) },
+            json_is: quote! { json.as_i64() == ::std::option::Option::Some(#int) },
+            is_it: quote! { __value == #int },
+        },
+        baml_base::Literal::Bool(boolean) => LiteralParts {
+            wire_ty: quote! { #internal::literal_ty(#wire_literal::BoolValue(#boolean)) },
+            base: quote! { ::core::primitive::bool },
+            value: quote! { #boolean },
+            outbound: quote! { BoolValue },
+            serialize: quote! { serializer.serialize_bool(#boolean) },
+            json_is: quote! { json.as_bool() == ::std::option::Option::Some(#boolean) },
+            is_it: if *boolean {
+                quote! { __value }
+            } else {
+                quote! { !__value }
+            },
+        },
+        baml_base::Literal::Float(text) => {
+            let float = text.parse::<f64>().unwrap_or(f64::NAN);
+            let text = text.as_str();
+            LiteralParts {
+                wire_ty: quote! {
+                    #internal::literal_ty(#wire_literal::FloatValue(
+                        <::std::string::String as ::std::convert::From<&str>>::from(#text),
+                    ))
+                },
+                base: quote! { ::core::primitive::f64 },
+                value: quote! { #float },
+                outbound: quote! { FloatValue },
+                serialize: quote! { serializer.serialize_f64(#float) },
+                json_is: quote! {
+                    json.as_f64().is_some_and(|__float| __float.to_bits() == #float.to_bits())
+                },
+                is_it: quote! { __value.to_bits() == #float.to_bits() },
+            }
+        }
+        baml_base::Literal::Bigint(_) => unreachable!("a bigint literal is never a union arm"),
+    }
+}
+
+pub(crate) fn conversion(conversion: &Conversion<'_>) -> Option<TokenStream> {
+    let (from, into) = (conversion.from, conversion.into);
+    if !from.generic_params.is_empty() || !into.generic_params.is_empty() {
+        return None;
+    }
+    let mods = conversion
+        .from_leaf
+        .iter()
+        .map(|segment| idents::ident(segment));
+    let from_ident = idents::ident(&from.rust_name);
+    let from_path = quote! { crate::#(#mods::)*#from_ident };
+    let into_ident = idents::ident(&into.rust_name);
+    let mut arms = Vec::new();
+    for arm in &from.arms {
+        let target = into
+            .arms
+            .iter()
+            .find(|wide| wide.canonical == arm.canonical)?;
+        let (variant, wide) = (idents::ident(&arm.variant), idents::ident(&target.variant));
+        arms.push(match arm.kind {
+            UnionArmKind::Payload(_) => {
+                quote! { #from_path::#variant(__value) => Self::#wide(__value) }
+            }
+            UnionArmKind::Literal(_) => quote! { #from_path::#variant => Self::#wide },
+        });
+    }
+    Some(quote! {
+        impl ::std::convert::From<#from_path> for #into_ident {
+            fn from(value: #from_path) -> Self {
+                match value {
+                    #(#arms,)*
+                }
+            }
+        }
+    })
 }

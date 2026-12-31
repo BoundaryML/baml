@@ -1,0 +1,68 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0015
+
+  × unknown tag `Missing`
+    ╭─[function_tags.baml:28:2]
+ 28 │ @Missing
+    ·  ───────
+    ╰────
+
+  [type] E0016
+
+  × `OnlyClass` implements `reflect.ClassTag`, not `reflect.FunctionTag`
+    ╭─[function_tags.baml:33:2]
+ 33 │ @OnlyClass
+    ·  ─────────
+    ╰────
+
+  [type] E0014
+
+  × duplicate tag `Route`
+    ╭─[function_tags.baml:39:1]
+ 39 │ @Route(path = "/again")
+    · ───────────────────────
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[function_tags.baml:44:15]
+ 44 │ @Route(path = 1)
+    ·               ┬
+    ·               ╰── expected `string`, found `1`
+    ╰────
+
+  [type] E0003
+
+  × unresolved name: `param`
+    ╭─[function_tags.baml:49:15]
+ 49 │ @Route(path = param)
+    ·               ─────
+    ╰────
+
+  [type] E0037
+
+  × tag arguments must be compile-time constants
+    ╭─[function_tags.baml:58:15]
+ 58 │ @Route(path = compute())
+    ·               ─────────
+    ╰────
+
+  [type] E0016
+
+  × `Route` implements `reflect.FunctionTag`, not `reflect.ClassTag`
+    ╭─[function_tags.baml:64:2]
+ 64 │ @Route
+    ·  ─────
+    ╰────
+
+  [type] E0016
+
+  × `OnlyClass` implements `reflect.ClassTag`, not `reflect.FunctionTag`
+    ╭─[function_tags.baml:66:4]
+ 66 │   @OnlyClass
+    ·    ─────────
+    ╰────

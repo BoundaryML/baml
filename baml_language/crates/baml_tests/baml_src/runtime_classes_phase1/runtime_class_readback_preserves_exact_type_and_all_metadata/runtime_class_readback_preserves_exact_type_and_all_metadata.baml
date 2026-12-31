@@ -3,21 +3,13 @@ function main() -> bool {
     let schema = reflect.Class.new(
         "Schema",
         {
-            "tag": literal.meta(
-                alias = "wire_tag",
-                description = "dispatch key",
-                docstring = "source docs",
-                other = { "owner": "slice3" },
-            ),
+            "tag": literal,
         },
     );
     let field = schema.fields()[0];
     field.name == "tag"
         && field.type == literal.as_type()
-        && field.meta.alias == "wire_tag"
-        && field.meta.description == "dispatch key"
-        && field.meta.docstring == "source docs"
-        && field.meta.other.get("owner") == "slice3"
+        && field.docstring() == null
 }
 
 test "runtime_class_readback_preserves_exact_type_and_all_metadata" {

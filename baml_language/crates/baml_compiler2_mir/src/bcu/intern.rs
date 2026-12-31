@@ -1,19 +1,16 @@
-//! Deterministic, local-first symbol interner (`ModuleInterner`) for lowering
-//! one package directly into `baml_bcu::BcuModule`.
-
 use baml_base::{FileId, Name, SourceFile, SourceRoot, Span};
 use baml_bcu::{
     BcuFileId, BcuModule, BcuSpan, FuncId, FuncKey, GlobalId, Id, LocalClassDecl, LocalClassField,
     LocalEnumDecl, LocalEnumVariant, LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod,
-    TypeDefId, TypeDefRef, mir as bcu_mir,
+    LocalTagEntry, TypeDefId, TypeDefRef, mir as bcu_mir,
 };
 use baml_compiler2_hir::{
     contributions::Definition,
     file_package::{artifact_source_path, file_package},
     item_data::{
         MethodOwner, class_data, enum_data, file_classes, file_enums, file_interfaces, file_lets,
-        file_type_aliases, function_data, interface_data, is_required_interface_method, let_data,
-        method_owner, type_alias_data,
+        file_tagged_functions, file_type_aliases, function_data, interface_data,
+        is_required_interface_method, let_data, method_owner, type_alias_data,
     },
     loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
     package::{DependencyTable, owns_no_slot, package_functions, visible_packages},
@@ -24,7 +21,7 @@ use baml_compiler2_hir_ty::{
         ClassRef, EnumRef, ExternFunctionLoc, ExternRowAddr, FunctionRef,
         GlobalRef as HirGlobalRef, InterfaceRef,
     },
-    impls::structural_interface,
+    impls::is_compare_interface,
     layout,
     lower::qualify_def,
 };
@@ -47,6 +44,12 @@ pub(super) enum LocalTypeSpec<'db> {
     RecursiveAlias(TypeAliasLoc<'db>, DeclName),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TagOwnerDecl<'db> {
+    Class(ClassLoc<'db>),
+    Enum(EnumLoc<'db>),
+}
+
 pub(super) enum LocalFuncSpec<'db> {
     Declared(FunctionLoc<'db>),
     GlobalInit {
@@ -54,10 +57,20 @@ pub(super) enum LocalFuncSpec<'db> {
         global_id: GlobalId,
     },
     PackageInit,
+    TagThunk {
+        owner: TypeDefId,
+        owner_decl: TagOwnerDecl<'db>,
+        member: Option<u32>,
+        index: u32,
+    },
+    FunctionTagThunk {
+        function: FunctionLoc<'db>,
+        index: u32,
+    },
 }
 
-/// Snapshot of a [`ModuleInterner`]'s table lengths before lowering or
-/// inlining a single function on a parallel worker.
+/// Snapshot of a [`ModuleInterner`]'s table lengths before lowering a single
+/// function on a parallel worker.
 ///
 /// Every ID strictly below its corresponding checkpoint length is shared
 /// 1-to-1 with the main interner and needs no remapping.
@@ -70,13 +83,22 @@ pub(super) struct InternerCheckpoint {
     pub(super) funcs: usize,
 }
 
+pub(super) enum ExtraFile {
+    Source(SourceFile),
+    Foreign {
+        owner: SourceRoot,
+        rel_path: String,
+        line_starts: Vec<u32>,
+    },
+}
+
 /// `'static + Send` record of the new dependencies, foreign files, and imports
-/// interned while a parallel worker lowered or inlined one function, in exact
+/// interned while a parallel worker lowered one function, in exact
 /// first-encounter order.
 #[derive(Default)]
 pub(super) struct ImportDelta {
     pub(super) deps: Vec<SourceRoot>,
-    pub(super) extra_files: Vec<SourceFile>,
+    pub(super) extra_files: Vec<ExtraFile>,
     pub(super) type_imports: Vec<DeclName>,
     pub(super) global_imports: Vec<DeclName>,
     pub(super) func_imports: Vec<FuncKey>,
@@ -92,8 +114,6 @@ impl ImportDelta {
     }
 }
 
-/// Per-function lookup table mapping a parallel worker's item-local import IDs
-/// (`>= base.*`) into the main [`ModuleInterner`]'s ID space.
 pub(super) struct DeltaRemap {
     base: InternerCheckpoint,
     deps: Vec<DepSlot>,
@@ -147,16 +167,12 @@ impl DeltaRemap {
     }
 }
 
-/// `id` itself below `base`, else the main interner's id `table` records for it.
 fn shifted<K>(base: usize, table: &[Id<K>], id: Id<K>) -> Id<K> {
     id.as_usize()
         .checked_sub(base)
         .map_or(id, |offset| table[offset])
 }
 
-/// Intern each of a worker's `items` (the ones it assigned ids `expected(0..)`
-/// to) into the main interner, in order; also whether every id came out as
-/// the worker's.
 fn replay<T, I: PartialEq>(
     items: Vec<T>,
     expected: impl Fn(usize) -> I,
@@ -187,53 +203,57 @@ pub struct ModuleInterner<'db> {
     pub(super) root: SourceRoot,
     pub(super) deps: DependencyTable,
 
-    // Source files (package files first, plus any foreign files reached by O2
-    // cross-package inlining spans).
+    // Source files (package files first, plus any foreign files reached by the
+    // spans of expanded `inline` functions).
     pub(super) files: Vec<String>,
     pub(super) file_line_starts: Vec<Vec<u32>>,
     pub(super) foreign_file_owners: Vec<(BcuFileId, DepSlot)>,
-    file_sources: Vec<Option<SourceFile>>,
+    pub(super) file_sources: Vec<Option<SourceFile>>,
     file_by_id: FxHashMap<FileId, BcuFileId>,
     file_by_root_path: FxHashMap<(SourceRoot, String), BcuFileId>,
     known_files: FxHashMap<FileId, SourceFile>,
 
-    // TypeDefs: locals occupy `0..local_type_specs.len()`, imports follow.
     pub(super) local_type_specs: Vec<LocalTypeSpec<'db>>,
-    type_def_decls: Vec<DeclName>,
+    pub(super) type_def_decls: Vec<DeclName>,
     local_type_by_head: FxHashMap<DeclName, TypeDefId>,
     type_import_by_head: FxHashMap<DeclName, TypeDefId>,
     pub(super) type_imports: Vec<TypeDefRef>,
 
-    // Globals: locals occupy `0..local_lets.len()`, imports follow.
     pub(super) local_lets: Vec<(LetLoc<'db>, DeclName)>,
-    global_decls: Vec<DeclName>,
+    pub(super) global_decls: Vec<DeclName>,
     global_refs: Vec<HirGlobalRef<'db>>,
     local_global_by_let: FxHashMap<LetLoc<'db>, GlobalId>,
     local_global_by_head: FxHashMap<DeclName, GlobalId>,
     global_import_by_head: FxHashMap<DeclName, GlobalId>,
     pub(super) global_imports: Vec<baml_bcu::GlobalRef>,
 
-    // Funcs: locals occupy `0..local_func_specs.len()`, imports follow.
     pub(super) local_func_specs: Vec<LocalFuncSpec<'db>>,
-    func_targets: Vec<ResolvedFunc<'db>>,
-    local_func_by_loc: FxHashMap<FunctionLoc<'db>, FuncId>,
+    pub(super) func_targets: Vec<ResolvedFunc<'db>>,
+    pub(super) local_func_by_loc: FxHashMap<FunctionLoc<'db>, FuncId>,
     local_init_by_let: FxHashMap<LetLoc<'db>, FuncId>,
-    pub(super) global_init_order: Vec<(FuncId, GlobalId)>,
     pub(super) init_func: Option<FuncId>,
+    local_tag_thunk_ids: FxHashMap<(TypeDefId, Option<u32>, u32), FuncId>,
+    local_function_tag_thunk_ids: FxHashMap<(FunctionLoc<'db>, u32), FuncId>,
     func_import_by_ref: FxHashMap<FunctionRef<'db>, FuncId>,
     func_import_by_key: FxHashMap<FuncKey, FuncId>,
     pub(super) func_imports: Vec<FuncKey>,
 }
 
 impl<'db> ModuleInterner<'db> {
-    /// Pre-register all local files, nominal type definitions, globals, and
-    /// callables of `root` in deterministic order.
     pub fn new(db: &'db dyn crate::Db, root: SourceRoot) -> Self {
+        Self::new_with_slotless(db, root, true)
+    }
+
+    fn new_with_slotless(
+        db: &'db dyn crate::Db,
+        root: SourceRoot,
+        include_slotless_inline: bool,
+    ) -> Self {
         let root_files: Vec<SourceFile> = root.files(db).clone();
         let lowering = RuntimeLowering::of(db, root);
 
         // 1. Files: own package's files first; also index visible packages'
-        //    files so O2 cross-package inlining spans can be interned cleanly.
+        //    files so spans of expanded `inline` functions can be interned.
         let mut files = Vec::with_capacity(root_files.len());
         let mut file_line_starts = Vec::with_capacity(root_files.len());
         let mut file_sources = Vec::with_capacity(root_files.len());
@@ -245,7 +265,7 @@ impl<'db> ModuleInterner<'db> {
             let bcu_id = BcuFileId::new(u32::try_from(files.len()).expect("files fit u32"));
             let rel_path = artifact_source_path(db, file);
             files.push(rel_path.clone());
-            file_line_starts.push(build_line_starts(file.text(db)));
+            file_line_starts.push(build_line_starts(file.written_text(db)));
             file_sources.push(Some(file));
             file_by_id.insert(file.file_id(db), bcu_id);
             file_by_root_path.insert((file.source_root(db), rel_path), bcu_id);
@@ -257,8 +277,6 @@ impl<'db> ModuleInterner<'db> {
             }
         }
 
-        // 2. Local nominal type definitions (classes, enums, interfaces,
-        //    recursive aliases), matching `baml_compiler2_emit`'s bucket order.
         let mut local_type_specs = Vec::new();
         let mut type_def_decls = Vec::new();
         let mut local_type_by_head = FxHashMap::default();
@@ -329,7 +347,6 @@ impl<'db> ModuleInterner<'db> {
             }
         }
 
-        // 3. Local globals (`let` / `const`), in file order.
         let mut local_lets = Vec::new();
         let mut global_decls = Vec::new();
         let mut global_refs = Vec::new();
@@ -347,12 +364,15 @@ impl<'db> ModuleInterner<'db> {
             }
         }
 
-        // 4. Local functions: slot-owning functions, then global initializers
-        //    in dependency order, then `$init` if the package has globals.
         let mut local_func_specs = Vec::new();
         let mut func_targets = Vec::new();
         let mut local_func_by_loc = FxHashMap::default();
-        for &func_loc in package_functions(db, root) {
+        let declared_funcs: &[FunctionLoc<'db>] = if include_slotless_inline {
+            package_functions(db, root)
+        } else {
+            super::lower::bcu_declared_functions(db, root)
+        };
+        for &func_loc in declared_funcs {
             let id = FuncId::new(u32::try_from(local_func_specs.len()).expect("funcs fit u32"));
             local_func_by_loc.insert(func_loc, id);
             func_targets.push(ResolvedFunc::Function(DeclRef::Source(func_loc)));
@@ -361,13 +381,11 @@ impl<'db> ModuleInterner<'db> {
 
         let init_plan = baml_compiler2_hir_ty::globals::package_global_init_plan(db, root);
         let mut local_init_by_let = FxHashMap::default();
-        let mut global_init_order = Vec::with_capacity(init_plan.order.len());
         for &binding in &init_plan.order {
             let global_id = local_global_by_let[&binding];
             let init_fn_id =
                 FuncId::new(u32::try_from(local_func_specs.len()).expect("funcs fit u32"));
             local_init_by_let.insert(binding, init_fn_id);
-            global_init_order.push((init_fn_id, global_id));
             func_targets.push(ResolvedFunc::GlobalInit(DeclRef::Source(binding)));
             local_func_specs.push(LocalFuncSpec::GlobalInit { binding, global_id });
         }
@@ -380,6 +398,130 @@ impl<'db> ModuleInterner<'db> {
         } else {
             None
         };
+
+        let mut local_tag_thunk_ids = FxHashMap::default();
+        for (type_idx, spec) in local_type_specs.iter().enumerate() {
+            let owner = TypeDefId::new(u32::try_from(type_idx).expect("type_defs fit u32"));
+            match *spec {
+                LocalTypeSpec::Class(class_loc, _) => {
+                    let checked = baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
+                    for (tag_idx, _) in checked.class_tags.iter().enumerate() {
+                        let index = u32::try_from(tag_idx).expect("tag index fits u32");
+                        let id = FuncId::new(
+                            u32::try_from(local_func_specs.len()).expect("funcs fit u32"),
+                        );
+                        local_tag_thunk_ids.insert((owner, None, index), id);
+                        func_targets.push(ResolvedFunc::TagThunk {
+                            root,
+                            owner,
+                            member: None,
+                            index,
+                        });
+                        local_func_specs.push(LocalFuncSpec::TagThunk {
+                            owner,
+                            owner_decl: TagOwnerDecl::Class(class_loc),
+                            member: None,
+                            index,
+                        });
+                    }
+                    for (field_idx, field_tags) in checked.field_tags.iter().enumerate() {
+                        let member = Some(u32::try_from(field_idx).expect("field index fits u32"));
+                        for (tag_idx, _) in field_tags.iter().enumerate() {
+                            let index = u32::try_from(tag_idx).expect("tag index fits u32");
+                            let id = FuncId::new(
+                                u32::try_from(local_func_specs.len()).expect("funcs fit u32"),
+                            );
+                            local_tag_thunk_ids.insert((owner, member, index), id);
+                            func_targets.push(ResolvedFunc::TagThunk {
+                                root,
+                                owner,
+                                member,
+                                index,
+                            });
+                            local_func_specs.push(LocalFuncSpec::TagThunk {
+                                owner,
+                                owner_decl: TagOwnerDecl::Class(class_loc),
+                                member,
+                                index,
+                            });
+                        }
+                    }
+                }
+                LocalTypeSpec::Enum(enum_loc, _) => {
+                    let checked = baml_compiler2_hir_ty::tags::checked_enum_tags(db, enum_loc);
+                    for (tag_idx, _) in checked.enum_tags.iter().enumerate() {
+                        let index = u32::try_from(tag_idx).expect("tag index fits u32");
+                        let id = FuncId::new(
+                            u32::try_from(local_func_specs.len()).expect("funcs fit u32"),
+                        );
+                        local_tag_thunk_ids.insert((owner, None, index), id);
+                        func_targets.push(ResolvedFunc::TagThunk {
+                            root,
+                            owner,
+                            member: None,
+                            index,
+                        });
+                        local_func_specs.push(LocalFuncSpec::TagThunk {
+                            owner,
+                            owner_decl: TagOwnerDecl::Enum(enum_loc),
+                            member: None,
+                            index,
+                        });
+                    }
+                    for (var_idx, var_tags) in checked.variant_tags.iter().enumerate() {
+                        let member = Some(u32::try_from(var_idx).expect("variant index fits u32"));
+                        for (tag_idx, _) in var_tags.iter().enumerate() {
+                            let index = u32::try_from(tag_idx).expect("tag index fits u32");
+                            let id = FuncId::new(
+                                u32::try_from(local_func_specs.len()).expect("funcs fit u32"),
+                            );
+                            local_tag_thunk_ids.insert((owner, member, index), id);
+                            func_targets.push(ResolvedFunc::TagThunk {
+                                root,
+                                owner,
+                                member,
+                                index,
+                            });
+                            local_func_specs.push(LocalFuncSpec::TagThunk {
+                                owner,
+                                owner_decl: TagOwnerDecl::Enum(enum_loc),
+                                member,
+                                index,
+                            });
+                        }
+                    }
+                }
+                LocalTypeSpec::Interface(..) | LocalTypeSpec::RecursiveAlias(..) => {}
+            }
+        }
+
+        // 4c. The same for every tag on a local function. A function with no
+        //     slot is never a value, so nothing could read its tags.
+        let mut local_function_tag_thunk_ids = FxHashMap::default();
+        for &file in root.files(db) {
+            for &function in file_tagged_functions(db, file) {
+                if !local_func_by_loc.contains_key(&function)
+                    || baml_compiler2_hir_ty::inline_analysis::function_uses_call_site(
+                        db,
+                        DeclRef::Source(function),
+                    )
+                {
+                    continue;
+                }
+                let checked = baml_compiler2_hir_ty::tags::checked_function_tags(db, function);
+                for tag_idx in 0..checked.tags.len() {
+                    let index = u32::try_from(tag_idx).expect("tag index fits u32");
+                    let id =
+                        FuncId::new(u32::try_from(local_func_specs.len()).expect("funcs fit u32"));
+                    local_function_tag_thunk_ids.insert((function, index), id);
+                    func_targets.push(ResolvedFunc::FunctionTagThunk {
+                        function: DeclRef::Source(function),
+                        index,
+                    });
+                    local_func_specs.push(LocalFuncSpec::FunctionTagThunk { function, index });
+                }
+            }
+        }
 
         Self {
             db,
@@ -408,8 +550,9 @@ impl<'db> ModuleInterner<'db> {
             func_targets,
             local_func_by_loc,
             local_init_by_let,
-            global_init_order,
             init_func,
+            local_tag_thunk_ids,
+            local_function_tag_thunk_ids,
             func_import_by_ref: FxHashMap::default(),
             func_import_by_key: FxHashMap::default(),
             func_imports: Vec::new(),
@@ -418,7 +561,7 @@ impl<'db> ModuleInterner<'db> {
 
     /// Reconstruct a [`ModuleInterner`] seeded with every local and imported
     /// symbol of an existing [`BcuModule`], preserving all existing IDs 1-to-1
-    /// so post-pass transformations (such as O2 inlining or standalone
+    /// so post-pass transformations (such as a standalone
     /// `resolve_dispatches`) can append new imports without shifting existing IDs.
     pub fn from_module(
         db: &'db dyn crate::Db,
@@ -426,9 +569,8 @@ impl<'db> ModuleInterner<'db> {
         module: &BcuModule,
     ) -> Result<Self, BcuResolveError> {
         let resolver = BcuResolver::new(db, root, module)?;
-        let mut interner = Self::new(db, root);
+        let mut interner = Self::new_with_slotless(db, root, false);
 
-        // Replay dependency slots in exact order.
         for (idx, &dep_root) in resolver.slot_roots.iter().enumerate().skip(1) {
             let assigned = interner.deps.slot(db, dep_root);
             debug_assert_eq!(
@@ -438,7 +580,6 @@ impl<'db> ModuleInterner<'db> {
             );
         }
 
-        // Replay extra files beyond own package's files.
         interner
             .foreign_file_owners
             .clone_from(&module.foreign_file_owners);
@@ -458,10 +599,14 @@ impl<'db> ModuleInterner<'db> {
                     .entry((sf.source_root(db), rel_path.clone()))
                     .or_insert(bcu_id);
                 interner.known_files.entry(sf.file_id(db)).or_insert(sf);
+            } else if let Some((owner, _, _)) = resolver.file_meta(bcu_id) {
+                interner
+                    .file_by_root_path
+                    .entry((owner, rel_path.clone()))
+                    .or_insert(bcu_id);
             }
         }
 
-        // Replay type_def imports.
         debug_assert_eq!(
             interner.local_type_specs.len(),
             module.type_defs.local_len()
@@ -475,7 +620,6 @@ impl<'db> ModuleInterner<'db> {
             interner.type_import_by_head.insert(decl, id);
         }
 
-        // Replay global imports.
         debug_assert_eq!(interner.local_lets.len(), module.globals.local_len());
         for (id, import_ref) in module.globals.iter_imports() {
             let decl = resolver
@@ -490,12 +634,11 @@ impl<'db> ModuleInterner<'db> {
             interner.global_import_by_head.insert(decl, id);
         }
 
-        // Replay func imports.
         debug_assert_eq!(interner.local_func_specs.len(), module.funcs.local_len());
         for (id, import_key) in module.funcs.iter_imports() {
             let resolved = resolver
                 .resolve_func_key(import_key)
-                .expect("valid func import key");
+                .unwrap_or(ResolvedFunc::OpaqueImport);
             interner.func_targets.push(resolved);
             interner.func_imports.push(import_key.clone());
             interner.func_import_by_key.insert(import_key.clone(), id);
@@ -507,8 +650,6 @@ impl<'db> ModuleInterner<'db> {
         Ok(interner)
     }
 
-    /// Record the current table lengths so a parallel worker can drain and
-    /// rewind everything interned while processing one function.
     pub(super) fn checkpoint(&self) -> InternerCheckpoint {
         InternerCheckpoint {
             deps: self.deps.len(),
@@ -519,25 +660,53 @@ impl<'db> ModuleInterner<'db> {
         }
     }
 
-    /// Drain every dependency, foreign file, and import added since `cp` into a
-    /// `'static + Send` [`ImportDelta`], rewinding this interner back to `cp`
-    /// in $O(|\Delta|)$ time.
     pub(super) fn drain_delta(&mut self, cp: InternerCheckpoint) -> ImportDelta {
         let deps = self.deps.drain_roots_from(cp.deps);
 
         let mut extra_files = Vec::new();
         if self.files.len() > cp.files {
             let drained_paths: Vec<String> = self.files.drain(cp.files..).collect();
-            self.file_line_starts.truncate(cp.files);
-            self.foreign_file_owners
-                .retain(|(fid, _)| fid.as_usize() < cp.files);
+            let drained_line_starts: Vec<Vec<u32>> =
+                self.file_line_starts.drain(cp.files..).collect();
+            let mut drained_owners: FxHashMap<usize, SourceRoot> = FxHashMap::default();
+            self.foreign_file_owners.retain(|&(fid, slot)| {
+                if fid.as_usize() < cp.files {
+                    true
+                } else {
+                    let owner = match slot.dependency_index() {
+                        None => self.root,
+                        Some(idx) if idx < cp.deps => self.deps.root_of(slot),
+                        Some(idx) => deps[idx - cp.deps],
+                    };
+                    drained_owners.insert(fid.as_usize(), owner);
+                    false
+                }
+            });
             extra_files.reserve(self.file_sources.len() - cp.files);
-            for (opt_sf, path) in self.file_sources.drain(cp.files..).zip(drained_paths) {
-                let sf = opt_sf.expect("dynamically interned foreign file always has SourceFile");
-                self.file_by_id.remove(&sf.file_id(self.db));
-                self.file_by_root_path
-                    .remove(&(sf.source_root(self.db), path));
-                extra_files.push(sf);
+            for (offset, ((opt_sf, path), line_starts)) in self
+                .file_sources
+                .drain(cp.files..)
+                .zip(drained_paths)
+                .zip(drained_line_starts)
+                .enumerate()
+            {
+                if let Some(sf) = opt_sf {
+                    self.file_by_id.remove(&sf.file_id(self.db));
+                    self.file_by_root_path
+                        .remove(&(sf.source_root(self.db), path));
+                    extra_files.push(ExtraFile::Source(sf));
+                } else {
+                    let owner = drained_owners
+                        .get(&(cp.files + offset))
+                        .copied()
+                        .unwrap_or(self.root);
+                    self.file_by_root_path.remove(&(owner, path.clone()));
+                    extra_files.push(ExtraFile::Foreign {
+                        owner,
+                        rel_path: path,
+                        line_starts,
+                    });
+                }
             }
         }
 
@@ -628,7 +797,14 @@ impl<'db> ModuleInterner<'db> {
         let (files, files_identity) = replay(
             delta.extra_files,
             |offset| BcuFileId::new(u32::try_from(base.files + offset).expect("files fit u32")),
-            |sf| self.intern_file(sf),
+            |extra| match extra {
+                ExtraFile::Source(sf) => self.intern_file(sf),
+                ExtraFile::Foreign {
+                    owner,
+                    rel_path,
+                    line_starts,
+                } => self.intern_foreign_file_entry(owner, rel_path, line_starts),
+            },
         );
         let (types, types_identity) = replay(
             delta.type_imports,
@@ -666,7 +842,7 @@ impl<'db> ModuleInterner<'db> {
         remap
     }
 
-    fn intern_global_decl(&mut self, decl: &DeclName) -> GlobalId {
+    pub(super) fn intern_global_decl(&mut self, decl: &DeclName) -> GlobalId {
         if decl.root() == self.root {
             return *self.local_global_by_head.get(decl).unwrap_or_else(|| {
                 panic!(
@@ -683,7 +859,7 @@ impl<'db> ModuleInterner<'db> {
         self.intern_global_by_head(decl, global_ref)
     }
 
-    fn intern_remapped_func_key(&mut self, key: FuncKey) -> FuncId {
+    pub(crate) fn intern_remapped_func_key(&mut self, key: FuncKey) -> FuncId {
         if let Some(&id) = self.func_import_by_key.get(&key) {
             return id;
         }
@@ -698,7 +874,7 @@ impl<'db> ModuleInterner<'db> {
             },
             &key,
         )
-        .unwrap_or_else(|| panic!("merge_delta: unresolved imported FuncKey {key:?}"));
+        .unwrap_or(ResolvedFunc::OpaqueImport);
         let id = self.intern_imported_func_key(key, target);
         if let ResolvedFunc::Function(func_ref) = target {
             self.func_import_by_ref.insert(func_ref, id);
@@ -706,12 +882,31 @@ impl<'db> ModuleInterner<'db> {
         id
     }
 
-    /// Look up the local [`FuncId`] of a declared function in this package.
-    pub fn local_func_id(&self, loc: FunctionLoc<'db>) -> Option<FuncId> {
-        self.local_func_by_loc.get(&loc).copied()
+    pub(crate) fn intern_dep_slot(&mut self, target: SourceRoot) -> DepSlot {
+        self.deps.slot(self.db, target)
     }
 
-    /// Intern a [`SourceFile`] into [`BcuFileId`].
+    pub(crate) fn intern_foreign_file_entry(
+        &mut self,
+        owner: SourceRoot,
+        rel_path: String,
+        line_starts: Vec<u32>,
+    ) -> BcuFileId {
+        if let Some(&id) = self.file_by_root_path.get(&(owner, rel_path.clone())) {
+            return id;
+        }
+        let id = BcuFileId::new(u32::try_from(self.files.len()).expect("files fit u32"));
+        self.files.push(rel_path.clone());
+        self.file_line_starts.push(line_starts);
+        if owner != self.root {
+            let dep = self.deps.slot(self.db, owner);
+            self.foreign_file_owners.push((id, dep));
+        }
+        self.file_sources.push(None);
+        self.file_by_root_path.insert((owner, rel_path), id);
+        id
+    }
+
     pub(crate) fn intern_file(&mut self, file: SourceFile) -> BcuFileId {
         let fid = file.file_id(self.db);
         if let Some(&id) = self.file_by_id.get(&fid) {
@@ -729,7 +924,7 @@ impl<'db> ModuleInterner<'db> {
         let id = BcuFileId::new(u32::try_from(self.files.len()).expect("files fit u32"));
         self.files.push(rel_path.clone());
         self.file_line_starts
-            .push(build_line_starts(file.text(self.db)));
+            .push(build_line_starts(file.written_text(self.db)));
         if file_root != self.root {
             let dep = self.deps.slot(self.db, file_root);
             self.foreign_file_owners.push((id, dep));
@@ -741,8 +936,6 @@ impl<'db> ModuleInterner<'db> {
         id
     }
 
-    /// Intern a `baml_base::Span` into a [`BcuSpan`], returning `None` for
-    /// sentinel/fake spans.
     pub(crate) fn intern_span(&mut self, span: Span) -> Option<BcuSpan> {
         if span.file_id == FileId::sentinel() {
             return None;
@@ -761,15 +954,16 @@ impl<'db> ModuleInterner<'db> {
                 .find(|&f| f.file_id(self.db) == span.file_id)?;
             self.intern_file(found)
         };
+        // Artifacts have the places of the file on disk.
+        let range = self.file_sources[file.as_usize()]
+            .map_or(span.range, |file| file.written_range(self.db, span.range));
         Some(BcuSpan::new(
             file,
-            u32::from(span.range.start()),
-            u32::from(span.range.end()),
+            u32::from(range.start()),
+            u32::from(range.end()),
         ))
     }
 
-    /// Intern any nominal type declaration head (`Class`, `Enum`, `Interface`,
-    /// or recursive `TypeAlias`) into [`TypeDefId`].
     pub(crate) fn intern_type_def(&mut self, head: &DeclName) -> TypeDefId {
         if head.root() == self.root {
             return *self.local_type_by_head.get(head).unwrap_or_else(|| {
@@ -793,25 +987,21 @@ impl<'db> ModuleInterner<'db> {
         id
     }
 
-    /// Intern a [`ClassRef`] into [`TypeDefId`].
     pub(crate) fn intern_class(&mut self, class: ClassRef<'db>) -> TypeDefId {
         let head = layout::class_head(self.db, class);
         self.intern_type_def(&head)
     }
 
-    /// Intern an [`EnumRef`] into [`TypeDefId`].
     pub(crate) fn intern_enum(&mut self, enum_ref: EnumRef<'db>) -> TypeDefId {
         let head = layout::enum_head(self.db, enum_ref);
         self.intern_type_def(&head)
     }
 
-    /// Intern an [`InterfaceRef`] into [`TypeDefId`].
     pub(crate) fn intern_interface(&mut self, interface: InterfaceRef<'db>) -> TypeDefId {
         let head = layout::interface_head(self.db, interface);
         self.intern_type_def(&head)
     }
 
-    /// Intern a top-level global (`HirGlobalRef`) into [`GlobalId`].
     pub(crate) fn intern_global(&mut self, global: HirGlobalRef<'db>) -> GlobalId {
         match global {
             DeclRef::Source(binding) => {
@@ -856,7 +1046,6 @@ impl<'db> ModuleInterner<'db> {
         id
     }
 
-    /// Intern a callable ([`FunctionRef`]) into [`FuncId`].
     pub(crate) fn intern_func(&mut self, func: FunctionRef<'db>) -> FuncId {
         if let DeclRef::Source(func_loc) = func
             && let Some(&id) = self.local_func_by_loc.get(&func_loc)
@@ -884,7 +1073,6 @@ impl<'db> ModuleInterner<'db> {
         id
     }
 
-    /// Intern a global initializer (`LetLoc`) into [`FuncId`].
     pub(crate) fn intern_global_init(&mut self, binding: LetLoc<'db>) -> FuncId {
         if let Some(&id) = self.local_init_by_let.get(&binding) {
             return id;
@@ -894,31 +1082,6 @@ impl<'db> ModuleInterner<'db> {
             FuncKey::GlobalInit(global_id),
             ResolvedFunc::GlobalInit(DeclRef::Source(binding)),
         )
-    }
-
-    /// Intern any [`ResolvedFunc`] into [`FuncId`].
-    pub(crate) fn intern_resolved_func(&mut self, target: ResolvedFunc<'db>) -> FuncId {
-        match target {
-            ResolvedFunc::Function(func_ref) => self.intern_func(func_ref),
-            ResolvedFunc::GlobalInit(DeclRef::Source(binding)) => self.intern_global_init(binding),
-            ResolvedFunc::GlobalInit(global_ref @ DeclRef::External(_)) => {
-                let global_id = self.intern_global(global_ref);
-                self.intern_imported_func_key(
-                    FuncKey::GlobalInit(global_id),
-                    ResolvedFunc::GlobalInit(global_ref),
-                )
-            }
-            ResolvedFunc::PackageInit(root) => {
-                assert_eq!(root, self.root, "cannot reference a foreign $init");
-                self.init_func.expect("package has $init")
-            }
-            ResolvedFunc::TestInit(root) => {
-                unreachable!(
-                    "unexpected TestInit reference for {}",
-                    baml_compiler2_hir::package::package_label(self.db, root)
-                )
-            }
-        }
     }
 
     fn intern_imported_func_key(&mut self, key: FuncKey, target: ResolvedFunc<'db>) -> FuncId {
@@ -956,6 +1119,19 @@ impl<'db> ModuleInterner<'db> {
                 FuncKey::InterfaceDefault { interface, name }
             }
             Some(MethodOwner::Impl(block)) => {
+                if baml_compiler2_hir::item_data::impl_block_data(db, block).is_default {
+                    let iface_name = &baml_compiler2_hir_ty::impls::impl_facts(db, block)
+                        .resolved()
+                        .unwrap_or_else(|| {
+                            unreachable!(
+                                "an accepted `default implements` block has resolved facts"
+                            )
+                        })
+                        .interface
+                        .name;
+                    let interface = self.intern_type_def(iface_name);
+                    return FuncKey::DefaultImplMethod { interface, name };
+                }
                 let body_root = file_package(db, block.file(db)).root;
                 let slot = self.deps.slot(db, body_root);
                 let decl_key = decl_impl_key_for_source_block(db, block).unwrap_or_else(|| {
@@ -1012,6 +1188,13 @@ impl<'db> ModuleInterner<'db> {
                     name: method.clone(),
                 }
             }
+            ExternRowAddr::DefaultImplProvided { interface, method } => {
+                let iface_id = self.intern_type_def(interface);
+                FuncKey::DefaultImplMethod {
+                    interface: iface_id,
+                    name: method.clone(),
+                }
+            }
         }
     }
 
@@ -1043,8 +1226,6 @@ impl<'db> ModuleInterner<'db> {
                 .collect(),
         }
     }
-
-    // ── Type conversion helpers ─────────────────────────────────────────────
 
     pub(crate) fn intern_runtime_ty(
         &mut self,
@@ -1081,15 +1262,40 @@ impl<'db> ModuleInterner<'db> {
         iface.map_heads(&mut |decl: &DeclName| self.intern_type_def(decl))
     }
 
-    // ── Local declaration builders ──────────────────────────────────────────
+    /// The typed tags of the local function `function`, each with the thunk
+    /// registered for it.
+    pub(super) fn build_function_tags(&mut self, function: FunctionLoc<'db>) -> Vec<LocalTagEntry> {
+        if baml_compiler2_hir::item_data::function_tags(self.db, function)
+            .tags
+            .is_empty()
+        {
+            return Vec::new();
+        }
+        baml_compiler2_hir_ty::tags::checked_function_tags(self.db, function)
+            .tags
+            .iter()
+            .enumerate()
+            .filter_map(|(tag_idx, resolved)| {
+                let index = u32::try_from(tag_idx).expect("tag idx fits u32");
+                let thunk = *self.local_function_tag_thunk_ids.get(&(function, index))?;
+                Some(LocalTagEntry {
+                    tag_class: self.intern_type_def(&resolved.tag_class),
+                    thunk,
+                })
+            })
+            .collect()
+    }
 
     pub(super) fn build_local_class_decl(
         &mut self,
+        owner: TypeDefId,
         class_loc: ClassLoc<'db>,
         lowering: &RuntimeLowering<'_>,
     ) -> LocalClassDecl {
         let db = self.db;
         let class = class_data(db, class_loc);
+        let checked_tags = baml_compiler2_hir_ty::tags::checked_class_tags(db, class_loc);
+        let class_st = baml_compiler2_hir_ty::tags::stdlib_tags(db, &checked_tags.class_tags);
         let class_generic_params = baml_compiler2_hir_ty::lower::class_generic_frame(db, class_loc);
         let fields_data = runtime_fields(class);
         let resolved_fields = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
@@ -1098,32 +1304,68 @@ impl<'db> ModuleInterner<'db> {
         let fields = fields_data
             .iter()
             .map(|&(index, field)| {
-                let (_, tir_ty, _) = &resolved_fields[index];
+                let (_, tir_ty) = &resolved_fields[index];
                 let field_ty = lowering.convert(tir_ty);
                 let field_template = tir2_to_template(tir_ty, lowering, &class_generic_params);
+                let member = Some(u32::try_from(index).expect("field index fits u32"));
+                let raw_field_tags = checked_tags
+                    .field_tags
+                    .get(index)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let field_st = baml_compiler2_hir_ty::tags::stdlib_tags(db, raw_field_tags);
+                let tags = raw_field_tags
+                    .iter()
+                    .enumerate()
+                    .map(|(tag_idx, resolved)| LocalTagEntry {
+                        tag_class: self.intern_type_def(&resolved.tag_class),
+                        thunk: self.local_tag_thunk_ids[&(
+                            owner,
+                            member,
+                            u32::try_from(tag_idx).expect("tag idx fits u32"),
+                        )],
+                    })
+                    .collect();
                 LocalClassField {
                     name: field.name.clone(),
                     ty: self.intern_runtime_ty(&field_ty),
                     template: self.intern_template(&field_template),
-                    description: field.attrs.schema.description.clone(),
-                    alias: field.attrs.schema.alias.clone(),
+                    alias: field_st.alias,
                     docstring: field.docstring.clone(),
-                    skip: field.attrs.skip,
-                    stream_done: field.attrs.stream_done,
-                    must_exist: field.attrs.must_exist,
-                    json_rename: field.attrs.json_rename.clone(),
-                    json_flatten: field.attrs.json_flatten,
-                    json_fallback: field.attrs.json_fallback,
-                    json_omit_null: class.attrs.json_omit_nulls
+                    skip: field_st.skip,
+                    json_rename: field_st.json_rename,
+                    json_flatten: field_st.json_flatten,
+                    json_fallback: field_st.json_fallback,
+                    json_omit_null: class_st.json_omit_nulls
                         && baml_compiler2_hir_ty::json_attrs::is_optional(db, tir_ty),
-                    redact: field.attrs.redact,
+                    redact: field_st.redact,
+                    tags,
                 }
+            })
+            .collect();
+
+        let class_tags = checked_tags
+            .class_tags
+            .iter()
+            .enumerate()
+            .map(|(tag_idx, resolved)| LocalTagEntry {
+                tag_class: self.intern_type_def(&resolved.tag_class),
+                thunk: self.local_tag_thunk_ids[&(
+                    owner,
+                    None,
+                    u32::try_from(tag_idx).expect("tag idx fits u32"),
+                )],
             })
             .collect();
 
         let mut methods = Vec::new();
         for &method in &class.methods {
-            if owns_no_slot(db, method) {
+            if owns_no_slot(db, method)
+                || baml_compiler2_hir_ty::inline_analysis::function_uses_call_site(
+                    db,
+                    DeclRef::Source(method),
+                )
+            {
                 continue;
             }
             let func_id = self.intern_func(DeclRef::Source(method));
@@ -1135,11 +1377,8 @@ impl<'db> ModuleInterner<'db> {
 
         LocalClassDecl {
             fields,
-            description: class.attrs.schema.description.clone(),
-            alias: class.attrs.schema.alias.clone(),
             docstring: class.docstring.clone(),
-            stream_done: class.attrs.stream_done,
-            redact: class.attrs.redact,
+            redact: class_st.redact,
             is_panic: layout::class_is_panic(db, DeclRef::Source(class_loc)),
             declared_crossing: layout::class_crossing(db, DeclRef::Source(class_loc)),
             media: layout::class_media(db, class_loc),
@@ -1151,28 +1390,68 @@ impl<'db> ModuleInterner<'db> {
                 .expect("generic_param_count fits u32"),
             methods,
             cleanup,
+            tags: class_tags,
         }
     }
 
-    pub(super) fn build_local_enum_decl(&self, enum_loc: EnumLoc<'db>) -> LocalEnumDecl {
+    pub(super) fn build_local_enum_decl(
+        &mut self,
+        owner: TypeDefId,
+        enum_loc: EnumLoc<'db>,
+    ) -> LocalEnumDecl {
         let enm = enum_data(self.db, enum_loc);
+        let checked_tags = baml_compiler2_hir_ty::tags::checked_enum_tags(self.db, enum_loc);
         let variants = enm
             .variants
             .iter()
-            .map(|variant| LocalEnumVariant {
-                name: variant.name.clone(),
-                description: variant.attrs.schema.description.clone(),
-                alias: variant.attrs.schema.alias.clone(),
-                docstring: variant.docstring.clone(),
-                skip: variant.attrs.skip,
-                json_rename: variant.attrs.json_rename.clone(),
+            .enumerate()
+            .map(|(index, variant)| {
+                let member = Some(u32::try_from(index).expect("variant index fits u32"));
+                let raw_var_tags = checked_tags
+                    .variant_tags
+                    .get(index)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let var_st = baml_compiler2_hir_ty::tags::stdlib_tags(self.db, raw_var_tags);
+                let tags = raw_var_tags
+                    .iter()
+                    .enumerate()
+                    .map(|(tag_idx, resolved)| LocalTagEntry {
+                        tag_class: self.intern_type_def(&resolved.tag_class),
+                        thunk: self.local_tag_thunk_ids[&(
+                            owner,
+                            member,
+                            u32::try_from(tag_idx).expect("tag idx fits u32"),
+                        )],
+                    })
+                    .collect();
+                LocalEnumVariant {
+                    name: variant.name.clone(),
+                    alias: var_st.alias,
+                    docstring: variant.docstring.clone(),
+                    skip: var_st.skip,
+                    json_rename: var_st.json_rename,
+                    tags,
+                }
+            })
+            .collect();
+        let enum_tags = checked_tags
+            .enum_tags
+            .iter()
+            .enumerate()
+            .map(|(tag_idx, resolved)| LocalTagEntry {
+                tag_class: self.intern_type_def(&resolved.tag_class),
+                thunk: self.local_tag_thunk_ids[&(
+                    owner,
+                    None,
+                    u32::try_from(tag_idx).expect("tag idx fits u32"),
+                )],
             })
             .collect();
         LocalEnumDecl {
             variants,
-            description: enm.attrs.schema.description.clone(),
-            alias: enm.attrs.schema.alias.clone(),
             docstring: enm.docstring.clone(),
+            tags: enum_tags,
         }
     }
 
@@ -1207,8 +1486,7 @@ impl<'db> ModuleInterner<'db> {
 
         let declared_params =
             baml_compiler2_hir_ty::lower::interface_declared_params(db, iface_loc);
-        let param_bounds =
-            baml_compiler2_hir_ty::interfaces::interface_declared_param_bounds(db, iface_loc);
+        let param_bounds = baml_compiler2_hir_ty::lower::interface_scope_bounds(db, iface_loc);
         let args_decl: Vec<(Name, Vec<baml_type::RuntimeInterface<DeclName>>)> = interface
             .generic_params
             .iter()
@@ -1222,23 +1500,14 @@ impl<'db> ModuleInterner<'db> {
             })
             .collect();
 
-        let requires_ctx = baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, iface_loc.file(db))
-            .with_frame(baml_compiler2_hir_ty::lower::interface_frame(db, iface_loc))
-            .with_bounds(baml_compiler2_hir_ty::lower::interface_scope_bounds(
-                db, iface_loc,
-            ));
-        let requires_decl: Vec<baml_type::RuntimeInterface<DeclName>> = interface
-            .requires
-            .iter()
-            .filter_map(|&id| {
-                baml_compiler2_hir_ty::lower::reject_holes(&requires_ctx.lower_type_ref_at(
-                    &interface.type_refs,
-                    id,
-                    baml_compiler2_hir_ty::lower::TypePosition::ConstraintHead,
-                ))
-                .as_interface()
-                .map(|constraint| to_runtime_interface(&constraint))
-            })
+        let requires_decl: Vec<baml_type::RuntimeInterface<DeclName>> =
+            baml_compiler2_hir_ty::layout::interface_required(
+                db,
+                DeclRef::Source(iface_loc),
+                &|_| true,
+            )
+            .into_iter()
+            .map(to_runtime_interface)
             .collect();
 
         let assoc_decl: Vec<(Name, Option<baml_type::RuntimeInterface<DeclName>>)> = interface
@@ -1250,7 +1519,6 @@ impl<'db> ModuleInterner<'db> {
                     iface_loc,
                     at.name.clone(),
                 )
-                .0
                 .as_ref()
                 .and_then(baml_type::Ty::as_interface)
                 .map(|bound| to_runtime_interface(&bound));
@@ -1260,7 +1528,6 @@ impl<'db> ModuleInterner<'db> {
 
         let fields_decl: Vec<(Name, baml_type::RuntimeTy<DeclName>, Option<String>)> =
             baml_compiler2_hir_ty::interfaces::resolve_interface_fields(db, iface_loc)
-                .fields
                 .iter()
                 .zip(&interface.fields)
                 .map(|((name, ty), declared)| {
@@ -1276,22 +1543,6 @@ impl<'db> ModuleInterner<'db> {
 
         let mut methods = Vec::with_capacity(required.len() + defaults.len());
         for method in required.into_iter().chain(defaults) {
-            let sig = baml_compiler2_hir_ty::lower::function_signature(db, method);
-            let mut method_args = Vec::new();
-            let mut method_kwargs = Vec::new();
-            for param in &sig.params {
-                if param.name.as_str() == "self" {
-                    continue;
-                }
-                let ty = self.intern_runtime_ty(&to_runtime(&param.ty));
-                if param.has_default {
-                    method_kwargs.push((param.name.clone(), ty));
-                } else {
-                    method_args.push(ty);
-                }
-            }
-            let returns = self.intern_runtime_ty(&to_runtime(&sig.ret));
-            let errors = self.intern_runtime_ty(&to_runtime(&sig.throws));
             let default = if !is_required_interface_method(db, method) && !owns_no_slot(db, method)
             {
                 Some(self.intern_func(DeclRef::Source(method)))
@@ -1300,32 +1551,40 @@ impl<'db> ModuleInterner<'db> {
             };
             methods.push(LocalInterfaceMethod {
                 name: function_data(db, method).name.clone(),
-                args: method_args,
-                kwargs: method_kwargs,
-                returns,
-                errors,
                 default,
             });
         }
 
-        let structural_default = structural_interface(db, head).map(|kind| {
-            let methods = kind
-                .native_methods()
-                .iter()
-                .map(|&(method_name, native_name)| {
-                    let native = baml_compiler2_hir_ty::callable::lang_function(
-                        db,
-                        baml_base::LangPackage::Baml,
-                        &[],
-                        native_name,
-                    )
-                    .expect("a structural interface has its native implementation");
-                    let func_id = self.intern_func(native);
-                    (Name::new(method_name), func_id)
-                })
-                .collect();
-            (kind, methods)
+        let tuple_compare_default = is_compare_interface(db, head).then(|| {
+            let native = baml_compiler2_hir_ty::callable::lang_function(
+                db,
+                baml_base::LangPackage::Baml,
+                &[],
+                "_compare_structural_default",
+            )
+            .expect("baml.ops.Compare has its tuple comparison helper");
+            self.intern_func(native)
         });
+
+        let default_impl =
+            baml_compiler2_hir_ty::impls::interface_default_impl(db, head).map(|def_impl| {
+                match def_impl {
+                    baml_compiler2_hir_ty::impls::DefaultImplRef::Source(block) => {
+                        let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
+                        data.methods
+                            .iter()
+                            .map(|&m| {
+                                let name = function_data(db, m).name.clone();
+                                let func_id = self.intern_func(DeclRef::Source(m));
+                                (name, func_id)
+                            })
+                            .collect()
+                    }
+                    baml_compiler2_hir_ty::impls::DefaultImplRef::External(_) => {
+                        unreachable!("local interface cannot have external default impl")
+                    }
+                }
+            });
 
         let args = args_decl
             .into_iter()
@@ -1360,7 +1619,8 @@ impl<'db> ModuleInterner<'db> {
             assoc,
             fields,
             methods,
-            structural_default,
+            tuple_compare_default,
+            default_impl,
             in_class_only: interface.in_class_only,
         }
     }
@@ -1430,7 +1690,6 @@ impl<'db> BcuLookup<'db> for ModuleInterner<'db> {
     }
 }
 
-/// Build the byte-offset table of line starts (`[0, pos_after_nl_1, ...]`).
 #[allow(clippy::cast_possible_truncation)]
 fn build_line_starts(text: &str) -> Vec<u32> {
     let mut starts = vec![0u32];

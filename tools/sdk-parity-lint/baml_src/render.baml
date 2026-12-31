@@ -15,13 +15,8 @@ function render_inventory_test(test_case: InventoryTest) -> string {
 }
 
 function render_inventory(inventory: SdkInventory, ast_grep_version: string) -> string {
-    let rendered_tests = inventory
-        .tests
-        .map(
-            (test_case) -> {
-                render_inventory_test(test_case)
-            },
-        )
+    let rendered_tests = inventory.tests
+        .map((test_case) -> { render_inventory_test(test_case) })
         .join("\n");
     [
         `ast_grep_version: ${yaml_string(ast_grep_version)}`,
@@ -54,17 +49,14 @@ function required_label(row: ParityRow, sdk_envs: string[]) -> string {
 }
 
 function render_parity_row(row: ParityRow, sdk_envs: string[]) -> string {
-    let markers = row
-        .cells
-        .map(
-            (cell) -> {
-                if (cell.present) {
-                    "y"
-                } else {
-                    "-"
-                }
-            },
-        )
+    let markers = row.cells
+        .map((cell) -> {
+            if (cell.present) {
+                "y"
+            } else {
+                "-"
+            }
+        })
         .join(" | ");
     `| ${escape_markdown_cell(row.sdk_test_id)} | ${markers} | ${escape_markdown_cell(required_label(row, sdk_envs))} | ${escape_markdown_cell(row.reason)} |`
 }
@@ -122,7 +114,9 @@ function render_python_baseline_parity(report: ParityReport) -> string[] {
     for (let sdk_env in report.sdk_envs) {
         let matching = python_baseline_match_count(report, sdk_env);
         let percentage = render_percentage(matching, baseline_count);
-        lines.push(`| ${sdk_env} | ${matching} / ${baseline_count} | ${percentage} |`);
+        lines.push(
+            `| ${sdk_env} | ${matching} / ${baseline_count} | ${percentage} |`,
+        );
     }
     lines.push("");
     lines
@@ -130,7 +124,8 @@ function render_python_baseline_parity(report: ParityReport) -> string[] {
 
 function render_parity_report(report: ParityReport, ast_grep_version: string) -> string {
     let header = `| Test case | ${report.sdk_envs.join(" | ")} | Required in | Reason |`;
-    let separator = `| --- | ${report.sdk_envs.map((_sdk_env) -> { "---" }).join(" | ")} | --- | --- |`;
+    let separator =
+        `| --- | ${report.sdk_envs.map((_sdk_env) -> { "---" }).join(" | ")} | --- | --- |`;
     let rows: string[] = [];
     for (let row in report.rows) {
         rows.push(render_parity_row(row, report.sdk_envs));
@@ -170,7 +165,9 @@ function render_pair_list(title: string, pairs: ParityPair[], weakened: bool) ->
     let lines = [`### ${title}`, ""];
     for (let pair in pairs) {
         if (weakened) {
-            lines.push(`- \`${pair.sdk_test_id}\` no longer requires \`${pair.sdk_env}\``);
+            lines.push(
+                `- \`${pair.sdk_test_id}\` no longer requires \`${pair.sdk_env}\``,
+            );
         } else {
             lines.push(`- \`${pair.sdk_test_id}\` in \`${pair.sdk_env}\``);
         }
@@ -199,22 +196,36 @@ function render_ratchet_report(report: ParityReport, comparison: ParityCompariso
     for (let line in render_python_baseline_parity(report)) {
         lines.push(line);
     }
-    lines.push(`| Test case | ${report.sdk_envs.join(" | ")} | Required in | Reason |`);
-    lines.push(`| --- | ${report.sdk_envs.map((_sdk_env) -> { "---" }).join(" | ")} | --- | --- |`);
+    lines.push(
+        `| Test case | ${report.sdk_envs.join(" | ")} | Required in | Reason |`,
+    );
+    lines.push(
+        `| --- | ${report.sdk_envs.map((_sdk_env) -> { "---" }).join(" | ")} | --- | --- |`,
+    );
     for (let row in report.rows) {
         lines.push(render_parity_row(row, report.sdk_envs));
     }
     lines.push("");
     lines.push("## Baseline comparison");
     lines.push("");
-    for (let line in render_pair_list("Newly missing required pairs", comparison.regressions, false)) {
+    for (
+        let line in render_pair_list(
+            "Newly missing required pairs",
+            comparison.regressions,
+            false,
+        )
+    ) {
         lines.push(line);
     }
     for (let line in render_pair_list("Resolved baseline gaps", comparison.resolved, false)) {
         lines.push(line);
     }
     for (
-        let line in render_pair_list("Weakened required-environment sets", comparison.weakened_requirements, true)
+        let line in render_pair_list(
+            "Weakened required-environment sets",
+            comparison.weakened_requirements,
+            true,
+        )
     ) {
         lines.push(line);
     }

@@ -1,4 +1,3 @@
-//! Reconciliation under adverse evidence, with hand-built recording files.
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -49,7 +48,6 @@ impl Recording {
     }
 }
 
-/// `btel_core::recording::FORMAT_MAJOR`.
 const FORMAT_MAJOR: u32 = 2;
 
 fn epoch() -> proto::ClockEpochDefinition {
@@ -196,8 +194,6 @@ fn one(index: &mut Index, sql: &str) -> Vec<Json> {
     result.rows[0].clone()
 }
 
-/// The index's own tables, for evidence the public tables do not show: the
-/// profiler waits for a process's end, but every applied delta is here.
 fn internal(index: &Index, sql: &str) -> Vec<Vec<Json>> {
     let conn = index.connection();
     let mut statement = conn.prepare(sql).unwrap();
@@ -234,8 +230,6 @@ fn issues(index: &Index) -> Vec<Json> {
         .collect()
 }
 
-/// `(state, indexed, observed, blocked)` of the only recording, as every
-/// query's outcome reports it.
 fn extent(index: &mut Index) -> (String, i64, i64, Option<i64>) {
     let outcome = run(index, "SELECT 1").outcome;
     let [recording] = outcome.recordings.as_slice() else {
@@ -253,7 +247,6 @@ fn extent(index: &mut Index) -> (String, i64, i64, Option<i64>) {
 fn late_definitions_completions_and_clock_invalidation_repair_derived_fields() {
     let project = tempfile::tempdir().unwrap();
     let recording = Recording::new(project.path(), 1);
-    // File 1: an announcement and aggregates; every definition arrives later.
     recording.write(
         1,
         proto::RecordingFile {
@@ -264,7 +257,6 @@ fn late_definitions_completions_and_clock_invalidation_repair_derived_fields() {
     );
     let mut index = Index::for_project(project.path(), options()).unwrap();
     index.refresh().unwrap();
-    // Started, not finished, and nothing known about it yet.
     assert_eq!(
         one(
             &mut index,
@@ -275,7 +267,6 @@ fn late_definitions_completions_and_clock_invalidation_repair_derived_fields() {
     assert!(run(&mut index, "SELECT * FROM spans").rows.is_empty());
     assert_eq!(count(&mut index), json!(1));
 
-    // File 2: definitions, a valid clock state, the completion.
     recording.write(
         2,
         proto::RecordingFile {
@@ -322,7 +313,6 @@ fn late_definitions_completions_and_clock_invalidation_repair_derived_fields() {
     );
     assert!(issues(&index).is_empty());
 
-    // File 3: the epoch is invalidated; durations become unavailable.
     recording.write(
         3,
         proto::RecordingFile {
@@ -347,14 +337,12 @@ fn completion_before_its_announcement_waits_for_inputs() {
         proto::RecordingFile {
             definitions: Some(definitions("user.Ask")),
             clock_states: Some(state(proto::TimingStatus::Valid)),
-            // Bit 3: the inputs live in an announcement not yet published.
             spans: Some(spans(vec![complete(THREAD, 9)])),
             ..Default::default()
         },
     );
     let mut index = Index::for_project(project.path(), options()).unwrap();
     index.refresh().unwrap();
-    // Reading the inputs now is unavailable evidence, not a non-match.
     let pending = run(
         &mut index,
         "SELECT status, input_args[0], baml_value_state(input_args[0]) FROM spans
@@ -379,7 +367,6 @@ fn completion_before_its_announcement_waits_for_inputs() {
         vec![vec![json!(1), json!("07".repeat(16))]]
     );
     assert!(issues(&index).is_empty());
-    // The inputs blob was never delivered: an explicit unavailable outcome.
     let result = run(
         &mut index,
         "SELECT input_args[0] FROM spans WHERE span_type = 'function'",
@@ -463,7 +450,6 @@ fn gaps_and_invalid_files_stop_indexing_until_repaired() {
     index.refresh().unwrap();
     assert_eq!(extent(&mut index), ("invalid_file".into(), 5, 7, Some(6)));
     assert_eq!(count(&mut index), json!(5));
-    // Unchanged invalid file: neither decoded again nor written about.
     let again = index.refresh().unwrap();
     assert_eq!((again.files_decoded, again.transactions), (0, 0));
     recording.write(6, only_aggregate(1));
@@ -483,7 +469,6 @@ fn changed_or_deleted_applied_files_rebuild_from_the_remaining_prefix() {
     index.refresh().unwrap();
     assert_eq!(count(&mut index), json!(4));
 
-    // Metadata-only change: contents hashed, found equal, nothing rebuilt.
     let file = std::fs::File::options()
         .write(true)
         .open(recording.path(2))
@@ -507,14 +492,12 @@ fn changed_or_deleted_applied_files_rebuild_from_the_remaining_prefix() {
         "restamped"
     );
 
-    // Changed contents: the old interpretation is discarded, never appended to.
     recording.write(2, only_aggregate(10));
     let rebuilt = index.refresh().unwrap();
     assert_eq!(rebuilt.recordings_rebuilt, 1);
     assert_eq!(rebuilt.files_applied, 4);
     assert_eq!(count(&mut index), json!(13));
 
-    // A vanished applied file: rebuild from the prefix before it.
     std::fs::remove_file(recording.path(3)).unwrap();
     index.refresh().unwrap();
     assert_eq!(count(&mut index), json!(11));
@@ -565,7 +548,6 @@ fn schema_changes_rebuild_and_equal_evidence_gives_equal_rows() {
             ..Default::default()
         },
     );
-    // Incremental: one file per refresh.
     let incremental = tempfile::tempdir().unwrap();
     let mut index = Index::for_project(project.path(), options()).unwrap();
     std::fs::rename(recording.path(2), incremental.path().join("2")).unwrap();
@@ -575,7 +557,6 @@ fn schema_changes_rebuild_and_equal_evidence_gives_equal_rows() {
     let expected = dump(&mut index);
     assert_eq!(count(&mut index), json!(3));
 
-    // A database from another schema version is never queried as-is.
     let db = store::database_path(index.layout());
     let other = rusqlite::Connection::open(&db).unwrap();
     other.pragma_update(None, "user_version", 999).unwrap();
@@ -654,7 +635,6 @@ fn read_transactions_keep_their_snapshot_while_files_are_applied() {
     assert_eq!(after, 2);
 }
 
-/// Child mode: refresh one file per transaction under a fault spec.
 #[test]
 fn crash_child() {
     let Ok(project) = std::env::var("RECOVERY_CHILD_PROJECT") else {
@@ -697,7 +677,6 @@ fn crashes_around_commit_neither_lose_nor_double_apply_files() {
     for sequence in 1..=3 {
         recording.write(sequence, only_aggregate(1));
     }
-    // Killed before the first commit: nothing was applied.
     crash(project.path(), "before_commit:1");
     let mut index = Index::for_project(project.path(), options()).unwrap();
     let metrics = index.refresh().unwrap();
@@ -707,7 +686,6 @@ fn crashes_around_commit_neither_lose_nor_double_apply_files() {
     for sequence in 4..=6 {
         recording.write(sequence, only_aggregate(1));
     }
-    // Killed right after committing file 4: its ledger row came with it.
     crash(project.path(), "after_commit:1");
     let metrics = index.refresh().unwrap();
     assert_eq!((metrics.files_decoded, metrics.files_applied), (2, 2));
@@ -744,8 +722,6 @@ fn a_crash_after_indexing_the_process_end_still_builds_the_profiler() {
             ..Default::default()
         },
     );
-    // Killed after committing the process end, before building its profiler:
-    // the next refresh has no file to apply, but the rebuild is still queued.
     crash(project.path(), "after_commit:1");
     let mut index = Index::for_project(project.path(), options()).unwrap();
     let metrics = index.refresh().unwrap();

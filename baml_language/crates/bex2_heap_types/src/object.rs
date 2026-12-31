@@ -67,13 +67,6 @@ impl ObjectHeader {
         }
     }
 
-    pub const fn with_flags(layout: ObjectLayout, flags: ObjectHeaderFlags) -> Self {
-        Self {
-            layout,
-            flags: AtomicObjectHeaderFlags::new(flags),
-        }
-    }
-
     pub fn flags(&self) -> ObjectHeaderFlags {
         self.flags.load(Ordering::Relaxed)
     }
@@ -132,19 +125,6 @@ pub const unsafe fn write_header(ptr: *mut u8, layout: ObjectLayout) {
 pub unsafe fn try_lock_object(obj: *mut u8) -> bool {
     // SAFETY: every object starts with `ObjectHeader`, whose `flags` field is `AtomicU8`.
     unsafe { (&*obj.cast::<ObjectHeader>()).try_lock() }
-}
-
-/// Acquires the per-object spinlock in byte 1 ([`ObjectHeaderFlags::LOCKED`]),
-/// spinning until it becomes available.
-///
-/// # Safety
-///
-/// As for [`try_lock_object`].
-#[inline]
-#[expect(unsafe_code)]
-pub unsafe fn lock_object(obj: *mut u8) {
-    // SAFETY: caller's contract.
-    unsafe { (&*obj.cast::<ObjectHeader>()).lock() }
 }
 
 /// Releases the per-object spinlock in byte 1 ([`ObjectHeaderFlags::LOCKED`]).
@@ -221,10 +201,6 @@ impl AtomicObjectHeaderFlags {
         ObjectHeaderFlags::from_bits_retain(self.0.load(ordering))
     }
 
-    pub fn store(&self, flags: ObjectHeaderFlags, ordering: Ordering) {
-        self.0.store(flags.bits(), ordering);
-    }
-
     pub fn fetch_or(&self, flags: ObjectHeaderFlags, ordering: Ordering) -> ObjectHeaderFlags {
         ObjectHeaderFlags::from_bits_retain(self.0.fetch_or(flags.bits(), ordering))
     }
@@ -267,14 +243,8 @@ impl crate::Mut<'_, Object> {
     pub const fn layout(&self) -> ObjectLayout {
         self.header().layout
     }
-
-    pub fn flags(&self) -> ObjectHeaderFlags {
-        self.header().flags()
-    }
 }
 
-/// Represents an object which is no longer present here.
-/// It has either been dropped or has been moved by GC.
 #[repr(C, align(16))]
 pub struct TombstoneObject {
     pub(crate) header: ObjectHeader,
@@ -300,7 +270,6 @@ impl TombstoneObject {
     }
 }
 
-/// Writes a freed tombstone over an object when dropped.
 struct Entomb(::core::ptr::NonNull<TombstoneObject>);
 
 impl Drop for Entomb {
@@ -381,7 +350,6 @@ struct AlignProbe<T: ?Sized> {
     object: T,
 }
 
-/// Room for an [`AlignProbe`] to point into.
 #[repr(C, align(64))]
 struct AlignScratch([u8; 128]);
 
@@ -402,7 +370,6 @@ const unsafe fn align_of_pointee<T: ?Sized>(probe: *const AlignProbe<T>) -> usiz
     }
 }
 
-/// The alignment of a layout, sized or not.
 macro_rules! align_of_object {
     ($object:ty) => {
         // A constant, so that a layout aligned past the scratch stops the
@@ -434,7 +401,6 @@ macro_rules! object_layouts {
         }
     };
     (@ $($variant:ident => $object:ty),+) => {
-        // Every layout is listed: there is no catch-all arm.
         const _: fn(&ObjectLayout) = |layout| match layout {
             $(ObjectLayout::$variant => {})+
         };
@@ -460,8 +426,6 @@ macro_rules! object_layouts {
             }
         )+
         impl crate::Ref<'_, Object> {
-            /// How many bytes the object takes up: its fields, its tail, what
-            /// follows its tail, and padding up to its alignment.
             #[expect(unsafe_code)]
             #[expect(
                 clippy::ptr_as_ptr,
@@ -535,8 +499,6 @@ macro_rules! object_layouts {
                             // callable is read from its function, which may
                             // be gone by now.
                             if const { ::core::mem::needs_drop::<$object>() } {
-                                // A cast from a slice keeps its length and
-                                // not the type of its elements.
                                 let start = start.as_ptr();
                                 let prefix =
                                     ::core::ptr::slice_from_raw_parts_mut(start, 0) as *mut $object;
@@ -596,11 +558,6 @@ object_layouts! {
     TypeAlias,
 }
 
-// Rust tests: what an object releases, how long it says it is, and what is
-// left where it was, cannot be observed from BAML. That a resource is
-// released exactly once is checked by running them under Miri, which fails
-// on a leak and on a second release; the tests also count references, so
-// that one never released fails without Miri too.
 #[cfg(test)]
 mod tests {
     use std::{
@@ -615,19 +572,16 @@ mod tests {
     use super::*;
     use crate::{ArenaList, AtomicOptionThinPtr, SharedValue, ThinArc, TypeHead, Value};
 
-    /// Zeroed memory to build an object in, freed when dropped.
     struct Room {
         start: NonNull<u8>,
         layout: Layout,
     }
 
     impl Room {
-        /// Room for any object of these tests.
         fn new() -> Self {
             Self::of(512)
         }
 
-        /// Exactly `size` bytes, so that Miri sees a read past an object.
         #[expect(unsafe_code)]
         fn of(size: usize) -> Self {
             let layout = Layout::from_size_align(size, 16).unwrap();
@@ -636,9 +590,6 @@ mod tests {
             Self { start, layout }
         }
 
-        /// Where the object goes. A pointer to a wide layout is made by a
-        /// cast from a slice at this address, which keeps the length of the
-        /// slice and not the type of its elements.
         fn start(&self) -> *mut TombstoneObject {
             self.start.cast::<TombstoneObject>().as_ptr()
         }
@@ -649,21 +600,16 @@ mod tests {
             unsafe { ThinPtr::from_addr(self.start.cast()) }
         }
 
-        /// The first sixteen bytes as two words. Under Miri this fails on a
-        /// byte that was left uninitialized.
         #[expect(unsafe_code)]
         fn first_words(&self) -> [u64; 2] {
             // SAFETY: every room is at least sixteen bytes.
             unsafe { self.start.cast::<[u64; 2]>().read() }
         }
 
-        /// Whether a freed tombstone, and nothing left over, is where the
-        /// object was.
         fn is_freed_tombstone(&self) -> bool {
             self.first_words() == [0, 0]
         }
 
-        /// How many bytes the object in the room says it is.
         #[expect(unsafe_code)]
         fn size_in_bytes(&self) -> usize {
             // SAFETY: an object was written, and nothing writes it.
@@ -679,9 +625,6 @@ mod tests {
         }
     }
 
-    /// A room of exactly the size of a `$layout` with `$len` elements in its
-    /// tail and `$after` bytes after them, and a pointer to the object to
-    /// build in it.
     macro_rules! room_for {
         ($layout:ty, $len:expr) => {
             room_for!($layout, $len, 0)
@@ -703,7 +646,6 @@ mod tests {
         }};
     }
 
-    /// Writes a field of an object that is being built.
     macro_rules! set {
         ($object:ident . $field:ident = $value:expr) => {
             // SAFETY: the object is in a room of its size, and nothing else
@@ -712,7 +654,6 @@ mod tests {
         };
     }
 
-    /// Writes the elements of the tail of an object that is being built.
     macro_rules! set_tail {
         ($object:ident . $field:ident : $element:ty = $values:expr) => {
             for (index, value) in $values.into_iter().enumerate() {
@@ -731,7 +672,6 @@ mod tests {
         ObjectHeader::new(layout)
     }
 
-    /// A pointer that is never followed.
     #[expect(unsafe_code)]
     fn nowhere<T: ?Sized>() -> ThinPtr<T> {
         // SAFETY: never dereferenced.
@@ -744,9 +684,6 @@ mod tests {
         unsafe { EntryPoint::from_ptr(NonNull::dangling()) }
     }
 
-    /// A function with `type_params` type parameters and `captures`
-    /// captures, in `room`. The parameters are kept by the caller: nothing
-    /// that an object does releases the elements of a list.
     #[expect(unsafe_code)]
     fn function(
         room: &Room,
@@ -796,7 +733,6 @@ mod tests {
         unsafe { room.object().as_mut().entomb() };
         assert!(room.is_freed_tombstone());
         assert_eq!(room.size_in_bytes(), 16);
-        // The reference the object had is gone, and this one is not.
         assert_eq!(bytes.strong_count(), 1);
         assert_eq!(&*bytes, [1, 2, 3]);
 
@@ -833,7 +769,6 @@ mod tests {
         // SAFETY: an object was written, and nothing else refers to it.
         unsafe { room.object().as_mut().entomb() };
         assert!(room.is_freed_tombstone());
-        // Every method gave up its name, the last one too.
         assert_eq!(names.each_ref().map(SharedStr::strong_count), [1, 1, 1]);
     }
 
@@ -843,8 +778,6 @@ mod tests {
         let (room, closure) = room_for!(ClosureObject, 0);
         set!(closure.header = header(ObjectLayout::Closure));
         set!(closure.entry = entry());
-        // The function is gone: reading the length of the captures from it
-        // would be a read of memory that is not allocated.
         set!(closure.function = nowhere());
 
         // SAFETY: an object was written, nothing else refers to it, and a
@@ -938,7 +871,6 @@ mod tests {
         // SAFETY: a function was written, and nothing writes it.
         assert_eq!(unsafe { function.as_ref() }.capture_count, 1);
 
-        // Two type arguments and one captured variable.
         let (room, closure) = room_for!(ClosureObject, 3);
         set!(closure.header = header(ObjectLayout::Closure));
         set!(closure.entry = entry());
@@ -996,8 +928,6 @@ mod tests {
         assert_eq!(read.limbs().len(), 3);
         assert_eq!(room.size_in_bytes(), room.layout.size());
 
-        // No tail at all: the object is its fields, and nothing is read
-        // after them.
         let (room, bigint) = room_for!(BigIntObject, 0);
         set!(bigint.header = header(ObjectLayout::BigInt));
         let read = unsafe { room.object().cast::<BigIntObject>().as_ref() };
@@ -1044,7 +974,6 @@ mod tests {
             room_for!(MapEntriesObject, CAPACITY, CAPACITY * mem::size_of::<u32>());
         set!(entries.header = header(ObjectLayout::MapEntries));
         set!(entries.capacity = CAPACITY as u64);
-        // 16 for the fields, 32 for each record and 4 for each hash.
         assert_eq!(room.layout.size(), 304);
 
         // SAFETY: the entries were written, and nothing writes them.
@@ -1066,22 +995,17 @@ mod tests {
         set_tail!(
             class.fields: ClassField = field_names.iter().map(|field| ClassField {
                 name: field.clone(),
-                // Owns a box, which Miri sees if the field is not released.
                 ty: TyTemplate::<TypeHead>::List(Box::new(TyTemplate::Int)),
                 docstring: None,
                 attrs: ClassFieldAttributes {
-                    description: None,
                     alias: None,
                     skip: false,
-                    stream_done: false,
-                    must_exist: false,
                     json_rename: None,
                     json_flatten: false,
                     json_fallback: false,
                     json_omit_null: false,
-                    redact: false,
-                    other: (),
                 },
+                tags: ArenaList::empty(),
             })
         );
         assert_eq!(room.size_in_bytes(), room.layout.size());
@@ -1118,7 +1042,6 @@ mod tests {
         unsafe { room.object().as_mut().entomb() };
         assert_eq!(handle.strong_count(), 1);
 
-        // Both declarations gave up the name they shared.
         assert_eq!(name.strong_count(), 1);
     }
 
@@ -1168,7 +1091,7 @@ mod tests {
         unsafe { unlock_object(raw) };
         assert_eq!(obj.flags(), ObjectHeaderFlags::SLICE_MARK);
         // SAFETY: lock is free.
-        unsafe { lock_object(raw) };
+        assert!(unsafe { try_lock_object(raw) });
         assert!(obj.flags().contains(ObjectHeaderFlags::LOCKED));
         // SAFETY: this thread holds the lock.
         unsafe { unlock_object(raw) };
@@ -1192,6 +1115,8 @@ mod tests {
             type_id: TypeId::of::<AtomicUsize>,
             drop_fn: drop_counter,
             clone_fn: None,
+            eq_fn: None,
+            hash_fn: None,
             share_fn: None,
             traced: None,
             drops_user_code: false,

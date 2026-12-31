@@ -18,9 +18,9 @@ enum Status {
 }
 
 class Box<T> {
-  value T
+  value: T
 }
 
 class UsesResult {
-  value Result
+  value: Result
 }

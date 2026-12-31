@@ -7,8 +7,8 @@
 // `a`, `b`, `x`, and `y` unchanged.
 
 class P {
-    a int
-    b string
+    a: int
+    b: string
 }
 
 function mk() -> P {

@@ -2,7 +2,7 @@
 // is the full error CONTEXT (TIR resolves `baml.errors.Context`);
 // S12 typed it `string`.
 class Boom {
-    m string
+    m: string
 }
 
 function boom() -> string throws root.Boom {

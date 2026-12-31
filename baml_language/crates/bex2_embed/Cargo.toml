@@ -1,0 +1,25 @@
+[package]
+name = "bex2_embed"
+version = { workspace = true }
+publish = false
+authors = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+documentation = { workspace = true }
+repository = { workspace = true }
+license = { workspace = true }
+
+[lints]
+workspace = true
+
+[package.metadata.ci]
+wasm_support = false
+
+[dependencies]
+baml_native_rt = { workspace = true }
+baml_type = { workspace = true }
+bex2_abi = { workspace = true }
+bex2_heap = { workspace = true }
+bex2_heap_types = { workspace = true }
+bex2_runtime = { workspace = true }
+bex2_scheduler = { workspace = true }

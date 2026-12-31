@@ -1,9 +1,8 @@
 #!/usr/bin/env tsx
 
-import { existsSync } from 'fs';
-import { statSync } from 'fs';
-import os from 'os';
-import path from 'path';
+import { existsSync, statSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { LogMessageOptions } from '@clack/prompts';
 import {
   log as clackLog,
@@ -18,15 +17,13 @@ import {
   spinner,
   text,
 } from '@clack/prompts';
+import dedent from 'dedent-js';
 import { glob } from 'glob';
 import pc from 'picocolors';
 import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
 import { $ } from 'zx';
 
-import dedent from 'dedent-js';
-
-// Types
 interface Args {
   verbose: boolean;
   dir?: string;
@@ -59,24 +56,25 @@ type ConversionTaskResult =
       error: string;
     };
 
-// CLI Configuration
 const argv = yargs(hideBin(process.argv))
   .option('verbose', {
     alias: 'v',
-    type: 'boolean',
-    description: 'Run with verbose logging',
     default: false,
+    description: 'Run with verbose logging',
+    type: 'boolean',
   })
   .option('dir', {
     alias: 'd',
-    type: 'string',
     description: 'Directory to search for videos',
+    type: 'string',
   })
   .help()
   .parse() as Args;
 
-// Logging utility
 const log = {
+  error: (message: string) => {
+    clackLog.error(message);
+  },
   info: (message: string) => {
     if (argv.verbose) {
       clackLog.info(message);
@@ -88,23 +86,18 @@ const log = {
   step: (message: string) => {
     clackLog.step(message);
   },
+  success: (message: string) => {
+    clackLog.success(message);
+  },
   warn: (message: string) => {
     if (argv.verbose) {
       clackLog.warning(message);
     }
   },
-  error: (message: string) => {
-    clackLog.error(message);
-  },
-  success: (message: string) => {
-    clackLog.success(message);
-  },
 };
 
-// Make zx silent by default, but enable if verbose
 $.verbose = argv.verbose;
 
-// Helper Functions
 function handleCancel() {
   outro(pc.red('Operation cancelled'));
   process.exit(0);
@@ -115,13 +108,11 @@ async function findLatestMediaDirectory(): Promise<string | undefined> {
   if (!existsSync(blogDir)) return undefined;
 
   const dirs = (await glob('*', { cwd: blogDir })).filter((p) => {
-    // Only include directories that start with a date format YYYY-MM-DD
     return /^\d{4}-\d{2}-\d{2}/.test(p) && existsSync(path.join(blogDir, p));
   });
 
   if (!dirs.length) return undefined;
 
-  // Sort directories by date prefix (YYYY-MM-DD-*) in descending order
   const sortedDirs = dirs.sort().reverse();
   const latestDir = sortedDirs[0];
   return latestDir ? path.join(blogDir, latestDir) : undefined;
@@ -136,22 +127,19 @@ async function findVideoFiles(directory?: string): Promise<string[]> {
 
     const options = [];
 
-    // Add latest blog post first if it exists
     if (latestMediaDir) {
       options.push({
-        value: latestMediaDir,
         label: `Latest blog post (${latestMediaDir})`,
+        value: latestMediaDir,
       });
     }
 
-    // Add current directory second
     options.push({
-      value: currentDir,
       label: `Current directory (${currentDir})`,
+      value: currentDir,
     });
 
-    // Add custom directory last
-    options.push({ value: 'custom', label: 'Custom directory' });
+    options.push({ label: 'Custom directory', value: 'custom' });
 
     const dirChoice = await select({
       message: 'Where would you like to search for videos?',
@@ -186,19 +174,19 @@ async function findVideoFiles(directory?: string): Promise<string[]> {
 
 async function getFfmpegOptions(): Promise<FfmpegOptions> {
   const customizeOptions = await confirm({
-    message: 'Would you like to customize the conversion settings?',
     initialValue: false,
+    message: 'Would you like to customize the conversion settings?',
   });
 
   if (isCancel(customizeOptions)) handleCancel();
 
   if (!customizeOptions) {
     return {
+      audio: false,
+      bitrate: 0,
       codec: 'libvpx-vp9',
       crf: 30,
-      bitrate: 0,
       scale: '1280:-1',
-      audio: false,
     };
   }
 
@@ -216,49 +204,49 @@ Audio: Whether to include audio in output`,
 
   const options = await group(
     {
-      codec: () =>
-        text({
-          message: 'Video codec:',
-          placeholder: 'libvpx-vp9',
-          initialValue: 'libvpx-vp9',
-          validate: (value) => (!value ? 'Please provide a codec' : undefined),
-        }),
-      crf: () =>
-        text({
-          message: 'Constant Rate Factor (15-35, lower = better quality):',
-          placeholder: '30',
-          initialValue: '30',
-          validate: (value) => {
-            const num = parseInt(value);
-            if (isNaN(num) || num < 15 || num > 35)
-              return 'Please enter a number between 15 and 35';
-            return undefined;
-          },
+      audio: () =>
+        confirm({
+          initialValue: false,
+          message: 'Include audio in output?',
         }),
       bitrate: () =>
         text({
+          initialValue: '0',
           message: 'Bitrate (0 for variable):',
           placeholder: '0',
-          initialValue: '0',
           validate: (value) => {
-            const num = parseInt(value);
+            const num = Number.parseInt(value);
             if (isNaN(num) || num < 0)
               return 'Please enter a non-negative number';
             return undefined;
           },
         }),
+      codec: () =>
+        text({
+          initialValue: 'libvpx-vp9',
+          message: 'Video codec:',
+          placeholder: 'libvpx-vp9',
+          validate: (value) => (!value ? 'Please provide a codec' : undefined),
+        }),
+      crf: () =>
+        text({
+          initialValue: '30',
+          message: 'Constant Rate Factor (15-35, lower = better quality):',
+          placeholder: '30',
+          validate: (value) => {
+            const num = Number.parseInt(value);
+            if (isNaN(num) || num < 15 || num > 35)
+              return 'Please enter a number between 15 and 35';
+            return undefined;
+          },
+        }),
       scale: () =>
         text({
+          initialValue: '1280:-1',
           message: 'Scale (width:height, use -1 to maintain aspect):',
           placeholder: '1280:-1',
-          initialValue: '1280:-1',
           validate: (value) =>
             !value ? 'Please provide scaling dimensions' : undefined,
-        }),
-      audio: () =>
-        confirm({
-          message: 'Include audio in output?',
-          initialValue: false,
         }),
     },
     {
@@ -269,11 +257,11 @@ Audio: Whether to include audio in output`,
   );
 
   return {
-    codec: String(options.codec),
-    crf: parseInt(String(options.crf)),
-    bitrate: parseInt(String(options.bitrate)),
-    scale: String(options.scale),
     audio: Boolean(options.audio),
+    bitrate: Number.parseInt(String(options.bitrate)),
+    codec: String(options.codec),
+    crf: Number.parseInt(String(options.crf)),
+    scale: String(options.scale),
   };
 }
 
@@ -318,20 +306,18 @@ async function convertVideo(
   ).toFixed(1);
 
   return {
-    inputSize: inputSizeFormatted,
-    outputSize: outputSizeFormatted,
     compressionPercent,
     inputFile: file,
+    inputSize: inputSizeFormatted,
     outputFile,
+    outputSize: outputSizeFormatted,
   };
 }
 
-/**
- * Take the tagged string and remove indentation and word-wrapping.
- *
- * @package util
- */
-function unwrap(strings: TemplateStringsArray, ...expressions: any[]): string {
+function unwrap(
+  strings: TemplateStringsArray,
+  ...expressions: unknown[]
+): string {
   return dedent(strings, ...expressions);
 }
 
@@ -348,9 +334,9 @@ function createFileSelection(filePath: string): FileSelection {
     path.basename(filePath, '.mp4') + '.webm',
   );
   return {
-    filePath,
-    fileName,
     exists: existsSync(webmPath),
+    fileName,
+    filePath,
   };
 }
 
@@ -360,13 +346,13 @@ async function selectFilesToConvert(videoFiles: string[]): Promise<string[]> {
     .sort((a, b) => a.fileName.localeCompare(b.fileName));
 
   const selectedFiles = await multiselect<string>({
+    initialValues: fileSelections.map((f) => f.filePath),
     message: 'Select videos to convert to WebM',
     options: fileSelections.map((file) => ({
-      value: file.filePath,
       label: file.fileName,
+      value: file.filePath,
     })),
     required: true,
-    initialValues: fileSelections.map((f) => f.filePath),
   });
 
   if (isCancel(selectedFiles)) handleCancel();
@@ -386,19 +372,18 @@ async function handleExistingFiles(
   }
 
   const filesToOverride = await multiselect({
+    initialValues: existingFiles.map((f) => f.filePath),
     message:
       'The following files already exist. Select which ones to override:',
     options: existingFiles.map((file) => ({
-      value: file.filePath,
       label: file.fileName.replace('.mp4', '.webm'),
+      value: file.filePath,
     })),
     required: false,
-    initialValues: existingFiles.map((f) => f.filePath),
   });
 
   if (isCancel(filesToOverride)) handleCancel();
 
-  // Create a set of files to keep (non-existing + selected to override)
   const filesToOverrideSet = new Set(filesToOverride as string[]);
   return filesToConvert
     .sort((a, b) => path.basename(a).localeCompare(path.basename(b)))
@@ -424,7 +409,6 @@ async function processBatch(
     const batch = sortedFiles.slice(i, i + batchSize);
     const s = spinner();
 
-    // Get batch file names
     const batchFileNames = batch.map((file) => path.basename(file));
     const totalFiles = sortedFiles.length;
 
@@ -438,25 +422,23 @@ async function processBatch(
           try {
             const result = await convertVideo(file, ffmpegOptions);
             const successResult: ConversionTaskResult = {
-              success: true,
               result,
+              success: true,
             };
             return successResult;
           } catch (error) {
             const errorResult: ConversionTaskResult = {
-              success: false,
-              file,
               error: error instanceof Error ? error.message : String(error),
+              file,
+              success: false,
             };
             return errorResult;
           }
         }),
       );
 
-      // Stop spinner and show results
       s.stop(`Completed batch ${pc.dim(`[${batchFileNames.join(', ')}]`)}`);
 
-      // Display results in sorted order
       results
         .sort((a, b) => {
           const aName = a.success
@@ -519,41 +501,35 @@ Press Ctrl+C to cancel.`,
 
   log.info('Starting video conversion...');
 
-  // Get ffmpeg options
   const ffmpegOptions = await getFfmpegOptions();
 
-  // Find video files
   const videoFiles = await findVideoFiles(argv.dir);
   if (videoFiles.length === 0) {
     outro(pc.yellow('No MP4 files found'));
     process.exit(0);
   }
 
-  // Let user select which files to convert
   let filesToConvert = await selectFilesToConvert(videoFiles);
   if (filesToConvert.length === 0) {
     outro(pc.yellow('No files selected'));
     process.exit(0);
   }
 
-  // Handle existing files
   filesToConvert = await handleExistingFiles(filesToConvert);
   if (filesToConvert.length === 0) {
     outro(pc.yellow('No files to convert after skipping existing files'));
     process.exit(0);
   }
 
-  // Get optimal batch size based on CPU cores
   const cpuCount = os.cpus().length;
   const defaultBatchSize = Math.min(cpuCount, filesToConvert.length);
 
-  // Ask for batch size
   const batchSizeInput = await text({
+    initialValue: String(defaultBatchSize),
     message: `How many files to process in parallel? ${pc.dim(`(${cpuCount} CPUs available, using more may slow down your system)`)}`,
     placeholder: String(defaultBatchSize),
-    initialValue: String(defaultBatchSize),
     validate: (value) => {
-      const num = parseInt(value);
+      const num = Number.parseInt(value);
       if (isNaN(num) || num < 1) return 'Please enter a number greater than 0';
       if (num > filesToConvert.length)
         return `Maximum batch size is ${filesToConvert.length}`;
@@ -566,9 +542,8 @@ Press Ctrl+C to cancel.`,
   });
 
   if (isCancel(batchSizeInput)) handleCancel();
-  const batchSize = parseInt(String(batchSizeInput));
+  const batchSize = Number.parseInt(String(batchSizeInput));
 
-  // Process files in batches
   await processBatch(filesToConvert, ffmpegOptions, batchSize);
 
   outro(pc.green('✨ Conversion complete!'));

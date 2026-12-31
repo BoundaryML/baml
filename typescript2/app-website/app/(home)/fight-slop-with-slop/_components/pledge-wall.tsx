@@ -34,7 +34,6 @@ const FALLBACK_PLEDGES: Pledge[] = [
   },
 ];
 
-/** One pledge's name and description. A `clone` is hidden from screen readers. */
 function PledgeCard({ pledge, clone }: { pledge: Pledge; clone?: boolean }) {
   return (
     <div
@@ -51,10 +50,6 @@ function PledgeCard({ pledge, clone }: { pledge: Pledge; clone?: boolean }) {
   );
 }
 
-/**
- * Two rows of pledges scrolling in opposite directions, from Convex or a
- * fallback set when there are none yet.
- */
 export default function PledgeWall() {
   const pledges = useQuery(api.slopPledges.list);
 
@@ -68,7 +63,6 @@ export default function PledgeWall() {
   while (filled.length < 6) filled = [...filled, ...visiblePledges];
   const loop = [...filled, ...filled];
 
-  // a second row, offset so the two rows don't show identical cards in step
   const filled2 = [
     ...filled.slice(Math.floor(filled.length / 2)),
     ...filled.slice(0, Math.floor(filled.length / 2)),
@@ -78,11 +72,10 @@ export default function PledgeWall() {
   return (
     <div className="flex w-full flex-col gap-3 overflow-hidden">
       <div className="marquee-track flex w-max gap-3">
-        {/* the second block is a visual clone only — hide it from a11y so
-            screen readers don't read every pledge twice */}
         {loop.map((p, i) => (
           <PledgeCard
             clone={i >= filled.length}
+            // biome-ignore lint/suspicious/noArrayIndexKey: marquee repeats pledges to fill and loop seamlessly
             key={`${p.id}-${i}`}
             pledge={p}
           />
@@ -90,6 +83,7 @@ export default function PledgeWall() {
       </div>
       <div aria-hidden="true" className="marquee-track-rev flex w-max gap-3">
         {loop2.map((p, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: marquee repeats pledges to fill and loop seamlessly
           <PledgeCard clone key={`r2-${p.id}-${i}`} pledge={p} />
         ))}
       </div>

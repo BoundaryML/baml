@@ -1,5 +1,3 @@
-//! Line counts read from the token array, where comments are distinct tokens.
-
 use std::collections::HashSet;
 
 use baml_base::line_index::LineIndex;
@@ -11,19 +9,13 @@ use text_size::{TextRange, TextSize};
 
 use crate::count;
 
-/// The lines in `range` holding code: a token that is neither whitespace nor
-/// a comment of any spelling.
 pub(crate) fn code_lines(tree: &FileTree, lines: &LineIndex<'_>, range: TextRange) -> HashSet<u32> {
     let tokens = tree.tokens();
     let mut code = HashSet::new();
     for idx in tokens.iter() {
         let kind = tokens.kind(idx);
         let token_range = tokens.range(idx);
-        if !range.contains_range(token_range)
-            || kind.is_trivia()
-            || kind.is_doc()
-            || kind == TokenKind::HeaderComment
-        {
+        if !range.contains_range(token_range) || kind.is_trivia() || kind.is_doc() {
             continue;
         }
         let start = lines.line(token_range.start().into());
@@ -45,9 +37,6 @@ pub(crate) fn code_lines(tree: &FileTree, lines: &LineIndex<'_>, range: TextRang
     code
 }
 
-/// `(lines, tests, test_lines)` for a whole file: code lines outside test
-/// blocks, the number of `test` blocks, and code lines inside `test` and
-/// `testset` blocks.
 pub(crate) fn file_lines(tree: &FileTree, lines: &LineIndex<'_>) -> (u32, u32, u32) {
     let tokens = tree.tokens();
     let mut tests = 0;

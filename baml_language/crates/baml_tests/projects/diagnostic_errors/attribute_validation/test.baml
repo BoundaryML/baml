@@ -1,20 +1,23 @@
 // Test HIR validation for duplicate attributes
 
+@sap.Description(text = "First description")
+@sap.Alias(name = "AKA")
+@sap.Description(text = "Second description")
 class HasDuplicateDescription {
-  name string
-  @@description("First description")
-  @@alias("AKA")
-  @@description("Second description")
+  name: string
 }
 
 class HasDuplicateField {
-  name string
-  age int
-  name int
+  name: string
+  age: int
+  name: int
 }
 
 class HasDuplicateFieldAttr {
-  name string @alias("n") @description("Name") @alias("nm")
+  @sap.Alias(name = "n")
+  @sap.Description(text = "Name")
+  @sap.Alias(name = "nm")
+  name: string
 }
 
 enum HasDuplicateVariant {
@@ -23,14 +26,16 @@ enum HasDuplicateVariant {
   RED
 }
 
+@sap.Description(text = "First")
+@sap.Description(text = "Second")
 enum HasDuplicateEnumAttr {
   ONE
   TWO
-  @@description("First")
-  @@description("Second")
 }
 
 enum HasDuplicateVariantAttr {
-  ACTIVE @alias("a") @alias("active")
+  @sap.Alias(name = "a")
+  @sap.Alias(name = "active")
+  ACTIVE
   INACTIVE
 }

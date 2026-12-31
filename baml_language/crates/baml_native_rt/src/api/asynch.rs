@@ -1,5 +1,3 @@
-//! Async Rust functions.
-
 use std::{
     cell::Cell,
     future::Future,
@@ -31,7 +29,6 @@ pub struct AsyncBaml<'s> {
 }
 
 thread_local! {
-    /// Whether a closure of [`AsyncBaml::access`] runs on this thread.
     static IN_ACCESS: Cell<bool> = const { Cell::new(false) };
 }
 

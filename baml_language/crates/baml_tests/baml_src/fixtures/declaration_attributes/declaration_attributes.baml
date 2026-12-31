@@ -1,73 +1,111 @@
-// Attributes trail the declaration they annotate: a class field, an enum
-// variant, or (with `@@`) the class or enum itself. Any number of attributes
-// may follow a field of any type shape, in any order.
+// Attributes precede the declaration they annotate: a class, an enum, a class
+// field or an enum variant. Any number of attributes may precede a field of
+// any type shape, in any order.
 
 class Fizz {
-  x int
+  x: int
 }
 
-class UA { x int }
-class UB { x int }
-class UC { x int }
+class UA { x: int }
+class UB { x: int }
+class UC { x: int }
 
 class AttributeOrdering {
-  stream_only Fizz @stream.done
-  alias_only Fizz @alias("alias_only_name")
-  stream_then_alias Fizz @stream.done @alias("stream_then_alias_name")
-  alias_then_stream Fizz @alias("alias_then_stream_name") @stream.done
-  interleaved Fizz @alias("interleaved_name") @stream.done @description("interleaved")
-  stream_pair Fizz @stream.done @stream.must_exist
-  split_stream_pair Fizz @stream.done @alias("split_stream_pair_name") @stream.must_exist
-  plain_pair Fizz @alias("plain_pair_name") @description("plain pair")
+  @sap.stream.Done
+  stream_only: Fizz
+  @sap.Alias(name = "alias_only_name")
+  alias_only: Fizz
+  @sap.stream.Done
+  @sap.Alias(name = "stream_then_alias_name")
+  stream_then_alias: Fizz
+  @sap.Alias(name = "alias_then_stream_name")
+  @sap.stream.Done
+  alias_then_stream: Fizz
+  @sap.Alias(name = "interleaved_name")
+  @sap.stream.Done
+  @sap.Description(text = "interleaved")
+  interleaved: Fizz
+  @sap.stream.Done
+  @sap.stream.MustExist
+  stream_pair: Fizz
+  @sap.stream.Done
+  @sap.Alias(name = "split_stream_pair_name")
+  @sap.stream.MustExist
+  split_stream_pair: Fizz
+  @sap.Alias(name = "plain_pair_name")
+  @sap.Description(text = "plain pair")
+  plain_pair: Fizz
 }
 
 class AttributesAfterTypeShapes {
-  union_stream UA | UB | UC @stream.done
-  union_alias UA | UB | UC @alias("union_alias_name")
-  union_mixed UA | UB | UC @alias("union_mixed_name") @stream.done
-  parenthesized_union (UA | UB) @stream.done
-  parenthesized_union_mixed (UA | UB) @alias("parenthesized_union_mixed_name") @stream.done
-  parenthesized_union_list (UA | UB)[] @alias("parenthesized_union_list_name")
-  optional_class Fizz? @stream.done
-  class_list Fizz[] @alias("class_list_name") @stream.done
-  optional_class_list Fizz[]? @alias("optional_class_list_name") @stream.done
-  class_map map<string, Fizz> @alias("class_map_name") @stream.done
+  @sap.stream.Done
+  union_stream: UA | UB | UC
+  @sap.Alias(name = "union_alias_name")
+  union_alias: UA | UB | UC
+  @sap.Alias(name = "union_mixed_name")
+  @sap.stream.Done
+  union_mixed: UA | UB | UC
+  @sap.stream.Done
+  parenthesized_union: (UA | UB)
+  @sap.Alias(name = "parenthesized_union_mixed_name")
+  @sap.stream.Done
+  parenthesized_union_mixed: (UA | UB)
+  @sap.Alias(name = "parenthesized_union_list_name")
+  parenthesized_union_list: (UA | UB)[]
+  @sap.stream.Done
+  optional_class: Fizz?
+  @sap.Alias(name = "class_list_name")
+  @sap.stream.Done
+  class_list: Fizz[]
+  @sap.Alias(name = "optional_class_list_name")
+  @sap.stream.Done
+  optional_class_list: Fizz[]?
+  @sap.Alias(name = "class_map_name")
+  @sap.stream.Done
+  class_map: map<string, Fizz>
 }
 
+@sap.Description(text = "Incident priority levels")
 enum Priority {
-  Critical @alias("critical") @description("drop everything")
-  High @alias("high")
-  Normal @description("the default")
-  Retired @skip
-  @@description("Incident priority levels")
+  @sap.Alias(name = "critical")
+  @sap.Description(text = "drop everything")
+  Critical
+  @sap.Alias(name = "high")
+  High
+  @sap.Description(text = "the default")
+  Normal
+  @sap.Skip
+  Retired
 }
 
+@sap.Description(text = "T-shirt sizes")
+@sap.Alias(name = "TShirtSize")
 enum Size {
   Small
   Medium
   Large
-  @@description("T-shirt sizes")
-  @@alias("TShirtSize")
 }
 
+@sap.stream.Done
 class Point {
-  x float
-  y float
-  @@stream.done
+  x: float
+  y: float
 }
 
+@sap.stream.Done
+@sap.Description(text = "Configuration entry")
 class ConfigEntry {
-  key string
-  value string
-  @@stream.done
-  @@description("Configuration entry")
+  key: string
+  value: string
 }
 
 class References {
-  priority Priority @alias("p")
-  size Size
-  point Point @alias("pt")
-  points Point[]
-  maybe_point Point?
-  entries map<string, ConfigEntry>
+  @sap.Alias(name = "p")
+  priority: Priority
+  size: Size
+  @sap.Alias(name = "pt")
+  point: Point
+  points: Point[]
+  maybe_point: Point?
+  entries: map<string, ConfigEntry>
 }

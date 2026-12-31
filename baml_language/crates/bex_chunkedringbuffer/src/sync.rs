@@ -52,7 +52,6 @@ impl Wait {
         }
     }
 
-    /// Whether the wait so far reaches `threshold`.
     #[inline]
     pub fn past(&self, threshold: std::time::Duration) -> bool {
         #[cfg(not(baml_loom))]
@@ -66,7 +65,6 @@ impl Wait {
         }
     }
 
-    /// One more probe found nothing: pause before the next.
     #[inline]
     pub fn pause(&mut self) {
         let probe = self.probes;

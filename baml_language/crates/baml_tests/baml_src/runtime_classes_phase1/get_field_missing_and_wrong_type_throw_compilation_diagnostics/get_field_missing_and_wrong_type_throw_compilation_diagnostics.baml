@@ -4,15 +4,33 @@ const TestClient = openai.ResponsesClient.new(
     base_url = "http://localhost:1234",
 );
 
-function Extract<T>() -> T {
-    client: TestClient
-    prompt: `${ctx.output_format()}`
+function Extract_spec<T>() -> ai.FunctionSpec<T> {
+    ai.FunctionSpec<T> {
+        spec_name: "Extract",
+        target_function: Extract<T>,
+        args: {},
+        default_client: ai.clients.resolve(TestClient),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`${ctx.output_format()}`,
+    }
+}
+
+function Extract<T>(client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> T {
+    Extract_spec<T>().call(client = client, on_event = on_event)
+}
+
+function Extract_parse<T>(json: string) -> T {
+    sap.parse<T>(json)
+}
+
+function Extract_render_prompt<T>() -> ai.Prompt {
+    Extract_spec<T>().prompt()
 }
 
 function main() -> string {
     let t = reflect.Class.new("OneField", { "count": int.type() });
     let type OneField = t;
-    let value = Extract@parse<OneField>(`{"count": 4}`);
+    let value = Extract_parse<OneField>(`{"count": 4}`);
     let missing = reflect.Class.get_field<int>(value, "absent") catch (e) {
         reflect.errors.CompilationError => {
             e.diagnostics[0].code + ":" + e.diagnostics[0].message

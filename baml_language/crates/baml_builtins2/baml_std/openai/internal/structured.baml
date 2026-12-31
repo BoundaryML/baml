@@ -1,26 +1,10 @@
-// OpenAI Structured Outputs, shared by the Chat Completions and Responses
-// clients: the strict JSON Schema a request carries (`response_format` on chat,
-// `text.format` on responses) and the strict reading of the answer it holds
-// the model to.
-//
-// The schema is `baml.json.schema` under aliased names, rewritten to the
-// subset strict mode accepts. The answer must be JSON. It is then aligned
-// leniently, as tool arguments are, with `baml.sap.coerce`, under the same
-// names. Both treat a type that implements `baml.FromLlmOutput` as its
-// `Shape`, so the schema asks for what the reader reads. A type strict mode
-// cannot hold is rejected before anything is sent.
-
-/// (internal) Structured output for one output type: the schema a request
-/// carries, and how the answer is read back.
 class StructuredOutput {
     output_type: reflect.Type,
-    /// The strict JSON Schema.
     schema: baml.json.json,
     /// Strict mode wants an object at the root. Any other output type is sent
     /// as the one property `value` of an object, and read back out of it.
     wrapped: bool,
 
-    /// The `name` the schema goes by on the wire.
     function name(self) -> string {
         "output"
     }
@@ -29,7 +13,7 @@ class StructuredOutput {
     ///
     /// The answer must be JSON: a fence or prose around it is
     /// `ai.errors.ParseFailed`. The JSON is then aligned leniently, as tool
-    /// arguments are (`baml.sap.coerce`), under the names the schema uses. A
+    /// arguments are (`sap.coerce`), under the names the schema uses. A
     /// value that does not fit is `ai.errors.ParseFailed` too, and its
     /// message says where the value is: `... at .meeting.at`.
     function decode(self, provider: string, text: string) -> ai.ParsedOutput {
@@ -57,7 +41,7 @@ class StructuredOutput {
             parsed
         };
         let type T = self.output_type;
-        let value = baml.sap.coerce<T>(body) catch (e) {
+        let value = sap.coerce<T>(body) catch (e) {
             let err: baml.errors.ParseError => {
                 throw failed(err.message);
             },
@@ -129,8 +113,6 @@ function structured_output(output_type: reflect.Type, provider: string) -> Struc
     }
 }
 
-/// (internal) Whether `schema` is a plain object schema, which strict mode takes at
-/// the root as it is: not a union (`anyOf`), a reference, or a nullable object.
 function _is_object_schema(schema: map<string, baml.json.json>) -> bool {
     if (schema.has("anyOf") || schema.has("$ref")) {
         return false;
@@ -237,7 +219,6 @@ function _strict(schema: baml.json.json, type_name: string, provider: string) ->
     out
 }
 
-/// (internal) Whether a schema's `type` is, or includes, `object`.
 function _is_object_type(kind: baml.json.json) -> bool {
     match (kind) {
         let one: string => one == "object",

@@ -15,7 +15,7 @@ Core rule: show **what a user of BAML sees before this change and what they see 
 
 ## 2. Identify the base commit
 
-Always compare against the PR's **actual target branch** — the parent branch for a stacked PR, or `canary` for a normal PR. Fetch the target ref from the PR's target remote (`upstream` if working from a fork, otherwise `origin`) so `FETCH_HEAD` is up to date (fetching does not touch your working tree or trigger a rebuild):
+Always compare against the PR's **actual target branch** — the parent branch for a stacked PR, or `main` for a normal PR. Fetch the target ref from the PR's target remote (`upstream` if working from a fork, otherwise `origin`) so `FETCH_HEAD` is up to date (fetching does not touch your working tree or trigger a rebuild):
 
 ```bash
 git fetch "<remote>" "<target-branch>"
@@ -35,7 +35,7 @@ Then pick the baseline commit with developer speed in mind (rebuilding `baml_lan
   ```
   If you compare against a newer remote tip, make sure the difference you report comes from your branch rather than unrelated commits in between (rebase/merge first if they overlap).
 
-Whatever commit you run `before` against, name that exact `$SHORT_BASE` honestly in the PR description (e.g. `before is <sha>, the base commit on canary` or `before is <sha>, the tip of <parent>`).
+Whatever commit you run `before` against, name that exact `$SHORT_BASE` honestly in the PR description (e.g. `before is <sha>, the base commit on main` or `before is <sha>, the tip of <parent>`).
 
 ## 3. Capture real before/after output
 
@@ -59,7 +59,7 @@ Design 1–3 small programs, commands, or failing tests that show every user-vis
   - Bad: `feat(compiler): add generic_alias axis and fixpoint bound lowerer`
 - **Body structure**:
   1. Optional first line if stacked: `Stacked on #<number>.`
-  2. `## Why` — 1–3 plain sentences, numbered outcomes, and the base commit line naming the exact baseline you ran against (e.g. `before is <short-sha>, the base commit on canary, and after is this branch.` — or name the stacked parent branch / remote tip if that is what you used).
+  2. `## Why` — 1–3 plain sentences, numbered outcomes, and the base commit line naming the exact baseline you ran against (e.g. `before is <short-sha>, the base commit on main, and after is this branch.` — or name the stacked parent branch / remote tip if that is what you used).
   3. `## 1. <Outcome>` (and `## 2.`, etc.) — start with the BAML program, command, or CI failure, followed by `- Before:` and `- After:` with verbatim copied output.
   4. `## Notes` — who is NOT affected, what breaks (with exact new error text), what you left out on purpose and why, and what any modified tests still catch.
 - **Hard rules check before opening/editing**:

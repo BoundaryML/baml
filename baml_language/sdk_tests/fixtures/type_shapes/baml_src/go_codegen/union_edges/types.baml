@@ -97,9 +97,9 @@ function round_trip_protected_nominal(value: string | root.go_codegen.union_edge
 }
 
 class DynamicUnionContainer {
-  value int | string | float | bool
-  values (int | string | float | bool)[]
-  lookup map<string, int | string | float | bool>
+  value: int | string | float | bool
+  values: (int | string | float | bool)[]
+  lookup: map<string, int | string | float | bool>
 }
 
 function round_trip_dynamic_union_container(value: DynamicUnionContainer) -> DynamicUnionContainer {
@@ -110,29 +110,29 @@ function round_trip_dynamic_union_container(value: DynamicUnionContainer) -> Dyn
 // to `any` in Go. A value the SDK decodes from such a field (directly or
 // through a generic `T`) must encode back under the same declared type.
 class ClassArmAws {
-  role_arn string
-  platform "aws"
+  role_arn: string
+  platform: "aws"
 }
 
 class ClassArmGcp {
-  project string
-  platform "gcp"
+  project: string
+  platform: "gcp"
 }
 
 class ClassArmAzure {
-  tenant string
-  platform "azure"
+  tenant: string
+  platform: "azure"
 }
 
 class ClassArmOther {
-  note string
-  platform "other"
+  note: string
+  platform: "other"
 }
 
 type ClassArms = ClassArmAws | ClassArmGcp | ClassArmAzure | ClassArmOther
 
 class ClassUnionHolder {
-  config ClassArms?
+  config: ClassArms?
 }
 
 function make_class_union_holder() -> ClassUnionHolder {

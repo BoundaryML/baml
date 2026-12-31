@@ -5,29 +5,23 @@
 //! This crate owns the serialized representations of BAML package artifacts —
 //! both `.bmeta` ([`BcuMeta`] and [`PackageInterface`]) and `.bcu`
 //! ([`BcuModule`] and [`mir`]) — along with canonical artifact envelope
-//! encoding/decoding, payload digests, structural validation, and deterministic
-//! sigil-free human-readable text printers.
+//! encoding/decoding, payload digests, structural validation, and the MIR text printer
+//! ([`mir::text`]).
 
-/// `encode_artifact`, `decode_artifact` and `payload_digest` for a payload
-/// type stored as the [`baml_artifact::ArtifactKind`] `$kind`.
 macro_rules! artifact_methods {
     ($ty:ident, $kind:ident, $ext:literal) => {
         impl $ty {
             #[doc = concat!("Wrap this `", $ext, "` payload in a versioned, integrity-checked")]
-            /// [`baml_artifact`] envelope.
             pub fn encode_artifact(&self) -> Result<Vec<u8>, baml_artifact::Error> {
                 baml_artifact::encode(baml_artifact::ArtifactKind::$kind, self)
             }
 
             #[doc = concat!("Validate and decode a `", $ext, "` payload from a versioned")]
-            /// [`baml_artifact`] envelope.
             pub fn decode_artifact(bytes: &[u8]) -> Result<Self, baml_artifact::Error> {
                 baml_artifact::decode(baml_artifact::ArtifactKind::$kind, bytes)
             }
 
             #[doc = concat!("SHA-256 digest over the canonical Borsh payload of this [`", stringify!($ty), "`].")]
-            ///
-            /// Matches [`baml_artifact::payload_digest`] on [`Self::encode_artifact`].
             pub fn payload_digest(&self) -> baml_type::wire::Digest {
                 use sha2::Digest as _;
                 let bytes = borsh::to_vec(self).unwrap_or_else(|_| {
@@ -45,10 +39,13 @@ pub mod mangle;
 pub mod meta;
 pub mod mir;
 pub mod module;
-pub mod module_text;
 pub mod rust_abi;
-pub mod text;
 pub mod validate;
+
+#[cfg(test)]
+mod meta_tests;
+#[cfg(test)]
+mod module_tests;
 
 pub use ids::{
     BcuFileId, BcuSpan, Func, FuncId, Global, GlobalId, GlobalRef, Id, SymbolTable, TableEntry,
@@ -59,17 +56,16 @@ pub use mangle::{
     mangle_rust_method,
 };
 pub use meta::{
-    BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEffectSet,
-    ExportedEffects, ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedImplOrigin,
-    ExportedType, ExportedValue, ExternalCallTarget, ExternalLinkability, FunctionThrowSets,
-    PackageInterface, ReExport, ThrowFact, throw_set_key,
+    BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEnumVariantAttrs,
+    ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedInline, ExportedType,
+    ExportedValue, InlineBodyId, InlineMirSection, PackageInterface, QuoteFile, ReExport,
 };
 pub use mir::RustFnMeta;
 pub use module::{
     BcuModule, BcuModuleTables, FuncKey, LocalClassDecl, LocalClassField, LocalEnumDecl,
     LocalEnumVariant, LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField,
-    LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef, NotDeterministic, RustClassMeta,
-    WellKnownType,
+    LocalInterfaceMethod, LocalTagEntry, LocalTypeDecl, LocalTypeDef, NotDeterministic,
+    RustClassMeta, WellKnownType,
 };
 pub use rust_abi::{RustCallAbi, ScalarAbi};
 pub use validate::{BcuValidationError, Bounds, IdSpace, validate_local_tables};

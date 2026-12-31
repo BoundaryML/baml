@@ -1,9 +1,3 @@
-//! Scheduler-level unit & stress tests for `OsThreadHandle` / `OsThreadInner`:
-//! - FIFO mailbox ordering, `is_current()`, and clean drain-on-drop
-//! - Re-entrant `drain_pending()` (nested modal loop simulation)
-//! - Active-loop claim / conflict / wake coalescing / re-entry
-//! - STW GC safepoint never stalls on idle, busy, or loop-active `OsThread`s
-
 #![cfg(not(stackless))]
 #![allow(unsafe_code, clippy::items_after_statements)]
 
@@ -54,7 +48,6 @@ fn os_thread_fifo_ordering_and_clean_drain_on_drop() {
         }));
     }
 
-    // Dropping our local handle requests shutdown AFTER draining all queued items.
     drop(t);
 
     let (lk, cv) = &*done;
@@ -82,8 +75,6 @@ fn os_thread_reentrant_drain_pending_executes_nested_callbacks() {
     let done_c = Arc::clone(&done);
     let t_c = Arc::clone(&t);
 
-    // Simulate a modal native loop calling `drain_pending()` re-entrantly while
-    // already executing an outer callback on the same `OsThread`.
     assert!(post_closure(&t, move || {
         order_c.lock().unwrap().push("outer:start");
         let order_inner = Arc::clone(&order_c);
@@ -117,12 +108,10 @@ fn stw_safepoint_never_stalls_on_idle_busy_or_loop_os_thread() {
     let mut mutator = Mutator::standalone(1024 * 1024);
     let coord = Arc::clone(mutator.safepoint());
 
-    // 1. Idle on Condvar: STW completes immediately (OsThread is not a registered mutator).
     for _ in 0..5 {
         coord.with_stop_the_world(&mut mutator, |_| {});
     }
 
-    // 2. Busy in a blocking Rust callback: STW completes immediately without waiting for the callback.
     let entered = Arc::new((Mutex::new(false), Condvar::new()));
     let release = Arc::new((Mutex::new(false), Condvar::new()));
     let entered_bg = Arc::clone(&entered);
@@ -148,7 +137,6 @@ fn stw_safepoint_never_stalls_on_idle_busy_or_loop_os_thread() {
         }
     }
 
-    // Must complete promptly even while `t` is completely blocked!
     let stw_count = Arc::new(AtomicUsize::new(0));
     for _ in 0..10 {
         let c = Arc::clone(&stw_count);
@@ -158,16 +146,14 @@ fn stw_safepoint_never_stalls_on_idle_busy_or_loop_os_thread() {
     }
     assert_eq!(stw_count.load(Ordering::Relaxed), 10);
 
-    // Release the blocked Rust callback.
     {
         let (lk, cv) = &*release;
         *lk.lock().unwrap() = true;
         cv.notify_one();
     }
 
-    // 3. Active loop mode (`claim_loop` + `set_active_loop_wake`) with wake coalescing.
     assert_eq!(t.inner().claim_loop(), 0);
-    assert_eq!(t.inner().claim_loop(), 1); // AlreadyInLoop
+    assert_eq!(t.inner().claim_loop(), 1);
     let woken = Arc::new(AtomicBool::new(false));
     let woken_bg = Arc::clone(&woken);
     unsafe extern "C" fn wake_fn(data: *mut c_void) {
@@ -192,10 +178,8 @@ fn stw_safepoint_never_stalls_on_idle_busy_or_loop_os_thread() {
     }));
     assert!(woken.load(Ordering::Acquire));
 
-    // STW while in ActiveLoop completes immediately.
     coord.with_stop_the_world(&mut mutator, |_| {});
 
-    // Finish loop -> transitions back to Idle and drains queued callback cleanly.
     t.inner().finish_loop();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !ran_in_loop.load(Ordering::Acquire) {
@@ -207,11 +191,6 @@ fn stw_safepoint_never_stalls_on_idle_busy_or_loop_os_thread() {
     }
 }
 
-/// 4. Audit regressions:
-///    - `drain_pending()` is bounded by initial queue length so self-re-enqueuing items
-///      do not starve the enclosing OS event loop (re-arms wake and returns).
-///    - `request_shutdown()` atomically returns `in_loop`, and `claim_loop()` rejects
-///      attempts after `request_shutdown()` (closing shutdown TOCTOU).
 #[test]
 fn drain_pending_is_bounded_and_claim_loop_rejects_after_shutdown() {
     let t = spawn_os_thread(Some("sched-bounded-drain"), None).expect("spawn os thread");
@@ -241,7 +220,6 @@ fn drain_pending_is_bounded_and_claim_loop_rejects_after_shutdown() {
                 Arc::into_raw(wake_bg).cast_mut().cast(),
             )
         });
-        // Queue 1 callback that re-enqueues itself once.
         let executed_inner = Arc::clone(&executed_bg);
         let t_repost_inner = Arc::clone(&t_repost);
         assert!(post_closure(&t_repost, move || {
@@ -253,18 +231,13 @@ fn drain_pending_is_bounded_and_claim_loop_rejects_after_shutdown() {
                 }));
             }
         }));
-        // First bounded `drain_pending()` must run ONLY the 1 initially-queued item
-        // and return (leaving the re-enqueued item for the next tick).
         t_inner.drain_pending();
         assert_eq!(executed_bg.load(Ordering::Acquire), 1);
-        // Second `drain_pending()` runs the re-enqueued item.
         t_inner.drain_pending();
         assert_eq!(executed_bg.load(Ordering::Acquire), 2);
 
-        // Verify `request_shutdown()` atomically reports `in_loop == true` while in loop!
         assert!(t_inner.request_shutdown());
         t_inner.finish_loop();
-        // After `request_shutdown()`, a new `claim_loop()` MUST return `CLAIM_LOOP_SHUT_DOWN` (2).
         assert_eq!(t_inner.claim_loop(), 2);
 
         let (lk, cv) = &*done_bg;
@@ -292,14 +265,12 @@ fn pump_until_shutdown_panics_from_wrong_thread() {
 #[test]
 fn claimed_but_unstarted_loop_shutdown_returns_false_and_rejects_activation() {
     let t = spawn_os_thread(Some("sched-unstarted-loop"), None).expect("spawn os thread");
-    // Claim the loop slot, but request shutdown BEFORE `set_active_loop_wake` activates it.
     assert_eq!(t.inner().claim_loop(), 0);
     assert!(
         !t.inner().request_shutdown(),
         "request_shutdown must return false when loop was claimed but never entered"
     );
 
-    // Subsequent `set_active_loop_wake` must reject activation and still drop the wake payload.
     let dropped = Arc::new(AtomicBool::new(false));
     let dropped_bg = Arc::clone(&dropped);
     unsafe extern "C" fn wake_fn(_data: *mut c_void) {}

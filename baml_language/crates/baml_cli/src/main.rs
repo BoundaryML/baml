@@ -1,5 +1,4 @@
 #![warn(clippy::disallowed_methods)]
-use std::io::Write as _;
 
 /// The compiler workload is dominated by small short-lived allocations
 /// (`Ty` trees, `Vec`s, `SmolStr`s): the system allocator measured ~35% of
@@ -22,11 +21,6 @@ fn main() {
         .build_global()
         .unwrap_or_else(|error| unreachable!("the global pool is built once, first: {error}"));
 
-    if let Err(error) = warn_if_direct_invocation() {
-        let _ = writeln!(std::io::stderr(), "error: {error}");
-        std::process::exit(baml_cli::ExitCode::Failure.into());
-    }
-
     let argv: Vec<String> = std::env::args().collect();
 
     // Route every top-level error through the graphical printer
@@ -42,15 +36,4 @@ fn main() {
         }
     };
     std::process::exit(exit_code.into());
-}
-
-fn warn_if_direct_invocation() -> Result<(), baml_env::EnvError> {
-    if baml_env::bool_var("BAML_CLI_ALLOW_DIRECT")? == Some(true) {
-        return Ok(());
-    }
-    let _ = writeln!(
-        std::io::stderr(),
-        "warning: using the internal BAML toolchain binary directly is not recommended. Use `baml` instead."
-    );
-    Ok(())
 }

@@ -1,9 +1,6 @@
 import { query, mutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
-
-// ─────────────────────────────────────────────────────────────────────────────
-// QUERIES
-// ─────────────────────────────────────────────────────────────────────────────
+import { requireServerSecret } from "./serverSecret";
 
 export const byBep = query({
   args: { bepId: v.id("beps") },
@@ -13,7 +10,6 @@ export const byBep = query({
       .withIndex("by_bep", (q) => q.eq("bepId", args.bepId))
       .collect();
 
-    // Enrich with participant names and source comments with author info
     const enrichedDecisions = await Promise.all(
       decisions.map(async (decision) => {
         const participants = await Promise.all(
@@ -25,7 +21,6 @@ export const byBep = query({
             const comment = await ctx.db.get(id);
             if (!comment) return null;
             const author = await ctx.db.get(comment.authorId);
-            // Get version info if available
             const version = comment.versionId
               ? await ctx.db.get(comment.versionId)
               : null;
@@ -47,7 +42,6 @@ export const byBep = query({
       })
     );
 
-    // Sort by decidedAt descending
     return enrichedDecisions.sort((a, b) => b.decidedAt - a.decidedAt);
   },
 });
@@ -59,12 +53,9 @@ export const get = query({
   },
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// MUTATIONS
-// ─────────────────────────────────────────────────────────────────────────────
-
 export const create = mutation({
   args: {
+    secret: v.string(),
     bepId: v.id("beps"),
     title: v.string(),
     description: v.string(),
@@ -73,6 +64,7 @@ export const create = mutation({
     participants: v.array(v.id("users")),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const now = Date.now();
 
     const decisionId = await ctx.db.insert("decisions", {
@@ -95,18 +87,19 @@ export const create = mutation({
 
 export const createFromComment = mutation({
   args: {
+    secret: v.string(),
     commentId: v.id("comments"),
     title: v.string(),
     rationale: v.optional(v.string()),
     userId: v.id("users"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const comment = await ctx.db.get(args.commentId);
     if (!comment) throw new Error("Comment not found");
 
     const now = Date.now();
 
-    // Get unique participants from the comment thread
     const participants = new Set<string>([comment.authorId, args.userId]);
 
     const decisionId = await ctx.db.insert("decisions", {
@@ -129,12 +122,14 @@ export const createFromComment = mutation({
 
 export const update = mutation({
   args: {
+    secret: v.string(),
     id: v.id("decisions"),
     title: v.optional(v.string()),
     description: v.optional(v.string()),
     rationale: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const updates: Record<string, unknown> = {};
     if (args.title !== undefined) updates.title = args.title;
     if (args.description !== undefined) updates.description = args.description;
@@ -145,18 +140,21 @@ export const update = mutation({
 });
 
 export const remove = mutation({
-  args: { id: v.id("decisions") },
+  args: { secret: v.string(), id: v.id("decisions") },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     await ctx.db.delete(args.id);
   },
 });
 
 export const attachComment = mutation({
   args: {
+    secret: v.string(),
     id: v.id("decisions"),
     commentId: v.id("comments"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const decision = await ctx.db.get(args.id);
     if (!decision) throw new Error("Decision not found");
 
@@ -170,10 +168,12 @@ export const attachComment = mutation({
 
 export const detachComment = mutation({
   args: {
+    secret: v.string(),
     id: v.id("decisions"),
     commentId: v.id("comments"),
   },
   handler: async (ctx, args) => {
+    requireServerSecret(args.secret);
     const decision = await ctx.db.get(args.id);
     if (!decision) throw new Error("Decision not found");
 
@@ -182,10 +182,6 @@ export const detachComment = mutation({
     });
   },
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// INTERNAL QUERIES (for AI actions)
-// ─────────────────────────────────────────────────────────────────────────────
 
 export const byBepInternal = internalQuery({
   args: { bepId: v.id("beps") },

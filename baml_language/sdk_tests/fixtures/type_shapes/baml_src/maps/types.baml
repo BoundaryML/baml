@@ -9,13 +9,13 @@ enum Sentiment {
 }
 
 class Resume {
-  name string
+  name: string
 }
 
 class MapContainer {
-  simple map<string, int>
-  enum_keyed map<string, Resume>
-  list_valued map<string, int[]>
+  simple: map<string, int>
+  enum_keyed: map<string, Resume>
+  list_valued: map<string, int[]>
 }
 
 function round_trip_simple_map(m: map<string, int>) -> map<string, int> {

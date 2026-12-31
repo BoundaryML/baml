@@ -9,6 +9,9 @@
 /// `+ Duration` does not, and is what walks a value out of range. Past the
 /// boundary every component accessor below throws
 /// `baml.errors.InvalidArgument`, and `to_string` panics.
+@sap.Description(
+    text = "An ISO 8601 date and time with no timezone, for example 1979-05-27T07:32:00",
+)
 class PlainDateTime {
     /// (internal) The wall-clock reading encoded as nanoseconds since
     /// 1970-01-01T00:00:00, interpreting the reading as if it were UTC.
@@ -117,14 +120,6 @@ class PlainDateTime {
         }
     }
 
-    /// (internal) ISO 8601 formatter, shared by `to_string` and `to_json` so
-    /// the two agree byte for byte.
-    ///
-    /// # Throws
-    ///
-    /// - `baml.errors.InvalidArgument` if the year is outside ±9999.
-    ///   `baml.ToString.to_string` turns that into a panic, while `to_json`
-    ///   surfaces it as a `baml.json.SerializationError`.
     function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
         let (let days, let time_ns) =
             _split_civil_nanos(self._nanoseconds, "PlainDateTime.to_string");
@@ -137,7 +132,7 @@ class PlainDateTime {
     /// With a `TimeZoneOffset` the conversion is exact arithmetic: a fixed
     /// offset has no transitions, every civil reading maps to exactly one
     /// instant, and none of the failures below can arise. With an IANA
-    /// identifier it is a lookup in the host's timezone database, and that
+    /// identifier it is a lookup in BAML's timezone data, and that
     /// mapping is not total — a spring-forward transition leaves a *gap* of
     /// readings that never happened, and a fall-back transition leaves an
     /// *overlap* of readings that happened twice. `disambiguation` decides what
@@ -161,19 +156,12 @@ class PlainDateTime {
     ///
     /// # Throws
     ///
-    /// - `baml.time.UnknownTimezoneError` if `timezone` is a string the host's
-    ///   timezone database does not know.
+    /// - `baml.time.UnknownTimezoneError` if `timezone` is a string that is not
+    ///   in BAML's timezone data.
     /// - `baml.time.AmbiguousTimeError` if `disambiguation` is `"reject"` and
     ///   the reading falls in a gap or an overlap.
-    /// - `baml.errors.Io` if the host's timezone database fails to resolve the
-    ///   reading, including when the civil value is outside the year range the
-    ///   host can represent.
-    ///
-    /// # Panics
-    ///
-    /// - `baml.panics.HostUnavailable` if the host has no timezone database at
-    ///   all. An unknown identifier is an error because the caller chose the
-    ///   identifier; a missing database is a property of the platform.
+    /// - `baml.errors.Io` if the timezone data fails to resolve the reading,
+    ///   including when the civil value is outside the supported year range.
     function to_zoned(
         self,
         timezone: TimeZoneOffset | string,
@@ -198,7 +186,6 @@ class PlainDateTime {
                                 null => throw UnknownTimezoneError { timezone: timezone },
                                 let later => {
                                     if (earlier == later) {
-                                        // `?? 0n` is unreachable: the null arm already matched.
                                         ZonedDateTime {
                                             _nanoseconds: earlier ?? 0n,
                                             _offset_ns: null,
@@ -217,7 +204,6 @@ class PlainDateTime {
                 } else {
                     match (_tz_to_instant(timezone, self._nanoseconds, disambiguation)) {
                         null => throw UnknownTimezoneError { timezone: timezone },
-                        // `?? 0n` is unreachable: the null arm already matched.
                         let resolved => {
                             ZonedDateTime {
                                 _nanoseconds: resolved ?? 0n,
@@ -394,26 +380,6 @@ class PlainDateTime {
             }
         }
     }
-    implements root.FromLlmOutput {
-        type Shape = string;
-
-        /// Builds a `PlainDateTime` from a date and time a model wrote, accepting exactly what
-        /// `PlainDateTime.parse` accepts.
-        ///
-        /// # Throws
-        ///
-        /// - `baml.json.DecodeError` if `PlainDateTime.parse` rejects the string.
-        function from_llm_output(shape: string) -> Self throws root.json.DecodeError {
-            PlainDateTime.parse(shape) catch (_) {
-                root.errors.ParseError { message } => {
-                    throw root.json.DecodeError {
-                        message: message,
-                        path: "",
-                    };
-                },
-            }
-        }
-    }
     implements root.ToJson {
         /// Encodes `self` as the same zoneless ISO 8601 string `to_string`
         /// produces.
@@ -435,10 +401,6 @@ class PlainDateTime {
             }
         }
     }
-
-    @@description(
-        "An ISO 8601 date and time with no timezone, for example 1979-05-27T07:32:00",
-    )
 }
 
 implement root.ops.Add<Duration> for PlainDateTime {
@@ -485,8 +447,6 @@ implement root.ops.Subtract<PlainDateTime> for PlainDateTime {
     }
 }
 
-/// (internal) Euclidean split of civil nanoseconds into `(days, time_ns)`,
-/// rejecting readings outside `[-9999-01-01, 9999-12-31]`.
 function _split_civil_nanos(civil_ns: bigint, what: string) -> (int, int)
     throws root.errors.InvalidArgument
 {

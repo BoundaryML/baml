@@ -1,7 +1,0 @@
-[package]
-name = "csharp_stdlib_resources"
-
-[bridge.csharp]
-language = "csharp"
-destination = "."
-naming_convention = "language"

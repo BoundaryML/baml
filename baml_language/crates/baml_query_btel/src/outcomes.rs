@@ -17,7 +17,6 @@ pub(crate) struct Totals {
     pub evidence: i64,
     pub errored: u128,
     pub cancelled: u128,
-    /// The errored completions a panic ended.
     pub panicked: u128,
 }
 
@@ -63,7 +62,6 @@ impl Totals {
         }
     }
 
-    /// Panicked completions, when every delta counted them.
     pub(crate) fn panicked(self) -> Option<i64> {
         if self.evidence & !PANICS_MISSING != RECORDED || self.evidence & PANICS_MISSING != 0 {
             return None;

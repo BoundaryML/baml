@@ -5,7 +5,7 @@ function rl_package() -> reflect.Package {
     reflect.Package.compile(
         {
             "main.baml": `
-                class Foo { value int }
+                class Foo { value: int }
                 enum Color { Red }
                 interface Shape {}
                 function double(n: int) -> int { n * 2 }

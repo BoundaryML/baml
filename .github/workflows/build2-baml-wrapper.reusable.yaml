@@ -24,7 +24,6 @@ defaults:
   run:
     shell: bash
 env:
-  # Keep the compiler/build process out of product telemetry.
   DO_NOT_TRACK: '1'
   BAML_WRAPPER_BCS_TELEMETRY: 'off'
 jobs:
@@ -38,9 +37,9 @@ jobs:
         with:
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: ./.github/actions/setup-mise
         with:
-          python-version: '3.12'
+          install_args: python
       - uses: actions/download-artifact@v8
         with:
           pattern: toolchain-*
@@ -75,7 +74,6 @@ jobs:
             --version "$WRAPPER_VERSION"
       - uses: actions/upload-artifact@v7
         with:
-          # Publishers download this exact artifact; Rust references stay separate.
           name: wrapper-baml
           path: |
             wrapper-dist/*.tar.gz

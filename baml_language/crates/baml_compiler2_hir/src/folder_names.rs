@@ -1,5 +1,3 @@
-//! Folders whose name cannot name a namespace.
-
 use baml_base::{
     SourceFile, SourceRoot, SourceRootKind, Span,
     namespace::{BAML_SRC_DIR, folder_names, is_transparent_folder},
@@ -11,15 +9,10 @@ use text_size::TextRange;
 
 use crate::package::visible_packages;
 
-/// A folder holding BAML files that has to be renamed before the names in its
-/// package mean anything.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct MisnamedFolder {
-    /// The folder, relative to its package: `baml_src/support/my-prompts`.
     pub path: String,
-    /// What is wrong and what to do about it.
     pub message: String,
-    /// The first file in the folder, where the error is shown.
     pub file: SourceFile,
 }
 
@@ -37,30 +30,28 @@ impl MisnamedFolder {
     }
 }
 
-/// The misnamed folders of `package`, one entry each, outer before inner. The
-/// standard library names its folders as it likes (`baml.env`).
 #[salsa::tracked(returns(ref))]
 pub fn misnamed_folders(db: &dyn crate::Db, package: SourceRoot) -> Vec<MisnamedFolder> {
     if package.kind(db) == SourceRootKind::Stdlib {
         return Vec::new();
     }
-    let mut files: Vec<_> = package
-        .files(db)
-        .iter()
-        .map(|file| (file.path(db).as_path(), *file))
-        .collect();
-    files.sort_by_key(|(path, _)| *path);
+    let mut files = package.files(db).clone();
+    files.sort_by_key(|file| file.path(db));
     // An editor can have files open that are next to `baml_src/`. They are not
     // the project's, so their folders don't matter.
-    if files.iter().any(|(path, _)| path.starts_with(BAML_SRC_DIR)) {
-        files.retain(|(path, _)| path.starts_with(BAML_SRC_DIR));
+    let in_source_folder = |file: &SourceFile| file.path(db).as_path().starts_with(BAML_SRC_DIR);
+    if files.iter().any(in_source_folder) {
+        files.retain(in_source_folder);
     }
 
     let mut folders: IndexMap<String, Option<MisnamedFolder>> = IndexMap::new();
-    for (relative, file) in files {
+    for file in files {
         let mut path = String::new();
         let mut directly_in_package = true;
-        for (depth, name) in folder_names(relative).into_iter().enumerate() {
+        for (depth, name) in folder_names(file.path(db).as_path())
+            .into_iter()
+            .enumerate()
+        {
             if depth == 0 && name == BAML_SRC_DIR {
                 path = name;
                 continue;
@@ -80,9 +71,6 @@ pub fn misnamed_folders(db: &dyn crate::Db, package: SourceRoot) -> Vec<Misnamed
     folders.into_values().flatten().collect()
 }
 
-/// Whether a misnamed folder keeps names from being resolved in `package`: one
-/// of its own, or one of a package it can see. The folder is then the error to
-/// report, and an unresolved name only a consequence of it.
 #[salsa::tracked]
 pub fn has_misnamed_folders_in_reach(db: &dyn crate::Db, package: SourceRoot) -> bool {
     visible_packages(db, package)
@@ -90,7 +78,6 @@ pub fn has_misnamed_folders_in_reach(db: &dyn crate::Db, package: SourceRoot) ->
         .any(|visible| !misnamed_folders(db, *visible).is_empty())
 }
 
-/// The error for the folder at `path`, called `name`, if it needs one.
 fn message(path: &str, name: &str, directly_in_package: bool) -> Option<String> {
     if let Some(rest) = name.strip_prefix("ns_") {
         let rename = format!("a namespace is named exactly like its folder: rename `{path}/`");
@@ -108,7 +95,6 @@ fn message(path: &str, name: &str, directly_in_package: bool) -> Option<String> 
     Some(format!("`{path}/` can't be a namespace: {problem}"))
 }
 
-/// Why `name` cannot name a namespace, and what to call the folder instead.
 fn problem(name: &str, directly_in_package: bool) -> Option<String> {
     if is_transparent_folder(name) {
         return None;
@@ -128,7 +114,6 @@ fn problem(name: &str, directly_in_package: bool) -> Option<String> {
     ))
 }
 
-/// A usable name close to `name`, where there is an obvious one.
 fn suggestion(name: &str, position: Position) -> Option<String> {
     if name == "test" {
         return Some("tests".to_string());
@@ -190,7 +175,7 @@ mod tests {
              written. Rename it to `tests/`, or call it `_test/` if it shouldn't be a \
              namespace"
         );
-        for name in ["testset", "requires", "retry_policy", "throws"] {
+        for name in ["testset", "requires", "throw"] {
             assert!(message(name, name, false).is_some(), "{name}");
         }
         for name in [
@@ -226,7 +211,7 @@ mod tests {
             "`ai/` can't be a namespace: generated clients have a module of their own called \
              `ai`. Rename it, or call it `_ai/` if it shouldn't be a namespace"
         );
-        for name in ["baml", "ai", "reflect", "vendor"] {
+        for name in ["baml", "ai", "reflect", "sap", "vendor"] {
             assert!(message(name, name, true).is_some(), "{name}");
             assert_eq!(message(name, name, false), None, "{name}");
         }

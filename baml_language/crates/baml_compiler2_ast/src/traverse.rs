@@ -21,7 +21,6 @@ use std::collections::HashSet;
 
 use crate::ast::{Expr, ExprBody, ExprId, Stmt, StmtId, TemplateSegment, TemplateTag};
 
-/// A direct child of an expression or statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BodyNode {
     Expr(ExprId),
@@ -38,6 +37,7 @@ impl ExprBody {
     pub fn expr_children(&self, id: ExprId, out: &mut Vec<BodyNode>) {
         match &self.exprs[id] {
             Expr::Literal(_)
+            | Expr::SiteToken(_)
             | Expr::ByteStringLiteral(_)
             | Expr::Null
             | Expr::Path(_)
@@ -105,11 +105,8 @@ impl ExprBody {
                 out.push(BodyNode::Expr(*callee));
                 out.extend(args.iter().map(|arg| BodyNode::Expr(arg.expr)));
             }
-            Expr::Object {
-                fields, spreads, ..
-            } => {
-                out.extend(fields.iter().map(|field| BodyNode::Expr(field.value)));
-                out.extend(spreads.iter().map(|s| BodyNode::Expr(s.expr)));
+            Expr::Object { members, .. } => {
+                out.extend(members.iter().map(|member| BodyNode::Expr(member.expr())));
             }
             Expr::Array { elements } => {
                 out.extend(
@@ -131,14 +128,6 @@ impl ExprBody {
                 out.extend(tail_expr.map(BodyNode::Expr));
             }
             Expr::Template { tag, segments } => {
-                // Both representations, because they carry different things and
-                // HIR/TIR each read only one: `segments` holds the user's
-                // `${…}` expressions (what diagnostics and name resolution
-                // point at), while the tag payload holds the desugared
-                // realization — the concat chain, its `.to_string()` calls, the
-                // `${for}` accumulators. Effect and call-graph analysis need the
-                // latter. The two share `ExprId`s by construction, which is why
-                // `reachable_excluding_lambdas` must de-duplicate.
                 match tag {
                     TemplateTag::Default { elaborated } => out.push(BodyNode::Expr(*elaborated)),
                     TemplateTag::Custom { tag, body } => {
@@ -153,12 +142,9 @@ impl ExprBody {
         }
     }
 
-    /// Append the direct children of `id` to `out`, in source order.
-    /// Patterns are not body nodes and hide no expressions, so only the
-    /// statement's own expression slots contribute.
     pub fn stmt_children(&self, id: StmtId, out: &mut Vec<BodyNode>) {
         match &self.stmts[id] {
-            Stmt::Break | Stmt::Continue | Stmt::Missing | Stmt::HeaderComment { .. } => {}
+            Stmt::Break | Stmt::Continue | Stmt::Missing => {}
             Stmt::Expr(expr) | Stmt::Throw { value: expr } | Stmt::Defer { body: expr } => {
                 out.push(BodyNode::Expr(*expr));
             }
@@ -208,12 +194,6 @@ impl ExprBody {
         }
     }
 
-    /// Every node reachable from `root`, in pre-order, without entering nested
-    /// lambda bodies.
-    ///
-    /// This is the traversal an effect analysis wants: a lambda is a *value*, so
-    /// what its body throws or calls belongs to the lambda, not to the code that
-    /// defines it. Only invoking it transfers those effects.
     pub fn reachable_excluding_lambdas(&self, root: ExprId) -> Vec<BodyNode> {
         // The arena is a DAG, not a tree: a template's `segments` and its
         // desugared tag payload are built from the *same* `ExprId`s, so a
@@ -231,8 +211,6 @@ impl ExprBody {
             }
             visited.push(node);
             children.clear();
-            // `expr_children` yields nothing for a lambda, so a lambda node is
-            // visited but its body is not descended into.
             match node {
                 BodyNode::Expr(id) => self.expr_children(id, &mut children),
                 BodyNode::Stmt(id) => self.stmt_children(id, &mut children),
@@ -241,6 +219,30 @@ impl ExprBody {
         }
         visited
     }
+}
+
+/// The expressions a template interpolates, in written order, through its
+/// nested `for` and `if` segments.
+pub fn interpolated(segments: &[TemplateSegment]) -> Vec<ExprId> {
+    segments
+        .iter()
+        .flat_map(|segment| match segment {
+            TemplateSegment::Interp(expr) => vec![*expr],
+            TemplateSegment::For { body, .. } | TemplateSegment::CStyleFor { body, .. } => {
+                interpolated(body)
+            }
+            TemplateSegment::If {
+                branches,
+                else_body,
+            } => branches
+                .iter()
+                .map(|branch| branch.body.as_slice())
+                .chain(else_body.as_deref())
+                .flat_map(interpolated)
+                .collect(),
+            TemplateSegment::Text(_) | TemplateSegment::Effect { .. } => Vec::new(),
+        })
+        .collect()
 }
 
 fn template_segment_children(segment: &TemplateSegment, out: &mut Vec<BodyNode>) {

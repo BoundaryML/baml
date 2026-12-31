@@ -1,5 +1,3 @@
-//! Structural validation of a global-ID-addressed [`LinkedMirProgram`].
-
 use std::ops::ControlFlow;
 
 use baml_bcu::{
@@ -15,8 +13,6 @@ use rustc_hash::FxHashSet;
 
 use crate::types::{LinkedMirProgram, MirLinkError, PackageIdx, PackageKind};
 
-/// Verify every global table range, package invariant, span, CFG edge, local
-/// bound, inline scope acyclicity, and global ID reference in `program`.
 pub(crate) fn validate_program(program: &LinkedMirProgram) -> Result<(), MirLinkError> {
     let validator = Validator { program };
     validator.validate()
@@ -41,7 +37,6 @@ impl Validator<'_> {
             )));
         }
 
-        // 1. Validate package table, ranges, edges, and init hooks.
         let mut seen_languages = FxHashSet::default();
         let mut file_cursor = 0u32;
         let mut type_cursor = 0u32;
@@ -105,24 +100,6 @@ impl Validator<'_> {
                 "func_range",
             )?;
 
-            for &(init_fn, target_global) in &pkg.global_init_order {
-                if !pkg.func_range.contains(&init_fn.raw()) {
-                    return Err(fail(format!(
-                        "package `{}` global_init_order func {} outside {:?}",
-                        pkg.display_name,
-                        init_fn.raw(),
-                        pkg.func_range
-                    )));
-                }
-                if !pkg.global_range.contains(&target_global.raw()) {
-                    return Err(fail(format!(
-                        "package `{}` global_init_order global {} outside {:?}",
-                        pkg.display_name,
-                        target_global.raw(),
-                        pkg.global_range
-                    )));
-                }
-            }
             if let Some(init_fn) = pkg.init_func {
                 if !pkg.func_range.contains(&init_fn.raw()) {
                     return Err(fail(format!(
@@ -133,16 +110,6 @@ impl Validator<'_> {
                     )));
                 }
                 expected_inits.insert(expected_idx);
-            }
-            if let Some(test_init) = pkg.test_init
-                && !pkg.func_range.contains(&test_init.raw())
-            {
-                return Err(fail(format!(
-                    "package `{}` test_init {} outside {:?}",
-                    pkg.display_name,
-                    test_init.raw(),
-                    pkg.func_range
-                )));
             }
         }
 
@@ -180,7 +147,6 @@ impl Validator<'_> {
             )));
         }
 
-        // Verify ownership tags on global tables match ranges.
         for (i, file) in p.files.iter().enumerate() {
             let owner = file.package;
             let raw = u32::try_from(i).expect("fits u32");
@@ -224,7 +190,6 @@ impl Validator<'_> {
             }
         }
 
-        // Verify `init_order`.
         let mut seen_inits = FxHashSet::default();
         for &pkg in &p.init_order {
             if pkg.as_usize() >= p.packages.len() {
@@ -347,6 +312,10 @@ impl IdSpace for LinkedMirProgram {
         self.files.len()
     }
 
+    fn dep_slots(&self) -> usize {
+        self.packages.len()
+    }
+
     fn func_key(&self, id: FuncId) -> &FuncKey {
         &self.func(id).1.key
     }
@@ -361,8 +330,6 @@ struct FieldProjectionValidator<'a> {
 }
 
 impl FieldProjectionValidator<'_> {
-    /// Recursively validates every `Place::Field` inside `place` and returns
-    /// its static `RuntimeTy` when determinable without generic substitution.
     fn validate_place_fields(&self, place: &Place) -> Result<Option<RuntimeTy>, MirLinkError> {
         match place {
             Place::Local(local) | Place::Deref(CellId::Local(local)) => {
@@ -427,15 +394,12 @@ impl FieldProjectionValidator<'_> {
                                 class_decl.fields.len()
                             )));
                         };
-                        // Return the declared field type when non-generic; for
-                        // generic classes, avoid false positives on uninstantiated TypeVars.
                         if args.is_empty() && class_decl.generic_param_count == 0 {
                             Ok(Some(field_decl.ty.clone()))
                         } else {
                             Ok(None)
                         }
                     }
-                    // Dynamic/polymorphic/abstract bases cannot be statically rejected here.
                     RuntimeTy::Unknown
                     | RuntimeTy::Never
                     | RuntimeTy::Union(_)
@@ -499,9 +463,6 @@ fn place_has_field(place: &Place) -> bool {
     }
 }
 
-/// Conservative ground-type disjointness check for `Place::Field` `Use`
-/// assignments. Returns `true` ONLY when both types are concrete, non-polymorphic
-/// runtime types whose runtime representations can never inhabit the same value.
 fn definitely_disjoint_ground_types(a: &RuntimeTy, b: &RuntimeTy) -> bool {
     use RuntimeTy as T;
 

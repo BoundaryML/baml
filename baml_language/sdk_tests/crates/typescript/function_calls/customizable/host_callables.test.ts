@@ -1,9 +1,7 @@
-import { CancelToken } from "./baml_sdk/baml/spawn/index.js";
-import "./baml_sdk/index.js";
-import { BamlAbortError, BamlError, BamlPanic, initializeRuntimeFromBlob } from "@boundaryml/baml-bridge";
+import { CancelToken  } from "./baml_sdk/baml/spawn/index.js";
+import { BamlAbortError, BamlError, BamlPanic  } from "./baml_sdk/index.js";
 import { describe, expect, it } from "vitest";
-import { BYTECODE } from "./baml_sdk/_inlinedbaml.js";
-import { callback_probe } from "./baml_sdk/index.js";
+import { callback_probe  } from "./baml_sdk/index.js";
 import {
   FloatSize,
   Person,
@@ -22,7 +20,6 @@ import {
   call_void_callback,
   call_void_callback_three_args,
   call_void_callback_two_args,
-  call_with_callback_sync,
   call_with_callback,
   call_with_class_callback,
   call_with_throwing,
@@ -31,16 +28,15 @@ import {
   call_with_typed_throws_propagating,
   call_with_two_args,
   hof,
-  make_adder_sync,
-  make_counter_sync,
-  make_pair_builder_sync,
-  make_void_callback_sync,
+  make_adder,
+  make_counter,
+  make_pair_builder,
+  make_void_callback,
   make_void_forwarder,
   two_cbs,
 } from "./baml_sdk/host_callable_tests/index.js";
-import { isTestRuntime } from "./test_runtime.js";
 
-describe("function_calls — generated SDK host callables", () => {
+describe("function_calls — generated SDK host callables", async () => {
   // SDK_PARITY_LINT(skip): TypeScript callback typing regression for explicit throws never
   it("host_callables_throws_never_accepts_sync_and_async_callbacks_typescript_only", async () => {
     await expect(callback_probe(value => value)).resolves.toBe("native callback");
@@ -104,21 +100,21 @@ describe("function_calls — generated SDK host callables", () => {
   });
 
   it("baml_closure_is_a_native_callable_with_host_language_arguments", async () => {
-    const addTen = make_adder_sync(10);
+    const addTen = await make_adder(10);
     expect(typeof addTen).toBe("function");
     expect(addTen.callSync(5)).toBe(15);
     expect(addTen.callSync(7)).toBe(17);
     await expect(addTen(8)).resolves.toBe(18);
   });
 
-  it("baml_closure_decodes_multiple_args_and_structured_return_values", () => {
-    const build = make_pair_builder_sync(30);
+  it("baml_closure_decodes_multiple_args_and_structured_return_values", async () => {
+    const build = await make_pair_builder(30);
     expect(build.callSync(12, "Ada")).toEqual(new Person({ name: "Ada", age: 42 }));
     expect(build.callSync(5, "Grace")).toEqual(new Person({ name: "Grace", age: 35 }));
   });
 
-  it("baml_closure_is_reusable_and_retains_mutable_captures", () => {
-    const nextValue = make_counter_sync(40);
+  it("baml_closure_is_reusable_and_retains_mutable_captures", async () => {
+    const nextValue = await make_counter(40);
     expect(nextValue.callSync()).toBe(41);
     expect(nextValue.callSync()).toBe(42);
   });
@@ -154,7 +150,7 @@ describe("function_calls — generated SDK host callables", () => {
     };
     await expect(call_throwing_void_callback(failing, 4)).rejects.toBe(thrown);
 
-    expect(make_void_callback_sync().callSync()).toBeNull();
+    expect((await make_void_callback()).callSync()).toBeNull();
 
     const forward = await make_void_forwarder(two);
     await expect(forward(5, "five")).resolves.toBeNull();
@@ -300,22 +296,6 @@ describe("function_calls — generated SDK host callables", () => {
     expect(settlements).toBe(1);
   });
 
-  it.runIf(isTestRuntime("web"))("host_callables_adopts_a_promise_from_a_separate_browser_realm", async () => {
-    type ForeignIframe = { contentWindow: { Promise: PromiseConstructor } | null; remove(): void };
-    type BrowserDocument = { createElement(name: "iframe"): ForeignIframe; body: { append(value: ForeignIframe): void } };
-    const browserDocument = (globalThis as unknown as { document: BrowserDocument }).document;
-    const iframe = browserDocument.createElement("iframe");
-    browserDocument.body.append(iframe);
-    try {
-      const ForeignPromise = iframe.contentWindow?.Promise;
-      if (ForeignPromise === undefined) throw new Error("iframe Promise realm unavailable");
-      const callback = (value: number) => new ForeignPromise<string>(resolve => resolve(`foreign-${value}`));
-      await expect(call_with_callback(callback, 9)).resolves.toBe("foreign-9");
-    } finally {
-      iframe.remove();
-    }
-  });
-
   it("host_callables_returns_and_invokes_a_nested_host_callable", async () => {
     const factory = () => (value: number) => `nested-${value}`;
     await expect(call_returned_callback(factory, 6)).resolves.toBe("nested-6");
@@ -336,24 +316,8 @@ describe("function_calls — generated SDK host callables", () => {
     await expect(call_returned_callback_in_list(asyncFactory, 7)).resolves.toBe("nested-list-7");
   });
 
-  it("host_callables_completes_a_pending_host_call_after_runtime_replacement", async () => {
-    let resolveResult!: (value: string) => void;
-    let dispatched!: () => void;
-    const wasDispatched = new Promise<void>((resolve) => { dispatched = resolve; });
-    const callback = (_value: number) => new Promise<string>((resolve) => {
-      resolveResult = resolve;
-      dispatched();
-    });
-
-    const pending = call_with_callback(callback, 9);
-    await wasDispatched;
-    initializeRuntimeFromBlob(BYTECODE);
-    resolveResult("after-replacement");
-    await expect(pending).resolves.toBe("after-replacement");
-  });
-
   it("host_callables_ignores_a_host_promise_settlement_after_its_outer_call_is_cancelled", async () => {
-    const ctx = CancelToken.new_sync();
+    const ctx = await CancelToken.new();
     let settle!: (value: string) => void;
     let dispatched!: () => void;
     const wasDispatched = new Promise<void>((resolve) => { dispatched = resolve; });
@@ -363,34 +327,13 @@ describe("function_calls — generated SDK host callables", () => {
     });
 
     const pending = call_with_callback(callback, 10, { $baml: { cancel: ctx } });
+    pending.catch(() => {});
     await wasDispatched;
-    ctx.cancel_sync();
+    await ctx.cancel();
     await expect(pending).rejects.toBeInstanceOf(BamlAbortError);
     settle("too late");
     await new Promise((resolve) => setTimeout(resolve, 0));
     await expect(call_with_callback((value) => `later-${value}`, 11)).resolves.toBe("later-11");
-  });
-
-  it("host_callables_a_cancel_token_dies_with_its_runtime", async () => {
-    const ctx = CancelToken.new_sync();
-    let settle!: (value: string) => void;
-    let dispatched!: () => void;
-    const wasDispatched = new Promise<void>((resolve) => { dispatched = resolve; });
-    const callback = (_value: number) => new Promise<string>((resolve) => {
-      settle = resolve;
-      dispatched();
-    });
-
-    const pending = call_with_callback(callback, 12, { $baml: { cancel: ctx } });
-    await wasDispatched;
-    initializeRuntimeFromBlob(BYTECODE);
-    // A token is a reference into the runtime that made it, which a
-    // replacement retires: the new runtime refuses it.
-    expect(() => ctx.cancel_sync()).toThrow(/stale or belongs to a different BAML runtime/);
-    // The call it was made for runs on in the retired runtime, which
-    // finishes it before shutting down.
-    settle("late after replacement");
-    await expect(pending).resolves.toBe("late after replacement");
   });
 
   // FinalizationRegistry scheduling is nondeterministic and the runners do not expose forced GC; deterministic registry release is covered by the raw Web bridge tests.
@@ -496,21 +439,13 @@ describe("function_calls — generated SDK host callables", () => {
   });
 });
 
-describe("function_calls — generated SDK sync guard for host callables", () => {
-  it("host_callables_rejects_callable_args_on_the_generated_sync_path_instead_of_hanging", { timeout: 2_000 }, () => {
-    expect(() => call_with_callback_sync((x: number) => `got ${x}`, 5)).toThrow(
-      /host callable/i,
-    );
-  });
-});
-
 // Optional args × host callables (the combination): a host callable whose
 // own type carries optional parameters (`(x: int, y?: int, z?: int) -> int`).
 // Defaults aren't allowed inside a callable type — only the `?` optional marker
 // — so the host's own default is the only source of a value when BAML omits the
 // arg. `y` and `z` cross the boundary by name, so each can be supplied or
 // omitted independently.
-describe("function_calls — optional-arg host callables (the combination)", () => {
+describe("function_calls — optional-arg host callables (the combination)", async () => {
   // The callback type codegens with the optional args grouped into a trailing
   // `$opts` object — `(x: number, $opts?: { y?: number; z?: number }) => number`
   // — mirroring the convention for *calling* a BAML function. The engine

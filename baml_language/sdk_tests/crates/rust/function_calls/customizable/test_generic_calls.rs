@@ -19,13 +19,12 @@
 
 use baml_sdk::baml_bridge::Map;
 // ADAPTATION(rust): the `T | string | null` union enum is named for its arms
-// (`TOrString`), not its declaring field (python's `ContainerShapesMixed`).
+// (`StringOrT`), not its declaring field (python's `ContainerShapesMixed`).
 use baml_sdk::generic_tests::{
     ContainerShapes, GenericBox, GenericPair, GenericRecursive, GenericTriple, NamedStatic,
-    StringIntPair, TOrString, choose_sync, consume_int_wrapper_sync, extract_sync, identity_sync,
-    list_head_sync, make_int_box_sync, make_int_container_sync, make_int_str_bool_triple_sync,
-    make_nested_box_sync, make_triple_sync, one_type_arg_sync, parse_as_sync, read_items_sync,
-    second_of_sync, tag_or_value_sync, two_type_args_sync, wrap_sync,
+    StringIntPair, StringOrT, choose, consume_int_wrapper, extract, identity, list_head,
+    make_int_box, make_int_container, make_int_str_bool_triple, make_nested_box, make_triple,
+    one_type_arg, parse_as, read_items, second_of, tag_or_value, two_type_args, wrap,
 };
 
 // ===========================================================================
@@ -34,16 +33,16 @@ use baml_sdk::generic_tests::{
 
 // --- identity<T>(x: T) -> T : single TypeVar --------------------------------
 
-#[test]
-fn test_generic_calls_identity_explicit() {
-    assert_eq!(identity_sync::<i64>(5).unwrap(), 5);
-    assert_eq!(identity_sync::<String>("hi".to_string()).unwrap(), "hi");
+#[tokio::test]
+async fn test_generic_calls_identity_explicit() {
+    assert_eq!(identity::<i64>(5).await.unwrap(), 5);
+    assert_eq!(identity::<String>("hi".to_string()).await.unwrap(), "hi");
 
     let pair = StringIntPair {
         my_string: "a".to_string(),
         my_int: 1,
     };
-    assert_eq!(identity_sync::<StringIntPair>(pair.clone()).unwrap(), pair);
+    assert_eq!(identity::<StringIntPair>(pair.clone()).await.unwrap(), pair);
 
     let boxed = GenericBox::<GenericBox<String>> {
         value: GenericBox::<String> {
@@ -51,7 +50,9 @@ fn test_generic_calls_identity_explicit() {
         },
     };
     assert_eq!(
-        identity_sync::<GenericBox<GenericBox<String>>>(boxed.clone()).unwrap(),
+        identity::<GenericBox<GenericBox<String>>>(boxed.clone())
+            .await
+            .unwrap(),
         boxed
     );
 
@@ -63,7 +64,9 @@ fn test_generic_calls_identity_explicit() {
         third: Map::from([("lorem".to_string(), true), ("ipsum".to_string(), false)]),
     };
     assert_eq!(
-        identity_sync::<GenericTriple<GenericBox<String>, f64, bool>>(triple.clone()).unwrap(),
+        identity::<GenericTriple<GenericBox<String>, f64, bool>>(triple.clone())
+            .await
+            .unwrap(),
         triple
     );
 }
@@ -77,8 +80,8 @@ async fn test_generic_calls_identity_async_explicit() {
 
 // --- tag_or_value<T>(x: T | string | null) -> string : TypeVar in a union ---
 
-#[test]
-fn test_generic_calls_tag_or_value_explicit() {
+#[tokio::test]
+async fn test_generic_calls_tag_or_value_explicit() {
     // `tag_or_value` reflects its bound `T` back as a string; `x` must inhabit
     // the substituted `T | string | null`. Proves `T` is bound from the
     // subscript.
@@ -87,17 +90,36 @@ fn test_generic_calls_tag_or_value_explicit() {
     // so union values are constructed by naming the variant. The union is
     // untagged on the wire, so with `T = String` the `T` and `String`
     // variants encode identically.
-    assert_eq!(tag_or_value_sync::<i64>(TOrString::T(5)).unwrap(), "int");
+    assert_eq!(tag_or_value::<i64>(StringOrT::T(5)).await.unwrap(), "int");
     assert_eq!(
-        tag_or_value_sync::<String>(TOrString::T("plain".to_string())).unwrap(),
+        tag_or_value::<String>(StringOrT::T("plain".to_string()))
+            .await
+            .unwrap(),
         "string"
     );
+    // `T = String`: the two arms are one member, sent either way.
+    assert_eq!(
+        tag_or_value::<String>(StringOrT::String("plain".to_string()))
+            .await
+            .unwrap(),
+        "string"
+    );
+    // `T = Option<i64>`: the arm makes the union nullable.
+    let some = tag_or_value::<Option<i64>>(StringOrT::T(Some(3)))
+        .await
+        .unwrap();
+    assert!(some.contains("int"), "{some}");
+    let none = tag_or_value::<Option<i64>>(StringOrT::T(None))
+        .await
+        .unwrap();
+    assert_eq!(none, some);
     let pair = StringIntPair {
         my_string: "b".to_string(),
         my_int: 2,
     };
     assert!(
-        tag_or_value_sync::<StringIntPair>(TOrString::T(pair))
+        tag_or_value::<StringIntPair>(StringOrT::T(pair))
+            .await
             .unwrap()
             .contains("StringIntPair")
     );
@@ -105,14 +127,15 @@ fn test_generic_calls_tag_or_value_explicit() {
 
 // --- make_triple<A, B, C>(...) -> GenericTriple<A, B, C> : multiple TypeVars -
 
-#[test]
-fn test_generic_calls_make_triple_explicit() {
+#[tokio::test]
+async fn test_generic_calls_make_triple_explicit() {
     // A=int, B=str, C=bool, bound positionally by the subscript.
-    let t = make_triple_sync::<i64, String, bool>(
+    let t = make_triple::<i64, String, bool>(
         1,
         vec!["a".to_string(), "b".to_string()],
         Map::from([("k".to_string(), true)]),
     )
+    .await
     .unwrap();
     // DIVERGENCE(rust): python's `isinstance(t, GenericTriple)` is guaranteed
     // here by the static return type.
@@ -125,18 +148,21 @@ fn test_generic_calls_make_triple_explicit() {
 // No argument carries `T`; the binding can only come from the subscript. The
 // cleanest proof the inbound path does not rely on argument inference.
 
-#[test]
-fn test_generic_calls_one_type_arg_explicit() {
-    assert_eq!(one_type_arg_sync::<i64>().unwrap(), "int");
-    assert_eq!(one_type_arg_sync::<String>().unwrap(), "string");
+#[tokio::test]
+async fn test_generic_calls_one_type_arg_explicit() {
+    assert_eq!(one_type_arg::<i64>().await.unwrap(), "int");
+    assert_eq!(one_type_arg::<String>().await.unwrap(), "string");
     // Nested generic binding must encode fully (base class + concrete arg).
-    let nested = one_type_arg_sync::<GenericBox<i64>>().unwrap();
+    let nested = one_type_arg::<GenericBox<i64>>().await.unwrap();
     assert!(nested.contains("GenericBox") && nested.contains("int"));
 }
 
-#[test]
-fn test_generic_calls_two_type_args_explicit() {
-    assert_eq!(two_type_args_sync::<i64, String>().unwrap(), "int | string");
+#[tokio::test]
+async fn test_generic_calls_two_type_args_explicit() {
+    assert_eq!(
+        two_type_args::<i64, String>().await.unwrap(),
+        "int | string"
+    );
 }
 
 #[test]
@@ -166,14 +192,16 @@ fn test_generic_calls_subscript_wrong_arity_raises() {
 
 // --- consume_int_wrapper(x: GenericBox<int>) -> int : fully-bound TypeVar ----
 
-#[test]
-fn test_generic_calls_consume_int_wrapper_baseline() {
+#[tokio::test]
+async fn test_generic_calls_consume_int_wrapper_baseline() {
     // No binding of any kind: a concretely-instantiated `GenericBox<int>` flows
     // in and the `int` field flows back out. Anchors the suite — if this
     // breaks, the generic *class* boundary regressed independent of TypeVar
     // binding.
     assert_eq!(
-        consume_int_wrapper_sync(GenericBox::<i64> { value: 9 }).unwrap(),
+        consume_int_wrapper(GenericBox::<i64> { value: 9 })
+            .await
+            .unwrap(),
         9
     );
 }
@@ -182,22 +210,23 @@ fn test_generic_calls_consume_int_wrapper_baseline() {
 // Binding-sensitive: `get` is `reflect.Type.of<T>()`. `get` has no own TypeVars,
 // so there's nothing to subscript — `T` rides on the parameterized receiver.
 
-#[test]
-fn test_generic_calls_genericbox_get_explicit() {
+#[tokio::test]
+async fn test_generic_calls_genericbox_get_explicit() {
     // `GenericBox[int](...)` carries the type arg; the host recovers it from
     // the receiver and seeds it as the method frame's class-level `T`.
     let b = GenericBox::<i64> { value: 5 };
-    assert_eq!(b.get_sync().unwrap(), "int");
+    assert_eq!(b.get().await.unwrap(), "int");
 }
 
 // --- GenericBox<T>.pair_with<U>(self, other: U) -> string : class T + method U
 
-#[test]
-fn test_generic_calls_genericbox_pair_with_explicit() {
+#[tokio::test]
+async fn test_generic_calls_genericbox_pair_with_explicit() {
     // `T` from the `GenericBox[int]` receiver, `U` from the method subscript.
     let b = GenericBox::<i64> { value: 5 };
     assert_eq!(
-        b.pair_with_sync::<String>("hello world".to_string())
+        b.pair_with::<String>("hello world".to_string())
+            .await
             .unwrap(),
         "int | string"
     );
@@ -207,26 +236,26 @@ fn test_generic_calls_genericbox_pair_with_explicit() {
 // No receiver, so only the static's own `V` is bound (via the subscript); no
 // class type args ride along.
 
-#[test]
-fn test_generic_calls_genericbox_new_static_explicit() {
+#[tokio::test]
+async fn test_generic_calls_genericbox_new_static_explicit() {
     // ADAPTATION(rust): the static's own `V` is a method-level generic,
     // inferred here from the argument. The class turbofish names the impl —
     // BAML follows Rust in that the class params belong on the struct — but
     // a static consumes no class params and none ride the wire.
-    let boxed = GenericBox::<i64>::new_sync(5).unwrap();
+    let boxed = GenericBox::<i64>::new(5).await.unwrap();
     // DIVERGENCE(rust): python's `isinstance(box, GenericBox)` is guaranteed
     // by the static return type.
     assert_eq!(boxed.value, 5);
 }
 
-#[test]
-fn test_generic_calls_generic_static_infers_binding() {
+#[tokio::test]
+async fn test_generic_calls_generic_static_infers_binding() {
     // A generic static method's own `V` appears in a parameter (`value: V`),
     // so `V` needs no subscript — rustc infers it from the value.
     // ADAPTATION(rust): the impl's class param must still be named to reach
     // the associated function (arbitrary here — the static consumes no class
     // params and sends none on the wire).
-    let boxed = GenericBox::<()>::new_sync(5).unwrap();
+    let boxed = GenericBox::<()>::new(5).await.unwrap();
     assert_eq!(boxed.value, 5);
 }
 
@@ -235,8 +264,8 @@ fn test_generic_calls_generic_static_infers_binding() {
 // static frame's own params (`[D, E]`) — no phantom class params. This is the
 // case the named wire exists for (01pt5).
 
-#[test]
-fn test_generic_calls_named_static_distinct_typevar_names() {
+#[tokio::test]
+async fn test_generic_calls_named_static_distinct_typevar_names() {
     // The static's own TypeVars (`D`, `E`) are turbofished on the method.
     // ADAPTATION(rust): the enclosing class params (`A`, `B`, `C`) must be
     // named to reach the associated function (the turbofish belongs on the
@@ -244,7 +273,9 @@ fn test_generic_calls_named_static_distinct_typevar_names() {
     // `[D, E]`, which is exactly the "no phantom class params" contract this
     // test pins.
     assert_eq!(
-        NamedStatic::<(), (), ()>::make_sync::<i64, String>(1, "x".to_string()).unwrap(),
+        NamedStatic::<(), (), ()>::make::<i64, String>(1, "x".to_string())
+            .await
+            .unwrap(),
         "int | string"
     );
 }
@@ -265,8 +296,8 @@ fn test_generic_calls_instance_method_unparameterized_receiver_raises() {
 // --- extract<A, B, C, D>(a: GenericPair<GenericPair<A,B>, GenericPair<C,D>>) --
 // Nested generic. Binding-sensitive: body is `reflect.Type.of<A|B|C|D>()`.
 
-#[test]
-fn test_generic_calls_extract_explicit() {
+#[tokio::test]
+async fn test_generic_calls_extract_explicit() {
     let pair = GenericPair::<GenericPair<i64, String>, GenericPair<bool, f64>> {
         first: GenericPair::<i64, String> {
             first: 1,
@@ -278,7 +309,7 @@ fn test_generic_calls_extract_explicit() {
         },
     };
     assert_eq!(
-        extract_sync::<i64, String, bool, f64>(pair).unwrap(),
+        extract::<i64, String, bool, f64>(pair).await.unwrap(),
         "int | string | bool | float"
     );
 }
@@ -289,11 +320,12 @@ fn test_generic_calls_extract_explicit() {
 
 // --- parse_as<T>(source: string) -> T : return-position-only TypeVar --------
 
-#[test]
-fn test_generic_calls_parse_as_explicit() {
+#[tokio::test]
+async fn test_generic_calls_parse_as_explicit() {
     // `T` bound by the host via the subscript (Python surface for `$types`).
-    let pair =
-        parse_as_sync::<StringIntPair>(r#"{"my_string": "x", "my_int": 3}"#.to_string()).unwrap();
+    let pair = parse_as::<StringIntPair>(r#"{"my_string": "x", "my_int": 3}"#.to_string())
+        .await
+        .unwrap();
     assert_eq!(
         pair,
         StringIntPair {
@@ -301,7 +333,7 @@ fn test_generic_calls_parse_as_explicit() {
             my_int: 3,
         }
     );
-    assert_eq!(parse_as_sync::<i64>("42".to_string()).unwrap(), 42);
+    assert_eq!(parse_as::<i64>("42".to_string()).await.unwrap(), 42);
 }
 
 // ===========================================================================
@@ -310,13 +342,14 @@ fn test_generic_calls_parse_as_explicit() {
 
 // --- second_of<T>(p: GenericPair<int, T>) -> T : partially-bound class param -
 
-#[test]
-fn test_generic_calls_second_of_explicit() {
+#[tokio::test]
+async fn test_generic_calls_second_of_explicit() {
     assert_eq!(
-        second_of_sync::<String>(GenericPair::<i64, String> {
+        second_of::<String>(GenericPair::<i64, String> {
             first: 1,
             second: "hi".to_string(),
         })
+        .await
         .unwrap(),
         "hi"
     );
@@ -328,13 +361,13 @@ fn test_generic_calls_second_of_explicit() {
         first: 0,
         second: pair.clone(),
     };
-    assert_eq!(second_of_sync::<StringIntPair>(p).unwrap(), pair);
+    assert_eq!(second_of::<StringIntPair>(p).await.unwrap(), pair);
 }
 
 // --- list_head<T>(list: GenericRecursive<T>) -> T : recursive generic arg ----
 
-#[test]
-fn test_generic_calls_list_head_explicit() {
+#[tokio::test]
+async fn test_generic_calls_list_head_explicit() {
     // Provisional: the recursive `next` field is assumed to codegen boxed
     // (`Option<Box<GenericRecursive<T>>>`) — a recursive Rust struct needs the
     // indirection.
@@ -345,35 +378,37 @@ fn test_generic_calls_list_head_explicit() {
             next: None,
         })),
     };
-    assert_eq!(list_head_sync::<i64>(linked_list).unwrap(), 7);
+    assert_eq!(list_head::<i64>(linked_list).await.unwrap(), 7);
 }
 
 // --- choose<T>(left: T, right: T) -> T : unification across two args ---------
 
-#[test]
-fn test_generic_calls_choose_explicit() {
-    assert_eq!(choose_sync::<i64>(1, 2).unwrap(), 1);
+#[tokio::test]
+async fn test_generic_calls_choose_explicit() {
+    assert_eq!(choose::<i64>(1, 2).await.unwrap(), 1);
     assert_eq!(
-        choose_sync::<String>("a".to_string(), "b".to_string()).unwrap(),
+        choose::<String>("a".to_string(), "b".to_string())
+            .await
+            .unwrap(),
         "a"
     );
 }
 
 // --- read_items<T>(shape: ContainerShapes<T>) -> T[] : one T, many fields ----
 
-#[test]
-fn test_generic_calls_read_items_explicit() {
+#[tokio::test]
+async fn test_generic_calls_read_items_explicit() {
     let container = ContainerShapes::<i64> {
         item: 1,
         items: vec![1, 2, 3],
         by_key: Map::from([("k".to_string(), 4)]),
         maybe: None,
         // The `T | string | null` union field codegens as an `Option` of the
-        // generated union enum (`TOrString<T>`), so the null arm is a bare
+        // generated union enum (`StringOrT<T>`), so the null arm is a bare
         // `None`.
         mixed: None,
     };
-    assert_eq!(read_items_sync::<i64>(container).unwrap(), vec![1, 2, 3]);
+    assert_eq!(read_items::<i64>(container).await.unwrap(), vec![1, 2, 3]);
 }
 
 // ===========================================================================
@@ -382,9 +417,9 @@ fn test_generic_calls_read_items_explicit() {
 
 // --- wrap<T>(x: T) -> GenericBox<T> : bind `T`, return a generic over it ------
 
-#[test]
-fn test_generic_calls_wrap_explicit() {
-    let w = wrap_sync::<i64>(5).unwrap();
+#[tokio::test]
+async fn test_generic_calls_wrap_explicit() {
+    let w = wrap::<i64>(5).await.unwrap();
     // DIVERGENCE(rust): python's `isinstance(w, GenericBox)` is guaranteed by
     // the static return type.
     assert_eq!(w.value, 5);
@@ -414,9 +449,9 @@ fn _type_args<T>(_obj: &T) -> &'static str {
 
 // --- make_int_box() -> GenericBox<int> : one TypeVar, used once -------------
 
-#[test]
-fn test_generic_calls_make_int_box_reified() {
-    let boxed = make_int_box_sync().unwrap();
+#[tokio::test]
+async fn test_generic_calls_make_int_box_reified() {
+    let boxed = make_int_box().await.unwrap();
     let name = _type_args(&boxed);
     assert!(name.contains("GenericBox") && name.contains("i64"));
     assert_eq!(boxed.value, 7);
@@ -426,9 +461,9 @@ fn test_generic_calls_make_int_box_reified() {
 // The single `int` binding is reified into every field shape (bare, list, map,
 // optional, union) — the host must decode all of them off one instance.
 
-#[test]
-fn test_generic_calls_make_int_container_reified() {
-    let c = make_int_container_sync().unwrap();
+#[tokio::test]
+async fn test_generic_calls_make_int_container_reified() {
+    let c = make_int_container().await.unwrap();
     let name = _type_args(&c);
     assert!(name.contains("ContainerShapes") && name.contains("i64"));
     assert_eq!(c.item, 1);
@@ -437,18 +472,18 @@ fn test_generic_calls_make_int_container_reified() {
     assert_eq!(c.maybe, None);
     // The reified `T | string | null` union field decodes as an `Option` of
     // the generated union enum, one variant per non-null arm, named after
-    // the arm (`TOrString<i64>` here — decode trial order is declaration
+    // the arm (`StringOrT<i64>` here — decode trial order is declaration
     // order, so the value lands in the `T` variant).
-    assert_eq!(c.mixed, Some(TOrString::T(5)));
+    assert_eq!(c.mixed, Some(StringOrT::T(5)));
 }
 
 // --- make_nested_box() -> GenericBox<GenericBox<int>> : nested generic arg ---
 // The type arg is itself a generic instance; the host must decode the inner
 // GenericBox out of the outer one's field.
 
-#[test]
-fn test_generic_calls_make_nested_box_reified() {
-    let outer = make_nested_box_sync().unwrap();
+#[tokio::test]
+async fn test_generic_calls_make_nested_box_reified() {
+    let outer = make_nested_box().await.unwrap();
     // The outer box's single type arg is itself the parametrized `GenericBox[int]`.
     let outer_name = _type_args(&outer);
     assert!(outer_name.contains("GenericBox") && outer_name.contains("i64"));
@@ -461,9 +496,9 @@ fn test_generic_calls_make_nested_box_reified() {
 // Multiple TypeVars reified across mixed field shapes: scalar int, string list,
 // bool-valued map.
 
-#[test]
-fn test_generic_calls_make_int_str_bool_triple_reified() {
-    let t = make_int_str_bool_triple_sync().unwrap();
+#[tokio::test]
+async fn test_generic_calls_make_int_str_bool_triple_reified() {
+    let t = make_int_str_bool_triple().await.unwrap();
     let name = _type_args(&t);
     assert!(
         name.contains("GenericTriple")

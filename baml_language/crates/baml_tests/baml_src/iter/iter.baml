@@ -1,6 +1,6 @@
 // Native coverage for the associated-type `baml.iter` stdlib.
 
-class IterLoopBox { value int }
+class IterLoopBox { value: int }
 
 class IterShadow {
   function iter(self) -> string {
@@ -872,4 +872,34 @@ function iter_skip_does_not_respend_quota_after_done() -> int[] {
 
 test "iter_skip_does_not_respend_quota_after_done" {
   assert.equal(iter_skip_does_not_respend_quota_after_done(), [-1, 2])
+}
+
+// An `Iterable` impl may take `Item` from another interface of its class.
+interface IterHolder {
+  type X
+  function hold(self) -> Self.X throws never
+}
+
+class IterProjectedItem {
+  implements IterHolder {
+    type X = int
+    function hold(self) -> int throws never { 1 }
+  }
+
+  implements baml.iter.Iterable {
+    type Item = (Self as IterHolder).X
+    function iter(self) -> baml.iter.Iterator<Item = int> throws never { [1, 2].iter() }
+  }
+}
+
+function iter_for_in_projected_item() -> int throws never {
+  let total = 0;
+  for (let x in IterProjectedItem {}) {
+    total = total + x;
+  }
+  total
+}
+
+test "iter_for_in_projected_item" {
+  assert.equal(iter_for_in_projected_item(), 3)
 }

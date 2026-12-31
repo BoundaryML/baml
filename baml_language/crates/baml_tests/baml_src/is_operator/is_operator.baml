@@ -20,14 +20,14 @@
 
 enum Status { Active, Inactive }
 
-class User { name string, age int }
+class User { name: string, age: int }
 
-class Wrap { value int | string }
+class Wrap { value: int | string }
 
-class WrapOpt { value int? }
+class WrapOpt { value: int? }
 
-class Success { data string }
-class Failure { reason string }
+class Success { data: string }
+class Failure { reason: string }
 
 // ── Group A: basic type & boolean semantics ───────────────────────────────────
 

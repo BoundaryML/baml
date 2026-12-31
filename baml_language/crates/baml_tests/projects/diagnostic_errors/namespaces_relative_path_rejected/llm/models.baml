@@ -1,5 +1,5 @@
 class Response {
-    text string
+    text: string
 }
 
 function make() -> int {

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Result;
 use baml_lsp_server::run_server;
@@ -28,10 +28,12 @@ pub struct LanguageServerArgs {
     pub workspace: Vec<PathBuf>,
 }
 
-/// The language server speaks its protocol on stdin and stdout.
 impl RawCommand for LanguageServerArgs {
     fn run(&self, _cx: &CommandContext) -> Result<ExitCode> {
-        run_server(self.workspace.clone())?;
+        run_server(
+            self.workspace.clone(),
+            Arc::new(crate::macros::expand_until),
+        )?;
         Ok(ExitCode::Success)
     }
 }

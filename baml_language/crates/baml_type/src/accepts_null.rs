@@ -10,19 +10,13 @@
 
 use crate::{DefaultCompilerHead, Ty, interned};
 
-/// One level of a type, as [`accepts_null`] reads it.
 pub enum NullForm<'t, T, H> {
-    /// `null` itself, or `unknown`, which admits every value.
     Admits,
-    /// A union, which admits `null` when one of its members does.
     Union(&'t [T]),
-    /// A type alias, which admits `null` when its definition does.
     Alias(&'t H),
-    /// Any other type.
     Refuses,
 }
 
-/// A type representation [`accepts_null`] can read.
 pub trait NullForms<H>: Sized {
     fn null_form(&self) -> NullForm<'_, Self, H>;
 }
@@ -49,10 +43,6 @@ impl NullForms<DefaultCompilerHead> for interned::Ty {
     }
 }
 
-/// Whether `null` is a value of `ty`: `ty` is `null` or `unknown`, a union
-/// with such a member, or a type alias whose definition is one of these.
-/// `alias_def` gives a type alias's definition; an alias it does not know
-/// admits nothing.
 pub fn accepts_null<H: PartialEq + Clone, T: NullForms<H>>(
     ty: &T,
     alias_def: &impl Fn(&H) -> Option<Ty<H>>,
@@ -60,8 +50,6 @@ pub fn accepts_null<H: PartialEq + Clone, T: NullForms<H>>(
     accepts_null_within(ty, alias_def, &mut Vec::new())
 }
 
-/// [`accepts_null`], inside the aliases in `within`: an alias met again adds
-/// nothing.
 fn accepts_null_within<H: PartialEq + Clone, T: NullForms<H>>(
     ty: &T,
     alias_def: &impl Fn(&H) -> Option<Ty<H>>,
@@ -97,7 +85,6 @@ mod tests {
         Ty::TypeAlias(TypeName::local(Name::new(name)))
     }
 
-    /// `Json = null | int | Json[]`, `Tree = Tree[] | int`, and `Loop = Loop`.
     fn definition(head: &TypeName) -> Option<Ty<TypeName>> {
         match head.name().as_str() {
             "Json" => Some(Ty::Union(Box::new([

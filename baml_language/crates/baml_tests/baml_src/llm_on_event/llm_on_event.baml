@@ -6,14 +6,36 @@ class Greeting {
     message: string,
 }
 
-function Greet(name: string) -> Greeting {
-    client: "openai/gpt-4o-mini"
-    prompt: `
+function Greet_spec(name: string) -> ai.FunctionSpec<Greeting> {
+    ai.FunctionSpec<Greeting> {
+        spec_name: "Greet",
+        target_function: Greet,
+        args: { "name": name },
+        default_client: openai.ResponsesClient.new(model = "gpt-4o-mini"),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         ${role("user")}
         Greet ${name}.
 
         ${ctx.output_format()}
-    `
+    `,
+    }
+}
+
+function Greet(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> Greeting {
+    Greet_spec(name = name).call(client = client, on_event = on_event)
+}
+
+function Greet_stream(name: string, client: ai.stream.StreamingClient? = null, on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<Greeting> {
+    ai.stream.from_spec<Greeting>(Greet_spec(name = name), client = client, on_event = on_event)
+}
+
+function Greet_render_prompt(name: string) -> ai.Prompt {
+    Greet_spec(name = name).prompt()
+}
+
+function Greet_build_request(name: string, client: ai.Client? = null) -> baml.http.Request {
+    Greet_spec(name = name).build_request(client = client)
 }
 
 class Probe {
@@ -101,7 +123,7 @@ test "explicit Agent accepts and swallows a throwing listener" {
         throw baml.errors.InvalidArgument { message: "listener boom" }
     };
     let agent = ai.Agent.new(client = ScriptedClient {  }, on_event = cb);
-    let out = agent.run(Greet@spec("world"));
+    let out = agent.run(Greet_spec("world"));
     assert.equal(out.value.message, "hi");
     assert.equal(probe.labels, ["RunStarted", "AssistantMessage", "ModelCall", "FinalProduced"])
 }

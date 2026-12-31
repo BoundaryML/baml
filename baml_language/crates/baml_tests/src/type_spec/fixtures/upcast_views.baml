@@ -44,7 +44,7 @@ interface UvSource {
 }
 
 class UvText {
-    text string
+    text: string
 
     implements UvSource {
         type Item = string
@@ -62,7 +62,7 @@ interface UvRender {
 }
 
 class UvBox<T extends UvSource<Item = string>> {
-    inner T
+    inner: T
 }
 
 implements<T extends UvSource<Item = string>> UvRender for UvBox<T> {

@@ -1,5 +1,3 @@
-// JSON hello world (from the native-bench json_hello case): serialize one
-// small record. The job is so small that per-call overhead dominates.
 class Hello {
   message: string
 }

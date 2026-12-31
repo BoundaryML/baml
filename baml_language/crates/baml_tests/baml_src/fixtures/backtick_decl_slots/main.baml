@@ -11,12 +11,34 @@ const Fast = openai.ResponsesClient.new(
     api_key = "test-key",
 );
 
-// Backtick value in `prompt:` position (the originally reported crash).
-function Greet(name: string) -> string {
-    client: Fast
-    prompt: `
+// Backtick value in a `prompt_template` (the originally reported crash).
+function Greet_spec(name: string) -> ai.FunctionSpec<string> {
+    ai.FunctionSpec<string> {
+        spec_name: "Greet",
+        target_function: Greet,
+        args: { "name": name },
+        default_client: ai.clients.resolve(Fast),
+        toolbox: ai.tools.Toolbox.new([]),
+        prompt_template: root.spec_support.prompt_template`
         Say hello to ${name}.
-    `
+    `,
+    }
+}
+
+function Greet(name: string, client: ai.Client? = null, on_event: ((ai.events.Event) -> void)? = null) -> string {
+    Greet_spec(name = name).call(client = client, on_event = on_event)
+}
+
+function Greet_stream(name: string, client: ai.stream.StreamingClient? = null, on_event: ((ai.events.Event) -> void)? = null) -> ai.stream.Stream<string> {
+    ai.stream.from_spec<string>(Greet_spec(name = name), client = client, on_event = on_event)
+}
+
+function Greet_render_prompt(name: string) -> ai.Prompt {
+    Greet_spec(name = name).prompt()
+}
+
+function Greet_build_request(name: string, client: ai.Client? = null) -> baml.http.Request {
+    Greet_spec(name = name).build_request(client = client)
 }
 
 // Backtick value in expression position.

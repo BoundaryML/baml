@@ -38,10 +38,10 @@ fn _assert_fast_cancellation(start: Instant) {
     );
 }
 
-#[test]
-fn test_cancellation_sync_call_returns_none() {
+#[tokio::test]
+async fn test_cancellation_sync_call_returns_none() {
     // `SleepMs` returns `null`: the `Result<(), _>` unwrap is the `is None`.
-    throws_test::SleepMs_sync(1).unwrap();
+    throws_test::SleepMs(1).await.unwrap();
 }
 
 #[tokio::test]
@@ -49,24 +49,16 @@ async fn test_cancellation_async_call_returns_none() {
     throws_test::SleepMs(1).await.unwrap();
 }
 
-#[test]
-fn test_cancellation_sync_cancel_via_call_context() {
+#[tokio::test]
+async fn test_cancellation_sync_cancel_via_call_context() {
     let start = Instant::now();
-    let ctx = CancelToken::new_sync().unwrap();
+    let ctx = CancelToken::new().await.unwrap();
 
-    // python arms a `threading.Timer` and cancels it in `finally`; a scoped
-    // thread is joined instead (aborting a context whose call has already
-    // finished is a no-op).
-    std::thread::scope(|scope| {
-        let timer = scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(50));
-            ctx.cancel_sync().unwrap();
-        });
-
-        let result = throws_test::SleepMs_sync_with_options(60000, &ctx);
-        _assert_cancelled_panic(result.unwrap_err());
-        timer.join().unwrap();
+    let (result, ()) = tokio::join!(throws_test::SleepMs_with_options(60000, &ctx), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        ctx.cancel().await.unwrap();
     });
+    _assert_cancelled_panic(result.unwrap_err());
 
     _assert_fast_cancellation(start);
 }

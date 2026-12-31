@@ -37,7 +37,6 @@ pub struct AtomicOptionThinPtr<T: ?Sized> {
 }
 
 impl<T: ?Sized> AtomicOptionThinPtr<T> {
-    /// Pointing at nothing.
     pub const fn none() -> Self {
         Self {
             address: AbiAtomicPtr::null(),
@@ -45,14 +44,11 @@ impl<T: ?Sized> AtomicOptionThinPtr<T> {
         }
     }
 
-    /// What it points at now.
     pub fn load(&self) -> Option<ThinPtr<T>> {
         let address = self.address.load(Ordering::Acquire);
         NonNull::new(address).map(ThinPtr::from_nn)
     }
 
-    /// Replaces `current` with `new`, or gives back what is there if it is
-    /// not `current`.
     pub fn replace(
         &self,
         current: Option<ThinPtr<T>>,
@@ -61,8 +57,6 @@ impl<T: ?Sized> AtomicOptionThinPtr<T> {
         self.replace_option(current, Some(new))
     }
 
-    /// Replaces `current` with `new` (which may be `None`), or gives back what
-    /// is there if it is not `current`.
     pub fn replace_option(
         &self,
         current: Option<ThinPtr<T>>,
@@ -78,7 +72,6 @@ impl<T: ?Sized> AtomicOptionThinPtr<T> {
 }
 
 impl<T: ?Sized> PartialEq for ThinPtr<T> {
-    /// Whether the two point at the same place.
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0
     }
@@ -175,7 +168,6 @@ impl<T: ?Sized> ThinPtr<T> {
         Mut(self.nn().cast())
     }
 
-    /// The address of what this refers to.
     pub const fn addr(self) -> NonNull<()> {
         self.nn().cast()
     }
@@ -203,7 +195,6 @@ impl<'h, T: ?Sized> Ref<'h, T> {
         Ref(self.0.cast())
     }
 
-    /// The address of what this refers to.
     pub const fn addr(self) -> NonNull<()> {
         self.0.cast()
     }
@@ -220,12 +211,10 @@ impl<'h, T: ?Sized> Ref<'h, T> {
 pub struct Mut<'h, T: ?Sized>(NonNull<PhantomData<&'h mut T>>);
 
 impl<T: ?Sized> Mut<'_, T> {
-    /// The address of what this refers to.
     pub const fn addr(&self) -> NonNull<()> {
         self.0.cast()
     }
 
-    /// Reads through this: nothing is written while the [`Ref`] is in use.
     pub const fn as_ref(&self) -> Ref<'_, T> {
         Ref(self.0.cast())
     }
@@ -251,7 +240,6 @@ pub struct ThinArc<T: Pointee + ?Sized>(ThinPtr<ThinArcInner<T>>);
 #[repr(C)]
 struct ThinArcHeader<M> {
     strong: AtomicU64,
-    // weak: AtomicU64,
     metadata: M,
 }
 
@@ -260,8 +248,6 @@ struct ThinArcHeader<M> {
 /// padding after the header.
 pub const THIN_ARC_BYTES_DATA_OFFSET: usize = size_of::<ThinArcHeader<usize>>();
 
-/// Byte offset of the strong count of a `ThinArc` from the pointer `into_raw`
-/// returns.
 pub const THIN_ARC_STRONG_OFFSET: usize = ::core::mem::offset_of!(ThinArcHeader<usize>, strong);
 
 #[repr(C)]
@@ -287,7 +273,6 @@ impl Drop for Allocation {
 }
 
 impl<T> ThinArc<T> {
-    /// Allocates `data` with a reference count of one.
     #[expect(unsafe_code)]
     pub fn new(data: T) -> Self {
         // SAFETY: the layout is that of a `T`, and the write initializes it.
@@ -296,7 +281,6 @@ impl<T> ThinArc<T> {
 }
 
 impl ThinArc<[u8]> {
-    /// `len` zeros. `None` if there is not enough memory.
     #[expect(unsafe_code)]
     pub fn try_zeroed(len: usize) -> Option<Self> {
         let layout = Layout::array::<u8>(len).ok()?;
@@ -400,8 +384,6 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
         }
     }
 
-    /// A pointer to the whole allocation that starts at `start`, which is
-    /// wide if `T` is unsized.
     fn widen(
         start: NonNull<ThinArcHeader<T::Metadata>>,
         metadata: T::Metadata,
@@ -412,12 +394,9 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
     }
 
     fn header(&self) -> NonNull<ThinArcHeader<T::Metadata>> {
-        // The header is the first field of a `repr(C)` struct, so it is where
-        // the allocation starts.
         self.0.nn().cast()
     }
 
-    /// How many references there are, for a test to see one released.
     #[cfg(test)]
     pub(crate) fn strong_count(&self) -> u64 {
         self.strong().load(Ordering::Relaxed)
@@ -438,17 +417,11 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
         Self::widen(header, metadata)
     }
 
-    /// Returns `true` if there are no other `ThinArc` references to the same allocation.
     #[inline]
     pub fn is_unique(&self) -> bool {
         self.strong().load(Ordering::Acquire) == 1
     }
 
-    /// Consumes this `ThinArc`, returning its non-null raw allocation pointer
-    /// without decrementing the strong reference count.
-    ///
-    /// To avoid a memory leak, the pointer must eventually be passed back to
-    /// [`Self::from_raw`].
     #[inline]
     pub fn into_raw(this: Self) -> NonNull<core::ffi::c_void> {
         let ptr = this.0.nn().cast::<core::ffi::c_void>();
@@ -523,8 +496,6 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
         unsafe { &raw mut (*inner).data }
     }
 
-    /// Returns a mutable reference to the inner `T` if there are no other
-    /// `ThinArc` references to the same allocation.
     #[expect(unsafe_code)]
     pub fn get_mut(this: &mut Self) -> Option<&mut T> {
         if this.is_unique() {
@@ -658,7 +629,6 @@ impl<'h, T> Deref for Ref<'h, T> {
     }
 }
 
-// Rust tests: reference counts and allocations cannot be observed from BAML.
 #[cfg(test)]
 mod tests {
     use std::{
@@ -672,7 +642,6 @@ mod tests {
 
     use super::ThinArc;
 
-    /// Adds one to its counter each time a value is dropped.
     struct Counted<'a>(&'a AtomicUsize);
     impl Drop for Counted<'_> {
         fn drop(&mut self) {

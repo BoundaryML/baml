@@ -50,10 +50,10 @@ function OptionalExhaustive(x: int?) -> string {
 
 // Type alias union fully covered
 class Ok {
-  value string
+  value: string
 }
 class Err {
-  message string
+  message: string
 }
 type MyResult = Ok | Err
 

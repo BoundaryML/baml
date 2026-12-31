@@ -11,8 +11,8 @@
 //! types are replaced by their digests; field and declaration names are
 //! hashed in place; a reference is its blob-local number, or the slot of the
 //! child blob it names. A blob's identity therefore depends on its reachable
-//! content and never on capture discovery order, heap addresses, arena
-//! capacities or string rope shape. Map and argument order matter. Cycles
+//! content and never on capture discovery order, heap addresses or arena
+//! capacities. Map and argument order matter. Cycles
 //! need no recursive Merkle dependencies. Every hashed input is either a byte
 //! of the blob or a digest recomputed from its bytes, so a blob verifies
 //! without its children. A type's digest is of its description as
@@ -36,7 +36,6 @@
 //! caches them.
 use std::{cell::RefCell, sync::OnceLock};
 
-/// Content identity of one blob, as `btel-core` defines it.
 pub use btel_core::cas::CasId;
 pub(crate) use btel_core::cas::hash::{Absorb, Digest, Hasher};
 use btel_core::cas::{
@@ -49,8 +48,6 @@ use xxhash_rust::xxh3::Xxh3;
 
 use super::{BexStr, OwnedType, describe::Segments, tags::HashDomain};
 
-/// A destination for a blob's hash input (see `walk`): its pieces, and a
-/// declaration's identity as `btel-core` encodes it.
 pub(crate) trait HashSink: Absorb {
     fn declaration(&mut self, identity: DefinitionIdentity<'_, Segments<'_>>);
 }
@@ -60,7 +57,6 @@ impl HashSink for Hasher {
     }
 }
 
-/// Hash input as an encoder's sink.
 struct Absorbing<'h, H>(&'h mut H);
 impl<H: Absorb> cas::encode::Sink for Absorbing<'_, H> {
     type Error = std::convert::Infallible;
@@ -78,13 +74,10 @@ impl<H: Absorb> cas::encode::Sink for Absorbing<'_, H> {
 /// [`GATHERED_HASH_BYTES`](btel_settings::snapshot::GATHERED_HASH_BYTES) of
 /// input it streams, so what it gathers stays bounded.
 pub(crate) struct BlobHasher<'a> {
-    /// The input not yet streamed: at most the bound between pieces.
     input: &'a mut Vec<u8>,
-    /// The input past the bound, once there is any.
     stream: Option<Box<Xxh3>>,
 }
 impl<'a> BlobHasher<'a> {
-    /// Hash a blob of the current format, gathering into `input`.
     pub(crate) fn new(input: &'a mut Vec<u8>) -> Self {
         input.clear();
         start(input, HashDomain::Blob, cas::VERSION);
@@ -103,7 +96,6 @@ impl<'a> BlobHasher<'a> {
         };
         Digest(digest.to_le_bytes())
     }
-    /// Stream what was gathered, then `bytes`, which would pass the bound.
     #[cold]
     #[inline(never)]
     fn spill(&mut self, bytes: &[u8]) {
@@ -116,7 +108,6 @@ impl<'a> BlobHasher<'a> {
 impl Absorb for BlobHasher<'_> {
     #[inline]
     fn absorb(&mut self, bytes: &[u8]) {
-        // Between pieces the input is within the bound: no underflow.
         if bytes.len() > btel_settings::snapshot::GATHERED_HASH_BYTES - self.input.len() {
             self.spill(bytes);
         } else {
@@ -141,7 +132,6 @@ impl HashSink for BlobHasher<'_> {
 pub(crate) fn string(s: &BexStr) -> Digest {
     Digest(s.content_hash().to_le_bytes())
 }
-/// The digest of a `uint8array` with no content.
 pub(crate) fn no_bytes() -> Digest {
     Hasher::new(HashDomain::Uint8Array).finish()
 }
@@ -152,8 +142,6 @@ pub(crate) fn bigint(n: &BigInt) -> Digest {
         n.iter_u64_digits(),
     )
 }
-/// A type description's digest and the length of its encoding, both found by
-/// encoding it once.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TypeLeaf {
     pub(crate) digest: Digest,
@@ -197,7 +185,6 @@ pub(crate) fn ty(ty: &OwnedType) -> TypeLeaf {
 }
 
 thread_local! {
-    /// A type description being hashed: the hash input, prefix included.
     static TYPE_INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -220,11 +207,6 @@ mod tests {
 
     use super::*;
 
-    /// Past the bound a blob hasher streams, and still digests what a
-    /// streaming hasher does over the same pieces: small pieces that cross
-    /// the bound, one that nearly fills it, one larger than the bound,
-    /// declaration identities (one larger than the bound), and a remainder
-    /// after the last spill.
     #[test]
     fn a_blob_hasher_past_its_bound_digests_as_one_stream() {
         let piece = |n: usize, seed: u8| -> Vec<u8> {
@@ -250,7 +232,6 @@ mod tests {
             whole.extend_from_slice(piece);
             assert!(gathered.input.len() <= GATHERED_HASH_BYTES);
         }
-        // An identity that takes the input past the bound streams too.
         let long = "n".repeat(GATHERED_HASH_BYTES);
         for name in [long.as_str(), "Person"] {
             let name = baml_type::DeclarationName::Anonymous(baml_type::Name::new(name));
@@ -269,7 +250,6 @@ mod tests {
         );
     }
 
-    /// Under the bound nothing streams: one call hashes the whole input.
     #[test]
     fn a_small_blob_hasher_digests_in_one_call() {
         let mut input = Vec::new();
@@ -283,8 +263,6 @@ mod tests {
         assert_eq!(gathered.finish(), streamed.finish());
     }
 
-    /// A definition group's ID follows the definition encoding, so a blob
-    /// format change leaves it alone; a value blob's follows the blob format.
     #[test]
     fn a_definition_id_does_not_depend_on_the_blob_version() {
         let digest = |domain, version| {

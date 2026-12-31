@@ -23,15 +23,6 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × unexpected token
-    ╭─[invalid_syntax.baml:11:9]
- 11 │   client: GPT4
-    ·         ┬
-    ·         ╰── expected `expression`, found `':'`
-    ╰────
-
-  [parse] E0010
-
-  × unexpected token
    ╭─[missing_braces.baml:5:1]
  5 │ class Another {  // Should still parse this class
    · ──┬──
@@ -41,61 +32,61 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0002
 
   × unresolved type: str
-   ╭─[partial_input.baml:3:10]
- 3 │   field1 str  // Incomplete type name
-   ·          ───
+   ╭─[partial_input.baml:3:11]
+ 3 │   field1: str  // Incomplete type name
+   ·           ───
    ╰────
 
   [parse] E0010
 
   × invalid syntax
-   ╭─[partial_input.baml:4:3]
- 4 │   field2  // Missing type entirely
-   ·   ───┬──
-   ·      ╰── field 'field2' is missing a type annotation
+   ╭─[partial_input.baml:5:3]
+ 5 │   @  // Incomplete attribute
+   ·   ┬
+   ·   ╰── attribute is missing a name
+   ╰────
+
+  [parse] E0010
+
+  × unexpected token
+   ╭─[partial_input.baml:5:3]
+ 5 │   @  // Incomplete attribute
+   ·   ┬
+   ·   ╰── expected `':'`, found `'@'`
    ╰────
 
   [parse] E0010
 
   × invalid syntax
-   ╭─[partial_input.baml:5:17]
- 5 │   field3 string @  // Incomplete attribute
-   ·                 ┬
-   ·                 ╰── attribute is missing a name
-   ╰────
-
-  [hir] E0037
-
-  × `@alias` argument must be a string literal, got `field5`
    ╭─[partial_input.baml:7:3]
- 7 │   field5 string  // This should break as `field5` is treated as part of the attribute
+ 7 │ ╭─▶   @alias(  // Unclosed attribute
+ 8 │ ├─▶   field4: string  // This should break as `field4` is treated as part of the attribute
+   · ╰──── attributes must directly precede the function, class, enum, field or variant they annotate
+   ╰────
+
+  [parse] E0010
+
+  × unexpected token
+   ╭─[partial_input.baml:8:9]
+ 8 │   field4: string  // This should break as `field4` is treated as part of the attribute
+   ·         ┬
+   ·         ╰── expected `Unexpected token in class body`, found `':'`
+   ╰────
+
+  [parse] E0010
+
+  × unexpected token
+   ╭─[partial_input.baml:9:3]
+ 9 │   field5: string
    ·   ───┬──
-   ·      ╰── invalid builtin declaration
-   ╰────
-
-  [parse] E0010
-
-  × invalid syntax
-   ╭─[partial_input.baml:7:10]
- 7 │   field5 string  // This should break as `field5` is treated as part of the attribute
-   ·          ───┬──
-   ·             ╰── field 'string' is missing a type annotation
+   ·      ╰── expected `':'`, found `identifier`
    ╰────
 
   [parse] E0010
 
   × unexpected token
-   ╭─[partial_input.baml:7:10]
- 7 │   field5 string  // This should break as `field5` is treated as part of the attribute
-   ·          ───┬──
-   ·             ╰── expected `')'`, found `identifier`
-   ╰────
-
-  [parse] E0010
-
-  × unexpected token
-    ╭─[partial_input.baml:13:1]
- 13 │ function NextFunction() -> string {  // Should still parse this
+    ╭─[partial_input.baml:15:1]
+ 15 │ function NextFunction() -> string {  // Should still parse this
     · ────┬───
     ·     ╰── expected `')'`, found `function`
     ╰────
@@ -103,34 +94,70 @@ source: crates/baml_tests/src/generated_tests.rs
   [parse] E0010
 
   × unexpected token
-    ╭─[partial_input.baml:19:3]
- 19 │   VALUE2
+    ╭─[partial_input.baml:21:3]
+ 21 │   VALUE2
     ·   ───┬──
     ·      ╰── expected `'{'`, found `identifier`
     ╰────
 
+  [type] E0015
+
+  × unknown tag `alias`
+   ╭─[unclosed_string.baml:2:4]
+ 2 │   @alias("closed string")
+   ·    ─────
+   ╰────
+
+  [type] E0015
+
+  × unknown tag `alias`
+   ╭─[unclosed_string.baml:4:4]
+ 4 │   @alias("unclosed string
+   ·    ─────
+   ╰────
+
   [parse] E0010
 
   × unexpected token
-   ╭─[unclosed_string.baml:4:25]
- 4 │   field3 string @alias("another closed string")  // Should still parse this
-   ·                         ───┬───
-   ·                            ╰── expected `')'`, found `identifier`
+   ╭─[unclosed_string.baml:6:11]
+ 6 │   @alias("another closed string")  // Should still parse this
+   ·           ───┬───
+   ·              ╰── expected `')'`, found `identifier`
    ╰────
 
-  [type] E0002
+  [parse] E0010
 
-  × unresolved type: closed
-   ╭─[unclosed_string.baml:4:33]
- 4 │   field3 string @alias("another closed string")  // Should still parse this
-   ·                                 ──────
+  × unexpected token
+   ╭─[unclosed_string.baml:6:19]
+ 6 │   @alias("another closed string")  // Should still parse this
+   ·                   ───┬──
+   ·                      ╰── expected `':'`, found `identifier`
+   ╰────
+
+  [parse] E0010
+
+  × unexpected token
+   ╭─[unclosed_string.baml:6:26]
+ 6 │   @alias("another closed string")  // Should still parse this
+   ·                          ───┬──
+   ·                             ╰── expected `':'`, found `identifier`
+   ╰────
+
+  [parse] E0010
+
+  × unexpected token
+   ╭─[unclosed_string.baml:6:32]
+ 6 │ ╭─▶   @alias("another closed string")  // Should still parse this
+ 7 │ │     field3: string
+ 8 │ ├─▶ }
+   · ╰──── expected `':'`, found `'"'`
    ╰────
 
   [parse] E0009
 
   × unexpected end of file
-   ╭─[unclosed_string.baml:5:2]
- 5 │ }
+   ╭─[unclosed_string.baml:8:2]
+ 8 │ }
    ·  ▲
-   ·  ╰── expected `Unclosed string literal`, found end of file
+   ·  ╰── expected `'}'`, found end of file
    ╰────

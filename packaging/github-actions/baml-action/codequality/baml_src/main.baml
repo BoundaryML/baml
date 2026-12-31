@@ -1,4 +1,3 @@
-/// The comment body, and whether it is worth posting a new comment for.
 class Rendered {
     body: string,
     changed: bool,
@@ -34,10 +33,6 @@ function read_if_exists(path: string?) -> string? {
     }
 }
 
-/// Writes the comment body comparing two `baml codequality --output-format json`
-/// reports to `out`, and prints `changed` or `unchanged` so the caller can skip
-/// posting a comment that would only say nothing happened. A missing or
-/// unreadable `base` renders as "could not measure".
 function main(
     head: string,
     out: string,

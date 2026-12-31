@@ -1,7 +1,4 @@
-//! Phase 1 prefix sums + canonical export maps, and Phase 2 parallel relocation
-//! into a global-ID-addressed [`LinkedMirProgram`].
-
-use std::{cmp::Ordering, ops::Range};
+use std::ops::Range;
 
 use baml_base::Name;
 use baml_bcu::{
@@ -9,44 +6,22 @@ use baml_bcu::{
     TypeDefId, WellKnownType, WireRef,
     mir::{
         FuncUse, GlobalUse, ImplKey, ImplRule, MirVisitorMut, RuntimeInterfaceBound, TyTemplate,
-        TyTemplateInterface,
     },
 };
-use baml_type::wire::Digest;
+use baml_type::{
+    WireName,
+    wire::{DepSlot, Digest},
+};
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::types::{
-    LinkedFile, LinkedMirProgram, LinkedPackage, MirLinkError, MirPackageInput, PackageIdx,
+use crate::{
+    dynamic::extern_func,
+    types::{
+        LinkedFile, LinkedMirProgram, LinkedPackage, MirLinkError, MirPackageInput, PackageIdx,
+    },
 };
 
-/// Global-ID-addressed canonical key for exported callables across all packages.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum CanonicalFuncKey {
-    Free {
-        pkg: PackageIdx,
-        namespace: Vec<Name>,
-        name: Name,
-    },
-    Method {
-        class: TypeDefId,
-        name: Name,
-    },
-    InterfaceDefault {
-        interface: TypeDefId,
-        name: Name,
-    },
-    ImplMethod {
-        pkg: PackageIdx,
-        impl_key: Box<ImplKey>,
-        name: Name,
-    },
-    GlobalInit(GlobalId),
-    PackageInit(PackageIdx),
-    TestInit(PackageIdx),
-}
-
-/// Prefix-sum global ID ranges for one package.
 #[derive(Clone, Debug, Default)]
 struct PackageLayout {
     files: Range<u32>,
@@ -65,11 +40,8 @@ struct RelocatedPackage {
     well_known_types: Vec<(WellKnownType, TypeDefId)>,
 }
 
-/// Canonical export key of a type or global: owning package, namespace, name.
 type ExportKey = (PackageIdx, Vec<Name>, Name);
 
-/// One package after binding, layout and type/global import resolution:
-/// everything relocation needs except the func export map.
 struct ResolvedPackage<'a, 'm> {
     pkg: PackageIdx,
     input: &'a MirPackageInput<'m>,
@@ -78,22 +50,37 @@ struct ResolvedPackage<'a, 'm> {
     layout: PackageLayout,
     type_map: Vec<TypeDefId>,
     global_map: Vec<GlobalId>,
+    /// What other packages import from this one and its module lacks, already
+    /// relocated, by [`Relocator::lookup_key`]. Their ids follow its own
+    /// functions'.
+    externs: Vec<(FuncKey, LocalFunc)>,
 }
 
-/// Run Phase 1 prefix sums + export resolution and Phase 2 parallel relocation.
+impl ResolvedPackage<'_, '_> {
+    /// Relocates out of this package. A function key holds neither files nor
+    /// function ids, so both maps may be empty to relocate only keys.
+    fn relocator<'b>(&'b self, files: &'b [BcuFileId], funcs: &'b [FuncId]) -> Relocator<'b> {
+        Relocator {
+            bound: self.bound,
+            files,
+            types: &self.type_map,
+            globals: &self.global_map,
+            funcs,
+        }
+    }
+}
+
 pub(crate) fn link_and_relocate(
     inputs: &[MirPackageInput<'_>],
     root_package: PackageIdx,
     meta_digests: &[Digest],
     bound_deps: &[Vec<PackageIdx>],
     init_order: Vec<PackageIdx>,
+    has_stub_packages: bool,
 ) -> Result<LinkedMirProgram, MirLinkError> {
-    // 1. Prefix sums over files, local type_defs, local globals, local funcs.
     let layouts = compute_prefix_sums(inputs)?;
-    // The last package's ranges end at the totals.
     let total = layouts.last().cloned().unwrap_or_default();
 
-    // 2. Build read-only type & global canonical export maps.
     let mut type_exports = FxHashMap::default();
     let mut global_exports = FxHashMap::default();
     for ((pkg_idx, input), layout) in inputs.iter().enumerate().zip(&layouts) {
@@ -118,8 +105,6 @@ pub(crate) fn link_and_relocate(
         )?;
     }
 
-    // 3. Resolve every package's `type_map` and `global_map` (trivially parallel),
-    //    checking results in `PackageIdx` order for deterministic error reporting.
     let resolved_results: Vec<Result<ResolvedPackage<'_, '_>, MirLinkError>> = inputs
         .par_iter()
         .zip(layouts)
@@ -160,18 +145,19 @@ pub(crate) fn link_and_relocate(
                 layout,
                 type_map,
                 global_map,
+                externs: Vec::new(),
             })
         })
         .collect();
-    let resolved: Vec<ResolvedPackage<'_, '_>> = resolved_results
+    let mut resolved: Vec<ResolvedPackage<'_, '_>> = resolved_results
         .into_iter()
         .collect::<Result<Vec<_>, MirLinkError>>()?;
+    if has_stub_packages {
+        add_externs(&mut resolved, &type_exports, root_package)?;
+    }
 
-    // 4. Populate `func_exports` using global `TypeDefId`s / `GlobalId`s.
     let func_exports = build_func_exports(&resolved)?;
 
-    // 5. Phase 2: 100% parallel per-package function import resolution & MIR relocation,
-    //    checking results in `PackageIdx` order for deterministic error reporting.
     let relocated_results: Vec<Result<RelocatedPackage, MirLinkError>> = resolved
         .par_iter()
         .map(|package| relocate_package(package, &func_exports))
@@ -180,7 +166,6 @@ pub(crate) fn link_and_relocate(
         .into_iter()
         .collect::<Result<Vec<_>, MirLinkError>>()?;
 
-    // 6. Concatenate per-package vectors in deterministic `PackageIdx(0..N)` order.
     let mut packages = Vec::with_capacity(inputs.len());
     let mut files = Vec::with_capacity(total.files.end as usize);
     let mut type_defs = Vec::with_capacity(total.type_defs.end as usize);
@@ -210,6 +195,7 @@ pub(crate) fn link_and_relocate(
         funcs,
         impl_rules,
         well_known_types,
+        has_stub_packages,
     })
 }
 
@@ -262,7 +248,6 @@ fn format_path(namespace: &[Name], name: &Name) -> String {
     }
 }
 
-/// Export every local item of `table` under its canonical path.
 fn insert_exports<K, L, I>(
     exports: &mut FxHashMap<ExportKey, Id<K>>,
     pkg: PackageIdx,
@@ -289,7 +274,6 @@ fn insert_exports<K, L, I>(
     Ok(())
 }
 
-/// Map every slot of `table` (locals, then imports) to its global id.
 fn resolve_map<K, L>(
     inputs: &[MirPackageInput<'_>],
     input: &MirPackageInput<'_>,
@@ -323,226 +307,27 @@ fn resolve_map<K, L>(
     Ok(map)
 }
 
-fn template_discriminant(t: &TyTemplate) -> u8 {
-    match t {
-        TyTemplate::Int => 0,
-        TyTemplate::Bigint => 1,
-        TyTemplate::Float => 2,
-        TyTemplate::String => 3,
-        TyTemplate::Bool => 4,
-        TyTemplate::Null => 5,
-        TyTemplate::Uint8Array => 6,
-        TyTemplate::Literal(..) => 7,
-        TyTemplate::List(_) => 8,
-        TyTemplate::Map { .. } => 9,
-        TyTemplate::Union(_) => 10,
-        TyTemplate::Tuple(_) => 11,
-        TyTemplate::Class(..) => 12,
-        TyTemplate::Interface(..) => 13,
-        TyTemplate::Enum(_) => 14,
-        TyTemplate::EnumVariant(..) => 15,
-        TyTemplate::Function { .. } => 16,
-        TyTemplate::Future(..) => 17,
-        TyTemplate::Type => 19,
-        TyTemplate::Resource => 20,
-        TyTemplate::PromptAst => 21,
-        TyTemplate::TypeAlias(_) => 22,
-        TyTemplate::TypeArgRef(_) => 23,
-        TyTemplate::AssociatedTypeProjection { .. } => 24,
-        TyTemplate::Unknown => 25,
-        TyTemplate::Never => 26,
-    }
-}
-
-fn cmp_template_slice(a: &[TyTemplate], b: &[TyTemplate]) -> Ordering {
-    for (x, y) in a.iter().zip(b.iter()) {
-        let ord = cmp_template(x, y);
-        if ord != Ordering::Equal {
-            return ord;
-        }
-    }
-    a.len().cmp(&b.len())
-}
-
-fn cmp_assoc_slice(a: &[(Name, TyTemplate)], b: &[(Name, TyTemplate)]) -> Ordering {
-    for ((na, ta), (nb, tb)) in a.iter().zip(b.iter()) {
-        let ord = na.cmp(nb).then_with(|| cmp_template(ta, tb));
-        if ord != Ordering::Equal {
-            return ord;
-        }
-    }
-    a.len().cmp(&b.len())
-}
-
-fn cmp_template_interface(a: &TyTemplateInterface, b: &TyTemplateInterface) -> Ordering {
-    a.name
-        .cmp(&b.name)
-        .then_with(|| cmp_template_slice(&a.generics, &b.generics))
-        .then_with(|| cmp_assoc_slice(&a.associated_types, &b.associated_types))
-}
-
-/// Deterministic structural total ordering over [`TyTemplate`] in global
-/// `TypeDefId` space (zero allocations).
-fn cmp_template(a: &TyTemplate, b: &TyTemplate) -> Ordering {
-    let ord = template_discriminant(a).cmp(&template_discriminant(b));
-    if ord != Ordering::Equal {
-        return ord;
-    }
-    match (a, b) {
-        (TyTemplate::Literal(la, fa), TyTemplate::Literal(lb, fb)) => la.cmp(lb).then(fa.cmp(fb)),
-        (TyTemplate::List(xa), TyTemplate::List(xb)) => cmp_template(xa, xb),
-        (TyTemplate::Map { key: ka, value: va }, TyTemplate::Map { key: kb, value: vb }) => {
-            cmp_template(ka, kb).then_with(|| cmp_template(va, vb))
-        }
-        (TyTemplate::Union(xa), TyTemplate::Union(xb))
-        | (TyTemplate::Tuple(xa), TyTemplate::Tuple(xb)) => cmp_template_slice(xa, xb),
-        (TyTemplate::Class(na, xa), TyTemplate::Class(nb, xb)) => {
-            na.cmp(nb).then_with(|| cmp_template_slice(xa, xb))
-        }
-        (TyTemplate::Interface(na, xa, aa), TyTemplate::Interface(nb, xb, ab)) => na
-            .cmp(nb)
-            .then_with(|| cmp_template_slice(xa, xb))
-            .then_with(|| cmp_assoc_slice(aa, ab)),
-        (TyTemplate::Enum(na), TyTemplate::Enum(nb))
-        | (TyTemplate::TypeAlias(na), TyTemplate::TypeAlias(nb)) => na.cmp(nb),
-        (TyTemplate::EnumVariant(na, va), TyTemplate::EnumVariant(nb, vb)) => {
-            na.cmp(nb).then_with(|| va.cmp(vb))
-        }
-        (
-            TyTemplate::Function {
-                params: pa,
-                ret: ra,
-                throws: ta,
-            },
-            TyTemplate::Function {
-                params: pb,
-                ret: rb,
-                throws: tb,
-            },
-        ) => {
-            for (x, y) in pa.iter().zip(pb.iter()) {
-                let ord = x
-                    .name
-                    .cmp(&y.name)
-                    .then_with(|| x.mode.cmp(&y.mode))
-                    .then_with(|| cmp_template(&x.ty, &y.ty));
-                if ord != Ordering::Equal {
-                    return ord;
-                }
-            }
-            pa.len()
-                .cmp(&pb.len())
-                .then_with(|| cmp_template(ra, rb))
-                .then_with(|| cmp_template(ta, tb))
-        }
-        (TyTemplate::Future(va, ea), TyTemplate::Future(vb, eb)) => {
-            cmp_template(va, vb).then_with(|| cmp_template(ea, eb))
-        }
-        (TyTemplate::TypeArgRef(ia), TyTemplate::TypeArgRef(ib)) => ia.cmp(ib),
-        (
-            TyTemplate::AssociatedTypeProjection {
-                base: ba,
-                interface: ia,
-                member: ma,
-            },
-            TyTemplate::AssociatedTypeProjection {
-                base: bb,
-                interface: ib,
-                member: mb,
-            },
-        ) => cmp_template(ba, bb)
-            .then_with(|| cmp_template_interface(ia, ib))
-            .then_with(|| ma.cmp(mb)),
-        _ => Ordering::Equal,
-    }
-}
-
-/// Deterministic structural total ordering over [`RuntimeInterfaceBound`] in
-/// global `TypeDefId` space.
-fn cmp_bound(a: &RuntimeInterfaceBound, b: &RuntimeInterfaceBound) -> Ordering {
-    a.interface
-        .cmp(&b.interface)
-        .then_with(|| cmp_template_slice(&a.args, &b.args))
-        .then_with(|| cmp_assoc_slice(&a.assoc, &b.assoc))
-}
-
 /// Recursively canonicalize a [`TyTemplate`] in global `TypeDefId` space:
-/// sort union members with structural [`cmp_template`] and sort interface
-/// associated-type bindings by `Name`.
+/// sort union members and sort interface associated-type bindings by `Name`.
 fn canonicalize_template(tmpl: &mut TyTemplate) {
+    *tmpl = tmpl.map_children(&mut |child| {
+        let mut child = child.clone();
+        canonicalize_template(&mut child);
+        child
+    });
     match tmpl {
-        TyTemplate::List(inner) => canonicalize_template(inner),
-        TyTemplate::Map { key, value } => {
-            canonicalize_template(key);
-            canonicalize_template(value);
+        TyTemplate::Union(members) => members.sort(),
+        TyTemplate::Interface(_, _, assoc) => sort_by_name(assoc),
+        TyTemplate::AssociatedTypeProjection { interface, .. } => {
+            sort_by_name(&mut interface.associated_types);
         }
-        TyTemplate::Union(parts) => {
-            for part in parts.iter_mut() {
-                canonicalize_template(part);
-            }
-            parts.sort_by(cmp_template);
-        }
-        TyTemplate::Tuple(parts) | TyTemplate::Class(_, parts) => {
-            for part in parts.iter_mut() {
-                canonicalize_template(part);
-            }
-        }
-        TyTemplate::Interface(_, args, assoc) => {
-            for arg in args.iter_mut() {
-                canonicalize_template(arg);
-            }
-            for (_, ty) in assoc.iter_mut() {
-                canonicalize_template(ty);
-            }
-            assoc.sort_by(|(a, _), (b, _)| a.cmp(b));
-        }
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-        } => {
-            for param in params.iter_mut() {
-                canonicalize_template(&mut param.ty);
-            }
-            canonicalize_template(ret);
-            canonicalize_template(throws);
-        }
-        TyTemplate::Future(val, err) => {
-            canonicalize_template(val);
-            canonicalize_template(err);
-        }
-        TyTemplate::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            canonicalize_template(base);
-            for arg in &mut interface.generics {
-                canonicalize_template(arg);
-            }
-            for (_, ty) in &mut interface.associated_types {
-                canonicalize_template(ty);
-            }
-            interface
-                .associated_types
-                .sort_by(|(a, _), (b, _)| a.cmp(b));
-        }
-        TyTemplate::Int
-        | TyTemplate::Bigint
-        | TyTemplate::Float
-        | TyTemplate::String
-        | TyTemplate::Bool
-        | TyTemplate::Null
-        | TyTemplate::Uint8Array
-        | TyTemplate::Literal(..)
-        | TyTemplate::Enum(_)
-        | TyTemplate::EnumVariant(..)
-        | TyTemplate::Type
-        | TyTemplate::Resource
-        | TyTemplate::PromptAst
-        | TyTemplate::TypeAlias(_)
-        | TyTemplate::TypeArgRef(_)
-        | TyTemplate::Unknown
-        | TyTemplate::Never => {}
+        _ => {}
     }
+}
+
+/// Sort associated-type bindings, whose names are distinct, by name.
+fn sort_by_name(assoc: &mut [(Name, TyTemplate)]) {
+    assoc.sort_by(|(a, _), (b, _)| a.cmp(b));
 }
 
 fn canonicalize_bound(bound: &mut RuntimeInterfaceBound) {
@@ -552,21 +337,12 @@ fn canonicalize_bound(bound: &mut RuntimeInterfaceBound) {
     for (_, ty) in &mut bound.assoc {
         canonicalize_template(ty);
     }
-    bound.assoc.sort_by(|(a, _), (b, _)| a.cmp(b));
+    sort_by_name(&mut bound.assoc);
 }
 
-/// Canonicalize an [`ImplKey`] into global `TypeDefId` space: recursively sort
-/// `TyTemplate::Union` members, sort `bound.assoc` by `Name`, and sort each
-/// generic parameter's bound conjunction using structural [`cmp_bound`].
-fn canonicalize_impl_key(key: &ImplKey, type_map: &[TypeDefId]) -> ImplKey {
-    let mut relocated = key.clone();
-    TypeMap(type_map).visit_impl_key(&mut relocated);
-    canonicalize_relocated_impl_key(&mut relocated);
-    relocated
-}
-
-/// The canonicalization half of [`canonicalize_impl_key`], applied to a key
-/// whose type ids are already in global space.
+/// Canonicalize an [`ImplKey`] whose type ids are in global space: recursively
+/// sort `TyTemplate::Union` members, sort `bound.assoc` by `Name`, and sort
+/// each generic parameter's bound conjunction.
 fn canonicalize_relocated_impl_key(key: &mut ImplKey) {
     canonicalize_template(&mut key.for_ty_pattern);
     for arg in &mut key.interface_args {
@@ -575,18 +351,17 @@ fn canonicalize_relocated_impl_key(key: &mut ImplKey) {
     canonicalize_param_bounds(&mut key.generic_param_bounds);
 }
 
-/// Canonicalize each generic parameter's bounds and sort its conjunction.
 fn canonicalize_param_bounds(param_bounds: &mut [Vec<RuntimeInterfaceBound>]) {
     for bounds in param_bounds {
         for bound in bounds.iter_mut() {
             canonicalize_bound(bound);
         }
-        bounds.sort_by(cmp_bound);
+        bounds.sort();
     }
 }
 
 /// Canonicalize a relocated [`ImplRule`]: the pattern and interface args
-/// like [`canonicalize_impl_key`], plus `interface_assoc` sorted by name.
+/// like [`canonicalize_relocated_impl_key`], plus `interface_assoc` sorted by name.
 fn canonicalize_relocated_impl_rule(rule: &mut ImplRule) {
     canonicalize_template(&mut rule.for_ty_pattern);
     canonicalize_param_bounds(&mut rule.generic_param_bounds);
@@ -596,79 +371,90 @@ fn canonicalize_relocated_impl_rule(rule: &mut ImplRule) {
     for (_, ty) in &mut rule.interface_assoc {
         canonicalize_template(ty);
     }
-    rule.interface_assoc.sort_by(|(a, _), (b, _)| a.cmp(b));
+    sort_by_name(&mut rule.interface_assoc);
 }
 
-fn canonicalize_func_key(
-    key: &FuncKey,
-    owner: PackageIdx,
-    bound: &[PackageIdx],
-    type_map: &[TypeDefId],
-    global_map: &[GlobalId],
-) -> CanonicalFuncKey {
-    match key {
-        FuncKey::Free(wire) => {
-            let pkg = bound[wire.slot().0 as usize];
-            CanonicalFuncKey::Free {
-                pkg,
-                namespace: wire.namespace().clone(),
-                name: wire.name().clone(),
-            }
+/// Give the mounted packages of a dynamic link, which come without code, the
+/// functions that `root` imports from them. One that no package offers is left
+/// to fail as an unresolved import.
+fn add_externs(
+    packages: &mut [ResolvedPackage<'_, '_>],
+    type_exports: &FxHashMap<ExportKey, TypeDefId>,
+    root: PackageIdx,
+) -> Result<(), MirLinkError> {
+    let mut externs: Vec<Vec<(FuncKey, LocalFunc)>> = vec![Vec::new(); packages.len()];
+    let mut seen = FxHashSet::default();
+    let importer = &packages[root.as_usize()];
+    let relocator = importer.relocator(&[], &[]);
+    let owner_of = |id: TypeDefId| {
+        packages.partition_point(|package| package.layout.type_defs.end <= id.raw())
+    };
+    let path_of = |id: TypeDefId| {
+        let owner = &packages[owner_of(id)];
+        let local = (id.raw() - owner.layout.type_defs.start) as usize;
+        let decl = &owner.input.module.type_defs.locals()[local];
+        (&decl.namespace[..], &decl.name)
+    };
+    for import in importer.input.module.funcs.imports() {
+        let key = relocator.lookup_key(import);
+        let owner = match &key {
+            FuncKey::Free(name) => name.slot().0 as usize,
+            FuncKey::ImplMethod { slot, .. } => slot.0 as usize,
+            FuncKey::Method { class, .. } => owner_of(*class),
+            _ => continue,
+        };
+        let package = &packages[owner];
+        let type_named = |name: &WireName| {
+            let owner = *package.bound.get(name.slot().0 as usize)?;
+            let path = (owner, name.namespace().clone(), name.name().clone());
+            type_exports.get(&path).copied()
+        };
+        if package.pkg != root
+            && !seen.contains(&key)
+            && let Some(func) = extern_func(package.input.meta, &key, path_of, type_named)
+        {
+            seen.insert(key.clone());
+            externs[owner].push((key, func));
         }
-        FuncKey::Method { class, name } => CanonicalFuncKey::Method {
-            class: type_map[class.as_usize()],
-            name: name.clone(),
-        },
-        FuncKey::InterfaceDefault { interface, name } => CanonicalFuncKey::InterfaceDefault {
-            interface: type_map[interface.as_usize()],
-            name: name.clone(),
-        },
-        FuncKey::ImplMethod {
-            slot,
-            impl_key,
-            name,
-        } => {
-            let pkg = bound[slot.0 as usize];
-            CanonicalFuncKey::ImplMethod {
-                pkg,
-                impl_key: Box::new(canonicalize_impl_key(impl_key, type_map)),
-                name: name.clone(),
-            }
-        }
-        FuncKey::GlobalInit(global_id) => {
-            CanonicalFuncKey::GlobalInit(global_map[global_id.as_usize()])
-        }
-        FuncKey::PackageInit => CanonicalFuncKey::PackageInit(owner),
-        FuncKey::TestInit => CanonicalFuncKey::TestInit(owner),
     }
+
+    let mut cursor = 0;
+    for (package, externs) in packages.iter_mut().zip(externs) {
+        let count = package.input.module.funcs.local_len() + externs.len();
+        package.layout.funcs = add_u32(&mut cursor, count, "funcs")?;
+        package.externs = externs;
+    }
+    Ok(())
 }
 
+/// Every function of the link another package may import, by its
+/// [`Relocator::lookup_key`].
 fn build_func_exports(
     packages: &[ResolvedPackage<'_, '_>],
-) -> Result<FxHashMap<CanonicalFuncKey, FuncId>, MirLinkError> {
+) -> Result<FxHashMap<FuncKey, FuncId>, MirLinkError> {
     let mut func_exports = FxHashMap::default();
 
     for package in packages {
-        let pkg = package.pkg;
-        // Local functions always carry `DepSlot::SELF` in `Free`/`ImplMethod`.
-        let self_bound = [pkg];
-
+        let relocator = package.relocator(&[], &[]);
         for (local_id, local_func) in package.input.module.funcs.iter_locals() {
+            // Every package has its own, and none can be imported.
+            if matches!(local_func.key, FuncKey::PackageInit) {
+                continue;
+            }
             let global_id = FuncId::new(package.layout.funcs.start + local_id.raw());
-            let canonical = canonicalize_func_key(
-                &local_func.key,
-                pkg,
-                &self_bound,
-                &package.type_map,
-                &package.global_map,
-            );
-            if func_exports.insert(canonical.clone(), global_id).is_some() {
+            let key = relocator.lookup_key(&local_func.key);
+            if let Some(first) = func_exports.insert(key, global_id) {
                 return Err(MirLinkError::DuplicateExport {
                     package: package.input.display_name.clone(),
                     kind: "func",
-                    detail: format!("{canonical:?}"),
+                    detail: format!("{:?} (also {first:?})", local_func.key),
                 });
             }
+        }
+        let first_extern =
+            package.layout.funcs.end - u32::try_from(package.externs.len()).expect("fits u32");
+        for (id, (key, _)) in (first_extern..).zip(&package.externs) {
+            func_exports.insert(key.clone(), FuncId::new(id));
         }
     }
 
@@ -677,20 +463,17 @@ fn build_func_exports(
 
 fn relocate_package(
     package: &ResolvedPackage<'_, '_>,
-    func_exports: &FxHashMap<CanonicalFuncKey, FuncId>,
+    func_exports: &FxHashMap<FuncKey, FuncId>,
 ) -> Result<RelocatedPackage, MirLinkError> {
     let ResolvedPackage {
         pkg,
         input,
         meta_digest,
-        bound,
         ref layout,
-        ref type_map,
-        ref global_map,
+        ..
     } = *package;
     let m = input.module;
 
-    // 1. Build `file_map` and `func_map`.
     let file_map: Vec<BcuFileId> = (0..m.files.len())
         .map(|i| BcuFileId::new(layout.files.start + u32::try_from(i).expect("fits u32")))
         .collect();
@@ -702,24 +485,20 @@ fn relocate_package(
         ));
     }
     for import_key in m.funcs.imports() {
-        let canonical = canonicalize_func_key(import_key, pkg, bound, type_map, global_map);
-        let global_id = func_exports.get(&canonical).copied().ok_or_else(|| {
-            MirLinkError::UnresolvedFuncImport {
-                package: input.display_name.clone(),
-                detail: format!("{canonical:?}"),
-            }
-        })?;
+        let key = package.relocator(&[], &[]).lookup_key(import_key);
+        let global_id =
+            func_exports
+                .get(&key)
+                .copied()
+                .ok_or_else(|| MirLinkError::UnresolvedFuncImport {
+                    package: input.display_name.clone(),
+                    detail: format!("{key:?}"),
+                })?;
         func_map.push(global_id);
     }
 
-    let ctx = Relocator {
-        files: &file_map,
-        types: type_map,
-        globals: global_map,
-        funcs: &func_map,
-    };
+    let ctx = package.relocator(&file_map, &func_map);
 
-    // 2. Relocate all tables and metadata into global ID space.
     let files = m
         .files
         .iter()
@@ -747,6 +526,7 @@ fn relocate_package(
         .locals()
         .iter()
         .map(|f| (pkg, ctx.relocated(f, Relocator::visit_local_func)))
+        .chain(package.externs.iter().map(|(_, f)| (pkg, f.clone())))
         .collect();
     let impl_rules = m
         .impl_rules
@@ -754,13 +534,7 @@ fn relocate_package(
         .map(|r| (pkg, ctx.relocated(r, Relocator::visit_impl_rule)))
         .collect();
 
-    let global_init_order = m
-        .global_init_order
-        .iter()
-        .map(|&(f, g)| (ctx.func(f), ctx.global(g)))
-        .collect();
     let init_func = m.init_func.map(|f| ctx.func(f));
-    let test_init = m.test_init.map(|f| ctx.func(f));
     let well_known_types = m
         .well_known_types
         .iter()
@@ -776,15 +550,12 @@ fn relocate_package(
         rust_digest: input.rust_digest,
         claimed_version: input.module.claimed_version.clone(),
         meta_digest,
-        module_digest: input.module.semantic_digest(),
         meta: input.meta.clone(),
         file_range: layout.files.clone(),
         type_def_range: layout.type_defs.clone(),
         global_range: layout.globals.clone(),
         func_range: layout.funcs.clone(),
-        global_init_order,
         init_func,
-        test_init,
     };
 
     Ok(RelocatedPackage {
@@ -798,21 +569,9 @@ fn relocate_package(
     })
 }
 
-/// Maps package-local type ids to global ids; the only ids an [`ImplKey`]
-/// carries.
-struct TypeMap<'a>(&'a [TypeDefId]);
-
-impl MirVisitorMut for TypeMap<'_> {
-    fn visit_type_def(&mut self, id: &mut TypeDefId) {
-        *id = self.0[id.as_usize()];
-    }
-}
-
-/// Rewrites every package-local id (file, type, global, func) to its global
-/// id. Relocation is pure id mapping, except that impl keys and impl rules are
-/// canonicalized after their ids are mapped.
 #[derive(Clone, Copy)]
 struct Relocator<'a> {
+    bound: &'a [PackageIdx],
     files: &'a [BcuFileId],
     types: &'a [TypeDefId],
     globals: &'a [GlobalId],
@@ -832,7 +591,27 @@ impl Relocator<'_> {
         self.funcs[id.as_usize()]
     }
 
-    /// Clone `item` and relocate the copy with `walk`.
+    fn slot(&self, slot: DepSlot) -> DepSlot {
+        DepSlot(self.bound[slot.0 as usize].raw())
+    }
+
+    /// `key` as every package of the link spells it: its ids are global, and
+    /// its [`DepSlot`] is the [`PackageIdx`] of the package it names. Only for
+    /// matching imports to exports; a relocated function keeps its own slots.
+    fn lookup_key(&self, key: &FuncKey) -> FuncKey {
+        let mut key = self.relocated(key, Self::visit_func_key);
+        let mut named = &mut key;
+        while let FuncKey::FunctionTagThunk { function, .. } = named {
+            named = function;
+        }
+        match named {
+            FuncKey::Free(name) => *name = name.map_key(|slot| self.slot(*slot)),
+            FuncKey::ImplMethod { slot, .. } => *slot = self.slot(*slot),
+            _ => {}
+        }
+        key
+    }
+
     fn relocated<T: Clone>(mut self, item: &T, walk: impl FnOnce(&mut Self, &mut T)) -> T {
         let mut item = item.clone();
         walk(&mut self, &mut item);
@@ -867,5 +646,12 @@ impl MirVisitorMut for Relocator<'_> {
     fn visit_impl_rule(&mut self, rule: &mut ImplRule) {
         self.super_impl_rule(rule);
         canonicalize_relocated_impl_rule(rule);
+    }
+
+    fn visit_rvalue(&mut self, rvalue: &mut baml_bcu::mir::Rvalue) {
+        if let baml_bcu::mir::Rvalue::PackageConst(slot) = rvalue {
+            *slot = self.slot(*slot);
+        }
+        self.super_rvalue(rvalue);
     }
 }

@@ -6,15 +6,14 @@
 //! - [`ModuleInterner`]: deterministic, local-first symbol interner producing
 //!   `TypeDefId`, `GlobalId`, `FuncId`, `BcuFileId`, `BcuSpan`, and `DepSlot`
 //!   directly during MIR lowering and optimization.
-//! - [`lower_package`] / [`lower_package_local`]: package-level Salsa queries
-//!   that lower all types, globals, functions, lambdas, `implements` rules,
-//!   global initializers, and `$init` directly into `Arc<BcuModule>`.
-//! - `remap_mir_body`: remaps a foreign `BcuModule`'s `MirFunctionBody` into
-//!   a caller's [`ModuleInterner`] when committing cross-package O2 inlining.
+//! - [`lower_package`]: package-level Salsa query that lowers all types,
+//!   globals, functions, lambdas, `implements` rules, global initializers, and
+//!   `$init` directly into `Arc<BcuModule>`.
 //! - [`BcuResolver`]: reverse mapping from `(&BcuModule, db, root)` back to
 //!   `SourceRoot`, `SourceFile`, `baml_base::Span`, `DeclName`, `ClassRef`,
 //!   `EnumRef`, `InterfaceRef`, `AliasRef`, `GlobalRef`, and `FunctionRef`.
 
+mod expand_inline;
 mod intern;
 mod lookup;
 mod lower;
@@ -29,15 +28,12 @@ use baml_compiler2_hir::{
     file_package::file_package,
     item_data::{ClassData, FieldData},
 };
-use baml_compiler2_hir_ty::{
-    extern_loc::ImplIdentity,
-    impls::{ResolvedImplFacts, impl_facts},
-};
+use baml_compiler2_hir_ty::{extern_loc::ImplIdentity, impls::impl_facts};
 use baml_type::DeclName;
+pub use expand_inline::export_inline_mir_for_bmeta;
 pub use intern::ModuleInterner;
 pub use lookup::{BcuLookup, ResolvedFunc};
-pub use lower::{func_id_for_function, lower_package, lower_package_local};
-pub(crate) use remap::remap_mir_body;
+pub use lower::{func_id_for_function, lower_package};
 pub use resolve::{BcuResolveError, BcuResolver};
 use rustc_hash::FxHashSet;
 
@@ -45,19 +41,22 @@ use crate::{RuntimeLowering, bound_sort_key_decl, tir2_to_template};
 
 pub(super) fn bcu_function_origin(
     is_builtin: bool,
+    is_language_internal: bool,
     origin: baml_compiler2_ast::FunctionOrigin,
 ) -> bcu_mir::FunctionOrigin {
-    if is_builtin {
+    if is_language_internal {
+        bcu_mir::FunctionOrigin::Internal
+    } else if is_builtin {
         bcu_mir::FunctionOrigin::Builtin
     } else {
         match origin {
             baml_compiler2_ast::FunctionOrigin::UserDefined => bcu_mir::FunctionOrigin::UserDefined,
-            baml_compiler2_ast::FunctionOrigin::Companion => bcu_mir::FunctionOrigin::Companion,
             baml_compiler2_ast::FunctionOrigin::Internal
             | baml_compiler2_ast::FunctionOrigin::TestInitializer => {
                 bcu_mir::FunctionOrigin::Internal
             }
             baml_compiler2_ast::FunctionOrigin::AutoDerive => bcu_mir::FunctionOrigin::AutoDerive,
+            baml_compiler2_ast::FunctionOrigin::Macro => bcu_mir::FunctionOrigin::Macro,
         }
     }
 }
@@ -72,8 +71,6 @@ pub(super) fn runtime_fields<'a>(class: &'a ClassData<'_>) -> Vec<(usize, &'a Fi
         .collect()
 }
 
-/// Coherence identity of an `implements` block in compiler `DeclName` space,
-/// used to align `ImplKey` construction and `BcuResolver` matching.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, salsa::SalsaValue)]
 pub(super) struct DeclBound {
     pub(super) interface: DeclName,
@@ -140,9 +137,6 @@ pub(super) fn decl_impl_key_for_source_block<'db>(
 ) -> Option<DeclImplKey> {
     let body_root = file_package(db, block.file(db)).root;
     let facts = impl_facts(db, block).resolved()?;
-    let identity = baml_compiler2_hir_ty::extern_loc::impl_identity(&ResolvedImplFacts::Source {
-        block,
-        facts,
-    });
+    let identity = baml_compiler2_hir_ty::extern_loc::impl_identity(facts);
     Some(decl_impl_key_from_identity(db, body_root, &identity))
 }

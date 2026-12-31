@@ -4,106 +4,104 @@ source: crates/baml_tests/src/generated_tests.rs
 === COMPILER2 DIAGNOSTICS ===
   [type] E0186
 
-  × `FallbackWithoutTag` has a `@json.fallback` field, so it needs a literal field to name the union's tag, such as `type: "UNKNOWN"`
+  × `FallbackWithoutTag` has a `@baml.json.Fallback` field, so it needs a literal field to name the union's tag, such as `type: "UNKNOWN"`
    ╭─[json_attribute_field_shapes.baml:5:7]
- 5 │ class FallbackWithoutTag { raw: map<string, json> @json.fallback }
+ 5 │ class FallbackWithoutTag { @baml.json.Fallback raw: map<string, json> }
    ·       ──────────────────
    ╰────
 
   [type] E0186
 
-  × `@skip` leaves `x` out of JSON, which its `@json` role needs
-   ╭─[json_attribute_field_shapes.baml:8:24]
- 8 │ class SkippedFlatten { x: map<string, json> @json.flatten @skip }
-   ·                        ─
+  × `@sap.Skip` leaves `x` out of JSON, which its `@baml.json` role needs
+   ╭─[json_attribute_field_shapes.baml:8:53]
+ 8 │ class SkippedFlatten { @baml.json.Flatten @sap.Skip x: map<string, json> }
+   ·                                                     ─
    ╰────
 
   [type] E0186
 
-  × `SkippedFallbackTag` has a `@json.fallback` field, so it needs a literal field to name the union's tag, such as `type: "UNKNOWN"`
+  × `SkippedFallbackTag` has a `@baml.json.Fallback` field, so it needs a literal field to name the union's tag, such as `type: "UNKNOWN"`
     ╭─[json_attribute_field_shapes.baml:11:7]
- 11 │ class SkippedFallbackTag { type: "x" @skip, raw: map<string, json> @json.fallback }
+ 11 │ class SkippedFallbackTag { @sap.Skip type: "x", @baml.json.Fallback raw: map<string, json> }
     ·       ──────────────────
     ╰────
 
   [type] E0186
 
-  × `@skip` leaves `type` out of JSON, which its `@json` role needs
-    ╭─[json_attribute_field_shapes.baml:11:28]
- 11 │ class SkippedFallbackTag { type: "x" @skip, raw: map<string, json> @json.fallback }
-    ·                            ────
+  × `@sap.Skip` leaves `type` out of JSON, which its `@baml.json` role needs
+    ╭─[json_attribute_field_shapes.baml:11:38]
+ 11 │ class SkippedFallbackTag { @sap.Skip type: "x", @baml.json.Fallback raw: map<string, json> }
+    ·                                      ────
     ╰────
 
   [type] E0186
 
-  × `FlattenAndFallbackOnOneField` can have only one `@json.flatten` or `@json.fallback` field
-    ╭─[json_attribute_field_shapes.baml:14:49]
- 14 │ class FlattenAndFallbackOnOneField { type: "x", raw: map<string, json> @json.flatten @json.fallback }
-    ·                                                 ───
+  × `FlattenAndFallbackOnOneField` can have only one `@baml.json.Flatten` or `@baml.json.Fallback` field
+    ╭─[json_attribute_field_shapes.baml:14:88]
+ 14 │ class FlattenAndFallbackOnOneField { type: "x", @baml.json.Flatten @baml.json.Fallback raw: map<string, json> }
+    ·                                                                                        ───
     ╰────
 
   [type] E0186
 
-  × `@json.flatten` needs a `map<string, json>` field, and `x` is not one
-    ╭─[json_attribute_field_shapes.baml:17:25]
- 17 │ class FlattenOnString { x: string @json.flatten }
-    ·                         ─
+  × `@baml.json.Flatten` needs a `map<string, json>` field, and `x` is not one
+    ╭─[json_attribute_field_shapes.baml:17:44]
+ 17 │ class FlattenOnString { @baml.json.Flatten x: string }
+    ·                                            ─
     ╰────
 
   [type] E0186
 
-  × `@json.fallback` needs a `map<string, json>` field, and `x` is not one
-    ╭─[json_attribute_field_shapes.baml:18:39]
- 18 │ class FallbackOnMapOfInt { type: "x", x: map<string, int> @json.fallback }
-    ·                                       ─
+  × `@baml.json.Fallback` needs a `map<string, json>` field, and `x` is not one
+    ╭─[json_attribute_field_shapes.baml:18:59]
+ 18 │ class FallbackOnMapOfInt { type: "x", @baml.json.Fallback x: map<string, int> }
+    ·                                                           ─
     ╰────
 
   [type] E0186
 
-  × `x` holds keys of the object through `@json.flatten`, so it has no key for `@json.rename` to set
-    ╭─[json_attribute_field_shapes.baml:21:24]
- 21 │ class RenamedFlatten { x: map<string, json> @json.flatten @json.rename("y") }
-    ·                        ─
+  × `x` holds keys of the object through `@baml.json.Flatten`, so it has no key for `@baml.json.Rename` to set
+    ╭─[json_attribute_field_shapes.baml:21:72]
+ 21 │ class RenamedFlatten { @baml.json.Flatten @baml.json.Rename(key = "y") x: map<string, json> }
+    ·                                                                        ─
     ╰────
 
   [type] E0186
 
-  × `TwoFlattens` can have only one `@json.flatten` or `@json.fallback` field
-    ╭─[json_attribute_field_shapes.baml:24:57]
- 24 │ class TwoFlattens { x: map<string, json> @json.flatten, y: map<string, json> @json.flatten }
-    ·                                                         ─
+  × `TwoFlattens` can have only one `@baml.json.Flatten` or `@baml.json.Fallback` field
+    ╭─[json_attribute_field_shapes.baml:24:81]
+ 24 │ class TwoFlattens { @baml.json.Flatten x: map<string, json>, @baml.json.Flatten y: map<string, json> }
+    ·                                                                                 ─
     ╰────
 
   [type] E0186
 
-  × `FlattenAndFallback` can have only one `@json.flatten` or `@json.fallback` field
-    ╭─[json_attribute_field_shapes.baml:25:75]
- 25 │ class FlattenAndFallback { type: "x", x: map<string, json> @json.flatten, y: map<string, json> @json.fallback }
-    ·                                                                           ─
+  × `FlattenAndFallback` can have only one `@baml.json.Flatten` or `@baml.json.Fallback` field
+    ╭─[json_attribute_field_shapes.baml:25:100]
+ 25 │ class FlattenAndFallback { type: "x", @baml.json.Flatten x: map<string, json>, @baml.json.Fallback y: map<string, json> }
+    ·                                                                                                    ─
     ╰────
 
   [type] E0186
 
-  × `FallbackWithNonLiteral` has a `@json.fallback` field, so its other fields must be literals, and `name` is not one
+  × `FallbackWithNonLiteral` has a `@baml.json.Fallback` field, so its other fields must be literals, and `name` is not one
     ╭─[json_attribute_field_shapes.baml:28:43]
- 28 │ class FallbackWithNonLiteral { type: "x", name: string, raw: map<string, json> @json.fallback }
+ 28 │ class FallbackWithNonLiteral { type: "x", name: string, @baml.json.Fallback raw: map<string, json> }
     ·                                           ────
     ╰────
 
-  [hir] E0016
+  [type] E0016
 
-  × attribute `@json.omit_nulls` is not valid on a class field; allowed: `@@json.omit_nulls` on a class
-    ╭─[json_attribute_field_shapes.baml:32:37]
- 32 │ class OmitNullsOnField { a: string? @json.omit_nulls }
-    ·                                     ────────┬───────
-    ·                                             ╰── not valid here
+  × `baml.json.OmitNulls` implements `reflect.ClassTag`, not `reflect.FieldTag`
+    ╭─[json_attribute_field_shapes.baml:32:27]
+ 32 │ class OmitNullsOnField { @baml.json.OmitNulls a: string? }
+    ·                           ───────────────────
     ╰────
 
-  [hir] E0016
+  [type] E0016
 
-  × attribute `@@json.flatten` is not valid on a class; allowed: `@json.flatten` on a class field
-    ╭─[json_attribute_field_shapes.baml:33:45]
- 33 │ class FlattenOnClass { a: map<string, json> @@json.flatten }
-    ·                                             ───────┬──────
-    ·                                                    ╰── not valid here
+  × `baml.json.Flatten` implements `reflect.FieldTag`, not `reflect.ClassTag`
+    ╭─[json_attribute_field_shapes.baml:33:2]
+ 33 │ @baml.json.Flatten
+    ·  ─────────────────
     ╰────

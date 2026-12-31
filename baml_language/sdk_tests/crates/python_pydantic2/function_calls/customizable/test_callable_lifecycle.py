@@ -44,7 +44,7 @@ async def test_returned_closure_preserves_callback_error_and_remains_reusable():
 
 @pytest.mark.asyncio
 async def test_cancelled_waiter_stays_cancelled_when_callback_returns_late():
-    controller = CancelToken.new_sync()
+    controller = await CancelToken.new()
     entered, release, exited = (asyncio.Event() for _ in range(3))
 
     async def callback(value):
@@ -63,7 +63,7 @@ async def test_cancelled_waiter_stays_cancelled_when_callback_returns_late():
     )
     try:
         await asyncio.wait_for(entered.wait(), 3)
-        controller.cancel_sync()
+        await controller.cancel()
         with pytest.raises(asyncio.CancelledError):
             await call
         release.set()
@@ -74,5 +74,5 @@ async def test_cancelled_waiter_stays_cancelled_when_callback_returns_late():
         assert await baml.call_int_callback(lambda value: value, 2) == 2
     finally:
         release.set()
-        controller.cancel_sync()
+        await controller.cancel()
         await asyncio.gather(call, return_exceptions=True)

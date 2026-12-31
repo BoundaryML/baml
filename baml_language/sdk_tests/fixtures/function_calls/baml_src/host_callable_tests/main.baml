@@ -71,7 +71,7 @@ function call_float_bigint_union_callback(callback: () -> float | bigint) -> flo
 }
 
 class FloatSize {
-    width float
+    width: float
 }
 
 function call_float_class_callback(callback: () -> FloatSize) -> float {
@@ -82,8 +82,8 @@ function call_float_class_callback(callback: () -> FloatSize) -> float {
 // exercises class-encoding on the engine→host direction and class-
 // decoding on the host→engine return value.
 class Person {
-    name string
-    age int
+    name: string
+    age: int
 }
 
 function call_with_class_callback(callback: (Person) -> string, p: Person) -> string {
@@ -370,9 +370,9 @@ function call_returned_callback_in_list(
 // matches on the user's declared throws and `e.code` / `e.message` /
 // `e.fields` resolve to typed fields (not opaque metadata strings).
 class ValidationError {
-    code int
-    message string
-    fields string[]
+    code: int
+    message: string
+    fields: string[]
 }
 
 function call_with_typed_throws(

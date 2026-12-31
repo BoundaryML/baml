@@ -1,20 +1,15 @@
-//! Item declarations and attributes: what opens a declaration where the
-//! cursor stands, and which `@attribute` names the compiler accepts there.
-//!
-//! Both lists are the compiler's own: the keyword sets mirror the item
-//! forms the grammar parses in each container, and the attribute names are
-//! the SAME table validation reads
-//! ([`SCHEMA_ATTRIBUTE_SPECS`](baml_base::SCHEMA_ATTRIBUTE_SPECS)), filtered
-//! to the position — what is offered is what checks.
+use std::collections::HashSet;
 
-use baml_base::AttributePosition;
+use baml_base::{AttributePosition, Name, SourceFile};
+use baml_compiler2_hir::{
+    contributions::Definition, file_package::file_package, package::package_items,
+};
+use baml_compiler2_hir_ty::tags::{TagPosition, class_implements_tag, mounted_tag_classes};
+use baml_type::DeclName;
 
 use super::{completions::Completions, context::ItemContainer};
+use crate::symbols;
 
-/// Declarations the grammar accepts at the top of a file, each with the
-/// snippet that writes its skeleton (tab stops per the LSP snippet grammar;
-/// the accumulator's plain-text downgrade collapses them for clients
-/// without snippet support).
 const TOP_LEVEL: &[(&str, &str)] = &[
     ("class", "class ${1:Name} {\n\t$0\n}"),
     ("enum", "enum ${1:Name} {\n\t$0\n}"),
@@ -26,14 +21,10 @@ const TOP_LEVEL: &[(&str, &str)] = &[
     ),
     ("type", "type ${1:Name} = $0"),
     ("const", "const ${1:name} = $0;"),
-    ("generator", "generator ${1:name} {\n\t$0\n}"),
     ("test", "test \"${1:name}\" {\n\t$0\n}"),
     ("testset", "testset \"${1:name}\" {\n\t$0\n}"),
 ];
 
-/// Declarations the grammar accepts inside a `class` body (fields are the
-/// reader's own names; nothing to offer for those). The `self` receiver is
-/// a deletable placeholder: statics simply remove it.
 const CLASS_BODY: &[(&str, &str)] = &[
     ("function", "function ${1:name}(${2:self}) -> $3 {\n\t$0\n}"),
     ("implements", "implements ${1:Interface} {\n\t$0\n}"),
@@ -51,7 +42,6 @@ const INTERFACE_BODY: &[(&str, &str)] = &[
     ("type", "type ${1:Name}"),
 ];
 
-/// Declarations the grammar accepts inside an `implement … for` body.
 const IMPL_BODY: &[(&str, &str)] = &[
     ("function", "function ${1:name}(${2:self}) -> $3 {\n\t$0\n}"),
     ("type", "type ${1:Name} = $0"),
@@ -69,11 +59,104 @@ pub(crate) fn complete_items(container: ItemContainer, out: &mut Completions<'_>
     }
 }
 
-pub(crate) fn complete_attributes(position: AttributePosition, out: &mut Completions<'_>) {
-    // Unknown `@` names are legal user schema annotations (hoisted for
-    // reflection read-back), so this list is a menu of the names the compiler
-    // gives meaning to at this position, not a closed set.
-    for spec in baml_base::schema_attribute_specs_at(position) {
-        out.add_attribute(spec.name);
+fn tag_position_for(position: AttributePosition) -> Option<TagPosition> {
+    match position {
+        AttributePosition::Class => Some(TagPosition::Class),
+        AttributePosition::ClassField => Some(TagPosition::Field),
+        AttributePosition::Enum => Some(TagPosition::Enum),
+        AttributePosition::EnumVariant => Some(TagPosition::Variant),
+        AttributePosition::Function => Some(TagPosition::Function),
+        AttributePosition::Interface | AttributePosition::InterfaceField => None,
+    }
+}
+
+fn is_hidden_namespace(ns: &[Name]) -> bool {
+    ns.iter()
+        .any(|seg| seg.as_str() == "internal" || seg.as_str().starts_with('_'))
+}
+
+fn format_qualified(prefix: &str, ns: &[Name], name: &Name) -> String {
+    let mut parts = Vec::with_capacity(ns.len() + 2);
+    parts.push(prefix);
+    for seg in ns {
+        parts.push(seg.as_str());
+    }
+    parts.push(name.as_str());
+    parts.join(".")
+}
+
+pub(crate) fn complete_attributes(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    positions: &[AttributePosition],
+    out: &mut Completions<'_>,
+) {
+    let mut seen: HashSet<String> = HashSet::new();
+    for tag_pos in positions.iter().copied().filter_map(tag_position_for) {
+        complete_tags(db, file, tag_pos, &mut seen, out);
+    }
+}
+
+fn complete_tags(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    tag_pos: TagPosition,
+    seen: &mut HashSet<String>,
+    out: &mut Completions<'_>,
+) {
+    let pkg_info = file_package(db, file);
+
+    let own_items = package_items(db, pkg_info.root);
+    for (ns_path, ns_items) in &own_items.namespaces {
+        for (name, def) in &ns_items.types {
+            if !matches!(def, Definition::Class(_))
+                || !symbols::offered_in_completion(db, name, *def)
+            {
+                continue;
+            }
+            let head = DeclName::in_root(pkg_info.root, ns_path.clone(), name.clone());
+            if !class_implements_tag(db, &head, tag_pos) {
+                continue;
+            }
+            let label = if ns_path == &pkg_info.namespace_path {
+                name.to_string()
+            } else {
+                format_qualified(baml_compiler2_hir::package::ROOT_SEGMENT, ns_path, name)
+            };
+            if seen.insert(label.clone()) {
+                out.add_attribute(&label);
+            }
+        }
+    }
+
+    for dep in pkg_info.root.dependencies(db) {
+        let dep_items = package_items(db, dep.root);
+        for (ns_path, ns_items) in &dep_items.namespaces {
+            if is_hidden_namespace(ns_path) {
+                continue;
+            }
+            for (name, def) in &ns_items.types {
+                if !matches!(def, Definition::Class(_))
+                    || !symbols::offered_in_completion(db, name, *def)
+                {
+                    continue;
+                }
+                let head = DeclName::in_root(dep.root, ns_path.clone(), name.clone());
+                if !class_implements_tag(db, &head, tag_pos) {
+                    continue;
+                }
+                let label = format_qualified(dep.name.as_str(), ns_path, name);
+                if seen.insert(label.clone()) {
+                    out.add_attribute(&label);
+                }
+            }
+        }
+
+        for (ns_path, name) in mounted_tag_classes(db, dep.root, tag_pos) {
+            let label = format_qualified(dep.name.as_str(), &ns_path, &name);
+            if seen.insert(label.clone()) {
+                out.add_attribute(&label);
+            }
+        }
     }
 }

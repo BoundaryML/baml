@@ -453,7 +453,7 @@ interface Labeler {
 }
 
 class Parcel {
-    name string
+    name: string
 
     implements Labeler {
         function label_as<T>(self, tag: T) -> string throws never {

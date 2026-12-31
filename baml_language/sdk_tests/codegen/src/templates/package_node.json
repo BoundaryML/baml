@@ -7,7 +7,7 @@
     "test": "vitest run --config vitest.node.config.ts"
   },
   "dependencies": {
-    "@boundaryml/baml-bridge": "file:../../../../../sdks/typescript/bridge_typescript"
+    "koffi": "^2.10.0"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

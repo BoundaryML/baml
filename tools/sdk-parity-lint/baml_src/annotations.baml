@@ -1,15 +1,12 @@
 function parse_annotation(ast_match: AstMatch, sdk_test_id: string) -> AnnotationConfig {
     let marker = "SDK_PARITY_LINT(skip):";
     if let marker_index: int = ast_match.text.index_of(marker) {
-        let reason = baml
-            .String
-            .from_utf8(
-                ast_match
-                    .text
-                    .slice(marker_index + marker.length(), ast_match.text.length())
-                    .trim()
-                    .to_utf8(),
-            );
+        let reason = baml.String.from_utf8(
+            ast_match.text
+                .slice(marker_index + marker.length(), ast_match.text.length())
+                .trim()
+                .to_utf8(),
+        );
         if (reason.length() == 0) {
             throw baml.errors.ParseError {
                 message: `SDK_PARITY_LINT(skip) at ${ast_match.file}:${ast_match.range.start.line + 1} requires a reason`,
@@ -139,11 +136,6 @@ function build_annotation_configs(
             }
         }
     }
-    annotations
-        .sort_by_key(
-            (annotation) -> {
-                annotation.sdk_test_id
-            },
-        );
+    annotations.sort_by_key((annotation) -> { annotation.sdk_test_id });
     annotations
 }

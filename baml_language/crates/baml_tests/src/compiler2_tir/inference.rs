@@ -1,5 +1,3 @@
-//! Core type inference snapshot tests.
-
 use baml_base::Name;
 use baml_compiler2_hir::{
     resolve::{ResolvedName, resolve_name_at_in_scope},
@@ -12,7 +10,7 @@ use baml_compiler2_hir_ty::{
 use baml_type::{FunctionParamMode, Ty};
 use text_size::TextSize;
 
-use super::support::{expr_type_in_function, make_db, render_tir};
+use super::support::{expr_type_in_function, make_db, render_tir, tir_of};
 use crate::engine::TestDbExt;
 
 fn find_function_scope_id<'db>(
@@ -38,9 +36,7 @@ fn find_function_scope_id<'db>(
 
 #[test]
 fn literal_int() {
-    let mut db = make_db();
-    let file = db.file("test.baml", "function f() -> int { return 1; }");
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(tir_of("function f() -> int { return 1; }"), @"
     function user.f() -> int throws never {
       { : never
         return 1 : 1
@@ -51,9 +47,7 @@ fn literal_int() {
 
 #[test]
 fn let_binding_widens() {
-    let mut db = make_db();
-    let file = db.file("test.baml", "function f() -> int { let x = 1; return x; }");
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(tir_of("function f() -> int { let x = 1; return x; }"), @"
     function user.f() -> int throws never {
       { : never
         let x = 1 : 1 -> int
@@ -97,19 +91,16 @@ fn resolver_initializer_shadowing_uses_previous_binding() {
         resolved,
         ResolvedName::Local {
             name: Name::new("x"),
-            definition_site: Some(x_bindings[0].site),
+            definition_site: x_bindings[0].site,
         }
     );
 }
 
 #[test]
 fn class_field_access() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "class Foo { name string }\nfunction f(x: Foo) -> string { return x.name; }",
-    );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    let output =
+        tir_of("class Foo { name: string }\nfunction f(x: Foo) -> string { return x.name; }");
+    insta::assert_snapshot!(output, @"
     class user.Foo {
       name: string
     }
@@ -123,26 +114,21 @@ fn class_field_access() {
 
 #[test]
 fn type_mismatch() {
-    let mut db = make_db();
-    let file = db.file("test.baml", "function f() -> string { return 1; }");
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(tir_of("function f() -> string { return 1; }"), @"
     function user.f() -> string throws never {
       { : never
         return 1 : 1
       }
-      !! 32..33: type mismatch: expected string, got 1
+      !! 32..33: expected `string`, found `1`
     }
     ");
 }
 
 #[test]
 fn unresolved_field() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "class Foo { name string }\nfunction f(x: Foo) -> string { return x.missing; }",
-    );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    let output =
+        tir_of("class Foo { name: string }\nfunction f(x: Foo) -> string { return x.missing; }");
+    insta::assert_snapshot!(output, @"
     class user.Foo {
       name: string
     }
@@ -150,27 +136,23 @@ fn unresolved_field() {
       { : never
         return x.missing : !error
       }
-      !! 64..73: type `Foo` has no member `missing`
+      !! 65..74: type `Foo` has no member `missing`
     }
     ");
 }
 
 #[test]
 fn unresolved_field_chained_access() {
-    // Test: in `data.inner.foo`, if `inner` doesn't exist on the class,
-    // the squiggly should only cover "inner", not "data.inner".
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         "\
 class Data {
-  name string
+  name: string
 }
 function f(data: Data) -> string {
   return data.inner.foo;
 }",
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     class user.Data {
       name: string
     }
@@ -178,27 +160,23 @@ function f(data: Data) -> string {
       { : never
         return data.inner.foo : !error
       }
-      !! 73..87: type `Data` has no member `inner`
+      !! 74..88: type `Data` has no member `inner`
     }
     ");
 }
 
 #[test]
 fn unresolved_field_span_should_narrow_to_member() {
-    // Regression test: the diagnostic span for an unresolved member should cover
-    // only the member name ("feelin"), not the entire expression ("user.Sentiment.feelin").
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         "\
 class Sentiment {
-  feeling string
+  feeling: string
 }
 function f(s: Sentiment) -> string {
   return s.feelin;
 }",
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     class user.Sentiment {
       feeling: string
     }
@@ -206,30 +184,25 @@ function f(s: Sentiment) -> string {
       { : never
         return s.feelin : !error
       }
-      !! 83..91: type `Sentiment` has no member `feelin`
+      !! 84..92: type `Sentiment` has no member `feelin`
     }
     ");
 }
 
 #[test]
 fn unresolved_dotted_root_span_should_narrow_to_root() {
-    // B-539 regression: when the root of a dotted access (`o.value`) is an
-    // unresolved name, the diagnostic should underline only `o`, not the whole
-    // `o.value` expression.
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let output = tir_of(
         "\
 function f() -> string {
   return o.value;
 }",
     );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(output, @"
     function user.f() -> string throws never {
       { : never
         return o.value : !error
       }
-      !! 34..41: unresolved name: o.value
+      !! 34..41: unresolved name: `o.value`
     }
     ");
 }
@@ -237,33 +210,29 @@ function f() -> string {
 #[test]
 fn unknown_field_access_uses_narrowing_diagnostic() {
     let mut db = make_db();
-    let file = db.file(
+    db.file(
         "test.baml",
         "\
 function load(raw: unknown) -> string {
   return raw.email.to_lower_case();
 }",
     );
-
-    let output = render_tir(&db, file);
-    assert!(
-        output.contains("cannot access field `email` on `unknown`"),
-        "expected unknown-specific field access diagnostic, got:\n{output}"
-    );
-    assert!(
-        !output.contains("type `unknown` has no member `email`"),
-        "unknown field access should not use the generic missing-member wording:\n{output}"
+    let messages: Vec<String> = baml_db::collect_compiler2_diagnostics(&db)
+        .iter()
+        .map(|diag| diag.message_with_primary_label().into_owned())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "type `unknown` has no member `email`: use `match` to narrow this value before \
+             accessing `email`"
+        ]
     );
 }
 
 #[test]
 fn binary_op_int_add() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "function f(a: int, b: int) -> int { return a + b; }",
-    );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(tir_of("function f(a: int, b: int) -> int { return a + b; }"), @"
     function user.f(a: int, b: int) -> int throws never {
       { : never
         return a + b : int
@@ -274,12 +243,8 @@ fn binary_op_int_add() {
 
 #[test]
 fn if_else_joins_types() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "function f(x: bool) -> int { return if (x) { 1 } else { 2 }; }",
-    );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    let output = tir_of("function f(x: bool) -> int { return if (x) { 1 } else { 2 }; }");
+    insta::assert_snapshot!(output, @"
     function user.f(x: bool) -> int throws never {
       { : never
         return : 1 | 2
@@ -302,12 +267,9 @@ fn if_else_joins_types() {
 
 #[test]
 fn enum_variant_resolution() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "enum Color { Red\nGreen\nBlue }\nfunction f() -> Color { return Color.Red; }",
-    );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    let output =
+        tir_of("enum Color { Red\nGreen\nBlue }\nfunction f() -> Color { return Color.Red; }");
+    insta::assert_snapshot!(output, @"
     enum user.Color
     function user.f() -> user.Color throws never {
       { : never
@@ -319,9 +281,7 @@ fn enum_variant_resolution() {
 
 #[test]
 fn resolve_class_fields_query() {
-    let mut db = make_db();
-    let file = db.file("test.baml", "class Point { x int\ny float\nlabel string }");
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(tir_of("class Point { x: int\ny: float\nlabel: string }"), @"
     class user.Point {
       x: int
       y: float
@@ -332,20 +292,12 @@ fn resolve_class_fields_query() {
 
 #[test]
 fn resolve_type_alias_query() {
-    let mut db = make_db();
-    let file = db.file("test.baml", "type MyStr = string");
-    insta::assert_snapshot!(render_tir(&db, file), @"type user.MyStr = string");
+    insta::assert_snapshot!(tir_of("type MyStr = string"), @"type user.MyStr = string");
 }
 
 #[test]
 fn class_field_bigint() {
-    // Asserts that `class Foo { x bigint }` lowers the field type to
-    // `Ty::Bigint`, displayed as `bigint`.
-    // Note: to_json returns `map<string, unknown>` for bigint until Phase 2
-    // wires up the bigint.to_json() method.
-    let mut db = make_db();
-    let file = db.file("test.baml", "class Foo { x bigint }");
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    insta::assert_snapshot!(tir_of("class Foo { x: bigint }"), @"
     class user.Foo {
       x: bigint
     }
@@ -354,12 +306,9 @@ fn class_field_bigint() {
 
 #[test]
 fn two_functions_independent() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "function ok() -> int { return 1; }\nfunction bad() -> string { return 42; }",
-    );
-    insta::assert_snapshot!(render_tir(&db, file), @"
+    let output =
+        tir_of("function ok() -> int { return 1; }\nfunction bad() -> string { return 42; }");
+    insta::assert_snapshot!(output, @"
     function user.ok() -> int throws never {
       { : never
         return 1 : 1
@@ -369,52 +318,38 @@ fn two_functions_independent() {
       { : never
         return 42 : 42
       }
-      !! 69..71: type mismatch: expected string, got 42
+      !! 69..71: expected `string`, found `42`
     }
     ");
 }
 
 #[test]
 fn unresolved_path_after_valid_type() {
-    // Test: when a path like `baml.media.Image.missing` fails, `missing` should be
-    // reported as unresolved (not `Image`, which is a valid type in the media namespace).
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        "function f() -> int { return baml.media.Image.missing; }",
-    );
-    // The error should mention `missing`, not `Image`
-    let output = render_tir(&db, file);
+    let output = tir_of("function f() -> int { return baml.media.Image.missing; }");
     assert!(
-        output.contains("unresolved name: missing"),
+        output.contains("unresolved name: `missing"),
         "Expected error to mention 'missing' as unresolved, got:\n{output}"
     );
     assert!(
-        !output.contains("unresolved name: Image"),
+        !output.contains("unresolved name: `Image"),
         "Error should NOT mention 'Image' as unresolved (it's a valid type), got:\n{output}"
     );
 }
 
 #[test]
 fn io_input_requires_baml_prefix() {
-    let mut db = make_db();
-    let file = db.file("test.baml", "function f() -> string { io.input(\"x\") }");
-
-    let output = render_tir(&db, file);
+    let output = tir_of("function f() -> string { io.input(\"x\") }");
     assert!(
-        output.contains("unresolved name: io"),
+        output.contains("unresolved name: `io"),
         "Expected bare io namespace to be rejected, got:\n{output}"
     );
 }
 
 #[test]
 fn env_builtin_calls_require_baml_prefix() {
-    let mut db = make_db();
-    let file = db.file("test.baml", "function f() -> string? { env.get(\"X\") }");
-
-    let output = render_tir(&db, file);
+    let output = tir_of("function f() -> string? { env.get(\"X\") }");
     assert!(
-        output.contains("unresolved name: env"),
+        output.contains("unresolved name: `env"),
         "Expected bare env builtin call to be rejected, got:\n{output}"
     );
 }
@@ -531,8 +466,6 @@ implements ToJson for Dog {
         "cross-file class target should not produce diagnostics: {diagnostics:#?}"
     );
 
-    // Membership goes through the canonical L1 seam (GlobalTypeContext's
-    // `TypeContext::implements_interface`); no type aliases are involved here.
     use baml_type::normalize::TypeContext;
     let ctx =
         baml_compiler2_hir_ty::facts::Facts::judging(&db, std::collections::HashMap::default());
@@ -561,7 +494,6 @@ fn builtin_equals_compare_visible_from_user_package() {
     use baml_type::normalize::TypeContext;
 
     let mut db = make_db();
-    // A user file so the `user` package exists; `Bare` declares no impls.
     db.file("main.baml", "class Bare { x: int }");
     let user_pkg = db.workspace_root().unwrap();
     let baml_root = baml_compiler2_hir::package::lang_roots(&db)
@@ -585,19 +517,14 @@ fn builtin_equals_compare_visible_from_user_package() {
         Box::new([]),
     );
 
-    // The membership query walks the interface's package (`baml`) via the orphan
-    // rule, so the builtin primitive impls are visible from the user package.
     let _ = user_pkg;
     let ctx =
         baml_compiler2_hir_ty::facts::Facts::judging(&db, std::collections::HashMap::default());
 
-    // int implements both Equals and Compare (impls in `baml`).
     assert!(ctx.implements_interface(&int_ty, &equals));
     assert!(ctx.implements_interface(&int_ty, &compare));
-    // uint8array implements Equals but not Compare.
     assert!(ctx.implements_interface(&u8_ty, &equals));
     assert!(!ctx.implements_interface(&u8_ty, &compare));
-    // Structural equality is synthesized; ordering still requires an impl.
     assert!(ctx.implements_interface(&bare, &equals));
     assert!(!ctx.implements_interface(&bare, &compare));
 }
@@ -609,7 +536,7 @@ fn own_class_method_lookup_matches_exported_implicit_self_type() {
         "service.baml",
         r#"
 class SearchService {
-    base string
+    base: string
 
     function Run(self, query: string, limit: int = 20) -> int {
         limit
@@ -630,8 +557,6 @@ class SearchService {
         .find(|method| method.name.as_str() == "Run")
         .expect("exported method");
 
-    // The source item's own resolved signature, through the one callable
-    // surface, is what the export row was lowered from.
     let items = baml_compiler2_hir::package::package_items(&db, pkg_id);
     let Some(baml_compiler2_hir::contributions::Definition::Class(class)) =
         items.lookup_type(&[], &Name::new("SearchService"))
@@ -704,11 +629,11 @@ fn lambda_scope_retypes_capture_from_function_parameter() {
                 == "main"
         })
         .expect("main function");
-    let main_body = baml_compiler2_hir::body::function_body(&db, main_loc);
-    let baml_compiler2_hir::body::FunctionBody::Expr(main_expr_body) = main_body.as_ref() else {
+    let baml_compiler2_hir::body::FunctionBody::Expr(main_expr_body) =
+        baml_compiler2_hir::body::function_body(&db, main_loc)
+    else {
         panic!("main expression body");
     };
-    // The lambda's body is an expression in `main`'s own arena.
     let root_expr = main_expr_body
         .exprs
         .iter()
@@ -749,7 +674,7 @@ function main() -> int {
 
     let output = render_tir(&db, file);
     assert!(
-        !output.contains("type mismatch: expected string, got int"),
+        !output.contains("expected `string`, found `int`"),
         "lambda parameter assignment should use the parameter annotation, got:\n{output}"
     );
     assert!(
@@ -758,7 +683,6 @@ function main() -> int {
     );
 }
 
-/// Helper: does compiling `source` produce a type mismatch diagnostic?
 fn has_type_mismatch(source: &str) -> bool {
     let mut db = make_db();
     db.file("test.baml", source);
@@ -766,13 +690,6 @@ fn has_type_mismatch(source: &str) -> bool {
         .iter()
         .any(|diag| diag.id == baml_compiler_diagnostics::DiagnosticId::TypeMismatch)
 }
-
-// ─── B-236: reassigning an unannotated local across container kinds ──────────
-//
-// `let x = {}` gives `x` an (evolving) map type. Reassigning the empty array
-// `[]` used to be accepted silently: `x` stayed map-typed while it held an
-// array at runtime, so indexing it aborted the VM with `expected map, got
-// array`. Reassignment must instead be rejected at compile time.
 
 #[test]
 fn reassign_empty_map_local_to_array_is_rejected() {
@@ -804,7 +721,6 @@ fn reassign_empty_array_local_to_map_is_rejected() {
 
 #[test]
 fn reassign_if_else_with_empty_array_else_branch_is_rejected() {
-    // The exact ticket shape: the empty array lives in an if/else else-branch.
     assert!(
         has_type_mismatch(
             r#"function main() -> int {
@@ -831,12 +747,6 @@ fn reassign_unannotated_scalar_local_to_incompatible_type_is_rejected() {
         "reassigning a string into an int-typed local should report a type mismatch"
     );
 }
-
-// ─── Index-key type validation ───────────────────────────────────────────────
-//
-// The runtime does no key coercion: a list is subscripted by an `int` and a
-// map by a `string`. A wrong-typed subscript used to slip past the checker and
-// abort the VM (`expected int, got string` / `expected string, got int`).
 
 #[test]
 fn list_indexed_by_string_key_is_rejected() {
@@ -880,13 +790,11 @@ fn map_indexed_by_int_key_is_rejected() {
 
 #[test]
 fn class_spread_requires_the_same_nominal_class_and_generic_arguments() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
+    let tir = tir_of(
         r#"
-class Left<T> { value T }
-class Right<T> { value T }
-class Wrapper<T, E> { body () -> T throws E }
+class Left<T> { value: T }
+class Right<T> { value: T }
+class Wrapper<T, E> { body: () -> T throws E }
 
 function infer_from_spread(source: Left<int>) -> int {
   let copy = Left { ...source };
@@ -906,31 +814,27 @@ function wrong_type_argument() -> Left<int> {
 }
 "#,
     );
-    let tir = render_tir(&db, file);
     assert!(!tir.contains("cannot infer type parameter `T`"), "{tir}");
     assert!(
-        !tir.contains("expected Wrapper<int, null>, got Wrapper<int, never>"),
+        !tir.contains("expected `Wrapper<int, null>`, found `Wrapper<int, never>`"),
         "{tir}"
     );
     assert!(
-        tir.contains("type mismatch: expected Left<int>, got Right<int>"),
+        tir.contains("expected `Left<int>`, found `Right<int>`"),
         "{tir}"
     );
     assert!(
-        tir.contains("type mismatch: expected Left<int>, got Left<string>"),
+        tir.contains("expected `Left<int>`, found `Left<string>`"),
         "{tir}"
     );
 }
 
-/// The declaration-site interface surface: required-method signatures resolve
-/// with `Self` symbolic (a projection over the rigid `Self` bound by the
-/// interface), method-level generic bounds resolve to interfaces, and field
-/// types resolve in the same scope. Locks the surface queries the handle
-/// layer reads.
 #[test]
 fn interface_declaration_surface_resolves_symbolically() {
-    use baml_compiler2_hir_ty::interfaces::{
-        resolve_interface_fields, resolve_interface_required_methods,
+    use baml_compiler2_hir::loc::DeclRef;
+    use baml_compiler2_hir_ty::{
+        callable::{callable_display_name, callable_ty, callable_user_generic_params},
+        interfaces::resolve_interface_fields,
     };
 
     let mut db = make_db();
@@ -940,7 +844,7 @@ fn interface_declaration_surface_resolves_symbolically() {
 interface Encoder {
   type Error
 
-  limit int
+  limit: int
 
   function encode(self, value: string) -> string throws Self.Error
   function pick<T extends Encoder>(self, options: T[]) -> T throws never
@@ -959,33 +863,26 @@ interface Encoder {
         .unwrap();
 
     let fields = resolve_interface_fields(&db, iface_loc);
-    assert!(fields.diagnostics.is_empty(), "{:?}", fields.diagnostics);
-    assert_eq!(fields.fields.len(), 1);
-    assert_eq!(fields.fields[0].0.as_str(), "limit");
-    assert_eq!(
-        fields.fields[0].1.render_with(&Viewpoint::canonical(&db)),
-        "int"
-    );
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0].0.as_str(), "limit");
+    assert_eq!(fields[0].1.render_with(&Viewpoint::canonical(&db)), "int");
 
-    let methods = resolve_interface_required_methods(&db, iface_loc);
+    let methods = &baml_compiler2_hir::item_data::interface_data(&db, iface_loc).methods;
     assert_eq!(methods.len(), 2);
 
-    let encode = &methods[0];
-    assert_eq!(encode.name.as_str(), "encode");
-    assert!(encode.diagnostics.is_empty(), "{:?}", encode.diagnostics);
-    assert!(encode.generic_params.is_empty());
-    // `Self` stays symbolic: the receiver is the rigid `Self` variable and the
-    // declared throws is a projection through the interface bound.
+    let encode = DeclRef::Source(methods[0]);
+    assert_eq!(callable_display_name(&db, encode).as_str(), "encode");
+    assert!(callable_user_generic_params(&db, encode).is_empty());
     assert_eq!(
-        encode.function_ty.render_with(&Viewpoint::canonical(&db)),
+        callable_ty(&db, encode).render_with(&Viewpoint::canonical(&db)),
         "(self: Self, value: string) -> string throws (Self as user.Encoder).Error"
     );
 
-    let pick = &methods[1];
-    assert_eq!(pick.name.as_str(), "pick");
-    assert!(pick.diagnostics.is_empty(), "{:?}", pick.diagnostics);
-    assert_eq!(pick.generic_params.len(), 1);
-    let (param, bounds) = &pick.generic_params[0];
+    let pick = DeclRef::Source(methods[1]);
+    assert_eq!(callable_display_name(&db, pick).as_str(), "pick");
+    let generic_params = callable_user_generic_params(&db, pick);
+    assert_eq!(generic_params.len(), 1);
+    let (param, bounds) = &generic_params[0];
     assert_eq!(param.name().as_str(), "T");
     assert_eq!(bounds.len(), 1);
     let viewer = baml_compiler2_hir::file_package::file_package(&db, file).root;
@@ -995,8 +892,6 @@ interface Encoder {
     );
 }
 
-/// An optional callback parameter is a callback slot too: its omitted
-/// `throws` opens to a synthetic effect param rather than an E0151.
 #[test]
 fn function_type_throws_inference_opens_optional_callback_param() {
     let mut db = make_db();
@@ -1011,8 +906,6 @@ fn function_type_throws_inference_opens_optional_callback_param() {
     );
 }
 
-/// The effect param survives narrowing: invoking the callback through a
-/// null check calls it at the same synthetic effect.
 #[test]
 fn optional_callback_effect_survives_narrowing_and_invocation() {
     let mut db = make_db();
@@ -1041,10 +934,6 @@ fn optional_callback_effect_survives_narrowing_and_invocation() {
     ");
 }
 
-/// Per-call-site instantiation, the whole point of the effect param: a
-/// nonthrowing callback resolves it to `never`, `null` leaves it
-/// unconstrained (also `never`), and a throwing callback propagates its
-/// precise error type to the caller.
 #[test]
 fn optional_callback_effect_instantiates_per_call_site() {
     let mut db = make_db();
@@ -1076,12 +965,8 @@ function risky() -> int throws never {
     let violations: Vec<&str> = output
         .lines()
         .filter(|line| line.contains("declared throws"))
-        // Drop the `!! <start>..<end>:` span prefix — this asserts on which
-        // call sites violate and with what error type, not on byte offsets.
         .filter_map(|line| line.split_once(": ").map(|(_, message)| message))
         .collect();
-    // Only `risky` violates, and it names the callback's PRECISE error type
-    // — not `unknown`, which the `throws unknown` workaround would force.
     assert_eq!(
         violations,
         vec!["declared throws is `never`, but this function may also throw `CallbackError`"],
@@ -1089,8 +974,6 @@ function risky() -> int throws never {
     );
 }
 
-/// A contract violation inside the callee names the optional callback
-/// parameter it flows from, exactly as the immediate form does.
 #[test]
 fn optional_callback_throws_violation_names_the_callback_param() {
     let mut db = make_db();
@@ -1111,8 +994,6 @@ fn optional_callback_throws_violation_names_the_callback_param() {
     );
 }
 
-/// The synthetic effect param rides the package interface, so a consumer
-/// package instantiates it per call site too.
 #[test]
 fn function_type_throws_package_interface_exports_optional_effect_params() {
     let mut db = make_db();

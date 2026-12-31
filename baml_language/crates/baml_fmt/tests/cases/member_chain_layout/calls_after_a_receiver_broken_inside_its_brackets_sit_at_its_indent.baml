@@ -1,5 +1,5 @@
 function judge(programs: string[], compiles: bool[], claims: string[], reasoning: string) -> Judged {
-    grade@spec(programs, compiles, claims, answer_sentence(answer), asked_sentence(answer), reasoning).call(client = judge_client(key, model)) catch (e) {
+    grade_spec(programs, compiles, claims, answer_sentence(answer), asked_sentence(answer), reasoning).call(client = judge_client(key, model)) catch (e) {
         ai.errors.Failure => Unjudged { why: `${e}` },
     }
 }

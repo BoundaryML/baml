@@ -1,5 +1,9 @@
 function compact_condition(condition: string) -> string {
-    condition.replace_all(" ", "").replace_all("\t", "").replace_all("\r", "").replace_all("\n", "")
+    condition
+        .replace_all(" ", "")
+        .replace_all("\t", "")
+        .replace_all("\r", "")
+        .replace_all("\n", "")
 }
 
 function runtimes_for_condition(
@@ -40,7 +44,11 @@ function apply_typescript_runtime_gates(tests: DiscoveredTest[], scans: SourceSc
             for (let ast_match in scan.matches) {
                 if (ast_match.ruleId == "typescript-suite-runtime-gate") {
                     let condition = ast_single(ast_match, "COND").text;
-                    let _ = runtimes_for_condition(condition, ast_match.file, ast_match.range.start.line + 1);
+                    let _ = runtimes_for_condition(
+                        condition,
+                        ast_match.file,
+                        ast_match.range.start.line + 1,
+                    );
                     suite_gates.push(ast_match);
                 }
             }
@@ -55,19 +63,25 @@ function apply_typescript_runtime_gates(tests: DiscoveredTest[], scans: SourceSc
                         && gate.range.byteOffset.start <= test_case.match_start
                         && gate.range.byteOffset.end >= test_case.match_end
                 ) {
-                    runtimes
-                        = intersect_runtimes(
-                            runtimes,
-                            runtimes_for_condition(ast_single(gate, "COND").text, gate.file, gate.range.start.line + 1),
-                        );
+                    runtimes = intersect_runtimes(
+                        runtimes,
+                        runtimes_for_condition(
+                            ast_single(gate, "COND").text,
+                            gate.file,
+                            gate.range.start.line + 1,
+                        ),
+                    );
                 }
             }
             if let direct_condition: string = test_case.runtime_condition {
-                runtimes
-                    = intersect_runtimes(
-                        runtimes,
-                        runtimes_for_condition(direct_condition, test_case.source_file, test_case.source_line),
-                    );
+                runtimes = intersect_runtimes(
+                    runtimes,
+                    runtimes_for_condition(
+                        direct_condition,
+                        test_case.source_file,
+                        test_case.source_line,
+                    ),
+                );
             }
             if (runtimes.length() == 0) {
                 throw baml.errors.InvalidArgument {

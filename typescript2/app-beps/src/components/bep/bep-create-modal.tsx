@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
+import { useBepMutation } from "@/hooks/use-bep-mutation";
 import { api } from "../../../convex/_generated/api";
 import { Id } from "../../../convex/_generated/dataModel";
 import { AlertCircle, Loader2, Plus } from "lucide-react";
@@ -27,7 +28,7 @@ interface BepCreateModalProps {
 export function BepCreateModal({ userId }: BepCreateModalProps) {
   const router = useRouter();
   const nextNumber = useQuery(api.beps.getNextNumber, {});
-  const createBep = useMutation(api.beps.create);
+  const createBep = useBepMutation(api.beps.create);
 
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");

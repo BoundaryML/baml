@@ -1,11 +1,8 @@
 "use client";
 
 import { useState, useEffect, Suspense } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
-import { useUser } from "@/components/providers/user-provider";
+import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Card,
   CardContent,
@@ -28,17 +25,11 @@ function GitHubIcon({ className }: { className?: string }) {
 }
 
 function LoginContent() {
-  const [name, setName] = useState("");
-  const [passkey, setPasskey] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [showPasskeyForm, setShowPasskeyForm] = useState(false);
-  const { login, loginWithGitHub } = useUser();
-  const router = useRouter();
   const searchParams = useSearchParams();
 
   useEffect(() => {
-    const githubUserParam = searchParams.get("github_user");
     const errorParam = searchParams.get("error");
 
     if (errorParam) {
@@ -47,63 +38,14 @@ function LoginContent() {
         oauth_not_configured: "GitHub login is not configured.",
         failed_to_fetch_user: "Failed to fetch GitHub user info.",
         oauth_failed: "GitHub authentication failed. Please try again.",
+        not_a_collaborator:
+          "Only BoundaryML members and invited collaborators can sign in. You can still read every BEP without signing in.",
         access_denied: "GitHub access was denied.",
         sign_in_not_recorded: "The server could not record your sign-in. Try again in a minute.",
       };
       setError(errorMessages[errorParam] || `Authentication error: ${errorParam}`);
-      return;
-    }
-
-    if (githubUserParam) {
-      try {
-        const userData = JSON.parse(decodeURIComponent(githubUserParam));
-        handleGitHubLogin(userData);
-      } catch (e) {
-        console.error("Failed to parse GitHub user data:", e);
-        setError("Failed to process GitHub login.");
-      }
     }
   }, [searchParams]);
-
-  const handleGitHubLogin = async (userData: {
-    githubId: string;
-    name: string;
-    avatarUrl?: string;
-    boundaryEmail?: string;
-  }) => {
-    setIsSubmitting(true);
-    setError("");
-    try {
-      await loginWithGitHub(userData);
-      router.push("/");
-    } catch (error) {
-      console.error("GitHub login error:", error);
-      setError("Failed to complete GitHub login. Please try again.");
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handlePasskeySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim() || !passkey.trim()) return;
-
-    setError("");
-    setIsSubmitting(true);
-    try {
-      await login(name.trim(), passkey.trim());
-      router.push("/");
-    } catch (error) {
-      if (error instanceof Error && error.message.includes("Invalid passkey")) {
-        setError("Invalid passkey");
-      } else {
-        setError("Failed to login. Please try again.");
-      }
-      console.error("Failed to login:", error);
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
 
   const handleGitHubClick = () => {
     setIsSubmitting(true);
@@ -116,7 +58,7 @@ function LoginContent() {
         <CardHeader className="text-center">
           <CardTitle className="text-2xl">Welcome to BEP Feedback</CardTitle>
           <CardDescription>
-            Sign in to participate in BAML Enhancement Proposal discussions
+            For BoundaryML members and invited collaborators. BEPs are readable without signing in.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -136,73 +78,6 @@ function LoginContent() {
             <GitHubIcon className="w-5 h-5 mr-2" />
             {isSubmitting ? "Signing in..." : "Continue with GitHub"}
           </Button>
-
-          <div className="relative">
-            <div className="absolute inset-0 flex items-center">
-              <span className="w-full border-t" />
-            </div>
-            <div className="relative flex justify-center text-xs uppercase">
-              <span className="bg-background px-2 text-muted-foreground">
-                Or
-              </span>
-            </div>
-          </div>
-
-          {!showPasskeyForm ? (
-            <Button
-              type="button"
-              variant="ghost"
-              className="w-full text-muted-foreground"
-              onClick={() => setShowPasskeyForm(true)}
-              disabled={isSubmitting}
-            >
-              Sign in with passkey
-            </Button>
-          ) : (
-            <form onSubmit={handlePasskeySubmit} className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="name">Your Name</Label>
-                <Input
-                  id="name"
-                  type="text"
-                  placeholder="Enter your name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  disabled={isSubmitting}
-                  autoFocus
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="passkey">Passkey</Label>
-                <Input
-                  id="passkey"
-                  type="password"
-                  placeholder="Enter passkey"
-                  value={passkey}
-                  onChange={(e) => setPasskey(e.target.value)}
-                  disabled={isSubmitting}
-                />
-              </div>
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="flex-1"
-                  onClick={() => setShowPasskeyForm(false)}
-                  disabled={isSubmitting}
-                >
-                  Back
-                </Button>
-                <Button
-                  type="submit"
-                  className="flex-1"
-                  disabled={!name.trim() || !passkey.trim() || isSubmitting}
-                >
-                  {isSubmitting ? "Signing in..." : "Continue"}
-                </Button>
-              </div>
-            </form>
-          )}
         </CardContent>
       </Card>
     </div>

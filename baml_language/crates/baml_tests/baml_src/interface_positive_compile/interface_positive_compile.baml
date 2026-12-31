@@ -364,140 +364,6 @@ test "union_of_interfaces_allows_mixed_interface_and_concrete_destructures" {
     )
 }
 
-test "llm_function_can_return_interface_type" {
-    AssertNoInterfaceErrors(
-        {
-            "llm_function_can_return_interface_type.baml": `
-                interface Animal {
-                    function speak(self) -> string throws never
-                }
-                class Dog {
-                    implements Animal {
-                        function speak(self) -> string { return "Woof!" }
-                    }
-                }
-                class Cat {
-                    implements Animal {
-                        function speak(self) -> string { return "Meow." }
-                    }
-                }
-                function detect_animal(description: string) -> Animal {
-                    client: GPT4o
-                    prompt: \`
-                        Identify the animal from the description: \${description}.
-                        \${ctx.output_format()}
-                    \`
-                }
-            `,
-        },
-    )
-}
-
-test "llm_function_returning_interface_enumerates_implementors_in_schema" {
-    AssertNoInterfaceErrors(
-        {
-            "llm_function_returning_interface_enumerates_implementors_in_schema.baml": `
-                const GPT4o = openai.ResponsesClient.new(model = "gpt-4o");
-                interface Animal {
-                    function speak(self) -> string throws never
-                }
-                class Dog {
-                    implements Animal {
-                        function speak(self) -> string { return "Woof!" }
-                    }
-                }
-                class Cat {
-                    implements Animal {
-                        function speak(self) -> string { return "Meow." }
-                    }
-                }
-                function detect_animal(description: string) -> Animal {
-                    client: GPT4o
-                    prompt: \`
-                        Identify the animal: \${description}.
-                        \${ctx.output_format()}
-                    \`
-                }
-            `,
-        },
-    )
-}
-
-test "llm_function_with_interface_array_return_compiles" {
-    AssertNoInterfaceErrors(
-        {
-            "llm_function_with_interface_array_return_compiles.baml": `
-                interface Animal {
-                    function speak(self) -> string throws never
-                }
-                class Dog {
-                    implements Animal {
-                        function speak(self) -> string { return "Woof!" }
-                    }
-                }
-                function detect_zoo(description: string) -> Animal[] {
-                    client: GPT4o
-                    prompt: \`
-                        Identify every animal mentioned in \${description}.
-                        \${ctx.output_format()}
-                    \`
-                }
-            `,
-        },
-    )
-}
-
-test "llm_function_with_interface_in_union_return_compiles" {
-    AssertNoInterfaceErrors(
-        {
-            "llm_function_with_interface_in_union_return_compiles.baml": `
-                interface Animal {
-                    function speak(self) -> string throws never
-                }
-                class Dog {
-                    implements Animal {
-                        function speak(self) -> string { return "Woof!" }
-                    }
-                }
-                function detect_or_describe(description: string) -> Animal | string {
-                    client: GPT4o
-                    prompt: \`
-                        If \${description} clearly identifies an animal, return one.
-                        Otherwise, paraphrase the description.
-                        \${ctx.output_format()}
-                    \`
-                }
-            `,
-        },
-    )
-}
-
-test "llm_function_takes_interface_typed_parameter_compiles" {
-    AssertNoInterfaceErrors(
-        {
-            "llm_function_takes_interface_typed_parameter_compiles.baml": `
-                interface Animal {
-                    name: string
-                    function speak(self) -> string throws never
-                }
-                class Dog {
-                    name: string
-                    implements Animal {
-                        function speak(self) -> string { return "Woof!" }
-                    }
-                }
-                function describe_animal(a: Animal) -> string {
-                    client: GPT4o
-                    prompt: \`
-                        Describe the animal named \${a.name}.
-                        \${ctx.output_format()}
-                    \`
-                }
-            `,
-        },
-    )
-}
-
 test "interface_field_links_can_surround_methods" {
     root.compiler.AssertCompiles(
         {
@@ -1128,6 +994,87 @@ test "arithmetic_on_bounded_typevar_with_pinned_output_is_ok" {
             "arithmetic_on_bounded_typevar_with_pinned_output_is_ok.baml": `
                 function f<T extends baml.ops.Add<int, Output = int>>(x: T) -> int {
                     x + 1
+                }
+            `,
+        },
+    )
+}
+
+test "blanket_impl_meets_requires_through_its_bound" {
+    root.compiler.AssertCompiles(
+        {
+            "blanket_impl_meets_requires_through_its_bound.baml": `
+                interface Parent { function p(self) -> string throws never }
+                interface Mid requires Parent {}
+                interface Child requires Parent {}
+                interface Other requires Parent {}
+                interface Tagged requires baml.Concrete {}
+                class Box<T> {
+                    v: T
+                    implements Parent { function p(self) -> string throws never { "p" } }
+                }
+                type Boxed<T> = Box<T>
+                implement<T extends Parent> Child for T {}
+                implement<T extends Mid> Other for T {}
+                implement<T extends baml.Concrete> Tagged for T {}
+                implement<T> Mid for Boxed<T> {}
+            `,
+        },
+    )
+}
+
+test "requires_reaches_every_ancestor" {
+    root.compiler.AssertCompiles(
+        {
+            "requires_reaches_every_ancestor.baml": `
+                interface I0 { function z(self) -> int throws never }
+                interface I1 requires I0 {}
+                interface I2 requires I1 {}
+                interface I3 requires I2 {}
+                interface I4 requires I3 {}
+                interface I5 requires I4 {}
+                interface I6 requires I5 {}
+                interface I7 requires I6 {}
+                interface I8 requires I7 {}
+                interface I9 requires I8 {}
+                interface I10 requires I9 {}
+                function base<T extends I0>(t: T) -> int throws never { t.z() }
+                function bounded<T extends I10>(t: T) -> int throws never { t.z() + base(t) }
+                function existential(t: I10) -> I0 throws never { t }
+            `,
+        },
+    )
+}
+
+test "bound_member_shadows_the_one_it_requires" {
+    root.compiler.AssertCompiles(
+        {
+            "bound_member_shadows_the_one_it_requires.baml": `
+                function first<T extends baml.iter.Iterator>(it: T) -> T.Item? throws T.Error {
+                    match (it.next()) {
+                        baml.iter.Done => null,
+                        let item: T.Item => item,
+                    }
+                }
+            `,
+        },
+    )
+}
+
+// A program compiled at run time reads the stdlib from its interface, where the
+// implementations have no source block.
+test "mounted_impl_applies_to_a_type_not_yet_inferred" {
+    root.compiler.AssertCompiles(
+        {
+            "mounted_impl_applies_to_a_type_not_yet_inferred.baml": `
+                function first() -> int? {
+                    let xs = [];
+                    let it = xs.iter();
+                    xs.push(1);
+                    match (it.next()) {
+                        baml.iter.Done => null,
+                        let i: int => i,
+                    }
                 }
             `,
         },

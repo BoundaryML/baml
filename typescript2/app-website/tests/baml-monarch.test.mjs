@@ -199,7 +199,7 @@ test('BAML Monarch tokenizer does not throw on examples and fixtures', (t) => {
   const portedGrammarTokens = classicTokensFor(
     tokenizer,
     [
-      'class Inline { code int }',
+      'class Inline { code: int }',
       'template_string Welcome(name: string) #"Hello {{ name }} {# plain string #}"#',
       'function bytes() -> string { b"\\x41" }',
       'function cast(x: unknown) -> string { x.upcast<Foo>().name }',

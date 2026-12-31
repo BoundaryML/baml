@@ -24,10 +24,7 @@ mod notifications;
 mod proto;
 mod requests;
 
-pub use requests::{
-    MIN_SUPPORTED_CLIENT_PLAYGROUND_PROTOCOL, OPEN_PANEL_COMMAND, OpenPanelArgs, OpenPanelRequest,
-    PLAYGROUND_PROTOCOL, initialize_result, server_capabilities,
-};
+pub use requests::{initialize_result, server_capabilities};
 
 use crate::{
     error::LspError,
@@ -74,10 +71,6 @@ fn to_value<T: serde::Serialize>(value: T) -> Result<serde_json::Value, LspError
     serde_json::to_value(value).map_err(LspError::RequestSerializeError)
 }
 
-/// Declare the request tables. Owner handlers are
-/// `fn(&mut GlobalState, SessionKey, Params) -> Result<Result, LspError>`;
-/// snapshot handlers are `fn(&Snapshot, Params) -> Result<Result, LspError>`
-/// and must be `Send` (they run on the executor).
 macro_rules! define_request_tables {
     (
         owner { $($owner_method:tt => $owner_fn:ident),* $(,)? }
@@ -216,15 +209,9 @@ macro_rules! define_request_tables {
     };
 }
 
-/// Declare the notification table. Handlers are
-/// `fn(&mut GlobalState, SessionKey, Params) -> Result<(), LspError>`.
 macro_rules! define_notification_table {
     ( $($method:tt => $handler:ident),* $(,)? ) => {
         impl GlobalState {
-            /// Route one notification. `Err` means the notification was not
-            /// applied (unknown method, malformed params, a rejected
-            /// mutation); the host decides whether to log it. Nothing is
-            /// sent to the client from here.
             pub fn dispatch_notification(
                 &mut self,
                 session: SessionKey,
@@ -250,8 +237,6 @@ define_request_tables! {
     owner {
         "initialize" => initialize,
         "shutdown" => shutdown,
-        "workspace/executeCommand" => execute_command,
-        "codeLens/resolve" => code_lens_resolve,
     }
     snapshot {
         "baml/stdlibSource" => stdlib_source,
@@ -266,7 +251,6 @@ define_request_tables! {
         "workspace/symbol" => workspace_symbol,
         "textDocument/semanticTokens/range" => semantic_tokens_range,
         "textDocument/inlayHint" => inlay_hint,
-        "textDocument/codeLens" => code_lens,
     }
     snapshot_commit {
         "textDocument/semanticTokens/full" => semantic_tokens_full,
@@ -293,8 +277,6 @@ define_notification_table! {
 }
 
 impl GlobalState {
-    /// The lifecycle gate every request passes: `initialize` exactly once,
-    /// everything else only between `initialize` and `shutdown`.
     fn admit_request(&self, session: SessionKey, method: &str) -> Result<(), LspError> {
         let lifecycle = self.session(session)?.lifecycle;
         let is_initialize = method == lsp_request_method!("initialize");

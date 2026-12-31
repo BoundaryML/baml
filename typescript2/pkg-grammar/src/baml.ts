@@ -1,6 +1,5 @@
 import * as tm from 'tmlanguage-generator';
 
-// Authored TextMate scopes used by the BAML grammar. Widen as rules are added.
 export type BamlScope = string;
 
 type Grammar = tm.Grammar<BamlScope>;
@@ -39,12 +38,6 @@ const UPCAST_TAIL = String.raw`\s*<(?:[^(){};&+*/!%^~]|\([^(){};]*\))*>\s*\(`;
 // name).
 const DOTTED_REF = String.raw`\b(?:(${IDENT})\s*(\.)\s*)?((?:${IDENT}${ACCESSOR})*)(${IDENT})\b`;
 
-// --- Builtins --------------------------------------------------------------
-//
-// Reserved names, kept as arrays so they are a single source of truth shared by
-// the rules below (and reusable elsewhere).
-
-// Primitive types. Highlighted as builtin types, distinct from user types.
 const BUILTIN_TYPES = [
   'int',
   'float',
@@ -60,18 +53,11 @@ const BUILTIN_TYPES = [
   'Self',
 ];
 
-// Reserved root namespaces. Highlighted as builtins when they lead a path.
 const BUILTIN_NAMESPACES = ['root', 'baml'];
 
-// Non-capturing alternation of literal words: ["a", "b"] -> "(?:a|b)". The names
-// above are plain identifiers, so they need no regex escaping.
 const oneOf = (words: string[]) => `(?:${words.join('|')})`;
 
 const TOP_LEVEL_ITEMS = [
-  'client',
-  'retry_policy',
-  'generator',
-  'template_string',
   'class',
   'enum',
   'interface',
@@ -83,7 +69,7 @@ const TOP_LEVEL_ITEMS = [
   'type',
 ];
 
-const TOP_LEVEL_ITEM_START = String.raw`^\s*${oneOf(TOP_LEVEL_ITEMS)}\b`;
+const TOP_LEVEL_ITEM_START = String.raw`^\s*(?:${oneOf(TOP_LEVEL_ITEMS)}\b|macro\s+function\b|#\[)`;
 const STATEMENT_START = String.raw`(?:^\s*|\G\s*|(?<=[{;}])\s*)`;
 
 // `root` / `baml` are reserved root namespaces; when one leads a path it is a
@@ -95,8 +81,6 @@ const namespaceRoot: Rule = {
   scope: 'support.other.namespace.baml',
   match: String.raw`\b${oneOf(BUILTIN_NAMESPACES)}\b`,
 };
-
-// --- Comments --------------------------------------------------------------
 
 const lineComment: Rule = {
   key: 'line-comment',
@@ -115,12 +99,6 @@ const comments: Rule = {
   key: 'comments',
   patterns: [lineComment, blockComment],
 };
-
-// --- Shared leaf rules & block helpers --------------------------------------
-//
-// Single source of truth for the punctuation/operator leaves and the block
-// shapes that recur across dozens of rules. Each shared rule object emits one
-// repository entry, referenced wherever it appears.
 
 const comma: Rule = {
   key: 'comma',
@@ -152,16 +130,11 @@ const expressionIdentifier: Rule = {
   match: String.raw`\b${IDENT}\b`,
 };
 
-// `{ "0": { scope } }` is the begin/endCaptures shape used by most delimited
-// rules; caps0 names it once. Only valid where group 0 is the sole capture.
 const caps0 = (scope: BamlScope) => ({ '0': { scope } });
 
 const BLOCK_BEGIN = 'punctuation.definition.block.begin.baml';
 const BLOCK_END = 'punctuation.definition.block.end.baml';
 
-// A `{ ... }` block carrying the standard block-punctuation scopes. `end`
-// defaults to a bare `}`; the blocks that also bail at the next top-level item
-// pass their own.
 function braceBlock(
   key: string,
   scope: BamlScope,
@@ -179,7 +152,6 @@ function braceBlock(
   };
 }
 
-// Repeated end-pattern fragments, named once (mirrors loopStatementEnd below).
 const EXPRESSION_BODY_END = String.raw`(?<=\})|(?=,|;|$)`;
 const MEMBER_SIGNATURE_END = String.raw`(?<=;)|(?=\r?\n|\})`;
 // Also stop at `}`: a statement that is the last in an inline block (e.g.
@@ -190,8 +162,7 @@ const STATEMENT_END = String.raw`(?=[;}]|$)`;
 const ITEM_BODY_END = String.raw`(?<=\})|(?=${TOP_LEVEL_ITEM_START})`;
 const HEADER_END = String.raw`(?=\{)|(?=${TOP_LEVEL_ITEM_START})`;
 
-// Trailing alternation that ends an attribute / enum-variant at the next item.
-const ITEM_END_TAIL = String.raw`\s*\}|\s+${IDENT}\b|\r?\n\s*(?:${IDENT}\b|@@|\})`;
+const ITEM_END_TAIL = String.raw`\s*\}|\s+${IDENT}\b|\r?\n\s*(?:${IDENT}\b|@|\})`;
 
 // --- Literals --------------------------------------------------------------
 //
@@ -274,14 +245,12 @@ const backtickDelimiterEscape: Rule = {
   match: String.raw`\\[` + '`' + String.raw`$]`,
 };
 
-// `\x00`-`\x7F`: strings only allow ASCII code points.
 const stringHexEscape: Rule = {
   key: 'string-escape-hex',
   scope: 'constant.character.escape.hex.baml',
   match: String.raw`\\x[0-7][0-9A-Fa-f]`,
 };
 
-// `\uHHHH` or `\u{H...}` with `_` allowed only between hex digits.
 const stringUnicodeEscape: Rule = {
   key: 'string-escape-unicode',
   scope: 'constant.character.escape.unicode.baml',
@@ -314,14 +283,12 @@ const byteStringHexEscape: Rule = {
   match: String.raw`\\x[0-9A-Fa-f]{2}`,
 };
 
-// A code point isn't a byte: `\u` escapes are errors in byte strings.
 const byteStringInvalidEscape: Rule = {
   key: 'byte-string-escape-invalid',
   scope: 'invalid.illegal.escape.baml',
   match: String.raw`\\(?:x[0-9A-Fa-f]?|u(?:\{[^}"\\]*\}?|[0-9A-Fa-f]{0,4})|.|$)`,
 };
 
-// Non-ASCII text is an error in byte strings; spell the bytes with `\xHH`.
 const byteStringNonAscii: Rule = {
   key: 'byte-string-non-ascii',
   scope: 'invalid.illegal.character.baml',
@@ -345,7 +312,6 @@ const backtickInterpolation: IncludeRule = {
   patterns: [],
 };
 
-// Plain double-quoted string: `"..."`.
 const stringLiteral: Rule = {
   key: 'string-literal',
   scope: 'string.quoted.double.baml',
@@ -356,8 +322,6 @@ const stringLiteral: Rule = {
   patterns: [stringEscape],
 };
 
-// Byte string literal: `b"..."`. The parser only treats the prefix as special
-// when it is adjacent to the quote; `b "..."` remains an identifier plus string.
 const byteStringLiteral: Rule = {
   key: 'byte-string-literal',
   scope: 'string.quoted.binary.double.baml',
@@ -387,34 +351,11 @@ const rawQuotedStringLiteral: Rule = {
   patterns: [{ key: 'raw-quoted-string-escaped-char', match: String.raw`\\.` }],
 };
 
-// Raw and backtick strings use a balanced run of delimiters (`##"..."##`,
-// ```` ```...``` ````). A single backreference rule would be the natural fit,
+// Backtick strings use a balanced run of delimiters (```` ```...``` ````). A single backreference rule would be the natural fit,
 // but tmlanguage-generator validates each regex standalone and Oniguruma rejects
 // the unresolvable `\1` -- so we enumerate one rule per delimiter count up to
 // `MAX_DELIMITER`. The lexer allows any count; 8 covers every realistic string.
 const MAX_DELIMITER = 8;
-
-// Each rule pins exactly N hashes: `(?<!#)` stops a shorter rule from matching
-// inside a longer opener, and the trailing `"` bounds the right side.
-function rawStringRules(max: number): Rule[] {
-  return Array.from({ length: max }, (_, i) => max - i).map((n) => ({
-    key: `raw-string-${n}`,
-    scope: 'string.quoted.raw.baml',
-    begin: String.raw`(?<!#)(#{${n}})"`,
-    beginCaptures: {
-      '1': { scope: 'punctuation.definition.string.begin.baml' },
-    },
-    end: String.raw`"(#{${n}})`,
-    endCaptures: {
-      '1': { scope: 'punctuation.definition.string.end.baml' },
-    },
-  }));
-}
-
-const rawStringLiteral: Rule = {
-  key: 'raw-string',
-  patterns: rawStringRules(MAX_DELIMITER),
-};
 
 // Backticks have no terminator character, so each rule is pinned to exactly N
 // with lookarounds on both sides (`(?<!\`)...(?!\`)`); a shorter run inside (a
@@ -449,7 +390,6 @@ const typeLiteral: Rule = {
     nullLiteral,
     numericLiteral,
     stringLiteral,
-    rawStringLiteral,
     backtickStringLiteral,
   ],
 };
@@ -499,100 +439,6 @@ const codeBlock: Rule = braceBlock('code-block', 'meta.block.code.baml', [
   comments,
   blockContents,
 ]);
-
-const templateComment: Rule = {
-  key: 'template-comment',
-  scope: 'comment.block.template.baml',
-  begin: String.raw`\{#`,
-  beginCaptures: caps0('punctuation.definition.comment.begin.baml'),
-  end: String.raw`#\}`,
-  endCaptures: caps0('punctuation.definition.comment.end.baml'),
-};
-
-const TEMPLATE_KEYWORDS = [
-  'for',
-  'endfor',
-  'if',
-  'elif',
-  'else',
-  'endif',
-  'in',
-  'set',
-  'filter',
-  'endfilter',
-  'macro',
-  'endmacro',
-  'raw',
-  'endraw',
-];
-
-const templateKeyword: Rule = {
-  key: 'template-keyword',
-  scope: 'keyword.control.template.baml',
-  match: String.raw`\b${oneOf(TEMPLATE_KEYWORDS)}\b`,
-};
-
-const templateInterpolation: Rule = {
-  key: 'template-interpolation',
-  scope: 'meta.template.interpolation.baml',
-  begin: String.raw`\{\{`,
-  beginCaptures: caps0('punctuation.section.interpolation.begin.baml'),
-  end: String.raw`\}\}`,
-  endCaptures: caps0('punctuation.section.interpolation.end.baml'),
-  patterns: [comments, templateKeyword, expression],
-};
-
-const templateControl: Rule = {
-  key: 'template-control',
-  scope: 'meta.template.control.baml',
-  begin: String.raw`\{%`,
-  beginCaptures: caps0('punctuation.section.template.begin.baml'),
-  end: String.raw`%\}`,
-  endCaptures: caps0('punctuation.section.template.end.baml'),
-  patterns: [comments, templateKeyword, expression],
-};
-
-const templateStringBodyPatterns = [
-  templateComment,
-  templateControl,
-  templateInterpolation,
-] satisfies Rule[];
-
-const templateQuotedStringBody: Rule = {
-  key: 'template-quoted-string-body',
-  scope: 'string.quoted.double.template.baml',
-  begin: String.raw`"`,
-  beginCaptures: caps0('punctuation.definition.string.begin.baml'),
-  end: String.raw`"`,
-  endCaptures: caps0('punctuation.definition.string.end.baml'),
-  patterns: [...templateStringBodyPatterns, stringEscape],
-};
-
-function templateRawStringBodyRules(max: number): Rule[] {
-  return Array.from({ length: max }, (_, i) => max - i).map((n) => ({
-    key: `template-raw-string-body-${n}`,
-    scope: 'string.quoted.raw.template.baml',
-    begin: String.raw`(?<!#)(#{${n}})(")`,
-    beginCaptures: {
-      '1': { scope: 'punctuation.definition.string.begin.baml' },
-      '2': { scope: 'punctuation.definition.string.begin.baml' },
-    },
-    end: String.raw`(")(#{${n}})`,
-    endCaptures: {
-      '1': { scope: 'punctuation.definition.string.end.baml' },
-      '2': { scope: 'punctuation.definition.string.end.baml' },
-    },
-    patterns: templateStringBodyPatterns,
-  }));
-}
-
-const templateStringBody: Rule = {
-  key: 'template-string-body',
-  patterns: [
-    ...templateRawStringBodyRules(MAX_DELIMITER),
-    templateQuotedStringBody,
-  ],
-};
 
 const arrayExpression: Rule = {
   key: 'array-expression',
@@ -675,22 +521,6 @@ const constructorExpression: Rule = {
           end: String.raw`(?=,|\})`,
           patterns: [comments, expression],
         },
-        {
-          // Shorthand (colon-less) field form used in test `args` and config
-          // blocks: `text "Jane"`, `functions [F]`, `max_retries 3`. The name
-          // is the identifier at entry start (right after `{`, `,`, a
-          // newline, or a closing block comment); the lookahead pins a
-          // literal-ish value start so a bare expression entry is never
-          // misread as a field name.
-          key: 'constructor-field-shorthand',
-          scope: 'meta.constructor.field.baml',
-          begin: String.raw`(?:^|(?<=[{,])|(?<=\*/))[ \t]*(${IDENT})[ \t]+(?=#+"|"|b"|\`|\[|[0-9+-]|true\b|false\b|null\b|env\b)`,
-          beginCaptures: {
-            '1': { scope: 'variable.other.property.baml' },
-          },
-          end: String.raw`(?=,|\})`,
-          patterns: [comments, expression],
-        },
         comma,
       ],
     },
@@ -722,7 +552,6 @@ const expressionPathMemberCapture = {
   patterns: [accessorDot, expressionIdentifier],
 };
 
-// Every call-style expression shares one parenthesized argument list.
 const callArguments: Rule = {
   key: 'call-arguments',
   scope: 'meta.function-call.arguments.baml',
@@ -733,11 +562,8 @@ const callArguments: Rule = {
   patterns: [comments, expression, comma],
 };
 
-// The lookahead every call begin uses to require `(` (optionally after a
-// type-argument list) without consuming it.
 const CALL_ARGS_LOOKAHEAD = String.raw`(?=\s*(?:<(?:[^(){};]|\([^(){};]*\))*>\s*)?\()`;
 
-// `obj.method(...)` and `obj?.method(...)` differ only by the accessor.
 function memberCall(
   key: string,
   scope: BamlScope,
@@ -761,7 +587,6 @@ function memberCall(
   };
 }
 
-// `obj.field` and `obj?.field` differ only by the accessor.
 function memberAccess(key: string, scope: BamlScope, accessor: string): Rule {
   return {
     key,
@@ -946,6 +771,22 @@ const spawnExpression: Rule = {
   ],
 };
 
+// Where a declaration can start: on its line, or after `#[...]`.
+const DECLARATION_START = String.raw`(?:^|(?<=\]))\s*`;
+
+// `quote { ... }`, the code that a macro makes. `quote` is also a name, as in
+// `quote { a: 1 }`.
+const quoteExpression: Rule = {
+  key: 'quote-expression',
+  scope: 'meta.expression.quote.baml',
+  begin: String.raw`\b(quote)\b(?=\s*\{(?!\s*${IDENT}\s*:))`,
+  beginCaptures: {
+    '1': { scope: 'keyword.operator.expression.quote.baml' },
+  },
+  end: EXPRESSION_BODY_END,
+  patterns: [comments, codeBlock],
+};
+
 const awaitExpression: Rule = {
   key: 'await-expression',
   scope: 'keyword.operator.expression.await.baml',
@@ -1031,16 +872,12 @@ const expressionOperator: Rule = {
   ],
 };
 
-// --- Types -----------------------------------------------------------------
-
 const primitiveType: Rule = {
   key: 'primitive-type',
   scope: 'support.type.primitive.baml',
   match: String.raw`\b${oneOf(BUILTIN_TYPES)}\b`,
 };
 
-// One segment of a namespace path, and the `.` between segments. These only
-// re-tokenize the prefix captured by `typeReference` below.
 const namespaceSegment: Rule = {
   key: 'namespace-segment',
   scope: 'entity.name.namespace.baml',
@@ -1054,7 +891,6 @@ const namespaceSegment: Rule = {
 // the final type name. For a bare `Foo`, only group 4 is present.
 const typeReference: Rule = {
   key: 'type-reference',
-  // The whole reference gets no single colour; only its captures do.
   scope: tm.meta,
   match: DOTTED_REF,
   captures: {
@@ -1088,7 +924,7 @@ const typeArrowOperator: Rule = {
 const typeThrowsOperator: Rule = {
   key: 'type-throws-operator',
   scope: 'keyword.operator.expression.throws.baml',
-  match: String.raw`\bthrows\b`,
+  match: String.raw`\bthrows\b(?!\s*:)`,
 };
 
 const typeAsOperator: Rule = {
@@ -1111,8 +947,6 @@ const associatedTypeProjection: Rule = {
   patterns: [comments, typeAsOperator, typeExpression],
 };
 
-// `(int, (string, bool))`, `(int,)`, `(A | B)`, `(int) -> int`: a group nests,
-// so a suffix after the inner `)` stays inside the enclosing type.
 const typeGroup: Rule = {
   key: 'type-group',
   scope: 'meta.group.type.baml',
@@ -1123,7 +957,6 @@ const typeGroup: Rule = {
   patterns: [comments, typeExpression],
 };
 
-// Brackets, angles, and commas are pure punctuation.
 const typePunctuation: Rule = {
   key: 'type-punctuation',
   scope: 'punctuation.definition.type.baml',
@@ -1178,7 +1011,6 @@ const attributeArguments: Rule = {
   ],
 };
 
-// `@name` / `@@name` annotation heads tokenize their dotted path identically.
 const attributeNameCaptures = {
   '1': {
     scope:
@@ -1190,7 +1022,7 @@ const attributeNameCaptures = {
 const attribute: Rule = {
   key: 'attribute',
   scope: 'meta.attribute.baml',
-  begin: String.raw`(@)(?!@)\s*(${DOTTED_IDENT})\b`,
+  begin: String.raw`(@)\s*(${DOTTED_IDENT})\b`,
   beginCaptures: attributeNameCaptures,
   end: String.raw`(?<=\))|(?=\s*@|\s*,|${ITEM_END_TAIL})`,
   patterns: [comments, attributeArguments],
@@ -1199,17 +1031,35 @@ const attribute: Rule = {
 const bareAttribute: Rule = {
   key: 'bare-attribute',
   scope: 'meta.attribute.baml',
-  match: String.raw`(@)(?!@)\s*(${DOTTED_ATTRIBUTE_IDENT}|skip)\b(?=\s*(?:@|,|\}|$|//|/\*))`,
+  match: String.raw`(@)\s*(${DOTTED_ATTRIBUTE_IDENT}|skip)\b(?=\s*(?:@|,|\}|$|//|/\*))`,
   captures: attributeNameCaptures,
 };
 
-const blockAttribute: Rule = {
-  key: 'block-attribute',
-  scope: 'meta.attribute.block.baml',
-  begin: String.raw`(@@)\s*(${DOTTED_IDENT})\b`,
+const macroAttributeArguments: Rule = {
+  key: 'macro-attribute-arguments',
+  scope: 'meta.attribute.arguments.baml',
+  begin: String.raw`\(`,
+  beginCaptures: caps0(
+    'punctuation.definition.annotation-arguments.begin.bracket.round.baml',
+  ),
+  end: String.raw`\)`,
+  endCaptures: caps0(
+    'punctuation.definition.annotation-arguments.end.bracket.round.baml',
+  ),
+  patterns: [comments, expression, comma],
+};
+
+// `#[tools.logged(level = 2)]`: a macro changes the declaration after it.
+const macroAttribute: Rule = {
+  key: 'macro-attribute',
+  scope: 'meta.attribute.macro.baml',
+  begin: String.raw`(#\[)\s*(${DOTTED_IDENT})\b`,
   beginCaptures: attributeNameCaptures,
-  end: String.raw`(?<=\))|(?=\s*@@|\s*@|\s*,|${ITEM_END_TAIL})`,
-  patterns: [comments, attributeArguments],
+  end: String.raw`\]`,
+  endCaptures: caps0(
+    'punctuation.definition.annotation.baml storage.type.annotation.baml',
+  ),
+  patterns: [comments, macroAttributeArguments],
 };
 
 // A field's type. Order matters: primitives and literals are claimed before the
@@ -1370,8 +1220,6 @@ pattern.patterns = [
   typeExpression,
 ];
 
-// `is <pattern>` ends before the next operator/delimiter; `extra` appends to the
-// end char class so the condition-position variant also stops at `{`.
 function isPatternRule(key: string, inner: Rule, extra = ''): Rule {
   return {
     key,
@@ -1408,8 +1256,6 @@ const conditionIsPatternExpression: Rule = isPatternRule(
   '{',
 );
 
-// `let`/`const` binding pattern that ends at the `=`. requireIntro gates the
-// lookahead for the contexts that must see a binding keyword first.
 function bindingPatternRule(
   key: string,
   scope: BamlScope,
@@ -1635,8 +1481,6 @@ const letElseClause: Rule = {
   patterns: [comments, codeBlock],
 };
 
-// Shared across both for-header variants (and both forHeaderPatterns calls);
-// the in-pattern begin is context-independent so one object serves every site.
 const forInPattern: Rule = {
   key: 'for-in-pattern',
   scope: 'meta.pattern.for-in.baml',
@@ -1715,7 +1559,6 @@ const forStatement: Rule = {
   ],
 };
 
-// A bare `${ keyword }` interpolation control (else / endfor / endif).
 function interpolationKeyword(
   key: string,
   metaScope: BamlScope,
@@ -1845,16 +1688,14 @@ backtickInterpolation.patterns = [
   },
 ];
 
-// --- Classes ---------------------------------------------------------------
-
 // A field's type arguments nest, so the commas in `map<map<K, V>, W>` stay
 // inside the type instead of ending the field. Tuple types already nest.
 const fieldTypeArguments: Rule = typeArgumentsRule('field-type-arguments', '');
 fieldTypeArguments.patterns = [comments, fieldTypeArguments, typeExpression];
 
-// `<name> <type>` inside a class body. The colon is optional: the parser accepts
-// both `name string` and `name: string` (parse_field eats an optional Colon), so
-// scope it only when present. Inline classes (`class E { code int }`) need the
+// `<name>: <type>` inside a class body. The language requires the colon, but it
+// may sit on a later line than the name and rules match one line at a time, so
+// it stays optional here. Inline classes (`class E { code: int }`) need the
 // `{` branch in addition to the normal start-of-line branch, and fields that
 // share a line (`{ a: int, b: string }`) start after and end before a `,`.
 const field: Rule = {
@@ -1979,6 +1820,7 @@ expression.patterns = [
   parenthesizedExpression,
   ifExpression,
   matchExpression,
+  quoteExpression,
   spawnExpression,
   mapExpression,
   constructorExpression,
@@ -2005,12 +1847,12 @@ guardExpression.patterns = expression.patterns.map((rule) =>
 );
 
 conditionExpression.patterns = expression.patterns
-  .filter((rule) => rule !== constructorExpression)
+  // The `{` after a condition is the body.
+  .filter((rule) => rule !== constructorExpression && rule !== quoteExpression)
   .map((rule) =>
     rule === isPatternExpression ? conditionIsPatternExpression : rule,
   );
 
-// `-> Type` return clause; only the end differs between sites.
 function returnTypeRule(key: string, end: string): Rule {
   return {
     key,
@@ -2063,8 +1905,6 @@ const declarationTypeParameters: Rule = {
   ],
 };
 
-// A `<keyword> ...` statement: STATEMENT_START + the keyword, ending at the
-// statement terminator. `patterns`/`end` default to a bare keyword statement.
 function keywordStatement(
   key: string,
   metaScope: BamlScope,
@@ -2171,123 +2011,6 @@ const letTypeStatement: Rule = {
   ],
 };
 
-const watchStatement: Rule = keywordStatement(
-  'watch-statement',
-  'meta.statement.watch.baml',
-  'watch',
-  'keyword.control.watch.baml',
-  [
-    comments,
-    bindingPatternRule(
-      'watch-statement-pattern',
-      'meta.pattern.watch.baml',
-      true,
-    ),
-    assignmentOperator,
-    expression,
-  ],
-);
-
-const configBlock: IncludeRule = {
-  key: 'config-block',
-  patterns: [],
-};
-
-const configArray: IncludeRule = {
-  key: 'config-array',
-  patterns: [],
-};
-
-configBlock.patterns = [
-  braceBlock('config-block-body', 'meta.config.block.baml', [
-    comments,
-    {
-      key: 'config-field',
-      scope: 'meta.field.config.baml',
-      begin: String.raw`(?:^\s*|(?<=[\{,])\s*)(?:(${IDENT})\b|("(?:\\.|[^"\\])*"))\s*(:)?`,
-      beginCaptures: {
-        '1': { scope: 'variable.other.property.baml' },
-        '2': { patterns: [stringLiteral] },
-        '3': { scope: 'punctuation.separator.colon.baml' },
-      },
-      end: String.raw`(?=,|\r?\n|\})`,
-      patterns: [comments, configBlock, configArray, expression],
-    },
-    comma,
-  ]),
-];
-
-configArray.patterns = [
-  {
-    key: 'config-array-body',
-    scope: 'meta.config.array.baml',
-    begin: String.raw`\[`,
-    beginCaptures: caps0('punctuation.definition.array.begin.baml'),
-    end: String.raw`\]`,
-    endCaptures: caps0('punctuation.definition.array.end.baml'),
-    patterns: [comments, configBlock, configArray, expression, comma],
-  },
-];
-
-const clientItem: Rule = {
-  key: 'client',
-  scope: 'meta.client.baml',
-  begin: String.raw`^\s*(client)\b(?:\s*(<)\s*(${IDENT})\s*(>)\s*|\s+)(${IDENT})\b(?=\s*\{)`,
-  beginCaptures: {
-    '1': { scope: 'keyword.declaration.client.baml' },
-    '2': { scope: 'punctuation.definition.type-parameters.begin.baml' },
-    '3': { scope: 'support.type.client.baml' },
-    '4': { scope: 'punctuation.definition.type-parameters.end.baml' },
-    '5': { scope: 'entity.name.client.baml' },
-  },
-  end: String.raw`(?<=\})`,
-  patterns: [comments, configBlock],
-};
-
-const retryPolicyItem: Rule = {
-  key: 'retry-policy',
-  scope: 'meta.retry-policy.baml',
-  begin: String.raw`^\s*(retry_policy)\s+(${IDENT})\b(?=\s*\{)`,
-  beginCaptures: {
-    '1': { scope: 'keyword.declaration.retry-policy.baml' },
-    '2': { scope: 'entity.name.retry-policy.baml' },
-  },
-  end: String.raw`(?<=\})`,
-  patterns: [comments, configBlock],
-};
-
-const generatorItem: Rule = {
-  key: 'generator',
-  scope: 'meta.generator.baml',
-  begin: String.raw`^\s*(generator)\b(?:\s+(${IDENT}))?\s*(?=\{)`,
-  beginCaptures: {
-    '1': { scope: 'keyword.declaration.generator.baml' },
-    '2': { scope: 'entity.name.generator.baml' },
-  },
-  end: String.raw`(?<=\})`,
-  patterns: [comments, configBlock],
-};
-
-const templateStringItem: Rule = {
-  key: 'template-string',
-  scope: 'meta.template-string.baml',
-  begin: String.raw`^\s*(template_string)\b`,
-  beginCaptures: {
-    '1': { scope: 'keyword.declaration.template-string.baml' },
-  },
-  end: String.raw`(?:(?<=#)|(?<="))(?=\s*(?:\r?\n|$))|(?=${TOP_LEVEL_ITEM_START})`,
-  patterns: [
-    comments,
-    {
-      key: 'template-string-name',
-      scope: 'entity.name.function.template-string.baml',
-      match: String.raw`\b${IDENT}\b`,
-    },
-    functionParameters,
-    templateStringBody,
-  ],
-};
-
 const enumHeader: Rule = {
   key: 'enum-header',
   scope: 'meta.enum.header.baml',
@@ -2310,21 +2033,21 @@ const enumVariant: Rule = {
   beginCaptures: {
     '1': { scope: 'variable.other.enummember.baml' },
   },
-  end: String.raw`(?=,|\s+@@|${ITEM_END_TAIL})`,
+  end: String.raw`(?=,|${ITEM_END_TAIL})`,
   patterns: [comments, bareAttribute, attribute],
 };
 
 const enumBody: Rule = braceBlock(
   'enum-body',
   'meta.enum.body.baml',
-  [comments, blockAttribute, enumVariant, comma],
+  [comments, macroAttribute, bareAttribute, attribute, enumVariant, comma],
   String.raw`\}|(?=${TOP_LEVEL_ITEM_START})`,
 );
 
 const enumItem: Rule = {
   key: 'enum',
   scope: 'meta.enum.baml',
-  begin: String.raw`^\s*(enum)\b`,
+  begin: String.raw`${DECLARATION_START}(enum)\b`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.enum.baml' },
   },
@@ -2335,7 +2058,7 @@ const enumItem: Rule = {
 const typeAliasItem: Rule = {
   key: 'type-alias',
   scope: 'meta.type-alias.baml',
-  begin: String.raw`^\s*(type)\s+(${IDENT})\s*(=)`,
+  begin: String.raw`${DECLARATION_START}(type)\s+(${IDENT})\s*(=)`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.type-alias.baml' },
     '2': { scope: 'entity.name.type.alias.baml' },
@@ -2364,7 +2087,7 @@ const testHeader: Rule = {
 const testItem: Rule = {
   key: 'test',
   scope: 'meta.test.baml',
-  begin: String.raw`^\s*(test)\b(?!(?:[^\S\r\n]+${IDENT}[^\S\r\n]*\{[^\S\r\n]*(?:functions|type_builder)\b))`,
+  begin: String.raw`^\s*(test)\b`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.test.baml' },
   },
@@ -2394,7 +2117,6 @@ blockContents.patterns = [
   comments,
   testsetItem,
   testItem,
-  watchStatement,
   letTypeStatement,
   letStatement,
   returnStatement,
@@ -2411,45 +2133,17 @@ blockContents.patterns = [
 const functionBlock: Rule = braceBlock(
   'function-block',
   'meta.block.function.baml',
-  [
-    {
-      key: 'llm-client-field',
-      scope: 'meta.field.llm.client.baml',
-      begin: String.raw`^\s*(client)\b\s*(:)?(?!\s*\.)`,
-      beginCaptures: {
-        '1': { scope: 'keyword.other.llm.client.baml' },
-        '2': { scope: 'punctuation.separator.colon.baml' },
-      },
-      end: String.raw`$`,
-      patterns: [comments, expression],
-    },
-    {
-      key: 'llm-prompt-field',
-      scope: 'meta.field.llm.prompt.baml',
-      begin: String.raw`^\s*(prompt)\b\s*(:)?`,
-      beginCaptures: {
-        '1': { scope: 'keyword.other.llm.prompt.baml' },
-        '2': { scope: 'punctuation.separator.colon.baml' },
-      },
-      end: String.raw`$`,
-      patterns: [
-        comments,
-        templateStringBody,
-        backtickStringLiteral,
-        expression,
-      ],
-    },
-    blockContents,
-  ],
+  [blockContents],
 );
 
 const functionItem: Rule = {
   key: 'function',
   scope: 'meta.function.baml',
-  begin: String.raw`^\s*(function)\s+(${IDENT})\b`,
+  begin: String.raw`${DECLARATION_START}(?:(macro)\s+)?(function)\s+(${IDENT})\b`,
   beginCaptures: {
-    '1': { scope: 'keyword.declaration.function.baml' },
-    '2': { scope: 'entity.name.function.baml' },
+    '1': { scope: 'storage.modifier.macro.baml' },
+    '2': { scope: 'keyword.declaration.function.baml' },
+    '3': { scope: 'entity.name.function.baml' },
   },
   end: String.raw`(?<=\})`,
   patterns: [
@@ -2486,7 +2180,7 @@ const associatedTypeItem: Rule = {
 const interfaceMethodSignature: Rule = {
   key: 'interface-method-signature',
   scope: 'meta.function.signature.baml',
-  begin: String.raw`^\s*(function)\s+(${IDENT})\b(?=[^{\r\n]*(?:\r?\n|;|\}))`,
+  begin: String.raw`${DECLARATION_START}(function)\s+(${IDENT})\b(?=[^{\r\n]*(?:\r?\n|;|\}))`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.function.baml' },
     '2': { scope: 'entity.name.function.baml' },
@@ -2525,7 +2219,6 @@ const interfaceFieldLink: Rule = {
   patterns: [comments, semicolon],
 };
 
-// `\G`-anchored type position in an implements header; scope + end vary.
 function typeTargetClause(key: string, scope: BamlScope, end: string): Rule {
   return {
     key,
@@ -2541,6 +2234,7 @@ const implementsBody: Rule = braceBlock(
   'meta.implements.body.baml',
   [
     comments,
+    macroAttribute,
     functionItem,
     associatedTypeItem,
     interfaceFieldLink,
@@ -2553,7 +2247,7 @@ const implementsBody: Rule = braceBlock(
 const implementsBlock: Rule = {
   key: 'implements-block',
   scope: 'meta.implements.baml',
-  begin: String.raw`^\s*(implements|implement)\b`,
+  begin: String.raw`${DECLARATION_START}(implements|implement)\b(?!\s*:)`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.implements.baml' },
   },
@@ -2572,7 +2266,7 @@ const implementsBlock: Rule = {
 const implementsForItem: Rule = {
   key: 'implements-for',
   scope: 'meta.implements-for.baml',
-  begin: String.raw`^\s*(implements|implement)\b`,
+  begin: String.raw`${DECLARATION_START}(implements|implement)\b(?!\s*:)`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.implements.baml' },
   },
@@ -2602,7 +2296,7 @@ const implementsForItem: Rule = {
 const interfaceItem: Rule = {
   key: 'interface',
   scope: 'meta.interface.baml',
-  begin: String.raw`^\s*(interface)\s+(${IDENT})\b`,
+  begin: String.raw`${DECLARATION_START}(interface)\s+(${IDENT})\b`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.interface.baml' },
     '2': { scope: 'entity.name.type.interface.baml' },
@@ -2614,9 +2308,12 @@ const interfaceItem: Rule = {
     interfaceRequiresClause,
     braceBlock('interface-body', 'meta.interface.body.baml', [
       comments,
+      macroAttribute,
       interfaceMethodSignature,
       functionItem,
       associatedTypeItem,
+      bareAttribute,
+      attribute,
       field,
       semicolon,
       comma,
@@ -2642,7 +2339,7 @@ const classHeader: Rule = {
 
 const classBody: Rule = braceBlock('class-body', 'meta.class.body.baml', [
   comments,
-  blockAttribute,
+  macroAttribute,
   bareAttribute,
   attribute,
   implementsBlock,
@@ -2655,7 +2352,7 @@ const classBody: Rule = braceBlock('class-body', 'meta.class.body.baml', [
 const classItem: Rule = {
   key: 'class',
   scope: 'meta.class.baml',
-  begin: String.raw`^\s*(class)\b`,
+  begin: String.raw`${DECLARATION_START}(class)\b`,
   beginCaptures: {
     '1': { scope: 'keyword.declaration.class.baml' },
   },
@@ -2707,11 +2404,9 @@ export const baml: Grammar = {
   fileTypes: ['baml'],
   patterns: [
     comments,
-    clientItem,
-    retryPolicyItem,
-    generatorItem,
-    templateStringItem,
-    blockAttribute,
+    macroAttribute,
+    bareAttribute,
+    attribute,
     enumItem,
     typeAliasItem,
     implementsForItem,

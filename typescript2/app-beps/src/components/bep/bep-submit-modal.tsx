@@ -118,7 +118,6 @@ export function BepSubmitModal({
           </div>
         </div>
 
-        {/* Shepherd message */}
         <div className="bg-muted/50 rounded-lg p-4 text-sm space-y-2">
           {versionMode === "new" ? (
             <p>
@@ -153,7 +152,6 @@ export function BepSubmitModal({
           </div>
         )}
 
-        {/* Changes summary */}
         {hasChanges && (
           <div className="space-y-2">
             <p className="text-sm font-medium">Changes to submit:</p>
@@ -181,7 +179,6 @@ export function BepSubmitModal({
           </div>
         )}
 
-        {/* Edit note */}
         <div className="space-y-2">
           <Label htmlFor="edit-note">
             {versionMode === "new" ? "Version note (optional)" : "Change note (optional)"}

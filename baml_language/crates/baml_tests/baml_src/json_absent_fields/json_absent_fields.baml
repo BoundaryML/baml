@@ -10,8 +10,10 @@ class Required {
 }
 
 class AbsentKinds {
-    id: string @alias("key"),
-    payload: json @alias("body"),
+    @sap.Alias(name = "key")
+    id: string,
+    @sap.Alias(name = "body")
+    payload: json,
     extra: unknown,
     nothing: null,
     maybe: int?,

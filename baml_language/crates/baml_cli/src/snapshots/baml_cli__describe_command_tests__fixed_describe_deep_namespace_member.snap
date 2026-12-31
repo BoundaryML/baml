@@ -4,7 +4,7 @@ expression: output
 ---
 field field  foo/bar/types.baml:3-3
 
-    field int
+    field: int
 
 container:
   class            Baz                              foo/bar/types.baml:2

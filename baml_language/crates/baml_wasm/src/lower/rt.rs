@@ -24,33 +24,22 @@ use crate::ir::{
     Terminator, ValueLocal,
 };
 
-/// A runtime call argument.
 #[derive(Clone, Debug)]
 pub(crate) enum A {
-    /// The worker pointer.
     W,
-    /// A value, passed as header and payload.
     V(ValueLocal),
-    /// An `i64`.
     I64(Operand),
-    /// An `i32` (including `u8` codes and bools).
     I32(Operand),
-    /// An `f64`.
     F64(Operand),
-    /// A pointer or `usize` (`i32`).
     P(Operand),
 }
 
-/// Explicit GC-class specification for a call's return value(s).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResultSpec {
     Void,
-    /// A 16-byte boxed `Value` returned as `(i64 header, i64 payload)`.
     Value,
-    /// A raw heap object pointer (`i32`) that must be traced by GC (`LocalClass::RawRef`).
     #[allow(dead_code)]
     RawRef,
-    /// A non-reference scalar (`i32`, `i64`, `f32`, `f64`).
     Scalar(ValType),
 }
 
@@ -94,7 +83,6 @@ fn wasm_types(t: AbiType, out: &mut Vec<ValType>) {
     }
 }
 
-/// The wasm32 signature of a runtime import.
 pub fn import_signature(imp: RtImport) -> (Vec<ValType>, Vec<ValType>) {
     let e = imp.entry();
     let mut params = Vec::new();
@@ -113,7 +101,6 @@ pub fn import_signature(imp: RtImport) -> (Vec<ValType>, Vec<ValType>) {
 }
 
 impl ModCx<'_> {
-    /// The function id of a runtime import, declaring it on first use.
     pub(crate) fn rt_import(&mut self, imp: RtImport) -> FuncId {
         if let Some(&f) = self.rt_imports.get(&imp) {
             return f;
@@ -124,7 +111,6 @@ impl ModCx<'_> {
         f
     }
 
-    /// Imports `env.<name>` with the given signature, once.
     pub(crate) fn import_named(
         &mut self,
         name: &str,
@@ -177,7 +163,6 @@ impl FnCx<'_, '_> {
         }
     }
 
-    /// Emits a call to `callee` with `ops` and explicit GC-typed `result_spec`.
     pub(crate) fn emit_call(
         &mut self,
         callee: Callee,
@@ -243,7 +228,6 @@ impl FnCx<'_, '_> {
         }
     }
 
-    /// Calls a runtime import. Value results go through frame scratch (`sret`).
     pub(crate) fn rt_call(&mut self, imp: RtImport, args: &[A], check: bool) -> R<Vec<LocalId>> {
         let f = self.rt_import(imp);
         let (_, results) = import_signature(imp);
@@ -273,7 +257,6 @@ impl FnCx<'_, '_> {
         Ok(r)
     }
 
-    /// A call to an import with no effects.
     pub(crate) fn rt_inline(&mut self, imp: RtImport, args: &[A]) -> Vec<LocalId> {
         debug_assert_eq!(
             imp.effects(),
@@ -283,23 +266,19 @@ impl FnCx<'_, '_> {
             .expect("effect-free runtime calls cannot fail to lower")
     }
 
-    /// A runtime call without an exception check.
     pub(crate) fn rt_nocheck(&mut self, imp: RtImport, args: &[A]) -> Vec<LocalId> {
         self.rt_call(imp, args, false)
             .expect("non-suspending runtime calls cannot fail to lower")
     }
 
-    /// A runtime call with the exception check its table entry requires.
     pub(crate) fn rt_check(&mut self, imp: RtImport, args: &[A]) -> R<Vec<LocalId>> {
         self.rt_call(imp, args, true)
     }
 
-    /// Calls an import that writes a `Value` through a trailing out pointer (no check).
     pub(crate) fn rt_out(&mut self, imp: RtImport, args: &[A]) -> R<ValueLocal> {
         self.rt_out_impl(imp, args, false)
     }
 
-    /// Like [`Self::rt_out`], with the exception check.
     pub(crate) fn rt_out_check(&mut self, imp: RtImport, args: &[A]) -> R<ValueLocal> {
         self.rt_out_impl(imp, args, true)
     }
@@ -313,7 +292,6 @@ impl FnCx<'_, '_> {
         Ok(self.load_frame_val(off))
     }
 
-    /// Spills values to frame scratch and returns the slice operand (0 when empty).
     pub(crate) fn val_slice(&mut self, vals: &[ValueLocal]) -> Operand {
         if vals.is_empty() {
             return Operand::I32(0);
@@ -325,7 +303,6 @@ impl FnCx<'_, '_> {
         Operand::FrameAddr(off)
     }
 
-    /// Runs a resumable runtime operation (`*_start` plus the hook-call loop).
     pub(crate) fn resumable_op(&mut self, start: RtImport, args: &[A]) -> R<ValueLocal> {
         let step = self.scratch(u32_of(HOOK_STEP_OUT_SIZE));
         let hook_out = self.scratch(16);

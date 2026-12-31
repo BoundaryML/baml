@@ -288,7 +288,7 @@ test "inherited_scalar_default_method_delegating_to_self_compiles" {
                     }
                 }
                 class IntCursor {
-                    value int
+                    value: int
                     implements It {
                         type Item = int
                         function next(self) -> Self.Item? { return self.value }

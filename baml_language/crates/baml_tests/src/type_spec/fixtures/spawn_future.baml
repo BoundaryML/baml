@@ -4,7 +4,7 @@
 // both slots, fresh literals widened out. `await` distributes over
 // future unions and contributes the error side to the effect channel.
 class Boom {
-    m string
+    m: string
 }
 
 function boom() -> int throws root.Boom {

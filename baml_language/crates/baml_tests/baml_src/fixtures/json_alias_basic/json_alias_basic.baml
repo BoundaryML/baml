@@ -2,7 +2,7 @@
 // that class fields, variable declarations, and match arms all type-check.
 
 class Wrapper {
-  data json
+  data: json
 }
 
 function MakeWrapper() -> Wrapper {

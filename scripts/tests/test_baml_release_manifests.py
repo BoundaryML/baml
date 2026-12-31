@@ -19,10 +19,9 @@ class ReleaseManifestTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
         self.toolchain = self.root / "toolchain"
-        self.cffi = self.root / "cffi"
         self.wrapper = self.root / "wrapper"
         self.vsix = self.root / "vsix"
-        for directory in (self.toolchain, self.cffi, self.wrapper, self.vsix):
+        for directory in (self.toolchain, self.wrapper, self.vsix):
             directory.mkdir()
 
         contract = json.loads(PLATFORMS.read_text(encoding="utf-8"))
@@ -32,9 +31,6 @@ class ReleaseManifestTests(unittest.TestCase):
             (self.toolchain / f"baml-language-1.2.3-{triple}{suffix}").write_bytes(
                 triple.encode()
             )
-            cffi = target["artifacts"].get("cffi")
-            if cffi is not None:
-                (self.cffi / cffi["asset"]).write_bytes(triple.encode())
         for asset in expected_wrapper_assets("9.8.7"):
             (self.wrapper / asset).write_bytes(asset.encode())
         (self.vsix / "baml-language-1.2.3.vsix").write_bytes(b"vsix")
@@ -53,8 +49,6 @@ class ReleaseManifestTests(unittest.TestCase):
                 str(MANIFEST_TOOL),
                 "--toolchain-dir",
                 str(self.toolchain),
-                "--cffi-dir",
-                str(self.cffi),
                 "--wrapper-dir",
                 str(self.wrapper),
                 "--vsix-dir",
@@ -67,8 +61,6 @@ class ReleaseManifestTests(unittest.TestCase):
                 "1.2.3",
                 "--released-at",
                 "2026-07-23T12:34:56Z",
-                "--pypi-version",
-                "1.2.3",
                 "--wrapper-version",
                 "9.8.7",
                 *extra,
@@ -79,75 +71,18 @@ class ReleaseManifestTests(unittest.TestCase):
             check=check,
         )
 
-    def test_csharp_digest_and_registry_identity_are_in_dry_run_shape(self) -> None:
-        digest = "a" * 64
+    def test_manifest_is_deterministic_and_excludes_removed_sdk_registries(self) -> None:
         first = self.root / "first"
         second = self.root / "second"
-        extra = (
-            "--crates-io-version",
-            "1.2.3",
-            "--nuget-version",
-            "1.2.3",
-            "--nuget-package-sha256",
-            digest,
-            "--swiftpm-version",
-            "1.2.3",
-            "--swift-package-sha256",
-            digest,
-        )
-        self.run_tool(first, *extra)
-        self.run_tool(second, *extra)
+        self.run_tool(first)
+        self.run_tool(second)
         first_manifest = first / "version" / "1.2.3.json"
         second_manifest = second / "version" / "1.2.3.json"
         self.assertEqual(first_manifest.read_bytes(), second_manifest.read_bytes())
         manifest = json.loads(first_manifest.read_text(encoding="utf-8"))
         self.assertEqual(manifest["released_at"], "2026-07-23T12:34:56Z")
-        self.assertEqual(
-            manifest["sdks"]["csharp"],
-            {
-                "registry": "nuget",
-                "package": "baml-bridge",
-                "version": "1.2.3",
-                "verified_package_sha256": digest,
-            },
-        )
-        self.assertEqual(manifest["sdks"]["rust"]["registry"], "crates_io")
-        self.assertEqual(
-            manifest["sdks"]["swift"],
-            {
-                "registry": "swiftpm",
-                "package": "BoundaryML/baml-swift",
-                "version": "1.2.3",
-                "verified_package_sha256": digest,
-            },
-        )
-
-    def test_partial_or_invalid_native_sdk_identity_fails(self) -> None:
-        cases = (
-            ("--nuget-version", "1.2.3"),
-            ("--nuget-package-sha256", "a" * 64),
-            (
-                "--nuget-version",
-                "1.2.3",
-                "--nuget-package-sha256",
-                "not-a-digest",
-            ),
-            ("--swiftpm-version", "1.2.3"),
-            ("--swift-package-sha256", "a" * 64),
-            (
-                "--swiftpm-version",
-                "1.2.3",
-                "--swift-package-sha256",
-                "not-a-digest",
-            ),
-        )
-        for index, extra in enumerate(cases):
-            result = self.run_tool(
-                self.root / f"invalid-{index}",
-                *extra,
-                check=False,
-            )
-            self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("sdks", manifest)
+        self.assertNotIn("baml_bridge_go", manifest)
 
     def test_wrapper_manifest_validates_all_variants_but_lists_self_update(
         self,
@@ -194,7 +129,6 @@ class ReleaseManifestTests(unittest.TestCase):
         )
         self.assertEqual(len(entry["sha256"]), 64)
 
-        # Also works when the wasm32 target-libs archive sits inside --toolchain-dir itself.
         (self.toolchain / "baml-language-1.2.3-wasm32-unknown-unknown.tar.gz").write_bytes(
             b"fake-wasm-target-libs"
         )

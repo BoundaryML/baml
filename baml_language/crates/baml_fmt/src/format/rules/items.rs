@@ -1,31 +1,20 @@
-//! Declarations and their parts: functions and method signatures, classes,
-//! enums, interfaces, implementations, aliases, tests, globals, and the
-//! parameter lists, docs and LLM bodies they own. One member per line in a
-//! body, `name: T,` for a field, `;` after a signature or associated type,
-//! parameters one per line with a trailing comma when the signature breaks.
-
 use baml_syntax::{
     Token,
     nodes::{
-        AnyDoc, AnyFunctionBody, AnyLlmField, AnyType, AssocTypeDecl, AssocTypeDef, Attribute,
-        ClassDef, ClientField, DefaultValue, Directive, DocLine, EnumDef, EnumVariant, Field,
-        FunctionDef, GenericParamList, HeaderLine, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, LetItem, LlmBody, MethodSig, Name, Param, ParamList, PromptField,
-        RequiresClause, ReturnType, StringLit, TestDef, ThrowsClause, ToolsField, TypeAliasDef,
-        TypeAscription, WithClause,
+        AnyDoc, AnyFunctionBody, AnyType, AssocTypeDecl, AssocTypeDef, ClassDef, DefaultValue,
+        Directive, DocLine, EnumDef, EnumVariant, Field, FunctionDef, GenericParamList,
+        ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, MethodSig, Name,
+        Param, ParamList, RequiresClause, ReturnType, StringLit, TestDef, ThrowsClause,
+        TypeAliasDef, TypeAscription, WithClause,
     },
     token::{Token, TokenIdx, TokenSet},
-    tree::{AnyNodeId, Id, List, Missing, NodeUnion},
+    tree::{AnyNodeId, Id, List, NodeUnion},
 };
 
 use crate::{
-    format::{FormatNode, Formatter, layout::multi_line_before_last},
+    format::{FormatNode, Formatter},
     ir::{Doc, GroupId},
 };
-
-// ---------------------------------------------------------------------------
-// Leaves
-// ---------------------------------------------------------------------------
 
 impl FormatNode for Name {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
@@ -51,19 +40,10 @@ impl FormatNode for Directive {
     }
 }
 
-impl FormatNode for HeaderLine {
-    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        comment_line(f, f.tree.get(id).token)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Functions
-// ---------------------------------------------------------------------------
-
-/// The signature a function definition and a method signature share.
 struct Signature {
     docs: List<AnyDoc>,
+    macro_kw: Option<Token!["macro"]>,
+    inline_kw: Option<Token!["inline"]>,
     modifier: Option<Token![FunctionModifier]>,
     rust_crate: Option<Id<StringLit>>,
     kw: Token!["function"],
@@ -75,9 +55,6 @@ struct Signature {
 }
 
 impl Signature {
-    /// `function name<G>(params) -> R throws E`, `rust`, `rust "<crate>"`, or
-    /// `builtin` before it for a bodiless function, and the docs before that
-    /// (see [`signature`] for the layout).
     fn doc<'a>(&self, f: &Formatter<'a>) -> Doc<'a> {
         let d = f.docs;
         let ret = AnyNodeId::of(self.ret);
@@ -90,9 +67,18 @@ impl Signature {
             f.trailing_of(ret),
             self.throws,
         );
-        let head = self.modifier.map_or(self.kw.idx, |modifier| modifier.idx);
+        let head = self
+            .macro_kw
+            .map(|kw| kw.idx)
+            .or_else(|| self.inline_kw.map(|kw| kw.idx))
+            .or_else(|| self.modifier.map(|modifier| modifier.idx))
+            .unwrap_or(self.kw.idx);
         d.concat([
             f.docs(self.docs, head),
+            self.macro_kw
+                .map_or(Doc::NIL, |kw| d.concat([f.token(kw), Doc::SPACE])),
+            self.inline_kw
+                .map_or(Doc::NIL, |kw| d.concat([f.token(kw), Doc::SPACE])),
             self.modifier.map_or(Doc::NIL, |modifier| {
                 d.concat([
                     f.token(modifier),
@@ -111,21 +97,6 @@ impl Signature {
     }
 }
 
-/// `(params) -> R throws E` after a name or before a lambda's body, laid
-/// out as rustfmt lays a signature with a `where` clause out: all on one
-/// line; else `throws E` on a line of its own under the return type — the
-/// clause moves before the parameters break, as a `where` clause never
-/// breaks them; else the parameters one per line, `) -> R` on the closing
-/// line and `throws E` beside it when it then fits. The parameters and the
-/// return type are one group, so the parameters break before a return type
-/// does; the `throws` clause is a group of its own. The whole is a named
-/// group, returned so that a lambda can break its body once its signature
-/// broke. A line comment after the parameters ends the line, and what
-/// follows it goes one level in; one after or inside the return type leaves
-/// the parameters to themselves. What follows the signature — a body's `{`
-/// — goes after a [`Doc::HANG_LINE`]: on the signature's last line when
-/// that line is the signature's own, on a line of its own when it is a
-/// continuation line (`    throws E`, `    | B`).
 pub(super) fn signature<'a>(
     f: &Formatter<'a>,
     params: Doc<'a>,
@@ -180,6 +151,8 @@ impl FormatNode for FunctionDef {
         let node = f.tree.get(id);
         let signature = Signature {
             docs: node.docs,
+            macro_kw: node.macro_kw,
+            inline_kw: node.inline_kw,
             modifier: node.modifier,
             rust_crate: node.rust_crate,
             kw: node.kw,
@@ -194,7 +167,6 @@ impl FormatNode for FunctionDef {
         };
         let body = match f.tree.present(body) {
             AnyFunctionBody::Expr(block) => f.expanded_block(block),
-            AnyFunctionBody::Llm(llm) => f.node(llm),
             AnyFunctionBody::Bogus(bogus) => f.tree.absent(bogus),
         };
         f.docs.concat([signature.doc(f), Doc::HANG_LINE, body])
@@ -206,6 +178,8 @@ impl FormatNode for MethodSig {
         let node = f.tree.get(id);
         let signature = Signature {
             docs: node.docs,
+            macro_kw: None,
+            inline_kw: node.inline_kw,
             modifier: None,
             rust_crate: None,
             kw: node.kw,
@@ -220,7 +194,6 @@ impl FormatNode for MethodSig {
     }
 }
 
-/// `-> T`; a `=>` written in its place is printed as `->`.
 impl FormatNode for ReturnType {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -258,12 +231,10 @@ impl FormatNode for ParamList {
     }
 }
 
-/// `name: T = default`; `self` has neither. After a comment that ends the
-/// name's or the type's line, what follows starts the next one level in.
 impl FormatNode for Param {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
-        let name = f.tree.present(node.name);
+        let name = node.name;
         let before_default = node.ascription.map_or(AnyNodeId::of(name), AnyNodeId::of);
         let default = node.default.map_or(Doc::NIL, |default| {
             f.continuation(before_default, f.node(default))
@@ -282,19 +253,17 @@ impl FormatNode for Param {
     }
 }
 
-/// `: T`, the colon added where it was left out.
 impl FormatNode for TypeAscription {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
+        let colon = f.tree.present(node.colon);
         f.docs.concat([
-            f.punct(node.colon, ":"),
-            f.after_operator(node.colon.map(|colon| colon.idx), f.tree.present(node.ty)),
+            f.token(colon),
+            f.after_operator([colon.idx], f.tree.present(node.ty)),
         ])
     }
 }
 
-/// ` = value`, laid out as an initialiser: the value moves to a line of its
-/// own before the type before it breaks.
 impl FormatNode for DefaultValue {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -305,93 +274,6 @@ impl FormatNode for DefaultValue {
         ])
     }
 }
-
-// ---------------------------------------------------------------------------
-// LLM bodies
-// ---------------------------------------------------------------------------
-
-/// `{ client: … tools: … prompt: … }`, the fields in that order however
-/// they were written. Comments on lines of their own before the `}` trail
-/// the field written last; they stay at the end whichever field that is.
-impl FormatNode for LlmBody {
-    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        let node = f.tree.get(id);
-        let d = f.docs;
-        let written = f.tree.list(node.fields);
-        let mut fields = written.to_vec();
-        fields.sort_by_key(|field| match field {
-            AnyLlmField::Client(_) => 0,
-            AnyLlmField::Tools(_) => 1,
-            AnyLlmField::Prompt(_) => 2,
-            AnyLlmField::Bogus(bogus) => f.tree.absent(*bogus),
-        });
-        let last_written = written.last().map(NodeUnion::node_id);
-        let mut items: Vec<(AnyNodeId, Doc<'a>)> = fields
-            .iter()
-            .map(|field| {
-                let id = field.node_id();
-                let doc = if Some(id) == last_written {
-                    let (on_line, _) = f.trailing_split(id);
-                    d.concat([f.leading_of(id), f.bare(id), on_line])
-                } else {
-                    f.any(id)
-                };
-                (id, doc)
-            })
-            .collect();
-        if let (Some(last_written), Some(last)) = (last_written, items.last_mut()) {
-            let (_, closing) = f.trailing_split(last_written);
-            last.1 = d.concat([last.1, closing]);
-        }
-        f.braced_items(
-            AnyNodeId::of(id),
-            node.l,
-            &items,
-            f.tree.present(node.r),
-            false,
-        )
-    }
-}
-
-/// `key: value` of an LLM body.
-fn llm_field<'a, K: TokenSet>(
-    f: &Formatter<'a>,
-    kw: Token<K>,
-    colon: Result<Token![":"], Missing>,
-    value: Doc<'a>,
-) -> Doc<'a> {
-    f.docs.concat([
-        f.token(kw),
-        f.token(f.tree.present(colon)),
-        Doc::SPACE,
-        value,
-    ])
-}
-
-impl FormatNode for ClientField {
-    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        let node = f.tree.get(id);
-        llm_field(f, node.kw, node.colon, f.alt(f.tree.present(node.value)))
-    }
-}
-
-impl FormatNode for PromptField {
-    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        let node = f.tree.get(id);
-        llm_field(f, node.kw, node.colon, f.alt(f.tree.present(node.value)))
-    }
-}
-
-impl FormatNode for ToolsField {
-    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        let node = f.tree.get(id);
-        llm_field(f, node.kw, node.colon, f.alt(f.tree.present(node.value)))
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Classes, enums, interfaces, implementations
-// ---------------------------------------------------------------------------
 
 impl FormatNode for ClassDef {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
@@ -423,37 +305,12 @@ impl FormatNode for ClassDef {
     }
 }
 
-/// The attributes after a member's name or type: on its line when they fit,
-/// else each on a line of its own, indented. One with a multi-line template
-/// in it is measured by its first line, so a `@description(…)` holding one
-/// stays on the member's line — unless another attribute follows it, which
-/// would land on the template's closing line: then each takes a line of its
-/// own.
-fn attributes<'a>(f: &Formatter<'a>, attrs: List<Id<Attribute>>) -> Doc<'a> {
-    let d = f.docs;
-    let docs: Vec<Doc<'a>> = f
-        .tree
-        .list(attrs)
-        .iter()
-        .map(|&attr| f.node(attr))
-        .collect();
-    d.concat([
-        multi_line_before_last(&docs),
-        d.indent(
-            d.concat(
-                docs.iter()
-                    .map(|&attr| d.concat([Doc::SOFT_LINE_OR_SPACE, attr])),
-            ),
-        ),
-    ])
-}
-
-/// `name: T @attrs,` — the colon and the comma are canonical.
 impl FormatNode for Field {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         let d = f.docs;
         let name = f.tree.get(node.name).token.idx;
+        let colon = f.tree.present(node.colon);
         d.concat([
             f.docs(node.docs, name),
             d.group(d.concat([
@@ -461,12 +318,8 @@ impl FormatNode for Field {
                 f.continuation(
                     AnyNodeId::of(node.name),
                     d.concat([
-                        f.punct(node.colon, ":"),
-                        f.after_operator(
-                            node.colon.map(|colon| colon.idx),
-                            f.tree.present(node.ty),
-                        ),
-                        attributes(f, node.attrs),
+                        f.token(colon),
+                        f.after_operator([colon.idx], f.tree.present(node.ty)),
                     ]),
                 ),
             ])),
@@ -494,7 +347,6 @@ impl FormatNode for EnumDef {
     }
 }
 
-/// `Name @attrs,`
 impl FormatNode for EnumVariant {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -502,23 +354,17 @@ impl FormatNode for EnumVariant {
         let name = f.tree.get(node.name).token.idx;
         d.concat([
             f.docs(node.docs, name),
-            d.group(d.concat([f.node(node.name), attributes(f, node.attrs)])),
+            f.node(node.name),
             f.separator(node.sep, ","),
         ])
     }
 }
 
-/// `interface Name<G> requires A, B { … }`. The required interfaces break
-/// one per line under the `requires` when they do not fit, and the `{` then
-/// takes a line of its own ([`Doc::HANG_LINE`]), as rustfmt lays out a
-/// trait's supertraits.
 impl FormatNode for InterfaceDef {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         let d = f.docs;
         let name = f.tree.present(node.name);
-        // What the clause follows: a line comment there starts it on the
-        // next line, one level in, its items one level further.
         let before = node.generics.map_or(AnyNodeId::of(name), AnyNodeId::of);
         let requires = match node.requires {
             Some(requires) => {
@@ -544,8 +390,6 @@ impl FormatNode for InterfaceDef {
     }
 }
 
-/// `requires A, B` (see [`Formatter::separated`]). After a comment that
-/// ends the line before it, the keyword starts the next one level in.
 fn requires_clause<'a>(f: &Formatter<'a>, id: Id<RequiresClause>) -> Doc<'a> {
     let node = f.tree.get(id);
     let types = f.tree.present(node.types);
@@ -556,19 +400,12 @@ fn requires_clause<'a>(f: &Formatter<'a>, id: Id<RequiresClause>) -> Doc<'a> {
     f.docs.concat([f.leading_of(any), f.token(node.kw), items])
 }
 
-/// A `requires` clause with its comments: the leading ones before it, the
-/// trailing ones with its last item (see [`Formatter::separated`]).
 impl FormatNode for RequiresClause {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         requires_clause(f, id)
     }
 }
 
-/// `type Name extends B = D;` declared in an interface; when it does not
-/// fit, the bound and the default each take a line of their own under the
-/// name. With comments between a keyword and its type, the clauses stay on
-/// the name's line and the type hangs under its keyword, as after
-/// `type X = // c` in an implementation.
 impl FormatNode for AssocTypeDecl {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -610,7 +447,6 @@ impl FormatNode for AssocTypeDecl {
     }
 }
 
-/// `type Name = T;` bound in an implementation.
 impl FormatNode for AssocTypeDef {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -634,8 +470,6 @@ impl FormatNode for AssocTypeDef {
     }
 }
 
-/// `implements I { … }`; `implement` written in its place is printed as
-/// `implements`.
 impl FormatNode for ImplementsBlock {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -656,12 +490,6 @@ impl FormatNode for ImplementsBlock {
     }
 }
 
-/// `implement<G> Target for Type { … }`; `implements` written in its place
-/// is printed as `implement`, the spelling of a free-standing
-/// implementation (the block inside a class keeps `implements`). When the
-/// header does not fit, or a line comment after the target ends its line,
-/// `for Type` moves to a line of its own under it and the `{` then takes
-/// a line of its own, as rustfmt lays out an `impl` header.
 impl FormatNode for ImplementsFor {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -683,9 +511,19 @@ impl FormatNode for ImplementsFor {
             ])),
         ]));
         let for_clause = d.concat([for_clause, f.trailing_of(self_ty)]);
+        let first = node.default_kw.map_or(node.kw.idx, |kw| kw.idx);
+        let default_prefix = node
+            .default_kw
+            .map_or(Doc::NIL, |kw| d.concat([f.token(kw), Doc::SPACE]));
+        let kw_doc = if node.default_kw.is_some() {
+            f.spelled("implements", node.kw.idx)
+        } else {
+            f.spelled("implement", node.kw.idx)
+        };
         d.concat([
-            f.docs(node.docs, node.kw.idx),
-            f.spelled("implement", node.kw.idx),
+            f.docs(node.docs, first),
+            default_prefix,
+            kw_doc,
             node.generics.map_or(Doc::NIL, |generics| f.node(generics)),
             Doc::SPACE,
             f.leading_of(target),
@@ -702,7 +540,6 @@ impl FormatNode for ImplementsFor {
     }
 }
 
-/// `interface_field as class_field,`
 impl FormatNode for InterfaceFieldLink {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -724,13 +561,6 @@ impl FormatNode for InterfaceFieldLink {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Aliases, clients, tests, globals
-// ---------------------------------------------------------------------------
-
-/// `type Name = T;` — the type stays on the `=` line and breaks at its own
-/// points (a union one `| member` per line), never moving whole to the
-/// next line as an expression may.
 impl FormatNode for TypeAliasDef {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -758,9 +588,6 @@ impl FormatNode for TypeAliasDef {
     }
 }
 
-/// `test "name" with a, b { … }`: the `with` items break one per line
-/// under the keyword when they do not fit, and the `{` then takes a line of
-/// its own (see [`Formatter::separated`] and [`Doc::HANG_LINE`]).
 impl FormatNode for TestDef {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -800,15 +627,12 @@ pub(super) fn with_clause<'a>(f: &Formatter<'a>, id: Id<WithClause>) -> (Doc<'a>
     )
 }
 
-/// A `with` clause with its comments: the leading ones before it, the
-/// trailing ones with its last item (see [`Formatter::separated`]).
 impl FormatNode for WithClause {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         with_clause(f, id).0
     }
 }
 
-/// A documented file-scope `let`.
 impl FormatNode for LetItem {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);

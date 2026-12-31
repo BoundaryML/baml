@@ -52,20 +52,6 @@ const LAMBDA_RETURNS = (x: int) -> int {
     0
 };
 
-// ── `spawn` has no scheduler to launch onto during `$init` ──────────────────
-const SPAWNED = spawn { 1 };
-
-// ── `await` has nothing to wait on, directly or through a helper ────────────
-function waits() -> int {
-    let task = spawn { 2 };
-    await task
-}
-
-const AWAITED = waits();
-
-// ── io is unavailable during `$init` ─────────────────────────────────────────
-const HOME = baml.env.get("HOME");
-
 // ── A throw nothing catches would stop the program from starting (warning) ──
 function may_fail() -> int throws string {
     throw "failed"

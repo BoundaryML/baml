@@ -5,10 +5,6 @@ import type { Doc } from './_generated/dataModel';
 import { internalAction, internalQuery } from './_generated/server';
 import { internalMutation } from './triggers';
 
-// Loops API (https://loops.so/docs/api-reference). Base URL, bearer auth, and a
-// 10 req/s limit. We touch three endpoints: create a contact, update a contact
-// (fallback when it already exists), and send an event (which triggers the
-// welcome workflow that listens on that event name).
 const LOOPS_BASE = 'https://app.loops.so/api/v1';
 
 function loopsFetch(
@@ -49,7 +45,12 @@ async function upsertContact(
 
   const created = await loopsFetch(apiKey, 'POST', '/contacts/create', payload);
   if (created.status === 409) {
-    const updated = await loopsFetch(apiKey, 'PUT', '/contacts/update', payload);
+    const updated = await loopsFetch(
+      apiKey,
+      'PUT',
+      '/contacts/update',
+      payload,
+    );
     const body = await updated.json();
     if (!updated.ok || body?.success === false) {
       throw new Error(
@@ -68,7 +69,6 @@ async function upsertContact(
   return body?.id;
 }
 
-// Fire the event the welcome workflow is configured to listen on.
 async function sendWelcome(apiKey: string, eventName: string, email: string) {
   const res = await loopsFetch(apiKey, 'POST', '/events/send', {
     email,
@@ -115,9 +115,6 @@ export const recordError = internalMutation({
   },
 });
 
-// Onboard one submission to Loops: add to the council list, send the welcome
-// event, then stamp `loopsSyncedAt`. Idempotent — it no-ops if already synced.
-// Called only by the insert trigger (one row at a time); there is no sweep.
 export const onboard = internalAction({
   args: { submissionId: v.id('councilSubmissions') },
   handler: async (ctx, { submissionId }) => {
@@ -126,13 +123,14 @@ export const onboard = internalAction({
       throw new Error('LOOPS_API_KEY is not set');
     }
     const listId = process.env.LOOPS_COUNCIL_LIST_ID;
-    const eventName = process.env.LOOPS_WELCOME_EVENT ?? 'sheep_council_welcome';
+    const eventName =
+      process.env.LOOPS_WELCOME_EVENT ?? 'sheep_council_welcome';
 
     const sub = await ctx.runQuery(internal.loops.getSubmission, {
       submissionId,
     });
     if (!sub || sub.loopsSyncedAt) {
-      return; // deleted before we got here, or already onboarded
+      return;
     }
 
     try {
@@ -147,8 +145,7 @@ export const onboard = internalAction({
         error: err instanceof Error ? err.message : String(err),
         submissionId,
       });
-      throw err; // surface in the Convex logs (no auto-retry — insert only)
+      throw err;
     }
   },
 });
-

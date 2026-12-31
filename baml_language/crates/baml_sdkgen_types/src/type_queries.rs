@@ -30,7 +30,6 @@ fn collect_interface_tys(ty: &Ty, out: &mut BTreeSet<Name>) {
     });
 }
 
-/// Interface tokens referenced by public symbol signatures, fields and watchers.
 pub fn public_interface_tokens(pool: &SymbolPool) -> BTreeSet<Name> {
     fn function(value: &crate::Function, out: &mut BTreeSet<Name>) {
         for arg in &value.arguments {
@@ -57,7 +56,7 @@ pub fn public_interface_tokens(pool: &SymbolPool) -> BTreeSet<Name> {
                 }
             }
             Symbol::TypeAlias(value) => collect_interface_tys(&value.resolves_to, &mut out),
-            Symbol::Enum(_) => {}
+            Symbol::Enum(_) | Symbol::Interface(_) => {}
         }
     }
     out
@@ -95,14 +94,12 @@ mod tests {
         let (text, chain, cycle) = (name("Text"), name("Chain"), name("Cycle"));
         let mut pool = SymbolPool::new();
         insert_alias(&mut pool, &text, nullable_string.clone());
-        // `Chain = Chain[] | null`, like `json`.
         let chain_items = Ty::List(Box::new(Ty::TypeAlias(chain.clone())));
         insert_alias(
             &mut pool,
             &chain,
             Ty::Union(Box::new([chain_items, Ty::Null])),
         );
-        // A cycle with no `null` anywhere must still terminate.
         let cycle_body = Ty::Union(Box::new([Ty::TypeAlias(cycle.clone()), Ty::Int]));
         insert_alias(&mut pool, &cycle, cycle_body);
 

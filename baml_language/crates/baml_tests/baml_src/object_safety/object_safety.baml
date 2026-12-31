@@ -15,7 +15,7 @@ interface Pairable {
 }
 
 class P {
-    v int
+    v: int
 
     implements Pairable {
         function pair(x: P, y: int) -> int throws never { x.v + y }
@@ -26,7 +26,7 @@ class P {
 }
 
 class Q {
-    w int
+    w: int
 
     implements Pairable {
         function pair(x: Q, y: int) -> int throws never { x.w * y }
@@ -106,7 +106,7 @@ test "a served interface method dispatches on its later Self parameter" {
                 }
 
                 class P {
-                    v int
+                    v: int
 
                     implements Pairable {
                         function later(n: int, x: P) -> int throws never { x.v + n }
@@ -114,7 +114,7 @@ test "a served interface method dispatches on its later Self parameter" {
                 }
 
                 class Q {
-                    w int
+                    w: int
 
                     implements Pairable {
                         function later(n: int, x: Q) -> int throws never { x.w * n }
