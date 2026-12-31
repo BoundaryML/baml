@@ -8,7 +8,7 @@ homepage.workspace = true
 documentation.workspace = true
 repository.workspace = true
 license.workspace = true
-description = "Zero-Tokio integrated edge-triggered OS netpoller (kqueue/epoll/wepoll) for bex2_scheduler"
+description = "Zero-Tokio integrated edge-triggered OS netpoller (kqueue/epoll/AFD) for bex2_scheduler"
 
 [lib]
 crate-type = [ "rlib" ]
@@ -21,6 +21,9 @@ workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+mio = { workspace = true, features = [ "net", "os-poll" ] }
 
 [target.'cfg(baml_loom)'.dependencies]
 loom = { workspace = true }

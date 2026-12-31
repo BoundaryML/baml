@@ -940,7 +940,7 @@ pub(crate) fn accept_upgraded<'s>(
     Ok(WebSocketHandle::new_with_ws(ws))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[allow(clippy::items_after_statements, unsafe_code)]
 mod tests {
     extern crate bex2_runtime;

@@ -473,7 +473,7 @@ function main() -> int throws never {
     );
 }
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn pack_native_async_io_fs_http_tcp_cancellation_and_gc_stress() {
     use std::{

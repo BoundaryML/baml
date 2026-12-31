@@ -47,8 +47,9 @@ pub enum Interest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProcRegOutcome {
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(any(target_os = "linux", windows), allow(dead_code))]
     Registered,
+    #[cfg_attr(windows, allow(dead_code))]
     AlreadyExited,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     PidFd(i64),

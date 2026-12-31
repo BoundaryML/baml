@@ -22,8 +22,6 @@ class Server {
     /// address is available as `addr()`. The socket starts queuing incoming
     /// connections immediately, so a client may connect before `serve` is called.
     ///
-    /// Native builds for Windows cannot serve yet: there, `bind` throws `Io`.
-    ///
     /// # Parameters
     /// - `addr`: The address to bind. E.g. `"127.0.0.1:8080"` or `"127.0.0.1:0"`.
     //rust:async
