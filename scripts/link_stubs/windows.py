@@ -17,6 +17,7 @@ is part of Windows 10 and later; in particular C++ exception handling comes from
 `ucrtbase.dll`, not from the separately installed `vcruntime140.dll`.
 """
 
+import os
 import struct
 import subprocess
 import tempfile
@@ -213,9 +214,13 @@ def rust_lld() -> Path:
 
 def lib_command(work: Path, out: Path, machine: str, *inputs: str) -> None:
     """Run LLVM's `lib.exe` work-alike, which is built into lld."""
+    lld = rust_lld()
+    # On macOS rust-lld does not find the libLLVM in `<sysroot>/lib` by itself.
+    env = {"DYLD_FALLBACK_LIBRARY_PATH": str(lld.parents[3]), **os.environ}
     subprocess.run(
-        [str(rust_lld()), "-flavor", "link", "/lib", "/nologo", f"/machine:{machine}", f"/out:{out}", *inputs],
+        [str(lld), "-flavor", "link", "/lib", "/nologo", f"/machine:{machine}", f"/out:{out}", *inputs],
         cwd=work,
+        env=env,
         check=True,
     )
 
