@@ -1,6 +1,48 @@
 # Checking the ownership rules
 
-Results are in `../ownership.md`, under "How this was checked".
+## What was found
+
+The rules in `../ownership.md` hold up in a model of the language. There is no compiler support yet, so none of this has run on real BAML.
+
+| Check | Result |
+| --- | --- |
+| Every snippet in the doc, through a checker written from the rules | 159 snippets. All 96 error lines are rejected, and nothing else is. |
+| Every program of up to 4 statements, built from 77 kinds of statement | 2,341,108 tried and 535,092 accepted. None went wrong when run. |
+| Every program of up to 3 statements, from 90 kinds built around `match`, `if` patterns, list patterns, spreads, optionals, `break`, `continue`, `return` and linked lists, on several choices of path | 1,150,470 tried and 222,675 accepted. None went wrong when run. |
+| Random larger programs | 25,091 accepted, about 268,000 statements. None went wrong when run. |
+| Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 33,187 accepted. None went wrong. The 3,635 without locks, channels, errors or background tasks each gave one result, whatever the order. |
+| Each rule switched off in turn | For 27 of 29 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
+| Every program of up to 3 statements, from 106 kinds built around classes with a `drop` | 1,659,854 tried and 132,918 accepted. None went wrong when run. Repeated with the rule that `mut` needs the exact type, with the same result. |
+| Every program of up to 3 statements, from 92 kinds built around `AnyFunction`, its three kinds and `match` | 927,080 tried and 225,028 accepted. None went wrong when run. With programs of up to 2 statements, some do go wrong without the check at run time, or if `match` ignores the kind. |
+| `binding_lifetime`, asked after 159,104 accepted programs | It always said what the checker then allowed. |
+| 468 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
+| Every snippet rewritten in Rust | All 159 compile once the error lines are taken out or fixed. Rust rejects 83 of the 96 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
+| Five machine-checked proofs, in Lean | See below. |
+
+"Went wrong" means a separate interpreter saw a dead value used, a value with two owners, something changed while another name held it, or a data race.
+
+Each proof covers its own small language:
+
+- **Ownership.** No dead value is used, nothing has two owners, and nothing changes while someone looks at it.
+- **Scopes.** No data races. The result doesn't depend on the order or the number of workers. Nothing outlives its scope.
+- **Background tasks.** They never touch anything borrowed from outside, and globals stay safe. It also shows why `await` must use up the future, and why nobody may change a global.
+- **Cleanup.** Every `defer` runs exactly once, newest first, also after an error or a cancel, and finds its values alive.
+- **Closures.** Each kind is safe to call as often as its type says.
+
+### What isn't covered
+
+- The five proofs aren't joined into one, and nothing ties them to the checker or to a future compiler.
+- No proof covers lists built from borrows. That rule rests on the programs above.
+- No proof covers full types, or cleanup together with a `Mutex` or a channel. The programs above do combine them.
+- Patterns inside patterns weren't tried.
+- Maps were only tried on small examples, and interfaces not at all. `unknown` was checked for `clone` only. Calls on an `AnyFunction` were tried with positions and with maps, but not with names, defaults or coercion. The rest of reflection is written down but not tried.
+- Leaving early was never combined with every order of tasks, or with errors.
+- Finding stuck tasks, the exit messages and Ctrl-C are designs. They were only tried in a small experiment that isn't kept here.
+- The interpreter runs each class's own `drop`, but the separate one that tries every order of tasks doesn't.
+- Wider types, and the sections on unions, reflection and the host were mostly checked by hand.
+- The test in the section on `binding_lifetime` was written by hand. The model has no `test` or `assert`. It does check the snippets around it, and the levels in their comments were compared with its answers once.
+
+## How to run it
 
 | Folder | What it does | Run |
 | --- | --- | --- |

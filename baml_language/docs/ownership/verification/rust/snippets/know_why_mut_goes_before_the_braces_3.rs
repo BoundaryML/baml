@@ -1,11 +1,8 @@
 include!("../prelude.rs");
-// doc: d8c59555 class Halves {
-// A literal needs both fields, so the passing version fills `right` from another list.
-struct Halves<'a> { left: &'a mut Vec<i32>, right: &'a mut Vec<i32> }
-fn f(mut prices: Vec<i32>, mut sale: Vec<i32>) {
-    let t = Halves {
-        left: &mut prices,
-        right: &mut prices, //~ ERR E0499 ELSE right: &mut sale,
-    };
-    end(t);
+// doc: 3fae8f59 function open_writer(mut prices: int[]) -> Writer lends mut { prices } {
+// Rust has no clause to get wrong: `&'a mut` in the parameter always means `loans { mut prices }`.
+// So the body passes, and a caller who trusts "only a look" is the one rejected: see adversarial/b04.
+fn open_writer<'a>(prices: &'a mut Vec<i32>) -> CursorV<'a> {
+    let writer = CursorV { items: prices, at: 0 };
+    writer //~ ERR accepted:no-clause ELSE panic!()
 }

@@ -1,42 +1,90 @@
 # Ownership in BAML
 
-Every value has **one owner**. Everyone else **borrows** it, for a stretch of code you can see. From that one idea we get closures you can trust, tasks that can't race, and a program that cleans up after itself. There is no lifetime syntax.
+## 1. What it is
+
+Every value has **one owner**. Everyone else **borrows** it, for a stretch of code you can see. The compiler checks both, so a value can't be used after it's gone, and nobody can change it while someone else is looking. When the owner ends, the value is cleaned up.
+
+Closures, tasks, background work and globals all follow from that one idea. There is no lifetime syntax.
 
 This is a design, not a shipped feature. Today's compiler and runtime don't do this yet, and we expect to change both.
 
-## The path through this doc
+## 2. Overview
 
-Each part leans on the one before it. Each ends with what you **can't** do, and what to do instead.
+### 2.1 What this doc introduces
 
-1. **Ownership.** Who has a value, who may look at it, and who may change it.
-2. **Closures.** A closure uses values from around it. So it either borrows them or owns them.
-3. **Structured concurrency.** A task is a closure that runs alongside you. A `scope` promises it finishes before you move on, so it may borrow.
-4. **The process scope.** Some work should outlive the function that started it. It belongs to the program itself, so it can't borrow from you.
-5. **`global`.** Some values live as long as the program. Those are the ones everyone may share, background work included.
+- **Owning and borrowing** ([section 3](#3-owning-and-borrowing)). `own` keeps a value, `borrow` looks at it, `borrow mut` changes it. This covers objects made of borrows, taking things apart, `Clone`, `defer` and `drop`.
+- **Loans** ([section 4](#4-loans)). A function can hand its caller a borrow with `lend`. Its signature says what stays locked, with `lends { ... }`.
+- **`binding_lifetime`** ([section 5](#5-testing-it-with-binding_lifetime)). Ask the compiler what you may do with a name, and assert it in a test.
+- **Closures** ([section 6](#6-closures)). A closure borrows or owns what it uses. Its type says who may call it.
+- **Structured concurrency** ([section 7](#7-structured-concurrency)). `spawn` starts a task, and a `scope` waits for it. So a task may borrow.
+- **Process-level concurrency** ([section 8](#8-process-level-concurrency)). `global_spawn` starts a task that outlives your function. So it must own what it uses.
+- **Global variables** ([section 9](#9-global-variables)). A `global` lives as long as the program, and everyone may look at it.
+- **What needs all of that** ([section 10](#10-what-needs-all-of-the-above)). Unions, generics, functions known only while running, reflection, and the host language.
+- **Reference** ([section 11](#11-reference)). Every error, everything that isn't possible, what the runtime has to do, what is decided, and what is still open.
 
-| You write | It means | Others, meanwhile |
+### 2.2 What you may know already
+
+| From | The same here |
+| --- | --- |
+| Rust | One owner. Giving a value away ends the old name. Many looks or one change. `Clone` is asked for. Cleanup runs when the owner ends. The three kinds of closure are Rust's `Fn`, `FnMut` and `FnOnce`. |
+| Swift | `defer` runs at the end of the block. In Go it waits for the end of the function. |
+| Python | A function that lends and then cleans up works like a `@contextmanager`: it stops in the middle while the caller works, and finishes after. |
+| Trio | A `scope` is a nursery: it doesn't end until every task in it has. |
+| Go | Channels. But here, sending gives the value away. |
+
+### 2.3 What differs from Rust, and why
+
+- **Ownership is on the name, not in the type.** There is one type, `Item`. Whether you own it or borrow it is the word in front of the name. So a generic `T` is never secretly a borrow.
+- **No lifetimes in types.** The compiler follows where each borrow came from, and a signature says it with `lends { ... }`. The price: something you own can't hold a borrow, and you can't collect borrows in a list as you go ([section 3.8](#38-objects-and-lists-made-of-borrows)).
+- **A borrow lasts to `drop` or the end of the block,** not to its last use. You can always see where it ends. That matters because cleanup may run there, such as opening a lock.
+- **A function can lend something it made.** Its values and its `defer` blocks wait until the caller is done ([section 4.3](#43-lending-something-you-made)).
+- **Class fields are frozen unless marked `mut`,** for the owner too ([section 3.7](#37-what-a-class-says-about-itself)).
+- **A dead name stays dead.** You can't fill it again ([section 3.1](#31-one-owner)).
+- **A class with a `drop` can't hold borrows** ([section 3.15](#315-a-class-with-a-drop)).
+
+### 2.4 The new syntax
+
+| You write | It means | More |
 | --- | --- | --- |
-| `own x = ...` | `x` is the owner. It can read, change, and give the value away. | nobody else has it |
-| `borrow x = ...` | `x` can look at someone else's value | may look, may not change it |
-| `borrow mut x = ...` | `x` can look at it and change it | may not touch it |
-| `lend x` | end this function, and hand a borrow to my caller | locked as the signature says |
-| `drop x` | `x` is finished, here | get their access back |
-| `defer { ... }` | run this at the end, whatever happens | |
-| `scope { ... }` | wait here for every task started inside | |
-| `spawn { ... }` | start a task in this scope | |
-| `global_spawn { ... }` | start a task in the background | |
-| `global X = ...` | lives as long as the program, and is only looked at | may look |
+| `own x = ...` | `x` is the owner. It can read, change, and give the value away. Nobody else has it. | [3.1](#31-one-owner) |
+| `borrow x = ...` | `x` can look at someone else's value. Others may look too, but not change it. | [3.2](#32-looking-borrow) |
+| `borrow mut x = ...` | `x` can look at it and change it. Others may not touch it. | [3.3](#33-changing-borrow-mut) |
+| `drop x` | `x` is finished, here. If it was a borrow, others get their access back. | [3.4](#34-finishing-early-drop-x) |
+| `mut x: T`, `own x: T` | parameters that change or keep what you pass. A bare one looks. | [3.5](#35-passing-to-a-function) |
+| `mut self`, `own self` | the same, for a method's object | [3.5](#35-passing-to-a-function) |
+| `mut name: T` in a class | this field can change after construction | [3.7](#37-what-a-class-says-about-itself) |
+| `own Cart { items } = cart` | take an object apart. `borrow` looks at the parts instead | [3.9](#39-taking-things-apart) |
+| `[first, ..rest]` in a pattern | the same for a list | [3.9](#39-taking-things-apart) |
+| `...x` in a literal | every piece of `x`, written out | [3.9](#39-taking-things-apart) |
+| `take_all()` | everything out of a list, a map or bytes, leaving it empty | [3.10](#310-emptying-a-list-a-map-or-bytes) |
+| `implements Clone {}` | this class can be cloned. The compiler writes how | [3.13](#313-clone) |
+| `defer { ... }` | run this at the end of the block, whatever happens | [3.14](#314-cleaning-up-with-defer) |
+| `implements baml.Drop` | run this class's `drop(last self)` when the object ends | [3.15](#315-a-class-with-a-drop) |
+| `lend x` | end this function, and hand a borrow to my caller | [4.1](#41-lending-a-piece-of-an-argument) |
+| `lends { ... }`, `lends mut { ... }` | what stays locked while the caller has it | [4.1](#41-lending-a-piece-of-an-argument) |
+| `binding_lifetime x` | what may be done with `x` on this line | [5](#5-testing-it-with-binding_lifetime) |
+| `() -> \|mut x, own y\| { ... }` | a closure that changes `x` and keeps `y` | [6](#6-closures) |
+| `mut (int) -> void`, `once (int) -> void` | the type of a closure that changes something, or works one time | [6](#6-closures) |
+| `scope { ... }` | wait here for every task started inside | [7](#7-structured-concurrency) |
+| `spawn { ... }`, `await x` | start a task in this scope, and wait for its result | [7.2](#72-working-with-tasks) |
+| `global_spawn { ... }` | start a task in the background | [8](#8-process-level-concurrency) |
+| `global X = ...` | lives as long as the program, and is only looked at | [9](#9-global-variables) |
+| `AnyFunction` | any function at all. `match` it as a `SharedFunction`, `MutFunction` or `OnceFunction` to call it | [10.2](#102-functions-you-only-know-while-running) |
 
-Six rules carry everything below.
+### 2.5 Six rules
 
-1. **One owner.** A value sits in one place: a variable, a field, or an array slot.
+Everything below follows from these.
+
+1. **One owner.** A value sits in one place: a variable, a field, or a slot in a list or a map.
 2. **Many looks or one change.** While something is borrowed, either everyone may look or exactly one name may change it.
 3. **A borrow can't be kept.** It can't go into an owned value, a list you can change, or an owned return.
 4. **A borrow never outlives what it borrows from.** The compiler tracks this as the borrow's **sources**.
 5. **Signatures tell the truth.** `mut`, `own` and `lends { ... }` are everything a caller needs to know.
 6. **Fields are frozen unless marked `mut`.** This holds all the way down.
 
-The examples come from an online store. They share these two classes. `prices` and `sale` are lists of prices, `item` is an item, and `cart` is a cart.
+### 2.6 The classes in the examples
+
+The examples come from an online store. They share these two classes. `prices` and `sale` are lists of prices, `item` is an item, `new_items` is a list of them, and `cart` is a cart. `archive` is a function that keeps the list you give it. The last method below lends, which is [section 4](#4-loans).
 
 ```baml
 class Item {
@@ -67,11 +115,11 @@ class Cart {
 
 ---
 
-## Part 1. Ownership
+## 3. Owning and borrowing
 
-### 1.1 One owner
+### 3.1 One owner
 
-**The idea.** The scope that declares a value owns it. The owner can always change it. When the owner goes away, so does the value. You own the *binding*: ownership is never part of a type.
+**The idea.** The block that declares a value owns it. The owner can always change it. When the owner goes away, so does the value. You own the *binding*: ownership is never part of a type.
 
 **Simplest form.**
 
@@ -87,53 +135,11 @@ own sale = prices;
 print(prices);                    // error: `prices` was given to `sale`
 ```
 
-**You want to keep both.** Make a second value.
+**You want to keep both.** Make a second value. A list can be cloned when everything in it can ([section 3.13](#313-clone)).
 
 ```baml
 own sale = prices.clone();
 prices.push(1);                   // ok: two separate lists
-```
-
-**You want to clone your own class.** Say that it can be. Only a type that implements `Clone` has `clone()`. A list or a map has it when everything inside does.
-
-```baml
-class Address {
-  city: string
-
-  implements Clone {}             // the compiler writes `clone`, field by field
-}
-
-own home = Address { city: "Oslo" };
-own work = home.clone();          // ok
-own other = cart.clone();         // error: `Cart` does not implement `Clone`
-```
-
-The compiler writes `clone` only if every field can be cloned and the class has no `drop`. Two copies of an open file would close it twice. If such a class should be clonable anyway, write `clone` yourself, and say what a second one means.
-
-**You want to clone in a generic function.** Ask for it in the signature. A bare `T` could be anything, so it can't be cloned.
-
-```baml
-function twice<T extends Clone>(value: T) -> T[] {
-  [value.clone(), value.clone()]  // ok
-}
-
-function again<T>(value: T) -> T {
-  value.clone()                   // error: `T` does not implement `Clone`
-}
-```
-
-**You want to find out while running.** `match` on it. This works for `unknown` too, and for a `T` whose signature says nothing.
-
-```baml
-function keep_if_possible<T>(value: T) -> bool {
-  match (value) {
-    borrow c: Clone => {
-      own kept = c.clone();       // ok
-      return true;
-    },
-    _ => { return false; }
-  }
-}
 ```
 
 **You want numbers and strings to just work.** They do. Only things that can't change are copied silently: numbers, strings, `bool`, `null` and enums. Everything else is given away. That covers lists, maps and `uint8array`, a class that holds only numbers, and a `Mutex` or a channel. In a generic function a `T` is given away too, because it could be a list.
@@ -170,8 +176,6 @@ if (quantity > 3) {
 print(prices);                    // ok
 ```
 
-**You want two owners of one value.** **Not possible.** Borrow it (1.3), or share it in a `Mutex` (part 3).
-
 **You want to use a name again after giving its value away.** A dead name stays dead, so you can't fill it again. Declare a new one. It may have the same name.
 
 ```baml
@@ -180,7 +184,121 @@ prices = [9];                     // error: `prices` was given to `sale`
 own prices = [9];                 // ok: a new `prices`, which hides the old one
 ```
 
-### 1.2 Passing to a function
+**You want two owners of one value.** **Not possible.** Nobody could say when the value ends. Borrow it ([section 3.2](#32-looking-borrow)), clone it ([section 3.13](#313-clone)), or share it in a `Mutex` ([section 7.3](#73-sharing-with-a-mutex)).
+
+### 3.2 Looking: `borrow`
+
+**The idea.** `borrow` gives a name to something you don't own. It lasts until the end of the block, or until you `drop` it ([section 3.4](#34-finishing-early-drop-x)). While it's open, nobody can change what it points at.
+
+**Simplest form.**
+
+```baml
+borrow items = cart.items;
+print(items.length());
+```
+
+**You want to look from several places.** Looks stack.
+
+```baml
+borrow a = cart.items;
+borrow b = cart.items;
+print(a, b, cart.items);          // ok: everyone is only looking
+```
+
+**You want to borrow something brand new.** That's fine. Nobody else owns it, so it stays until the name ends.
+
+```baml
+borrow extras = [1, 2, 3];
+print(extras);
+```
+
+**You want to take the value out through a borrow.** **Not possible.** It would leave a hole, or a second owner. Remove it, or clone it. For a field, `take_all` empties a list ([section 3.10](#310-emptying-a-list-a-map-or-bytes)), or you can take the whole object apart ([section 3.9](#39-taking-things-apart)).
+
+```baml
+own item = cart.items[0];         // error: `cart.items` still owns it
+own gone = cart.items.remove(0);  // ok: the list gives it up
+```
+
+**You want to give away something while it is borrowed.** **Not possible.** The new owner could end it, or change it, while the borrow still looks at it.
+
+```baml
+borrow items = cart.items;
+own other = cart;                 // error: `cart.items` is lent to `items`
+```
+
+### 3.3 Changing: `borrow mut`
+
+**The idea.** `borrow mut` can change what it points at. While it is open, nobody else can even look, because they would see it change halfway.
+
+**Simplest form.**
+
+```baml
+borrow mut item = cart.items[0];
+item.name = "Lamp";
+print(cart.items);                // error: `cart.items` is lent to `item` for change
+print(item);
+```
+
+**You want to use the rest of the object meanwhile.** Class fields lock separately.
+
+```baml
+borrow mut item = cart.items[0];
+print(cart.customer);             // ok: a different field
+print(item);
+```
+
+**You want to call a method on the object meanwhile.** A method borrows the whole object, so it waits.
+
+```baml
+borrow mut item = cart.items[0];
+print(cart.count());              // error: `count` looks at all of `cart`
+print(item);
+```
+
+**You want two elements of one list for change.** **Not possible** by index. The compiler can't tell `i` from `j`, so it treats a list as one thing. Use a list pattern ([section 3.9](#39-taking-things-apart)), or a method that proves they differ, such as `prices.swap(i, j)`.
+
+```baml
+borrow mut a = cart.items[0];
+borrow mut b = cart.items[1];     // error: `cart.items` is lent to `a` for change
+```
+
+### 3.4 Finishing early: `drop x`
+
+**The idea.** `drop x` means "`x` is finished", here instead of at the end of the block. What happens depends on what `x` was.
+
+| `x` was | `drop x` ends |
+| --- | --- |
+| an `own` | the value. If its class has a `drop`, that runs now ([section 3.15](#315-a-class-with-a-drop)) |
+| a `borrow` | only the borrow. The value stays, and its owner gets its access back |
+
+**Simplest form.**
+
+```baml
+own list = [1, 2];
+drop list;
+print(list);                      // error: `list` was dropped
+```
+
+**You want access back sooner.** `drop` the borrow.
+
+```baml
+borrow mut item = cart.items[0];
+drop item;
+print(cart.items);                // ok
+```
+
+**You want to drop something that is lent.** **Not possible.** The borrow would point at nothing. End the borrow first.
+
+This holds for a borrow of a borrow too. If a borrow is dropped on only one path, its name is dead after the paths meet, and the lock stays until the block ends.
+
+```baml
+borrow x = cart.items;
+borrow y = x;
+drop x;                           // error: `x` is lent to `y`
+print(y);
+```
+
+### 3.5 Passing to a function
 
 **The idea.** A parameter says what the function will do to your value: look at it, change it, or keep it.
 
@@ -257,7 +375,7 @@ own bigger = order.add(9);
 print(order);                     // error: `order` was given to `add`
 ```
 
-**You want to change something you were only lent.** **Not possible.** Ask for `mut` in the signature.
+**You want to change something you were only lent.** **Not possible.** The caller was promised that you only look. Ask for `mut` in the signature.
 
 ```baml
 function preview(cart: Cart) -> void {
@@ -265,7 +383,7 @@ function preview(cart: Cart) -> void {
 }
 ```
 
-**You want to pass one value twice, once for change.** **Not possible.**
+**You want to pass one value twice, once for change.** **Not possible.** The function would see one change while it makes the other. Clone one of them, or split the call.
 
 ```baml
 function add_count(mut to: int[], from: int[]) -> void {
@@ -281,99 +399,178 @@ Arguments are worked out before anything is lent, and the receiver is looked up 
 prices.push(prices.length());     // ok
 ```
 
-### 1.3 Borrowing
+### 3.6 How long things live
 
-**The idea.** `borrow` gives a name to something you don't own. It lasts until `drop` or the end of the block, and it locks what it points at.
+**The idea.** Two sentences replace lifetimes.
+
+- **What an object owns lives exactly as long as the object.**
+- **What an object borrows must outlive the object.**
+
+So an object may never outlive something it borrowed. Every borrow has **sources**: the places it came from. A source can't be changed, given away, or dropped until the borrow is gone. Sources add up through every step.
 
 **Simplest form.**
 
 ```baml
+borrow items = cart.items;        // source of `items`: `cart.items`
+borrow first = items[0];          // sources of `first`: `items`, and so `cart.items`
+cart.items.push(own item);        // error: `cart.items` is lent to `items`
+print(first);
+```
+
+**You want a borrow to leave the block its source lives in.** **Not possible.** The source ends at the `}`, and nothing in a block can wait for the borrow. Declare the source outside the block. A function can make its values wait ([section 4.3](#43-lending-something-you-made)), but a block can't.
+
+```baml
+borrow x = {
+  own t = [1, 2];
+  borrow y = t;
+  y                               // error: `t` ends here
+};
+```
+
+**You want to take a part out of something new.** **Not possible** past the end of its name. When only a borrow keeps a value alive, the value ends with that name, and its `drop` runs then. The whole value may leave, since the outer name then keeps it.
+
+```baml
+borrow items = {
+  borrow basket = Cart.new(own item);
+  basket.items                    // error: `basket` ends here, and nothing else owns its items
+};
+```
+
+**You want to replace a whole object while part of it is borrowed.** **Not possible.** Replacing it changes every part.
+
+```baml
 borrow items = cart.items;
-print(items.length());
+cart = Cart { items: [], customer: "Grace" };  // error: `cart.items` is lent to `items`
 ```
 
-**You want to look from several places.** Looks stack.
+**You want to point an existing borrow at something else.** **Not possible.** Sources are fixed when the borrow is made. That is what lets the compiler do without lifetime names. Make a new borrow instead.
+
+Assigning to a `borrow mut` changes the thing it points at. So `node = node.next` doesn't step along a list. It would put the second node where the first one was.
 
 ```baml
-borrow a = cart.items;
-borrow b = cart.items;
-print(a, b, cart.items);          // ok: everyone is only looking
+borrow mut r = prices;
+r = [9];                          // changes `prices` itself
+drop r;
+print(prices);                    // [9]
 ```
 
-**You want to change something you borrowed.** Say `borrow mut`. While it is open, nobody else can even look.
+**You want the compiler to end a borrow after its last use.** It doesn't. Every borrow lasts until `drop` or the end of the block, so you can always see where it ends.
+
+**You want to throw an error that holds a borrow.** **Not possible.** A thrown value leaves every block, so it must be owned. If a value may have been given away before the throw, it is dead in the `catch`.
+
+### 3.7 What a class says about itself
+
+**The idea.** A class says which fields can change after construction. Everything else is frozen, for everyone, including the owner. A frozen field freezes everything inside it.
+
+**Simplest form.**
 
 ```baml
-borrow mut item = cart.items[0];
-item.name = "Lamp";
-print(cart.items);                // error: `cart.items` is lent to `item` for change
-print(item);
-```
-
-**You want to use the rest of the object meanwhile.** Class fields lock separately.
-
-```baml
-borrow mut item = cart.items[0];
-print(cart.customer);             // ok: a different field
-print(item);
-```
-
-**You want to call a method on the object meanwhile.** A method borrows the whole object, so it waits.
-
-```baml
-borrow mut item = cart.items[0];
-print(cart.count());              // error: `count` looks at all of `cart`
-print(item);
-```
-
-**You want access back sooner.** `drop` the borrow.
-
-```baml
-borrow mut item = cart.items[0];
-drop item;
-print(cart.items);                // ok
-```
-
-**You want two elements of one array for change.** **Not possible** by index: the compiler treats an array as one thing. Use a pattern, or a method that proves they differ, such as `prices.swap(i, j)`.
-
-```baml
-borrow mut a = cart.items[0];
-borrow mut b = cart.items[1];     // error: `cart.items` is lent to `a` for change
-```
-
-**You want to change several elements at once.** Name them in one list pattern. Two places in a pattern are never the same element, so each name gets its own borrow. The list is locked until all of them end.
-
-```baml
-if (borrow [mut first, .., mut last] = cart.items) {
-  first.name = "Lamp";
-  last.name = "Mug";              // ok: both at the same time
-  cart.items.push(item);          // error: `cart.items` is lent to `first`
+class Zip<T, U> {
+  first: T[]
+  second: U[]
+  mut curr: int
 }
 ```
 
-This works for any fixed number of names, and each can go to its own task. `..rest` gives you the ones in between, to look at.
-
-**You want to take the value out through a borrow.** **Not possible.** It would leave a hole, or a second owner. Remove it, or clone it.
+**You want to change a field.** It needs `mut` on the field, and you need to be allowed to change the object.
 
 ```baml
-own item = cart.items[0];         // error: `cart.items` still owns it
-own gone = cart.items.remove(0);  // ok: the array gives it up
+own z = Zip { first: [1], second: [2], curr: 0 };
+z.curr += 1;                      // ok
+z.first.push(3);                  // error: `first` is frozen
 ```
 
-**You want to give away something while it is borrowed.** **Not possible.**
+**You want to replace a frozen field.** **Not possible.** Someone may have relied on it staying the same. Replace the whole object.
 
 ```baml
-borrow items = cart.items;
-own other = cart;                 // error: `cart.items` is lent to `items`
+cart.customer = "Grace";          // error: `customer` is frozen
 ```
 
-**You want to borrow something brand new.** That's fine. Nobody else owns it, so it stays until the name ends.
+**You want to know what to make public.** Only `mut` fields need care. A frozen field can't be broken from outside.
+
+### 3.8 Objects and lists made of borrows
+
+**The idea.** An object normally owns its fields. An object built under `borrow` may borrow them instead. That is a **view**. Nobody owns a view. It borrows from everything put into it, so rule 4 keeps it safe. Lists follow the same rule.
+
+**Simplest form.**
 
 ```baml
-borrow extras = [1, 2, 3];
-print(extras);
+borrow z = Zip { first: prices, second: sale, curr: 0 };
+print(z.first);
+prices.push(1);                   // error: `prices` is lent to `z`
 ```
 
-**You want to build a list from things you already have.** The word on the left decides. Under `borrow`, the list borrows each thing you name. Under `own`, it takes them. Numbers and strings are copied either way. Objects follow the same rule (1.8).
+**You want a view you can step forward.** Use `borrow mut`. You may change its `mut` fields. The frozen fields stay frozen, so looking at `prices` is all it needs.
+
+```baml
+borrow mut z = Zip { first: prices, second: sale, curr: 0 };
+z.curr += 1;                      // ok
+print(prices);                    // ok: `z` only looks at `prices`
+z.first.push(3);                  // error: `first` is frozen
+```
+
+**You want a view that changes what it covers.** Put the borrow in a `mut` field and mark it `mut`.
+
+```baml
+class Writer {
+  mut list: int[]
+  mut at: int
+
+  function step(mut self) -> void {
+    self.list.push(self.at);
+    self.at += 1;
+  }
+}
+
+borrow mut writer = Writer { list: mut prices, at: 0 };
+writer.step();
+drop writer;
+print(prices);                    // `prices` was changed
+```
+
+**You want to fill a `mut` field from something you may only look at.** **Not possible** under `borrow mut`. The view could then change it.
+
+```baml
+function open_writer(prices: int[]) -> void {
+  borrow mut writer = Writer { list: prices, at: 0 };  // error: `list` can change, `prices` is only a look
+}
+```
+
+**You want to assign to a borrowed `mut` field.** It writes to the original. A borrowed field *is* the place it came from.
+
+```baml
+borrow mut writer = Writer { list: mut prices, at: 0 };
+writer.list = [7];
+drop writer;
+print(prices);                    // [7]
+```
+
+Assigning to the view itself is different. `writer = Writer { ... }` puts a new object in `writer` and leaves `prices` alone.
+
+**You want two fields to change the same thing.** **Not possible.** One value can't be lent twice in one literal, just as in one call.
+
+```baml
+class Halves {
+  mut left: int[]
+  mut right: int[]
+}
+
+borrow mut t = Halves {
+  left: mut prices,
+  right: mut prices               // error: `prices` is already lent to `left` for change
+};
+```
+
+**You want to own the view.** **Not possible** when its parts are borrowed. An owner could keep it after they are gone.
+
+```baml
+function zip<T>(a: T[], b: T[]) -> Zip<T, T> {
+  own z = Zip { first: a, second: b, curr: 0 };  // error: `a` is borrowed, not owned
+  z
+}
+```
+
+**You want to build a list from things you already have.** The word on the left decides. Under `borrow`, the list borrows each thing you name. Under `own`, it takes them. Numbers and strings are copied either way.
 
 ```baml
 borrow items = [item];
@@ -398,601 +595,105 @@ borrow look = item;
 own box = [look];                 // error: `look` is borrowed, not owned
 ```
 
-### 1.4 Lending from a function
-
-**The idea.** A function can return only what it owns. To hand back a piece of an argument, it **lends** it. Picture the function's body written out at the call: the caller gets that exact place.
-
-**`lend` ends the function, like `return`.** Nothing after it runs. Only the cleanup waits (1.5).
-
-**Simplest form.** The signature says `lends { ... }`. That's the **clause**: it lists what stays locked while the caller has the loan.
+**You want a list of borrows.** Build it in one go, under a plain `borrow`. Everything in it stays lent until the list ends.
 
 ```baml
-class Wishlist {
-  mut items: Item[]
-  customer: string
-
-  function item(self, index: int) -> Item lends { self.items } {
-    lend self.items[index]
-  }
-}
+borrow lists = [prices, sale];
+print(lists[0], prices);          // ok: only looks
+prices.push(1);                   // error: `prices` is lent to `lists`
+print(lists);
 ```
 
-**You want to know where `mut` goes.** There are two places, and they say two different things.
-
-| Signature | The caller may | What's in the braces is |
-| --- | --- | --- |
-| `lends { a }` | look at the result | open for looks |
-| `lends mut { mut a }` | change the result | locked completely |
-| `lends mut { a }` | change the result | open for looks |
-| `lends { mut a }` | look at the result | locked completely |
-
-- **`mut` before the braces** is about the result: may the caller change it?
-- **`mut` inside the braces** is about that source: is it locked even for looks?
-
-Most functions use the first two rows. The third is `zip`: the caller steps the pair along, while the lists are only looked at. The fourth is for a function whose cleanup will change something the caller only looks at.
-
-**You want to return the piece without `lend`.** **Not possible.** Returning means giving it away.
+**You want to add borrows to a list as you go.** **Not possible.** The list would have to change, and `remove` could then hand out something the list only borrowed. A list you can change owns everything in it. Store indexes, or clone. This is the biggest thing Rust can do that this can't.
 
 ```baml
-function featured(cart: Cart) -> Item {
-  cart.items[0]                   // error: `cart.items` still owns it, use `lend`
-}
+borrow mut lists = [prices];      // error: a list that can change owns its elements, clone `prices`
 ```
 
-**You want the caller to be able to change it.** Write `lends mut`. The value must come from something this function may change.
+### 3.9 Taking things apart
+
+**The idea.** A pattern names the pieces of an object or a list. With `borrow` you get a borrow of each piece. With `own` the whole thing is used up, and each piece you name gets its own owner.
+
+**Simplest form.** The pieces you don't name end there.
 
 ```baml
-function first_item(mut cart: Cart) -> Item lends mut { mut cart.items } {
-  lend cart.items[0]
-}
-
-borrow mut item = first_item(mut cart);
-item.name = "Lamp";               // ok
+own Cart { items } = cart;
+items.push(own item);             // ok
+print(cart);                      // error: `cart` was taken apart
 ```
 
-**You want to know what is locked while you hold it.** Read the braces. Your own `borrow` or `borrow mut` decides only what *you* may do.
+A class with a `drop` can't be taken apart, because its `drop` needs all of it. Borrow its parts instead ([section 3.15](#315-a-class-with-a-drop)).
 
-```baml
-borrow item = cart.item(0);       // `item` lends mut { mut self.items }
-print(cart.customer);             // ok: `customer` isn't in the braces
-print(cart.items);                // error: `cart.items` is lent to `item` for change
-drop item;
-print(cart.items);                // ok
-```
-
-**You want to change through a plain `borrow`.** **Not possible,** even when the loan would allow it.
-
-```baml
-borrow item = cart.item(0);
-item.name = "Lamp";               // error: `item` was borrowed without `mut`
-```
-
-**You want to lend one of two things.** List both. The caller can't know which came back, so both are locked.
-
-```baml
-function shorter<T>(a: T[], b: T[]) -> T[] lends { a, b } {
-  if (a.length() < b.length()) {
-    lend a
-  } else {
-    lend b
-  }
-}
-
-borrow x = shorter(prices, sale);
-sale.push(1);                     // error: `sale` is lent to `x`
-print(x);
-```
-
-**You left a source out of the clause.**
-
-```baml
-function pick(a: int[], b: int[]) -> int[] lends { a } {
-  if (a.length() < b.length()) {
-    lend a
-  } else {
-    lend b                        // error: `b` isn't in `lends { a }`
-  }
-}
-```
-
-**You want to pass on a loan you were given.** Lend it on. The clause names your own parameter.
-
-```baml
-function featured(mut cart: Cart) -> Item lends mut { mut cart.items } {
-  lend cart.item(0)
-}
-```
-
-**You want to lend something you made here.** Lend it. The value stays alive until the caller is done, then goes away. The clause is empty, because nothing of the caller's is locked.
-
-```baml
-function make() -> int[] lends { } {
-  own out = [1, 2];
-  lend out                        // ok: `out` waits for the caller
-}
-
-borrow x = make();
-print(x);
-own y = make();                   // error: this is a borrow, it can't be kept
-```
-
-If the caller should keep it, return it instead. An `own` parameter works the same way: it is yours, so you can lend it, and it never goes in the clause.
-
-**You want to use a loan without naming it.** It ends with the call it was passed to.
-
-```baml
-print(make());                    // over when `print` returns
-```
-
-**You want to chain calls that lend.** It works. Values without a name last until the statement ends, so the chain may end in anything you own. Only *keeping* the last link needs names.
-
-```baml
-class Filter {
-  list: int[]
-  keep: (int) -> bool
-
-  function all(self) -> int[] {
-    self.list.clone()             // a real one would call `keep`
-  }
-}
-
-function filter(list: int[], keep: (int) -> bool) -> Filter lends { list, keep } {
-  lend Filter { list: list, keep: keep }
-}
-
-own big = filter(prices.clone(), (x) -> { x > 9 }).all();  // ok: the unnamed list lasts to the `;`
-borrow f = filter(prices.clone(), (x) -> { x > 9 });  // error: the list has no name, so it ends at the `;`
-```
-
-**You want to keep a piece of something you never named.** **Not possible.** Name it first. The name is what keeps it alive.
-
-```baml
-borrow a = zip(prices, sale).first;  // error: name what this came from first
-borrow z = zip(prices, sale);
-borrow b = z.first;               // ok: `z` can't end before `b`
-```
-
-### 1.5 Cleaning up
-
-**The idea.** `defer` says "run this at the end of the block, whatever happens". That includes a throw and a cancelled task. The newest one runs first.
-
-**Simplest form.**
-
-```baml
-own prices = [1, 2];
-defer { print(prices); }
-prices.push(3);                   // prints [1, 2, 3] at the end
-```
-
-**You want to give away something a `defer` uses.** **Not possible.** From the line you write it, a `defer` holds on to every name it uses. You can still look at them, change them, borrow them and lend them.
-
-```baml
-own prices = [1, 2];
-defer { print(prices); }
-archive(own prices);              // error: a `defer` above still needs `prices`
-```
-
-Two things fix it. Give away a clone, or let the `defer` do the giving. A `defer` may give a value away if no earlier `defer` needs it.
-
-```baml
-own prices = [1, 2];
-defer { archive(own prices); }    // ok
-prices.push(3);
-```
-
-**You want a `defer` to change something that's already lent.** **Not possible.** It has to be valid on the line where you write it, because the very next line might throw.
-
-```baml
-borrow x = prices;
-defer { prices.push(1); }         // error: `prices` is lent to `x`
-drop x;
-```
-
-**You want to clean up after your *caller* is done.** Write a `defer` and `lend`. The function's own values and its `defer` blocks wait until the caller's borrow ends, at `drop` or at the end of the block.
-
-```baml
-class Settings {
-  mut currency: string
-}
-
-class ConfigFile {
-  mut settings: Settings
-  mut saved: string
-
-  function save(mut self) -> void {
-    self.saved = self.settings.currency;
-  }
-}
-
-function edit(mut file: ConfigFile) -> Settings lends mut { mut file } {
-  defer { file.save(); }
-  lend file.settings
-}
-
-own file = ConfigFile { settings: Settings { currency: "USD" }, saved: "USD" };
-borrow mut settings = edit(mut file);
-settings.currency = "EUR";
-print(settings.currency);         // EUR, but nothing is saved yet
-drop settings;                    // the `defer` runs here
-print(file.saved);                // EUR
-```
-
-**You want to know what a `defer` may touch.** Anything the function could, as long as the clause lists it. It runs later, so the caller has to keep that place untouched until then.
-
-```baml
-class Settings {
-  mut currency: string
-}
-
-class ConfigFile {
-  mut settings: Settings
-  mut saved: string
-
-  function save(mut self) -> void {
-    self.saved = self.settings.currency;
-  }
-}
-
-function edit(mut file: ConfigFile) -> Settings lends mut { mut file.settings } {
-  defer { file.save(); }          // error: this runs after the loan ends and needs all of `file`, write `lends mut { mut file }`
-  lend file.settings
-}
-```
-
-**You want to know the order.** Everything runs in reverse. The caller's borrow ends first. Then the function's names end and its `defer` blocks run, last one first. A `defer` can use every name declared above it. It can't `lend`, and it can't start a task without its own `scope`.
-
-```baml
-function order_lines() -> int[] lends mut { } {
-  own lines = [1, 2];
-  defer { print(lines); }         // 2nd: `lines` is still here
-  defer { lines.push(3); }        // 1st
-  lend lines
-}                                 // 3rd: `lines` goes away
-```
-
-**You are holding another function's loan when you `lend`.** Its cleanup may still have to run, and you can't see whether it does. So it counts as part of your own cleanup: `drop` it first, or list what it holds.
-
-```baml
-function discounts(mut cart: Cart, prices: int[]) -> int[] lends { prices } {
-  borrow item = cart.item(0);
-  print(item);
-  lend prices                     // error: `item` ends after the loan, drop it or add `mut cart.items` to `lends`
-}
-```
-
-**You want a class to clean up after itself.** Give it a `drop`. It runs once, when its owner ends or drops it. This is today's `baml.Cleanup`, renamed.
-
-```baml
-class Log {
-  mut lines: int[]
-
-  implements baml.Drop {
-    function drop(last self) -> void throws never {
-      print("writing", self.lines);
-    }
-  }
-}
-
-own log = Log { lines: [1, 2] };
-drop log;                         // its `drop` runs here
-```
-
-`last` is `own` with one limit: you can't give it away. You're the last owner, so `self` always ends here. Its fields go away, and its `drop` doesn't run again. Only `drop` can use `last`, and only on `self`.
-
-`drop` is checked as the owner of the whole object, so the object has to own all its parts. An object made of borrows can't have a `drop` (1.8).
-
-**You want `drop` to keep the object alive.** **Not possible.** The object would outlive its own cleanup.
-
-```baml
-class Report {
-  mut lines: int[]
-
-  implements baml.Drop {
-    function drop(last self) -> void throws never {
-      own kept = self;            // error: this is the last owner of `self`
-      print(kept.lines);
-    }
-  }
-}
-```
-
-`drop x` always means "`x` is finished". If `x` owned the value, the value goes away. If `x` was a borrow, only the borrow ends.
-
-**You want to know what happens when cleanup throws.** The rest of the cleanup still runs. If an error was already on its way, that one keeps going, with the new one attached. After a `lend`, the error surfaces in the caller, where the borrow ends. To catch it, put the borrow in a block and catch there: `{ borrow x = f(); ... } catch (e) { ... }`. A `catch` on the call alone is too early, because the cleanup hasn't run yet.
-
-**You want the signature to show that cleanup is waiting.** It doesn't. It shows what is locked, and that's all the caller needs to stay safe.
-
-### 1.6 How long things live
-
-**The idea.** Two sentences replace lifetimes.
-
-- **What an object owns lives exactly as long as the object.**
-- **What an object borrows must outlive the object.**
-
-So an object may never outlive something it borrowed. Every borrow has **sources**: the places it came from. A source can't be changed, given away, or dropped until the borrow is gone. Sources add up through every step, so lending a local borrow passes on where it came from.
-
-**Simplest form.**
-
-```baml
-own a = [1];
-own b = [2];
-borrow x = shorter(a, b);         // sources of `x`: a, b
-borrow y = x;                     // sources of `y`: x, and so a, b
-drop a;                           // error: `a` is lent to `x`
-print(y);
-```
-
-**You want a borrow to leave the block its source lives in.** **Not possible.** A block has no `lend`, so nothing in it waits.
-
-```baml
-borrow x = {
-  own t = [1, 2];
-  borrow y = t;
-  y                               // error: `t` ends here
-};
-```
-
-**You want to take a part out of something new.** **Not possible** past the end of its name. When only a borrow keeps a value alive, the value ends with that name, and its `drop` runs then. The whole value may leave, since the outer name then keeps it.
-
-```baml
-borrow items = {
-  borrow basket = Cart.new(own item);
-  basket.items                    // error: `basket` ends here, and nothing else owns its items
-};
-```
-
-**You want to end a borrow that something else depends on.** End the dependent one first. If a borrow is dropped on only one path, its name is dead after the paths meet, and the lock stays until the block ends.
-
-```baml
-borrow x = cart.items;
-borrow y = x;
-drop x;                           // error: `x` is lent to `y`
-print(y);
-```
-
-**You want to replace a whole object while part of it is borrowed.** **Not possible.** Replacing it changes every part.
-
-```baml
-borrow items = cart.items;
-cart = Cart { items: [], customer: "Grace" };  // error: `cart.items` is lent to `items`
-```
-
-**You want to point an existing borrow at something else.** **Not possible.** Sources are fixed when the borrow is made. That is what lets the compiler do without lifetime names. Assigning to a `borrow mut` changes the thing it points at. So `node = node.next` doesn't step along a list. It would put the second node where the first one was.
-
-```baml
-borrow mut r = prices;
-r = [9];                          // changes `prices` itself
-drop r;
-print(prices);                    // [9]
-```
-
-**You want the compiler to end a borrow after its last use.** It doesn't. Every borrow lasts until `drop` or the end of the block, so you can always see where it ends.
-
-**You want to throw an error that holds a borrow.** **Not possible.** A thrown value leaves every block, so it must be owned. If a value may have been given away before the throw, it is dead in the `catch`.
-
-### 1.7 What a class says about itself
-
-**The idea.** A class says which fields can change after construction. Everything else is frozen, for everyone, including the owner. A frozen field freezes everything inside it.
-
-**Simplest form.**
-
-```baml
-class Zip<T, U> {
-  first: T[]
-  second: U[]
-  mut curr: int
-}
-```
-
-**You want to change a field.** It needs `mut` on the field, and you need to be allowed to change the object.
-
-```baml
-own z = Zip { first: [1], second: [2], curr: 0 };
-z.curr += 1;                      // ok
-z.first.push(3);                  // error: `first` is frozen
-```
-
-**You want to replace a frozen field.** **Not possible.** Replace the whole object.
-
-```baml
-cart.customer = "Grace";          // error: `customer` is frozen
-```
-
-**You want to lend a frozen field for change.** **Not possible.** Every `mut` place in the clause must be made of `mut` fields.
-
-**You want to know what to make public.** Only `mut` fields need care. A frozen field can't be broken from outside.
-
-### 1.8 Views: objects made of borrows
-
-**The idea.** An object normally owns its fields. An object built under `borrow` may borrow them instead. That is a **view**. Nobody owns a view. It borrows from everything put into it, so rule 4 keeps it safe.
-
-**Simplest form.**
-
-```baml
-borrow z = Zip { first: prices, second: sale, curr: 0 };
-print(z.first);
-prices.push(1);                   // error: `prices` is lent to `z`
-```
-
-**You want a view you can step forward.** Use `borrow mut`. You may change its `mut` fields. The frozen fields stay frozen, so looking at `prices` is all it needs.
+**You want to take a view apart.** Each piece is a borrow of that part of the view.
 
 ```baml
 borrow mut z = Zip { first: prices, second: sale, curr: 0 };
-z.curr += 1;                      // ok
-print(prices);                    // ok: `z` only looks at `prices`
-z.first.push(3);                  // error: `first` is frozen
+borrow Zip { first, second, mut curr } = z;
+curr += 1;                        // ok
+print(first, second);             // ok
 ```
 
-**You want to own the view.** **Not possible** when its parts are borrowed. An owner could keep it after they are gone.
+**You want to change a frozen piece after taking it apart.** **Not possible.** A piece of a frozen field is as frozen as the field.
 
 ```baml
-function zip<T>(a: T[], b: T[]) -> Zip<T, T> {
-  own z = Zip { first: a, second: b, curr: 0 };  // error: `a` is borrowed, not owned
-  z
-}
+borrow mut z = Zip { first: prices, second: sale, curr: 0 };
+borrow mut first = z.first;       // error: `first` is frozen
 ```
 
-**You want a view with a `drop`.** **Not possible.** A `drop` works as the owner. In a view, it could empty or close things that belong to somebody else.
+**You want to take a list apart.** The same rule. The list is used up if the pattern fits, and each piece gets an owner.
 
 ```baml
-class Wrapper {
-  mut first: Item[]
-  mut second: Item[]
-
-  implements baml.Drop {
-    function drop(last self) -> void throws never {
-      self.first = [];
-    }
-  }
+match (new_items) {
+  own [first, ..rest] => {
+    cart.items.push(own first);
+    print(rest);                  // ok: `rest` is a list you own
+  },
+  _ => { print(new_items); }      // ok: it didn't fit, so nothing was taken
 }
-
-function look(a: Item[], b: Item[]) -> void {
-  borrow x = Wrapper { first: a, second: b };  // error: `Wrapper` has a `drop`, so it must own `first`
-}
-
-borrow y = Wrapper { first: [], second: [] };  // ok: it owns everything in it
+print(new_items);                 // error: `new_items` was taken apart in the first arm
 ```
 
-`look` promised only to look at `a`, and the `drop` would have emptied it. So every field of a class with a `drop` must be owned when you build it, under `borrow` and `borrow mut` alike. All of these count as borrowing: naming a value that doesn't copy silently, a `mut` field (even of an `int`), something a function lent you, a closure that borrows, and a spread that borrows.
-
-It's an error even if this `drop` only looks. Otherwise, changing the inside of a `drop` could break the code that uses the class. A view without a `drop` may still own something that has one.
-
-**You want a `drop` to report to something shared.** Give the object its own handle to a `Mutex`.
+**You want to change several elements at once.** Name them in one list pattern. Two places in a pattern are never the same element, so each name gets its own borrow. The list is locked until all of them end.
 
 ```baml
-class Tracked {
-  id: int
-  log: Mutex<int[]>
-
-  implements baml.Drop {
-    function drop(last self) -> void throws never {
-      borrow mut log = self.log.lock();
-      log.push(self.id);
-    }
-  }
+if (borrow [mut first, .., mut last] = cart.items) {
+  first.name = "Lamp";
+  last.name = "Mug";              // ok: both at the same time
+  cart.items.push(own item);      // error: `cart.items` is lent to `first`
 }
-
-own log = Mutex.new([0]);
-own tracked = Tracked { id: 1, log: log.clone() };
-drop tracked;
-print(log.lock());                // [0, 1]
 ```
 
-**You want to clean up after a view.** Lend it from a function with a `defer`. The signature then says what the cleanup may touch.
+This works for any fixed number of names, and each can go to its own task ([section 7](#7-structured-concurrency)). `..rest` gives you the ones in between, to look at.
+
+**You want to spread.** `...x` means the same as writing out every piece of `x`. Pieces that copy silently are copied. Otherwise `own` uses up `x`, and `borrow` borrows the pieces.
 
 ```baml
-class Editor {
-  mut items: Item[]
-}
-
-function edit(mut cart: Cart) -> Editor lends mut { mut cart.items } {
-  borrow mut editor = Editor { items: mut cart.items };
-  defer { print("saved", editor.items); }
-  lend editor
-}
-
-borrow mut editor = edit(mut cart);
-editor.items[0].name = "Lamp";
-drop editor;                      // the `defer` runs here
+own more = [0, ...prices];
+prices.push(1);                   // ok: numbers were copied
+borrow both = [...cart.items, item];
+print(both, cart);                // ok: only looks
+own all = [...new_items];
+print(new_items);                 // error: `new_items` was given to the list
 ```
 
-**You want a function to build a view for its caller.** Lend it. Write `lends mut`, because the caller will step it.
+For an object, only the fields you don't replace count. `Cart { ...cart, items: [] }` copies a string and leaves `cart` whole. `Cart { ...cart, customer: "Bo" }` needs the items, so it uses up `cart`. That is taking it apart, so it can't be a class with a `drop`.
+
+### 3.10 Emptying a list, a map or bytes
+
+**The idea.** A list, a map or a `uint8array` that you can change owns everything in it. So it can safely hand its contents over, and stay behind empty.
+
+**You want to swap out a list, a map or bytes.** `take_all` hands you the contents and leaves it empty.
+
+| | One thing out | Everything out |
+| --- | --- | --- |
+| `T[]` | `remove`, `pop` | `take_all` |
+| `map<K, V>` | `delete` | `take_all` |
+| `uint8array` | an index, since a byte copies | `take_all` |
 
 ```baml
-function zip<T>(a: T[], b: T[]) -> Zip<T, T> lends mut { a, b } {
-  borrow mut z = Zip { first: a, second: b, curr: 0 };
-  lend z
-}
-
-borrow mut z = zip(prices, sale);
-z.curr += 1;                      // ok
+own old = cart.items.take_all();  // ok: `cart.items` is now `[]`
+own part = cart.items;            // error: `cart` still owns it
 ```
-
-**You want to know why `mut` goes before the braces.** `lends { a, b }` says the *sources* are only looked at. It can't also say whether the *result* may change. Without the mark, these two would have the same signature, and one of them would let a caller change something it was only shown.
-
-```baml
-function fresh(a: int[], b: int[]) -> Zip<int, int> lends mut { a, b } {
-  borrow mut z = Zip { first: a, second: b, curr: 0 };
-  lend z                          // ok: made here, nobody else can see it
-}
-
-function same(z: Zip<int, int>) -> Zip<int, int> lends mut { z } {
-  lend z                          // error: `z` is only a look, the result says `mut`
-}
-```
-
-```baml
-class Halves {
-  mut left: int[]
-  mut right: int[]
-}
-
-function both(mut prices: int[]) -> Halves lends mut { mut prices } {
-  borrow t = Halves { left: prices, right: prices };  // ok: two looks
-  lend t                          // error: `t` is only a look, the result can change
-}
-```
-
-Asking for both fields as `mut` fails earlier. One value can't be lent twice in one literal, just as in one call.
-
-```baml
-class Halves {
-  mut left: int[]
-  mut right: int[]
-}
-
-borrow mut t = Halves {
-  left: mut prices,
-  right: mut prices               // error: `prices` is already lent to `left` for change
-};
-```
-
-The clause has to be honest too. If the result can change a source, that source is marked `mut`.
-
-```baml
-function open_writer(mut prices: int[]) -> Writer lends mut { prices } {
-  borrow mut writer = Writer { list: mut prices, at: 0 };
-  lend writer                     // error: `writer` can change `prices`, write `lends mut { mut prices }`
-}
-```
-
-**You want a view that changes what it covers.** Put the borrow in a `mut` field and mark it `mut`.
-
-```baml
-class Writer {
-  mut list: int[]
-  mut at: int
-
-  function step(mut self) -> void {
-    self.list.push(self.at);
-    self.at += 1;
-  }
-}
-
-borrow mut writer = Writer { list: mut prices, at: 0 };
-writer.step();
-drop writer;
-print(prices);                    // `prices` was changed
-```
-
-**You want to fill a `mut` field from something you may only look at.** **Not possible** under `borrow mut`.
-
-```baml
-function open_writer(prices: int[]) -> void {
-  borrow mut writer = Writer { list: prices, at: 0 };  // error: `list` can change, `prices` is only a look
-}
-```
-
-**You want to assign to a borrowed `mut` field.** It writes to the original. A borrowed field *is* the place it came from.
-
-```baml
-borrow mut writer = Writer { list: mut prices, at: 0 };
-writer.list = [7];
-drop writer;
-print(prices);                    // [7]
-```
-
-Assigning to the view itself is different. `writer = Writer { ... }` puts a new object in `writer` and leaves `prices` alone.
 
 **You want to swap a value out through a `borrow mut`.** **Not possible** in general. You can't write this function, and the library doesn't have it either.
 
@@ -1016,87 +717,7 @@ print(old.list);                  // reads a list that is gone
 
 `old` is an owned object, but its `list` *is* `prices`. That list now has two owners, with a single task and nothing unusual in the code. `replace` can't guard against it, because all it sees is a `T`. Rust allows this swap because its types say which objects hold borrows. Ours don't, and this is part of the price.
 
-**You want to swap out a list, a map or bytes.** That is safe, because one you can change owns everything in it. `take_all` hands you the contents and leaves it empty.
-
-| | One thing out | Everything out |
-| --- | --- | --- |
-| `T[]` | `remove`, `pop` | `take_all` |
-| `map<K, V>` | `delete` | `take_all` |
-| `uint8array` | an index, since a byte copies | `take_all` |
-
-```baml
-own old = cart.items.take_all();  // ok: `cart.items` is now `[]`
-own part = cart.items;            // error: `cart` still owns it
-```
-
-**You want to take a view apart.** Each piece is a borrow of that part of the view.
-
-```baml
-borrow mut z = zip(prices, sale);
-borrow Zip { first, second, mut curr } = z;
-curr += 1;                        // ok
-print(first, second);             // ok
-```
-
-**You want to take an object you own apart.** Write `own`. The object is used up, and each field you name gets its own owner. The others end there.
-
-A class with a `drop` can't be taken apart, because its `drop` needs all of it. Borrow its parts instead.
-
-```baml
-own Cart { items } = cart;
-items.push(own item);             // ok
-print(cart);                      // error: `cart` was taken apart
-```
-
-**You want to take a list apart.** The same rule. The list is used up if the pattern fits, and each piece gets an owner.
-
-```baml
-match (new_items) {
-  own [first, ..rest] => {
-    cart.items.push(own first);
-    print(rest);                  // ok: `rest` is a list you own
-  },
-  _ => { print(new_items); }      // ok: it didn't fit, so nothing was taken
-}
-print(new_items);                 // error: `new_items` was taken apart in the first arm
-```
-
-**You want to spread.** `...x` means the same as writing out every piece of `x`. Pieces that copy silently are copied. Otherwise `own` uses up `x`, and `borrow` borrows the pieces.
-
-```baml
-own more = [0, ...prices];
-prices.push(1);                   // ok: numbers were copied
-borrow both = [...cart.items, item];
-print(both, cart);                // ok: only looks
-own all = [...new_items];
-print(new_items);                 // error: `new_items` was given to the list
-```
-
-For an object, only the fields you don't replace count. `Cart { ...cart, items: [] }` copies a string and leaves `cart` whole. `Cart { ...cart, customer: "Bo" }` needs the items, so it uses up `cart`. That is taking it apart, so it can't be a class with a `drop`.
-
-**You want to change a frozen piece after taking it apart.** **Not possible.**
-
-```baml
-borrow mut z = zip(prices, sale);
-borrow mut first = z.first;       // error: `first` is frozen
-```
-
-**You want a list of borrows.** Build it in one go, under a plain `borrow`. Everything in it stays lent until the list ends.
-
-```baml
-borrow lists = [prices, sale];
-print(lists[0], prices);          // ok: only looks
-prices.push(1);                   // error: `prices` is lent to `lists`
-print(lists);
-```
-
-**You want to add borrows to a list as you go.** **Not possible.** The list would have to change, and `remove` could then hand out something the list only borrowed. A list you can change owns everything in it. Store indexes, or clone. This is the biggest thing Rust can do that this can't.
-
-```baml
-borrow mut lists = [prices];      // error: a list that can change owns its elements, clone `prices`
-```
-
-### 1.9 Loops
+### 3.11 Loops
 
 **The idea.** A loop borrows one element at a time, and the borrow ends before the next step. The word on the loop variable says what you get.
 
@@ -1125,18 +746,7 @@ for (own item in new_items) {
 print(new_items);                 // error: `new_items` was given to the loop
 ```
 
-**You want to walk two lists together.** Loop over a `zip`. `Zip` implements `iter`, whose `next` takes `mut self` and lends from `first` and `second`.
-
-```baml
-borrow mut z = zip(prices, sale);
-for (borrow (a, b) in z) {
-  print(a, b);
-}
-```
-
-Each pair is lent from `z`, so it ends before `next` runs again. You can't keep one pair while asking for another.
-
-**You want to add to the list you are looping over.** **Not possible.** Collect first, then add.
+**You want to add to the list you are looping over.** **Not possible.** The loop is looking at it. Collect first, then add.
 
 ```baml
 for (borrow x in prices) {
@@ -1153,7 +763,9 @@ while (quantity > 0) {
 }
 ```
 
-### 1.10 `match`, and leaving early
+To walk two lists together, loop over a `zip` ([section 4.2](#42-two-sources-and-views)).
+
+### 3.12 `match`, and leaving early
 
 **The idea.** Nothing new. Each arm borrows or takes what it names, like any other line. After the `match`, a value is dead if any arm that got there gave it away.
 
@@ -1187,7 +799,7 @@ match (shape) {
 }
 ```
 
-**You want to give a value away and leave.** `break`, `continue` and `return` run every `defer` on the way out. A path that leaves doesn't count for the lines it skips.
+**You want to give a value away and leave.** `break`, `continue` and `return` run every `defer` on the way out ([section 3.14](#314-cleaning-up-with-defer)). A path that leaves doesn't count for the lines it skips.
 
 ```baml
 while (quantity > 0) {
@@ -1200,27 +812,718 @@ while (quantity > 0) {
 print(prices);                    // error: `prices` may have been given away before the `break`
 ```
 
-### What you can't do with ownership
+### 3.13 Clone
 
-| Not possible | Why | Instead |
+**The idea.** A second value is something you ask for. Only things that can't change are copied silently ([section 3.1](#31-one-owner)). Everything else needs `clone()`, and only a type that implements `Clone` has it. A list or a map has it when everything inside does.
+
+**You want to clone your own class.** Say that it can be.
+
+```baml
+class Address {
+  city: string
+
+  implements Clone {}             // the compiler writes `clone`, field by field
+}
+
+own home = Address { city: "Oslo" };
+own work = home.clone();          // ok
+own other = cart.clone();         // error: `Cart` does not implement `Clone`
+```
+
+The compiler writes `clone` only if every field can be cloned and the class has no `drop` ([section 3.15](#315-a-class-with-a-drop)). Two copies of an open file would close it twice. If such a class should be clonable anyway, write `clone` yourself, and say what a second one means.
+
+**You want to clone in a generic function.** Ask for it in the signature. A bare `T` could be anything, so it can't be cloned.
+
+```baml
+function twice<T extends Clone>(value: T) -> T[] {
+  [value.clone(), value.clone()]  // ok
+}
+
+function again<T>(value: T) -> T {
+  value.clone()                   // error: `T` does not implement `Clone`
+}
+```
+
+**You want to find out while running.** `match` on it. This works for `unknown` too, and for a `T` whose signature says nothing.
+
+```baml
+function keep_if_possible<T>(value: T) -> bool {
+  match (value) {
+    borrow c: Clone => {
+      own kept = c.clone();       // ok
+      return true;
+    },
+    _ => { return false; }
+  }
+}
+```
+
+### 3.14 Cleaning up with `defer`
+
+**The idea.** `defer` says "run this at the end of the block, whatever happens". That includes a throw and a cancelled task ([section 7.5](#75-when-something-goes-wrong)).
+
+**Simplest form.**
+
+```baml
+own prices = [1, 2];
+defer { print(prices); }
+prices.push(3);                   // prints [1, 2, 3] at the end
+```
+
+**You want to know the order.** Newest first. At the end of a block, its names end and its `defer` blocks run in one reverse order. So a `defer` can use every name declared above it.
+
+**You want to give away something a `defer` uses.** **Not possible,** and neither is dropping it. The `defer` still has to run. From the line you write it, it holds on to every name it uses. You can still look at them, change them, borrow them and lend them.
+
+```baml
+own prices = [1, 2];
+defer { print(prices); }
+archive(own prices);              // error: a `defer` above still needs `prices`
+```
+
+Two things fix it. Give away a clone, or let the `defer` do the giving. A `defer` may give a value away if no earlier `defer` needs it.
+
+```baml
+own prices = [1, 2];
+defer { archive(own prices); }    // ok
+prices.push(3);
+```
+
+**You want a `defer` to change something that's already lent.** **Not possible.** It has to be valid on the line where you write it, because the very next line might throw.
+
+```baml
+borrow x = prices;
+defer { prices.push(1); }         // error: `prices` is lent to `x`
+drop x;
+```
+
+**You want to know what happens when cleanup throws.** The rest of the cleanup still runs. If an error was already on its way, that one keeps going, with the new one attached.
+
+What a `defer` may touch after a `lend` is in [section 4.4](#44-cleanup-after-a-loan).
+
+### 3.15 A class with a `drop`
+
+**The idea.** A class can clean up after itself, such as writing out a log. Its `drop` runs once, when the object ends. This is today's `baml.Cleanup`, renamed.
+
+**Simplest form.**
+
+```baml
+class Log {
+  mut lines: int[]
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      print("writing", self.lines);
+    }
+  }
+}
+
+own log = Log { lines: [1, 2] };
+drop log;                         // its `drop` runs here
+```
+
+`last` is `own` with one limit: you can't give it away. You're the last owner, so `self` always ends here. Its fields go away, and its `drop` doesn't run again. Only `drop` can use `last`, and only on `self`.
+
+A `drop` works as the owner of the whole object. Most of what follows comes from that.
+
+| If a class has a `drop`, you | | Because |
 | --- | --- | --- |
-| Two owners of one value | nobody could say when it ends | borrow, clone, or a `Mutex` |
-| Keep a borrow in an owned object or list | it could outlive its source | an index, a clone, or a view |
-| Add a borrow to a list | `remove` could hand it out as owned | an index, or a clone |
-| Change something others are looking at | they would see it move | `drop` the borrow first |
-| Change two elements of one array by index | the compiler can't tell `i` from `j` | `swap(i, j)` |
-| Take a field out of an object | it would leave a hole | `take_all` for a list, take the whole object apart, or clone |
-| Swap a value out through a `borrow mut` | it could be a view, and then two owners share a list | `take_all`, `remove` or `swap` on a list |
-| Fill a dead name again | cleanup could meet it empty | declare a new one |
-| Give away what a `defer` needs | the `defer` still has to run | clone, or give it away in the `defer` |
-| Point a borrow at something else | its sources would be unclear | make a new borrow |
-| Thaw a frozen field | someone relied on it | replace the object |
+| can | borrow it, or its parts, to look or to change | it still has one owner |
+| can | give it away, or put it in a list or another object | the new owner ends it |
+| can | keep it in a view, owned or borrowed | the view has no `drop` of its own |
+| can | build it under `borrow`, from new or given parts | it owns everything in it |
+| can | lend it, even if this function made it | it waits for the caller ([section 4.4](#44-cleanup-after-a-loan)) |
+| can't | build it from borrows | `drop` could change what isn't its own |
+| can't | take it apart, or spread a piece that would be taken | `drop` needs all of it |
+| can't | leave `implements Clone {}` empty | two copies would clean up twice |
+| can't | give `self` away inside `drop` | it would outlive its own cleanup |
+| can't | drop it while it's lent, or while a `defer` needs it | someone still uses it |
+
+**You want to know when it runs.** Where the owner ends: at the end of its block, at `drop x`, or when you put a new value in its place. Names and `defer` blocks end in one reverse order.
+
+```baml
+class Ticket {
+  id: int
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      print("closed", self.id);
+    }
+  }
+}
+
+own first = Ticket { id: 1 };
+defer { print("almost done"); }
+own second = Ticket { id: 2 };
+second = Ticket { id: 3 };        // closed 2: the old ticket ends here
+print("working");                 // then: closed 3, almost done, closed 1
+```
+
+If you gave the object away, it ends with its new owner instead. In a `global` it never runs ([section 9](#9-global-variables)).
+
+**You want to borrow something that has a `drop`.** That's fine, to look or to change. It just can't end while you do.
+
+```baml
+class Log {
+  mut lines: int[]
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      print("writing", self.lines);
+    }
+  }
+}
+
+own log = Log { lines: [1, 2] };
+borrow mut lines = log.lines;
+lines.push(3);                    // ok
+drop log;                         // error: `log.lines` is lent to `lines`
+print(lines);
+```
+
+**You want to build one from borrows.** **Not possible.** A `drop` works as the owner. In a view, it could empty or close things that belong to somebody else.
+
+```baml
+class Wrapper {
+  mut first: Item[]
+  mut second: Item[]
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      self.first = [];
+    }
+  }
+}
+
+function look(a: Item[], b: Item[]) -> void {
+  borrow x = Wrapper { first: a, second: b };  // error: `Wrapper` has a `drop`, so it must own `first`
+}
+
+borrow y = Wrapper { first: [], second: [] };  // ok: it owns everything in it
+```
+
+`look` promised only to look at `a`, and the `drop` would have emptied it. So every field of a class with a `drop` must be owned when you build it, under `borrow` and `borrow mut` alike. All of these count as borrowing:
+
+- naming a value that doesn't copy silently
+- a `mut` field, even of an `int`
+- something a function lent you ([section 4](#4-loans))
+- a closure that borrows ([section 6](#6-closures))
+- a spread that borrows
+
+It's an error even if this `drop` only looks. Otherwise, changing the inside of a `drop` could break the code that uses the class. To clean up after a view, use a function with a `defer` ([section 4.4](#44-cleanup-after-a-loan)).
+
+**You want a view of something that has a `drop`.** That works. The view has no `drop` of its own, so it may own such an object or borrow it.
+
+```baml
+class Log {
+  mut lines: int[]
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      print("writing", self.lines);
+    }
+  }
+}
+
+class Page {
+  log: Log
+  prices: int[]
+}
+
+own log = Log { lines: [1, 2] };
+borrow page = Page { log: log, prices: prices };
+drop page;                        // nothing is written: `page` only borrowed `log`
+borrow other = Page { log: Log { lines: [9] }, prices: prices };
+drop other;                       // writing [9]: `other` owned this one
+```
+
+**You want to take one apart, or spread it.** **Not possible.** Its `drop` needs all of it. Borrow its parts. A spread is fine if every piece it still needs copies silently, because then nothing is taken.
+
+```baml
+class Log {
+  mut lines: int[]
+  name: string
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      print("writing", self.lines);
+    }
+  }
+}
+
+own log = Log { lines: [1, 2], name: "sales" };
+own fresh = Log { ...log, lines: [] };  // ok: `name` is copied, `log` is whole
+own Log { lines } = log;          // error: `Log` has a `drop`
+```
+
+**You want to clone one.** Write `clone` yourself ([section 3.13](#313-clone)).
+
+**You want a part of one to leave its block.** **Not possible** if only a borrow keeps it alive. Its `drop` runs where that name ends, and the part goes with it ([section 3.6](#36-how-long-things-live)).
+
+**You want `drop` to keep the object alive.** **Not possible.** The object would outlive its own cleanup.
+
+```baml
+class Report {
+  mut lines: int[]
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      own kept = self;            // error: this is the last owner of `self`
+      print(kept.lines);
+    }
+  }
+}
+```
+
+**You want a `drop` to report to something shared.** It can't borrow the thing, so give the object its own handle to a `Mutex` ([section 7.3](#73-sharing-with-a-mutex)).
+
+Closures and tasks that take such an object are in [section 6.1](#61-making-one) and [section 7.2](#72-working-with-tasks).
 
 ---
 
-## Part 2. Closures
+## 4. Loans
 
-**The idea.** A closure uses names from around it. Making one **borrows** those names, so a closure is a view whose fields are the names it uses. Everything part 1 says about views holds here.
+### 4.1 Lending a piece of an argument
+
+**The idea.** A function can return only what it owns. To hand back a piece of an argument, it **lends** it. Picture the function's body written out at the call: the caller gets that exact place.
+
+`lend` ends the function, like `return`. Nothing after it runs. Only the cleanup waits ([section 4.4](#44-cleanup-after-a-loan)).
+
+**Simplest form.** The signature says `lends { ... }`. That's the **clause**: it lists what stays locked while the caller has the loan.
+
+```baml
+class Wishlist {
+  mut items: Item[]
+  customer: string
+
+  function item(self, index: int) -> Item lends { self.items } {
+    lend self.items[index]
+  }
+}
+```
+
+**You want to return the piece without `lend`.** **Not possible.** Returning means giving it away.
+
+```baml
+function featured(cart: Cart) -> Item {
+  cart.items[0]                   // error: `cart.items` still owns it, use `lend`
+}
+```
+
+**You want the caller to be able to change it.** Write `lends mut`. The value must come from something this function may change.
+
+```baml
+function first_item(mut cart: Cart) -> Item lends mut { mut cart.items } {
+  lend cart.items[0]
+}
+
+borrow mut item = first_item(mut cart);
+item.name = "Lamp";               // ok
+```
+
+**You want to know where `mut` goes.** There are two places, and they say two different things.
+
+| Signature | The caller may | What's in the braces is |
+| --- | --- | --- |
+| `lends { a }` | look at the result | open for looks |
+| `lends mut { mut a }` | change the result | locked completely |
+| `lends mut { a }` | change the result | open for looks |
+| `lends { mut a }` | look at the result | locked completely |
+
+- **`mut` before the braces** is about the result: may the caller change it?
+- **`mut` inside the braces** is about that source: is it locked even for looks?
+
+Most functions use the first two rows. The third is `zip`: the caller steps the pair along, while the lists are only looked at. The fourth is for a function whose cleanup will change something the caller only looks at.
+
+**You want to know what is locked while you hold it.** Read the braces. Your own `borrow` or `borrow mut` decides only what *you* may do.
+
+```baml
+borrow item = cart.item(0);       // `item` lends mut { mut self.items }
+print(cart.customer);             // ok: `customer` isn't in the braces
+print(cart.items);                // error: `cart.items` is lent to `item` for change
+drop item;
+print(cart.items);                // ok
+```
+
+**You want to change through a plain `borrow`.** **Not possible,** even when the loan would allow it.
+
+```baml
+borrow item = cart.item(0);
+item.name = "Lamp";               // error: `item` was borrowed without `mut`
+```
+
+**You want to lend a frozen field for change.** **Not possible.** Every `mut` place in the clause must be made of `mut` fields.
+
+**You left a source out of the clause.** The caller would think `b` is free, and change it while holding a borrow of it.
+
+```baml
+function pick(a: int[], b: int[]) -> int[] lends { a } {
+  if (a.length() < b.length()) {
+    lend a
+  } else {
+    lend b                        // error: `b` isn't in `lends { a }`
+  }
+}
+```
+
+**You want to pass on a loan you were given.** Lend it on. The clause names your own parameter.
+
+```baml
+function featured(mut cart: Cart) -> Item lends mut { mut cart.items } {
+  lend cart.item(0)
+}
+```
+
+### 4.2 Two sources, and views
+
+**The idea.** A clause can list several places. All of them stay locked until the caller is done, whichever one the result came from.
+
+**You want to lend one of two things.** List both. The caller can't know which came back, so both are locked.
+
+```baml
+function shorter<T>(a: T[], b: T[]) -> T[] lends { a, b } {
+  if (a.length() < b.length()) {
+    lend a
+  } else {
+    lend b
+  }
+}
+
+borrow x = shorter(prices, sale);
+sale.push(1);                     // error: `sale` is lent to `x`
+print(x);
+```
+
+**You want to know what a borrow holds on to.** Sources add up through a call too ([section 3.6](#36-how-long-things-live)). Lending a local borrow passes on where it came from.
+
+```baml
+own a = [1];
+own b = [2];
+borrow x = shorter(a, b);         // sources of `x`: a, b
+borrow y = x;                     // sources of `y`: x, and so a, b
+drop a;                           // error: `a` is lent to `x`
+print(y);
+```
+
+**You want a function to build a view for its caller.** Lend it. Write `lends mut`, because the caller will step it.
+
+```baml
+function zip<T>(a: T[], b: T[]) -> Zip<T, T> lends mut { a, b } {
+  borrow mut z = Zip { first: a, second: b, curr: 0 };
+  lend z
+}
+
+borrow mut z = zip(prices, sale);
+z.curr += 1;                      // ok
+```
+
+**You want to know why `mut` goes before the braces.** `lends { a, b }` says the *sources* are only looked at. It can't also say whether the *result* may change. Without the mark, these two would have the same signature, and one of them would let a caller change something it was only shown.
+
+```baml
+function fresh(a: int[], b: int[]) -> Zip<int, int> lends mut { a, b } {
+  borrow mut z = Zip { first: a, second: b, curr: 0 };
+  lend z                          // ok: made here, nobody else can see it
+}
+
+function same(z: Zip<int, int>) -> Zip<int, int> lends mut { z } {
+  lend z                          // error: `z` is only a look, the result says `mut`
+}
+```
+
+A view that only looks can't be lent as one that changes, either.
+
+```baml
+class Halves {
+  mut left: int[]
+  mut right: int[]
+}
+
+function both(mut prices: int[]) -> Halves lends mut { mut prices } {
+  borrow t = Halves { left: prices, right: prices };  // ok: two looks
+  lend t                          // error: `t` is only a look, the result can change
+}
+```
+
+The clause has to be honest too. If the result can change a source, that source is marked `mut`.
+
+```baml
+function open_writer(mut prices: int[]) -> Writer lends mut { prices } {
+  borrow mut writer = Writer { list: mut prices, at: 0 };
+  lend writer                     // error: `writer` can change `prices`, write `lends mut { mut prices }`
+}
+```
+
+**You want to walk two lists together.** Loop over a `zip`. `Zip` implements `iter`, whose `next` takes `mut self` and lends from `first` and `second`.
+
+```baml
+borrow mut z = zip(prices, sale);
+for (borrow (a, b) in z) {
+  print(a, b);
+}
+```
+
+Each pair is lent from `z`, so it ends before `next` runs again. You can't keep one pair while asking for another.
+
+### 4.3 Lending something you made
+
+**The idea.** A function may lend its own values too. They wait for the caller, and nothing of the caller's is locked.
+
+**You want to lend something you made here.** Lend it. The value stays alive until the caller is done, then goes away. The clause is empty, because nothing of the caller's is locked.
+
+```baml
+function make() -> int[] lends { } {
+  own out = [1, 2];
+  lend out                        // ok: `out` waits for the caller
+}
+
+borrow x = make();
+print(x);
+own y = make();                   // error: this is a borrow, it can't be kept
+```
+
+If the caller should keep it, return it instead. An `own` parameter works the same way: it is yours, so you can lend it, and it never goes in the clause.
+
+**You want a block to lend.** **Not possible.** `lend` always ends the function, also when you write it inside a block. So nothing makes a block's names wait: they end at its `}`. Declare the value outside the block, or move the block into a function that lends.
+
+**You want to use a loan without naming it.** It ends with the call it was passed to.
+
+```baml
+print(make());                    // over when `print` returns
+```
+
+**You want to chain calls that lend.** It works. Values without a name last until the statement ends, so the chain may end in anything you own. Only *keeping* the last link needs names. `(x) -> { x > 9 }` is a function written in place ([section 6](#6-closures)).
+
+```baml
+class Filter {
+  list: int[]
+  keep: (int) -> bool
+
+  function all(self) -> int[] {
+    self.list.clone()             // a real one would call `keep`
+  }
+}
+
+function filter(list: int[], keep: (int) -> bool) -> Filter lends { list, keep } {
+  lend Filter { list: list, keep: keep }
+}
+
+own big = filter(prices.clone(), (x) -> { x > 9 }).all();  // ok: the unnamed list lasts to the `;`
+borrow f = filter(prices.clone(), (x) -> { x > 9 });  // error: the list has no name, so it ends at the `;`
+```
+
+**You want to keep a piece of something you never named.** **Not possible.** Name it first. The name is what keeps it alive.
+
+```baml
+borrow a = zip(prices, sale).first;  // error: name what this came from first
+borrow z = zip(prices, sale);
+borrow b = z.first;               // ok: `z` can't end before `b`
+```
+
+### 4.4 Cleanup after a loan
+
+**The idea.** After a `lend`, the function has ended, but its own values and its `defer` blocks wait. They end when the caller's borrow does: at `drop`, or at the end of the block. So the caller always holds something that's still alive.
+
+**You want to clean up after your *caller* is done.** Write a `defer` and `lend`.
+
+```baml
+class Settings {
+  mut currency: string
+}
+
+class ConfigFile {
+  mut settings: Settings
+  mut saved: string
+
+  function save(mut self) -> void {
+    self.saved = self.settings.currency;
+  }
+}
+
+function edit(mut file: ConfigFile) -> Settings lends mut { mut file } {
+  defer { file.save(); }
+  lend file.settings
+}
+
+own file = ConfigFile { settings: Settings { currency: "USD" }, saved: "USD" };
+borrow mut settings = edit(mut file);
+settings.currency = "EUR";
+print(settings.currency);         // EUR, but nothing is saved yet
+drop settings;                    // the `defer` runs here
+print(file.saved);                // EUR
+```
+
+**You want to lend something that has a `drop`.** Lend it like anything else you made. Its `drop` runs when the caller is done.
+
+```baml
+class Log {
+  mut lines: int[]
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      print("writing", self.lines);
+    }
+  }
+}
+
+function open_log() -> Log lends mut { } {
+  own log = Log { lines: [] };
+  lend log
+}
+
+borrow mut log = open_log();
+log.lines.push(1);
+drop log;                         // writing [1]
+```
+
+**You want to know what a `defer` may touch.** Anything the function could, as long as the clause lists it. It runs later, so the caller has to keep that place untouched until then.
+
+```baml
+class Settings {
+  mut currency: string
+}
+
+class ConfigFile {
+  mut settings: Settings
+  mut saved: string
+
+  function save(mut self) -> void {
+    self.saved = self.settings.currency;
+  }
+}
+
+function edit(mut file: ConfigFile) -> Settings lends mut { mut file.settings } {
+  defer { file.save(); }          // error: this runs after the loan ends and needs all of `file`, write `lends mut { mut file }`
+  lend file.settings
+}
+```
+
+**You want to know the order after a loan.** Everything runs in reverse. The caller's borrow ends first. Then the function's names end and its `defer` blocks run, last one first. A `defer` can use every name declared above it. It can't `lend`, and it can't start a task without its own `scope` ([section 7.2](#72-working-with-tasks)).
+
+```baml
+function order_lines() -> int[] lends mut { } {
+  own lines = [1, 2];
+  defer { print(lines); }         // 2nd: `lines` is still here
+  defer { lines.push(3); }        // 1st
+  lend lines
+}                                 // 3rd: `lines` goes away
+```
+
+**You are holding another function's loan when you `lend`.** Its cleanup may still have to run, and you can't see whether it does. So it counts as part of your own cleanup: `drop` it first, or list what it holds.
+
+```baml
+function discounts(mut cart: Cart, prices: int[]) -> int[] lends { prices } {
+  borrow item = cart.item(0);
+  print(item);
+  lend prices                     // error: `item` ends after the loan, drop it or add `mut cart.items` to `lends`
+}
+```
+
+**You want to clean up after a view.** The view can't have a `drop` of its own ([section 3.15](#315-a-class-with-a-drop)). Lend it from a function with a `defer`. The signature then says what the cleanup may touch.
+
+```baml
+class Editor {
+  mut items: Item[]
+}
+
+function edit(mut cart: Cart) -> Editor lends mut { mut cart.items } {
+  borrow mut editor = Editor { items: mut cart.items };
+  defer { print("saved", editor.items); }
+  lend editor
+}
+
+borrow mut editor = edit(mut cart);
+editor.items[0].name = "Lamp";
+drop editor;                      // the `defer` runs here
+```
+
+**You want to catch an error from that cleanup.** It surfaces in the caller, where the borrow ends. Put the borrow in a block and catch there: `{ borrow x = f(); ... } catch (e) { ... }`. A `catch` on the call alone is too early, because the cleanup hasn't run yet.
+
+**You want the signature to show that cleanup is waiting.** It doesn't. It shows what is locked, and that's all the caller needs to stay safe.
+
+---
+
+## 5. Testing it with `binding_lifetime`
+
+**The idea.** `binding_lifetime x` says what you may do with `x` on that line, by all the rules so far. The compiler fills in the answer, so it costs nothing while running, and asking doesn't count as using the name. It's there for tests.
+
+**Simplest form.**
+
+```baml
+borrow mut items = cart.items;
+print(binding_lifetime cart);     // Blocked: lent to `items` for change
+print(binding_lifetime items);    // BorrowMut, depends on `cart.items`
+drop items;
+print(binding_lifetime cart);     // Owns
+```
+
+It gives a `reflect.BindingLifetime`: a `level`, `depends_on` (what it borrows from) and a `reason` when something is in the way. The level, a `reflect.BindingLevel`, is the most you may do on that line:
+
+| Level | You may |
+| --- | --- |
+| `Owns` | give it away |
+| `BorrowMut` | change it |
+| `Borrows` | look at it |
+| `Blocked` | do nothing until a borrow ends |
+| `DoesNotExist` | do nothing, it was given away or dropped |
+
+**You want a test to check it.** Compare the parts you care about.
+
+```text
+test "changing the items locks the cart" {
+  own cart = Cart.new(own Item { name: "Mug" });
+  borrow mut items = cart.items;
+
+  assert.equal((binding_lifetime cart).level, reflect.BindingLevel.Blocked);
+  assert.equal((binding_lifetime items).depends_on, ["cart.items"]);
+  drop items;
+  assert.equal((binding_lifetime cart).level, reflect.BindingLevel.Owns);
+}
+```
+
+**You want to test that a value was given away.** Ask for the old name.
+
+```baml
+own sale = prices;
+print(binding_lifetime prices);   // DoesNotExist: was given to `sale`
+print(binding_lifetime sale);     // Owns
+```
+
+**You want to test what your function locks.** Hold its result, and ask about the arguments. If someone changes the clause later, this test fails.
+
+```baml
+borrow x = shorter(prices, sale);
+print(binding_lifetime x);        // Borrows, depends on `prices` and `sale`
+print(binding_lifetime sale);     // Borrows: lent to `x`
+drop x;
+print(binding_lifetime sale);     // Owns
+```
+
+**You want to test that the clause wins over your own `borrow`.** `cart.item` lends with `mut` inside the braces, so a plain `borrow` still blocks the items ([section 4.1](#41-lending-a-piece-of-an-argument)).
+
+```baml
+borrow item = cart.item(0);
+print(binding_lifetime item);          // Borrows, depends on `cart.items`
+print(binding_lifetime cart.items);    // Blocked: lent to `item`
+print(binding_lifetime cart.customer);  // Borrows: a frozen field is only a look
+```
+
+**You want to test what a `defer` holds.** You can still change it, but not give it away ([section 3.14](#314-cleaning-up-with-defer)).
+
+```baml
+defer { print(prices); }
+print(binding_lifetime prices);   // BorrowMut
+```
+
+**You want to know what it says in a loop or a `defer`.** The least you have on any pass.
+
+**You want to use the answer to unlock something.** **Not possible.** A line inside `if (level == ...)` is checked as usual. The rules are the same in a test and outside it.
+
+It works the same for the closures and tasks below. What they hold is lent to them.
+
+---
+
+## 6. Closures
+
+**The idea.** A closure uses names from around it. Making one **borrows** those names, so a closure is a view whose fields are the names it uses. Everything [section 3.8](#38-objects-and-lists-made-of-borrows) says about views holds here.
 
 `| |` before the body lists what the closure changes or takes. Anything else it uses is a look, at just the field it names. Numbers and strings are copied in.
 
@@ -1229,6 +1532,8 @@ print(prices);                    // error: `prices` may have been given away be
 | only looks | `(int) -> void` | anyone, many at once |
 | lists a `mut` | `mut (int) -> void` | one caller at a time |
 | gives away or drops something it took | `once (int) -> void` | its owner, one time |
+
+### 6.1 Making one
 
 **Simplest form.** Pass it straight in. The borrow ends with the call. A closure written in place needs no mark.
 
@@ -1243,7 +1548,7 @@ prices.for_each((x) -> |mut total| { total += x; });
 print(total);                     // ok: the borrow ended with the call
 ```
 
-**You forgot to list it.**
+**You forgot to list it.** The list is what keeps other code out while the closure is open.
 
 ```baml
 prices.for_each((x) -> { total += x; });  // error: write `|mut total|`
@@ -1292,13 +1597,50 @@ function renamer(mut cart: Cart) -> mut (string) -> void lends mut { mut cart } 
 }
 ```
 
-**You want it to give away something it took.** Calling it uses it up, so it must be owned. Dropping counts too.
+**You want it to give away something it took.** Calling it uses it up, so it must be owned. Dropping counts too: a second call would find nothing there.
 
 ```baml
 own finish = () -> |own prices| { archive(own prices); };
 finish();
 finish();                         // error: `finish` was used up by the first call
 ```
+
+**You want it to keep something that has a `drop`.** Then the closure is the owner. The `drop` runs when the closure ends, not after each call.
+
+```baml
+class Log {
+  mut lines: int[]
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      print("writing", self.lines);
+    }
+  }
+}
+
+own log = Log { lines: [1, 2] };
+own show = () -> |own log| { print(log.lines); };
+show();
+show();
+drop show;                        // writing [1, 2]
+```
+
+**You want to clone a closure.** **Not possible.** You can't see what's inside it, and it may hold something with only one owner. Write a second closure.
+
+```baml
+own report = () -> |own cart| { print(cart); };
+own second = report.clone();      // error: a closure does not implement `Clone`
+```
+
+**You want to change the list it is walking.** **Not possible.** The list is already lent to the call.
+
+```baml
+prices.for_each((x) -> |mut prices| { prices.push(x); });  // error: `prices` is lent for change in the same call
+```
+
+**You want it to keep its own changing state.** **Not possible.** What a closure owns is frozen. Use a class with a `mut` field and a `mut self` method.
+
+### 6.2 Which function fits which
 
 **You want to know what a function will do with your closure.** Its parameter type is a promise.
 
@@ -1311,7 +1653,7 @@ function call_twice(mut step: mut (int) -> void) -> void {
 call_twice((n: int) -> |mut total| { total += n; });  // ok: one call after another
 ```
 
-A closure that does less fits, as a look or an `own`. One that only looks can go where a `mut` or `once` is asked for. Lent with `mut`, it needs the exact type, like everything else (see "Types, unions and the host").
+A closure that does less fits, as a look or an `own`. One that only looks can go where a `mut` or `once` is asked for. Lent with `mut`, it needs the exact type, like everything else ([section 10.1](#101-unions-unknown-and-generics)).
 
 ```baml
 function swap_it(mut f: once () -> void, own list: Item[]) -> void {
@@ -1324,11 +1666,7 @@ swap_it(mut hello, own new_items);  // error: `hello` can be called many times, 
 
 `swap_it` could leave a one-time closure in `hello`, and the second `hello()` would use a list that is gone.
 
-### What you can't do with closures
-
-**Change something you didn't list.** Shown above. The list is what keeps other code out while the closure is open.
-
-**Pass a changing closure where a looking one is asked for.** The function never promised to call it one at a time.
+**You want to pass a changing closure where a looking one is asked for.** **Not possible.** The function never promised to call it one at a time. This one calls it from two tasks at once ([section 7](#7-structured-concurrency)).
 
 ```baml
 function notify(say: (int) -> void) -> void {
@@ -1342,34 +1680,34 @@ notify((n: int) -> { print(n, cart); });  // ok: it only looks
 notify((n: int) -> |mut total| { total += n; });  // error: this closure changes something, the type says it only looks
 ```
 
-**Clone a closure.** You can't see what's inside it, and it may hold something with only one owner. Write a second closure.
+**You want to know which function fits which.** A function fits when it asks for no more, and promises no less, than the type says.
+
+| Part | What fits |
+| --- | --- |
+| who may call it | looks fits `mut`, and `mut` fits `once`. Never the other way |
+| a parameter's type | the same or wider: `(int \| string) -> void` fits `(int) -> void`. For a `mut` parameter, exactly the same |
+| a parameter's mark | the same |
+| a parameter with a default | may be left out of the type |
+| the result | the same or narrower. After `lends mut`, exactly the same |
+| `throws` | the same or fewer |
+| `lends` | the same clause |
+
+All of this holds for a function you give away or lend as a look. **Lent with `mut`, the type must be exactly the same,** because the other side could put a different function there. So a named closure that only looks can't be lent as a `mut` one. Wrap it in a new one:
 
 ```baml
-own report = () -> |own cart| { print(cart); };
-own second = report.clone();      // error: a closure does not implement `Clone`
-```
+function call_two_times(mut step: mut (int) -> void) -> void {
+  step(2);
+  step(1);
+}
 
-**Change the list it is walking.** The list is already lent to the call.
-
-```baml
-prices.for_each((x) -> |mut prices| { prices.push(x); });  // error: `prices` is lent for change in the same call
-```
-
-**Keep its own changing state.** What a closure owns is frozen. Use a class with a `mut` field and a `mut self` method.
-
-**Smuggle a loan out of its block.** The loan ends at the `}`, and a closure can't stretch it.
-
-```baml
-own shared = Mutex.new(Cart { items: [item], customer: "Ada" });
-borrow peek = {
-  borrow mut inside = shared.lock();
-  () -> { print(inside.items); }  // error: the loan held by `inside` ends here
-};
+own show = (n: int) -> { print(n); };
+call_two_times(mut show);              // error: `show` only looks, `step` may change things
+call_two_times((n: int) -> { show(n); });  // ok: a new closure
 ```
 
 ---
 
-## Part 3. Structured concurrency
+## 7. Structured concurrency
 
 **The idea.** `spawn` starts a closure that runs alongside your code. It borrows like any closure. That's only safe if the task is finished before those borrows end. So every task lives in a **`scope`**, and a scope doesn't end until all its tasks have.
 
@@ -1381,7 +1719,7 @@ scope {
 }
 ```
 
-### What a scope promises
+### 7.1 What a scope promises
 
 1. **No task outlives it.** When you're past the `}`, every task started inside is done. This holds for a normal end, a throw, and a cancel.
 2. **Borrows come back only then.** What a task borrowed stays borrowed until the `}`. Awaiting the task doesn't end it sooner.
@@ -1390,7 +1728,7 @@ scope {
 5. **Scheduling can't change the answer.** Tasks may run on one worker or a hundred, and move between them. Without locks, channels, errors or background tasks, the result is the same every time.
 6. **It tells you when it's stuck.** If no task in the scope can ever move again, the scope throws instead of hanging.
 
-### Working with tasks
+### 7.2 Working with tasks
 
 **You want a task's result.** `spawn` gives you a future, an ordinary owned value. `await` uses it up.
 
@@ -1447,6 +1785,95 @@ scope {
 }
 ```
 
+**You want to give a task something that has a `drop`.** The task becomes its owner. The `drop` runs when the task ends, so before the scope does.
+
+```baml
+class Log {
+  mut lines: int[]
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      print("writing", self.lines);
+    }
+  }
+}
+
+own log = Log { lines: [1, 2] };
+scope {
+  spawn |own log| { log.lines.push(3); };
+}
+print("done");                    // writing [1, 2, 3], then done
+```
+
+If the task only borrowed it, you can't drop it until the scope ends.
+
+**You want to `spawn` without a `scope`.** **Not possible.** Someone has to wait for it. A closure body, a task body and a `defer` each count as their own function, so they need their own.
+
+```baml
+scope {
+  borrow go = () -> { spawn { print(cart); }; };  // error: this closure has no `scope` of its own
+}
+```
+
+**You want to change what a task is looking at.** **Not possible** until the scope ends, even if you awaited the task.
+
+```baml
+scope {
+  own a = spawn { cart.count() };
+  cart.rename(0, "Lamp");         // error: `cart` is lent to a task until the scope ends
+}
+cart.rename(0, "Lamp");           // ok
+```
+
+**You want to let two tasks change one thing.** **Not possible** without a `Mutex` ([section 7.3](#73-sharing-with-a-mutex)). It would be a data race.
+
+```baml
+scope {
+  spawn |mut prices| { prices.push(1); };
+  spawn |mut prices| { prices.push(2); };  // error: `prices` is lent to a task for change
+}
+```
+
+A loop counts too. A task from the first pass is still running on the second.
+
+```baml
+scope {
+  while (quantity > 0) {
+    spawn |mut prices| { prices.push(1); };  // error: the task from the last pass still has `prices`
+    quantity -= 1;
+  }
+}
+```
+
+**You want to lend a task something made inside its scope.** **Not possible.** It would end before the scope has finished waiting. Give it away, or make it before the scope.
+
+```baml
+scope {
+  own batch = [1, 2];
+  spawn { print(batch); };        // error: `batch` ends before the task might
+}
+```
+
+**You want to change something in a `defer` that a later task is using.** **Not possible.** The `defer` runs before the scope waits. Move it outside the scope.
+
+```baml
+scope {
+  defer { prices.push(1); }       // error: `prices` is lent to a task until the scope ends
+  spawn { print(prices); };
+}
+```
+
+**You want to clone a future.** **Not possible.** Its result has one owner. Await it, then clone the result.
+
+```baml
+scope {
+  own job = spawn { [1, 2] };
+  own twin = job.clone();         // error: a future does not implement `Clone`
+}
+```
+
+### 7.3 Sharing with a `Mutex`
+
 **You really do want two tasks to change the same thing.** Put it in a `Mutex`. Tasks can all look at it, so they can all lock it. For a background task, give it `sold.clone()`, which is another handle to the same box. `lock()` lends you what's inside, and the lock opens when that borrow ends.
 
 ```baml
@@ -1482,6 +1909,43 @@ items[0].name = "Poster";
 drop items;                       // the lock opens here
 ```
 
+**You want a `drop` to report to something shared.** Give the object its own handle to the `Mutex`. It can't borrow one ([section 3.15](#315-a-class-with-a-drop)), but a cloned handle is its own.
+
+```baml
+class Tracked {
+  id: int
+  log: Mutex<int[]>
+
+  implements baml.Drop {
+    function drop(last self) -> void throws never {
+      borrow mut log = self.log.lock();
+      log.push(self.id);
+    }
+  }
+}
+
+own log = Mutex.new([0]);
+own tracked = Tracked { id: 1, log: log.clone() };
+drop tracked;
+print(log.lock());                // [0, 1]
+```
+
+**You want to smuggle a loan out of its block.** **Not possible.** The loan ends at the `}`, and a closure can't stretch it.
+
+```baml
+own shared = Mutex.new(Cart { items: [item], customer: "Ada" });
+borrow peek = {
+  borrow mut inside = shared.lock();
+  () -> { print(inside.items); }  // error: the loan held by `inside` ends here
+};
+```
+
+**You want to lock one `Mutex` twice.** **Not possible.** Locking again in the same task is an error when it runs, because two borrows would reach the same box.
+
+**You want the compiler to rule out deadlocks.** **Not possible.** Two tasks can still each wait for the other's lock. You find out when it runs, not when it compiles ([section 7.5](#75-when-something-goes-wrong)).
+
+### 7.4 Channels
+
 **You want tasks to pass values along.** Use a channel. Sending gives the value away, so nobody shares it.
 
 ```baml
@@ -1493,7 +1957,7 @@ scope {
 }
 ```
 
-### When something goes wrong
+### 7.5 When something goes wrong
 
 **A task fails.** Leaving a scope by an error cancels its other tasks, waits for them, and only then ends the borrows.
 
@@ -1511,82 +1975,11 @@ scope {
 
 A stuck scope cancels its tasks and throws at the `}`. If a `defer` is what's stuck, its wait throws. This finds deadlocks and forgotten messages. It never fires for something that is only slow.
 
-### What you can't do with tasks
-
-**`spawn` without a `scope`.** Someone has to wait for it. A closure body and a task body each count as their own function, so they need their own.
-
-```baml
-scope {
-  borrow go = () -> { spawn { print(cart); }; };  // error: this closure has no `scope` of its own
-}
-```
-
-**Change what a task is looking at.** Not until the scope ends, even if you awaited the task.
-
-```baml
-scope {
-  own a = spawn { cart.count() };
-  cart.rename(0, "Lamp");         // error: `cart` is lent to a task until the scope ends
-}
-cart.rename(0, "Lamp");           // ok
-```
-
-**Let two tasks change one thing.**
-
-```baml
-scope {
-  spawn |mut prices| { prices.push(1); };
-  spawn |mut prices| { prices.push(2); };  // error: `prices` is lent to a task for change
-}
-```
-
-A loop counts too. A task from the first pass is still running on the second.
-
-```baml
-scope {
-  while (quantity > 0) {
-    spawn |mut prices| { prices.push(1); };  // error: the task from the last pass still has `prices`
-    quantity -= 1;
-  }
-}
-```
-
-**Lend a task something made inside its scope.** It would end before the scope has finished waiting. Give it away, or make it before the scope.
-
-```baml
-scope {
-  own batch = [1, 2];
-  spawn { print(batch); };        // error: `batch` ends before the task might
-}
-```
-
-**Change something in a `defer` that a later task is using.** The `defer` runs before the scope waits. Move it outside the scope.
-
-```baml
-scope {
-  defer { prices.push(1); }       // error: `prices` is lent to a task until the scope ends
-  spawn { print(prices); };
-}
-```
-
-**Clone a future.** Its result has one owner. Await it, then clone the result.
-
-```baml
-scope {
-  own job = spawn { [1, 2] };
-  own twin = job.clone();         // error: a future does not implement `Clone`
-}
-```
-
-**Lock one `Mutex` twice.** Locking again in the same task is an error when it runs, because two borrows would reach the same box.
-
-**Have the compiler rule out deadlocks.** Two tasks can still each wait for the other's lock. You find out when it runs, not when it compiles.
-
-**Stop a task that never waits.** A loop that only computes doesn't notice a cancel, so its scope waits for it.
+**You want to stop a task that never waits.** **Not possible.** A loop that only computes doesn't notice a cancel, so its scope waits for it.
 
 ---
 
-## Part 4. The process scope
+## 8. Process-level concurrency
 
 **The idea.** Sometimes work should outlive the function that starts it, like emailing a receipt after the customer has their answer. It can't live in your `scope`, because your scope would wait.
 
@@ -1599,7 +1992,7 @@ print("this doesn't wait");
 
 Nothing new had to be invented. It's a scope, and every task still has one. What's different is that **your function ends before it does**. So the task can't borrow from you, and it takes only what it owns.
 
-### What the process scope promises
+### 8.1 What the process scope promises
 
 1. **It waits.** When `main` returns, the program keeps going until its background tasks are done.
 2. **It cleans up.** Their `defer`s run and their locks open, also on Ctrl-C, which cancels them.
@@ -1613,6 +2006,8 @@ Still waiting for 2 background tasks (10s):
   send_receipt  main.baml:42  waiting on the network
   sync_stock    main.baml:57  waiting for a message
 ```
+
+### 8.2 Working in the background
 
 **You want to hear back from a background task.** Keep its future and await it, or give it a channel.
 
@@ -1634,26 +2029,24 @@ global_spawn |own prices| {
 };
 ```
 
-### What you can't do in the background
-
-**Borrow from the function that started it.** Nothing would keep the value alive.
+**You want to borrow from the function that started it.** **Not possible.** Nothing would keep the value alive. Give it the value, a clone, or use a `global` ([section 9](#9-global-variables)).
 
 ```baml
 global_spawn { print(cart); };   // error: a background task cannot borrow
 global_spawn |mut prices| { prices.push(1); };  // error: a background task cannot borrow
 ```
 
-**Take a closure that borrows.** Same reason. Write the closure so it owns what it uses.
+**You want to give it a closure that borrows.** **Not possible.** Same reason. Write the closure so it owns what it uses.
 
-**Leave a loop running and expect the program to end.** A loop on a timer or the network might always have more to do, so the program waits for it. Give it a channel that tells it to stop.
+**You want to leave a loop running and have the program end.** **Not possible.** A loop on a timer or the network might always have more to do, so the program waits for it. Give it a channel that tells it to stop.
 
-**Outlive the program.** Background means "after this function", not "after this program". For that, start another process.
+**You want to outlive the program.** **Not possible.** Background means "after this function", not "after this program". For that, start another process.
 
-**Survive `kill -9` or a power cut.** Nothing gets to run then, `defer` included. Don't keep your only copy of something in a `defer`.
+**You want to survive `kill -9` or a power cut.** **Not possible.** Nothing gets to run then, `defer` included. Don't keep your only copy of something in a `defer`.
 
 ---
 
-## Part 5. `global`
+## 9. Global variables
 
 **The idea.** A background task can't borrow from a function, because the function ends first. But something that lives as long as the program never ends first. So **anyone may borrow it, from anywhere, background tasks included.**
 
@@ -1694,9 +2087,7 @@ function currencies() -> string[] lends { } {
 
 **You want to know what makes them safe.** Everyone only looks, so rule 2 holds without anyone checking. Rule 4 holds because nothing outlives the program.
 
-### What you can't do with them
-
-**Change one.** Not even from a single task. A function you call could be changing it too, and its signature wouldn't tell you.
+**You want to change one.** **Not possible,** not even from a single task. A function you call could be changing it too, and its signature wouldn't tell you.
 
 ```baml
 global table = [[1]];
@@ -1718,7 +2109,7 @@ reset();                          // nothing here says it touches `table`
 print(row);
 ```
 
-**Give one away, or drop it.** Everyone else still counts on it.
+**You want to give one away, or drop it.** **Not possible.** Everyone else still counts on it.
 
 ```baml
 global table = [1, 2];
@@ -1726,15 +2117,23 @@ own mine = table;                 // error: `table` is borrowed, not owned
 own copy = table.clone();         // ok
 ```
 
-**Make one inside a function.** It has to be there before anything runs. It goes at the top of a file. A plain `own` can't go there, because no block would ever end it.
+**You want to make one inside a function.** **Not possible.** It has to be there before anything runs. It goes at the top of a file. A plain `own` can't go there, because no block would ever end it.
 
-**Expect its `drop` to run.** Nothing drops a `global`, even when the program ends. If it holds something that must be flushed, do that in `main`.
+**You want its `drop` to run.** **Not possible.** Nothing drops a `global`, even when the program ends. If it holds something that must be flushed, do that in `main`.
 
 ---
 
-## Types, unions and the host
+## 10. What needs all of the above
+
+### 10.1 Unions, `unknown` and generics
 
 **You want `unknown` or a type parameter to hold anything.** It can. Ownership is on the binding, so a `T` is never secretly a borrow.
+
+**You want to pass an `int[]` where a function takes `mut prices: (int | string)[]`.** **Not possible.** It could push a string into your list. A `mut` borrow needs the exact type. A look or an `own` accepts a narrower one. `Mutex` and channel types always need the exact type, since even a look at one can put something in. So does any class with one inside.
+
+**You want to check a field and then use it.** `cart.kind is A && cart.kind.x` can narrow safely. Nobody else can change `cart` between the two.
+
+### 10.2 Functions you only know while running
 
 **You want to hold any function at all.** That is an `AnyFunction`. You can pass it around, store it and read its signature, but you can't call it. First `match` it, to find out which of the three kinds it is.
 
@@ -1759,6 +2158,8 @@ function hurry(f: AnyFunction) -> void {
 | `OnceFunction` | to own it. The call uses it up |
 
 Every function is exactly one of the three, and none stands in for another. All three fit `AnyFunction`.
+
+A function with a full type also fits `AnyFunction`, and the one of `SharedFunction`, `MutFunction` and `OnceFunction` that says who may call it. None of those four fits a full type by itself. `match` it.
 
 **You want to call a function you only know while running.** Once you know its kind, call it like any other. The marks you write are sent along with the values.
 
@@ -1788,68 +2189,25 @@ function run_tool(f: SharedFunction, own args: map<string, unknown>) -> void {
 
 `own` parameters take their value out of the map. The others borrow theirs from it, and what is left goes away after the call. So a change made through a `mut` parameter is lost. Use a normal call to keep it. `allow_coercion: true` turns an `int` into a `float` and so on, which is safe because nobody else has the values.
 
-**You want to use the rest of reflection.** It follows the same rules as the code it stands in for. `value.get<T>("name")` lends the field, so it is a borrow of `value`. A `Field` is plain information and doesn't point back at an object: write `value.get<T>(field.name)`. `get_global` lends a look. `reflect.Class.instantiate` takes `own fields`. An owned map can't hold borrows, so this can't build a view, with or without a `drop`.
-
-**You want to know what you may do with a name.** Ask with `binding_lifetime`. The compiler fills in the answer, so it costs nothing while running, and asking doesn't count as using the name.
-
-```baml
-borrow mut items = cart.items;
-print(binding_lifetime cart);     // Blocked: lent to `items` for change
-print(binding_lifetime items);    // BorrowMut, depends on `cart.items`
-drop items;
-print(binding_lifetime cart);     // Owns
-```
-
-It gives a `reflect.BindingLifetime`: a `level`, `depends_on` (what it borrows from) and a `reason` when something is in the way. The level, a `reflect.BindingLevel`, is the most you may do on that line:
-
-| Level | You may |
-| --- | --- |
-| `Owns` | give it away |
-| `BorrowMut` | change it |
-| `Borrows` | look at it |
-| `Blocked` | do nothing until a borrow ends |
-| `DoesNotExist` | do nothing, it was given away or dropped |
-
-In a loop or a `defer`, it's the least you have on any pass. It can't unlock anything: a line inside `if (level == ...)` is checked as usual. It's there for tests.
-
 **You want to pass a lending function as a value.** Its type keeps the clause, as in `(mut r: Cart, int) -> Item lends mut { mut r.items }`. A type without the clause doesn't accept it.
 
-**You want to pass an `int[]` where a function takes `mut prices: (int | string)[]`.** **Not possible.** It could push a string into your list. A `mut` borrow needs the exact type. A look or an `own` accepts a narrower one. `Mutex` and channel types always need the exact type, since even a look at one can put something in. So does any class with one inside.
+### 10.3 Reflection
 
-**You want to know which function fits which.** A function fits when it asks for no more, and promises no less, than the type says.
+**You want to read a field by its name.** Reflection follows the same rules as the code it stands in for. `value.get<T>("name")` lends the field, so it is a borrow of `value`. A `Field` is plain information and doesn't point back at an object: write `value.get<T>(field.name)`.
 
-| Part | What fits |
-| --- | --- |
-| who may call it | looks fits `mut`, and `mut` fits `once`. Never the other way |
-| a parameter's type | the same or wider: `(int \| string) -> void` fits `(int) -> void`. For a `mut` parameter, exactly the same |
-| a parameter's mark | the same |
-| a parameter with a default | may be left out of the type |
-| the result | the same or narrower. After `lends mut`, exactly the same |
-| `throws` | the same or fewer |
-| `lends` | the same clause |
+**You want to read a `global` by its name.** `get_global` lends a look.
 
-A function with a full type also fits `AnyFunction`, and the one of `SharedFunction`, `MutFunction` and `OnceFunction` that says who may call it. None of those four fits a full type by itself. `match` it.
+**You want to build an object by name.** `reflect.Class.instantiate` takes `own fields`. An owned map can't hold borrows, so this can't build a view, with or without a `drop`.
 
-All of this holds for a function you give away or lend as a look. **Lent with `mut`, the type must be exactly the same,** because the other side could put a different function there. So a named closure that only looks can't be lent as a `mut` one. Wrap it in a new one:
-
-```baml
-function call_two_times(mut step: mut (int) -> void) -> void {
-  step(2);
-  step(1);
-}
-
-own show = (n: int) -> { print(n); };
-call_two_times(mut show);              // error: `show` only looks, `step` may change things
-call_two_times((n: int) -> { show(n); });  // ok: a new closure
-```
-
-**You want to check a field and then use it.** `cart.kind is A && cart.kind.x` can narrow safely. Nobody else can change `cart` between the two.
+### 10.4 The host language
 
 **You want to call a function from the host language.** The host can't be held to these rules. An exported function takes bare or `own` parameters and returns owned values. It has no `mut` parameters and no `lends`. A bare parameter crosses as a copy, or as a handle that dies when the call returns.
 
 ---
 
-## Every compiler error in one place
+## 11. Reference
+
+### 11.1 Every compiler error
 
 | You tried to | Instead |
 | --- | --- |
@@ -1895,7 +2253,64 @@ call_two_times((n: int) -> { show(n); });  // ok: a new closure
 | borrow in a background task | give it `own` values, or use a `global` |
 | change, give away or drop a `global` | clone it, or put a `Mutex` in it |
 
-## What the runtime has to do
+### 11.2 What is not possible
+
+| Not possible | Why | More |
+| --- | --- | --- |
+| Two owners of one value | nobody could say when it ends | [3.1](#31-one-owner) |
+| Fill a dead name again | cleanup could meet it empty | [3.1](#31-one-owner) |
+| Take a value out through a borrow, or a field out of an object | it would leave a hole | [3.2](#32-looking-borrow) |
+| Give away something that is borrowed | the borrow would point at nothing | [3.2](#32-looking-borrow) |
+| Change something others are looking at | they would see it move | [3.3](#33-changing-borrow-mut) |
+| Change two elements of one list by index | the compiler can't tell `i` from `j` | [3.3](#33-changing-borrow-mut) |
+| Drop something that is lent | the borrow would point at nothing | [3.4](#34-finishing-early-drop-x) |
+| Change something you may only look at | the owner was promised a look | [3.5](#35-passing-to-a-function) |
+| Pass one value twice, once for change | the function would see one change while it makes the other | [3.5](#35-passing-to-a-function) |
+| Take a borrow out of the block its source lives in | the source ends at the `}` | [3.6](#36-how-long-things-live) |
+| Keep a part of a new value past its name | the value ends with the name | [3.6](#36-how-long-things-live) |
+| Replace an object while a part is borrowed | replacing it changes every part | [3.6](#36-how-long-things-live) |
+| Point a borrow at something else | its sources would be unclear | [3.6](#36-how-long-things-live) |
+| Throw a borrow | the error leaves every block | [3.6](#36-how-long-things-live) |
+| Thaw a frozen field | someone relied on it | [3.7](#37-what-a-class-says-about-itself) |
+| Own a view, or keep a borrow in an owned object or list | it could outlive its source | [3.8](#38-objects-and-lists-made-of-borrows) |
+| Fill a `mut` field from a look, under `borrow mut` | the view could change it | [3.8](#38-objects-and-lists-made-of-borrows) |
+| Lend one value to two fields for change | two names could change it | [3.8](#38-objects-and-lists-made-of-borrows) |
+| Add a borrow to a list | `remove` could hand it out as owned | [3.8](#38-objects-and-lists-made-of-borrows) |
+| Swap a value out through a `borrow mut` | it could be a view, and then two owners share a list | [3.10](#310-emptying-a-list-a-map-or-bytes) |
+| Add to the list you are looping over | the loop is looking at it | [3.11](#311-loops) |
+| Give an outer value away inside a loop | it would be gone on the next pass | [3.11](#311-loops) |
+| Replace a value while a `match` arm has a case of it | the case could stop being true | [3.12](#312-match-and-leaving-early) |
+| Clone something that isn't `Clone` | two copies may not make sense | [3.13](#313-clone) |
+| Give away or drop what a `defer` needs | the `defer` still has to run | [3.14](#314-cleaning-up-with-defer) |
+| Build an object with a `drop` from borrows | its `drop` could change what isn't its own | [3.15](#315-a-class-with-a-drop) |
+| Take apart an object with a `drop` | its `drop` needs all of it | [3.15](#315-a-class-with-a-drop) |
+| Give `self` away inside `drop` | it would outlive its own cleanup | [3.15](#315-a-class-with-a-drop) |
+| Return a borrow without `lend` | returning gives it away | [4.1](#41-lending-a-piece-of-an-argument) |
+| Change a loan through a plain `borrow` | you only asked to look | [4.1](#41-lending-a-piece-of-an-argument) |
+| Lend a frozen field for change | the field is frozen for everyone | [4.1](#41-lending-a-piece-of-an-argument) |
+| Lend from a block | `lend` ends the function | [4.3](#43-lending-something-you-made) |
+| Keep a piece of something without a name | the name is what keeps it alive | [4.3](#43-lending-something-you-made) |
+| Unlock something by asking `binding_lifetime` | every line is checked as usual | [5](#5-testing-it-with-binding_lifetime) |
+| Own a closure that borrows | it is a view | [6.1](#61-making-one) |
+| Clone a closure | you can't see what's inside | [6.1](#61-making-one) |
+| Change the list a closure is walking | the list is lent to the call | [6.1](#61-making-one) |
+| Keep changing state in a closure | what it owns is frozen | [6.1](#61-making-one) |
+| Pass a changing closure as a looking one | it could be called twice at once | [6.2](#62-which-function-fits-which) |
+| `spawn` without a `scope` | someone has to wait for it | [7.2](#72-working-with-tasks) |
+| Touch what a task changes, or change what it looks at | it runs until the scope ends | [7.2](#72-working-with-tasks) |
+| Lend a task something made in its scope | it ends before the scope is done waiting | [7.2](#72-working-with-tasks) |
+| Clone a future | its result has one owner | [7.2](#72-working-with-tasks) |
+| Lock a `Mutex` twice in one task | two borrows would reach the same box | [7.3](#73-sharing-with-a-mutex) |
+| Rule out deadlocks when compiling | only running it shows who waits for whom | [7.3](#73-sharing-with-a-mutex) |
+| Stop a task that never waits | it doesn't notice the cancel | [7.5](#75-when-something-goes-wrong) |
+| Borrow in a background task | your function ends first | [8.2](#82-working-in-the-background) |
+| Outlive the program | background work belongs to it | [8.2](#82-working-in-the-background) |
+| Change, give away or drop a `global` | everyone counts on it | [9](#9-global-variables) |
+| Make a `global` in a function | it has to be there before anything runs | [9](#9-global-variables) |
+| Lend a narrower type for change | the other side could put in something that doesn't fit | [10.1](#101-unions-unknown-and-generics) |
+| Call an `AnyFunction` | you don't know yet what the call may do to it | [10.2](#102-functions-you-only-know-while-running) |
+
+### 11.3 What the runtime has to do
 
 The compiler can't deliver these promises alone. This list is what the parts above assume. Today's runtime misses several of them, and we're free to change it.
 
@@ -1909,50 +2324,12 @@ The compiler can't deliver these promises alone. This list is what the parts abo
 8. **The runtime knows what every task is waiting for,** so it can tell stuck from slow.
 9. **An error nobody awaited is reported,** never dropped.
 
-## How this was checked
+### 11.4 How this was checked
 
-The rules hold up in a model of the language. There is no compiler support yet, so none of this has run on real BAML.
+The rules hold up in a model of the language, and none of this has run on real BAML yet.
+What was tried, what was found, and what isn't covered is in `verification/README.md`, next to this file.
 
-| Check | Result |
-| --- | --- |
-| Every snippet here, through a checker written from the rules | 146 snippets. All 92 error lines are rejected, and nothing else is. |
-| Every program of up to 4 statements, built from 77 kinds of statement | 2,341,108 tried and 535,092 accepted. None went wrong when run. |
-| Every program of up to 3 statements, from 90 kinds built around `match`, `if` patterns, list patterns, spreads, optionals, `break`, `continue`, `return` and linked lists, on several choices of path | 1,150,470 tried and 222,675 accepted. None went wrong when run. |
-| Random larger programs | 25,091 accepted, about 268,000 statements. None went wrong when run. |
-| Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 33,187 accepted. None went wrong. The 3,635 without locks, channels, errors or background tasks each gave one result, whatever the order. |
-| Each rule switched off in turn | For 27 of 29 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
-| Every program of up to 3 statements, from 106 kinds built around classes with a `drop` | 1,659,854 tried and 132,918 accepted. None went wrong when run. |
-| Every program of up to 2 statements, from 92 kinds built around `AnyFunction`, its three kinds and `match` | 9,072 tried and 3,757 accepted. None went wrong when run. Some do without the check at run time, or if `match` ignores the kind. |
-| `binding_lifetime`, asked after 159,104 accepted programs | It always said what the checker then allowed. |
-| 468 programs with a known answer | All accepted or rejected as expected, with cleanup in the right order. |
-| Every snippet rewritten in Rust | All 146 compile once the error lines are taken out or fixed. Rust rejects 79 of the 92 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
-| Five machine-checked proofs, in Lean | See below. |
-
-"Went wrong" means a separate interpreter saw a dead value used, a value with two owners, something changed while another name held it, or a data race.
-
-Each proof covers its own small language:
-
-- **Ownership.** No dead value is used, nothing has two owners, and nothing changes while someone looks at it.
-- **Scopes.** No data races. The result doesn't depend on the order or the number of workers. Nothing outlives its scope.
-- **Background tasks.** They never touch anything borrowed from outside, and globals stay safe. It also shows why `await` must use up the future, and why nobody may change a global.
-- **Cleanup.** Every `defer` runs exactly once, newest first, also after an error or a cancel, and finds its values alive.
-- **Closures.** Each kind is safe to call as often as its type says.
-
-**What isn't covered.**
-
-- The five proofs aren't joined into one, and nothing ties them to the checker or to a future compiler.
-- No proof covers lists built from borrows. That rule rests on the programs above.
-- No proof covers full types, or cleanup together with a `Mutex` or a channel. The programs above do combine them.
-- Patterns inside patterns weren't tried.
-- Maps were only tried on small examples, and interfaces not at all. `unknown` was checked for `clone` only. Calls on an `AnyFunction` were tried with positions and with maps, but not with names, defaults or coercion. The rest of reflection is written down but not tried.
-- Leaving early was never combined with every order of tasks, or with errors.
-- Finding stuck tasks, the exit messages and Ctrl-C are designs. They were only tried in a small experiment that isn't kept here.
-- The interpreter runs each class's own `drop`, but the separate one that tries every order of tasks doesn't.
-- Wider types, and the section on types and the host were mostly checked by hand.
-
-Everything is in `verification/`, next to this file in the repo.
-
-## Decided
+### 11.5 Decided
 
 - **Cloning is asked for.** Only types that implement `Clone` have it, and `deep_copy` goes away. `unknown` and a bare `T` don't, unless a `match` finds out while running.
 - **No `replace`.** It would give one list two owners.
@@ -1973,7 +2350,7 @@ Everything is in `verification/`, next to this file in the repo.
 - **A `defer` that throws after a loan.** Allowed. The error surfaces in the caller, on the line where the borrow ends: at `drop`, or at the closing `}` by default. To catch it, put the borrow in a block and catch on the block: `{ borrow x = f(); … } catch (e) { … }`.
 - **Showing that a loan has cleanup.** No. The signature lists what is locked, and doesn't say that code runs when the borrow ends.
 
-## Still open
+### 11.6 Still open
 
 These came up while writing the rules down. Each has an answer in this doc so that nothing is left hanging, but nobody has signed off on it yet.
 

@@ -1,5 +1,5 @@
 include!("../prelude.rs");
-// doc: b27214b9 if (borrow [mut first, .., mut last] = cart.items) {
+// doc: 5f3ee07c if (borrow [mut first, .., mut last] = cart.items) {
 fn f(mut foo: Foo, car: Car) {
     if let [first, .., last] = &mut foo.items[..] {
         first.name = "lamp";
