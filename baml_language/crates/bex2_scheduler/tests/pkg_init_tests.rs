@@ -9,12 +9,11 @@ use std::{
     ptr,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
-    thread,
 };
 
-use bex2_abi::{OSWorker, ProgramInitFn, Runtime, value_layout};
+use bex2_abi::{OSWorker, Runtime, value_layout};
 use bex2_heap::{StackMaps, read_string_str};
 use bex2_heap_types::{ClosureObject, ObjectLayout, SharedStr, Value};
 use bex2_scheduler::Scheduler;
@@ -239,8 +238,8 @@ fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
 fn race_static_init(
     scheduler: &Arc<Scheduler>,
     worker: &mut OSWorker,
-    init: ProgramInitFn,
-    started: &'static AtomicBool,
+    init: bex2_abi::ProgramInitFn,
+    started: &'static std::sync::atomic::AtomicBool,
     threads: usize,
     check: fn(&mut OSWorker),
 ) {
@@ -249,9 +248,9 @@ fn race_static_init(
         .map(|_| {
             let scheduler = Arc::clone(scheduler);
             let runtime = Arc::clone(worker.runtime());
-            thread::spawn(move || {
+            std::thread::spawn(move || {
                 while !started.load(Ordering::SeqCst) {
-                    thread::yield_now();
+                    std::thread::yield_now();
                 }
                 let mut worker = OSWorker::new(runtime);
                 unsafe { scheduler.run_program_init_once(&mut worker, init) };
@@ -274,7 +273,7 @@ fn race_static_init(
 fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
     static SLOW_STATIC_CALLS: AtomicUsize = AtomicUsize::new(0);
     static FAIL_STATIC_CALLS: AtomicUsize = AtomicUsize::new(0);
-    static STARTED: AtomicBool = AtomicBool::new(false);
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     unsafe extern "C" fn slow_static_init(worker_raw: *mut c_void) {
         SLOW_STATIC_CALLS.fetch_add(1, Ordering::SeqCst);

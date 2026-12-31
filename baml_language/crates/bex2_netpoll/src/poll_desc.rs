@@ -80,7 +80,6 @@ pub enum CloseOutcome {
     MarkedClosed,
 }
 
-
 struct WaiterEntry {
     id: u64,
     waker: Waker,
