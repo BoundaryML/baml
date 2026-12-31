@@ -1798,23 +1798,6 @@ pub fn function_generic_frame<'db>(
 
 // -- Generic bounds -----------------------------------------------------------
 
-/// Lower one generic parameter list's declared bounds to fixed point, in the
-/// scope `frame` and any enclosing scope's bounds (`seed`) make.
-pub(crate) fn lower_generic_bounds_fixpoint(
-    db: &dyn baml_compiler2_hir::Db,
-    file: baml_base::SourceFile,
-    frame: &[ParamTy],
-    params: &[ParamTy],
-    declared: &[GenericParamData],
-    store: &TypeRefStore,
-    seed: ParamBounds,
-) -> ParamBounds {
-    let ctx = lower_ctx_for_file(db, file)
-        .with_frame(frame.to_vec())
-        .with_bounds(seed);
-    generic_bounds_fixpoint(ctx, params, declared, store)
-}
-
 /// `ctx`'s bounds with those `declared` writes for `params`, which `ctx`'s
 /// frame ends with.
 ///
@@ -1881,8 +1864,8 @@ fn root_bounds(
     store: &TypeRefStore,
 ) -> ParamBounds {
     let frame = declared_frame(declared);
-    let seed = ParamBounds::default();
-    lower_generic_bounds_fixpoint(db, file, &frame, &frame, declared, store, seed)
+    let ctx = lower_ctx_for_file(db, file).with_frame(frame.clone());
+    generic_bounds_fixpoint(ctx, &frame, declared, store)
 }
 
 /// The declared interface bounds for a CLASS's own generic frame.
@@ -1921,15 +1904,13 @@ pub fn interface_scope_bounds<'db>(
     let data = interface_data(db, interface);
     let frame = interface_frame(db, interface);
     let self_bound = interface_at_own_params(db, interface);
-    lower_generic_bounds_fixpoint(
-        db,
-        interface.file(db),
-        &frame,
-        &frame[1..],
-        &data.generic_params,
-        &data.type_refs,
-        ParamBounds::from_iter([(frame[0].clone(), vec![self_bound])]),
-    )
+    let ctx = lower_ctx_for_file(db, interface.file(db))
+        .with_frame(frame.clone())
+        .with_bounds(ParamBounds::from_iter([(
+            frame[0].clone(),
+            vec![self_bound],
+        )]));
+    generic_bounds_fixpoint(ctx, &frame[1..], &data.generic_params, &data.type_refs)
 }
 
 /// The interface applied to its own parameters. It carries no pins: a
