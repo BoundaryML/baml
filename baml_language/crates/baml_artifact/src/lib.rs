@@ -248,7 +248,9 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// Version 62: a type in a package's interface never holds a use of a generic
 /// type alias: `Ty::GenericTypeAlias` is gone, and an exported type has the
 /// alias's body in its place.
-pub const FORMAT_VERSION: u32 = 62;
+/// Version 63: `PackageInterface` dropped `throw_sets`. What a function throws
+/// is `ExportedFunction::callable_throws`.
+pub const FORMAT_VERSION: u32 = 63;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

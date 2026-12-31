@@ -525,8 +525,7 @@ mod tests {
     use crate::{
         BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs,
         ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType, ExportedValue,
-        ExternalCallTarget, ExternalLinkability, FunctionThrowSets, PackageInterface, QuoteFile,
-        ReExport,
+        ExternalCallTarget, ExternalLinkability, PackageInterface, QuoteFile, ReExport,
     };
 
     fn sample_meta() -> BcuMeta {
@@ -777,7 +776,6 @@ mod tests {
                 types,
                 functions,
                 values,
-                throw_sets: FunctionThrowSets::default(),
                 namespaces: BTreeSet::from([Vec::new(), vec![Name::new("ui")]]),
                 impls,
                 reexports,

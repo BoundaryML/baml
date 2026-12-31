@@ -21,7 +21,7 @@ use baml_compiler2_hir_ty::{
         BcuMeta, ExportedClassBody, ExportedFunction, ExportedImpl, ExportedImplOrigin,
         ExportedType, ExportedValue, PackageInterface, ReExport, ResolvedValue, export_interface,
         exported_takes_self, import_interface, interface_digest, package_interface,
-        reduce_ground_projections,
+        reduce_ground_projections, runtime_throw_facts,
     },
     render::Viewpoint,
 };
@@ -2518,7 +2518,6 @@ fn view_world(reexports: &[(&str, ReExport<TypeName>)]) -> Result<ProjectDatabas
         types: Default::default(),
         functions: Default::default(),
         values: Default::default(),
-        throw_sets: Default::default(),
         namespaces: [Vec::new()].into_iter().collect(),
         impls: Vec::new(),
         reexports: Default::default(),
@@ -2700,7 +2699,6 @@ fn a_blob_compiled_against_another_interface_is_refused_at_the_mount() {
             types: Default::default(),
             functions: Default::default(),
             values: Default::default(),
-            throw_sets: Default::default(),
             namespaces: [Vec::new()].into_iter().collect(),
             impls: Vec::new(),
             reexports: Default::default(),
@@ -2830,37 +2828,32 @@ function apply(f: () -> int) -> int { f() }
     assert_no_diagnostic_errors(&db);
 
     let root = db.workspace_root().expect("workspace root");
-    let iface = package_interface(&db, root);
+    let items = baml_compiler2_hir::package::package_items(&db, root);
+    let facts = |name: &str| {
+        let Some(baml_compiler2_hir::contributions::Definition::Function(function)) =
+            items.lookup_value(&[], &Name::new(name))
+        else {
+            panic!("`{name}` is a function");
+        };
+        runtime_throw_facts(&db, function)
+    };
     let t_var = baml_type::Ty::TypeVar(ParamTy::new(0, Name::new("T")));
 
-    let fail_facts = iface.throw_sets.transitive_for(&Name::new("fail")).unwrap();
-    assert_eq!(
-        fail_facts.iter().cloned().collect::<Vec<_>>(),
-        vec![t_var.clone()]
-    );
+    assert_eq!(Vec::from_iter(facts("fail")), [t_var.clone()]);
 
-    let union_facts = iface
-        .throw_sets
-        .transitive_for(&Name::new("fail_or_int"))
-        .unwrap();
+    let union_facts = facts("fail_or_int");
     assert!(union_facts.contains(&baml_type::Ty::Int) && union_facts.contains(&t_var));
 
     // Synthetic callback effect params still drop from `runtime_throw_facts`.
-    assert!(
-        iface
-            .throw_sets
-            .transitive_for(&Name::new("apply"))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(facts("apply").is_empty());
 
     // Round-trip through `.bmeta` (`BcuMeta`).
     let bytes = export_interface(&db, root).encode_artifact().unwrap();
     let imported = import_interface(&db, root, &BcuMeta::decode_artifact(&bytes).unwrap()).unwrap();
-    assert_eq!(
-        imported.throw_sets.transitive_for(&Name::new("fail")),
-        Some(fail_facts)
-    );
+    let fail = imported
+        .lookup_function(&[], &Name::new("fail"))
+        .expect("`fail` is exported");
+    assert_eq!(fail.callable_throws, t_var);
 }
 
 #[test]

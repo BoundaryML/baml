@@ -994,9 +994,6 @@ pub(crate) mod support {
         let pkg_info = baml_compiler2_hir::file_package::file_package(db, file);
         let pkg_id = pkg_info.root;
 
-        // Pre-compute throw sets for the package
-        let throw_sets = baml_compiler2_hir_ty::package_interface::function_throw_sets(db, pkg_id);
-
         let mut class_cycle_map = std::collections::HashMap::new();
         for members in baml_compiler2_hir_ty::lower::package_class_cycles(db, pkg_id) {
             let cycle = baml_type::decl_cycles::ClassCycleInfo {
@@ -1183,35 +1180,23 @@ pub(crate) mod support {
                         })
                         .collect();
                     let ret = sig.ret.render_with(&vp);
-                    // Inferred throws from the package transitive throw set.
-                    let inferred_throws: Option<String> = {
-                        let key = baml_base::Name::new(&*fqn);
-                        throw_sets
-                            .transitive_for(&key)
-                            .filter(|facts| !facts.is_empty())
-                            .map(|facts| {
-                                let types: Vec<String> =
-                                    facts.iter().map(|f| f.render_with(&vp)).collect();
-                                types.join(" | ")
-                            })
-                    };
                     // "Written a clause?" is a source-level question, so the
                     // display reads the syntax side; the signature itself
-                    // carries only the effective type.
+                    // carries only the effective type. An omitted clause shows
+                    // as `never`, whatever the body throws.
                     let clause_written =
                         baml_compiler2_hir::item_data::elaborated_function_data(db, func_loc)
                             .throws
                             .is_some();
-                    let throws = match (clause_written, &inferred_throws) {
-                        (true, Some(inferred)) => {
-                            format!(" throws {} infers {inferred}", sig.throws.render_with(&vp))
-                        }
-                        (true, None) => format!(" throws {}", sig.throws.render_with(&vp)),
-                        (false, Some(inferred)) => format!(" throws {inferred}"),
-                        (false, None) => " throws never".to_string(),
+                    let throws = if clause_written {
+                        sig.throws.render_with(&vp)
+                    } else {
+                        "never".to_string()
                     };
-                    sig_display =
-                        format!("{generics_display}({}) -> {ret}{throws}", params.join(", "));
+                    sig_display = format!(
+                        "{generics_display}({}) -> {ret} throws {throws}",
+                        params.join(", ")
+                    );
                 }
             }
 

@@ -1,7 +1,7 @@
 //! Package interfaces: what a package exports, and how it is stored and read back.
 //!
 //! `PackageInterface` is a fully-resolved typed summary of everything a package
-//! exports — classes, enums, type aliases, functions, and throw sets.
+//! exports — classes, enums, type aliases, functions, and values.
 //! Dependent packages consume this instead of reaching into raw `ItemTree` /
 //! `TypeExpr` data.
 
@@ -12,8 +12,7 @@ use baml_base::{Name, SourceFile};
 pub use baml_bcu::{
     BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEnumVariantAttrs,
     ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType,
-    ExportedValue, FunctionThrowSets, InlineMirSection, PackageInterface, QuoteFile, ReExport,
-    ThrowFact, throw_set_key,
+    ExportedValue, InlineMirSection, PackageInterface, QuoteFile, ReExport, ThrowFact,
 };
 use baml_compiler2_ast::BuiltinKind;
 use baml_compiler2_hir::{
@@ -1235,9 +1234,6 @@ pub fn rust_interface_digest(
             if let Some(values) = interface.values.get_mut(&namespace) {
                 values.shift_remove(name);
             }
-            let key = throw_set_key(&namespace, name);
-            interface.throw_sets.direct.remove(&key);
-            interface.throw_sets.transitive.remove(&key);
         }
         *namespaces.entry(namespace).or_default() |= has_others;
     }
@@ -1969,7 +1965,6 @@ fn fold_package_interface(
         types,
         functions,
         values,
-        throw_sets: function_throw_sets(db, pkg_id).clone(),
         namespaces: pkg_items.namespaces.keys().cloned().collect(),
         impls: exported_impl_pairs(db, pkg_id)
             .into_iter()
@@ -1979,7 +1974,7 @@ fn fold_package_interface(
     }
 }
 
-// ── Throw sets (the runtime's per-function throw metadata) ─────────────────
+// ── Throw facts (the runtime's per-function throw metadata) ────────────────
 
 /// Decompose a throws surface into its leaf facts (union members flattened,
 /// `never` dropped - the empty set IS `never`).
@@ -2001,34 +1996,6 @@ fn collect_leaf_types(ty: &Ty, out: &mut BTreeSet<Ty>) {
             out.insert(other.clone());
         }
     }
-}
-
-/// The package's per-function throw sets, each function's set flattened
-/// from its `callable_throws` surface (already transitive: the salsa
-/// fixpoint crosses call and package boundaries).
-#[salsa::tracked(returns(ref))]
-pub fn function_throw_sets(
-    db: &dyn baml_compiler2_hir::Db,
-    package_id: baml_base::SourceRoot,
-) -> FunctionThrowSets {
-    let pkg_items = package_items(db, package_id);
-    let mut sets = FunctionThrowSets::default();
-    for (ns_path, ns_items) in &pkg_items.namespaces {
-        for def in ns_items.values.values() {
-            let Definition::Function(func_loc) = def else {
-                continue;
-            };
-            if baml_compiler2_hir::item_data::is_required_interface_method(db, *func_loc) {
-                continue;
-            }
-            let data = baml_compiler2_hir::item_data::function_data(db, *func_loc);
-            let key = throw_set_key(ns_path, &data.name);
-            let facts = runtime_throw_facts(db, *func_loc);
-            sets.direct.insert(key.clone(), facts.clone());
-            sets.transitive.insert(key, facts);
-        }
-    }
-    sets
 }
 
 /// The types a function may throw, in the runtime boundary's shape: literals
