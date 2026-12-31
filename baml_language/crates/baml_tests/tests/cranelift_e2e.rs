@@ -8,14 +8,17 @@ use std::{
     process::{Command, Output},
 };
 
-use baml_base::{Dependency, Name, SourceRootKind};
-use baml_bcu::{FuncId, FuncKey, mir::OptLevel};
+use baml_base::{SourceRoot, SourceRootKind};
+use baml_bcu::{
+    FuncId, FuncKey,
+    mir::{Constant, MirFunctionBody, MirFunctionKind, Operand, OptLevel, Terminator},
+};
 use baml_cli::native_link;
 use baml_cranelift::{
     CompileOptions, CompileRoots, NativeObject, PackMode, PackTargetSpec, RuntimeProfile,
     TargetTriple,
 };
-use baml_db::{ProjectDatabase, SourceRootSpec};
+use baml_db::ProjectDatabase;
 use baml_mir_linker::LinkedMirProgram;
 use baml_tests::engine::TestDbExt;
 
@@ -24,7 +27,8 @@ mod corpus_suites;
 #[path = "common/e2e.rs"]
 mod e2e;
 use e2e::{
-    corpus_driver, corpus_suite, decode_and_link, find_root_func, serialize_world_and_drop_db,
+    corpus_driver, corpus_suite, decode_and_link, find_root_func, packages::add_pkg,
+    serialize_world_and_drop_db,
 };
 
 fn link_single_package(source: &str, opt: OptLevel) -> LinkedMirProgram {
@@ -32,6 +36,33 @@ fn link_single_package(source: &str, opt: OptLevel) -> LinkedMirProgram {
     let app = db.workspace(Path::new("/cranelift-e2e-app"));
     db.file("main.baml", source);
     decode_and_link(&serialize_world_and_drop_db(db, app), opt)
+}
+
+fn add_dep(
+    db: &mut ProjectDatabase,
+    name: &str,
+    deps: Vec<(&str, SourceRoot)>,
+    source: &str,
+) -> SourceRoot {
+    add_pkg(
+        db,
+        name,
+        SourceRootKind::Dependency,
+        deps,
+        "main.baml",
+        source,
+    )
+}
+
+fn add_app(db: &mut ProjectDatabase, deps: Vec<(&str, SourceRoot)>, source: &str) -> SourceRoot {
+    add_pkg(
+        db,
+        "app",
+        SourceRootKind::Workspace,
+        deps,
+        "main.baml",
+        source,
+    )
 }
 
 /// Locates archive `filename` (`libbex2_runtime.a`, `libstd_<crate>.a`, `libbaml_native_compiler.a`) built by
@@ -55,40 +86,7 @@ fn archive_path(filename: &str) -> PathBuf {
     fallback
 }
 
-fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf {
-    let bin_path = dir.join(name);
-    let mut std_libs: Vec<PathBuf> = native_obj
-        .needed_rust_crates
-        .iter()
-        .map(|crate_name| archive_path(&format!("lib{crate_name}.a")))
-        .collect();
-    if native_obj.reaches_runtime_compile {
-        std_libs.push(archive_path("libbaml_native_compiler.a"));
-    }
-    native_link::link_native_artifact(
-        native_obj,
-        &archive_path("libbex2_runtime.a"),
-        &std_libs,
-        &native_link::ExtraLinkInputs::default(),
-        &bin_path,
-        &native_link::host_target_triple(),
-        native_link::NativeOutputKind::Executable,
-        false,
-        native_link::LinkSymbols::Export,
-    )
-    .unwrap_or_else(|e| panic!("native link failed for `{name}`: {e:#}"));
-    bin_path
-}
-
-fn run_binary(bin: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
-    let mut cmd = Command::new(bin);
-    cmd.args(args);
-    for &(k, v) in envs {
-        cmd.env(k, v);
-    }
-    cmd.output().expect("execute compiled binary")
-}
-
+const O0: CompileOptions = options(OptLevel::Zero, RuntimeProfile::Release, false);
 const O0_CHECKED: CompileOptions = options(OptLevel::Zero, RuntimeProfile::Checked, false);
 const O2: CompileOptions = options(OptLevel::Two, RuntimeProfile::Release, false);
 const O2_CHECKED: CompileOptions = options(OptLevel::Two, RuntimeProfile::Checked, false);
@@ -134,6 +132,15 @@ fn compile_root(
         .unwrap_or_else(|e| panic!("baml_cranelift::compile failed: {e:?}"))
 }
 
+/// Compiles `program` into an executable's object that runs `main_test`.
+fn compile_main(program: &LinkedMirProgram, options: &CompileOptions) -> NativeObject {
+    compile_root(
+        program,
+        Some(&single(program, "main_test", "main_test")),
+        options,
+    )
+}
+
 struct Exe {
     dir: tempfile::TempDir,
     bin: PathBuf,
@@ -142,7 +149,27 @@ struct Exe {
 impl Exe {
     fn link(name: &str, obj: &NativeObject) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let bin = link_executable(dir.path(), name, obj);
+        let bin = dir.path().join(name);
+        let mut std_libs: Vec<PathBuf> = obj
+            .needed_rust_crates
+            .iter()
+            .map(|crate_name| archive_path(&format!("lib{crate_name}.a")))
+            .collect();
+        if obj.reaches_runtime_compile {
+            std_libs.push(archive_path("libbaml_native_compiler.a"));
+        }
+        native_link::link_native_artifact(
+            obj,
+            &archive_path("libbex2_runtime.a"),
+            &std_libs,
+            &native_link::ExtraLinkInputs::default(),
+            &bin,
+            &native_link::host_target_triple(),
+            native_link::NativeOutputKind::Executable,
+            false,
+            native_link::LinkSymbols::Export,
+        )
+        .unwrap_or_else(|e| panic!("native link failed for `{name}`: {e:#}"));
         Self { dir, bin }
     }
 
@@ -151,14 +178,18 @@ impl Exe {
     }
 
     fn run(&self, args: &[&str], envs: &[(&str, &str)]) -> Output {
-        run_binary(&self.bin, args, envs)
+        Command::new(&self.bin)
+            .args(args)
+            .envs(envs.iter().copied())
+            .output()
+            .expect("execute compiled binary")
     }
 
     fn run_ok(&self, args: &[&str], envs: &[(&str, &str)]) -> String {
         let out = self.run(args, envs);
         assert!(
             out.status.success(),
-            "binary `{}` failed with status {:?}\nstdout: {}\nstderr: {}",
+            "binary `{}` failed with status {}\nstdout: {}\nstderr: {}",
             self.bin.display(),
             out.status,
             String::from_utf8_lossy(&out.stdout),
@@ -166,6 +197,18 @@ impl Exe {
         );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
+}
+
+/// Compiles `program` into an executable that runs `entry_fn`, and runs it.
+fn run_program(
+    program: &LinkedMirProgram,
+    entry_fn: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    options: &CompileOptions,
+) -> String {
+    let pack = single(program, entry_fn, entry_fn);
+    Exe::link(entry_fn, &compile_root(program, Some(&pack), options)).run_ok(args, envs)
 }
 
 fn compile_and_run_single(
@@ -176,12 +219,41 @@ fn compile_and_run_single(
     options: CompileOptions,
 ) -> String {
     let program = link_single_package(source, options.opt_level);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, entry_fn, entry_fn)),
-        &options,
-    );
-    Exe::link(entry_fn, &obj).run_ok(args, envs)
+    run_program(&program, entry_fn, args, envs, &options)
+}
+
+fn run_main(source: &str, envs: &[(&str, &str)], options: CompileOptions) -> String {
+    compile_and_run_single(source, "main_test", &[], envs, options)
+}
+
+/// The MIR of the root-package function `name`.
+fn root_body<'p>(program: &'p LinkedMirProgram, name: &str) -> &'p MirFunctionBody {
+    let (_, func) = program.func(find_root_func(program, name));
+    let MirFunctionKind::Bytecode(body) = &func.body.kind else {
+        panic!("`{name}` should be a bytecode MIR function");
+    };
+    body
+}
+
+/// Asserts that at O2 each of `names` calls its impl without `show`, which
+/// makes the call through the interface.
+fn assert_devirtualized(source: &str, names: &[&str]) {
+    let program = link_single_package(source, OptLevel::Two);
+    let show = find_root_func(&program, "show");
+    for name in names {
+        let body = root_body(&program, name);
+        assert!(
+            !body.blocks.iter().any(|block| match &block.terminator {
+                Some(Terminator::VirtualCall { .. }) => true,
+                Some(Terminator::Call {
+                    callee: Operand::Constant(Constant::Function(callee)),
+                    ..
+                }) => *callee == show,
+                _ => false,
+            }),
+            "`{name}` should call its impl directly:\n{body:?}"
+        );
+    }
 }
 
 macro_rules! emit_cranelift_corpus_suites {
@@ -200,7 +272,6 @@ macro_rules! emit_cranelift_corpus_suites {
             fn $test() {
                 let summary = run_baml_test_suite_from_root(
                     $root,
-                    $suite,
                     &[$($file),*],
                     &[$($exclude,)* $($cl_exclude),*],
                     &[$($env),*],
@@ -236,70 +307,13 @@ function main_test() -> int throws never {
 }
 "#;
 
-    let serialized = {
-        let mut db = ProjectDatabase::new();
-        let app = db.workspace(Path::new("/cranelift-multipkg-app"));
-
-        let core = db
-            .add_source_root(
-                SourceRootSpec::new("<builtin>/cl_core", SourceRootKind::Dependency)
-                    .named(Name::new("core")),
-            )
-            .expect("add core");
-        let lib = db
-            .add_source_root(
-                SourceRootSpec::new("<builtin>/cl_lib", SourceRootKind::Dependency)
-                    .named(Name::new("lib")),
-            )
-            .expect("add lib");
-
-        db.add_dependency(
-            lib,
-            Dependency {
-                name: Name::new("core"),
-                root: core,
-            },
-        )
-        .expect("lib -> core");
-        db.add_dependency(
-            app,
-            Dependency {
-                name: Name::new("core"),
-                root: core,
-            },
-        )
-        .expect("app -> core");
-        db.add_dependency(
-            app,
-            Dependency {
-                name: Name::new("lib"),
-                root: lib,
-            },
-        )
-        .expect("app -> lib");
-
-        db.file("<builtin>/cl_core/core.baml", core_src);
-        db.file("<builtin>/cl_lib/lib.baml", lib_src);
-        db.file("app.baml", app_src);
-
-        serialize_world_and_drop_db(db, app)
-    };
-
-    let program = decode_and_link(&serialized, OptLevel::Two);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "multipkg")),
-        &O2,
-    );
-
-    let exe = Exe::link("multipkg", &obj);
-    let out = exe.run(&[], &[]);
-    assert!(
-        out.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "13592");
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let core = add_dep(&mut db, "core", vec![], core_src);
+    let lib = add_dep(&mut db, "lib", vec![("core", core)], lib_src);
+    let app = add_app(&mut db, vec![("core", core), ("lib", lib)], app_src);
+    let program = decode_and_link(&serialize_world_and_drop_db(db, app), OptLevel::Two);
+    assert_eq!(run_program(&program, "main_test", &[], &[], &O2), "13592");
 }
 
 #[test]
@@ -333,26 +347,16 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
 
     let exe = Exe::link("cli_app", &obj);
 
-    let out1 = exe.run(&["greet", "--name", "Ada"], &[]);
-    assert!(
-        out1.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&out1.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out1.stdout).trim(), "Adax2.");
+    let out1 = exe.run_ok(&["greet", "--name", "Ada"], &[]);
+    assert_eq!(out1, "Adax2.");
 
-    let out2 = exe.run(
+    let out2 = exe.run_ok(
         &["greet", "--name", "Bob", "--times", "5", "--excited"],
         &[],
     );
-    assert!(
-        out2.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&out2.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out2.stdout).trim(), "Bobx5!");
+    assert_eq!(out2, "Bobx5!");
 
-    let out3 = exe.run(
+    let out3 = exe.run_ok(
         &[
             "greet",
             "--json-args",
@@ -360,21 +364,10 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
         ],
         &[],
     );
-    assert!(
-        out3.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&out3.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out3.stdout).trim(), "Linx3!");
+    assert_eq!(out3, "Linx3!");
 
-    let out4 = exe.run(&["measure", "--t", r#"{"c": 25.0}"#, "--scale", "2"], &[]);
-    assert!(
-        out4.status.success(),
-        "custom FromJson failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out4.stdout),
-        String::from_utf8_lossy(&out4.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out4.stdout).trim(), "250.0");
+    let out4 = exe.run_ok(&["measure", "--t", r#"{"c": 25.0}"#, "--scale", "2"], &[]);
+    assert_eq!(out4, "250.0");
 }
 
 #[test]
@@ -429,15 +422,9 @@ function main_test() -> string throws never {
 
     // Checked profile routes EVERY allocation through the runtime slow path,
     // so `BAML_GC_STRESS=1` runs a full Cheney copying GC on EVERY allocation!
-    let out_checked = compile_and_run_single(
-        src,
-        "main_test",
-        &[],
-        &[("BAML_GC_STRESS", "1")],
-        O2_CHECKED,
-    );
+    let out_checked = run_main(src, &[("BAML_GC_STRESS", "1")], O2_CHECKED);
 
-    let out_release = compile_and_run_single(src, "main_test", &[], &[("BAML_GC_STRESS", "1")], O2);
+    let out_release = run_main(src, &[("BAML_GC_STRESS", "1")], O2);
 
     let expected = "root_alive|root_alive|777|30|5|915|11175";
     assert_eq!(out_checked, expected);
@@ -481,13 +468,7 @@ function main_test() -> string {
     acc.join("|")
 }
 "#;
-    let out = compile_and_run_single(
-        src,
-        "main_test",
-        &[],
-        &[("BAML_GC_STRESS", "1")],
-        O2_CHECKED,
-    );
+    let out = run_main(src, &[("BAML_GC_STRESS", "1")], O2_CHECKED);
     assert_eq!(
         out,
         "Hello, a1?|Hey b1!|Hello, c1!|T!other.|T!|\
@@ -657,13 +638,7 @@ function main_test() -> string throws baml.json.DecodeError | baml.json.ParseErr
 }
 "#;
 
-    let out = compile_and_run_single(
-        src,
-        "main_test",
-        &[],
-        &[("BAML_GC_STRESS", "1")],
-        O2_CHECKED,
-    );
+    let out = run_main(src, &[("BAML_GC_STRESS", "1")], O2_CHECKED);
     assert_eq!(out, r#"41|10|{"inner":{"n":41},"extra":10}"#);
 }
 
@@ -771,16 +746,8 @@ function main_alloc_gc() -> int throws never {
     );
 
     let exe = Exe::link("tail_deep", &obj);
-    let out = exe.run(&[], &[]);
-    assert!(
-        out.status.success(),
-        "tail_deep failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "20000100000|300000"
-    );
+    let out = exe.run_ok(&[], &[]);
+    assert_eq!(out, "20000100000|300000");
 
     let gc_out = compile_and_run_single(
         src,
@@ -883,30 +850,14 @@ function main_test() -> string throws never {
 
     // Run under O0 + Checked profile + GC stress so MIR inlining never hides
     // real cross-function unboxed/boxed direct call boundaries.
-    let out_o0_stress = compile_and_run_single(
-        src,
-        "main_test",
-        &[],
-        &[("BAML_GC_STRESS", "1")],
-        O0_CHECKED,
-    );
+    let out_o0_stress = run_main(src, &[("BAML_GC_STRESS", "1")], O0_CHECKED);
     assert_eq!(out_o0_stress, expected);
 
-    let out_stress = compile_and_run_single(
-        src,
-        "main_test",
-        &[],
-        &[("BAML_GC_STRESS", "1")],
-        O2_CHECKED,
-    );
+    let out_stress = run_main(src, &[("BAML_GC_STRESS", "1")], O2_CHECKED);
     assert_eq!(out_stress, expected);
 
     let program = link_single_package(src, OptLevel::Two);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &O2_CLIF,
-    );
+    let obj = compile_main(&program, &O2_CLIF);
 
     let clif = obj.clif.as_deref().expect("CLIF emitted");
     assert!(
@@ -927,13 +878,8 @@ function main_test() -> string throws never {
     );
 
     let exe = Exe::link("unboxed_release", &obj);
-    let out = exe.run(&[], &[]);
-    assert!(
-        out.status.success(),
-        "unboxed_release failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+    let out = exe.run_ok(&[], &[]);
+    assert_eq!(out, expected);
 }
 
 #[test]
@@ -1003,21 +949,11 @@ function main_test() -> string throws never {
 
     let expected = "alpha:beta|gamma|8|omega|keep_one|keep_two|root|400";
 
-    let out_o0 = compile_and_run_single(
-        src,
-        "main_test",
-        &[],
-        &[("BAML_GC_STRESS", "1")],
-        O0_CHECKED,
-    );
+    let out_o0 = run_main(src, &[("BAML_GC_STRESS", "1")], O0_CHECKED);
     assert_eq!(out_o0, expected);
 
     let program = link_single_package(src, OptLevel::Two);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &O2_CHECKED_CLIF,
-    );
+    let obj = compile_main(&program, &O2_CHECKED_CLIF);
 
     let clif = obj.clif.as_deref().expect("CLIF emitted");
     assert!(
@@ -1026,13 +962,8 @@ function main_test() -> string throws never {
     );
 
     let exe = Exe::link("stack_arg_tail", &obj);
-    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
-    assert!(
-        out.status.success(),
-        "stack_arg_tail failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+    let out = exe.run_ok(&[], &[("BAML_GC_STRESS", "1")]);
+    assert_eq!(out, expected);
 }
 
 #[test]
@@ -1078,11 +1009,7 @@ function main_test() -> string throws never {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &O2_CHECKED_CLIF,
-    );
+    let obj = compile_main(&program, &O2_CHECKED_CLIF);
 
     let clif = obj.clif.as_deref().expect("CLIF emitted");
     assert!(
@@ -1091,16 +1018,8 @@ function main_test() -> string throws never {
     );
 
     let exe = Exe::link("equals_hook", &obj);
-    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
-    assert!(
-        out.status.success(),
-        "equals_hook failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "true|false|caught_eq_panic"
-    );
+    let out = exe.run_ok(&[], &[("BAML_GC_STRESS", "1")]);
+    assert_eq!(out, "true|false|caught_eq_panic");
 }
 
 #[test]
@@ -1151,10 +1070,8 @@ function main_test() -> string throws never {
     let expected = "6|30|caught_div|caught_idx";
 
     for opt in [OptLevel::Zero, OptLevel::Two] {
-        let out = compile_and_run_single(
+        let out = run_main(
             src,
-            "main_test",
-            &[],
             &[],
             CompileOptions {
                 opt_level: opt,
@@ -1200,7 +1117,7 @@ function main_test() -> string throws never {
     let function = "(int) -> int throws never";
     let expected = format!("{tuple};{tuple};{tuple}|{function};{function};{function}|box;box");
     for options in [O0_CHECKED, O2_CHECKED] {
-        let out = compile_and_run_single(src, "main_test", &[], &[], options);
+        let out = run_main(src, &[], options);
         assert_eq!(out, expected, "failed at opt={:?}", options.opt_level);
     }
 }
@@ -1256,11 +1173,7 @@ function main_test() -> string throws never {
 
     let options = CompileOptions::default();
     let program = link_single_package(src, options.opt_level);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &options,
-    );
+    let obj = compile_main(&program, &options);
     let exe = Exe::link("sync_atomic", &obj);
     for envs in [
         &[("BAML_WORKERS", "4")][..],
@@ -1313,31 +1226,18 @@ function main_test(waves: int, per_wave: int) -> int throws never {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &CompileOptions::default(),
-    );
+    let obj = compile_main(&program, &CompileOptions::default());
 
     let exe = Exe::link("stress_10k", &obj);
 
     let expected_10k = (20i64 * (500 * 499 / 2)).to_string();
-    let out_norm = exe.run(
+    let out_norm = exe.run_ok(
         &["--waves", "20", "--per_wave", "500"],
         &[("BAML_WORKERS", "8"), ("BAML_TELEMETRY", "off")],
     );
-    assert!(
-        out_norm.status.success(),
-        "10k normal failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out_norm.stdout),
-        String::from_utf8_lossy(&out_norm.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&out_norm.stdout).trim(),
-        expected_10k
-    );
+    assert_eq!(out_norm, expected_10k);
 
-    let out_mig = exe.run(
+    let out_mig = exe.run_ok(
         &["--waves", "20", "--per_wave", "500"],
         &[
             ("BAML_WORKERS", "4"),
@@ -1345,19 +1245,10 @@ function main_test(waves: int, per_wave: int) -> int throws never {
             ("BAML_TELEMETRY", "off"),
         ],
     );
-    assert!(
-        out_mig.status.success(),
-        "10k migrate stress failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out_mig.stdout),
-        String::from_utf8_lossy(&out_mig.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&out_mig.stdout).trim(),
-        expected_10k
-    );
+    assert_eq!(out_mig, expected_10k);
 
     let expected_gc = (4i64 * (40 * 39 / 2)).to_string();
-    let out_gc = exe.run(
+    let out_gc = exe.run_ok(
         &["--waves", "4", "--per_wave", "40"],
         &[
             ("BAML_WORKERS", "4"),
@@ -1366,13 +1257,7 @@ function main_test(waves: int, per_wave: int) -> int throws never {
             ("BAML_TELEMETRY", "off"),
         ],
     );
-    assert!(
-        out_gc.status.success(),
-        "GC+migrate stress failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out_gc.stdout),
-        String::from_utf8_lossy(&out_gc.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out_gc.stdout).trim(), expected_gc);
+    assert_eq!(out_gc, expected_gc);
 }
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -1560,11 +1445,7 @@ function main_test(path: string) -> string throws baml.errors.Io | baml.errors.P
 }
 "#;
     let io_prog = link_single_package(io_src, OptLevel::Two);
-    let io_obj = compile_root(
-        &io_prog,
-        Some(&single(&io_prog, "main_test", "main_test")),
-        &CompileOptions::default(),
-    );
+    let io_obj = compile_main(&io_prog, &CompileOptions::default());
     assert!(
         io_obj.needs_io_runtime,
         "program calling baml.fs/baml.sys.shell must set needs_io_runtime == true"
@@ -1573,20 +1454,11 @@ function main_test(path: string) -> string throws baml.errors.Io | baml.errors.P
     let exe = Exe::link("io_test", &io_obj);
     let scratch_file = exe.dir().join("sample.txt");
 
-    let out = exe.run(
+    let out = exe.run_ok(
         &["--path", scratch_file.to_str().unwrap()],
         &[("BAML_WORKERS", "4"), ("BAML_GC_STRESS", "1")],
     );
-    assert!(
-        out.status.success(),
-        "io_test failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "true|18|hello-from-bex2-io|true|shell-ok"
-    );
+    assert_eq!(out, "true|18|hello-from-bex2-io|true|shell-ok");
 }
 
 #[test]
@@ -1678,23 +1550,13 @@ function main_test() -> string throws baml.errors.InvalidArgument {
 }
 "#;
     let prog = link_single_package(src, OptLevel::Two);
-    let obj = compile_root(
-        &prog,
-        Some(&single(&prog, "main_test", "main_test")),
-        &CompileOptions::default(),
-    );
+    let obj = compile_main(&prog, &CompileOptions::default());
 
     let exe = Exe::link("correctness_fixes_test", &obj);
 
-    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
-    assert!(
-        out.status.success(),
-        "correctness_fixes_test failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
+    let out = exe.run_ok(&[], &[("BAML_GC_STRESS", "1")]);
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
+        out,
         "104|111|Hillo|0|a\u{FFFD}b|oob##parse:true|decode_root:true:true|decode_field:.age:true|parse_only:true|to_err:.age|ser:uint8array:true"
     );
 }
@@ -1937,11 +1799,7 @@ function main_test() -> string throws never {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &O2_CHECKED,
-    );
+    let obj = compile_main(&program, &O2_CHECKED);
 
     assert!(
         !obj.needs_io_runtime,
@@ -1949,14 +1807,7 @@ function main_test() -> string throws never {
     );
 
     let exe = Exe::link("stdlib_core_parity", &obj);
-    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
-    assert!(
-        out.status.success(),
-        "stdlib_core_parity failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stdout = exe.run_ok(&[], &[("BAML_GC_STRESS", "1")]);
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 5, "expected 5 lines, got:\n{stdout}");
 
@@ -2276,20 +2127,14 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
 "##;
 
     let program = link_single_package(src, OptLevel::Two);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &O2_CHECKED,
-    );
+    let obj = compile_main(&program, &O2_CHECKED);
 
     assert!(
         obj.needs_io_runtime,
         "test_glob_archive uses baml.fs.open which requires async I/O (`std_fs`)"
     );
 
-    let bin = link_executable(tmp.path(), "stdlib_data_parity", &obj);
-    let out = run_binary(
-        &bin,
+    let stdout = Exe::link("stdlib_data_parity", &obj).run_ok(
         &[
             "--glob_dir",
             glob_root.to_str().unwrap(),
@@ -2302,13 +2147,6 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
         ],
         &[("BAML_GC_STRESS", "1")],
     );
-    assert!(
-        out.status.success(),
-        "stdlib_data_parity failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 4, "expected 4 lines, got:\n{stdout}");
 
@@ -2327,8 +2165,6 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
 #[test]
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn e2e_stdlib_toml_yaml_typed_containers() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-
     let src = r##"
 function test_toml_typed_containers() -> string throws never {
     let tbl = baml.toml.Table.parse("nums = [1, 2]\nnested = [[3]]\n[sub]\nflag = true\n") catch (_) {
@@ -2423,21 +2259,7 @@ function main_test() -> string throws never {
 }
 "##;
 
-    let program = link_single_package(src, OptLevel::Two);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &O2_CHECKED,
-    );
-    let bin = link_executable(tmp.path(), "stdlib_toml_yaml_typed_containers", &obj);
-    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
-    assert!(
-        out.status.success(),
-        "stdlib_toml_yaml_typed_containers failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stdout = run_main(src, &[("BAML_GC_STRESS", "1")], O2_CHECKED);
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 3, "expected 3 lines, got:\n{stdout}");
     assert_eq!(lines[0], "true|true|true|true|1|true");
@@ -2671,11 +2493,7 @@ function main_test(url: string) -> string throws never {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &O2_CHECKED,
-    );
+    let obj = compile_main(&program, &O2_CHECKED);
 
     assert!(
         obj.needs_io_runtime,
@@ -2683,25 +2501,15 @@ function main_test(url: string) -> string throws never {
     );
 
     let exe = Exe::link("stdlib_ws_echo", &obj);
-    let out = exe.run(&["--url", &url], &[("BAML_GC_STRESS", "1")]);
-    assert!(
-        out.status.success(),
-        "stdlib_ws_echo failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
+    let out = exe.run_ok(&["--url", &url], &[("BAML_GC_STRESS", "1")]);
     server.join().expect("ws server thread cleanly finished");
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "hello ws|bin|bad_code|1000:bye|1000:bye"
-    );
+    assert_eq!(out, "hello ws|bin|bad_code|1000:bye|1000:bye");
 }
 
 #[test]
 fn e2e_trust_me_bro() {
     use baml_bcu::mir::{
-        Constant, InlineHeapOp, MirFunctionKind, Operand, PureHeapOp, Rvalue, StatementKind,
-        Terminator,
+        Constant, InlineHeapOp, Operand, PureHeapOp, Rvalue, StatementKind, Terminator,
     };
 
     let src = r#"
@@ -2735,12 +2543,7 @@ function main_test() -> int throws never {
 
     let program = link_single_package(src, OptLevel::Two);
     let f_my_str_len = find_root_func(&program, "my_str_len");
-    let f_main = find_root_func(&program, "main_test");
-
-    let (_, main_lf) = program.func(f_main);
-    let MirFunctionKind::Bytecode(main_body) = &main_lf.body.kind else {
-        panic!("main_test should be a Bytecode MIR function");
-    };
+    let main_body = root_body(&program, "main_test");
     let still_calls_my_str_len = main_body.blocks.iter().any(|bb| {
         matches!(
             &bb.terminator,
@@ -2772,21 +2575,11 @@ function main_test() -> int throws never {
         has_inlined_string_len,
         "expected inlined `Rvalue::Heap(InlineHeapOp::Pure(PureHeapOp::StringLen))` in `main_test` at OptLevel::Two"
     );
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &O2_CHECKED,
-    );
+    let obj = compile_main(&program, &O2_CHECKED);
 
     let exe = Exe::link("trust_me_bro", &obj);
-    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
-    assert!(
-        out.status.success(),
-        "trust_me_bro failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "10");
+    let out = exe.run_ok(&[], &[("BAML_GC_STRESS", "1")]);
+    assert_eq!(out, "10");
 }
 
 /// The optimizer picks the impl that the run time picks when the two write a
@@ -2794,8 +2587,6 @@ function main_test() -> int throws never {
 /// when no such type is in the way.
 #[test]
 fn e2e_devirtualize_agrees_with_runtime_on_unions_and_recursive_aliases() {
-    use baml_bcu::mir::{Constant, MirFunctionKind, Operand, Terminator};
-
     let src = r#"
 interface Describe {
     function describe(self) -> string throws never;
@@ -2849,40 +2640,18 @@ function main_test() -> string throws never {
     for options in [O0_CHECKED, O2_CHECKED] {
         let opt_level = options.opt_level;
         assert_eq!(
-            compile_and_run_single(src, "main_test", &[], &[], options),
+            run_main(src, &[], options),
             "nullable nullables pair recursive plain default default",
             "at {opt_level:?}"
         );
     }
 
-    let program = link_single_package(src, OptLevel::Two);
-    let show = find_root_func(&program, "show");
-    for name in ["plain", "other_plain", "not_a_union"] {
-        let (_, func) = program.func(find_root_func(&program, name));
-        let MirFunctionKind::Bytecode(body) = &func.body.kind else {
-            panic!("`{name}` should be a bytecode MIR function");
-        };
-        assert!(
-            !body.blocks.iter().any(|block| match &block.terminator {
-                Some(Terminator::VirtualCall { .. }) => true,
-                // `show` makes the call through the interface: one left
-                // here would hide it.
-                Some(Terminator::Call {
-                    callee: Operand::Constant(Constant::Function(callee)),
-                    ..
-                }) => *callee == show,
-                _ => false,
-            }),
-            "`{name}` should call its impl directly:\n{body:?}"
-        );
-    }
+    assert_devirtualized(src, &["plain", "other_plain", "not_a_union"]);
 }
 
 #[test]
 fn e2e_stdlib_heap_op_inlines_at_o2() {
-    use baml_bcu::mir::{
-        InlineHeapOp, MirFunctionKind, PureHeapOp, Rvalue, StatementKind, Terminator,
-    };
+    use baml_bcu::mir::{InlineHeapOp, PureHeapOp, Rvalue, StatementKind};
 
     let src = r#"
 function measure(s: string, xs: int[]) -> int throws never {
@@ -2899,12 +2668,7 @@ function main_test() -> int throws never {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let f_measure = find_root_func(&program, "measure");
-
-    let (_, measure_lf) = program.func(f_measure);
-    let MirFunctionKind::Bytecode(measure_body) = &measure_lf.body.kind else {
-        panic!("measure should be a Bytecode MIR function");
-    };
+    let measure_body = root_body(&program, "measure");
     let has_any_call = measure_body
         .blocks
         .iter()
@@ -2932,29 +2696,17 @@ function main_test() -> int throws never {
             && has_op(InlineHeapOp::Pure(PureHeapOp::ArrayAt)),
         "expected inlined `PureHeapOp::StringLen`, `PureHeapOp::StringByteLen`, and `PureHeapOp::ArrayAt` in `measure`"
     );
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &O2_CHECKED,
-    );
+    let obj = compile_main(&program, &O2_CHECKED);
 
     let exe = Exe::link("stdlib_heap_op_inline", &obj);
-    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
-    assert!(
-        out.status.success(),
-        "stdlib_heap_op_inline failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "31");
+    let out = exe.run_ok(&[], &[("BAML_GC_STRESS", "1")]);
+    assert_eq!(out, "31");
 }
 
 /// A literal type or an enum variant satisfies a bound that its primitive or
 /// enum satisfies, to the optimizer as to the run time.
 #[test]
 fn e2e_devirtualize_agrees_with_runtime_on_literal_and_variant_bounds() {
-    use baml_bcu::mir::{Constant, MirFunctionKind, Operand, Terminator};
-
     let src = r#"
 interface Describe {
     function describe(self) -> string throws never;
@@ -2997,33 +2749,13 @@ function main_test() -> string throws never {
     for options in [O0_CHECKED, O2_CHECKED] {
         let opt_level = options.opt_level;
         assert_eq!(
-            compile_and_run_single(src, "main_test", &[], &[], options),
+            run_main(src, &[], options),
             "tagged tagged default",
             "at {opt_level:?}"
         );
     }
 
-    let program = link_single_package(src, OptLevel::Two);
-    let show = find_root_func(&program, "show");
-    for name in ["literal", "variant", "untagged"] {
-        let (_, func) = program.func(find_root_func(&program, name));
-        let MirFunctionKind::Bytecode(body) = &func.body.kind else {
-            panic!("`{name}` should be a bytecode MIR function");
-        };
-        assert!(
-            !body.blocks.iter().any(|block| match &block.terminator {
-                Some(Terminator::VirtualCall { .. }) => true,
-                // `show` makes the call through the interface: one left here
-                // would hide it.
-                Some(Terminator::Call {
-                    callee: Operand::Constant(Constant::Function(callee)),
-                    ..
-                }) => *callee == show,
-                _ => false,
-            }),
-            "`{name}` should call its impl directly:\n{body:?}"
-        );
-    }
+    assert_devirtualized(src, &["literal", "variant", "untagged"]);
 }
 
 #[test]
@@ -3094,11 +2826,7 @@ function main_test() -> string {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &O2_CHECKED,
-    );
+    let obj = compile_main(&program, &O2_CHECKED);
 
     assert!(
         !obj.needs_io_runtime,
@@ -3106,15 +2834,9 @@ function main_test() -> string {
     );
 
     let exe = Exe::link("scalar_unary_union_ops", &obj);
-    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
-    assert!(
-        out.status.success(),
-        "scalar_unary_union_ops failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
+    let out = exe.run_ok(&[], &[("BAML_GC_STRESS", "1")]);
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
+        out,
         "3.5|3.0|3.0|4.0|-3.0|3|63|3|3|5|4.0|2.5|-4|-2.5|15,27|1|true|42"
     );
 }
@@ -3289,11 +3011,7 @@ function main_test() -> string {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &O2_CHECKED,
-    );
+    let obj = compile_main(&program, &O2_CHECKED);
 
     assert!(
         !obj.needs_io_runtime,
@@ -3301,15 +3019,9 @@ function main_test() -> string {
     );
 
     let exe = Exe::link("remaining_five_heap_ops", &obj);
-    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
-    assert!(
-        out.status.success(),
-        "remaining_five_heap_ops failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
+    let out = exe.run_ok(&[], &[("BAML_GC_STRESS", "1")]);
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
+        out,
         "true|true|true|UnknownError: boom|UnknownError: step 1: boom|true|42|42|3.5|42|ab|32|15,27|20,30"
     );
 }
@@ -3390,10 +3102,8 @@ function main_test() -> CliResult {
     CliResult { summary: `${nb34_counts}|${s_hook}|${cyc_str.includes("<...>")}` }
 }
 "#;
-    let out = compile_and_run_single(
+    let out = run_main(
         src,
-        "main_test",
-        &[],
         &[("BAML_WORKERS", "4"), ("BAML_MIGRATE_STRESS", "1")],
         CompileOptions::default(),
     );
@@ -3766,7 +3476,6 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
 
 fn run_baml_test_suite_from_root(
     root_dir: &str,
-    suite_name: &str,
     rel_files: &[&str],
     excludes: &[&str],
     envs: &[(&str, &str)],
@@ -3776,33 +3485,10 @@ fn run_baml_test_suite_from_root(
 
     let options = CompileOptions::default();
     let program = decode_and_link(&serialized, options.opt_level);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, entry_fn, entry_fn)),
-        &options,
-    );
-
-    let exe = Exe::link(suite_name, &obj);
     let envs: Vec<(&str, &str)> = std::iter::once(("BAML_GC_STRESS", "1"))
         .chain(envs.iter().copied())
         .collect();
-    let output = exe.run(&[], &envs);
-    #[cfg(unix)]
-    let sig_info = {
-        use std::os::unix::process::ExitStatusExt;
-        output.status.signal()
-    };
-    #[cfg(not(unix))]
-    let sig_info: Option<i32> = None;
-    assert!(
-        output.status.success(),
-        "BAML suite `{suite_name}` failed (exit {:?}, signal {:?}):\nstdout:\n{}\nstderr:\n{}",
-        output.status.code(),
-        sig_info,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+    run_program(&program, entry_fn, &[], &envs, &options)
 }
 
 corpus_suites::for_each_corpus_suite!(emit_cranelift_corpus_suites);
@@ -3843,24 +3529,14 @@ fn e2e_cleanup_keep_alive_o0_and_o2() {
         serialize_world_and_drop_db(db, app)
     };
 
-    for (label, opts) in [("o0", O0_CHECKED), ("o2", O2)] {
+    for opts in [O0_CHECKED, O2] {
         let program = decode_and_link(&serialized, opts.opt_level);
-        let obj = compile_root(
+        run_program(
             &program,
-            Some(&single(
-                &program,
-                "__cleanup_o0_o2_driver",
-                "__cleanup_o0_o2_driver",
-            )),
+            "__cleanup_o0_o2_driver",
+            &[],
+            &[("BAML_GC_STRESS", "1")],
             &opts,
-        );
-        let exe = Exe::link(&format!("cleanup_keep_alive_{label}"), &obj);
-        let output = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
-        assert!(
-            output.status.success(),
-            "cleanup suite failed at {label}:\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
         );
     }
 }
@@ -3909,45 +3585,20 @@ function main_test() -> string {
     `${app_sees_app}:${dep_sees_dep}:${dep_root_sees_app}:${cross_ty_ok}`
 }
 "#;
-    let serialized = {
-        let mut db = ProjectDatabase::new();
-        let app = db.workspace(Path::new("/cranelift-reflect-multipkg-app"));
-        let dep = db
-            .add_source_root(
-                SourceRootSpec::new("<builtin>/cl_reflect_dep", SourceRootKind::Dependency)
-                    .named(Name::new("dep")),
-            )
-            .expect("add dep");
-        db.add_dependency(
-            app,
-            Dependency {
-                name: Name::new("dep"),
-                root: dep,
-            },
-        )
-        .expect("app -> dep");
-        db.file("<builtin>/cl_reflect_dep/dep.baml", dep_src);
-        db.file("main.baml", app_src);
-        serialize_world_and_drop_db(db, app)
-    };
-
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let dep = add_dep(&mut db, "dep", vec![], dep_src);
+    let app = add_app(&mut db, vec![("dep", dep)], app_src);
     let options = CompileOptions::default();
-    let program = decode_and_link(&serialized, options.opt_level);
-    let obj = compile_root(
-        &program,
-        Some(&single(&program, "main_test", "main_test")),
-        &options,
-    );
-    let exe = Exe::link("reflect_multipkg", &obj);
-    let output = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
-    assert!(
-        output.status.success(),
-        "reflect_multipkg failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
+    let program = decode_and_link(&serialize_world_and_drop_db(db, app), options.opt_level);
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
+        run_program(
+            &program,
+            "main_test",
+            &[],
+            &[("BAML_GC_STRESS", "1")],
+            &options
+        ),
         "true:true:true:true"
     );
 }
@@ -3990,13 +3641,7 @@ function main_test() -> int {
     (await f1) + (await f2) + (await f3) + (await f4)
 }
 "#;
-    let out = compile_and_run_single(
-        src,
-        "main_test",
-        &[],
-        &[("BAML_WORKERS", "4")],
-        CompileOptions::default(),
-    );
+    let out = run_main(src, &[("BAML_WORKERS", "4")], CompileOptions::default());
     assert_eq!(out, "0", "readers saw torn values");
 }
 
@@ -4018,9 +3663,7 @@ function do_ws() -> bool throws baml.errors.Io | baml.errors.Timeout {
 "#;
     let options = CompileOptions::default();
     let program = link_single_package(src, options.opt_level);
-    let roots = CompileRoots::root_package(&program);
-    let obj = baml_cranelift::compile(&program, &roots, None, &TargetTriple::host(), &options)
-        .expect("baml_cranelift::compile succeeds");
+    let obj = compile_root(&program, None, &options);
     assert!(
         !obj.needed_rust_crates.contains("std_url"),
         "plain-string callers of baml.http / baml.ws must NOT pull in std_url; got needed_rust_crates = {:?}",
@@ -4117,7 +3760,7 @@ function main_test() -> string throws never {{
 }}
 "#
     );
-    let out = compile_and_run_single(&src, "main_test", &[], &[], CompileOptions::default());
+    let out = run_main(&src, &[], CompileOptions::default());
     server_thread.join().expect("server thread");
     assert!(
         out.starts_with("200|req=GET /hello?q=1 HTTP/"),
@@ -4251,11 +3894,7 @@ function main_test() -> int {
         ..CompileOptions::default()
     };
     let prog = link_single_package(src, options.opt_level);
-    let obj = compile_root(
-        &prog,
-        Some(&single(&prog, "main_test", "main_test")),
-        &options,
-    );
+    let obj = compile_main(&prog, &options);
     let clif = obj.clif.as_deref().expect("emit_clif populates obj.clif");
     assert!(
         clif.contains("br_table"),
@@ -4267,8 +3906,6 @@ function main_test() -> int {
 
 #[test]
 fn e2e_terminator_unreachable_unwinds_and_runs_defers() {
-    use baml_bcu::mir::{MirFunctionKind, Terminator};
-
     let src = r#"
 //baml:trust_me_bro
 function unreachable_leaf() -> int throws never {
@@ -4342,11 +3979,7 @@ function uncaught_unreachable() -> int throws never {
     for opt in [OptLevel::Zero, OptLevel::Two] {
         let program = link_single_package(src, opt);
 
-        let f_leaf = find_root_func(&program, "unreachable_leaf");
-        let (_, leaf_lf) = program.func(f_leaf);
-        let MirFunctionKind::Bytecode(leaf_body) = &leaf_lf.body.kind else {
-            panic!("unreachable_leaf should be a Bytecode MIR function");
-        };
+        let leaf_body = root_body(&program, "unreachable_leaf");
         assert!(
             leaf_body
                 .blocks
@@ -4391,7 +4024,6 @@ function uncaught_unreachable() -> int throws never {
 
 #[test]
 fn e2e_dead_array_is_released_where_its_loop_ends() {
-    use baml_bcu::mir::MirFunctionKind;
     use baml_mir_linker::escape::{ProgramEscape, Release};
 
     let releases = |keep: &str, expected: &str| {
@@ -4410,17 +4042,15 @@ function main_test() -> int {{
 "#
         );
         let program = link_single_package(&src, OptLevel::Two);
-        let function = &program.func(find_root_func(&program, "main_test")).1.body;
-        let MirFunctionKind::Bytecode(body) = &function.kind else {
-            panic!("main_test has a body");
-        };
+        let body = root_body(&program, "main_test");
         let releases: Vec<Release> = ProgramEscape::analyze(&program)
-            .facts(&program.type_defs, body, function.arity)
+            .facts(&program.type_defs, body, 0)
             .releases(body)
             .concat();
-        let pack = single(&program, "main_test", "main_test");
-        let exe = Exe::link("main_test", &compile_root(&program, Some(&pack), &O2));
-        assert_eq!(exe.run_ok(&[], &[("BAML_GC_STRESS", "1")]), expected);
+        assert_eq!(
+            run_program(&program, "main_test", &[], &[("BAML_GC_STRESS", "1")], &O2),
+            expected
+        );
         releases
     };
     let released = releases("", "4999950000");
@@ -4502,11 +4132,7 @@ function main_test() -> string {
     `${p1}|${p2}|${pet1}|${pet2}|${if1}|${if2}|${n1}|${n2}`
 }
 "#;
-    let program = link_single_package(src, OptLevel::Two);
-    let pack = single(&program, "main_test", "typed_wildcard");
-    let obj = compile_root(&program, Some(&pack), &O2);
-    let exe = Exe::link("typed_wildcard", &obj);
-    assert_eq!(exe.run_ok(&[], &[]), "15|3|7|9|4|2|300|0");
+    assert_eq!(run_main(src, &[], O2), "15|3|7|9|4|2|300|0");
 }
 
 #[test]
@@ -4548,14 +4174,8 @@ function main_test() -> string {
     `${arr_ok}|${init_empty}|${add1}|${add2}|${add1_dup}|${add3}|${eq_ok}|${sum}|${inter.length()}|${diff.values().join(",")}|${ts.length()}|${m.get("ok") ?? 0}|${set}|${string.from(diff)}`
 }
 "#;
-    let program = link_single_package(src, OptLevel::Two);
-    let pack = single(&program, "main_test", "main_test");
-    let exe = Exe::link(
-        "builtin_set_and_array_is_empty",
-        &compile_root(&program, Some(&pack), &O2),
-    );
     assert_eq!(
-        exe.run_ok(&[], &[]),
+        run_main(src, &[], O2),
         "true|true|true|true|false|true|true|10|2|1|2|7|5|set {1}"
     );
 }
@@ -4564,13 +4184,8 @@ function main_test() -> string {
 fn e2e_default_impls_multipackage() {
     let serialized = e2e::default_impls_multipackage();
     let program = decode_and_link(&serialized, OptLevel::Two);
-    let pack = single(&program, "main_test", "default_impls_multipackage");
-    let exe = Exe::link(
-        "default_impls_multipackage",
-        &compile_root(&program, Some(&pack), &O2),
-    );
     assert_eq!(
-        exe.run_ok(&[], &[]),
+        run_program(&program, "main_test", &[], &[], &O2),
         "validate-default|lint-default|money-explicit:42|validate-default|money-explicit:42|true|validate-default|true|validate-default|validate-default|money-explicit:42|lint-default"
     );
 }
@@ -4618,24 +4233,14 @@ function main_test() -> string throws never {
 }
 "#;
 
-    let mut db = ProjectDatabase::new();
-    let root = db.workspace(Path::new("/default-impl-generic-bound"));
-    db.file("main.baml", source);
-    let serialized = serialize_world_and_drop_db(db, root);
-
     // Run at O0 (forces runtime `RuntimeTypeContext::rule_applies` virtual dispatch)
     // and O2 (exercises devirtualize + inlining).
-    for (label, opt, cc_opts) in [
-        ("default_impl_bound_o0", OptLevel::Zero, &O0_CHECKED),
-        ("default_impl_bound_o2", OptLevel::Two, &O2),
-    ] {
-        let program = decode_and_link(&serialized, opt);
-        let pack = single(&program, "main_test", label);
-        let exe = Exe::link(label, &compile_root(&program, Some(&pack), cc_opts));
+    for options in [O0_CHECKED, O2] {
         assert_eq!(
-            exe.run_ok(&[], &[]),
+            run_main(source, &[], options),
             "box:marked|box:marked|true|true",
-            "mismatch at {label}"
+            "mismatch at {:?}",
+            options.opt_level
         );
     }
 }
@@ -4643,37 +4248,27 @@ function main_test() -> string throws never {
 #[test]
 fn e2e_inline_functions_multipackage_o0_vs_o2() {
     let serialized = e2e::inline_functions_multipackage(true);
-    let mut outputs = Vec::new();
-    let o0_opts = options(OptLevel::Zero, RuntimeProfile::Release, false);
-    for (opt, cl_opt, suffix) in [(OptLevel::Zero, &o0_opts, "o0"), (OptLevel::Two, &O2, "o2")] {
-        let program = decode_and_link(&serialized, opt);
-        let name = format!("inline_multipackage_{suffix}");
-        let pack = single(&program, "main_test", &name);
-        let exe = Exe::link(&name, &compile_root(&program, Some(&pack), cl_opt));
-        outputs.push(exe.run_ok(&[], &[]));
+    for options in [O0, O2] {
+        let program = decode_and_link(&serialized, options.opt_level);
+        assert_eq!(
+            run_program(&program, "main_test", &[], &[], &options),
+            "lib_a.baml:4:regular_origin@lib_a::HOP|app.baml:5|main_test@app",
+            "mismatch at {:?}",
+            options.opt_level
+        );
     }
-    assert_eq!(
-        outputs[0], outputs[1],
-        "-O0 and -O2 must produce identical output"
-    );
-    assert_eq!(
-        outputs[0],
-        "lib_a.baml:4:regular_origin@lib_a::HOP|app.baml:5|main_test@app"
-    );
 }
 
 #[test]
 fn e2e_inline_functions_three_hop_transitive_no_direct_dep() {
     let serialized = e2e::inline_functions_three_hop();
-    let mut outputs = Vec::new();
-    let o0_opts = options(OptLevel::Zero, RuntimeProfile::Release, false);
-    for (opt, cl_opt, suffix) in [(OptLevel::Zero, &o0_opts, "o0"), (OptLevel::Two, &O2, "o2")] {
-        let program = decode_and_link(&serialized, opt);
-        let name = format!("inline_3hop_{suffix}");
-        let pack = single(&program, "main_test", &name);
-        let exe = Exe::link(&name, &compile_root(&program, Some(&pack), cl_opt));
-        outputs.push(exe.run_ok(&[], &[]));
+    for options in [O0, O2] {
+        let program = decode_and_link(&serialized, options.opt_level);
+        assert_eq!(
+            run_program(&program, "main_test", &[], &[], &options),
+            "TRANSITIVE@app.baml:4#main_test",
+            "mismatch at {:?}",
+            options.opt_level
+        );
     }
-    assert_eq!(outputs[0], outputs[1]);
-    assert_eq!(outputs[0], "TRANSITIVE@app.baml:4#main_test");
 }
