@@ -679,32 +679,38 @@ fn class_hash_seed(class: Ref<'_, ClassObject>) -> u64 {
     }
 }
 
-/// The state of one hash walk. The collector cannot run, so addresses are stable.
+/// The state of one hash walk. Addresses hold until the collector runs, which
+/// it does only between two steps of `HashDriver`.
 #[derive(Default)]
 pub(crate) struct HashWalk {
-    depth: usize,
+    pub(crate) depth: usize,
     /// Addresses of the open containers. A tuple is not listed: it cannot be
     /// part of a cycle that has no other container.
     active: Vec<u64>,
-    steps: usize,
-    /// Containers already hashed, so that shared children are hashed once.
-    /// Only made past `HASH_MEMO_AFTER` containers: small keys pay nothing.
+    /// How many containers were hashed.
+    pub(crate) steps: usize,
+    /// By address, the hash of a container, so that shared children are hashed
+    /// once, or `None` for one that `HashDriver` has open. The walk itself adds
+    /// only past `HASH_MEMO_AFTER` containers: small keys pay nothing.
     #[allow(clippy::box_collection)] // small keys make and drop a `HashWalk` too
-    done: Option<Box<HashMap<u64, u32>>>,
+    pub(crate) known: Option<Box<HashMap<u64, Option<u32>>>>,
 }
+
 impl HashWalk {
-    /// A walk inside the containers at the `active` addresses.
-    pub(crate) fn inside(active: Vec<u64>) -> Self {
-        Self {
-            depth: active.len(),
-            active,
-            ..Self::default()
+    /// Counts the container at `payload`, and says whether its hash was kept.
+    pub(crate) fn finish(&mut self, payload: u64, hash: u32) -> bool {
+        self.steps += 1;
+        let keep = self.steps > HASH_MEMO_AFTER;
+        if keep {
+            let known = self.known.get_or_insert_default();
+            known.insert(payload, Some(hash));
         }
+        keep
     }
 }
 
-/// See [`HashWalk::done`].
-const HASH_MEMO_AFTER: usize = 4096;
+/// See [`HashWalk::known`].
+pub(crate) const HASH_MEMO_AFTER: usize = 4096;
 
 unsafe fn hash_children(
     w: &OSWorker,
@@ -812,13 +818,15 @@ pub(crate) unsafe fn hash_value_depth_fast(
         | ObjectLayout::Cell
         | ObjectLayout::Map => {
             let payload = value_raw_payload(val);
-            if let Some(&hash) = walk.done.as_ref().and_then(|done| done.get(&payload)) {
+            let known = walk.known.as_ref().and_then(|known| known.get(&payload));
+            if let Some(&Some(hash)) = known {
                 return Ok(hash);
             }
-            if layout != ObjectLayout::Tuple && walk.active.contains(&payload) {
+            if known.is_some() || layout != ObjectLayout::Tuple && walk.active.contains(&payload) {
                 return Err(FastHashErr::Unhashable(format!(
                     "TypeError: cannot hash a cyclic {}",
                     match layout {
+                        ObjectLayout::Tuple => "tuple",
                         ObjectLayout::Instance => "instance",
                         ObjectLayout::Array => "array",
                         ObjectLayout::Cell => "cell",
@@ -848,11 +856,8 @@ pub(crate) unsafe fn hash_value_depth_fast(
                 res
             };
             walk.depth -= 1;
-            walk.steps += 1;
-            if walk.steps > HASH_MEMO_AFTER
-                && let Ok(hash) = res
-            {
-                walk.done.get_or_insert_default().insert(payload, hash);
+            if let Ok(hash) = res {
+                walk.finish(payload, hash);
             }
             res
         }

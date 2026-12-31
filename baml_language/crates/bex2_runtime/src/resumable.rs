@@ -25,7 +25,7 @@
 use std::{
     any::TypeId,
     cmp::Ordering as StdOrdering,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::c_void,
     fmt::Write as _,
     marker::PhantomData,
@@ -62,7 +62,7 @@ use crate::{
     json_text::parse_json,
     native_stack::with_json_parse_stack,
     ops::{
-        Children, DispatchBinaryFast, FastHashErr, HashAcc, HashWalk, HookKind,
+        Children, DispatchBinaryFast, FastHashErr, HASH_MEMO_AFTER, HashAcc, HashWalk, HookKind,
         MAX_RECURSION_DEPTH, NeedsResumable, array_join_fast, array_push, array_truncate, child_at,
         compare_structural_depth_fast, compare_structural_fast, dispatch_binary_op_fast,
         eq_json_key, find_equals_hash_method_idx, finish_default_hasher_via_class, fold_hash_u32,
@@ -625,7 +625,14 @@ enum HashFrame {
 
 struct HashDriver {
     frames: Vec<HashFrame>,
-    active: Vec<usize>,
+    /// The containers of `frames`, each with `hooks_run` from when it was opened.
+    open: Vec<(usize, usize)>,
+    walk: HashWalk,
+    /// The containers in `walk.known` that `known` can find after a collection.
+    done: Vec<(usize, u32)>,
+    /// The collection that the addresses in `walk.known` are from.
+    epoch: Option<u64>,
+    hooks_run: usize,
     pending_r_val: Option<usize>,
     pending_res: Option<Result<u32, String>>,
 }
@@ -634,10 +641,57 @@ impl HashDriver {
     fn new(r_val: usize) -> Self {
         Self {
             frames: Vec::new(),
-            active: Vec::new(),
+            open: Vec::new(),
+            walk: HashWalk::default(),
+            done: Vec::new(),
+            epoch: None,
+            hooks_run: 0,
             pending_r_val: Some(r_val),
             pending_res: None,
         }
+    }
+
+    /// The containers whose hash is known or being computed, by current address.
+    fn known(&mut self, w: &OSWorker, pool: &RootPool) -> &mut HashMap<u64, Option<u32>> {
+        let epoch = w.heap().gc_epoch();
+        if self.epoch.replace(epoch) != Some(epoch) {
+            let payload = |r| value_raw_payload(pool.get(w, r));
+            let done = self.done.iter().map(|&(r, hash)| (payload(r), Some(hash)));
+            let open = self.open.iter().map(|&(r, _)| (payload(r), None));
+            self.walk.known = Some(Box::new(done.chain(open).collect()));
+        }
+        self.walk.known.get_or_insert_default()
+    }
+
+    fn open(&mut self, w: &OSWorker, pool: &RootPool, r_val: usize, frame: HashFrame) {
+        let payload = value_raw_payload(pool.get(w, r_val));
+        self.known(w, pool).insert(payload, None);
+        self.open.push((r_val, self.hooks_run));
+        self.frames.push(frame);
+    }
+
+    fn open_children(&mut self, w: &OSWorker, pool: &RootPool, r_val: usize, layout: ObjectLayout) {
+        let val = pool.get(w, r_val);
+        let frame = HashFrame::Children {
+            r_val,
+            layout,
+            idx: 0,
+            len: unsafe { Children::of(val, layout) }.len(),
+            acc: unsafe { HashAcc::children(val, layout) },
+        };
+        self.open(w, pool, r_val, frame);
+    }
+
+    fn close(&mut self, w: &OSWorker, pool: &RootPool, hash: u32) {
+        self.frames.pop();
+        let (r_val, hooks_run) = self.open.pop().expect("a container frame is open");
+        let payload = value_raw_payload(pool.get(w, r_val));
+        self.known(w, pool).remove(&payload);
+        // A shared value with a custom hook runs it once for every parent.
+        if hooks_run == self.hooks_run && self.walk.finish(payload, hash) {
+            self.done.push((r_val, hash));
+        }
+        self.pending_res = Some(Ok(hash));
     }
 
     fn step(
@@ -651,9 +705,14 @@ impl HashDriver {
                 return DriverStep::Done(Ok(1));
             };
             let finish_val = unsafe { finish_default_hasher_via_class(w, pool.get(w, r_hasher)) };
-            self.active.pop();
             if w.has_exception() {
                 return DriverStep::Done(Ok(1));
+            }
+            // The hook may have changed any value that was hashed before.
+            self.hooks_run += 1;
+            if self.walk.steps > HASH_MEMO_AFTER {
+                self.done.clear();
+                self.epoch = None;
             }
             let h = finish_val.as_int().unwrap_or(0).cast_unsigned();
             self.pending_res = Some(Ok(fold_hash_u32(splitmix64(h))));
@@ -671,9 +730,7 @@ impl HashDriver {
                 match top {
                     HashFrame::Children { acc, .. } => acc.add_child(h_u32),
                     HashFrame::Cell => {
-                        self.frames.pop();
-                        self.active.pop();
-                        self.pending_res = Some(Ok(h_u32));
+                        self.close(w, pool, h_u32);
                         continue;
                     }
                     HashFrame::Map { key_hash, acc, .. } => match key_hash.take() {
@@ -685,12 +742,15 @@ impl HashDriver {
             }
 
             if let Some(r_val) = self.pending_r_val.take() {
-                let val = pool.get(w, r_val);
-                let payload = |&r: &usize| value_raw_payload(pool.get(w, r));
-                let mut walk = HashWalk::inside(self.active.iter().map(payload).collect());
-                let fast = unsafe { hash_value_depth_fast(w, val, &mut walk) };
+                self.known(w, pool);
+                self.walk.depth = self.open.len();
+                let steps = self.walk.steps;
+                let fast = unsafe { hash_value_depth_fast(w, pool.get(w, r_val), &mut self.walk) };
                 match fast {
                     Ok(h) => {
+                        if self.walk.steps > steps.max(HASH_MEMO_AFTER) {
+                            self.done.push((r_val, h));
+                        }
                         self.pending_res = Some(Ok(h));
                         continue;
                     }
@@ -701,14 +761,13 @@ impl HashDriver {
                 let val = pool.get(w, r_val);
                 match unsafe { value_layout(val) } {
                     Some(ObjectLayout::Cell) => {
-                        self.active.push(r_val);
                         let inner = unsafe {
                             (*value_as_raw_ptr(val).cast::<CellObject>())
                                 .value
                                 .get_relaxed()
                         };
                         let r_inner = pool.push(w, inner);
-                        self.frames.push(HashFrame::Cell);
+                        self.open(w, pool, r_val, HashFrame::Cell);
                         self.pending_r_val = Some(r_inner);
                     }
                     Some(ObjectLayout::Instance) => {
@@ -717,13 +776,11 @@ impl HashDriver {
                             ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
                         };
                         let cls_ref = unsafe { inst.as_ref().class().as_ref() };
-                        self.active.push(r_val);
                         if unsafe {
                             crate::ops::has_custom_structural_hook(w, cls_ref, val, HookKind::Hash)
                         } {
                             let hasher = unsafe { new_default_hasher_via_class(w) };
                             if w.has_exception() || hasher.is_null() {
-                                self.active.pop();
                                 return DriverStep::Done(Ok(1));
                             }
                             let r_hasher = pool.push(w, hasher);
@@ -746,16 +803,9 @@ impl HashDriver {
                                 self.frames.push(HashFrame::AfterCustomHook { r_hasher });
                                 return DriverStep::Call(call);
                             }
-                            self.active.pop();
                             return DriverStep::Done(Ok(1));
                         }
-                        self.frames.push(HashFrame::Children {
-                            r_val,
-                            layout: ObjectLayout::Instance,
-                            idx: 0,
-                            len: unsafe { Children::of(val, ObjectLayout::Instance) }.len(),
-                            acc: unsafe { HashAcc::children(val, ObjectLayout::Instance) },
-                        });
+                        self.open_children(w, pool, r_val, ObjectLayout::Instance);
                     }
                     Some(ObjectLayout::RustInstance) => {
                         let raw = value_as_raw_ptr(val);
@@ -789,7 +839,6 @@ impl HashDriver {
                                     Some(r_hasher),
                                 )
                             } {
-                                self.active.push(r_val);
                                 self.frames.push(HashFrame::AfterCustomHook { r_hasher });
                                 return DriverStep::Call(call);
                             }
@@ -813,7 +862,6 @@ impl HashDriver {
                                     Some(r_hasher),
                                 )
                             } {
-                                self.active.push(r_val);
                                 self.frames.push(HashFrame::AfterCustomHook { r_hasher });
                                 return DriverStep::Call(call);
                             }
@@ -822,24 +870,17 @@ impl HashDriver {
                         unreachable!("hash_value_depth_fast handles non-hooked EnumVariant");
                     }
                     Some(layout @ (ObjectLayout::Tuple | ObjectLayout::Array)) => {
-                        self.active.push(r_val);
-                        self.frames.push(HashFrame::Children {
-                            r_val,
-                            layout,
-                            idx: 0,
-                            len: unsafe { Children::of(val, layout) }.len(),
-                            acc: unsafe { HashAcc::children(val, layout) },
-                        });
+                        self.open_children(w, pool, r_val, layout);
                     }
                     Some(ObjectLayout::Map) => {
-                        self.active.push(r_val);
                         let entries = pool.push_map_entries_snapshot(w, val);
-                        self.frames.push(HashFrame::Map {
+                        let frame = HashFrame::Map {
                             acc: HashAcc::map(entries.len()),
                             entries,
                             idx: 0,
                             key_hash: None,
-                        });
+                        };
+                        self.open(w, pool, r_val, frame);
                     }
                     _ => unreachable!("hash_value_depth_fast handles all non-container layouts"),
                 }
@@ -864,9 +905,8 @@ impl HashDriver {
                         *idx += 1;
                         self.pending_r_val = Some(pool.push(w, child));
                     } else {
-                        self.pending_res = Some(Ok(acc.finish()));
-                        self.frames.pop();
-                        self.active.pop();
+                        let hash = acc.finish();
+                        self.close(w, pool, hash);
                     }
                 }
                 HashFrame::Map {
@@ -876,9 +916,8 @@ impl HashDriver {
                     acc,
                 } => {
                     if *idx >= entries.len() {
-                        self.pending_res = Some(Ok(acc.finish()));
-                        self.frames.pop();
-                        self.active.pop();
+                        let hash = acc.finish();
+                        self.close(w, pool, hash);
                     } else if key_hash.is_none() {
                         self.pending_r_val = Some(entries[*idx].0);
                     } else {
