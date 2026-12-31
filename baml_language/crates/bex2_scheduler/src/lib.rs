@@ -102,8 +102,9 @@ pub mod internals {
     };
     pub use crate::{
         future::{
-            StateWord, WaiterNode, WaiterTarget, future_link_waiter, future_read_settled,
-            future_settle, future_unlink_waiter, link_waiter, settle_waiters, unlink_waiter,
+            StateWord, WaiterNode, WaiterTarget, future_identity_id, future_link_waiter,
+            future_read_settled, future_settle, future_unlink_waiter, link_waiter, settle_waiters,
+            unlink_waiter,
         },
         handles::extract_delay_nanos,
         scheduler::{wait_until, wake_waiting},

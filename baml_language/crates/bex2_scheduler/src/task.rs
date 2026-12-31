@@ -137,7 +137,7 @@ pub(crate) const fn unpack_task_handle(handle: u64) -> (u32, u32) {
 pub(crate) const RUN_ITEM_TAG_NATIVE_FUTURE: usize = 1;
 
 /// Pointer-tagged runnable work item carried in every `OSWorker`'s `next_run_item`,
-/// 256-slot [`crate::ChaseLevDeque`], and the global queue.
+/// 256-slot `ChaseLevDeque`, and the global queue.
 ///
 /// - Low bit `0`: `*mut BexTask` (`align(128)`, stackful BAML coroutine).
 /// - Low bit `1`: `*mut NativeFutureTask` (`align(64)`, stackless Rust `Future`
@@ -685,7 +685,7 @@ macro_rules! bex_task {
 }
 
 bex_task! {
-    /// Current saved stack pointer pointing to [`SwitchFrame`] when suspended (+0).
+    /// Current saved stack pointer pointing to `SwitchFrame` when suspended (+0).
     pub sp: usize,
     /// Pending `PARK_OP_*` written by naked stubs before switching to `scheduler_sp` (+8).
     pub park_op: u32,

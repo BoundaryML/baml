@@ -765,7 +765,7 @@ impl BexScheduler {
         live
     }
 
-    /// Drops any unfinished [`RootCall`] boxes still stored in task slots after
+    /// Drops any unfinished `RootCall` boxes still stored in task slots after
     /// all workers have stopped (e.g. during embedder shutdown).
     ///
     /// # Safety

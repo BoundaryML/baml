@@ -65,7 +65,7 @@ pub(crate) type RustAsyncStartFn = unsafe extern "C" fn(
     out: *mut Value,
 ) -> RustAsyncStartOutcome;
 
-/// Allocates a `ClosureObject` backed by a two-phase [`RustAsyncStartFn`]
+/// Allocates a `ClosureObject` backed by a two-phase `RustAsyncStartFn`
 /// (stored as an `int` in `captures[0]`) followed by user `captures` in
 /// `captures[1..]`.
 pub fn alloc_rust_async_closure(
@@ -76,7 +76,7 @@ pub fn alloc_rust_async_closure(
     alloc_rust_async_closure_with_params(worker, target, captures, &[])
 }
 
-/// Allocates a `ClosureObject` backed by a two-phase [`RustAsyncStartFn`] with
+/// Allocates a `ClosureObject` backed by a two-phase `RustAsyncStartFn` with
 /// explicit `param_layout` (`None` = positional, `Some(name)` = optional kwarg)
 /// so indirect `CallValue` dispatch maps named/omitted arguments accurately.
 pub fn alloc_rust_async_closure_with_params(
