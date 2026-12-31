@@ -277,8 +277,9 @@ fn syntax_callees<'db>(
 /// holds, and of the fields of a class with no such method of its own.
 ///
 /// `within` holds the classes whose fields are being read, each with the size
-/// of its type. The walk ends at a larger type of one of them, which is what
-/// `class Grow<T> { tail: Grow<(T, T)>? }` leads to at every step.
+/// of its type. At a larger type of one of them, which is what
+/// `class Grow<T> { tail: Grow<(T, T)>? }` leads to at every step, the walk
+/// reads the type arguments in place of the fields.
 fn collect_operands(
     db: &dyn baml_compiler2_hir::Db,
     facts: &AliasOnlyFacts<'_>,
@@ -312,6 +313,9 @@ fn collect_operands(
                 .iter()
                 .any(|(outer, outer_size)| outer == name && *outer_size < size)
             {
+                for arg in args {
+                    collect_operands(db, facts, arg, structural, within, types);
+                }
                 return;
             }
             let fields = layout::class_ref_of(db, name)
