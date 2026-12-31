@@ -14,8 +14,10 @@ use bex2_abi::{OSWorker, ProgramInitFn, TrampolineFn};
 use bex2_heap_types::Value;
 
 use super::{
-    ActiveOsWorkerGuard, BexScheduler, IoPollerOps, PollDispatchCtx, WorkerSlot, WorkerSlotGuard,
-    force_major_gc, io_poller_wake_callback,
+    BexScheduler,
+    finalizers::force_major_gc,
+    hooks::{IoPollerOps, PollDispatchCtx, io_poller_wake_callback},
+    worker::{ActiveOsWorkerGuard, WorkerSlot, WorkerSlotGuard},
 };
 pub(super) use crate::stack::{
     BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes,
