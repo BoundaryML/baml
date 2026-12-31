@@ -716,12 +716,11 @@ impl<'db> GenericBoundWalk<'db> {
         // A hole-carrying argument is judged after instantiation, not here: only
         // closed arguments are bound-checked, and only they contribute to the
         // sibling-bound substitution environment.
-        let closed: Vec<(&ParamTy, &[baml_type::Interface], Ty)> = declared
+        let closed: Vec<(&ParamTy, &[baml_type::Interface], interned::ClosedTy)> = declared
             .iter()
             .zip(args)
             .filter_map(|((param, bounds), arg)| {
-                let arg = interned::ClosedTy::try_from(arg).ok()?.to_plain();
-                Some((param, bounds.as_slice(), arg))
+                Some((param, bounds.as_slice(), arg.try_into().ok()?))
             })
             .collect();
         let names_self = |bound: &Ty| {
@@ -732,11 +731,11 @@ impl<'db> GenericBoundWalk<'db> {
         // Bounds may reference sibling params (`class Pair<A, B extends Container<A>>`).
         let bindings: TypeBindings = closed
             .iter()
-            .map(|(param, _, arg)| ((*param).clone(), arg.clone()))
+            .map(|(param, _, arg)| ((*param).clone(), arg.to_plain()))
             .chain(self_binding)
             .collect();
         for (_, bounds, actual) in &closed {
-            let arg = facts.normalize(actual);
+            let arg = facts.normalize(&actual.to_plain());
             for bound in *bounds {
                 let bound = bound.to_ty();
                 if !self_known && names_self(&bound) {
@@ -759,13 +758,13 @@ impl<'db> GenericBoundWalk<'db> {
                     || (crate::impls::is_compare_interface(db, &bound.name) && implements);
                 if !admissible {
                     self.errors.push(TirTypeError::BoundedTypeArgNotConcrete {
-                        arg: actual.clone(),
+                        arg: actual.to_plain(),
                         bound: Box::new([bound]),
                     });
                 } else if !implements {
                     self.errors.push(TirTypeError::TypeMismatch {
                         expected: (&bound.to_ty()).into(),
-                        got: actual.into(),
+                        got: actual.clone().into(),
                     });
                 }
             }

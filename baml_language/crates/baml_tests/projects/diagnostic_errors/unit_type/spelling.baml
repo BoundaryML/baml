@@ -159,3 +159,30 @@ function closes(one: Closes, either: Door | Gate) -> int {
     one.close(1);
     either.close(1)
 }
+
+interface Sink<T> {
+    function accept(self, value: T) -> int throws never
+}
+
+class Drain {}
+implement Sink<()> for Drain {
+    function accept(self, value: ()) -> int {
+        0
+    }
+}
+
+// The written interface's arguments, and an argument its bound rejects, which
+// reports once through an alias.
+function qualified(drain: Drain) -> int {
+    (Drain as Sink<()>).accept(drain, 1)
+}
+
+interface Required {}
+
+class Holder<T extends Required> {}
+
+type Held<T extends Required> = Holder<T>;
+
+function bounded(a: Holder<()>, b: Held<void>) -> int {
+    0
+}

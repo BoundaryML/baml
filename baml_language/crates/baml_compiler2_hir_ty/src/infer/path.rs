@@ -460,11 +460,12 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// [`Self::item_projection_value`] at the interface `member` was
-    /// determined to come from for the `Self` type `qself`.
+    /// determined to come from for the `Self` type `qself`, its arguments
+    /// spelled as `generics`.
     fn determined_item_value(
         &mut self,
         qself: Ty,
-        interface: &baml_type::Interface,
+        (interface, generics): (&baml_type::DeclName, Vec<Ty>),
         member: &baml_type::Name,
         own: OwnArgs,
         anchor: ExprId,
@@ -472,10 +473,10 @@ impl<'db> InferenceContext<'db> {
     ) -> Option<Ty> {
         let written = WrittenQualifier {
             qself: Some(qself),
-            generics: interface.generics.iter().map(Ty::from_plain).collect(),
+            generics,
             associated_types: Vec::new(),
         };
-        let interface = crate::layout::interface_ref_of(self.db, &interface.name)?;
+        let interface = crate::layout::interface_ref_of(self.db, interface)?;
         self.item_projection_value(interface, &written, member, own, anchor, record_at)
     }
 
@@ -521,13 +522,13 @@ impl<'db> InferenceContext<'db> {
         // The interface-view gate is a STRUCTURE demand, as it is for
         // `.upcast<I>()`: an alias naming an interface answers as the interface.
         let interface = self.expand_alias_ty(&interface);
-        if !matches!(interface.kind(), InferTy::Interface(..)) {
+        let InferTy::Interface(_, written_args, _) = interface.kind() else {
             self.report(PendingDiag::QualifierNotInterface {
                 expr,
                 target: interface,
             });
             return Ty::error();
-        }
+        };
         let qself = self.structurally_resolve(&qself);
         // Determination runs the impl matcher and the canonical algebra,
         // neither of which admits an unresolved inference variable. Both
@@ -572,7 +573,8 @@ impl<'db> InferenceContext<'db> {
         }
         let value = match determination {
             Determination::Determined(realized) => {
-                self.determined_item_value(qself, &realized, member, own, expr, expr)
+                let head = (&realized.name, written_args.to_vec());
+                self.determined_item_value(qself, head, member, own, expr, expr)
             }
             Determination::SubjectDoesNotImplementQualifier { .. } => {
                 if !self.suppressed(Suppress::MemberProbe) {
@@ -818,7 +820,9 @@ impl<'db> InferenceContext<'db> {
         );
         match determination {
             Determination::Determined(realized) => {
-                self.determined_item_value(qself, &realized, member, own, anchor, record_at)
+                let generics = realized.generics.iter().map(Ty::from_plain).collect();
+                let head = (&realized.name, generics);
+                self.determined_item_value(qself, head, member, own, anchor, record_at)
             }
             Determination::Ambiguous(candidates) => {
                 if !self.suppressed(Suppress::MemberProbe) {

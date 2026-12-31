@@ -818,6 +818,33 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0001
 
   × mismatched types
+     ╭─[spelling.baml:177:39]
+ 177 │     (Drain as Sink<()>).accept(drain, 1)
+     ·                                       ┬
+     ·                                       ╰── expected `()`, found `1`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:186:21]
+ 186 │ function bounded(a: Holder<()>, b: Held<void>) -> int {
+     ·                     ─────┬────
+     ·                          ╰── expected `Required`, found `()`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[spelling.baml:186:36]
+ 186 │ function bounded(a: Holder<()>, b: Held<void>) -> int {
+     ·                                    ─────┬────
+     ·                                         ╰── expected `Required`, found `void`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
     ╭─[unit_expected.baml:10:3]
  10 │   produce()
     ·   ────┬────

@@ -1537,9 +1537,19 @@ impl Lowering<'_, '_> {
     }
 }
 
-/// Whether lowering already reported `error`.
+/// Whether lowering already reported `error`, however it spelled the types: an
+/// alias's body has its arguments in their standard spelling.
 fn is_reported(reported: &[LoweringDiag], error: &TirTypeError) -> bool {
-    reported.iter().any(|diag| diag.error == *error)
+    reported.iter().any(|diag| match (&diag.error, error) {
+        (
+            TirTypeError::TypeMismatch { expected, got },
+            TirTypeError::TypeMismatch {
+                expected: other_expected,
+                got: other_got,
+            },
+        ) => expected.as_ty() == other_expected.as_ty() && got.as_ty() == other_got.as_ty(),
+        (reported, error) => reported == error,
+    })
 }
 
 fn join_path<'a>(segments: impl IntoIterator<Item = &'a Name>) -> Name {
