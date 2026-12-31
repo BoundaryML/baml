@@ -419,6 +419,21 @@ def pnames(pt):
     return {n for _, n in pt[2]} | ({pt[3]} if pt[0] == 'arr' and pt[3] else set())
 
 
+def scoped(x, bd):
+    """[(part, the names declared around it)] of something that declares names, None for anything else"""
+    if x.k == 'block':
+        out, bd = [], set(bd)
+        for s in x.ss:
+            out.append((s, set(bd)))
+            if s.k == 'own': bd.add(s.x)
+            elif s.k in ('ownpat', 'borrow'): bd |= pnames(s.pat)
+        return out
+    if x.k == 'for': return [(x.e, bd), (x.b, bd | pnames(x.pat))]
+    if x.k == 'walk': return [(x.e, bd), ([x.c, x.n, x.b], bd | {x.x})]
+    if x.k == 'match': return [(x.e, bd)] + [(a, bd | pnames(pt[2]) if len(pt) > 2 else bd) for pt, a in x.arms]
+    if x.k in ('lambda', 'spawn'): return [(x.b, bd | {n for n, _ in getattr(x, 'ps', [])})]
+
+
 def free(b, bound):
     """what b uses from around it: [(name, fields up to the first index, line)]"""
     out = []
@@ -426,31 +441,21 @@ def free(b, bound):
         if isinstance(x, (list, tuple)):
             for y in x: go(y, bd)
         if not isinstance(x, N) or x.k == 'perm': return
-        if x.k == 'block':
-            bd = set(bd)
-            for s in x.ss:
-                go(s, bd)
-                if s.k == 'own': bd.add(s.x)
-                elif s.k in ('ownpat', 'borrow'): bd |= pnames(s.pat)
-        elif x.k == 'for': go(x.e, bd); go(x.b, bd | pnames(x.pat))
-        elif x.k == 'walk': go(x.e, bd); go([x.c, x.n, x.b], bd | {x.x})
-        elif x.k == 'match':
-            go(x.e, bd)
-            for pt, a in x.arms: go(a, bd | pnames(pt[2]) if len(pt) > 2 else bd)
-        elif x.k in ('lambda', 'spawn'): go(x.b, bd | {n for n, _ in getattr(x, 'ps', [])})
-        else:
-            r, fs = x, []
-            while r.k in ('field', 'index'):
-                if r.k == 'index': go(r.i, bd); fs = []
-                else: fs.insert(0, r.f)
-                r = r.e
-            if r.k == 'var':
-                if r.x not in bd: out.append((r.x, tuple(fs), x.line))
-                return
-            if r is not x: go(r, bd); return
-            if x.k in ('call', 'drop') and (n := x.f if x.k == 'call' else x.x) not in bd: out.append((n, (), x.line))
-            for a, y in x.__dict__.items():
-                if a not in ('k', 'line'): go(y, bd)
+        if (parts := scoped(x, bd)) is not None:
+            for y, b in parts: go(y, b)
+            return
+        r, fs = x, []
+        while r.k in ('field', 'index'):
+            if r.k == 'index': go(r.i, bd); fs = []
+            else: fs.insert(0, r.f)
+            r = r.e
+        if r.k == 'var':
+            if r.x not in bd: out.append((r.x, tuple(fs), x.line))
+            return
+        if r is not x: go(r, bd); return
+        if x.k in ('call', 'drop') and (n := x.f if x.k == 'call' else x.x) not in bd: out.append((n, (), x.line))
+        for a, y in x.__dict__.items():
+            if a not in ('k', 'line'): go(y, bd)
     go(b, set(bound))
     return out
 
