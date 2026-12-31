@@ -41,11 +41,13 @@ use super::{
     tag,
 };
 
+/// Reply statuses (`baml_lib.h`).
 pub(crate) const REPLY_RETURNED: u32 = 0;
 pub(crate) const REPLY_THREW: u32 = 1;
 pub(crate) const REPLY_HOST_ERROR: u32 = 2;
 pub(crate) const REPLY_PANIC: u32 = 3;
 
+/// A deadline or a cancel: today's class and message.
 pub(crate) const CANCELLED_CLASS: &str = "baml.panics.Cancelled";
 pub(crate) const CANCELLED_MESSAGE: &str = "operation cancelled";
 
@@ -53,6 +55,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+// ───────────── what one encoding sent ─────────────
+
+/// Which loaded library image and generation a host registration belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Generation {
     pub(crate) load: usize,
@@ -90,6 +95,8 @@ impl Sent {
         }
     }
 }
+
+// ───────────── decode windows ─────────────
 
 /// While a window is open, no host value whose count reached zero after the
 /// window opened is let go: bytes received in the window (a call's result,
@@ -136,6 +143,7 @@ impl Drop for Window {
     }
 }
 
+/// The graveyard entries no open window can still need.
 fn take_free(w: &mut Windows) -> Vec<Arc<HostValueInner>> {
     let oldest = w.open.keys().next().copied().unwrap_or(u64::MAX);
     let mut freed = Vec::new();
@@ -150,10 +158,14 @@ fn take_free(w: &mut Windows) -> Vec<Arc<HostValueInner>> {
     freed
 }
 
+// ───────────── where user values are dropped ─────────────
+
 thread_local! {
+    /// Set on the library's event thread, where no user code may run.
     static EVENT_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Marks the calling thread as the event thread.
 pub(crate) fn mark_event_thread() {
     EVENT_THREAD.with(|c| c.set(true));
 }
@@ -175,12 +187,16 @@ fn drop_user<T>(value: T) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(value)));
 }
 
+/// Host values let go: only those this crate held the last reference to
+/// carry a user `Drop` here (elsewhere the user's own clone drops last).
 fn dispose_host_values(freed: Vec<Arc<HostValueInner>>) {
     let last: Vec<HostValueInner> = freed.into_iter().filter_map(Arc::into_inner).collect();
     if !last.is_empty() {
         dispose(last);
     }
 }
+
+// ───────────── host values ─────────────
 
 struct HostValueInner {
     original: Arc<dyn Any + Send + Sync>,
@@ -191,11 +207,13 @@ struct HostValueInner {
 
 struct HostValueEntry {
     inner: Arc<HostValueInner>,
+    /// Sends not yet dropped, per library generation.
     counts: HashMap<Generation, u64>,
 }
 
 struct HostValues {
     next: AtomicU64,
+    /// token → (value, sends not yet dropped per library generation).
     table: Mutex<HashMap<u64, HostValueEntry>>,
 }
 
@@ -284,6 +302,8 @@ pub(crate) fn retire_generation(owner: Generation) {
     dispose_host_values(freed);
 }
 
+/// How many tokens the registry holds, and how many values wait for a
+/// window to close.
 #[doc(hidden)]
 pub(crate) fn host_value_counts() -> (usize, usize) {
     let tokens = lock(&HOST_VALUES.table).len();
@@ -301,10 +321,12 @@ pub(crate) fn host_value_counts() -> (usize, usize) {
 pub struct HostValue(Arc<HostValueInner>);
 
 impl HostValue {
+    /// A host value around `value`.
     pub fn new<T: Any + Send + Sync>(value: T) -> Self {
         Self::from_arc(Arc::new(value))
     }
 
+    /// A host value around a value already shared.
     pub fn from_arc(original: Arc<dyn Any + Send + Sync>) -> Self {
         Self(Arc::new(HostValueInner {
             original,
@@ -312,14 +334,17 @@ impl HostValue {
         }))
     }
 
+    /// A shared clone of the value.
     pub fn original(&self) -> Arc<dyn Any + Send + Sync> {
         Arc::clone(&self.0.original)
     }
 
+    /// The value as a `T`; `None` when it is another type.
     pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
         self.0.original.downcast_ref::<T>()
     }
 
+    /// Writes tag 17 and the token (one more send of it).
     pub(crate) fn send(&self, w: &mut Writer<'_>) {
         let owner = w.generation();
         let token = {
@@ -352,6 +377,7 @@ impl HostValue {
         w.sent.tokens.push((token, owner));
     }
 
+    /// The value a token names (tag 17 already read).
     pub(crate) fn from_token(token: u64) -> Result<Self, DecodeError> {
         if let Some(entry) = lock(&HOST_VALUES.table).get(&token) {
             return Ok(Self(Arc::clone(&entry.inner)));
@@ -411,6 +437,8 @@ impl FromDynamic for HostValue {
     }
 }
 
+// ───────────── HostCallable ─────────────
+
 /// `baml.errors.HostCallable`: an error of the host's own, raised by a
 /// callback, which BAML carries as a throw. Uncaught, it comes back out of
 /// the call as this, holding the original error ([`downcast_ref`],
@@ -421,6 +449,7 @@ impl FromDynamic for HostValue {
 /// [`original`]: HostCallable::original
 /// [`downcast`]: HostCallable::downcast
 pub struct HostCallable<T: ?Sized + Send + Sync = dyn Any + Send + Sync> {
+    /// The original error's message.
     pub message: String,
     class_name: String,
     original: Arc<T>,
@@ -428,20 +457,25 @@ pub struct HostCallable<T: ?Sized + Send + Sync = dyn Any + Send + Sync> {
 }
 
 impl<T: ?Sized + Send + Sync> HostCallable<T> {
+    /// A shared clone of the original error.
     pub fn original(&self) -> Arc<T> {
         Arc::clone(&self.original)
     }
 
+    /// The class name the error was raised with (the Rust type's name).
     pub fn class_name(&self) -> &str {
         &self.class_name
     }
 }
 
 impl HostCallable {
+    /// The original as a `T`; `None` when it is another type.
     pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
         self.original.downcast_ref::<T>()
     }
 
+    /// The same error with its original typed as `T`, or itself back when
+    /// the original is another type.
     pub fn downcast<T: Any + Send + Sync>(self) -> Result<HostCallable<T>, Self> {
         match Arc::downcast::<T>(self.original) {
             Ok(original) => Ok(HostCallable {
@@ -478,14 +512,33 @@ impl<T: ?Sized + Send + Sync> std::fmt::Display for HostCallable<T> {
 const HOST_CALLABLE: &str = "baml.errors.HostCallable";
 
 impl HostCallable {
-    fn read_fields(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let message = r.string()?;
-        let class_name = r.string()?;
-        let _language = r.string()?;
-        if r.bool()? {
-            let _traceback = r.string()?;
-        }
-        let value = HostValue::decode(r)?;
+    fn read_from_handle(
+        handle: &super::handles::ObjectHandle,
+        type_id: u32,
+    ) -> Result<Self, DecodeError> {
+        let read_field = |idx: u32| -> Result<Vec<u8>, DecodeError> {
+            handle
+                .field_get_bytes(type_id, idx)
+                .map_err(|_| DecodeError::WrongType {
+                    expected: "baml.errors.HostCallable",
+                    got: "unreadable HostCallable field",
+                })
+        };
+        let msg_bytes = read_field(0)?;
+        let message = {
+            let mut r = Reader::new(&msg_bytes, handle.linked());
+            String::decode(&mut r)?
+        };
+        let cls_bytes = read_field(1)?;
+        let class_name = {
+            let mut r = Reader::new(&cls_bytes, handle.linked());
+            String::decode(&mut r)?
+        };
+        let val_bytes = read_field(4)?;
+        let value = {
+            let mut r = Reader::new(&val_bytes, handle.linked());
+            HostValue::decode(&mut r)?
+        };
         Ok(Self {
             message,
             class_name,
@@ -495,30 +548,44 @@ impl HostCallable {
     }
 
     fn write_fields(w: &mut Writer<'_>, message: &str, class_name: &str, value: &HostValue) {
-        w.str(message);
-        w.str(class_name);
-        w.str("rust");
-        w.bool(false);
+        w.count(5);
+        w.slot_string(message);
+        w.slot_string(class_name);
+        w.slot_string("rust");
+        w.slot_null();
         value.send(w);
     }
 }
 
 impl Decode for HostCallable {
     fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Self::read_fields(r)
+        Self::from_dynamic(r)?.ok_or(DecodeError::WrongType {
+            expected: "baml.errors.HostCallable",
+            got: "another value",
+        })
     }
 }
 
 impl FromDynamic for HostCallable {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        if r.u8()? != tag::INSTANCE {
+        if r.u8()? != tag::REF_HANDLE {
             return Ok(None);
         }
-        let id = r.u32()?;
-        if r.type_name(id) != Some(HOST_CALLABLE) {
+        let id_pos = r.position();
+        let id = r.u64()?;
+        let kind = r.u8()?;
+        let type_id = r.u32()?;
+        if kind != super::handles::handle_kind::INSTANCE
+            || r.type_name(type_id) != Some(HOST_CALLABLE)
+        {
             return Ok(None);
         }
-        Self::read_fields(r).map(Some)
+        let handle = r.adopt_handle(id_pos, id)?;
+        Self::read_from_handle(
+            &super::handles::ObjectHandle::from_parts(handle, r.linked_arc()),
+            type_id,
+        )
+        .map(Some)
     }
 }
 
@@ -531,6 +598,9 @@ impl Throw for HostCallable {
     }
 }
 
+// ───────────── replies ─────────────
+
+/// A host call's answer.
 #[doc(hidden)]
 pub struct Reply {
     pub(crate) status: u32,
@@ -599,6 +669,8 @@ impl Reply {
         if let Some(thrown) = forwarded {
             return Self::forward(&thrown, linked);
         }
+        // Today's Rust back end: the message is the error's `Display`, the
+        // class name its type's name, no traceback.
         let message = error.to_string();
         let class_name = std::any::type_name::<E>();
         let value = HostValue::new(error);
@@ -620,9 +692,7 @@ impl Reply {
                 Some(bytes) => super::wire::EncodeBuf::from_slice(bytes),
                 // A nested call's cancel or deadline (no bytes came): the
                 // outer call ends as the Cancelled panic, as today.
-                None => {
-                    Self::panic_bytes(CANCELLED_CLASS, thrown.message(), linked).unwrap_or_default()
-                }
+                None => Self::panic_bytes(CANCELLED_CLASS, thrown.message(), linked),
             };
             return Self {
                 status: REPLY_PANIC,
@@ -641,33 +711,16 @@ impl Reply {
         })
     }
 
-    /// A `baml.panics` class with one field, `message`: tag 10 when the
-    /// library lists the class, else `None` for `SdkPanic` (the library
-    /// takes a tag 13 panic only in the forms it reports itself) and the
-    /// tag 13 form for `Cancelled`.
-    fn panic_bytes(
-        class: &str,
-        message: &str,
-        linked: &Arc<Linked>,
-    ) -> Option<super::wire::EncodeBuf> {
+    fn panic_bytes(class: &str, message: &str, linked: &Arc<Linked>) -> super::wire::EncodeBuf {
         let mut bytes = super::wire::EncodeBuf::new();
         let mut w = Writer::new(&mut bytes, linked);
-        if let Some(id) = linked.type_id_by_name(class) {
-            w.u8(tag::INSTANCE);
-            w.u32(id);
-            w.str(message);
-        } else if class == CANCELLED_CLASS {
-            w.u8(tag::UNLISTED_INSTANCE);
-            w.str(class);
-            w.count(1);
-            w.str("message");
-            w.u8(tag::STRING);
-            w.str(message);
-        } else {
-            return None;
-        }
+        w.u8(tag::PANIC_RECORD);
+        w.str(class);
+        w.count(1);
+        w.str("message");
+        w.slot_string(message);
         let _ = w.finish_sent();
-        Some(bytes)
+        bytes
     }
 
     /// The answer to a host call the host gave up on: the call ran out of
@@ -676,28 +729,26 @@ impl Reply {
     pub(crate) fn cancelled(linked: &Arc<Linked>) -> Self {
         Self {
             status: REPLY_PANIC,
-            bytes: Self::panic_bytes(CANCELLED_CLASS, CANCELLED_MESSAGE, linked)
-                .unwrap_or_default(),
+            bytes: Self::panic_bytes(CANCELLED_CLASS, CANCELLED_MESSAGE, linked),
             sent: Sent::default(),
         }
     }
 
+    /// A panic of the host's own: an instance of
+    /// `baml.panics.HostContractViolation` as a flat `PANIC_RECORD`.
+    #[allow(dead_code)]
     fn contract_violation(message: &str, linked: &Arc<Linked>) -> Self {
         let mut bytes = super::wire::EncodeBuf::new();
         let mut w = Writer::new(&mut bytes, linked);
-        match linked.type_id_by_name("baml.panics.HostContractViolation") {
-            Some(id) => {
-                w.u8(tag::INSTANCE);
-                w.u32(id);
-                w.str(message);
-                w.bool(false);
-                w.bool(false);
-            }
-            None => {
-                w.u8(tag::STRING);
-                w.str(message);
-            }
-        }
+        w.u8(tag::PANIC_RECORD);
+        w.str("baml.panics.HostContractViolation");
+        w.count(3);
+        w.str("message");
+        w.slot_string(message);
+        w.str("class_name");
+        w.slot_null();
+        w.str("language");
+        w.slot_null();
         let sent = w.finish_sent().unwrap_or_else(|(_, sent)| sent);
         Self {
             status: REPLY_PANIC,
@@ -706,6 +757,9 @@ impl Reply {
         }
     }
 
+    /// The callback panicked: `baml.panics.SdkPanic`, as today, with
+    /// today's message (less the async runtime's task number), when the
+    /// library lists the class; else a contract violation.
     fn panicked(payload: &(dyn Any + Send), what: &str, linked: &Arc<Linked>) -> Self {
         let text = payload
             .downcast_ref::<&str>()
@@ -718,22 +772,29 @@ impl Reply {
         Self::bridge_failure(&format!("{what}: {detail}"), linked)
     }
 
+    /// A failure of the SDK's own (a callback that panicked, a result or
+    /// thrown value it cannot send): `baml.panics.SdkPanic` with today's
+    /// message, `VM internal error: bridge failure: …`, when the library
+    /// lists the class; else a contract violation.
     pub(crate) fn bridge_failure(what: &str, linked: &Arc<Linked>) -> Self {
         let message = format!("VM internal error: bridge failure: {what}");
-        match Self::panic_bytes("baml.panics.SdkPanic", &message, linked) {
-            Some(bytes) => Self {
-                status: REPLY_PANIC,
-                bytes,
-                sent: Sent::default(),
-            },
-            None => Self::contract_violation(&message, linked),
+        Self {
+            status: REPLY_PANIC,
+            bytes: Self::panic_bytes("baml.panics.SdkPanic", &message, linked),
+            sent: Sent::default(),
         }
     }
 }
 
+// ───────────── host functions ─────────────
+
+/// The future of one host call's answer.
 #[doc(hidden)]
 pub type HostFuture = Pin<Box<dyn Future<Output = Reply> + Send>>;
 
+/// An erased closure: reads the arguments (a count, then each value
+/// self-describing) and runs the closure (a sync one) or builds its future
+/// (an async one). `Err` is an argument fault.
 #[doc(hidden)]
 pub type ErasedCall =
     Box<dyn Fn(&mut Reader<'_>, &Arc<Linked>) -> Result<HostFuture, String> + Send + Sync>;
@@ -754,6 +815,7 @@ static HOST_FNS: LazyLock<HostFns> = LazyLock::new(|| HostFns {
     table: Mutex::new(HashMap::new()),
 });
 
+/// Registers a closure for one send; its id.
 pub(crate) fn register(call: ErasedCall, linked: &Arc<Linked>, owner: Generation) -> u64 {
     let id = HOST_FNS.next.fetch_add(1, Ordering::Relaxed);
     lock(&HOST_FNS.table).insert(
@@ -767,12 +829,14 @@ pub(crate) fn register(call: ErasedCall, linked: &Arc<Linked>, owner: Generation
     id
 }
 
+/// The tables of the SDK that registered host function `id`.
 pub(crate) fn linked_of(id: u64) -> Option<Arc<Linked>> {
     lock(&HOST_FNS.table)
         .get(&id)
         .map(|f| Arc::clone(&f.linked))
 }
 
+/// `HOST_FN_DROPPED`: host calls already running hold their own reference.
 pub(crate) fn host_fn_dropped(id: u64) {
     let gone = lock(&HOST_FNS.table).remove(&id);
     dispose_host_fn(gone);
@@ -786,11 +850,17 @@ fn dispose_host_fn(f: Option<Arc<HostFn>>) {
     }
 }
 
+/// How many host functions are registered.
 #[doc(hidden)]
 pub(crate) fn host_fn_count() -> usize {
     lock(&HOST_FNS.table).len()
 }
 
+/// The answer to one host call: the closure's future, or a reply at once
+/// when the closure is unknown, its arguments do not fit, or it panicked
+/// (each `baml.panics.SdkPanic`, a bridge failure, as today).
+/// `args` is the host call's bytes. Never fails: every host call gets a
+/// reply.
 pub(crate) fn dispatch(host_fn: u64, args: &[u8], fallback: &Arc<Linked>) -> HostFuture {
     let Some(f) = lock(&HOST_FNS.table).get(&host_fn).cloned() else {
         let reply = Reply::bridge_failure(
@@ -822,6 +892,9 @@ pub(crate) fn dispatch(host_fn: u64, args: &[u8], fallback: &Arc<Linked>) -> Hos
     }
 }
 
+/// A host call's future that answers with an `SdkPanic` when the
+/// closure's future panics, and drops it inside `catch_unwind` (a panic in
+/// its `Drop` fails nothing else).
 struct CatchPanic {
     future: Option<HostFuture>,
     linked: Option<Arc<Linked>>,
@@ -878,6 +951,11 @@ impl Drop for CatchPanic {
 /// When `has_cancel` is `true`, parking is bounded to a short poll interval so
 /// external cancel-token firing is observed promptly even when `deadline` is
 /// `None`.
+pub(crate) fn block_on_simple<F: Future>(future: F) -> F::Output {
+    block_on_cancellable(future, None, false, || false)
+        .expect("non-cancellable future always completes")
+}
+
 pub(crate) fn block_on_cancellable<F: Future>(
     future: F,
     deadline: Option<Instant>,
@@ -941,6 +1019,8 @@ pub(crate) fn block_on_cancellable<F: Future>(
     }
 }
 
+// ───────────── the callback families ─────────────
+
 /// A closure (sync or async, infallible or fallible) BAML can call. `Args`
 /// is the tuple of its parameter types, `Ret` its result type; `Marker`
 /// tells the closure shapes apart, so one generated parameter takes every
@@ -956,10 +1036,15 @@ pub(crate) fn block_on_cancellable<F: Future>(
 ///
 /// and the async (`Future`-returning) forms of all three.
 pub trait HostCallback<Args, Ret, Marker>: Send + Sync + 'static {
+    /// The BAML error type the closure throws: `Infallible`, the declared
+    /// `E`, or [`HostCallable`].
     type Throws;
     #[doc(hidden)]
     fn erase(self) -> ErasedCall;
 
+    /// Writes the argument: a closure is registered as a host function
+    /// (kind 1 and its id); a function value BAML returned goes back as
+    /// itself (kind 0 and its handle).
     #[doc(hidden)]
     fn send(self, w: &mut Writer<'_>)
     where
@@ -968,11 +1053,13 @@ pub trait HostCallback<Args, Ret, Marker>: Send + Sync + 'static {
         let owner = w.generation();
         let id = register(self.erase(), w.linked_arc(), owner);
         w.sent.host_fns.push(id);
-        w.u8(1);
+        w.u8(tag::HOST_FN);
         w.u64(id);
     }
 }
 
+/// A function value BAML returned, passed back for a parameter of its
+/// function type: the library gets its handle (kind 0), not a host function.
 impl<Args, Ret, Throws> HostCallback<Args, Ret, markers::Function>
     for super::BamlFunction<Args, Ret, Throws>
 where
@@ -1168,6 +1255,8 @@ impl_host_callback!(6; A1 0, A2 1, A3 2, A4 3, A5 4, A6 5);
 impl_host_callback!(7; A1 0, A2 1, A3 2, A4 3, A5 4, A6 5, A7 6);
 impl_host_callback!(8; A1 0, A2 1, A3 2, A4 3, A5 4, A6 5, A7 6, A8 7);
 
+// ───────────── host calls of finished calls ─────────────
+
 /// Host calls whose call has already returned (tasks it left running), and
 /// user values dropped off the event thread, run here: a pool of threads,
 /// started on demand. A task woken goes to an idle thread, or to a new one
@@ -1175,7 +1264,10 @@ impl_host_callback!(8; A1 0, A2 1, A3 2, A4 3, A5 4, A6 5, A7 6, A8 7);
 /// a thread idle for [`IDLE_EXIT`] ends. A task waiting on its future
 /// holds no thread.
 pub(crate) struct Orphans {
+    /// Threads waiting for a task.
     idle: Mutex<Vec<Arc<Worker>>>,
+    /// Tasks no thread could be started for: the next thread to finish a
+    /// task takes them.
     backlog: Mutex<Vec<Arc<OrphanTask>>>,
 }
 
@@ -1188,6 +1280,7 @@ struct Worker {
 
 type OrphanFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
+/// One task: its future (taken out while polled) and its phase.
 struct OrphanTask {
     state: Mutex<TaskState>,
 }
@@ -1199,9 +1292,13 @@ struct TaskState {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
+    /// Waiting for a wake.
     Idle,
+    /// Handed to a thread, not yet polled.
     Scheduled,
+    /// Being polled.
     Running,
+    /// Woken while polled: the same thread polls again.
     Notified,
     Done,
 }
@@ -1276,6 +1373,7 @@ impl OrphanTask {
 }
 
 impl Orphans {
+    /// Runs `future` on a host-call thread.
     pub(crate) fn spawn(&'static self, future: impl Future<Output = ()> + Send + 'static) {
         self.push(Arc::new(OrphanTask {
             state: Mutex::new(TaskState {
@@ -1285,6 +1383,7 @@ impl Orphans {
         }));
     }
 
+    /// Hands a scheduled task to an idle thread, or to a new one.
     fn push(&'static self, task: Arc<OrphanTask>) {
         let idle = lock(&self.idle).pop();
         if let Some(worker) = idle {
@@ -1333,6 +1432,7 @@ impl Orphans {
                     return;
                 }
                 drop(idle);
+                // Taken from the idle list just now: its task is on the way.
                 std::thread::park();
             }
         }

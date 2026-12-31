@@ -17,7 +17,7 @@ type SysopPolicy uint8
 
 const (
 	SysopPolicyNative SysopPolicy = 0
-	SysopPolicyHost SysopPolicy = 1
+	SysopPolicyHost   SysopPolicy = 1
 	SysopPolicyDenied SysopPolicy = 2
 )
 
@@ -52,9 +52,9 @@ type SysopsConfig struct {
 	// Env provides a static environment map read directly in Rust (~20 ns,
 	// zero FFI hops). Automatically sets SysopEnv to SysopPolicyHost unless
 	// explicitly set to SysopPolicyDenied in Policy.
-	Env map[string]string
-	EnvFunc func(key string) (string, bool)
-	HTTP http.RoundTripper
+	Env        map[string]string
+	EnvFunc    func(key string) (string, bool)
+	HTTP       http.RoundTripper
 	RawHandler func(kind SysopKind, verb uint32, opID uint32, data []byte, complete func(opID uint32, status uint32, data []byte))
 }
 

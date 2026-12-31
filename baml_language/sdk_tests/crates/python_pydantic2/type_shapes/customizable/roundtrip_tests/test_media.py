@@ -17,6 +17,7 @@ re-encode failed with `Unknown class ``— 35b "Bug B".)
 import pytest
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
+from baml_sdk import ListRef
 from baml_sdk.baml import BamlError
 from baml_sdk.baml.errors import Io
 from baml_sdk.media import (
@@ -134,12 +135,14 @@ async def test_host_created_media_round_trips_through_optional_list():
     # media value before BAML dispatches this method.
     assert await image_mime_type(x=image) == "image/png"
 
-    nonempty = await round_trip_optional_image_list(x=[image])
+    nonempty = await round_trip_optional_image_list(x=ListRef[Image]([image]))
     assert nonempty is not None
     assert len(nonempty) == 1
     assert nonempty[0].mime_type() == "image/png"
 
-    assert await round_trip_optional_image_list(x=[]) == []
+    empty = await round_trip_optional_image_list(x=ListRef[Image]())
+    assert empty is not None
+    assert list(empty) == []
     assert await round_trip_optional_image_list(x=None) is None
 
 

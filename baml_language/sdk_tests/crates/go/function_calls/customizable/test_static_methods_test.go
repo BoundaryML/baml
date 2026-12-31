@@ -17,10 +17,20 @@ func Test_static_method_required_default_and_structured_round_trips(t *testing.T
 	if got, err := baml_sdk.StaticMethodEdgesEdgeRequired(ctx, "required"); err != nil || got != "required" {
 		t.Fatalf("required = %q, %v", got, err)
 	}
-	if got, err := baml_sdk.StaticMethodEdgesEdgeDefaulted(ctx, "required"); err != nil || !reflect.DeepEqual(got, []string{"required", "default"}) {
+	defRef, err := baml_sdk.StaticMethodEdgesEdgeDefaulted(ctx, "required")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer defRef.Close()
+	if got, err := defRef.Slice(ctx, 0, 2); err != nil || !reflect.DeepEqual(got, []string{"required", "default"}) {
 		t.Fatalf("defaulted = %#v, %v", got, err)
 	}
-	if got, err := baml_sdk.StaticMethodEdgesEdgeDefaulted(ctx, "required", baml_sdk.WithStaticMethodEdgesEdgeDefaultedOptional("override")); err != nil || !reflect.DeepEqual(got, []string{"required", "override"}) {
+	defOverrideRef, err := baml_sdk.StaticMethodEdgesEdgeDefaulted(ctx, "required", baml_sdk.WithStaticMethodEdgesEdgeDefaultedOptional("override"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer defOverrideRef.Close()
+	if got, err := defOverrideRef.Slice(ctx, 0, 2); err != nil || !reflect.DeepEqual(got, []string{"required", "override"}) {
 		t.Fatalf("default override = %#v, %v", got, err)
 	}
 
@@ -31,18 +41,37 @@ func Test_static_method_required_default_and_structured_round_trips(t *testing.T
 	if got, err := baml_sdk.StaticMethodEdgesEdgeNullable(ctx, nil); err != nil || got != nil {
 		t.Fatalf("nullable nil = %#v, %v", got, err)
 	}
-	if got, err := baml_sdk.StaticMethodEdgesEdgeList(ctx, []string{"a", "b"}); err != nil || !reflect.DeepEqual(got, []string{"a", "b"}) {
+	listIn, err := baml_sdk.NewListRef[string](ctx, "a", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listIn.Close()
+	if got, err := baml_sdk.StaticMethodEdgesEdgeList(ctx, listIn); err != nil || got != listIn {
 		t.Fatalf("list = %#v, %v", got, err)
 	}
-	if got, err := baml_sdk.StaticMethodEdgesEdgeMapping(ctx, map[string]int64{"a": 1}); err != nil || !reflect.DeepEqual(got, map[string]int64{"a": 1}) {
+	mapIn, err := baml_sdk.NewMapRefFrom[string, int64](ctx, map[string]int64{"a": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mapIn.Close()
+	if got, err := baml_sdk.StaticMethodEdgesEdgeMapping(ctx, mapIn); err != nil || got != mapIn {
 		t.Fatalf("map = %#v, %v", got, err)
 	}
 	protected := []string{"ctx", "err", "result", "zero", "bootstrap", "receiver", "arguments"}
-	if got, err := baml_sdk.StaticMethodEdgesEdgeProtectedLocals(ctx, protected[0], protected[1], protected[2], protected[3], protected[4], protected[5], protected[6]); err != nil || !reflect.DeepEqual(got, protected) {
+	protRef, err := baml_sdk.StaticMethodEdgesEdgeProtectedLocals(ctx, protected[0], protected[1], protected[2], protected[3], protected[4], protected[5], protected[6])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer protRef.Close()
+	if got, err := protRef.Slice(ctx, 0, len(protected)); err != nil || !reflect.DeepEqual(got, protected) {
 		t.Fatalf("protected locals = %#v, %v", got, err)
 	}
 
-	payload := baml_sdk.StaticMethodEdgesStaticPayload{Value: "payload"}
+	payload, err := baml_sdk.NewStaticMethodEdgesStaticPayload(ctx, "payload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer payload.Close()
 	if got, err := baml_sdk.StaticMethodEdgesEdgeClassValue(ctx, payload); err != nil || got != payload {
 		t.Fatalf("class = %#v, %v", got, err)
 	}
@@ -53,13 +82,13 @@ func Test_static_method_required_default_and_structured_round_trips(t *testing.T
 		t.Fatalf("enum = %#v, %v", got, err)
 	}
 
-	union := baml_sdk.NewStringOrIntFromInt(7)
+	union := baml_sdk.NewIntOrStringFromInt(7)
 	gotUnion, err := baml_sdk.StaticMethodEdgesEdgeUnionValue(ctx, union)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := gotUnion.AsInt(); !ok || got != 7 {
-		t.Fatalf("union = %#v, %v", got, ok)
+	if arm, ok := gotUnion.(baml_sdk.IntOrStringInt); !ok || arm.Value != 7 {
+		t.Fatalf("union = %#v, %v", gotUnion, ok)
 	}
 }
 
@@ -95,6 +124,7 @@ func Test_static_method_media_json_type_and_rust_type_round_trips(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer response.Close()
 	response, err = baml_sdk.StaticMethodEdgesEdgeRustTypeValue(ctx, response)
 	if err != nil {
 		t.Fatal(err)

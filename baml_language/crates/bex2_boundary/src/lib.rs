@@ -45,6 +45,7 @@ pub mod describe;
 pub mod encode;
 pub mod engine;
 pub mod format;
+pub mod handle_ops;
 pub mod handles;
 pub mod hostfn;
 pub mod hostvalue;

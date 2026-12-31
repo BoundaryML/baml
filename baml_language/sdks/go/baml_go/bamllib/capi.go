@@ -28,16 +28,24 @@ import (
 var errUnsupported = errors.New("the native BAML runtime does not support this platform yet (darwin and linux on amd64 or arm64)")
 
 const (
-	rcOK            = 0
-	rcTooSmall      = 1
-	rcEmpty         = 2
-	rcAlready       = 3
-	rcUnknownCall   = 4
-	rcUnknownHandle = 5
-	rcHostCall      = 6
-	rcUnknownReply  = 7
-	rcWrongReply    = 8
-	rcInitFailed    = -3
+	rcOK                  = 0
+	rcTooSmall            = 1
+	rcEmpty               = 2
+	rcAlready             = 3
+	rcUnknownCall         = 4
+	rcUnknownHandle       = 5
+	rcHostCall            = 6
+	rcUnknownReply        = 7
+	rcWrongReply          = 8
+	rcErrNotInitialized   = -1
+	rcErrInvalidArgument  = -2
+	rcInitFailed          = -3
+	rcErrInternal         = -4
+	rcErrTypeMismatch     = -5
+	rcErrIndexOutOfBounds = -6
+	rcErrKeyNotFound      = -7
+	rcErrInvalidOperation = -9
+	rcErrFieldNotFound    = -10
 
 	targetExport   = 0
 	targetCallable = 1
@@ -46,6 +54,15 @@ const (
 	targetOptions = 0x100
 	// optionCancel is bit 0 of the options block: cancel tokens.
 	optionCancel = 1
+
+	// Handle kinds (`baml_lib_handle_kind`, SlotRefHandle = 10).
+	HandleKindFunction = 0
+	HandleKindFuture   = 1
+	HandleKindObject   = 2
+	HandleKindInstance = 3
+	HandleKindList     = 4
+	HandleKindMap      = 5
+	HandleKindTuple    = 6
 
 	eventFinished         = 1
 	eventHostCall         = 2
@@ -105,13 +122,13 @@ type cEvent struct {
 }
 
 type callBuf struct {
-	args   Writer
-	reply  Writer
-	out    []byte
-	res    cResult
-	argv   [8]uintptr
-	wt     waiter
-	reader Reader
+	args    Writer
+	reply   Writer
+	out     []byte
+	res     cResult
+	argv    [8]uintptr
+	wt      waiter
+	reader  Reader
 	discard func(status uint32, data []byte)
 	read    epochRead
 	reading bool
@@ -144,7 +161,48 @@ type initBuf struct {
 	argv         [8]uintptr
 }
 
+// opBuf is a heap-allocated scratch buffer for synchronous Bridge3 handle
+// operations so purego.SyscallN never sees a stack address that could move
+// on goroutine stack growth.
+type opBuf struct {
+	out       []byte
+	inA       []byte
+	inB       []byte
+	outLen    uintptr
+	outTakeID uint64
+	outU64    uint64
+	outU32    uint32
+	outU8     uint8
+	argv      [9]uintptr
+}
+
 const initialOut = 512
+
+//go:noinline
+func newOpBuf() *opBuf {
+	b := new(opBuf)
+	b.out = make([]byte, initialOut)
+	return b
+}
+
+func (b *opBuf) grow(n uintptr) {
+	if uintptr(len(b.out)) < n {
+		b.out = make([]byte, n)
+	}
+}
+
+func (b *opBuf) reset() {
+	b.inA = nil
+	b.inB = nil
+	b.outLen = 0
+	b.outTakeID = 0
+	b.outU64 = 0
+	b.outU32 = 0
+	b.outU8 = 0
+	if cap(b.out) > 1<<20 {
+		b.out = make([]byte, initialOut)
+	}
+}
 
 //go:noinline
 func newEventBuf() *eventBuf {
@@ -196,6 +254,45 @@ type capi interface {
 	instantiate(fn uint64, typeArgs []byte, derived *uint64, out []byte, outLen *uintptr) (rc int32, ok bool)
 	// sysopComplete runs baml_lib_sysop_complete (no-op when the library lacks it).
 	sysopComplete(opID uint32, status uint32, data []byte) int32
+	// interfaceDigest copies the 32-byte SHA-256 digest into b.out.
+	interfaceDigest(b *opBuf) uintptr
+	// takeBuf copies a staged result into b.out (with length into b.outLen).
+	takeBuf(id uint64, b *opBuf) int32
+	// Bridge3 handle operations (Format v7).
+	lastError(b *opBuf) uintptr
+	alloc(typeID uint32, b *opBuf) int32
+	allocTyped(b *opBuf) int32
+	fieldGet(handle uint64, expectedTypeID, fieldIdx uint32, b *opBuf) int32
+	fieldSet(handle uint64, expectedTypeID, fieldIdx uint32, b *opBuf) int32
+	listLen(handle uint64, b *opBuf) int32
+	listGet(handle, index uint64, b *opBuf) int32
+	listSet(handle, index uint64, b *opBuf) int32
+	listInsert(handle, index uint64, b *opBuf) int32
+	listPush(handle uint64, b *opBuf) int32
+	listPop(handle uint64, b *opBuf) int32
+	listRemove(handle, index uint64, b *opBuf) int32
+	listSlice(handle, start, end uint64, b *opBuf) int32
+	listClear(handle uint64) int32
+	mapLen(handle uint64, b *opBuf) int32
+	mapHas(handle uint64, b *opBuf) int32
+	mapGet(handle uint64, b *opBuf) int32
+	mapSet(handle uint64, b *opBuf) int32
+	mapDelete(handle uint64, b *opBuf) int32
+	mapKeys(handle uint64, b *opBuf) int32
+	mapEntries(handle uint64, b *opBuf) int32
+	mapClear(handle uint64) int32
+	tupleLen(handle uint64, b *opBuf) int32
+	tupleGet(handle, index uint64, b *opBuf) int32
+	handleRetain(handle uint64) int32
+	handleKind(handle uint64, b *opBuf) int32
+	handleTypeID(handle uint64, b *opBuf) int32
+	handleSame(a, bHandle uint64, b *opBuf) int32
+	handleDowngrade(handle uint64, b *opBuf) int32
+	handleUpgrade(weak uint64, b *opBuf) int32
+	handleWeakRelease(weak uint64) int32
+	repr(handle uint64, b *opBuf) int32
+	futureAwait(handle uint64, flags uint32, timeoutMs uint64, b *opBuf) int32
+	futureCancel(handle uint64, b *opBuf) int32
 }
 
 // ptr is the address of a byte slice's data, or 0 for an empty slice (the
@@ -226,6 +323,84 @@ var symbolNames = [...]string{
 const (
 	symInstantiateName   = "baml_lib_instantiate"
 	symSysopCompleteName = "baml_lib_sysop_complete"
+)
+
+// Bridge3 handle + interface digest symbols (Format v7).
+var bridge3SymbolNames = [...]string{
+	"baml_lib_interface_digest",
+	"baml_lib_last_error",
+	"baml_lib_alloc",
+	"baml_lib_alloc_typed",
+	"baml_lib_field_get",
+	"baml_lib_field_set",
+	"baml_lib_list_len",
+	"baml_lib_list_get",
+	"baml_lib_list_set",
+	"baml_lib_list_insert",
+	"baml_lib_list_push",
+	"baml_lib_list_pop",
+	"baml_lib_list_remove",
+	"baml_lib_list_slice",
+	"baml_lib_list_clear",
+	"baml_lib_map_len",
+	"baml_lib_map_has",
+	"baml_lib_map_get",
+	"baml_lib_map_set",
+	"baml_lib_map_delete",
+	"baml_lib_map_keys",
+	"baml_lib_map_entries",
+	"baml_lib_map_clear",
+	"baml_lib_tuple_len",
+	"baml_lib_tuple_get",
+	"baml_lib_handle_retain",
+	"baml_lib_handle_kind",
+	"baml_lib_handle_type_id",
+	"baml_lib_handle_same",
+	"baml_lib_handle_downgrade",
+	"baml_lib_handle_upgrade",
+	"baml_lib_handle_weak_release",
+	"baml_lib_repr",
+	"baml_lib_future_await",
+	"baml_lib_future_cancel",
+}
+
+const (
+	b3InterfaceDigest = iota
+	b3LastError
+	b3Alloc
+	b3AllocTyped
+	b3FieldGet
+	b3FieldSet
+	b3ListLen
+	b3ListGet
+	b3ListSet
+	b3ListInsert
+	b3ListPush
+	b3ListPop
+	b3ListRemove
+	b3ListSlice
+	b3ListClear
+	b3MapLen
+	b3MapHas
+	b3MapGet
+	b3MapSet
+	b3MapDelete
+	b3MapKeys
+	b3MapEntries
+	b3MapClear
+	b3TupleLen
+	b3TupleGet
+	b3HandleRetain
+	b3HandleKind
+	b3HandleTypeID
+	b3HandleSame
+	b3HandleDowngrade
+	b3HandleUpgrade
+	b3HandleWeakRelease
+	b3Repr
+	b3FutureAwait
+	b3FutureCancel
+	b3Count
 )
 
 const (

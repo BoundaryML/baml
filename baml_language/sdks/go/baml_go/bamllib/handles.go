@@ -1,0 +1,1429 @@
+package bamllib
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"time"
+
+	baml_go "github.com/boundaryml/baml-go"
+)
+
+// handleCarrier is implemented by ObjectHandle and all generated class / container handles.
+type handleCarrier interface {
+	Handle() *Handle
+}
+
+// IsNilInput reports whether v is either an untyped nil interface or a typed
+// nil pointer (e.g., `var t *Team = nil` passed as a union interface).
+func IsNilInput(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Ptr && rv.IsNil()
+}
+
+// MakeThrownError wraps a *baml_go.BamlError and typed *Foo handle value in a
+// *baml_go.ThrownError[T] for errors.As matching.
+func MakeThrownError[T any](bamlErr error, val any) error {
+	typed, ok := val.(T)
+	if !ok {
+		return bamlErr
+	}
+	be, _ := bamlErr.(*baml_go.BamlError)
+	return &baml_go.ThrownError[T]{Baml: be, Value: typed}
+}
+
+// ObjectHandle is the common base handle embedded by every generated class and
+// container handle.
+type ObjectHandle struct {
+	prog *Program
+	h    *Handle
+}
+
+// NewObjectHandle constructs an ObjectHandle for prog and h.
+func NewObjectHandle(prog *Program, h *Handle) ObjectHandle {
+	return ObjectHandle{prog: prog, h: h}
+}
+
+func (o *ObjectHandle) Program() *Program {
+	if o == nil {
+		return nil
+	}
+	return o.prog
+}
+
+func (o *ObjectHandle) Handle() *Handle {
+	if o == nil {
+		return nil
+	}
+	return o.h
+}
+
+// Equal reports whether o and other point to the same live BAML heap object.
+func (o *ObjectHandle) Equal(other *ObjectHandle) bool {
+	if o == nil || other == nil {
+		return o == other
+	}
+	if o.h == nil || other.h == nil {
+		return o.h == other.h
+	}
+	return o.h.SameReference(other.h)
+}
+
+// Repr returns a cycle-safe debug string for the live BAML object.
+func (o *ObjectHandle) Repr(ctx context.Context) (string, error) {
+	if o == nil || o.h == nil || o.prog == nil {
+		return "", staleError("repr")
+	}
+	return o.prog.lib.Repr(ctx, o.h)
+}
+
+// Release frees the handle immediately instead of waiting for Go GC.
+func (o *ObjectHandle) Release() {
+	if o != nil && o.h != nil {
+		o.h.Release()
+	}
+}
+
+// Close implements io.Closer by releasing the handle immediately.
+func (o *ObjectHandle) Close() error {
+	o.Release()
+	return nil
+}
+
+// WeakRef is a typed non-owning weak reference to a live BAML heap object.
+type WeakRef[T any] struct {
+	w    *WeakHandle
+	wrap func(*Handle) T
+}
+
+// NewWeakRef wraps a WeakHandle with a typed promoter function.
+func NewWeakRef[T any](w *WeakHandle, wrap func(*Handle) T) *WeakRef[T] {
+	return &WeakRef[T]{w: w, wrap: wrap}
+}
+
+// Upgrade promotes the weak reference to a live handle, returning (zero, false, nil)
+// if the target object has been garbage-collected by BAML.
+func (w *WeakRef[T]) Upgrade(ctx context.Context) (T, bool, error) {
+	var zero T
+	if w == nil || w.w == nil {
+		return zero, false, staleError("handle_upgrade")
+	}
+	h, ok, err := w.w.Upgrade(ctx)
+	if err != nil || !ok {
+		return zero, false, err
+	}
+	return w.wrap(h), true, nil
+}
+
+func (w *WeakRef[T]) Release() {
+	if w != nil && w.w != nil {
+		w.w.Release()
+	}
+}
+
+func (w *WeakRef[T]) Close() error {
+	w.Release()
+	return nil
+}
+
+// ---------------------------------------------------------------- ListRef[T]
+
+// ListOps supplies typed flat-slot operations for *ListRef[T].
+type ListOps[T any] struct {
+	DecodeElem func(r *Reader) T
+	EncodeElem func(w *Writer, v T)
+}
+
+// ListRef is a live handle to a BAML list.
+type ListRef[T any] struct {
+	ObjectHandle
+	ops ListOps[T]
+}
+
+// WrapListRef interns a *ListRef[T] for h.
+func WrapListRef[T any](prog *Program, h *Handle, ops ListOps[T]) *ListRef[T] {
+	if h == nil {
+		return nil
+	}
+	return InternWrapper(h, func(h *Handle) *ListRef[T] {
+		return &ListRef[T]{ObjectHandle: NewObjectHandle(prog, h), ops: ops}
+	})
+}
+
+// BAMLCodec makes *ListRef[T] usable as an element of nested containers and
+// generic type arguments.
+func (*ListRef[T]) BAMLCodec() (*Codec[*ListRef[T]], error) {
+	elem, err := CodecFor[T]()
+	if err != nil {
+		return nil, err
+	}
+	ops := ListOps[T]{
+		DecodeElem: func(r *Reader) T { return elem.Decode(r, 0) },
+		EncodeElem: func(w *Writer, v T) { elem.Encode(w, v, 0) },
+	}
+	return &Codec[*ListRef[T]]{
+		Type: func(p *Program) (any, error) {
+			of, err := elem.Type(p)
+			return map[string]any{"kind": "list", "of": of}, err
+		},
+		Encode: func(w *Writer, v *ListRef[T], _ int) {
+			if v == nil {
+				w.WriteSlotNull()
+				return
+			}
+			w.WriteSlotHandle(v.Handle())
+		},
+		Decode: func(r *Reader, _ int) *ListRef[T] {
+			if r.PeekSlotTag() == int(SlotNull) {
+				r.U8()
+				return nil
+			}
+			h := r.ReadSlotRefHandle(HandleKindList, -1)
+			if r.Err() != nil || h == nil {
+				return nil
+			}
+			return WrapListRef(r.prog, h, ops)
+		},
+	}, nil
+}
+
+// BAMLType makes *ListRef[T] work with baml_go.TypeOf.
+func (*ListRef[T]) BAMLType() baml_go.BAMLType {
+	return baml_go.ListBAMLType(baml_go.TypeOf[T]())
+}
+
+// AllocListRef explicitly allocates a live BAML list on the heap containing elems.
+func AllocListRef[T any](ctx context.Context, prog *Program, elems ...T) (*ListRef[T], error) {
+	if err := prog.Ensure(); err != nil {
+		return nil, err
+	}
+	if reflect.TypeFor[T]() == reflect.TypeFor[any]() {
+		typeJSON := []byte(`{"kind":"list","of":{"kind":"alias","qualified_name":"baml.json.json"}}`)
+		h, err := AllocTypedContainer(ctx, prog, typeJSON, len(elems), func(w *Writer) {
+			for _, el := range elems {
+				w.JSON(prog, el, 0)
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		ops := ListOps[T]{
+			DecodeElem: func(r *Reader) T {
+				v := r.ReadSlotJSON(0)
+				if v == nil {
+					var zero T
+					return zero
+				}
+				return v.(T)
+			},
+			EncodeElem: func(w *Writer, v T) { w.JSON(prog, v, 0) },
+		}
+		return WrapListRef(prog, h, ops), nil
+	}
+	elemCodec, err := CodecFor[T]()
+	if err != nil {
+		return nil, err
+	}
+	elemDesc, err := elemCodec.Type(prog)
+	if err != nil {
+		return nil, err
+	}
+	hasNil := false
+	for _, el := range elems {
+		if IsNilInput(el) {
+			hasNil = true
+			break
+		}
+	}
+	if hasNil {
+		if dm, ok := elemDesc.(map[string]any); !ok || dm["kind"] != "optional" {
+			elemDesc = map[string]any{"kind": "optional", "of": elemDesc}
+		}
+	}
+	typeJSON, err := json.Marshal(map[string]any{"kind": "list", "of": elemDesc})
+	if err != nil {
+		return nil, err
+	}
+	h, err := AllocTypedContainer(ctx, prog, typeJSON, len(elems), func(w *Writer) {
+		for _, el := range elems {
+			elemCodec.Encode(w, el, 0)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	ops := ListOps[T]{
+		DecodeElem: func(r *Reader) T { return elemCodec.Decode(r, 0) },
+		EncodeElem: func(w *Writer, v T) { elemCodec.Encode(w, v, 0) },
+	}
+	return WrapListRef(prog, h, ops), nil
+}
+
+func (l *ListRef[T]) encodeElem(ctx context.Context, val T) ([]byte, *Writer, error) {
+	w := &Writer{ctx: ctx, lib: l.prog.lib, prog: l.prog}
+	l.ops.EncodeElem(w, val)
+	if w.Err() != nil {
+		err := w.Err()
+		w.rollback()
+		return nil, nil, err
+	}
+	return w.B, w, nil
+}
+
+func (l *ListRef[T]) Len(ctx context.Context) (int, error) {
+	if l == nil || l.h == nil || l.prog == nil {
+		return 0, staleError("list_len")
+	}
+	return l.prog.lib.ListLen(ctx, l.h)
+}
+
+func (l *ListRef[T]) Get(ctx context.Context, index int) (T, error) {
+	var zero T
+	if l == nil || l.h == nil || l.prog == nil {
+		return zero, staleError("list_get")
+	}
+	read := l.prog.lib.hv.beginRead()
+	defer l.prog.lib.hv.endRead(read)
+	raw, err := l.prog.lib.ListGet(ctx, l.h, index)
+	if err != nil {
+		return zero, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: l.prog}
+	out := l.ops.DecodeElem(&r)
+	if err := r.Done(); err != nil {
+		return zero, err
+	}
+	return out, nil
+}
+
+func (l *ListRef[T]) Set(ctx context.Context, index int, val T) error {
+	if l == nil || l.h == nil || l.prog == nil {
+		return staleError("list_set")
+	}
+	data, w, err := l.encodeElem(ctx, val)
+	if err != nil {
+		return err
+	}
+	err = l.prog.lib.ListSet(ctx, l.h, index, data)
+	if err != nil {
+		w.rollback()
+		return err
+	}
+	w.commit()
+	w.unpinAll()
+	return nil
+}
+
+func (l *ListRef[T]) Insert(ctx context.Context, index int, val T) error {
+	if l == nil || l.h == nil || l.prog == nil {
+		return staleError("list_insert")
+	}
+	data, w, err := l.encodeElem(ctx, val)
+	if err != nil {
+		return err
+	}
+	err = l.prog.lib.ListInsert(ctx, l.h, index, data)
+	if err != nil {
+		w.rollback()
+		return err
+	}
+	w.commit()
+	w.unpinAll()
+	return nil
+}
+
+func (l *ListRef[T]) Push(ctx context.Context, val T) error {
+	if l == nil || l.h == nil || l.prog == nil {
+		return staleError("list_push")
+	}
+	data, w, err := l.encodeElem(ctx, val)
+	if err != nil {
+		return err
+	}
+	err = l.prog.lib.ListPush(ctx, l.h, data)
+	if err != nil {
+		w.rollback()
+		return err
+	}
+	w.commit()
+	w.unpinAll()
+	return nil
+}
+
+func (l *ListRef[T]) Pop(ctx context.Context) (T, bool, error) {
+	var zero T
+	if l == nil || l.h == nil || l.prog == nil {
+		return zero, false, staleError("list_pop")
+	}
+	read := l.prog.lib.hv.beginRead()
+	defer l.prog.lib.hv.endRead(read)
+	raw, ok, err := l.prog.lib.ListPop(ctx, l.h)
+	if err != nil || !ok {
+		return zero, false, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: l.prog}
+	out := l.ops.DecodeElem(&r)
+	if err := r.Done(); err != nil {
+		return zero, false, err
+	}
+	return out, true, nil
+}
+
+func (l *ListRef[T]) Remove(ctx context.Context, index int) (T, error) {
+	var zero T
+	if l == nil || l.h == nil || l.prog == nil {
+		return zero, staleError("list_remove")
+	}
+	read := l.prog.lib.hv.beginRead()
+	defer l.prog.lib.hv.endRead(read)
+	raw, err := l.prog.lib.ListRemove(ctx, l.h, index)
+	if err != nil {
+		return zero, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: l.prog}
+	out := l.ops.DecodeElem(&r)
+	if err := r.Done(); err != nil {
+		return zero, err
+	}
+	return out, nil
+}
+
+func (l *ListRef[T]) Slice(ctx context.Context, start, end int) ([]T, error) {
+	if l == nil || l.h == nil || l.prog == nil {
+		return nil, staleError("list_slice")
+	}
+	read := l.prog.lib.hv.beginRead()
+	defer l.prog.lib.hv.endRead(read)
+	raw, err := l.prog.lib.ListSlice(ctx, l.h, start, end)
+	if err != nil {
+		return nil, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: l.prog}
+	n := r.Len()
+	out := make([]T, n)
+	for i := range out {
+		out[i] = l.ops.DecodeElem(&r)
+	}
+	if err := r.Done(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (l *ListRef[T]) Clear(ctx context.Context) error {
+	if l == nil || l.h == nil || l.prog == nil {
+		return staleError("list_clear")
+	}
+	return l.prog.lib.ListClear(ctx, l.h)
+}
+
+func (l *ListRef[T]) Downgrade(ctx context.Context) (*WeakRef[*ListRef[T]], error) {
+	if l == nil || l.h == nil || l.prog == nil {
+		return nil, staleError("handle_downgrade")
+	}
+	wh, err := l.prog.lib.Downgrade(ctx, l.h)
+	if err != nil {
+		return nil, err
+	}
+	prog, ops := l.prog, l.ops
+	return NewWeakRef(wh, func(h *Handle) *ListRef[T] { return WrapListRef(prog, h, ops) }), nil
+}
+
+func (l *ListRef[T]) Equal(other *ListRef[T]) bool {
+	if l == nil || other == nil {
+		return l == other
+	}
+	return l.ObjectHandle.Equal(&other.ObjectHandle)
+}
+
+// ---------------------------------------------------------------- MapRef[K, V]
+
+// MapEntry is one (Key, Value) pair returned by MapRef.Entries or passed to AllocMapRef.
+type MapEntry[K comparable, V any] struct {
+	Key   K
+	Value V
+}
+
+// MapOps supplies typed flat-slot key/value operations for *MapRef[K, V].
+type MapOps[K comparable, V any] struct {
+	EncodeKey func(w *Writer, k K)
+	DecodeKey func(r *Reader) K
+	DecodeVal func(r *Reader) V
+	EncodeVal func(w *Writer, v V)
+}
+
+// MapRef is a live handle to a BAML map.
+type MapRef[K comparable, V any] struct {
+	ObjectHandle
+	ops MapOps[K, V]
+}
+
+// WrapMapRef interns a *MapRef[K, V] for h.
+func WrapMapRef[K comparable, V any](prog *Program, h *Handle, ops MapOps[K, V]) *MapRef[K, V] {
+	if h == nil {
+		return nil
+	}
+	return InternWrapper(h, func(h *Handle) *MapRef[K, V] {
+		return &MapRef[K, V]{ObjectHandle: NewObjectHandle(prog, h), ops: ops}
+	})
+}
+
+// BAMLCodec makes *MapRef[K, V] usable inside nested containers and generic type arguments.
+func (*MapRef[K, V]) BAMLCodec() (*Codec[*MapRef[K, V]], error) {
+	kc, err := CodecFor[K]()
+	if err != nil {
+		return nil, err
+	}
+	vc, err := CodecFor[V]()
+	if err != nil {
+		return nil, err
+	}
+	ops := MapOps[K, V]{
+		EncodeKey: func(w *Writer, k K) { kc.Encode(w, k, 0) },
+		DecodeKey: func(r *Reader) K { return kc.Decode(r, 0) },
+		DecodeVal: func(r *Reader) V { return vc.Decode(r, 0) },
+		EncodeVal: func(w *Writer, v V) { vc.Encode(w, v, 0) },
+	}
+	return &Codec[*MapRef[K, V]]{
+		Type: func(p *Program) (any, error) {
+			kd, err := kc.Type(p)
+			if err != nil {
+				return nil, err
+			}
+			vd, err := vc.Type(p)
+			return map[string]any{"kind": "map", "key": kd, "value": vd}, err
+		},
+		Encode: func(w *Writer, v *MapRef[K, V], _ int) {
+			if v == nil {
+				w.WriteSlotNull()
+				return
+			}
+			w.WriteSlotHandle(v.Handle())
+		},
+		Decode: func(r *Reader, _ int) *MapRef[K, V] {
+			if r.PeekSlotTag() == int(SlotNull) {
+				r.U8()
+				return nil
+			}
+			h := r.ReadSlotRefHandle(HandleKindMap, -1)
+			if r.Err() != nil || h == nil {
+				return nil
+			}
+			return WrapMapRef(r.prog, h, ops)
+		},
+	}, nil
+}
+
+// BAMLType makes *MapRef[K, V] work with baml_go.TypeOf.
+func (*MapRef[K, V]) BAMLType() baml_go.BAMLType {
+	return baml_go.MapBAMLType(baml_go.TypeOf[K](), baml_go.TypeOf[V]())
+}
+
+// AllocMapRef explicitly allocates a live BAML map on the heap from entries.
+func AllocMapRef[K comparable, V any](ctx context.Context, prog *Program, entries ...MapEntry[K, V]) (*MapRef[K, V], error) {
+	if err := prog.Ensure(); err != nil {
+		return nil, err
+	}
+	kc, err := CodecFor[K]()
+	if err != nil {
+		return nil, err
+	}
+	if reflect.TypeFor[V]() == reflect.TypeFor[any]() {
+		kd, err := kc.Type(prog)
+		if err != nil {
+			return nil, err
+		}
+		typeJSON, err := json.Marshal(map[string]any{
+			"kind":  "map",
+			"key":   kd,
+			"value": map[string]any{"kind": "alias", "qualified_name": "baml.json.json"},
+		})
+		if err != nil {
+			return nil, err
+		}
+		h, err := AllocTypedContainer(ctx, prog, typeJSON, len(entries), func(w *Writer) {
+			for _, e := range entries {
+				kc.Encode(w, e.Key, 0)
+				w.JSON(prog, e.Value, 0)
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		ops := MapOps[K, V]{
+			EncodeKey: func(w *Writer, k K) { kc.Encode(w, k, 0) },
+			DecodeKey: func(r *Reader) K { return kc.Decode(r, 0) },
+			DecodeVal: func(r *Reader) V {
+				v := r.ReadSlotJSON(0)
+				if v == nil {
+					var zero V
+					return zero
+				}
+				return v.(V)
+			},
+			EncodeVal: func(w *Writer, v V) { w.JSON(prog, v, 0) },
+		}
+		return WrapMapRef(prog, h, ops), nil
+	}
+	vc, err := CodecFor[V]()
+	if err != nil {
+		return nil, err
+	}
+	kd, err := kc.Type(prog)
+	if err != nil {
+		return nil, err
+	}
+	vd, err := vc.Type(prog)
+	if err != nil {
+		return nil, err
+	}
+	hasNil := false
+	for _, e := range entries {
+		if IsNilInput(e.Value) {
+			hasNil = true
+			break
+		}
+	}
+	if hasNil {
+		if dm, ok := vd.(map[string]any); !ok || dm["kind"] != "optional" {
+			vd = map[string]any{"kind": "optional", "of": vd}
+		}
+	}
+	typeJSON, err := json.Marshal(map[string]any{"kind": "map", "key": kd, "value": vd})
+	if err != nil {
+		return nil, err
+	}
+	h, err := AllocTypedContainer(ctx, prog, typeJSON, len(entries), func(w *Writer) {
+		for _, e := range entries {
+			kc.Encode(w, e.Key, 0)
+			vc.Encode(w, e.Value, 0)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	ops := MapOps[K, V]{
+		EncodeKey: func(w *Writer, k K) { kc.Encode(w, k, 0) },
+		DecodeKey: func(r *Reader) K { return kc.Decode(r, 0) },
+		DecodeVal: func(r *Reader) V { return vc.Decode(r, 0) },
+		EncodeVal: func(w *Writer, v V) { vc.Encode(w, v, 0) },
+	}
+	return WrapMapRef(prog, h, ops), nil
+}
+
+// AllocMapRefFrom explicitly allocates a live BAML map on the heap from a Go map.
+func AllocMapRefFrom[K comparable, V any](ctx context.Context, prog *Program, m map[K]V) (*MapRef[K, V], error) {
+	entries := make([]MapEntry[K, V], 0, len(m))
+	for k, v := range m {
+		entries = append(entries, MapEntry[K, V]{Key: k, Value: v})
+	}
+	return AllocMapRef(ctx, prog, entries...)
+}
+
+func (m *MapRef[K, V]) encodeKey(ctx context.Context, key K) ([]byte, error) {
+	w := &Writer{ctx: ctx, lib: m.prog.lib, prog: m.prog}
+	m.ops.EncodeKey(w, key)
+	if w.Err() != nil {
+		err := w.Err()
+		w.rollback()
+		return nil, err
+	}
+	return w.B, nil
+}
+
+func (m *MapRef[K, V]) Len(ctx context.Context) (int, error) {
+	if m == nil || m.h == nil || m.prog == nil {
+		return 0, staleError("map_len")
+	}
+	return m.prog.lib.MapLen(ctx, m.h)
+}
+
+func (m *MapRef[K, V]) Has(ctx context.Context, key K) (bool, error) {
+	if m == nil || m.h == nil || m.prog == nil {
+		return false, staleError("map_has")
+	}
+	kb, err := m.encodeKey(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	return m.prog.lib.MapHas(ctx, m.h, kb)
+}
+
+func (m *MapRef[K, V]) Get(ctx context.Context, key K) (V, bool, error) {
+	var zero V
+	if m == nil || m.h == nil || m.prog == nil {
+		return zero, false, staleError("map_get")
+	}
+	kb, err := m.encodeKey(ctx, key)
+	if err != nil {
+		return zero, false, err
+	}
+	read := m.prog.lib.hv.beginRead()
+	defer m.prog.lib.hv.endRead(read)
+	raw, ok, err := m.prog.lib.MapGet(ctx, m.h, kb)
+	if err != nil || !ok {
+		return zero, false, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: m.prog}
+	out := m.ops.DecodeVal(&r)
+	if err := r.Done(); err != nil {
+		return zero, false, err
+	}
+	return out, true, nil
+}
+
+func (m *MapRef[K, V]) Set(ctx context.Context, key K, val V) error {
+	if m == nil || m.h == nil || m.prog == nil {
+		return staleError("map_set")
+	}
+	kb, err := m.encodeKey(ctx, key)
+	if err != nil {
+		return err
+	}
+	vw := &Writer{ctx: ctx, lib: m.prog.lib, prog: m.prog}
+	m.ops.EncodeVal(vw, val)
+	if vw.Err() != nil {
+		err := vw.Err()
+		vw.rollback()
+		return err
+	}
+	if err := m.prog.lib.MapSet(ctx, m.h, kb, vw.B); err != nil {
+		vw.rollback()
+		return err
+	}
+	vw.commit()
+	vw.unpinAll()
+	return nil
+}
+
+func (m *MapRef[K, V]) Delete(ctx context.Context, key K) (V, bool, error) {
+	var zero V
+	if m == nil || m.h == nil || m.prog == nil {
+		return zero, false, staleError("map_delete")
+	}
+	kb, err := m.encodeKey(ctx, key)
+	if err != nil {
+		return zero, false, err
+	}
+	read := m.prog.lib.hv.beginRead()
+	defer m.prog.lib.hv.endRead(read)
+	raw, ok, err := m.prog.lib.MapDelete(ctx, m.h, kb)
+	if err != nil || !ok {
+		return zero, false, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: m.prog}
+	out := m.ops.DecodeVal(&r)
+	if err := r.Done(); err != nil {
+		return zero, false, err
+	}
+	return out, true, nil
+}
+
+func (m *MapRef[K, V]) Keys(ctx context.Context) ([]K, error) {
+	if m == nil || m.h == nil || m.prog == nil {
+		return nil, staleError("map_keys")
+	}
+	raw, err := m.prog.lib.MapKeys(ctx, m.h)
+	if err != nil {
+		return nil, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: m.prog}
+	n := r.Len()
+	out := make([]K, n)
+	for i := range out {
+		out[i] = m.ops.DecodeKey(&r)
+	}
+	if err := r.Done(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (m *MapRef[K, V]) Entries(ctx context.Context) ([]MapEntry[K, V], error) {
+	if m == nil || m.h == nil || m.prog == nil {
+		return nil, staleError("map_entries")
+	}
+	read := m.prog.lib.hv.beginRead()
+	defer m.prog.lib.hv.endRead(read)
+	raw, err := m.prog.lib.MapEntries(ctx, m.h)
+	if err != nil {
+		return nil, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: m.prog}
+	n := r.Len()
+	out := make([]MapEntry[K, V], n)
+	for i := range out {
+		k := m.ops.DecodeKey(&r)
+		v := m.ops.DecodeVal(&r)
+		out[i] = MapEntry[K, V]{Key: k, Value: v}
+	}
+	if err := r.Done(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (m *MapRef[K, V]) Clear(ctx context.Context) error {
+	if m == nil || m.h == nil || m.prog == nil {
+		return staleError("map_clear")
+	}
+	return m.prog.lib.MapClear(ctx, m.h)
+}
+
+func (m *MapRef[K, V]) Downgrade(ctx context.Context) (*WeakRef[*MapRef[K, V]], error) {
+	if m == nil || m.h == nil || m.prog == nil {
+		return nil, staleError("handle_downgrade")
+	}
+	wh, err := m.prog.lib.Downgrade(ctx, m.h)
+	if err != nil {
+		return nil, err
+	}
+	prog, ops := m.prog, m.ops
+	return NewWeakRef(wh, func(h *Handle) *MapRef[K, V] { return WrapMapRef(prog, h, ops) }), nil
+}
+
+func (m *MapRef[K, V]) Equal(other *MapRef[K, V]) bool {
+	if m == nil || other == nil {
+		return m == other
+	}
+	return m.ObjectHandle.Equal(&other.ObjectHandle)
+}
+
+// ---------------------------------------------------------------- Tuple2Ref[T0, T1] & TupleRef
+
+// Tuple2Ref is a live handle to a 2-element BAML tuple.
+type Tuple2Ref[T0, T1 any] struct {
+	ObjectHandle
+	decode0 func(*Reader) T0
+	decode1 func(*Reader) T1
+}
+
+// WrapTuple2Ref interns a *Tuple2Ref[T0, T1] for h.
+func WrapTuple2Ref[T0, T1 any](
+	prog *Program,
+	h *Handle,
+	d0 func(*Reader) T0,
+	d1 func(*Reader) T1,
+) *Tuple2Ref[T0, T1] {
+	if h == nil {
+		return nil
+	}
+	return InternWrapper(h, func(h *Handle) *Tuple2Ref[T0, T1] {
+		return &Tuple2Ref[T0, T1]{
+			ObjectHandle: NewObjectHandle(prog, h),
+			decode0:      d0,
+			decode1:      d1,
+		}
+	})
+}
+
+// BAMLType makes *Tuple2Ref[T0, T1] work with baml_go.TypeOf.
+func (*Tuple2Ref[T0, T1]) BAMLType() baml_go.BAMLType {
+	return baml_go.TupleBAMLType(baml_go.TypeOf[T0](), baml_go.TypeOf[T1]())
+}
+
+// BAMLCodec makes *Tuple2Ref[T0, T1] usable inside containers and generic type arguments.
+func (*Tuple2Ref[T0, T1]) BAMLCodec() (*Codec[*Tuple2Ref[T0, T1]], error) {
+	c0, err := CodecFor[T0]()
+	if err != nil {
+		return nil, err
+	}
+	c1, err := CodecFor[T1]()
+	if err != nil {
+		return nil, err
+	}
+	d0 := func(r *Reader) T0 { return c0.Decode(r, 0) }
+	d1 := func(r *Reader) T1 { return c1.Decode(r, 0) }
+	return &Codec[*Tuple2Ref[T0, T1]]{
+		Type: func(p *Program) (any, error) {
+			t0, err := c0.Type(p)
+			if err != nil {
+				return nil, err
+			}
+			t1, err := c1.Type(p)
+			return map[string]any{"kind": "tuple", "items": []any{t0, t1}}, err
+		},
+		Encode: func(w *Writer, v *Tuple2Ref[T0, T1], _ int) {
+			if v == nil {
+				w.WriteSlotNull()
+				return
+			}
+			w.WriteSlotHandle(v.Handle())
+		},
+		Decode: func(r *Reader, _ int) *Tuple2Ref[T0, T1] {
+			if r.PeekSlotTag() == int(SlotNull) {
+				r.U8()
+				return nil
+			}
+			h := r.ReadSlotRefHandle(HandleKindTuple, -1)
+			if r.Err() != nil || h == nil {
+				return nil
+			}
+			return WrapTuple2Ref(r.prog, h, d0, d1)
+		},
+	}, nil
+}
+
+// AllocTuple2Ref explicitly allocates a live 2-element BAML tuple on the heap.
+func AllocTuple2Ref[T0, T1 any](ctx context.Context, prog *Program, v0 T0, v1 T1) (*Tuple2Ref[T0, T1], error) {
+	if err := prog.Ensure(); err != nil {
+		return nil, err
+	}
+	c0, err := CodecFor[T0]()
+	if err != nil {
+		return nil, err
+	}
+	c1, err := CodecFor[T1]()
+	if err != nil {
+		return nil, err
+	}
+	t0, err := c0.Type(prog)
+	if err != nil {
+		return nil, err
+	}
+	t1, err := c1.Type(prog)
+	if err != nil {
+		return nil, err
+	}
+	typeJSON, err := json.Marshal(map[string]any{"kind": "tuple", "items": []any{t0, t1}})
+	if err != nil {
+		return nil, err
+	}
+	h, err := AllocTypedContainer(ctx, prog, typeJSON, 2, func(w *Writer) {
+		c0.Encode(w, v0, 0)
+		c1.Encode(w, v1, 0)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return WrapTuple2Ref(prog, h, func(r *Reader) T0 { return c0.Decode(r, 0) }, func(r *Reader) T1 { return c1.Decode(r, 0) }), nil
+}
+
+func (t *Tuple2Ref[T0, T1]) Len(ctx context.Context) (int, error) {
+	if t == nil || t.h == nil || t.prog == nil {
+		return 0, staleError("tuple_len")
+	}
+	return t.prog.lib.TupleLen(ctx, t.h)
+}
+
+func (t *Tuple2Ref[T0, T1]) Item0(ctx context.Context) (T0, error) {
+	var zero T0
+	if t == nil || t.h == nil || t.prog == nil {
+		return zero, staleError("tuple_get")
+	}
+	read := t.prog.lib.hv.beginRead()
+	defer t.prog.lib.hv.endRead(read)
+	raw, err := t.prog.lib.TupleGet(ctx, t.h, 0)
+	if err != nil {
+		return zero, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: t.prog}
+	out := t.decode0(&r)
+	if err := r.Done(); err != nil {
+		return zero, err
+	}
+	return out, nil
+}
+
+func (t *Tuple2Ref[T0, T1]) Item1(ctx context.Context) (T1, error) {
+	var zero T1
+	if t == nil || t.h == nil || t.prog == nil {
+		return zero, staleError("tuple_get")
+	}
+	read := t.prog.lib.hv.beginRead()
+	defer t.prog.lib.hv.endRead(read)
+	raw, err := t.prog.lib.TupleGet(ctx, t.h, 1)
+	if err != nil {
+		return zero, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: t.prog}
+	out := t.decode1(&r)
+	if err := r.Done(); err != nil {
+		return zero, err
+	}
+	return out, nil
+}
+
+func (t *Tuple2Ref[T0, T1]) Downgrade(ctx context.Context) (*WeakRef[*Tuple2Ref[T0, T1]], error) {
+	if t == nil || t.h == nil || t.prog == nil {
+		return nil, staleError("handle_downgrade")
+	}
+	wh, err := t.prog.lib.Downgrade(ctx, t.h)
+	if err != nil {
+		return nil, err
+	}
+	prog, d0, d1 := t.prog, t.decode0, t.decode1
+	return NewWeakRef(wh, func(h *Handle) *Tuple2Ref[T0, T1] { return WrapTuple2Ref(prog, h, d0, d1) }), nil
+}
+
+func (t *Tuple2Ref[T0, T1]) Equal(other *Tuple2Ref[T0, T1]) bool {
+	if t == nil || other == nil {
+		return t == other
+	}
+	return t.ObjectHandle.Equal(&other.ObjectHandle)
+}
+
+// TupleRef is a general live handle for arbitrary-arity BAML tuples.
+type TupleRef struct {
+	ObjectHandle
+	decoders []func(*Reader) any
+}
+
+func WrapTupleRef(
+	prog *Program,
+	h *Handle,
+	decoders []func(*Reader) any,
+) *TupleRef {
+	if h == nil {
+		return nil
+	}
+	return InternWrapper(h, func(h *Handle) *TupleRef {
+		return &TupleRef{ObjectHandle: NewObjectHandle(prog, h), decoders: decoders}
+	})
+}
+
+// AllocTupleRef explicitly allocates an arbitrary-arity live BAML tuple on the heap.
+func AllocTupleRef(ctx context.Context, prog *Program, elems ...any) (*TupleRef, error) {
+	if err := prog.Ensure(); err != nil {
+		return nil, err
+	}
+	itemDescs := make([]any, len(elems))
+	itemCodecs := make([]*erased, len(elems))
+	decoders := make([]func(*Reader) any, len(elems))
+	for i, el := range elems {
+		if el == nil {
+			itemDescs[i] = map[string]any{"kind": "null"}
+			itemCodecs[i] = nullCodec.erase()
+			decoders[i] = func(r *Reader) any { r.ReadSlotNull(); return nil }
+			continue
+		}
+		ec, err := reflectCodec(reflect.TypeOf(el), 0)
+		if err != nil {
+			return nil, err
+		}
+		desc, err := ec.typ(prog)
+		if err != nil {
+			return nil, err
+		}
+		itemDescs[i] = desc
+		itemCodecs[i] = ec
+		c := ec
+		decoders[i] = func(r *Reader) any { return c.decode(r, 0) }
+	}
+	typeJSON, err := json.Marshal(map[string]any{"kind": "tuple", "items": itemDescs})
+	if err != nil {
+		return nil, err
+	}
+	h, err := AllocTypedContainer(ctx, prog, typeJSON, len(elems), func(w *Writer) {
+		for i, el := range elems {
+			itemCodecs[i].encode(w, el, 0)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return WrapTupleRef(prog, h, decoders), nil
+}
+
+// MatchListHandle probes a live list handle (without consuming r) to verify its
+// runtime element type (for empty lists and optionality via non-mutating OOB
+// `list_set(h, ^uint64(0), probe)`) and every element via matchElem.
+func MatchListHandle(r *Reader, hid uint64, acceptsNull bool, probe []byte, matchElem func(*Reader) bool) bool {
+	if r == nil || r.prog == nil || r.prog.lib == nil || hid == 0 {
+		return false
+	}
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ob := getOpBuf()
+	defer putOpBuf(ob)
+	ob.inA = []byte{SlotNull}
+	nullRc := r.prog.lib.api.listSet(hid, ^uint64(0), ob)
+	if acceptsNull {
+		if nullRc == rcErrTypeMismatch {
+			return false
+		}
+	} else {
+		if nullRc == rcErrIndexOutOfBounds {
+			return false
+		}
+	}
+	if len(probe) > 0 {
+		ob.inA = probe
+		if r.prog.lib.api.listSet(hid, ^uint64(0), ob) == rcErrTypeMismatch {
+			return false
+		}
+	}
+	tmp := &Handle{id: hid, lib: r.prog.lib}
+	n, err := r.prog.lib.ListLen(ctx, tmp)
+	if err != nil {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		raw, err := r.prog.lib.ListGet(ctx, tmp, i)
+		if err != nil {
+			return false
+		}
+		er := Reader{B: raw, ctx: ctx, prog: r.prog, discard: true}
+		if !matchElem(&er) || er.err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// MatchMapHandle probes a live map handle (without consuming r) to verify its
+// runtime value type (for empty maps & optionality) and every entry.
+func MatchMapHandle(r *Reader, hid uint64, acceptsNull bool, probe []byte, matchKey, matchVal func(*Reader) bool) bool {
+	if r == nil || r.prog == nil || r.prog.lib == nil || hid == 0 {
+		return false
+	}
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeKey := []byte{
+		SlotString, 18, 0, 0, 0,
+		'_', '_', 'b', 'a', 'm', 'l', '_', 'p', 'r', 'o', 'b', 'e', '_', 'k', 'e', 'y', '_', '_',
+	}
+	ob := getOpBuf()
+	defer putOpBuf(ob)
+	ob.inA = probeKey
+	hasRc := r.prog.lib.api.mapHas(hid, ob)
+	if hasRc == rcOK && ob.outU8 == 0 {
+		ob.inA = probeKey
+		ob.inB = []byte{SlotNull}
+		nrc := r.prog.lib.api.mapSet(hid, ob)
+		if nrc == rcOK {
+			ob.inA = probeKey
+			r.prog.lib.api.mapDelete(hid, ob)
+			if !acceptsNull {
+				return false
+			}
+		} else if nrc == rcErrTypeMismatch && acceptsNull {
+			return false
+		}
+		if len(probe) > 0 {
+			ob.inA = probeKey
+			ob.inB = probe
+			prc := r.prog.lib.api.mapSet(hid, ob)
+			if prc == rcOK {
+				ob.inA = probeKey
+				r.prog.lib.api.mapDelete(hid, ob)
+			} else if prc == rcErrTypeMismatch {
+				return false
+			}
+		}
+	}
+	tmp := &Handle{id: hid, lib: r.prog.lib}
+	raw, err := r.prog.lib.MapEntries(ctx, tmp)
+	if err != nil {
+		return false
+	}
+	er := Reader{B: raw, ctx: ctx, prog: r.prog, discard: true}
+	n := er.Len()
+	for i := 0; i < n; i++ {
+		if !matchKey(&er) || er.err != nil {
+			return false
+		}
+		if !matchVal(&er) || er.err != nil {
+			return false
+		}
+	}
+	return er.err == nil && er.P == len(er.B)
+}
+
+// MatchTupleHandle probes a live tuple handle (without consuming r) to verify
+// arity and every slot type, used for multi-tuple union decoding.
+func MatchTupleHandle(r *Reader, hid uint64, matchSlots ...func(*Reader) bool) bool {
+	if r == nil || r.prog == nil || r.prog.lib == nil || hid == 0 {
+		return false
+	}
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tmp := &Handle{id: hid, lib: r.prog.lib}
+	n, err := r.prog.lib.TupleLen(ctx, tmp)
+	if err != nil || n != len(matchSlots) {
+		return false
+	}
+	for i, matchSlot := range matchSlots {
+		raw, err := r.prog.lib.TupleGet(ctx, tmp, i)
+		if err != nil {
+			return false
+		}
+		er := Reader{B: raw, ctx: ctx, prog: r.prog, discard: true}
+		if !matchSlot(&er) || er.err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *TupleRef) Len(ctx context.Context) (int, error) {
+	if t == nil || t.h == nil || t.prog == nil {
+		return 0, staleError("tuple_len")
+	}
+	return t.prog.lib.TupleLen(ctx, t.h)
+}
+
+func (t *TupleRef) Get(ctx context.Context, index int) (any, error) {
+	if t == nil || t.h == nil || t.prog == nil {
+		return nil, staleError("tuple_get")
+	}
+	read := t.prog.lib.hv.beginRead()
+	defer t.prog.lib.hv.endRead(read)
+	raw, err := t.prog.lib.TupleGet(ctx, t.h, index)
+	if err != nil {
+		return nil, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: t.prog}
+	var out any
+	if index >= 0 && index < len(t.decoders) && t.decoders[index] != nil {
+		out = t.decoders[index](&r)
+	} else {
+		out = r.ReadSlotAny(0)
+	}
+	if err := r.Done(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (t *TupleRef) Downgrade(ctx context.Context) (*WeakRef[*TupleRef], error) {
+	if t == nil || t.h == nil || t.prog == nil {
+		return nil, staleError("handle_downgrade")
+	}
+	wh, err := t.prog.lib.Downgrade(ctx, t.h)
+	if err != nil {
+		return nil, err
+	}
+	prog, decs := t.prog, t.decoders
+	return NewWeakRef(wh, func(h *Handle) *TupleRef { return WrapTupleRef(prog, h, decs) }), nil
+}
+
+func (t *TupleRef) Equal(other *TupleRef) bool {
+	if t == nil || other == nil {
+		return t == other
+	}
+	return t.ObjectHandle.Equal(&other.ObjectHandle)
+}
+
+// ---------------------------------------------------------------- FutureRef[T]
+
+// FutureRef is a live handle to an in-flight BAML Future<T, E>.
+type FutureRef[T any] struct {
+	ObjectHandle
+	decodeElem func(*Reader) T
+}
+
+// WrapFutureRef interns a *FutureRef[T] for h.
+func WrapFutureRef[T any](prog *Program, h *Handle, decodeElem func(*Reader) T) *FutureRef[T] {
+	if h == nil {
+		return nil
+	}
+	return InternWrapper(h, func(h *Handle) *FutureRef[T] {
+		return &FutureRef[T]{ObjectHandle: NewObjectHandle(prog, h), decodeElem: decodeElem}
+	})
+}
+
+// BAMLCodec makes *FutureRef[T] usable inside containers and generic type arguments.
+func (*FutureRef[T]) BAMLCodec() (*Codec[*FutureRef[T]], error) {
+	elem, err := CodecFor[T]()
+	if err != nil {
+		return nil, err
+	}
+	dec := func(r *Reader) T { return elem.Decode(r, 0) }
+	return &Codec[*FutureRef[T]]{
+		Type: kind("future"),
+		Encode: func(w *Writer, v *FutureRef[T], _ int) {
+			if v == nil {
+				w.WriteSlotNull()
+				return
+			}
+			w.WriteSlotHandle(v.Handle())
+		},
+		Decode: func(r *Reader, _ int) *FutureRef[T] {
+			if r.PeekSlotTag() == int(SlotNull) {
+				r.U8()
+				return nil
+			}
+			h := r.ReadSlotRefHandle(HandleKindFuture, -1)
+			if r.Err() != nil || h == nil {
+				return nil
+			}
+			return WrapFutureRef(r.prog, h, dec)
+		},
+	}, nil
+}
+
+// Await waits for the future to resolve, returning its T result or an
+// error. Respects ctx cancellation and deadline mid-flight.
+func (f *FutureRef[T]) Await(ctx context.Context) (T, error) {
+	var zero T
+	if f == nil || f.h == nil || f.prog == nil {
+		return zero, staleError("future_await")
+	}
+	var timeoutMs uint64
+	if deadline, ok := ctx.Deadline(); ok {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return zero, context.DeadlineExceeded
+		}
+		m := (left + time.Millisecond - 1) / time.Millisecond
+		if m < 1 {
+			m = 1
+		}
+		timeoutMs = uint64(m)
+	}
+	status, data, doneRead, err := f.prog.lib.FutureAwait(ctx, f.h, f.prog, timeoutMs)
+	defer doneRead()
+	if err != nil {
+		return zero, err
+	}
+	if status != StatusReturned {
+		return zero, f.prog.statusError(ctx, status, data)
+	}
+	r := Reader{B: data, ctx: ctx, prog: f.prog}
+	out := f.decodeElem(&r)
+	if err := r.Done(); err != nil {
+		return zero, err
+	}
+	return out, nil
+}
+
+// Cancel requests cancellation of the BAML future.
+func (f *FutureRef[T]) Cancel(ctx context.Context) (bool, error) {
+	if f == nil || f.h == nil || f.prog == nil {
+		return false, staleError("future_cancel")
+	}
+	return f.prog.lib.FutureCancel(ctx, f.h)
+}
+
+func (f *FutureRef[T]) Downgrade(ctx context.Context) (*WeakRef[*FutureRef[T]], error) {
+	if f == nil || f.h == nil || f.prog == nil {
+		return nil, staleError("handle_downgrade")
+	}
+	wh, err := f.prog.lib.Downgrade(ctx, f.h)
+	if err != nil {
+		return nil, err
+	}
+	prog, dec := f.prog, f.decodeElem
+	return NewWeakRef(wh, func(h *Handle) *FutureRef[T] { return WrapFutureRef(prog, h, dec) }), nil
+}
+
+func (f *FutureRef[T]) Equal(other *FutureRef[T]) bool {
+	if f == nil || other == nil {
+		return f == other
+	}
+	return f.ObjectHandle.Equal(&other.ObjectHandle)
+}
+
+// ---------------------------------------------------------------- Alloc & Field helpers
+
+// AllocClass explicitly allocates a live non-generic class instance for type
+// slot from `u32 fieldCount + fieldCount flat slots`.
+func AllocClass(ctx context.Context, prog *Program, slot int, fieldCount int, writeFields func(w *Writer)) (*Handle, error) {
+	if err := prog.Ensure(); err != nil {
+		return nil, err
+	}
+	w := &Writer{ctx: ctx, lib: prog.lib, prog: prog}
+	w.Len(fieldCount)
+	writeFields(w)
+	if w.Err() != nil {
+		err := w.Err()
+		w.rollback()
+		return nil, err
+	}
+	h, err := prog.lib.Alloc(ctx, prog.TypeID(slot), w.B)
+	if err != nil {
+		w.rollback()
+		return nil, err
+	}
+	w.commit()
+	w.unpinAll()
+	return h, nil
+}
+
+// AllocTypedContainer explicitly allocates a live composite heap object (List,
+// Map, Tuple, or Generic Class) via baml_lib_alloc_typed from
+// `u32 count + body flat slots`.
+func AllocTypedContainer(ctx context.Context, prog *Program, typeJSON []byte, count int, writeBody func(w *Writer)) (*Handle, error) {
+	if err := prog.Ensure(); err != nil {
+		return nil, err
+	}
+	w := &Writer{ctx: ctx, lib: prog.lib, prog: prog}
+	w.Len(count)
+	writeBody(w)
+	if w.Err() != nil {
+		err := w.Err()
+		w.rollback()
+		return nil, err
+	}
+	h, err := prog.lib.AllocTyped(ctx, typeJSON, w.B)
+	if err != nil {
+		w.rollback()
+		return nil, err
+	}
+	w.commit()
+	w.unpinAll()
+	return h, nil
+}
+
+// ReadClassField reads field fieldIdx of class slot from h as one flat slot.
+func ReadClassField[T any](ctx context.Context, prog *Program, h *Handle, slot int, fieldIdx uint32, decode func(*Reader) T) (T, error) {
+	var zero T
+	if prog == nil || h == nil {
+		return zero, staleError("field_get")
+	}
+	read := prog.lib.hv.beginRead()
+	defer prog.lib.hv.endRead(read)
+	raw, err := prog.lib.FieldGet(ctx, h, prog.TypeID(slot), fieldIdx)
+	if err != nil {
+		return zero, err
+	}
+	r := Reader{B: raw, ctx: ctx, prog: prog}
+	out := decode(&r)
+	if err := r.Done(); err != nil {
+		return zero, err
+	}
+	return out, nil
+}
+
+// WriteClassField encodes one flat slot and writes it to field fieldIdx of class slot on h.
+func WriteClassField(ctx context.Context, prog *Program, h *Handle, slot int, fieldIdx uint32, encode func(*Writer)) error {
+	if prog == nil || h == nil {
+		return staleError("field_set")
+	}
+	w := &Writer{ctx: ctx, lib: prog.lib, prog: prog}
+	encode(w)
+	if w.Err() != nil {
+		err := w.Err()
+		w.rollback()
+		return err
+	}
+	if err := prog.lib.FieldSet(ctx, h, prog.TypeID(slot), fieldIdx, w.B); err != nil {
+		w.rollback()
+		return err
+	}
+	w.commit()
+	w.unpinAll()
+	return nil
+}
+
+// DecodeMapStringKey reads a flat SlotString map key.
+func DecodeMapStringKey(r *Reader) string { return r.ReadSlotString() }
+
+// EncodeMapStringKey writes a flat SlotString map key.
+func EncodeMapStringKey(w *Writer, k string) { w.WriteSlotString(k) }
+
+// UnexpectedRefType formats a type mismatch error for generated wrappers.
+func UnexpectedRefType(expected string, got any) error {
+	return fmt.Errorf("expected %s, got %T", expected, got)
+}

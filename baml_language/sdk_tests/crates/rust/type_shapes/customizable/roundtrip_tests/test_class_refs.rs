@@ -7,27 +7,26 @@ use baml_sdk::class_refs::{Inner, Outer, make_outer, round_trip_inner, round_tri
 #[tokio::test]
 async fn test_class_refs_make_outer() {
     let o = make_outer(5).await.unwrap();
-    assert_eq!(o.inner.value, 5);
+    assert_eq!(o.inner().unwrap().value().unwrap(), 5);
 }
 
 #[tokio::test]
 async fn test_class_refs_round_trip_inner() {
-    let i = Inner { value: 3 };
+    let i = Inner::new(3).unwrap();
     assert_eq!(round_trip_inner(i.clone()).await.unwrap(), i);
 }
 
 #[tokio::test]
 async fn test_class_refs_round_trip_outer() {
-    let o = Outer {
-        inner: Inner { value: 9 },
-    };
+    let i = Inner::new(9).unwrap();
+    let o = Outer::new(&i).unwrap();
     assert_eq!(round_trip_outer(o.clone()).await.unwrap(), o);
 }
 
 // SDK_PARITY_LINT(skip): Rust class parameters take `impl Borrow<Class>`, so callers pass a value or a reference
 #[tokio::test]
 async fn test_class_refs_round_trip_by_value_or_reference_rust_only() {
-    let i = Inner { value: 3 };
+    let i = Inner::new(3).unwrap();
     // By reference: `i` stays with the caller, so repeat calls need no clone.
     assert_eq!(round_trip_inner(&i).await.unwrap(), i);
     assert_eq!(round_trip_inner(&i).await.unwrap(), i);
@@ -36,7 +35,7 @@ async fn test_class_refs_round_trip_by_value_or_reference_rust_only() {
     // Any other `Borrow<Inner>`, such as a shared `Arc`.
     assert_eq!(round_trip_inner(Arc::new(i.clone())).await.unwrap(), i);
 
-    let o = Outer { inner: i };
+    let o = Outer::new(&i).unwrap();
     assert_eq!(round_trip_outer(&o).await.unwrap(), o);
     assert_eq!(round_trip_outer(o.clone()).await.unwrap(), o);
 }
@@ -44,7 +43,7 @@ async fn test_class_refs_round_trip_by_value_or_reference_rust_only() {
 // SDK_PARITY_LINT(skip): Rust class parameters take `impl Borrow<Class>`, so callers pass a value or a reference
 #[tokio::test(flavor = "multi_thread")]
 async fn test_class_refs_round_trip_async_by_value_or_reference_rust_only() {
-    let i = Inner { value: 4 };
+    let i = Inner::new(4).unwrap();
     // A borrowed argument lives as long as the future that is awaited here.
     assert_eq!(round_trip_inner(&i).await.unwrap(), i);
     assert_eq!(round_trip_inner(&i).await.unwrap(), i);
@@ -56,7 +55,7 @@ async fn test_class_refs_round_trip_async_by_value_or_reference_rust_only() {
         .unwrap();
     assert_eq!(spawned.unwrap(), i);
 
-    let o = Outer { inner: i };
+    let o = Outer::new(&i).unwrap();
     assert_eq!(round_trip_outer(&o).await.unwrap(), o);
     assert_eq!(round_trip_outer(o.clone()).await.unwrap(), o);
 }

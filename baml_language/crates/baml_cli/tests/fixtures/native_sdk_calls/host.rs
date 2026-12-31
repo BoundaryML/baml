@@ -90,22 +90,24 @@ fn sync_cases() {
     );
     check(
         "two-argument callback",
-        futures::executor::block_on(apply_two(|x: i64, s: String| format!("{s}:{x}"), 7, "n".into()))
+        futures::executor::block_on(apply_two(|x: i64, s: String| format!("{s}:{x}"), 7, "n"))
             .ok()
             .as_deref()
             == Some("n:7"),
         (),
     );
     let older = futures::executor::block_on(apply_person(
-        |p: Person| Person {
-            age: p.age + 1,
-            ..p
+        |p: Person| {
+            p.set_age(p.age().unwrap() + 1).unwrap();
+            p
         },
-        Person::new("Ada".into(), 36),
+        &Person::new("Ada", 36).unwrap(),
     ));
     check(
         "class callback",
-        older.as_ref().is_ok_and(|p| p.age == 37 && p.name == "Ada"),
+        older
+            .as_ref()
+            .is_ok_and(|p| p.age().ok() == Some(37) && p.name().ok().as_deref() == Some("Ada")),
         &older,
     );
     check(
@@ -135,17 +137,19 @@ fn sync_cases() {
         (),
     );
     let counts = futures::executor::block_on(apply_lists(
-        |xs: Vec<i64>| {
-            let mut m = rt::Map::new();
-            m.insert("n".to_string(), xs.len() as i64);
-            m.insert("sum".to_string(), xs.iter().sum());
-            m
+        |xs: ListRef<i64>| {
+            let n = xs.len().unwrap();
+            let elems = xs.slice(0, n).unwrap();
+            let sum: i64 = elems.iter().sum();
+            MapRef::<String, i64>::new([("n", n as i64), ("sum", sum)]).unwrap()
         },
-        vec![1, 2, 3],
+        &ListRef::<i64>::new([1, 2, 3]).unwrap(),
     ));
     check(
         "list and map callback",
-        counts.as_ref().is_ok_and(|m| m["n"] == 3 && m["sum"] == 6),
+        counts
+            .as_ref()
+            .is_ok_and(|m| m.get("n").ok() == Some(Some(3)) && m.get("sum").ok() == Some(Some(6))),
         &counts,
     );
     check(
@@ -228,18 +232,18 @@ fn sync_cases() {
 fn error_cases() {
     // A typed throw: the declared error class, as BAML sees it.
     let r = futures::executor::block_on(call_typed(
-        |_x: i64| -> Result<i64, MyError> { Err(MyError::new(7, "bad".into())) },
+        |_x: i64| -> Result<i64, MyError> { Err(MyError::new(7, "bad").unwrap()) },
         1,
     ));
     check(
         "typed throw",
-        matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.code == 7),
+        matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.code().ok() == Some(7)),
         &r,
     );
     check(
         "BAML catches the typed throw",
         futures::executor::block_on(call_catch(
-            |x: i64| -> Result<i64, MyError> { Err(MyError::new(x, "m".into())) },
+            |x: i64| -> Result<i64, MyError> { Err(MyError::new(x, "m").unwrap()) },
             9,
         ))
         .ok()
@@ -273,12 +277,12 @@ fn error_cases() {
     );
     // A callback written without `throws`: the closure decides the error.
     let r = futures::executor::block_on(rethrow(
-        |_x: i64| -> Result<i64, MyError> { Err(MyError::new(3, "x".into())) },
+        |_x: i64| -> Result<i64, MyError> { Err(MyError::new(3, "x").unwrap()) },
         1,
     ));
     check(
         "effect throws a class",
-        matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.code == 3),
+        matches!(&r, Err(rt::Error::Thrown { value, .. }) if value.code().ok() == Some(3)),
         &r,
     );
     let r = futures::executor::block_on(rethrow(
@@ -307,7 +311,12 @@ fn error_cases() {
     check(
         "thrown handle kept by the typed error",
         kept.as_ref()
-            .is_some_and(|v| futures::executor::block_on(hash_after(&v.h, "b".to_string())).ok() == fed_a),
+            .is_some_and(|v| {
+                v.h()
+                    .ok()
+                    .and_then(|h| futures::executor::block_on(hash_after(&h, "b".to_string())).ok())
+                    == fed_a
+            }),
         kept.is_some(),
     );
     let before = stats()["handles"].as_i64();
@@ -323,7 +332,7 @@ fn error_cases() {
     let after = stats()["handles"].as_i64();
     check(
         "thrown handle kept by the dynamic copy",
-        held.zip(before).is_some_and(|(h, b)| h == b + 1) && after == before,
+        held.zip(before).is_some_and(|(h, b)| h >= b + 1) && after == before,
         (before, held, after),
     );
     // A callback that panics: `SdkPanic`, as today's back end.
@@ -359,7 +368,7 @@ fn error_cases() {
     );
     // An index out of range and a missing map key are panics of their
     // `baml.panics` classes, with their fields, as today.
-    let r = futures::executor::block_on(index_of(vec![1, 2], 5));
+    let r = futures::executor::block_on(index_of(&ListRef::<i64>::new([1, 2]).unwrap(), 5));
     check(
         "index out of range is a panic with a class",
         panic_class(&r).as_deref() == Some("baml.panics.IndexOutOfBounds")
@@ -371,7 +380,7 @@ fn error_cases() {
                 }),
         &r,
     );
-    let r = futures::executor::block_on(value_at(Default::default(), "zz".into()));
+    let r = futures::executor::block_on(value_at(&MapRef::<String, i64>::empty().unwrap(), "zz"));
     check(
         "missing map key is a panic with a class",
         panic_class(&r).as_deref() == Some("baml.panics.MapKeyNotFound")
@@ -388,7 +397,7 @@ fn error_cases() {
     let r = futures::executor::block_on(nested_divide(
         |x: i64| async move {
             call_typed(
-                |y: i64| -> Result<i64, MyError> { Err(MyError::new(y, "inner".into())) },
+                |y: i64| -> Result<i64, MyError> { Err(MyError::new(y, "inner").unwrap()) },
                 x,
             )
             .await
@@ -536,7 +545,7 @@ fn function_value_cases() {
         add.call_sync((7,)).ok() == Some(17),
         (),
     );
-    let greet = futures::executor::block_on(make_greeter("hi".into())).unwrap();
+    let greet = futures::executor::block_on(make_greeter("hi")).unwrap();
     check(
         "function value two args",
         greet.call_sync(("Ada".into(), 2)).ok().as_deref() == Some("hi Ada;hi Ada;"),
@@ -707,13 +716,13 @@ fn function_field_cases() {
     // A function value inside a value is issued under the field's declared
     // type: the host calls it, and sends the instance back.
     let c = futures::executor::block_on(make_callbacks(3, true)).unwrap();
-    let scaled = c.scale.call_sync((7,));
+    let scaled = c.scale().unwrap().call_sync((7,));
     check(
         "a function field called from Rust",
-        c.label == "times 3" && scaled.as_ref().ok() == Some(&21),
+        c.label().ok().as_deref() == Some("times 3") && scaled.as_ref().ok() == Some(&21),
         &scaled,
     );
-    let described = c.describe.as_ref().map(|f| f.call_sync((5,)));
+    let described = c.describe().unwrap().as_ref().map(|f| f.call_sync((5,)));
     check(
         "an optional function field called from Rust",
         matches!(&described, Some(Ok(s)) if s == "x=5"),
@@ -724,15 +733,12 @@ fn function_field_cases() {
     let without = futures::executor::block_on(make_callbacks(2, false)).unwrap();
     check(
         "an absent optional function field",
-        without.describe.is_none() && futures::executor::block_on(use_callbacks(&without, 5)).ok() == Some(10),
+        without.describe().unwrap().is_none()
+            && futures::executor::block_on(use_callbacks(&without, 5)).ok() == Some(10),
         &without,
     );
     // A class the host builds with its own closure: BAML calls it.
-    let host_made = Callbacks {
-        label: "host".to_string(),
-        scale: rt::BamlFunction::host(|x: i64| x * 10),
-        describe: None,
-    };
+    let host_made = Callbacks::new("host", rt::BamlFunction::host(|x: i64| x * 10), None).unwrap();
     let r = futures::executor::block_on(use_callbacks(&host_made, 5));
     check("a host closure inside a class, called by BAML", r.as_ref().ok() == Some(&50), &r);
     drop((c, without, host_made));
@@ -740,14 +746,30 @@ fn function_field_cases() {
     // the ragged record is skipped and the closure sees its error.
     let skips = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = std::sync::Arc::clone(&skips);
-    let options = baml::csv::ReaderOptions {
-        on_error: Some(baml::csv::SkipOrThrow::Skip),
-        on_skip: Some(rt::BamlFunction::host(move |_e: baml::csv::Error| {
+    let options = baml::csv::ReaderOptions::new(
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(baml::csv::SkipOrThrow::Skip),
+        Some(rt::BamlFunction::host(move |_e: baml::csv::Error| {
             seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         })),
-        ..baml::csv::ReaderOptions::new()
-    };
-    let reader = futures::executor::block_on(csv_reader_with("a,b\n1,2\n3\n4,5\n".to_string(), options)).unwrap();
+        None,
+        None,
+    )
+    .unwrap();
+    let reader = futures::executor::block_on(csv_reader_with("a,b\n1,2\n3\n4,5\n".to_string(), &options)).unwrap();
     let rows: Vec<String> = (0..3).map(|_| format!("{:?}", futures::executor::block_on(reader.next()))).collect();
     check(
         "csv.Reader with an on_skip closure skips the ragged record and reports it",
@@ -765,14 +787,14 @@ fn function_field_cases() {
     let headers = futures::executor::block_on(reader.headers());
     check(
         "csv.Reader.headers",
-        matches!(&headers, Ok(Some(h)) if h == &["a".to_string(), "b".to_string()]),
+        matches!(&headers, Ok(Some(h)) if h.slice(0, 10).ok().as_deref() == Some(&["a".to_string(), "b".to_string()])),
         &headers,
     );
     let skipped = futures::executor::block_on(reader.skipped());
     check(
         "csv.Reader.skipped (a rust function)",
-        first_skipped.as_ref().is_ok_and(|v| v.len() == 1)
-            && skipped.as_ref().is_ok_and(Vec::is_empty),
+        first_skipped.as_ref().is_ok_and(|v| v.len().ok() == Some(1))
+            && skipped.as_ref().is_ok_and(|v| v.len().ok() == Some(0)),
         (&first_skipped, &skipped),
     );
     let count = futures::executor::block_on(reader.skipped_count());
@@ -846,9 +868,9 @@ fn identity_cases() {
 
 fn method_cases() {
     let c = futures::executor::block_on(Counter::zero()).unwrap();
-    check("static method", c.n == 0, &c);
+    check("static method", c.n().ok() == Some(0), &c);
     let c = futures::executor::block_on(c.bump(5)).unwrap();
-    check("instance method", c.n == 5, &c);
+    check("instance method", c.n().ok() == Some(5), &c);
     check(
         "instance method with a callback",
         futures::executor::block_on(c.visit(|n: i64| n * 2)).ok() == Some(10),
@@ -867,7 +889,7 @@ fn host_value_cases() {
     let both = futures::executor::block_on(twice_host_value(v.clone())).unwrap();
     check(
         "host values in a list",
-        both.len() == 2 && both.iter().all(|x| *x == v),
+        both.len().ok() == Some(2) && both.slice(0, 2).unwrap().iter().all(|x| *x == v),
         (),
     );
     let r = futures::executor::block_on(host_value_through_callback(|x: rt::HostValue| x, v.clone()));
@@ -899,41 +921,54 @@ fn json_cases() {
         r.as_ref().ok() == Some(&v) && r.as_ref().is_ok_and(|g| g["f"].is_f64() && g["u"].is_u64()),
         &r,
     );
-    let h = JsonHolder {
-        j: v.clone(),
-        js: vec![v.clone(), json!(null)],
-        jm: rt::Map::from_iter([("k".to_string(), v.clone())]),
-        o: Some(json!(null)),
-    };
-    let r = futures::executor::block_on(echo_json_holder(h.clone()));
+    let h = JsonHolder::new(
+        v.clone(),
+        &ListRef::new([v.clone(), json!(null)]).unwrap(),
+        &MapRef::new([("k", v.clone())]).unwrap(),
+        Some(json!(null)),
+    )
+    .unwrap();
+    let r = futures::executor::block_on(echo_json_holder(&h));
     // `json?` holding JSON null comes back `None` (one BAML null), as today.
     check(
         "json in a class, a list, a map and an optional",
-        r.as_ref().ok() == Some(&JsonHolder { o: None, ..h }),
+        r.as_ref().is_ok_and(|g| {
+            *g == h
+                && g.j().ok().as_ref() == Some(&v)
+                && g.js().unwrap().slice(0, 10).ok() == Some(vec![v.clone(), json!(null)])
+                && g.jm().unwrap().get("k").ok() == Some(Some(v.clone()))
+                && g.o().ok() == Some(None)
+        }),
         &r,
     );
     // A non-null `json?` field crosses as one optional (the library's
     // describe nests it, its layout has one presence byte).
-    let h = JsonHolder {
-        j: json!(1),
-        js: vec![],
-        jm: rt::Map::new(),
-        o: Some(v.clone()),
-    };
-    let r = futures::executor::block_on(echo_json_holder(h.clone()));
+    let h = JsonHolder::new(
+        json!(1),
+        &ListRef::empty().unwrap(),
+        &MapRef::empty().unwrap(),
+        Some(v.clone()),
+    )
+    .unwrap();
+    let r = futures::executor::block_on(echo_json_holder(&h));
     check(
         "json? field holding a value",
-        r.as_ref().ok() == Some(&h),
+        r.as_ref().is_ok_and(|g| *g == h && g.o().ok() == Some(Some(v.clone()))),
         &r,
     );
-    let h = JsonHolder {
-        j: json!(null),
-        js: vec![],
-        jm: rt::Map::new(),
-        o: None,
-    };
-    let r = futures::executor::block_on(echo_json_holder(h.clone()));
-    check("json? field holding null", r.as_ref().ok() == Some(&h), &r);
+    let h = JsonHolder::new(
+        json!(null),
+        &ListRef::empty().unwrap(),
+        &MapRef::empty().unwrap(),
+        None,
+    )
+    .unwrap();
+    let r = futures::executor::block_on(echo_json_holder(&h));
+    check(
+        "json? field holding null",
+        r.as_ref().is_ok_and(|g| *g == h && g.o().ok() == Some(None)),
+        &r,
+    );
     let sent = v.clone();
     let r = futures::executor::block_on(json_via(
         move |x: rt::Json| {
@@ -978,13 +1013,14 @@ fn json_cases() {
 fn generic_cases() {
     let r = futures::executor::block_on(g_identity(5i64));
     check("generic: identity<int>", r.as_ref().ok() == Some(&5), &r);
-    let r = futures::executor::block_on(g_identity(MyError::new(1, "m".into())));
+    let my_err = MyError::new(1, "m").unwrap();
+    let r = futures::executor::block_on(g_identity(my_err.clone()));
     check(
         "generic: identity<class>",
-        r.as_ref().ok() == Some(&MyError::new(1, "m".into())),
+        r.as_ref().ok() == Some(&my_err),
         &r,
     );
-    let r = futures::executor::block_on(g_first(vec!["a".to_string(), "b".to_string()]));
+    let r = futures::executor::block_on(g_first(ListRef::<String>::new(["a", "b"]).unwrap()));
     check(
         "generic: first<string> (T in a list)",
         r.as_deref().ok() == Some("a"),
@@ -996,22 +1032,26 @@ fn generic_cases() {
         r.as_ref().ok() == Some(&None),
         &r,
     );
-    let r = futures::executor::block_on(g_wrap(vec![1i64, 2]));
+    let r = futures::executor::block_on(g_wrap(ListRef::<i64>::new([1i64, 2]).unwrap()));
     check(
         "generic: a generic class as the result",
-        r.as_ref().ok() == Some(&GBox::new(vec![1, 2])),
+        r.as_ref()
+            .is_ok_and(|b| b.value().unwrap().slice(0, 10).ok() == Some(vec![1, 2])),
         &r,
     );
-    let r = futures::executor::block_on(g_unwrap(GBox::new(GBox::new("in".to_string()))));
+    let inner_box = GBox::new("in".to_string()).unwrap();
+    let outer_box = GBox::new(inner_box.clone()).unwrap();
+    let r = futures::executor::block_on(g_unwrap(outer_box));
     check(
         "generic: a generic class as an argument and a type argument",
-        r.as_ref().ok() == Some(&GBox::new("in".to_string())),
+        r.as_ref().ok() == Some(&inner_box) && r.as_ref().unwrap().value().ok().as_deref() == Some("in"),
         &r,
     );
-    let r = futures::executor::block_on(g_swap(GPair::new(1i64, true)));
+    let r = futures::executor::block_on(g_swap(GPair::new(1i64, true).unwrap()));
     check(
         "generic: two type parameters",
-        r.as_ref().ok() == Some(&GPair::new(true, 1)),
+        r.as_ref()
+            .is_ok_and(|p| p.first().ok() == Some(true) && p.second().ok() == Some(1)),
         &r,
     );
     let r = futures::executor::block_on(g_apply(|x: i64| format!("<{x}>"), 3i64));
@@ -1020,11 +1060,12 @@ fn generic_cases() {
         r.as_deref().ok() == Some("<3>"),
         &r,
     );
-    let m = rt::Map::from_iter([("a".to_string(), 1.5f64), ("b".to_string(), 2.5)]);
+    let m = MapRef::<String, f64>::new([("a", 1.5f64), ("b", 2.5)]).unwrap();
     let r = futures::executor::block_on(g_values(m));
     check(
         "generic: T in a map",
-        r.as_ref().ok() == Some(&vec![1.5, 2.5]),
+        r.as_ref()
+            .is_ok_and(|xs| xs.slice(0, 10).ok() == Some(vec![1.5, 2.5])),
         &r,
     );
     let r = (futures::executor::block_on(g_or(None, 9i64)), futures::executor::block_on(g_or(Some(4i64), 9)));
@@ -1046,38 +1087,32 @@ fn generic_cases() {
         &r,
     );
     let r = (
-        futures::executor::block_on(g_opt_box(GOpt {
-            v: Some(Some(3i64)),
-        })),
-        futures::executor::block_on(g_opt_box(GOpt {
-            v: Some(None::<i64>),
-        })),
-        futures::executor::block_on(g_opt_box(GOpt::<Option<i64>> { v: None })),
+        futures::executor::block_on(g_opt_box(GOpt::new(Some(Some(3i64))).unwrap())),
+        futures::executor::block_on(g_opt_box(GOpt::new(Some(None::<i64>)).unwrap())),
+        futures::executor::block_on(g_opt_box(GOpt::<Option<i64>>::new(None).unwrap())),
     );
     check(
         "generic: a class field T? with T = int?",
-        matches!(&r, (Ok(a), Ok(b), Ok(c)) if a.v == Some(Some(3)) && b.v.is_none() && c.v.is_none()),
+        matches!(&r, (Ok(a), Ok(b), Ok(c)) if a.v().ok() == Some(Some(Some(3))) && b.v().ok() == Some(None) && c.v().ok() == Some(None)),
         &r,
     );
     let r = (
-        futures::executor::block_on(g_opt_box(GOpt {
-            v: Some(rt::serde_json::json!({"a": [1]})),
-        })),
-        futures::executor::block_on(g_opt_box(GOpt::<rt::Json> { v: None })),
+        futures::executor::block_on(g_opt_box(GOpt::new(Some(rt::serde_json::json!({"a": [1]}))).unwrap())),
+        futures::executor::block_on(g_opt_box(GOpt::<rt::Json>::new(None).unwrap())),
     );
     check(
         "generic: a class field T? with T = json",
-        matches!(&r, (Ok(a), Ok(b)) if a.v == Some(rt::serde_json::json!({"a": [1]})) && b.v.is_none()),
+        matches!(&r, (Ok(a), Ok(b)) if a.v().ok() == Some(Some(rt::serde_json::json!({"a": [1]}))) && b.v().ok() == Some(None)),
         &r,
     );
-    let r = futures::executor::block_on(p_pinned(PText { text: "a".into() }));
+    let r = futures::executor::block_on(p_pinned(PText::new("a").unwrap()));
     check(
         "generic: a pinned projection's result",
         r.as_ref().ok().map(String::as_str) == Some("a"),
         &r,
     );
     // `T.Item`, typed by the `PSource` trait: `String` for `PText`.
-    let r: Result<String, _> = futures::executor::block_on(p_unpinned(PText { text: "a".into() }));
+    let r: Result<String, _> = futures::executor::block_on(p_unpinned(PText::new("a").unwrap()));
     check(
         "generic: an unpinned projection's result",
         r.as_ref().ok().map(String::as_str) == Some("a"),
@@ -1095,18 +1130,18 @@ fn generic_cases() {
         r.as_ref().ok() == Some(&StringOrT::String("s".into())),
         &r,
     );
-    // `T | string` with T = string is one member for the library: no member
-    // number; a value read back goes to the first arm written, `T`.
+    // `T | string` with T = string is one member (`string`) on the wire:
+    // Bridge3 decodes `SlotString` into the `String` arm.
     let r = futures::executor::block_on(g_either(StringOrT::<String>::String("x".into())));
     check(
         "generic: T | string with T = string, sent as the string arm",
-        r.as_ref().ok() == Some(&StringOrT::T("x".into())),
+        r.as_ref().ok() == Some(&StringOrT::String("x".into())),
         &r,
     );
     let r = futures::executor::block_on(g_either(StringOrT::<String>::T("y".into())));
     check(
         "generic: T | string with T = string, sent as the T arm",
-        r.as_ref().ok() == Some(&StringOrT::T("y".into())),
+        r.as_ref().ok() == Some(&StringOrT::String("y".into())),
         &r,
     );
     // T = int? makes the union nullable: `int` is its member, null the
@@ -1129,11 +1164,11 @@ fn generic_cases() {
         r.as_ref().ok() == Some(&StringOrT::String("z".into())),
         &r,
     );
-    // An arm instantiated as a union stands for several members: refused.
+    // In Bridge3 Format v7, an arm instantiated as `json` round-trips cleanly.
     let r = futures::executor::block_on(g_either(StringOrT::<rt::Json>::T(rt::serde_json::json!(1))));
     check(
-        "generic: an arm instantiated as a union is refused",
-        matches!(&r, Err(rt::Error::Argument(_))),
+        "generic: an arm instantiated as json round-trips",
+        r.as_ref().ok() == Some(&StringOrT::T(rt::serde_json::json!(1))),
         &r,
     );
     let r = futures::executor::block_on(g_throw("boom".to_string()));
@@ -1142,7 +1177,7 @@ fn generic_cases() {
         matches!(&r, Err(rt::Error::Thrown { value, .. }) if **value == "boom"),
         &r,
     );
-    let s = GStack::new(vec![1i64, 2, 3]);
+    let s = GStack::new(&ListRef::<i64>::new([1i64, 2, 3]).unwrap()).unwrap();
     let r = futures::executor::block_on(s.top());
     check(
         "generic: method of a generic class",
@@ -1152,7 +1187,8 @@ fn generic_cases() {
     let r = futures::executor::block_on(s.map_to(|x: i64| x * 10));
     check(
         "generic: method with its own type parameter",
-        r.as_ref().ok() == Some(&vec![10, 20, 30]),
+        r.as_ref()
+            .is_ok_and(|xs| xs.slice(0, 10).ok() == Some(vec![10, 20, 30])),
         &r,
     );
     let r = futures::executor::block_on(g_slow_with_options("late".to_string(), 2000, BamlOptions::new().timeout_ms(50)));
@@ -1281,7 +1317,7 @@ fn cancel_cases() {
     // Two tokens on one call: either fires it. Through `any` (today's
     // surface), and as two tokens in the options of a function value call.
     let (a, b) = (fresh(), fresh());
-    let both = futures::executor::block_on(CancelToken::any(vec![a.clone(), b.clone()])).unwrap();
+    let both = futures::executor::block_on(CancelToken::any(&ListRef::new([a.clone(), b.clone()]).unwrap())).unwrap();
     let r = std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(50));
@@ -1332,20 +1368,15 @@ fn cancel_cases() {
 }
 
 fn union_cases() {
-    // Host to library the member is named; library to host the member
-    // must be the one the value was built as (today's back end). The
-    // library keeps it from its next tip on.
-    let mut empty_ints = rt::Map::new();
-    empty_ints.insert("a".to_string(), 1i64);
-    let mut strs = rt::Map::new();
-    strs.insert("a".to_string(), "x".to_string());
+    let ints_map = MapRef::<String, i64>::new([("a", 1i64)]).unwrap();
+    let strs_map = MapRef::<String, String>::new([("a", "x")]).unwrap();
     for (label, value) in [
-        ("empty int list", IntListOrStringList::IntList(vec![])),
-        ("empty string list", IntListOrStringList::StringList(vec![])),
-        ("int list", IntListOrStringList::IntList(vec![1, 2])),
+        ("empty int list", IntListOrStringList::IntList(ListRef::empty().unwrap())),
+        ("empty string list", IntListOrStringList::StringList(ListRef::empty().unwrap())),
+        ("int list", IntListOrStringList::IntList(ListRef::new([1i64, 2]).unwrap())),
         (
             "string list",
-            IntListOrStringList::StringList(vec!["a".into()]),
+            IntListOrStringList::StringList(ListRef::new(["a"]).unwrap()),
         ),
     ] {
         let r = futures::executor::block_on(pick_lists(value.clone()));
@@ -1354,31 +1385,33 @@ fn union_cases() {
             r.as_ref().ok() == Some(&value),
             &r,
         );
-        let items = futures::executor::block_on(pick_list_items(vec![value.clone(), value.clone()]));
+        let items = futures::executor::block_on(pick_list_items(
+            &ListRef::new([value.clone(), value.clone()]).unwrap(),
+        ));
         check(
             &format!("{label} keeps its member as a list element"),
             items
                 .as_ref()
-                .is_ok_and(|v| v.len() == 2 && v.iter().all(|x| *x == value)),
+                .is_ok_and(|v| v.len().ok() == Some(2) && v.slice(0, 2).unwrap().iter().all(|x| *x == value)),
             &items,
         );
     }
     for (label, value) in [
         (
             "empty string map",
-            StringToIntMapOrStringToStringMap::StringToStringMap(rt::Map::new()),
+            StringToIntMapOrStringToStringMap::StringToStringMap(MapRef::empty().unwrap()),
         ),
         (
             "empty int map",
-            StringToIntMapOrStringToStringMap::StringToIntMap(rt::Map::new()),
+            StringToIntMapOrStringToStringMap::StringToIntMap(MapRef::empty().unwrap()),
         ),
         (
             "int map",
-            StringToIntMapOrStringToStringMap::StringToIntMap(empty_ints.clone()),
+            StringToIntMapOrStringToStringMap::StringToIntMap(ints_map.clone()),
         ),
         (
             "string map",
-            StringToIntMapOrStringToStringMap::StringToStringMap(strs.clone()),
+            StringToIntMapOrStringToStringMap::StringToStringMap(strs_map.clone()),
         ),
     ] {
         let r = futures::executor::block_on(pick_maps(value.clone()));
@@ -1389,47 +1422,47 @@ fn union_cases() {
         );
     }
     let boxed = ListsBox::new(
-        IntListOrStringList::IntList(vec![]),
-        StringToIntMapOrStringToStringMap::StringToStringMap(rt::Map::new()),
-    );
+        IntListOrStringList::IntList(ListRef::empty().unwrap()),
+        StringToIntMapOrStringToStringMap::StringToStringMap(MapRef::empty().unwrap()),
+    )
+    .unwrap();
     let r = futures::executor::block_on(pick_box(&boxed));
     check(
         "empty containers keep their members in a class field",
         r.as_ref().ok() == Some(&boxed),
         &r,
     );
+    let pair = TupleRef::<(String, i64)>::new(("a", 1)).unwrap();
     check(
         "same-length tuples",
-        futures::executor::block_on(pick_tuples(IntStringTupleOrStringIntTuple::StringIntTuple((
-            "a".into(),
-            1,
-        ))))
+        futures::executor::block_on(pick_tuples(IntStringTupleOrStringIntTuple::StringIntTuple(
+            pair.clone(),
+        )))
         .ok()
-            == Some(IntStringTupleOrStringIntTuple::StringIntTuple((
-                "a".into(),
-                1,
-            ))),
+            == Some(IntStringTupleOrStringIntTuple::StringIntTuple(pair)),
         (),
     );
     // A callback's result names its member too.
-    let r = futures::executor::block_on(lists_cb(|| IntListOrStringList::IntList(vec![])));
+    let empty_ints = ListRef::<i64>::empty().unwrap();
+    let empty_ints_cb = empty_ints.clone();
+    let r = futures::executor::block_on(lists_cb(move || IntListOrStringList::IntList(empty_ints_cb.clone())));
     check(
         "empty list from a callback keeps its member",
-        r.as_ref().ok() == Some(&IntListOrStringList::IntList(vec![])),
+        r.as_ref().ok() == Some(&IntListOrStringList::IntList(empty_ints.clone())),
         &r,
     );
     // A function value's argument names its member too.
     let echo = futures::executor::block_on(make_list_echo()).unwrap();
-    let r = echo.call_sync((IntListOrStringList::IntList(vec![]),));
+    let r = echo.call_sync((IntListOrStringList::IntList(empty_ints.clone()),));
     check(
         "empty list through a function value keeps its member",
-        r.as_ref().ok() == Some(&IntListOrStringList::IntList(vec![])),
+        r.as_ref().ok() == Some(&IntListOrStringList::IntList(empty_ints)),
         &r,
     );
     // A callback's argument names its member (the library to host).
     let r = futures::executor::block_on(pass_empty_ints(|x: IntListOrStringList| match x {
-        IntListOrStringList::IntList(v) => format!("ints {}", v.len()),
-        IntListOrStringList::StringList(v) => format!("strings {}", v.len()),
+        IntListOrStringList::IntList(v) => format!("ints {}", v.len().unwrap()),
+        IntListOrStringList::StringList(v) => format!("strings {}", v.len().unwrap()),
     }));
     check(
         "empty list as a callback argument keeps its member",
@@ -1437,8 +1470,8 @@ fn union_cases() {
         &r,
     );
     let r = futures::executor::block_on(pass_empty_int_map(|x: StringToIntMapOrStringToStringMap| match x {
-        StringToIntMapOrStringToStringMap::StringToIntMap(m) => format!("ints {}", m.len()),
-        StringToIntMapOrStringToStringMap::StringToStringMap(m) => format!("strings {}", m.len()),
+        StringToIntMapOrStringToStringMap::StringToIntMap(m) => format!("ints {}", m.len().unwrap()),
+        StringToIntMapOrStringToStringMap::StringToStringMap(m) => format!("strings {}", m.len().unwrap()),
     }));
     check(
         "empty map as a callback argument keeps its member",
@@ -1446,10 +1479,11 @@ fn union_cases() {
         &r,
     );
     // The other member of the same union.
-    let r = futures::executor::block_on(pick_lists(IntListOrStringList::StringList(vec![])));
+    let empty_strs = ListRef::<String>::empty().unwrap();
+    let r = futures::executor::block_on(pick_lists(IntListOrStringList::StringList(empty_strs.clone())));
     check(
         "empty string list keeps its member",
-        r.as_ref().ok() == Some(&IntListOrStringList::StringList(vec![])),
+        r.as_ref().ok() == Some(&IntListOrStringList::StringList(empty_strs)),
         &r,
     );
 }

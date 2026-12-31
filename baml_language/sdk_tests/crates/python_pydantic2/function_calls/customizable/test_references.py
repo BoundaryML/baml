@@ -40,8 +40,8 @@ async def test_references_containers_hold_the_instance():
     hasher = await make_hasher()
     assert isinstance(await maybe_hasher(True), DefaultHasher)
     assert await maybe_hasher(False) is None
-    assert await hasher_twice(hasher) == [hasher, hasher]
-    assert await hasher_under("key", hasher) == {"key": hasher}
+    assert list(await hasher_twice(hasher)) == [hasher, hasher]
+    assert dict((await hasher_under("key", hasher)).items()) == {"key": hasher}
 
 
 async def test_references_a_field_holds_the_instance():
@@ -53,7 +53,9 @@ async def test_references_a_field_holds_the_instance():
 
 async def test_references_a_union_selects_the_instance_arm():
     assert isinstance(await hasher_or_marker(True), DefaultHasher)
-    assert await hasher_or_marker(False) == HasherMarker(tag="marker")
+    marker = await hasher_or_marker(False)
+    assert isinstance(marker, HasherMarker)
+    assert marker.tag == "marker"
     assert await describe_hasher_or_marker(await make_hasher()) == "hasher"
     assert await describe_hasher_or_marker(HasherMarker(tag="marker")) == "marker"
 

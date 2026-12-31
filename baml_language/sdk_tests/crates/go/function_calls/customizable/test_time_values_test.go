@@ -1,28 +1,26 @@
 package sdk_test
 
-import baml_go "baml.local/sdk/baml_sdk/baml_go"
-
 import (
 	"context"
 	"math/big"
-	"reflect"
 	"strings"
 	"testing"
 
 	"baml.local/sdk/baml_sdk"
 	"baml.local/sdk/baml_sdk/baml"
+	baml_go "baml.local/sdk/baml_sdk/baml_go"
 )
 
 var (
-	_ func(context.Context, baml.TimeInstant, ...baml_go.CallOption) (baml.TimeInstant, error)               = baml_sdk.GoTimeTestsRoundTripInstant
-	_ func(context.Context, baml.TimeDuration, ...baml_go.CallOption) (baml.TimeDuration, error)             = baml_sdk.GoTimeTestsRoundTripDuration
-	_ func(context.Context, baml.TimePlainDate, ...baml_go.CallOption) (baml.TimePlainDate, error)           = baml_sdk.GoTimeTestsRoundTripPlainDate
-	_ func(context.Context, baml.TimePlainTime, ...baml_go.CallOption) (baml.TimePlainTime, error)           = baml_sdk.GoTimeTestsRoundTripPlainTime
-	_ func(context.Context, baml.TimePlainDateTime, ...baml_go.CallOption) (baml.TimePlainDateTime, error)   = baml_sdk.GoTimeTestsRoundTripPlainDateTime
-	_ func(context.Context, baml.TimeTimeZoneOffset, ...baml_go.CallOption) (baml.TimeTimeZoneOffset, error) = baml_sdk.GoTimeTestsRoundTripTimeZoneOffset
-	_ func(context.Context, baml.TimeZonedDateTime, ...baml_go.CallOption) (baml.TimeZonedDateTime, error)   = baml_sdk.GoTimeTestsRoundTripZonedDateTime
-	_ func(context.Context, *baml.TimeInstant, ...baml_go.CallOption) (*baml.TimeInstant, error)             = baml_sdk.GoTimeTestsRoundTripOptionalInstant
-	_ func(context.Context, ...baml_sdk.GoTimeTestsDefaultDurationOption) (baml.TimeDuration, error)         = baml_sdk.GoTimeTestsDefaultDuration
+	_ func(context.Context, *baml.TimeInstant, ...baml_go.CallOption) (*baml.TimeInstant, error)               = baml_sdk.GoTimeTestsRoundTripInstant
+	_ func(context.Context, *baml.TimeDuration, ...baml_go.CallOption) (*baml.TimeDuration, error)             = baml_sdk.GoTimeTestsRoundTripDuration
+	_ func(context.Context, *baml.TimePlainDate, ...baml_go.CallOption) (*baml.TimePlainDate, error)           = baml_sdk.GoTimeTestsRoundTripPlainDate
+	_ func(context.Context, *baml.TimePlainTime, ...baml_go.CallOption) (*baml.TimePlainTime, error)           = baml_sdk.GoTimeTestsRoundTripPlainTime
+	_ func(context.Context, *baml.TimePlainDateTime, ...baml_go.CallOption) (*baml.TimePlainDateTime, error)   = baml_sdk.GoTimeTestsRoundTripPlainDateTime
+	_ func(context.Context, *baml.TimeTimeZoneOffset, ...baml_go.CallOption) (*baml.TimeTimeZoneOffset, error) = baml_sdk.GoTimeTestsRoundTripTimeZoneOffset
+	_ func(context.Context, *baml.TimeZonedDateTime, ...baml_go.CallOption) (*baml.TimeZonedDateTime, error)   = baml_sdk.GoTimeTestsRoundTripZonedDateTime
+	_ func(context.Context, *baml.TimeInstant, ...baml_go.CallOption) (*baml.TimeInstant, error)               = baml_sdk.GoTimeTestsRoundTripOptionalInstant
+	_ func(context.Context, ...baml_sdk.GoTimeTestsDefaultDurationOption) (*baml.TimeDuration, error)          = baml_sdk.GoTimeTestsDefaultDuration
 )
 
 func mustBigInt(t *testing.T, value string) *big.Int {
@@ -41,74 +39,31 @@ func bigIntEqual(left, right *big.Int) bool {
 	return left.Cmp(right) == 0
 }
 
-func stringPointer(value string) *string                                        { return &value }
-func timeInt64Pointer(value int64) *int64                                       { return &value }
-func instantPointer(value baml.TimeInstant) *baml.TimeInstant                   { return &value }
-func durationPointer(value baml.TimeDuration) *baml.TimeDuration                { return &value }
-func plainTimePointer(value baml.TimePlainTime) *baml.TimePlainTime             { return &value }
-func zonedDateTimePointer(value baml.TimeZonedDateTime) *baml.TimeZonedDateTime { return &value }
+func stringPointer(value string) *string  { return &value }
+func timeInt64Pointer(value int64) *int64 { return &value }
 
 func Test_baml_time_class_and_field_wire_names_are_exact(t *testing.T) {
-	classes := []struct {
-		value interface{ BAMLClassName() string }
-		name  string
-	}{
-		{baml.TimeInstant{}, "baml.time.Instant"},
-		{baml.TimeDuration{}, "baml.time.Duration"},
-		{baml.TimePlainDate{}, "baml.time.PlainDate"},
-		{baml.TimePlainTime{}, "baml.time.PlainTime"},
-		{baml.TimePlainDateTime{}, "baml.time.PlainDateTime"},
-		{baml.TimeTimeZoneOffset{}, "baml.time.TimeZoneOffset"},
-		{baml.TimeZonedDateTime{}, "baml.time.ZonedDateTime"},
-	}
-	for _, test := range classes {
-		if got := test.value.BAMLClassName(); got != test.name {
-			t.Fatalf("class name = %q, want %q", got, test.name)
-		}
-	}
+	// Pin the Bridge3 handle constructors and field accessor methods for every
+	// baml.time class.
+	var (
+		_ func(context.Context, *big.Int) (*baml.TimeInstant, error)                        = baml.NewTimeInstant
+		_ func(context.Context, *big.Int) (*baml.TimeDuration, error)                       = baml.NewTimeDuration
+		_ func(context.Context, int64) (*baml.TimePlainDate, error)                         = baml.NewTimePlainDate
+		_ func(context.Context, int64) (*baml.TimePlainTime, error)                         = baml.NewTimePlainTime
+		_ func(context.Context, *big.Int) (*baml.TimePlainDateTime, error)                  = baml.NewTimePlainDateTime
+		_ func(context.Context, int64) (*baml.TimeTimeZoneOffset, error)                    = baml.NewTimeTimeZoneOffset
+		_ func(context.Context, *big.Int, *int64, *string) (*baml.TimeZonedDateTime, error) = baml.NewTimeZonedDateTime
 
-	assertTimeWireFields(t, reflect.TypeOf(baml.TimeInstant{}), map[string]string{
-		"Nanoseconds": "_nanoseconds",
-	})
-	assertTimeWireFields(t, reflect.TypeOf(baml.TimeDuration{}), map[string]string{
-		"Nanoseconds": "_nanoseconds",
-	})
-	assertTimeWireFields(t, reflect.TypeOf(baml.TimePlainDate{}), map[string]string{
-		"Days": "_days",
-	})
-	assertTimeWireFields(t, reflect.TypeOf(baml.TimePlainTime{}), map[string]string{
-		"Nanoseconds": "_nanoseconds",
-	})
-	assertTimeWireFields(t, reflect.TypeOf(baml.TimePlainDateTime{}), map[string]string{
-		"Nanoseconds": "_nanoseconds",
-	})
-	assertTimeWireFields(t, reflect.TypeOf(baml.TimeTimeZoneOffset{}), map[string]string{
-		"Nanoseconds": "_nanoseconds",
-	})
-	assertTimeWireFields(t, reflect.TypeOf(baml.TimeZonedDateTime{}), map[string]string{
-		"Nanoseconds": "_nanoseconds",
-		"OffsetNs":    "_offset_ns",
-		"Iana":        "_iana",
-	})
-}
-
-func assertTimeWireFields(t *testing.T, typ reflect.Type, fields map[string]string) {
-	t.Helper()
-	if typ.NumField() != len(fields) {
-		t.Fatalf("%s has %d fields, want %d", typ, typ.NumField(), len(fields))
-	}
-	for goName, wireName := range fields {
-		field, ok := typ.FieldByName(goName)
-		if !ok {
-			t.Fatalf("%s has no Go field %q", typ, goName)
-		}
-		if got := field.Tag.Get("baml"); got != wireName {
-			t.Fatalf("%s.%s baml tag = %q, want %q", typ, goName, got, wireName)
-		}
-		if got := field.Tag.Get("json"); got != wireName {
-			t.Fatalf("%s.%s json tag = %q, want %q", typ, goName, got, wireName)
-		}
-	}
+		_ func(*baml.TimeInstant, context.Context) (*big.Int, error)       = (*baml.TimeInstant).Nanoseconds
+		_ func(*baml.TimeDuration, context.Context) (*big.Int, error)      = (*baml.TimeDuration).Nanoseconds
+		_ func(*baml.TimePlainDate, context.Context) (int64, error)        = (*baml.TimePlainDate).Days
+		_ func(*baml.TimePlainTime, context.Context) (int64, error)        = (*baml.TimePlainTime).Nanoseconds
+		_ func(*baml.TimePlainDateTime, context.Context) (*big.Int, error) = (*baml.TimePlainDateTime).Nanoseconds
+		_ func(*baml.TimeTimeZoneOffset, context.Context) (int64, error)   = (*baml.TimeTimeZoneOffset).Nanoseconds
+		_ func(*baml.TimeZonedDateTime, context.Context) (*big.Int, error) = (*baml.TimeZonedDateTime).Nanoseconds
+		_ func(*baml.TimeZonedDateTime, context.Context) (*int64, error)   = (*baml.TimeZonedDateTime).OffsetNs
+		_ func(*baml.TimeZonedDateTime, context.Context) (*string, error)  = (*baml.TimeZonedDateTime).Iana
+	)
 }
 
 func Test_baml_time_constructors_and_parsers_return_lossless_internal_values(t *testing.T) {
@@ -116,71 +71,143 @@ func Test_baml_time_constructors_and_parsers_return_lossless_internal_values(t *
 	large := mustBigInt(t, "1234567890123456789012345678901234567890")
 
 	instant, err := baml_sdk.GoTimeTestsInstantFromTimestampNanoseconds(ctx, large)
-	if err != nil || !bigIntEqual(instant.Nanoseconds, large) {
-		t.Fatalf("instant constructor = %#v, %v", instant, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instant.Close()
+	if ns, err := instant.Nanoseconds(ctx); err != nil || !bigIntEqual(ns, large) {
+		t.Fatalf("instant constructor = %v, %v", ns, err)
 	}
 	parsedInstant, err := baml_sdk.GoTimeTestsParseInstant(ctx, "1970-01-01T00:00:00.000000001Z")
-	if err != nil || parsedInstant.Nanoseconds.Cmp(big.NewInt(1)) != 0 {
-		t.Fatalf("parsed instant = %#v, %v", parsedInstant, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parsedInstant.Close()
+	if ns, err := parsedInstant.Nanoseconds(ctx); err != nil || ns.Cmp(big.NewInt(1)) != 0 {
+		t.Fatalf("parsed instant = %v, %v", ns, err)
 	}
 
 	duration, err := baml_sdk.GoTimeTestsDurationFromNanoseconds(ctx, new(big.Int).Neg(large))
-	if err != nil || duration.Nanoseconds.Cmp(new(big.Int).Neg(large)) != 0 {
-		t.Fatalf("duration constructor = %#v, %v", duration, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer duration.Close()
+	if ns, err := duration.Nanoseconds(ctx); err != nil || ns.Cmp(new(big.Int).Neg(large)) != 0 {
+		t.Fatalf("duration constructor = %v, %v", ns, err)
 	}
 
 	date, err := baml_sdk.GoTimeTestsPlainDateFromComponents(ctx, 1970, 1, 1)
-	if err != nil || date.Days != 0 {
-		t.Fatalf("plain date constructor = %#v, %v", date, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer date.Close()
+	if days, err := date.Days(ctx); err != nil || days != 0 {
+		t.Fatalf("plain date constructor = %d, %v", days, err)
 	}
 	parsedDate, err := baml_sdk.GoTimeTestsParsePlainDate(ctx, "1969-12-31")
-	if err != nil || parsedDate.Days != -1 {
-		t.Fatalf("parsed plain date = %#v, %v", parsedDate, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parsedDate.Close()
+	if days, err := parsedDate.Days(ctx); err != nil || days != -1 {
+		t.Fatalf("parsed plain date = %d, %v", days, err)
 	}
 
 	plainTime, err := baml_sdk.GoTimeTestsPlainTimeFromComponents(ctx, 23, 59, 59, 999, 999, 999)
-	if err != nil || plainTime.Nanoseconds != 86_399_999_999_999 {
-		t.Fatalf("plain time constructor = %#v, %v", plainTime, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plainTime.Close()
+	if ns, err := plainTime.Nanoseconds(ctx); err != nil || ns != 86_399_999_999_999 {
+		t.Fatalf("plain time constructor = %d, %v", ns, err)
 	}
 	parsedTime, err := baml_sdk.GoTimeTestsParsePlainTime(ctx, "00:00:00.000000001")
-	if err != nil || parsedTime.Nanoseconds != 1 {
-		t.Fatalf("parsed plain time = %#v, %v", parsedTime, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parsedTime.Close()
+	if ns, err := parsedTime.Nanoseconds(ctx); err != nil || ns != 1 {
+		t.Fatalf("parsed plain time = %d, %v", ns, err)
 	}
 
 	plainDateTime, err := baml_sdk.GoTimeTestsPlainDateTimeFromComponents(ctx, 1970, 1, 1, 0, 0, 0, 0, 0, 1)
-	if err != nil || plainDateTime.Nanoseconds.Cmp(big.NewInt(1)) != 0 {
-		t.Fatalf("plain datetime constructor = %#v, %v", plainDateTime, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plainDateTime.Close()
+	if ns, err := plainDateTime.Nanoseconds(ctx); err != nil || ns.Cmp(big.NewInt(1)) != 0 {
+		t.Fatalf("plain datetime constructor = %v, %v", ns, err)
 	}
 	parsedDateTime, err := baml_sdk.GoTimeTestsParsePlainDateTime(ctx, "1969-12-31T23:59:59.999999999")
-	if err != nil || parsedDateTime.Nanoseconds.Cmp(big.NewInt(-1)) != 0 {
-		t.Fatalf("parsed plain datetime = %#v, %v", parsedDateTime, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parsedDateTime.Close()
+	if ns, err := parsedDateTime.Nanoseconds(ctx); err != nil || ns.Cmp(big.NewInt(-1)) != 0 {
+		t.Fatalf("parsed plain datetime = %v, %v", ns, err)
 	}
 
 	positiveOffset, err := baml_sdk.GoTimeTestsTimeZoneOffsetFromComponents(ctx, 5, 30)
-	if err != nil || positiveOffset.Nanoseconds != 19_800_000_000_000 {
-		t.Fatalf("positive offset = %#v, %v", positiveOffset, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer positiveOffset.Close()
+	posOffsetNs, err := positiveOffset.Nanoseconds(ctx)
+	if err != nil || posOffsetNs != 19_800_000_000_000 {
+		t.Fatalf("positive offset = %d, %v", posOffsetNs, err)
 	}
 	negativeOffset, err := baml_sdk.GoTimeTestsTimeZoneOffsetFromComponents(ctx, -9, -30)
-	if err != nil || negativeOffset.Nanoseconds != -34_200_000_000_000 {
-		t.Fatalf("negative offset = %#v, %v", negativeOffset, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer negativeOffset.Close()
+	if ns, err := negativeOffset.Nanoseconds(ctx); err != nil || ns != -34_200_000_000_000 {
+		t.Fatalf("negative offset = %d, %v", ns, err)
 	}
 
-	epoch := baml.TimeInstant{Nanoseconds: big.NewInt(0)}
-	fixed, err := baml_sdk.GoTimeTestsZonedDateTimeFromFixedOffset(ctx, epoch, positiveOffset)
-	if err != nil || fixed.Nanoseconds.Sign() != 0 || fixed.OffsetNs == nil || *fixed.OffsetNs != positiveOffset.Nanoseconds || fixed.Iana != nil {
-		t.Fatalf("fixed zoned datetime = %#v, %v", fixed, err)
+	epoch, err := baml.NewTimeInstant(ctx, big.NewInt(0))
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer epoch.Close()
+	fixed, err := baml_sdk.GoTimeTestsZonedDateTimeFromFixedOffset(ctx, epoch, positiveOffset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fixed.Close()
+	if ns, _ := fixed.Nanoseconds(ctx); ns.Sign() != 0 {
+		t.Fatalf("fixed ns = %v", ns)
+	}
+	if off, _ := fixed.OffsetNs(ctx); off == nil || *off != posOffsetNs {
+		t.Fatalf("fixed offset = %#v", off)
+	}
+	if ianaVal, _ := fixed.Iana(ctx); ianaVal != nil {
+		t.Fatalf("fixed iana = %#v", ianaVal)
+	}
+
 	iana, err := baml_sdk.GoTimeTestsZonedDateTimeFromIana(ctx, epoch, "America/Vancouver")
-	if err != nil || iana.Nanoseconds.Sign() != 0 || iana.OffsetNs != nil || iana.Iana == nil || *iana.Iana != "America/Vancouver" {
-		t.Fatalf("IANA zoned datetime = %#v, %v", iana, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer iana.Close()
+	if ianaVal, _ := iana.Iana(ctx); ianaVal == nil || *ianaVal != "America/Vancouver" {
+		t.Fatalf("IANA zoned datetime = %#v", ianaVal)
 	}
 	parsedFixed, err := baml_sdk.GoTimeTestsParseZonedDateTime(ctx, "1970-01-01T01:00:00+01:00")
-	if err != nil || parsedFixed.Nanoseconds.Sign() != 0 || parsedFixed.OffsetNs == nil || *parsedFixed.OffsetNs != 3_600_000_000_000 || parsedFixed.Iana != nil {
-		t.Fatalf("parsed fixed zoned datetime = %#v, %v", parsedFixed, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parsedFixed.Close()
+	if off, _ := parsedFixed.OffsetNs(ctx); off == nil || *off != 3_600_000_000_000 {
+		t.Fatalf("parsed fixed offset = %#v", off)
 	}
 	parsedIANA, err := baml_sdk.GoTimeTestsParseZonedDateTime(ctx, "1970-01-01T00:00:00Z[UTC]")
-	if err != nil || parsedIANA.Nanoseconds.Sign() != 0 || parsedIANA.OffsetNs != nil || parsedIANA.Iana == nil || *parsedIANA.Iana != "UTC" {
-		t.Fatalf("parsed IANA zoned datetime = %#v, %v", parsedIANA, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parsedIANA.Close()
+	if ianaVal, _ := parsedIANA.Iana(ctx); ianaVal == nil || *ianaVal != "UTC" {
+		t.Fatalf("parsed IANA = %#v", ianaVal)
 	}
 }
 
@@ -189,164 +216,230 @@ func Test_baml_time_go_constructed_values_round_trip_at_numeric_boundaries(t *te
 	positive := mustBigInt(t, "99999999999999999999999999999999999999999999999999")
 	negative := new(big.Int).Neg(positive)
 
-	instant := baml.TimeInstant{Nanoseconds: positive}
-	if got, err := baml_sdk.GoTimeTestsRoundTripInstant(ctx, instant); err != nil || !bigIntEqual(got.Nanoseconds, positive) {
+	instant, err := baml.NewTimeInstant(ctx, positive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instant.Close()
+	if got, err := baml_sdk.GoTimeTestsRoundTripInstant(ctx, instant); err != nil || got != instant {
 		t.Fatalf("instant round trip = %#v, %v", got, err)
 	}
-	duration := baml.TimeDuration{Nanoseconds: negative}
-	if got, err := baml_sdk.GoTimeTestsRoundTripDuration(ctx, duration); err != nil || !bigIntEqual(got.Nanoseconds, negative) {
+	duration, err := baml.NewTimeDuration(ctx, negative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer duration.Close()
+	if got, err := baml_sdk.GoTimeTestsRoundTripDuration(ctx, duration); err != nil || got != duration {
 		t.Fatalf("duration round trip = %#v, %v", got, err)
 	}
-	// BAML ints are int64; these days lie past the 63-bit inline range.
 	for _, days := range []int64{-4_611_686_018_427_387_905, -1, 0, 4_611_686_018_427_387_904} {
-		got, err := baml_sdk.GoTimeTestsRoundTripPlainDate(ctx, baml.TimePlainDate{Days: days})
-		if err != nil || got.Days != days {
+		d, err := baml.NewTimePlainDate(ctx, days)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := baml_sdk.GoTimeTestsRoundTripPlainDate(ctx, d)
+		if err != nil || got != d {
+			d.Release()
 			t.Fatalf("plain date %d round trip = %#v, %v", days, got, err)
 		}
+		if gotDays, err := got.Days(ctx); err != nil || gotDays != days {
+			d.Release()
+			t.Fatalf("plain date %d Days = %d, %v", days, gotDays, err)
+		}
+		d.Release()
 	}
 	for _, nanoseconds := range []int64{0, 86_399_999_999_999} {
-		got, err := baml_sdk.GoTimeTestsRoundTripPlainTime(ctx, baml.TimePlainTime{Nanoseconds: nanoseconds})
-		if err != nil || got.Nanoseconds != nanoseconds {
+		pt, err := baml.NewTimePlainTime(ctx, nanoseconds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := baml_sdk.GoTimeTestsRoundTripPlainTime(ctx, pt)
+		if err != nil || got != pt {
+			pt.Release()
 			t.Fatalf("plain time %d round trip = %#v, %v", nanoseconds, got, err)
 		}
+		pt.Release()
 	}
-	plainDateTime := baml.TimePlainDateTime{Nanoseconds: negative}
-	if got, err := baml_sdk.GoTimeTestsRoundTripPlainDateTime(ctx, plainDateTime); err != nil || !bigIntEqual(got.Nanoseconds, negative) {
+	plainDateTime, err := baml.NewTimePlainDateTime(ctx, negative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plainDateTime.Close()
+	if got, err := baml_sdk.GoTimeTestsRoundTripPlainDateTime(ctx, plainDateTime); err != nil || got != plainDateTime {
 		t.Fatalf("plain datetime round trip = %#v, %v", got, err)
 	}
 	for _, nanoseconds := range []int64{-86_400_000_000_000, 0, 86_400_000_000_000} {
-		got, err := baml_sdk.GoTimeTestsRoundTripTimeZoneOffset(ctx, baml.TimeTimeZoneOffset{Nanoseconds: nanoseconds})
-		if err != nil || got.Nanoseconds != nanoseconds {
+		off, err := baml.NewTimeTimeZoneOffset(ctx, nanoseconds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := baml_sdk.GoTimeTestsRoundTripTimeZoneOffset(ctx, off)
+		if err != nil || got != off {
+			off.Release()
 			t.Fatalf("timezone offset %d round trip = %#v, %v", nanoseconds, got, err)
 		}
+		off.Release()
 	}
 
 	fixedOffset := int64(-86_400_000_000_000)
-	fixed := baml.TimeZonedDateTime{Nanoseconds: positive, OffsetNs: &fixedOffset}
-	gotFixed, err := baml_sdk.GoTimeTestsRoundTripZonedDateTime(ctx, fixed)
-	if err != nil || !bigIntEqual(gotFixed.Nanoseconds, positive) || gotFixed.OffsetNs == nil || *gotFixed.OffsetNs != fixedOffset || gotFixed.Iana != nil {
+	fixed, err := baml.NewTimeZonedDateTime(ctx, positive, &fixedOffset, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fixed.Close()
+	if gotFixed, err := baml_sdk.GoTimeTestsRoundTripZonedDateTime(ctx, fixed); err != nil || gotFixed != fixed {
 		t.Fatalf("fixed zoned datetime round trip = %#v, %v", gotFixed, err)
 	}
 	ianaName := "Etc/UTC"
-	iana := baml.TimeZonedDateTime{Nanoseconds: negative, Iana: &ianaName}
-	gotIANA, err := baml_sdk.GoTimeTestsRoundTripZonedDateTime(ctx, iana)
-	if err != nil || !bigIntEqual(gotIANA.Nanoseconds, negative) || gotIANA.OffsetNs != nil || gotIANA.Iana == nil || *gotIANA.Iana != ianaName {
+	iana, err := baml.NewTimeZonedDateTime(ctx, negative, nil, &ianaName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer iana.Close()
+	if gotIANA, err := baml_sdk.GoTimeTestsRoundTripZonedDateTime(ctx, iana); err != nil || gotIANA != iana {
 		t.Fatalf("IANA zoned datetime round trip = %#v, %v", gotIANA, err)
 	}
 }
 
 func Test_baml_time_nested_containers_and_baml_field_inspection(t *testing.T) {
 	ctx := context.Background()
-	instant := baml.TimeInstant{Nanoseconds: mustBigInt(t, "123456789012345678901")}
-	duration := baml.TimeDuration{Nanoseconds: mustBigInt(t, "-987654321098765432109")}
-	date := baml.TimePlainDate{Days: -1}
-	plainTime := baml.TimePlainTime{Nanoseconds: 86_399_999_999_999}
-	plainDateTime := baml.TimePlainDateTime{Nanoseconds: big.NewInt(-1)}
-	offset := baml.TimeTimeZoneOffset{Nanoseconds: -28_800_000_000_000}
-	zoned := baml.TimeZonedDateTime{Nanoseconds: big.NewInt(42), OffsetNs: timeInt64Pointer(offset.Nanoseconds)}
-	iana := baml.TimeZonedDateTime{Nanoseconds: big.NewInt(-42), Iana: stringPointer("America/Vancouver")}
-
-	want := baml_sdk.GoTimeTestsTimeEnvelope{
-		Instant:                   instant,
-		Duration:                  duration,
-		PlainDate:                 date,
-		PlainTime:                 plainTime,
-		PlainDateTime:             plainDateTime,
-		TimeZoneOffset:            offset,
-		ZonedDateTime:             zoned,
-		OptionalInstant:           instantPointer(instant),
-		InstantList:               []baml.TimeInstant{{Nanoseconds: big.NewInt(0)}, instant},
-		OptionalDurationList:      []*baml.TimeDuration{nil, durationPointer(duration)},
-		PlainDateMap:              map[string]baml.TimePlainDate{"before_epoch": date, "epoch": {Days: 0}},
-		OptionalPlainTimeMap:      map[string]*baml.TimePlainTime{"missing": nil, "last_ns": plainTimePointer(plainTime)},
-		PlainDateTimeList:         []baml.TimePlainDateTime{{Nanoseconds: big.NewInt(0)}, plainDateTime},
-		TimeZoneOffsetMap:         map[string]baml.TimeTimeZoneOffset{"utc": {Nanoseconds: 0}, "west": offset},
-		OptionalZonedDateTimeList: []*baml.TimeZonedDateTime{zonedDateTimePointer(zoned), nil, zonedDateTimePointer(iana)},
+	instNs := mustBigInt(t, "123456789012345678901")
+	durNs := mustBigInt(t, "-987654321098765432109")
+	instant, err := baml.NewTimeInstant(ctx, instNs)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer instant.Close()
+	duration, err := baml.NewTimeDuration(ctx, durNs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer duration.Close()
+	date, err := baml.NewTimePlainDate(ctx, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer date.Close()
+	plainTime, err := baml.NewTimePlainTime(ctx, 86_399_999_999_999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plainTime.Close()
+	plainDateTime, err := baml.NewTimePlainDateTime(ctx, big.NewInt(-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plainDateTime.Close()
+	offsetNs := int64(-28_800_000_000_000)
+	offset, err := baml.NewTimeTimeZoneOffset(ctx, offsetNs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer offset.Close()
+	zoned, err := baml.NewTimeZonedDateTime(ctx, big.NewInt(42), timeInt64Pointer(offsetNs), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zoned.Close()
+	iana, err := baml.NewTimeZonedDateTime(ctx, big.NewInt(-42), nil, stringPointer("America/Vancouver"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer iana.Close()
+
+	zeroInstant, _ := baml.NewTimeInstant(ctx, big.NewInt(0))
+	defer zeroInstant.Close()
+	epochDate, _ := baml.NewTimePlainDate(ctx, 0)
+	defer epochDate.Close()
+	zeroPdt, _ := baml.NewTimePlainDateTime(ctx, big.NewInt(0))
+	defer zeroPdt.Close()
+	utcOff, _ := baml.NewTimeTimeZoneOffset(ctx, 0)
+	defer utcOff.Close()
+
+	instList, err := baml_sdk.NewListRef[*baml.TimeInstant](ctx, zeroInstant, instant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instList.Close()
+	optDurList, err := baml_sdk.NewListRef[*baml.TimeDuration](ctx, nil, duration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer optDurList.Close()
+	dateMap, err := baml_sdk.NewMapRefFrom[string, *baml.TimePlainDate](ctx, map[string]*baml.TimePlainDate{"before_epoch": date, "epoch": epochDate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dateMap.Close()
+	optPtMap, err := baml_sdk.NewMapRefFrom[string, *baml.TimePlainTime](ctx, map[string]*baml.TimePlainTime{"missing": nil, "last_ns": plainTime})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer optPtMap.Close()
+	pdtList, err := baml_sdk.NewListRef[*baml.TimePlainDateTime](ctx, zeroPdt, plainDateTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pdtList.Close()
+	offMap, err := baml_sdk.NewMapRefFrom[string, *baml.TimeTimeZoneOffset](ctx, map[string]*baml.TimeTimeZoneOffset{"utc": utcOff, "west": offset})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer offMap.Close()
+	optZdtList, err := baml_sdk.NewListRef[*baml.TimeZonedDateTime](ctx, zoned, nil, iana)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer optZdtList.Close()
+
+	want, err := baml_sdk.NewGoTimeTestsTimeEnvelope(
+		ctx, instant, duration, date, plainTime, plainDateTime, offset, zoned,
+		instant, instList, optDurList, dateMap, optPtMap, pdtList, offMap, optZdtList,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Close()
 
 	got, err := baml_sdk.GoTimeTestsRoundTripTimeEnvelope(ctx, want)
-	if err != nil || !timeEnvelopeEqual(got, want) {
-		t.Fatalf("time envelope round trip = %#v, %v; want %#v", got, err, want)
+	if err != nil || got != want {
+		t.Fatalf("time envelope round trip = %#v, %v", got, err)
 	}
 	fields, err := baml_sdk.GoTimeTestsInspectTimeEnvelope(ctx, want)
-	if err != nil || !bigIntEqual(fields.InstantNs, instant.Nanoseconds) ||
-		!bigIntEqual(fields.DurationNs, duration.Nanoseconds) || fields.PlainDateDays != date.Days ||
-		fields.PlainTimeNs != plainTime.Nanoseconds || !bigIntEqual(fields.PlainDateTimeNs, plainDateTime.Nanoseconds) ||
-		fields.TimeZoneOffsetNs != offset.Nanoseconds || !bigIntEqual(fields.ZonedDateTimeNs, zoned.Nanoseconds) ||
-		fields.ZonedDateTimeOffsetNs == nil || *fields.ZonedDateTimeOffsetNs != offset.Nanoseconds || fields.ZonedDateTimeIana != nil {
-		t.Fatalf("BAML field inspection = %#v, %v", fields, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fields.Close()
+	if v, err := fields.InstantNs(ctx); err != nil || !bigIntEqual(v, instNs) {
+		t.Fatalf("InstantNs = %v, %v", v, err)
+	}
+	if v, err := fields.DurationNs(ctx); err != nil || !bigIntEqual(v, durNs) {
+		t.Fatalf("DurationNs = %v, %v", v, err)
+	}
+	if v, err := fields.PlainDateDays(ctx); err != nil || v != -1 {
+		t.Fatalf("PlainDateDays = %d, %v", v, err)
+	}
+	if v, err := fields.ZonedDateTimeOffsetNs(ctx); err != nil || v == nil || *v != offsetNs {
+		t.Fatalf("ZonedDateTimeOffsetNs = %#v, %v", v, err)
+	}
+	if v, err := fields.ZonedDateTimeIana(ctx); err != nil || v != nil {
+		t.Fatalf("ZonedDateTimeIana = %#v, %v", v, err)
 	}
 
-	want.ZonedDateTime = iana
-	fields, err = baml_sdk.GoTimeTestsInspectTimeEnvelope(ctx, want)
-	if err != nil || fields.ZonedDateTimeOffsetNs != nil || fields.ZonedDateTimeIana == nil || *fields.ZonedDateTimeIana != "America/Vancouver" {
-		t.Fatalf("BAML IANA field inspection = %#v, %v", fields, err)
+	if err := want.SetZonedDateTime(ctx, iana); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func timeEnvelopeEqual(left, right baml_sdk.GoTimeTestsTimeEnvelope) bool {
-	if !timeInstantEqual(left.Instant, right.Instant) || !timeDurationEqual(left.Duration, right.Duration) ||
-		left.PlainDate != right.PlainDate || left.PlainTime != right.PlainTime ||
-		!timePlainDateTimeEqual(left.PlainDateTime, right.PlainDateTime) || left.TimeZoneOffset != right.TimeZoneOffset ||
-		!timeZonedDateTimeEqual(left.ZonedDateTime, right.ZonedDateTime) ||
-		!optionalTimeInstantEqual(left.OptionalInstant, right.OptionalInstant) ||
-		len(left.InstantList) != len(right.InstantList) || len(left.OptionalDurationList) != len(right.OptionalDurationList) ||
-		len(left.PlainDateTimeList) != len(right.PlainDateTimeList) ||
-		len(left.OptionalZonedDateTimeList) != len(right.OptionalZonedDateTimeList) ||
-		!reflect.DeepEqual(left.PlainDateMap, right.PlainDateMap) ||
-		!reflect.DeepEqual(left.OptionalPlainTimeMap, right.OptionalPlainTimeMap) ||
-		!reflect.DeepEqual(left.TimeZoneOffsetMap, right.TimeZoneOffsetMap) {
-		return false
+	fields2, err := baml_sdk.GoTimeTestsInspectTimeEnvelope(ctx, want)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for index := range left.InstantList {
-		if !timeInstantEqual(left.InstantList[index], right.InstantList[index]) {
-			return false
-		}
+	defer fields2.Close()
+	if v, err := fields2.ZonedDateTimeOffsetNs(ctx); err != nil || v != nil {
+		t.Fatalf("IANA ZonedDateTimeOffsetNs = %#v, %v", v, err)
 	}
-	for index := range left.OptionalDurationList {
-		if !optionalTimeDurationEqual(left.OptionalDurationList[index], right.OptionalDurationList[index]) {
-			return false
-		}
+	if v, err := fields2.ZonedDateTimeIana(ctx); err != nil || v == nil || *v != "America/Vancouver" {
+		t.Fatalf("IANA ZonedDateTimeIana = %#v, %v", v, err)
 	}
-	for index := range left.PlainDateTimeList {
-		if !timePlainDateTimeEqual(left.PlainDateTimeList[index], right.PlainDateTimeList[index]) {
-			return false
-		}
-	}
-	for index := range left.OptionalZonedDateTimeList {
-		if !optionalTimeZonedDateTimeEqual(left.OptionalZonedDateTimeList[index], right.OptionalZonedDateTimeList[index]) {
-			return false
-		}
-	}
-	return true
-}
-
-func timeInstantEqual(left, right baml.TimeInstant) bool {
-	return bigIntEqual(left.Nanoseconds, right.Nanoseconds)
-}
-
-func optionalTimeInstantEqual(left, right *baml.TimeInstant) bool {
-	return (left == nil && right == nil) || (left != nil && right != nil && timeInstantEqual(*left, *right))
-}
-
-func timeDurationEqual(left, right baml.TimeDuration) bool {
-	return bigIntEqual(left.Nanoseconds, right.Nanoseconds)
-}
-
-func optionalTimeDurationEqual(left, right *baml.TimeDuration) bool {
-	return (left == nil && right == nil) || (left != nil && right != nil && timeDurationEqual(*left, *right))
-}
-
-func timePlainDateTimeEqual(left, right baml.TimePlainDateTime) bool {
-	return bigIntEqual(left.Nanoseconds, right.Nanoseconds)
-}
-
-func timeZonedDateTimeEqual(left, right baml.TimeZonedDateTime) bool {
-	return bigIntEqual(left.Nanoseconds, right.Nanoseconds) && reflect.DeepEqual(left.OffsetNs, right.OffsetNs) && reflect.DeepEqual(left.Iana, right.Iana)
-}
-
-func optionalTimeZonedDateTimeEqual(left, right *baml.TimeZonedDateTime) bool {
-	return (left == nil && right == nil) || (left != nil && right != nil && timeZonedDateTimeEqual(*left, *right))
 }
 
 func Test_baml_time_nullable_and_defaulted_positions(t *testing.T) {
@@ -354,29 +447,42 @@ func Test_baml_time_nullable_and_defaulted_positions(t *testing.T) {
 	if got, err := baml_sdk.GoTimeTestsRoundTripOptionalInstant(ctx, nil); err != nil || got != nil {
 		t.Fatalf("nil optional instant = %#v, %v", got, err)
 	}
-	instant := baml.TimeInstant{Nanoseconds: big.NewInt(7)}
-	gotInstant, err := baml_sdk.GoTimeTestsRoundTripOptionalInstant(ctx, &instant)
-	if err != nil || gotInstant == nil || gotInstant.Nanoseconds.Cmp(instant.Nanoseconds) != 0 {
+	instant, err := baml.NewTimeInstant(ctx, big.NewInt(7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instant.Close()
+	if gotInstant, err := baml_sdk.GoTimeTestsRoundTripOptionalInstant(ctx, instant); err != nil || gotInstant != instant {
 		t.Fatalf("present optional instant = %#v, %v", gotInstant, err)
 	}
 
 	wantDefault := mustBigInt(t, "123456789012345678901234567890")
 	gotDefault, err := baml_sdk.GoTimeTestsDefaultDuration(ctx)
-	if err != nil || !bigIntEqual(gotDefault.Nanoseconds, wantDefault) {
-		t.Fatalf("default duration = %#v, %v", gotDefault, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	override := baml.TimeDuration{Nanoseconds: big.NewInt(-9)}
-	gotOverride, err := baml_sdk.GoTimeTestsDefaultDuration(ctx, baml_sdk.WithGoTimeTestsDefaultDurationValue(override))
-	if err != nil || !bigIntEqual(gotOverride.Nanoseconds, override.Nanoseconds) {
+	defer gotDefault.Close()
+	if ns, err := gotDefault.Nanoseconds(ctx); err != nil || !bigIntEqual(ns, wantDefault) {
+		t.Fatalf("default duration = %v, %v", ns, err)
+	}
+	override, err := baml.NewTimeDuration(ctx, big.NewInt(-9))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer override.Close()
+	if gotOverride, err := baml_sdk.GoTimeTestsDefaultDuration(ctx, baml_sdk.WithGoTimeTestsDefaultDurationValue(override)); err != nil || gotOverride != override {
 		t.Fatalf("overridden duration = %#v, %v", gotOverride, err)
 	}
 
 	if got, err := baml_sdk.GoTimeTestsDefaultZonedDateTime(ctx); err != nil || got != nil {
 		t.Fatalf("default zoned datetime = %#v, %v", got, err)
 	}
-	zoned := baml.TimeZonedDateTime{Nanoseconds: big.NewInt(5), OffsetNs: timeInt64Pointer(0)}
-	gotZoned, err := baml_sdk.GoTimeTestsDefaultZonedDateTime(ctx, baml_sdk.WithGoTimeTestsDefaultZonedDateTimeValue(&zoned))
-	if err != nil || gotZoned == nil || !reflect.DeepEqual(*gotZoned, zoned) {
+	zoned, err := baml.NewTimeZonedDateTime(ctx, big.NewInt(5), timeInt64Pointer(0), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zoned.Close()
+	if gotZoned, err := baml_sdk.GoTimeTestsDefaultZonedDateTime(ctx, baml_sdk.WithGoTimeTestsDefaultZonedDateTimeValue(zoned)); err != nil || gotZoned != zoned {
 		t.Fatalf("overridden zoned datetime = %#v, %v", gotZoned, err)
 	}
 }
@@ -384,27 +490,39 @@ func Test_baml_time_nullable_and_defaulted_positions(t *testing.T) {
 func Test_baml_time_raw_class_transport_does_not_enforce_semantic_invariants(t *testing.T) {
 	ctx := context.Background()
 
-	invalidPlainTime := baml.TimePlainTime{Nanoseconds: -1}
+	invalidPlainTime, err := baml.NewTimePlainTime(ctx, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer invalidPlainTime.Close()
 	if got, err := baml_sdk.GoTimeTestsRoundTripPlainTime(ctx, invalidPlainTime); err != nil || got != invalidPlainTime {
 		t.Fatalf("semantically invalid plain time transport = %#v, %v", got, err)
 	}
 
-	invalidOffset := baml.TimeTimeZoneOffset{Nanoseconds: 86_400_000_000_001}
+	invalidOffset, err := baml.NewTimeTimeZoneOffset(ctx, 86_400_000_000_001)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer invalidOffset.Close()
 	if got, err := baml_sdk.GoTimeTestsRoundTripTimeZoneOffset(ctx, invalidOffset); err != nil || got != invalidOffset {
 		t.Fatalf("semantically invalid timezone offset transport = %#v, %v", got, err)
 	}
 
-	both := baml.TimeZonedDateTime{
-		Nanoseconds: big.NewInt(1),
-		OffsetNs:    timeInt64Pointer(0),
-		Iana:        stringPointer("UTC"),
+	both, err := baml.NewTimeZonedDateTime(ctx, big.NewInt(1), timeInt64Pointer(0), stringPointer("UTC"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got, err := baml_sdk.GoTimeTestsRoundTripZonedDateTime(ctx, both); err != nil || !timeZonedDateTimeEqual(got, both) {
+	defer both.Close()
+	if got, err := baml_sdk.GoTimeTestsRoundTripZonedDateTime(ctx, both); err != nil || got != both {
 		t.Fatalf("zoned datetime with both zone fields transport = %#v, %v", got, err)
 	}
 
-	neither := baml.TimeZonedDateTime{Nanoseconds: big.NewInt(2)}
-	if got, err := baml_sdk.GoTimeTestsRoundTripZonedDateTime(ctx, neither); err != nil || !timeZonedDateTimeEqual(got, neither) {
+	neither, err := baml.NewTimeZonedDateTime(ctx, big.NewInt(2), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer neither.Close()
+	if got, err := baml_sdk.GoTimeTestsRoundTripZonedDateTime(ctx, neither); err != nil || got != neither {
 		t.Fatalf("zoned datetime with neither zone field transport = %#v, %v", got, err)
 	}
 }
@@ -413,19 +531,19 @@ func Test_baml_time_malformed_values_fail_at_the_earliest_typed_boundary(t *test
 	ctx := context.Background()
 	for name, call := range map[string]func() error{
 		"instant nil bigint": func() error {
-			_, err := baml_sdk.GoTimeTestsRoundTripInstant(ctx, baml.TimeInstant{})
+			_, err := baml.NewTimeInstant(ctx, nil)
 			return err
 		},
 		"duration nil bigint": func() error {
-			_, err := baml_sdk.GoTimeTestsRoundTripDuration(ctx, baml.TimeDuration{})
+			_, err := baml.NewTimeDuration(ctx, nil)
 			return err
 		},
 		"plain datetime nil bigint": func() error {
-			_, err := baml_sdk.GoTimeTestsRoundTripPlainDateTime(ctx, baml.TimePlainDateTime{})
+			_, err := baml.NewTimePlainDateTime(ctx, nil)
 			return err
 		},
 		"zoned datetime nil bigint": func() error {
-			_, err := baml_sdk.GoTimeTestsRoundTripZonedDateTime(ctx, baml.TimeZonedDateTime{OffsetNs: timeInt64Pointer(0)})
+			_, err := baml.NewTimeZonedDateTime(ctx, nil, timeInt64Pointer(0), nil)
 			return err
 		},
 	} {

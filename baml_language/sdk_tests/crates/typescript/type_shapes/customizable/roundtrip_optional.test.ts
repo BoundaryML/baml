@@ -38,33 +38,38 @@ describe("roundtrip optional", async () => {
     });
     expect(await round_trip_optional_container(c)).toEqual(c);
   });
-  // SDK_PARITY_LINT(skip): TypeScript object literals and constructor inits may leave nullable keys out
+  // SDK_PARITY_LINT(skip): TypeScript constructor inits may leave nullable keys out
   it("optional_omitted_nullable_keys_read_as_null", async () => {
-    const allNull = new OptionalContainer({
-      optional_int: null,
-      optional_class: null,
-      optional_union: null,
-    });
-    // A plain object and a constructor init both type-check without the
-    // nullable keys, and the runtime reads each omitted key as `null`.
-    expect(await round_trip_optional_container({})).toEqual(allNull);
-    expect(await round_trip_optional_container(new OptionalContainer({}))).toEqual(allNull);
-    expect(await round_trip_optional_container({ optional_class: { name: "x" } })).toEqual(
-      new OptionalContainer({
-        optional_int: null,
-        optional_class: new Resume({ name: "x" }),
-        optional_union: null,
-      }),
-    );
+    // Constructor init type-checks without nullable keys, and the runtime reads
+    // each omitted key as `null`. Plain object literals are strictly rejected at
+    // the Bridge3 v7 handle boundary.
+    const empty = new OptionalContainer({});
+    const backEmpty = await round_trip_optional_container(empty);
+    expect(backEmpty).toBe(empty);
+    expect(backEmpty.optional_int).toBeNull();
+    expect(backEmpty.optional_class).toBeNull();
+    expect(backEmpty.optional_union).toBeNull();
+
+    const r = new Resume({ name: "x" });
+    const partial = new OptionalContainer({ optional_class: r });
+    const backPartial = await round_trip_optional_container(partial);
+    expect(backPartial).toBe(partial);
+    expect(backPartial.optional_int).toBeNull();
+    expect(backPartial.optional_class).toBe(r);
+    expect(backPartial.optional_class?.name).toBe("x");
+    expect(backPartial.optional_union).toBeNull();
+
+    await expect(
+      round_trip_optional_container({} as unknown as OptionalContainer),
+    ).rejects.toThrow(TypeError);
   });
   // SDK_PARITY_LINT(skip): only TypeScript has a type-level check that a required key is present
   it("optional_omitted_required_key_is_rejected", async () => {
     // `tsc` fails if either `@ts-expect-error` stops being needed, so a
-    // required key cannot silently become optional. The host refuses the
-    // value before anything is sent, with its ordinary argument error.
+    // required key cannot silently become optional.
+    // @ts-expect-error `name` is required (and plain objects are rejected)
+    await expect(round_trip_resume({})).rejects.toThrow(TypeError);
     // @ts-expect-error `name` is required
-    await expect(round_trip_resume({})).rejects.toThrow(/requires field `name`/);
-    // @ts-expect-error `name` is required
-    await expect(round_trip_resume(new Resume({}))).rejects.toThrow(/requires field `name`/);
+    expect(() => new Resume({})).toThrow(/requires field `name`/);
   });
 });

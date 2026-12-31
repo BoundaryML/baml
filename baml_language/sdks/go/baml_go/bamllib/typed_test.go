@@ -1,7 +1,6 @@
 package bamllib
 
 import (
-	"encoding/binary"
 	"encoding/json"
 	"math/big"
 	"reflect"
@@ -23,17 +22,7 @@ func roundTrip[T any](t *testing.T, c *Codec[T], v T) {
 		t.Fatalf("decode %#v: %v", v, err)
 	}
 	if !reflect.DeepEqual(got, v) {
-		t.Fatalf("typed round trip: %#v, want %#v", got, v)
-	}
-	w = Writer{}
-	c.EncodeAny(&w, v, 0)
-	r = NewReader(w.B, nil)
-	got = c.DecodeAny(r, 0)
-	if err := r.Done(); err != nil {
-		t.Fatalf("decode self-describing %#v: %v", v, err)
-	}
-	if !reflect.DeepEqual(got, v) {
-		t.Fatalf("self-describing round trip: %#v, want %#v", got, v)
+		t.Fatalf("slot round trip: %#v, want %#v", got, v)
 	}
 }
 
@@ -48,7 +37,7 @@ func must[T any](t *testing.T) *Codec[T] {
 
 type myString string
 
-func TestBuiltInCodecs(t *testing.T) {
+func TestBuiltInScalarCodecs(t *testing.T) {
 	roundTrip(t, must[int64](t), 7)
 	roundTrip(t, must[string](t), "s")
 	roundTrip(t, must[float64](t), 2.5)
@@ -57,13 +46,9 @@ func TestBuiltInCodecs(t *testing.T) {
 	roundTrip(t, must[*big.Int](t), big.NewInt(-3))
 	roundTrip(t, must[int](t), 9)
 	roundTrip(t, must[uint8](t), 200)
-	roundTrip(t, must[[]int64](t), []int64{1, 2, 3})
-	roundTrip(t, must[map[string]int64](t), map[string]int64{"a": 1})
 	five := int64(5)
 	roundTrip(t, must[*int64](t), &five)
 	roundTrip(t, must[*int64](t), nil)
-	roundTrip(t, must[[][]string](t), [][]string{{"a"}, {}})
-	roundTrip(t, must[map[string][]int32](t), map[string][]int32{"k": {1, -2}})
 	roundTrip(t, must[myString](t), "named")
 	s := "x"
 	roundTrip(t, must[**string](t), func() **string { p := &s; return &p }())
@@ -93,19 +78,24 @@ func TestCodecRefusals(t *testing.T) {
 	}
 }
 
-func TestOptionalOfNullableIsOnePresenceByte(t *testing.T) {
+func TestOptionalOfOptionalFlatSlot(t *testing.T) {
 	c := OptionalOf(OptionalOf(IntCodec))
 	five := int64(5)
 	pfive := &five
 	var w Writer
 	c.Encode(&w, &pfive, 0)
-	if len(w.B) != 1+8 {
-		t.Fatalf("T? over int? wrote %d bytes, want 9", len(w.B))
+	if len(w.B) != 1+8 || w.B[0] != SlotInt {
+		t.Fatalf("T? over int? wrote %x, want 9-byte SlotInt", w.B)
 	}
 	r := NewReader(w.B, nil)
 	got := c.Decode(r, 0)
 	if r.Done() != nil || got == nil || *got == nil || **got != 5 {
 		t.Fatalf("decoded %v (%v)", got, r.Err())
+	}
+	w = Writer{}
+	c.Encode(&w, nil, 0)
+	if len(w.B) != 1 || w.B[0] != SlotNull {
+		t.Fatalf("nil wrote %x, want [SlotNull]", w.B)
 	}
 }
 
@@ -117,23 +107,12 @@ func TestUnionWithATypeParameterArm(t *testing.T) {
 	for _, v := range []any{int64(4), "a"} {
 		var w Writer
 		u.Encode(&w, v, 0)
-		if w.B[0] != TagMember {
-			t.Fatalf("no member tag: %v", w.B)
+		if w.Err() != nil {
+			t.Fatalf("encode %v: %v", v, w.Err())
 		}
-		r := NewReader(w.B[1:], nil)
+		r := NewReader(w.B, nil)
 		if got := u.Decode(r, 0); r.Done() != nil || got != v {
 			t.Fatalf("%v: decoded %v (%v)", v, got, r.Err())
-		}
-	}
-	reversed, err := UnionOf(nil, false, Arm(StringCodec), Arm(IntCodec))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for v, want := range map[any]uint32{int64(4): 0, "a": 1} {
-		var w Writer
-		reversed.Encode(&w, v, 0)
-		if got := uint32(w.B[1]); got != want {
-			t.Fatalf("%v: member %d, want %d", v, got, want)
 		}
 	}
 	var w Writer
@@ -141,15 +120,7 @@ func TestUnionWithATypeParameterArm(t *testing.T) {
 	if w.Err() == nil {
 		t.Fatal("a float went into int | string")
 	}
-	one, err := UnionOf(nil, false, Arm(StringCodec), Arm(StringCodec))
-	if err != nil {
-		t.Fatal(err)
-	}
-	w = Writer{}
-	one.Encode(&w, "s", 0)
-	if r := NewReader(w.B, nil); one.Decode(r, 0) != "s" || r.Done() != nil {
-		t.Fatalf("collapsed union: %v", w.B)
-	}
+
 	opt, err := UnionOf(nil, false, Arm(OptionalOf(IntCodec)), Arm(StringCodec))
 	if err != nil {
 		t.Fatal(err)
@@ -157,138 +128,14 @@ func TestUnionWithATypeParameterArm(t *testing.T) {
 	five := int64(5)
 	w = Writer{}
 	opt.Encode(&w, &five, 0)
-	if want := append([]byte{1, TagMember}, append(u32(0), 5, 0, 0, 0, 0, 0, 0, 0)...); !reflect.DeepEqual(w.B, want) {
-		t.Fatalf("int? arm wrote %v, want %v", w.B, want)
-	}
-	w = Writer{}
-	opt.Encode(&w, (*int64)(nil), 0)
-	if !reflect.DeepEqual(w.B, []byte{0}) {
-		t.Fatalf("a nil int? wrote %v, want one absent presence byte", w.B)
-	}
-	r := NewReader(append([]byte{1}, append(u32(0), 5, 0, 0, 0, 0, 0, 0, 0)...), nil)
+	r := NewReader(w.B, nil)
 	if got, ok := opt.Decode(r, 0).(*int64); !ok || got == nil || *got != 5 || r.Done() != nil {
 		t.Fatalf("decoded %v (%v)", got, r.Err())
 	}
-}
-
-type intOrBool struct {
-	isBool bool
-	i      int64
-	b      bool
-}
-
-var intOrBoolCodec = &Codec[intOrBool]{
-	Type: func(p *Program) (any, error) { return UnionType(p, kind("int"), kind("bool")) },
-	Encode: func(w *Writer, v intOrBool, d int) {
-		w.U8(TagMember)
-		if v.isBool {
-			w.U32(0)
-			w.Bool(v.b)
-		} else {
-			w.U32(1)
-			w.I64(v.i)
-		}
-	},
-	Decode: func(r *Reader, d int) (v intOrBool) {
-		switch i := r.Member(); i {
-		case 0:
-			v = intOrBool{isBool: true, b: r.Bool()}
-		case 1:
-			v = intOrBool{i: r.I64()}
-		default:
-			r.Failf("union member %d out of range", i)
-		}
-		return v
-	},
-}
-
-func TestUnionArmInstantiatedAsAUnion(t *testing.T) {
-	u, err := UnionOf(nil, false, Arm(intOrBoolCodec), Arm(StringCodec))
-	if err != nil {
-		t.Fatal(err)
-	}
-	typ, _ := u.Type(nil)
-	if got, _ := json.Marshal(typ); string(got) != `{"kind":"union","members":[{"kind":"bool"},{"kind":"int"},{"kind":"string"}]}` {
-		t.Fatalf("type %s", got)
-	}
-	cases := []struct {
-		v      any
-		number uint32
-	}{
-		{intOrBool{isBool: true, b: true}, 0},
-		{intOrBool{i: 7}, 1},
-		{"a", 2},
-	}
-	for _, c := range cases {
-		var w Writer
-		u.Encode(&w, c.v, 0)
-		if w.Err() != nil || w.B[0] != TagMember {
-			t.Fatalf("%v: wrote %v (%v)", c.v, w.B, w.Err())
-		}
-		if got := binary.LittleEndian.Uint32(w.B[1:]); got != c.number {
-			t.Fatalf("%v: member %d, want %d", c.v, got, c.number)
-		}
-		r := NewReader(w.B[1:], nil)
-		if got := u.Decode(r, 0); r.Done() != nil || got != c.v {
-			t.Fatalf("%v: decoded %v (%v)", c.v, got, r.Err())
-		}
-	}
-	reversed, err := UnionOf(nil, false, Arm(StringCodec), Arm(intOrBoolCodec))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := NewReader(append(u32(1), 9, 0, 0, 0, 0, 0, 0, 0), nil)
-	if got := reversed.Decode(r, 0); r.Done() != nil || got != (intOrBool{i: 9}) {
-		t.Fatalf("decoded %v (%v)", got, r.Err())
-	}
-	both, err := UnionOf(nil, false, Arm(intOrBoolCodec), Arm(IntCodec))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r = NewReader(append(u32(1), 3, 0, 0, 0, 0, 0, 0, 0), nil)
-	if got := both.Decode(r, 0); r.Done() != nil || got != (intOrBool{i: 3}) {
-		t.Fatalf("decoded %v (%v)", got, r.Err())
-	}
-	var w Writer
-	both.Encode(&w, int64(3), 0)
-	if want := append([]byte{TagMember}, append(u32(1), 3, 0, 0, 0, 0, 0, 0, 0)...); !reflect.DeepEqual(w.B, want) {
-		t.Fatalf("a Go int64 wrote %v, want %v", w.B, want)
-	}
-}
-
-func TestUnionArmInstantiatedAsAnOptionalUnion(t *testing.T) {
-	u, err := UnionOf(nil, false, Arm(OptionalOf(intOrBoolCodec)), Arm(StringCodec))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !u.Nullable {
-		t.Fatal("not nullable")
-	}
-	v := &intOrBool{i: 2}
-	var w Writer
-	u.Encode(&w, v, 0)
-	if want := append([]byte{1, TagMember}, append(u32(1), 2, 0, 0, 0, 0, 0, 0, 0)...); !reflect.DeepEqual(w.B, want) {
-		t.Fatalf("wrote %v, want %v", w.B, want)
-	}
-	r := NewReader(append([]byte{1}, append(u32(1), 2, 0, 0, 0, 0, 0, 0, 0)...), nil)
-	if got, ok := u.Decode(r, 0).(*intOrBool); !ok || got == nil || *got != *v || r.Done() != nil {
-		t.Fatalf("decoded %v (%v)", got, r.Err())
-	}
 	w = Writer{}
-	u.Encode(&w, (*intOrBool)(nil), 0)
-	if !reflect.DeepEqual(w.B, []byte{0}) {
-		t.Fatalf("a nil *IntOrBool wrote %v", w.B)
-	}
-}
-
-func TestUnionArmInstantiatedAsUnknown(t *testing.T) {
-	u, err := UnionOf(nil, false, ArmOf[any](), Arm(StringCodec))
-	if err != nil {
-		t.Fatal(err)
-	}
-	typ, _ := u.Type(nil)
-	if got, _ := json.Marshal(typ); string(got) != `{"kind":"union","members":[{"kind":"string"},{"kind":"unknown"}]}` {
-		t.Fatalf("type %s", got)
+	opt.Encode(&w, (*int64)(nil), 0)
+	if len(w.B) != 1 || w.B[0] != SlotNull {
+		t.Fatalf("nil *int64 wrote %x, want [SlotNull]", w.B)
 	}
 }
 
@@ -296,70 +143,17 @@ type myInt8 int8
 type myUint64 uint64
 
 func TestReflectionIntegerRangeChecks(t *testing.T) {
-	u64s := must[[]uint64](t)
 	var w Writer
-	u64s.Encode(&w, []uint64{1 << 63}, 0)
-	if w.Err() == nil {
-		t.Fatal("[]uint64 encoded 1<<63 without error")
-	}
-	w = Writer{}
 	must[myUint64](t).Encode(&w, 1<<63, 0)
 	if w.Err() == nil {
 		t.Fatal("myUint64 encoded 1<<63 without error")
 	}
 	w = Writer{}
-	w.Len(1)
-	w.I64(255)
+	w.WriteSlotInt(255)
 	r := NewReader(w.B, nil)
-	must[[]int8](t).Decode(r, 0)
-	if r.Err() == nil {
-		t.Fatal("[]int8 decoded 255 without error")
-	}
-	w = Writer{}
-	w.I64(255)
-	r = NewReader(w.B, nil)
 	must[myInt8](t).Decode(r, 0)
 	if r.Err() == nil {
 		t.Fatal("myInt8 decoded 255 without error")
-	}
-	w = Writer{}
-	w.Len(1)
-	w.I64(-1)
-	r = NewReader(w.B, nil)
-	must[[]uint16](t).Decode(r, 0)
-	if r.Err() == nil {
-		t.Fatal("[]uint16 decoded -1 without error")
-	}
-}
-
-func TestUnionArmDoubleOptional(t *testing.T) {
-	u, err := UnionOf(nil, false, Arm(must[**int64](t)), Arm(StringCodec))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !u.Nullable {
-		t.Fatal("expected nullable union")
-	}
-	five := int64(5)
-	pfive := &five
-	var w Writer
-	u.Encode(&w, &pfive, 0)
-	if w.Err() != nil {
-		t.Fatal(w.Err())
-	}
-	if want := append([]byte{1, TagMember}, append(u32(0), 5, 0, 0, 0, 0, 0, 0, 0)...); !reflect.DeepEqual(w.B, want) {
-		t.Fatalf("**int64 wrote %v, want %v", w.B, want)
-	}
-	r := NewReader(append([]byte{1}, append(u32(0), 5, 0, 0, 0, 0, 0, 0, 0)...), nil)
-	got, ok := u.Decode(r, 0).(**int64)
-	if !ok || got == nil || *got == nil || **got != 5 || r.Done() != nil {
-		t.Fatalf("decoded %#v (%v)", got, r.Err())
-	}
-	var nilPtr *int64
-	w = Writer{}
-	u.Encode(&w, &nilPtr, 0)
-	if w.Err() != nil || !reflect.DeepEqual(w.B, []byte{0}) {
-		t.Fatalf("&(*int64)(nil) wrote %v (%v), want [0]", w.B, w.Err())
 	}
 }
 
@@ -469,28 +263,109 @@ func TestEffectiveTypeArgEncodingAndDecoding(t *testing.T) {
 	w := Writer{paramTypes: []ParamDesc{{Name: "x", Type: intNode}}, paramIndex: -1}
 	w.Arg("x")
 	Encode[any](&w, int64(7), 0)
-	if w.Err() != nil || len(w.B) != 8 {
-		t.Fatalf("Encode[any] with int override wrote %x (%v), want 8 bytes", w.B, w.Err())
+	if w.Err() != nil || len(w.B) != 9 || w.B[0] != SlotInt {
+		t.Fatalf("Encode[any] with int override wrote %x (%v), want 9-byte SlotInt", w.B, w.Err())
 	}
 	r := Reader{B: w.B, expectedType: intNode}
 	if got := Decode[any](&r, 0); r.Done() != nil || got != int64(7) {
 		t.Fatalf("Decode[any] = %#v (%v), want int64(7)", got, r.Err())
 	}
+
 	litNode := node(t, `{"kind":"literal","value":"ok"}`)
 	w = Writer{paramTypes: []ParamDesc{{Name: "x", Type: litNode}}, paramIndex: -1}
 	w.Arg("x")
 	Encode(&w, "ok", 0)
-	if w.Err() != nil || len(w.B) != 0 {
-		t.Fatalf("Encode literal wrote %x (%v), want 0 bytes", w.B, w.Err())
+	if w.Err() != nil || len(w.B) == 0 || w.B[0] != SlotString {
+		t.Fatalf("Encode literal wrote %x (%v), want SlotString", w.B, w.Err())
 	}
 	r = Reader{B: w.B, expectedType: litNode}
 	if got := Decode[string](&r, 0); r.Done() != nil || got != "ok" {
 		t.Fatalf("Decode literal = %q (%v), want \"ok\"", got, r.Err())
 	}
+
+	// Mismatched literal must fail.
 	w = Writer{paramTypes: []ParamDesc{{Name: "x", Type: litNode}}, paramIndex: -1}
 	w.Arg("x")
 	Encode(&w, "nope", 0)
 	if w.Err() == nil {
 		t.Fatal("mismatched string literal succeeded")
 	}
+}
+
+type fakeHandleClass struct{ ObjectHandle }
+
+func (*fakeHandleClass) BAMLCodec() (*Codec[*fakeHandleClass], error) {
+	return &Codec[*fakeHandleClass]{
+		Type:   func(*Program) (any, error) { return map[string]any{"kind": "class", "id": uint32(1)}, nil },
+		Encode: func(w *Writer, v *fakeHandleClass, _ int) { w.WriteSlotNull() },
+		Decode: func(r *Reader, _ int) *fakeHandleClass { return nil },
+	}, nil
+}
+
+type fakeEnum string
+
+func (fakeEnum) BAMLCodec() (*Codec[fakeEnum], error) {
+	return &Codec[fakeEnum]{
+		Type:   func(*Program) (any, error) { return map[string]any{"kind": "enum", "id": uint32(2)}, nil },
+		Encode: func(w *Writer, v fakeEnum, _ int) { w.WriteSlotString(string(v)) },
+		Decode: func(r *Reader, _ int) fakeEnum { return fakeEnum(r.ReadSlotString()) },
+	}, nil
+}
+
+type fakeUnion interface{ isFakeUnion() }
+
+func TestHandleContainerAndRegisteredUnionCodecs(t *testing.T) {
+	// Plain slices/maps are rejected (strict handle inputs).
+	if _, err := CodecFor[[]string](); err == nil {
+		t.Fatal("plain []string unexpectedly got a codec")
+	}
+	if _, err := CodecFor[map[string]int64](); err == nil {
+		t.Fatal("plain map[string]int64 unexpectedly got a codec")
+	}
+
+	// *ListRef[T], *MapRef[K, V], *Tuple2Ref[T0, T1] have built-in codecs.
+	lc := must[*ListRef[string]](t)
+	if raw, err := json.Marshal(mustType(t, lc)); err != nil || string(raw) != `{"kind":"list","of":{"kind":"string"}}` {
+		t.Fatalf("ListRef[string] type = %s, %v", raw, err)
+	}
+	mc := must[*MapRef[string, *fakeHandleClass]](t)
+	if raw, err := json.Marshal(mustType(t, mc)); err != nil || string(raw) != `{"key":{"kind":"string"},"kind":"map","value":{"id":1,"kind":"class"}}` {
+		t.Fatalf("MapRef[string, *fakeHandleClass] type = %s, %v", raw, err)
+	}
+	tc := must[*Tuple2Ref[int64, string]](t)
+	if raw, err := json.Marshal(mustType(t, tc)); err != nil || string(raw) != `{"items":[{"kind":"int"},{"kind":"string"}],"kind":"tuple"}` {
+		t.Fatalf("Tuple2Ref[int64, string] type = %s, %v", raw, err)
+	}
+
+	// Pointer to value-receiver enum is OptionalOf(enum); pointer-receiver handle class is class (not optional).
+	ec := must[*fakeEnum](t)
+	if raw, err := json.Marshal(mustType(t, ec)); err != nil || string(raw) != `{"kind":"optional","of":{"id":2,"kind":"enum"}}` {
+		t.Fatalf("*fakeEnum type = %s, %v", raw, err)
+	}
+	hc := must[*fakeHandleClass](t)
+	if raw, err := json.Marshal(mustType(t, hc)); err != nil || string(raw) != `{"id":1,"kind":"class"}` {
+		t.Fatalf("*fakeHandleClass type = %s, %v", raw, err)
+	}
+
+	// Registered sealed union interface works via RegisterCodec.
+	RegisterCodec[fakeUnion](&Codec[fakeUnion]{
+		Type: func(*Program) (any, error) {
+			return map[string]any{"kind": "union", "members": []any{map[string]any{"kind": "int"}}}, nil
+		},
+		Encode: func(w *Writer, _ fakeUnion, _ int) { w.WriteSlotNull() },
+		Decode: func(r *Reader, _ int) fakeUnion { return nil },
+	})
+	uc := must[*ListRef[fakeUnion]](t)
+	if raw, err := json.Marshal(mustType(t, uc)); err != nil || string(raw) != `{"kind":"list","of":{"kind":"union","members":[{"kind":"int"}]}}` {
+		t.Fatalf("ListRef[fakeUnion] type = %s, %v", raw, err)
+	}
+}
+
+func mustType[T any](t *testing.T, c *Codec[T]) any {
+	t.Helper()
+	v, err := c.Type(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
 }

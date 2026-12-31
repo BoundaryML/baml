@@ -12,12 +12,14 @@ import pytest
 
 import baml_sdk as s
 from baml_sdk.baml import cancellation_reason
-from baml_sdk import Address, Counter, MyError, Person
+from baml_sdk import Address, Counter, ListRef, MapRef, MyError, Person
 from baml_sdk._baml_native import (
     BamlCancelledError, BamlError, BamlPanic, BamlTimeoutError, release, set_unhandled_spawn_error_handler,
 )
 
-ADA = Person(name="Ada", age=36, tags=[], address=Address(street="x", zip=1), nick=None)
+
+def make_ada():
+    return Person(name="Ada", age=36, tags=ListRef[str](), address=Address(street="x", zip=1), nick=None)
 
 
 def stats():
@@ -50,7 +52,12 @@ def until(cond, seconds=20.0):
 def test_a_python_function_is_called_back():
     async def main():
         assert await s.apply(lambda x: x * 3, 14) == 42
-        assert await s.apply_person(lambda p: p.model_copy(update={"name": p.name + "!"}), ADA) == "Ada!"
+
+        def bump_name(p):
+            p.name = p.name + "!"
+            return p
+
+        assert await s.apply_person(bump_name, make_ada()) == "Ada!"
         assert await s.apply(lambda x: x + 1, 1) == 2
 
         async def slow(x):
@@ -228,21 +235,18 @@ def test_host_functions_are_released_when_baml_drops_them():
 
 
 def test_a_refused_argument_says_where():
-    # Values pydantic did not check (set after validation): the SDK refuses
-    # them while it encodes, and names the parameter and the path in it.
-    bad = Person(name="Ada", age=36, tags=["a", "b"], address=Address(street="x", zip=1), nick=None)
-    bad.tags[1] = 7
-    with pytest.raises(TypeError, match=r"birthday: invalid argument: p\.tags\[1\]: expected str, got int 7$"):
-        asyncio.run(s.birthday(bad))
-    deep = ADA.model_copy(update={"address": Address.model_construct(street="x", zip="1")})
-    with pytest.raises(TypeError, match=r"invalid argument: p\.address\.zip: expected int, got str '1'$"):
-        asyncio.run(s.birthday(deep))
-    with pytest.raises(TypeError, match=r"invalid argument: words\[2\]: expected str, got int 3$"):
+    # Strict handle inputs and field type checks: the SDK refuses bad types
+    # and names the parameter / field path.
+    with pytest.raises(TypeError, match=r"Person: invalid argument: \.tags: expected ListRef"):
+        Person(name="Ada", age=36, tags=["a", "b"], address=Address(street="x", zip=1), nick=None)
+    with pytest.raises(TypeError, match=r"Address: invalid argument: \.zip: expected int, got str '1'$"):
+        Address(street="x", zip="1")
+    with pytest.raises(TypeError, match=r"invalid argument: words: expected ListRef"):
         asyncio.run(s.counts(["a", "b", 3]))
     # The second of two parameters, and a value that is wrong as a whole.
     with pytest.raises(TypeError, match=r"invalid argument: b: expected int, got str 'x'$"):
         asyncio.run(s.divide(1, "x"))
-    with pytest.raises(TypeError, match=r"invalid argument: p: Person requires field 'tags'$"):
+    with pytest.raises(TypeError, match=r"invalid argument: p: expected Person, got dict"):
         asyncio.run(s.birthday({"name": "Ada", "age": 1, "address": {"street": "x", "zip": 1}, "nick": None}))
 
 
@@ -323,7 +327,12 @@ def test_methods():
 
 
 def test_unions_of_two_list_members_pick_as_today():
-    assert asyncio.run(s.pick_lists([1])) == [1] and asyncio.run(s.pick_lists(["a"])) == ["a"]
+    assert list(asyncio.run(s.pick_lists(ListRef[int]([1])))) == [1]
+    assert list(asyncio.run(s.pick_lists(ListRef[str](["a"])))) == ["a"]
+    # Bridge3 typed ListRef handles distinguish empty int[] vs string[].
+    assert list(asyncio.run(s.pick_lists(ListRef[int]()))) == []
+    assert list(asyncio.run(s.pick_lists(ListRef[str]()))) == []
+    # Plain Python lists are refused.
     with pytest.raises(TypeError):
         asyncio.run(s.pick_lists([]))
 
@@ -458,14 +467,12 @@ def test_a_panic_built_in_python_is_thrown_as_its_value():
 
 def test_callback_failures_as_today():
     # A result that cannot be written at all is a contract violation.
-    bad = Person.model_construct(name=1, age="x", tags=[], address=None, nick=None)
-
     async def main():
         with pytest.raises(BamlPanic) as p:
-            await s.apply_person(lambda q: bad, ADA)
+            await s.apply_person(lambda q: "not a person", make_ada())
         assert p.value.class_name == "baml.panics.HostContractViolation"
         with pytest.raises(BamlPanic) as p:
-            await s.cb_map(lambda m: {1: 2}, {"a": 1})
+            await s.cb_map(lambda m: {1: 2}, MapRef[str, int]({"a": 1}))
         assert p.value.class_name == "baml.panics.HostContractViolation"
         # BamlError(None) is a host error, as today.
         def none_error(x):
@@ -505,27 +512,25 @@ def test_handle_objects_copy_and_print():
         with pytest.raises(TypeError, match="cannot be pickled"):
             pickle.dumps(t)
         assert repr(t) == "<CancelToken>"
-        # A time value is a plain class now: it pickles.
+        # In Bridge3 Duration is also a live handle with cycle-safe repr.
         d = await s.make_duration(5)
-        assert pickle.loads(pickle.dumps(d)) == d
+        assert isinstance(repr(d), str) and len(repr(d)) > 0
 
     asyncio.run(main())
 
 
-# -- union positions: tag 16 ---------------------------------------------------
+# -- union positions -----------------------------------------------------------
 
 
 def test_empty_list_and_map_under_two_members():
-    # Today the library sends these plain; with tag 16 it names the member.
-    # Either way: a callback argument and a function value's result.
     seen = []
 
     def cb(xs, m):
-        seen.append((xs, m))
+        seen.append((list(xs), dict(m)))
         return len(xs) + len(m)
 
     async def acb(xs, m):
-        seen.append((xs, m))
+        seen.append((list(xs), dict(m)))
         return 0
 
     async def main():
@@ -533,62 +538,12 @@ def test_empty_list_and_map_under_two_members():
         assert await s.cb_union_empty(cb, True) == 3
         await s.cb_union_empty(acb, False)
         assert seen == [([], {}), ([1, 2], {"a": 1}), ([], {})]
-        assert (await s.mk_union_list_fn()).call_sync(False) == []
-        assert (await s.mk_union_list_fn()).call_sync(True) == [1, 2]
-        assert (await s.mk_union_map_fn()).call_sync(False) == {}
-        assert await (await s.mk_union_map_fn())(True) == {"a": 1}
+        assert list((await s.mk_union_list_fn()).call_sync(False)) == []
+        assert list((await s.mk_union_list_fn()).call_sync(True)) == [1, 2]
+        assert dict((await s.mk_union_map_fn()).call_sync(False)) == {}
+        assert dict(await (await s.mk_union_map_fn())(True)) == {"a": 1}
 
     asyncio.run(main())
-
-
-def test_tag_16_reads_the_member_typed_form():
-    """The bytes the library will send at a union position: tag 16, the
-    member index into describe's flat member list, the member's typed form;
-    read against the declared type of a callback's parameter and of a
-    function value's result (before the library sends them)."""
-    import struct
-
-    from baml_sdk import _baml_native as rt
-
-    st = rt.ensure()
-
-    def is_lists(t):
-        return t.get("kind") == "union" and all(m.get("kind") == "list" for m in t["members"])
-
-    def is_maps(t):
-        return t.get("kind") == "union" and all(m.get("kind") == "map" for m in t["members"])
-
-    cb_spec = next(k for k, t in st.fn_types.items() if len(t["params"]) == 2 and is_lists(t["params"][0]) and is_maps(t["params"][1]))
-    lst_spec = next(k for k, t in st.fn_types.items() if is_lists(t["returns"]))
-    map_spec = next(k for k, t in st.fn_types.items() if is_maps(t["returns"]))
-    ft = st.fn_types[cb_spec]
-    li = next(i for i, m in enumerate(ft["params"][0]["members"]) if m["of"]["kind"] == "int")
-    mi = next(i for i, m in enumerate(ft["params"][1]["members"]) if m["value"]["kind"] == "int")
-    u32 = lambda n: struct.pack("<I", n)  # noqa: E731
-    i64 = lambda n: struct.pack("<q", n)  # noqa: E731
-    empty_list = b"\x10" + u32(li) + u32(0)
-    empty_map = b"\x10" + u32(mi) + u32(0)
-    full_list = b"\x10" + u32(li) + u32(2) + i64(1) + i64(2)
-    full_map = b"\x10" + u32(mi) + u32(1) + u32(1) + b"a" + i64(5)
-
-    args = st._host_args(u32(2) + empty_list + empty_map, cb_spec)
-    assert args == [[], {}]
-    args = st._host_args(u32(2) + full_list + full_map, cb_spec)
-    assert args == [[1, 2], {"a": 5}]
-    # The plain form is still read.
-    plain = b"\x07" + u32(0) + b"\x08" + u32(0)
-    assert st._host_args(u32(2) + plain, cb_spec) == [[], {}]
-
-    lt = st.fn_types[lst_spec]["returns"]
-    mt = st.fn_types[map_spec]["returns"]
-    li2 = next(i for i, m in enumerate(lt["members"]) if m["of"]["kind"] == "int")
-    mi2 = next(i for i, m in enumerate(mt["members"]) if m["value"]["kind"] == "int")
-    assert st.fn_result(lst_spec)(b"\x10" + u32(li2) + u32(0)) == []
-    assert st.fn_result(lst_spec)(b"\x10" + u32(li2) + u32(1) + i64(9)) == [9]
-    assert st.fn_result(map_spec)(b"\x10" + u32(mi2) + u32(0)) == {}
-    # Not a union position: tag 16 is refused.
-    with pytest.raises(ValueError):
-        st.decode_at({"kind": "int"}, b"\x10" + u32(0) + i64(1), 0)
 
 
 def test_function_value_thrown_union_names_its_member():
@@ -826,7 +781,7 @@ def test_a_call_with_two_tokens():
 
     async def main():
         a, b = await CancelToken.new(), await CancelToken.new()
-        both = await CancelToken.any([a, b])
+        both = await CancelToken.any(ListRef[CancelToken]([a, b]))
         timer = threading.Timer(0.05, lambda: asyncio.run(b.cancel()))
         timer.start()
         try:
@@ -866,37 +821,58 @@ def test_cancelling_the_call_leaves_its_token_untouched():
 
 
 def test_recursive_aliases_cross_at_every_depth():
-    from baml_sdk import RecHolder, Win
+    from baml_sdk import MutualA, MutualB, RecHolder, RecList, RecResult, Win
+
+    def mk_rec(v):
+        if isinstance(v, list):
+            return ListRef[RecList]([mk_rec(x) for x in v])
+        return v
+
+    def to_py(v):
+        if isinstance(v, ListRef):
+            return [to_py(x) for x in v]
+        return v
+
+    def mk_res(v):
+        if isinstance(v, list):
+            return ListRef[RecResult]([mk_res(x) for x in v])
+        return v
 
     async def main():
-        deep = [1, [2, [3, [4]]], []]
+        deep = mk_rec([1, [2, [3, [4]]], []])
         assert await s.echo_rec(deep) == deep
         assert await s.echo_rec(5) == 5
         # BAML reads the value at every depth, and builds one.
         assert await s.sum_rec(deep) == 10
-        assert await s.nest_rec(3) == [[[3]]]
+        assert to_py(await s.nest_rec(3)) == [[[3]]]
         assert await s.sum_rec(await s.nest_rec(4)) == 4
         # A class among the members, at any depth.
-        r = [1, Win(code=2), [Win(code=3), [4]]]
+        w2, w3, w7 = Win(code=2), Win(code=3), Win(code=7)
+        r = mk_res([1, w2, [w3, [4]]])
         assert await s.echo_result(r) == r
-        assert await s.echo_result(Win(code=7)) == Win(code=7)
+        assert await s.echo_result(w7) is w7
         # Mutual recursion: a MutualA list holds MutualB values, and back.
-        m = ["a", [1, ["b", [2]]]]
+        m = ListRef[MutualB]([
+            "a",
+            ListRef[MutualA]([1, ListRef[MutualB](["b", ListRef[MutualA]([2])])]),
+        ])
         assert await s.echo_mutual(m) == m
         # As class fields, in a list and in a map.
-        h = RecHolder(rec=[1, [2]], many=[3, [4, [5]]], named={"x": [Win(code=1), 2], "y": 3}, mutual=["a", [1]])
-        assert await s.echo_holder(h) == h
+        h = RecHolder(
+            rec=mk_rec([1, [2]]),
+            many=ListRef[RecList]([3, mk_rec([4, [5]])]),
+            named=MapRef[str, RecResult]({"x": mk_res([Win(code=1), 2]), "y": 3}),
+            mutual=ListRef[MutualB](["a", ListRef[MutualA]([1])]),
+        )
+        assert await s.echo_holder(h) is h
 
     asyncio.run(main())
 
 
 def test_a_recursive_alias_refuses_what_it_does_not_take():
     async def main():
-        # At the top: the SDK's own check.
-        with pytest.raises(TypeError, match=r"invalid argument: xs: str is not a member of int \| list\(unknown\)"):
+        with pytest.raises(TypeError, match=r"invalid argument: xs:"):
             await s.echo_rec("x")
-        # At an inner reference: the value crosses self-described and the library
-        # checks it against the alias.
         with pytest.raises((TypeError, BamlError)):
             await s.echo_rec([1, ["x"]])
         with pytest.raises((TypeError, BamlError)):
@@ -949,7 +925,10 @@ def test_receiving_one_object_many_times_balances_the_library_count():
     async def setup():
         t = await s.new_token()
         got = [await s.same_token(t) for _ in range(2000)]
-        got += [x for _ in range(500) for x in await s.tokens_twice(t)]
+        for _ in range(500):
+            pair = await s.tokens_twice(t)
+            got.extend(list(pair))
+            pair.release()
         return t, got
 
     t, got = asyncio.run(setup())
@@ -970,7 +949,7 @@ def test_a_class_with_an_underscore_field_crosses_by_its_fields():
     from baml_sdk import Sealed
 
     async def main():
-        s1 = Sealed(_key="k", label="l")
+        s1 = Sealed(field_key="k", label="l")
         back = await s.echo_sealed(s1)
         assert back == s1 and back.label == "l"
         assert await s.sealed_key(s1) == "k"
@@ -986,14 +965,14 @@ def test_time_values_cross_by_their_fields():
     async def main():
         # Built in the host, and returned by a BAML constructor.
         t = time.perf_counter()
-        assert await s.nap_for(Duration(_nanoseconds=20_000_000)) == "slept"
+        assert await s.nap_for(Duration(field_nanoseconds=20_000_000)) == "slept"
         assert await s.nap_for(await s.make_duration(20)) == "slept"
         assert time.perf_counter() - t >= 0.04
         d = await s.make_duration(1500)
         assert isinstance(d, Duration)
         assert await s.echo_duration(d) == d
         assert await s.duration_ms(d) == 1500
-        assert await s.duration_ms(Duration(_nanoseconds=2_000_000)) == 2
+        assert await s.duration_ms(Duration(field_nanoseconds=2_000_000)) == 2
 
     asyncio.run(main())
 

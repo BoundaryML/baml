@@ -1,21 +1,8 @@
-//! [`Json`](super::Json): BAML's `baml.json.json` as `serde_json::Value`,
-//! with today's rules (`bridge_rust/src/json.rs`):
-//!
-//! - Integers: every `i64` crosses as a BAML `int`; a wider integer (a
-//!   `u64` past `i64::MAX`, or an `arbitrary_precision` number) as a
-//!   `bigint`. A `bigint` decodes when it fits `i64` or `u64`.
-//! - Floats: an integral float stays a float.
-//! - Decoding fails with [`DecodeError::NotJson`] on a `bigint` outside
-//!   `i64`/`u64`, a non-finite float, or a value that is not JSON at all (a
-//!   class, enum, tuple, bytes, handle or host value).
-//!
-//! The library describes a `json` position one level unrolled:
-//! `optional(union[bool, int, float, string, bigint, list<unknown>,
-//! map<string, unknown>])` (the alias's members in the canonical order, its
-//! self-references as `unknown`). So the typed form is a presence byte,
-//! then, host → library, the value self-described (a union is
-//! self-describing that way), and, library → host, the member index and the
-//! member's typed form, list elements and map values self-described.
+//! [`Json`](super::Json): BAML's `baml.json.json` as `serde_json::Value`
+//! over flat Format v7 slots (allocating temporary list/map handles on input
+//! and walking handles on output).
+
+use std::collections::HashSet;
 
 use num_bigint::BigInt;
 use serde_json::{Map as JsonMap, Number, Value as Json};
@@ -23,65 +10,22 @@ use serde_json::{Map as JsonMap, Number, Value as Json};
 use super::{
     DecodeError, Reader, Writer,
     codec::{EncodeDynamic, FromDynamic},
-    tag,
+    handles::{ObjectHandle, handle_kind},
     value::{Value, decode_dynamic},
 };
 
-const MEMBER_BOOL: u32 = 0;
-const MEMBER_INT: u32 = 1;
-const MEMBER_FLOAT: u32 = 2;
-const MEMBER_STRING: u32 = 3;
-const MEMBER_BIGINT: u32 = 4;
-const MEMBER_LIST: u32 = 5;
-const MEMBER_MAP: u32 = 6;
-
 pub fn encode_json(value: &Json, w: &mut Writer<'_>) {
-    if value.is_null() {
-        w.bool(false);
-    } else {
-        w.bool(true);
-        value.encode_dynamic(w);
-    }
+    value.encode_dynamic(w);
 }
 
 pub fn decode_json(r: &mut Reader<'_>) -> Result<Json, DecodeError> {
-    if !r.bool()? {
-        return Ok(Json::Null);
-    }
-    let index = r.u32()?;
-    member(index, r)
+    let mut visiting = HashSet::new();
+    decode_json_with(r, &mut visiting)
 }
 
-fn member(index: u32, r: &mut Reader<'_>) -> Result<Json, DecodeError> {
-    match index {
-        MEMBER_BOOL => Ok(Json::Bool(r.bool()?)),
-        MEMBER_INT => Ok(Json::Number(r.i64()?.into())),
-        MEMBER_BIGINT => bigint(&r.bigint()?),
-        MEMBER_FLOAT => float(r.f64()?),
-        MEMBER_STRING => Ok(Json::String(r.string()?)),
-        MEMBER_LIST => {
-            let n = r.count()?;
-            let mut items = Vec::with_capacity(r.capacity(n));
-            for _ in 0..n {
-                items.push(from_value(decode_dynamic(r)?)?);
-            }
-            Ok(Json::Array(items))
-        }
-        MEMBER_MAP => {
-            let n = r.count()?;
-            let mut map = JsonMap::new();
-            for _ in 0..n {
-                let key = r.string()?;
-                map.insert(key, from_value(decode_dynamic(r)?)?);
-            }
-            Ok(Json::Object(map))
-        }
-        index => Err(DecodeError::InvalidUnionOptionIndex {
-            union: "baml.json.json",
-            index,
-            arm_count: 7,
-        }),
-    }
+fn decode_json_with(r: &mut Reader<'_>, visiting: &mut HashSet<u64>) -> Result<Json, DecodeError> {
+    let val = decode_dynamic(r)?;
+    from_value_with(val, r.linked_arc(), visiting)
 }
 
 fn bigint(int: &BigInt) -> Result<Json, DecodeError> {
@@ -130,97 +74,171 @@ pub(crate) fn from_value(value: Value) -> Result<Json, DecodeError> {
         Value::Tuple(_) => not_json("a tuple"),
         Value::Instance { .. } => not_json("a class instance"),
         Value::Enum { .. } => not_json("an enum value"),
-        Value::Object { .. } | Value::Handle { .. } => not_json("a handle"),
+        Value::Object { .. } | Value::Handle { .. } | Value::RefHandle { .. } => {
+            not_json("a handle")
+        }
         Value::HostValue(_) => not_json("a host value"),
+    }
+}
+
+fn from_value_with(
+    value: Value,
+    linked: std::sync::Arc<super::library::Linked>,
+    visiting: &mut HashSet<u64>,
+) -> Result<Json, DecodeError> {
+    let Value::RefHandle { handle, kind, .. } = value else {
+        return from_value(value);
+    };
+    let obj = ObjectHandle::from_parts(handle, linked);
+    match kind {
+        handle_kind::LIST => {
+            let id = obj.id();
+            if !visiting.insert(id) {
+                return Err(DecodeError::NotJson { got: "cyclic list" });
+            }
+            let res = (|| {
+                let bytes =
+                    obj.list_slice_bytes(0, u64::MAX)
+                        .map_err(|_| DecodeError::NotJson {
+                            got: "unreadable list",
+                        })?;
+                let mut r = Reader::new(&bytes, obj.linked());
+                let n = r.count()?;
+                let mut out = Vec::with_capacity(r.capacity(n));
+                for _ in 0..n {
+                    out.push(decode_json_with(&mut r, visiting)?);
+                }
+                Ok(Json::Array(out))
+            })();
+            visiting.remove(&id);
+            res
+        }
+        handle_kind::MAP => {
+            let id = obj.id();
+            if !visiting.insert(id) {
+                return Err(DecodeError::NotJson { got: "cyclic map" });
+            }
+            let res = (|| {
+                let bytes = obj.map_entries_bytes().map_err(|_| DecodeError::NotJson {
+                    got: "unreadable map",
+                })?;
+                let mut r = Reader::new(&bytes, obj.linked());
+                let n = r.count()?;
+                let mut out = JsonMap::new();
+                for _ in 0..n {
+                    let k = decode_dynamic(&mut r)?;
+                    let Value::String(key) = k else {
+                        return Err(DecodeError::NotJson {
+                            got: "a map with a key that is not a string",
+                        });
+                    };
+                    let v = decode_json_with(&mut r, visiting)?;
+                    out.insert(key, v);
+                }
+                Ok(Json::Object(out))
+            })();
+            visiting.remove(&id);
+            res
+        }
+        _ => Err(DecodeError::NotJson { got: "a handle" }),
     }
 }
 
 fn encode_number(number: &Number, w: &mut Writer<'_>) {
     if let Some(int) = number.as_i64() {
-        w.u8(tag::INT);
-        w.i64(int);
+        w.slot_int(int);
         return;
     }
-    // `as_f64` also rounds integers, so ask what the number *is*.
     if let Some(float) = number.as_f64().filter(|_| number.is_f64()) {
-        w.u8(tag::FLOAT);
-        w.f64(float);
+        w.slot_float(float);
         return;
     }
     let text = number.to_string();
     match text.parse::<BigInt>() {
-        Ok(int) => {
-            w.u8(tag::BIGINT);
-            w.bigint(&int);
+        Ok(int) => w.slot_bigint(&int),
+        Err(_) => w.slot_float(if text.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        }),
+    }
+}
+
+fn json_exceeds_depth(val: &Json, depth: usize) -> bool {
+    match val {
+        Json::Array(items) => {
+            depth >= super::wire::MAX_DEPTH
+                || items.iter().any(|item| json_exceeds_depth(item, depth + 1))
         }
-        Err(_) => {
-            w.u8(tag::FLOAT);
-            w.f64(if text.starts_with('-') {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            });
+        Json::Object(entries) => {
+            depth >= super::wire::MAX_DEPTH
+                || entries
+                    .values()
+                    .any(|value| json_exceeds_depth(value, depth + 1))
+        }
+        _ => false,
+    }
+}
+
+fn encode_json_checked(val: &Json, w: &mut Writer<'_>) {
+    match val {
+        Json::Null => w.slot_null(),
+        Json::Bool(b) => w.slot_bool(*b),
+        Json::Number(n) => encode_number(n, w),
+        Json::String(s) => w.slot_string(s),
+        Json::Array(items) => {
+            let linked = std::sync::Arc::clone(w.linked_arc());
+            let res = ObjectHandle::alloc_typed(
+                &linked,
+                r#"{"kind":"list","of":{"kind":"alias","qualified_name":"baml.json.json"}}"#,
+                |iw| {
+                    iw.count(items.len());
+                    for item in items {
+                        encode_json_checked(item, iw);
+                    }
+                },
+            );
+            match res {
+                Ok(h) => w.slot_handle(h.handle()),
+                Err(e) => w.refuse(e.to_string()),
+            }
+        }
+        Json::Object(entries) => {
+            let linked = std::sync::Arc::clone(w.linked_arc());
+            let res = ObjectHandle::alloc_typed(
+                &linked,
+                r#"{"kind":"map","key":{"kind":"string"},"value":{"kind":"alias","qualified_name":"baml.json.json"}}"#,
+                |iw| {
+                    iw.count(entries.len());
+                    for (key, value) in entries {
+                        iw.slot_string(key);
+                        encode_json_checked(value, iw);
+                    }
+                },
+            );
+            match res {
+                Ok(h) => w.slot_handle(h.handle()),
+                Err(e) => w.refuse(e.to_string()),
+            }
         }
     }
 }
 
 impl EncodeDynamic for Json {
     fn encode_dynamic(&self, w: &mut Writer<'_>) {
-        match self {
-            Json::Null => w.u8(tag::NULL),
-            Json::Bool(b) => {
-                w.u8(tag::BOOL);
-                w.bool(*b);
-            }
-            Json::Number(n) => encode_number(n, w),
-            Json::String(s) => {
-                w.u8(tag::STRING);
-                w.str(s);
-            }
-            Json::Array(items) => {
-                if !w.enter() {
-                    return;
-                }
-                w.u8(tag::LIST);
-                w.count(items.len());
-                for item in items {
-                    item.encode_dynamic(w);
-                }
-                w.leave();
-            }
-            Json::Object(entries) => {
-                if !w.enter() {
-                    return;
-                }
-                w.u8(tag::MAP);
-                w.count(entries.len());
-                for (key, value) in entries {
-                    w.u8(tag::STRING);
-                    w.str(key);
-                    value.encode_dynamic(w);
-                }
-                w.leave();
-            }
+        if json_exceeds_depth(self, 0) {
+            w.fail(super::error::EncodeError::TooDeep {
+                limit: super::wire::MAX_DEPTH,
+            });
+            return;
         }
+        encode_json_checked(self, w);
     }
 }
 
-/// A value that is not JSON fails with [`DecodeError::NotJson`] rather than
-/// `Ok(None)`: `json` takes every JSON value, so nothing else could read it.
-///
-/// `json` is a union at its site, so the library may name the member (tag
-/// 16: the index in the site's flat members, then the member's typed form)
-/// where the value is self-described: a callback's argument, a function
-/// value's result, a thrown value.
 impl FromDynamic for Json {
     fn from_dynamic(r: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
-        let start = r.position();
-        if r.u8()? == tag::MEMBER {
-            let index = r.u32()?;
-            return member(index, r).map(Some);
-        }
-        r.seek(start);
-        from_value(decode_dynamic(r)?).map(Some)
+        decode_json(r).map(Some)
     }
 }
 

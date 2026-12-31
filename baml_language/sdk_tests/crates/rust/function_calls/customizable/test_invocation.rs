@@ -2,7 +2,12 @@
 use baml_sdk::baml::spawn::CancelToken;
 use baml_sdk::baml_bridge::OptionalArg::Unset;
 use baml_sdk::host_callable_tests as baml;
-use baml_sdk::{BamlOptions, hello_world, hello_world_with_options};
+use baml_sdk::{BamlOptions, ListRef, hello_world, hello_world_with_options};
+
+fn to_vec<T: baml_sdk::baml_bridge::codec::Decode>(list: ListRef<T>) -> Vec<T> {
+    let len = list.len().unwrap();
+    list.slice(0, len).unwrap()
+}
 
 mod invocation_options {
     use super::*;
@@ -10,27 +15,35 @@ mod invocation_options {
     async fn test_four_call_forms() {
         let options = BamlOptions::new().timeout_ms(1000);
         assert_eq!(
-            baml_sdk::optional_args_probe(1, Unset, Unset)
-                .await
-                .unwrap(),
+            to_vec(
+                baml_sdk::optional_args_probe(1, Unset, Unset)
+                    .await
+                    .unwrap()
+            ),
             vec![Some(1), Some(5), Some(99)]
         );
         assert_eq!(
-            baml_sdk::optional_args_probe(1, Some(7), Unset)
-                .await
-                .unwrap(),
+            to_vec(
+                baml_sdk::optional_args_probe(1, Some(7), Unset)
+                    .await
+                    .unwrap()
+            ),
             vec![Some(1), Some(7), Some(99)]
         );
         assert_eq!(
-            baml_sdk::optional_args_probe_with_options(1, Unset, Unset, &options)
-                .await
-                .unwrap(),
+            to_vec(
+                baml_sdk::optional_args_probe_with_options(1, Unset, Unset, &options)
+                    .await
+                    .unwrap()
+            ),
             vec![Some(1), Some(5), Some(99)]
         );
         assert_eq!(
-            baml_sdk::optional_args_probe_with_options(1, Some(7), Unset, &options)
-                .await
-                .unwrap(),
+            to_vec(
+                baml_sdk::optional_args_probe_with_options(1, Some(7), Unset, &options)
+                    .await
+                    .unwrap()
+            ),
             vec![Some(1), Some(7), Some(99)]
         );
     }
@@ -38,27 +51,35 @@ mod invocation_options {
     async fn test_four_call_forms_async() {
         let options = BamlOptions::new().timeout_ms(1000);
         assert_eq!(
-            baml_sdk::optional_args_probe(1, Unset, Unset)
-                .await
-                .unwrap(),
+            to_vec(
+                baml_sdk::optional_args_probe(1, Unset, Unset)
+                    .await
+                    .unwrap()
+            ),
             vec![Some(1), Some(5), Some(99)]
         );
         assert_eq!(
-            baml_sdk::optional_args_probe(1, Some(7), Unset)
-                .await
-                .unwrap(),
+            to_vec(
+                baml_sdk::optional_args_probe(1, Some(7), Unset)
+                    .await
+                    .unwrap()
+            ),
             vec![Some(1), Some(7), Some(99)]
         );
         assert_eq!(
-            baml_sdk::optional_args_probe_with_options(1, Unset, Unset, &options)
-                .await
-                .unwrap(),
+            to_vec(
+                baml_sdk::optional_args_probe_with_options(1, Unset, Unset, &options)
+                    .await
+                    .unwrap()
+            ),
             vec![Some(1), Some(5), Some(99)]
         );
         assert_eq!(
-            baml_sdk::optional_args_probe_with_options(1, Some(7), Unset, &options)
-                .await
-                .unwrap(),
+            to_vec(
+                baml_sdk::optional_args_probe_with_options(1, Some(7), Unset, &options)
+                    .await
+                    .unwrap()
+            ),
             vec![Some(1), Some(7), Some(99)]
         );
     }
@@ -74,9 +95,11 @@ mod invocation_options {
     #[tokio::test]
     async fn test_omitted_argument_is_not_null() {
         assert_eq!(
-            baml_sdk::optional_args_probe_with_options(1, None, Unset, BamlOptions::default())
-                .await
-                .unwrap(),
+            to_vec(
+                baml_sdk::optional_args_probe_with_options(1, None, Unset, BamlOptions::default())
+                    .await
+                    .unwrap()
+            ),
             vec![Some(1), None, Some(99)]
         );
     }
@@ -106,10 +129,12 @@ mod invocation_surfaces {
             .await
             .unwrap();
         assert_eq!(
-            value
-                .probe_with_options(2, Unset, BamlOptions::default())
-                .await
-                .unwrap(),
+            to_vec(
+                value
+                    .probe_with_options(2, Unset, BamlOptions::default())
+                    .await
+                    .unwrap()
+            ),
             vec![Some(8), Some(2), Some(5)]
         );
     }
@@ -119,10 +144,12 @@ mod invocation_surfaces {
             .await
             .unwrap();
         assert_eq!(
-            value
-                .probe_with_options(2, Unset, BamlOptions::default())
-                .await
-                .unwrap(),
+            to_vec(
+                value
+                    .probe_with_options(2, Unset, BamlOptions::default())
+                    .await
+                    .unwrap()
+            ),
             vec![Some(8), Some(2), Some(5)]
         );
     }
@@ -183,7 +210,9 @@ mod invocation_lifecycle {
                 CancelToken::new().await.unwrap(),
                 CancelToken::new().await.unwrap(),
             ];
-            let token = CancelToken::any(sources.to_vec()).await.unwrap();
+            let token = CancelToken::any(ListRef::new(sources.clone()).unwrap())
+                .await
+                .unwrap();
             sources[index].cancel().await.unwrap();
             assert!(token.is_cancelled().await.unwrap());
             assert!(!sources[1 - index].is_cancelled().await.unwrap());

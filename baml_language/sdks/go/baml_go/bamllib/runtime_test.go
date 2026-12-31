@@ -46,13 +46,13 @@ func roundTripInt(ctx context.Context, p *Program, v int64) (int64, error) {
 		return 0, err
 	}
 	w := c.Writer()
-	w.Present(true)
-	w.I64(v)
+	w.U32(1)
+	w.WriteSlotInt(v)
 	r, err := c.Run()
 	if err != nil {
 		return 0, err
 	}
-	out := r.I64()
+	out := r.ReadSlotInt()
 	return out, c.End()
 }
 
@@ -62,11 +62,13 @@ func sleepMs(ctx context.Context, p *Program, ms int64) error {
 		return err
 	}
 	w := c.Writer()
-	w.Present(true)
-	w.I64(ms)
-	if _, err := c.Run(); err != nil {
+	w.U32(1)
+	w.WriteSlotInt(ms)
+	r, err := c.Run()
+	if err != nil {
 		return err
 	}
+	r.ReadSlotNull()
 	return c.End()
 }
 
@@ -76,13 +78,13 @@ func roundTripString(ctx context.Context, p *Program, s string) (string, error) 
 		return "", err
 	}
 	w := c.Writer()
-	w.Present(true)
-	w.String(s)
+	w.U32(1)
+	w.WriteSlotString(s)
 	r, err := c.Run()
 	if err != nil {
 		return "", err
 	}
-	out := r.String()
+	out := r.ReadSlotStringValue()
 	return out, c.End()
 }
 
@@ -227,10 +229,10 @@ func TestStaleLibraryIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Writer().Present(true)
-	c.Writer().I64(5)
+	c.Writer().U32(1)
+	c.Writer().WriteSlotInt(5)
 	r, err := c.Run()
-	if err != nil || r.I64() != 5 || c.End() != nil {
+	if err != nil || r.ReadSlotInt() != 5 || c.End() != nil {
 		t.Fatal("matching function failed", err)
 	}
 }
@@ -259,12 +261,14 @@ func TestTwoProgramsShareOneLibrary(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			c.Writer().Present(true)
-			c.Writer().I64(5)
-			if _, err := c.Run(); err != nil {
+			c.Writer().U32(1)
+			c.Writer().WriteSlotInt(5)
+			r, err := c.Run()
+			if err != nil {
 				t.Error(err)
 				return
 			}
+			r.ReadSlotNull()
 			_ = c.End()
 		}()
 	}

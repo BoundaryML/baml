@@ -10,6 +10,7 @@
 
 use super::{library::Linked, value::DescribedTy};
 
+/// A type as the SDK spells it in a shape string.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ShapeTy {
     Int,
@@ -20,21 +21,37 @@ pub(crate) enum ShapeTy {
     Bytes,
     BigInt,
     Unknown,
+    /// A literal, as spelled (`"red"`, `7`, `true`).
     Literal(String),
+    /// A class or enum, by qualified name.
     Named(String),
     Optional(Box<ShapeTy>),
     List(Box<ShapeTy>),
     Map(Box<ShapeTy>, Box<ShapeTy>),
     Tuple(Vec<ShapeTy>),
     Union(Vec<ShapeTy>),
+    /// `baml.host.Value`.
     HostValue,
+    /// A function type: parameter types, result, throws (`never`,
+    /// `unknown` for one written without a `throws` clause, or a type).
     Function(Vec<ShapeTy>, Box<ShapeTy>, Box<ShapeTy>),
+    /// A future type: result type, throws type.
+    Future(Box<ShapeTy>, Box<ShapeTy>),
+    /// `never` (a function type's throws).
     Never,
+    /// `$i`: the i-th type parameter of the enclosing generic function or
+    /// class.
     Param(u32),
+    /// `$i.Item`: an associated type of the i-th type parameter (`T.Item`
+    /// with `T extends Source`), which the library's template describes as
+    /// `erased`: each instance describes its own type.
     Projection(u32, String),
+    /// `@Name<A, B>`: an instantiated generic class.
     Generic(String, Vec<ShapeTy>),
 }
 
+/// A parsed type shape: a class's fields, an enum's variants, or an opaque
+/// class (it crosses as a handle; nothing of it is read).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum TypeShape {
     Class(Vec<(String, ShapeTy)>),
@@ -42,8 +59,10 @@ pub(crate) enum TypeShape {
     Opaque,
 }
 
+/// A parsed function shape.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FunctionShape {
+    /// (name, has default, type)
     pub(crate) params: Vec<(String, bool, ShapeTy)>,
     pub(crate) returns: ShapeTy,
 }
@@ -90,6 +109,8 @@ impl<'a> Parser<'a> {
         std::str::from_utf8(&self.s[start..self.i]).unwrap_or("")
     }
 
+    /// A literal as spelled: a Rust-`Debug` string (quotes included), or a
+    /// number or bool up to the next delimiter.
     fn literal(&mut self) -> Option<String> {
         let start = self.i;
         if self.peek() == Some(b'"') {
@@ -159,6 +180,13 @@ impl<'a> Parser<'a> {
         if self.eat("lit:") {
             return self.literal().map(ShapeTy::Literal);
         }
+        if self.eat("future(") {
+            let of = self.ty()?;
+            self.expect(")^{")?;
+            let throws = self.ty()?;
+            self.expect("}")?;
+            return Some(ShapeTy::Future(Box::new(of), Box::new(throws)));
+        }
         if self.eat("fn(") {
             let params = self.list(",", ")")?;
             self.expect("->")?;
@@ -212,6 +240,8 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// One type, as a shape spells it.
+#[allow(dead_code)]
 pub(crate) fn parse_ty(shape: &str) -> Option<ShapeTy> {
     let mut p = Parser::new(shape);
     let ty = p.ty()?;
@@ -273,6 +303,8 @@ pub(crate) fn parse_type(shape: &str) -> Option<TypeShape> {
     p.done().then_some(TypeShape::Class(fields))
 }
 
+/// Whether the library type `lib` is the SDK's `sdk`. Classes and enums
+/// match by name here; their bodies are checked per type.
 pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
     use DescribedTy as L;
     use ShapeTy as S;
@@ -303,6 +335,9 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
                 && same(returns, sdk_returns, linked)
                 && same(throws, sdk_throws, linked)
         }
+        (L::Future(of, throws), S::Future(sdk_of, sdk_throws)) => {
+            same(of, sdk_of, linked) && same(throws, sdk_throws, linked)
+        }
         (L::Literal(v), S::Literal(s)) => super::library::literal_spelling(v) == *s,
         (L::BigIntLiteral(v), S::Literal(s)) => format!("{v}n") == *s,
         (L::Class(id) | L::Enum(id), S::Named(name)) => linked
@@ -332,6 +367,7 @@ pub(crate) fn same(lib: &DescribedTy, sdk: &ShapeTy, linked: &Linked) -> bool {
     }
 }
 
+/// The class and enum ids a library type mentions (not through class bodies).
 pub(crate) fn mentions(ty: &DescribedTy, out: &mut Vec<u32>) {
     match ty {
         DescribedTy::Class(id) | DescribedTy::Enum(id) => out.push(*id),
@@ -360,6 +396,10 @@ pub(crate) fn mentions(ty: &DescribedTy, out: &mut Vec<u32>) {
                 mentions(t, out);
             }
             mentions(returns, out);
+            mentions(throws, out);
+        }
+        DescribedTy::Future(of, throws) => {
+            mentions(of, out);
             mentions(throws, out);
         }
         _ => {}

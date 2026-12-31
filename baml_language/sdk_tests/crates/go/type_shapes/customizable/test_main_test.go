@@ -12,7 +12,7 @@ func Test_supported_namespaces_reachable(t *testing.T) {
 	_ = baml_sdk.EnumsEnums{}
 	_ = baml_sdk.LiteralsLiterals{}
 	_ = baml_sdk.ClassRefsOuter{}
-	_ = baml_sdk.AliasesStringList{}
+	_ = baml_sdk.AliasesStringList(nil)
 	_ = baml_sdk.OptionalResume{}
 	_ = baml_sdk.MapsResume{}
 	_ = baml_sdk.RecursionA{}
