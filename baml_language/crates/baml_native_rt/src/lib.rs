@@ -1292,6 +1292,34 @@ impl<'s> Gc<'s> {
     /// Allocates an [`ArrayBuilder`] tagged with the runtime `baml.json.json`
     /// element type so `reflect.Type.of_value` and `is` checks observe `baml.json.json[]`.
     #[inline]
+    /// Parses JSON text as a `json` value, or returns the error message.
+    pub fn parse_json(&mut self, text: &str) -> Result<Root<'s, Any>, String> {
+        unsafe extern "C" fn set(out: *mut c_void, ptr: *const u8, len: usize) {
+            // SAFETY: the runtime passes back `message` below, and valid bytes.
+            unsafe {
+                let bytes = std::slice::from_raw_parts(ptr, len);
+                *out.cast::<String>() = String::from_utf8_lossy(bytes).into_owned();
+            }
+        }
+        let mut out = __glue::RawVal::NULL;
+        let mut message = String::new();
+        // SAFETY: `text` is not on the BAML heap, so it stays in place.
+        let parsed = unsafe {
+            ffi::baml_native_rt_parse_json(
+                self.ctx,
+                text.as_ptr(),
+                text.len(),
+                &raw mut out,
+                (&raw mut message).cast::<c_void>(),
+                set,
+            )
+        };
+        if parsed == 0 {
+            return Err(message);
+        }
+        Ok(self.push_raw(out))
+    }
+
     pub fn json_array_builder(&mut self, cap: usize) -> ArrayBuilder<'s, Any> {
         let elem_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_JSON) };
         let mut out = __glue::RawVal::NULL;
@@ -1996,6 +2024,14 @@ mod ffi {
             le_bytes_len: usize,
             out: *mut RawVal,
         );
+        pub(crate) fn baml_native_rt_parse_json(
+            ctx: *mut BamlCtx,
+            text: *const u8,
+            len: usize,
+            out: *mut RawVal,
+            user_data: *mut c_void,
+            sink: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+        ) -> u8;
         pub(crate) fn baml_native_rt_argv_visit(
             ctx: *mut BamlCtx,
             user_data: *mut c_void,

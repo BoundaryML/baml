@@ -26,8 +26,9 @@ use bex2_scheduler::{
     future_status, get_or_init_io_poller, register_native_async_ops,
 };
 
-use crate::static_materialize::{
-    MaterializedProgram, MaterializedWellKnown, materialize_static_metadata,
+use crate::{
+    json_text::parse_baml_json,
+    static_materialize::{MaterializedProgram, MaterializedWellKnown, materialize_static_metadata},
 };
 
 /// Link-time BEP-092 C-ABI fingerprint symbol (`NB-76`).
@@ -287,6 +288,36 @@ pub unsafe extern "C" fn baml_native_rt_alloc_bigint(
         crate::ops::alloc_num_bigint(w, &bi)
     };
     unsafe { write_out(out, val) };
+}
+
+/// Parses JSON text as in-memory `json`, or returns 0 and passes `sink` the
+/// error message.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_parse_json(
+    worker: *mut OSWorker,
+    text: *const u8,
+    len: usize,
+    out: *mut Value,
+    user_data: *mut c_void,
+    sink: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+) -> u8 {
+    // SAFETY: the caller passes a live worker, and `len` bytes of UTF-8 that no
+    // collection moves.
+    let (w, text) = unsafe {
+        let text = std::slice::from_raw_parts(text, len);
+        (&mut *worker, std::str::from_utf8_unchecked(text))
+    };
+    match parse_baml_json(w, text) {
+        Ok(value) => {
+            unsafe { write_out(out, value) };
+            1
+        }
+        Err(message) => {
+            // SAFETY: `message` outlives the call.
+            unsafe { sink(user_data, message.as_ptr(), message.len()) };
+            0
+        }
+    }
 }
 
 #[unsafe(no_mangle)]

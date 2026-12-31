@@ -13,7 +13,7 @@ use bex2_heap_types::Value;
 
 use crate::{
     json::{JsonNode, dynamic_json_elem_type},
-    native_stack::{on_thread_stack, stack_is_low},
+    native_stack::{on_thread_stack, stack_is_low, with_json_parse_stack},
     ops::{array_push, map_set_decoded},
 };
 
@@ -556,6 +556,20 @@ pub fn parse_json(text: &str) -> Result<JsonNode, String> {
         return Err(message);
     }
     Ok(node)
+}
+
+/// Parses a whole JSON document as in-memory `json`.
+pub(crate) fn parse_baml_json(w: &mut OSWorker, text: &str) -> Result<Value, String> {
+    let mark = w.root_mark();
+    let mut scanner = Scanner::new(text);
+    if let Some(value) = scanner.baml_json(w)
+        && scanner.end().is_ok()
+    {
+        return Ok(value);
+    }
+    w.pop_roots_to(mark);
+    // Finds the message, or a later value for the key of the bad number.
+    Ok(with_json_parse_stack(w, || parse_json(text))?.to_baml_json(w))
 }
 
 /// The integer `text` spells (an optional sign and ASCII digits) as canonical
