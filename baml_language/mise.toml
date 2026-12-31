@@ -45,8 +45,8 @@ sources = ["**/*.rs", "**/Cargo.toml", "clippy-wasm/clippy.toml"]
 
 [tasks.stow]
 description = "Run cargo stow"
-run = "cargo run -p cargo-stow -- stow --fix"
-sources = ["**/*.rs", "**/Cargo.toml"]
+run = "cargo run -p cargo-stow"
+sources = ["**/Cargo.toml", "stow.toml", "crates/tools_stow/**/*.rs"]
 
 [tasks.insta-update]
 description = "Run all snapshot tests with INSTA_UPDATE=always"
