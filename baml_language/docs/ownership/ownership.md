@@ -44,6 +44,8 @@ This is a design, not a shipped feature. Today's compiler and runtime don't do t
 
 ### 2.4 The new syntax
 
+The examples write `Clone` and `Mutex`. Real code writes `baml.Clone` and `baml.Mutex`, because the library's names are under `baml`. A function type in a field or after a name also says what it throws there: `() -> int throws never`.
+
 | You write | It means | More |
 | --- | --- | --- |
 | `own x = ...` | `x` is the owner. It can read, change, and give the value away. Nobody else has it. | [3.1](#31-one-owner) |
@@ -70,6 +72,29 @@ This is a design, not a shipped feature. Today's compiler and runtime don't do t
 | `global_spawn { ... }` | start a task in the background | [8](#8-process-level-concurrency) |
 | `global X = ...` | lives as long as the program, and is only looked at | [9](#9-global-variables) |
 | `AnyFunction` | any function at all. `match` it as a `SharedFunction`, `MutFunction` or `OnceFunction` to call it | [10.2](#102-functions-you-only-know-while-running) |
+
+**You want to know where a word goes.**
+
+| Word | Its place |
+| --- | --- |
+| `\|mut x, own y\|` | right before the body's `{`, after the result type, `lends` and `throws`: `(n: int) -> int \|mut total\| { ... }`, `spawn \|own x\| { ... }` |
+| `lends { ... }` | after the result type and before `throws`. A closure can have one too |
+| `mut` in a pattern | before one name, only under a `borrow`: `borrow [mut first, .., last] = ...` |
+| `own x`, `mut x` | before an argument, or before a value in an object, a list or a map. Nowhere else |
+| `last` | only before `self` |
+| `drop`, `lend`, `binding_lifetime` | on the same line as what follows. `drop` takes one name, not a part like `x.y` |
+
+In a function type, a `mut` before a function without a name is part of that function's own type. Name the parameter, or add parentheses, to mark the parameter instead:
+
+```text
+type A = (mut (int) -> void) -> void        // looks at a function that changes something
+type B = (mut step: (int) -> void) -> void  // may put another function in `step`
+type C = (mut ((int) -> void)) -> void      // the same as B
+```
+
+`if (own [x] = xs) { ... }` works with and without the parentheses, and so does `while`.
+
+None of these words is reserved. A variable, field, function or class can still be called `own`, `drop` or `lend`.
 
 ### 2.5 Six rules
 
@@ -663,7 +688,13 @@ if (borrow [mut first, .., mut last] = cart.items) {
 }
 ```
 
-This works for any fixed number of names, and each can go to its own task ([section 7](#7-structured-concurrency)). `..rest` gives you the ones in between, to look at.
+This works for any fixed number of names, and each can go to its own task ([section 7](#7-structured-concurrency)).
+
+**You want to borrow part of a list.** **Not possible.** You can borrow the whole list or single elements. A part, like the rest after the first, would be a list of its own, and nobody owns that list. `..` skips the ones in between. To keep them, take the list apart with `own`. A type for a borrowed part could be added later.
+
+```baml
+if (borrow [first, ..rest] = cart.items) { }  // error: a borrow can't name part of a list, write `..`
+```
 
 **You want to spread.** `...x` means the same as writing out every piece of `x`. Pieces that copy silently are copied. Otherwise `own` uses up `x`, and `borrow` borrows the pieces.
 
@@ -2272,6 +2303,7 @@ function run_tool(f: SharedFunction, own args: map<string, unknown>) -> void {
 | change, give away or drop something lent | `drop` the borrow first |
 | lend one value twice in a call, once for change | clone one, or split the call |
 | take a field or element out by naming it | `remove`, `take_all`, `own` with a pattern, or clone |
+| borrow part of a list | borrow the whole list or single elements, or take it apart with `own` |
 | take apart, or spread, a class with a `drop` | borrow its parts |
 | build an object from borrows when its class has a `drop` | give it the parts, clone them, or use a function with a `defer` that lends a view |
 | keep a part of a new value past its name | name the value outside the block, or `own` it |
@@ -2421,3 +2453,4 @@ These came up while writing the rules down. Each has an answer in this doc so th
 12. **Walking a linked list in a loop.** Recursion works today. A `for` that borrows again for each step also held up in the model, but isn't part of these rules:
     `for (borrow node = list; node != null; borrow node = node.next) { ... }`
 13. **Taking an optional field out.** There is no `take_all` for a `Future?` or a `Log?`. A list of one, with `pop`, works.
+14. **A method as a value that lends from its object.** `own f = cart.item` has no `self` in its type any more, so a `lends { self.items }` has nothing to name. This would be an error that says to call the method, or to write a closure.

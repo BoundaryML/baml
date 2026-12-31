@@ -63,7 +63,7 @@ pub enum FuncUse {
     ClassMethod,
     DropHook,
     InterfaceDefault,
-    TupleCompareDefault,
+    DerivedMethod,
     ImplMethod,
     TagThunk,
 }
@@ -868,8 +868,8 @@ macro_rules! make_mir_visitor {
                                 flow!($mode, self.visit_func(func, FuncUse::InterfaceDefault));
                             }
                         }
-                        if let Some(func) = &$($mut)? iface.tuple_compare_default {
-                            flow!($mode, self.visit_func(func, FuncUse::TupleCompareDefault));
+                        if let Some((_, func)) = &$($mut)? iface.derived {
+                            flow!($mode, self.visit_func(func, FuncUse::DerivedMethod));
                         }
                         if let Some(methods) = &$($mut)? iface.default_impl {
                             for (_, func) in methods {

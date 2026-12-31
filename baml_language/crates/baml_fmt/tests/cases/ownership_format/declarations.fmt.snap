@@ -11,8 +11,8 @@ class Cart {
     function first(mut self) -> Item lends mut { mut self.items } throws Empty {
         self.items[0]
     }
-    function close(last self) -> int {
-        1
+    implements baml.Drop {
+        function drop(last self) -> void throws never {}
     }
 }
 

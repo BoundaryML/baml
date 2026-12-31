@@ -36,7 +36,7 @@ use crate::{
     },
     lower_cst::{
         TestRegistration, check_missing_type, synthesize_init_test_function,
-        synthesize_test_file_global,
+        synthesize_test_file_global, write_empty_clone,
     },
     lower_expr_body::{LoweringContext, ascription_type_expr, strip_string_delimiters},
     lower_type_expr::{check_throws_wildcard, check_wildcard_type},
@@ -705,6 +705,11 @@ impl<'t> Items<'t> {
                     implements.extend(self.implements_block(id, &generic_params, &self_type));
                 }
                 AnyClassMember::Bogus(_) => {}
+            }
+        }
+        if class.rust.is_none() {
+            for block in &mut implements {
+                write_empty_clone(block, &class_name, &fields);
             }
         }
         let (tag_expr_body, tag_source_map, tag_diags, tag_env_refs) = tag_ctx.finish(None);

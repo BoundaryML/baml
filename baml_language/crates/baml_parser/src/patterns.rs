@@ -280,8 +280,6 @@ fn introduced(
     if p.cur.at_set(LiteralExprToken::KINDS) {
         p.error_here("a value cannot be a binding's name");
     }
-    // `borrow mut [a]`, reported above.
-    if !p.cur.at_ident() && p.cur.at_set(PATTERN_START) && word == BareWord::Name(BORROW) {}
     let Some(head) = p.cur.eat_set::<NameToken>(Ident::KINDS) else {
         let BareWord::Name(word) = word else {
             unreachable!("a word is in front of the pattern")

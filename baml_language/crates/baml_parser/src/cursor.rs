@@ -364,6 +364,12 @@ impl<'t> Cursor<'t> {
             })
     }
 
+    pub(crate) fn space_before_sig(&self, i: usize) -> bool {
+        self.sig(i)
+            .and_then(|at| at.0.checked_sub(1))
+            .is_some_and(|before| self.input.tokens.kind(TokenIdx(before)) == TokenKind::Whitespace)
+    }
+
     pub(crate) fn newline_between_sig(&self, i: usize, j: usize) -> bool {
         let (Some(from), Some(to)) = (self.sig(i), self.sig(j)) else {
             return false;

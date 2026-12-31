@@ -752,7 +752,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             assoc_count: u16::try_from(assoc_names.len()).expect("interface assoc_count fits u16"),
             assoc_names,
             requires,
-            is_tuple_compare: iface.tuple_compare_default.is_some(),
+            derivable: iface.derived.map(|(derivable, _)| derivable),
             default_impl_fn_indices,
             method_names,
             default_fn_indices,

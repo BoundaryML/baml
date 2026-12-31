@@ -2311,7 +2311,7 @@ mod ownership_syntax_tests {
                 let captures = lambda.captures.iter().map(|capture| {
                     let place: Vec<&str> = std::iter::once(&capture.name)
                         .chain(&capture.fields)
-                        .map(|name| name.as_str())
+                        .map(baml_base::Name::as_str)
                         .collect();
                     format!("{}{}", capture.hold, place.join("."))
                 });
@@ -2332,7 +2332,7 @@ mod ownership_syntax_tests {
                 own a = c;
                 borrow b = c;
                 borrow mut d = c;
-                borrow C { e, mut f, g: [mut h, ..i] } = c;
+                borrow C { e, mut f, g: [mut h, .., i] } = c;
                 for (borrow mut j in c.xs) { }
                 if (own [k] = c.xs) { }
                 match (c) { borrow C { l } | D { l } => 1, own m: D => 2, (own n, borrow o) => 3 }
@@ -2402,6 +2402,33 @@ mod ownership_syntax_tests {
             panic!("expected a body")
         };
         body
+    }
+
+    #[test]
+    fn a_borrow_names_no_part_of_a_list() {
+        for (pattern, wrong) in [
+            ("own [a, ..rest]", None),
+            ("borrow [a, .., mut b]", None),
+            ("borrow [a, ..rest]", Some("..rest")),
+            (
+                "borrow [mut a, ..(rest: int[]), b]",
+                Some("..(rest: int[])"),
+            ),
+            ("[_, ..borrow rest]", Some("..borrow rest")),
+            ("borrow C { items: [..rest] }", Some("..rest")),
+        ] {
+            let source =
+                format!("function f(x: C) -> int {{ match (x) {{ {pattern} => 1, _ => 2 }} }}");
+            let (_, diags) = parse_and_lower_with_diagnostics(&source);
+            let found: Vec<&str> = diags
+                .iter()
+                .map(|diag| match diag {
+                    crate::LoweringDiagnostic::BorrowOfListPart { span, .. } => &source[*span],
+                    other => panic!("{source}\n{other:?}"),
+                })
+                .collect();
+            assert_eq!(found, wrong.into_iter().collect::<Vec<_>>(), "{source}");
+        }
     }
 
     #[test]

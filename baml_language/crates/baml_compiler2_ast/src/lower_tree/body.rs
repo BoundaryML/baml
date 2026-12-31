@@ -1956,6 +1956,15 @@ fn array_pattern(ctx: &mut LoweringContext, v: View<'_>, id: Id<ArrayPattern>) -
             }
             AnyArrayPatternElement::Rest(id) => {
                 let pat = v.node(id).pattern.map(|pat| pattern(ctx, v, pat));
+                if let Some(pat) = pat
+                    && let Pattern::Bind { name, .. } = &ctx.patterns[pat]
+                    && ctx.pattern_holds[&pat] != Hold::Own
+                {
+                    ctx.diags.push(LoweringDiagnostic::BorrowOfListPart {
+                        name: name.clone(),
+                        span: v.range_of(id),
+                    });
+                }
                 if rest.is_none() {
                     rest = Some(ArrayRestPat { pat });
                 }

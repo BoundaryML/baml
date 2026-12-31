@@ -1,6 +1,6 @@
 use baml_base::{Name, RustPayloadKind};
 use baml_type::{
-    ClassCrossing, MediaKind, WireName,
+    ClassCrossing, Derivable, MediaKind, WireName,
     wire::{DepSlot, Dependencies, Digest},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -348,9 +348,9 @@ pub struct LocalInterfaceDecl {
     pub fields: Vec<LocalInterfaceField>,
     /// Required methods followed by default methods, each group in declaration order.
     pub methods: Vec<LocalInterfaceMethod>,
-    /// Conditional tuple-`Compare` fallback (`baml._compare_structural_default`),
-    /// present only on `baml.ops.Compare`.
-    pub tuple_compare_default: Option<FuncId>,
+    /// Present on an interface that some types have because of what they are
+    /// made of, with the function that is their method ([`Derivable::helper`]).
+    pub derived: Option<(Derivable, FuncId)>,
     /// Universal `default implements<T> I for T` method bodies (`(method_name, func_id)`
     /// pairs), if this interface's owning package defines one (BEP-104).
     /// `Some(vec)` marks that every type unconditionally implements this interface
@@ -363,9 +363,9 @@ pub struct LocalInterfaceDecl {
 impl LocalInterfaceDecl {
     pub fn method_default(&self, method: &LocalInterfaceMethod) -> Option<FuncId> {
         method.default.or_else(|| {
-            (method.name.as_str() == "cmp")
-                .then_some(self.tuple_compare_default)
-                .flatten()
+            self.derived
+                .filter(|(derivable, _)| method.name.as_str() == derivable.method())
+                .map(|(_, helper)| helper)
         })
     }
 
@@ -382,7 +382,7 @@ impl LocalInterfaceDecl {
     }
 
     pub fn has_fallback_default(&self) -> bool {
-        self.default_impl.is_some() || self.tuple_compare_default.is_some()
+        self.default_impl.is_some() || self.derived.is_some()
     }
 }
 

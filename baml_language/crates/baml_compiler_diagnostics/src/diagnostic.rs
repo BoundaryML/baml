@@ -307,6 +307,9 @@ pub enum DiagnosticId {
     RustMethodCrateMismatch,
     ExplicitDropCall,
     RustClassImplementsDrop,
+    /// `implements baml.Clone {}` on a class that the compiler can't write
+    /// `clone` for (E0206).
+    CloneNotWritten,
     InvalidFolderName,
     InvalidDefaultImpl,
     InherentMethodCollidesWithDefaultImpl,
@@ -515,6 +518,7 @@ impl DiagnosticId {
             DiagnosticId::MacroError => "E0203",
             DiagnosticId::TypeAliasUseTooLarge => "E0204",
             DiagnosticId::UnresolvableAssociatedTypeBinding => "E0205",
+            DiagnosticId::CloneNotWritten => "E0206",
         }
     }
 }

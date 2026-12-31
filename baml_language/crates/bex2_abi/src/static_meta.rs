@@ -1,6 +1,6 @@
 use core::mem::{offset_of, size_of};
 
-use baml_type::FunctionParamMode;
+use baml_type::{Derivable, FunctionParamMode};
 use bex2_heap_types::{
     AbiMutPtr, AbiPtr, ClassObject, EnumObject, EnumVariantObject, InterfaceObject, LangPackage,
     PackageKind, RawFunctionObject, StringObject, ThinPtr, TypeObject,
@@ -285,7 +285,7 @@ pub struct StaticInterfaceDesc {
     /// Type parameter refs `0..type_args` refer to this interface's generic params;
     /// `type_args..type_args + assoc_count` refer to `Self.<Assoc>` pins.
     pub requires: Vec<StaticInterfaceBoundDesc>,
-    pub is_tuple_compare: bool,
+    pub derivable: Option<Derivable>,
     pub default_impl_fn_indices: Option<Vec<Option<u32>>>,
     pub method_names: Vec<String>,
     pub default_fn_indices: Vec<Option<u32>>,

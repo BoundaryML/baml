@@ -1,6 +1,6 @@
 use baml_base::{FileId, Name, Span};
 use baml_compiler_diagnostics::diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity};
-use baml_words::{GLOBAL, LENDS, OWN, SCOPE};
+use baml_words::{BORROW, GLOBAL, LENDS, OWN, SCOPE};
 use text_size::TextRange;
 
 pub const DESTRUCTURING_DOCS_URL: &str = "https://developer.boundaryml.com/baml/book/patterns";
@@ -43,6 +43,11 @@ pub enum LoweringDiagnostic {
         span: TextRange,
     },
     LendsFromNoParameter {
+        name: Name,
+        span: TextRange,
+    },
+    /// `borrow [a, ..rest]`: the rest would be a list that nobody owns.
+    BorrowOfListPart {
         name: Name,
         span: TextRange,
     },
@@ -172,6 +177,16 @@ impl LoweringDiagnostic {
                 format!("`{directive}` applies only to a `rust function`"),
                 *span,
                 "this function is not a `rust function`",
+            ),
+            LoweringDiagnostic::BorrowOfListPart { name, span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                format!(
+                    "a `{BORROW}` can't name part of a list; write `..` without `{name}`, or \
+                     take the list apart with `{OWN}`"
+                ),
+                *span,
+                "only the whole list or single elements can be borrowed",
             ),
             LoweringDiagnostic::LendsFromNoParameter { name, span } => (
                 DiagnosticId::InvalidSyntax,

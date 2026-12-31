@@ -303,7 +303,7 @@ test "a macro can make an interface and what implements it" {
 }
 
 #[again]
-class Shelf {
+class Crate {
     /// What is on it.
     mut name: string,
     size: int,
@@ -312,26 +312,26 @@ class Shelf {
     function rename(mut self, own name: string) -> void {}
 
     #[again]
-    function label(mut self, other: Shelf) -> string lends { self.name, other } {
+    function label(mut self, other: Crate) -> string lends { self.name, other } {
         self.name
     }
 
-    function close(last self) -> int {
+    function close(own self) -> int {
         self.size
     }
 }
 
 test "a declaration keeps how it holds its values" {
     // Each type says all that the method does.
-    own rename: (mut Shelf, own string) -> void throws never = Shelf.rename;
-    own label: (mut shelf: Shelf, other: Shelf) -> string lends { shelf.name, other } throws never =
-        Shelf.label;
-    own close: (own Shelf) -> int throws never = Shelf.close;
-    own shelf = Shelf {
+    own rename: (mut Crate, own string) -> void throws never = Crate.rename;
+    own label: (mut crate: Crate, other: Crate) -> string lends { crate.name, other } throws never =
+        Crate.label;
+    own close: (own Crate) -> int throws never = Crate.close;
+    own crate = Crate {
         name: "Fruit",
         size: 2,
     };
-    rename(shelf, "Bread");
-    assert.equal(label(shelf, shelf), "Fruit");
-    assert.equal(close(shelf), 2);
+    rename(crate, "Bread");
+    assert.equal(label(crate, crate), "Fruit");
+    assert.equal(close(crate), 2);
 }

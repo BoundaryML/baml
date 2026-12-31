@@ -1475,7 +1475,7 @@ impl<'db> InferenceContext<'db> {
                 let name = layout::interface_head(self.db, interface);
                 return matches!(ty.kind(), InferTy::Interface(..))
                     || crate::impls::interface_default_impl(self.db, &name).is_some()
-                    || crate::impls::is_compare_interface(self.db, &name)
+                    || crate::impls::may_derive(self.db, &name, ty).is_some()
                     || crate::impls::impl_candidates(self.db, [ty], &name, None)
                         .next()
                         .is_some();

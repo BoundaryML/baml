@@ -353,7 +353,7 @@ test "macros go on methods and types of every kind" {
 }
 
 /// Runs the body between code of its own that borrows, changes and takes.
-macro function borrows(f: ast.Function) -> ast.Item[] {
+macro function surrounds(f: ast.Function) -> ast.Item[] {
     own body = f.body.map((n) -> {
         if (n.kind == "HeldExpr" && n.get("word")?.to_string() == "own") {
             n.with("word", quote { mut })
@@ -363,14 +363,18 @@ macro function borrows(f: ast.Function) -> ast.Item[] {
     });
     [
         f.with_body(quote {
-            own bag = Bag { items: [1, 2], size: 3 };
-            borrow Bag { mut items, size: mut other } = bag;
+            own bag = Bag {
+                items: [1, 2],
+                size: 3,
+            };
+            borrow Bag {
+                mut items,
+                size: mut other,
+            } = bag;
             borrow [mut first, .., last] = items else {
                 return 0;
             };
-            own add = (own by: int) -> int |mut other, own last| {
-                other + last + by
-            };
+            own add = (own by: int) -> int |mut other, own last| { other + last + by };
             own total = add(own first);
             drop add;
             for (borrow item in items) {
@@ -386,12 +390,12 @@ class Bag {
     mut size: int,
 }
 
-#[borrows]
-function borrowed(first: int) -> int {
+#[surrounds]
+function surrounded(first: int) -> int {
     own items = [first, own first];
     items.length() + items[1]
 }
 
 test "quoted code keeps its own names under borrow, mut and own" {
-    assert.equal(borrowed(10), 6 + 3 + 12);
+    assert.equal(surrounded(10), 6 + 3 + 12);
 }

@@ -305,7 +305,7 @@ impl<'t> Reader<'t> {
             "generics": self.generics(one.generics)?,
             "params": params,
             "returns": self.part(tree.get(present(one.ret)?).ty)?,
-            "_lends": { "_source": source(&self.pieces(one.lends.map(|lends| self.range_of(lends)))) },
+            "_lends": source(&self.pieces(one.lends.map(|lends| self.range_of(lends)))),
             "throws": self.optional(one.throws, |throws| tree.get(throws).ty)?,
             "body": { "_source": source(&self.pieces(one.body)) },
         });

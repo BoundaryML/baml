@@ -1417,6 +1417,8 @@ fn drop_lend_and_binding_lifetime_take_an_operand_on_their_line() {
         ("function f(x: C) -> int { drop x\n 1 }", "DropStmt"),
         ("function f(x: C) -> int { lend x.y[0] }", "LendExpr"),
         ("function f(x: C) -> int { lend x.y; }", "LendExpr"),
+        ("function f(x: C) -> int { lend [x, x] }", "LendExpr"),
+        ("function f(x: C) -> int { lend (x, x) }", "LendExpr"),
         (
             "function f(x: C) -> int { match (x) { D => lend x.y, _ => lend g(x) } }",
             "LendExpr",

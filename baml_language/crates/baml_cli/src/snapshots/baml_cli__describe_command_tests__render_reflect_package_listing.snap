@@ -16,6 +16,8 @@ class            reflect.Primitive                <builtin>/reflect/kinds.baml:5
 class            reflect.Function                 <builtin>/reflect/kinds.baml:544
 class            reflect.Tuple                    <builtin>/reflect/kinds.baml:566
 class            reflect.TypeAlias                <builtin>/reflect/kinds.baml:596
+enum             reflect.BindingLevel             <builtin>/reflect/lifetime.baml:2
+class            reflect.BindingLifetime          <builtin>/reflect/lifetime.baml:16
 class            reflect.Arg                      <builtin>/reflect/reflect.baml:2
 class            reflect.Span                     <builtin>/reflect/reflect.baml:16
 class            reflect.DiagnosticHighlight      <builtin>/reflect/reflect.baml:23

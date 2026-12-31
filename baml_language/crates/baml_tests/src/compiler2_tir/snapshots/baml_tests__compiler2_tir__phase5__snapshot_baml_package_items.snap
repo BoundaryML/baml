@@ -23,6 +23,7 @@ namespace baml:
   type ToJson
   type ToString
   class Uint8Array { methods: [length, at, concat, includes, index_of, reverse, slice, zeroes, from_array, to_array, from_hex, to_hex, from_base64, to_base64, _to_string_impl, _eq, sort] }
+  function _clone_unchanging
   function _compare_structural_default
   function _drop_begin
   function _equals_structural_default

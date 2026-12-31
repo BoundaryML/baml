@@ -235,6 +235,16 @@ impl LangItem {
     pub const fn name(self) -> &'static Name {
         self.name
     }
+
+    /// Whether `path` is how another package writes the item.
+    #[must_use]
+    pub fn is_written_as(self, path: &crate::Path) -> bool {
+        let mut segments = path.segments().iter();
+        segments
+            .next()
+            .is_some_and(|package| package.as_str() == self.package.manifest_name())
+            && segments.eq(self.namespace.iter().chain([self.name]))
+    }
 }
 
 impl fmt::Display for LangItem {

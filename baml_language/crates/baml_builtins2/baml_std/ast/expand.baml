@@ -274,7 +274,11 @@ function _function(f: Function) -> _Source throws never {
         _separated(params, ", "),
         ") -> ",
         returns,
-        if (lends) { _joined([" ", f._lends]) } else { f._lends },
+        if (lends) {
+            _joined([" ", f._lends])
+        } else {
+            f._lends
+        },
         _after(" throws ", f.throws?._source),
         " ",
         f.body._source,

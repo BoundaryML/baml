@@ -59,10 +59,18 @@ const GOES_ON: KindSet = KindSet::new(&[TokenKind::As, TokenKind::CatchAllPanics
 /// At one of `words` with the start of its operand after it on the same line:
 /// `drop x`, `lend cart.items`. An operand starts with a name, so that
 /// `drop(x)`, `lend[0]` and `drop - 1` use a variable or function of that name.
+/// Only a space tells `lend [a, b]` from `lend[0]`.
 pub(crate) fn at_word_with_operand(cur: Cursor<'_>, words: KindSet) -> bool {
-    at_word_before_name(cur, words)
+    if !cur.at_set(words) {
+        return false;
+    }
+    let on_this_line = !cur.newline_between_sig(cur.pos(), cur.pos() + 1);
+    if cur.nth_is(1, TokenKind::LParen) || cur.nth_is(1, TokenKind::LBracket) {
+        return on_this_line && cur.at(TokenKind::Lend) && cur.space_before_sig(cur.pos() + 1);
+    }
+    on_this_line
+        && at_word_before_name(cur, words)
         && cur.kind(1).is_some_and(|next| !GOES_ON.contains(next))
-        && !cur.newline_between_sig(cur.pos(), cur.pos() + 1)
 }
 
 /// At the start of a binding, where an expression could stand too: `own x = …`,

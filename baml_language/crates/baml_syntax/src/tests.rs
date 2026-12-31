@@ -56,6 +56,7 @@ fn build() -> FileTree {
     let pattern = a.alloc(
         BindingPattern {
             introducer: None,
+            mutable: None,
             name: x,
             ascription: None,
         },

@@ -1,15 +1,15 @@
 /// The most that may be done with a name on one line.
 enum BindingLevel {
     /// It may be given away.
-    Owns
+    Owns,
     /// It may be changed.
-    BorrowMut
+    BorrowMut,
     /// It may be looked at.
-    Borrows
+    Borrows,
     /// Nothing, until a borrow of it ends.
-    Blocked
+    Blocked,
     /// Nothing: it was given away or dropped.
-    DoesNotExist
+    DoesNotExist,
 }
 
 /// What `binding_lifetime x` says about `x` on the line that asks.

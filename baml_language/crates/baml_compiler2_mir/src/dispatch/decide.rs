@@ -234,9 +234,9 @@ pub(crate) fn default_impl_fallback<'db>(
 /// selection the optimizer's devirtualization uses, and names the method it
 /// provides or the interface default it adopts (`method_with_frame`). A
 /// `default implements<T> I for T` fallback names its provided method or the
-/// interface's default body, over `[Self]`, and derived tuple `Compare` names
-/// its native comparison helper. Where the implementation lives does not
-/// matter: a package served from its interface is resolved like one compiled
+/// interface's default body, over `[Self]`, and a derived implementation names
+/// its helper. A union names nothing: which member the value is decides. Where
+/// the implementation lives does not matter: a package served from its interface is resolved like one compiled
 /// from source.
 fn resolve_interface_method<'db>(
     db: &'db dyn crate::Db,
@@ -248,7 +248,7 @@ fn resolve_interface_method<'db>(
     use baml_compiler2_hir_ty::impls::{
         ResolvedImplementation, RigidBounds, interface_default_body, resolve_implementation,
     };
-    use baml_type::interned::{ClosedTy, InferInterface, Ty as Interned};
+    use baml_type::interned::{ClosedTy, InferInterface, InferTy, Ty as Interned};
     let plain = |ty: &Interned| ClosedTy::try_from(ty).ok().map(|ty| ty.to_plain());
     let receiver = Interned::from_plain(self_ty);
     let interface = InferInterface::new(
@@ -289,13 +289,16 @@ fn resolve_interface_method<'db>(
                 is_default_impl: true,
             })
         }
-        ResolvedImplementation::DerivedTupleCompare => {
-            let resolved = if method.as_str() == "cmp" {
+        ResolvedImplementation::Derived(derivable) => {
+            if matches!(receiver.kind(), InferTy::Union(..)) {
+                return None;
+            }
+            let resolved = if method.as_str() == derivable.method() {
                 let func = baml_compiler2_hir_ty::callable::lang_function(
                     db,
                     baml_base::LangPackage::Baml,
                     &[],
-                    "_compare_structural_default",
+                    derivable.helper(),
                 )?;
                 Resolved {
                     func,

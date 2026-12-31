@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use baml_base::{DROP_INTERFACE, FileId, Name, SourceFile};
+use baml_base::{CLONE_INTERFACE, DROP_INTERFACE, FileId, Name, SourceFile};
 use baml_compiler_diagnostics::{DiagnosticIdentifierKind, DiagnosticText, runtime_type};
 use baml_compiler2_ast::{AstSourceMap, ExprId, PatId, StmtId};
 use baml_compiler2_hir::{
@@ -15,7 +15,7 @@ use baml_compiler2_hir::{
     loc::FunctionLoc,
 };
 use baml_type::{DeclName, Ty};
-use baml_words::{DROP_METHOD, OWN};
+use baml_words::{CLONE_METHOD, DROP_METHOD, OWN};
 use text_size::TextRange;
 
 use crate::render::{Spell, Viewpoint};
@@ -778,6 +778,13 @@ pub enum TirTypeError {
         in_class_only: bool,
     },
     RustClassImplementsDrop {
+        class_name: Name,
+    },
+    CloneOfFieldNotClone {
+        field: Name,
+        ty: Ty,
+    },
+    CloneOfClassWithDrop {
         class_name: Name,
     },
     UnknownInterfaceMember {
@@ -1931,6 +1938,15 @@ impl TirTypeError {
                 "rust class `{class_name}` cannot implement `{DROP_INTERFACE}`; use Rust `Drop` \
                  for GC teardown and a regular `close(self)` method for `defer`, or wrap it \
                  in an ordinary `class` for an async finalizer"
+            ),
+            Self::CloneOfFieldNotClone { field, ty } => format!(
+                "field `{field}` is a `{}`, which does not implement `{CLONE_INTERFACE}`; \
+                 write `{CLONE_METHOD}` yourself",
+                t(ty)
+            ),
+            Self::CloneOfClassWithDrop { class_name } => format!(
+                "`{class_name}` has a `{DROP_METHOD}`, which would run for both copies; \
+                 write `{CLONE_METHOD}` yourself"
             ),
             Self::UnknownInterfaceMember { interface, member } => {
                 format!("`{member}` is not a method of interface `{}`", t(interface))

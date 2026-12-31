@@ -1,19 +1,15 @@
 /// Makes a second, independent value of the same type.
 ///
-/// A class implements `baml.Clone` to say that it can be cloned and how.
-/// Changing the clone never changes the original, so an implementation clones
-/// every field that can change. Nothing implements it implicitly: a class
-/// without an `implements baml.Clone` block has no `clone`.
+/// A class implements `baml.Clone` to say that it can be cloned. When the block
+/// is empty, the compiler writes a `clone` that clones every field. It can't for
+/// a class with a `drop`, or with a field that has no `clone`. A class without an
+/// `implements baml.Clone` block has no `clone`.
 ///
 /// ```baml
 /// class Cart {
 ///   customer: string
 ///   items: string[]
-///   implements baml.Clone {
-///     function clone(self) -> Self throws never {
-///       Cart { customer: self.customer, items: self.items.clone() }
-///     }
-///   }
+///   implements baml.Clone {}
 /// }
 ///
 /// own saved = cart.clone();
@@ -22,7 +18,9 @@
 ///
 /// `int`, `bigint`, `float`, `bool`, `string` and `null` can't change, so their
 /// clone is the value itself. A `uint8array` clones its bytes. `T[]` implements
-/// `Clone` when `T` does, and `map<K, V>` when both `K` and `V` do.
+/// `Clone` when `T` does, and `map<K, V>` when both `K` and `V` do. So does a
+/// tuple of up to six, when every element does. An enum
+/// always implements it, and a union does when every type in it does.
 ///
 /// Unlike `baml.deep_copy`, which copies any value structurally, `clone` runs
 /// the implementations. It doesn't track sharing: an object that a list holds
@@ -67,6 +65,11 @@ implement Clone for null {
     function clone(self) -> Self throws never {
         self
     }
+}
+
+// The `clone` of an enum. Every enum implements `Clone`: its values can't change.
+function _clone_unchanging(value: unknown) -> unknown throws never {
+    value
 }
 
 implement Clone for uint8array {
@@ -114,5 +117,64 @@ implement<K extends Clone, V extends Clone> Clone for map<K, V> {
             i += 1;
         }
         out
+    }
+}
+
+implement<A extends Clone, B extends Clone> Clone for (A, B) {
+    function clone(self) -> Self throws never {
+        (self.0.clone(), self.1.clone())
+    }
+}
+
+implement<A extends Clone, B extends Clone, C extends Clone> Clone for (A, B, C) {
+    function clone(self) -> Self throws never {
+        (self.0.clone(), self.1.clone(), self.2.clone())
+    }
+}
+
+implement<A extends Clone, B extends Clone, C extends Clone, D extends Clone> Clone
+    for (A, B, C, D)
+{
+    function clone(self) -> Self throws never {
+        (
+            self.0.clone(),
+            self.1.clone(),
+            self.2.clone(),
+            self.3.clone(),
+        )
+    }
+}
+
+implement<A extends Clone, B extends Clone, C extends Clone, D extends Clone, E extends Clone> Clone
+    for (A, B, C, D, E)
+{
+    function clone(self) -> Self throws never {
+        (
+            self.0.clone(),
+            self.1.clone(),
+            self.2.clone(),
+            self.3.clone(),
+            self.4.clone(),
+        )
+    }
+}
+
+implement<
+    A extends Clone,
+    B extends Clone,
+    C extends Clone,
+    D extends Clone,
+    E extends Clone,
+    F extends Clone,
+> Clone for (A, B, C, D, E, F) {
+    function clone(self) -> Self throws never {
+        (
+            self.0.clone(),
+            self.1.clone(),
+            self.2.clone(),
+            self.3.clone(),
+            self.4.clone(),
+            self.5.clone(),
+        )
     }
 }
