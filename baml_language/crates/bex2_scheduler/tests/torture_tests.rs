@@ -753,6 +753,8 @@ fn torture_io_poller_ops_async_await_and_native_timer_integration() {
                 Duration::from_nanos(timeout_ns).min(Duration::from_millis(50))
             };
             let _ = p.cv.wait_timeout(guard, dur).unwrap();
+        } else {
+            drop(guard);
         }
         unsafe { mock_poll_nonblocking(state, wake_cb, sched_ctx) }
     }
@@ -783,7 +785,7 @@ fn torture_io_poller_ops_async_await_and_native_timer_integration() {
         out: *mut Value,
     ) -> u64 {
         let p = unsafe { &*op_ptr.cast::<MockPoller>() };
-        if p.ready.load(Ordering::SeqCst) {
+        if p.ready.swap(false, Ordering::SeqCst) {
             unsafe { *out = Value::int(5) };
             return NATIVE_ASYNC_DONE;
         }
