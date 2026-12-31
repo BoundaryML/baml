@@ -29,6 +29,7 @@ const AnsiText: React.FC<{ text: string; className: string }> = ({
   return (
     <pre
       className={className}
+      // biome-ignore lint/security/noDangerouslySetInnerHtml: ANSI escape codes are escaped and converted to HTML
       dangerouslySetInnerHTML={{ __html: getLinks(html) }}
     />
   );

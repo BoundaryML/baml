@@ -761,6 +761,12 @@ const TestResultsTable: React.FC<{
                     )}
                     key={result.idx}
                     onClick={() => setSelectedQuestionIdx(result.idx)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedQuestionIdx(result.idx);
+                      }
+                    }}
                   >
                     <div className="flex flex-row items-center gap-2">
                       <div>Q:{result.idx}</div>
@@ -870,7 +876,10 @@ const InspectQuestionDialog: React.FC<{
                     </>
                   );
                 })
-                .map((s, idx) => <span key={`${idx}`}>{s}</span>)
+                .map((s, idx) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: ground truth entries are ordered display fragments
+                  <span key={`${idx}`}>{s}</span>
+                ))
             ) : (
               <span className="text-red-600">nothing</span>
             )}
@@ -879,7 +888,7 @@ const InspectQuestionDialog: React.FC<{
         <div className="flex flex-row items-center space-x-2 text-sm">
           {['Function Details', 'baml', 'FC', 'FC-strict', 'bfcl'].map(
             (label, index) => (
-              <div className="flex items-center" key={index}>
+              <div className="flex items-center" key={label}>
                 <div
                   className={`flex cursor-pointer items-center gap-1 text-lg font-semibold ${
                     selectedTab === index
@@ -887,6 +896,12 @@ const InspectQuestionDialog: React.FC<{
                       : ''
                   } hover:text-gray-500`}
                   onClick={() => setSelectedTab(index)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedTab(index);
+                    }
+                  }}
                 >
                   {label === 'Function Details' ? (
                     <Badge
@@ -1149,6 +1164,7 @@ const RenderPrompt: React.FC<{ prompt: TestResult['prompt'] }> = ({
       {prompt.messages.map((p, idx) => (
         <div
           className="flex flex-col gap-2 rounded-md border-2 border-muted bg-muted p-2"
+          // biome-ignore lint/suspicious/noArrayIndexKey: prompt messages have no unique ID
           key={idx}
         >
           <span className="font-semibold uppercase text-muted-foreground">
@@ -1168,6 +1184,7 @@ const RenderPrompt: React.FC<{ prompt: TestResult['prompt'] }> = ({
         return (
           <div
             className="flex flex-col gap-2 rounded-md border-2 border-muted bg-muted p-2"
+            // biome-ignore lint/suspicious/noArrayIndexKey: tool entries may lack unique names
             key={idx}
           >
             <span className="font-semibold uppercase text-muted-foreground">

@@ -33,7 +33,7 @@ import type { Author, OpenGraph, Post } from '../lib/types';
 
 function unwrap(
   strings: TemplateStringsArray | string,
-  ...expressions: any[]
+  ...expressions: unknown[]
 ): string {
   // Handle plain strings
   if (typeof strings === 'string') {
@@ -440,12 +440,14 @@ async function createGitBranch(
   return String(branchNameInput);
 }
 
-function cleanUndefined<T extends Record<string, any>>(obj: T): T {
+function cleanUndefined<T extends Record<string, unknown>>(obj: T): T {
   return omitBy(
     Object.entries(obj).reduce(
       (acc, [key, value]) => ({
         ...acc,
-        [key]: isPlainObject(value) ? cleanUndefined(value) : value,
+        [key]: isPlainObject(value)
+          ? cleanUndefined(value as Record<string, unknown>)
+          : value,
       }),
       {} as T,
     ),

@@ -26,7 +26,7 @@ function Loading() {
   return (
     <div className="flex h-full flex-col items-center justify-center">
       <div className="mb-4 text-lg font-semibold text-gray-700">{message}</div>
-      <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-t-2 border-blue-500"></div>
+      <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-t-2 border-blue-500" />
     </div>
   );
 }

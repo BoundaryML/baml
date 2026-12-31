@@ -190,8 +190,8 @@
 @keyframes tracker-glint-return {
   0%,
   40% {
-    stroke-dashoffset: 5;
     opacity: 0;
+    stroke-dashoffset: 5;
   }
   47% {
     opacity: 1;
@@ -200,8 +200,8 @@
     opacity: 1;
   }
   100% {
-    stroke-dashoffset: -95;
     opacity: 0;
+    stroke-dashoffset: -95;
   }
 }
 

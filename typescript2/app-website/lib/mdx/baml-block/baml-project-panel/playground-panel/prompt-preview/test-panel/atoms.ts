@@ -1,5 +1,5 @@
 import { atom } from 'jotai';
-import { type TestState } from '../../atoms';
+import type { TestState } from '../../atoms';
 
 export interface TestHistoryEntry {
   timestamp: number;
