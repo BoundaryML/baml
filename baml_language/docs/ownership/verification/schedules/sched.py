@@ -50,6 +50,9 @@ class Throw(Exception):
 class Cancel(Exception): pass
 class Ret(Exception):
     def __init__(s, r): s.r = r
+def newer(old, new):
+    """the error that comes out when cleanup fails with `new`. Nothing replaces a cancel, because a cancel can't be caught"""
+    return old if isinstance(old, Cancel) else new
 
 
 class Slot:
@@ -295,19 +298,20 @@ class World:
             try: yield from w.unwind(T, 0)
             finally: T.env = env
 
-    def closeall(w, T, xs):
-        err = None
+    def closeall(w, T, xs, err=None):
+        """all of them, also when one fails"""
         for x in xs:
             try: yield from w.close(T, x)
-            except (Throw, Cancel) as e: err = err or e
+            except (Throw, Cancel) as e: err = newer(err, e)
         if err: raise err
 
-    def cleantmp(w, T, mark):
-        while len(T.tmp) > mark: yield from w.close(T, T.tmp.pop())
+    def cleantmp(w, T, mark, err=None):
+        def rest():
+            while len(T.tmp) > mark: yield T.tmp.pop()
+        yield from w.closeall(T, rest(), err)
 
-    def unwind(w, T, depth):
+    def unwind(w, T, depth, err=None):
         """end blocks down to `depth`: names end and defers run, last one first; an error in one doesn't skip the rest"""
-        err = None
         while len(T.env) > depth:
             blk = T.env[-1]
             while blk:
@@ -317,7 +321,7 @@ class World:
                     elif b.own:
                         if not b.slot.dead and not b.given: yield from w.end_owner(T, b, 0, 'ended with its block')
                     elif b.hold: yield from w.close(T, b.hold)
-                except (Throw, Cancel) as e: err = err or e
+                except (Throw, Cancel) as e: err = newer(err, e)
             T.env.pop()
         if err: raise err
 
@@ -395,6 +399,13 @@ class World:
                 yield from w.touch(T, s, False, p[1], e.line, deep=False); raise Throw('no such element')
             return (s.v.e[i], p[1], None)
         return None
+
+    def settle(w, T, e):
+        """a place whose indexes are worked out now, so that what is in the `[ ]` runs only once"""
+        if e.k not in ('field', 'index') or not w.root_name(T, e): return e
+        r = yield from w.settle(T, e.e)
+        if e.k == 'field': return N('field', e.line, e=r, f=e.f)
+        return N('index', e.line, e=r, i=N('int', e.line, v=(yield from w.val(T, e.i))))
 
     # ------------------------------------------------------------ expressions
     def drop_ref(w, T, r):
@@ -475,7 +486,7 @@ class World:
                 for i, s in enumerate(e.ss):
                     if i == len(e.ss) - 1 and s.k == 'expr' and s.tail: r = yield from w.tail(T, s.e)
                     else: yield from w.stmt(T, s)
-            except (Throw, Cancel): yield from w.fail(T, d); raise
+            except (Throw, Cancel) as x: yield from w.fail(T, d, x)
             yield from w.unwind(T, d); return r
         raise Stop(k)
 
@@ -485,18 +496,18 @@ class World:
             if b and not b.own and type(b.slot.v) not in PRIM: return Ref(b.slot, [b.hold], b.hold.tg if b.hold else [])
         return (yield from w.val(T, e, True))
 
-    def fail(w, T, depth):
-        """an error or a cancel leaves these blocks"""
-        if 'no-unwind' in w.mut and T.cancel: del T.env[depth:]; return
+    def fail(w, T, depth, err):
+        """an error or a cancel leaves these blocks. Raises it, or what replaced it"""
+        if 'no-unwind' in w.mut and T.cancel: del T.env[depth:]; raise err
         T.shield += 1
-        try: yield from w.unwind(T, depth)
-        except Throw: pass                                    # which error wins changes nothing here: this model has only one kind
+        try: yield from w.unwind(T, depth, err)
         finally: T.shield -= 1
 
     def lit(w, T, e, borrow, mut):
         """(object, targets, parents, what waits). Under `borrow`, a named field IS the place it came from"""
         fs, own, tg, par, pk = {}, [], [], [], []; ls = e.k == 'array'
         for n, mk, x in [(i, a, b) for i, (a, b) in enumerate(e.es)] if ls else e.fs:
+            if borrow and mk != 'own': x = yield from w.settle(T, x)
             p = (yield from w.place(T, x)) if borrow and mk != 'own' else None
             if p and type(p[0].v) not in PRIM:
                 yield from w.touch(T, p[0], mk == 'mut', p[1], x.line, acc=False)
@@ -544,7 +555,7 @@ class World:
         frame, later, passed = [], [], []
         for (mode, n, t), x in items:
             if mode == 'own': frame.append((n, B(w.slot(T, (yield from w.val(T, x, True)), n), True)))
-            elif isinstance(x, Ref) or x.k in ('var', 'field', 'index') and w.root_name(T, x): later.append((mode, n, x)); frame.append((n, None))
+            elif isinstance(x, Ref) or w.root_name(T, x): later.append((mode, n, x if isinstance(x, Ref) else (yield from w.settle(T, x)))); frame.append((n, None))
             else:
                 s, h = yield from w.borrow(T, x, mode == 'mut', n, True); pk, h.park = h.park, []
                 T.tmp += pk; passed.append((n, pk)); frame.append((n, B(s, False, h)))
@@ -574,7 +585,7 @@ class World:
         saved, T.env = T.env, env
         try:
             try: r = yield from body
-            except (Throw, Cancel): yield from w.fail(T, depth); raise
+            except (Throw, Cancel) as x: yield from w.fail(T, depth, x)
             yield from w.unwind(T, depth)
         finally: T.env = saved
         for _, p in passed: yield from w.drop_ref(T, Ref(None, [], [], p))
@@ -616,7 +627,7 @@ class World:
                     if not b: return None
                     d = len(T.env); T.env.append([])
                     try: r = yield from w.fbody(T, b.ss, f)
-                    except (Throw, Cancel): yield from w.fail(T, d); raise
+                    except (Throw, Cancel) as x: yield from w.fail(T, d, x)
                     yield from w.unwind(T, d); return r
             yield from w.stmt(T, s, f)
 
@@ -648,9 +659,9 @@ class World:
             if e.r.x == 'Channel': T.kn += 1; return Chan(f'{T.id}#{T.kn}')
             if e.r.x not in w.cls: raise Stop('name')
             return (yield from w.call(T, w.cls[e.r.x].methods[n], e.args, None, e.line))
-        p = yield from w.place(T, e.r); r = None
+        recv = yield from w.settle(T, e.r); p = yield from w.place(T, recv); r = None
         if not p:
-            r = yield from w.ev(T, e.r)
+            r = yield from w.ev(T, recv)
             if not isinstance(r, Ref): r = Ref(w.slot(T, r, 'tmp'), [], [])
             p = (r.slot, r.via, None)
         s, via, _ = p
@@ -658,7 +669,7 @@ class World:
         v = s.v; t = type(v)
         if n == 'clone' and not (t is Obj and n in w.cls[v.c].methods): yield from w.touch(T, s, False, via, e.line); out = w.clone(T, v)
         elif t is Obj:
-            if n in w.cls[v.c].methods: return (yield from w.call(T, w.cls[v.c].methods[n], e.args, r if r else e.r, e.line))
+            if n in w.cls[v.c].methods: return (yield from w.call(T, w.cls[v.c].methods[n], e.args, r if r else recv, e.line))
             else: raise Stop('method')
         elif t is Box and n == 'lock':
             yield from w.touch(T, s, False, via, e.line, deep=False); return (yield from w.lock(T, v, via, e.line))
@@ -754,7 +765,7 @@ class World:
             try:
                 yield from w.sync(T, 'start', None, 0)
                 v = yield from w.body(T, c.body.ss)
-            except (Throw, Cancel) as x: yield from w.fail(T, 0); raise x
+            except (Throw, Cancel) as x: yield from w.fail(T, 0, x)
             yield from w.unwind(T, 0)
             T.res = w.slot(T, v, 'a result'); w.share(T.res)
         except Throw as x: T.err = x
@@ -786,7 +797,7 @@ class World:
         d = len(T.env); T.env.append([])
         try:
             for s in b.ss: yield from w.stmt(T, s, f)
-        except (Throw, Cancel): yield from w.fail(T, d); raise
+        except (Throw, Cancel) as x: yield from w.fail(T, d, x)
         yield from w.unwind(T, d)
 
     def stmt(w, T, s, f=None):
@@ -795,13 +806,11 @@ class World:
         if w.fuel < 0: raise Stop('fuel')
         mark = len(T.tmp)
         try: yield from w.stmt_(T, s, f)
-        except (Throw, Cancel):
+        except (Throw, Cancel) as x:
             if 'no-unwind' in w.mut and T.cancel: del T.tmp[mark:]; raise
             T.shield += 1
-            try: yield from w.cleantmp(T, mark)
-            except Throw: pass
+            try: yield from w.cleantmp(T, mark, x)
             finally: T.shield -= 1
-            raise
         if len(T.tmp) > mark: yield from w.cleantmp(T, mark)
 
     def bind(w, T, n, b): T.env[-1].append((n, b))
@@ -903,7 +912,7 @@ class World:
                     x = sl.v.e[i]; i += 1
                     T.env.append([(s.pat[1], B(x, False, w.hold(T, [(x, s.mode == 'mut')], [h], s.pat[1])))])
                     yield from w.block(T, s.b, f); yield from w.unwind(T, d + 1)
-        except (Throw, Cancel): yield from w.fail(T, d); raise
+        except (Throw, Cancel) as x: yield from w.fail(T, d, x)
         yield from w.unwind(T, d)
 
     def cancel_kids(w, T, S):
@@ -924,28 +933,26 @@ class World:
         S.over = True
 
     def scope(w, T, s, f):
-        S = Scope(); T.scopes.append(S); d = len(T.env); T.env.append([]); sd = len(T.scopes)
+        S = Scope(); T.scopes.append(S); d = len(T.env); T.env.append([]); lent = None
         try:
             for x in s.b.ss: yield from w.stmt(T, x, f)
             yield from w.unwind(T, d)                                   # locals end first, tasks may still run
             yield from w.join(T, S, s.b.end)
-        except (Throw, Cancel):
+        except (Throw, Cancel) as x:
             # the doc: "Leaving a scope by an error cancels its tasks, then waits for them. Only then do the borrows end."
             yield from w.cancel_kids(T, S)
-            if len(T.env) > d: yield from w.fail(T, d)
+            try: yield from w.fail(T, d, x)
+            except (Throw, Cancel) as e: x = e
             if 'early-free' in w.mut:
                 for blk in T.env:
                     for n, b in blk:
                         if isinstance(b, B) and b.own and not b.slot.dead: w.kill(b.slot, 'was freed early')
-            yield from w.join(T, S, 0, True, True); T.scopes.pop(); raise
-        except Ret as x:                                                 # `loan` out of a scope: the tasks finish first
-            yield from w.join(T, S, 0, True); T.scopes.pop()
-            for k in S.kids:
-                if k.err and not k.seen: raise Stop('a task failed while its scope was left by `loan`')
-            raise
+            yield from w.join(T, S, 0, True, True); T.scopes.pop(); raise x
+        except Ret as x: lent = x; yield from w.join(T, S, 0, True)       # `loan` out of a scope: the tasks finish first
         T.scopes.pop()
         for k in S.kids:
-            if k.err and not k.seen: k.seen = True; raise Throw('cancelled' if isinstance(k.err, Cancel) else k.err.v)
+            if k.err and not k.seen: k.seen = True; yield from w.fail(T, d, Throw('cancelled' if isinstance(k.err, Cancel) else k.err.v))
+        if lent: raise lent
 
     # ------------------------------------------------------------ the whole program
     def build(w, T, v):
@@ -963,7 +970,7 @@ class World:
             except (Throw, Cancel) as x: err = x
             # what the caller sees: the names of the program's own block, before they end
             w.snap = tuple((n, show(b.slot.v)) for n, b in T.env[0] if isinstance(b, B) and b.own and not b.slot.dead)
-            if err: yield from w.fail(T, 0)
+            if err: yield from w.fail(T, 0, err)
             else: yield from w.unwind(T, 0)
         except (Throw, Cancel) as x: err = x
         w.snap += (('failed', 'cancelled' if isinstance(err, Cancel) else repr(err.v) if err else ''),)

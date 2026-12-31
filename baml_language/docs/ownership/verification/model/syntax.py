@@ -404,6 +404,14 @@ def at(line, name, fields=()):
     return e
 
 
+def subst(t, m):
+    """the type t, with its type parameters filled in"""
+    if not t: return t
+    if isinstance(t[0], tuple): return tuple(subst(x, m) for x in t)           # a closure's parameters
+    if len(t) == 1 and t[0] in m: return m[t[0]]
+    return (t[0],) + tuple(subst(x, m) if isinstance(x, tuple) else x for x in t[1:])
+
+
 def pnames(pt):
     """the names a pattern declares"""
     if pt[0] == 'var': return {pt[1]}

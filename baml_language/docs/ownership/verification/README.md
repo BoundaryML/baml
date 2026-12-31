@@ -7,15 +7,15 @@ The rules in `../ownership.md` hold up in a model of the language. There is no c
 | Check | Result |
 | --- | --- |
 | Every snippet in the doc, through a checker written from the rules | 161 snippets. All 98 error lines are rejected, and nothing else is. |
-| Every program of up to 4 statements, built from 77 kinds of statement | 2,338,952 tried and 535,140 accepted. None went wrong when run. |
-| Every program of up to 3 statements, from 90 kinds built around `match`, `if` patterns, list patterns, spreads, optionals, `break`, `continue`, `return` and linked lists, on several choices of path | 1,150,470 tried and 222,675 accepted. None went wrong when run. |
-| Random larger programs | 7,607 accepted, about 81,000 statements. None went wrong when run. |
-| Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 24,868 accepted, and none went wrong. 24,805 were tried in every order. The other 63 have too many orders, so they were cut off after a fixed number of states. The 3,331 without locks, channels, errors or background tasks each gave one result, whatever the order. |
+| Every program of up to 4 statements, built from 77 kinds of statement | 2,305,226 tried and 525,116 accepted. None went wrong when run. |
+| Every program of up to 3 statements, from 90 kinds built around `match`, `if` patterns, list patterns, spreads, optionals, `break`, `continue`, `return` and linked lists, on several choices of path | 1,150,470 tried and 220,547 accepted. None went wrong when run. |
+| Random larger programs | 10,066 accepted, about 108,000 statements. None went wrong when run. |
+| Small and random programs with tasks, in **every order** the tasks could run, with and without a cancel | 24,861 accepted, and none went wrong. 24,797 were tried in every order. The other 64 have too many orders, so they were cut off after a fixed number of states. The 3,331 without locks, channels, errors or background tasks each gave one result, whatever the order. |
 | Each rule switched off in turn | For 27 of 29 rules, some accepted program then goes wrong. Writing `mut` and `own` at a call is there for the reader. Not copying a future rests on the proof below. |
-| Every program of up to 3 statements, from 110 kinds built around classes with a `drop`, with `x.drop()` among them | 1,835,130 tried and 155,174 accepted. None went wrong when run. |
-| Every program of up to 3 statements, from 92 kinds built around `AnyFunction`, its three kinds and `match` | 927,080 tried and 215,169 accepted. None went wrong when run. With programs of up to 2 statements, some do go wrong without the check at run time, or if `match` ignores the kind. |
-| `binding_lifetime`, asked after 215,169 accepted programs | It always said what the checker then allowed. |
-| 617 programs with a known answer, in `t.py`, `tdefer.py`, `tnew.py`, `tflow.py`, `treflect.py`, `torder.py` and `schedules/tests.py` | All accepted or rejected as expected, with cleanup in the right order. |
+| Every program of up to 3 statements, from 110 kinds built around classes with a `drop`, with `x.drop()` among them | 1,835,130 tried and 146,790 accepted. None went wrong when run. |
+| Every program of up to 3 statements, from 92 kinds built around `AnyFunction`, its three kinds and `match` | 927,080 tried and 211,707 accepted. None went wrong when run. With programs of up to 2 statements, some do go wrong without the check at run time, or if `match` ignores the kind. |
+| `binding_lifetime`, asked after 211,707 accepted programs | It always said what the checker then allowed. |
+| 682 programs with a known answer, in `t.py`, `tdefer.py`, `tnew.py`, `tflow.py`, `treflect.py`, `torder.py` and `schedules/tests.py` | All accepted or rejected as expected, with cleanup in the right order. |
 | Every snippet rewritten in Rust | All 161 compile once the error lines are taken out or fixed. Rust rejects 85 of the 98 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
 
@@ -35,7 +35,7 @@ Each proof covers its own small language:
 - No proof covers lists built from borrows. That rule rests on the programs above.
 - No proof covers full types, or cleanup together with a `Mutex` or a channel. The programs above do combine them.
 - Patterns inside patterns weren't tried.
-- The model doesn't work out the type of an empty list from what is put in it later. So it can accept calling a one-time function twice, if it came out of a list written as `own a = [];`. A real compiler knows the type.
+- The model doesn't work out the type of an empty list from what is put in it later. The same goes for a closure's parameter with no type, as in `(g) -> { g(); g(); }`. So it can accept calling a one-time function twice, if it came out of a list written as `own a = [];` or was given to such a closure. A real compiler knows both types.
 - The checker is stricter than the rules in one place: it rejects a `throw` written directly in a `defer`.
 - `interp.py` doesn't run channels or loops over an iterator. The checker does check them, and `schedules/` runs channels.
 - Maps were only tried on small examples, and interfaces not at all. `unknown` was checked for `clone` only. Calls on an `AnyFunction` were tried with positions and with maps, but not with names, defaults or coercion. The rest of reflection is written down but not tried.

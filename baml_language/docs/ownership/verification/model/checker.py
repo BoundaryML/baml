@@ -8,7 +8,7 @@ Every rule is guarded by `self.on(rule)` so that evidence.py can switch one off 
 the interpreter then finds a real failure.
 """
 import copy
-from syntax import N, parse, Fn, Cls, at, free, pnames
+from syntax import N, parse, Fn, Cls, at, free, pnames, subst
 
 RULES = {
     'use-after-give': 'a name is dead once its value was given away or dropped',
@@ -49,6 +49,7 @@ COPY = ('BindingLifetime', 'int', 'string', 'bool', 'void', 'float', 'null')
 UNK = ('?',)
 FN = ('fn', 'Any')
 KINDS = ('look', 'mut', 'once')
+BUILT_IN = COPY + FN + ('arr', 'Handle', 'Channel', 'Sender', 'Future')
 
 
 def is_copy(t): return t[0] in COPY or t[0] == 'union' and all(is_copy(x) for x in t[1:])
@@ -286,16 +287,13 @@ class Checker:
     def ftype(self, t, f):
         if t[0] == 'union':
             r = [self.ftype(x, f) for x in parts(t) if self.cls.get(x[0]) and f in self.cls[x[0]].fields]
-            return (all(m for m, _ in r), r[0][1] if r else UNK)
+            ty = UNK
+            for _, q in r: ty = self.wider(ty, q)
+            return all(m for m, _ in r), ty
         c = self.cls.get(t[0])
         if not c or f not in c.fields: return (False, UNK) if c else (True, UNK)
         m, ft = c.fields[f]
-        return m, self.sub(ft, dict(zip(c.tparams, t[1:])))
-
-    def sub(self, t, m):
-        if not isinstance(t, tuple) or not t: return t
-        if len(t) == 1 and t[0] in m: return m[t[0]]
-        return (t[0],) + tuple(self.sub(x, m) if isinstance(x, tuple) else x for x in t[1:])
+        return m, subst(ft, dict(zip(c.tparams, t[1:])))
 
     def unify(self, a, b, m):
         if not (isinstance(a, tuple) and isinstance(b, tuple) and a and b): return
@@ -303,6 +301,9 @@ class Checker:
             for x, y in zip(a, b): self.unify(x, y, m)
             return
         if len(a) == 1 and len(a[0]) == 1 and a[0].isupper(): m[a[0]] = self.wider(m.get(a[0], b), b); return
+        if a[0] == 'union':                          # `T | int`: each case of b goes to the case it is, or else to `T`
+            for y in parts(b): self.unify(next((x for x in parts(a) if x[0] == y[0]), next((x for x in parts(a) if self.open(x)), a[1])), y, m)
+            return
         if a[0] == b[0]:
             for x, y in zip(a[1:], b[1:]): self.unify(x, y, m)
 
@@ -313,17 +314,30 @@ class Checker:
         c = self.cls.get(t[0])
         return any(self.holds(self.ftype(t, f)[1], kinds, seen + (t,)) for f in (c.fields if c else ())) or any(isinstance(x, tuple) and x and self.holds(x, kinds, seen + (t,)) for x in t[1:])
 
+    def all_fit(self, found, m):
+        """found: (check, type asked for, type given, line). They wait until every value has said what the type parameters are"""
+        for check, want, got, line in found: check(subst(want, m), got, line)
+
     def fits(self, want, got, line):
         """a closure may do less than its type says, never more"""
         why = self.misfit(want, got)
         if why: self.err(line, 'closure-kind', why)
 
+    def open(self, t):
+        """`unknown` or a type parameter: it may hold anything"""
+        return t[0] not in BUILT_IN and t[0] not in self.cls and t[0] != 'union'
+
+    def fixed(self, t):
+        """not even a look accepts another type here"""
+        c = self.cls.get(t[0])
+        return self.holds(t, ('Handle', 'Channel', 'Sender')) or bool(c and c.tparams) and any(self.holds(x, ('fn',)) for _, x in c.fields.values())
+
     def misfit(self, want, got):
-        """why `got` can't go where `want` is asked for. Only compares what closures may do, anywhere inside the type"""
-        if not want or not got or UNK in (want, got) or want == ('Any', 'any'): return None
+        """why `got` can't go where `want` is asked for, anywhere inside the type. Numbers and strings are not compared"""
+        if not want or not got or UNK in (want, got) or want == ('Any', 'any') or self.open(want): return None
         if got[0] == 'union': return next(filter(None, (self.misfit(want, g) for g in parts(got))), None)
         if want[0] == 'union':
-            whys = [self.misfit(w, got) for w in parts(want) if (w[0] in FN) == (got[0] in FN)]
+            whys = [self.misfit(w, got) for w in sorted(parts(want), key=lambda w: w[0] != got[0]) if w[0] not in COPY or w[0] == got[0]]
             return whys[0] if whys and all(whys) else None
         if want[0] in FN and got[0] in FN:
             if got == ('Any', 'any') or 'Any' in (want[0], got[0]) and want[1] != got[1]: return '`match` it first, to find out which kind of function this is'
@@ -331,28 +345,36 @@ class Checker:
             if KINDS.index(got[1]) > KINDS.index(want[1]):
                 return f'this closure {"changes something" if got[1] == "mut" else "can be called only once"}, the type says it {"only looks" if want[1] == "look" else "can be called again"}'
             return self.misfit(want[3], got[3]) or next(filter(None, map(self.misfit, got[2], want[2])), None) if want[0] == got[0] == 'fn' else None
-        if want[0] != got[0]: return None
-        if self.holds(want, ('Handle', 'Channel', 'Sender')): return 'even a look can put something in a `Mutex` or a channel, so it needs exactly this type' if self.differs(want, got) else None
+        if want[0] != got[0]: return None if want[0] in COPY or got[0] in COPY else 'not everything of this type fits here, `match` it first'
+        if self.fixed(want): return 'this needs exactly the same type, also for a look' if self.differs(want, got) else None
         return next(filter(None, map(self.misfit, want[1:], got[1:])), None)
 
     def exact(self, want, got, line):
         """the callee may put anything of its own type there, so the owner must expect all of that"""
-        if want[0] in FN and got == UNK or self.differs(want, got): self.err(line, 'mut-exact', 'lent for change, so it needs exactly this type')
+        if got == UNK and any(w[0] in FN for w in parts(want)) or self.differs(want, got): self.err(line, 'mut-exact', 'lent for change, so it needs exactly this type')
 
     def differs(self, want, got):
-        """not the same closure kinds and unions, anywhere inside the type"""
-        if not want or not got or UNK in (want, got): return False
+        """not the same type, anywhere inside"""
+        if not want or not got or UNK in (want, got) or {want[0], got[0]} == {'int', 'bool'}: return False          # `true` is read as a number
         if want[0] in FN or got[0] in FN:
             return want[:2] != got[:2] or want[0] == 'fn' and (self.differs(want[3], got[3]) or any(map(self.differs, want[2], got[2])))
-        if 'union' in (want[0], got[0]): return {t[0] for t in parts(want)} != {t[0] for t in parts(got)}
-        return want[0] == got[0] and any(map(self.differs, want[1:], got[1:]))
+        if 'union' in (want[0], got[0]):
+            return any(all(self.differs(x, y) for y in parts(b)) for a, b in ((want, got), (got, want)) for x in parts(a))
+        return want[0] != got[0] or any(map(self.differs, want[1:], got[1:]))
+
+    def narrower(self, a, b):
+        """the one of the two that fits where the other is asked for, if there is one"""
+        if not a or not b: return a or b or UNK
+        return b if not self.misfit(a, b) else a if not self.misfit(b, a) else None
 
     def wider(self, a, b):
         """the type of a value that may be an `a` or a `b`"""
         if a == b or b in (UNK, ('null',)): return a
         if a in (UNK, ('null',)): return b
-        if a[0] == b[0] == 'fn': return ('fn', max(a[1], b[1], key=KINDS.index), a[2], self.wider(a[3], b[3]))
-        if a[0] == b[0] and a[0] not in ('union', 'Any'): return (a[0],) + tuple(map(self.wider, a[1:], b[1:]))
+        if a[0] == b[0] == 'fn':
+            ps = tuple(map(self.narrower, a[2], b[2]))                   # only what both of them take
+            if len(a[2]) == len(b[2]) and None not in ps: return ('fn', max(a[1], b[1], key=KINDS.index), ps, self.wider(a[3], b[3]))
+        elif a[0] == b[0] and a[0] not in ('union', 'Any') and not (self.fixed(a) and self.differs(a, b)): return (a[0],) + tuple(map(self.wider, a[1:], b[1:]))
         return ('union', a, b)
 
     # ---- binding_lifetime x: what may be done with x here. It is worked out from the state, and is not a use of x
@@ -391,21 +413,31 @@ class Checker:
             p = self.place(e.e)
             if not p: return None
             m, t = self.ftype(p[1], e.f)
-            c = self.cls.get(p[1][0])
-            if (c and e.f not in c.fields) or p[1][0] in ('arr', 'fn') + COPY: self.errs.append((e.line, 'type', f'no field `{e.f}`'))
+            if not any(self.cls.get(q[0]) and e.f in self.cls[q[0]].fields for q in parts(p[1])) and p[1] != UNK: self.errs.append((e.line, 'type', f'no field `{e.f}`'))
             path = p[0] if p[0][1][-1:] == ('*',) else (p[0][0], p[0][1] + (e.f,))
             return (path, t, p[2] or not m, p[3], p[4] + (e.f,))
         if e.k == 'as':                                # the same place, seen as one member of a union
-            p = self.place(e.e); return p and (p[0], e.ty or p[1]) + p[2:]
+            p = self.place(e.e); return p and (p[0], self.case(p[1], e.ty)) + p[2:]
         if e.k == 'index':
             p = self.place(e.e)
             if not p: return None
-            self.value(e.i)
-            t = p[1][1] if p[1][0] == 'arr' else UNK
+            self.value(e.i); t = self.element(p[1], e.line)
             self.exitpoint(e.line)
             path = p[0] if p[0][1][-1:] == ('*',) else (p[0][0], p[0][1] + ('*',))
             return (path, t, p[2], p[3], p[4] + ('*',))
         return None
+
+    def case(self, t, ty):
+        """the type of a `t` that turned out to be a `ty`. A pattern may leave out the type arguments"""
+        return ty and next((q for q in parts(t) if len(ty) == 1 and q[0] == ty[0]), ty) or t
+
+    def element(self, t, line=0):
+        """the type of what is in a list. With a line: it is an error if this may be something else"""
+        ty = UNK
+        for q in parts(t):
+            if q[0] == 'arr': ty = self.wider(ty, q[1])
+            elif line and q != UNK: self.errs.append((line, 'type', 'this is not a list'))
+        return ty
 
     def pname(self, p): return '.'.join([p[3].name] + [f for f in p[4] if f != '*'])
 
@@ -469,7 +501,7 @@ class Checker:
         x = self.settle(x); p = self.place(x); t = p[1] if p else None
         if p is None: return self.owned(x, to)[1] if not named else self.taken(self.owned(x, to), x.line)
         c = self.cls.get(t[0])
-        left = [self.ftype(t, f)[1] for f in c.fields if f not in named] if c else [t[1] if t[0] == 'arr' else UNK]
+        left = [self.ftype(t, f)[1] for f in c.fields if f not in named] if c else [self.element(t)]
         if all(is_copy(q) for q in left): self.access(p, False, x.line)
         else: self.give(p, x.line, to); c and self.taken(t, x.line)
         return t if c else left[0]
@@ -481,13 +513,14 @@ class Checker:
         return t
 
     def lit_owned(self, e):
-        c = self.cls[e.c]; m = {}; named = {n for n, _, _ in e.fs}
+        c = self.cls[e.c]; m = {}; named = {n for n, _, _ in e.fs}; found = []
         for n, mk, x in e.fs:
             if n == '...':
                 t = self.spread(x, f'`{e.c}`', named)
                 if t[0] == e.c: m.update(zip(c.tparams, t[1:]))
                 continue
-            t = self.owned(x, f'`{e.c}`'); self.unify(c.fields[n][1], t, m); self.fits(c.fields[n][1], t, x.line)
+            t = self.owned(x, f'`{e.c}`'); self.unify(c.fields[n][1], t, m); found.append((self.fits, c.fields[n][1], t, x.line))
+        self.all_fit(found, m)
         return (e.c,) + tuple(m.get(t, UNK) for t in c.tparams)
 
     def value(self, e, line=None):
@@ -514,7 +547,7 @@ class Checker:
         if k == 'call': return self.call(e, None if self.look(e.f) else self.fns.get(e.f), None)      # a local name hides a function
         if k == 'method': return self.method(e)
         if k == 'field' or k == 'index':       # part of a temporary, e.g. foo.get(0).name
-            v = self.value(e.e); m, t = self.ftype(v.ty, e.f) if k == 'field' else (True, v.ty[1] if v.ty[0] == 'arr' else UNK)
+            v = self.value(e.e); m, t = self.ftype(v.ty, e.f) if k == 'field' else (True, self.element(v.ty, e.line))
             if k == 'index': self.during(v, 'this list', lambda: self.value(e.i)); self.exitpoint(e.line)
             r = Val(t, v.srcs, v.mut and m); r.guard, r.lent = '' if is_copy(t) else 'part', not is_copy(t)
             return r
@@ -525,6 +558,7 @@ class Checker:
                 self.give(q, e.line, '`await`'); t = q[1]
             else: t = self.value(e.e).ty
             self.exitpoint(e.line)
+            if t != UNK and t[0] != 'Future': self.errs.append((e.line, 'type', 'only a future can be awaited'))
             return Val(t[1] if t[0] == 'Future' else UNK)
         if k == 'spawn': return self.spawn(e)
         if k == 'lambda': return self.lam(e)
@@ -582,37 +616,37 @@ class Checker:
         if len(params) != len(e.args): self.errs.append((e.line, 'type', f'`{name}` takes {len(params)}, not {len(e.args)}'))
         items += list(zip(params, e.args))
         # values first, then gives, then borrows: xs.push(xs.length()) is fine
-        borrows = []; guards = set()
+        borrows = []; guards = set(); found = []
+        def give(check, t, ty, line): self.unify(t, ty, tys); found.append((check, t, ty, line))
         for (mode, n, t), (mk, x) in items:
             x = self.settle(x); p = self.place(x)
             if mode == 'own':
                 ty = self.owned(x, f'`{name}`', need_mark=mk != 'recv', mark=mk)
-                self.unify(t, ty, tys); self.fits(t, ty, x.line); binds[n] = ('val', [])
-            elif p:
-                self.unify(t, p[1], tys); self.fits(t, p[1], x.line); borrows.append((mode, n, mk, x, p))
-            elif x.k == 'lambda': borrows.append((mode, n, mk, x, None))
+                give(self.fits, t, ty, x.line); binds[n] = ('val', [])
+            elif p or x.k == 'lambda':
+                if p: give(self.exact if mode == 'mut' and mk != 'recv' else self.fits, t, p[1], x.line)
+                borrows.append((mode, n, mk, x, p, t))
             else:
                 if x.k in ('lit', 'array'): v = self.view(x, mode == 'mut')
                 else: v = self.value(x)
-                self.unify(t, v.ty, tys); self.fits(t, v.ty, x.line)
+                give(self.exact if mode == 'mut' and v.lent and mk != 'recv' else self.fits, t, v.ty, x.line)
                 if mode == 'mut' and not v.mut: self.err(x.line, 'need-mut', 'only a look')
-                if mode == 'mut' and v.lent and mk != 'recv': self.exact(self.sub(t, tys), v.ty, x.line)
                 for s, m in v.srcs: self.add_loan(s, m, tmp, 'this call', x.line)
                 binds[n] = ('val', v.srcs); guards |= set() if is_copy(v.ty) else {n}      # nobody named this value
         borrows.sort(key=lambda b: b[4] is None)
-        for mode, n, mk, x, p in borrows:
+        for mode, n, mk, x, p, t in borrows:
             if p is None:
-                v = self.lam(x); self.fits(next((t for mo, nn, t in f.params if nn == n), UNK), v.ty, x.line)
+                v = self.lam(x); give(self.fits, t, v.ty, x.line)
                 for s, m in v.srcs: self.add_loan(s, m, tmp, 'this call', x.line)
                 binds[n] = ('val', v.srcs); continue
-            if mode == 'mut' and mk != 'recv': self.exact(self.sub(next(t for _, nn, t in f.params if nn == n), tys), p[1], x.line)
             if mode == 'mut' and mk != 'recv' and mk != 'mut': self.err(x.line, 'mark', f'write `mut {self.pname(p)}`')
             self.access(p, 'change' if mode == 'mut' else False, x.line)
             self.loans.append(Loan(p[0], mode == 'mut', tmp, 'this call'))
             binds[n] = ('place', p)
+        self.all_fit(found, tys)
         self.loans = [l for l in self.loans if l.holder != tmp]
         if name not in ('length', 'push', 'sender', 'send', 'receive'): self.exitpoint(e.line)
-        rt = self.sub(f.ret, tys)
+        rt = subst(f.ret, tys)
         if f.loans is None: return Val(rt)
         srcs = []
         for m, r, fs in f.loans:
@@ -653,7 +687,7 @@ class Checker:
         ('arr', 'remove'): ('mut', [('look', ('int',))], 'T'), ('arr', 'pop'): ('mut', [], 'T'),
         ('arr', 'swap'): ('mut', [('look', ('int',))] * 2, ('void',)), ('arr', 'take_all'): ('mut', [], 'L'),
         ('arr', 'for_each'): ('look', [('look', 'each')], ('void',)), ('arr', 'par_each'): ('look', [('look', ('fn', 'look', (UNK,), UNK))], ('void',)),
-        ('Channel', 'sender'): ('look', [], ('Sender',)), ('Sender', 'send'): ('look', [('own', UNK)], ('void',)),
+        ('Channel', 'sender'): ('look', [], ('Sender',)), ('Sender', 'send'): ('look', [('own', 'T')], ('void',)),
         ('Channel', 'receive'): ('look', [], ('Future', UNK)),  # the element type of a declared `Channel<T>`
     }
 
@@ -683,15 +717,16 @@ class Checker:
             return self.call(e, c.methods[e.name], recv)
         b = self.BUILTIN.get((rt[0], e.name))
         if not b:
-            if (c or rt[0] in ('arr', 'fn') + COPY) and rt != UNK: self.errs.append((e.line, 'type', f'no method `{e.name}`'))
+            if rt != UNK: self.errs.append((e.line, 'type', f'no method `{e.name}`'))
             return self.unlisted(e, e.name, e.args, recv=recv)
         mode, ps, ret = b
-        if rt[0] == 'Channel' and len(rt) > 1: ret = (ret[0], rt[1])
-        if rt[0] == 'arr':                      # `for_each` calls a closure written in place one at a time, and only looks at one with a name
-            special = {'T': rt[1], 'each': ('fn', 'mut' if e.args and e.args[0][1].k == 'lambda' else 'look', (UNK,), UNK)}
-            ps = [(m, special.get(t, t)) for m, t in ps]
+        el = rt[1] if len(rt) > 1 else UNK
+        if rt[0] == 'Channel': ret = (ret[0], el)
+        # `for_each` calls a closure written in place one at a time, and only looks at one with a name
+        special = {'T': el, 'each': ('fn', 'mut' if e.args and e.args[0][1].k == 'lambda' else 'look', (UNK,), UNK)}
+        ps = [(m, special.get(t, t)) for m, t in ps]
         f = Fn(e.name, [(mode, 'self', rt)] + [(m, f'a{i}', t) for i, (m, t) in enumerate(ps)],
-               rt[1] if ret == 'T' else rt if ret == 'L' else ret, False, None, None, e.line, False)
+               el if ret == 'T' else rt if ret == 'L' else ret, False, None, None, e.line, False)
         if rt[0] == 'arr':
             for m, x in e.args:
                 if x.k == 'lambda' and x.ps and x.ps[0][1] is None: x.ps = [(x.ps[0][0], rt[1])] + x.ps[1:]
@@ -763,13 +798,13 @@ class Checker:
     # ---- views
     def view(self, e, mut):
         """a literal built under borrow: named non-copy places are borrowed"""
-        ls = e.k == 'array'; c = None if ls else self.cls[e.c]; srcs, m, lent = [], {}, False; tmp = 'view%d' % self.uid; self.uid += 1; el = UNK; own = False
+        ls = e.k == 'array'; c = None if ls else self.cls[e.c]; srcs, m, lent = [], {}, False; found = []; tmp = 'view%d' % self.uid; self.uid += 1; el = UNK; own = False
         whole = lambda x, n: self.err(x.line, 'drop-owns', f'`{e.c}` has a `drop`, so it must own `{n}`') if not ls and self.has_drop(e.c) else None
         for n, mk, x in [('an element', a, b) for a, b in e.es] if ls else e.fs:
             if mk == '...':                         # borrows the pieces, or copies them
                 p = self.place(x)
                 if not p: self.err(x.line, 'guard', 'name this first'); continue
-                rest = [(p[1][1] if p[1][0] == 'arr' else UNK, '*')] if ls else [(self.ftype(p[1], f)[1], f) for f in c.fields if f not in {a for a, _, _ in e.fs}]
+                rest = [(self.element(p[1]), '*')] if ls else [(self.ftype(p[1], f)[1], f) for f in c.fields if f not in {a for a, _, _ in e.fs}]
                 for t, f in rest:
                     if ls: el = self.wider(el, t)
                     self.access(p, False, x.line)
@@ -781,7 +816,7 @@ class Checker:
                 continue
             x = self.settle(x); fm, ft = (False, UNK) if ls else c.fields[n]; p = self.place(x); ty = p and p[1]
             if p and mk == 'mut':
-                self.access(p, 'change', x.line); s = [(p[0], True)]; self.unify(ft, ty, m); self.exact(self.sub(ft, m), ty, x.line)
+                self.access(p, 'change', x.line); s = [(p[0], True)]; self.unify(ft, ty, m); found.append((self.exact, ft, ty, x.line))
             elif p and mk != 'own' and not is_copy(p[1]):
                 self.access(p, False, x.line)
                 if fm and mut: self.err(x.line, 'view-mut-from-look', f'`{n}` can change, `{self.pname(p)}` is only a look')
@@ -793,11 +828,12 @@ class Checker:
                 if s and fm and mut and not v.mut: self.err(x.line, 'view-mut-from-look', f'`{n}` can change, this is only a look')
             else: s = []; ty = self.owned(x, 'the list' if ls else f'`{e.c}`'); own |= not is_copy(ty)
             if ls: el = self.wider(el, ty)
-            else: self.unify(ft, ty, m); self.fits(ft, ty, x.line)
+            else: self.unify(ft, ty, m); found.append((self.fits, ft, ty, x.line))
             if ls and mut and s: self.err(x.line, 'array-owns', f'a list that can change owns its elements' + (f', copy `{self.pname(p)}`' if p else ''))
             if s or x.k in ('lit', 'array', 'call', 'method') and v.lent and not is_copy(v.ty): whole(x, n)
             for path, k in s:
                 self.loans.append(Loan(path, k, tmp, 'this object')); srcs.append((path, k))
+        self.all_fit(found, m)
         self.loans = [l for l in self.loans if l.holder != tmp]
         r = Val(('arr', el) if ls else (e.c,) + tuple(m.get(t, UNK) for t in c.tparams), srcs, True); r.lent = lent; r.new = own or not ls and self.has_drop(e.c)
         return r
@@ -928,17 +964,17 @@ class Checker:
         """own C { a, b }: the object is used up, its fields get new owners"""
         t = self.owned(e, 'be taken apart')
         if pat[0] == 'arr':
-            el = t[1] if t[0] == 'arr' else UNK
+            el = self.element(t)
             for _, n in pat[2]: self.declare(n, 'own', el)
             if pat[3]: self.declare(pat[3], 'own', ('arr', el))
             return
         self.taken((pat[1],), line)
-        t = t if t[0] == pat[1] else (pat[1],)
+        t = self.case(t, (pat[1],))
         for _, n in pat[2]: self.declare(n, 'own', self.ftype(t, n)[1])
 
     def positions(self, pat, e, line):
         """borrow [a, mut b, ..rest] = xs: one check for the whole list, then every name has a place of its own"""
-        v = self.borrowed(e, any(m for m, _ in pat[2])); t = v.ty[1] if v.ty[0] == 'arr' else UNK; path = self.place(e)[0]
+        v = self.borrowed(e, any(m for m, _ in pat[2])); t = self.element(v.ty); path = self.place(e)[0]
         if path[1][-1:] != ('*',): path = (path[0], path[1] + ('*',))
         for m, n, ty in [(m, n, t) for m, n in pat[2]] + ([(False, pat[3], ('arr', t))] if pat[3] else []):
             w = self.declare(n, 'mut' if m else 'look', ty); self.loans.append(Loan(path, m, w.uid, f'`{n}`'))
@@ -956,6 +992,7 @@ class Checker:
             self.push(); line = b.line
             if len(pt) > 2:
                 x = N('as', line, e=e, ty=pt[3])
+                if pt[1] and self.misfit(self.place(e)[1], pt[3]): self.err(line, 'mut-exact', 'something put in here might not fit where it came from')
                 if pt[0] == 'own' and pt[2][0] in ('cls', 'arr'): self.take_apart(x, pt[2], line)
                 elif pt[0] == 'own': self.declare(pt[2][1], 'own', self.owned(x, f'`{pt[2][1]}`'))
                 elif pt[2][0] in ('cls', 'arr'): self.stmt(N('borrow', line, m=False, pat=pt[2], e=x))
@@ -997,12 +1034,12 @@ class Checker:
         hid = 'loop%d' % self.uid; self.uid += 1
         e = self.settle(s.e); p = self.place(e)
         t = p[1] if p else UNK
-        et = t[1] if t[0] == 'arr' else UNK
-        if s.mode == 'own': t = self.owned(e, 'the loop'); et = t[1] if t[0] == 'arr' else UNK; srcs = []
+        et = self.element(t)
+        if s.mode == 'own': et = self.element(self.owned(e, 'the loop')); srcs = []
         else:
             it = t[0] not in ('arr', '?')            # an iterator is stepped, so it must be changeable
             v = self.borrowed(e, s.mode == 'mut' or it); srcs = v.srcs
-            if not p and v.ty[0] == 'arr': et = v.ty[1]
+            if not p: et = self.element(v.ty)
             if v.lent: self.push(); w = self.declare('the loop', 'look', UNK); w.waits, hid = True, w.uid
             for path, m in srcs: self.add_loan(path, m, hid, 'the loop', s.line)
         def once():
