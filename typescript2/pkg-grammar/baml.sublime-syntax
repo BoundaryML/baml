@@ -888,6 +888,7 @@ contexts:
     - include: if-expression
     - include: match-expression
     - include: quote-expression
+    - include: scope-expression
     - include: spawn-expression
     - include: map-expression
     - include: constructor-expression
@@ -1150,6 +1151,7 @@ contexts:
     - include: if-expression
     - include: match-expression
     - include: quote-expression
+    - include: scope-expression
     - include: spawn-expression
     - include: map-expression
     - include: constructor-expression
@@ -1864,6 +1866,17 @@ contexts:
       captures:
         1: keyword.control.flow.return.baml
       push: return-statement--body
+  scope-expression--body:
+    - meta_scope: meta.expression.scope.baml
+    - match: '(?<=\})|(?=,|;|$)'
+      pop: true
+    - include: comments
+    - include: code-block
+  scope-expression:
+    - match: '\b(scope)\b(?=\s*\{(?!\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\s*:))'
+      captures:
+        1: keyword.operator.expression.scope.baml
+      push: scope-expression--body
   self-expression-root:
     - match: '\bself\b'
       scope: variable.language.self.baml

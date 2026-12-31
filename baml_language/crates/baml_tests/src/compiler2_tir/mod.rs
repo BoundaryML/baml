@@ -297,6 +297,7 @@ pub(crate) mod support {
                 let tail = if tail_expr.is_some() { " + tail" } else { "" };
                 format!("{{ {} stmts{tail} }}", stmts.len())
             }
+            Expr::Scope { body: block, .. } => format!("scope {}", expr_desc(*block, body)),
             Expr::MemberAccess { base, member } => {
                 format!("{}.{member}", expr_desc(*base, body))
             }
@@ -438,6 +439,7 @@ pub(crate) mod support {
         matches!(
             expr,
             Expr::Block { .. }
+                | Expr::Scope { .. }
                 | Expr::If { .. }
                 | Expr::Match { .. }
                 | Expr::Catch { .. }
@@ -484,6 +486,10 @@ pub(crate) mod support {
                     render_expr(vp, *tail, body, inference, indent + 2, output);
                 }
                 writeln!(output, "{pad}}}").ok();
+            }
+            Expr::Scope { body: block, .. } => {
+                writeln!(output, "{pad}scope : {ty}").ok();
+                render_expr(vp, *block, body, inference, indent + 2, output);
             }
             Expr::If {
                 condition,
@@ -602,6 +608,10 @@ pub(crate) mod support {
                     render_expr_body_untyped(body, *tail, indent + 2, output);
                 }
                 writeln!(output, "{pad}}}").ok();
+            }
+            Expr::Scope { body: block, .. } => {
+                writeln!(output, "{pad}scope").ok();
+                render_expr_body_untyped(body, *block, indent + 2, output);
             }
             Expr::If {
                 condition,
@@ -1821,6 +1831,12 @@ pub(crate) mod support {
                         .map(|e| format!(" {}", expr_desc_hir(e, body, prefix, local_type_names)))
                         .unwrap_or_default();
                     format!("{{ {} }}{tail}", stmt_strs.join("; "))
+                }
+                Expr::Scope { body: block, .. } => {
+                    format!(
+                        "scope {}",
+                        expr_desc_hir(*block, body, prefix, local_type_names)
+                    )
                 }
                 Expr::MemberAccess { base, member } => {
                     format!(

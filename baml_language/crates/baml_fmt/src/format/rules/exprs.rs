@@ -13,7 +13,7 @@ use baml_syntax::{
     tree::{AnyNodeId, Id, NodeUnion as _, SepItem},
 };
 
-use super::control::{IfHead, if_chain, lambda, spawn};
+use super::control::{IfHead, if_chain, lambda, scope, spawn};
 use crate::{
     comments::{CommentKind, SourceComment, docs},
     format::{
@@ -872,6 +872,13 @@ fn arg_forms<'a>(f: &Formatter<'a>, arg: Id<Arg>, sole: bool) -> ArgForms<'a> {
         }
         AnyExpr::Spawn(id) => {
             let forms = spawn(f, id);
+            (
+                f.with_comments(id, forms.flat),
+                Some(f.with_comments(id, forms.hugged)),
+            )
+        }
+        AnyExpr::Scope(id) => {
+            let forms = scope(f, id);
             (
                 f.with_comments(id, forms.flat),
                 Some(f.with_comments(id, forms.hugged)),

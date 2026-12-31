@@ -787,6 +787,19 @@ const quoteExpression: Rule = {
   patterns: [comments, codeBlock],
 };
 
+// `scope { ... }`, a block that waits for its tasks. `scope` is also a name,
+// as `quote` is.
+const scopeExpression: Rule = {
+  key: 'scope-expression',
+  scope: 'meta.expression.scope.baml',
+  begin: String.raw`\b(scope)\b(?=\s*\{(?!\s*${IDENT}\s*:))`,
+  beginCaptures: {
+    '1': { scope: 'keyword.operator.expression.scope.baml' },
+  },
+  end: EXPRESSION_BODY_END,
+  patterns: [comments, codeBlock],
+};
+
 const awaitExpression: Rule = {
   key: 'await-expression',
   scope: 'keyword.operator.expression.await.baml',
@@ -1821,6 +1834,7 @@ expression.patterns = [
   ifExpression,
   matchExpression,
   quoteExpression,
+  scopeExpression,
   spawnExpression,
   mapExpression,
   constructorExpression,
@@ -1848,7 +1862,12 @@ guardExpression.patterns = expression.patterns.map((rule) =>
 
 conditionExpression.patterns = expression.patterns
   // The `{` after a condition is the body.
-  .filter((rule) => rule !== constructorExpression && rule !== quoteExpression)
+  .filter(
+    (rule) =>
+      rule !== constructorExpression &&
+      rule !== quoteExpression &&
+      rule !== scopeExpression,
+  )
   .map((rule) =>
     rule === isPatternExpression ? conditionIsPatternExpression : rule,
   );

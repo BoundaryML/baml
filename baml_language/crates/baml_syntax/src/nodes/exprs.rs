@@ -46,6 +46,7 @@ pub enum AnyExpr {
     Match(Id<MatchExpr>),
     Lambda(Id<LambdaExpr>),
     Quote(Id<QuoteExpr>),
+    Scope(Id<ScopeExpr>),
     Array(Id<ArrayLiteral>),
     Map(Id<MapLiteral>),
     Object(Id<ObjectLiteral>),
@@ -365,6 +366,13 @@ pub struct LambdaExpr {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct QuoteExpr {
     pub kw: Token!["quote"],
+    pub body: Id<Block>,
+}
+
+/// `scope { … }`: a block that ends only when every task spawned in it has.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ScopeExpr {
+    pub kw: Token!["scope"],
     pub body: Id<Block>,
 }
 

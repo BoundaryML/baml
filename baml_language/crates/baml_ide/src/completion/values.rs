@@ -7,7 +7,7 @@ use crate::symbols;
 
 const EXPRESSION_KEYWORDS: &[&str] = &[
     "let", "const", "if", "else", "match", "for", "while", "return", "throw", "catch", "spawn",
-    "await", "defer", "break", "continue", "true", "false", "null",
+    "await", "scope", "defer", "break", "continue", "true", "false", "null",
 ];
 
 pub(crate) fn complete(

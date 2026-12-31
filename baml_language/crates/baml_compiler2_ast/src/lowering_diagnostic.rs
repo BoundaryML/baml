@@ -74,6 +74,11 @@ pub enum LoweringDiagnostic {
         span: TextRange,
     },
 
+    /// A class or type alias named `scope`, where `scope { … }` can be the block that waits for tasks.
+    TypeNamedScope {
+        span: TextRange,
+    },
+
     /// `macro function` in a class.
     MacroMethod {
         span: TextRange,
@@ -222,6 +227,15 @@ impl LoweringDiagnostic {
                 "`#[...]` was not run: this command does not run macros".to_string(),
                 *span,
                 "this macro was not run",
+            ),
+            LoweringDiagnostic::TypeNamedScope { span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Warning,
+                "`scope {}` and `scope { name }` wait for tasks, and do not construct a type \
+                 named `scope`"
+                    .to_string(),
+                *span,
+                "rename it, or construct it with its path: `root.scope { ... }`",
             ),
             LoweringDiagnostic::TypeNamedQuote { span } => (
                 DiagnosticId::InvalidSyntax,

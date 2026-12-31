@@ -67,6 +67,7 @@
   "catch_all"
   "spawn"
   "quote"
+  "scope"
   "await"
   "defer"
 ] @keyword.control
