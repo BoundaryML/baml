@@ -24,7 +24,7 @@ use super::{
     files::HomeManifest,
     libraries::Members,
     output::{self, Compiled},
-    outside::{Home, OutsidePackage},
+    outside::{Home, OutsidePackage, section},
     project::{RustPackage, complete, lock},
     read, relative, slashes, write, write_inside,
 };
@@ -375,25 +375,16 @@ fn profiles(own: Option<&toml::Value>, user_crates: &BTreeSet<String>) -> Result
             .clone(),
         None => toml::Table::new(),
     };
-    let packages = subtable(subtable(&mut profiles, "dev")?, "package")?;
-    let libraries = subtable(packages, "*")?;
+    let packages = section(section(&mut profiles, "dev")?, "package")?;
+    let libraries = section(packages, "*")?;
     libraries.entry("debug").or_insert(false.into());
     libraries.entry("incremental").or_insert(false.into());
     for name in user_crates {
-        subtable(packages, name)?
+        section(packages, name)?
             .entry("incremental")
             .or_insert(true.into());
     }
     Ok(profiles)
-}
-
-/// The table at `key`, which is created if it is missing.
-fn subtable<'t>(table: &'t mut toml::Table, key: &str) -> Result<&'t mut toml::Table> {
-    table
-        .entry(key)
-        .or_insert_with(|| toml::Table::new().into())
-        .as_table_mut()
-        .with_context(|| format!("`{key}` in `[profile]` is not a table"))
 }
 
 /// `[patch]`, for a `Cargo.toml` in another folder.
