@@ -1091,139 +1091,105 @@ enum EqFrame {
     },
     /// Isolates candidate key comparison so `false` advances to the next candidate
     /// instead of failing the outer `EqDriver`.
-    CandidateBarrier,
+    CandidateBarrier {
+        hooks_run: usize,
+        done: usize,
+    },
     AfterEqHook,
 }
 
-impl EqFrame {
-    #[inline]
-    const fn tracks_active(&self) -> bool {
-        matches!(self, Self::Children { .. } | Self::Map { .. })
-    }
-}
-
-const EQ_DRIVER_MAX_SEEN_EQUAL: usize = 65_536;
-
 struct EqDriver {
     frames: Vec<EqFrame>,
-    active: Vec<(usize, usize)>,
-    active_flags: Vec<(bool, bool)>,
-    seen_roots: Vec<(usize, usize)>,
-    seen_index: HashSet<(u64, u64)>,
-    seen_epoch: u64,
+    /// The pairs of the container frames, each with `hooks_run` from when it was opened.
+    open: Vec<(usize, usize, usize)>,
+    /// The pairs that were found equal without running a hook.
+    done: Vec<(usize, usize)>,
+    /// The addresses of `open` and `done`, which all count as equal. A finished
+    /// pair may rest on an open one: a mismatch fails every frame down to the
+    /// nearest `CandidateBarrier`, and drops the pairs finished since then.
+    equal: HashSet<(u64, u64)>,
+    /// The collection that the addresses in `equal` are from.
+    epoch: Option<u64>,
+    hooks_run: usize,
     pending_pair: Option<(usize, usize)>,
     pending_res: Option<bool>,
-}
-
-struct PoppedActiveEq {
-    r_l: usize,
-    r_r: usize,
-    used_hook: bool,
-    used_cycle: bool,
 }
 
 impl EqDriver {
     fn new(r_l: usize, r_r: usize) -> Self {
         Self {
             frames: Vec::new(),
-            active: Vec::new(),
-            active_flags: Vec::new(),
-            seen_roots: Vec::new(),
-            seen_index: HashSet::new(),
-            seen_epoch: 0,
+            open: Vec::new(),
+            done: Vec::new(),
+            equal: HashSet::new(),
+            epoch: None,
+            hooks_run: 0,
             pending_pair: Some((r_l, r_r)),
             pending_res: None,
         }
     }
 
-    #[inline]
-    fn push_active(&mut self, r_l: usize, r_r: usize) {
-        self.active.push((r_l, r_r));
-        self.active_flags.push((false, false));
+    fn key(w: &OSWorker, pool: &RootPool, l: usize, r: usize) -> (u64, u64) {
+        (
+            value_raw_payload(pool.get(w, l)),
+            value_raw_payload(pool.get(w, r)),
+        )
     }
 
-    #[inline]
-    fn pop_frame(&mut self) -> Option<(EqFrame, Option<PoppedActiveEq>)> {
-        let f = self.frames.pop()?;
-        let popped = if f.tracks_active() {
-            let (r_l, r_r) = self.active.pop()?;
-            let (used_hook, used_cycle) = self.active_flags.pop().unwrap_or((true, true));
-            if let Some(parent_flags) = self.active_flags.last_mut() {
-                parent_flags.0 |= used_hook;
-                parent_flags.1 |= used_cycle;
-            }
-            Some(PoppedActiveEq {
-                r_l,
-                r_r,
-                used_hook,
-                used_cycle,
-            })
-        } else {
-            None
-        };
-        Some((f, popped))
-    }
-
-    #[inline]
-    fn finish_container_frame_equal(&mut self, w: &OSWorker, pool: &RootPool) {
-        if let Some((_, Some(popped))) = self.pop_frame()
-            && !popped.used_hook
-            && !popped.used_cycle
-        {
-            self.record_seen_equal(w, pool, popped.r_l, popped.r_r);
-        }
-    }
-
-    /// Invalidates all memoized structural equalities after a custom BAML hook runs
-    /// (since the hook may mutate heap objects or have observable side effects) and
-    /// marks the enclosing frame as hook-dependent.
-    #[inline]
-    fn on_custom_hook_ran(&mut self) {
-        self.seen_roots.clear();
-        self.seen_index.clear();
-        if let Some(flags) = self.active_flags.last_mut() {
-            flags.0 = true;
-        }
-    }
-
-    fn ensure_seen_fresh(&mut self, w: &OSWorker, pool: &RootPool) {
+    /// The pairs that count as equal, by current address.
+    fn equal(&mut self, w: &OSWorker, pool: &RootPool) -> &mut HashSet<(u64, u64)> {
         let epoch = w.heap().gc_epoch();
-        if epoch != self.seen_epoch {
-            self.seen_index.clear();
-            for &(rl, rr) in &self.seen_roots {
-                let lp = value_raw_payload(pool.get(w, rl));
-                let rp = value_raw_payload(pool.get(w, rr));
-                self.seen_index.insert((lp.min(rp), lp.max(rp)));
+        if self.epoch.replace(epoch) != Some(epoch) {
+            let open = self.open.iter().map(|&(l, r, _)| (l, r));
+            let pairs = open.chain(self.done.iter().copied());
+            self.equal = pairs.map(|(l, r)| Self::key(w, pool, l, r)).collect();
+        }
+        &mut self.equal
+    }
+
+    fn open(&mut self, w: &OSWorker, pool: &RootPool, l: usize, r: usize, frame: EqFrame) {
+        self.equal(w, pool).insert(Self::key(w, pool, l, r));
+        self.open.push((l, r, self.hooks_run));
+        self.frames.push(frame);
+    }
+
+    /// Ends the top container frame, whose pair is equal.
+    fn close(&mut self, w: &OSWorker, pool: &RootPool) {
+        self.frames.pop();
+        let (l, r, hooks_run) = self.open.pop().expect("a container frame is open");
+        if hooks_run == self.hooks_run {
+            self.done.push((l, r));
+        } else {
+            self.equal(w, pool).remove(&Self::key(w, pool, l, r));
+        }
+        self.pending_res = Some(true);
+    }
+
+    fn forget_done(&mut self, w: &OSWorker, pool: &RootPool, keep: usize) {
+        for (l, r) in self.done.split_off(keep) {
+            self.equal(w, pool).remove(&Self::key(w, pool, l, r));
+        }
+    }
+
+    /// After a mismatch, ends every frame down to the nearest candidate
+    /// barrier. Returns `false` if there is none.
+    fn fail_to_barrier(&mut self, w: &OSWorker, pool: &RootPool) -> bool {
+        while let Some(frame) = self.frames.pop() {
+            match frame {
+                EqFrame::CandidateBarrier { hooks_run, done } => {
+                    // A hook run since then has dropped the older pairs already.
+                    let keep = if hooks_run == self.hooks_run { done } else { 0 };
+                    self.forget_done(w, pool, keep);
+                    return true;
+                }
+                EqFrame::Children { .. } | EqFrame::Map { .. } => {
+                    let (l, r, _) = self.open.pop().expect("a container frame is open");
+                    self.equal(w, pool).remove(&Self::key(w, pool, l, r));
+                }
+                EqFrame::AfterEqHook => {}
             }
-            self.seen_epoch = epoch;
         }
-    }
-
-    fn is_seen_equal(&mut self, w: &OSWorker, pool: &RootPool, lp: u64, rp: u64) -> bool {
-        if self.seen_roots.is_empty() {
-            return false;
-        }
-        self.ensure_seen_fresh(w, pool);
-        self.seen_index.contains(&(lp.min(rp), lp.max(rp)))
-    }
-
-    fn record_seen_equal(&mut self, w: &OSWorker, pool: &RootPool, r_l: usize, r_r: usize) {
-        if self.seen_roots.len() >= EQ_DRIVER_MAX_SEEN_EQUAL {
-            return;
-        }
-        self.ensure_seen_fresh(w, pool);
-        let lp = value_raw_payload(pool.get(w, r_l));
-        let rp = value_raw_payload(pool.get(w, r_r));
-        if self.seen_index.insert((lp.min(rp), lp.max(rp))) {
-            self.seen_roots.push((r_l, r_r));
-        }
-    }
-
-    #[inline]
-    fn is_active_pair(&self, w: &OSWorker, pool: &RootPool, lp: u64, rp: u64) -> bool {
-        self.active.iter().any(|&(rl, rr)| {
-            value_raw_payload(pool.get(w, rl)) == lp && value_raw_payload(pool.get(w, rr)) == rp
-        })
+        false
     }
 
     fn step(
@@ -1236,7 +1202,9 @@ impl EqDriver {
             match self.frames.last_mut() {
                 Some(EqFrame::AfterEqHook) => {
                     self.frames.pop();
-                    self.on_custom_hook_ran();
+                    // The hook may have changed any value that was compared before.
+                    self.hooks_run += 1;
+                    self.forget_done(w, pool, 0);
                     self.pending_res = Some(ret.as_boolean().unwrap_or(false));
                 }
                 _ => return DriverStep::Done(false),
@@ -1246,19 +1214,12 @@ impl EqDriver {
         loop {
             if let Some(eq) = self.pending_res.take() {
                 if !eq {
-                    let mut hit_barrier = false;
-                    while let Some((f, _)) = self.pop_frame() {
-                        if matches!(f, EqFrame::CandidateBarrier) {
-                            hit_barrier = true;
-                            break;
-                        }
-                    }
-                    if !hit_barrier {
+                    if !self.fail_to_barrier(w, pool) {
                         return DriverStep::Done(false);
                     }
                     continue;
                 }
-                if matches!(self.frames.last(), Some(EqFrame::CandidateBarrier)) {
+                if matches!(self.frames.last(), Some(EqFrame::CandidateBarrier { .. })) {
                     self.frames.pop();
                     if let Some(EqFrame::Map { cur_rv, stage, .. }) = self.frames.last_mut() {
                         let found_rv = match stage {
@@ -1287,21 +1248,16 @@ impl EqDriver {
             if let Some((r_l, r_r)) = self.pending_pair.take() {
                 let vl = pool.get(w, r_l);
                 let vr = pool.get(w, r_r);
-                if vl.is_object() && vr.is_object() {
-                    let lp = value_raw_payload(vl);
-                    let rp = value_raw_payload(vr);
-                    if lp == rp {
-                        self.pending_res = Some(true);
-                        continue;
-                    }
-                    if self.is_seen_equal(w, pool, lp, rp) {
-                        self.pending_res = Some(true);
-                        continue;
-                    }
+                if vl.is_object()
+                    && vr.is_object()
+                    && value_raw_payload(vl) == value_raw_payload(vr)
+                {
+                    self.pending_res = Some(true);
+                    continue;
                 }
                 // Delegate leaves, layout/class/type_args/length mismatches, and empty
-                // containers to `value_eq_depth_fast` at `MAX_RECURSION_DEPTH` BEFORE the
-                // active-pair shortcut so hook-mutated map/array lengths are still rejected.
+                // containers to `value_eq_shallow` BEFORE the
+                // `equal` shortcut so hook-mutated map/array lengths are still rejected.
                 let fast = unsafe { value_eq_shallow(w, vl, vr) };
                 if let Ok(eq) = fast {
                     if w.has_exception() {
@@ -1315,11 +1271,10 @@ impl EqDriver {
                 let vr = pool.get(w, r_r);
                 if vl.is_object()
                     && vr.is_object()
-                    && self.is_active_pair(w, pool, value_raw_payload(vl), value_raw_payload(vr))
+                    && self
+                        .equal(w, pool)
+                        .contains(&(value_raw_payload(vl), value_raw_payload(vr)))
                 {
-                    if let Some(flags) = self.active_flags.last_mut() {
-                        flags.1 = true;
-                    }
                     self.pending_res = Some(true);
                     continue;
                 }
@@ -1404,13 +1359,14 @@ impl EqDriver {
                             self.frames.push(EqFrame::AfterEqHook);
                             return DriverStep::Call(call);
                         }
-                        self.push_active(r_l, r_r);
-                        self.frames.push(EqFrame::Children {
+                        let layout = ObjectLayout::Instance;
+                        let frame = EqFrame::Children {
                             r_l,
                             r_r,
-                            layout: ObjectLayout::Instance,
+                            layout,
                             idx: 0,
-                        });
+                        };
+                        self.open(w, pool, r_l, r_r, frame);
                     }
                     Some(ObjectLayout::RustInstance) => {
                         let ia = unsafe {
@@ -1433,7 +1389,7 @@ impl EqDriver {
                             self.frames.push(EqFrame::AfterEqHook);
                             return DriverStep::Call(call);
                         }
-                        unreachable!("value_eq_depth_fast handles non-hooked RustInstance");
+                        unreachable!("value_eq_shallow handles non-hooked RustInstance");
                     }
                     Some(ObjectLayout::EnumVariant) => {
                         let a = value_as_raw_ptr(vl).cast::<bex2_heap_types::EnumVariantObject>();
@@ -1451,13 +1407,13 @@ impl EqDriver {
                         self.pending_res = Some(unsafe { (*a).index == (*b).index });
                     }
                     Some(layout @ (ObjectLayout::Tuple | ObjectLayout::Array)) => {
-                        self.push_active(r_l, r_r);
-                        self.frames.push(EqFrame::Children {
+                        let frame = EqFrame::Children {
                             r_l,
                             r_r,
                             layout,
                             idx: 0,
-                        });
+                        };
+                        self.open(w, pool, r_l, r_r, frame);
                     }
                     Some(ObjectLayout::Map) => {
                         let entries = pool.push_map_entries_with_hashes_snapshot(w, vl);
@@ -1469,17 +1425,17 @@ impl EqDriver {
                             self.pending_res = Some(false);
                             continue;
                         }
-                        self.push_active(r_l, r_r);
-                        self.frames.push(EqFrame::Map {
+                        let frame = EqFrame::Map {
                             entries,
                             r_other: r_r,
                             idx: 0,
                             cur_rk: 0,
                             cur_rv: 0,
                             stage: MapEntryStage::NextEntry,
-                        });
+                        };
+                        self.open(w, pool, r_l, r_r, frame);
                     }
-                    _ => unreachable!("value_eq_depth_fast handles all non-container layouts"),
+                    _ => unreachable!("value_eq_shallow handles all non-container layouts"),
                 }
                 continue;
             }
@@ -1501,8 +1457,7 @@ impl EqDriver {
                             self.pending_pair = Some(pool.push_pair(w, a, b));
                         }
                         (None, None) => {
-                            self.finish_container_frame_equal(w, pool);
-                            self.pending_res = Some(true);
+                            self.close(w, pool);
                         }
                         _ => self.pending_res = Some(false),
                     }
@@ -1512,7 +1467,7 @@ impl EqDriver {
                         return DriverStep::Call(call);
                     }
                 }
-                EqFrame::CandidateBarrier | EqFrame::AfterEqHook => unreachable!(),
+                EqFrame::CandidateBarrier { .. } | EqFrame::AfterEqHook => unreachable!(),
             }
         }
     }
@@ -1560,8 +1515,7 @@ impl EqDriver {
         match stage {
             MapEntryStage::NextEntry => {
                 if *idx >= entries.len() {
-                    self.finish_container_frame_equal(w, pool);
-                    self.pending_res = Some(true);
+                    self.close(w, pool);
                     return None;
                 }
                 let (rk, rv, stored_hash) = entries[*idx];
@@ -1583,7 +1537,10 @@ impl EqDriver {
                 let ck = candidates[*cand_idx].0;
                 let rk = *cur_rk;
                 *cand_idx += 1;
-                self.frames.push(EqFrame::CandidateBarrier);
+                self.frames.push(EqFrame::CandidateBarrier {
+                    hooks_run: self.hooks_run,
+                    done: self.done.len(),
+                });
                 self.pending_pair = Some((ck, rk));
                 None
             }

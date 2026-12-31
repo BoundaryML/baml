@@ -5048,6 +5048,43 @@ fn deep_shared_graph_hashes_once_per_container_across_collections() {
     assert!(err.contains("cyclic array"), "{err}");
 }
 
+/// Every level holds the next one twice and the last one holds the first, so no
+/// pair can be compared without assuming that a pair above it is equal.
+#[test]
+fn cyclic_shared_graphs_compare_once_per_pair() {
+    let runtime = Runtime::with_initial_heap_size(1, StackMaps::empty(), ptr::null(), 256 * 1024);
+    let mut w = OSWorker::new(Arc::clone(&runtime));
+    let ty = w.sentinels().unknown_type;
+    let [a, b, other] = [1, 1, 2].map(|leaf| {
+        let bottom = w.alloc_array_val(2, ty);
+        let r_bottom = w.push_root(bottom);
+        unsafe { array_push(&mut w, bottom, Value::int(leaf)) };
+        let bottom = w.get_root(r_bottom);
+        let r_top = w.push_root(bottom);
+        for _ in 0..2000 {
+            let level = w.alloc_array_val(2, ty);
+            let r_level = w.push_root(level);
+            for _ in 0..2 {
+                let (level, child) = (w.get_root(r_level), w.get_root(r_top));
+                unsafe { array_push(&mut w, level, child) };
+            }
+            let level = w.get_root(r_level);
+            w.set_root(r_top, level);
+            w.pop_roots_to(r_level);
+        }
+        let (bottom, top) = (w.get_root(r_bottom), w.get_root(r_top));
+        unsafe { array_push(&mut w, bottom, top) };
+        r_top
+    });
+    for stress in [false, true] {
+        runtime.heap.set_stress_gc(stress);
+        let (va, vb) = (w.get_root(a), w.get_root(b));
+        assert!(unsafe { value_eq(&mut w, va, vb) });
+        let (va, vo) = (w.get_root(a), w.get_root(other));
+        assert!(!unsafe { value_eq(&mut w, va, vo) });
+    }
+}
+
 #[test]
 fn deep_copy_rehashes_only_affected_composite_keys() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 128 * 1024);
