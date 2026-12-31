@@ -388,10 +388,13 @@ fn lower_tir_template<'t>(
             lower_bindings(associated_bindings)?,
         ),
         Tir2Ty::Function {
+            call,
             params,
             ret,
+            lends,
             throws,
         } => TyTemplate::Function {
+            call: *call,
             params: params
                 .iter()
                 .map(|param| {
@@ -399,10 +402,12 @@ fn lower_tir_template<'t>(
                         name: param.name.clone(),
                         ty: lower(&param.ty)?,
                         mode: param.mode,
+                        hold: param.hold,
                     })
                 })
                 .collect::<Result<_, _>>()?,
             ret: Box::new(lower(ret)?),
+            lends: lends.clone(),
             throws: Box::new(lower(throws)?),
         },
         Tir2Ty::Future(value, error) => {
@@ -4228,19 +4233,20 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // Inference owns every signature slot, whether written or omitted.
         // Re-lowering annotations here loses solved `_` holes. Use the same
         // checked types for locals, interface dispatch, and runtime reflection.
-        let (param_types, return_type, throws_type) = match self.tir_expr_type(expr_id)?.clone() {
-            Tir2Ty::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => (params, *ret, *throws),
-            _ => {
-                return Err(
-                    self.internal_error("TIR recorded no function type for this lambda", expr_id)
-                );
-            }
-        };
+        let (call, param_types, return_type, lends, throws_type) =
+            match self.tir_expr_type(expr_id)?.clone() {
+                Tir2Ty::Function {
+                    call,
+                    params,
+                    ret,
+                    lends,
+                    throws,
+                } => (call, params, *ret, lends, *throws),
+                _ => {
+                    return Err(self
+                        .internal_error("TIR recorded no function type for this lambda", expr_id));
+                }
+            };
         if param_types.len() != func_def.params.len() {
             return Err(self.internal_error(
                 &format!(
@@ -4262,6 +4268,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .map(|param| param.name.as_ref().map(ToString::to_string))
             .map(Option::unwrap_or_default)
             .collect();
+        let sig_param_holds = param_types.iter().map(|param| param.hold).collect();
         let mut sig_param_types = Vec::with_capacity(func_def.params.len());
         let mut sig_display_param_types = Vec::with_capacity(func_def.params.len());
         let mut takes_never = false;
@@ -4289,6 +4296,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             let return_type = this.interner.intern_template(&sig_return_type);
             let throws_type = this.interner.intern_template(&sig_throws_type);
             lambda_mir.signature = Some(crate::ir::RuntimeSignature {
+                call,
+                param_holds: sig_param_holds,
+                lends,
                 docstring: None,
                 display_type_params: Vec::new(),
                 type_param_names: frame_type_param_names(&sig_frame_params),
@@ -7905,6 +7915,9 @@ impl<'db> LoweringContext<'_, 'db> {
         lambda_mir.scoped_type_params = self.scoped_type_params();
         optimize::optimize_function(self.interner, &lambda_callee, &mut lambda_mir, self.opt);
         lambda_mir.signature = Some(crate::ir::RuntimeSignature {
+            call: baml_type::CallKind::Shared,
+            param_holds: vec![baml_type::Hold::Look; sig_param_names.len()],
+            lends: None,
             docstring: None,
             display_type_params: Vec::new(),
             type_param_names: frame_type_param_names(&generic_params),

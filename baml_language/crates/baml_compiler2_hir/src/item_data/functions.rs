@@ -1,4 +1,4 @@
-use baml_base::{Name, SourceFile};
+use baml_base::{Hold, Lends, Name, SourceFile};
 use baml_compiler2_ast as ast;
 use rustc_hash::FxHashSet;
 use text_size::TextRange;
@@ -66,6 +66,8 @@ pub struct FunctionData {
     pub type_refs: TypeRefStore,
     pub params: Vec<FunctionParamData>,
     pub return_type: Option<TypeRefId>,
+    /// The clause as written: a place starts at a parameter's name.
+    pub lends: Option<Lends<Name>>,
     pub throws: Option<TypeRefId>,
     pub metadata: ast::FunctionMetadata,
     pub docstring: Option<String>,
@@ -81,6 +83,7 @@ pub struct FunctionData {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionParamData {
     pub name: Name,
+    pub hold: Hold,
     /// The annotation as written; `None` when there is none.
     pub type_ref: Option<TypeRefId>,
     /// For a callback parameter that omits its `throws`, the annotation with
@@ -186,6 +189,7 @@ fn lower<'db>(
             let type_ref = param.type_expr.as_ref().map(|te| type_refs.lower(te));
             FunctionParamData {
                 name: param.name.clone(),
+                hold: param.hold,
                 type_ref,
                 opened_type_ref: type_ref
                     .and_then(|root| open_callback_root(&mut type_refs, root, &mut omitted_throws)),
@@ -224,6 +228,7 @@ fn lower<'db>(
             type_refs: store,
             params,
             return_type,
+            lends: data.lends.clone(),
             throws,
             metadata: data.metadata,
             docstring: data.docstring.clone(),

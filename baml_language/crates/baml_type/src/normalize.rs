@@ -37,8 +37,8 @@ use rustc_hash::FxHashMap;
 #[cfg(feature = "salsa")]
 use crate::DeclName;
 use crate::{
-    DefaultCompilerHead, FunctionParamMode, FunctionParamTy, Head, Interface, Literal, Name,
-    ParamTy, Ty, TypeName,
+    CallKind, DefaultCompilerHead, FunctionParamMode, FunctionParamTy, FunctionShape, Head, Hold,
+    Interface, Lends, Literal, Name, ParamShape, ParamTy, Ty, TypeName,
 };
 
 /// The declarations the algebra special-cases by identity. Each is a
@@ -868,6 +868,7 @@ impl<H: Head> NormalTy<H> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 params.iter().any(|p| p.ty.contains_mu())
                     || ret.contains_mu()
@@ -1004,6 +1005,7 @@ impl<H: Head> NormalTy<H> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 params.iter().all(|p| p.ty.is_ground()) && ret.is_ground() && throws.is_ground()
             }
@@ -1255,8 +1257,10 @@ enum NormalTy<H: Head = DefaultCompilerHead, P: MuPhase<H> = Canonical> {
     Union(Vec<NormalTy<H, P>>),
     Tuple(Vec<NormalTy<H, P>>),
     Function {
+        call: CallKind,
         params: Vec<NormalParam<H, P>>,
         ret: Box<NormalTy<H, P>>,
+        lends: Option<Box<Lends<u32>>>,
         throws: Box<NormalTy<H, P>>,
     },
     Future(Box<NormalTy<H, P>>, Box<NormalTy<H, P>>),
@@ -1282,6 +1286,7 @@ struct NormalParam<H: Head, P: MuPhase<H> = Canonical> {
     name: Option<Name>,
     ty: NormalTy<H, P>,
     mode: FunctionParamMode,
+    hold: Hold,
 }
 
 /// Display payload of a canonical μ-binder ([`NormalTy::Mu`] at [`Canonical`]).
@@ -1400,20 +1405,24 @@ impl<H: Head> NormalTy<H, Named> {
             Ty::Union(members) => NormalTy::Union(Self::from_tys(members, ctx, expanding, fuel)),
             Ty::Tuple(elements) => NormalTy::Tuple(Self::from_tys(elements, ctx, expanding, fuel)),
             Ty::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
-                ..
             } => NormalTy::Function {
+                call: *call,
                 params: params
                     .iter()
                     .map(|p| NormalParam {
                         name: p.name.clone(),
                         ty: Self::from_ty(&p.ty, ctx, expanding, fuel),
                         mode: p.mode,
+                        hold: p.hold,
                     })
                     .collect(),
                 ret: Box::new(Self::from_ty(ret, ctx, expanding, fuel)),
+                lends: lends.clone(),
                 throws: Box::new(Self::from_ty(throws, ctx, expanding, fuel)),
             },
             Ty::Future(value, error) => NormalTy::Future(
@@ -1492,6 +1501,7 @@ impl<H: Head> NormalTy<H, Named> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 params.iter().any(|p| p.ty.mentions_rec_var(var))
                     || ret.mentions_rec_var(var)
@@ -1574,19 +1584,24 @@ impl<H: Head> NormalTy<H, Named> {
                 Ty::Tuple(elements.iter().map(NormalTy::legacy_render).collect())
             }
             NormalTy::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => Ty::Function {
+                call: *call,
                 params: params
                     .iter()
                     .map(|p| FunctionParamTy {
                         name: p.name.clone(),
                         ty: p.ty.legacy_render(),
                         mode: p.mode,
+                        hold: p.hold,
                     })
                     .collect(),
                 ret: Box::new(ret.legacy_render()),
+                lends: lends.clone(),
                 throws: Box::new(throws.legacy_render()),
             },
             NormalTy::Future(value, error) => Ty::Future(
@@ -1699,19 +1714,24 @@ impl<H: Head> NormalTy<H, Named> {
                     .collect(),
             ),
             NormalTy::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => NormalTy::Function {
+                call,
                 params: params
                     .into_iter()
                     .map(|p| NormalParam {
                         name: p.name,
                         ty: p.ty.resolve_binders(stack, saw_mu),
                         mode: p.mode,
+                        hold: p.hold,
                     })
                     .collect(),
                 ret: Box::new(ret.resolve_binders(stack, saw_mu)),
+                lends,
                 throws: Box::new(throws.resolve_binders(stack, saw_mu)),
             },
             NormalTy::Future(value, error) => NormalTy::Future(
@@ -1798,34 +1818,38 @@ impl<H: Head> NormalTy<H> {
                 member,
             },
             NormalTy::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => {
                 // Required params are positional (names erased, order preserved);
                 // optional params are keyed by name (order-insensitive, sorted).
                 let mut required = Vec::new();
                 let mut optional = Vec::new();
-                for p in params {
-                    let ty = p.ty.canonicalize(ctx, saw_mu, assumptions);
-                    match p.mode {
-                        FunctionParamMode::Required => required.push(NormalParam {
-                            name: None,
-                            ty,
-                            mode: FunctionParamMode::Required,
-                        }),
-                        FunctionParamMode::Optional => optional.push(NormalParam {
-                            name: p.name,
-                            ty,
-                            mode: FunctionParamMode::Optional,
-                        }),
+                for (written_at, p) in (0u32..).zip(params) {
+                    let is_required = p.is_required();
+                    let param = NormalParam {
+                        name: if is_required { None } else { p.name },
+                        ty: p.ty.canonicalize(ctx, saw_mu, assumptions),
+                        mode: p.mode,
+                        hold: p.hold,
+                    };
+                    if is_required {
+                        required.push((param, written_at));
+                    } else {
+                        optional.push((param, written_at));
                     }
                 }
                 optional.sort();
                 required.extend(optional);
+                let (params, written_at): (Vec<_>, Vec<_>) = required.into_iter().unzip();
                 NormalTy::Function {
-                    params: required,
+                    call,
+                    params,
                     ret: Box::new(ret.canonicalize(ctx, saw_mu, assumptions)),
+                    lends: lends.map(|lends| Box::new(lends.reordered(&written_at))),
                     throws: Box::new(throws.canonicalize(ctx, saw_mu, assumptions)),
                 }
             }
@@ -2226,19 +2250,40 @@ impl<H: Head> NormalTy<H> {
 
             (
                 NormalTy::Function {
+                    call: c1,
                     params: p1,
                     ret: r1,
+                    lends: l1,
                     throws: t1,
                 },
                 NormalTy::Function {
+                    call: c2,
                     params: p2,
                     ret: r2,
+                    lends: l2,
                     throws: t2,
                 },
             ) => {
-                r1.is_subtype_of(r2, ctx, assumptions)
-                    && t1.is_subtype_of(t2, ctx, assumptions)
-                    && NormalParam::list_subtype(p1, p2, ctx, assumptions)
+                let shape =
+                    FunctionShape::new(*c1, p1.iter().map(NormalParam::shape), l1.as_deref());
+                let wanted =
+                    FunctionShape::new(*c2, p2.iter().map(NormalParam::shape), l2.as_deref());
+                let Some(fit) = shape.fit(&wanted) else {
+                    return false;
+                };
+                let mut fits = |sub: &Self, sup: &Self, exact: bool| {
+                    if exact {
+                        sub.invariant_compatible(sup, ctx, assumptions)
+                    } else {
+                        sub.is_subtype_of(sup, ctx, assumptions)
+                    }
+                };
+                fits(r1, r2, fit.exact_result)
+                    && fits(t1, t2, false)
+                    && fit
+                        .params
+                        .iter()
+                        .all(|pair| fits(&p2[pair.expected].ty, &p1[pair.actual].ty, pair.exact))
             }
 
             _ => false,
@@ -2285,19 +2330,24 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Union(members) => Ty::Union(Self::into_tys(members)),
             NormalTy::Tuple(elements) => Ty::Tuple(Self::into_tys(elements)),
             NormalTy::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => Ty::Function {
+                call,
                 params: params
                     .into_iter()
                     .map(|p| FunctionParamTy {
                         name: p.name,
                         ty: p.ty.into_ty(),
                         mode: p.mode,
+                        hold: p.hold,
                     })
                     .collect(),
                 ret: Box::new(ret.into_ty()),
+                lends,
                 throws: Box::new(throws.into_ty()),
             },
             NormalTy::Future(value, error) => {
@@ -2395,19 +2445,24 @@ impl<H: Head> NormalTy<H> {
             }
             NormalTy::Tuple(elements) => NormalTy::Tuple(all(elements)),
             NormalTy::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => NormalTy::Function {
+                call,
                 params: params
                     .into_iter()
                     .map(|param| NormalParam {
                         name: param.name,
                         ty: param.ty.order_unions(order),
                         mode: param.mode,
+                        hold: param.hold,
                     })
                     .collect(),
                 ret: boxed(ret),
+                lends,
                 throws: boxed(throws),
             },
             NormalTy::Future(value, error) => NormalTy::Future(boxed(value), boxed(error)),
@@ -2483,13 +2538,17 @@ impl<H: Head> NormalTy<H> {
             }
             (
                 NormalTy::Function {
+                    call: a_call,
                     params: a_params,
                     ret: a_ret,
+                    lends: a_lends,
                     throws: a_throws,
                 },
                 NormalTy::Function {
+                    call: b_call,
                     params: b_params,
                     ret: b_ret,
+                    lends: b_lends,
                     throws: b_throws,
                 },
             ) => a_params
@@ -2500,11 +2559,14 @@ impl<H: Head> NormalTy<H> {
                         .cmp(&b.name)
                         .then_with(|| a.ty.cmp_written(&b.ty, order))
                         .then_with(|| a.mode.cmp(&b.mode))
+                        .then_with(|| a.hold.cmp(&b.hold))
                 })
                 .find(|ordering| ordering.is_ne())
                 .unwrap_or_else(|| a_params.len().cmp(&b_params.len()))
                 .then_with(|| a_ret.cmp_written(b_ret, order))
-                .then_with(|| a_throws.cmp_written(b_throws, order)),
+                .then_with(|| a_throws.cmp_written(b_throws, order))
+                .then_with(|| a_call.cmp(b_call))
+                .then_with(|| a_lends.cmp(b_lends)),
             (NormalTy::Future(a_value, a_error), NormalTy::Future(b_value, b_error)) => a_value
                 .cmp_written(b_value, order)
                 .then_with(|| a_error.cmp_written(b_error, order)),
@@ -2736,6 +2798,7 @@ impl<H: Head> NormalTy<H> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 params.iter().any(|p| p.ty.has_unguarded_mu())
                     || ret.has_unguarded_mu()
@@ -2919,6 +2982,7 @@ impl<H: Head> NormalTy<H> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 params.iter().any(|p| p.ty.has_free_rec_var(depth))
                     || ret.has_free_rec_var(depth)
@@ -2991,19 +3055,24 @@ impl<H: Head> NormalTy<H> {
                     .collect(),
             ),
             NormalTy::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => NormalTy::Function {
+                call: *call,
                 params: params
                     .iter()
                     .map(|p| NormalParam {
                         name: p.name.clone(),
                         ty: p.ty.replace_rec_var(depth, replacement),
                         mode: p.mode,
+                        hold: p.hold,
                     })
                     .collect(),
                 ret: Box::new(ret.replace_rec_var(depth, replacement)),
+                lends: lends.clone(),
                 throws: Box::new(throws.replace_rec_var(depth, replacement)),
             },
             NormalTy::Future(value, error) => NormalTy::Future(
@@ -3046,40 +3115,14 @@ impl<H: Head, P: MuPhase<H>> NormalParam<H, P> {
     fn is_required(&self) -> bool {
         matches!(self.mode, FunctionParamMode::Required)
     }
-}
 
-impl<H: Head> NormalParam<H> {
-    fn list_subtype<C: TypeContext<H>>(
-        sub: &[NormalParam<H>],
-        sup: &[NormalParam<H>],
-        ctx: &C,
-        assumptions: &mut HashSet<(NormalTy<H>, NormalTy<H>)>,
-    ) -> bool {
-        let sub_required: Vec<&NormalParam<H>> = sub.iter().filter(|p| p.is_required()).collect();
-        let sup_required: Vec<&NormalParam<H>> = sup.iter().filter(|p| p.is_required()).collect();
-        if sub_required.len() != sup_required.len() {
-            return false;
+    /// The parameter without its type.
+    fn shape(&self) -> ParamShape<'_> {
+        ParamShape {
+            name: self.name.as_ref(),
+            mode: self.mode,
+            hold: self.hold,
         }
-        for (sub, sup) in sub_required.iter().zip(sup_required.iter()) {
-            if !sup.ty.is_subtype_of(&sub.ty, ctx, assumptions) {
-                return false;
-            }
-        }
-        for sup in sup.iter().filter(|p| !p.is_required()) {
-            let Some(name) = &sup.name else {
-                return false;
-            };
-            let Some(sub) = sub
-                .iter()
-                .find(|p| !p.is_required() && p.name.as_ref() == Some(name))
-            else {
-                return false;
-            };
-            if !sup.ty.is_subtype_of(&sub.ty, ctx, assumptions) {
-                return false;
-            }
-        }
-        true
     }
 }
 
@@ -3257,19 +3300,24 @@ impl NormalTy {
             NormalTy::Union(members) => K::Union(Self::into_interned_all(members)),
             NormalTy::Tuple(elements) => K::Tuple(Self::into_interned_all(elements)),
             NormalTy::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => K::Function {
+                call,
                 params: params
                     .into_iter()
                     .map(|p| interned::InferFunctionParamTy {
                         name: p.name,
                         ty: p.ty.into_interned(),
                         mode: p.mode,
+                        hold: p.hold,
                     })
                     .collect(),
                 ret: ret.into_interned(),
+                lends,
                 throws: throws.into_interned(),
             },
             NormalTy::Future(value, error) => {
@@ -3388,20 +3436,24 @@ impl NormalTy<DefaultCompilerHead, Named> {
                 NormalTy::Tuple(Self::from_interned_all(elements, ctx, expanding, fuel))
             }
             K::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
-                ..
             } => NormalTy::Function {
+                call: *call,
                 params: params
                     .iter()
                     .map(|p| NormalParam {
                         name: p.name.clone(),
                         ty: Self::from_interned(&p.ty, ctx, expanding, fuel),
                         mode: p.mode,
+                        hold: p.hold,
                     })
                     .collect(),
                 ret: Box::new(Self::from_interned(ret, ctx, expanding, fuel)),
+                lends: lends.clone(),
                 throws: Box::new(Self::from_interned(throws, ctx, expanding, fuel)),
             },
             K::Future(value, error) => NormalTy::Future(

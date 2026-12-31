@@ -688,6 +688,7 @@ pub fn extern_signature_ty<'db>(
     FunctionSignatureTy {
         params: row.params.clone(),
         return_type: row.return_type.clone(),
+        lends: row.lends.clone(),
         generic_params: row.generic_params.clone(),
         builtin_kind: row.builtin_kind,
     }

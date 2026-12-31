@@ -206,11 +206,14 @@ impl InferenceContext<'_> {
                 } else {
                     baml_type::FunctionParamMode::Required
                 },
+                hold: param.hold,
             })
             .collect();
         Ty::intern(InferTy::Function {
+            call: baml_type::CallKind::Shared,
             params,
             ret: ret_ty,
+            lends: None,
             throws: throws_ty,
         })
     }

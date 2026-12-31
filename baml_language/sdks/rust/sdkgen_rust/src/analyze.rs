@@ -680,6 +680,7 @@ fn field_deps(
             params,
             ret,
             throws,
+            ..
         } if native => {
             for param in params {
                 field_deps(&param.ty, generic_params, native, namer, deps)?;

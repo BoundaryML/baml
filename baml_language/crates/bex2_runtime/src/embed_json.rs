@@ -566,19 +566,24 @@ fn subst_template(
                 .collect(),
         ),
         TyTemplate::Function {
+            call,
             params,
             ret,
+            lends,
             throws,
         } => RealizedTy::Function {
+            call: *call,
             params: params
                 .iter()
                 .map(|p| RealizedFunctionParamTy {
                     name: p.name.clone(),
                     ty: subst_template(&p.ty, type_args),
                     mode: p.mode,
+                    hold: p.hold,
                 })
                 .collect(),
             ret: Box::new(subst_template(ret, type_args)),
+            lends: lends.clone(),
             throws: Box::new(subst_template(throws, type_args)),
         },
         TyTemplate::Future(ok, err) => RealizedTy::Future(

@@ -15,8 +15,8 @@ use baml_bcu::{
     mir::{
         AggregateKind, AllocHeapOp, CellId, Constant, FuncUse, FunctionOrigin, GlobalUse,
         InlineHeapOp, IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind,
-        MirVisitor, Operand, Place, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue, StatementKind,
-        SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        MirVisitor, Operand, Place, RealizedTy, RuntimeTy, Rvalue, StatementKind, SwitchKey,
+        Terminator, TyTemplate, TyTemplateInterface, TypeTest,
     },
 };
 pub use baml_bcu::{RustCallAbi, ScalarAbi};
@@ -220,6 +220,15 @@ impl HookKind {
 
 pub type Hooks<T> = [Option<T>; HookKind::ALL.len()];
 
+/// A parameter of [`TypeKey::Function`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ParamKey {
+    pub name: Option<String>,
+    pub ty: TypeKey,
+    pub mode: baml_type::FunctionParamMode,
+    pub hold: baml_type::Hold,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TypeKey {
     Null,
@@ -244,11 +253,13 @@ pub enum TypeKey {
     LiteralString(String),
     LiteralFloat(u64),
     LiteralBigint(String),
-    Function(
-        Vec<(Option<String>, TypeKey, baml_type::FunctionParamMode)>,
-        Box<TypeKey>,
-        Box<TypeKey>,
-    ),
+    Function {
+        call: baml_type::CallKind,
+        params: Vec<ParamKey>,
+        ret: Box<TypeKey>,
+        lends: Option<Box<baml_type::Lends<u32>>>,
+        throws: Box<TypeKey>,
+    },
     Future(Box<TypeKey>, Box<TypeKey>),
     Resource,
     PromptAst,
@@ -1001,20 +1012,26 @@ pub fn template_to_type_key(ty: &TyTemplate) -> TypeKey {
             Literal::Bigint(s) => TypeKey::LiteralBigint(s.to_string()),
         },
         TyTemplate::Function {
+            call,
             params,
             ret,
+            lends,
             throws,
-        } => TypeKey::Function(
-            params
+        } => TypeKey::Function {
+            call: *call,
+            params: params
                 .iter()
-                .map(|p| {
-                    let name = p.name.as_ref().map(|n| n.as_str().to_owned());
-                    (name, rec(&p.ty), p.mode)
+                .map(|p| ParamKey {
+                    name: p.name.as_ref().map(|n| n.as_str().to_owned()),
+                    ty: rec(&p.ty),
+                    mode: p.mode,
+                    hold: p.hold,
                 })
                 .collect(),
-            Box::new(rec(ret)),
-            Box::new(rec(throws)),
-        ),
+            ret: Box::new(rec(ret)),
+            lends: lends.clone(),
+            throws: Box::new(rec(throws)),
+        },
         TyTemplate::Future(ok, err) => TypeKey::Future(Box::new(rec(ok)), Box::new(rec(err))),
         TyTemplate::Never => TypeKey::Never,
         TyTemplate::Type => TypeKey::Type,
@@ -1113,19 +1130,24 @@ fn runtime_to_template(
         RuntimeTy::Tuple(elems) => TyTemplate::Tuple(elems.iter().map(rec).collect()),
         RuntimeTy::Union(members) => TyTemplate::Union(members.iter().map(rec).collect()),
         RuntimeTy::Function {
+            call,
             params,
             ret,
+            lends,
             throws,
         } => TyTemplate::Function {
+            call: *call,
             params: params
                 .iter()
                 .map(|p| baml_type::TyTemplateFunctionParamTy {
                     name: p.name.clone(),
                     ty: rec(&p.ty),
                     mode: p.mode,
+                    hold: p.hold,
                 })
                 .collect(),
             ret: Box::new(rec(ret)),
+            lends: lends.clone(),
             throws: Box::new(rec(throws)),
         },
         RuntimeTy::Future(ok, err) => TyTemplate::Future(Box::new(rec(ok)), Box::new(rec(err))),
@@ -1737,16 +1759,8 @@ impl<'a> ReachState<'a> {
     }
 
     fn visit_signature(&mut self, func: &MirFunction) {
-        if let Some(RuntimeSignature {
-            param_types,
-            return_type,
-            throws_type,
-            ..
-        }) = &func.signature
-        {
-            for ty in param_types.iter().chain([return_type, throws_type]) {
-                self.register_template(ty);
-            }
+        if let Some(signature) = &func.signature {
+            self.register_template(&signature.function_type(&func.layout));
         }
     }
 
@@ -1810,9 +1824,14 @@ impl<'a> ReachState<'a> {
                     self.register_type_key(e);
                 }
             }
-            TypeKey::Function(params, ret, throws) => {
-                for (_, p, _) in params {
-                    self.register_type_key(p);
+            TypeKey::Function {
+                params,
+                ret,
+                throws,
+                ..
+            } => {
+                for param in params {
+                    self.register_type_key(&param.ty);
                 }
                 self.register_type_key(ret);
                 self.register_type_key(throws);
@@ -3023,6 +3042,9 @@ mod tests {
 
     fn test_int_sig(params: &[&str]) -> RuntimeSignature {
         RuntimeSignature {
+            call: baml_type::CallKind::Shared,
+            param_holds: vec![baml_type::Hold::Look; params.len()],
+            lends: None,
             param_names: params.iter().map(|s| (*s).to_string()).collect(),
             param_types: vec![TyTemplate::Int; params.len()],
             param_has_default: vec![false; params.len()],

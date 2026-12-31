@@ -425,12 +425,10 @@ impl Runtime {
                 Some(name) => RawFunctionValueParam {
                     name: SharedStr::from(name.as_str()),
                     is_kwarg: true,
-                    ty: TyTemplate::Unknown,
                 },
                 None => RawFunctionValueParam {
                     name: SharedStr::from(format!("arg{i}").as_str()),
                     is_kwarg: false,
-                    ty: TyTemplate::Unknown,
                 },
             }))
         };

@@ -343,7 +343,7 @@ map_heads_by_fields!(ExportedImpl {
 });
 map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
-    params, return_type, callable_throws, generic_param_bounds;
+    params, return_type, callable_throws, generic_param_bounds; lends,
     name, docstring, generic_params, builtin_kind, is_language_internal,
     is_tagged_template_tag, origin, inline
 });
@@ -640,6 +640,7 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub docstring: Option<String>,
     pub params: Vec<FunctionParamTy<N>>,
     pub return_type: Ty<N>,
+    pub lends: Option<Box<baml_type::Lends<u32>>>,
     pub callable_throws: Ty<N>,
     /// Function-level generic parameters, including any synthetic callback
     /// effect parameters introduced by bounded signature elaboration.

@@ -33,10 +33,12 @@
 //! `lower_to_runtime` boundary) stay hand-written in `lib.rs`,
 //! `runtime_ty.rs`, and `realized_ty.rs`.
 
+use baml_base::ownership::{CallKind, Hold, Lends};
 use baml_type_macros::ty_family;
 
 use crate::{
-    DefaultCompilerHead, Freshness, FunctionParamMode, Literal, MediaKind, Name, ParamTy, TypeName,
+    DefaultCompilerHead, Freshness, FunctionParamMode, Literal, MediaKind, Name, ParamShape,
+    ParamTy, TypeName,
 };
 
 ty_family! {
@@ -86,12 +88,15 @@ ty_family! {
         pub name: Option<Name>,
         pub ty: Ty<N>,
         pub mode: FunctionParamMode,
+        /// What the function may do with what is passed.
+        pub hold: Hold,
     } methods {
         pub fn required(name: Option<Name>, ty: Ty<N>) -> Self {
             Self {
                 name,
                 ty,
                 mode: FunctionParamMode::Required,
+                hold: Hold::Look,
             }
         }
 
@@ -100,11 +105,21 @@ ty_family! {
                 name,
                 ty,
                 mode: FunctionParamMode::Optional,
+                hold: Hold::Look,
             }
         }
 
         pub fn is_optional(&self) -> bool {
             matches!(self.mode, FunctionParamMode::Optional)
+        }
+
+        /// The parameter without its type.
+        pub fn shape(&self) -> ParamShape<'_> {
+            ParamShape {
+                name: self.name.as_ref(),
+                mode: self.mode,
+                hold: self.hold,
+            }
         }
     }
 
@@ -202,8 +217,13 @@ ty_family! {
 
         #[axis(concrete)]
         Function {
+            /// Who may call it.
+            call: CallKind,
             params: Box<[FunctionParamTy<N>]>,
             ret: Box<Ty<N>>,
+            /// What stays borrowed while the caller has the result, in the
+            /// order of [`Lends::sorted`]. A parameter goes by its position.
+            lends: Option<Box<Lends<u32>>>,
             throws: Box<Ty<N>>,
         } = 16,
         #[axis(concrete)]
@@ -296,6 +316,7 @@ mod tests {
         Ty::Map {
             key: Box::new(Ty::String),
             value: Box::new(Ty::Function {
+                call: crate::CallKind::Shared,
                 params: Box::new([
                     FunctionParamTy::required(Some(Name::new("x")), Ty::Int),
                     FunctionParamTy::optional(Some(Name::new("y")), Ty::List(Box::new(Ty::Bool))),
@@ -305,6 +326,7 @@ mod tests {
                     Box::new([Ty::Union(Box::new([Ty::Int, Ty::Null]))]),
                     Box::new([(Name::new("Item"), Ty::String)]),
                 )),
+                lends: None,
                 throws: Box::new(Ty::Never),
             }),
         }
@@ -345,12 +367,14 @@ mod tests {
         let t: Interned = Ty::Map {
             key: Box::new(Ty::Class(7, Box::new([Ty::Int]))),
             value: Box::new(Ty::Function {
+                call: crate::CallKind::Shared,
                 params: Box::new([FunctionParamTy::required(Some(Name::new("x")), Ty::Enum(9))]),
                 ret: Box::new(Ty::Interface(
                     11,
                     Box::new([Ty::Bool]),
                     Box::new([(Name::new("Item"), Ty::String)]),
                 )),
+                lends: None,
                 throws: Box::new(Ty::Never),
             }),
         };
@@ -384,6 +408,7 @@ mod tests {
         let t: Interned = Ty::Map {
             key: Box::new(Ty::Class(1, Box::new([Ty::Enum(2)]))),
             value: Box::new(Ty::Function {
+                call: crate::CallKind::Shared,
                 params: Box::new([FunctionParamTy::required(
                     Some(Name::new("x")),
                     Ty::EnumVariant(3, Name::new("V")),
@@ -393,6 +418,7 @@ mod tests {
                     Box::new([Ty::TypeAlias(5)]),
                     Box::new([(Name::new("Item"), Ty::Class(6, Box::new([])))]),
                 )),
+                lends: None,
                 throws: Box::new(Ty::Never),
             }),
         };
@@ -417,11 +443,13 @@ mod tests {
     fn map_heads_rebuilds_at_a_new_head() {
         let t: Interned = Ty::AssociatedTypeProjection {
             base: Box::new(Ty::Function {
+                call: crate::CallKind::Shared,
                 params: Box::new([FunctionParamTy::required(
                     Some(Name::new("x")),
                     Ty::Class(1, Box::new([Ty::Enum(2)])),
                 )]),
                 ret: Box::new(Ty::Null),
+                lends: None,
                 throws: Box::new(Ty::Never),
             }),
             interface: Box::new(crate::Interface::new(
@@ -451,11 +479,13 @@ mod tests {
     fn child_walkers_reach_every_nested_type() {
         let t: Interned = Ty::AssociatedTypeProjection {
             base: Box::new(Ty::Function {
+                call: crate::CallKind::Shared,
                 params: Box::new([FunctionParamTy::required(
                     Some(Name::new("x")),
                     Ty::Class(1, Box::new([Ty::Enum(2)])),
                 )]),
                 ret: Box::new(Ty::Null),
+                lends: None,
                 throws: Box::new(Ty::Never),
             }),
             interface: Box::new(crate::Interface::new(
@@ -625,6 +655,7 @@ mod tests {
     #[test]
     fn borsh_writes_these_bytes() {
         let tree: RuntimeTy<u32> = RuntimeTy::Function {
+            call: crate::CallKind::Shared,
             params: Box::new([crate::RuntimeFunctionParamTy::optional(
                 Some(Name::new("x")),
                 RuntimeTy::List(Box::new(RuntimeTy::Int)),
@@ -634,13 +665,14 @@ mod tests {
                 Box::new([RuntimeTy::Enum(8)]),
                 Box::new([(Name::new("Item"), RuntimeTy::String)]),
             )),
+            lends: None,
             throws: Box::new(RuntimeTy::Never),
         };
         assert_eq!(
             borsh::to_vec(&tree).unwrap(),
             [
-                16, 1, 0, 0, 0, 1, 1, 0, 0, 0, b'x', 13, 0, 1, 10, 7, 0, 0, 0, 1, 0, 0, 0, 11, 8,
-                0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0, b'I', b't', b'e', b'm', 3, 28,
+                16, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, b'x', 13, 0, 1, 0, 10, 7, 0, 0, 0, 1, 0, 0, 0,
+                11, 8, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0, b'I', b't', b'e', b'm', 3, 0, 28,
             ]
         );
     }
@@ -797,16 +829,19 @@ mod tests {
         SharedTy::Map {
             key: Rc::new(SharedTy::String),
             value: Rc::new(SharedTy::Function {
+                call: crate::CallKind::Shared,
                 params: Rc::new([
                     SharedParam {
                         name: Some(Name::new("x")),
                         ty: SharedTy::Int,
                         mode: FunctionParamMode::Required,
+                        hold: crate::Hold::Look,
                     },
                     SharedParam {
                         name: Some(Name::new("y")),
                         ty: SharedTy::List(Rc::new(SharedTy::Bool)),
                         mode: FunctionParamMode::Optional,
+                        hold: crate::Hold::Look,
                     },
                 ]),
                 ret: Rc::new(SharedTy::Interface(
@@ -814,6 +849,7 @@ mod tests {
                     Rc::new([SharedTy::Union(Rc::new([SharedTy::Int, SharedTy::Null]))]),
                     Rc::new([(Name::new("Item"), SharedTy::String)]),
                 )),
+                lends: None,
                 throws: Rc::new(SharedTy::Never),
             }),
         }

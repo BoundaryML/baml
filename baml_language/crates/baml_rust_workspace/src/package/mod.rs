@@ -654,6 +654,7 @@ mod tests {
             docstring: None,
             params: Vec::new(),
             return_type,
+            lends: None,
             callable_throws: Ty::Never,
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),
@@ -692,6 +693,9 @@ mod tests {
             directives: RustDirectives::NONE,
         };
         let signature = RuntimeSignature {
+            call: baml_type::CallKind::Shared,
+            param_holds: Vec::new(),
+            lends: None,
             param_names: Vec::new(),
             param_types: Vec::new(),
             param_has_default: Vec::new(),

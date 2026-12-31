@@ -2837,6 +2837,8 @@ mod tests {
             }),
         );
         let callback = Ty::Function {
+            call: baml_sdkgen_types::CallKind::Shared,
+            lends: None,
             params: vec![
                 baml_sdkgen_types::CallableParam::required(None, tok()),
                 baml_sdkgen_types::CallableParam::required(None, Ty::Int),

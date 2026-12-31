@@ -133,6 +133,9 @@ mod tests {
 
     fn signature(param: TyTemplate) -> RuntimeSignature {
         RuntimeSignature {
+            call: baml_type::CallKind::Shared,
+            param_holds: vec![baml_type::Hold::Look],
+            lends: None,
             param_names: vec!["x".into()],
             param_types: vec![param],
             param_has_default: vec![false],

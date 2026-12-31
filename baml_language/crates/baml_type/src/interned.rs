@@ -214,6 +214,16 @@ impl InferFunctionParamTy {
             name,
             ty,
             mode: FunctionParamMode::Required,
+            hold: crate::Hold::Look,
+        }
+    }
+
+    /// The parameter without its type.
+    pub fn shape(&self) -> crate::ParamShape<'_> {
+        crate::ParamShape {
+            name: self.name.as_ref(),
+            mode: self.mode,
+            hold: self.hold,
         }
     }
 }
@@ -330,6 +340,21 @@ pub fn for_each_child(kind: &InferTy, mut visit: impl FnMut(&Ty)) {
 }
 
 impl InferTy {
+    /// The type without the types in it, when it is a function.
+    pub fn function_shape(&self) -> Option<crate::FunctionShape<'_>> {
+        let InferTy::Function {
+            call,
+            params,
+            lends,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let params = params.iter().map(InferFunctionParamTy::shape);
+        Some(crate::FunctionShape::new(*call, params, lends.as_deref()))
+    }
+
     /// [`crate::Ty::is_concrete`] for the interned kind. A live inference
     /// variable can still become any type, so it is not concrete yet.
     pub fn is_concrete(&self) -> bool {
@@ -386,19 +411,24 @@ impl InferTy {
             InferTy::Union(members) => InferTy::Union(members.iter().map(&mut f).collect()),
             InferTy::Tuple(elements) => InferTy::Tuple(elements.iter().map(&mut f).collect()),
             InferTy::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => InferTy::Function {
+                call: *call,
                 params: params
                     .iter()
                     .map(|param| InferFunctionParamTy {
                         name: param.name.clone(),
                         ty: f(&param.ty),
                         mode: param.mode,
+                        hold: param.hold,
                     })
                     .collect(),
                 ret: f(ret),
+                lends: lends.clone(),
                 throws: f(throws),
             },
             InferTy::Future(value, error) => InferTy::Future(f(value), f(error)),
@@ -474,19 +504,24 @@ impl Ty {
             crate::Ty::Union(members) => InferTy::Union(interned_all(members)),
             crate::Ty::Tuple(elements) => InferTy::Tuple(interned_all(elements)),
             crate::Ty::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => InferTy::Function {
+                call: *call,
                 params: params
                     .iter()
                     .map(|param| InferFunctionParamTy {
                         name: param.name.clone(),
                         ty: Ty::from_plain(&param.ty),
                         mode: param.mode,
+                        hold: param.hold,
                     })
                     .collect(),
                 ret: Ty::from_plain(ret),
+                lends: lends.clone(),
                 throws: Ty::from_plain(throws),
             },
             crate::Ty::Future(value, error) => {
@@ -558,19 +593,24 @@ impl Ty {
             InferTy::Union(members) => crate::Ty::Union(plain_all(members)),
             InferTy::Tuple(elements) => crate::Ty::Tuple(plain_all(elements)),
             InferTy::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => crate::Ty::Function {
+                call: *call,
                 params: params
                     .iter()
                     .map(|param| crate::FunctionParamTy {
                         name: param.name.clone(),
                         ty: param.ty.to_plain_closed(),
                         mode: param.mode,
+                        hold: param.hold,
                     })
                     .collect(),
                 ret: Box::new(ret.to_plain_closed()),
+                lends: lends.clone(),
                 throws: Box::new(throws.to_plain_closed()),
             },
             InferTy::Future(value, error) => crate::Ty::Future(
@@ -1014,11 +1054,13 @@ mod tests {
             },
             P::Union(Box::new([int(), P::Null])),
             P::Function {
+                call: crate::CallKind::Shared,
                 params: Box::new([crate::FunctionParamTy::required(
                     Some(Name::new("x")),
                     int(),
                 )]),
                 ret: Box::new(int()),
+                lends: None,
                 throws: Box::new(P::Never),
             },
             P::Future(Box::new(int()), Box::new(P::Never)),

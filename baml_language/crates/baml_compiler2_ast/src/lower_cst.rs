@@ -153,7 +153,7 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
     // The single parameter: `__registry: testing.TestCollector`, spelled
     // with a leading space so no test body can name it.
     let registry_param = Param {
-        hold: baml_base::Hold::Mut,
+        hold: baml_base::Hold::Look,
         is_last: false,
         name: Name::new(" __registry"),
         type_expr: Some(
@@ -291,7 +291,7 @@ fn synthesize_register_call<R: TestRegistration>(
 ) -> ExprId {
     let span = text_size::TextRange::default();
     let collector_param = || Param {
-        hold: baml_base::Hold::Mut,
+        hold: baml_base::Hold::Look,
         is_last: false,
         name: Name::new("testset"),
         type_expr: Some(

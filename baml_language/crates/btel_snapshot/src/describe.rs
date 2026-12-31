@@ -145,6 +145,7 @@ impl<'a> Describe<'a> for Value<'a> {
                 params,
                 ret,
                 throws,
+                ..
             } => Kind::Function {
                 params: params.iter().map(value_param as fn(_) -> _),
                 ret: Value(ret),
@@ -309,6 +310,7 @@ impl<'a, 'h> Describe<'a> for Placed<'a, 'h> {
                 params,
                 ret,
                 throws,
+                ..
             } => Kind::Function {
                 params: self.each(params),
                 ret: self.at(ret),

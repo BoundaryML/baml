@@ -495,6 +495,8 @@ mod tests {
     }
     fn callable(params: Vec<baml_sdkgen_types::CallableParam>, ret: Box<Ty>) -> Ty {
         Ty::Function {
+            call: baml_sdkgen_types::CallKind::Shared,
+            lends: None,
             params: params.into(),
             ret,
             throws: Box::new(Ty::Never),
@@ -502,6 +504,7 @@ mod tests {
     }
     fn callable_param(ty: Ty) -> baml_sdkgen_types::CallableParam {
         baml_sdkgen_types::CallableParam {
+            hold: baml_sdkgen_types::Hold::Look,
             name: None,
             ty,
             mode: CodegenFunctionParamMode::Required,
@@ -509,6 +512,7 @@ mod tests {
     }
     fn optional_callable_param(name: &str, ty: Ty) -> baml_sdkgen_types::CallableParam {
         baml_sdkgen_types::CallableParam {
+            hold: baml_sdkgen_types::Hold::Look,
             name: Some(BaseName::new(name)),
             ty,
             mode: CodegenFunctionParamMode::Optional,
@@ -520,6 +524,7 @@ mod tests {
         let params = ["default", "new", "arguments", "eval", "$opts", "$opts_"]
             .into_iter()
             .map(|name| baml_sdkgen_types::CallableParam {
+                hold: baml_sdkgen_types::Hold::Look,
                 name: Some(BaseName::new(name)),
                 ty: Ty::Int,
                 mode: CodegenFunctionParamMode::Required,
@@ -539,6 +544,8 @@ mod tests {
             union(vec![Ty::String, Ty::Int]),
         ] {
             let ty = Ty::Function {
+                call: baml_sdkgen_types::CallKind::Shared,
+                lends: None,
                 params: vec![callable_param(Ty::String)].into(),
                 ret: Box::new(Ty::String),
                 throws: Box::new(throws),
@@ -571,6 +578,7 @@ mod tests {
     fn returned_callables_are_async_and_host_callbacks_may_be() {
         let adder = callable(
             vec![baml_sdkgen_types::CallableParam {
+                hold: baml_sdkgen_types::Hold::Look,
                 name: Some(BaseName::new("x")),
                 ty: Ty::Int,
                 mode: CodegenFunctionParamMode::Required,
@@ -594,6 +602,7 @@ mod tests {
 
         let hof = callable(
             vec![baml_sdkgen_types::CallableParam {
+                hold: baml_sdkgen_types::Hold::Look,
                 name: Some(BaseName::new("f")),
                 ty: adder,
                 mode: CodegenFunctionParamMode::Required,
@@ -1104,6 +1113,7 @@ mod tests {
                 ty: callable(
                     vec![
                         baml_sdkgen_types::CallableParam {
+                            hold: baml_sdkgen_types::Hold::Look,
                             name: Some(BaseName::new("x")),
                             ty: Ty::Int,
                             mode: CodegenFunctionParamMode::Required,

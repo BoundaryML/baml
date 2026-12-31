@@ -13,7 +13,7 @@ use crate::{
 /// No spans: those are [`function_body_source_map`]'s.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FunctionBody {
-    Expr(ExprBody),
+    Expr(Box<ExprBody>),
     Builtin(BuiltinKind),
     Missing,
 }
@@ -44,7 +44,7 @@ pub fn function_body<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) ->
     let def = function.def(db);
     match &def.body {
         Some(FunctionBodyDef::Expr(expr_body, _source_map)) => {
-            FunctionBody::Expr(expr_body.clone())
+            FunctionBody::Expr(Box::new(expr_body.clone()))
         }
         Some(FunctionBodyDef::Builtin(BuiltinKind::Intrinsic))
             if is_spawn(db, function.file(db), &def.name) =>

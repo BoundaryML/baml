@@ -423,8 +423,10 @@ mod tests {
 
     fn fn_returning(ret: Ty) -> Ty {
         Ty::Function {
+            call: crate::CallKind::Shared,
             params: Box::new([]),
             ret: Box::new(ret),
+            lends: None,
             throws: Box::new(never()),
         }
     }

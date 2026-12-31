@@ -357,6 +357,7 @@ impl<'a> RenderValidator<'a> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 for p in params {
                     self.visit(&p.ty, origins)?;

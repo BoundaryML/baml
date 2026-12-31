@@ -287,31 +287,36 @@ pub fn display_type_ref(store: &TypeRefStore, id: TypeRefId) -> String {
         }
         K::Literal { value } => value.to_string(),
         K::Function {
+            call,
             params,
             ret,
+            lends,
             throws,
         } => {
             let ps: Vec<String> = params
                 .iter()
                 .map(|p| {
-                    p.name
-                        .as_ref()
-                        .map(|n| {
+                    let (hold, ty) = (p.hold, display_type_ref(store, p.ty));
+                    match &p.name {
+                        Some(name) => {
                             let optional = if p.optional { "?" } else { "" };
-                            format!("{}{}: {}", n, optional, display_type_ref(store, p.ty))
-                        })
-                        .unwrap_or_else(|| display_type_ref(store, p.ty))
+                            format!("{hold}{name}{optional}: {ty}")
+                        }
+                        None => format!("{hold}{ty}"),
+                    }
                 })
                 .collect();
             let throws = throws
                 .map(|t| display_type_ref(store, t))
                 .map(|throws| format!(" throws {throws}"))
                 .unwrap_or_default();
+            let lends = lends
+                .as_ref()
+                .map_or_else(String::new, |lends| format!(" {lends}"));
             format!(
-                "({}) -> {}{}",
+                "{call}({}) -> {}{lends}{throws}",
                 ps.join(", "),
                 display_type_ref_as_function_result(store, *ret),
-                throws
             )
         }
         K::Unknown => "unknown".to_string(),

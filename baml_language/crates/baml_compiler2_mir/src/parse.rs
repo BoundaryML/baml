@@ -1434,15 +1434,18 @@ impl<'a> MirParser<'a> {
                     RuntimeTy::Never
                 };
                 RuntimeTy::Function {
+                    call: baml_type::CallKind::Shared,
                     params: elems
                         .into_iter()
                         .map(|ty| baml_type::RuntimeFunctionParamTy {
                             name: None,
                             ty,
                             mode: baml_type::FunctionParamMode::Required,
+                            hold: baml_type::Hold::Look,
                         })
                         .collect(),
                     ret: Box::new(ret),
+                    lends: None,
                     throws: Box::new(throws),
                 }
             } else {

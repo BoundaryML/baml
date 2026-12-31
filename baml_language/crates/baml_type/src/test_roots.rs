@@ -111,8 +111,10 @@ macro_rules! in_every_position {
             },
             $ty::Future(boxed(), boxed()),
             $ty::Function {
+                call: crate::CallKind::Shared,
                 params: Box::new([crate::$param::optional(Some(Name::new("x")), $child)]),
                 ret: boxed(),
+                lends: None,
                 throws: boxed(),
             },
             $ty::AssociatedTypeProjection {

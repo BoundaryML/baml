@@ -910,20 +910,24 @@ impl Scope<'_, '_, '_> {
                     .collect(),
             ),
             Ty::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
-                ..
             } => cg::Ty::Function {
+                call: *call,
                 params: params
                     .iter()
                     .map(|param| cg::CallableParam {
                         name: param.name.clone(),
                         ty: self.leaf(&param.ty, subst, visiting, budget),
                         mode: param.mode,
+                        hold: param.hold,
                     })
                     .collect(),
                 ret: Box::new(self.leaf(ret, subst, visiting, budget)),
+                lends: lends.clone(),
                 throws: Box::new(self.leaf(throws, subst, visiting, budget)),
             },
             Ty::Future(value, error) => cg::Ty::Future(
@@ -1007,6 +1011,7 @@ fn ty_node_count(ty: &cg::Ty) -> usize {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 count += params.len() + 2;
                 stack.extend(params.iter().map(|p| &p.ty));

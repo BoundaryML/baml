@@ -6,7 +6,7 @@ use baml_bcu::{
     mir::{FunctionOrigin, TyTemplate},
 };
 use baml_mir_linker::{LinkedMirProgram, LinkedPackage, PackageKind};
-use baml_type::typetag;
+use baml_type::{FunctionParamMode, typetag};
 use bex2_abi::{
     PANIC_BIT, STATIC_WELL_KNOWN_NONE, StaticClassDesc, StaticEnumDesc, StaticEnumVariantDesc,
     StaticFieldDesc, StaticFnParamTypeDesc, StaticFuncDesc, StaticGlobalDesc, StaticImplRuleDesc,
@@ -420,23 +420,15 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                 .iter()
                 .enumerate()
                 .map(|(i, pname)| {
-                    let is_kwarg = mir_fn.layout.0.get(i).map_or_else(
-                        || sig.param_has_default.get(i).copied().unwrap_or(false),
-                        Option::is_some,
-                    );
+                    let mode = sig.param_mode(&mir_fn.layout, i);
                     StaticParamDesc {
                         name: pname.clone(),
-                        is_kwarg,
-                        ty_idx: sig
-                            .param_types
-                            .get(i)
-                            .map_or(unknown_ty_idx, &lookup_template_ty),
+                        is_kwarg: mode == FunctionParamMode::Optional,
                     }
                 })
                 .collect();
-            let r = lookup_template_ty(&sig.return_type);
-            let th = lookup_template_ty(&sig.throws_type);
-            (sig.docstring.clone(), ps, Some(r), Some(th))
+            let ty_idx = lookup_template_ty(&sig.function_type(&mir_fn.layout));
+            (sig.docstring.clone(), ps, Some(ty_idx))
         }
         None => {
             let ps: Vec<StaticParamDesc> = if mir_fn.layout.0.is_empty() {
@@ -444,7 +436,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                     StaticParamDesc {
                         name: String::new(),
                         is_kwarg: false,
-                        ty_idx: unknown_ty_idx,
                     };
                     mir_fn.arity
                 ]
@@ -458,11 +449,10 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                             .as_ref()
                             .map_or_else(String::new, |n| n.as_str().to_owned()),
                         is_kwarg: slot.is_some(),
-                        ty_idx: unknown_ty_idx,
                     })
                     .collect()
             };
-            (None, ps, None, None)
+            (None, ps, None)
         }
     };
 
@@ -491,7 +481,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                 false,
             ),
         };
-        let (docstring, params, ret_ty_idx, throws_ty_idx) = extract_sig(&lf.body);
+        let (docstring, params, ty_idx) = extract_sig(&lf.body);
         let idx = push_indexed(
             &mut functions,
             StaticFuncDesc {
@@ -506,8 +496,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                 is_free_export,
                 is_macro: lf.body.origin == FunctionOrigin::Macro,
                 params,
-                ret_ty_idx,
-                throws_ty_idx,
+                ty_idx,
                 tags: Vec::new(),
             },
         );
@@ -784,7 +773,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             .expect("lambda capture_count fits u32");
         let type_arg_count = u32::try_from(spec.type_arity).expect("type_arity fits u32");
         let (pkg_idx, _) = program.func(spec.key.root());
-        let (docstring, params, ret_ty_idx, throws_ty_idx) = extract_sig(mir_fn);
+        let (docstring, params, ty_idx) = extract_sig(mir_fn);
         let idx = push_indexed(
             &mut functions,
             StaticFuncDesc {
@@ -799,8 +788,7 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
                 is_free_export: false,
                 is_macro: false,
                 params,
-                ret_ty_idx,
-                throws_ty_idx,
+                ty_idx,
                 tags: Vec::new(),
             },
         );
@@ -878,16 +866,25 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             TypeKey::LiteralString(s) => StaticTypeDesc::LiteralString(s.clone()),
             TypeKey::LiteralFloat(bits) => StaticTypeDesc::LiteralFloat(*bits),
             TypeKey::LiteralBigint(s) => StaticTypeDesc::LiteralBigInt(s.clone()),
-            TypeKey::Function(params, ret, throws) => StaticTypeDesc::Function {
+            TypeKey::Function {
+                call,
+                params,
+                ret,
+                lends,
+                throws,
+            } => StaticTypeDesc::Function {
+                call: *call,
                 params: params
                     .iter()
-                    .map(|(name, pty, mode)| StaticFnParamTypeDesc {
-                        name: name.clone(),
-                        ty_idx: type_idx(reach, pty),
-                        mode: *mode,
+                    .map(|param| StaticFnParamTypeDesc {
+                        name: param.name.clone(),
+                        ty_idx: type_idx(reach, &param.ty),
+                        mode: param.mode,
+                        hold: param.hold,
                     })
                     .collect(),
                 ret: type_idx(reach, ret),
+                lends: lends.clone(),
                 throws: type_idx(reach, throws),
             },
             TypeKey::Future(ok, err) => {

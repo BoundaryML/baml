@@ -264,6 +264,9 @@ mod tests {
                 scoped_type_params: Vec::new(),
                 layout: CallLayout(vec![None; arity]),
                 signature: Some(RuntimeSignature {
+                    call: baml_type::CallKind::Shared,
+                    param_holds: vec![baml_type::Hold::Look; arity],
+                    lends: None,
                     param_names,
                     param_types,
                     param_has_default: vec![false; arity],
@@ -499,6 +502,8 @@ mod tests {
                 (
                     "cb",
                     TyTemplate::Function {
+                        call: baml_type::CallKind::Shared,
+                        lends: None,
                         params: Box::new([TyTemplateFunctionParamTy::required(
                             Some(Name::new("req")),
                             TyTemplate::Class(callback_req_id, Box::new([])),

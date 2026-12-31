@@ -26,7 +26,7 @@ use baml_bcu::{
         Rvalue, Statement, StatementKind, Terminator, TyTemplate, TyTemplateInterface,
     },
 };
-use baml_type::Literal;
+use baml_type::{FunctionShape, Literal, RealizedFunctionParamTy, TyTemplateFunctionParamTy};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
@@ -1002,37 +1002,39 @@ fn match_template(
             });
             TypeMatch::all([args, assoc])
         }
-        // The run time matches the optional parameters by name.
         (
             TyTemplate::Function {
+                call: pcall,
                 params: pp,
                 ret: pr,
+                lends: pl,
                 throws: pt,
             },
             RealizedTy::Function {
+                call: ccall,
                 params: cp,
                 ret: cr,
+                lends: cl,
                 throws: ct,
             },
         ) => {
-            if pp.len() != cp.len() {
+            let pattern = FunctionShape::new(
+                *pcall,
+                pp.iter().map(TyTemplateFunctionParamTy::shape),
+                pl.as_deref(),
+            );
+            let concrete = FunctionShape::new(
+                *ccall,
+                cp.iter().map(RealizedFunctionParamTy::shape),
+                cl.as_deref(),
+            );
+            let Some(pairs) = pattern.equal_params(&concrete) else {
                 return TypeMatch::Refuted;
-            }
-            let required = baml_type::FunctionParamMode::Required;
-            let in_order = |bindings: &mut [Option<RealizedTy>]| {
-                TypeMatch::all(pp.iter().zip(cp).map(|(p, c)| {
-                    if p.mode == c.mode && (p.mode == required || p.name == c.name) {
-                        match_template(&p.ty, &c.ty, bindings)
-                    } else {
-                        TypeMatch::Refuted
-                    }
-                }))
             };
-            let params = if pp.iter().all(|p| p.mode == required) {
-                in_order(bindings)
-            } else {
-                in_order_or_indeterminate(bindings, in_order)
-            };
+            let params = TypeMatch::all(pairs.iter().map(|pair| {
+                let (p, c) = (&pp[pair.actual], &cp[pair.expected]);
+                match_template(&p.ty, &c.ty, bindings)
+            }));
             TypeMatch::all([
                 params,
                 match_template(pr, cr, bindings),

@@ -2921,6 +2921,7 @@ mod protocol_callables_tests {
 
     fn param(ty: Ty, mode: CodegenFunctionParamMode) -> CallableParam {
         CallableParam {
+            hold: baml_sdkgen_types::Hold::Look,
             name: None,
             ty,
             mode,
@@ -2929,6 +2930,8 @@ mod protocol_callables_tests {
 
     fn callable(params: Vec<CallableParam>, ret: Ty) -> Ty {
         Ty::Function {
+            call: baml_sdkgen_types::CallKind::Shared,
+            lends: None,
             params: params.into(),
             ret: Box::new(ret),
             throws: Box::new(Ty::Never),

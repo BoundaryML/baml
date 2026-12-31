@@ -194,6 +194,7 @@ impl UnionNamer<'_> {
                 params,
                 ret,
                 throws,
+                ..
             } => {
                 let params: Vec<Describe> = params
                     .iter()

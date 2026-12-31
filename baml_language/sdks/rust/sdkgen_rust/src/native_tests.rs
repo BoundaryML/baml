@@ -912,6 +912,8 @@ fn callback_generics_are_named_after_their_parameter() {
         baml_base::Name::new("__effect_param_0"),
     ));
     let callback = Ty::Function {
+        call: baml_sdkgen_types::CallKind::Shared,
+        lends: None,
         params: Box::new([]),
         ret: Box::new(Ty::Int),
         throws: Box::new(effect.clone()),
@@ -1140,7 +1142,10 @@ fn function_field_nested_unions_and_constructor_keyword_params_compile_cleanly()
     let holder = name("user", &[], "Holder");
     let kw = name("user", &[], "Kw");
     let cb_ty = Ty::Function {
+        call: baml_sdkgen_types::CallKind::Shared,
+        lends: None,
         params: Box::new([baml_sdkgen_types::CallableParam {
+            hold: baml_sdkgen_types::Hold::Look,
             name: None,
             ty: Ty::Union(vec![Ty::Int, Ty::String].into()),
             mode: baml_sdkgen_types::CodegenFunctionParamMode::Required,

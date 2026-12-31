@@ -2,7 +2,7 @@
 
 use super::{
     ClosedTy, ExprId, Freshness, InferInterface, InferTy, InferenceContext, ScopedTypeEscapeKind,
-    Ty, function_param_pairs, obligations, unify, union_of_tys, widen_fresh_literal,
+    Ty, obligations, unify, union_of_tys, widen_fresh_literal,
 };
 
 fn is_infer_var(ty: &Ty) -> bool {
@@ -18,16 +18,18 @@ fn same_head_constructor(source: &Ty, target: &Ty) -> bool {
         (InferTy::Interface(a, a_args, _), InferTy::Interface(b, b_args, _)) => {
             a == b && a_args.len() == b_args.len()
         }
-        (
-            InferTy::Function {
-                params: a_params, ..
-            },
-            InferTy::Function {
-                params: b_params, ..
-            },
-        ) => function_param_pairs(a_params, b_params).is_some(),
+        (InferTy::Function { .. }, InferTy::Function { .. }) => {
+            function_fit(source, target).is_some()
+        }
         _ => unify::invariant_child_pairs(source, target).is_some(),
     }
+}
+
+/// Whether the shape of one function fits that of another, and which types
+/// must then relate; `None` as well when either is no function.
+fn function_fit(actual: &Ty, expected: &Ty) -> Option<baml_type::FunctionFit> {
+    let expected = expected.kind().function_shape()?;
+    actual.kind().function_shape()?.fit(&expected)
 }
 
 /// The members of a union, or the type itself.
@@ -153,11 +155,9 @@ impl InferenceContext<'_> {
                 self.defer_sub(&actual, &expected);
                 true
             }
-            // Function types: contravariant params, covariant ret/throws.
-            // The parameter lists pair by the spec's rule (required
-            // positionally, optional by name, the actual free to carry
-            // extra optionals); a pair of lists that does not fit it is
-            // the oracle's verdict below.
+            // Function types: contravariant params, covariant ret/throws,
+            // and `Eq` where the other side may change what it gets. Shapes
+            // that do not fit are the oracle's verdict below.
             (
                 InferTy::Function {
                     params: a_params,
@@ -172,15 +172,23 @@ impl InferenceContext<'_> {
                     ..
                 },
             ) => {
-                let Some(param_pairs) = function_param_pairs(a_params, b_params) else {
+                let Some(fit) = function_fit(&actual, &expected) else {
                     return self.sub_residue(&actual, &expected);
                 };
+                let mut fits = |sub: &Ty, sup: &Ty, exact: bool| {
+                    if exact {
+                        self.eq_piece(sub, sup)
+                    } else {
+                        self.sub(sub, sup)
+                    }
+                };
                 let mut ok = true;
-                for (b, a) in param_pairs {
-                    ok &= self.sub(&b, &a);
+                for pair in &fit.params {
+                    let (actual, expected) = (&a_params[pair.actual], &b_params[pair.expected]);
+                    ok &= fits(&expected.ty, &actual.ty, pair.exact);
                 }
-                ok &= self.sub(a_ret, b_ret);
-                ok &= self.sub(a_throws, b_throws);
+                ok &= fits(a_ret, b_ret, fit.exact_result);
+                ok &= fits(a_throws, b_throws, false);
                 ok
             }
             // `reflect.AnyFunction` is compiler-derived for concrete function

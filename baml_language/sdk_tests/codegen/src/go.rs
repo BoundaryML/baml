@@ -51,9 +51,12 @@ fn ty_union(members: Vec<Ty>) -> Ty {
 
 fn ty_callable(params: Vec<Ty>, ret: Ty) -> Ty {
     Ty::Function {
+        call: baml_sdkgen_types::CallKind::Shared,
+        lends: None,
         params: params
             .into_iter()
             .map(|ty| CallableParam {
+                hold: baml_sdkgen_types::Hold::Look,
                 name: None,
                 ty,
                 mode: CodegenFunctionParamMode::Required,

@@ -1558,7 +1558,6 @@ pub struct LambdaDef {
     /// `|mut x, own y|`: what the body changes or takes. Everything else it
     /// uses from outside is a look.
     pub captures: Vec<CaptureDef>,
-    /// The lambda's parameter-default expressions, in their own arena.
     pub defaults: FunctionDefaults,
     pub return_type: Option<TypeExpr>,
     pub throws: Option<TypeExpr>,
@@ -1779,9 +1778,6 @@ pub struct FieldDef {
     pub name: Name,
     /// `mut name: T`: the field can change after construction.
     pub mutable: bool,
-    /// Always present. A field written without a type is reported by the parser and
-    /// recovers as [`TypeExprKind::Error`] — "no type" is not a kind of type, so it is
-    /// not representable here.
     pub type_expr: TypeExpr,
     pub attributes: Vec<TagAttr>,
     pub docstring: Option<std::string::String>,

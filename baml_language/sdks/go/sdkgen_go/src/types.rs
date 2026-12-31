@@ -1010,6 +1010,8 @@ mod tests {
 
     fn callable(params: Vec<CallableParam>, ret: Ty, throws: Ty) -> Ty {
         Ty::Function {
+            call: baml_sdkgen_types::CallKind::Shared,
+            lends: None,
             params: params.into(),
             ret: Box::new(ret),
             throws: Box::new(throws),
@@ -1018,6 +1020,7 @@ mod tests {
 
     fn callable_param(mode: CodegenFunctionParamMode, ty: Ty) -> CallableParam {
         CallableParam {
+            hold: baml_sdkgen_types::Hold::Look,
             name: None,
             ty,
             mode,
@@ -1026,6 +1029,7 @@ mod tests {
 
     fn named_callable_param(name: &str, mode: CodegenFunctionParamMode, ty: Ty) -> CallableParam {
         CallableParam {
+            hold: baml_sdkgen_types::Hold::Look,
             name: Some(BaseName::new(name)),
             ty,
             mode,

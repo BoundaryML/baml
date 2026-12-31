@@ -130,6 +130,7 @@ pub struct FunctionSignatureTy {
     /// [`FunctionParamMode::Optional`].
     pub params: Vec<FunctionParamTy>,
     pub return_type: baml_type::Ty,
+    pub lends: Option<Box<baml_type::Lends<u32>>>,
     pub generic_params: Vec<ParamTy>,
     pub builtin_kind: Option<baml_compiler2_ast::BuiltinKind>,
 }
@@ -158,6 +159,7 @@ fn function_signature_ty_cycle_initial<'db>(
     FunctionSignatureTy {
         params: Vec::new(),
         return_type: baml_type::Ty::error(),
+        lends: None,
         generic_params: Vec::new(),
         builtin_kind: None,
     }
@@ -180,6 +182,7 @@ pub fn function_signature_ty<'db>(
             } else {
                 FunctionParamMode::Required
             },
+            hold: param.hold,
         })
         .collect();
     let builtin_kind = match function_body(db, function) {
@@ -189,6 +192,7 @@ pub fn function_signature_ty<'db>(
     FunctionSignatureTy {
         params,
         return_type: sig.ret.clone(),
+        lends: sig.lends.clone(),
         generic_params: sig.generic_params[own_start(db, function, &sig.generic_params)..].to_vec(),
         builtin_kind,
     }
@@ -341,8 +345,10 @@ pub fn callable_ty<'db>(
 ) -> baml_type::Ty {
     let signature = callable_signature(db, callable);
     baml_type::Ty::Function {
+        call: baml_type::CallKind::Shared,
         params: signature.params.clone().into(),
         ret: Box::new(signature.return_type.clone()),
+        lends: signature.lends.clone(),
         throws: Box::new(callable_throws_of(db, callable).clone()),
     }
 }
@@ -363,11 +369,14 @@ pub fn instantiate_callable_signature<'db>(
             name: param.name.clone(),
             ty: substitute(&param.ty),
             mode: param.mode,
+            hold: param.hold,
         })
         .collect();
     Ty::intern(InferTy::Function {
+        call: baml_type::CallKind::Shared,
         params,
         ret: substitute(&signature.return_type),
+        lends: signature.lends.clone(),
         throws: substitute(callable_throws_of(db, callable)),
     })
 }

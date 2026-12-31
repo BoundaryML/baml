@@ -571,19 +571,24 @@ impl MaterializeCtx<'_> {
                     RealizedTy::Literal(Literal::Bigint(bi), Freshness::Regular)
                 }),
             StaticTypeDesc::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => RealizedTy::Function {
+                call: *call,
                 params: params
                     .iter()
                     .map(|p| RealizedFunctionParamTy {
                         name: p.name.as_deref().map(Name::new),
                         ty: self.build_realized_ty(p.ty_idx),
                         mode: p.mode,
+                        hold: p.hold,
                     })
                     .collect(),
                 ret: Box::new(self.build_realized_ty(*ret)),
+                lends: lends.clone(),
                 throws: Box::new(self.build_realized_ty(*throws)),
             },
             StaticTypeDesc::Future(ok, err) => RealizedTy::Future(
@@ -675,19 +680,24 @@ impl MaterializeCtx<'_> {
                     TyTemplate::Literal(Literal::Bigint(bi), Freshness::Regular)
                 }),
             StaticTypeDesc::Function {
+                call,
                 params,
                 ret,
+                lends,
                 throws,
             } => TyTemplate::Function {
+                call: *call,
                 params: params
                     .iter()
                     .map(|p| TyTemplateFunctionParamTy {
                         name: p.name.as_deref().map(Name::new),
                         ty: self.build_ty_template_head(p.ty_idx),
                         mode: p.mode,
+                        hold: p.hold,
                     })
                     .collect(),
                 ret: Box::new(self.build_ty_template_head(*ret)),
+                lends: lends.clone(),
                 throws: Box::new(self.build_ty_template_head(*throws)),
             },
             StaticTypeDesc::Future(ok, err) => TyTemplate::Future(
@@ -830,7 +840,7 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata) -> ArenaCapacity {
         sizer.alloc_slice::<RawFunctionTypeParam>(func.type_arg_count as usize);
         sizer.alloc_slice::<RawFunctionValueParam>(func.params.len());
         sizer.alloc_slice::<TagEntry>(func.tags.len());
-        if func.ret_ty_idx.is_some() && func.throws_ty_idx.is_some() {
+        if func.ty_idx.is_some() {
             sizer.alloc_value::<FunctionSignatureMeta>();
         }
         if const { needs_drop::<RawFunctionObject>() } {
@@ -1259,15 +1269,12 @@ unsafe fn materialize(
         let value_args = builder.write_slice(func.params.iter().map(|p| RawFunctionValueParam {
             name: SharedStr::from(p.name.as_str()),
             is_kwarg: p.is_kwarg,
-            ty: ctx.build_ty_template_head(p.ty_idx),
         }));
-        let signature = match (func.ret_ty_idx, func.throws_ty_idx) {
-            (Some(ret_idx), Some(throws_idx)) => Some(builder.write_value(FunctionSignatureMeta {
-                ret_ty: ctx.build_ty_template_head(ret_idx),
-                throws_ty: ctx.build_ty_template_head(throws_idx),
-            })),
-            _ => None,
-        };
+        let signature = func.ty_idx.map(|ty_idx| {
+            builder.write_value(FunctionSignatureMeta {
+                ty: ctx.build_ty_template_head(ty_idx),
+            })
+        });
         let tags = builder.write_slice(func.tags.iter().map(|t| TagEntry {
             tag_class: class_ptrs[t.tag_class_idx as usize],
             build: func_ptrs[t.build_func_idx as usize],
@@ -1828,6 +1835,7 @@ fn template_is_parametric(tmpl: &TyTemplate<TypeHead>) -> bool {
             params,
             ret,
             throws,
+            ..
         } => {
             params.iter().any(|p| template_is_parametric(&p.ty))
                 || template_is_parametric(ret)

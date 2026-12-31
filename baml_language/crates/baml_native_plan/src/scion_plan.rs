@@ -953,26 +953,16 @@ pub fn bake_dynamic_package_arena<C>(
             Some(sig) => {
                 let mut params = Vec::with_capacity(sig.param_names.len());
                 for (i, pname) in sig.param_names.iter().enumerate() {
-                    let is_kwarg = lf.body.layout.0.get(i).map_or_else(
-                        || sig.param_has_default.get(i).copied().unwrap_or(false),
-                        Option::is_some,
-                    );
-                    let ty = if let Some(t) = sig.param_types.get(i) {
-                        intern_template(arena, t)
-                    } else {
-                        arena.type_desc(TypeDesc::Unknown)
-                    };
+                    let mode = sig.param_mode(&lf.body.layout, i);
                     params.push(RawFunctionValueParamRecipe {
                         name: pname.clone(),
-                        is_kwarg,
-                        ty,
+                        is_kwarg: mode == baml_type::FunctionParamMode::Optional,
                     });
                 }
-                let ret_ty = intern_template(arena, &sig.return_type);
-                let throws_ty = intern_template(arena, &sig.throws_type);
+                let ty = intern_template(arena, &sig.function_type(&lf.body.layout));
                 let sig_place: Place<FunctionSignatureMeta> = Place::new(arena);
                 let sig_ptr = sig_place.pointer();
-                sig_place.fill(FunctionSignatureMetaRecipe { ret_ty, throws_ty }, arena);
+                sig_place.fill(FunctionSignatureMetaRecipe { ty }, arena);
                 (
                     sig.docstring.clone(),
                     params,
@@ -980,14 +970,12 @@ pub fn bake_dynamic_package_arena<C>(
                 )
             }
             None => {
-                let unknown = arena.type_desc(TypeDesc::Unknown);
                 let params: Vec<RawFunctionValueParamRecipe<HostSymbol>> =
                     if lf.body.layout.0.is_empty() {
                         (0..lf.body.arity)
                             .map(|_| RawFunctionValueParamRecipe {
                                 name: String::new(),
                                 is_kwarg: false,
-                                ty: unknown,
                             })
                             .collect()
                     } else {
@@ -1000,7 +988,6 @@ pub fn bake_dynamic_package_arena<C>(
                                     .as_ref()
                                     .map_or_else(String::new, |n| n.as_str().to_owned()),
                                 is_kwarg: slot.is_some(),
-                                ty: unknown,
                             })
                             .collect()
                     };
@@ -1051,14 +1038,12 @@ pub fn bake_dynamic_package_arena<C>(
                 bounds: Vec::new(),
             })
             .collect();
-        let unknown = arena.type_desc(TypeDesc::Unknown);
         let value_args: Vec<RawFunctionValueParamRecipe<HostSymbol>> = if mir_fn.layout.0.is_empty()
         {
             (0..mir_fn.arity)
                 .map(|_| RawFunctionValueParamRecipe {
                     name: String::new(),
                     is_kwarg: false,
-                    ty: unknown,
                 })
                 .collect()
         } else {
@@ -1071,7 +1056,6 @@ pub fn bake_dynamic_package_arena<C>(
                         .as_ref()
                         .map_or_else(String::new, |n| n.as_str().to_owned()),
                     is_kwarg: slot.is_some(),
-                    ty: unknown,
                 })
                 .collect()
         };
@@ -1800,20 +1784,29 @@ fn intern_type_key<C>(
         TypeKey::LiteralString(s) => TypeDesc::LiteralString(s.clone()),
         TypeKey::LiteralFloat(bits) => TypeDesc::LiteralFloat(*bits),
         TypeKey::LiteralBigint(s) => TypeDesc::LiteralBigInt(s.clone()),
-        TypeKey::Function(params, ret, throws) => {
+        TypeKey::Function {
+            call,
+            params,
+            ret,
+            lends,
+            throws,
+        } => {
             let params = params
                 .iter()
-                .map(|(name, ty, mode)| FunctionParamDesc {
-                    name: name.clone(),
-                    ty: intern_type_key(arena, ty, resolve_head),
-                    mode: *mode,
+                .map(|param| FunctionParamDesc {
+                    name: param.name.clone(),
+                    ty: intern_type_key(arena, &param.ty, resolve_head),
+                    mode: param.mode,
+                    hold: param.hold,
                 })
                 .collect();
             let ret = intern_type_key(arena, ret, resolve_head);
             let throws = intern_type_key(arena, throws, resolve_head);
             TypeDesc::Function {
+                call: *call,
                 params,
                 ret,
+                lends: lends.clone(),
                 throws,
             }
         }
@@ -1972,6 +1965,7 @@ mod tests {
                     generic_param_bounds: Vec::new(),
                     params: Vec::new(),
                     return_type: baml_type::Ty::Int,
+                    lends: None,
                     callable_throws: baml_type::Ty::Never,
                     builtin_kind: None,
                     is_language_internal: false,

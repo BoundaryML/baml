@@ -1465,6 +1465,7 @@ pub(crate) mod support {
                     params,
                     ret,
                     throws,
+                    ..
                 } => {
                     let ps: Vec<String> = params
                         .iter()

@@ -2220,7 +2220,7 @@ mod item_layer {
             let FunctionBody::Expr(direct) = direct else {
                 panic!("the function has an expression body");
             };
-            assert_eq!(unified, Some(direct));
+            assert_eq!(unified, Some(&**direct));
 
             assert_eq!(
                 baml_compiler2_hir::body::body_source_map(&db, owner),

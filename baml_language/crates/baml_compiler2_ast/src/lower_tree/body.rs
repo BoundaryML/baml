@@ -261,7 +261,7 @@ fn nested_test_register_call(
     };
     let (params, register) = if is_set {
         let collector_param = Param {
-            hold: baml_base::Hold::Mut,
+            hold: baml_base::Hold::Look,
             is_last: false,
             name: Name::new("testset"),
             type_expr: Some(
