@@ -376,11 +376,12 @@ fn methods_are_exported_with_their_class() {
             .filter(|n| !n.starts_with("baml."))
             .collect();
         let first_method = names.iter().position(|n| n.contains("Counter.")).unwrap();
-        assert!(
-            names[first_method..]
-                .iter()
-                .all(|n| n.starts_with("Counter.") || n.starts_with("geo.Point."))
-        );
+        assert!(names[first_method..].iter().all(|n| {
+            n.starts_with("Counter.")
+                || n.starts_with("geo.Point.")
+                || n.starts_with("<Sq as Shape>.")
+                || n.starts_with("<dyn Shape>.")
+        }));
         let p = kinds();
         let alloc: libloading::Symbol<
             '_,
@@ -458,6 +459,7 @@ fn exported_and_left_out() {
             "geo.Point.origin",
             "geo.Point.norm1",
             "<Sq as Shape>.area",
+            "<dyn Shape>.area",
             "baml.spawn.CancelToken.new",
             "baml.spawn.CancelToken.any",
             "baml.spawn.CancelToken.cancel",

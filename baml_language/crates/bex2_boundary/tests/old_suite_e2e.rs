@@ -3222,7 +3222,7 @@ fn shared_generic_functions_are_left_out() {
     let r = h.sync("identity", &args_of(&[slot_int(1)]));
     assert_eq!(r.0, REFUSED, "{}", text(&r));
     assert!(
-        text(&r).contains("does not know at run time"),
+        text(&r).contains("must be instantiated with baml_lib_instantiate before calling"),
         "{}",
         text(&r)
     );
