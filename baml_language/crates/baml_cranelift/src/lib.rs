@@ -606,6 +606,73 @@ mod tests {
     }
 
     #[test]
+    fn arm64_windows_objects_use_only_relocations_coff_can_express() {
+        use cranelift_object::object::{
+            self, Object as _, ObjectSection as _, RelocationFlags, RelocationTarget, pe,
+        };
+
+        let is_adrp = |word: u32| word & 0x9F00_0000 == 0x9000_0000;
+        let is_add_imm = |word: u32| word & 0xFFC0_0000 == 0x9100_0000;
+
+        for executable in [false, true] {
+            let native = compile_slots(
+                &slots_program(true),
+                "aarch64-pc-windows-msvc",
+                executable,
+                CompileOptions::default(),
+            );
+            let coff =
+                object::read::coff::CoffFile::<&[u8]>::parse(&*native.object).expect("COFF object");
+            assert_eq!(coff.architecture(), object::Architecture::Aarch64);
+
+            let text = coff.section_by_name(".text").expect(".text");
+            let words = arm64_words(text.data().expect("code"));
+            let mut pages = Vec::new();
+            let mut page_offsets = Vec::new();
+            for (at, reloc) in text.relocations() {
+                let RelocationTarget::Symbol(symbol) = reloc.target() else {
+                    panic!("relocation at {at:#x} has no symbol");
+                };
+                let RelocationFlags::Coff { typ } = reloc.flags() else {
+                    panic!("relocation at {at:#x} is not COFF");
+                };
+                let word = words[usize::try_from(at / 4).expect("small object")];
+                match typ {
+                    pe::IMAGE_REL_ARM64_BRANCH26 => {
+                        assert_eq!(word & 0x7FFF_FFFF, 0x1400_0000, "`b` or `bl` at {at:#x}");
+                    }
+                    pe::IMAGE_REL_ARM64_PAGEBASE_REL21 => {
+                        assert!(is_adrp(word), "`adrp` at {at:#x}: {word:#x}");
+                        pages.push((at + 4, symbol));
+                    }
+                    pe::IMAGE_REL_ARM64_PAGEOFFSET_12A => {
+                        assert!(is_add_imm(word), "`add` at {at:#x}: {word:#x}");
+                        page_offsets.push((at, symbol));
+                    }
+                    _ => panic!("unexpected relocation {typ:?} at {at:#x}"),
+                }
+            }
+            pages.sort_unstable_by_key(|&(at, _)| at);
+            page_offsets.sort_unstable_by_key(|&(at, _)| at);
+            assert!(!pages.is_empty(), "the program takes symbol addresses");
+            assert_eq!(pages, page_offsets, "every `adrp` has its `add`");
+
+            for section in coff.sections().filter(|s| s.name() != Ok(".text")) {
+                for (at, reloc) in section.relocations() {
+                    assert_eq!(
+                        reloc.flags(),
+                        RelocationFlags::Coff {
+                            typ: pe::IMAGE_REL_ARM64_ADDR64
+                        },
+                        "{:?} at {at:#x}",
+                        section.name()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn thread_local_objects_use_plain_slots() {
         for triple in SHIPPED_TARGETS {
             let (shared_loads, shared_stores) = atomic_counts(&slots_program(true), triple, false);
