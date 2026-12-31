@@ -136,7 +136,8 @@ fn highlight_str(text: &str) -> String {
     styled_from_tokens(text, 0, &toks)
 }
 
-fn classify_fragment(text: &str) -> Result<Vec<SemanticToken>, Vec<baml_parser::ParseError>> {
+/// The fragment's tokens, or `None` if it does not parse.
+fn classify_fragment(text: &str) -> Option<Vec<SemanticToken>> {
     thread_local! {
         static SCRATCH_DB: RefCell<(ProjectDatabase, baml_db::SourceRoot)> = RefCell::new({
             let mut db = ProjectDatabase::new();
@@ -156,13 +157,12 @@ fn classify_fragment(text: &str) -> Result<Vec<SemanticToken>, Vec<baml_parser::
                 text,
             )
             .unwrap_or_else(|e| unreachable!("the fragment is in its root: {e}"));
-        let errors = baml_parser::typed_parse_errors(db, file);
-        if !errors.is_empty() {
-            return Err(errors.to_vec());
+        if !baml_parser::typed_parse_errors(db, file).is_empty() {
+            return None;
         }
         let mut toks = semantic_tokens(db, file).clone();
         toks.sort_by_key(|t| t.range.start());
-        Ok(toks)
+        Some(toks)
     })
 }
 
@@ -226,18 +226,8 @@ fn fragment_spans(
     fragment_len: usize,
 ) -> Result<Vec<HighlightSpan>, DiagnosticMessageHighlightError> {
     let fragment_end = fragment_start + fragment_len;
-    let tokens = match classify_fragment(source) {
-        Ok(tokens) => tokens,
-        Err(errors) => {
-            let fragment = &source[fragment_start..fragment_end];
-            report_diagnostic_highlight_error(format_args!(
-                "semantic highlighting skipped for invalid fragment {fragment:?} (parse_errors={}, first_error={:?}); rendering this diagnostic without color",
-                errors.len(),
-                errors.first(),
-            ));
-            return Err(DiagnosticMessageHighlightError);
-        }
-    };
+    // Messages also quote tokens, such as `;`, that are not code by themselves.
+    let tokens = classify_fragment(source).ok_or(DiagnosticMessageHighlightError)?;
     Ok(tokens
         .into_iter()
         .filter_map(|token| {
@@ -254,11 +244,6 @@ fn fragment_spans(
             })
         })
         .collect())
-}
-
-#[allow(clippy::print_stderr)] // rendering failures must remain visible
-fn report_diagnostic_highlight_error(args: std::fmt::Arguments<'_>) {
-    eprintln!("error rendering diagnostics: {args}");
 }
 
 fn fragment_text_size(size: usize) -> TextSize {
