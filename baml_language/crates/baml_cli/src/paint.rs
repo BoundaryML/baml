@@ -311,19 +311,16 @@ fn file_uri(path: &Path) -> String {
 /// Owns the color decision for one output stream and produces colored-or-plain
 /// text accordingly.
 ///
-/// Construct stdout painters through the output context and [`Painter::stderr`] so the decision matches
-/// where the text is written; call sites then never branch on color and the
-/// helpers never have to guess which stream they're feeding (which previously
-/// risked leaking codes into a redirected sibling stream).
+/// A report's `text` is handed the one for stdout; [`Painter::stderr`] is the
+/// one for everything else. Call sites never branch on color, and no stream gets
+/// codes because its sibling is a terminal.
 pub struct Painter {
     color: bool,
     hyperlinks: bool,
 }
 
 impl Painter {
-    /// Built by the output module only: stdout painters come from
-    /// [`crate::output::Context`], stderr ones from
-    /// [`crate::output::stderr_painter`].
+    /// Built by the output module only, from each stream's resolved policy.
     pub(crate) fn new(color: bool, hyperlinks: bool) -> Self {
         Self { color, hyperlinks }
     }

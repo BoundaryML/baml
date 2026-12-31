@@ -59,6 +59,10 @@ You may opt out by running `baml telemetry disable`:
 baml telemetry disable
 ```
 
+This saves `enabled = false` in `$BAML_HOME/telemetry.toml` and deletes any
+events that have not been sent yet. You can also write that line to the file
+yourself. If the file cannot be read, telemetry is off.
+
 You may check the status of telemetry collection at any time by running
 `baml telemetry`:
 
