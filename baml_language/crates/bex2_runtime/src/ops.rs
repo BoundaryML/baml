@@ -7003,21 +7003,21 @@ pub unsafe extern "C" fn baml_rt_bytes_from_raw(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_zeroes(worker: *mut OSWorker, size: i64, out: *mut Value) {
     let w = unsafe { &mut *worker };
-    let Ok(n) = usize::try_from(size) else {
+    if size < 0 {
         w.throw_error(RtError::InvalidArgument("uint8array.zeroes: negative size"));
         unsafe { write_out(out, Value::NULL) };
         return;
-    };
-    let mut buf = Vec::new();
-    if buf.try_reserve_exact(n).is_err() {
+    }
+    let arc = usize::try_from(size)
+        .ok()
+        .and_then(ThinArc::<[u8]>::try_zeroed);
+    let Some(arc) = arc else {
         w.throw_panic(RtPanic::AllocFailure(
             "uint8array.zeroes: allocation failed",
         ));
         unsafe { write_out(out, Value::NULL) };
         return;
-    }
-    buf.resize(n, 0);
-    let arc = ThinArc::<[u8]>::from(buf.as_slice());
+    };
     let res = w.alloc_bytes_arc_val(arc);
     unsafe { write_out(out, res) };
 }
