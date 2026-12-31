@@ -66,9 +66,9 @@ use crate::{
         map_finish_get_or_insert_locked, map_finish_remove_locked, map_finish_set_locked,
         map_get_fast, map_get_or_insert_fast, map_get_or_null_fast, map_has_fast,
         map_init_empty_locked, map_lookup_seqlock_fast, map_probe_locked, map_rehash_locked,
-        map_remove_fast, map_set_fast, new_default_hasher_via_class, ordering_from_baml_value,
-        ordering_to_baml_value, push_framed_hash_bytes, read_inst_slot, read_str,
-        resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
+        map_remove_fast, map_set_fast, map_set_member_fast, new_default_hasher_via_class,
+        ordering_from_baml_value, ordering_to_baml_value, push_framed_hash_bytes, read_inst_slot,
+        read_str, resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
         resolve_custom_interface_method, resolve_virtual_trampoline,
         sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
         snapshot_map_entries_rooted, splitmix64, unlock_container, unwrap_cells,
@@ -1990,7 +1990,7 @@ impl EqDriver {
 }
 
 // ============================================================================
-// Driver: MapOpDriver (All 6 Map Ops, `NB-34` Single-Lookup Set, `NB-57` Retry Cap)
+// Driver: MapOpDriver (All 8 Map Ops, `NB-34` Single-Lookup Set, `NB-57` Retry Cap)
 // ============================================================================
 
 #[derive(Clone, Copy)]
@@ -2001,6 +2001,28 @@ pub(crate) enum MapOpKind {
     SetReturningPrev,
     Remove,
     GetOrInsert,
+    /// `map_set_member` with `present = true`.
+    AddMember,
+    /// `map_set_member` with `present = false`.
+    RemoveMember,
+}
+
+impl MapOpKind {
+    fn removes(self) -> bool {
+        matches!(self, Self::Remove | Self::RemoveMember)
+    }
+
+    /// The result of the operation when it finds no entry or fails.
+    pub(crate) fn absent(self) -> Value {
+        match self {
+            Self::Has | Self::AddMember | Self::RemoveMember => Value::boolean(false),
+            Self::GetOrNull
+            | Self::Get
+            | Self::SetReturningPrev
+            | Self::Remove
+            | Self::GetOrInsert => Value::NULL,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2143,14 +2165,7 @@ impl MapOpDriver {
                             }
                             Err(err) => {
                                 w.throw_panic(RtPanic::UserPanic(&err));
-                                return DriverStep::Done(match self.kind {
-                                    MapOpKind::Has => Value::boolean(false),
-                                    MapOpKind::GetOrNull
-                                    | MapOpKind::Remove
-                                    | MapOpKind::Get
-                                    | MapOpKind::SetReturningPrev
-                                    | MapOpKind::GetOrInsert => Value::NULL,
-                                });
+                                return DriverStep::Done(self.kind.absent());
                             }
                         }
                     }
@@ -2189,27 +2204,28 @@ impl MapOpDriver {
                         }
                         MapOpKind::SetReturningPrev
                         | MapOpKind::Remove
-                        | MapOpKind::GetOrInsert => {
+                        | MapOpKind::GetOrInsert
+                        | MapOpKind::AddMember
+                        | MapOpKind::RemoveMember => {
                             let tmark = w.root_mark();
                             let v_map = pool.get(w, self.r_map);
                             let tr_map = w.push_root(v_map);
                             let obj = unsafe { lock_container_rooted::<MapObject>(w, tr_map) };
                             let cap = unsafe { map_capacity_locked(obj) };
                             if cap == 0 {
-                                if matches!(self.kind, MapOpKind::Remove) {
+                                if self.kind.removes() {
                                     unsafe { unlock_container(obj) };
                                     w.pop_roots_to(tmark);
-                                    return DriverStep::Done(Value::NULL);
+                                    return DriverStep::Done(self.kind.absent());
                                 }
                                 unsafe { map_init_empty_locked(w, tr_map, obj) };
                                 w.pop_roots_to(tmark);
                                 continue;
                             }
-                            if matches!(self.kind, MapOpKind::Remove) && unsafe { (*obj).len } == 0
-                            {
+                            if self.kind.removes() && unsafe { (*obj).len } == 0 {
                                 unsafe { unlock_container(obj) };
                                 w.pop_roots_to(tmark);
-                                return DriverStep::Done(Value::NULL);
+                                return DriverStep::Done(self.kind.absent());
                             }
                             let cur_key = pool.get(w, self.r_key);
                             if let Ok(probe_res) =
@@ -2303,10 +2319,7 @@ impl MapOpDriver {
                                     w.throw_panic(RtPanic::UserPanic(
                                         "Map mutated concurrently or recursively during key equality comparison",
                                     ));
-                                    return DriverStep::Done(match self.kind {
-                                        MapOpKind::Has => Value::boolean(false),
-                                        _ => Value::NULL,
-                                    });
+                                    return DriverStep::Done(self.kind.absent());
                                 }
                                 self.phase = MapOpPhase::Probe {
                                     hash,
@@ -2483,6 +2496,18 @@ impl MapOpDriver {
             MapOpKind::Remove => {
                 return Some(unsafe { map_finish_remove_locked(w, obj, probe_res) });
             }
+            MapOpKind::RemoveMember => {
+                let existed = probe_res.is_ok();
+                unsafe { map_finish_remove_locked(w, obj, probe_res) };
+                return Some(Value::boolean(existed));
+            }
+            MapOpKind::AddMember => {
+                let existed = Value::boolean(probe_res.is_ok());
+                unsafe {
+                    map_finish_get_or_insert_locked(w, obj, cur_key, Value::NULL, hash, probe_res)
+                }
+                .map(|_| existed)
+            }
             MapOpKind::GetOrInsert => {
                 let cur_def = pool.get(w, self.r_val);
                 unsafe {
@@ -2495,12 +2520,12 @@ impl MapOpDriver {
             Ok(v) => Some(v),
             Err(Some(next_cap)) => {
                 if !unsafe { map_rehash_locked(w, tr_map, obj, next_cap) } {
-                    Some(Value::NULL)
+                    Some(self.kind.absent())
                 } else {
                     None
                 }
             }
-            Err(None) => Some(Value::NULL),
+            Err(None) => Some(self.kind.absent()),
         }
     }
 }
@@ -5206,11 +5231,14 @@ fn start_map_op_driver(
         Err(FastHashErr::Unhashable(err)) => {
             w.pop_roots_to(mark);
             return step.write_done(match kind {
-                MapOpKind::Has => Value::boolean(false),
-                MapOpKind::GetOrNull | MapOpKind::Remove => Value::NULL,
-                MapOpKind::Get | MapOpKind::SetReturningPrev | MapOpKind::GetOrInsert => {
+                MapOpKind::Has | MapOpKind::GetOrNull | MapOpKind::Remove => kind.absent(),
+                MapOpKind::Get
+                | MapOpKind::SetReturningPrev
+                | MapOpKind::GetOrInsert
+                | MapOpKind::AddMember
+                | MapOpKind::RemoveMember => {
                     w.throw_panic(RtPanic::UserPanic(&err));
-                    Value::NULL
+                    kind.absent()
                 }
             });
         }
@@ -5390,6 +5418,42 @@ pub unsafe extern "C" fn baml_rt_map_get_or_insert_start(
     let def = w.get_root(r_d);
     w.pop_roots_to(mark);
     start_map_op_driver(w, MapOpKind::GetOrInsert, map, key, def, step)
+}
+
+/// Makes `key` a key of `map` with value `null`, or removes it, as the bool `present`
+/// says. Returns whether it was a key before.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_map_set_member_start(
+    worker: *mut OSWorker,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
+    present_hdr: u64,
+    present_pay: u64,
+    step: *mut HookStepOut,
+) -> u8 {
+    let w = unsafe { &mut *worker };
+    let step = unsafe { init_step_out(step) };
+    let map = value_from_parts(map_hdr, map_pay);
+    let key = value_from_parts(key_hdr, key_pay);
+    let present = value_from_parts(present_hdr, present_pay).as_boolean() == Some(true);
+    let mark = w.root_mark();
+    let r_m = w.push_root(map);
+    let r_k = w.push_root(key);
+    if let Ok(existed) = unsafe { map_set_member_fast(w, map, key, present) } {
+        w.pop_roots_to(mark);
+        return step.write_done(Value::boolean(existed));
+    }
+    let map = w.get_root(r_m);
+    let key = w.get_root(r_k);
+    w.pop_roots_to(mark);
+    let kind = if present {
+        MapOpKind::AddMember
+    } else {
+        MapOpKind::RemoveMember
+    };
+    start_map_op_driver(w, kind, map, key, Value::NULL, step)
 }
 
 #[unsafe(no_mangle)]

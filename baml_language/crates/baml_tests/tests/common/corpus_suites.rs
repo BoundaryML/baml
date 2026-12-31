@@ -565,6 +565,15 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_sets:
+                root = "baml_src",
+                suite = "sets",
+                files = ["sets/sets.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             // ================================================================
             // `baml.crypto` (SHA-256, HMAC-SHA256, RSA-SHA256)
             // ================================================================

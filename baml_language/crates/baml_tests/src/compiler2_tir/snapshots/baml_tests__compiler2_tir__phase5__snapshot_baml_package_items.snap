@@ -12,7 +12,7 @@ namespace baml:
   type FloatStats
   type FromJson
   class Int { methods: [abs, isqrt, pow, ilog, leading_zeros, leading_ones, trailing_zeros, trailing_ones, count_zeros, count_ones, parse, random, max_value, min_value] }
-  class Map<K, V> { methods: [length, has, keys, values, _entries, entries, _entry_at, from_entries, set, get, index, delete, get_or_insert, clear] }
+  class Map<K, V> { methods: [length, has, keys, values, _entries, entries, _entry_at, from_entries, set, get, index, delete, get_or_insert, _set_member, clear] }
   class Null { methods: [] }
   class Set<T> { methods: [new, from, add, has, remove, length, is_empty, clear, values, union, intersection, difference] }
   type Sortable

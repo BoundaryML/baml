@@ -2799,14 +2799,16 @@ fn run_sync_map_op(
     fast: impl FnOnce(&mut OSWorker, Value, Value, Value) -> Result<Value, NeedsResumable>,
 ) -> Value {
     use crate::resumable::{MapOpKind, SyncMapHookKind};
-    let (op, default_ret) = match kind {
-        MapOpKind::Has => ("map_has", Value::boolean(false)),
-        MapOpKind::GetOrNull => ("map_get_or_null", Value::NULL),
-        MapOpKind::Get => ("map_get", Value::NULL),
-        MapOpKind::SetReturningPrev => ("map_set", Value::NULL),
-        MapOpKind::Remove => ("map_remove", Value::NULL),
-        MapOpKind::GetOrInsert => ("map_get_or_insert", Value::NULL),
+    let op = match kind {
+        MapOpKind::Has => "map_has",
+        MapOpKind::GetOrNull => "map_get_or_null",
+        MapOpKind::Get => "map_get",
+        MapOpKind::SetReturningPrev => "map_set",
+        MapOpKind::Remove => "map_remove",
+        MapOpKind::GetOrInsert => "map_get_or_insert",
+        MapOpKind::AddMember | MapOpKind::RemoveMember => "map_set_member",
     };
+    let default_ret = kind.absent();
     let mark = w.root_mark();
     let (r_map, r_key, r_val) = (w.push_root(map), w.push_root(key), w.push_root(val));
     let res = match fast(w, map, key, val) {
@@ -3569,9 +3571,18 @@ pub(crate) unsafe fn map_remove_fast(
     map: Value,
     key: Value,
 ) -> Result<Value, NeedsResumable> {
+    unsafe { map_remove_entry_fast(w, map, key) }.map(|v| v.unwrap_or(Value::NULL))
+}
+
+/// [`map_remove_fast`], but `None` if `key` is absent.
+unsafe fn map_remove_entry_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+) -> Result<Option<Value>, NeedsResumable> {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         w.throw_panic(RtPanic::UserPanic("TypeError: expected map for remove"));
-        return Ok(Value::NULL);
+        return Ok(None);
     }
     let mark = w.root_mark();
     let r_map = w.push_root(map);
@@ -3587,7 +3598,7 @@ pub(crate) unsafe fn map_remove_fast(
             if !w.has_exception() {
                 w.throw_panic(RtPanic::UserPanic(&err));
             }
-            return Ok(Value::NULL);
+            return Ok(None);
         }
     };
 
@@ -3596,7 +3607,7 @@ pub(crate) unsafe fn map_remove_fast(
     let removed = if unsafe { (*obj).len } == 0 || unsafe { *entries_ptr.as_ref().capacity() } == 0
     {
         unsafe { unlock_container(obj) };
-        Value::NULL
+        None
     } else {
         let probe_res = match unsafe { map_probe_locked(w, obj, w.get_root(r_key), hash) } {
             Ok(res) => res,
@@ -3606,7 +3617,9 @@ pub(crate) unsafe fn map_remove_fast(
                 return Err(NeedsResumable);
             }
         };
-        unsafe { map_finish_remove_locked(w, obj, probe_res) }
+        let existed = probe_res.is_ok();
+        let removed = unsafe { map_finish_remove_locked(w, obj, probe_res) };
+        existed.then_some(removed)
     };
     w.pop_roots_to(mark);
     Ok(removed)
@@ -7240,11 +7253,21 @@ pub(crate) unsafe fn map_get_or_insert_fast(
     key: Value,
     default: Value,
 ) -> Result<Value, NeedsResumable> {
+    unsafe { map_find_or_insert_fast(w, map, key, default) }.map(|(val, _)| val)
+}
+
+/// [`map_get_or_insert_fast`], with whether `key` was present.
+unsafe fn map_find_or_insert_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+    default: Value,
+) -> Result<(Value, bool), NeedsResumable> {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         w.throw_panic(RtPanic::UserPanic(
             "TypeError: expected map for get_or_insert",
         ));
-        return Ok(Value::NULL);
+        return Ok((Value::NULL, false));
     }
     let mark = w.root_mark();
     let r_map = w.push_root(map);
@@ -7262,7 +7285,7 @@ pub(crate) unsafe fn map_get_or_insert_fast(
             if !w.has_exception() {
                 w.throw_panic(RtPanic::UserPanic(&err));
             }
-            return Ok(Value::NULL);
+            return Ok((Value::NULL, false));
         }
     };
     loop {
@@ -7282,25 +7305,41 @@ pub(crate) unsafe fn map_get_or_insert_fast(
                 return Err(NeedsResumable);
             }
         };
+        let existed = probe_res.is_ok();
         let cur_default = w.get_root(r_default);
         match unsafe {
             map_finish_get_or_insert_locked(w, obj, cur_key, cur_default, hash, probe_res)
         } {
             Ok(val) => {
                 w.pop_roots_to(mark);
-                return Ok(val);
+                return Ok((val, existed));
             }
             Err(Some(next_cap)) => {
                 if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
                     w.pop_roots_to(mark);
-                    return Ok(Value::NULL);
+                    return Ok((Value::NULL, false));
                 }
             }
             Err(None) => {
                 w.pop_roots_to(mark);
-                return Ok(Value::NULL);
+                return Ok((Value::NULL, false));
             }
         }
+    }
+}
+
+/// Makes `key` a key of `map` with value `null`, or removes it if `present` is false.
+/// Returns whether it was a key before.
+pub(crate) unsafe fn map_set_member_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+    present: bool,
+) -> Result<bool, NeedsResumable> {
+    if present {
+        unsafe { map_find_or_insert_fast(w, map, key, Value::NULL) }.map(|(_, existed)| existed)
+    } else {
+        unsafe { map_remove_entry_fast(w, map, key) }.map(|removed| removed.is_some())
     }
 }
 
