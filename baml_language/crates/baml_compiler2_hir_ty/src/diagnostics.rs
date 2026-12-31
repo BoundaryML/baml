@@ -2814,8 +2814,8 @@ impl<'db> TirDiagnostic<'db> {
         self
     }
 
-    /// The message and source ranges of this diagnostic. The two maps are
-    /// those of the body it is about, when it is about one.
+    /// This diagnostic with its source ranges. The two maps are those of the
+    /// body it is about, when it is about one.
     pub fn render(
         &self,
         db: &'db dyn baml_compiler2_hir::Db,
@@ -2864,7 +2864,6 @@ impl<'db> TirDiagnostic<'db> {
 
         RenderedTirDiagnostic {
             error: self.error.clone(),
-            message: self.error.render(&Viewpoint::for_file(db, scope_file)),
             range: primary_range,
             severity: self.severity,
             related,
@@ -2910,12 +2909,10 @@ fn resolve_related_location<'db>(
     }
 }
 
-/// A fully rendered diagnostic — ready for display / LSP.
+/// A diagnostic whose locations are resolved to source ranges.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedTirDiagnostic {
     pub error: TirTypeError,
-    /// Human-readable error message (e.g. "type mismatch: expected int, got string").
-    pub message: String,
     pub range: TextRange,
     pub severity: DiagnosticSeverity,
     pub related: Vec<RenderedRelatedInformation>,
@@ -2926,14 +2923,6 @@ pub struct RenderedRelatedInformation {
     pub file_id: FileId,
     pub range: TextRange,
     pub message: String,
-}
-
-impl fmt::Display for RenderedTirDiagnostic {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let start = u32::from(self.range.start());
-        let end = u32::from(self.range.end());
-        write!(f, "{start}..{end}: {}", self.message)
-    }
 }
 
 #[cfg(test)]

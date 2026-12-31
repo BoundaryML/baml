@@ -1246,9 +1246,11 @@ pub(crate) mod support {
                 let source_map = baml_compiler2_hir::body::body_source_map(db, owner);
                 let type_ref_spans =
                     baml_compiler2_hir::body_type_refs::body_type_ref_spans(db, owner);
+                let file_vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
                 let mut rendered = Vec::new();
                 for diagnostic in &inference.diagnostics {
-                    rendered.push(diagnostic.render(db, file, source_map, type_ref_spans.as_ref()));
+                    let rd = diagnostic.render(db, file, source_map, type_ref_spans.as_ref());
+                    rendered.push((rd.range, rd.severity, rd.error.render(&file_vp)));
                 }
                 if let baml_compiler2_hir::body::BodyOwnerId::Function(func_loc) = owner {
                     let defaults_owner =
@@ -1259,12 +1261,8 @@ pub(crate) mod support {
                     let defaults_spans =
                         baml_compiler2_hir::body_type_refs::body_type_ref_spans(db, defaults_owner);
                     for diagnostic in &defaults.diagnostics {
-                        rendered.push(diagnostic.render(
-                            db,
-                            file,
-                            defaults_map,
-                            defaults_spans.as_ref(),
-                        ));
+                        let rd = diagnostic.render(db, file, defaults_map, defaults_spans.as_ref());
+                        rendered.push((rd.range, rd.severity, rd.error.render(&file_vp)));
                     }
                     for (range, error) in
                         baml_compiler2_hir_ty::defaults::parameter_default_diagnostics(db, func_loc)
@@ -1275,22 +1273,21 @@ pub(crate) mod support {
                                 ),
                             )
                     {
-                        rendered.push(baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                            message: error.render(&vp),
-                            error,
+                        rendered.push((
                             range,
-                            severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                            related: Vec::new(),
-                        });
+                            baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                            error.render(&vp),
+                        ));
                     }
                 }
-                rendered.sort_by_key(|rd| (rd.range.start(), rd.range.end()));
-                for rd in &rendered {
-                    let marker = match rd.severity {
+                rendered.sort_by_key(|(range, ..)| (range.start(), range.end()));
+                for (range, severity, message) in &rendered {
+                    let marker = match severity {
                         baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error => "!!",
                         baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning => "??",
                     };
-                    writeln!(output, "  {marker} {rd}").ok();
+                    let (start, end) = (u32::from(range.start()), u32::from(range.end()));
+                    writeln!(output, "  {marker} {start}..{end}: {message}").ok();
                 }
             }
 

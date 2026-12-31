@@ -1185,17 +1185,6 @@ fn validate_associated_type_declaration_names(
 ///
 /// `RenderedTirDiagnostic` has already resolved arena IDs to `TextRange`.
 /// We add the `file_id` to form a full `Span` for the primary annotation.
-///
-#[cfg(test)]
-fn tir_rendered_to_diagnostic(
-    vp: &baml_compiler2_hir_ty::render::Viewpoint<'_>,
-    rendered: RenderedTirDiagnostic,
-    file_id: FileId,
-) -> Diagnostic {
-    let message = DiagnosticText::from(rendered.message.clone());
-    tir_rendered_to_diagnostic_with_message(vp, rendered, file_id, message)
-}
-
 fn tir_rendered_to_diagnostic_with_message(
     vp: &baml_compiler2_hir_ty::render::Viewpoint<'_>,
     rendered: RenderedTirDiagnostic,
@@ -1272,8 +1261,6 @@ fn spanned_diagnostic(
 ) -> Diagnostic {
     let rendered = RenderedTirDiagnostic {
         error,
-        // The conversion words `error` itself.
-        message: String::new(),
         range,
         severity,
         related: Vec::new(),
@@ -1991,7 +1978,6 @@ mod tests {
                 expected: baml_type::Ty::Never,
                 got: baml_type::Ty::Never,
             },
-            message: "test message".to_string(),
             range: TextRange::new(TextSize::from(0u32), TextSize::from(5u32)),
             severity,
             related: Vec::new(),
@@ -2003,7 +1989,12 @@ mod tests {
         let (db, _) = single_file("");
         let viewpoint = baml_compiler2_hir_ty::render::Viewpoint::canonical(&db);
         let rendered = dummy_rendered(DiagnosticSeverity::Warning);
-        let diag = tir_rendered_to_diagnostic(&viewpoint, rendered, dummy_file_id());
+        let diag = tir_rendered_to_diagnostic_with_message(
+            &viewpoint,
+            rendered,
+            dummy_file_id(),
+            "test message".into(),
+        );
         assert_eq!(
             diag.severity,
             Severity::Warning,
@@ -2016,7 +2007,12 @@ mod tests {
         let (db, _) = single_file("");
         let viewpoint = baml_compiler2_hir_ty::render::Viewpoint::canonical(&db);
         let rendered = dummy_rendered(DiagnosticSeverity::Error);
-        let diag = tir_rendered_to_diagnostic(&viewpoint, rendered, dummy_file_id());
+        let diag = tir_rendered_to_diagnostic_with_message(
+            &viewpoint,
+            rendered,
+            dummy_file_id(),
+            "test message".into(),
+        );
         assert_eq!(
             diag.severity,
             Severity::Error,
