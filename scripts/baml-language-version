@@ -731,8 +731,6 @@ def check_release() -> None:
     if forbidden:
         allowed = []
         for line in forbidden.splitlines():
-            if "tools_stow" in line:
-                continue
             if "scripts/baml-language-version:" in line:
                 continue
             allowed.append(line)
