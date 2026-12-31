@@ -1841,12 +1841,6 @@ pub enum AssignOp {
     Sub,
     Mul,
     Div,
-    Mod,
-    BitAnd,
-    BitOr,
-    BitXor,
-    Shl,
-    Shr,
 }
 
 // ── Top-Level Items ─────────────────────────────────────────────

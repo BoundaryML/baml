@@ -251,7 +251,7 @@ pub enum TokenKind {
     #[token("quote")]
     Quote,
 
-    // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
+    // ----- punctuation. `>>`, `>=` and `??` are deliberately absent (see
     // ----- `crate::ops`); `${` is only produced inside template text.
     #[group(punct)]
     #[token("{")]
@@ -319,9 +319,6 @@ pub enum TokenKind {
     #[token("?")]
     Question,
     #[group(punct)]
-    #[token("<<=")]
-    LessLessEquals,
-    #[group(punct)]
     #[token("+=")]
     PlusEquals,
     #[group(punct)]
@@ -333,18 +330,6 @@ pub enum TokenKind {
     #[group(punct)]
     #[token("/=")]
     SlashEquals,
-    #[group(punct)]
-    #[token("%=")]
-    PercentEquals,
-    #[group(punct)]
-    #[token("&=")]
-    AndEquals,
-    #[group(punct)]
-    #[token("|=")]
-    PipeEquals,
-    #[group(punct)]
-    #[token("^=")]
-    CaretEquals,
     #[group(punct)]
     #[token("=")]
     Equals,

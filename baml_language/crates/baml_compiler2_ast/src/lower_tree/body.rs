@@ -412,12 +412,6 @@ pub(super) fn assignment(ctx: &mut LoweringContext, v: View<'_>, id: Id<AssignSt
         ops::AssignOp::SubAssign => Some(AssignOp::Sub),
         ops::AssignOp::MulAssign => Some(AssignOp::Mul),
         ops::AssignOp::DivAssign => Some(AssignOp::Div),
-        ops::AssignOp::ModAssign => Some(AssignOp::Mod),
-        ops::AssignOp::BitAndAssign => Some(AssignOp::BitAnd),
-        ops::AssignOp::BitOrAssign => Some(AssignOp::BitOr),
-        ops::AssignOp::BitXorAssign => Some(AssignOp::BitXor),
-        ops::AssignOp::ShlAssign => Some(AssignOp::Shl),
-        ops::AssignOp::ShrAssign => Some(AssignOp::Shr),
     };
     let start = v.range_any(&node.target).start();
     let end = match node.value {

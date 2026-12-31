@@ -533,7 +533,7 @@ impl Walk<'_> {
     /// Classify one token: by its kind where that settles it, by its owner
     /// for a name, with the resolution index as the fallback for a name in
     /// value position. Returns how many further tokens the classification
-    /// covered (a multi-token operator such as `>>=`).
+    /// covered (a multi-token operator such as `>>`).
     fn token(&self, idx: TokenIdx, out: &mut Vec<SemanticToken>) -> usize {
         let tokens = self.tree.tokens();
         let kind = tokens.kind(idx);
@@ -638,7 +638,7 @@ impl Walk<'_> {
             return 0;
         }
         // An operator of any family, spelled by one or more adjacent tokens
-        // (`??`, `>>`, `>=`, `>>=`), painted as one run.
+        // (`??`, `>>`, `>=`), painted as one run.
         if let Some(op) = OpTok::<AnyOperator>::at(tokens, idx) {
             let last = op
                 .tokens()

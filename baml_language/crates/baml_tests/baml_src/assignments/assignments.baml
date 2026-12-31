@@ -155,12 +155,6 @@ test "field_assignment_div_assign" {
     assert.equal(c.value, 6)
 }
 
-test "field_assignment_mod_assign" {
-    let c = Counter { value: 17 };
-    c.value %= 5;
-    assert.equal(c.value, 2)
-}
-
 test "field_assignment_simple" {
     let d = Data { value: 100, active: true };
     d.value = 42;

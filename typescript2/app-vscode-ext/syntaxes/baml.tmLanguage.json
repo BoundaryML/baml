@@ -1903,7 +1903,7 @@
     },
     "expression-compound-assignment-operator": {
       "name": "keyword.operator.assignment.baml",
-      "match": "<<=|>>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^="
+      "match": "\\+=|-=|\\*=|/="
     },
     "expression-equality-operator": {
       "name": "keyword.operator.comparison.baml",

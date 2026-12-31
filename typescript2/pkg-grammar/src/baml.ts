@@ -858,7 +858,7 @@ const expressionOperator: Rule = {
     {
       key: 'expression-compound-assignment-operator',
       scope: 'keyword.operator.assignment.baml',
-      match: String.raw`<<=|>>=|\+=|-=|\*=|/=|%=|&=|\|=|\^=`,
+      match: String.raw`\+=|-=|\*=|/=`,
     },
     {
       key: 'expression-nullish-operator',

@@ -37,12 +37,6 @@ function BinaryExprs(a: int, b: int, c: int, d: int, s: string, flag: bool) -> i
     mut_a -= b;
     mut_a *= b;
     mut_a /= b;
-    mut_a %= b;
-    mut_a &= b;
-    mut_a |= b;
-    mut_a ^= b;
-    mut_a <<= b;
-    mut_a >>= b;
 
     // ===== Chained arithmetic (same precedence group) =====
     a + b + c;

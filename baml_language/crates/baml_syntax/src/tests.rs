@@ -258,12 +258,10 @@ fn composite_operators_are_read_from_adjacent_tokens() {
     // `>>` and a lone `>`.
     assert_eq!(at(">>", 0), Some(BinaryOp::Shr));
     assert_eq!(at("> >", 0), Some(BinaryOp::Gt));
-    // `>>=` is an assignment, which the parser asks for first; read as a
-    // binary operator it would be `>>`.
     let assign_at = |text: &str, i: u32| AssignOp::at(&lex(text), TokenIdx(i));
-    assert_eq!(assign_at(">>=", 0), Some(AssignOp::ShrAssign));
+    // `>>=` is `>>` and a stray `=`: only `+ - * /` have a compound form.
     assert_eq!(at(">>=", 0), Some(BinaryOp::Shr));
-    assert_eq!(assign_at(">>", 0), None);
+    assert_eq!(assign_at(">>=", 0), None);
     assert_eq!(assign_at("a += b", 2), Some(AssignOp::AddAssign));
     assert_eq!(assign_at("a == b", 2), None);
 }
@@ -317,8 +315,6 @@ fn token_macro_resolves_spellings_kinds_and_sets() {
 fn operator_token_counts_follow_the_token_table() {
     assert_eq!(BinaryOp::NullCoalesce.token_len(), 2);
     assert_eq!(BinaryOp::Shr.token_len(), 2);
-    assert_eq!(AssignOp::ShrAssign.token_len(), 3);
-    assert_eq!(AssignOp::ShlAssign.token_len(), 1);
     assert_eq!(AssignOp::Assign.token_len(), 1);
     assert_eq!(BinaryOp::Ge.token_len(), 2);
     assert_eq!(BinaryOp::Le.token_len(), 1);

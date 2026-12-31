@@ -923,7 +923,7 @@ contexts:
     - match: '<=|>=|<|>'
       scope: keyword.operator.comparison.baml
   expression-compound-assignment-operator:
-    - match: '<<=|>>=|\+=|-=|\*=|/=|%=|&=|\|=|\^='
+    - match: '\+=|-=|\*=|/='
       scope: keyword.operator.assignment.baml
   expression-equality-operator:
     - match: '==|!='

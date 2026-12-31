@@ -223,6 +223,24 @@ fn spreads_nest_in_lists_and_maps() {
 /// block, so a spread inside one is an error rather than a map; `..` stays
 /// the rest of a pattern.
 #[test]
+fn compound_assignments_that_do_not_exist_are_one_error_naming_the_long_form() {
+    for op in ["%", "&", "|", "^", "<<", ">>"] {
+        let found = errors(&format!("function f(x: int) -> int {{ x {op}= 5; x }}"));
+        assert_eq!(found.lines().count(), 1, "{op}: {found}");
+        assert!(
+            found.contains(&format!("write 'x = x {op} y' instead of 'x {op}= y'")),
+            "{op}: {found}"
+        );
+    }
+    for op in ["+", "-", "*", "/"] {
+        assert_eq!(
+            errors(&format!("function f(x: int) -> int {{ x {op}= 5; x }}")),
+            ""
+        );
+    }
+}
+
+#[test]
 fn a_spread_outside_a_literal_is_an_error() {
     insta::assert_snapshot!(errors(
         "function f(xs: int[], m: map<string, int>) -> int {\n  let a = (...xs);\n  let b = ...xs;\n  let c = if (true) { ...m } else { m };\n  let d = [..xs];\n  1\n}\n"

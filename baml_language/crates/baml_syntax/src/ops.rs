@@ -3,10 +3,10 @@
 //!
 //! Each operator is declared once, with the tokens that spell it and its
 //! binding power; everything else is derived from that declaration. An
-//! operator spelled by more than one token (`?` `?`, `>` `=`, `>` `>` `=`) is
+//! operator spelled by more than one token (`?` `?`, `>` `=`, `>` `>`) is
 //! read from *adjacent* tokens: `?` and `>` are always one character each,
-//! because `int??` needs two `?` and a nested generic's `>>`, `>=` or `>>=`
-//! must close two lists.
+//! because `int??` needs two `?` and a nested generic's `>>` must
+//! close two lists.
 
 use crate::{
     token::{KindSet, TokenIdx, TokenKind, TokenSet, Tokens},
@@ -183,15 +183,6 @@ define_operators! {
         SubAssign = ["-="],
         MulAssign = ["*="],
         DivAssign = ["/="],
-        ModAssign = ["%="],
-        BitAndAssign = ["&="],
-        BitOrAssign = ["|="],
-        BitXorAssign = ["^="],
-        ShlAssign = ["<<="],
-        /// Three tokens: `>` is lexed one character at a time (D3), and the
-        /// parser asks for an assignment before a binary operator so this
-        /// is never read as `>>` followed by `=`.
-        ShrAssign = [">", ">", "="],
     }
     unary {
         Neg = ["-"],
@@ -209,8 +200,7 @@ pub trait Operator: Copy {
 }
 
 /// An operator of any family: what a tool that paints or counts operators
-/// without parsing asks for. Assignment is tried first so `>>=` is one
-/// operator rather than `>>` and a stray `=`; a one-token spelling shared by
+/// without parsing asks for. A one-token spelling shared by
 /// two families (`-`) reads as the binary one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyOperator {

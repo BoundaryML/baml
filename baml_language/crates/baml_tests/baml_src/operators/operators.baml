@@ -257,34 +257,6 @@ test "assign_divide" {
     assert.equal(x, expected)
 }
 
-test "assign_modulo" {
-    let x = 10;
-    x %= 3;
-    let expected = 1;
-    assert.equal(x, expected)
-}
-
-test "assign_bitwise_and" {
-    let x = 10;
-    x &= 3;
-    let expected = 2;
-    assert.equal(x, expected)
-}
-
-test "assign_bitwise_or" {
-    let x = 10;
-    x |= 3;
-    let expected = 11;
-    assert.equal(x, expected)
-}
-
-test "assign_bitwise_xor" {
-    let x = 10;
-    x ^= 3;
-    let expected = 9;
-    assert.equal(x, expected)
-}
-
 // ─── Operator dispatch through `baml.ops` interfaces ──────────────────────────
 // User types and unions dispatch `+` / `-` through the matching interface impl,
 // resolved at runtime from the operands' concrete types.

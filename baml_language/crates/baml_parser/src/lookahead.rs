@@ -149,7 +149,7 @@ pub(crate) fn matching_close(cur: Cursor<'_>, open: usize) -> Option<usize> {
 /// The significant index of the `>` closing the generic argument list that
 /// opens at `open` (a `<`), if the tokens between can only be type
 /// arguments. `>` is one character, so `>>` closes two lists — only when two
-/// are open — and `>=`/`>>=` cannot close one at all (they are operators, so
+/// are open — and `>=` cannot close one at all (it is an operator, so
 /// the `<` was a comparison).
 pub(crate) fn generic_args_close(cur: Cursor<'_>, open: usize) -> Option<usize> {
     debug_assert_eq!(cur.kind_at_sig(open), Some(TokenKind::Less));

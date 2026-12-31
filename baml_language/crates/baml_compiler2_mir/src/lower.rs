@@ -11657,12 +11657,6 @@ impl LoweringContext<'_, '_> {
             AstAssignOp::Sub => BinOp::Sub,
             AstAssignOp::Mul => BinOp::Mul,
             AstAssignOp::Div => BinOp::Div,
-            AstAssignOp::Mod => BinOp::Mod,
-            AstAssignOp::BitAnd => BinOp::BitAnd,
-            AstAssignOp::BitOr => BinOp::BitOr,
-            AstAssignOp::BitXor => BinOp::BitXor,
-            AstAssignOp::Shl => BinOp::Shl,
-            AstAssignOp::Shr => BinOp::Shr,
         }
     }
 

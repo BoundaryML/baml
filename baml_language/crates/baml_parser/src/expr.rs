@@ -23,9 +23,9 @@ use baml_syntax::{
         SpreadElement, TaggedTemplateExpr, ThrowExpr, ThrowsClause, TraceBinding, TupleExpr,
         TupleFieldExpr, TypeAscription, UnaryExpr, UpcastExpr, WithClause,
     },
-    ops::{AssignOp, BinaryOp, IS_BINDING_POWER, PREFIX_BINDING_POWER, UnaryOpToken},
+    ops::{AssignOp, BinaryOp, BinaryOpTok, IS_BINDING_POWER, PREFIX_BINDING_POWER, UnaryOpToken},
     token::{
-        Ident, KindSet, TokenKind, TokenSet as _, ctx, kw, punct,
+        Ident, KindSet, TokenIdx, TokenKind, TokenSet as _, ctx, kw, punct,
         sets::{
             AnyArrow, CatchKw, LetIntroducer, LiteralExprToken, MemberDot, NameToken, SiteToken,
             StringToken,
@@ -461,7 +461,7 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
             );
             p.cur.skip();
         } else {
-            // An assignment operator ends the expression (`>>=` before `>>`).
+            // An assignment operator ends the expression.
             if p.cur.at_op::<AssignOp>() {
                 break;
             }
@@ -480,11 +480,28 @@ fn infix(p: &mut Parser<'_, '_>, mut lhs: AnyExpr, min_bp: u8, r: Restrictions) 
             let Some(op) = p.cur.eat_op::<BinaryOp>() else {
                 break;
             };
+            reject_compound_assignment(p, op);
             let rhs = expr_bp(p, right_bp, r);
             lhs = AnyExpr::Binary(p.alloc(mark, BinaryExpr { lhs, op, rhs }));
         }
     }
     lhs
+}
+
+/// `x %= y` and its bitwise kin come from other languages: only `+ - * /` have
+/// a compound form here. Reads on as `x % y`, so this is the one error.
+fn reject_compound_assignment(p: &mut Parser<'_, '_>, op: BinaryOpTok) {
+    use BinaryOp::{BitAnd, BitOr, BitXor, Mod, Shl, Shr};
+    let glued = p.cur.at(TokenKind::Equals)
+        && p.cur.nth(0) == op.tokens().last().map(|t| TokenIdx(t.0 + 1));
+    if !glued || !matches!(op.op(), Mod | BitAnd | BitOr | BitXor | Shl | Shr) {
+        return;
+    }
+    let op = op.op().spelling();
+    p.error_here(format!(
+        "BAML has no '{op}=' operator; write 'x = x {op} y' instead of 'x {op}= y'"
+    ));
+    p.cur.skip();
 }
 
 /// Whether a line break before the current token ends the expression parsed

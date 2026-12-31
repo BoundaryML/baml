@@ -122,7 +122,7 @@ pub fn symbol_at(
     // A dispatching operator token (`+`, `<`, `[`) addresses the method the
     // operation invokes: the matching impl's override when the receiver's
     // static type pins one, else the `baml.ops` interface's declaration.
-    // `>=`, `>>` and `>>=` are `>` tokens and an `=` joined by adjacency: a
+    // `>=` and `>>` are `>` tokens and an `=` joined by adjacency: a
     // cursor on their tail is on the operator that begins at the first.
     let (operator_offset, operator_kind) = operator_head(&token, offset);
     if let Some(target) = operator_target_at(db, file, operator_offset, operator_kind) {
@@ -1173,7 +1173,7 @@ pub(crate) fn template_driver_at(
 }
 
 /// The first token of the adjacency-joined operator `token` is part of
-/// (`>=`, `>>`, `>>=`), with its offset; `token` itself when it begins one
+/// (`>=`, `>>`), with its offset; `token` itself when it begins one
 /// or is none.
 fn operator_head(token: &syntax::TokenRef, offset: TextSize) -> (TextSize, TokenKind) {
     use baml_syntax::ops::{AnyOperator, OpTok};
@@ -1207,8 +1207,8 @@ fn operator_target_at(
     use baml_compiler2_ast::Expr;
     use baml_compiler2_hir_ty::ops;
 
-    // Token kinds that can begin a dispatching operator (`>>`, `>=` and
-    // `>>=` are `>` tokens joined by adjacency). Everything else exits before
+    // Token kinds that can begin a dispatching operator (`>>` and
+    // `>=` are `>` tokens joined by adjacency). Everything else exits before
     // any body walk. `<`/`>`/`[`/`]` are ambiguous with generics and array
     // syntax; the enclosing-expression check below disambiguates (only an
     // operator sits in an operator expression's gap).
@@ -1231,11 +1231,6 @@ fn operator_target_at(
         TokenKind::MinusEquals,
         TokenKind::StarEquals,
         TokenKind::SlashEquals,
-        TokenKind::PercentEquals,
-        TokenKind::AndEquals,
-        TokenKind::PipeEquals,
-        TokenKind::CaretEquals,
-        TokenKind::LessLessEquals,
         TokenKind::LBracket,
         TokenKind::RBracket,
     ]);

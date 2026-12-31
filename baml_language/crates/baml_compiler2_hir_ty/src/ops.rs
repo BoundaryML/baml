@@ -68,12 +68,6 @@ pub fn assign_operator(op: baml_compiler2_ast::AssignOp) -> OperatorDispatch {
         AssignOp::Sub => dispatch("Subtract", "sub"),
         AssignOp::Mul => dispatch("Multiply", "mul"),
         AssignOp::Div => dispatch("Divide", "div"),
-        AssignOp::Mod => dispatch("Remainder", "rem"),
-        AssignOp::BitAnd => dispatch("BitAnd", "bit_and"),
-        AssignOp::BitOr => dispatch("BitOr", "bit_or"),
-        AssignOp::BitXor => dispatch("BitXor", "bit_xor"),
-        AssignOp::Shl => dispatch("ShiftLeft", "shl"),
-        AssignOp::Shr => dispatch("ShiftRight", "shr"),
     }
 }
 
