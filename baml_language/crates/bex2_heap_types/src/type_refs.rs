@@ -43,17 +43,9 @@ unsafe impl RefLike for Stored {
 /// every child is allocated, built and not written.
 pub struct Viewed<'h>(Infallible, PhantomData<&'h ()>);
 
-/// A [`ThinPtr`] to a `T` that can be read for all of `'h`.
-///
-/// There is no way to make one: it is what a [`ThinPtr`] in a stored tree is
-/// read as (`with_refs`).
 #[repr(transparent)]
 pub struct Held<'h, T>(ThinPtr<T>, Reads<'h, T>);
 
-/// An [`ArenaList`] whose elements can be read for all of `'h`.
-///
-/// There is no way to make one: it is what an [`ArenaList`] in a stored tree
-/// is read as (`with_refs`).
 #[repr(transparent)]
 pub struct HeldList<'h, T>(ArenaList<T>, Reads<'h, T>);
 
@@ -100,9 +92,6 @@ unsafe impl<'h> ReadRef for Viewed<'h> {
 #[expect(unsafe_code)]
 unsafe impl SameRepr<Viewed<'_>> for Stored {}
 
-// A view is the stored tree's own bytes: a child is 8 bytes and a sequence
-// 16 in both families, whatever is pointed at, and so a node is laid out
-// alike in both. `with_refs` asserts the same of each node it is used at.
 const _: () = {
     type StoredTy = baml_type::RealizedTyIn<TypeHead, Stored>;
     type ViewedTy = baml_type::RealizedTyIn<TypeHead, Viewed<'static>>;
@@ -146,8 +135,6 @@ const _: () = {
     let () = <HeldList<'static, NotShared> as Crosses<_>>::CHECKED;
 };
 
-// Rust tests: a stored tree is built here by hand, because what builds an
-// arena is not written yet.
 #[cfg(test)]
 mod tests {
     use std::{
@@ -178,10 +165,6 @@ mod tests {
         hasher.finish()
     }
 
-    /// `map<string, Class7<int | null, Enum3>[]>`, as an arena would hold
-    /// it and as the compiler builds it: both read the same, the walks reach
-    /// the same heads and children, and mapping the view's heads copies it
-    /// out as the boxed tree.
     #[test]
     #[expect(unsafe_code)]
     fn a_stored_tree_is_read_as_the_boxed_tree() {
@@ -219,8 +202,6 @@ mod tests {
         assert_eq!(children, 2);
         assert_eq!(viewed.map_heads(&mut |head| *head), boxed);
 
-        // One member is read as another where it is, stored or viewed, and
-        // a view narrows back by a walk that reads through the arena.
         let as_template = stored.as_ty_template();
         // SAFETY: as above.
         let viewed_template = unsafe { as_template.with_refs::<Viewed<'_>>() };

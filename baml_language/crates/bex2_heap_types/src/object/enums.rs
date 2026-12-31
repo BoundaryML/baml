@@ -11,16 +11,13 @@ pub struct EnumObject {
     pub count: u32,
     pub type_tag: TypeTag,
     pub name: SharedStr,
-    /// The owning package, or `None` if this is an anonymous enum.
     pub package: Option<ThinPtr<PackageObject>>,
     /// `None` if this is an anonymous enum or if it is empty.
     ///
     /// For `pkg.path1.path2.MyEnum` this is `"path1.path2"`
     pub namespace_path: Option<SharedStr>,
     pub docstring: Option<SharedStr>,
-    /// Baked typed `@` tags attached to this enum, in declaration order.
     pub tags: ArenaList<TagEntry>,
-    /// Of length [`EnumObject::count`]
     pub variants: [ThinPtr<EnumVariantObject>],
 }
 
@@ -44,7 +41,6 @@ pub struct EnumVariantObject {
     pub name: SharedStr,
     pub docstring: Option<SharedStr>,
     pub attrs: EnumVariantAttributes,
-    /// Baked typed `@` tags attached to this variant, in declaration order.
     pub tags: ArenaList<TagEntry>,
 }
 
@@ -71,16 +67,10 @@ impl EnumVariantObject {
     }
 }
 
-/// Derived hot-path JSON/SAP attribute hints on an [`EnumVariantObject`],
-/// computed at compile time from the variant's resolved `@baml.json.*` and
-/// `@sap.*` tags.
 #[derive(Bake)]
 #[repr(C)]
 pub struct EnumVariantAttributes {
-    /// `@sap.Alias`: variant-level serialization alias.
     pub alias: Option<SharedStr>,
-    /// `@sap.Skip`: excluded from aliased JSON / LLM schemas.
     pub skip: bool,
-    /// `@baml.json.Rename`: variant-level JSON key.
     pub json_rename: Option<SharedStr>,
 }

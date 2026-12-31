@@ -53,20 +53,16 @@ impl TruncatedTypeTag {
         self.0
     }
 
-    /// Whether this tag identifies an immediate scalar rather than a heap object pointer.
     #[inline]
     pub const fn is_immediate(self) -> bool {
         (self.0 as u64) <= TAG_OMITTED.0
     }
 
-    /// Whether this tag identifies a heap object pointer rather than an immediate scalar.
     #[inline]
     pub const fn is_object(self) -> bool {
         (self.0 as u64) > TAG_OMITTED.0
     }
 
-    /// The tag of a value that holds no pointer, which is the same truncated
-    /// or not.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "checked on the line before to be one of the five smallest tags"
@@ -111,9 +107,6 @@ impl TypeHead {
     }
 }
 
-/// Formats a declaration's compact display name matching `bex_vm_types::TypeHead`:
-/// elides the implicit `user.` package prefix while preserving namespaces and
-/// non-`user` package prefixes (`ns.Foo`, `pkg.ns.Foo`).
 fn format_declaration_display_name(
     package: Option<ThinPtr<PackageObject>>,
     namespace_path: Option<&str>,

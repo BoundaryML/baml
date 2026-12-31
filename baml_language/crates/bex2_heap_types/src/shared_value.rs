@@ -29,11 +29,8 @@ unsafe impl Send for SharedValue {}
 #[expect(unsafe_code)]
 unsafe impl Sync for SharedValue {}
 
-/// How the two words of a slot are kept whole while several workers read and
-/// write it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SlotSync {
-    /// The sixteen bytes are read and written as one atomic unit.
     Atomic128,
     /// The [`BUSY`](crate::ValueHeaderFlags::BUSY) flag of the header is a
     /// lock on the two words: whoever reads or writes the header holds the
@@ -51,7 +48,6 @@ impl SharedValue {
         Self(UnsafeCell::new(value))
     }
 
-    /// The value, with no synchronization: nothing else has the slot.
     pub const fn get_mut(&mut self) -> &mut Value {
         self.0.get_mut()
     }
@@ -60,7 +56,6 @@ impl SharedValue {
         self.0.into_inner()
     }
 
-    /// A value that nothing else can reach, as a slot.
     #[expect(unsafe_code)]
     pub const fn from_mut(value: &mut Value) -> &mut Self {
         // SAFETY: a slot is a transparent wrapper of a value, and the value
@@ -68,7 +63,6 @@ impl SharedValue {
         unsafe { &mut *ptr::from_mut(value).cast::<Self>() }
     }
 
-    /// Values that nothing else can reach, as slots.
     #[expect(unsafe_code)]
     pub const fn from_mut_slice(values: &mut [Value]) -> &mut [Self] {
         // SAFETY: as in `from_mut`, for each of them.
@@ -88,7 +82,6 @@ impl SharedValue {
         unsafe { value.cast::<Self>().as_ref() }
     }
 
-    /// Where the value is, to read or write with no synchronization.
     pub const fn as_ptr(&self) -> *mut Value {
         self.0.get()
     }
@@ -149,7 +142,6 @@ impl SharedValue {
         unsafe { Value::from_words(slot::load(self.0.get().cast())) }
     }
 
-    /// Tear-free, relaxed 128-bit load of this slot.
     #[expect(unsafe_code)]
     pub fn get_relaxed(&self) -> Value {
         // SAFETY: as in `get`.
@@ -622,7 +614,6 @@ mod slot {
         let (header, payload) = unsafe { words(slot) };
         let held = lock(header);
         let value = [held, payload.load(Ordering::SeqCst)];
-        // The release: the header as it was.
         header.store(held, Ordering::SeqCst);
         value
     }
@@ -697,12 +688,9 @@ mod slot {
         }
     }
 
-    /// Takes the busy flag, and returns the header the slot held.
     #[allow(clippy::assertions_on_constants)]
     fn lock(header: &AtomicU64) -> u64 {
         loop {
-            // The `or` returns the old word and sets the flag in one step, so
-            // exactly one worker sees the flag clear.
             let old = header.fetch_or(Value::BUSY_WORD, Ordering::SeqCst);
             if old & Value::BUSY_WORD == 0 {
                 return old;
@@ -718,8 +706,6 @@ mod slot {
     }
 }
 
-// Rust tests: the interleavings of two workers on one slot cannot be chosen
-// from BAML.
 #[cfg(test)]
 mod tests {
     use std::thread;
@@ -737,8 +723,6 @@ mod tests {
         assert_eq!(SLOT_SYNC, SlotSync::BusyBit);
     }
 
-    /// A value whose payload says which header it was stored with, so that a
-    /// header read with another value's payload is told apart.
     #[expect(unsafe_code)]
     fn value(tag: u8) -> Value {
         let header = u64::from_ne_bytes([tag, 0, 0, 0, 0, 0, 0, 0]);
@@ -820,8 +804,6 @@ mod tests {
     #[test]
     #[expect(unsafe_code)]
     fn every_stored_value_is_returned_once() {
-        // Each worker swaps its own values in; what the swaps return, with
-        // what is left in the slot, is exactly what was stored.
         let slot = SharedValue::new(value(0));
         let rounds: u32 = if cfg!(miri) { 30 } else { 10_000 };
         let returned: Vec<[u32; 4]> = thread::scope(|scope| {
