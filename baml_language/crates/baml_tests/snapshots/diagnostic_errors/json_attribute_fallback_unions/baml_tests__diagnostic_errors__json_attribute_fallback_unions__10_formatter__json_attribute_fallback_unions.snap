@@ -46,7 +46,7 @@ class TypeParamBox<T> {
 }
 
 // Every spelling of a union is checked: parameter, return, type argument,
-// list inside an optional, list inside a union, and map value inside an alias.
+// list inside an optional or a union, tuple, and map value inside an alias.
 class PlainSpelled {
     name: string,
 }
@@ -73,6 +73,10 @@ class UnionInOptionalList {
 
 class UnionInListBesideString {
     b: (Other | PlainSpelled)[] | string,
+}
+
+class UnionInTuple {
+    b: (Other | PlainSpelled, int),
 }
 
 type UnionInMapValue = map<string, (Other | PlainSpelled)[]> | null;

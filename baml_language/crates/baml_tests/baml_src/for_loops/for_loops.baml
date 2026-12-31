@@ -484,3 +484,34 @@ test "for_loop_over_a_union_of_a_list_and_a_set" {
   assert.equal(count_list_or_set(true), 2);
   assert.equal(count_list_or_set(false), 1)
 }
+
+// A loop's binding starts after its collection: `rows` there is the function,
+// also where it is passed as a value.
+function rows() -> int[] { [1, 2, 3] }
+
+function for_loops_call(source: () -> int[] throws never) -> int[] { source() }
+
+function for_loops_first(source: () -> int[] throws never) -> int { source()[0] }
+
+function for_loops_collection_names_shadowed_function() -> int {
+    let sum = 0;
+    for (let rows in for_loops_call(rows)) {
+        sum += rows
+    }
+    sum
+}
+
+function for_loops_while_let_names_shadowed_function() -> int {
+    while let rows: int = for_loops_first(rows) {
+        return rows
+    }
+    0
+}
+
+test "for_collection_names_shadowed_function" {
+    assert.equal(for_loops_collection_names_shadowed_function(), 6)
+}
+
+test "while_let_scrutinee_names_shadowed_function" {
+    assert.equal(for_loops_while_let_names_shadowed_function(), 1)
+}

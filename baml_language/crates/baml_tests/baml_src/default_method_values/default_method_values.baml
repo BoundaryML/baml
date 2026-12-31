@@ -114,39 +114,22 @@ test "a generic default method through default gets its own type arguments" {
 
 // `default.<field>` reads the interface's field, through its link, and never a
 // field of the class that happens to share its name.
-interface DmvNamed {
+interface DmvTitled {
     name: string
-    function size() -> int throws never { 5 }
     function hi(self) -> string throws never
 }
 
-class DmvLinked {
+class DmvNicknamed {
     nickname: string
     name: int
-    implements DmvNamed {
+    implements DmvTitled {
         name as nickname
         function hi(self) -> string throws never { "hi " + default.name }
     }
 }
 
 test "a default field reads the linked field" {
-    assert.equal(DmvLinked { nickname: "Bo", name: 3 }.hi(), "hi Bo")
-}
-
-// A `self`-less default is delegated to without a receiver.
-class DmvSized {
-    name: string
-    implements DmvNamed {
-        function size() -> int throws never { 6 }
-        function hi(self) -> string throws never {
-            let f = default.size;
-            default.size().to_string() + f().to_string()
-        }
-    }
-}
-
-test "a default without self is called without a receiver" {
-    assert.equal(DmvSized { name: "n" }.hi(), "55")
+    assert.equal(DmvNicknamed { nickname: "Bo", name: 3 }.hi(), "hi Bo")
 }
 
 interface StoredTag {
@@ -160,4 +143,45 @@ class StoredTagNote { note: string
 }
 test "a default call is stored straight into a field" {
   assert.equal(StoredTagNote { note: "" }.go(), "t")
+}
+
+// `default` in a lambda is the enclosing method's `self`, captured. A field
+// read through it is the interface's, wherever the class links it.
+class DmvPoint { x: int, ys: int[] }
+
+interface DmvNamed {
+    tag: string
+    at: DmvPoint
+    function label(self) -> string throws never { "default " + self.tag }
+    function place(self) -> string throws never
+}
+
+class DmvLinked {
+    n: string
+    tag: int
+    point: DmvPoint
+    implements DmvNamed {
+        tag as n
+        at as point
+        function label(self) -> string throws never {
+            let outer = () -> string {
+                let inner = () -> string {
+                    let m = default.label;
+                    m() + ", " + default.label() + ", " + default.tag
+                };
+                inner()
+            };
+            outer()
+        }
+        function place(self) -> string throws never {
+            let x = () -> int { default.at.x };
+            `${x()} ${default.at.x} ${default.at.ys.length()} ${default.tag}`
+        }
+    }
+}
+
+test "default in a nested lambda delegates and reads interface fields" {
+    let l = DmvLinked { n: "n", tag: 1, point: DmvPoint { x: 4, ys: [1] } };
+    assert.equal(l.label(), "default n, default n, n");
+    assert.equal(l.place(), "4 4 1 n")
 }

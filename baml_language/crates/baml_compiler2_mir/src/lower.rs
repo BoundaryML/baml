@@ -718,15 +718,13 @@ fn tag_conflated_shape(ty: &RuntimeTy) -> Option<TagConflatedShape> {
 ///
 /// Returns `false` for a non-parametric `arm` (the caller only asks about one).
 fn parametric_arm_tag_sufficient(arm: &RuntimeTy, scrutinee: &RuntimeTy) -> bool {
-    use baml_compiler2_hir_ty::exhaustiveness::ty_ctor_identity;
     let Some(arm_shape) = tag_conflated_shape(arm) else {
         return false;
     };
-    let arm_id = ty_ctor_identity(arm.as_ty());
     let members = scrutinee.union_members();
     members.iter().all(|m| match tag_conflated_shape(m) {
         // Same shape: sound only for the arm's exact instantiation.
-        Some(shape) if shape == arm_shape => ty_ctor_identity(m.as_ty()) == arm_id,
+        Some(shape) if shape == arm_shape => *m == arm,
         // A different parametric shape carries a tag that can't be the arm's.
         Some(_) => true,
         // Anything else is sound iff it cannot secretly be a differing
@@ -759,7 +757,6 @@ fn parametric_arm_tag_sufficient(arm: &RuntimeTy, scrutinee: &RuntimeTy) -> bool
 /// - every other member (primitive, monomorphic class, enum, …) keeps its
 ///   existing tag behavior.
 fn switch_member_tag_sufficient(member: &RuntimeTy, scrutinee: Option<&RuntimeTy>) -> bool {
-    use baml_compiler2_hir_ty::exhaustiveness::ty_ctor_identity;
     match member {
         RuntimeTy::List(..) | RuntimeTy::Map { .. } | RuntimeTy::Future(..) => {
             scrutinee.is_some_and(|scrutinee| parametric_arm_tag_sufficient(member, scrutinee))
@@ -796,12 +793,9 @@ fn switch_member_tag_sufficient(member: &RuntimeTy, scrutinee: Option<&RuntimeTy
             let Some(scrutinee) = scrutinee else {
                 return false;
             };
-            let member_id = ty_ctor_identity(member.as_ty());
             let flat = scrutinee.union_members();
             flat.iter().all(|m| match m {
-                RuntimeTy::Class(m_name, _) if m_name == name => {
-                    ty_ctor_identity(m.as_ty()) == member_id
-                }
+                RuntimeTy::Class(m_name, _) if m_name == name => *m == member,
                 // A different class dispatches on a different tag.
                 RuntimeTy::Class(..) => true,
                 // An opaque member may admit another instantiation of this
@@ -1549,28 +1543,19 @@ impl BodyState {
     }
 }
 
-/// The type facts of the owner being lowered, with the expression types
-/// converted under them. Only [`BodyFacts::add_bounds`] changes the facts, and
-/// it drops those types.
+/// The type facts of the owner being lowered, with the types converted for the
+/// runtime under them. Only [`BodyFacts::add_bounds`] changes the facts, and it
+/// drops those types.
 struct BodyFacts<'db> {
     facts: baml_compiler2_hir_ty::facts::Facts<'db>,
-    /// Keyed by the inference result that types the expression, since each
-    /// arena numbers its own.
-    expr_tys: std::cell::RefCell<
-        FxHashMap<
-            (
-                *const crate::inference_provider::InferenceResult<'db>,
-                AstExprId,
-            ),
-            RuntimeTy,
-        >,
-    >,
+    /// What [`LoweringContext::convert_tir_ty_for_runtime`] has answered.
+    runtime_types: std::cell::RefCell<FxHashMap<Tir2Ty, RuntimeTy>>,
 }
 
 impl BodyFacts<'_> {
     fn add_bounds(&mut self, param: ParamTy, bounds: Vec<baml_type::Interface>) {
         self.facts.add_bounds(param, bounds);
-        self.expr_tys.get_mut().clear();
+        self.runtime_types.get_mut().clear();
     }
 }
 
@@ -1655,7 +1640,7 @@ struct LoweringContext<'a, 'db> {
 
     // AST expression body and source map
     body: Cow<'a, AstExprBody>,
-    source_map: Option<AstSourceMap>,
+    source_map: Option<&'db AstSourceMap>,
     file: baml_base::SourceFile,
     func_loc: Option<FunctionLoc<'db>>,
     let_loc: Option<LetLoc<'db>>,
@@ -2276,9 +2261,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let name = match owner {
             BodyOwnerId::Function(function) => {
                 func_loc = Some(function);
-                arity = baml_compiler2_hir::signature::function_signature(db, function)
-                    .params
-                    .len();
+                arity = item_data::function_data(db, function).params.len();
                 generic_param_bounds =
                     baml_compiler2_hir_ty::lower::function_generic_bounds(db, function)
                         .into_iter()
@@ -2340,7 +2323,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     pkg_id,
                     generic_param_bounds,
                 ),
-                expr_tys: std::cell::RefCell::default(),
+                runtime_types: std::cell::RefCell::default(),
             },
             inference,
             body: with_bare_value_bases(Cow::Borrowed(body), inference),
@@ -2431,12 +2414,24 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     /// The local holding the method's `self` parameter, while lowering the
     /// method's own frame.
-    // BUG: inside a nested lambda `self` is a capture rather than a local, and
-    // capture analysis does not count a `default.<member>` root as a use of
-    // `self`, so `default.<method>` there - called or as a value - is an
-    // internal error.
     fn self_local(&self) -> Option<Local> {
         self.state.binding_locals.get(&self.self_binding?).copied()
+    }
+
+    /// The place holding the method's `self`, in its own frame or in a
+    /// lambda that captures it.
+    fn self_place(&self) -> Option<Place> {
+        self.binding_place(self.self_binding?)
+    }
+
+    /// The place holding the value of `binding`: a local, or the value behind
+    /// a cell for a captured binding or a capture.
+    fn binding_place(&self, binding: BindingId) -> Option<Place> {
+        if let Some(&local) = self.state.binding_locals.get(&binding) {
+            return Some(self.value_place(local));
+        }
+        let capture = *self.state.capture_indices.as_ref()?.get(&binding)?;
+        Some(Place::Deref(CellId::Capture(capture)))
     }
 
     /// [`Self::binding_is_captured`] for the binding `name` introduces in
@@ -2802,16 +2797,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// or a capture.
     fn place_for_path(&mut self, expr_id: AstExprId, name: &Name) -> Option<Place> {
         let binding_id = self.binding_id_for_path(expr_id, name)?;
-        if let Some(&local) = self.state.binding_locals.get(&binding_id) {
-            return Some(self.value_place(local));
-        }
-        if let Some(capture) = self
-            .state
-            .capture_indices
-            .as_ref()
-            .and_then(|captures| captures.get(&binding_id).copied())
-        {
-            return Some(Place::Deref(CellId::Capture(capture)));
+        if let Some(place) = self.binding_place(binding_id) {
+            return Some(place);
         }
         if self.tagged_body_param_bindings.get(name) == Some(&binding_id) {
             let capture = self.ensure_transitive_capture(binding_id);
@@ -3171,11 +3158,18 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // An effect parameter with no frame slot is erased first, so the
         // normal form is of the type MIR declares: a union the erasure gave
         // an `unknown` member is `unknown`.
-        // The error sentinel is not handled here: a checked world carries none
-        // (`baml_db::CheckedWorld`'s walker), and the conversion refuses one.
+        if let Some(converted) = self.facts.runtime_types.borrow().get(ty) {
+            return converted.clone();
+        }
         let erased = erase_slotless_effect_params(ty);
-        self.runtime()
-            .convert(&self.resolve_ty_projections(&erased))
+        let converted = self
+            .runtime()
+            .convert(&self.resolve_ty_projections(&erased));
+        self.facts
+            .runtime_types
+            .borrow_mut()
+            .insert(ty.clone(), converted.clone());
+        converted
     }
 
     /// The interface *view* a receiver of this static type dispatches through, for
@@ -3789,13 +3783,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     /// [`Self::tir_expr_type`] as a runtime type.
     fn expr_ty(&self, expr_id: AstExprId) -> Lowered<RuntimeTy> {
-        let key = (std::ptr::from_ref(self.inference), expr_id);
-        if let Some(ty) = self.facts.expr_tys.borrow().get(&key) {
-            return Ok(ty.clone());
-        }
-        let ty = self.convert_tir_ty_for_runtime(self.tir_expr_type(expr_id)?);
-        self.facts.expr_tys.borrow_mut().insert(key, ty.clone());
-        Ok(ty)
+        Ok(self.convert_tir_ty_for_runtime(self.tir_expr_type(expr_id)?))
     }
 
     /// Compute the `TyTemplate` slice for the class-level type args of a class
@@ -3959,21 +3947,21 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// Build a `Span` from an expression's source range.
     /// Returns `None` if no source map is available (e.g. synthesized bodies).
     fn span_for_expr(&self, expr_id: AstExprId) -> Option<baml_base::Span> {
-        let sm = self.source_map.as_ref()?;
+        let sm = self.source_map?;
         let range = sm.expr_span(expr_id);
         Some(baml_base::Span::new(self.file.file_id(self.db), range))
     }
 
     /// Build a `Span` from a pattern's source range.
     fn span_for_pat(&self, pat_id: AstPatId) -> Option<baml_base::Span> {
-        let sm = self.source_map.as_ref()?;
+        let sm = self.source_map?;
         let range = sm.pattern_span(pat_id);
         Some(baml_base::Span::new(self.file.file_id(self.db), range))
     }
 
     /// Build a `Span` from a statement's source range.
     fn span_for_stmt(&self, stmt_id: AstStmtId) -> Option<baml_base::Span> {
-        let sm = self.source_map.as_ref()?;
+        let sm = self.source_map?;
         let range = sm.stmt_span(stmt_id);
         Some(baml_base::Span::new(self.file.file_id(self.db), range))
     }
@@ -4079,7 +4067,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.never_entered();
         }
 
-        self.lower_default_parameter_prologue(func_data, &parameter_defaults)?;
+        self.lower_default_parameter_prologue(func_data, parameter_defaults)?;
         self.lower_trace_hook_prologue(func_loc)?;
         self.lower_cleanup_guard_prologue(func_loc, ret);
 
@@ -4354,7 +4342,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     fn lower_default_parameter_prologue(
         &mut self,
         func_data: &baml_compiler2_hir::item_data::FunctionData,
-        parameter_defaults: &baml_compiler2_hir::signature::FunctionParameterDefaults,
+        parameter_defaults: &'db baml_compiler2_hir::signature::FunctionParameterDefaults,
     ) -> Lowered<()> {
         if (0..func_data.params.len()).all(|i| parameter_defaults.param_default(i).is_none()) {
             return Ok(());
@@ -4368,7 +4356,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             &mut self.body,
             with_bare_value_bases(Cow::Owned(defaults.exprs.clone()), inference),
         );
-        let saved_source_map = self.source_map.replace(defaults.source_map.clone());
+        let saved_source_map = self.source_map.replace(&defaults.source_map);
         let saved_metadata_scope = std::mem::replace(
             &mut self.state.current_metadata_scope,
             MetadataScope::ParameterDefault(self.state.current_scope),
@@ -4411,9 +4399,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
             self.builder.set_current_block(default_block);
             let value_place = self.value_place(value);
-            self.with_temp_scope(|this| {
-                this.lower_expr(default_ref.expr.expr(), value_place.clone())
-            })?;
+            self.with_temp_scope(|this| this.lower_expr(default_ref.expr(), value_place.clone()))?;
             if !self.builder.is_current_terminated() {
                 self.builder.goto(next_block);
             }
@@ -4680,20 +4666,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// The HIR lambda scope registered at `expr_id`'s span: the current
-    /// scope when the body has no source map, `None` when no scope is
-    /// registered there.
-    ///
-    /// A scope nested within the function being lowered is preferred.
+    /// The HIR lambda scope that the lambda or tagged template `expr_id` opened.
     fn closure_scope(&self, expr_id: AstExprId) -> Option<FileScopeId> {
-        let Some(sm) = &self.source_map else {
-            return Some(self.state.current_scope);
-        };
-        let span = sm.expr_span(expr_id);
-        let index = file_semantic_index(self.db, self.file);
-        index
-            .lambda_scope_for_within(self.state.current_scope, span)
-            .or_else(|| index.lambda_scope_for(span))
+        file_semantic_index(self.db, self.file).lambda_scope(self.expr_metadata_key(expr_id))
     }
 
     /// Start lowering a closure body of `arity` parameters in HIR scope
@@ -5034,8 +5009,6 @@ impl<'db> LoweringContext<'_, 'db> {
             ordinal: self.synthetic_ordinals.next(SyntheticKind::Tagged),
         };
 
-        // The HIR Lambda scope registered for this tagged template (its span
-        // == the tagged-template expr span; see HIR walk_tagged_template_body).
         let lambda_scope_id = self.closure_scope(expr_id).ok_or_else(|| {
             let span = self
                 .source_map
@@ -6019,14 +5992,14 @@ impl LoweringContext<'_, '_> {
     /// (`with_bare_value_bases`), so `root.default.m()` and `E.default.m()`
     /// arrive here spelled `default.m()`. See
     /// [`baml_compiler2_ast::DEFAULT_RECEIVER_KEYWORD`].
-    fn default_receiver(&self, expr_id: AstExprId, root: &Name) -> Lowered<Option<Local>> {
+    fn default_receiver(&self, expr_id: AstExprId, root: &Name) -> Lowered<Option<Place>> {
         if root.as_str() != baml_compiler2_ast::DEFAULT_RECEIVER_KEYWORD
             || self.tir_declared_base(expr_id).is_some()
             || self.binding_id_for_path(expr_id, root).is_some()
         {
             return Ok(None);
         }
-        self.self_local().map(Some).ok_or_else(|| {
+        self.self_place().map(Some).ok_or_else(|| {
             self.internal_error("`default.<member>` outside a method with `self`", expr_id)
         })
     }
@@ -6228,11 +6201,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             // every reader sees.
             let ty = self.local_decl_ty(root_local);
             Ok(Some((Place::Local(root_local), ty)))
-        } else if let Some(self_local) = self.default_receiver(expr_id, &segments[0])? {
-            let place = self.value_place(self_local);
-            let ty = self
-                .path_base_ty(expr_id)
-                .unwrap_or_else(|| self.local_decl_ty(self_local));
+        } else if let Some(place) = self.default_receiver(expr_id, &segments[0])? {
+            let ty = self.path_base_ty(expr_id).ok_or_else(|| {
+                self.internal_error("the checker recorded no type for `default`", expr_id)
+            })?;
             Ok(Some((place, ty)))
         } else {
             Ok(None)
@@ -10845,9 +10817,7 @@ impl<'db> LoweringContext<'_, 'db> {
             Some(place) => Some(self.root_at_read_type(expr_id, place)),
             None => match self.load_value_base(expr_id)? {
                 Some(value) => Some(Place::local(value)),
-                None => self
-                    .default_receiver(expr_id, name)?
-                    .map(|self_local| self.value_place(self_local)),
+                None => self.default_receiver(expr_id, name)?,
             },
         })
     }
@@ -11221,33 +11191,28 @@ impl<'db> LoweringContext<'_, 'db> {
         let mut views: Vec<InterfaceTypeView> =
             vec![(iface_tn.clone(), iface_type_args.into(), iface_assoc.into())];
         views.extend(
-            baml_compiler2_hir_ty::impls::direct_requires_closure_plain(
-                self.db,
-                &root,
-                &subject,
-                baml_compiler2_hir_ty::impls::REQUIRES_CLOSURE_FUEL,
-            )
-            .into_iter()
-            .map(|reference| {
-                // A required interface's pins realize as PROJECTIONS on
-                // the subject (`(subject as Iterator).Error`); the
-                // oracle reduces them here - runtime dispatch types
-                // carry the reduced members, exactly as TIR's eager
-                // substitution emitted them.
-                (
-                    reference.name.clone(),
-                    reference
-                        .generics
-                        .iter()
-                        .map(|ty| self.resolve_ty_projections(ty))
-                        .collect(),
-                    reference
-                        .associated_types
-                        .iter()
-                        .map(|(name, ty)| (name.clone(), self.resolve_ty_projections(ty)))
-                        .collect(),
-                )
-            }),
+            baml_compiler2_hir_ty::impls::direct_requires_closure_plain(self.db, &root, &subject)
+                .into_iter()
+                .map(|reference| {
+                    // A required interface's pins realize as PROJECTIONS on
+                    // the subject (`(subject as Iterator).Error`); the
+                    // oracle reduces them here - runtime dispatch types
+                    // carry the reduced members, exactly as TIR's eager
+                    // substitution emitted them.
+                    (
+                        reference.name.clone(),
+                        reference
+                            .generics
+                            .iter()
+                            .map(|ty| self.resolve_ty_projections(ty))
+                            .collect(),
+                        reference
+                            .associated_types
+                            .iter()
+                            .map(|(name, ty)| (name.clone(), self.resolve_ty_projections(ty)))
+                            .collect(),
+                    )
+                }),
         );
         Some(views)
     }
@@ -14931,8 +14896,9 @@ pub(crate) fn lower_function_direct<'db>(
     opt: crate::OptLevel,
 ) -> Result<MirFunction, MirInternalError> {
     let body = baml_compiler2_hir::body::function_body(db, func_loc);
-    let sig = baml_compiler2_hir::signature::function_signature(db, func_loc);
-    let arity = sig.params.len();
+    let arity = baml_compiler2_hir::item_data::function_data(db, func_loc)
+        .params
+        .len();
 
     match body.as_ref() {
         FunctionBody::Expr(expr_body) => {

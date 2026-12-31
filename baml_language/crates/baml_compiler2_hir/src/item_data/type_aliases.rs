@@ -38,10 +38,7 @@ fn lower<'db>(
     db: &'db dyn crate::Db,
     alias: TypeAliasLoc<'db>,
 ) -> (TypeAliasData, TypeAliasSourceMap) {
-    let file = alias.file(db);
-    let item_tree = crate::file_item_tree(db, file);
-    let item_source_map = crate::file_item_tree_source_map(db, file);
-    let data = &item_tree[alias.id(db)];
+    let data = alias.def(db);
 
     let mut type_refs = TypeRefBuilder::new();
     let generic_params = lower_generic_params(&data.generic_params, &mut type_refs);
@@ -58,11 +55,7 @@ fn lower<'db>(
         },
         TypeAliasSourceMap {
             span: data.span,
-            name_span: item_source_map
-                .type_alias_name_spans
-                .get(&alias.id(db))
-                .copied()
-                .unwrap_or_else(|| unreachable!("name span recorded at allocation")),
+            name_span: data.name_span,
             type_refs: spans,
         },
     )

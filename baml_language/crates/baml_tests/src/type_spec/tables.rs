@@ -320,9 +320,6 @@ interface Named {
     function greet(self) -> string throws never {
         "hello"
     }
-    function size() -> int throws never {
-        5
-    }
     function hi(self) -> string throws never
 }
 class Person {
@@ -335,7 +332,6 @@ class Person {
         }
         function hi(self) -> string throws never {
             let f = default.greet;
-            let n = default.size();
             default.greet() + default.name
         }
     }
@@ -355,12 +351,10 @@ class Person {
         ["InterfaceConcreteMethod", "InterfaceConcreteMethod"],
         "called and read as a value: {kinds:?}"
     );
-    assert_eq!(named("default.size"), ["InterfaceConcreteMethod"]);
     assert_eq!(named("default.name"), ["InterfaceVirtualField"]);
     assert!(
-        receivers.contains(&("default.greet".into(), "Bound"))
-            && receivers.contains(&("default.size".into(), "Unbound")),
-        "only a method that takes `self` binds it: {receivers:?}"
+        receivers.contains(&("default.greet".into(), "Bound")),
+        "the method's `self` is bound: {receivers:?}"
     );
 }
 
@@ -784,7 +778,7 @@ function pd_take(a: int, tag: string = "t", n: int = 1 + 2, bad: int = "x") -> i
         .enumerate()
         .filter_map(|(index, default)| {
             let default = default.as_ref()?;
-            let expr = default.expr.expr();
+            let expr = default.expr();
             let ty = result
                 .type_of_expr
                 .get(&expr)

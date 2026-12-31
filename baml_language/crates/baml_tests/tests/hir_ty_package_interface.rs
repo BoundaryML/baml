@@ -1,7 +1,10 @@
 //! BEP-066 package-interface schema and source-less resolution checkpoints.
 
-use baml_base::{Name, SourceRoot};
-use baml_compiler2_hir::loc::{DeclRef, FunctionLoc};
+use baml_base::{Name, SourceFile, SourceRoot};
+use baml_compiler2_hir::{
+    loc::{DeclRef, FunctionLoc},
+    package::path_head,
+};
 use baml_compiler2_hir_ty::{
     callable::{
         ExternalCallTarget, callable_signature, callable_takes_self, callable_throws_of,
@@ -12,11 +15,12 @@ use baml_compiler2_hir_ty::{
         extern_function_named, extern_function_row, extern_impl_block, extern_impl_method,
         extern_interface_method, extern_signature_ty, impl_identity,
     },
-    impls::{ResolvedImplFacts, impl_facts, package_impl_locs},
+    impls::{associated_types, impl_facts, package_impl_locs},
+    lower::{lower_ctx_for_file, reject_holes},
     package_interface::{
-        BcuMeta, ExportedClassBody, ExportedFunction, ExportedImpl, ExportedType, PackageInterface,
-        ReExport, ResolvedValue, export_interface, exported_takes_self, import_interface,
-        interface_digest, package_interface, package_resolution_context, reduce_ground_projections,
+        BcuMeta, ExportedClassBody, ExportedFunction, ExportedImpl, ExportedType, ExportedValue,
+        PackageInterface, ReExport, ResolvedValue, export_interface, exported_takes_self,
+        import_interface, interface_digest, package_interface, reduce_ground_projections,
         runtime_throw_facts,
     },
     render::Viewpoint,
@@ -475,6 +479,30 @@ fn a_row_repeating_a_member_name_is_refused() {
     );
 }
 
+/// A value row is what its key says, and shares its name with no function.
+#[test]
+fn a_value_row_its_key_does_not_name_is_refused() {
+    let refusal = |key: &str, name: &str| {
+        mount_refusal(forged_library_blob(|interface| {
+            interface.values.entry(Vec::new()).or_default().insert(
+                Name::new(key),
+                ExportedValue {
+                    name: Name::new(name),
+                    ty: baml_type::Ty::Int,
+                },
+            );
+        }))
+    };
+    assert_eq!(
+        refusal("X", "Y"),
+        "the value row exported as `app.X` claims to be `app.Y`"
+    );
+    assert_eq!(
+        refusal("choose", "choose"),
+        "the interface exports two value rows as `app.choose`"
+    );
+}
+
 /// An impl row's header names the interface and its arguments only; its
 /// bindings are the row's `associated_types`. The identity is built from the
 /// header, so a pinned one is refused before an identity is asked of it.
@@ -724,7 +752,7 @@ implement Marker for Bar<string | int> {
             let facts = impl_facts(&db, block)
                 .resolved()
                 .expect("both headers resolve");
-            impl_identity(&ResolvedImplFacts::Source { block, facts })
+            impl_identity(facts)
         })
         .collect();
     assert_eq!(identities.len(), 2);
@@ -863,19 +891,12 @@ fn mounted_lookup_returns_owned_exported_results_without_source_locs() {
     let mut db = ProjectDatabase::new();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-consumer"));
     db.mount("app", library_blob());
-    db.file("main.baml", "function main() -> int throws never { 0 }");
-    let context = package_resolution_context(&db, db.workspace_root().unwrap());
+    let file = db.file("main.baml", "function main() -> int throws never { 0 }");
 
-    let (_, ty) = context
-        .resolve_type(&db, &[Name::new("app"), Name::new("View")], &[])
-        .expect("mounted interface type resolves");
-    assert!(matches!(
-        ty,
-        baml_type::Ty::Interface(ref qtn, ..) if qtn.root() == db.dependency_named("app")
-    ));
-    let baml_type::Ty::Interface(qtn, args, pins) = ty else {
-        unreachable!()
+    let baml_type::Ty::Interface(qtn, args, pins) = named_type(&db, file, "app.View") else {
+        panic!("mounted interface type resolves");
     };
+    assert_eq!(qtn.root(), db.dependency_named("app"));
     let root = baml_type::Interface::new(
         qtn,
         if args.is_empty() {
@@ -885,12 +906,8 @@ fn mounted_lookup_returns_owned_exported_results_without_source_locs() {
         },
         pins.clone(),
     );
-    let inherited = baml_compiler2_hir_ty::impls::direct_requires_closure_plain(
-        &db,
-        &root,
-        &root.to_ty(),
-        baml_compiler2_hir_ty::impls::REQUIRES_CLOSURE_FUEL,
-    );
+    let inherited =
+        baml_compiler2_hir_ty::impls::direct_requires_closure_plain(&db, &root, &root.to_ty());
     assert!(
         inherited
             .iter()
@@ -910,7 +927,6 @@ fn mounted_lookup_returns_owned_exported_results_without_source_locs() {
     .collect();
     let viewer = db.workspace_root().expect("workspace root");
     let projection = baml_compiler2_hir_ty::interfaces::lower_projection(
-        &db,
         viewer,
         &baml_compiler2_hir_ty::facts::Facts::with_bounds(&db, viewer, bounds),
         baml_type::Ty::TypeVar(param),
@@ -930,8 +946,12 @@ fn mounted_lookup_returns_owned_exported_results_without_source_locs() {
             .collect::<Vec<_>>()
     );
 
-    let ResolvedValue::External(function) = context
-        .resolve_value(&db, &[Name::new("app"), Name::new("choose")], &[])
+    let path = [Name::new("app"), Name::new("choose")];
+    let ResolvedValue::External(function) = lower_ctx_for_file(&db, file)
+        .resolve_value(
+            path_head(&db, db.workspace_root().unwrap(), &[], &path),
+            &path,
+        )
         .expect("mounted function resolves")
     else {
         panic!("mounted result must not contain a FunctionLoc");
@@ -984,18 +1004,17 @@ class ConcreteBatch {
         "the bare foreign blanket is deliberately rejected by the orphan rule"
     );
     let impl_locs = baml_compiler2_hir::item_data::file_impls(&db, file);
-    let blanket =
-        baml_compiler2_hir_ty::impls::impl_facts(&db, *impl_locs.first().expect("blanket impl"))
-            .resolved()
-            .expect("blanket mounted impl facts resolve");
-    let item = blanket
-        .associated_types(&db)
+    let blanket = *impl_locs.first().expect("blanket impl");
+    assert!(
+        impl_facts(&db, blanket).resolved().is_some(),
+        "blanket mounted impl facts resolve"
+    );
+    let item = associated_types(&db, DeclRef::Source(blanket))
         .iter()
         .find(|(name, _)| name.as_str() == "Item")
         .map(|(_, ty)| ty.to_plain())
         .expect("Item witness");
-    let items = blanket
-        .associated_types(&db)
+    let items = associated_types(&db, DeclRef::Source(blanket))
         .iter()
         .find(|(name, _)| name.as_str() == "Items")
         .map(|(_, ty)| ty.to_plain())
@@ -1008,14 +1027,12 @@ class ConcreteBatch {
         "a blanket receiver must keep Self's progressively pinned witness: {items:#?}"
     );
 
-    let qualified = baml_compiler2_hir_ty::impls::impl_facts(
-        &db,
-        *impl_locs.get(1).expect("qualified concrete impl"),
-    )
-    .resolved()
-    .expect("qualified mounted impl facts resolve without a query cycle");
-    let qualified_items = qualified
-        .associated_types(&db)
+    let qualified = *impl_locs.get(1).expect("qualified concrete impl");
+    assert!(
+        impl_facts(&db, qualified).resolved().is_some(),
+        "qualified mounted impl facts resolve without a query cycle"
+    );
+    let qualified_items = associated_types(&db, DeclRef::Source(qualified))
         .iter()
         .find(|(name, _)| name.as_str() == "Items")
         .map(|(_, ty)| ty.to_plain())
@@ -1034,7 +1051,11 @@ fn error_messages(source: &str) -> Vec<String> {
     db.mount("app", library_blob());
     db.file("app/local.baml", "class Type<T> { value: T }");
     db.file("main.baml", source);
-    collect_diagnostics(&db)
+    rendered_errors(&db)
+}
+
+fn rendered_errors(db: &ProjectDatabase) -> Vec<String> {
+    collect_diagnostics(db)
         .iter()
         .filter(|diagnostic| diagnostic.severity == baml_compiler_diagnostics::Severity::Error)
         .map(|diagnostic| {
@@ -1126,8 +1147,6 @@ function raw_only_value_is_available() -> string throws never {
 "#,
     );
 
-    let user_pkg = db.workspace_root().unwrap();
-    let context = package_resolution_context(&db, user_pkg);
     let reflect_items =
         baml_compiler2_hir::package::package_items(&db, db.dependency_named("reflect"));
     assert!(
@@ -1140,12 +1159,7 @@ function raw_only_value_is_available() -> string throws never {
             .lookup_value(&[], &Name::new("raw_only"))
             .is_some()
     );
-    let exported_reflect = context
-        .dep_interfaces
-        .iter()
-        .find(|(name, _, _)| name.as_str() == "reflect")
-        .map(|(_, _, interface)| interface)
-        .expect("user package can access reflect");
+    let exported_reflect = package_interface(&db, db.dependency_named("reflect"));
     assert!(
         exported_reflect
             .lookup_type(&[], &Name::new("RawOnly"))
@@ -1234,6 +1248,141 @@ fn mounted_witnesses_members_defaults_and_symbolic_calls_type_check_source_less(
             if interface.name().as_str() == "View" && method.as_str() == "twice"
     )));
     assert_mounted_blanket_impl_resolves_self_associated_binding_symbolically();
+}
+
+/// A goal that still carries an inference variable sees the implementations
+/// of a mounted package, as it sees those of a source one.
+#[test]
+fn a_mounted_impl_applies_to_a_type_not_yet_inferred() {
+    let library = r#"
+interface First {
+    type Item
+    function first(self) -> Self.Item? throws never
+}
+class Cell<T> {
+    values: T[]
+    implements First {
+        type Item = T
+        function first(self) -> T? throws never { self.values.at(0) }
+    }
+}
+function read<T extends First>(source: T) -> (T as First).Item? throws never {
+    source.first()
+}
+"#;
+    let consumer = r#"
+function probed() -> int? throws never {
+    let values = [];
+    let found = app.Cell { values: values }.first();
+    values.push(1);
+    found
+}
+function selected() -> int? throws never {
+    let values = [];
+    let found = app.read(app.Cell { values: values });
+    values.push(1);
+    found
+}
+"#;
+    let mut source = dependency_db(library);
+    let blob = baml_artifact::encode(
+        baml_artifact::ArtifactKind::PackageInterface,
+        &export_interface(&source, app_root(&source)),
+    )
+    .expect("package interface serializes");
+    source.file("main.baml", consumer);
+    assert_no_diagnostic_errors(&source);
+
+    let mut mounted = ProjectDatabase::new();
+    mounted.workspace(std::path::Path::new("/hir-ty-package-interface-open-goal"));
+    mounted.mount("app", blob);
+    mounted.file("main.baml", consumer);
+    assert_no_diagnostic_errors(&mounted);
+}
+
+/// An `implements` block is held to the same rules whether its interface comes
+/// from a mounted package or from a source one.
+#[test]
+fn an_impl_of_a_mounted_interface_is_checked_like_one_of_a_source_interface() {
+    let library = r#"
+interface Base { function base(self) -> int throws never }
+interface Shape requires Base {
+    type Unit
+    type Label extends Base
+    name: string
+    function area(self) -> Self.Unit throws never
+    function scale(self, by: int) -> int throws never
+    function each(self, visit: (int) -> void) -> void throws never { }
+}
+interface Marker { function mark(self) -> int throws never }
+"#;
+    let consumer = r#"
+class Good {
+    name: string
+    implements app.Base { function base(self) -> int throws never { 1 } }
+    implements app.Shape {
+        type Unit = int
+        type Label = Good
+        function area(self) -> int throws never { 1 }
+        function scale(self, by: int) -> int throws never { by }
+        function each(self, visit: (int) -> void) -> void { }
+    }
+}
+class Incomplete {
+    implements app.Shape { }
+}
+class Wrong {
+    name: int
+    implements app.Shape {
+        type Unit = int
+        type Unit = string
+        type Other = int
+        type Label = int
+        function area(self) -> string throws never { "" }
+        function area(self) -> int throws never { 1 }
+        function scale<T>(self, by: int) -> int throws never { by }
+        function unknown(self) -> int { 1 }
+    }
+}
+class Linked {
+    title: string
+    implements app.Shape {
+        type Unit = int
+        type Label = Good
+        name as missing
+        name as title
+        extra as title
+        function area(self) -> int throws never { 1 }
+        function scale(self, by: int) -> int throws never { by }
+    }
+}
+implement app.Marker for int { function mark(self) -> int throws never { 1 } }
+default implements<T> app.Marker for T { function mark(self) -> int throws never { 1 } }
+"#;
+    let mut source = dependency_db(library);
+    let blob = baml_artifact::encode(
+        baml_artifact::ArtifactKind::PackageInterface,
+        &export_interface(&source, app_root(&source)),
+    )
+    .expect("package interface serializes");
+    source.file("main.baml", consumer);
+    let mut mounted = ProjectDatabase::new();
+    mounted.workspace(std::path::Path::new("/hir-ty-package-interface-impl-rules"));
+    mounted.mount("app", blob);
+    mounted.file("main.baml", consumer);
+
+    let expected = rendered_errors(&source);
+    for code in [
+        "E0113", "E0115", "E0116", "E0120", "E0124", "E0125", "E0128", "E0129", "E0130", "E0139",
+    ] {
+        assert!(
+            expected
+                .iter()
+                .any(|error| error.starts_with(&format!("[{code}]"))),
+            "{code} is not covered: {expected:#?}"
+        );
+    }
+    assert_eq!(rendered_errors(&mounted), expected);
 }
 
 /// An enum takes no type arguments and no associated-type pins, whether it is
@@ -1588,6 +1737,14 @@ fn mounted_consumer() -> ProjectDatabase {
     db
 }
 
+/// The type the dotted `path` names when it is written in `file`, at the root
+/// of its package.
+fn named_type(db: &ProjectDatabase, file: SourceFile, path: &str) -> baml_type::Ty {
+    let path: Vec<Name> = path.split('.').map(Name::new).collect();
+    let head = path_head(db, db.workspace_root().unwrap(), &[], &path);
+    reject_holes(&lower_ctx_for_file(db, file).lower_type_path(head, &path))
+}
+
 fn dependency_db(source: &str) -> ProjectDatabase {
     let mut db = ProjectDatabase::new();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-extern-dep"));
@@ -1682,12 +1839,8 @@ fn source_and_extern_locs<'db>(
                     let facts = impl_facts(db, block)
                         .resolved()
                         .expect("the fixture's impl headers resolve");
-                    extern_impl_block(
-                        db,
-                        app,
-                        impl_identity(&ResolvedImplFacts::Source { block, facts }),
-                    )
-                    .and_then(|block| extern_impl_method(db, block, &name))
+                    extern_impl_block(db, app, impl_identity(facts))
+                        .and_then(|block| extern_impl_method(db, block, &name))
                 }
             };
             (function, loc)
@@ -1822,7 +1975,7 @@ fn impl_identity_agrees_between_a_source_block_and_its_exported_row() {
                 let facts = impl_facts(&db, block)
                     .resolved()
                     .expect("the fixture's impl headers resolve");
-                impl_identity(&ResolvedImplFacts::Source { block, facts })
+                impl_identity(facts)
             })
             .collect();
         let from_rows: Vec<_> = package_interface(&db, app)
@@ -2126,12 +2279,9 @@ fn an_interface_only_namespace_is_exported() {
 /// language package (`baml`) and a mounted one (`app`) alike.
 #[test]
 fn a_dependency_item_resolves_only_from_its_edge_name() {
-    let db = mounted_consumer();
-    let context = package_resolution_context(&db, db.workspace_root().unwrap());
-    let resolves = |path: &str| {
-        let path: Vec<Name> = path.split('.').map(Name::new).collect();
-        context.resolve_type(&db, &path, &[]).is_some()
-    };
+    let mut db = mounted_consumer();
+    let file = db.file("paths.baml", "");
+    let resolves = |path: &str| !matches!(named_type(&db, file, path), baml_type::Ty::Error);
     for path in ["baml.iter.Iterator", "baml.iter.Range", "app.View"] {
         assert!(resolves(path), "{path}");
     }

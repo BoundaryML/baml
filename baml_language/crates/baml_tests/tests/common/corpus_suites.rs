@@ -264,6 +264,42 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_suite_default_method_values:
+                root = "baml_src",
+                suite = "default_method_values",
+                files = ["default_method_values/default_method_values.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_for_loops:
+                root = "baml_src",
+                suite = "for_loops",
+                files = ["for_loops/for_loops.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_null_handling:
+                root = "baml_src",
+                suite = "null_handling",
+                files = ["null_handling/null_handling.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_recorded_member_resolution:
+                root = "baml_src",
+                suite = "recorded_member_resolution",
+                files = ["interfaces/recorded_member_resolution.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             e2e_baml_suite_patterns_new_runtime:
                 root = "baml_src",
                 suite = "patterns_new_runtime",
@@ -849,6 +885,22 @@ macro_rules! for_each_corpus_suite {
                     "*finish refuses the base of the view*",
                     "*mounted runtime types do not leak into phantom stub diagnostics*",
                 ],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_type_checker:
+                root = "baml_src",
+                suite = "type_checker",
+                files = [
+                    "compiler/assertions.baml",
+                    "compiler/generics/alias_cycles.baml",
+                    "compiler/match_reachability/match_reachability.baml",
+                    "global_variables/syntax_calls/syntax_calls.baml",
+                    "impl_matching/type_heads.baml",
+                    "interface_associated_diagnostics/interface_associated_diagnostics.baml",
+                ],
+                excludes = [],
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];

@@ -880,8 +880,8 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
         let defaults =
             baml_compiler2_hir::signature::function_parameter_defaults(self.db(), declaration);
-        let signature = baml_compiler2_hir::signature::function_signature(self.db(), declaration);
-        for (param, default) in signature.params.iter().zip(&defaults.params) {
+        let data = baml_compiler2_hir::item_data::function_data(self.db(), declaration);
+        for (param, default) in data.params.iter().zip(&defaults.params) {
             if default.is_some() {
                 self.report(
                     Rule::RustFunctionDefault,

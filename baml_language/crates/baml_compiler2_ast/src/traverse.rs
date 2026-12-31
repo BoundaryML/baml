@@ -241,6 +241,30 @@ impl ExprBody {
     }
 }
 
+/// The expressions a template interpolates, in written order, through its
+/// nested `for` and `if` segments.
+pub fn interpolated(segments: &[TemplateSegment]) -> Vec<ExprId> {
+    segments
+        .iter()
+        .flat_map(|segment| match segment {
+            TemplateSegment::Interp(expr) => vec![*expr],
+            TemplateSegment::For { body, .. } | TemplateSegment::CStyleFor { body, .. } => {
+                interpolated(body)
+            }
+            TemplateSegment::If {
+                branches,
+                else_body,
+            } => branches
+                .iter()
+                .map(|branch| branch.body.as_slice())
+                .chain(else_body.as_deref())
+                .flat_map(interpolated)
+                .collect(),
+            TemplateSegment::Text(_) | TemplateSegment::Effect { .. } => Vec::new(),
+        })
+        .collect()
+}
+
 fn template_segment_children(segment: &TemplateSegment, out: &mut Vec<BodyNode>) {
     match segment {
         TemplateSegment::Text(_) => {}

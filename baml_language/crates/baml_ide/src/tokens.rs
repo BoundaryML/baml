@@ -845,7 +845,7 @@ impl Walk<'_> {
                 }
             }
             Some(_) if names.len() > 1 => {
-                let resolved = resolve_path_at(self.db, self.file, range.start(), &names, None);
+                let resolved = resolve_path_at(self.db, self.file, range.start(), &names);
                 classify::classify_resolved(&resolved).unwrap_or_else(|| {
                     // An unresolved qualified leaf: a verified enum variant (the
                     // prefix resolves to an enum and the leaf is one of its
