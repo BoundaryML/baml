@@ -309,8 +309,11 @@ def license_header(source: Path) -> str:
 def write_licenses(target: str, work: Path, out: Path) -> None:
     src = work / "llvm"
     support = src / "llvm" / "lib" / "Support"
+    llvm = "LLVM and lld"
+    if "linux" in target:
+        llvm = "LLVM, lld, libc++, libc++abi, libunwind and compiler-rt"
     sections = [
-        ("LLVM, lld, libc++, libc++abi, libunwind and compiler-rt", (src / "llvm" / "LICENSE.TXT").read_text(encoding="utf-8")),
+        (llvm, (src / "llvm" / "LICENSE.TXT").read_text(encoding="utf-8")),
         ("Regular expressions (LLVMSupport)", (support / "COPYRIGHT.regex").read_text(encoding="utf-8")),
         ("strlcpy (LLVMSupport)", license_header(support / "regstrlcpy.c")),
         ("BLAKE3 (LLVMSupport)", (support / "BLAKE3" / "LICENSE").read_text(encoding="utf-8")),
@@ -322,6 +325,9 @@ def write_licenses(target: str, work: Path, out: Path) -> None:
     if "linux" in target:
         sections.append(("mimalloc", (work / "mimalloc" / "LICENSE").read_text(encoding="utf-8")))
         sections.append(("musl libc", MUSL_LICENSE.read_text(encoding="utf-8")))
+    if "windows" in target:
+        readme = (support / "rpmalloc" / "README.md").read_text(encoding="utf-8")
+        sections.append(("rpmalloc (LLVMSupport)", readme.split("\n# License\n")[1]))
     text = f"baml-lld is LLVM's lld {LLVM_VERSION}, built from {SOURCES['llvm'][0]}\nwithout source changes. It contains:\n"
     for title, body in sections:
         text += f"\n{'=' * 78}\n{title}\n{'=' * 78}\n\n{body.strip()}\n"
