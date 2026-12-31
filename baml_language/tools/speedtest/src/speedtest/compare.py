@@ -1,4 +1,3 @@
-"""Compare subcommand — critcmp-style terminal diff of two runs."""
 
 import json as json_mod
 import sys
@@ -35,7 +34,6 @@ def cmd_compare(args):
     a_label = args.a
     b_label = args.b
 
-    # Truncate labels for display
     max_label = 20
     a_disp = a_label[:max_label] if len(a_label) > max_label else a_label
     b_disp = b_label[:max_label] if len(b_label) > max_label else b_label
@@ -53,14 +51,12 @@ def cmd_compare(args):
     NAME_W = 30
     NUM_W = 12
 
-    # Group by category
     categories = {}
     for w in a.get("workloads", []):
         cat = w.get("category", "other")
         if cat not in categories:
             categories[cat] = []
         categories[cat].append(w)
-    # Add workloads only in B
     for w in b.get("workloads", []):
         cat = w.get("category", "other")
         if cat not in categories:
@@ -72,7 +68,6 @@ def cmd_compare(args):
 
     for cat, workloads in categories.items():
         if args.filter and not any(f.lower() in cat.lower() for f in args.filter):
-            # Check if any workload matches
             if not any(any(f.lower() in w["name"].lower() for f in args.filter) for w in workloads):
                 continue
 
@@ -114,7 +109,6 @@ def cmd_compare(args):
             marker = " *" if is_sig else " ~" if notable and not is_sig else ""
             delta_colored = color_delta(delta, notable)
 
-            # Source changed indicator
             src_flag = ""
             if wB:
                 a_src = wA.get("source", {}).get("baml", "")
@@ -137,7 +131,6 @@ def cmd_compare(args):
         total_unchanged += cat_unchanged
         print()
 
-    # Summary
     parts = []
     if total_faster:
         parts.append(f"{GREEN}{total_faster} faster{RESET}")
@@ -150,7 +143,6 @@ def cmd_compare(args):
 
 
 def _render_md(args, a, b):
-    """Render comparison as a markdown table."""
     a_vcs = _cli_vcs(a)
     b_vcs = _cli_vcs(b)
     a_commit = a_vcs.get("commit", "?")[:7]
@@ -158,14 +150,12 @@ def _render_md(args, a, b):
 
     b_by_name = {w["name"]: w for w in b.get("workloads", [])}
 
-    # Group by category
     categories = {}
     for w in [*a.get("workloads", []), *b.get("workloads", [])]:
         cat = w.get("category", "other")
         if cat not in categories:
             categories[cat] = {}
         categories[cat][w["name"]] = None
-    # Re-walk to get actual workload objects
     cat_workloads = {}
     for cat in categories:
         cat_workloads[cat] = []
@@ -192,7 +182,6 @@ def _render_md(args, a, b):
 
         print(f"### {cat}")
         print()
-        # Detect which extra runners are available in either run
         extra_runners = []
         for runner in ("python", "node", "bun"):
             has_it = any(
@@ -250,14 +239,12 @@ def _render_md(args, a, b):
             if args.threshold and abs_pct < args.threshold:
                 continue
 
-            # Extra runner columns — use the "after" run's data, fall back to "before"
             extra_cells = ""
             for runner in extra_runners:
                 r_data = (wB.get("results") or {}).get(runner) if wB else None
                 if not r_data:
                     r_data = (wA.get("results") or {}).get(runner)
                 r_ms = fmt_ms(r_data["med"]) if r_data else "—"
-                # Ratio: baml(after) / runner
                 baml_med = b_med if b_med else a_med
                 r_med = r_data["med"] if r_data else None
                 if baml_med and r_med and r_med > 0:

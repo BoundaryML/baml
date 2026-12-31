@@ -1,8 +1,3 @@
-//! `.bmeta` wire schema: [`BcuMeta`] and [`PackageInterface`].
-//!
-//! Every type here is pure data with deterministic Borsh serialization and no
-//! dependency on Salsa or compiler internals.
-
 use baml_base::{ClaimedIdentity, Name, RustPayloadKind};
 use baml_type::{
     BuiltinKind, ClassCrossing, DefaultCompilerHead, FunctionParamTy, Head, Interface, ParamTy, Ty,
@@ -16,7 +11,6 @@ use crate::{
     module::FuncKey,
 };
 
-/// The version every interface this compiler exports is stamped with.
 pub const COMPILER_VERSION: &str = baml_version::CANONICAL_VERSION;
 
 /// A package interface as an artifact carries it (`.bmeta`): the rows, with
@@ -50,18 +44,12 @@ pub struct BcuMeta {
     /// another name are another interface. Under another version they are not,
     /// so the version is in the `.bcu` alone.
     pub claimed: ClaimedIdentity,
-    /// The compiler that exported the interface ([`COMPILER_VERSION`]), in
-    /// the payload for the same reason.
     pub compiler_version: String,
     /// Package dependency table:
     /// - `DepSlot(0)` = SELF, of which the table stores only its edges
     /// - `DepSlot(k)` = `dependencies[k - 1]`
     pub dependencies: Dependencies,
-    /// All exported declarations, with every head addressed as [`WireName`].
     pub rows: PackageInterface<WireName>,
-    /// Exported `inline function` pre-flattened BMIR bodies and the minimal
-    /// symbol tables they index into (empty for packages with no exported
-    /// `inline` functions).
     pub inline_mir: InlineMirSection,
     /// The files with a `quote`, sorted by path.
     pub quote_files: Vec<QuoteFile>,
@@ -143,7 +131,6 @@ impl BcuMeta {
     }
 }
 
-/// Index into [`InlineMirSection::bodies`].
 #[derive(
     Debug,
     Clone,
@@ -172,12 +159,10 @@ impl InlineBodyId {
     }
 }
 
-/// Metadata carried on an exported `inline function` in `.bmeta` (BEP-105).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize,
 )]
 pub struct ExportedInline {
-    /// Index into [`BcuMeta::inline_mir`]'s `bodies` vector.
     pub body: InlineBodyId,
     /// True iff the pre-flattened body contains any `Rvalue::Site(_)` token.
     /// When `true`, bare value capture is a compile error and no `.bcu` slot is emitted.
@@ -185,24 +170,14 @@ pub struct ExportedInline {
     pub uses_call_site: bool,
 }
 
-/// Self-contained BMIR section stored inside `.bmeta` for exported `inline function`s.
 #[derive(Debug, Clone, Default, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct InlineMirSection {
-    /// Package-relative source files referenced by spans inside `bodies`
-    /// (with owning `DepSlot` for foreign files pulled in by `inline -> inline` flattening).
     pub files: Vec<String>,
-    /// UTF-8 byte offsets of line starts for each file in `files`.
     pub file_line_starts: Vec<Vec<u32>>,
-    /// For files owned by a dependency rather than `DepSlot::SELF`.
     pub foreign_file_owners: Vec<(BcuFileId, baml_type::wire::DepSlot)>,
-    /// Nominal types referenced by `bodies`, indexed by `TypeDefId`.
     pub type_defs: Vec<TypeDefRef>,
-    /// Globals referenced by `bodies`, indexed by `GlobalId`.
     pub globals: Vec<GlobalRef>,
-    /// Callables referenced by `bodies` (including package-private helpers),
-    /// indexed by `FuncId`.
     pub funcs: Vec<FuncKey>,
-    /// Pre-flattened `MirFunction` bodies, indexed by [`InlineBodyId`].
     pub bodies: Vec<MirFunction>,
 }
 
@@ -232,17 +207,9 @@ artifact_methods!(BcuMeta, PackageInterface, ".bmeta");
 /// root's edges.
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct PackageInterface<N: Head = DefaultCompilerHead> {
-    /// All exported types: namespace path -> name -> `ExportedType`
     pub types: IndexMap<Vec<Name>, IndexMap<Name, ExportedType<N>>>,
-    /// All exported free functions: namespace path -> name -> `ExportedFunction`
     pub functions: IndexMap<Vec<Name>, IndexMap<Name, ExportedFunction<N>>>,
-    /// All exported global variables:
-    /// namespace path -> name -> `ExportedValue`. A consumer reads one by the
-    /// slot its package's `$init` filled.
     pub values: IndexMap<Vec<Name>, IndexMap<Name, ExportedValue<N>>>,
-    /// Every implementation block in this package, normalized to its free,
-    /// location-free matching shape. Mounted consumers use these rows in the
-    /// same impl registry as source-backed blocks.
     pub impls: Vec<ExportedImpl<N>>,
     /// Declarations of other packages this package exports under names of
     /// its own: namespace path -> name -> the defining declaration (Rust's
@@ -267,10 +234,6 @@ impl<N: Head> Default for PackageInterface<N> {
 }
 
 impl<N: Head> PackageInterface<N> {
-    /// This interface with every head replaced by what `f` resolves it to,
-    /// failing on the first head `f` rejects: the one operation that moves an
-    /// interface between the database's root-headed form and the wire's
-    /// slot-headed form.
     pub fn try_map_heads<M: Head, E>(
         &self,
         f: &mut impl FnMut(&N) -> Result<M, E>,
@@ -278,30 +241,22 @@ impl<N: Head> PackageInterface<N> {
         MapHeads::try_map_heads(self, f)
     }
 
-    /// Look up a type by explicit namespace and item name.
-    ///
-    /// Single hash lookup — no split-loop ambiguity.
     pub fn lookup_type(&self, namespace: &[Name], item: &Name) -> Option<&ExportedType<N>> {
         self.types.get(namespace)?.get(item)
     }
 
-    /// Look up a function by explicit namespace and item name.
     pub fn lookup_function(&self, namespace: &[Name], item: &Name) -> Option<&ExportedFunction<N>> {
         self.functions.get(namespace)?.get(item)
     }
 
-    /// Look up an exported top-level binding by explicit namespace and name.
     pub fn lookup_value(&self, namespace: &[Name], item: &Name) -> Option<&ExportedValue<N>> {
         self.values.get(namespace)?.get(item)
     }
 
-    /// The re-export at `namespace.item`, if the package exports one there.
     pub fn lookup_reexport(&self, namespace: &[Name], item: &Name) -> Option<&ReExport<N>> {
         self.reexports.get(namespace)?.get(item)
     }
 
-    /// Visit every exported `inline` metadata entry in deterministic row order
-    /// (free functions first, then class methods).
     pub fn for_each_inline_mut(&mut self, mut f: impl FnMut(&mut ExportedInline)) {
         for funcs in self.functions.values_mut() {
             for func in funcs.values_mut() {
@@ -324,7 +279,6 @@ impl<N: Head> PackageInterface<N> {
     }
 }
 
-/// What a re-export names: a type declaration, or a free function.
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub enum ReExport<N: Head = DefaultCompilerHead> {
     Type(N),
@@ -342,7 +296,6 @@ impl<N: Head, M: Head> MapHeads<N, M> for ReExport<N> {
 }
 
 impl<N: Head> ReExport<N> {
-    /// The declaration named, whichever kind.
     pub fn of(&self) -> &N {
         match self {
             Self::Type(of) | Self::Function(of) => of,
@@ -350,16 +303,11 @@ impl<N: Head> ReExport<N> {
     }
 }
 
-/// Head mapping over everything an interface row holds: the one operation
-/// that moves rows between the database's root-headed form and the wire's
-/// slot-headed form. Every field is mapped in declaration order, so the
-/// first head `f` rejects is the first in that order.
 trait MapHeads<N: Head, M: Head> {
     type Out;
     fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E>;
 }
 
-/// [`MapHeads`] for the `baml_type` family members a row holds.
 macro_rules! map_heads_by_family {
     ($($ty:ident),*) => {$(
         impl<N: Head, M: Head> MapHeads<N, M> for $ty<N> {
@@ -373,8 +321,6 @@ macro_rules! map_heads_by_family {
 
 map_heads_by_family!(Ty, Interface, FunctionParamTy);
 
-/// [`MapHeads`] for a row struct: `mapped` fields in declaration order,
-/// `cloned` fields copied.
 macro_rules! map_heads_by_fields {
     ($ty:ident { $($mapped:ident),* ; $($cloned:ident),* }) => {
         impl<N: Head, M: Head> MapHeads<N, M> for $ty<N> {
@@ -441,20 +387,13 @@ impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for (Name, T, ExportedF
     }
 }
 
-/// What an exported class holds: its fields, or Rust-owned state in their
-/// place. A class has one or the other, never both.
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub enum ExportedClassBody<N: Head = DefaultCompilerHead> {
-    /// A plain class: its fields, in declaration order.
     Fields(Vec<(Name, Ty<N>, ExportedFieldAttrs)>),
-    /// A `rust class`: its state lives in Rust, of this kind, and only
-    /// its own functions create an instance, so a dependent may not write a
-    /// literal of it.
     RustType(RustPayloadKind),
 }
 
 impl<N: Head> ExportedClassBody<N> {
-    /// The fields, of which a `rust class` has none.
     pub fn fields(&self) -> &[(Name, Ty<N>, ExportedFieldAttrs)] {
         match self {
             Self::Fields(fields) => fields,
@@ -462,7 +401,6 @@ impl<N: Head> ExportedClassBody<N> {
         }
     }
 
-    /// Whether this is a `rust class`.
     pub const fn is_rust_type(&self) -> bool {
         matches!(self, Self::RustType(_))
     }
@@ -478,7 +416,6 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedClassBody<N> {
     }
 }
 
-/// A type exported from a package.
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub enum ExportedType<N: Head = DefaultCompilerHead> {
     Class {
@@ -488,18 +425,14 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
         methods: Vec<ExportedFunction<N>>,
         generic_params: Vec<ParamTy>,
         generic_param_bounds: Vec<Vec<Interface<N>>>,
-        /// True iff the class declares an in-body `implements baml.panics.Panic {}`.
         is_panic: bool,
-        /// How instances of this class cross the host/runtime boundary.
         crossing: ClassCrossing,
-        /// True when the class carries `@baml.json.OmitNulls`.
         json_omit_nulls: bool,
     },
     Enum {
         qtn: N,
         docstring: Option<String>,
         variants: Vec<Name>,
-        /// Per-variant attributes (docstring, `@baml.json.Rename`), parallel to `variants`.
         variant_attrs: Vec<ExportedEnumVariantAttrs>,
     },
     TypeAlias {
@@ -521,10 +454,7 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
         fields: Vec<(Name, Ty<N>, ExportedFieldAttrs)>,
         required_methods: Vec<ExportedFunction<N>>,
         default_methods: Vec<ExportedFunction<N>>,
-        /// True when the interface carries `//baml:in_class_only`.
         in_class_only: bool,
-        /// Universal `default implements<T> I for T` block owned by this
-        /// interface's package, if any (BEP-104).
         default_impl: Option<Box<ExportedImpl<N>>>,
     },
 }
@@ -618,7 +548,6 @@ impl<N: Head> ExportedType<N> {
         MapHeads::try_map_heads(self, f)
     }
 
-    /// Convert to a [`Ty`] (for type resolution results).
     pub fn to_ty(&self) -> Ty<N> {
         match self {
             // Declared generics live on the type as `TypeVar` args (an
@@ -666,8 +595,6 @@ pub struct ExportedFieldAttrs {
     pub json_fallback: bool,
 }
 
-/// Per-variant attributes on an [`ExportedType::Enum`], sourced from docstrings
-/// and typed stdlib tags (`@baml.json.Rename`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ExportedEnumVariantAttrs {
     pub docstring: Option<String>,
@@ -681,9 +608,6 @@ pub struct ExportedAssociatedType<N: Head = DefaultCompilerHead> {
     pub default: Option<Ty<N>>,
 }
 
-/// A location-free implementation block. All types are lowered over
-/// `generic_params`; matching binds those rigid parameters exactly as the
-/// source registry binds an `ImplFacts` row.
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ExportedImpl<N: Head = DefaultCompilerHead> {
     pub interface: Interface<N>,
@@ -704,18 +628,12 @@ impl<N: Head> ExportedImpl<N> {
     }
 }
 
-/// A top-level global variable exported from a package. Only its type crosses
-/// the boundary; its value lives in the slot the exporting package's `$init`
-/// fills, which a consumer imports by path.
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ExportedValue<N: Head = DefaultCompilerHead> {
     pub name: Name,
-    /// The type every reader sees: the annotation, or the initializer's
-    /// widened type.
     pub ty: Ty<N>,
 }
 
-/// A function exported from a package (free function or method).
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub name: Name,
@@ -728,13 +646,10 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub generic_params: Vec<ParamTy>,
     pub generic_param_bounds: Vec<Vec<Interface<N>>>,
     pub builtin_kind: Option<BuiltinKind>,
-    /// True for compiler/runtime-internal plumbing omitted from host SDKs.
     pub is_language_internal: bool,
     /// True for a function marked `//baml:tagged_string`: it can be the tag of a template.
     pub is_tagged_template_tag: bool,
-    /// Syntactic / compiler origin of this function.
     pub origin: FunctionOrigin,
-    /// `Some(meta)` iff this function is declared `inline function` (BEP-105).
     pub inline: Option<ExportedInline>,
 }
 

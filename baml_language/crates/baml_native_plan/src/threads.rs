@@ -1,12 +1,9 @@
-//! Whether a compiled program can ever run BAML code on two threads at once.
-
 use baml_base::RustDirective;
 use baml_bcu::mir::{MirFunctionKind, Terminator};
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 
 use crate::reach::{HookKind, ReachableSet};
 
-/// How many threads may run a program's BAML code at the same time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadModel {
     /// One task at a time: no heap access needs synchronization. The
@@ -83,7 +80,6 @@ mod tests {
     use super::*;
     use crate::{CompileRoots, reach::analyze};
 
-    /// The model of a program whose function 0 runs `first` then returns.
     fn model(
         first: Terminator,
         types: Vec<LocalTypeDef>,

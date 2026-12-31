@@ -36,8 +36,6 @@ pub(super) fn description(value: Description) -> u8 {
     }) as u8
 }
 
-/// A media value's kind. A value always has a concrete one; the type `media` (any of them) is
-/// written only in a type's description.
 pub(super) fn media_kind(value: ConcreteMediaKind) -> u8 {
     match value {
         ConcreteMediaKind::Image => btel_core::cas::MediaKind::Image,

@@ -1,14 +1,3 @@
-//! Zero-Tokio full-duplex async TCP and UDP sockets built directly on
-//! [`bex2_netpoll::BexNetPoller`] and [`bex2_blocking::BlockingPool`].
-//!
-//! - Sets `O_NONBLOCK`, `FD_CLOEXEC`, `TCP_NODELAY = 1`, `SO_NOSIGPIPE = 1` (macOS/BSD)
-//!   / `MSG_NOSIGNAL` (Linux), and `SO_REUSEADDR = 1` on listeners.
-//! - True full-duplex concurrent `read` and `write` via independent `PollDescriptor`
-//!   `read_waiter` and `write_waiter` words and lock-free `in_flight` refcounting
-//!   (**zero `Mutex`**!).
-//! - Implements [`hyper::rt::Read`] and [`hyper::rt::Write`] directly on
-//!   [`AsyncTcpStream`] (zero extra buffering or copy).
-
 #[cfg(unix)]
 use std::os::fd::{BorrowedFd, RawFd};
 use std::{
@@ -28,8 +17,6 @@ use futures::future::{Either, select};
 #[cfg(feature = "hyper")]
 use hyper::rt::{Read, ReadBufCursor, Write};
 
-/// Resolves a `"host:port"` string without touching `BlockingPool` when it is already
-/// a literal `SocketAddr`; otherwise offloads `getaddrinfo` onto [`bex2_blocking`].
 pub async fn resolve_socket_addrs(addr: &str) -> io::Result<Vec<SocketAddr>> {
     if let Ok(sock_addr) = addr.parse::<SocketAddr>() {
         return Ok(vec![sock_addr]);
@@ -47,10 +34,6 @@ pub async fn resolve_socket_addrs(addr: &str) -> io::Result<Vec<SocketAddr>> {
     })
     .await
 }
-
-// ============================================================================
-// Unix Socket Syscall Helpers
-// ============================================================================
 
 #[cfg(unix)]
 mod sys_sock {
@@ -341,10 +324,6 @@ mod sys_sock {
     }
 }
 
-// ============================================================================
-// Shared Generation-Checked SocketInner (True Full-Duplex, OwnedPollHandle)
-// ============================================================================
-
 struct SocketInner {
     handle: OwnedPollHandle,
 }
@@ -362,11 +341,6 @@ impl SocketInner {
     }
 }
 
-// ============================================================================
-// AsyncTcpStream (True Full-Duplex, Zero Mutex, hyper::rt::Read + Write)
-// ============================================================================
-
-/// Zero-Tokio full-duplex asynchronous TCP stream over [`bex2_netpoll::BexNetPoller`].
 pub struct AsyncTcpStream {
     inner: Arc<SocketInner>,
     #[cfg(feature = "hyper")]
@@ -405,12 +379,10 @@ impl Drop for AsyncTcpStream {
     }
 }
 
-/// Owned read half of an [`AsyncTcpStream`] (shares generation-checked `OwnedPollHandle`).
 pub struct AsyncTcpReadHalf {
     inner: Arc<SocketInner>,
 }
 
-/// Owned write half of an [`AsyncTcpStream`] (shares generation-checked `OwnedPollHandle`).
 pub struct AsyncTcpWriteHalf {
     inner: Arc<SocketInner>,
 }
@@ -419,8 +391,6 @@ pub struct AsyncTcpWriteHalf {
 /// is tried too: the default of hyper-util's `HttpConnector`, and of reqwest.
 const FALLBACK_DELAY: Duration = Duration::from_millis(300);
 
-/// Tries `addrs` one after another, each within an equal share of `limit`.
-/// Returns the first error if none connects.
 async fn connect_in_turn<T, F: Future<Output = io::Result<T>>>(
     addrs: Vec<SocketAddr>,
     limit: Option<Duration>,
@@ -457,8 +427,6 @@ impl AsyncTcpStream {
         }
     }
 
-    /// Connects asynchronously to `addr` (`"host:port"`), offloading DNS lookup via
-    /// [`bex2_blocking`] only when `addr` is not already a literal IP:port.
     pub async fn connect(addr: &str) -> io::Result<Self> {
         Self::connect_with_limit(addr, None).await
     }
@@ -500,7 +468,6 @@ impl AsyncTcpStream {
         }
     }
 
-    /// Connects asynchronously to a literal [`SocketAddr`] (zero blocking-pool hops!).
     #[cfg(unix)]
     pub async fn connect_addr(addr: SocketAddr) -> io::Result<Self> {
         let fd = sys_sock::create_socket(addr, libc::SOCK_STREAM)?;
@@ -556,8 +523,6 @@ impl AsyncTcpStream {
         ))
     }
 
-    /// Splits this stream into independent read and write halves sharing the same
-    /// generation-checked [`OwnedPollHandle`].
     #[inline]
     pub fn split(&self) -> (AsyncTcpReadHalf, AsyncTcpWriteHalf) {
         (
@@ -570,37 +535,31 @@ impl AsyncTcpStream {
         )
     }
 
-    /// Returns the underlying non-moving [`PollDescriptor`] pointer (for `std_net` `baml_rt_net_wait`).
     #[inline]
     pub fn poll_desc(&self) -> *mut PollDescriptor {
         self.inner.handle.poll_desc()
     }
 
-    /// Returns `true` if this stream's descriptor has been closed.
     #[inline]
     pub fn is_closed(&self) -> bool {
         self.inner.handle.is_closed()
     }
 
-    /// Returns the raw OS file descriptor (`-1` if closed).
     #[inline]
     pub fn raw_fd(&self) -> i64 {
         self.inner.handle.raw_fd()
     }
 
-    /// Lock-free snapshot of the current monotonic `readiness_gen` for `mode`.
     #[inline]
     pub fn readiness_gen(&self, mode: PollMode) -> u64 {
         self.inner.handle.readiness_gen(mode)
     }
 
-    /// Explicitly closes this socket immediately, waking any concurrent readers/writers.
     #[inline]
     pub fn close(&self) {
         self.inner.close();
     }
 
-    /// Returns the local bound socket address.
     #[cfg(unix)]
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         let guard = self.inner.handle.try_acquire()?;
@@ -612,7 +571,6 @@ impl AsyncTcpStream {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
-    /// Returns the remote peer socket address.
     #[cfg(unix)]
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
         let guard = self.inner.handle.try_acquire()?;
@@ -624,7 +582,6 @@ impl AsyncTcpStream {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
-    /// Configures `TCP_NODELAY`.
     #[cfg(unix)]
     pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
         let guard = self.inner.handle.try_acquire()?;
@@ -662,7 +619,6 @@ impl AsyncTcpStream {
         )
     }
 
-    /// Whether [`Self::set_keepalive`] is in effect.
     #[cfg(unix)]
     pub fn keepalive(&self) -> io::Result<bool> {
         let guard = self.inner.handle.try_acquire()?;
@@ -681,7 +637,6 @@ impl AsyncTcpStream {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
-    /// Configures `SO_RCVBUF` (useful for backpressure testing).
     #[cfg(unix)]
     pub fn set_recv_buffer_size(&self, size: usize) -> io::Result<()> {
         let guard = self.inner.handle.try_acquire()?;
@@ -693,7 +648,6 @@ impl AsyncTcpStream {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
-    /// Configures `SO_SNDBUF` (useful for backpressure testing).
     #[cfg(unix)]
     pub fn set_send_buffer_size(&self, size: usize) -> io::Result<()> {
         let guard = self.inner.handle.try_acquire()?;
@@ -705,7 +659,6 @@ impl AsyncTcpStream {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
-    /// Shuts down the read, write, or both halves of the TCP connection.
     #[cfg(unix)]
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         let guard = self.inner.handle.try_acquire()?;
@@ -738,13 +691,11 @@ impl AsyncTcpStream {
         }
     }
 
-    /// Optimistic non-blocking read (0 locks, 0 parks, 0 allocations when kernel buffer has data).
     #[cfg(unix)]
     pub fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
         self.try_read_with_gen(buf).map_err(|(e, _)| e)
     }
 
-    /// Optimistic non-blocking read directly into raw uninitialized buffer memory.
     #[cfg(all(unix, feature = "hyper"))]
     fn try_read_raw_with_gen(&self, dst: *mut u8, len: usize) -> Result<usize, (io::Error, u64)> {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
@@ -797,7 +748,6 @@ impl AsyncTcpStream {
         }
     }
 
-    /// Optimistic non-blocking write (0 locks, 0 parks, 0 allocations when send buffer has space).
     #[cfg(unix)]
     pub fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
         self.try_write_with_gen(buf).map_err(|(e, _)| e)
@@ -813,8 +763,6 @@ impl AsyncTcpStream {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
-    /// Asynchronously reads up to `buf.len()` bytes (`0` = EOF). Safe to run concurrently
-    /// with [`Self::write`] on the exact same [`AsyncTcpStream`]!
     pub async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
         ReadSliceFuture {
             stream: self,
@@ -824,8 +772,6 @@ impl AsyncTcpStream {
         .await
     }
 
-    /// Asynchronously writes some bytes from `buf`. Safe to run concurrently with
-    /// [`Self::read`] on the exact same [`AsyncTcpStream`]!
     pub async fn write(&self, buf: &[u8]) -> io::Result<usize> {
         WriteSliceFuture {
             stream: self,
@@ -835,7 +781,6 @@ impl AsyncTcpStream {
         .await
     }
 
-    /// Asynchronously writes every byte in `buf`.
     pub async fn write_all(&self, mut buf: &[u8]) -> io::Result<()> {
         while !buf.is_empty() {
             let n = self.write(buf).await?;
@@ -850,7 +795,6 @@ impl AsyncTcpStream {
         Ok(())
     }
 
-    /// Asynchronously reads `buf.len()` exact bytes.
     pub async fn read_exact(&self, mut buf: &mut [u8]) -> io::Result<()> {
         while !buf.is_empty() {
             let n = self.read(buf).await?;
@@ -865,7 +809,6 @@ impl AsyncTcpStream {
         Ok(())
     }
 
-    /// Waits asynchronously until this socket is readable (zero buffer held across `.await`).
     pub async fn readable(&self) -> io::Result<()> {
         ReadyFuture {
             inner: &self.inner,
@@ -888,7 +831,6 @@ impl AsyncTcpStream {
         .await
     }
 
-    /// Waits asynchronously until this socket is writable.
     pub async fn writable(&self) -> io::Result<()> {
         ReadyFuture {
             inner: &self.inner,
@@ -937,13 +879,11 @@ impl Drop for ReadyFuture<'_> {
 }
 
 impl AsyncTcpReadHalf {
-    /// Reads up to `buf.len()` bytes asynchronously.
     pub async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
         let stream = AsyncTcpStream::from_inner(Arc::clone(&self.inner));
         stream.read(buf).await
     }
 
-    /// Reads `buf.len()` exact bytes asynchronously.
     pub async fn read_exact(&self, buf: &mut [u8]) -> io::Result<()> {
         let stream = AsyncTcpStream::from_inner(Arc::clone(&self.inner));
         stream.read_exact(buf).await
@@ -951,19 +891,16 @@ impl AsyncTcpReadHalf {
 }
 
 impl AsyncTcpWriteHalf {
-    /// Writes some bytes asynchronously.
     pub async fn write(&self, buf: &[u8]) -> io::Result<usize> {
         let stream = AsyncTcpStream::from_inner(Arc::clone(&self.inner));
         stream.write(buf).await
     }
 
-    /// Writes all bytes in `buf` asynchronously.
     pub async fn write_all(&self, buf: &[u8]) -> io::Result<()> {
         let stream = AsyncTcpStream::from_inner(Arc::clone(&self.inner));
         stream.write_all(buf).await
     }
 
-    /// Shuts down the write half of the TCP connection.
     pub fn shutdown(&self) -> io::Result<()> {
         let stream = AsyncTcpStream::from_inner(Arc::clone(&self.inner));
         stream.shutdown(Shutdown::Write)
@@ -1256,17 +1193,11 @@ impl Write for AsyncTcpStream {
     }
 }
 
-// ============================================================================
-// AsyncTcpListener
-// ============================================================================
-
-/// Zero-Tokio asynchronous TCP listener over [`bex2_netpoll::BexNetPoller`].
 pub struct AsyncTcpListener {
     inner: Arc<SocketInner>,
 }
 
 impl AsyncTcpListener {
-    /// Binds a non-blocking TCP listener (`SO_REUSEADDR = 1`, backlog 1024).
     pub async fn bind(addr: &str) -> io::Result<Self> {
         let addrs = resolve_socket_addrs(addr).await?;
         let mut last_err = None;
@@ -1281,7 +1212,6 @@ impl AsyncTcpListener {
         }))
     }
 
-    /// Synchronously binds a non-blocking TCP listener to a literal [`SocketAddr`].
     #[cfg(unix)]
     pub fn bind_addr(addr: SocketAddr) -> io::Result<Self> {
         let fd = sys_sock::create_socket(addr, libc::SOCK_STREAM)?;
@@ -1320,7 +1250,6 @@ impl AsyncTcpListener {
         ))
     }
 
-    /// Returns the local bound address (including ephemeral port when bound to `:0`).
     #[cfg(unix)]
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         let guard = self.inner.handle.try_acquire()?;
@@ -1332,25 +1261,21 @@ impl AsyncTcpListener {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
-    /// Returns the underlying non-moving [`PollDescriptor`] pointer.
     #[inline]
     pub fn poll_desc(&self) -> *mut PollDescriptor {
         self.inner.handle.poll_desc()
     }
 
-    /// Returns `true` if this listener's descriptor has been closed.
     #[inline]
     pub fn is_closed(&self) -> bool {
         self.inner.handle.is_closed()
     }
 
-    /// Returns the raw OS file descriptor (`-1` if closed).
     #[inline]
     pub fn raw_fd(&self) -> i64 {
         self.inner.handle.raw_fd()
     }
 
-    /// Explicitly closes this listener immediately, waking any pending `accept()`.
     #[inline]
     pub fn close(&self) {
         self.inner.close();
@@ -1396,7 +1321,6 @@ impl AsyncTcpListener {
         }
     }
 
-    /// Optimistic non-blocking accept.
     #[cfg(unix)]
     pub fn try_accept(&self) -> io::Result<(AsyncTcpStream, SocketAddr)> {
         self.try_accept_with_gen().map_err(|(e, _)| e)
@@ -1412,7 +1336,6 @@ impl AsyncTcpListener {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
-    /// Accepts the next incoming TCP connection asynchronously.
     pub async fn accept(&self) -> io::Result<(AsyncTcpStream, SocketAddr)> {
         AcceptFuture {
             listener: self,
@@ -1472,18 +1395,12 @@ impl Drop for AcceptFuture<'_> {
     }
 }
 
-// ============================================================================
-// AsyncUdpSocket
-// ============================================================================
-
-/// Zero-Tokio full-duplex asynchronous UDP socket over [`bex2_netpoll::BexNetPoller`].
 #[derive(Clone)]
 pub struct AsyncUdpSocket {
     inner: Arc<SocketInner>,
 }
 
 impl AsyncUdpSocket {
-    /// Binds a non-blocking UDP socket to `addr`.
     pub async fn bind(addr: &str) -> io::Result<Self> {
         let addrs = resolve_socket_addrs(addr).await?;
         let mut last_err = None;
@@ -1498,7 +1415,6 @@ impl AsyncUdpSocket {
         }))
     }
 
-    /// Synchronously binds a non-blocking UDP socket to a literal [`SocketAddr`].
     #[cfg(unix)]
     pub fn bind_addr(addr: SocketAddr) -> io::Result<Self> {
         let fd = sys_sock::create_socket(addr, libc::SOCK_DGRAM)?;
@@ -1529,7 +1445,6 @@ impl AsyncUdpSocket {
         ))
     }
 
-    /// Returns the local bound socket address.
     #[cfg(unix)]
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         let guard = self.inner.handle.try_acquire()?;
@@ -1541,31 +1456,26 @@ impl AsyncUdpSocket {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
-    /// Returns the underlying non-moving [`PollDescriptor`] pointer.
     #[inline]
     pub fn poll_desc(&self) -> *mut PollDescriptor {
         self.inner.handle.poll_desc()
     }
 
-    /// Returns `true` if this UDP socket's descriptor has been closed.
     #[inline]
     pub fn is_closed(&self) -> bool {
         self.inner.handle.is_closed()
     }
 
-    /// Returns the raw OS file descriptor (`-1` if closed).
     #[inline]
     pub fn raw_fd(&self) -> i64 {
         self.inner.handle.raw_fd()
     }
 
-    /// Lock-free snapshot of the current monotonic `readiness_gen` for `mode`.
     #[inline]
     pub fn readiness_gen(&self, mode: PollMode) -> u64 {
         self.inner.handle.readiness_gen(mode)
     }
 
-    /// Explicitly closes this UDP socket immediately.
     #[inline]
     pub fn close(&self) {
         self.inner.close();
@@ -1606,7 +1516,6 @@ impl AsyncUdpSocket {
         }
     }
 
-    /// Optimistic non-blocking `sendto`.
     #[cfg(unix)]
     pub fn try_send_to(&self, buf: &[u8], target: SocketAddr) -> io::Result<usize> {
         self.try_send_to_with_gen(buf, target).map_err(|(e, _)| e)
@@ -1664,7 +1573,6 @@ impl AsyncUdpSocket {
         }
     }
 
-    /// Optimistic non-blocking `recvfrom`.
     #[cfg(unix)]
     pub fn try_recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         self.try_recv_from_with_gen(buf).map_err(|(e, _)| e)
@@ -1683,7 +1591,6 @@ impl AsyncUdpSocket {
         Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
-    /// Sends a UDP datagram to `target` asynchronously.
     pub async fn send_to(&self, buf: &[u8], target: SocketAddr) -> io::Result<usize> {
         UdpSendToFuture {
             socket: self,
@@ -1694,7 +1601,6 @@ impl AsyncUdpSocket {
         .await
     }
 
-    /// Receives a UDP datagram asynchronously.
     pub async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         UdpRecvFromFuture {
             socket: self,
@@ -1704,7 +1610,6 @@ impl AsyncUdpSocket {
         .await
     }
 
-    /// Waits asynchronously until a UDP datagram is readable (zero buffer held across `.await`).
     pub async fn readable(&self) -> io::Result<()> {
         ReadyFuture {
             inner: &self.inner,
@@ -1715,7 +1620,6 @@ impl AsyncUdpSocket {
         .await
     }
 
-    /// Waits asynchronously until a UDP readiness edge arrives after `observed_gen`.
     pub async fn readable_since(&self, observed_gen: u64) -> io::Result<()> {
         ReadyFuture {
             inner: &self.inner,
@@ -1841,7 +1745,6 @@ mod tests {
     const V6: &str = "[::1]:1";
     const V4: &str = "127.0.0.1:1";
 
-    /// Polls `fut` on this thread; futures here never wait on the scheduler.
     fn now<F: Future>(fut: F) -> F::Output {
         match pin!(fut).poll(&mut Context::from_waker(std::task::Waker::noop())) {
             Poll::Ready(out) => out,

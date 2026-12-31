@@ -1,10 +1,6 @@
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 
-/**
- * What a team member sees when this deployment cannot reach the BCS tables: a secret is missing,
- * or the site's and Convex's copies differ. Only members see it, so it names the setting.
- */
 export function BcsUnavailable({ message }: { message: string }) {
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-6">

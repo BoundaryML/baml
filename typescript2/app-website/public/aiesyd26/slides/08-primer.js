@@ -1,6 +1,3 @@
-// Part B: the BAML primer (OUTLINE P1 to P14), a couple of minutes before chapter 1.
-// From the AIE Sydney talk "Why we made a language" (~/projects/aie-sydney2/deck), redrawn in the guide's look.
-// Numbers: compile and req/s from aie-sydney2/assets/benchmark-report.md; command output from its captures.js.
 (() => {
   const css = `
     <style>
@@ -15,7 +12,6 @@
     "Before we build, a couple of minutes on the language we'll build in. This is the short version of my AI Engineer Sydney talk, \"Why we made a language\".",
   ]);
 
-  // ---- P1, P2: the name ----
   Deck.add({
     id: "baml-name",
     section: "primer",
@@ -47,7 +43,6 @@
       <h2>The programming language<br>for agents</h2>`,
   });
 
-  // ---- P3: languages were designed for people ----
   Deck.add({
     id: "for-humans",
     section: "primer",
@@ -65,7 +60,6 @@
       <div class="chips" data-at="1"><span class="chip">easy to learn</span><span class="chip">easy to read</span><span class="chip">easy to hire for</span></div>`,
   });
 
-  // ---- P4: agents write the code now; porting is cheap ----
   const ports = [
     ["Bun", "Zig", "Rust", "535k lines"],
     ["tsc-rs", "TypeScript", "Rust", "2 weeks"],
@@ -107,8 +101,6 @@
       </div>`,
   });
 
-  // ---- P5: pull requests by language, redrawn from the GitHub chart in the Sydney deck ----
-  // Monthly share of pull requests, read off typescript-javascript-rust-prs.webp by eye: approximate.
   const PR = {
     js: [[2015, 20.7], [2015.3, 19.0], [2015.6, 20.2], [2016, 21.2], [2016.5, 22.3], [2017, 22.0], [2017.5, 22.3], [2018, 22.5],
       [2018.5, 22.0], [2019, 21.6], [2019.5, 21.5], [2020, 21.0], [2020.5, 20.6], [2021, 19.4], [2021.5, 19.4], [2022, 18.4],
@@ -122,10 +114,9 @@
       [2023, 2.2], [2024, 2.5], [2025, 2.8], [2025.5, 2.8], [2025.8, 3.0], [2026, 3.5], [2026.38, 3.5], [2026.52, 6.7], [2026.65, 6.0],
       [2026.85, 10.2]],
   };
-  const CX0 = 300, CX1 = 1560, CY0 = 930, CY1 = 330; // plot box: 2015..2027 across, 0..30% up
+  const CX0 = 300, CX1 = 1560, CY0 = 930, CY1 = 330;
   const px = (yr) => CX0 + ((yr - 2015) / 12) * (CX1 - CX0);
   const py = (pc) => CY0 - (pc / 30) * (CY0 - CY1);
-  // a smooth line through the points (Catmull-Rom as cubic Beziers)
   const smooth = (pts) => {
     const p = pts.map(([x, y]) => [px(x), py(y)]);
     let d = `M${p[0][0].toFixed(1)} ${p[0][1].toFixed(1)}`;
@@ -183,7 +174,6 @@
       <span class="src">GitHub pull requests by language, share per month</span>`,
   });
 
-  // ---- P6: why Rust; TypeScript's non-goal ----
   Deck.add({
     id: "rust-why",
     section: "primer",
@@ -250,7 +240,6 @@
       <a class="src" href="https://github.com/microsoft/TypeScript/wiki/TypeScript-Design-Goals#non-goals" target="_blank">github.com/microsoft/TypeScript/wiki/TypeScript-Design-Goals</a>`,
   });
 
-  // ---- P7: but slow to compile (tool-pile two slides later shows where tools stop at publish) ----
   Deck.add({
     id: "rust-slow",
     section: "primer",
@@ -274,11 +263,10 @@
       </div>`,
   });
 
-  // ---- P8: the loop every agent runs ----
   const WX = 960, WY = 625, WR = 285;
   const loop = ["build", "test", "CI", "deploy", "observe", "query"];
   const at = (i, r = WR) => { const a = (-90 + i * 60) * Math.PI / 180; return [WX + Math.cos(a) * r, WY + Math.sin(a) * r]; };
-  const arc = (i) => { // from stage i to i+1, clockwise, leaving room for the nodes
+  const arc = (i) => {
     const a0 = (-90 + i * 60 + 17) * Math.PI / 180, a1 = (-90 + (i + 1) * 60 - 17) * Math.PI / 180;
     const p = (a) => [(WX + Math.cos(a) * WR).toFixed(1), (WY + Math.sin(a) * WR).toFixed(1)];
     return `M${p(a0).join(" ")} A${WR} ${WR} 0 0 1 ${p(a1).join(" ")}`;
@@ -315,7 +303,6 @@
       <div class="laps" data-at="1">100 laps a day</div>`,
   });
 
-  // ---- P9: the tool-pile table, then BAML's row ----
   const COLS = ["build", "test", "lint", "publish", "cache", "deploy", "observe", "query"];
   const ROWS = [
     { name: "TypeScript", year: "2012", tall: true, cells: [["tsc", "babel", "esbuild", "webpack"], ["jest", "vitest", "mocha", "ava", "ts-jest"], ["eslint", "oxlint", "biome", "tslint"], ["npm", "pnpm", "yarn", "jsr"]] },
@@ -369,7 +356,6 @@
       </div>`,
   });
 
-  // ---- P10: a small snippet ----
   Deck.add({
     id: "baml-snippet",
     section: "primer",
@@ -397,7 +383,6 @@
       ], { size: 24 })}</div>`,
   });
 
-  // ---- P11: five commands, one line of real output each (Sydney demo captures) ----
   const cmds = ["describe", "run", "test", "codequality", "query"];
   Deck.add({
     id: "baml-commands",
@@ -440,7 +425,6 @@
       ], { size: 23 })}`,
   });
 
-  // ---- P12: compile times (benchmark report, section 2) ----
   const bars = [
     { name: "BAML", s: 0.63, label: "0.63 s", baml: true },
     { name: "Go", s: 5.73, label: "5.73 s" },
@@ -476,7 +460,6 @@
       <span class="src">cold build · Apple M2 Max · Go 1.26 · Rust 1.88 --release · Dec 2026 preview</span>`,
   });
 
-  // ---- P13: our own compiler ----
   Deck.add({
     id: "compiler-port",
     section: "primer",
@@ -506,11 +489,9 @@
       </div>`,
   });
 
-  // ---- P14: which chapter uses what ----
-  // [chapter, x, features]
   const CH = [[3, 230, ["baml run"]], [4, 405, ["A | B"]], [5, 580, ["spawn", "with_timeout"]], [6, 755, ["baml query"]],
     [7, 930, []], [8, 1105, []], [9, 1280, []], [10, 1455, ["defer"]], [11, 1630, ["throw"]]];
-  const TY = 520; // the chapter track
+  const TY = 520;
   Deck.add({
     id: "today-features",
     section: "primer",

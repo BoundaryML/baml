@@ -7,11 +7,9 @@
  */
 
 export interface HeadingInfo {
-  /** Anchor id (deduped slug) */
   id: string;
   text: string;
   level: number;
-  /** 1-indexed line number within the frontmatter-stripped content */
   line: number;
 }
 

@@ -316,9 +316,6 @@ class VersionToolTests(unittest.TestCase):
         self.assertIn("baml_version::CANONICAL_VERSION", result.stderr)
 
     def test_nightly_letter_advances_past_the_nights_published_tags(self) -> None:
-        # `already_cut` used to sit on top of this; the letter scan is what it
-        # was really made of, and it is the only thing keeping two cuts on one
-        # night from colliding.
         module = version_tool_module()
         base = module.Version.parse("1.2.4")
         env = {key: value for key, value in self.env.items() if "NIGHTLY_LETTER" not in key}
@@ -328,7 +325,6 @@ class VersionToolTests(unittest.TestCase):
             self.assertEqual(
                 letter(base, "20260723", ["baml-language-1.2.4-nightly.20260723.a"]), "b"
             )
-            # Gaps do not reset it, and other bases/nights are not this night's.
             self.assertEqual(
                 letter(
                     base,
@@ -363,7 +359,6 @@ class VersionToolTests(unittest.TestCase):
             ),
             ("20260723", "a"),
         )
-        # The comparison the planner makes: night first, then letter.
         self.assertLess(("20260723", "a"), ("20260723", "b"))
         self.assertLess(("20260722", "z"), ("20260723", "a"))
 
@@ -431,18 +426,14 @@ class NightNamingTests(unittest.TestCase):
         # local date means they cannot disagree: only crossing the *next* local
         # midnight would change the answer.
         for utc in (
-            "2026-07-30T07:59:00+00:00",  # 00:59 local, still in the slot
-            "2026-07-30T09:30:00+00:00",  # 02:30 local, well past it
-            "2026-07-30T22:00:00+00:00",  # 15:00 local, a manual repair run
+            "2026-07-30T07:59:00+00:00",
+            "2026-07-30T09:30:00+00:00",
+            "2026-07-30T22:00:00+00:00",
         ):
             self.assertEqual(self.night(utc), "20260729", utc)
 
     def test_dst_transitions_keep_one_night_per_day(self) -> None:
-        # Spring forward: 02:00 PST becomes 03:00 PDT on 2026-03-08, so the
-        # 08:00 UTC entry is that night's local midnight.
         self.assertEqual(self.night("2026-03-08T08:00:00+00:00"), "20260307")
-        # Fall back: 02:00 PDT becomes 01:00 PST on 2026-11-01, so the 07:00 UTC
-        # entry is local midnight.
         self.assertEqual(self.night("2026-11-01T07:00:00+00:00"), "20261031")
 
     def test_a_naive_moment_is_rejected_rather_than_read_as_machine_local(self) -> None:
@@ -464,8 +455,6 @@ class NightNamingTests(unittest.TestCase):
                 .hour
                 == 0
             ]
-            # Exactly one cron entry lands in the midnight hour, every day,
-            # including the two DST transition days.
             self.assertEqual(len(midnight_slots), 1, day)
             named.append(self.night(midnight_slots[0].isoformat()))
             day += dt.timedelta(days=1)
@@ -508,20 +497,17 @@ class PreviousReleaseLookupTests(unittest.TestCase):
             self.write_and_commit_version(seed, "0.28.0", "canary baseline")
             self.run_git(seed, "push", "-u", "origin", "canary")
 
-            # Existing clone gets origin/HEAD -> origin/canary.
             self.run_git(base, "clone", str(remote), str(clone))
             self.assertEqual(
                 self.run_git(clone, "symbolic-ref", "refs/remotes/origin/HEAD"),
                 "refs/remotes/origin/canary",
             )
 
-            # Remote cuts over to main and advances version to 0.29.0.
             self.run_git(seed, "checkout", "-b", "main")
             self.write_and_commit_version(seed, "0.29.0", "main bump")
             self.run_git(seed, "push", "-u", "origin", "main")
             self.run_git(remote, "symbolic-ref", "HEAD", "refs/heads/main")
 
-            # Normal fetch keeps origin/HEAD stale at origin/canary.
             self.run_git(clone, "fetch", "origin")
             self.run_git(clone, "checkout", "-b", "feature", "origin/main")
             self.assertEqual(
@@ -538,8 +524,6 @@ class PreviousReleaseLookupTests(unittest.TestCase):
                 self.assertIsNotNone(content)
                 self.assertIn('canary_version = "0.29.0"', content)
 
-                # Offline fallback: if remote is unreachable, falls back cleanly
-                # to cached origin/HEAD without failing.
                 self.run_git(clone, "remote", "set-url", "origin", str(base / "missing.git"))
                 offline = mod.previous_release_toml()
                 self.assertIsNotNone(offline)

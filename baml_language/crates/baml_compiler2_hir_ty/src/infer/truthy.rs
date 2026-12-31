@@ -78,8 +78,6 @@ impl<'db> InferenceContext<'db> {
         accepts_no_args: bool,
     ) -> TirDiagnostic<'db> {
         let name = body.display_expr(expr);
-        // Only propose an exact replacement for expressions we can render as
-        // a callee, and functions that need no arguments.
         let suggestion = (accepts_no_args
             && matches!(
                 body.exprs[expr],

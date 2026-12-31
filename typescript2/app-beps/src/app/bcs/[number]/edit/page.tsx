@@ -12,7 +12,6 @@ import { BcsUnavailable } from "../../unavailable";
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Edit BCS page" };
 
-/** Edits one page of a proposal's current version, starting from what it holds now. */
 export default async function EditBcsPage({
   params,
   searchParams,

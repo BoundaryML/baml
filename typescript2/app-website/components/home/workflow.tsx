@@ -23,15 +23,6 @@ import {
 import { ramp } from './scroll';
 import { RED } from './story';
 
-// Section 3: triage.baml in an editor. A terminal opens over the code, and the user asks the agent
-// three things in turn: to watch the file's functions for errors, for the top errors, and to say when
-// OpenAI starts failing. Each answer is a small card printed in the terminal, and the code beside it
-// picks up the same numbers. It plays on its own while it's on screen, holds on the end, and starts
-// over. The steps above it jump to a step, and buttons go back, forward, or pause. Under reduced
-// motion it doesn't play: it shows the end, and the steps pick a moment instead.
-
-// Watch and Top errors run about 10% slower than Alert, and Top errors holds a second longer on its
-// answer before the next question.
 const OPEN = 700;
 const ASK_WATCH = 1500;
 const WATCH_SHOWN = 3150;
@@ -40,12 +31,8 @@ const TOP_SHOWN = 7450;
 const ASK_ALERT = 11100;
 const ALERT_SHOWN = 12600;
 const END = 14800;
-// How long the finished session holds before it plays again.
 const HOLD = 3500;
 
-// `at` is where a step starts, and where clicking it jumps while playing. `show` is the moment shown
-// for it when paused or under reduced motion: just before the next step, once its card and the
-// agent's reply are in.
 const STEPS = [
   { at: 0, name: 'Code', show: ASK_WATCH - 100 },
   { at: ASK_WATCH, name: 'Watch', show: ASK_TOP - 500 },
@@ -54,7 +41,6 @@ const STEPS = [
 ];
 
 const LINES = source(FIRST);
-// Lines of triage.baml the cards point back to.
 const CLASSIFY = 2;
 const CLIENT = 3;
 const ROUTE = 10;
@@ -62,9 +48,6 @@ const ROUTE = 10;
 const LABEL =
   'triage.baml open in an editor. A terminal opens over the code, and the user asks the agent to watch these functions for errors. It prints a live card with calls and error rate for classify and route. Asked for the top errors, it prints a ranked list led by OpenAI rate limits on classify. Asked to say when OpenAI starts failing, it sets an alert for an OpenAI failure rate above 3%.';
 
-// ---- The cards the agent prints --------------------------------------------------------------------
-
-/** A card the agent prints in the terminal: a title row with a note on the right, over a body. */
 function Card({
   children,
   right,
@@ -85,15 +68,12 @@ function Card({
   );
 }
 
-/** Calls per minute over the last hour, with the share that failed. Example data. */
 const MINUTES = Array.from({ length: 48 }, (_, i) => {
   const calls = 0.62 + 0.22 * Math.sin(i / 4.2) + 0.1 * Math.sin(i * 1.7);
   const errors = i % 11 === 7 ? 0.18 : i % 5 === 2 ? 0.05 : 0;
   return { calls, errors };
 });
 
-/** One function's calls per minute as bars, with the failed share in red. Bars appear as `since`
- *  grows. */
 function Spark({ scale, since }: { scale: number; since: number }) {
   const shown = Math.floor(since / 18);
   return (
@@ -132,7 +112,6 @@ const WATCHED = [
   { calls: 12480, errors: '0.1%', name: 'route', scale: 0.96 },
 ];
 
-/** The card for the watch request: calls and error rate over the last hour for classify and route. */
 function WatchCard({ since }: { since: number }) {
   const grow = ramp(since, 0, 900);
   return (
@@ -174,7 +153,6 @@ const TOP_ERRORS = [
   { count: 9, fn: 'route', text: 'Unroutable { label: "other" }' },
 ];
 
-/** The card for the top errors request: a ranked list of errors over the last day, one row at a time. */
 function TopErrorsCard({ since }: { since: number }) {
   const max = TOP_ERRORS[0].count;
   return (
@@ -204,7 +182,6 @@ function TopErrorsCard({ since }: { since: number }) {
   );
 }
 
-/** A small alarm clock with a face, which rings for a moment when the alert is set. */
 function AlarmClock({ since }: { since: number }) {
   const ring = clamp(1 - since / 1100);
   const angle = Math.sin(since / 42) * 12 * ring;
@@ -238,12 +215,10 @@ function AlarmClock({ since }: { since: number }) {
   );
 }
 
-// The alert's threshold and where OpenAI's failure rate is now, both in percent, on a 0 to 5% track.
 const THRESHOLD = 3;
 const NOW = 0.4;
 const TRACK = 5;
 
-/** The card for the alert request: the OpenAI failure rate against its 3% threshold, marked armed. */
 function AlertCard({ since }: { since: number }) {
   return (
     <Card right="checks every minute" title="New alert">
@@ -282,8 +257,6 @@ function AlertCard({ since }: { since: number }) {
     </Card>
   );
 }
-
-// ---- The session -----------------------------------------------------------------------------------
 
 const ENTRIES: Entry[] = [
   {
@@ -340,8 +313,6 @@ const ENTRIES: Entry[] = [
   },
 ];
 
-/** The code picks up what the terminal is talking about: the watched functions and their error rates,
- *  then the model behind the top errors, then the alert on it. */
 function deco(t: number): Deco {
   const marks: NonNullable<Deco['marks']> = [];
   const result: Deco = { marks };
@@ -375,14 +346,9 @@ function deco(t: number): Deco {
   return result;
 }
 
-// ---- The frame -------------------------------------------------------------------------------------
-
-// The frame is drawn at 1200 by 560 and scaled to fit. The terminal sits over the right of the editor,
-// clear of the code, so the marks in the code stay readable.
 const W = 1200;
 const H = 560;
 
-/** The editor and the terminal over it at time `t`, scaled to the frame's width. */
 function Stage({ t }: { t: number }) {
   const frame = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState(0);
@@ -422,7 +388,6 @@ function Stage({ t }: { t: number }) {
                     transform: `translateY(${(1 - open) * 40}px)`,
                   }}
                 >
-                  {/* A ring in the frame's colour keeps the terminal apart from the editor under it. */}
                   <Window
                     className="border-white/20 shadow-[0_0_0_6px_#161618]"
                     height={440}
@@ -443,16 +408,11 @@ function Stage({ t }: { t: number }) {
   );
 }
 
-/** The session's clock in milliseconds, from 0 to END. It runs only while `frame` is on screen and
- *  `playing` is set, and after END it holds for HOLD, then starts over. Under reduced motion it never
- *  runs, and `still` is set. */
 function useClock(frame: RefObject<HTMLElement | null>, playing: boolean) {
   const [t, setT] = useState(0);
   const [still, setStill] = useState(false);
-  // The clock itself, past END during the hold, so a seek and the frame loop share one value.
   const clock = useRef(0);
   const live = useRef(playing);
-  // Set once the render commits, so an abandoned render can't start or stop the clock.
   useEffect(() => {
     live.current = playing;
   }, [playing]);
@@ -464,7 +424,6 @@ function useClock(frame: RefObject<HTMLElement | null>, playing: boolean) {
     const sync = () => setStill(reduce.matches);
     sync();
     reduce.addEventListener('change', sync);
-    // The frame loop runs only while the frame is on screen.
     let id = 0;
     let last = 0;
     const tick = (now: number) => {
@@ -479,7 +438,6 @@ function useClock(frame: RefObject<HTMLElement | null>, playing: boolean) {
     };
     const observer = new IntersectionObserver(
       ([entry]) => {
-        // It starts once 30% of the frame is in view, and stops once none is.
         if (entry.intersectionRatio >= 0.3 && !id) {
           last = 0;
           id = requestAnimationFrame(tick);
@@ -498,7 +456,6 @@ function useClock(frame: RefObject<HTMLElement | null>, playing: boolean) {
     };
   }, [frame]);
 
-  /** Jumps the clock to `ms`. */
   const seek = (ms: number) => {
     clock.current = ms;
     setT(ms);
@@ -506,7 +463,6 @@ function useClock(frame: RefObject<HTMLElement | null>, playing: boolean) {
   return { seek, still, t };
 }
 
-/** A round icon button for the controls above the frame. */
 function Control({
   children,
   className = '',
@@ -538,10 +494,6 @@ function Control({
   );
 }
 
-/** The steps above the frame, each with a bar that fills as it plays, and buttons to go back a step,
- *  pause, and go forward a step (on a phone, only pause: the steps are the way back and forward). The
- *  current step is lit, and clicking one jumps to it. Under reduced motion, `still` is set and nothing
- *  plays, so there is no pause button. */
 function Steps({
   go,
   paused,
@@ -629,19 +581,15 @@ function Steps({
   );
 }
 
-/** Section 3: the editor and terminal frame, playing on its own, with its steps and controls above. */
 export default function Workflow() {
   const frame = useRef<HTMLElement>(null);
   const [paused, setPaused] = useState(false);
   const clock = useClock(frame, !paused);
-  // Under reduced motion the steps pick the moment, shown finished.
   const [picked, setPicked] = useState<number | null>(null);
   const t = clock.still ? (picked ?? END) : clock.t;
-  /** Jumps to step `i`, wrapping past either end; the first step's "back" stays on it. */
   const go = (i: number) => {
     const step = STEPS[i < 0 ? 0 : i % STEPS.length];
     if (clock.still) setPicked(step.show);
-    // Paused, it shows the step finished, as reduced motion does; playing, it plays from the start.
     else clock.seek(paused ? step.show : step.at);
   };
 
@@ -656,7 +604,6 @@ export default function Workflow() {
           Query traces, analyze errors, and improve your code, with one CLI.
         </h2>
       </div>
-      {/* The frame runs wider than the rest of the page so the editor and terminal are readable. */}
       <div className="mx-auto max-w-[1400px] px-(--frame-pad) mt-10 md:mt-14 pb-20 md:pb-28">
         <figure
           aria-label={LABEL}

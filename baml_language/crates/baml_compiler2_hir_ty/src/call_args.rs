@@ -1,39 +1,22 @@
-//! Shared call-argument matching and argument-form validation.
-//!
-//! Both normal function/method calls ([`crate::infer`]) and typed declaration
-//! tag calls ([`crate::tags`]) bind written [`CallArg`]s to callee parameters
-//! through this single matcher so every call site in BAML enforces the exact
-//! same positional, named, defaulted (by-name-only), duplicate, and arity rules.
-
 use baml_base::Name;
 use baml_compiler2_ast::{CallArg, ExprId};
 use baml_type::FunctionParamMode;
 
 use crate::diagnostics::TirTypeError;
 
-/// Minimal callee parameter description needed to match written call arguments.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CallParamSpec<'a> {
     pub(crate) name: Option<&'a Name>,
     pub(crate) mode: FunctionParamMode,
 }
 
-/// One arity or argument-form issue detected while matching call arguments.
 #[derive(Debug)]
 pub(crate) enum CallArgIssue {
-    /// Too many arguments, or too few positional arguments (or an unnamed
-    /// required parameter left unfilled).
     ArgCountMismatch { expected: usize, got: usize },
-    /// A named call left a required parameter unfilled.
     MissingNamedArg { name: Name },
-    /// The same parameter was supplied more than once (repeated label, or both
-    /// positionally and by name).
     DuplicateNamedArg { expr: ExprId, name: Name },
-    /// A positional argument appeared after a named argument.
     PositionalAfterNamed { expr: ExprId },
-    /// A defaulted (by-name-only) parameter was supplied positionally.
     PositionalDefaultedArg { expr: ExprId, name: Name },
-    /// A named argument did not match any parameter name on the callee.
     UnknownNamedArg { expr: ExprId, name: Name },
 }
 
@@ -64,7 +47,6 @@ impl CallArgIssue {
     }
 }
 
-/// Result of matching a slice of written [`CallArg`]s against callee parameters.
 #[derive(Debug)]
 pub(crate) struct MatchedCallArgs {
     /// For each written argument, the index of the parameter whose type it is
@@ -80,8 +62,6 @@ pub(crate) struct MatchedCallArgs {
     pub(crate) form_issues: Vec<CallArgIssue>,
 }
 
-/// Match written call arguments against `params` using BAML's unified call
-/// semantics.
 pub(crate) fn match_call_args(args: &[CallArg], params: &[CallParamSpec<'_>]) -> MatchedCallArgs {
     let mut checked_against = Vec::with_capacity(args.len());
     let mut slots = vec![None; params.len()];

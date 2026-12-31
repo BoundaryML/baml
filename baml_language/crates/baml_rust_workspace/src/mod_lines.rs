@@ -1,6 +1,3 @@
-//! Keeps the `mod` lines for a package's `.rs` files in a marked part of its
-//! `lib.rs`. The rest of that file belongs to the user.
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt::Write as _,
@@ -14,7 +11,6 @@ use syn::{Item, ItemMod, Meta, Token, ext::IdentExt as _, punctuated::Punctuated
 
 use crate::ident::rust_ident;
 
-/// A `lib.rs` starts with both markers and nothing between them.
 pub(crate) const EMPTY: &str = "\
 // <baml> Written by baml. Edits in here are replaced.
 // </baml>
@@ -23,9 +19,7 @@ const BEGIN: &str = "// <baml>";
 const END: &str = "// </baml>";
 
 pub struct ModLines {
-    /// The text that `lib.rs` should have.
     pub lib_rs: String,
-    /// The files that Rust does not compile, because no `mod` line leads there.
     pub unlisted: Vec<PathBuf>,
 }
 
@@ -108,7 +102,6 @@ pub fn update_mod_lines(source_dir: &Path, files: &[PathBuf]) -> Result<ModLines
 
 struct Broken;
 
-/// What is between the markers. `None` without any, or if this is not Rust.
 fn marked(text: &str) -> Result<Option<Range<usize>>, Broken> {
     let mut begin = Vec::new();
     let mut end = Vec::new();
@@ -134,8 +127,6 @@ fn marked(text: &str) -> Result<Option<Range<usize>>, Broken> {
     }
 }
 
-/// Where each `//` comment starts that is not inside an item or a string.
-/// `None` if this is not Rust.
 fn top_level_comments(text: &str) -> Option<Vec<usize>> {
     // The parser skips this mark and does not count it.
     let skipped = text.len() - text.trim_start_matches('\u{feff}').len();
@@ -166,7 +157,6 @@ fn top_level_comments(text: &str) -> Option<Vec<usize>> {
     Some(comments)
 }
 
-/// The length of the `/* */` that `text` starts with. It can have others inside.
 fn block_comment_length(text: &str) -> usize {
     let mut depth = 0;
     let mut position = 0;
@@ -189,8 +179,6 @@ fn block_comment_length(text: &str) -> usize {
     text.len()
 }
 
-/// The `mod` lines for `files`. A file `oauth.rs` or `oauth/mod.rs` declares
-/// what is in `oauth/` itself, as everywhere in Rust.
 fn lines<'a>(files: impl Iterator<Item = &'a PathBuf>) -> Result<String, ModLinesError> {
     #[derive(Default)]
     struct Folder {
@@ -248,8 +236,6 @@ fn lines<'a>(files: impl Iterator<Item = &'a PathBuf>) -> Result<String, ModLine
     Ok(out)
 }
 
-/// The same for two texts that declare the same modules in another order or
-/// format. `None` if it is not Rust.
 fn declarations(text: &str) -> Option<BTreeSet<String>> {
     fn add(items: &[Item], parent: &str, out: &mut BTreeSet<String>) {
         for item in items {
@@ -278,7 +264,6 @@ fn modules(items: &[Item]) -> impl Iterator<Item = &ItemMod> {
     })
 }
 
-/// Follows `mod` lines as Rust does.
 struct Listed<'a> {
     source_dir: &'a Path,
     files: HashSet<PathBuf>,
@@ -331,7 +316,6 @@ impl<'a> Listed<'a> {
     }
 }
 
-/// The `x.rs` of `path = "x.rs"`.
 fn path_in(meta: &Meta) -> Option<String> {
     let Meta::NameValue(meta) = meta else {
         return None;
@@ -366,7 +350,6 @@ fn conditional_paths(module: &ItemMod) -> Vec<String> {
     paths
 }
 
-/// Without `.` and, where possible, `..`. Does not look at the disk.
 #[must_use]
 pub fn without_dots(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -386,7 +369,6 @@ pub fn without_dots(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    /// A folder with `lib.rs` and some other files.
     fn update(lib_rs: &str, files: &[(&str, &str)]) -> Result<(String, Vec<String>), String> {
         let folder = tempfile::tempdir().unwrap();
         for (path, text) in files.iter().chain(&[("lib.rs", lib_rs)]) {
@@ -488,7 +470,6 @@ mod tests {
         );
         assert!(unlisted.is_empty(), "{unlisted:?}");
 
-        // What an unfinished file leads to is not known.
         let unfinished = format!("mod a;\n{EMPTY}");
         let files = [("a.rs", "#[path = \"b.rs\"] mod c; fn f( {"), ("b.rs", "")];
         assert_eq!(update(&unfinished, &files).unwrap(), (unfinished, vec![]));

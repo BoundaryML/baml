@@ -50,8 +50,6 @@ fn check_conforming_fixtures(paths: &[PathBuf], workers: usize) -> Vec<CheckedFi
     })
 }
 
-// Golden dumps are opt-in. All fixtures still assert their caret annotations
-// and clean-by-default error channel; new fixtures do not create snapshots.
 const SNAPSHOT_EXAMPLES: &[(&str, &str)] = &[
     (
         "reduce_literal_seed_widens",
@@ -134,10 +132,8 @@ fn fixture_name(path: &Path) -> String {
 
 #[test]
 fn conforming_fixtures() {
-    // Empty until the first engine slice turns a pending fixture green.
     let mut failures = Vec::new();
     let paths = fixture_paths(&fixtures_root(), true);
-    // Keep Insta and failure reporting on the test thread, in fixture order.
     for CheckedFixture {
         name,
         snapshot,
@@ -191,7 +187,6 @@ fn dump_selection_preserves_annotation_checks() {
     assert!(!with_dump.dump.is_empty());
     assert!(without_dump.dump.is_empty());
 
-    // Disabling a dump must not turn a wrong inferred-type expectation green.
     let wrong_expectation = source.replacen("// ^^^^^ int", "// ^^^^^ string", 1);
     assert_ne!(source, wrong_expectation);
     let with_dump = run_fixture(&wrong_expectation, true);
@@ -202,7 +197,6 @@ fn dump_selection_preserves_annotation_checks() {
 
 #[test]
 fn pending_fixtures() {
-    // Empty is a success state: every written pin's slice has landed.
     let mut failures = Vec::new();
     for path in fixture_paths(&fixtures_root().join("pending"), true) {
         let name = fixture_name(&path);

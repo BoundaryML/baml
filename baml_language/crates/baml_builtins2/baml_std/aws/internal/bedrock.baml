@@ -1,48 +1,11 @@
-// The AWS Bedrock Converse API (`POST /model/{modelId}/converse`), modeled as
-// typed wire classes on both sides — PLAN §1.5.
-//
-// This is the pure-BAML replacement for the former `sys_llm` Bedrock request
-// builder / response parser and `aws-bedrock` serde model. SigV4 signing is
-// also pure BAML (see `auth.baml` / `ai/internal/auth_aws.baml`).
-//
-// Two things about the Converse wire format shape the classes below:
-//
-//   1. `ContentBlock`, `SystemContentBlock`, `ImageSource`, … are Smithy
-//      *unions*, serialized externally tagged: exactly one member key is
-//      present (`{"text": "hi"}`, `{"image": {…}}`). BAML models each as a
-//      class whose members are all optional, with one static constructor per
-//      variant; `_prune_nulls` (below) removes the unset members so the wire
-//      bytes carry exactly one key, matching the SDK byte for byte.
-//   2. The model id is a URI *path label*, not a body field. It is
-//      percent-encoded so an ARN or an inference-profile id stays one path
-//      segment (`/` -> %2F, `:` -> %3A).
-//
-// Streaming goes through ConverseStream (`/converse-stream`). Its
-// binary `application/vnd.amazon.eventstream` frames are decoded natively by
-// `baml.http.send_sse`, which surfaces each frame as an SSE event named by its
-// `:event-type` header, so the decoder below only sees JSON payloads.
-
-// ---------------------------------------------------------------------------
-// 1. Model-id path encoding
-//
-// `forks/aws-bedrock/src/lib.rs:24-62` encodes the model id with `LABEL_SET`,
-// a copy of `aws_smithy_http::urlencode::BASE_SET`. Reimplemented here over
-// the id's UTF-8 bytes: every byte outside the RFC 3986 *unreserved* set
-// (`A-Z a-z 0-9 - . _ ~`) becomes `%XX` with uppercase hex, and every
-// non-ASCII byte is always encoded. That set is exactly LABEL_SET's
-// complement — space, the sub-delims, `/`, `:`, `%`, the controls and DEL are
-// all encoded — so the produced path is byte-identical to the AWS SDK's.
-// ---------------------------------------------------------------------------
-
-/// (internal) True for the RFC 3986 unreserved characters, which never need escaping.
 function _is_unreserved_byte(byte: int) -> bool {
-    (byte >= 48 && byte <= 57) // 0-9
-        || (byte >= 65 && byte <= 90) // A-Z
-        || (byte >= 97 && byte <= 122) // a-z
-        || byte == 45 // -
-        || byte == 46 // .
-        || byte == 95 // _
-        || byte == 126 // ~
+    (byte >= 48 && byte <= 57)
+        || (byte >= 65 && byte <= 90)
+        || (byte >= 97 && byte <= 122)
+        || byte == 45
+        || byte == 46
+        || byte == 95
+        || byte == 126
 }
 
 /// Percent-encode `value` as a single URI path label: `/` becomes `%2F` and
@@ -56,15 +19,12 @@ function encode_path_label(value: string) -> string {
         if (_is_unreserved_byte(byte)) {
             out.push(baml.String.from_code_points([byte]));
         } else {
-            // `at` is index-checked; both indices are provably 0..15 here.
             out.push(`%${hex.at(byte / 16) ?? ""}${hex.at(byte % 16) ?? ""}`);
         }
     }
     out.join("")
 }
 
-/// The Converse request path for a model id, inference-profile id, or ARN;
-/// with `stream`, the ConverseStream path.
 function converse_model_path(model_id: string, stream: bool = false) -> string {
     let action = if (stream) {
         "converse-stream"
@@ -74,60 +34,41 @@ function converse_model_path(model_id: string, stream: bool = false) -> string {
     `/model/${encode_path_label(model_id)}/${action}`
 }
 
-// ---------------------------------------------------------------------------
-// 2. Request wire classes
-// ---------------------------------------------------------------------------
-
-/// An object in an S3 bucket, for media the account already stores there.
 class S3Location {
     uri: string,
     bucketOwner: string?,
 }
 
-/// `ImageSource` / `VideoSource` / `DocumentSource` / `AudioSource` union:
-/// base64 `bytes` or an `s3Location`. All four media unions have the same two
-/// members in the current Converse API.
 class MediaSource {
     bytes: string?,
     s3Location: S3Location?,
 }
 
 class ImageBlock {
-    format: string, // png | jpeg | gif | webp
-    source: MediaSource,
-}
-
-class VideoBlock {
-    format: string, // mp4 | mpeg | mkv | mov | flv | webm | three_gp
-    source: MediaSource,
-}
-
-class DocumentBlock {
-    format: string, // pdf
-    name: string,
-    source: MediaSource,
-}
-
-/// `AudioSource` is a `bytes` | `s3Location` union exactly like the other three
-/// media sources (API_runtime_AudioSource), so it reuses `MediaSource`. An
-/// earlier revision modeled bytes only and hard-rejected `s3://` audio; that
-/// was wrong.
-class AudioBlock {
-    // mp3 | opus | wav | aac | flac | mp4 | ogg | mkv | mka | x-aac | m4a |
-    // mpeg | mpga | pcm | webm
     format: string,
     source: MediaSource,
 }
 
-/// A prompt-caching checkpoint. Everything *before* the checkpoint in the
-/// request is eligible for reuse on the next call. `"default"` is the only
-/// documented type.
+class VideoBlock {
+    format: string,
+    source: MediaSource,
+}
+
+class DocumentBlock {
+    format: string,
+    name: string,
+    source: MediaSource,
+}
+
+class AudioBlock {
+    format: string,
+    source: MediaSource,
+}
+
 class CachePointBlock {
     type: string,
 }
 
-/// (internal) The checkpoint the client's own `cache_system_prompt` option
-/// places, as the JSON a content block's `cachePoint` member carries.
 function _default_cache_point() -> baml.json.json {
     let point: baml.json.json = { "type": "default" };
     point
@@ -139,17 +80,12 @@ class ToolUseBlock {
     input: map<string, unknown>,
 }
 
-/// `content` is a `ToolResultContentBlock[]` on the wire — `text`, `image`,
-/// `document` or `video`, the same members spelled the same way as in a
-/// message `ContentBlock`, so the one class serves both.
 class ToolResultBlock {
     toolUseId: string,
     content: ContentBlock[],
-    status: string?, // success | error
+    status: string?,
 }
 
-/// The `ContentBlock` union of a Converse message. Exactly one member is set;
-/// build with the static constructors rather than the literal.
 class ContentBlock {
     text: string?,
     image: ImageBlock?,
@@ -211,7 +147,6 @@ class ContentBlock {
         }
     }
 
-    /// A `cachePoint` block carrying `args` exactly as the prompt wrote it.
     function of_cache_delimiter(args: baml.json.json) -> ContentBlock {
         ContentBlock {
             ..._empty_content_block(),
@@ -233,12 +168,8 @@ function _empty_content_block() -> ContentBlock {
     }
 }
 
-/// The `SystemContentBlock` union. Converse system content is text (or a cache
-/// checkpoint) only — media in a system message is rejected, matching
-/// `build_request/bedrock.rs:174-176`.
 class SystemContentBlock {
     text: string?,
-    // See `ContentBlock.cachePoint`.
     cachePoint: baml.json.json?,
 
     function of_text(text: string) -> SystemContentBlock {
@@ -252,7 +183,6 @@ class SystemContentBlock {
         SystemContentBlock.of_cache_delimiter(_default_cache_point())
     }
 
-    /// A `cachePoint` block carrying `args` exactly as the prompt wrote it.
     function of_cache_delimiter(args: baml.json.json) -> SystemContentBlock {
         SystemContentBlock {
             text: null,
@@ -262,12 +192,10 @@ class SystemContentBlock {
 }
 
 class Message {
-    role: string, // user | assistant
+    role: string,
     content: ContentBlock[],
 }
 
-/// `inferenceConfig`. Omitted from the body entirely when every member is
-/// unset (`forks/aws-bedrock/src/lib.rs:249-256`).
 class InferenceConfig {
     maxTokens: int?,
     temperature: float?,
@@ -275,14 +203,6 @@ class InferenceConfig {
     stopSequences: string[]?,
 }
 
-/// A tool's parameter schema. The schema is genuinely open-ended (arbitrary
-/// JSON Schema authored by the tool), so it is one of the two `baml.json.json`
-/// escape hatches in this file — see `_prune_nulls`.
-///
-/// The Converse wire key is `json`, but that name collides with
-/// `pydantic.BaseModel.json` in generated Python SDKs, so the field is
-/// `schema` with an explicit wire mapping (the same reserved-word pattern as
-/// the chat client's `fn` ↔ `"function"`).
 class ToolInputSchema {
     json_schema: baml.json.json,
 
@@ -301,8 +221,6 @@ class ToolSpec {
     inputSchema: ToolInputSchema,
 }
 
-/// The `Tool` union: a `toolSpec`, or a `cachePoint` terminating the cacheable
-/// tool prefix.
 class ToolEntry {
     toolSpec: ToolSpec?,
     cachePoint: CachePointBlock?,
@@ -322,13 +240,10 @@ class ToolEntry {
     }
 }
 
-/// A specific tool the model must call.
 class SpecificToolChoice {
     name: string,
 }
 
-/// The `ToolChoice` union: `{"auto":{}}`, `{"any":{}}`, or
-/// `{"tool":{"name":"…"}}`.
 class ToolChoice {
     auto: map<string, unknown>?,
     any: map<string, unknown>?,
@@ -340,18 +255,11 @@ class ToolConfig {
     toolChoice: ToolChoice?,
 }
 
-/// The Converse request body. The model id and the credentials are NOT part of
-/// it — they live in the URL path and the signed headers respectively
-/// (asserted by `bedrock_no_model_or_creds_in_body`,
-/// `build_request/bedrock.rs:671-677`).
 class ConverseRequest {
     messages: Message[],
     system: SystemContentBlock[]?,
     inferenceConfig: InferenceConfig?,
     toolConfig: ToolConfig?,
-    /// Model-specific parameters Converse has no first-class field for
-    /// (`top_k`, `anthropic_beta`, …). Open-ended by definition — the second
-    /// `baml.json.json` escape hatch.
     additionalModelRequestFields: baml.json.json?,
 }
 
@@ -421,23 +329,6 @@ function _prune_nulls(value: baml.json.json) -> baml.json.json {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 4. Media
-//
-// Ported from `build_request/bedrock.rs:191-346` together with the per-kind
-// URL policy in `crates/sys_llm/src/baml_std.rs:340-346`: image, audio and PDF
-// URLs are fetched and inlined as base64; video URLs are passed through, and
-// Bedrock accepts only `s3://` ones. Anything else — an `https://` video, a
-// `gs://` URL — is rejected with the media's URL in the message, exactly like
-// `build_request/bedrock.rs:206-213`.
-//
-// One deliberate widening: an `s3://` URL is never fetched, for ANY kind.
-// `baml.http.fetch` cannot speak S3, so inlining one could only ever fail —
-// while Bedrock reads S3 objects itself, for all four media unions. So the
-// per-kind inline policy applies to http(s) URLs and `s3://` always lowers to
-// an `s3Location`.
-// ---------------------------------------------------------------------------
-
 /// (internal) Every LOCAL, pre-send rejection in this file throws ONE error identity:
 /// `ai.errors.InvalidRequest` with a null status code — the same class
 /// `converse_url` and `sign` already throw for an unresolvable region or
@@ -468,9 +359,6 @@ function _image_format(mime: string) -> string {
     }
 }
 
-/// (internal) `VideoBlock.format`: mkv | mov | mp4 | webm | flv | mpeg | mpg | wmv |
-/// three_gp. sys_llm's map (`build_request/bedrock.rs:280-292`) predates `mpg`
-/// and `wmv`; both are carried here.
 function _video_format(mime: string) -> string {
     match (mime) {
         "video/mp4" => "mp4",
@@ -486,10 +374,6 @@ function _video_format(mime: string) -> string {
     }
 }
 
-/// (internal) `AudioBlock.format`: mp3 | opus | wav | aac | flac | mp4 | ogg | mkv | mka |
-/// x-aac | m4a | mpeg | mpga | pcm | webm. sys_llm carried five of them
-/// (`build_request/bedrock.rs:267-278`); the enum has widened since, so the
-/// containers with an unambiguous IANA/common mime type are all mapped.
 function _audio_format(mime: string) -> string {
     match (mime) {
         "audio/mpeg" | "audio/mp3" => "mp3",
@@ -556,8 +440,6 @@ function _image_block(image: baml.media.Media, preview: bool = false) -> Content
 }
 
 function _video_block(video: baml.media.Media, preview: bool = false) -> ContentBlock {
-    // fetch_url = false: a video is far too large to inline, so Bedrock reads
-    // it from S3 and a non-s3 URL is rejected below.
     let resolved = if (preview) {
         ai.wire.resolve_media_preview(video)
     } else {
@@ -582,17 +464,12 @@ function _document_block(pdf: baml.media.Media, preview: bool = false) -> Conten
     }
     ContentBlock.of_document(DocumentBlock {
         format: "pdf",
-        // Bedrock requires a name; the SDK path used this constant too
-        // (`build_request/bedrock.rs:323`).
         name: "document",
         source: _media_source(resolved, "document", preview = preview),
     })
 }
 
 function _audio_block(audio: baml.media.Media, preview: bool = false) -> ContentBlock {
-    // `AudioSource` is `bytes | s3Location` like every other media union, so
-    // audio takes exactly the image path: inline an http(s) URL, hand an
-    // `s3://` one to Bedrock.
     let resolved = if (preview) {
         ai.wire.resolve_media_preview(audio)
     } else {
@@ -604,12 +481,6 @@ function _audio_block(audio: baml.media.Media, preview: bool = false) -> Content
     })
 }
 
-// ---------------------------------------------------------------------------
-// 5. Prompt lowering
-// ---------------------------------------------------------------------------
-
-/// Converse splits system content off the alternating message list, the same
-/// shape the Anthropic client uses.
 class BedrockPrompt {
     system: SystemContentBlock[],
     messages: Message[],
@@ -662,8 +533,6 @@ function _lower_blocks(blocks: ai.content.Block[], preview: bool = false) -> Con
     out
 }
 
-/// (internal) System content is text-only; a media part in a system message is rejected
-/// rather than silently dropped (`build_request/bedrock.rs:174-176`).
 function _prompt_system(
     message: ai.PromptMessage,
     default_cache_args: baml.json.json,
@@ -672,8 +541,6 @@ function _prompt_system(
     for (let part in ai.wire.prompt_parts(message, default_cache_args = default_cache_args)) {
         match (part) {
             let text: string => {
-                // Blank text is dropped here too: Converse rejects an empty
-                // `text` member wherever it appears.
                 if (text.trim() != "") {
                     blocks.push(SystemContentBlock.of_text(text));
                 }
@@ -722,11 +589,6 @@ function _takes_cache_point(
     delimiter.args != null
 }
 
-/// (internal) One non-system prompt message as Converse content blocks. Text
-/// and media lower exactly as they do for a journal turn; a `${cache(args)}`
-/// becomes a `cachePoint` block at the position it was written, with `args`
-/// embedded as written, and the text on either side of it is trimmed where it
-/// faces the checkpoint (`ai.wire.prompt_parts`).
 function _prompt_content(
     message: ai.PromptMessage,
     default_cache_args: baml.json.json,
@@ -770,12 +632,6 @@ function _prompt_content(
     content
 }
 
-/// (internal) The Converse conversation roles are `user` and `assistant` only. `system`
-/// is hoisted out above; every other authored role (including the role-less
-/// default and `tool`) becomes `user`, matching the native Anthropic client and
-/// PLAN §5's role-less default. sys_llm hard-errored on unknown roles instead
-/// (`build_request/bedrock.rs:143-151`); collapsing keeps the four native
-/// clients consistent with one another.
 function _conversation_role(role: string) -> string {
     if (role == "assistant") {
         "assistant"
@@ -784,14 +640,6 @@ function _conversation_role(role: string) -> string {
     }
 }
 
-/// (internal) MULTI-SYSTEM: every `system` message merges into the one top-level `system`
-/// array, deliberately diverging from PLAN §5's "others: demote 2nd+ to user"
-/// row. That row exists for providers whose wire format has room for exactly
-/// one system string, where a second one has nowhere to go; Converse's `system`
-/// IS a `SystemContentBlock[]`, so merging is the format's own answer and
-/// demoting would silently move authored instructions into the conversation.
-/// The native Anthropic client (`messages.baml:308-337`) merges for the same
-/// reason.
 function _lower_prompt(
     prompt: ai.Prompt,
     default_cache_args: baml.json.json,
@@ -825,15 +673,6 @@ function _lower_prompt(
     }
 }
 
-// ---------------------------------------------------------------------------
-// 6. Journal lowering (NET-NEW: neither sys_llm nor the engine replayed tools
-// on Bedrock). Mirrors the Anthropic client: Converse wants `toolResult`
-// blocks inside a user message that directly follows the assistant message
-// holding the matching `toolUse`, so consecutive results group into ONE user
-// message.
-// ---------------------------------------------------------------------------
-
-/// A lowered message plus whether it is an open tool-result group.
 type PendingMessage = (Message, bool);
 
 /// (internal) `ToolResultBlock.status` "is only supported by Amazon Nova and Anthropic
@@ -865,7 +704,6 @@ function _supports_cache_point(model: string) -> bool {
     id.includes("anthropic.claude") || id.includes("amazon.nova")
 }
 
-/// (internal) Append one toolResult block, extending the trailing group when it is open.
 function _push_tool_result(
     pending: PendingMessage[],
     id: string,
@@ -885,7 +723,6 @@ function _push_tool_result(
         content: content,
         status: status,
     });
-    // `.at` is null on an empty list, which covers the no-messages case.
     if let last: PendingMessage = pending.at(pending.length() - 1) {
         if (last.1) {
             last.0.content.push(block);
@@ -1005,12 +842,6 @@ function _lower_journal(
     out
 }
 
-// ---------------------------------------------------------------------------
-// 7. toolConfig
-// ---------------------------------------------------------------------------
-
-/// (internal) `tool_choice` option -> the Converse union. "auto" and "any" are the two
-/// documented modes; anything else names a specific tool.
 function _tool_choice(choice: string) -> ToolChoice {
     let empty: map<string, unknown> = {};
     match (choice) {
@@ -1066,15 +897,8 @@ function _tool_config(
     }
 }
 
-// ---------------------------------------------------------------------------
-// 8. Request assembly
-// ---------------------------------------------------------------------------
-
 function _inference_config(client: root.BedrockClient) -> InferenceConfig? {
     if let limit: int = client.max_tokens {
-        // The wire field is an i32 (`forks/aws-bedrock/src/lib.rs:240`);
-        // sys_llm rejected anything wider rather than letting it wrap
-        // (`build_request/bedrock.rs:359-369`).
         if (limit > 2147483647 || limit < 0) {
             throw _reject(
                 `max_tokens value ${limit} is out of the supported range (0..=2147483647)`,
@@ -1107,10 +931,6 @@ function _inference_config(client: root.BedrockClient) -> InferenceConfig? {
     }
 }
 
-/// (internal) A system-only or assistant-first prompt has no leading user message, which
-/// Converse rejects ("A conversation must start with a user message"). Fold the
-/// system blocks into a leading user message in that case — the same fallback
-/// the Anthropic client uses (`anthropic/internal/messages.baml:270-289`).
 function _system_as_user(system: SystemContentBlock[]) -> Message {
     let content: ContentBlock[] = [];
     for (let block in system) {
@@ -1118,8 +938,6 @@ function _system_as_user(system: SystemContentBlock[]) -> Message {
             content.push(ContentBlock.of_text(text));
             null
         } else {
-            // A system block is `text` or `cachePoint`; the checkpoint moves
-            // with the content it followed, value intact.
             content.push(ContentBlock {
                 ..._empty_content_block(),
                 cachePoint: block.cachePoint,
@@ -1164,7 +982,6 @@ function _merge_adjacent_roles(messages: Message[]) -> Message[] {
     out
 }
 
-/// The typed Converse body for one model turn, before serialization.
 function converse_request(
     client: root.BedrockClient,
     input: ai.ModelTurnInput,
@@ -1237,9 +1054,6 @@ function converse_request(
     }
 }
 
-/// The Converse endpoint for this client: the `endpoint_url` override when set
-/// (which bypasses region resolution entirely), else
-/// `https://bedrock-runtime.<region>.amazonaws.com`.
 function converse_url(
     client: root.BedrockClient,
     preview: bool = false,
@@ -1247,7 +1061,6 @@ function converse_url(
 ) -> string {
     let path = converse_model_path(client.model, stream = stream);
     if let endpoint: string = client.resolved_endpoint_url() {
-        // A trailing slash on the override would double up with the path.
         let base = if (endpoint.ends_with("/")) {
             endpoint.slice(0, endpoint.length() - 1)
         } else {
@@ -1255,19 +1068,12 @@ function converse_url(
         };
         return `${base}${path}`;
     }
-    // An explicit region wins outright and never touches the resolver — the
-    // same short-circuit sys_llm had (`auth_request/bedrock.rs:164-166`), and
-    // it keeps URL construction free of io when the caller was explicit. A
-    // region is not a secret, so a preview shows a configured one, as it does
-    // `endpoint_url`.
     if let region: string = ai.wire.resolve_credential(client.region, null) {
         return `https://bedrock-runtime.${region}.amazonaws.com${path}`;
     }
     if (preview) {
         return `https://bedrock-runtime.preview-region.amazonaws.com${path}`;
     }
-    // Discovery never fails: an unreadable profile is skipped, so a region
-    // that resolves nowhere is the error below.
     let profile = ai.wire.resolve_credential(client.profile, null);
     let region = root.internal.resolve_region(null, profile);
     if let resolved: string = region {
@@ -1327,13 +1133,6 @@ function _apply_query(url: string, params: map<string, string>?) -> string {
     }
 }
 
-/// The complete, UNSIGNED Converse request: typed body -> JSON -> null-pruned
-/// -> `request_body` passthrough merged in, plus the user's headers and query
-/// parameters. Signing must come after this and nothing may touch the request
-/// afterwards, so this is the seam request-shape tests assert on.
-///
-/// `stream` targets ConverseStream: same body, the `/converse-stream` path,
-/// and an event-stream `accept`.
 function build_request(
     client: root.BedrockClient,
     input: ai.ModelTurnInput,
@@ -1363,13 +1162,10 @@ function build_request(
     }
 }
 
-/// (internal) A note naming a `region` or `profile` configured as `env.NAME`
-/// that read nothing, so resolution moved on to the environment's own.
 function _unset_location_note(client: root.BedrockClient) -> string {
     ai.wire.unset_credentials_note({ "region": client.region, "profile": client.profile })
 }
 
-/// (internal) The static credential options, resolved, as the signer takes them.
 class StaticKeys {
     access_key_id: string?,
     secret_access_key: string?,
@@ -1414,8 +1210,6 @@ function _static_keys(client: root.BedrockClient) -> StaticKeys {
     };
 }
 
-/// (internal) How a static credential option that read nothing is named in the
-/// error: its variable when it is `env.NAME`, never a value.
 function _missing_option(name: string, option: ai.Credential?) -> string {
     match (option) {
         let named: baml.env.Ref => `${name} (env.${named.name} is unset or blank)`,
@@ -1424,8 +1218,6 @@ function _missing_option(name: string, option: ai.Credential?) -> string {
     }
 }
 
-/// SigV4-sign the request. This is the LAST mutation: the signature covers the
-/// method, URL, headers and body exactly as built above.
 function sign(client: root.BedrockClient, request: baml.http.Request) -> baml.http.Request {
     let keys = _static_keys(client);
     root.internal.sign_request(request, root.internal.SignOptions {
@@ -1444,7 +1236,6 @@ function sign(client: root.BedrockClient, request: baml.http.Request) -> baml.ht
             let message = match (e) {
                 let io: baml.errors.Io => io.message,
                 let access: baml.errors.AccessError => access.message,
-                // An `env.NAME` option whose value is not UTF-8.
                 let parse: baml.errors.ParseError => parse.message,
             };
             throw ai.errors.InvalidRequest {
@@ -1457,15 +1248,6 @@ function sign(client: root.BedrockClient, request: baml.http.Request) -> baml.ht
     }
 }
 
-// ---------------------------------------------------------------------------
-// 9. Response wire classes
-//
-// Every member is optional: Converse omits `usage` on some model families,
-// omits `output.message` on a guardrail intervention, and adds members over
-// time. A non-optional field here would be an `InvalidResponse` waiting to happen
-// (PLAN §1.5).
-// ---------------------------------------------------------------------------
-
 class ReasoningText {
     text: string?,
     signature: string?,
@@ -1473,8 +1255,6 @@ class ReasoningText {
 
 class ReasoningContent {
     reasoningText: ReasoningText?,
-    /// Present instead of `reasoningText` when the provider redacted the
-    /// thinking; opaque bytes with nothing readable to surface.
     redactedContent: string?,
 }
 
@@ -1499,11 +1279,6 @@ class ConverseOutput {
     message: ResponseMessage?,
 }
 
-/// Converse token accounting. `cacheReadInputTokens` / `cacheWriteInputTokens`
-/// are reported for prompt-cached requests — sys_llm hardcoded
-/// `cached_input_tokens: None` claiming Converse never reports them
-/// (`parse_response/bedrock.rs:124`), which was simply wrong; the engine read
-/// them (`aws_client.rs:1481-1484`). Fixed here.
 class ConverseUsage {
     inputTokens: int?,
     outputTokens: int?,
@@ -1535,9 +1310,6 @@ function _is_malformed_stop(raw: string) -> bool {
     raw == "malformed_model_output" || raw == "malformed_tool_use"
 }
 
-/// One wire `stopReason` -> the canonical stop reason
-/// (`parse_response/bedrock.rs:110-116`, extended with the guardrail and
-/// failure reasons the Converse API documents).
 function stop_reason(raw: string) -> ai.content.StopReason {
     match (raw) {
         "tool_use" => ai.content.StopReason.ToolUse,
@@ -1550,22 +1322,11 @@ function stop_reason(raw: string) -> ai.content.StopReason {
         // non-Complete so a direct caller of this mapper never reads a
         // malformed turn as a finished one.
         let r if _is_malformed_stop(r) => ai.content.StopReason.Refused,
-        // end_turn, stop_sequence, and anything Bedrock adds later.
         _ => ai.content.StopReason.Complete,
     }
 }
 
-/// Decode one Converse response into canonical content blocks.
-///
-/// Unlike sys_llm (`parse_response/bedrock.rs:74-104`) this does NOT error on
-/// an empty content list or on a turn with no text blocks: a tool-only turn is
-/// the normal `stopReason: "tool_use"` shape and erroring on it would make
-/// tool calling impossible. A missing `output.message` is still a hard error —
-/// that response is malformed, not empty.
 function parse_response(response: ConverseResponse) -> ai.ModelTurn {
-    // `malformed_model_output` / `malformed_tool_use`: the service is telling
-    // us the generation is unusable. Returning a turn would hand an agent loop
-    // a truncated or garbled "answer" (see `_is_malformed_stop`).
     if let raw: string = response.stopReason {
         if (_is_malformed_stop(raw)) {
             throw ai.errors.ProviderError {
@@ -1627,7 +1388,6 @@ function parse_response(response: ConverseResponse) -> ai.ModelTurn {
     }
 }
 
-/// A response's or stream metadata event's usage, null when it reported none.
 function converse_usage(usage: ConverseUsage?) -> ai.events.Usage? {
     match (usage) {
         null => null,
@@ -1645,16 +1405,11 @@ function converse_usage(usage: ConverseUsage?) -> ai.events.Usage? {
                 // thinking tokens are already inside outputTokens.
                 reasoning_tokens: null,
                 cache_write_input_tokens: reported.cacheWriteInputTokens,
-                // inputTokens excludes both cache counts.
                 uncached_input_tokens: reported.inputTokens,
             }
         },
     }
 }
-
-// ---------------------------------------------------------------------------
-// 10. The one internal entry point: build, sign, send, parse.
-// ---------------------------------------------------------------------------
 
 function invoke(client: root.BedrockClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
     let request = ai.LlmTimeoutOptions._resolve(client.timeout)._apply(
@@ -1677,30 +1432,7 @@ function invoke(client: root.BedrockClient, input: ai.ModelTurnInput) -> ai.Mode
     )
 }
 
-// ---------------------------------------------------------------------------
-// 11. Streaming: ConverseStream
-//
-// `baml.http.send_sse` decodes the binary event stream and hands over one SSE
-// event per frame: `event` is the `:event-type` header and `data` the JSON
-// payload. A modeled exception frame arrives as `exception:<type>` and an
-// unmodeled error as `error:<code>` (see `StreamDecoder` in
-// `std_http/src/lib.rs` and `sys_types/src/sse.rs`).
-//
-// Event order: messageStart, then per content block contentBlockStart? /
-// contentBlockDelta* / contentBlockStop, then messageStop (stopReason), then
-// metadata (usage). `metadata` is always last, so it is the terminal event.
-// ---------------------------------------------------------------------------
-
-// The ConverseStream event model, ported from `aws-sdk-bedrockruntime`'s
-// `ConverseStreamOutput` (1.106.0) with the SDK's wire keys. As with the
-// Converse response classes above, Smithy unions are classes with one optional
-// field per member and Smithy string enums are plain strings, so a member or
-// value Bedrock adds later decodes instead of failing. `trace` (guardrail and
-// prompt-router traces) stays opaque JSON: nothing here reads it.
-
-/// `messageStart`.
 class MessageStartEvent {
-    /// `"assistant"` or `"user"`.
     role: string?,
 }
 
@@ -1709,27 +1441,21 @@ class ToolUseBlockStart {
     name: string?,
 }
 
-/// Union: which kind of content block is starting.
 class ContentBlockStart {
     toolUse: ToolUseBlockStart?,
 }
 
-/// `contentBlockStart`: sent before a tool-use block (text blocks start with
-/// their first delta).
 class ContentBlockStartEvent {
     start: ContentBlockStart?,
     contentBlockIndex: int?,
 }
 
 class ToolUseBlockDelta {
-    /// A fragment of the tool input's JSON text.
     input: string?,
 }
 
-/// Union: one reasoning fragment.
 class ReasoningContentBlockDelta {
     text: string?,
-    /// Base64: thinking the provider redacted.
     redactedContent: string?,
     signature: string?,
 }
@@ -1756,7 +1482,6 @@ class DocumentChunkLocation {
     end: int?,
 }
 
-/// Union: where in a source document a citation points.
 class CitationLocation {
     documentChar: DocumentCharLocation?,
     documentPage: DocumentPageLocation?,
@@ -1769,7 +1494,6 @@ class CitationsDelta {
     location: CitationLocation?,
 }
 
-/// Union: one incremental piece of a content block.
 class ContentBlockDelta {
     text: string?,
     toolUse: ToolUseBlockDelta?,
@@ -1777,20 +1501,16 @@ class ContentBlockDelta {
     citation: CitationsDelta?,
 }
 
-/// `contentBlockDelta`.
 class ContentBlockDeltaEvent {
     delta: ContentBlockDelta?,
     contentBlockIndex: int?,
 }
 
-/// `contentBlockStop`.
 class ContentBlockStopEvent {
     contentBlockIndex: int?,
 }
 
-/// `messageStop`.
 class MessageStopEvent {
-    /// See `stop_reason` for the values.
     stopReason: string?,
     additionalModelResponseFields: baml.json.json?,
 }
@@ -1800,11 +1520,9 @@ class ConverseStreamMetrics {
 }
 
 class PerformanceConfiguration {
-    /// `"standard"` or `"optimized"`.
     latency: string?,
 }
 
-/// `metadata`: always the last event of a turn.
 class ConverseStreamMetadataEvent {
     usage: ConverseUsage?,
     metrics: ConverseStreamMetrics?,
@@ -1812,8 +1530,6 @@ class ConverseStreamMetadataEvent {
     performanceConfig: PerformanceConfiguration?,
 }
 
-/// One ConverseStream event: the SDK's `ConverseStreamOutput`, keyed on the
-/// wire by the `:event-type` header rather than by JSON.
 type ConverseStreamEvent = MessageStartEvent
     | ContentBlockStartEvent
     | ContentBlockDeltaEvent
@@ -1821,8 +1537,6 @@ type ConverseStreamEvent = MessageStartEvent
     | MessageStopEvent
     | ConverseStreamMetadataEvent;
 
-/// Decode one event payload by its `:event-type`; `null` for an event type
-/// this model does not know.
 function decode_stream_event(event_type: string, data: string) -> ConverseStreamEvent? {
     match (event_type) {
         "messageStart" => baml.json.decode<MessageStartEvent>(data),
@@ -1835,16 +1549,12 @@ function decode_stream_event(event_type: string, data: string) -> ConverseStream
     }
 }
 
-// The exceptions a ConverseStream can send mid-stream (`:message-type`
-// `exception`), keyed by `:exception-type`.
-
 class InternalServerException {
     message: string?,
 }
 
 class ModelStreamErrorException {
     message: string?,
-    /// The status the model itself failed with.
     originalStatusCode: int?,
     originalMessage: string?,
 }
@@ -1861,7 +1571,6 @@ class ServiceUnavailableException {
     message: string?,
 }
 
-// Exception frame metadata reports a provider failure, not an HTTP status.
 function _stream_provider_error(kind: string, data: string) -> ai.errors.Failure {
     let body = baml.json.parse(data) catch_all (e) {
         let parse => {
@@ -1883,9 +1592,6 @@ function _stream_provider_error(kind: string, data: string) -> ai.errors.Failure
     }
 }
 
-/// One `SseStream.next()` batch -> the stream events it contains. Tool-use and
-/// reasoning deltas are skipped: streaming runs no tool loop, and the
-/// non-streaming path does not surface reasoning as text either.
 function decode_stream_batch(batch: string) -> ai.stream.Event[] {
     let out: ai.stream.Event[] = [];
     for (let raw in ai.stream.decode_sse_batch(batch)) {
@@ -1957,8 +1663,6 @@ function decode_stream_batch(batch: string) -> ai.stream.Event[] {
                 out.push(ai.stream.TurnDone {});
                 null
             },
-            // messageStart, contentBlockStart, contentBlockStop, and event
-            // types this model does not know (null).
             _ => null,
         };
     }
@@ -1975,8 +1679,6 @@ function _stream_open_failure(error: baml.errors.Io | baml.errors.Timeout) -> ne
     }
 }
 
-/// The streaming entry point: the signed ConverseStream request, wrapped in a
-/// TurnStream over the decoded event stream.
 function invoke_stream(
     client: root.BedrockClient,
     input: ai.ModelTurnInput,

@@ -1,5 +1,3 @@
-//! `baml.net` on the operating system: sockets on `bex2_async_io`.
-
 #[cfg(not(test))]
 use std::ffi::c_void;
 use std::{cell::Cell, io, net::Shutdown, sync::atomic::Ordering, time::Duration};
@@ -33,7 +31,6 @@ thread_local! {
     /// Reusable per-thread 16 KiB TCP read scratch buffer (never zero-filled per read;
     /// taken out of the `Cell` during each call for re-entrancy safety).
     static TCP_READ_SCRATCH: Cell<Option<Box<[u8; READ_SCRATCH_LEN]>>> = const { Cell::new(None) };
-    /// Reusable per-thread 64 KiB UDP receive scratch buffer.
     static UDP_RECV_SCRATCH: Cell<Option<Box<[u8; MAX_UDP_DATAGRAM_BYTES]>>> = const { Cell::new(None) };
 }
 
@@ -92,7 +89,6 @@ pub mod net {
         }
     }
 
-    /// Zero-Tokio TCP listener backed by `bex2_netpoll`.
     pub struct TcpListener {
         pub(crate) listener: AsyncTcpListener,
         pub(crate) closed: AtomicBool,
@@ -112,7 +108,6 @@ pub mod net {
         }
     }
 
-    /// Full-duplex zero-Tokio UDP socket backed by `bex2_netpoll`.
     pub struct UdpSocket {
         pub(crate) socket: AsyncUdpSocket,
         pub(crate) closed: AtomicBool,
@@ -164,10 +159,6 @@ fn duration_to_owned(dur: Duration) -> BamlDuration::Owned {
         _nanoseconds: BigInt(bytes),
     }
 }
-
-// ============================================================================
-// Optimistic Immediate-Completion Fast-Path Shims for TcpStream Data Plane
-// ============================================================================
 
 /// Optimistic non-blocking `TcpStream._read(limit)` C-ABI shim:
 /// - On immediate data / EOF (`try_read` succeeds): allocates the exact `n`-byte
@@ -294,10 +285,6 @@ pub unsafe extern "C" fn baml_std_net_tcp_write_some_fast(
         }
     }
 }
-
-// ============================================================================
-// BEP-092 Trait Implementations (Zero Tokio, Zero Mutex, Direct BexNetPoller)
-// ============================================================================
 
 impl crate::bindings::net::TcpListener::Rust for crate::net::TcpListener {
     async fn bind(addr: String) -> Result<Self, OwnedThrow<Io::Owned>> {
@@ -783,7 +770,6 @@ mod tests {
             let (server_ok_tx, server_ok) = oneshot::channel();
             let _server = spawn_native(async move {
                 let peer = Arc::new(listener.accept().await.unwrap());
-                // Shrink socket buffers to force kernel backpressure in both directions!
                 let _ = peer.stream.set_send_buffer_size(8 * 1024);
                 let _ = peer.stream.set_recv_buffer_size(8 * 1024);
 
@@ -803,7 +789,6 @@ mod tests {
                     let _ = write_done_tx.send(());
                 });
 
-                // Concurrently read on the EXACT same `std_net::net::TcpStream`!
                 let mut got = Vec::with_capacity(TOTAL_BYTES);
                 while got.len() < TOTAL_BYTES {
                     let chunk = peer._read(4096).await.unwrap().expect("unexpected EOF");
@@ -841,7 +826,6 @@ mod tests {
                 let _ = client_write_done_tx.send(());
             });
 
-            // Simultaneously read on the SAME `std_net::net::TcpStream` while writer hammers it!
             let mut got = Vec::with_capacity(TOTAL_BYTES);
             while got.len() < TOTAL_BYTES {
                 let chunk = client._read(4096).await.unwrap().expect("unexpected EOF");
@@ -880,7 +864,6 @@ mod tests {
             assert_eq!(dg.data, b"hello udp");
             assert!(dg.addr.starts_with("127.0.0.1:"));
 
-            // Recv with short timeout on quiet socket times out cleanly.
             let err = recv_sock
                 ._recv_from(bigint_i64(20_000_000))
                 .await

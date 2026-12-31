@@ -1,13 +1,8 @@
-//! Capture settings: pool tuning, which never limits an active capture, and
-//! how captures become CAS blobs.
-/// Initial arena capacities; geometric growth handles larger captures.
 pub const INITIAL_OBJECTS: usize = 8;
 pub const INITIAL_ENTRIES: usize = 8;
 pub const INITIAL_BYTES: usize = 0;
 pub const INITIAL_VALUES: usize = 4;
-/// Total idle structural bytes retained by one runtime's pool.
 pub const RETENTION_BUDGET_BYTES: usize = 8 * 1024 * 1024;
-/// Discard unusually large returned allocations, regardless of remaining budget.
 pub const MAX_RETAINED_ALLOCATION_BYTES: usize = 256 * 1024;
 
 /// **Tune first under backpressure.** Structural capture memory one runtime's
@@ -21,7 +16,6 @@ pub const CAPTURE_BUDGET_BASE_BYTES: usize = 64 * 1024 * 1024;
 /// threads beyond the producer table share it.
 pub const CAPTURE_BUDGET_BYTES_PER_PRODUCER: usize = 1024 * 1024;
 
-/// The capture budget of a runtime configured for `producers` OS threads.
 pub fn capture_budget_bytes(producers: usize) -> usize {
     producers
         .saturating_mul(CAPTURE_BUDGET_BYTES_PER_PRODUCER)
@@ -33,12 +27,8 @@ const _: () = assert!(CAPTURE_BUDGET_BASE_BYTES > 0);
 /// waits for the budget to open, when it is full and less than one
 /// [`OVERAGE_UNIT_BYTES`] over, before taking storage beyond it.
 pub const OVERAGE_WAIT_BASE_DURATION: std::time::Duration = std::time::Duration::from_micros(10);
-/// **Backstop.** Bytes of overage per step of the wait curve; see
-/// [`crate::overage`].
 pub const OVERAGE_UNIT_BYTES: usize = 1024 * 1024;
 
-/// How long a producer waits before taking storage beyond the budget, with
-/// the producers already `overage_bytes` over it.
 pub fn overage_wait(overage_bytes: usize) -> std::time::Duration {
     crate::overage::wait(
         OVERAGE_WAIT_BASE_DURATION,
@@ -47,7 +37,6 @@ pub fn overage_wait(overage_bytes: usize) -> std::time::Duration {
 }
 const _: () = assert!(!OVERAGE_WAIT_BASE_DURATION.is_zero() && OVERAGE_UNIT_BYTES > 0);
 
-/// Hash and copy mutable bytes in cache-sized batches during capture.
 pub const COPY_HASH_BATCH_BYTES: usize = 16 * 1024;
 /// Hash input a blob ID gathers before it streams the rest: a small blob is
 /// hashed in one call. Speed and scratch memory only; the ID is the same.

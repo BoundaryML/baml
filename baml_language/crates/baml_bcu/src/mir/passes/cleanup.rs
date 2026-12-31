@@ -1,6 +1,3 @@
-//! CFG cleanup, copy propagation, dead local elimination, closure-cell
-//! release, and block reordering over a [`MirFunctionBody`].
-
 use std::{collections::VecDeque, convert::Infallible, ops::ControlFlow};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -14,8 +11,6 @@ use super::{
 };
 use crate::mir::BasicBlock;
 
-/// Remove unreachable blocks via BFS from `body.entry`, preserving handler
-/// `unwind` and `handling` targets and renumbering surviving blocks densely.
 pub fn eliminate_dead_blocks(body: &mut MirFunctionBody) {
     if body.blocks.is_empty() {
         return;
@@ -67,8 +62,6 @@ pub fn eliminate_dead_blocks(body: &mut MirFunctionBody) {
     body.blocks = new_blocks;
 }
 
-/// Rewrite a block's handler edges. A handler some kept block unwinds to, or
-/// is handling, is reachable from that block, so it is kept too.
 fn rewrite_handler_refs(block: &mut BasicBlock, map: &[Option<BlockId>]) {
     let remap = |handler: BlockId| {
         map[handler.0].unwrap_or_else(|| {
@@ -102,7 +95,6 @@ pub fn merge_passthrough_blocks(body: &mut MirFunctionBody) {
         return;
     }
 
-    // Resolve chains A -> B -> C to A -> C with cycle detection.
     let mut resolved: FxHashMap<BlockId, BlockId> = FxHashMap::default();
     for block in &body.blocks {
         let Some(&initial) = redirect.get(&block.id) else {
@@ -133,13 +125,6 @@ pub fn merge_passthrough_blocks(body: &mut MirFunctionBody) {
     eliminate_dead_blocks(body);
 }
 
-// ============================================================================
-// Copy propagation
-// ============================================================================
-
-/// Collect locals used in positions that require a `Place` rather than an
-/// `Operand` (projection bases, index locals, deref locals, and direct `Place`
-/// rvalues such as `Len(local)`). A constant cannot replace these reads.
 fn collect_place_bound_locals(body: &MirFunctionBody) -> FxHashSet<Local> {
     struct PlaceBound(FxHashSet<Local>);
 
@@ -223,7 +208,6 @@ pub fn propagate_copies(body: &mut MirFunctionBody, arity: usize) {
         return;
     }
 
-    // Resolve transitive chains in deterministic local-index order.
     for idx in 0..body.locals.len() {
         let key = Local(idx);
         let Some(mut resolved) = subst.get(&key).cloned() else {
@@ -267,11 +251,6 @@ pub fn propagate_copies(body: &mut MirFunctionBody, arity: usize) {
     }
 }
 
-/// Extend parameter-copy propagation to reassigned parameters within a block,
-/// up to the next write to either slot. A defaulted parameter's value is the
-/// local its `take` writes, which counts as the parameter here. Other values
-/// are left for stackification: substituting their temporaries can destroy
-/// profitable single-use carry chains.
 fn propagate_block_param_copies(body: &mut MirFunctionBody, arity: usize) {
     let defs = count_local_defs(body);
     let taken: FxHashSet<Local> = body
@@ -328,8 +307,6 @@ fn propagate_block_param_copies(body: &mut MirFunctionBody, arity: usize) {
     }
 }
 
-/// Demote captured locals that no remaining `MakeClosure` captures back into
-/// plain locals. Returns whether any was.
 pub fn release_body_cells(body: &mut MirFunctionBody) -> bool {
     // A cell is shared exactly where a `MakeClosure` names its local bare.
     let mut plain: Vec<bool> = body.locals.iter().map(|l| l.is_captured).collect();
@@ -417,7 +394,6 @@ pub fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
         }
     }
 
-    // Force-alive: terminator destination locals cannot be removed.
     for block in &body.blocks {
         if let Some(l) = block.terminator.as_ref().and_then(terminator_defined_local) {
             uses[l.0] = uses[l.0].max(1);
@@ -472,8 +448,6 @@ pub fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
     body.locals = new_locals;
 }
 
-/// Reorder basic blocks into reverse post-order (RPO) seeded from `entry` and
-/// every handler, so block numbers follow typical execution.
 pub fn reorder_blocks_rpo(body: &mut MirFunctionBody) {
     let num_blocks = body.blocks.len();
     if num_blocks <= 1 {

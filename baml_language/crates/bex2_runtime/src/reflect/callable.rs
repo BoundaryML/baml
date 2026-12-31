@@ -1,7 +1,3 @@
-//! Native implementations for `reflect.signature` and the scheduler-safe 3-step
-//! `reflect.call_any` prepare/check helpers (`baml_std/reflect/reflect.baml`),
-//! plus `baml_rt_alloc_realized_func` for first-class specialized generic functions.
-
 use std::ptr::NonNull;
 
 use baml_type::{CallLayout, FunctionParamMode, Name, RealizedFunctionParamTy, RealizedTy};
@@ -113,10 +109,6 @@ fn write_call_args(
     }
 }
 
-/// Fills the worker's `call_args` with `args` followed by already-boxed
-/// `TypeObject` `Value`s in `type_args`.
-///
-/// Same validity contract as [`write_call_args`].
 fn write_call_args_vals(w: &mut OSWorker, args: &[Value], type_args: &[Value]) -> PreparedCallArgs {
     let buf = &mut w.ext.call_args;
     buf.clear();
@@ -140,10 +132,6 @@ use crate::{
     ops::{array_push, map_set},
     thread_stack::on_thread_stack,
 };
-
-// ============================================================================
-// Reconstructed callable metadata
-// ============================================================================
 
 struct ReconstructedCallable {
     name: Option<String>,
@@ -447,11 +435,6 @@ fn prepare_call_any_argument(
     value_fits_ty(w, value, expected).then_some(value)
 }
 
-// ============================================================================
-// `reflect.signature(f: AnyFunction) -> reflect.Signature throws never`
-// ============================================================================
-
-/// `reflect.signature(f: reflect.AnyFunction) -> reflect.Signature throws never`
 #[unsafe(export_name = "__baml_rust_F_7_reflect_0_9_signature")]
 #[on_thread_stack]
 pub unsafe extern "C" fn reflect_signature(
@@ -566,10 +549,6 @@ pub unsafe extern "C" fn reflect_signature(
 
     unsafe { write_out(out, sig_inst) };
 }
-
-// ============================================================================
-// Scheduler-safe 3-step `reflect.call_any` runtime helpers
-// ============================================================================
 
 /// Step 1 of `reflect.call_any`: validates `f` and `args_map`, writes the ordered
 /// positional arguments (including any closure/bound-method prefix arg) and any bound
@@ -711,8 +690,6 @@ pub unsafe extern "C" fn baml_rt_call_any_prepare(
     info.entry
 }
 
-/// Step 3 of `reflect.call_any`: verifies the callee's return value fits the
-/// promised return type `R` (no-op when `R` is `unknown`).
 #[unsafe(no_mangle)]
 #[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_call_any_check_ret(
@@ -737,8 +714,6 @@ pub unsafe extern "C" fn baml_rt_call_any_check_ret(
     }
 }
 
-/// Allocates a [`RealizedFunctionObject`] specializing `raw_fn_ptr` with
-/// `ta_ptr[0..nta]` (powers `Rvalue::MakeGenericFunction` / `Constant::GenericFunction`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_realized_func(
     worker: *mut OSWorker,
@@ -783,7 +758,6 @@ pub unsafe extern "C" fn baml_rt_alloc_realized_func(
     unsafe { write_out(out, val) };
 }
 
-/// Decodes a compact `CallLayout` byte blob (`baml_cranelift::reach::encode_call_layout`).
 fn decode_call_layout(bytes: &[u8]) -> Option<CallLayout> {
     let count = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?) as usize;
     let mut pos = 4usize;
@@ -806,9 +780,6 @@ fn decode_call_layout(bytes: &[u8]) -> Option<CallLayout> {
     Some(CallLayout(slots))
 }
 
-/// Prepares an indirect `Terminator::CallValue` with a non-trivial `CallLayout`
-/// for scheduler-safe `call_indirect` dispatch. Same `out` and return contract as
-/// [`baml_rt_call_any_prepare`].
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn baml_rt_call_value_prepare(
@@ -1053,9 +1024,6 @@ pub unsafe extern "C" fn baml_rt_virtual_call_prepare(
         }
     };
 
-    // Realize `frame` type args into GC `TypeObject` `Value`s. Root all input
-    // `args` and `method_ta_slice` across any GC allocations so moving GC
-    // updates every pointer before copying them into `worker.ext.call_args`.
     let (final_args, final_type_args) = if frame.is_empty() {
         let mut final_args = Vec::with_capacity(mapping.len());
         for slot_opt in mapping {
@@ -1138,9 +1106,6 @@ pub unsafe extern "C" fn baml_rt_callable_type_args(
     prepared.type_args.get()
 }
 
-/// Resolves `Rvalue::MakeVirtualFunction`: looks up the implementation of
-/// `iface<iface_args>::method_idx` for `self_ty` and returns a `RawFunctionObject`
-/// or `RealizedFunctionObject` carrying the impl frame + `method_ta`.
 #[unsafe(no_mangle)]
 #[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_make_virtual_func(
@@ -1210,7 +1175,6 @@ pub unsafe extern "C" fn baml_rt_make_virtual_func(
         return;
     }
 
-    // Allocate & root each `TypeObject` in `frame` so GC cannot invalidate earlier ones.
     let mark = w.root_mark();
     let mut ta_roots = Vec::with_capacity(expected_ta);
     for i in 0..expected_ta {
@@ -1244,8 +1208,6 @@ pub unsafe extern "C" fn baml_rt_make_virtual_func(
     unsafe { write_out(out, val) };
 }
 
-/// Extracts the receiver's class/container type arguments (matching
-/// `bex_vm::BexVm::receiver_type_args`).
 fn receiver_type_args(w: &OSWorker, receiver: Value) -> Vec<RealizedTy<TypeHead>> {
     match value_concrete_ty(w, receiver) {
         Some(RealizedTy::Class(_, args)) => args.into_vec(),
@@ -1285,9 +1247,6 @@ pub unsafe extern "C" fn baml_rt_satisfies_bound(
     u8::from(ctx.type_implements(&ty, iface_head, &iface_args, &iface_assoc))
 }
 
-/// Allocates a [`BoundMethodObject`] carrying receiver-curried or explicit type
-/// arguments (`Rvalue::MakeBoundMethod` with `BoundFrame::Receiver` when
-/// `type_arity > 0` or `BoundFrame::Explicit`).
 #[unsafe(no_mangle)]
 #[on_thread_stack(unless(use_receiver_tas == 0))]
 pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
@@ -1359,9 +1318,6 @@ pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
     unsafe { write_out(out, val) };
 }
 
-/// Resolves `Rvalue::MakeVirtualBoundMethod`: looks up `iface<iface_args>::method_idx`
-/// for `receiver`'s concrete runtime type and returns a [`BoundMethodObject`] carrying
-/// `receiver` and `[impl_frame..., method_ta...]`.
 #[unsafe(no_mangle)]
 #[on_thread_stack]
 pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
@@ -1465,8 +1421,6 @@ pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
     unsafe { write_out(out, val) };
 }
 
-/// `Rvalue::MakeGenericFunctionFromValue`: specializes a runtime callable value
-/// (`RawFunction`, `BoundMethod`, or `Closure`) with `ta_ptr[0..nta]`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_specialize_callable(
     worker: *mut OSWorker,

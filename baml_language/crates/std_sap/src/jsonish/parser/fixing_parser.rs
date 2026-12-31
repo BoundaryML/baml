@@ -5,8 +5,6 @@ use self::json_parse_state::JsonParseState;
 use super::ParseOptions;
 use crate::jsonish::{CompletionState, JsonishError, Value, value::Fixes};
 
-/// Maximum nested collection/paren depth accepted by the repair and multi-JSON
-/// parsers before returning [`JsonishError::DepthLimitReached`].
 pub(super) const MAX_COLLECTION_DEPTH: usize = 128;
 
 /// Distinguish positional data from grouping and function signatures in prose.
@@ -71,24 +69,6 @@ pub(super) fn parse<'s>(
     str: &'s str,
     _options: &ParseOptions,
 ) -> Result<Vec<(Value<'s>, Vec<Fixes>)>, JsonishError> {
-    // Try to fix some common JSON issues
-    // - Unquoted single word strings
-    // - Single quoted strings
-    // - Double quoted strings with badly escaped characters
-    // - Numbers
-    // - Numbers starting with a .
-    // - Booleans
-    // - Null
-    // - Arrays
-    // - Objects
-    // - Comments
-    // - Trailing commas
-    // - Leading commas
-    // - Unterminated comments
-    // - Unterminated arrays
-    // - Unterminated objects
-    // - Unterminated strings
-
     let mut state = JsonParseState::new();
 
     let mut chars = str.char_indices();
@@ -112,12 +92,9 @@ pub(super) fn parse<'s>(
         }
     }
 
-    // If we still have a collection open, close it
     while !state.collection_stack.is_empty() {
         state.complete_collection(CompletionState::Incomplete);
     }
-
-    // Determine what to return.
 
     match state.completed_values.len() {
         0 => Err(JsonishError::NoJsonObjectsFound),
@@ -128,7 +105,6 @@ pub(super) fn parse<'s>(
             .unwrap_or_else(|| unreachable!("We just checked the length")),
         _ => {
             if state.completed_values.iter().all(|f| f.0 == "String") {
-                // If all the values are strings, return them as an array of strings
                 Ok(vec![(
                     Value::Array(
                         state
@@ -136,12 +112,11 @@ pub(super) fn parse<'s>(
                             .into_iter()
                             .map(|f| Value::FixedJson(f.1.into(), f.2))
                             .collect(),
-                        CompletionState::Incomplete, // TODO: Is it complete?
+                        CompletionState::Incomplete,
                     ),
                     vec![Fixes::InferredArray],
                 )])
             } else {
-                // Filter for only objects and arrays
                 let values: Vec<(Value<'s>, Vec<Fixes>)> = state
                     .completed_values
                     .into_iter()
@@ -267,9 +242,6 @@ mod tests {
 
     #[test]
     fn test_partial_unquoted_key_no_char_duplication() {
-        // InObjectKey: unquoted key "mykey", stream ends before ':' is found.
-        // Without the fix, the off-by-one causes the last char to be
-        // re-processed, creating a spurious key-value pair.
         let opts = ParseOptions::default();
         let vals = parse(r#"{mykey"#, &opts).unwrap();
         match &vals[0].0 {
@@ -282,8 +254,6 @@ mod tests {
 
     #[test]
     fn test_partial_unquoted_toplevel_no_char_duplication() {
-        // InNothing: unquoted string at top level, stream ends without '{' or '['.
-        // Without the fix, the off-by-one corrupts parsing so no value is produced.
         let opts = ParseOptions::default();
         let vals = parse("foobar", &opts).unwrap();
         match &vals[0].0 {

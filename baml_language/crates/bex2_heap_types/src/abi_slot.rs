@@ -69,8 +69,6 @@ pub struct AbiSlot<T> {
 }
 
 impl<T> AbiSlot<T> {
-    /// Stores `value` in an 8-byte slot. `T` must be pointer-sized; this is
-    /// checked at compile time.
     #[inline]
     pub const fn new(value: T) -> Self {
         const {
@@ -89,7 +87,6 @@ impl<T> AbiSlot<T> {
         }
     }
 
-    /// The stored value.
     #[inline]
     pub const fn get(self) -> T
     where
@@ -98,7 +95,6 @@ impl<T> AbiSlot<T> {
         self.value
     }
 
-    /// Replaces the stored value.
     #[inline]
     pub fn set(&mut self, value: T) {
         self.value = value;
@@ -155,11 +151,6 @@ impl<T> From<T> for AbiSlot<T> {
     }
 }
 
-// ============================================================================
-// Domain-Specific Zero-Cost `#[repr(transparent)]` ABI Newtypes
-// ============================================================================
-
-/// A nullable `*const T` stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 pub struct AbiPtr<T>(AbiSlot<*const T>);
 
@@ -236,7 +227,6 @@ impl<T> AbiPtr<T> {
     }
 }
 
-/// A nullable `*mut T` stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 pub struct AbiMutPtr<T>(AbiSlot<*mut T>);
 
@@ -318,7 +308,6 @@ impl<T> AbiMutPtr<T> {
     }
 }
 
-/// An [`AtomicPtr<T>`] stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 pub struct AbiAtomicPtr<T>(AbiSlot<AtomicPtr<T>>);
 
@@ -360,7 +349,6 @@ impl<T> AbiAtomicPtr<T> {
     }
 }
 
-/// An [`AtomicUsize`] stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 #[derive(Debug, Default)]
 pub struct AbiAtomicUsize(AbiSlot<AtomicUsize>);
@@ -387,7 +375,6 @@ impl AbiAtomicUsize {
     }
 }
 
-/// An [`Arc<T>`] stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 pub struct AbiArc<T>(AbiSlot<Arc<T>>);
 
@@ -430,7 +417,6 @@ impl<T> AbiArc<T> {
     }
 }
 
-/// A `usize` stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
 pub struct AbiUsize(AbiSlot<usize>);
@@ -487,7 +473,6 @@ impl AbiUsize {
     }
 }
 
-/// A C-ABI function pointer `F` stored in an 8-byte ABI slot on 32- and 64-bit targets.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct AbiFn<F: Copy>(AbiSlot<F>);
@@ -518,8 +503,6 @@ impl<F: Copy> AbiFn<F> {
     }
 }
 
-/// An optional shared reference `Option<&'a T>` stored in an 8-byte ABI slot
-/// on 32- and 64-bit targets (preserving the null niche).
 #[repr(transparent)]
 pub struct AbiOptRef<'a, T>(AbiSlot<Option<&'a T>>);
 
@@ -568,13 +551,6 @@ impl<'a, T> AbiOptRef<'a, T> {
     }
 }
 
-// ============================================================================
-// Native-Width Function Pointer & u64 Conversion
-// ============================================================================
-
-/// Converts a `u64` length, count or address from a fixed-width layout to a
-/// `usize`. Lossless on 64-bit targets; on 32-bit targets it panics if the
-/// value does not fit, which means the structure it came from is corrupt.
 #[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub const fn usize_from_u64(n: u64) -> usize {
@@ -600,13 +576,11 @@ unsafe impl Send for FnPtr {}
 unsafe impl Sync for FnPtr {}
 
 impl FnPtr {
-    /// Wraps a non-null code pointer (or wasm table index with null provenance).
     #[inline]
     pub const fn from_ptr(ptr: NonNull<u8>) -> Self {
         Self(ptr)
     }
 
-    /// Returns the underlying non-null pointer.
     #[inline]
     pub const fn as_ptr(self) -> NonNull<u8> {
         self.0

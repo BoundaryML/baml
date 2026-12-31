@@ -25,7 +25,6 @@ def _is_power_of_two(value: int) -> bool:
 
 
 def verify_elf_pt_load_layout(data: bytes, label: str) -> None:
-    """Reject 64-bit ELFs whose PT_LOAD segments overlap at max p_align pages."""
     if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] not in (1, 2):
         raise SystemExit(f"{label}: expected a 64-bit ELF binary")
 
@@ -99,7 +98,6 @@ def verify_elf_pt_load_layout(data: bytes, label: str) -> None:
 
 
 def verify_linux_wrapper_archives(wrapper_dir: Path, version: str, targets) -> None:
-    """Verify every produced Linux wrapper archive passes the ELF PT_LOAD check."""
     for target in targets:
         if target.os != "linux":
             continue

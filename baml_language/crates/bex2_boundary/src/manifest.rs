@@ -31,37 +31,23 @@ use serde_json::Value as Json;
 
 pub const MANIFEST_VERSION: u64 = 2;
 
-/// Facts about one export-table entry.
 #[derive(Clone, Debug, Default)]
 pub struct FunctionFacts {
     pub qualified_name: Option<String>,
-    /// The name `describe` gives, when it is not the export table's (a
-    /// function of another package is named by its qualified name).
     pub name: Option<String>,
-    /// True when the function can sleep, await, spawn, do I/O, call a
-    /// function value or a Rust `async` function, transitively.
     pub may_wait: bool,
-    /// Qualified name of the class whose method this is.
     pub method_of: Option<String>,
-    /// Names of the function frame's type-parameter slots, in slot order.
     pub type_params: Vec<String>,
     pub generic: Option<GenericSig>,
-    /// A method of an `implements` block (`"impl"`).
     pub implements: Option<ImplFacts>,
-    /// Per-parameter deterministic 64-bit digest of the parameter's default
-    /// expression (`None` when the parameter has no default).
     pub default_digests: Vec<Option<u64>>,
 }
 
-/// The `implements` block an exported method comes from.
 #[derive(Clone, Debug, Default)]
 pub struct ImplFacts {
-    /// The interface, as a template (`{"k": "iface", ..}`).
     pub interface: Json,
-    /// The interface's type arguments, over the export's frame.
     pub args: Vec<Json>,
     pub method: String,
-    /// The body is the interface's default.
     pub default: bool,
     /// A default method's frame `[Self, interface arguments.., own type
     /// parameters..]` over the export's own type parameters: substituted
@@ -69,7 +55,6 @@ pub struct ImplFacts {
     pub frame: Option<Vec<Json>>,
 }
 
-/// A generic function's signature as templates (`Ty::TypeParam` positions).
 #[derive(Clone, Debug, Default)]
 pub struct GenericSig {
     pub params: Vec<Json>,
@@ -100,7 +85,6 @@ pub struct AliasDef {
     pub body: Json,
 }
 
-/// A function `baml pack` left out of the library, and why.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NotExported {
     pub name: String,
@@ -109,13 +93,11 @@ pub struct NotExported {
 
 #[derive(Clone, Debug, Default)]
 pub struct Manifest {
-    /// The root package's name: its types are named without a package.
     pub root_package: Option<String>,
     pub functions: Vec<FunctionFacts>,
     pub not_exported: Vec<NotExported>,
     pub generic_classes: Vec<GenericClass>,
     pub aliases: Vec<AliasDef>,
-    /// The standard-library coverage count of this build (for reports).
     pub coverage: Option<Json>,
 }
 

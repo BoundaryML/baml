@@ -34,7 +34,7 @@ The same code works in BAML. Both languages reject assigning a string to `remain
 
 BAML requires an initial value for every `let`.
 
-Use `let`. Canary's `const` currently allows reassignment.
+Use `let` inside functions. Local `const` currently emits a warning and allows reassignment, while top-level bindings use `const` and cannot be reassigned.
 
 </PerspectiveNote>
 
@@ -81,8 +81,8 @@ BAML splits TypeScript's `number` into `int` for integers and `float` for floati
 | `2 ** 10` | `2.pow(10)` | `1024` |
 
 - A `float` annotation doesn't convert an integer. Use `285 / 100.0`.
-- Integers range from −2⁶² to 2⁶²−1. Overflow panics.
-- Division by zero panics for both numeric types.
+- Integers are signed 64-bit (−2⁶³ to 2⁶³−1). Arithmetic overflow wraps in two's complement.
+- Integer division or remainder by zero panics (`baml.panics.DivisionByZero`). Float division by zero follows IEEE 754 (`Infinity`, `-Infinity`, or `NaN`), as in TypeScript.
 
 </PerspectiveSection>
 

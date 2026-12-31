@@ -1,11 +1,8 @@
-/// What the comment needs of the project as a whole.
 class Summary {
     functions: int,
     lines: bigint,
-    /// Each metric summed over every function.
     sums: map<Metric, bigint>,
 
-    /// The average per function, exactly; null for a project with no functions.
     function average(self, metric: Metric) -> Ratio? {
         if (!self.functions) {
             return null;
@@ -31,7 +28,6 @@ class Ratio {
         Ratio { numerator: numerator / divisor, denominator: denominator / divisor }
     }
 
-    /// The ratio as a percentage, rounded half up.
     function percent(self) -> bigint {
         (self.numerator * 100n + self.denominator / 2n) / self.denominator
     }
@@ -50,7 +46,6 @@ function gcd(a: bigint, b: bigint) -> bigint {
     gcd(b, a % b)
 }
 
-/// How `count` abbreviates numbers of 7 to 15 digits.
 class Scale {
     exponent: int,
     suffix: string,
@@ -62,9 +57,6 @@ const SCALES: Scale[] = [
     Scale { exponent: 12, suffix: "T" },
 ];
 
-/// `n` for a reader, as `baml codequality` writes it: digits grouped by
-/// thousands up to a million, then one decimal and a suffix (`2.7M`,
-/// `273.0B`), then scientific notation past a thousand trillion.
 function count(n: bigint) -> string {
     let digits = n.to_string();
     let length = digits.length();
@@ -89,7 +81,6 @@ function count(n: bigint) -> string {
     `${tenths / 10n}.${tenths % 10n}e${length - 1}`
 }
 
-/// `n / 10^exponent` in tenths, rounded half up.
 function tenths_of(n: bigint, exponent: int) -> bigint {
     let unit = 10n.pow(exponent - 1 + 0n);
     (n + unit / 2n) / unit

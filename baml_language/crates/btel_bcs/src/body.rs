@@ -29,7 +29,6 @@ pub(crate) fn buffered_len(leaf: Option<&Leaf>, encoded_len: u64) -> u64 {
     }
 }
 
-/// The bytes of one upload, in the order they are sent.
 pub(crate) struct Body {
     chunks: Vec<Bytes>,
     len: usize,
@@ -53,12 +52,10 @@ impl AsRef<[u8]> for Content {
     }
 }
 
-/// What an upload body starts with.
 pub(crate) struct Head<'a> {
     pub(crate) plan_id: &'a str,
     pub(crate) upload_id: &'a str,
     pub(crate) recording_file: Option<&'a [u8]>,
-    /// The most the whole body may be.
     pub(crate) limit: usize,
 }
 
@@ -110,7 +107,6 @@ impl Piece {
         })
     }
 
-    /// The length of the whole field.
     fn total(&self) -> usize {
         self.frame.encoded_len()
     }
@@ -179,8 +175,6 @@ pub(crate) fn build(
                 if piece.shared == 0 {
                     buffered.extend_from_slice(leaf.content().as_bytes());
                 } else {
-                    // The string goes out from the memory that holds it,
-                    // and is let go when the upload is over.
                     debug_assert_eq!(buffered.len(), buffered.capacity());
                     chunks.push(Bytes::from(buffered));
                     chunks.push(Bytes::from_owner(Content(leaf)));
@@ -200,7 +194,6 @@ pub(crate) fn build(
                 Sha256::digest(&buffered[start..])
             }
         };
-        // The digest follows the blob, as it does in the message.
         infallible(piece.frame.encode_after(&digest.into(), &mut buffered));
     }
     debug_assert_eq!(buffered.len(), buffered.capacity());
@@ -221,8 +214,6 @@ mod tests {
 
     use super::*;
 
-    /// A list of these strings, each long enough to be a blob of its own,
-    /// with some bytes stored alone beside them.
     fn capture(pool: &SnapshotPool, texts: &[BexStr]) -> Snapshot {
         let mut b = pool.try_acquire().unwrap();
         let ty = b.leaves().ty(btel_snapshot::OwnedType::unknown());
@@ -242,7 +233,6 @@ mod tests {
         b.finish(SnapshotValue::Object(list), &mut shaper)
     }
 
-    /// The same envelope, encoded whole from copies of every blob.
     fn encoded_whole(snapshot: &Snapshot, recording_file: Option<&[u8]>) -> Vec<u8> {
         let mut scratch = BlobScratch::default();
         let blobs = snapshot
@@ -308,7 +298,6 @@ mod tests {
 
     fn texts() -> Vec<BexStr> {
         vec![
-            // Sent from where it is held, copied, and sent again.
             BexStr::from("a".repeat(SHARED_CONTENT_BYTES)),
             BexStr::from("b".repeat(SHARED_CONTENT_BYTES - 1)),
             BexStr::from("c".repeat(10_000)),
@@ -339,15 +328,12 @@ mod tests {
                     Some(14_443)
                 ]
             );
-            // Framing, the first string, framing with the short string
-            // copied into it, the third string, and the rest.
             let chunks = body.chunks();
             assert_eq!(chunks.len(), 5);
             for (chunk, text) in [(&chunks[1], &texts[0]), (&chunks[3], &texts[2])] {
                 assert_eq!(chunk.as_ptr(), text.as_bytes().as_ptr());
                 assert_eq!(chunk.len(), text.byte_len());
             }
-            // A second attempt sends the same memory.
             assert_eq!(body.chunks()[3].as_ptr(), texts[2].as_bytes().as_ptr());
         }
         assert_eq!(pool.stats().in_use, 0);
@@ -383,8 +369,6 @@ mod tests {
             .collect();
         let body = body_of(capture(&pool, &texts), None, usize::MAX).unwrap();
         drop(texts);
-        // The capture is free once the body is written; the long strings
-        // are not, and the short one was copied.
         assert_eq!(pool.stats().in_use, 0);
         let alive = |backing: &[std::sync::Weak<_>]| -> Vec<bool> {
             backing.iter().map(|b| b.upgrade().is_some()).collect()
@@ -407,7 +391,6 @@ mod tests {
             body_of(capture(&pool, &texts), None, whole - 1),
             Err(DeliveryError::Capacity)
         ));
-        // The recording alone can be too long.
         let head = Head {
             plan_id: "plan",
             upload_id: "upload",

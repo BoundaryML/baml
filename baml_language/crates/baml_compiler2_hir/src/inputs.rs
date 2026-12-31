@@ -5,9 +5,6 @@
 //! source is not a seed: that is the root's own
 //! [`baml_base::SourceRoot::interface`] field.)
 
-/// Input: where the language packages ([`baml_base::LangPackage`]) are
-/// installed — the compiler's `core`/`std`. Set once by the stdlib installer,
-/// which is the one place a package is found by its manifest name.
 #[salsa::input]
 pub struct LangRootsInput {
     #[returns(clone)]

@@ -152,7 +152,6 @@ interface Negate requires root.Concrete {
     function neg(self) -> Self.Output throws never;
 }
 
-// ==== int ====
 implement Add<int> for int {
     type Output = int;
     function add(self, rhs: int) -> int throws never {
@@ -195,7 +194,6 @@ implement Negate for int {
     }
 }
 
-// ==== float ====
 implement Add<float> for float {
     type Output = float;
     function add(self, rhs: float) -> float throws never {
@@ -308,7 +306,6 @@ implement Remainder<float> for int {
     }
 }
 
-// ==== bigint ====
 implement Add<bigint> for bigint {
     type Output = bigint;
     function add(self, rhs: bigint) -> bigint throws never {
@@ -420,8 +417,6 @@ implement Remainder<bigint> for int {
         self % rhs
     }
 }
-
-// ==== operator dispatch drivers ====
 
 /// (internal) Open-world runtime double dispatch for binary operators
 /// (`+ - * / % & | ^ << >>`) when the right-hand operand's concrete type

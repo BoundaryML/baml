@@ -59,7 +59,6 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
     };
   }, [code, id, isDark]);
 
-  // Fall back to a plain code block when the diagram fails to parse
   if (error) {
     return <ShikiCodeBlock code={code} language="text" />;
   }

@@ -1,5 +1,3 @@
-//! `json` values.
-
 use super::{
     Array, BamlStr, BigInt, Decode, Depth, Expected, IntoBaml, Map, ReadOwned, Ref, Roots, Str,
     refs::map_get, values::is_string,

@@ -18,8 +18,6 @@ use text_size::TextRange;
 
 use crate::diagnostics::TirTypeError;
 
-/// The structural default rules for one function, spans resolved against
-/// the parameter spans and the defaults arena's own source map.
 pub fn parameter_default_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,

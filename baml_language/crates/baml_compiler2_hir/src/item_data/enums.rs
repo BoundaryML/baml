@@ -4,17 +4,13 @@ use text_size::TextRange;
 
 use crate::loc::EnumLoc;
 
-/// Raw `@` tags written on an enum and its variants, plus their lowered
-/// argument expressions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumTags {
     pub enum_tags: Vec<ast::TagAttr>,
-    /// One tag list per variant, parallel to [`EnumData::variants`].
     pub variant_tags: Vec<Vec<ast::TagAttr>>,
     pub exprs: ast::TagExprs,
 }
 
-/// Raw `@` tags and argument expressions for one enum.
 #[salsa::tracked(returns(ref))]
 pub fn enum_tags<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> EnumTags {
     let data = item.def(db);
@@ -25,9 +21,6 @@ pub fn enum_tags<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> EnumTags {
     }
 }
 
-/// Span-free semantic data for an `enum` declaration.
-///
-/// Enums carry no type expressions, so there is no `TypeRefStore` here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumData {
     pub name: Name,
@@ -41,14 +34,10 @@ pub struct EnumVariantData {
     pub docstring: Option<String>,
 }
 
-/// Spans for an `Enum`, parallel to [`EnumData`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumSourceMap {
-    /// Full source span of the declaration.
     pub span: TextRange,
-    /// Span of the enum's name token.
     pub name_span: TextRange,
-    /// Name span per variant, parallel to [`EnumData::variants`].
     pub variant_name_spans: Vec<TextRange>,
 }
 

@@ -1,4 +1,3 @@
-//! Identity allocation and weak function-lookup storage.
 /// **Measure first if refills are material.** Larger ranges amortize rare global atomic
 /// refills but waste more IDs on worker retirement; TLS access remains.
 pub const ID_RANGE_SIZE: u64 = 4096;

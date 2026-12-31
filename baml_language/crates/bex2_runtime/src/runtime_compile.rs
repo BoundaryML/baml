@@ -52,11 +52,6 @@ use crate::{
     thread_stack::on_thread_stack,
 };
 
-// ============================================================================
-// Reusable ID allocator (WASM safepoint site IDs) & function-table reuse
-// ============================================================================
-
-/// Reusable id range allocator for stackless WASM safepoint site IDs.
 #[derive(Debug, Default)]
 struct IdSpace {
     next: u32,
@@ -179,7 +174,6 @@ pub unsafe fn enable_for_host(
     Ok(())
 }
 
-/// Resets the WASM safepoint site ID allocator to start at `site_end.max(1)`.
 pub fn set_host_site_end(site_end: u32) {
     let mut s = lock(&SITE_IDS);
     s.generation = s.generation.wrapping_add(1);
@@ -288,8 +282,6 @@ impl Drop for WasmScionResource {
     }
 }
 
-/// Reserves WASM table slots and patches + registers the scion's encoded
-/// safepoint site table.
 fn reserve_wasm_scion_code(
     host: &Arc<dyn ModuleHost>,
     committed: &Arc<AtomicBool>,
@@ -401,11 +393,6 @@ fn reserve_wasm_scion_code(
     Ok((table_base, site_base, Box::new(res)))
 }
 
-// ============================================================================
-// Hooks & Diagnostics
-// ============================================================================
-
-/// Source range attached to a compiler diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileSpan {
     pub file: Option<String>,
@@ -413,7 +400,6 @@ pub struct CompileSpan {
     pub end: usize,
 }
 
-/// Styled byte range within a diagnostic headline, annotation label, or related info message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileDiagnosticHighlight {
     pub start: u32,
@@ -421,7 +407,6 @@ pub struct CompileDiagnosticHighlight {
     pub kind: String,
 }
 
-/// Primary or secondary source annotation on a [`CompileDiagnostic`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileDiagnosticAnnotation {
     pub span: CompileSpan,
@@ -430,7 +415,6 @@ pub struct CompileDiagnosticAnnotation {
     pub is_primary: bool,
 }
 
-/// Related source location attached to a [`CompileDiagnostic`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileDiagnosticRelatedInfo {
     pub span: CompileSpan,
@@ -439,7 +423,6 @@ pub struct CompileDiagnosticRelatedInfo {
     pub file_path: Option<String>,
 }
 
-/// One diagnostic of a compile (error, warning, or info).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileDiagnostic {
     pub code: String,
@@ -553,7 +536,6 @@ pub struct CompilerHooks {
 
 static COMPILER: Mutex<Option<CompilerHooks>> = Mutex::new(None);
 
-/// Installs the dynamic scion compiler hook.
 pub fn set_compiler_hooks(hooks: CompilerHooks) {
     *lock(&COMPILER) = Some(hooks);
 }
@@ -581,7 +563,6 @@ mod native_compiler_bridge {
         out_len: *mut usize,
     ) -> i32;
 
-    /// C-ABI callback freeing a buffer returned by [`NativeCompileFn`].
     pub type NativeFreeFn = unsafe extern "C" fn(ptr: *mut u8, len: usize);
 
     #[derive(Clone, Copy)]
@@ -661,12 +642,9 @@ mod native_compiler_bridge {
     }
 }
 
-/// Completion of [`ModuleHost::instantiate_scion`].
 pub type InstantiateDone = Box<dyn FnOnce(Result<(), String>) + Send>;
 
-/// Instantiates relocatable WASM scion modules against the running program.
 pub trait ModuleHost: Send + Sync {
-    /// Grows `__indirect_function_table` by `n` slots and returns the first new slot.
     fn grow_table(&self, n: u32) -> Result<u32, String>;
     /// Instantiates `wasm_bytes` with the four immutable base globals
     /// `(__baml_ro_base, __baml_data_base, __baml_table_base, __baml_site_base)`
@@ -715,12 +693,6 @@ mod host_platform {
     }
 }
 
-// ============================================================================
-// CompileArtifact payload
-// ============================================================================
-
-/// The payload of a `reflect.CompileArtifact`: the compiled [`Scion`] and the
-/// exact live `PackageObject` mount pins it was compiled against.
 struct Artifact {
     scion: Scion,
     /// The macros to run before the package can be compiled: the name of the
@@ -780,12 +752,6 @@ fn take_artifact(val: Value) -> Option<Artifact> {
     unsafe { artifact_of(val)?.as_mut() }.take()
 }
 
-// ============================================================================
-// Argument decoding
-// ============================================================================
-
-/// Reads `map<string, string>` into pairs; `None` (with a panic set) on a
-/// malformed map.
 fn read_string_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, String)>> {
     let mark = w.root_mark();
     let r_map = w.push_root(map);
@@ -812,7 +778,6 @@ fn read_string_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, String)>
     Some(out)
 }
 
-/// Reads `map<string, Package>` into pairs of `(alias, ThinPtr<PackageObject>)`.
 fn read_package_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, ThinPtr<PackageObject>)>> {
     let mark = w.root_mark();
     let r_map = w.push_root(map);
@@ -858,10 +823,6 @@ fn read_package_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, ThinPtr
     w.pop_roots_to(mark);
     Some(out)
 }
-
-// ============================================================================
-// `_compile`
-// ============================================================================
 
 /// `reflect.Package._compile(files, packages, answers) -> CompileArtifact
 /// throws reflect.errors.CompilationError`. Completes synchronously.
@@ -928,8 +889,6 @@ fn compile_job(
     let hooks = (*lock(&COMPILER)).ok_or_else(|| unavailable("no compiler is installed"))?;
     let program = program_of(w).ok_or_else(|| unavailable("no program is registered"))?;
 
-    // Collect all live stdlib language packages + transitive closure of direct mounts
-    // by exact `PackageObject` pointer identity.
     let mut visited: HashSet<u64> = HashSet::new();
     let mut queue: VecDeque<ThinPtr<PackageObject>> = VecDeque::new();
     let enqueue = |pkg: ThinPtr<PackageObject>,
@@ -1091,10 +1050,6 @@ pub unsafe extern "C" fn ast_reply(worker: *mut OSWorker, argv: *const Value) ->
     unsafe { baml_native_rt_set_async_fast_result(worker, &raw const value) }
 }
 
-// ============================================================================
-// `_finish`
-// ============================================================================
-
 use init_driver::{InitCleanup, InitId, spawn_init, take_init_outcome};
 
 enum Phase {
@@ -1164,7 +1119,6 @@ struct FinishOp {
     package_id: u32,
 }
 
-/// `reflect.Package._finish(artifact, packages) -> Package throws unknown`.
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_8__ufinish")]
 pub unsafe extern "C" fn reflect_package_finish(
     worker: *mut OSWorker,
@@ -1756,10 +1710,6 @@ mod init_driver {
     }
 }
 
-// ============================================================================
-// Wasm module host
-// ============================================================================
-
 /// Operation ids of instantiations the runtime starts. They are at or above
 /// `0x8000_0000`, the range `baml_native_rt::host` routes to the foreign
 /// completion handler.
@@ -1768,8 +1718,6 @@ pub const FOREIGN_OP_BASE: u32 = 0x8000_0000;
 static PENDING: Mutex<Vec<(u32, InstantiateDone)>> = Mutex::new(Vec::new());
 static NEXT_OP: Mutex<u32> = Mutex::new(FOREIGN_OP_BASE);
 
-/// Registers a completion callback for an instantiation and returns its
-/// operation id; [`complete_foreign`] with that id runs it.
 pub fn start_foreign_op(done: InstantiateDone) -> u32 {
     let mut next = lock(&NEXT_OP);
     let op = *next;
@@ -1808,7 +1756,6 @@ pub unsafe fn complete_foreign(op: u32, status: u32, data: &[u8]) {
 
 #[cfg(target_family = "wasm")]
 pub mod wasm_host {
-    //! The [`ModuleHost`] of the wasm runtime.
 
     use super::{InstantiateDone, ModuleHost, start_foreign_op};
 
@@ -1831,7 +1778,6 @@ pub mod wasm_host {
         fn table_grow(delta: u32) -> i32;
     }
 
-    /// Instantiates relocatable WASM scions through the `baml_host` imports.
     pub struct WasmModuleHost;
 
     impl ModuleHost for WasmModuleHost {
@@ -1879,12 +1825,10 @@ mod identity_reclaim_tests {
         let b = space.alloc(2).unwrap();
         let c = space.alloc(4).unwrap();
         assert_eq!((a, b, c), (10, 13, 15));
-        // Release middle and tail; tail shrinks `next`, middle is reused cleanly.
         space.release(b, 2);
         space.release(c, 4);
         assert_eq!(space.next, 13);
         assert!(space.free.is_empty());
-        // Release head while keeping a later live range.
         let d = space.alloc(5).unwrap();
         assert_eq!(d, 13);
         space.release(a, 3);

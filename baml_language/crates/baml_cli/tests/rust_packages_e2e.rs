@@ -1,8 +1,3 @@
-//! BAML packages with functions written in Rust.
-//!
-//! What they do is tested in BAML, in `rust_packages/` and `examples/rust_ext`.
-//! This file runs those tests, and checks what baml says when a project is wrong.
-
 mod common;
 #[path = "common/native.rs"]
 #[expect(dead_code, reason = "pack_native_e2e needs more of it")]
@@ -23,7 +18,6 @@ use native::{baml_cli_cmd, ensure_native_built};
 
 #[test]
 fn library_and_client() {
-    // One of its functions is not written, to test what a call to it does.
     baml_tests_pass(&manifest_dir().join("tests/rust_packages"), &[]);
 }
 
@@ -39,8 +33,6 @@ fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Runs the BAML tests of a workspace, in a copy that keeps its Cargo output
-/// for the next run.
 fn baml_tests_pass(workspace: &Path, options: &[&str]) {
     let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(workspace.file_name().unwrap());
     copy_sources(workspace, &copy);
@@ -55,7 +47,6 @@ fn baml_tests_pass(workspace: &Path, options: &[&str]) {
     }
 }
 
-/// Makes `to` the same as `from`, except for the output of baml and Cargo.
 fn copy_sources(from: &Path, to: &Path) {
     let sources_in = |folder: &Path| {
         let entries = fs::read_dir(folder).unwrap().map(Result::unwrap);
@@ -97,13 +88,9 @@ fn run(project: &Path, args: &[&str]) -> Output {
 const TIME_FOR_A_TEST: Duration = Duration::from_mins(10);
 
 thread_local! {
-    /// When this test, which has its own thread, ran its first command. A test
-    /// that runs more commands in other threads sets it there.
     static FIRST_COMMAND: Cell<Instant> = Cell::new(Instant::now());
 }
 
-/// Like `Command::output`, but when the test has taken longer than `limit`, stops
-/// the command and fails with what it printed and which processes it was running.
 #[expect(clippy::print_stderr, reason = "shown when the test fails")]
 fn output_in_time(command: &mut Command, limit: Duration) -> Output {
     // Files, so that no process ever waits for the test to read what it printed.
@@ -149,14 +136,11 @@ fn output_in_time(command: &mut Command, limit: Duration) -> Output {
     output
 }
 
-/// Stops `child` and the processes that it started. Returns the lines of `ps`
-/// about them, which say what each was doing.
 fn stop_with_descendants(child: &mut Child) -> String {
     #[cfg_attr(not(unix), expect(unused_mut))]
     let mut lines = String::new();
     #[cfg(unix)]
     {
-        // Whatever fails here, `child` is still stopped and the test still reports.
         let ps = Command::new("ps")
             .args(["-A", "-o", "pid,ppid,stat,etime,time,args"])
             .output();
@@ -185,7 +169,6 @@ fn stop_with_descendants(child: &mut Child) -> String {
         }
         if found.len() > 1 {
             let started = found[1..].iter().map(u32::to_string);
-            // Its status does not matter: some may have ended by themselves.
             if let Err(error) = Command::new("kill").arg("-KILL").args(started).output() {
                 lines = format!("{lines}cannot run kill, so only the first was stopped: {error}\n");
             }
@@ -196,7 +179,6 @@ fn stop_with_descendants(child: &mut Child) -> String {
     lines
 }
 
-/// A command that never ends fails its test, and the message says where it was.
 #[cfg(unix)]
 #[test]
 fn a_stuck_command_fails_the_test() {
@@ -234,7 +216,6 @@ fn command(project: &Path, args: &[&str]) -> Command {
     let mut command = baml_cli_cmd(&ensure_native_built().baml_cli, args);
     command
         .current_dir(project)
-        // As on many CI machines. The tests also read what Cargo prints.
         .env("CARGO_TERM_COLOR", "always");
     command
 }
@@ -243,14 +224,12 @@ fn text(output: &Output) -> String {
     let (stdout, stderr) = (&output.stdout, &output.stderr);
     let text = String::from_utf8_lossy(stdout).into_owned() + &String::from_utf8_lossy(stderr);
     if cfg!(windows) {
-        // The tests look for paths with `/`.
         text.replace('\\', "/")
     } else {
         text
     }
 }
 
-/// A folder with a package `auth` that has one Rust function.
 struct Project(tempfile::TempDir);
 
 impl Project {
@@ -264,7 +243,6 @@ impl Project {
         project
     }
 
-    /// A workspace with the packages `packages/auth` and `packages/search`.
     fn workspace() -> Self {
         let project = Self::empty();
         project.write("baml.workspace.toml", "");
@@ -288,7 +266,6 @@ impl Project {
         );
     }
 
-    /// A package `app` or `other`, after its folder, without Rust.
     fn add_app(&self, folder: &str, dependencies: &str, main: &str) {
         let name = folder.trim_end_matches('/').rsplit('/').next().unwrap();
         self.write(
@@ -301,7 +278,6 @@ impl Project {
         );
     }
 
-    /// Every file in `folder`, with its text.
     fn files(&self, folder: &str) -> BTreeMap<PathBuf, String> {
         let everything = format!("{}/**/*", self.path(folder).display());
         glob::glob(&everything)
@@ -328,7 +304,6 @@ impl Project {
         self.0.path().join(path)
     }
 
-    /// Runs a command in `folder`, and returns what it prints.
     #[track_caller]
     fn works(&self, folder: &str, args: &[&str]) -> String {
         let output = run(&self.path(folder), args);
@@ -336,7 +311,6 @@ impl Project {
         text(&output)
     }
 
-    /// Runs a command that has to fail, and checks what it says.
     #[track_caller]
     fn fails(&self, folder: &str, args: &[&str], expected: &[&str]) {
         let output = run(&self.path(folder), args);
@@ -349,7 +323,6 @@ impl Project {
     }
 }
 
-/// A `lib.rs` for [`Project::add_package`].
 fn name_function(name: &str) -> String {
     format!(
         "use baml_{name}::{{BamlStr, impls}};\n\
@@ -449,7 +422,6 @@ fn rust_that_uses_the_rust_of_another_package() {
         "pub struct Package);\n",
         "pub struct Package);\nuse baml_search::impls as _;\n",
     );
-    // BAML's own code does not call `search`, and nothing is generated yet.
     fs::remove_dir_all(project.path(".baml")).unwrap();
     let printed = project.works("packages/auth", &["run", "main"]);
     assert!(printed.contains("auth hi"), "{printed}");
@@ -458,7 +430,6 @@ fn rust_that_uses_the_rust_of_another_package() {
 #[test]
 fn another_package_was_checked_by_an_older_baml() {
     let project = Project::workspace();
-    // The second gets the name of the first one's generated crate.
     project.add_package("packages/baml_auth/", "baml_auth");
     project.works("", &["check"]);
     let manifest = project.path(".baml/rust/generated/baml_search/Cargo.toml");
@@ -477,7 +448,6 @@ fn only_one_package_after_a_fresh_clone() {
     fs::remove_dir_all(project.path(".baml")).unwrap();
     project.works("packages/auth", &["check", "--rust"]);
 
-    // As if baml had stopped in between.
     let search = ".baml/rust/generated/baml_search/src/lib.rs";
     fs::remove_file(project.path(search)).unwrap();
     project.works("packages/auth", &["check", "--rust"]);
@@ -531,8 +501,6 @@ fn an_outside_package_that_its_author_has_not_finished() {
     project.fails("app", &run, &["`hash`", "theirs. Its author has to fix it"]);
 }
 
-/// `theirs/` is a workspace with the package `packages/auth`, which uses most
-/// of what a `Cargo.toml` can have.
 fn their_workspace(project: &Project) {
     project.write("theirs/baml.workspace.toml", "");
     project.add_package("theirs/packages/auth/", "auth");
@@ -568,7 +536,6 @@ fn their_workspace(project: &Project) {
          println!(\"cargo::rustc-env=WORD={}\", word.trim());\n}\n",
     );
     project.write("theirs/packages/auth/data/word.txt", "one\n");
-    // Not how `cargo fmt` would write it.
     project.write(
         "theirs/packages/auth/baml_src/lib.rs",
         "use baml_auth::{BamlStr, impls};\nbaml_auth::link!(pub struct Package);\n\
@@ -595,7 +562,6 @@ fn an_outside_package_is_never_changed() {
     assert!(printed.contains("61 shared one 1.2.3 app"), "{printed}");
     assert!(!printed.contains("unused"), "{printed}");
 
-    // A project without Rust gets the versions, and no other Cargo files.
     let lock = fs::read_to_string(project.path("app/Cargo.lock")).unwrap();
     assert!(
         lock.contains("name = \"hex\"\nversion = \"0.4.2\""),
@@ -607,7 +573,6 @@ fn an_outside_package_is_never_changed() {
     ours.sort();
     assert_eq!(ours, [".baml", "Cargo.lock", "baml.toml", "baml_src"]);
 
-    // As after a fresh clone.
     fs::remove_dir_all(project.path("app/.baml")).unwrap();
     project.works("app", &["run", "main", "--locked"]);
     project.works("app", &["check", "--rust"]);
@@ -615,7 +580,6 @@ fn an_outside_package_is_never_changed() {
     assert_eq!(again, lock);
     assert_eq!(project.files("theirs"), before);
 
-    // Changes are in the next build.
     project.write("theirs/packages/auth/data/word.txt", "two\n");
     project.replace("theirs/shared/src/lib.rs", "shared", "common");
     let printed = project.works("app", &run);
@@ -628,7 +592,6 @@ fn an_outside_package_is_never_changed() {
     project.fails("app", &["run", "main", "--locked"], &["--locked"]);
     assert!(!project.path("app/Cargo.lock").exists());
 
-    // And nothing stays when it is no longer used.
     project.works("app", &run);
     project.write("app/baml.toml", "[package]\nname = \"app\"\n");
     project.add_package("app/", "app");
@@ -652,7 +615,6 @@ fn outside_packages_with_the_names_of_ours() {
         "auth = { path = \"../../packages/auth\" }",
         "auth.hash(\"other\")",
     );
-    // A workspace cannot be inside another one.
     let outer = Project::empty();
     fs::rename(project.path("theirs"), outer.path("theirs")).unwrap();
     let theirs = outer.path("theirs/packages/auth");
@@ -666,20 +628,17 @@ fn outside_packages_with_the_names_of_ours() {
         "{printed}"
     );
 
-    // The lockfile does not depend on what is built.
     let lock = || fs::read_to_string(project.path("Cargo.lock")).unwrap();
     let first = lock();
     assert!(first.contains("name = \"hex\""), "{first}");
     let printed = project.works("apps/other", &["run", "main", "--locked"]);
     assert!(printed.contains("auth other"), "{printed}");
     assert_eq!(lock(), first);
-    // This one has not been looked at before.
     project.works("", &["check", "--rust"]);
     let first = lock();
     assert!(first.contains("name = \"hex\""), "{first}");
     project.works("", &["check", "--rust", "--locked"]);
 
-    // Plain Cargo commands leave their code alone too.
     for args in [&["fmt"][..], &["check", "--locked"], &["test", "--locked"]] {
         let output = std::process::Command::new("cargo")
             .args(args)
@@ -693,7 +652,6 @@ fn outside_packages_with_the_names_of_ours() {
     assert_eq!(lock(), first);
     assert_eq!(outer.files("theirs"), before);
 
-    // Only BAML can use their Rust.
     project.write(
         "packages/search/baml.toml",
         &format!(
@@ -758,8 +716,6 @@ fn outside_packages_that_use_each_other() {
     assert!(printed.contains("id"), "{printed}");
     assert_eq!(project.files("theirs"), before);
 
-    // A build that stopped after the first file of `versions`: one crate is
-    // missing, and one has no `lib.rs`.
     let versions = project.path("app/.baml/rust/versions");
     let crates: Vec<_> = fs::read_dir(&versions)
         .unwrap()
@@ -771,13 +727,11 @@ fn outside_packages_that_use_each_other() {
     fs::remove_file(crates[1].join("lib.rs")).unwrap();
     let printed = project.works("app", &["run", "main"]);
     assert!(printed.contains("id"), "{printed}");
-    // Or before it, by an older version of baml.
     fs::remove_file(versions.join("Cargo.toml")).unwrap();
     fs::remove_file(versions.join("lib.rs")).unwrap();
     let printed = project.works("app", &["run", "main"]);
     assert!(printed.contains("id"), "{printed}");
 
-    // BAML never calls `auth`, but its author is still the one to fix it.
     project.replace("theirs/packages/auth/baml_src/lib.rs", "\"id\"", "1");
     project.fails(
         "app",
@@ -793,7 +747,6 @@ fn outside_packages_that_use_each_other() {
 fn what_outside_packages_need_from_their_authors_workspace() {
     let project = Project::empty();
     their_workspace(&project);
-    // A package with only a Rust library, which `auth` uses.
     project.write(
         "theirs/packages/helper/baml.toml",
         "[package]\nname = \"helper\"\n",
@@ -811,7 +764,6 @@ fn what_outside_packages_need_from_their_authors_workspace() {
         "theirs/packages/helper/baml_src/lib.rs",
         "pub const WORD: &str = \"helper\";\n",
     );
-    // And a BAML package with Rust, whose generated crate `auth` uses.
     project.add_package("theirs/packages/search/", "search");
     project.replace(
         "theirs/packages/auth/baml.toml",
@@ -867,8 +819,6 @@ fn slashes(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
-/// Writes the library `name` in `library`, with `features`. Its `build.rs`
-/// adds a line to `log` each time it runs: the features it was compiled with.
 fn library_with_build_script(library: &Project, name: &str, features: &[&str], log: &Path) {
     let declared: Vec<String> = features.iter().map(|f| format!("{f} = []\n")).collect();
     library.write(
@@ -904,7 +854,6 @@ fn library_with_build_script(library: &Project, name: &str, features: &[&str], l
 fn check_and_native_builds_run_a_build_script_once() {
     let project = Project::new();
     project.write("baml_src/lib.rs", &name_function("auth"));
-    // A library with a `build.rs`, outside the project like one from crates.io.
     let library = Project::empty();
     let count = library.path("count");
     library_with_build_script(&library, "slow", &[], &count);
@@ -944,7 +893,6 @@ fn check_and_native_builds_run_a_build_script_once() {
     }
     assert!(!project.path("target").exists());
 
-    // And the other way round.
     fs::remove_dir_all(project.path(".baml/rust/target")).unwrap();
     fs::remove_file(&count).unwrap();
     project.works("", native);
@@ -965,7 +913,6 @@ fn programs_share_what_cargo_compiled() {
              {second} = {{ path = \"../../packages/{second}\" }}"
         )
     };
-    // The same packages, in both orders.
     project.add_app(
         "apps/app/",
         &both("auth", "search"),
@@ -987,9 +934,6 @@ fn programs_share_what_cargo_compiled() {
             "test \"same\" { assert.equal(main(), main()) }\n",
         );
     }
-    // Libraries from outside, like those from crates.io. `auth` and `search`
-    // each use one that turns on another feature of `shared`, whose `build.rs`
-    // writes down the features that it was compiled with.
     let library = Project::empty();
     let log = library.path("runs");
     library_with_build_script(&library, "shared", &["auth", "search"], &log);
@@ -1036,7 +980,6 @@ fn programs_share_what_cargo_compiled() {
     }
     project.works("", &["check", "--rust"]);
     assert_eq!(runs(), ["auth search"]);
-    // `auth`, `search`, and both, whatever the order.
     assert_eq!(
         fs::read_dir(project.path(".baml/rust/program"))
             .unwrap()
@@ -1044,7 +987,6 @@ fn programs_share_what_cargo_compiled() {
         3
     );
 
-    // On another computer, where baml has not looked at the other packages yet.
     let start_again = || {
         fs::remove_dir_all(project.path(".baml")).unwrap();
         fs::remove_file(&log).unwrap();
@@ -1060,7 +1002,6 @@ fn programs_share_what_cargo_compiled() {
     }
     assert_eq!(runs(), ["auth search"]);
 
-    // The Rust of a package that the program does not use is not compiled.
     start_again();
     let code = "use via_search as _;\n";
     let broken = "use via_search as _;\ncompile_error!(\"not finished\");\n";
@@ -1074,7 +1015,6 @@ fn programs_share_what_cargo_compiled() {
     assert_eq!(runs(), ["auth search"]);
 }
 
-/// Stable Cargo ignores `[unstable]`, so baml must not make Cargo follow it.
 #[test]
 fn nightly_settings_of_the_user() {
     let project = Project::empty();
@@ -1089,8 +1029,6 @@ fn nightly_settings_of_the_user() {
     project.works("", &["run", "main"]);
 }
 
-/// What baml does to share libraries must not reach a Cargo that a `build.rs`
-/// runs.
 #[test]
 fn a_build_script_that_runs_cargo() {
     let project = Project::empty();
@@ -1102,7 +1040,6 @@ fn a_build_script_that_runs_cargo() {
         "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
     );
     project.write("tool/src/lib.rs", "");
-    // Only a nightly Cargo follows this.
     project.write(
         "tool/.cargo/config.toml",
         "[unstable]\nbuild-std = [\"no_such_crate\"]\n",
@@ -1120,7 +1057,6 @@ fn a_build_script_that_runs_cargo() {
     );
     project.works("", &["run", "main"]);
 
-    // This one needs the real channel of its Cargo.
     project.write(
         "build.rs",
         "fn main() {\n    \
@@ -1129,12 +1065,10 @@ fn a_build_script_that_runs_cargo() {
          }\n",
     );
     project.works("", &["run", "main"]);
-    // One that really fails says why.
     project.write("build.rs", "fn main() { panic!(\"no compiler for it\") }\n");
     project.fails("", &["run", "main"], &["no compiler for it"]);
 }
 
-/// Baml has a crate in a folder with this name.
 #[test]
 fn a_package_named_every_package() {
     let project = Project::empty();
@@ -1143,8 +1077,6 @@ fn a_package_named_every_package() {
     project.works("", &["run", "main"]);
 }
 
-/// The project is in a folder of another Cargo workspace, and uses one of its
-/// crates.
 #[test]
 fn a_project_inside_another_cargo_workspace() {
     let project = Project::empty();
@@ -1200,8 +1132,6 @@ fn an_unfinished_outside_package_that_nothing_calls() {
     let printed = project.works("", &["run", "main"]);
     assert!(printed.contains("auth hi"), "{printed}");
 
-    // With a `Cargo.toml` that has nothing to do with BAML, `--locked` has no
-    // `Cargo.lock` to check against.
     let unrelated = Project::empty();
     unrelated.write("baml.toml", "[package]\nname = \"app\"\n\n[dependencies]\n");
     unrelated.replace(
@@ -1230,7 +1160,6 @@ fn an_unfinished_outside_package_that_nothing_calls() {
     assert!(printed.contains("auth hi"), "{printed}");
     assert!(!unrelated.path("Cargo.lock").exists());
 
-    // Only BAML can use its Rust, also without a workspace.
     outer.works("theirs", &["check"]);
     project.replace(
         "Cargo.toml",
@@ -1259,7 +1188,6 @@ fn a_link_out_of_the_project_is_never_written_to() {
     let other = || fs::read_to_string(project.path("other/lib.rs")).unwrap();
     assert_eq!(other(), own);
 
-    // A link inside the project stays a link.
     let project = Project::empty();
     project.write("baml.workspace.toml", "");
     project.add_package("packages/auth/", "auth");
@@ -1331,7 +1259,6 @@ fn two_packages_with_the_same_name() {
     let printed = project.works("home/apps/app", &["run", "main"]);
     assert!(printed.contains("util other"), "{printed}");
 
-    // The same, with Rust that the program does not use.
     project.write(
         "other/baml_src/unused.baml",
         "rust function unused() -> int\n",
@@ -1340,7 +1267,6 @@ fn two_packages_with_the_same_name() {
     assert!(printed.contains("util other"), "{printed}");
 }
 
-/// Tests, and what `baml test` adds to run them, change nothing about the Rust.
 #[test]
 fn tests_do_not_change_the_rust_of_a_package() {
     // Compiled BAML cannot switch between tasks on Windows yet.
@@ -1372,8 +1298,6 @@ fn tests_do_not_change_the_rust_of_a_package() {
     assert_eq!(project.files(".baml/rust/generated"), generated);
 }
 
-/// Another baml writes new Rust after this one has read the old BAML code, and
-/// before Cargo compiles. The two must not end up in one program.
 #[cfg(unix)]
 #[test]
 fn rust_for_another_interface_is_not_linked() {
@@ -1426,7 +1350,6 @@ fn rust_for_another_interface_is_not_linked() {
     assert!(project.path("used").exists(), "{}", text(&output));
     assert!(!output.status.success(), "{}", text(&output));
     assert!(text(&output).contains("link failed"), "{}", text(&output));
-    // Without another baml, the new code works.
     project.works("", &["run", "main"]);
 }
 
@@ -1690,7 +1613,6 @@ fn offline_never_installs_rust() {
         .current_dir(project.path(""))
         .env_remove("BAML_RUSTC")
         .env("RUSTUP_HOME", no_rust.path())
-        // Stops a download that should not happen.
         .env("RUSTUP_DIST_SERVER", "http://127.0.0.1:9")
         .output()
         .expect("run baml");

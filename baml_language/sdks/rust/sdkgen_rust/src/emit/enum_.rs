@@ -1,14 +1,3 @@
-//! Enum emission: a fieldless Rust enum plus the value conversions.
-//! Variant identifiers come from the BAML variant names (respelled under
-//! `naming_convention = "language"`); the wire carries
-//! each variant's declared *value*, so both conversion directions match
-//! on the value string, never the Rust identifier. Under the `serde`
-//! feature a variant is its JSON string, its `@json.rename` or its name, as
-//! in BAML's own JSON.
-//!
-//! The impl shape is pinned by the hand-written executable spec in
-//! `bridge_rust/tests/conversions.rs`.
-
 use baml_sdkgen_types::{Enum, Name};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -21,15 +10,12 @@ pub(crate) fn emit(name: &Name, enum_: &Enum, names: &RustNames) -> TokenStream 
     quote! { #definition #conversions }
 }
 
-/// The enum on the native back end: the same type, with the codecs of the
-/// library's byte format in place of the bridge's conversions.
 pub(crate) fn emit_native(name: &Name, enum_: &Enum, analysis: &Analysis) -> TokenStream {
     let (definition, _) = parts(name, enum_, &analysis.names);
     let codecs = crate::native::enum_impls(name, enum_, analysis);
     quote! { #definition #codecs }
 }
 
-/// The enum's definition, and its bridge conversions.
 fn parts(name: &Name, enum_: &Enum, names: &RustNames) -> (TokenStream, TokenStream) {
     let fqn = name.to_string();
     let ident = idents::ident(names.type_name(name));

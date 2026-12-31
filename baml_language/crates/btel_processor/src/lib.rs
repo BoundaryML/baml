@@ -46,8 +46,6 @@ const _: () =
 struct Processing<P> {
     publisher: P,
     cache: CombiningCache,
-    /// One per producer index, grown as threads beyond the pool's table
-    /// bind producers of their own.
     contexts: Vec<DecoderContext>,
 }
 
@@ -160,7 +158,6 @@ impl<P> Processing<P> {
         macro_rules! completed {
             ($outcome:ident, $reentry:literal) => {{
                 assert!(thread.is_some(), "span completion without thread selector");
-                // Only aggregated here: the announcement form does not matter.
                 let done = record
                     .completion_as(InvocationOutcome::$outcome, $reentry, false, false)
                     .expect("matched a function completion");
@@ -193,8 +190,6 @@ impl<P> Processing<P> {
                     );
                 }
             }
-            // Every function completion form is one population invocation. Its
-            // variant fixes the outcome; thread completions are not invocations.
             SpanRecord::FunctionSpanCompletionOk { .. }
             | SpanRecord::FunctionSpanCompletionOkNeedsAnnouncement { .. }
             | SpanRecord::LateFunctionSpanCompletionOk { .. } => completed!(Ok, false),
@@ -249,8 +244,6 @@ mod runtime;
 pub use runtime::{
     ExecutionScope, FutureErrorLinks, RecordingControl, RuntimeError, SpanOwner, TelemetryRuntime,
 };
-/// What [`TelemetryRuntime::diagnostics`] reads, and the transport readings
-/// it is made of, so a reader need not name the transport crate.
 #[cfg(all(not(target_arch = "wasm32"), feature = "diagnostics"))]
 pub use {
     bex_chunkedringbuffer::{PoolDiagnostics as LaneDiagnostics, Stats as TransportStats},
@@ -259,7 +252,6 @@ pub use {
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum ProcessorError {
-    /// The pool is terminal; producers must stop rather than omit telemetry.
     TransportFailed,
 }
 
@@ -283,8 +275,6 @@ type DeferredSpans<I, V> = std::sync::Arc<
     >,
 >;
 
-/// One exclusive consumer of a chunk pool, bound to the current OS thread.
-/// No SPSC backend, heap access, record cloning, or dynamic dispatch.
 pub struct Processor<InputCapture, ValueCapture, P = NoSinkPublisher> {
     consumer: Consumer<TimingRecord, SpanRecord<InputCapture, ValueCapture>>,
     max_chunks: NonZeroUsize,
@@ -439,7 +429,6 @@ impl<I: Capture, V: Capture, P: Publisher<I, V>> Processor<I, V, P> {
                         );
                         for (thread, context, record) in pending {
                             use btel_records::ContextReference;
-                            // Deferred records never went through a chunk.
                             record.uncharge_captures();
                             let marker = match context {
                                 ContextReference::Empty => SpanRecord::ContextCleared,
@@ -481,8 +470,6 @@ impl<I: Capture, V: Capture, P: Publisher<I, V>> Processor<I, V, P> {
                         publisher::publish_aggregate(&mut self.processing.publisher, delta);
                     });
                     self.next_flush = now + CACHE_FLUSH_INTERVAL_DURATION;
-                    // Publishers without their own deadline retain the original
-                    // periodic flush behavior (including zero-sink windows).
                     if !self.processing.publisher.manages_flush_deadline() {
                         self.processing.publisher.flush();
                     }
@@ -493,7 +480,6 @@ impl<I: Capture, V: Capture, P: Publisher<I, V>> Processor<I, V, P> {
         progress
     }
 
-    /// Only idle consumers wait. Failure conversion is outside the run loop.
     pub fn run(self) -> Result<(), ProcessorError> {
         match catch_unwind(AssertUnwindSafe(move || self.run_loop())) {
             Ok(()) => Ok(()),

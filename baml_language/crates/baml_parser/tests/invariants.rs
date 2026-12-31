@@ -29,7 +29,6 @@ use baml_syntax::{
     tree::{AnyNodeId, Missing, TokenRange, Visitor},
 };
 
-/// Every tree of `.baml` sources this repo owns, relative to this crate.
 const ROOTS: [&str; 4] = [
     "../baml_tests/baml_src",
     "../baml_tests/projects",
@@ -56,20 +55,17 @@ fn source_files() -> Vec<PathBuf> {
     files
 }
 
-/// One part of a node, as its `Walk` reports it.
 #[derive(Debug, Clone, Copy)]
 enum Part {
     Node(&'static str, AnyNodeId),
     Token(&'static str, TokenIdx),
     Range(&'static str, TokenRange),
     Separator(&'static str, TokenIdx),
-    /// An item of a separated list with no separator after it.
     Unseparated(&'static str),
     Missing(&'static str),
 }
 
 impl Part {
-    /// The tokens the part covers, if any.
     fn extent(self, arenas: &Arenas) -> Option<TokenRange> {
         let range = match self {
             Part::Node(_, id) => arenas.span(id),
@@ -117,20 +113,14 @@ impl Visitor for Parts {
     }
 }
 
-/// What one walk of a tree found.
 #[derive(Default)]
 struct Walk {
-    /// Owner count per significant token.
     owners: BTreeMap<TokenIdx, u32>,
-    /// Reference count per node.
     refs: BTreeMap<AnyNodeId, u32>,
     missing: Vec<AnyNodeId>,
     bogus: Vec<AnyNodeId>,
-    /// Nodes whose children are out of source order.
     disordered: Vec<AnyNodeId>,
-    /// Nodes whose stored span differs from their children's.
     misspanned: Vec<(AnyNodeId, TokenRange, Option<TokenRange>)>,
-    /// Nodes with a separated-list item after one with no separator.
     unseparated: Vec<(AnyNodeId, &'static str)>,
 }
 
@@ -205,7 +195,6 @@ fn tree_invariants_hold_on_every_corpus_file() {
         let w = walk(tree);
         let label = path.display();
 
-        // Unconditional: reachability and single reference.
         let reachable: BTreeSet<AnyNodeId> = w.refs.keys().copied().collect();
         for id in tree.arenas().all_ids() {
             if !reachable.contains(&id) {
@@ -217,7 +206,6 @@ fn tree_invariants_hold_on_every_corpus_file() {
                 let _ = writeln!(report, "{label}: {:?} referenced {n} times", id.kind());
             }
         }
-        // Unconditional: no token owned twice.
         for (idx, n) in &w.owners {
             if *n > 1 {
                 let range = tree.tokens().range(*idx);
@@ -228,7 +216,6 @@ fn tree_invariants_hold_on_every_corpus_file() {
                 );
             }
         }
-        // Unconditional: children in source order.
         for id in &w.disordered {
             let _ = writeln!(
                 report,
@@ -240,7 +227,6 @@ fn tree_invariants_hold_on_every_corpus_file() {
         if !parsed.errors.is_empty() {
             continue;
         }
-        // Error-free: complete.
         for idx in tree.tokens().iter() {
             if !tree.tokens().kind(idx).is_trivia() && !w.owners.contains_key(&idx) {
                 let range = tree.tokens().range(idx);
@@ -265,7 +251,6 @@ fn tree_invariants_hold_on_every_corpus_file() {
                 tree.arenas().span(*id)
             );
         }
-        // Error-free: the stored span is the children's span.
         for (id, stored, derived) in &w.misspanned {
             let _ = writeln!(
                 report,
@@ -273,7 +258,6 @@ fn tree_invariants_hold_on_every_corpus_file() {
                 id.kind()
             );
         }
-        // Error-free: every item but the last has its separator.
         for (id, field) in &w.unseparated {
             let _ = writeln!(
                 report,

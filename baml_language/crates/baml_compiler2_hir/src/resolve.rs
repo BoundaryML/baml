@@ -17,10 +17,8 @@ use crate::{
     semantic_index::DefinitionSite,
 };
 
-/// What a name resolves to - produced on demand, NOT stored in a map.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedName<'db> {
-    /// Local variable (let binding or parameter).
     Local {
         name: Name,
         definition_site: DefinitionSite,
@@ -29,7 +27,6 @@ pub enum ResolvedName<'db> {
     /// of any package it reaches when written qualified (`baml.iter.Range`,
     /// `root.X`).
     Item(Definition<'db>),
-    /// Could not resolve.
     Unknown,
 }
 
@@ -65,8 +62,6 @@ fn unshadowed<'a, K>(
         .map(|(name, kind)| (name.clone(), kind))
 }
 
-/// Resolve a bare `name` at `at_offset` in `file`, honoring local
-/// shadowing (a local wins over any item of the same name).
 pub fn resolve_name_at<'db>(
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -76,8 +71,6 @@ pub fn resolve_name_at<'db>(
     resolve_name_at_in_scope(db, file, at_offset, name, None)
 }
 
-/// Like [`resolve_name_at`], but disambiguates functions that both cover
-/// `at_offset` by requiring the scope name to match `scope_name`.
 pub fn resolve_name_at_in_scope<'db>(
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -99,7 +92,6 @@ pub fn resolve_name_at_in_scope<'db>(
         .map_or(ResolvedName::Unknown, ResolvedName::Item)
 }
 
-/// One name that resolves at a position, with what it resolves to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopeName<'db> {
     pub name: Name,
@@ -114,7 +106,6 @@ pub struct ScopeName<'db> {
 pub enum ScopeNameKind<'db> {
     Local,
     Item(Definition<'db>),
-    /// A generic parameter declared by an enclosing item (`T`).
     GenericParam,
     /// A dependency package name, which can only root a qualified path.
     Package,
@@ -218,12 +209,6 @@ fn accessible_path_package<'db, 'a>(
     Some((package, crate::package::package_items(db, package), rest))
 }
 
-/// Resolve a path expression at a given position.
-///
-/// Single-segment paths are resolved via `resolve_name_at`. Multi-segment
-/// paths treat the first segment as either `root` (the current file's
-/// package) or a package the file's package can spell; the remaining
-/// segments look up inside that package.
 pub fn resolve_path_at<'db>(
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -241,11 +226,6 @@ pub fn resolve_path_at<'db>(
     qualified().map_or(ResolvedName::Unknown, ResolvedName::Item)
 }
 
-/// Resolve a path *prefix* that names a namespace - a package (`baml`,
-/// `root`) and/or a namespace within it. `Some(is_builtin)` reports whether
-/// the namespace lives outside the file's own package; `None` means the
-/// prefix names nothing (stays neutral rather than painting a bogus
-/// namespace).
 pub fn resolve_namespace_prefix(
     db: &dyn crate::Db,
     file: SourceFile,
@@ -257,11 +237,6 @@ pub fn resolve_namespace_prefix(
     is_namespace.then(|| package != file.source_root(db))
 }
 
-/// The type a qualified path names: `baml.iter.Range`, `root.Point`.
-///
-/// Shares `accessible_path_package` with [`resolve_path_at`] and
-/// [`namespace_members_at`], so a qualifier reaches the same packages a
-/// written path does — and only a package a file actually depends on.
 pub fn qualified_type_at<'db>(
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -275,7 +250,6 @@ pub fn qualified_type_at<'db>(
     items.lookup_type(namespace, item)
 }
 
-/// One thing that can follow a package/namespace qualifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamespaceMember<'db> {
     pub name: Name,
@@ -285,7 +259,6 @@ pub struct NamespaceMember<'db> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NamespaceMemberKind<'db> {
     Item(Definition<'db>),
-    /// A child namespace: `baml.` offers `http`, which qualifies further.
     Namespace,
 }
 
@@ -320,7 +293,6 @@ pub fn namespace_members_at<'db>(
         );
     }
 
-    // The next segment of every namespace that extends this prefix.
     for path in items.namespaces.keys() {
         if let Some([child, ..]) = path.strip_prefix(prefix)
             && !out.iter().any(|member| member.name == *child)
@@ -335,8 +307,6 @@ pub fn namespace_members_at<'db>(
     (!out.is_empty()).then_some(out)
 }
 
-/// Resolve `Enum.Variant` - the leaf of an enum-rooted type path. `true`
-/// only for a real variant, so a typo'd `Enum.Nope` stays a plain type.
 pub fn resolve_enum_variant(
     db: &dyn crate::Db,
     file: SourceFile,
@@ -356,8 +326,6 @@ pub fn resolve_enum_variant(
         .any(|v| v.name == *variant)
 }
 
-/// Resolve a field of the type named by `type_segments` (class or
-/// interface). `true` only when the field exists on that type.
 pub fn resolve_field(
     db: &dyn crate::Db,
     file: SourceFile,

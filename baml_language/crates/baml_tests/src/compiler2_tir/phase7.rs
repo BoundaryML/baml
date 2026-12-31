@@ -60,8 +60,6 @@ fn null_condition_narrowing_matrix() {
     ]));
 }
 
-// ── Early-return narrowing ────────────────────────────────────────────────────
-
 #[test]
 fn early_return_narrowing_matrix() {
     insta::assert_snapshot!(render_labeled_cases(&[
@@ -132,8 +130,6 @@ fn narrowed_value_consumer_matrix() {
         ),
     ]));
 }
-
-// ── Assignment in narrowed branch ──────────────────────────────────────────────
 
 #[test]
 fn narrowed_assignment_matrix() {
@@ -253,10 +249,6 @@ fn early_return_narrowing_inside_nested_block_does_not_leak() {
 }"#,
     );
     let output = render_tir(&db, file);
-    // hir_ty's flow narrowing is PATH-SENSITIVE across sequential blocks
-    // (rustc-style): the nested block unconditionally returns when `x`
-    // is null, so afterwards `x` provably isn't - a strictly stronger,
-    // sound refinement TIR scoped away.
     assert!(
         output.contains("return x : int"),
         "the early return proves `x` non-null for the rest of the body:\n{output}"
@@ -281,9 +273,6 @@ function f(x: Foo | int) -> int {
 "#,
     );
     let output = render_tir(&db, file);
-    // hir_ty types the failed member access with the ERROR sentinel
-    // (replace-with-error, not TIR's `unknown`) and reports the member
-    // error; the capture still blocks narrowing.
     assert!(
         output.contains("x.field : !error")
             && output.contains("type `int | Foo` has no member `field`"),
@@ -356,7 +345,6 @@ function f(box: Box) -> int {
 "#,
     );
     let output = render_tir(&db, file);
-    // Error-sentinel typing as above; the field scrutinee stays unnarrowed.
     assert!(
         output.contains("box.value.field : !error")
             && output.contains("type `int | Foo` has no member `field`"),

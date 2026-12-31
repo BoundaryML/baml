@@ -20,8 +20,6 @@ use crate::{
 /// The longest source BCS takes: one blob of its upload envelope.
 const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 
-/// One build as it is sent: the request, and the source its descriptor
-/// names.
 #[derive(Clone, Debug)]
 pub struct Registration {
     request: wire::RegisterBuild,
@@ -80,7 +78,6 @@ impl Registration {
         }
     }
 
-    /// Registers the build, then uploads its source when BCS asks for it.
     pub(crate) async fn send(
         &self,
         client: &Client,
@@ -155,8 +152,6 @@ impl Registration {
         Err(last_failure.map_or(DeliveryError::Http, DeliveryError::Api))
     }
 
-    /// The longest [`Self::send`] takes: every attempt of both requests at
-    /// its full timeout.
     fn window(&self, config: &DeliveryConfig) -> Duration {
         let source = self.source.as_ref().map_or(0, Bytes::len);
         config
@@ -167,8 +162,6 @@ impl Registration {
     }
 }
 
-/// Whether BCS takes `text` at `path`: it refuses a path that is not a plain
-/// relative one, and a path or file longer than one captured leaf.
 fn uploadable(path: &str, text: &str) -> bool {
     let limit = btel_settings::snapshot::MAX_LEAF_BYTES;
     path.len() <= limit

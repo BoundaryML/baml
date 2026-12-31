@@ -98,7 +98,6 @@ func Setup() *Tree {
 	return &Tree{doc: doc, users: list.([]any)}
 }
 
-// path follows the `.field` and `[index]` steps of a jq-style selector.
 func path(j any, selector string) (any, error) {
 	current := j
 	i := 0

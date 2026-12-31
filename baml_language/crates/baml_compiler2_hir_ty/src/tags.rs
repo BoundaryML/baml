@@ -39,7 +39,6 @@ use crate::{
     package_interface::ExportedType,
 };
 
-/// Which declaration slot a tag is attached to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TagPosition {
     Class,
@@ -58,7 +57,6 @@ impl TagPosition {
         Self::Function,
     ];
 
-    /// Interface name inside the `reflect` package for this position.
     pub const fn interface_short_name(self) -> &'static str {
         match self {
             Self::Class => "ClassTag",
@@ -69,7 +67,6 @@ impl TagPosition {
         }
     }
 
-    /// Qualified display name (`reflect.ClassTag`, ...).
     pub const fn interface_display_name(self) -> &'static str {
         match self {
             Self::Class => "reflect.ClassTag",
@@ -81,23 +78,18 @@ impl TagPosition {
     }
 }
 
-/// One validated typed tag attachment ready for inference, MIR thunk synthesis,
-/// and compile-time consumers (`baml_sdkgen`, `json_attrs`, etc.).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedTag<'db> {
     /// Owning tag arena (`BodyOwnerId::ClassTags`, `BodyOwnerId::EnumTags`, or
     /// `BodyOwnerId::FunctionTags`).
     pub owner: BodyOwnerId<'db>,
-    /// Concrete tag class (`DeclName`, e.g. `baml.json.Rename` or `proto.Field`).
     pub tag_class: DeclName,
-    /// The `build_tag` method from `tag_class`'s `implements reflect.<Pos>Tag` block.
     pub build_tag: FunctionRef<'db>,
     /// One entry per parameter of `build_tag`, in parameter declaration order:
     /// `Some(expr_id)` when explicitly passed at the tag site (pointing into
     /// `owner`'s `TagExprs` arena), `None` when omitted (callee evaluates its
     /// default via `Constant::OmittedArg`).
     pub param_args: Vec<Option<ExprId>>,
-    /// Source span of the `@Path(...)` attachment.
     pub span: TextRange,
 }
 
@@ -259,14 +251,10 @@ pub fn stdlib_tags<'db>(
     out
 }
 
-/// All validated typed tags on a class and its fields, plus any tag diagnostics.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CheckedClassTags<'db> {
     pub class_tags: Vec<ResolvedTag<'db>>,
-    /// Parallel to `ClassData::fields`.
     pub field_tags: Vec<Vec<ResolvedTag<'db>>>,
-    /// Tag argument expressions paired with their expected `build_tag`
-    /// parameter type, consumed by `infer_body(BodyOwnerId::ClassTags)`.
     pub(crate) arg_checks: Vec<(ExprId, Ty)>,
     pub diagnostics: Vec<(TextRange, TirTypeError)>,
 }
@@ -275,14 +263,10 @@ pub struct CheckedClassTags<'db> {
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for CheckedClassTags<'_> {}
 
-/// All validated typed tags on an enum and its variants, plus any tag diagnostics.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CheckedEnumTags<'db> {
     pub enum_tags: Vec<ResolvedTag<'db>>,
-    /// Parallel to `EnumData::variants`.
     pub variant_tags: Vec<Vec<ResolvedTag<'db>>>,
-    /// Tag argument expressions paired with their expected `build_tag`
-    /// parameter type, consumed by `infer_body(BodyOwnerId::EnumTags)`.
     pub(crate) arg_checks: Vec<(ExprId, Ty)>,
     pub diagnostics: Vec<(TextRange, TirTypeError)>,
 }
@@ -291,7 +275,6 @@ pub struct CheckedEnumTags<'db> {
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for CheckedEnumTags<'_> {}
 
-/// Validate and resolve all typed `@` tags on `class` and its fields.
 #[salsa::tracked(returns(ref))]
 pub fn checked_class_tags<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -314,7 +297,6 @@ pub fn checked_class_tags<'db>(
     }
 }
 
-/// Validate and resolve all typed `@` tags on `enm` and its variants.
 #[salsa::tracked(returns(ref))]
 pub fn checked_enum_tags<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
@@ -390,8 +372,6 @@ fn class_is_generic(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> bool {
     class_ref_of(db, head).is_some_and(|class| !class_generic_params(db, class).is_empty())
 }
 
-/// Returns `true` if concrete (non-generic) class `head` implements the
-/// `reflect.<Pos>Tag` interface for `position`.
 pub fn class_implements_tag(
     db: &dyn baml_compiler2_hir::Db,
     head: &DeclName,
@@ -400,8 +380,6 @@ pub fn class_implements_tag(
     !class_is_generic(db, head) && tag_impl(db, head, position).is_some()
 }
 
-/// Returns `(namespace, class_name)` for every public, non-generic class in a
-/// mounted package interface `root` that implements `reflect.<position>Tag`.
 pub fn mounted_tag_classes(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,

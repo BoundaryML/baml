@@ -15,14 +15,10 @@ use std::{
     },
 };
 
-/// This process's directories, removed at exit when no test failed.
 static DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-/// A test panicked in this process.
 static FAILED: AtomicBool = AtomicBool::new(false);
 static INSTALL: std::sync::Once = std::sync::Once::new();
 
-/// This process's directory `<parent>/<prefix><pid>`, made on first use,
-/// after the sweep of `parent`'s dead siblings.
 pub(crate) fn run_dir(parent: &Path, prefix: &str) -> PathBuf {
     INSTALL.call_once(install);
     let dir = parent.join(format!("{prefix}{}", std::process::id()));
@@ -37,8 +33,6 @@ pub(crate) fn run_dir(parent: &Path, prefix: &str) -> PathBuf {
     dir
 }
 
-/// A panic marks the run failed (no test catches one on purpose), and the
-/// directories are removed at exit unless it did.
 fn install() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -65,9 +59,6 @@ extern "C" fn remove_at_exit() {
     }
 }
 
-/// Removes the entries of `parent` named `<prefix><pid>` or
-/// `<prefix><name>-<pid>` whose process is not running. The running
-/// processes are listed once (`ps`); if they cannot be, nothing is removed.
 fn sweep(parent: &Path, prefix: &str) {
     #[cfg(unix)]
     {

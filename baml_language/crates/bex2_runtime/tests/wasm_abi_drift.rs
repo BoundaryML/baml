@@ -18,14 +18,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Source files whose definitions never build for wasm32.
 const NATIVE_ONLY_FILES: &[&str] = &[
     "bex2_scheduler/src/switch.rs",
     "bex2_runtime/src/cli_entry.rs",
 ];
 
-/// Imports that only the native executable's entry point uses; a wasm module
-/// starts through the embedding API instead.
 const NATIVE_ONLY_IMPORTS: &[&str] = &["baml_rt_main"];
 
 #[derive(Debug)]
@@ -75,7 +72,6 @@ fn split_list(s: &str) -> Vec<String> {
 fn parse_imports() -> Vec<Import> {
     let path = crates_dir().join("bex2_abi/src/runtime_imports.rs");
     let text = fs::read_to_string(&path).expect("runtime_imports.rs");
-    // Entries are `Variant / field : Kind "baml_rt_..." (params) -> (results) [Ret], EFFECTS, Reach;`
     let body = text
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
@@ -109,7 +105,6 @@ fn parse_imports() -> Vec<Import> {
     out
 }
 
-/// Returns the contents of the first balanced `( ... )` in `s` and the text after it.
 fn parenthesized(s: &str) -> Option<(&str, &str)> {
     let start = s.find('(')?;
     let mut depth = 0;
@@ -139,7 +134,6 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The attribute block directly above the item starting at `pos`.
 fn attributes_before(text: &str, pos: usize) -> &str {
     let before = &text[..pos];
     let item_start = before.rfind('\n').map_or(0, |i| i + 1);
@@ -227,7 +221,6 @@ fn parse_definitions() -> Vec<(String, Definition)> {
     out
 }
 
-/// Lowers a Rust parameter or result type under the wasm32 C ABI.
 fn lower_rust(ty: &str) -> Result<&'static str, String> {
     let ty = ty.trim();
     let pointer_like = ty.starts_with('*')

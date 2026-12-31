@@ -48,12 +48,10 @@ impl CancellationToken {
     }
 }
 
-/// Monotonic identity for one transport connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionId(u64);
 
 impl SessionId {
-    /// The process-local numeric identity. This is useful for logging only.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
@@ -80,7 +78,6 @@ impl ResponseToken {
     }
 }
 
-/// Sequence assigned to each admitted non-cancellation message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IngressSequence(u64);
 
@@ -91,7 +88,6 @@ impl IngressSequence {
     }
 }
 
-/// Per-connection lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleState {
     PreInitialize,
@@ -108,13 +104,9 @@ pub enum AdmissionClass {
     /// Read-only editor queries and formatting. These use the smaller read
     /// budget and are rejected rather than backpressuring mutation traffic.
     Read,
-    /// A lifecycle barrier such as initialize, initialized, or shutdown.
     Lifecycle,
-    /// A source/workspace mutation barrier.
     Mutation,
-    /// A request whose handler may commit an external side effect.
     SideEffecting,
-    /// An ordinary notification that is neither a mutation nor lifecycle.
     Other,
 }
 
@@ -124,12 +116,9 @@ impl AdmissionClass {
     }
 }
 
-/// What a running handler should do when cancellation wins response ownership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancellationBehavior {
-    /// Claim the response and signal the operation-owned token.
     SignalAtSafePoints,
-    /// Claim the response, but let already-started effects finish normally.
     ClaimResponseOnly,
     /// Once running, cancellation is a no-op. Queued work is still removable.
     NonCancellableWhenRunning,
@@ -379,7 +368,6 @@ pub enum AdmissionResult {
     },
     Dropped(DropReason),
     Backpressure(BackpressureReason),
-    /// `$/cancelRequest` must enter [`IngressScheduler::admit_cancel`].
     UseControlPath,
     Exited(SessionTermination),
     UnknownSession,
@@ -548,7 +536,6 @@ struct QueuedCancel {
     charge_bytes: usize,
 }
 
-/// Process-owned scheduler shared by every LSP transport adapter.
 pub struct IngressScheduler {
     limits: IngressLimits,
     next_session_id: u64,
@@ -589,7 +576,6 @@ impl IngressScheduler {
         })
     }
 
-    /// Opens a fresh connection.
     pub fn open_session(&mut self) -> OpenSession {
         let session_id = SessionId(self.next_session_id);
         self.next_session_id = self.next_session_id.saturating_add(1);
@@ -807,12 +793,6 @@ impl IngressScheduler {
                     if request_data.is_some() {
                         self.release_response();
                     }
-                    // Any other message whose size alone exceeds its class's
-                    // byte capacity can never be admitted: report it once
-                    // instead of backpressuring the transport forever. The
-                    // session stays alive; a request receives a typed
-                    // RequestFailed response and non-mutation notifications
-                    // and client responses are dropped.
                     if self.permanently_oversized(policy.class, serialized_bytes)
                         && !oversized_mutation
                     {
@@ -1137,9 +1117,6 @@ impl IngressScheduler {
         self.outbound_response_bytes -= self.limits.response_reservation_bytes;
     }
 
-    /// True when `bytes` alone exceeds the class's byte capacity — such a
-    /// message cannot be admitted even from an empty queue, so retrying is a
-    /// livelock, not backpressure.
     fn permanently_oversized(&self, class: AdmissionClass, bytes: usize) -> bool {
         let byte_limit = if class.is_reserved() {
             self.limits.normal_bytes + self.limits.reserved_bytes
@@ -1382,8 +1359,6 @@ enum LifecycleAction {
     NoChange,
     BeginInitialize,
     Initialized,
-    /// Pipelined `initialized` while `initialize` is still responding: admit
-    /// FIFO, decide acceptance at dispatch (see [`QueuedItem::initialized_gate`]).
     QueueInitialized,
     BeginShutdown,
     Reject(ProtocolErrorKind, &'static str),
@@ -1441,9 +1416,6 @@ fn lifecycle_action(state: LifecycleState, message: &Message) -> LifecycleAction
         Message::Notification(notification) if notification.method == "initialized" => {
             match state {
                 LifecycleState::InitializeResponded => LifecycleAction::Initialized,
-                // A pipelined client may send `initialized` before it could
-                // have read the initialize response. Queue it FIFO behind the
-                // in-flight initialize; dispatch decides acceptance.
                 LifecycleState::InitializeResponding => LifecycleAction::QueueInitialized,
                 _ => LifecycleAction::Drop(DropReason::InitializedInWrongState),
             }
@@ -1933,8 +1905,6 @@ mod tests {
             scheduler.admit_cancel(session, RequestId::from(3), 1),
             ControlAdmission::Backpressure
         );
-        // A control that alone exceeds the control byte budget can never be
-        // admitted: it is dropped, not retried forever.
         assert_eq!(
             scheduler.admit_cancel(session, RequestId::from(4), 11),
             ControlAdmission::Oversized
@@ -2078,9 +2048,6 @@ mod tests {
         );
     }
 
-    /// A custom policy must not reopen the canceled-response vs
-    /// committed-effect race on protected methods: the forced
-    /// `NonCancellableWhenRunning` survives an attempted downgrade.
     #[test]
     fn forced_cancellation_of_protected_methods_cannot_be_downgraded() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
@@ -2101,7 +2068,6 @@ mod tests {
         };
         let _ = scheduler.next_event();
 
-        // Running: cancellation must be a no-op despite the requested policy.
         assert_eq!(
             scheduler.admit_cancel(session, RequestId::from(2), 10),
             ControlAdmission::Admitted
@@ -2200,10 +2166,6 @@ mod tests {
         ));
     }
 
-    /// A pipelined client (initialize + initialized in one burst, without
-    /// waiting for the response) must still reach `Initialized`: the early
-    /// `initialized` queues FIFO behind the in-flight initialize and is
-    /// accepted at dispatch, strictly after the response was ordered.
     #[test]
     fn pipelined_initialized_is_accepted_after_the_response_is_ordered() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
@@ -2224,8 +2186,6 @@ mod tests {
             ),
             AdmissionResult::Admitted { .. }
         ));
-        // Still not initialized: requests between the response and a *valid*
-        // initialized are rejected, and the state has not advanced.
         assert_eq!(
             scheduler.lifecycle(session),
             Some(LifecycleState::InitializeResponding)
@@ -2241,7 +2201,6 @@ mod tests {
             }
         ));
 
-        // FIFO: initialize dispatches first; its response is ordered.
         let SchedulerEvent::Dispatch(dispatch) = scheduler.next_event().unwrap() else {
             panic!("expected initialize dispatch");
         };
@@ -2252,7 +2211,6 @@ mod tests {
         );
         assert_eq!(scheduler.response_ordered(&token), ResponseOrder::Ordered);
 
-        // The queued initialized now dispatches and advances the lifecycle.
         let SchedulerEvent::Dispatch(dispatch) = scheduler.next_event().unwrap() else {
             panic!("expected the queued initialized to dispatch");
         };
@@ -2266,10 +2224,6 @@ mod tests {
         );
     }
 
-    /// If the initialize response was never ordered (failed handler → the
-    /// session is torn down; saturated sink → still responding), a queued
-    /// pipelined `initialized` is dropped at dispatch instead of advancing
-    /// the lifecycle past an undelivered response.
     #[test]
     fn pipelined_initialized_is_dropped_when_the_response_was_not_ordered() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
@@ -2290,8 +2244,6 @@ mod tests {
         let Some(SchedulerEvent::Dispatch(_)) = scheduler.next_event() else {
             panic!("expected initialize dispatch");
         };
-        // The response is never claimed/ordered: the queued initialized is
-        // skipped and the state stays InitializeResponding.
         assert!(scheduler.next_event().is_none());
         assert_eq!(
             scheduler.lifecycle(session),
@@ -2299,17 +2251,12 @@ mod tests {
         );
     }
 
-    /// Defect containment: a message that can never fit its class's byte
-    /// budget must not close the session or backpressure forever — a request
-    /// gets one typed `RequestFailed`, a notification/client response is
-    /// dropped, and later traffic on the same session is admitted normally.
     #[test]
     fn permanently_oversized_messages_are_contained_per_message() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
         let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
 
-        // Side-effecting request over normal+reserve bytes (200+200).
         assert!(matches!(
             scheduler.admit_message(session, request(2, "workspace/executeCommand"), 500),
             AdmissionResult::Rejected {
@@ -2320,7 +2267,6 @@ mod tests {
                 ..
             }
         ));
-        // Read request over the read byte budget (100).
         assert!(matches!(
             scheduler.admit_message(session, request(3, "textDocument/inlayHint"), 150),
             AdmissionResult::Rejected {
@@ -2331,7 +2277,6 @@ mod tests {
                 ..
             }
         ));
-        // Client response over the ordinary byte budget: dropped.
         let response = Message::Response(lsp_server::Response {
             id: RequestId::from(77),
             result: Some(serde_json::Value::Null),
@@ -2342,7 +2287,6 @@ mod tests {
             AdmissionResult::Dropped(DropReason::OversizedMessage)
         );
 
-        // The session survives: ordinary traffic is still admitted.
         assert_eq!(
             scheduler.lifecycle(session),
             Some(LifecycleState::Initialized)
@@ -2353,18 +2297,12 @@ mod tests {
         ));
     }
 
-    /// A mutation notification whose size alone exceeds its class's byte
-    /// budget is admitted anyway (dropping it would silently desync the
-    /// editor overlay): the queue's byte counter overshoots by that one
-    /// message, other traffic backpressures until it drains, and draining
-    /// restores normal admission.
     #[test]
     fn oversized_mutation_notification_is_admitted_with_byte_overshoot() {
         let mut scheduler = IngressScheduler::new(limits()).unwrap();
         let session = scheduler.open_session().session_id;
         initialize(&mut scheduler, session, 1);
 
-        // 500 bytes > normal+reserve (200+200): admitted, not dropped.
         assert!(matches!(
             scheduler.admit_message(session, full_change("file:///a.baml", 2, "huge"), 500),
             AdmissionResult::Admitted {
@@ -2372,9 +2310,6 @@ mod tests {
                 ..
             }
         ));
-        // The overshoot saturates the byte budget for everything else:
-        // a read request is rejected (not backpressured), a second
-        // oversized mutation backpressures until the first drains.
         assert!(matches!(
             scheduler.admit_message(session, request(3, "textDocument/hover"), 20),
             AdmissionResult::Rejected { .. }
@@ -2384,8 +2319,6 @@ mod tests {
             AdmissionResult::Backpressure(_)
         ));
 
-        // Draining the big change releases its charge and restores normal
-        // admission.
         let Some(SchedulerEvent::Dispatch(item)) = scheduler.next_event() else {
             panic!("the oversized change must dispatch");
         };
@@ -2399,9 +2332,6 @@ mod tests {
         ));
     }
 
-    /// Transient saturation of the same class still backpressures: the
-    /// permanent-oversize path only triggers when the size alone can never
-    /// fit, never for a queue that merely happens to be full.
     #[test]
     fn transient_saturation_still_backpressures_admissible_sizes() {
         let mut tight = limits();

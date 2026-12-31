@@ -18,8 +18,6 @@ use crate::{
 
 #[derive(Clone, Debug)]
 pub struct CloudPublisherConfig {
-    /// Bounded recent-offer deduplication of blob IDs, not authoritative CAS
-    /// availability.
     pub max_offered_ids: usize,
     /// Soft per-file targets: blobs waiting for a file, and the retained
     /// memory of the captures they belong to. A single capture may exceed
@@ -28,8 +26,6 @@ pub struct CloudPublisherConfig {
     /// plan takes unless the deadline or the byte targets say so.
     pub candidate_target: usize,
     pub retained_bytes_target: usize,
-    /// Hard count of captures held across the queue and staged files, not
-    /// per batch.
     pub max_pending_snapshots: usize,
     /// Sum of `Snapshot::retained_bytes` across those captures. No capture
     /// is refused for its size: one larger than all of this is held alone.
@@ -87,39 +83,26 @@ pub struct CloudPublisher {
     recording: RecordingBuilder,
     recording_target: usize,
     config: CloudPublisherConfig,
-    /// Recently offered blob IDs, oldest first.
     offered: HashSet<CasId>,
     offered_order: VecDeque<CasId>,
-    /// Blob IDs queued or staged, whatever `offered` retains.
     inflight: HashSet<CasId>,
     metadata: MetadataJournal,
-    /// Captures that queued blobs are written from, oldest first;
-    /// `first_owner` numbers the front.
     owners: VecDeque<Owner>,
     first_owner: u64,
     next_owner: u64,
-    /// Blobs waiting for a file, oldest first. A capture's blobs are
-    /// contiguous, so captures complete in order.
     queue: VecDeque<Queued>,
-    /// Retained memory of the captures in `owners` and of the queued strings.
     queued_bytes: usize,
     staged: Vec<PendingFile>,
-    /// Captures held anywhere in this publisher, and the retained memory of
-    /// those and of the strings held.
     retained_snapshots: usize,
     retained_bytes: usize,
     staged_recording_bytes: usize,
     preflight_size: Option<(CasId, usize)>,
     failure: Option<DeliveryError>,
     delivery: BcsDeliveryHandle,
-    /// Where this publisher reports what it holds, after each batch.
     #[cfg(feature = "diagnostics")]
     gauges: Option<Arc<PublisherGauges>>,
 }
 
-/// What the publisher holds, published after each batch for a reader on
-/// another thread: the publisher itself lives on the processor's.
-/// Measurement only, under the `diagnostics` feature.
 #[cfg(feature = "diagnostics")]
 #[derive(Default)]
 pub struct PublisherGauges {
@@ -136,27 +119,17 @@ pub struct PublisherGauges {
     peak_staged_bytes: std::sync::atomic::AtomicUsize,
 }
 
-/// A reading of [`PublisherGauges`].
 #[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PublisherDiagnostics {
-    /// Captures held across the queue and staged files.
     pub retained_captures: usize,
-    /// Their retained memory, and the queued strings'.
     pub retained_bytes: usize,
-    /// Blobs waiting for a file.
     pub queued_blobs: usize,
     pub queued_bytes: usize,
-    /// Sealed files the last service found staged, and their bytes: staging
-    /// is emptied by every service, so this is what it held going in.
     pub staged_files: usize,
     pub staged_bytes: usize,
-    /// The open recording file's encoded size so far.
     pub open_file_bytes: usize,
-    /// Blob IDs remembered as recently offered.
     pub offered_ids: usize,
-    /// The most of each held at once, noted where each peaks: a shutdown
-    /// reading of the rest is zero.
     pub peak_retained_bytes: usize,
     pub peak_queued_bytes: usize,
     pub peak_staged_bytes: usize,
@@ -182,25 +155,20 @@ impl PublisherGauges {
     }
 }
 
-/// A capture that blobs still queued are written from.
 struct Owner {
     structure: Arc<Structure>,
     size: usize,
     queued: u32,
 }
 
-/// A blob waiting for a file.
 struct Queued {
     id: CasId,
     encoded_len: u64,
     held: Held,
 }
 
-/// Where a queued blob's bytes come from.
 enum Held {
-    /// A string blob, which holds its own content.
     Leaf(Leaf),
-    /// A blob written from the capture numbered `owner`.
     Kept { owner: u64, blob: BlobIndex },
 }
 
@@ -209,26 +177,19 @@ struct PendingFile {
     window: Window,
 }
 
-/// Whether servicing seals the open file. Only `End` claims `RecordingEnd`.
 #[derive(Clone, Copy)]
 enum Seal {
     IfDue,
     Now,
-    /// Seal files only to carry the blobs the end file cannot take.
     Carriers,
-    /// Seal files only to carry every queued blob.
     Drain,
     End,
 }
 
-/// How much of the queue goes in files that carry nothing else.
 #[derive(Clone, Copy)]
 enum Carry {
-    /// While a file's worth of blobs waits, or more than one file takes.
     Pressure,
-    /// Until one more file takes the rest.
     Overflow,
-    /// All of it.
     Everything,
 }
 
@@ -279,7 +240,6 @@ impl CloudPublisher {
         })
     }
 
-    /// Report what this publisher holds to `gauges` after each batch.
     #[cfg(feature = "diagnostics")]
     #[must_use]
     pub fn with_gauges(mut self, gauges: Arc<PublisherGauges>) -> Self {
@@ -306,9 +266,6 @@ impl CloudPublisher {
         self.note_retained_peaks();
     }
 
-    /// The queue and the retained captures peak after a record's captures
-    /// are retained and before pressure seals a file: noted there, and after
-    /// each batch.
     #[cfg(feature = "diagnostics")]
     fn note_retained_peaks(&self) {
         use std::sync::atomic::Ordering::Relaxed;
@@ -328,8 +285,6 @@ impl CloudPublisher {
         self
     }
 
-    /// The process description; its sources capture is offered like any
-    /// other capture.
     #[must_use]
     pub fn with_process(mut self, process: btel_recorder::ProcessRecording) -> Self {
         self.recording = self.recording.with_process(process);
@@ -340,7 +295,6 @@ impl CloudPublisher {
         self
     }
 
-    /// Owned function definitions copied before execution, shared with the recording builder.
     #[must_use]
     pub fn with_function_metadata(
         mut self,
@@ -389,14 +343,11 @@ impl CloudPublisher {
         let progress = self.delivery.take_progress();
         self.metadata.acknowledge(progress.recording_acked_through);
         if progress.reset_cas {
-            // Queued and staged blobs stay protected by `inflight`.
             self.offered.clear();
             self.offered_order.clear();
         }
     }
 
-    /// Whether `size` more may be held, with the storages of `slots`
-    /// captures: within the budgets, or alone, however large it is.
     fn has_room(&self, size: usize, slots: usize) -> bool {
         self.retained_snapshots.saturating_add(slots) <= self.config.max_pending_snapshots
             && (self.retained_bytes == 0
@@ -406,9 +357,6 @@ impl CloudPublisher {
                     .is_some_and(|total| total <= self.config.max_retained_bytes))
     }
 
-    /// Send what is held: the open file with the queue's head, then files
-    /// carrying the rest for as long as `more` asks and any can be sent.
-    /// Delivery's admission is the wait.
     fn send(&mut self, more: impl Fn(&Self) -> bool) {
         self.service(Instant::now(), Seal::Now);
         while self.failure.is_none() && !self.queue.is_empty() && more(self) {
@@ -420,9 +368,6 @@ impl CloudPublisher {
         }
     }
 
-    /// Seal the open file if it is due and submit what is staged. The
-    /// deadline is for everything that waits, so a due file is followed by
-    /// files carrying the rest of the queue.
     fn tick(&mut self, now: Instant) {
         if self
             .recording
@@ -453,7 +398,6 @@ impl CloudPublisher {
             Some(_) | None => snapshot.retained_bytes(),
         };
         let Split { leaves, structure } = snapshot.split();
-        // What the strings took with them is no longer the capture's.
         let given = leaves
             .iter()
             .map(|leaf| leaf.retained_bytes() - size_of::<Leaf>())
@@ -462,7 +406,6 @@ impl CloudPublisher {
             .into_iter()
             .filter(|leaf| !self.already_offered(leaf.id()))
             .collect();
-        // Whether it carries a definition group that no earlier offer holds.
         let mut carried = false;
         let kept: Vec<_> = structure
             .iter()
@@ -471,7 +414,6 @@ impl CloudPublisher {
             .inspect(|blob| carried |= blob.is_definition())
             .map(|blob| (blob.index(), blob.id(), blob.encoded_len()))
             .collect();
-        // A capture with nothing left to write is let go too.
         let structure = structure.filter(|_| !kept.is_empty()).map(|structure| {
             // Measurement may allocate component indexes after preflight.
             let size = whole.saturating_sub(given).max(structure.retained_bytes());
@@ -547,7 +489,6 @@ impl CloudPublisher {
             .count()
     }
 
-    /// Take the queue's head for one file.
     fn take_window(&mut self) -> Window {
         let mut window = Window::default();
         let mut current: Option<(u64, u32)> = None;
@@ -589,7 +530,6 @@ impl CloudPublisher {
                 source,
             });
         }
-        // Captures complete in queue order.
         while self.owners.front().is_some_and(|owner| owner.queued == 0) {
             let owner = self.owners.pop_front().expect("checked front");
             self.queued_bytes -= owner.size;
@@ -598,7 +538,6 @@ impl CloudPublisher {
         window
     }
 
-    /// The window leaves this publisher, delivered or lost.
     fn release_window(&mut self, window: &Window) {
         for candidate in &window.candidates {
             self.inflight.remove(&candidate.id);
@@ -664,8 +603,6 @@ impl CloudPublisher {
         self.staged.push(PendingFile { file, window });
     }
 
-    /// Seal files with nothing but queued blobs, as far as `carry` asks and
-    /// staging has room.
     fn carry(&mut self, carry: Carry) {
         while self.failure.is_none()
             && match carry {
@@ -682,7 +619,6 @@ impl CloudPublisher {
             let staged = self.staged.len();
             self.stage(sealed);
             if self.staged.len() == staged {
-                // Staging refused the carrier; delivery must drain first.
                 break;
             }
         }
@@ -732,7 +668,6 @@ impl CloudPublisher {
             }
         }
         if self.failure.is_none() {
-            // Staging is emptied here: what it held is read before it is.
             #[cfg(feature = "diagnostics")]
             if let Some(gauges) = &self.gauges {
                 use std::sync::atomic::Ordering::Relaxed;
@@ -773,8 +708,6 @@ impl Publisher<Snapshot, Snapshot> for CloudPublisher {
         if self.failure.is_some() {
             return;
         }
-        // What `span` will retain, in its order: the captures with a blob
-        // not offered recently.
         let mut slots = 0;
         let mut size = 0_usize;
         for snapshot in record.captures() {
@@ -789,13 +722,10 @@ impl Publisher<Snapshot, Snapshot> for CloudPublisher {
                 self.preflight_size = Some((snapshot.root_id(), retained));
             }
             slots += 1;
-            // Each blob that is one string adds a little when it leaves
-            // the capture.
             let leaves = snapshot.blobs().len().saturating_mul(size_of::<Leaf>());
             size = size.saturating_add(retained).saturating_add(leaves);
         }
         if slots > 0 && !self.has_room(size, slots) {
-            // Send what is held until these may be.
             self.send(|publisher| !publisher.has_room(size, slots));
         }
     }
@@ -878,7 +808,6 @@ impl Publisher<Snapshot, Snapshot> for CloudPublisher {
         }
     }
 
-    /// Everything consumed is sent, queued blobs included.
     fn flush(&mut self) {
         self.send(|_| true);
     }
@@ -1053,8 +982,6 @@ mod tests {
                 .flat_map(|section| &section.events)
                 .filter_map(|event| event.event.clone())
                 .collect();
-            // The owned span is announced under its thread, what it holds hangs under it, and
-            // it closes without an outcome, carrying the usage charged to it.
             assert!(events.iter().any(|event| matches!(
                 event,
                 Event::FunctionAnnouncement(entry)
@@ -1099,7 +1026,6 @@ mod tests {
         offer(publisher, snapshot);
     }
 
-    /// A list of `count` distinct strings, each in a blob of its own.
     fn cut_list(pool: &SnapshotPool, seed: i64, count: usize) -> Snapshot {
         let mut b = pool.try_acquire().unwrap();
         let element_type = b.leaves().ty(btel_snapshot::OwnedType::string());
@@ -1254,8 +1180,6 @@ mod tests {
         publisher.before_batch(1);
         publisher.before_span_chunk(1);
         offer(&mut publisher, snapshot);
-        // The sealed file and one carrier took a plan's worth each; the
-        // rest waits for the next file.
         assert_eq!(publisher.staged.len(), 2);
         assert_eq!(publisher.queue.len(), 3);
         assert_eq!(publisher.owners.len(), 1);
@@ -1263,8 +1187,6 @@ mod tests {
         let mut delivered = Vec::new();
         for file in &publisher.staged {
             assert_eq!(file.window.candidates.len(), max);
-            // Strings hold themselves: these files hold no capture, which
-            // waits with its root.
             assert!(file.window.owners.is_empty());
             assert!(
                 file.window
@@ -1275,7 +1197,6 @@ mod tests {
             delivered.extend(file.window.candidates.iter().map(|c| c.id));
         }
         publisher.finish();
-        // The end file took the rest; the capture is released.
         assert!(publisher.queue.is_empty());
         assert!(publisher.owners.is_empty());
         assert_eq!(publisher.retained_snapshots, 0);
@@ -1286,8 +1207,6 @@ mod tests {
         assert!(publisher.failure.is_none());
     }
 
-    /// A capture of more blobs than the files sealed for it take, offered
-    /// as the only record of its chunk. Returns how many it left queued.
     fn offer_with_a_tail(publisher: &mut CloudPublisher, pool: &SnapshotPool) -> usize {
         let max = publisher.delivery.config().max_candidates;
         let snapshot = cut_list(pool, 1, 2 * max + 2);
@@ -1307,10 +1226,8 @@ mod tests {
             ..CloudPublisherConfig::default()
         });
         let pool = SnapshotPool::unbounded(Limits::default());
-        // The root among them: the capture is held while they wait.
         assert_eq!(offer_with_a_tail(&mut publisher, &pool), 3);
         assert_eq!(pool.stats().in_use, 1);
-        // No event is pending, yet a deadline runs for them.
         assert_eq!(publisher.recording.encoded_size_hint(), 0);
         let deadline = publisher.deadline().unwrap();
         publisher.tick(deadline.checked_sub(Duration::from_nanos(1)).unwrap());
@@ -1361,7 +1278,6 @@ mod tests {
             let (delivery, mut publisher) = publisher(CloudPublisherConfig::default());
             let pool = SnapshotPool::unbounded(Limits::default());
             capture(&mut publisher, &pool, 1);
-            // No room for a second capture beside the first.
             publisher.config.max_retained_bytes = publisher.retained_bytes;
             let snapshot = pool
                 .try_acquire()
@@ -1435,7 +1351,6 @@ mod tests {
             };
             publisher.before_detached_span(&record);
             publisher.span(thread, &mut record);
-            // The first capture was sent to make room; this one is held.
             assert_eq!(delivery.handle().loss_count(), 0, "{kind}");
             assert_eq!(
                 publisher
@@ -1455,7 +1370,6 @@ mod tests {
         let (delivery, mut publisher) = publisher(CloudPublisherConfig::default());
         let pool = SnapshotPool::unbounded(Limits::default());
         capture(&mut publisher, &pool, 1);
-        // One capture more fits, not two.
         publisher.config.max_pending_snapshots = 2;
         let snapshot = |value| {
             pool.try_acquire()
@@ -1493,12 +1407,10 @@ mod tests {
         let pool = SnapshotPool::unbounded(Limits::default());
         offer(&mut publisher, cut_list(&pool, 1, 3));
         assert_eq!(publisher.queue.len(), 4);
-        // The same list again: nothing new, so the capture is not held.
         offer(&mut publisher, cut_list(&pool, 1, 3));
         assert_eq!(publisher.queue.len(), 4);
         assert_eq!(publisher.owners.len(), 1);
         assert_eq!(pool.stats().in_use, 1);
-        // A list sharing two strings: only the third and the list itself.
         let mut b = pool.try_acquire().unwrap();
         let element_type = b.leaves().ty(btel_snapshot::OwnedType::string());
         let list = b.list(element_type, [0, 1, 7].into_iter(), |leaves, index| {
@@ -1525,7 +1437,6 @@ mod tests {
     fn a_string_blob_is_let_go_alone_and_a_string_capture_holds_no_storage() {
         let (_delivery, mut publisher) = publisher(CloudPublisherConfig::default());
         let pool = SnapshotPool::unbounded(Limits::default());
-        // A capture that is one string: nothing of it is held but the string.
         let mut b = pool.try_acquire().unwrap();
         let output = b
             .leaves()
@@ -1541,7 +1452,6 @@ mod tests {
         assert_eq!(publisher.retained_bytes, 0);
         drop(window);
 
-        // A list of three strings: each is let go when its own blob is.
         let texts = ["a", "b", "c"].map(|letter| btel_snapshot::BexStr::from(letter.repeat(200)));
         let backing = texts.each_ref().map(|text| match text {
             btel_snapshot::BexStr::Flat(flat) => Arc::downgrade(flat),
@@ -1568,7 +1478,6 @@ mod tests {
         let mut window = publisher.take_window();
         assert_eq!(window.candidates.len(), 4);
         assert_eq!(window.owners.len(), 1);
-        // Include component-index storage allocated while splitting the capture.
         assert_eq!(window.sizes[0], window.owners[0].retained_bytes());
         publisher.release_window(&window);
         assert_eq!(publisher.retained_bytes, 0);
@@ -1578,13 +1487,11 @@ mod tests {
             drop(window.candidates.remove(0));
             assert!(backing.upgrade().is_none());
         }
-        // The root is still written from the capture.
         assert_eq!(pool.stats().in_use, 1);
         drop(window);
         assert_eq!(pool.stats().in_use, 0);
     }
 
-    /// A list of strings of these lengths, each in a blob of its own.
     fn cut_strings(pool: &SnapshotPool, lengths: &[usize]) -> Snapshot {
         let mut b = pool.try_acquire().unwrap();
         let element_type = b.leaves().ty(btel_snapshot::OwnedType::string());
@@ -1617,11 +1524,9 @@ mod tests {
         offer(&mut publisher, snapshot);
         assert_eq!(delivery.handle().loss_count(), 0);
         assert_eq!(publisher.retained_snapshots, 1);
-        // Byte pressure sealed a file at once; it took all three blobs.
         assert_eq!(publisher.staged.len(), 1);
         assert_eq!(publisher.staged[0].window.candidates.len(), 3);
         assert!(publisher.queue.is_empty());
-        // While it is held and cannot be sent, the next capture has no room.
         offer(&mut publisher, cut_strings(&pool, &[200]));
         assert_eq!(delivery.handle().loss_count(), 1);
         assert_eq!(publisher.retained_snapshots, 1);
@@ -1632,7 +1537,6 @@ mod tests {
     fn a_window_is_cut_by_the_bytes_its_bodies_buffer_and_always_takes_a_blob() {
         let delivery = BcsDelivery::new(
             DeliveryConfig {
-                // A window takes a quarter of this.
                 cas_reserved_bytes: 4 * 1024,
                 ..DeliveryConfig::new("http://127.0.0.1:1".parse().unwrap())
             },
@@ -1647,7 +1551,6 @@ mod tests {
         )
         .unwrap();
         let pool = SnapshotPool::unbounded(Limits::default());
-        // Two long strings, then byte arrays, each a blob of its own.
         let mut b = pool.try_acquire().unwrap();
         let ty = b.leaves().ty(btel_snapshot::OwnedType::unknown());
         let mut values: Vec<_> = ["a", "b"]
@@ -1683,9 +1586,6 @@ mod tests {
                     .collect::<Vec<_>>(),
             );
         }
-        // The strings are sent from where they are held, so both go with
-        // the first array, far past the limit in length. Then arrays that do
-        // not fit together, one too large for any window, and the rest.
         assert_eq!(
             windows.iter().map(Vec::len).collect::<Vec<_>>(),
             [3, 1, 1, 2]
@@ -1728,8 +1628,6 @@ mod tests {
         assert_eq!(publisher.queue[0].id, id);
         assert_eq!(publisher.retained_snapshots, 1);
         assert_eq!(pool.stats().in_use, 1);
-        // It goes with the first event's file: no file is sealed for it
-        // alone, so the first plan is never the sources by themselves.
         assert!(publisher.deadline().is_none());
         publisher.after_batch(0);
         assert!(publisher.deadline().is_none());
@@ -1843,7 +1741,6 @@ mod tests {
                 ..RecordingConfig::default()
             },
             CloudPublisherConfig {
-                // Sixteen captures seal the file this test watches.
                 candidate_target: 16,
                 ..CloudPublisherConfig::default()
             },
@@ -1855,8 +1752,6 @@ mod tests {
         for value in 0..16 {
             capture(&mut publisher, &pool, value);
         }
-        // The file with the announcements is lost; a carrier, small enough
-        // for the body limit, takes every queued blob at once.
         assert_eq!(publisher.failure, None);
         assert_eq!(delivery.handle().loss_count(), 1);
         assert_eq!(publisher.staged.len(), 1);
@@ -1876,9 +1771,6 @@ mod tests {
         assert!(!delivery.handle().is_disabled());
     }
 
-    /// A capture of a type that names a class recorded with its definition,
-    /// in `lists` lists, carried by a fresh stream: its group is a blob of
-    /// the capture.
     fn carrying(pool: &SnapshotPool, name: &str, lists: usize) -> Snapshot {
         use btel_snapshot::{
             Carried, OwnedType, TypeIdentity,
@@ -1903,9 +1795,6 @@ mod tests {
         snapshot
     }
 
-    /// A capture dropped for room makes every stream carry its definition
-    /// groups again only when it carried one: one that carried none drops
-    /// nothing a later capture names by ID alone.
     #[test]
     fn a_capacity_drop_resets_carried_groups_only_when_it_carried_one() {
         for carries in [false, true] {
@@ -1929,8 +1818,6 @@ mod tests {
         }
     }
 
-    /// A definition group a capture carried, already offered by an earlier
-    /// capture, is not lost when the capture is dropped for room.
     #[test]
     fn a_capacity_drop_of_a_group_offered_before_does_not_reset() {
         let (delivery, mut publisher) = publisher(CloudPublisherConfig {
@@ -1941,8 +1828,6 @@ mod tests {
         let pool = SnapshotPool::unbounded(Limits::default());
         offer(&mut publisher, carrying(&pool, "Shared", 0));
         capture(&mut publisher, &pool, 1);
-        // Another stream's capture, of another type that names the class,
-        // carries the same group.
         let again = carrying(&pool, "Shared", 1);
         offer(&mut publisher, again);
         assert_eq!(publisher.retained_snapshots, 2);
@@ -1950,9 +1835,6 @@ mod tests {
         assert_eq!(delivery.handle().carried_resets(), 0);
     }
 
-    /// A recording file lost for its size takes no blob from the queue: a
-    /// definition group queued with it is sent with the next file, so the
-    /// streams keep what they carried.
     #[test]
     fn a_lost_recording_file_keeps_the_groups_queued_with_it() {
         let delivery = BcsDelivery::new(
@@ -1970,7 +1852,6 @@ mod tests {
                 ..RecordingConfig::default()
             },
             CloudPublisherConfig {
-                // Sixteen captures seal the file this test watches.
                 candidate_target: 16,
                 ..CloudPublisherConfig::default()
             },
@@ -2048,7 +1929,6 @@ mod tests {
                     ..RecordingConfig::default()
                 },
                 CloudPublisherConfig {
-                    // Sixteen captures seal the file the "body" case watches.
                     candidate_target: 16,
                     ..CloudPublisherConfig::default()
                 },
@@ -2106,7 +1986,6 @@ mod tests {
                 "{rejection}"
             );
 
-            // Discard the earlier staged payloads without acknowledging them.
             publisher.staged.clear();
             publisher.staged_recording_bytes = 0;
             publisher.aggregate(AggregateDelta {

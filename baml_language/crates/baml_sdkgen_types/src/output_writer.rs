@@ -1,9 +1,3 @@
-//! The single filesystem transaction for every generated SDK.
-//!
-//! Language generators only produce relative paths and bytes. This module
-//! validates them, builds a complete sibling staging tree in parallel, and
-//! replaces the prior output through a recoverable backup.
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::DefaultHasher},
     fmt,
@@ -24,7 +18,6 @@ use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Filesystem inventory written into every generated SDK directory.
 pub const OUTPUT_MANIFEST_FILE: &str = ".baml-generator-output.json";
 
 /// Every generated SDK directory is ignored as a unit. The exception keeps
@@ -51,7 +44,6 @@ const FILESYSTEM_RETRY_DELAYS: [Duration; 7] = [
     Duration::from_millis(640),
 ];
 
-/// One file produced by an SDK generator.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GeneratedOutputFile {
     pub relative_path: PathBuf,
@@ -68,18 +60,11 @@ impl GeneratedOutputFile {
     }
 }
 
-/// Result of a completed output transaction.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OutputWriterReport {
-    /// Generator-produced paths, excluding writer-owned infrastructure.
     pub written_files: Vec<PathBuf>,
-    /// Previously owned paths removed because this generation omitted them.
     pub removed_files: Vec<PathBuf>,
-    /// True when a recognized legacy manifest proved ownership during migration.
     pub adopted_legacy_output: bool,
-    /// True when the installed tree already matched byte-for-byte and no file
-    /// was rewritten. `written_files` still lists the full inventory — the
-    /// generation produced them, the filesystem just already held them.
     pub unchanged: bool,
 }
 
@@ -250,15 +235,6 @@ struct UnknownFile {
     source: PathBuf,
 }
 
-/// Write one complete generated SDK inventory.
-///
-/// Calls targeting the same output directory are serialized across processes.
-/// A complete sibling tree is built with bounded parallel writes, validated,
-/// and installed through a backup that can be rolled back or recovered after
-/// interruption. Files not listed in the prior generator manifest are copied
-/// forward. On the first invocation after upgrading from a legacy writer,
-/// existing files remain unowned unless a recognized legacy manifest proves
-/// which files were generated.
 pub fn write_generated_output(
     output_directory: &Path,
     files: Vec<GeneratedOutputFile>,
@@ -266,10 +242,6 @@ pub fn write_generated_output(
     write_generated_output_with_rename(output_directory, files, |from, to| fs::rename(from, to))
 }
 
-/// Whether `directory` carries the ownership marker that every completed
-/// [`write_generated_output`] leaves at its root. A missing directory, or a
-/// marker that is not a regular file with the expected contents, answers
-/// `false`.
 pub fn is_generated_output_directory(directory: &Path) -> Result<bool, OutputWriterError> {
     regular_file_matches(
         &directory.join(OWNERSHIP_MARKER_FILE),
@@ -311,9 +283,6 @@ fn write_generated_output_with_rename(
     // Skipping keeps every file's inode and mtime, which is what downstream
     // toolchains (cargo, uv, pnpm, gradle, msbuild) key their own caches on.
     if tree_matches(&paths.target, &generated, &manifest_json)? {
-        // A byte-identical manifest lists exactly `next_owned`, and
-        // `tree_matches` rejects leftover pending manifests, so the prior
-        // owned set cannot contain anything this generation drops.
         debug_assert!(
             stale.is_empty(),
             "matching tree reported stale owned files: {stale:?}"
@@ -423,7 +392,6 @@ fn regular_file_matches(path: &Path, expected: &[u8]) -> Result<bool, OutputWrit
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(source) => return Err(io_error("inspect installed output file", path, source)),
     };
-    // `symlink_metadata` describes the link itself, so this rejects symlinks.
     if !metadata.is_file() || metadata.len() != expected.len() as u64 {
         return Ok(false);
     }
@@ -518,8 +486,6 @@ fn validate_relative_path(path: &Path) -> Result<String, OutputWriterError> {
     Ok(segments.join("/"))
 }
 
-/// Whether `segment` is a file or directory name every supported platform
-/// accepts (no reserved Windows device names, separators or trailing dots).
 pub fn is_safe_portable_segment(segment: &str) -> bool {
     if segment.is_empty()
         || segment.ends_with([' ', '.'])
@@ -2359,8 +2325,6 @@ mod tests {
 
         let second = write_generated_output(&output, inventory()).unwrap();
         assert!(second.unchanged);
-        // The inventory is still reported: the generation produced those
-        // files, the filesystem merely already held them.
         assert_eq!(
             second.written_files,
             vec![PathBuf::from("a/value.go"), PathBuf::from("doc.md")]
@@ -2368,9 +2332,6 @@ mod tests {
         assert!(second.removed_files.is_empty());
     }
 
-    /// The whole point of the skip: downstream toolchains key their caches on
-    /// mtime, so an identical regeneration must leave the files themselves
-    /// alone rather than swapping in a fresh tree.
     #[cfg(unix)]
     #[test]
     fn identical_regeneration_preserves_inodes() {
@@ -2425,8 +2386,6 @@ mod tests {
         );
     }
 
-    /// Residue from an interrupted write is dropped by the whole-tree swap, so
-    /// its presence must forbid the skip that would otherwise strand it.
     #[test]
     fn writer_residue_at_the_root_forbids_the_skip() {
         let root = TempDir::new().unwrap();

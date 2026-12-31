@@ -65,7 +65,6 @@ if [[ -n "$published" && "$published" != "$source_sha" ]]; then
   fi
 fi
 
-# Replace everything but .git with the committed tree.
 find "$mirror" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 git -C "$source_repo" archive "$source_sha:$action_path" | tar -x -C "$mirror"
 git -C "$source_repo" show "$source_sha:LICENSE" >"$mirror/LICENSE"

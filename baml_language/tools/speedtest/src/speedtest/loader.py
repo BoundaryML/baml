@@ -18,7 +18,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 SOURCES = {"baml": "main.baml", "python": "main.py", "js": "main.js"}
-# Ports a workload may lack; a row without its port is drawn as unavailable.
 OPTIONAL_SOURCES = {"go": "main.go"}
 REQUIRED = ("name", "description", "expect")
 
@@ -28,7 +27,6 @@ def workloads_dir():
 
 
 def load_workload(path):
-    """Load one workload directory. Raises ValueError on a malformed workload."""
     path = Path(path)
     meta_path = path / "bench.toml"
     with open(meta_path, "rb") as f:
@@ -64,7 +62,6 @@ def load_workload(path):
 
 
 def load_workloads(directory=None):
-    """Every workload under ``directory``, ordered by category then slug."""
     wdir = Path(directory) if directory else workloads_dir()
     if not wdir.is_dir():
         sys.exit(f"workloads directory not found: {wdir}")
@@ -82,7 +79,6 @@ def load_workloads(directory=None):
 
 
 def select(workloads, filters):
-    """Workloads whose id or name contains any of ``filters`` (case-insensitive)."""
     if not filters:
         return workloads
     fs = [f.lower() for f in filters]

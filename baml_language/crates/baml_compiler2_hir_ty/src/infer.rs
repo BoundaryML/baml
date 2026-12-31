@@ -57,8 +57,6 @@ use baml_compiler2_hir::{
         PathResolution,
     },
 };
-/// Re-exported for the sibling modules that ask whether a parameter is a
-/// block-scoped binding; the bit itself is defined with `ParamTy`.
 pub(crate) use baml_type::SCOPED_PARAM_BIT;
 use baml_type::{
     Freshness, Literal, Name,
@@ -131,8 +129,6 @@ impl OwnArgs {
     }
 }
 
-/// A hole-carrying body annotation whose generic-argument well-formedness check
-/// is deferred until the fulfillment fixpoint has solved its holes.
 struct DeferredAnnotationWf {
     type_ref: BodyTypeRefId,
     ty: Ty,
@@ -150,7 +146,6 @@ struct CachedAnnotation<'db> {
     diags: Vec<PendingDiag<'db>>,
 }
 
-/// The generic parameters, bounds, and body of a resolved type alias.
 struct ResolvedTypeAliasInfo {
     params: Vec<baml_type::ParamTy>,
     bounds: FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>>,
@@ -168,8 +163,6 @@ struct WrittenQualifier {
     associated_types: Vec<(baml_type::Name, Ty)>,
 }
 
-/// A union of members that may still contain inference variables: canonical
-/// when every member is closed, structural until then.
 pub(crate) fn union_of_tys(facts: &crate::facts::Facts<'_>, members: &[Ty]) -> Ty {
     let closed: Result<Vec<_>, _> = members
         .iter()
@@ -206,19 +199,12 @@ fn syntactic_union(members: &[Ty]) -> Ty {
 /// recursive alias (`baml.json.json`) would otherwise never bottom out.
 const ROLE_MARKER_FUEL: u8 = 16;
 
-/// What the lowering→inference ingestion does with a written `_` hole.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum IngestHoles {
-    /// An annotation-position hole: legal, anchored for unsolved reporting.
     Anchored(BodyTypeRefId),
-    /// An expression-position hole: unconditionally diagnosed (E0147),
-    /// instantiated only for recovery.
     ExprPosition(ExprId),
 }
 
-/// Where an inference variable came from and the user-facing type that
-/// contains it. Writeback uses this to report unsolved variables before
-/// replacing them with the error sentinel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum InferVarOrigin {
     TypeMustBeKnown {
@@ -260,12 +246,7 @@ enum InferVarOrigin {
 /// cannot be added without deciding its rollback.
 #[derive(Default)]
 struct Journals<'db> {
-    /// The irreducible `Sub` residue: pairs that were neither ground nor
-    /// var-headed nor decomposable when emitted; re-examined at finish once
-    /// resolution has run.
     deferred_subs: Vec<(Ty, Ty, Option<ExprId>)>,
-    /// The obligation worklist: registered during the walk, discharged at
-    /// finish interleaved with bound resolution.
     obligations: Vec<obligations::Pending>,
     /// Pending diagnostics: anchored on arena ids, interned payloads;
     /// finalized into `InferenceResult::diagnostics` (plain types) at
@@ -275,8 +256,6 @@ struct Journals<'db> {
     /// a pattern walk or a bound replay): each waits for the block that
     /// binds its parameter to close and is reported at that block's tail.
     anchorless_escapes: Vec<(baml_type::ParamTy, Ty)>,
-    /// Ground values that checked against then-open expectations by
-    /// depositing bounds; re-judged once the vars solve.
     provisional_checks: Vec<(ExprId, Ty, Ty)>,
     /// User-source origins for ordinary inference variables that require a
     /// concrete solution, in registration order: the order makes diagnostic
@@ -286,7 +265,6 @@ struct Journals<'db> {
         indexmap::IndexMap<baml_type::interned::InferVar, InferVarOrigin, FxBuildHasher>,
 }
 
-/// The length of every journal when a probe opened.
 #[derive(Clone, Copy)]
 struct JournalMark {
     deferred_subs: usize,
@@ -317,7 +295,6 @@ impl Journals<'_> {
         }
     }
 
-    /// Discards everything appended since `mark`.
     fn truncate_to(&mut self, mark: JournalMark) {
         let JournalMark {
             deferred_subs,
@@ -348,26 +325,17 @@ struct ProbeCheckpoint {
     type_mismatches: usize,
 }
 
-/// What a channel's contributions are judged against: the `throws` clause
-/// of the callable that owns the channel - written on the owner or a lambda,
-/// taken from the expected function type for a lambda without one - or
-/// nothing, for a channel that only collects (a `catch` base, a tagged
-/// template's flatten block).
 #[derive(Debug, Clone, Default)]
 enum ThrowsClause {
-    /// No closed clause: the effect is inferred from the contributions.
     #[default]
     Inferred,
-    /// `throws T | _` (spec Functions rule 3): `named` joins the inferred
-    /// remainder on the surface, and the contract check is suspended.
-    Open { named: Ty },
-    /// `throws T`: the contract every contribution is checked against, and
-    /// the surface verbatim.
+    Open {
+        named: Ty,
+    },
     Closed(Ty),
 }
 
 impl ThrowsClause {
-    /// The clause as a contract, when it is one.
     fn closed(&self) -> Option<&Ty> {
         match self {
             ThrowsClause::Closed(declared) => Some(declared),
@@ -376,8 +344,6 @@ impl ThrowsClause {
     }
 }
 
-/// The effects one callable (or one `catch` base) accumulates: `throw`
-/// sites and callee throws contribute into the innermost open channel.
 #[derive(Debug, Clone, Default)]
 struct ThrowsChannel {
     clause: ThrowsClause,
@@ -393,8 +359,6 @@ struct ThrowsContract {
     at: ExprId,
 }
 
-/// A kind of report the walk holds quiet while inside a construct that
-/// will judge it later, or that makes it noise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Suppress {
     /// A member lookup that is a probe: a failed lookup reports only when no
@@ -421,11 +385,8 @@ enum Suppress {
     RestReject,
 }
 
-/// An `OptionalChain` while its links are typed.
 #[derive(Default)]
 struct ChainFrame {
-    /// Whether some `?.` link's base was nullable: the boundary unions
-    /// `null` back into the chain's result.
     nullable: bool,
     /// The state after the first `?.` link's base ran, which is where the
     /// rest of the chain is skipped from when that base is null; set by the
@@ -433,16 +394,9 @@ struct ChainFrame {
     skip: Option<flow::SkipPoint>,
 }
 
-/// Why a written constructor head yields no class to construct.
 enum ConstructorMiss {
-    /// The head resolves to nothing, or to an item that is neither a class
-    /// nor an alias: reported as an unresolved constructor type.
     Unresolved,
-    /// The head is a type parameter or a scoped `type` binding: it shadows
-    /// every item and denotes no class to construct.
     TypeParameter,
-    /// The head is an alias of a type no object literal can construct:
-    /// already reported precisely.
     Reported,
 }
 
@@ -599,8 +553,6 @@ pub fn infer_body<'db>(
     }
 }
 
-/// A body's inference result in the run-time type vocabulary: what code
-/// generation lowers from.
 pub type CheckedInferenceResult<'db> =
     InferenceResult<'db, baml_type::RuntimeTy<baml_type::DeclName>>;
 
@@ -609,12 +561,9 @@ pub type CheckedInferenceResult<'db> =
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for CheckedInferenceResult<'_> {}
 
-/// Why a body has no [`CheckedInferenceResult`]: it did not check clean.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UncheckedBody {
-    /// The body has an error diagnostic.
     ErrorDiagnostic,
-    /// A recorded type carries the error sentinel, the trace of a report.
     ErrorSentinel {
         site: RecordedSite,
         ty: baml_type::Ty,
@@ -639,11 +588,6 @@ impl std::fmt::Display for UncheckedBody {
     }
 }
 
-/// [`infer_body`]'s result for a body that checked clean, with every type
-/// it records in the run-time vocabulary. A body with an error diagnostic,
-/// or one that records the error sentinel, has none: code generation runs
-/// only for a world that checked clean, so reaching it with such a body is
-/// an internal inconsistency the caller reports.
 pub fn checked_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
@@ -666,8 +610,6 @@ fn checked_owner_body<'db>(
     {
         return Err(UncheckedBody::ErrorDiagnostic);
     }
-    // The run-time vocabulary is the plain one without the error sentinel,
-    // so the narrowing refuses exactly the types `first_error_site` finds.
     if let Some((site, ty)) = result.first_error_site() {
         return Err(UncheckedBody::ErrorSentinel {
             site,
@@ -711,8 +653,6 @@ fn infer_body_impl<'db>(
             // surface, which for a partial clause is derived FROM those sites.
             owner_throws_clause(db, function),
         ),
-        // A global's initializer checks against its annotation the way a
-        // function body checks against its declared return type.
         BodyOwnerId::Let(binding) => (
             crate::lower::let_declared_type(db, binding)
                 .as_ref()
@@ -872,48 +812,35 @@ enum SolveTier {
     GroundSubset,
 }
 
-/// An implicit unit (a block with no final expression, an `if` with no
-/// `else`, a bare `return;`) and where it reports.
 #[derive(Debug, Clone, PartialEq)]
 struct UnitSite {
     at: crate::diagnostics::DiagnosticLocation,
     form: UnitSiteForm,
 }
 
-/// An [`ImplicitUnitForm`] as inference meets it, before the type expected
-/// of it is known.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum UnitSiteForm {
     BlockWithoutTail {
-        /// The block's last statement, when it is an expression: the value
-        /// its `;` discards may be the one the author meant the block to
-        /// have.
         last_value: Option<(StmtId, ExprId)>,
     },
     IfWithoutElse,
     BareReturn,
 }
 
-/// What its context makes of an implicit unit. See
-/// [`InferenceContext::unit_verdict`].
 enum UnitVerdict {
-    /// The context is the unit type itself, or is already diagnosed.
     Admitted,
-    /// Nothing is expected of it: what its value joins decides
-    /// ([`InferenceContext::join_units`]).
     Unjudged,
     /// The context is not the unit type. It has ruled it out when `refused`,
     /// and may still solve to it otherwise: judged at finish.
-    Unmet { expected: Ty, refused: bool },
+    Unmet {
+        expected: Ty,
+        refused: bool,
+    },
 }
 
-/// What an implicit unit must agree with, judged at finish on the solved
-/// types.
 #[derive(Debug, Clone, PartialEq)]
 enum UnitDemand {
-    /// Its value flows into this type, which must be the unit type itself.
     Expected(Ty),
-    /// Its value joins these others, which must hold nothing but `null`.
     Joined(Ty),
 }
 
@@ -927,21 +854,15 @@ enum Diverges {
 }
 
 impl Diverges {
-    /// Sequential combination: diverged stays diverged.
     fn or(self, other: Diverges) -> Diverges {
         self.max(other)
     }
 
-    /// Branch combination: all branches must diverge.
     fn and(self, other: Diverges) -> Diverges {
         self.min(other)
     }
 }
 
-/// Contextual type information flowing DOWN the walk - the "check" half of
-/// bidirectional inference. Not a bare `Option<Ty>`: the methods encode when
-/// context may CONSTRAIN (emit `Sub`) versus merely INFORM (shape container
-/// literals, branch pass-through).
 #[derive(Debug, Clone)]
 enum Expectation {
     None,
@@ -950,9 +871,6 @@ enum Expectation {
     /// body. It constrains nothing, and nothing typed by a block-scoped
     /// `let type T = …` binding can leave a block through it.
     Discarded,
-    /// The context is an error-recovery sentinel, already diagnosed: the
-    /// value is checked against nothing and reports nothing of its own,
-    /// so a single mistake in a signature does not cascade into the body.
     Erroneous,
 }
 
@@ -1000,52 +918,25 @@ impl Expectation {
     }
 }
 
-/// One inference run over one body owner: the table, the accumulating
-/// result, and the bidirectional expression walk.
 struct InferenceContext<'db> {
     db: &'db dyn baml_compiler2_hir::Db,
     facts: Facts<'db>,
     index: &'db FileSemanticIndex<'db>,
-    /// The owner body's scope: the key half mapping this body's `ExprId`s
-    /// into the semantic index's per-file tables, and the guard that keeps
-    /// parameter lookups from crossing into lambda scopes.
     owner_scope: Option<FileScopeId>,
-    /// Parameter types for each lambda scope this run has walked, deduced by
-    /// `infer_lambda`; the lambda-scope analog of `param_tys`.
     lambda_params: FxHashMap<FileScopeId, Vec<Ty>>,
-    /// The flow-narrowing overlay: a binding's refined type where a fact
-    /// about it is in force, consulted before `type_of_pat`. Grown eagerly
-    /// along the structured walk; see [`flow`].
     flow: flow::Flow,
-    /// Lowering for body-position type annotations, carrying the owner's
-    /// generic frame.
     lower: LowerCtx<'db>,
-    /// Active lexical runtime type names, innermost last. The declaration
-    /// lowering context remains immutable; body-owned type lowering forks it
-    /// with these rigid parameters.
     scoped_type_bindings: Vec<ScopedTypeBinding>,
     /// The body this run infers. A global that reads itself is recognized by
     /// it, instead of asking Salsa for the result being built.
     owner: BodyOwnerId<'db>,
-    /// The owner's parameter types, from its lowered signature, indexed by
-    /// declaration position.
     param_tys: Vec<Ty>,
     /// Every type annotation written in this body, pre-lowered to span-free
     /// `TypeRef`s.
     type_refs: Arc<BodyTypeRefs>,
-    /// The control frames the walk is inside, innermost last; the bottom
-    /// frame is the body owner's. See [`frames::ControlFrame`].
     frames: nunny::Vec<frames::ControlFrame>,
-    /// The effect-channel stack: contributions from `throw` sites and
-    /// callee throws accumulate into the top. The bottom entry is the
-    /// owner's channel, carrying its declared clause; lambdas and `catch`
-    /// bases push their own.
     throws_channels: Vec<ThrowsChannel>,
-    /// Explicit, closed contracts whose coverage is checked after inference.
     throws_contracts: Vec<ThrowsContract>,
-    /// Calls (keyed by call and by callee expression) whose `unknown` effect
-    /// enters through a function-typed parameter that writes `throws
-    /// unknown`: the parameter an E0096 at that expression names.
     unknown_throws_params: FxHashMap<ExprId, crate::diagnostics::UnknownThrowsParam>,
     /// Callee expressions of direct calls to the owner's own parameter
     /// whose written clause is `throws unknown`, keyed by the CALLEE only:
@@ -1083,7 +974,6 @@ struct InferenceContext<'db> {
     /// innermost last; see [`Suppress`].
     suppressions: Vec<Suppress>,
     table: InferenceTable,
-    /// The accumulators a probe rolls back; see [`Journals`].
     journals: Journals<'db>,
     /// The expression whose check is currently relating types: obligations
     /// born inside a structural `sub` recursion report here.
@@ -1092,51 +982,19 @@ struct InferenceContext<'db> {
     /// arguments), owned by the chain boundary: the links inside it see the
     /// non-null type.
     chains: Vec<ChainFrame>,
-    /// Shorthand value expressions and the exact property name they require.
-    /// Populated from the structural AST before inference so the ordinary path
-    /// resolver can select the specialized unresolved-name diagnostic.
     property_shorthand_values: FxHashMap<ExprId, baml_type::Name>,
-    /// Per open block, the bindings its `defer`s armed so far assign. The
-    /// block's normal exit and every `break`/`continue` edge through it run
-    /// those defers, so the facts about those bindings end there.
     block_defer_writes: Vec<FxHashSet<BindingId>>,
-    /// What the walk decided about loops without an exit and jumps without
-    /// a loop, for the reachability pass.
     loop_verdicts: flow::LoopVerdicts,
-    /// The body's root expression, kept for finish-time anchors (the
-    /// extraneous-throws warning has no arena node of its own).
     body_root: Option<ExprId>,
-    /// Conditions and `!` operands whose type still carried an inference
-    /// variable at check time; decided at finish on the final type.
     pending_truthy_conditions: Vec<crate::infer::truthy::PendingCondition>,
-    /// Expressions checked where only the unit type is admitted, with the
-    /// expression that produces their value and why the position is unit.
-    /// A mismatch recorded at one of them is a value that would be dropped
-    /// silently: it reports at the producer, naming the remedy, instead of
-    /// as a bare mismatch on the whole expression.
     unit_positions: FxHashMap<ExprId, (ExprId, UnitContext)>,
-    /// Operands of a `...spread` in a list or map literal whose element (or
-    /// key and value) types were checked against the literal's expectation.
-    /// A mismatch recorded at one of them compares those contributed types,
-    /// not the operand's own type, and reports as such.
     spread_sites: FxHashMap<ExprId, SpreadContainer>,
-    /// Implicit units that met no expectation, keyed by the expression whose
-    /// value they are: a block carries its tail's, and a join of nothing but
-    /// unit values carries its branches'. [`Self::join_units`] reports one
-    /// that joins any other value.
     unjudged_units: FxHashMap<ExprId, Vec<UnitSite>>,
-    /// The file whose body this context infers: the viewer every visibility
-    /// question is asked from, and the home of package-scoped lookups (the
-    /// overlap oracle's alias map enumerates its package plus the
-    /// dependency closure).
     owner_file: baml_base::SourceFile,
     result: WorkingResult<'db>,
 }
 
 impl<'db> InferenceContext<'db> {
-    /// A context for `owner`'s body, typed in `lower`'s environment with
-    /// its signature's parameter types, return expectation and `throws`
-    /// clause.
     fn new(
         db: &'db dyn baml_compiler2_hir::Db,
         owner: BodyOwnerId<'db>,
@@ -1194,11 +1052,6 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// The semantic-index key for an expression under the CURRENT scope:
-    /// `ParameterDefault` when this run infers a default arena and the
-    /// walk sits at the owner scope (the builder's `walk_parameter_defaults`
-    /// keys those expressions so), `Body` everywhere else (lambda bodies
-    /// included - their frame names their scope).
     fn metadata_key(&self, expr: ExprId) -> Option<ExprMetadataKey> {
         let scope = self.current_scope()?;
         let metadata_scope = if Some(scope) == self.owner_scope {
@@ -1215,9 +1068,6 @@ impl<'db> InferenceContext<'db> {
         Some(ExprMetadataKey::new(metadata_scope, expr))
     }
 
-    /// Opens a speculative probe: relate freely, then discard the whole
-    /// attempt with [`InferenceContext::rollback_probe`]. See
-    /// [`ProbeCheckpoint`].
     fn probe(&mut self) -> ProbeCheckpoint {
         ProbeCheckpoint {
             table: self.table.snapshot(),
@@ -1247,8 +1097,6 @@ impl<'db> InferenceContext<'db> {
         environment_function(self.owner)
     }
 
-    /// The global's name when this run checks a source global variable's
-    /// initializer: the owner whose top-level `return` is refused.
     fn global_initializer(&self) -> Option<baml_type::Name> {
         let BodyOwnerId::Let(binding) = self.owner else {
             return None;
@@ -1257,12 +1105,10 @@ impl<'db> InferenceContext<'db> {
         (data.origin == baml_compiler2_ast::LetOrigin::Source).then(|| data.name.clone())
     }
 
-    /// Whether reports of `what`'s kind stay quiet at the current point.
     fn suppressed(&self, what: Suppress) -> bool {
         self.suppressions.contains(&what)
     }
 
-    /// Runs `f` with reports of `what`'s kind held quiet; nesting counts.
     fn with_suppressed<R>(&mut self, what: Suppress, f: impl FnOnce(&mut Self) -> R) -> R {
         self.suppressions.push(what);
         let out = f(self);
@@ -1297,7 +1143,6 @@ impl<'db> InferenceContext<'db> {
         self.backfill_untyped_patterns(arena);
     }
 
-    /// Queues a diagnostic; it is finalized at finish.
     fn report(&mut self, diag: PendingDiag<'db>) {
         self.journals.pending_diags.push(diag);
     }
@@ -1347,12 +1192,6 @@ fn collect_infer_vars(ty: &Ty, out: &mut Vec<baml_type::interned::InferVar>) {
     baml_type::interned::for_each_child(ty.kind(), |child| collect_infer_vars(child, out));
 }
 
-/// The parameter pairs `(expected, actual)` a function subtyping judgement
-/// relates contravariantly, when the two lists fit the spec's shape: the
-/// same number of required parameters, paired positionally, and every
-/// optional parameter of the expected type present by name in the actual,
-/// which may carry further optionals of its own (a function with more
-/// optionals is a subtype). `None` when the lists do not fit.
 fn function_param_pairs(
     actual: &[baml_type::interned::InferFunctionParamTy],
     expected: &[baml_type::interned::InferFunctionParamTy],
@@ -1374,8 +1213,6 @@ fn function_param_pairs(
         .iter()
         .filter(|param| param.mode == FunctionParamMode::Optional)
     {
-        // An optional parameter is matched by its name, so an unnamed one
-        // matches nothing (the canonical relation's rule, `normalize`).
         expected_param.name.as_ref()?;
         let actual_param = actual.iter().find(|param| {
             param.mode == FunctionParamMode::Optional && param.name == expected_param.name
@@ -1437,8 +1274,6 @@ fn any_child(ty: &Ty, mut test: impl FnMut(&Ty) -> bool) -> bool {
     found
 }
 
-/// Whether `param` occurs in `ty` other than as a member of a function
-/// type's `throws` - a VALUE occurrence.
 fn mentions_param_as_value(ty: &Ty, param: &baml_type::ParamTy) -> bool {
     if !ty.has_typevar() {
         return false;
@@ -1460,9 +1295,6 @@ fn mentions_param_as_value(ty: &Ty, param: &baml_type::ParamTy) -> bool {
     }
 }
 
-/// [`mentions_param_as_value`] for a `throws` type: the parameter as a
-/// whole member (`throws E`, `throws E | Boom`) is an effect occurrence;
-/// anywhere deeper (`throws Box<E>`) it is a value.
 fn throws_mentions_param_as_value(throws: &Ty, param: &baml_type::ParamTy) -> bool {
     match throws.kind() {
         InferTy::TypeVar(_) => false,
@@ -1540,7 +1372,6 @@ fn throws_clause_union(facts: impl IntoIterator<Item = baml_type::Ty>) -> Option
     (!facts.is_empty()).then(|| plain_union(facts))
 }
 
-/// Whether a finalized (plain) type names a block-scoped parameter.
 fn mentions_scoped_param(ty: &baml_type::Ty) -> bool {
     baml_type::contains_ty_where(
         ty,
@@ -1548,9 +1379,6 @@ fn mentions_scoped_param(ty: &baml_type::Ty) -> bool {
     )
 }
 
-/// The direction a position relates to the value it describes, for
-/// [`nearest_scoped_relaxation`]: a `throws` clause (like a return) is a
-/// supertype of what is thrown; a function type's parameters flip it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RelaxationVariance {
     Covariant,
@@ -1565,7 +1393,6 @@ impl RelaxationVariance {
         }
     }
 
-    /// The type a bare block-scoped parameter relaxes to in this direction.
     fn bound(self) -> baml_type::Ty {
         match self {
             RelaxationVariance::Covariant => baml_type::Ty::unknown(),
@@ -1653,11 +1480,6 @@ fn first_scoped_param(
     found
 }
 
-/// An instance-accessed METHOD as a value is receiver-BOUND: the access
-/// consumes the `self` slot (`greeter.handle` is `(req) -> Response` -
-/// the runtime hands out a bound closure). Static/UFCS spellings
-/// (`Type.method`) keep the full signature; there the receiver arrives
-/// as the written first argument. Non-methods pass through untouched.
 fn bind_receiver(fn_ty: Ty) -> Ty {
     let InferTy::Function {
         params,
@@ -1741,9 +1563,6 @@ fn generic_function_value_shape<'db>(
     vp.source_text(&rendered_plain(&ty))
 }
 
-/// The expression that produces `expr`'s value: a block's final expression,
-/// through nested blocks. A diagnostic about that value points here rather
-/// than at the whole block.
 fn value_tail(body: &ExprBody, mut expr: ExprId) -> ExprId {
     while let Expr::Block {
         tail_expr: Some(tail),
@@ -1785,10 +1604,6 @@ fn diagnostic_example_ty(ty: &Ty) -> Ty {
     }
 }
 
-/// Whether `resolution` targets `baml.Cleanup.cleanup` (either virtually
-/// through `baml.Cleanup` or concretely through an `implements baml.Cleanup`
-/// block, in-package or imported via `.bmeta`). Inherent `cleanup` methods and
-/// unrelated interfaces named `cleanup` return `false`.
 fn is_cleanup_method_resolution<'db, T>(
     db: &'db dyn baml_compiler2_hir::Db,
     resolution: &MemberResolution<'db, T>,
@@ -1865,15 +1680,11 @@ fn call_bound_purpose(param: &baml_type::ParamTy, own_start: usize) -> obligatio
     }
 }
 
-/// A path as it is written.
 fn dotted(segments: &[Name]) -> Name {
     let segments: Vec<&str> = segments.iter().map(Name::as_str).collect();
     Name::new(segments.join("."))
 }
 
-/// An operand's union alternatives for operator dispatch, literals widened
-/// to their bases regardless of freshness (dispatch is by base type; every
-/// alternative must support the operator).
 pub fn operand_members(lang: baml_base::LangRoots, ty: &Ty) -> Vec<Ty> {
     fn widen(lang: baml_base::LangRoots, ty: &Ty) -> Ty {
         match ty.kind() {
