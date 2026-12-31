@@ -44,6 +44,15 @@ macro_rules! for_each_corpus_suite {
                 ],
                 cranelift_envs = [];
 
+            e2e_baml_suite_errorcontext:
+                root = "baml_src",
+                suite = "errorcontext",
+                files = ["errorcontext/errorcontext.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             e2e_baml_suite_reflect_type_of:
                 root = "baml_src",
                 suite = "reflect_type_of",

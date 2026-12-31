@@ -32,8 +32,8 @@ const MAX_NODES: usize = 256;
 /// up. A string on its own is never cut.
 const FORMAT_MAX_BYTES: usize = 64 * 1024;
 
-/// What stands for a cycle or for anything left out.
-const ELIDED: &str = "<...>";
+/// The deepest value the copy of an error under its traceback shows.
+const TRACEBACK_MAX_DEPTH: usize = 33;
 
 /// How far a [`Formatter`] got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +82,8 @@ pub(crate) struct Formatter {
     hooks: HookLookup,
     /// For the copy of an error under its traceback, which should stay short:
     /// writes `user.Point` rather than `Point`, stops after [`MAX_NODES`]
-    /// values, and cuts a long string instead of leaving it out.
+    /// values or at [`TRACEBACK_MAX_DEPTH`], and cuts a long string instead of
+    /// leaving it out.
     in_traceback: bool,
     frames: Vec<Frame>,
     active: ActiveContainers,
@@ -105,6 +106,29 @@ impl Formatter {
             nodes: usize::MAX,
             bytes: FORMAT_MAX_BYTES,
             waiting: None,
+        }
+    }
+
+    /// What stands for a cycle or for anything left out.
+    fn elided(&self) -> &'static str {
+        if self.in_traceback { "…" } else { "<...>" }
+    }
+
+    /// The copy of an error says once that it was cut, not in every container
+    /// around that point.
+    fn just_cut(&self) -> bool {
+        self.in_traceback
+            && self
+                .out
+                .trim_end_matches([']', ')', '}', ',', ' '])
+                .ends_with(self.elided())
+    }
+
+    fn max_depth(&self) -> usize {
+        if self.in_traceback {
+            TRACEBACK_MAX_DEPTH
+        } else {
+            MAX_RECURSION_DEPTH
         }
     }
 
@@ -165,7 +189,7 @@ impl Formatter {
         )
     }
 
-    /// Writes a value with no parts, or [`ELIDED`] if it no longer fits.
+    /// Writes a value with no parts, or [`Self::elided`] if it no longer fits.
     fn leaf(&mut self, s: &str) {
         if self.in_traceback {
             if self.nodes == 0 {
@@ -174,7 +198,7 @@ impl Formatter {
             self.nodes -= 1;
             if s.len() > self.bytes {
                 self.out.push_str(&s[..s.floor_char_boundary(self.bytes)]);
-                self.out.push_str(ELIDED);
+                self.out.push_str(self.elided());
                 self.bytes = 0;
                 return;
             }
@@ -186,7 +210,7 @@ impl Formatter {
             self.out.push_str(s);
         } else {
             self.bytes = 0;
-            self.out.push_str(ELIDED);
+            self.out.push_str(self.elided());
         }
     }
 
@@ -198,13 +222,13 @@ impl Formatter {
 
     fn elide(&mut self) {
         if !self.frames.is_empty() {
-            self.bytes = self.bytes.saturating_sub(ELIDED.len());
+            self.bytes = self.bytes.saturating_sub(self.elided().len());
         }
         if self.in_traceback && self.nodes == 0 {
             // Say so once, not for every value left.
             self.bytes = 0;
         }
-        self.out.push_str(ELIDED);
+        self.out.push_str(self.elided());
     }
 
     fn run(&mut self, w: &mut OSWorker, roots: &impl Roots, task: Option<Task>) -> Formatted {
@@ -261,10 +285,12 @@ impl Formatter {
             if is_map_value {
                 self.out.push_str(": ");
             } else if self.bytes == 0 {
-                if i > 0 {
-                    self.out.push_str(", ");
+                if !self.just_cut() {
+                    if i > 0 {
+                        self.out.push_str(", ");
+                    }
+                    self.out.push_str(self.elided());
                 }
-                self.out.push_str(ELIDED);
                 self.leave(w, roots, close);
                 continue;
             } else if i > 0 {
@@ -319,7 +345,7 @@ impl Formatter {
             nested,
         } = task;
         let depth = self.frames.len();
-        if depth >= MAX_RECURSION_DEPTH || (depth > 0 && self.bytes == 0) {
+        if depth >= self.max_depth() || (depth > 0 && self.bytes == 0) {
             self.elide();
             return None;
         }
@@ -361,7 +387,7 @@ impl Formatter {
                 } else if s.len() + 2 > self.bytes {
                     // Does not fit even before escaping.
                     self.bytes = 0;
-                    self.out.push_str(ELIDED);
+                    self.out.push_str(self.elided());
                 } else {
                     self.leaf(&format!("{s:?}"));
                 }
@@ -524,7 +550,7 @@ impl Formatter {
             if limit > 0 {
                 text.push_str(", ");
             }
-            text.push_str(ELIDED);
+            text.push_str(self.elided());
         }
         text.push(']');
         self.leaf(&text);
