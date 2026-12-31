@@ -4,9 +4,9 @@
 //! scope resolves to the enclosing Function/Let owner and its table is a
 //! superset of what the scope alone would hold.
 
-use baml_compiler2_ast::{AstSourceMap, Expr, ExprBody, ExprId};
+use baml_compiler2_ast::{AstSourceMap, Expr, ExprId};
 use baml_compiler2_hir::{
-    body::BodyOwnerId,
+    body::{BodyOwnerId, OwnerBody},
     item_data::ScopeOwner,
     scope::{ScopeId, ScopeKind},
 };
@@ -15,14 +15,15 @@ use crate::infer::InferenceResult;
 
 /// The body + source map of the scope that owns a scope's expressions, with
 /// the scope-local root: a lambda's body expression, or the whole body's root
-/// for a function / `let`. Walking `expr_body` flatly instead would visit the
+/// for a function / `let`. Walking `body` flatly instead would visit the
 /// entire enclosing function.
 pub struct ScopeBody<'db> {
     /// The OWNER whose inference tables cover this scope.
     pub owner: BodyOwnerId<'db>,
     /// The expression this scope is rooted at.
     pub root: Option<ExprId>,
-    pub expr_body: ExprBody,
+    /// Always one that has an expression body.
+    pub body: OwnerBody<'db>,
     pub source_map: &'db AstSourceMap,
 }
 
@@ -65,9 +66,8 @@ pub fn scope_body<'db>(
     scope_id: ScopeId<'db>,
 ) -> Option<ScopeBody<'db>> {
     let owner = owner_for_scope(db, scope_id)?;
-    let expr_body = baml_compiler2_hir::body::body(db, owner)
-        .expr_body()?
-        .clone();
+    let body = baml_compiler2_hir::body::body(db, owner);
+    let expr_body = body.expr_body()?;
     let source_map = baml_compiler2_hir::body::body_source_map(db, owner)?;
     let index = baml_compiler2_hir::file_semantic_index(db, scope_id.file(db));
     let scope = &index.scopes[scope_id.file_scope_id(db).index() as usize];
@@ -91,7 +91,7 @@ pub fn scope_body<'db>(
     Some(ScopeBody {
         owner,
         root,
-        expr_body,
+        body,
         source_map,
     })
 }
