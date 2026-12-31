@@ -16,7 +16,7 @@
 // ---------------------------------------------------------------------------
 testset "basics" {
     test "obviously positive" {
-        let v = classify("I absolutely love this — best purchase all year!");
+        own v = classify("I absolutely love this — best purchase all year!");
         assert.equal(v.label, "positive");
     }
 
@@ -24,7 +24,7 @@ testset "basics" {
     // freeze a model reply once as a json literal, decode it into the
     // declared type, and assert on the typed result. (no tokens)
     test "frozen reply decodes" {
-        let v = baml.json.to<Verdict>({ "label": "negative", "confidence": 0.93 });
+        own v = baml.json.to<Verdict>({ "label": "negative", "confidence": 0.93 });
         assert.equal(v.label, "negative");
         assert.is_true(v.confidence > 0.5);
     }
@@ -46,10 +46,10 @@ function example_for(label: Label) -> string {
 }
 
 testset "by_label" {
-    let labels: Label[] = ["positive", "negative", "neutral"];
-    for (let label in labels) {
+    own labels: Label[] = ["positive", "negative", "neutral"];
+    for (own label in labels) {
         test "classifies its example: " + label {
-            let v = classify(example_for(label));
+            own v = classify(example_for(label));
             assert.equal(v.label, label);
         }
     }
@@ -63,9 +63,9 @@ testset "by_label" {
 // ---------------------------------------------------------------------------
 testset "judged" {
     test "sarcasm gets a defensible label" {
-        let text = "Oh great, the screen cracked on day two. Money well spent.";
-        let v = classify(text);
-        let j = judge(text, v.label);
+        own text = "Oh great, the screen cracked on day two. Money well spent.";
+        own v = classify(text);
+        own j = judge(text, v.label);
         assert.is_true(j.reasonable);
         assert.is_true(j.why.length() > 0);
     }
@@ -79,19 +79,19 @@ testset "judged" {
 //    the judge instead of failing outright.
 // ---------------------------------------------------------------------------
 testset "synthetic" {
-    let labels: Label[] = ["positive", "negative"];
-    for (let label in labels) {
+    own labels: Label[] = ["positive", "negative"];
+    for (own label in labels) {
         testset label {
             test "generated examples classify back" {
-                let examples = generate_examples(label, 2);
+                own examples = generate_examples(label, 2);
                 assert.equal(examples.length(), 2);
-                for (let text in examples) {
-                    let v = classify(text);
-                    let ok = v.label == label;
+                for (own text in examples) {
+                    own v = classify(text);
+                    own ok = v.label == label;
                     if (!ok) {
                         // lenient grading: accept if a judge finds the
                         // classifier's label defensible for this text.
-                        let j = judge(text, v.label);
+                        own j = judge(text, v.label);
                         ok = j.reasonable;
                     };
                     assert.is_true(ok);
@@ -109,12 +109,12 @@ testset "synthetic" {
 //    down to a single one:  baml test -i "from_file::1*"
 // ---------------------------------------------------------------------------
 testset "from_file" {
-    let names = case_names();
-    for (let name in names) {
+    own names = case_names();
+    for (own name in names) {
         testset name {
             test "classifies" {
-                let c = case_for(name);
-                let v = classify(c.text);
+                own c = case_for(name);
+                own v = classify(c.text);
                 assert.equal(v.label, c.expected);
             }
         }
@@ -128,13 +128,13 @@ testset "from_file" {
 // ---------------------------------------------------------------------------
 testset "from_api" {
     test "cases served over http" {
-        let fut = spawn {
+        own fut = spawn {
             serve_cases_once("127.0.0.1:8091")
         };
         baml.sys.sleep(150); // let the listener come up
 
-        let fetched = fetch_cases("http://127.0.0.1:8091/cases");
-        let from_disk = load_cases(cases_path());
+        own fetched = fetch_cases("http://127.0.0.1:8091/cases");
+        own from_disk = load_cases(cases_path());
 
         // the API delivers exactly what's in the file...
         assert.equal(fetched.length(), from_disk.length());
@@ -142,10 +142,10 @@ testset "from_api" {
 
         // ...and the cases work end to end (first one only — from_file
         // already runs them all).
-        let v = classify(fetched[0].text);
+        own v = classify(fetched[0].text);
         assert.equal(v.label, fetched[0].expected);
 
-        let _ = (await fut) catch (e) {
+        own _ = (await fut) catch (e) {
             _ => null,
         };
     }

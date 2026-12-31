@@ -27,11 +27,11 @@ type MyFn = (x: int) -> int throws never;
 type MyFut = baml.future.Future<int, never>;
 
 function profile_rejected(fields: map<string, unknown>) -> bool {
-    { let _ = reflect.Class.instantiate<Profile>(fields); false } catch (e) { reflect.errors.InvalidArgument => true }
+    { own _ = reflect.Class.instantiate<Profile>(fields); false } catch (e) { reflect.errors.InvalidArgument => true }
 }
 
 function status_rejected(name: string) -> bool {
-    { let _ = reflect.Enum.value_of<Status>(name); false } catch (e) { reflect.errors.InvalidArgument => true }
+    { own _ = reflect.Enum.value_of<Status>(name); false } catch (e) { reflect.errors.InvalidArgument => true }
 }
 
 function renders(t: reflect.Type) -> bool {
@@ -39,7 +39,7 @@ function renders(t: reflect.Type) -> bool {
 }
 
 test "instantiate fills an omitted nullable field with null" {
-    let p = reflect.Class.instantiate<Profile>({ "name": "Ada" });
+    own p = reflect.Class.instantiate<Profile>({ "name": "Ada" });
     assert.equal(p.name, "Ada")
     assert.equal(p.bio, null)
 }
@@ -50,17 +50,17 @@ test "instantiate rejects a missing required field and an extra field" {
 }
 
 test "instantiate rejects a non-class and a kind view class" {
-    let non_class = { let _ = reflect.Class.instantiate<int>({}); false } catch (e) { reflect.errors.InvalidArgument => true };
+    own non_class = { own _ = reflect.Class.instantiate<int>({}); false } catch (e) { reflect.errors.InvalidArgument => true };
     assert.is_true(non_class)
-    let kind_view = { let _ = reflect.Class.instantiate<reflect.Class>({ "_ty": int.type() }); false } catch (e) { reflect.errors.InvalidArgument => true };
+    own kind_view = { own _ = reflect.Class.instantiate<reflect.Class>({ "_ty": int.type() }); false } catch (e) { reflect.errors.InvalidArgument => true };
     assert.is_true(kind_view)
 }
 
 // Containers are invariant: an `unknown[]` is not an `int[]`, whatever it holds.
 test "instantiate rejects an unknown list for a typed list field" {
-    let invariant = {
-        let xs: unknown[] = [1];
-        let _ = reflect.Class.instantiate<Holder<int>>({ "items": xs });
+    own invariant = {
+        own xs: unknown[] = [1];
+        own _ = reflect.Class.instantiate<Holder<int>>({ "items": xs });
         false
     } catch (e) {
         reflect.errors.InvalidArgument => true,
@@ -72,12 +72,12 @@ test "value_of takes declared names, not aliases, and only for enums" {
     assert.equal(reflect.Enum.value_of<Status>("Active"), Status.Active)
     assert.is_true(status_rejected("Nope"))
     assert.is_true(status_rejected("on"))
-    let non_enum = { let _ = reflect.Enum.value_of<int>("Active"); false } catch (e) { reflect.errors.InvalidArgument => true };
+    own non_enum = { own _ = reflect.Enum.value_of<int>("Active"); false } catch (e) { reflect.errors.InvalidArgument => true };
     assert.is_true(non_enum)
 }
 
 test "Tuple.instantiate builds a tuple" {
-    let tup = reflect.Tuple.instantiate<(int, string)>([42, "hi"]);
+    own tup = reflect.Tuple.instantiate<(int, string)>([42, "hi"]);
     assert.equal(reflect.Tuple.get_element(tup, 0), 42)
     assert.equal(reflect.Tuple.get_element(tup, 1), "hi")
 }

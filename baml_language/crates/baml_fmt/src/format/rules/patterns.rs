@@ -1,4 +1,5 @@
 use baml_syntax::{
+    Token,
     nodes::{
         AnyArrayPatternElement, ArrayPattern, BindingPattern, DestructurePattern, FieldPattern,
         ParenPattern, PatternAscription, RestPattern, TuplePattern, TypePattern, UnionPattern,
@@ -21,12 +22,16 @@ fn ascription<'a>(f: &Formatter<'a>, ascription: Option<PatternAscription>) -> D
     })
 }
 
+/// The `own ` in front of a pattern.
+fn introducer<'a>(f: &Formatter<'a>, word: Option<Token![BindingWord]>) -> Doc<'a> {
+    word.map_or(Doc::NIL, |word| f.docs.concat([f.token(word), Doc::SPACE]))
+}
+
 impl FormatNode for BindingPattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         f.docs.concat([
-            node.introducer
-                .map_or(Doc::NIL, |kw| f.docs.concat([f.token(kw), Doc::SPACE])),
+            introducer(f, node.introducer),
             f.node(node.name),
             ascription(f, node.ascription),
         ])
@@ -37,8 +42,7 @@ impl FormatNode for WildcardPattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         f.docs.concat([
-            node.introducer
-                .map_or(Doc::NIL, |kw| f.docs.concat([f.token(kw), Doc::SPACE])),
+            introducer(f, node.introducer),
             f.token(node.underscore),
             ascription(f, node.ascription),
         ])
@@ -63,8 +67,7 @@ impl FormatNode for DestructurePattern {
             })
             .collect();
         d.concat([
-            node.introducer
-                .map_or(Doc::NIL, |kw| d.concat([f.token(kw), Doc::SPACE])),
+            introducer(f, node.introducer),
             f.node(node.path),
             Doc::SPACE,
             d.group(f.list_parts(
@@ -105,6 +108,7 @@ impl FormatNode for ArrayPattern {
             })
             .collect();
         d.concat([
+            introducer(f, node.introducer),
             d.group(f.list_parts(
                 AnyNodeId::of(id),
                 node.l.idx,
@@ -140,6 +144,7 @@ impl FormatNode for ParenPattern {
         let node = f.tree.get(id);
         let d = f.docs;
         d.group(d.concat([
+            introducer(f, node.introducer),
             Doc::LINE_SUFFIX_BOUNDARY,
             d.text("("),
             f.comments_inside(node.l.idx),
@@ -156,13 +161,16 @@ impl FormatNode for ParenPattern {
 impl FormatNode for TuplePattern {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
-        f.tuple(
-            node.l,
-            f.tree.list(node.elements),
-            f.tree.present(node.r),
-            |element| element.node_id(),
-            |element| f.alt(element),
-        )
+        f.docs.concat([
+            introducer(f, node.introducer),
+            f.tuple(
+                node.l,
+                f.tree.list(node.elements),
+                f.tree.present(node.r),
+                |element| element.node_id(),
+                |element| f.alt(element),
+            ),
+        ])
     }
 }
 

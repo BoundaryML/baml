@@ -34,8 +34,8 @@ rust function crash_async() -> int
 
 function panic_of(f: () -> int throws unknown) -> string {
     { f().to_string() } catch_all_panics (e) {
-        let p: baml.panics.UserPanic => "user panic: " + p.message,
-        let p: baml.panics.Todo => "todo: " + p.message,
+        own p: baml.panics.UserPanic => "user panic: " + p.message,
+        own p: baml.panics.Todo => "todo: " + p.message,
         baml.panics.DivisionByZero => "division by zero",
         _ => "another error",
     }
@@ -45,13 +45,13 @@ testset "errors" {
     test "one error class" {
         assert.equal(
             find("a") catch (e) {
-                let err: NotFound => err.id,
+                own err: NotFound => err.id,
             },
             "found a",
         );
         assert.equal(
             find("") catch (e) {
-                let err: NotFound => "no " + err.id,
+                own err: NotFound => "no " + err.id,
             },
             "no id",
         )
@@ -63,28 +63,28 @@ testset "errors" {
             },
             12,
         );
-        let message = { parse("x").to_string() } catch (e) {
-            let err: ParseError => err.message,
+        own message = { parse("x").to_string() } catch (e) {
+            own err: ParseError => err.message,
         };
         assert.equal(message, "invalid digit found in string")
     }
     test "several error classes" {
-        let name = (which: int, f: (int) -> int throws Failure) -> string {
+        own name = (which: int, f: (int) -> int throws Failure) -> string {
             { f(which).to_string() } catch (e) {
-                let err: NotFound => "not found " + err.id,
-                let err: ParseError => "parse error " + err.message,
+                own err: NotFound => "not found " + err.id,
+                own err: ParseError => "parse error " + err.message,
             }
         };
-        for (let f in [either, either_by_name]) {
+        for (own f in [either, either_by_name]) {
             assert.equal(name(0, f), "0");
             assert.equal(name(1, f), "not found 1");
             assert.equal(name(2, f), "parse error 2")
         }
     }
     test "an error that is not a class" {
-        let text = { or_text(1).to_string() } catch (e) {
-            let err: ParseError => err.message,
-            let err: string => "text " + err,
+        own text = { or_text(1).to_string() } catch (e) {
+            own err: ParseError => err.message,
+            own err: string => "text " + err,
         };
         assert.equal(text, "text one")
     }
@@ -92,9 +92,9 @@ testset "errors" {
 
 testset "errors that Rust has no type for" {
     test "next to one that it has" {
-        let result = { or_list(1) } catch (e) {
-            let err: int => err,
-            let err: int[] => err.length(),
+        own result = { or_list(1) } catch (e) {
+            own err: int => err,
+            own err: int[] => err.length(),
         };
         assert.equal(result, 7);
         assert.equal(
@@ -124,7 +124,7 @@ testset "panics" {
         )
     }
     test "leave the program working" {
-        for (let _ in [1, 2, 3, 4, 5, 6, 7, 8]) {
+        for (own _ in [1, 2, 3, 4, 5, 6, 7, 8]) {
             panic_of(() -> { crash_async() });
             panic_of(() -> { crash_with_handles([1]) });
         }

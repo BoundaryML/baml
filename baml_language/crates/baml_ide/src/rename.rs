@@ -510,7 +510,7 @@ fn reading(
             PathBase::Global {
                 binding: DeclRef::Source(it),
                 ..
-            } => Some(SymbolTarget::Item(DeclRef::Source(Definition::Let(*it)))),
+            } => Some(SymbolTarget::Item(DeclRef::Source(Definition::Global(*it)))),
             PathBase::Variant {
                 enum_loc, variant, ..
             } => variant_target(db, *enum_loc, variant),
@@ -1058,10 +1058,10 @@ function make(tag: Status) -> Box<int> throws never {
 }
 
 function use_it(b: Box<int>, s: Status) -> string throws never {
-    let inner: Box<int> = b;
-    let g = inner.get();
-    let t = inner.tag;
-    let a = Status.Active;
+    own inner: Box<int> = b;
+    own g = inner.get();
+    own t = inner.tag;
+    own a = Status.Active;
     inner.show()
 }
 "#;
@@ -1099,9 +1099,9 @@ function use_it(b: Box<int>, s: Status) -> string throws never {
             ("function get(self)", "get"),
             ("interface Shows", "Shows"),
             ("function make(tag", "make"),
-            ("let inner: Box<int>", "inner"),
+            ("own inner: Box<int>", "inner"),
             ("function use_it(b:", "b"),
-            ("let g = inner.get", "g"),
+            ("own g = inner.get", "g"),
         ] {
             let test = at(marker, name);
             let edits = rename(&test.db, test.cursor.file, test.cursor.offset, "renamed")
@@ -1151,7 +1151,7 @@ function use_it(b: Box<int>, s: Status) -> string throws never {
 
     #[test]
     fn a_local_rename_stays_inside_its_function() {
-        let test = at("let inner: Box<int>", "inner");
+        let test = at("own inner: Box<int>", "inner");
         let edits = spans(&test, "boxed").expect("a local is renameable");
         assert_eq!(edits.len(), 4, "declaration plus three uses: {edits:?}");
     }
@@ -1474,33 +1474,33 @@ function plain(body: () -> baml.TaggedString) -> string { body().parts[0] }
         check_cases(
             r#"
 => max | test.baml:2 | a parameter hides a constant in a body
-const <[CURSOR]LIMIT: int = 100;
+global <[CURSOR]LIMIT: int = 100;
 function f(max: int, n: int) -> int { if (n > LIMIT) { max } else { n } }
 => a | test.baml:2 | a parameter hides a constant in a parameter default
-const <[CURSOR]K: int = 7;
+global <[CURSOR]K: int = 7;
 function f(a: int, b: int = K) -> int { a + b }
 => a | test.baml:3 | a local takes over uses of a parameter
 function f(a: int) -> int {
-    let <[CURSOR]b = a + 1;
+    own <[CURSOR]b = a + 1;
     a * 10 + b
 }
 => b | test.baml:3 | a later local takes over uses of an earlier one
 function f() -> int {
-    let <[CURSOR]a = 1; let b = 2;
+    own <[CURSOR]a = 1; own b = 2;
     a * 10 + b
 }
 => y | test.baml:2 | a lambda's parameter takes over
 function f(<[CURSOR]x: int) -> int {
-    let g = (y: int) -> int { x * 10 + y }; g(2)
+    own g = (y: int) -> int { x * 10 + y }; g(2)
 }
 => x | test.baml:2 | a match arm's binding takes over
 function f(x: int, y: int | string) -> int {
-    match (y) { let <[CURSOR]k: int => x + k, _ => 0 }
+    match (y) { own <[CURSOR]k: int => x + k, _ => 0 }
 }
 => K, baml | test.baml:4 | a local hides an item or a package
-const K: int = 7;
+global K: int = 7;
 function f() -> int {
-    let <[CURSOR]x = 1;
+    own <[CURSOR]x = 1;
     x * 10 + K + baml.Int.max_value()
 }
 => T | test.baml:2 | a type parameter hides a class in a type
@@ -1521,23 +1521,23 @@ class Q<U> {
 }
 => role, ctx | test.baml:2 | a prompt has names of its own
 function <[CURSOR]persona(kind: string) -> string { kind }
-function ask(q: string) -> string { let p = ai.prompt`${persona("user")} ${q}`; q }
+function ask(q: string) -> string { own p = ai.prompt`${persona("user")} ${q}`; q }
 => name | test.baml:2 | the tag's name hides a constant
-const <[CURSOR]greeting: string = "Hi";
+global <[CURSOR]greeting: string = "Hi";
 function f() -> string { hello`<${greeting}>` }
 => name | test.baml:1 | the tag's name hides a parameter
 function f(<[CURSOR]greeting: string) -> string { hello`<${greeting}>` }
 => name | test.baml:2 | the same, in a lambda in the template
-const <[CURSOR]greeting: string = "Hi";
+global <[CURSOR]greeting: string = "Hi";
 function f() -> string { hello`<${((x: string) -> string { greeting + x })("!")}>` }
 => name | test.baml:2 | the same, in a nested template
-const <[CURSOR]greeting: string = "Hi";
+global <[CURSOR]greeting: string = "Hi";
 function f() -> string { hello`${plain`${greeting}`}` }
 => name | test.baml:2 | the same, in a constant
-const <[CURSOR]greeting: string = "Hi";
-const z: string = hello`${greeting}`;
+global <[CURSOR]greeting: string = "Hi";
+global z: string = hello`${greeting}`;
 => name | test.baml:2 | the same, in a parameter default
-const <[CURSOR]greeting: string = "Hi";
+global <[CURSOR]greeting: string = "Hi";
 function f(a: string = hello`${greeting}`) -> string { a }
 => two | duplicate function `two` | already declared
 function <[CURSOR]one() -> int { 1 }
@@ -1547,7 +1547,7 @@ class <[CURSOR]Foo { a: int }
 function two() -> int { 2 }
 => a | test.baml:2 | a lambda's own parameter takes over
 function f(a: int) -> int {
-    let g = (<[CURSOR]x: int) -> int { x + a }; g(1)
+    own g = (<[CURSOR]x: int) -> int { x + a }; g(1)
 }
 => a | duplicate parameter `a` | already declared: two parameters
 function f(a: int, <[CURSOR]b: int) -> int { 1 }
@@ -1564,7 +1564,7 @@ class P { name: string }
 function f(<[CURSOR]name: string) -> P { P { name } }
 => y | has no field `x` | the search misses class patterns
 class P { <[CURSOR]x: int }
-function f(p: P) -> int { match (p) { P { x: let q } => q } }
+function f(p: P) -> int { match (p) { own P { x: q } => q } }
 => b | test.baml:2 | a field shorthand sets another field
 class K { a: int?, b: int? }
 function f(<[CURSOR]a: int) -> K { K { a } }
@@ -1586,7 +1586,7 @@ function takes_prefix(r: (v: string, prefix?: string) -> string throws never) ->
 function takes_pad(r: (v: string, pad?: string) -> string throws never) -> string { r("a") }
 function go() -> string { takes_prefix(fmt) + takes_pad(fmt) }
 => default | test.baml:3 | the language reads `default` first
-const <[CURSOR]K: P = P { };
+global <[CURSOR]K: P = P { };
 interface I { function m(self) -> int throws never { 1 } }
 class C { implements I { function m(self) -> int throws never { K.m() } } }
 class P { function m(self) -> int throws never { 2 } }"#,
@@ -1600,42 +1600,42 @@ class P { function m(self) -> int throws never { 2 } }"#,
             r#"
 => z | OK | a lambda's own parameter, beside one of the function's
 function f(a: int) -> int {
-    let g = (<[CURSOR]x: int) -> int { x + a }; g(1)
+    own g = (<[CURSOR]x: int) -> int { x + a }; g(1)
 }
 => x, n, k | OK | its own name, another function's parameter, an item not used here
 function f(<[CURSOR]x: int) -> int { x }
 function g(n: int) -> int { n }
 function k() -> int { 7 }
 => b | OK | a sibling block's local
-function f(c: bool) -> int { if (c) { let <[CURSOR]a = 1; a } else { let b = 2; b } }
+function f(c: bool) -> int { if (c) { own <[CURSOR]a = 1; a } else { own b = 2; b } }
 => a | OK | shadowing a parameter that is not used again
-function f(a: int) -> int { let <[CURSOR]b = a + 1; b }
+function f(a: int) -> int { own <[CURSOR]b = a + 1; b }
 => status | OK | a local never hides a type
 class <[CURSOR]Status { a: int }
 function f(status: Status) -> int { status.a }
 => max | OK | nor a qualified path
-const <[CURSOR]LIMIT: int = 100;
+global <[CURSOR]LIMIT: int = 100;
 function f(max: int) -> int { max + root.LIMIT }
 => a | OK | nor a member
 class P { a: int }
-function f(p: P) -> int { let <[CURSOR]x = 1; x + p.a }
+function f(p: P) -> int { own <[CURSOR]x = 1; x + p.a }
 => T, log | OK | nor does a type parameter hide a function; no path here uses package `log`
 function <[CURSOR]one() -> int { 1 }
-function f<T>(x: T) -> int { let run = one; run() + one() }
+function f<T>(x: T) -> int { own run = one; run() + one() }
 => voice | OK | a helper a prompt calls
 function <[CURSOR]persona(kind: string) -> string { kind }
-function ask(q: string) -> string { let p = ai.prompt`${persona("user")} ${q}`; q }
+function ask(q: string) -> string { own p = ai.prompt`${persona("user")} ${q}`; q }
 => z | OK | a field spelled like the item is not a use of it
 function <[CURSOR]tags() -> int { 1 }
 class C { tags: int }
 function f(c: C) -> int { c.tags + tags() }
 => name | OK | a local inside the template wins over the tag's name
-function f() -> string { hello`<${let <[CURSOR]x = "Hi";}${x}>` }
+function f() -> string { hello`<${own <[CURSOR]x = "Hi";}${x}>` }
 => name | OK | the tag's name is not seen outside its template, or in an untagged one
-const <[CURSOR]x: string = "Hi";
+global <[CURSOR]x: string = "Hi";
 function f() -> string { x + `<${x}>` + hello`<${1}>` }
 => x | OK | a lambda's parameter default, which is an error already
-function f() -> int { let <[CURSOR]seed = 1; let g = (x: int = seed) -> int { x }; g() }
+function f() -> int { own <[CURSOR]seed = 1; own g = (x: int = seed) -> int { x }; g() }
 => g | OK | an error that was already there does not matter
 function <[CURSOR]f() -> int { "no" }"#,
         );
@@ -1664,11 +1664,11 @@ function <[CURSOR]f() -> int { "no" }"#,
 
     #[test]
     fn the_standard_library_is_read_only() {
-        let test = at("let a = Status.Active", "Status");
+        let test = at("own a = Status.Active", "Status");
         assert!(rename(&test.db, test.cursor.file, test.cursor.offset, "State").is_ok());
 
         let stdlib = CursorTest::new(
-            "function f() -> int throws never {\n    let d = baml.time.Dur<[CURSOR]ation;\n    0\n}\n",
+            "function f() -> int throws never {\n    own d = baml.time.Dur<[CURSOR]ation;\n    0\n}\n",
         );
         let error = rename(&stdlib.db, stdlib.cursor.file, stdlib.cursor.offset, "Span")
             .expect_err("stdlib sources are read-only");
@@ -1696,7 +1696,7 @@ function <[CURSOR]f() -> int { "no" }"#,
 
     #[test]
     fn prepare_rename_returns_the_token_under_the_cursor() {
-        let test = at("let a = Status.Active", "Status");
+        let test = at("own a = Status.Active", "Status");
         let range = prepare_rename(&test.db, test.cursor.file, test.cursor.offset)
             .expect("a use site is renameable");
         let text = test.cursor.file.text(&test.db);

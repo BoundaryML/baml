@@ -23,9 +23,9 @@ function shapes() -> reflect.Package throws unknown {
 
         //baml:tagged_string
         function joined(body: (sep: string) -> baml.TaggedString) -> string {
-            let made = body("-");
-            let out = made.parts[0] ?? "";
-            for (let i = 0; i < made.values.length(); i += 1) {
+            own made = body("-");
+            own out = made.parts[0] ?? "";
+            for (own i = 0; i < made.values.length(); i += 1) {
                 out += "[" + made.values[i].to_string() + "]" + (made.parts[i + 1] ?? "");
             }
             out
@@ -36,7 +36,7 @@ function shapes() -> reflect.Package throws unknown {
 }
 
 function run_with_shapes(source: string) -> string throws unknown {
-    let package =
+    own package =
         reflect.Package.compile({ "main.baml": source }, packages = { "shapes": shapes() });
     package.get_function<() -> string throws unknown>("root.main")()
 }
@@ -46,7 +46,7 @@ function errors_with_shapes(source: string) -> string[] throws unknown {
         run_with_shapes(source);
         []
     } catch (e) {
-        let error: reflect.errors.CompilationError =>
+        own error: reflect.errors.CompilationError =>
             error.diagnostics.map((one) -> { one.message }),
     }
 }
@@ -56,13 +56,13 @@ test "a class of another package can be taken apart" {
         run_with_shapes(`
             function name(value: shapes.Point | string) -> string {
                 match (value) {
-                    shapes.Point { x: 0, y } => "axis " + y.to_string(),
-                    shapes.Point { x, y: let up } => (x + up).to_string(),
-                    let text: string => text,
+                    own shapes.Point { x: 0, y } => "axis " + y.to_string(),
+                    own shapes.Point { x, y: up } => (x + up).to_string(),
+                    own text: string => text,
                 }
             }
             function main() -> string {
-                let shapes.Point { x, y } = shapes.Point { x: 1, y: 2 };
+                own shapes.Point { x, y } = shapes.Point { x: 1, y: 2 };
                 [
                     (x + y).to_string(),
                     name(shapes.Point { x: 0, y: 7 }),
@@ -79,13 +79,13 @@ test "a generic class of another package can be taken apart" {
     assert.equal(
         run_with_shapes(`
             function main() -> string {
-                let pair = shapes.Pair<int, string> { first: 1, second: "b" };
-                let shapes.Pair<int, string> { first, second } = pair;
-                let value: shapes.Pair<int, int> | shapes.Pair<string, int> =
+                own pair = shapes.Pair<int, string> { first: 1, second: "b" };
+                own shapes.Pair<int, string> { first, second } = pair;
+                own value: shapes.Pair<int, int> | shapes.Pair<string, int> =
                     shapes.Pair<string, int> { first: "a", second: 2 };
-                let found = match (value) {
-                    shapes.Pair<int, int> { first } => "int " + first.to_string(),
-                    shapes.Pair<string, int> { first } => "string " + first,
+                own found = match (value) {
+                    own shapes.Pair<int, int> { first } => "int " + first.to_string(),
+                    own shapes.Pair<string, int> { first } => "string " + first,
                 };
                 (first + 1).to_string() + second + " " + found
             }
@@ -103,8 +103,8 @@ test "an interface of another package can be taken apart" {
             }
             function call(value: shapes.Named | int) -> string {
                 match (value) {
-                    shapes.Named { name } => name,
-                    let n: int => n.to_string(),
+                    own shapes.Named { name } => name,
+                    own n: int => n.to_string(),
                 }
             }
             function main() -> string {
@@ -125,21 +125,21 @@ test "an interface field of another package is read from the class field linked 
                 }
             }
             function main() -> string {
-                let lamp = shapes.Lamp { lit: true };
-                let switch: shapes.Switch = lamp;
+                own lamp = shapes.Lamp { lit: true };
+                own switch: shapes.Switch = lamp;
                 state(lamp) + " " + state(shapes.Lamp { lit: false }) + " " + switch.on.to_string()
             }
         `),
         "on off true",
     );
-    let found = errors_with_shapes(`
+    own found = errors_with_shapes(`
         class Fan {
             running: bool,
             implements shapes.Switch { on as running }
         }
         function main() -> string {
-            let fan = Fan { on: true };
-            let lamp = shapes.Lamp { on: true };
+            own fan = Fan { on: true };
+            own lamp = shapes.Lamp { on: true };
             ""
         }
     `).join(" ");
@@ -151,12 +151,12 @@ test "a class of the standard library can be taken apart" {
     assert.equal(
         run_with_shapes(`
             function main() -> string {
-                let list = [1];
+                own list = [1];
                 {
                     list.at(5);
-                    let error: unknown = baml.panics.IndexOutOfBounds { index: 5, length: 1 };
+                    own error: unknown = baml.panics.IndexOutOfBounds { index: 5, length: 1 };
                     match (error) {
-                        baml.panics.IndexOutOfBounds { index, length } =>
+                        own baml.panics.IndexOutOfBounds { index, length } =>
                             index.to_string() + " of " + length.to_string(),
                         _ => "other",
                     }
@@ -177,13 +177,13 @@ test "patterns on classes of another package are checked" {
         `).length(),
         1,
     );
-    let found = errors_with_shapes(`
+    own found = errors_with_shapes(`
         function wrong(value: shapes.Point) -> int {
-            let shapes.Point { z } = value;
+            own shapes.Point { z } = value;
             1
         }
         function color(value: shapes.Color) -> int {
-            match (value) { shapes.Color { x } => 1, _ => 2 }
+            match (value) { own shapes.Color { x } => 1, _ => 2 }
         }
         function main() -> string { "" }
     `);
@@ -194,9 +194,9 @@ test "a template can have a tag of another package" {
     assert.equal(
         run_with_shapes(`
             function main() -> string {
-                let name = "x";
-                let short = shapes.joined\`a \${name} b\${sep}\`;
-                let long = shapes.joined\`\${for (let i in [1, 2])}\${i}\${sep}\${endfor}\`;
+                own name = "x";
+                own short = shapes.joined\`a \${name} b\${sep}\`;
+                own long = shapes.joined\`\${for (own i in [1, 2])}\${i}\${sep}\${endfor}\`;
                 short + " " + long
             }
         `),
@@ -213,23 +213,23 @@ test "a template can have a tag of another package" {
 }
 
 test "a prompt can be made in compiled code" {
-    for (let tag in ["prompt", "ai.prompt"]) {
+    for (own tag in ["prompt", "ai.prompt"]) {
         assert.equal(
             run_with_shapes(`
                 function main() -> string {
-                    let client = ai.ContextClient {
+                    own client = ai.ContextClient {
                         name: "c",
                         provider: "openai",
                         default_role: "user",
                         allowed_roles: ["user"],
                     };
-                    let ctx = ai.Context {
+                    own ctx = ai.Context {
                         client: client,
                         tags: {},
                         _output_format: ai.internal.build_output_format(string.type()),
                     };
-                    let name = "World";
-                    let render = ${tag}\`\${role("system")}Help.\${role("user")}Hi \${name}!\`;
+                    own name = "World";
+                    own render = ${tag}\`\${role("system")}Help.\${role("user")}Hi \${name}!\`;
                     render(ctx).text()
                 }
             `),

@@ -46,7 +46,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `int` has no member `bogus`
     ╭─[main.baml:39:28]
- 39 │     `${for (let x in xs)}${x.bogus()}${endfor}`
+ 39 │     `${for (own x in xs)}${x.bogus()}${endfor}`
     ·                            ─────────
     ╰────
 

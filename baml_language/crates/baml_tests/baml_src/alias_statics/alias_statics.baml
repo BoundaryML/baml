@@ -5,7 +5,7 @@
 // reflection, so a frame seeded without the pinned arguments cannot pass.
 //
 // BUG: a generic static used as a VALUE is not covered, with or without an
-// alias: `let make: (int) -> Box<int> throws never = Box.of; make(7)`
+// alias: `own make: (int) -> Box<int> throws never = Box.of; make(7)`
 // type-checks and then fails at run time ("template references frame type-arg
 // slot 0 but the frame has 0 type args") — nothing carries the solved frame to
 // a reference that is not a call.
@@ -60,7 +60,7 @@ test "alias_of_a_pinning_alias_pins_the_same_arguments" {
 }
 
 test "instance_method_called_statically_through_a_pinning_alias" {
-    let b = Box { item: 5 };
+    own b = Box { item: 5 };
     assert.equal(IntBox.tagged(b, "x"), "int+string")
 }
 

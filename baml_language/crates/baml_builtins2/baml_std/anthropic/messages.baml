@@ -10,7 +10,7 @@ class ThinkingConfig {
 
     /// Turns extended thinking on, with `budget_tokens` reserved for it.
     function enabled(budget_tokens: int) -> ThinkingConfig {
-        let budget = budget_tokens;
+        own budget = budget_tokens;
         ThinkingConfig {
             type: "enabled",
             budget_tokens: budget,
@@ -19,7 +19,7 @@ class ThinkingConfig {
 
     /// Turns extended thinking off.
     function disabled() -> ThinkingConfig {
-        let kind = "disabled";
+        own kind = "disabled";
         ThinkingConfig {
             type: kind,
             budget_tokens: null,
@@ -38,7 +38,7 @@ class ToolChoice {
 
     /// The model decides whether to call a tool.
     function auto(disable_parallel_tool_use: bool? = null) -> ToolChoice {
-        let parallel = disable_parallel_tool_use;
+        own parallel = disable_parallel_tool_use;
         ToolChoice {
             type: "auto",
             name: null,
@@ -48,7 +48,7 @@ class ToolChoice {
 
     /// The model must call one of the tools, its choice which.
     function any(disable_parallel_tool_use: bool? = null) -> ToolChoice {
-        let parallel = disable_parallel_tool_use;
+        own parallel = disable_parallel_tool_use;
         ToolChoice {
             type: "any",
             name: null,
@@ -58,7 +58,7 @@ class ToolChoice {
 
     /// The model must call exactly this tool.
     function tool(name: string, disable_parallel_tool_use: bool? = null) -> ToolChoice {
-        let chosen = name;
+        own chosen = name;
         ToolChoice {
             type: "tool",
             name: chosen,
@@ -68,7 +68,7 @@ class ToolChoice {
 
     /// The model may not call a tool this turn.
     function none() -> ToolChoice {
-        let kind = "none";
+        own kind = "none";
         ToolChoice {
             type: kind,
             name: null,
@@ -174,7 +174,7 @@ class Client {
     /// bypassed this client's own `invoke` normalize wrapper and turned the one
     /// misconfiguration every deployment hits first into a process-level failure.
     function resolved_api_key(self) -> string {
-        if let k: string = ai.wire.resolve_credential(self.api_key, "ANTHROPIC_API_KEY") {
+        if own k: string = ai.wire.resolve_credential(self.api_key, "ANTHROPIC_API_KEY") {
             return k;
         }
         throw root.internal._reject(

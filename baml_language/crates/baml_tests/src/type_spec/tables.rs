@@ -96,7 +96,7 @@ class Person {
     }
 }
 function mr_use(p: Person) -> string throws never {
-    let n = p.name;
+    own n = p.name;
     p.get_name()
 }
 "#,
@@ -128,8 +128,8 @@ function mr_free(x: int) -> int throws never {
     x
 }
 function mr_calls() -> int throws never {
-    let xs = Counter.magic();
-    let f = Counter.magic;
+    own xs = Counter.magic();
+    own f = Counter.magic;
     mr_free(1)
 }
 "#,
@@ -166,7 +166,7 @@ class Dog {
     }
 }
 function mr_virtual(n: Named) -> string throws never {
-    let field = n.name;
+    own field = n.name;
     n.describe()
 }
 function mr_concrete(d: Dog) -> string throws never {
@@ -269,8 +269,8 @@ implement<T> Counted for T[] {
     }
 }
 function mr_open() -> int throws never {
-    let xs = [];
-    let n = xs.count();
+    own xs = [];
+    own n = xs.count();
     xs.push(1);
     n
 }
@@ -315,7 +315,7 @@ class Person {
             "override"
         }
         function hi(self) -> string throws never {
-            let f = default.greet;
+            own f = default.greet;
             default.greet() + default.name
         }
     }
@@ -377,7 +377,7 @@ class Person {
     }
 }
 function mr_chain(p: Person) -> string throws never {
-    let city_name = p.address.city.name;
+    own city_name = p.address.city.name;
     p.address.city.name
 }
 "#;
@@ -433,8 +433,8 @@ function cp_defaults(a: int, b: int = 2) -> int throws never {
     a
 }
 function cp_use() -> int throws never {
-    let solved = cp_id(42);
-    let named = cp_defaults(b = 5, a = 1);
+    own solved = cp_id(42);
+    own named = cp_defaults(b = 5, a = 1);
     cp_defaults(7)
 }
 "#;
@@ -552,14 +552,14 @@ function sc_id<T>(value: T) -> T throws never { value }
 function sc_contract<F>() -> null throws never { null }
 
 function sc_bare() -> int throws never {
-    let runtime_t = int.type();
+    own runtime_t = int.type();
     sc_id<runtime_t>(1)
 }
 function sc_ordinary_contract() -> null throws never {
     sc_contract<(string) -> string>()
 }
 function sc_extract(pkg: reflect.Package) -> null {
-    let extracted = pkg.get_function<(string) -> string>("root.Target");
+    own extracted = pkg.get_function<(string) -> string>("root.Target");
     null
 }
 function sc_sealed() -> reflect.Class throws never {
@@ -603,7 +603,7 @@ function sc_companion() -> baml.Map<string, int> throws never {
     );
     assert!(errors.iter().any(|error| matches!(
         error,
-        TirTypeError::ComputedGenericArgumentRequiresLetType { name }
+        TirTypeError::ComputedGenericArgumentRequiresTypeBinding { name }
             if name.as_str() == "runtime_t"
     )));
     assert!(errors.iter().any(|error| matches!(
@@ -633,15 +633,15 @@ fn scoped_type_bindings_are_rigid_frame_parameters() {
 class ScopeT {}
 function scope_id<X>(value: unknown) -> reflect.Type throws never { reflect.Type.of<X>() }
 function scope_use(runtime_t: reflect.Type) -> reflect.Type throws never {
-    let inner = {
-        let type ScopeT = runtime_t;
+    own inner = {
+        type ScopeT = runtime_t;
         scope_id<ScopeT>(1)
     }
     scope_id<ScopeT>(3)
 }
 function scope_branch(runtime_t: reflect.Type, choose: bool) -> reflect.Type throws never {
-    let branch_value = if choose {
-        let type ScopeT = runtime_t;
+    own branch_value = if choose {
+        type ScopeT = runtime_t;
         scope_id<ScopeT>(2)
     } else {
         scope_id<int>(0)
@@ -649,12 +649,12 @@ function scope_branch(runtime_t: reflect.Type, choose: bool) -> reflect.Type thr
     scope_id<ScopeT>(4)
 }
 function scope_bad() -> null throws never {
-    let type Bad = 42;
+    type Bad = 42;
     null
 }
 function scope_shape_bad(runtime_t: reflect.Type) -> null throws never {
-    let type ShapeT = runtime_t;
-    let impossible: ShapeT[] = 42
+    type ShapeT = runtime_t;
+    own impossible: ShapeT[] = 42
     null
 }
 "#;
@@ -849,7 +849,7 @@ fn call_plan_effect_solves_from_deferred_lambda() {
     // before E commits, so E = never, not the minimum-upper unknown.
     let source = r#"
 function ir_probe() -> int {
-    let it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2, 3, 4]);
+    own it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2, 3, 4]);
     it.reduce((a: int, x: int) -> int { a + x }, 0)
 }
 "#;
@@ -947,9 +947,9 @@ fn pattern_ascription_records_written_nominal() {
     // overwrites it).
     let source = r#"
 function pa_probe() -> int {
-    let j: baml.json.json = baml.json.parse("[1, 2, 3]");
+    own j: baml.json.json = baml.json.parse("[1, 2, 3]");
     match (j) {
-        let arr: baml.json.json[] => arr.length(),
+        own arr: baml.json.json[] => arr.length(),
         _ => -1
     }
 }
@@ -967,7 +967,7 @@ function pa_probe() -> int {
         };
         for (pat_id, _) in arena.patterns.iter() {
             let snippet = &source[source_map.pattern_span(pat_id)];
-            if snippet.starts_with("let arr")
+            if snippet.starts_with("own arr")
                 && let Some(ty) = result.type_of_pat.get(&pat_id)
             {
                 renders.push(ty.render_with(&Viewpoint::canonical(&db)));

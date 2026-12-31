@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × class `Person` has no field `missing`
     ╭─[patterns_class_destructure.baml:31:9]
- 31 │     let Person { missing } = Person {
+ 31 │     own Person { missing } = Person {
     ·         ──────────────────
     ╰────
 
@@ -14,10 +14,10 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × duplicate field `age` in class destructure pattern
     ╭─[patterns_class_destructure.baml:42:9]
- 41 │         age: let first,
+ 41 │         age: first,
     ·         ─┬─
     ·          ╰── field `age` first destructured here
- 42 │         age: let second
+ 42 │         age: second
     ·         ─┬─
     ·          ╰── field `age` destructured again here
     ╰────
@@ -39,16 +39,16 @@ source: crates/baml_tests/src/generated_tests.rs
  59 │         age,
     ·         ─┬─
     ·          ╰── `age` first bound here
- 60 │         flexible_age: let age
-    ·                       ───┬───
-    ·                          ╰── `age` bound again here
+ 60 │         flexible_age: age
+    ·                       ─┬─
+    ·                        ╰── `age` bound again here
     ╰────
 
   [hir] E0094
 
   × duplicate binding `field` in pattern
     ╭─[patterns_class_destructure.baml:71:43]
- 71 │         field: let field: SameNameInner { field }
+ 71 │         field: field: own SameNameInner { field }
     ·                ─────────────────┬────────────────┬
     ·                                 │                ╰── `field` bound again here
     ·                                 ╰── `field` first bound here
@@ -78,15 +78,15 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × class `Person` has no field `missing`
      ╭─[patterns_class_destructure.baml:103:9]
- 103 │         Person { missing } => 1,
-     ·         ──────────────────
+ 103 │         own Person { missing } => 1,
+     ·         ──────────────────────
      ╰────
 
   [type] E0002
 
   × unresolved type: MissingClass
      ╭─[patterns_class_destructure.baml:109:9]
- 109 │     let MissingClass { age } = Person {
+ 109 │     own MissingClass { age } = Person {
      ·         ────────────────────
      ╰────
 
@@ -111,7 +111,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `Box` expects 1 type argument(s), got 0
      ╭─[patterns_class_destructure.baml:141:20]
- 141 │         let value: Box => 1
+ 141 │         own value: Box => 1
      ·                    ───
      ╰────
 
@@ -119,142 +119,142 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × generic class destructure `Box { ... }` must specify type arguments
      ╭─[patterns_class_destructure.baml:146:9]
- 146 │     let Box { value } = boxed;
+ 146 │     own Box { value } = boxed;
      ·         ─────────────
      ╰────
 
   [type] E0111
 
-  × refutable pattern in let binding; refutable patterns belong in `match`
+  × refutable pattern in a binding; refutable patterns belong in `match`
      ╭─[patterns_class_destructure.baml:164:9]
- 164 │     let Person { age } = v;
+ 164 │     own Person { age } = v;
      ·         ──────────────
      ╰────
 
   [type] E0111
 
-  × refutable pattern in for-let binding; refutable patterns belong in `match`
+  × refutable pattern in a `for` loop; refutable patterns belong in `match`
      ╭─[patterns_class_destructure.baml:169:14]
- 169 │     for (let Person { age } in [
+ 169 │     for (own Person { age } in [
      ·              ──────────────
      ╰────
 
   [type] E0111
 
-  × refutable pattern in let binding; refutable patterns belong in `match`
+  × refutable pattern in a binding; refutable patterns belong in `match`
      ╭─[patterns_class_destructure.baml:179:9]
- 179 │     let Person { flexible_age: int } = Person {
-     ·         ────────────────────────────
+ 179 │     own Person { flexible_age: _: int } = Person {
+     ·         ───────────────────────────────
      ╰────
 
   [type] E0111
 
-  × refutable pattern in let binding; refutable patterns belong in `match`
+  × refutable pattern in a binding; refutable patterns belong in `match`
      ╭─[patterns_class_destructure.baml:188:9]
- 188 │     let Person { age: 1 } = Person {
+ 188 │     own Person { age: 1 } = Person {
      ·         ─────────────────
      ╰────
 
   [type] E0111
 
-  × refutable pattern in let binding; refutable patterns belong in `match`
+  × refutable pattern in a binding; refutable patterns belong in `match`
      ╭─[patterns_class_destructure.baml:197:9]
- 197 │ ╭─▶     let Person {
+ 197 │ ╭─▶     own Person {
  198 │ │           address: Address { zip: 1 }
  199 │ ╰─▶     } = Person {
      ╰────
 
   [type] E0111
 
-  × refutable pattern in for-let binding; refutable patterns belong in `match`
+  × refutable pattern in a `for` loop; refutable patterns belong in `match`
      ╭─[patterns_class_destructure.baml:208:14]
- 208 │     for (let Person { flexible_age: int } in [
-     ·              ────────────────────────────
+ 208 │     for (own Person { flexible_age: _: int } in [
+     ·              ───────────────────────────────
      ╰────
 
   [type] E0111
 
-  × refutable pattern in let binding; refutable patterns belong in `match`
+  × refutable pattern in a binding; refutable patterns belong in `match`
      ╭─[patterns_class_destructure.baml:217:9]
- 217 │     let OptionalPerson { age: int } = OptionalPerson { age: 1 };
-     ·         ───────────────────────────
+ 217 │     own OptionalPerson { age: _: int } = OptionalPerson { age: 1 };
+     ·         ──────────────────────────────
      ╰────
 
   [type] E0111
 
-  × refutable pattern in let binding; refutable patterns belong in `match`
+  × refutable pattern in a binding; refutable patterns belong in `match`
      ╭─[patterns_class_destructure.baml:223:9]
- 223 │     let Box<string> { value: int } = boxed;
-     ·         ──────────────────────────
+ 223 │     own Box<string> { value: _: int } = boxed;
+     ·         ─────────────────────────────
      ╰────
 
   [type] E0001
 
   × mismatched types
-     ╭─[patterns_class_destructure.baml:223:30]
- 223 │     let Box<string> { value: int } = boxed;
-     ·                              ─┬─
-     ·                               ╰── expected `string`, found `int`
+     ╭─[patterns_class_destructure.baml:223:33]
+ 223 │     own Box<string> { value: _: int } = boxed;
+     ·                                 ─┬─
+     ·                                  ╰── expected `string`, found `int`
      ╰────
 
   [hir] E0094
 
-  × or-pattern alternatives must bind the same names. Inconsistent across branches: age
+  × or-pattern alternatives must bind the same names. Inconsistent across branches: age, int
      ╭─[patterns_class_destructure.baml:237:9]
- 237 │         Person { age } | int => age
-     ·         ──────────┬─────────
-     ·                   ╰── alternatives bind different names
+ 237 │         own Person { age } | int => age
+     ·         ────────────┬───────────
+     ·                     ╰── alternatives bind different names
      ╰────
 
   [type] E0003
 
   × unresolved name: `age`
-     ╭─[patterns_class_destructure.baml:237:33]
- 237 │         Person { age } | int => age
-     ·                                 ───
+     ╭─[patterns_class_destructure.baml:237:37]
+ 237 │         own Person { age } | int => age
+     ·                                     ───
      ╰────
 
   [type] E0001
 
   × or-pattern binding `age` has conflicting types: int and string
      ╭─[patterns_class_destructure.baml:243:9]
- 243 │         Person { age } | Admin { age } => age
-     ·         ──────────────────────────────
+ 243 │         own Person { age } | Admin { age } => age
+     ·         ──────────────────────────────────
      ╰────
 
   [type] E0001
 
   × or-pattern binding `age` has conflicting types: string and int
      ╭─[patterns_class_destructure.baml:249:9]
- 249 │         Admin { age } | Person { age } => age
-     ·         ──────────────────────────────
+ 249 │         own Admin { age } | Person { age } => age
+     ·         ──────────────────────────────────
      ╰────
 
   [type] E0001
 
   × mismatched types
-     ╭─[patterns_class_destructure.baml:249:43]
- 249 │         Admin { age } | Person { age } => age
-     ·                                           ─┬─
-     ·                                            ╰── expected `int`, found `string`
+     ╭─[patterns_class_destructure.baml:249:47]
+ 249 │         own Admin { age } | Person { age } => age
+     ·                                               ─┬─
+     ·                                                ╰── expected `int`, found `string`
      ╰────
 
   [type] E0001
 
   × or-pattern binding `value` has conflicting types: int and string
      ╭─[patterns_class_destructure.baml:255:9]
- 255 │         Box<int> { value: let value } | Box<string> { value: let value } => 1
-     ·         ────────────────────────────────────────────────────────────────
+ 255 │         own Box<int> { value: value } | Box<string> { value: value } => 1
+     ·         ────────────────────────────────────────────────────────────
      ╰────
 
   [hir] E0094
 
   × duplicate binding `value` in pattern
      ╭─[patterns_class_destructure.baml:264:50]
- 264 │         value: let value: SameNameInner { field: let value }
-     ·                ──────────────────────┬──────────────────────┬
-     ·                                      │                      ╰── `value` bound again here
-     ·                                      ╰── `value` first bound here
+ 264 │         value: value: own SameNameInner { field: value }
+     ·                ────────────────────┬────────────────────┬
+     ·                                    │                    ╰── `value` bound again here
+     ·                                    ╰── `value` first bound here
      ╰────
 
   [type] E0001
@@ -270,24 +270,24 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × class `Person` has no field `missing`
      ╭─[patterns_class_destructure.baml:277:9]
- 277 │ ╭─▶     let Person {
- 278 │ │           missing: let renamed
+ 277 │ ╭─▶     own Person {
+ 278 │ │           missing: renamed
  279 │ ╰─▶     } = Person {
      ╰────
 
   [type] E0111
 
-  × refutable pattern in let binding; refutable patterns belong in `match`
+  × refutable pattern in a binding; refutable patterns belong in `match`
      ╭─[patterns_class_destructure.baml:289:13]
- 289 │         let Person { age: string } = p;
-     ·             ──────────────────────
+ 289 │         own Person { age: _: string } = p;
+     ·             ─────────────────────────
      ╰────
 
   [type] E0001
 
   × mismatched types
-     ╭─[patterns_class_destructure.baml:289:27]
- 289 │         let Person { age: string } = p;
-     ·                           ───┬──
-     ·                              ╰── expected `int`, found `string`
+     ╭─[patterns_class_destructure.baml:289:30]
+ 289 │         own Person { age: _: string } = p;
+     ·                              ───┬──
+     ·                                 ╰── expected `int`, found `string`
      ╰────

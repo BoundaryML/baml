@@ -72,17 +72,17 @@ function draw(rng: Rng, n: int) -> int {
 }
 
 function sentence(rng: Rng, words: string[], count: int) -> string {
-  let parts: string[] = [];
-  for (let i = 0; i < count; i += 1) { parts.push(words[draw(rng, words.length())]); }
+  own parts: string[] = [];
+  for (own i = 0; i < count; i += 1) { parts.push(words[draw(rng, words.length())]); }
   parts.join(" ")
 }
 
 function tool_schema(rng: Rng, words: string[], fields: int) -> json {
-  let properties: map<string, json> = {};
-  let required: json[] = [];
-  for (let f = 0; f < fields; f += 1) {
-    let name = words[draw(rng, words.length())] + "_" + f.to_string();
-    let kind = draw(rng, 4);
+  own properties: map<string, json> = {};
+  own required: json[] = [];
+  for (own f = 0; f < fields; f += 1) {
+    own name = words[draw(rng, words.length())] + "_" + f.to_string();
+    own kind = draw(rng, 4);
     if (kind == 0) {
       properties[name] = { "type": "string", "description": sentence(rng, words, 6) };
     } else if (kind == 1) {
@@ -103,15 +103,15 @@ function tool_schema(rng: Rng, words: string[], fields: int) -> json {
 }
 
 function setup() -> Request {
-  let rng = Rng { seed: 29 };
-  let words = ["weather", "forecast", "city", "units", "latency", "budget", "invoice", "customer", "order", "status", "refund", "search", "query", "limit", "region", "timezone"];
-  let input: InputItem[] = [];
-  for (let i = 0; i < 24; i += 1) {
-    let kind = draw(rng, 4);
+  own rng = Rng { seed: 29 };
+  own words = ["weather", "forecast", "city", "units", "latency", "budget", "invoice", "customer", "order", "status", "refund", "search", "query", "limit", "region", "timezone"];
+  own input: InputItem[] = [];
+  for (own i = 0; i < 24; i += 1) {
+    own kind = draw(rng, 4);
     if (kind < 2) {
-      let parts: InputPart[] = [];
-      let count = 1 + draw(rng, 3);
-      for (let p = 0; p < count; p += 1) {
+      own parts: InputPart[] = [];
+      own count = 1 + draw(rng, 3);
+      for (own p = 0; p < count; p += 1) {
         if (draw(rng, 4) == 0) {
           parts.push(InputImage {
             type: "input_image",
@@ -125,7 +125,7 @@ function setup() -> Request {
       }
       input.push(MessageItem { role: if (kind == 0) { "user" } else { "assistant" }, content: parts });
     } else if (kind == 2) {
-      let call = "call_" + draw(rng, 1000000).to_string();
+      own call = "call_" + draw(rng, 1000000).to_string();
       input.push(FunctionCallItem {
         type: "function_call",
         call_id: call,
@@ -140,8 +140,8 @@ function setup() -> Request {
       });
     }
   }
-  let tools: FunctionTool[] = [];
-  for (let t = 0; t < 8; t += 1) {
+  own tools: FunctionTool[] = [];
+  for (own t = 0; t < 8; t += 1) {
     tools.push(FunctionTool {
       type: "function",
       name: "tool_" + words[draw(rng, words.length())] + "_" + t.to_string(),

@@ -89,8 +89,8 @@ class IbOther {
 }
 
 test "blanket_impl_over_intersection_dispatches_per_implementor" {
-    let a: IbPrintable = IbBoth { name: "x" }
-    let b: IbPrintable = IbOther { name: "y" }
+    own a: IbPrintable = IbBoth { name: "x" }
+    own b: IbPrintable = IbOther { name: "y" }
     assert.equal(a.display(), "x:7")
     assert.equal(b.display(), "y:2")
 }
@@ -126,6 +126,6 @@ class IbRegistered {
 }
 
 test "interface_method_generic_intersection_bound_runs" {
-    let r = IbRegistered {}
+    own r = IbRegistered {}
     assert.equal(r.summarize<IbBoth>(IbBoth { name: "r" }), "r:7")
 }

@@ -10,4 +10,4 @@ container:
   class            Point                            types.baml:2
 
 references (1):
-  funcs.baml:4  let result = Point { x: 0, y: 0 };
+  funcs.baml:4  own result = Point { x: 0, y: 0 };

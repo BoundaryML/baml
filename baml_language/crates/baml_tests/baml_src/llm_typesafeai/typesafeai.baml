@@ -273,7 +273,7 @@ function CollideReversed_build_request(message: string, client: ai.Client? = nul
 }
 
 function input(ty: reflect.Type, instructions: bool = true) -> ai.ModelTurnInput {
-    let spec = if (instructions) {
+    own spec = if (instructions) {
         Urgent_spec("Production is down.")
     } else {
         // Use the same closure type with a prompt lacking instructions.
@@ -333,16 +333,16 @@ function noun_thresholds() -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(noul_body(0.5))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
-        let result = ai.Agent.new(client = cl).run(Urgent_spec("Production is down."));
+        own cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
+        own result = ai.Agent.new(client = cl).run(Urgent_spec("Production is down."));
         assert.is_true(result.value);
-        let usage = ai.events.usage_for(
+        own usage = ai.events.usage_for(
             result.usage,
             ai.events.ModelKey { provider: "typesafeai", model: "jev-latest" },
         );
         assert.equal(usage?.input_tokens, 142);
         assert.equal(usage?.output_tokens, 9);
-        let sent = mock.last_request();
+        own sent = mock.last_request();
         assert.equal(sent.path(), "/systemone");
         assert.equal(sent.header("authorization"), "Bearer test-key");
         assert.equal(baml.json.path<string>(sent.json(), ".model"), "jev-latest");
@@ -352,7 +352,7 @@ function noun_thresholds() -> bool {
             baml.json.path<string>(sent.json(), ".questions.result.instructions"),
             "Does this ticket require immediate attention?",
         );
-        let p = ai.Agent.new(client = cl).run(Probability_spec("Production is down."));
+        own p = ai.Agent.new(client = cl).run(Probability_spec("Production is down."));
         assert.equal(p.value, 0.5);
         true
     })
@@ -388,14 +388,14 @@ function enum_and_collisions() -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(choice_body("tech"))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
+        own cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
         assert.equal(ai.Agent.new(client = cl).run(Route_spec("outage")).value, Team.Technical);
-        let body = mock.last_request().json();
+        own body = mock.last_request().json();
         assert.equal(
             baml.json.path<string>(body, ".questions.result.instructions"),
             "Which team should handle this ticket?",
         );
-        let criteria = baml.json.path<map<string, baml.json.json>>(body, ".questions.result.criteria");
+        own criteria = baml.json.path<map<string, baml.json.json>>(body, ".questions.result.criteria");
         assert.equal(criteria.get("tech"), "Bugs and outages");
         assert.is_true(criteria.has("Account"));
         assert.equal(criteria.get("Account"), null);
@@ -416,8 +416,8 @@ function optional_null() -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(choice_body("<null>"))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let value = ai.Agent.new(client = cl).run(Optional_spec("nothing to route")).value;
+        own cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
+        own value = ai.Agent.new(client = cl).run(Optional_spec("nothing to route")).value;
         assert.equal(value, null);
         assert.equal(
             baml.json.path<string>(mock.last_request().json(), ".questions.result.instructions"),
@@ -435,39 +435,39 @@ function literal_decode(ty: reflect.Type, key: string) -> unknown {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(choice_body(key))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let turn = cl.invoke(input(ty));
+        own cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
+        own turn = cl.invoke(input(ty));
         turn.parsed_output?.value
     })
 }
 
 test "client defaults keep a lazy credential and the TypeSafe base URL" {
-    let cl = typesafeai.Client.new();
-    let credential: baml.env.Ref = cl.api_key else {
+    own cl = typesafeai.Client.new();
+    own credential: baml.env.Ref = cl.api_key else {
         throw "expected an environment credential reference"
     };
     assert.equal(credential.name, "TYPESAFE_API_KEY");
     assert.equal(cl.base_url, "https://api.typesafe.ai/v1");
-    let request = cl.render(input(bool.type()));
+    own request = cl.render(input(bool.type()));
     assert.equal(request.url, "https://api.typesafe.ai/v1/systemone");
     assert.equal(request.headers.get("authorization"), null)
 }
 
 test "client constructor keeps explicit credentials and endpoint overrides" {
-    let cl = typesafeai.Client.new(api_key = "test-key", base_url = "http://localhost:1234");
+    own cl = typesafeai.Client.new(api_key = "test-key", base_url = "http://localhost:1234");
     assert.equal(cl.api_key, "test-key");
     assert.equal(cl.base_url, "http://localhost:1234");
     assert.equal(cl.render(input(bool.type())).url, "http://localhost:1234/systemone")
 }
 
 test "long_context and headers appear in the rendered request" {
-    let request = typesafeai.Client
+    own request = typesafeai.Client
         .new(long_context = true, headers = { "X-Trace": "abc", "Authorization": "Bearer proxy" })
         .render(input(bool.type()));
     assert.equal(request.headers.get("typesafe-danger-zone-long-context"), "true");
     assert.equal(request.headers.get("x-trace"), "abc");
     assert.equal(request.headers.get("authorization"), "Bearer proxy");
-    let plain = typesafeai.Client.new().render(input(bool.type()));
+    own plain = typesafeai.Client.new().render(input(bool.type()));
     assert.equal(plain.headers.get("typesafe-danger-zone-long-context"), null)
 }
 
@@ -475,14 +475,14 @@ function sends_long_context() -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(noul_body(0.9))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(
+        own cl = typesafeai.Client.new(
             api_key = "test-key",
             base_url = mock.base_url(),
             long_context = true,
             headers = { "authorization": "Bearer proxy", "content-type": "application/json; charset=utf-8" },
         );
         assert.is_true(ai.Agent.new(client = cl).run(Urgent_spec("Production is down.")).value);
-        let sent = mock.last_request();
+        own sent = mock.last_request();
         assert.equal(sent.header("typesafe-danger-zone-long-context"), "true");
         assert.equal(sent.header("authorization"), "Bearer proxy");
         assert.equal(sent.header("content-type"), "application/json; charset=utf-8");
@@ -561,20 +561,20 @@ function ExactChoiceResult(message: string, client: ai.Client? = null, on_event:
 }
 
 function exact_class_choice(key: string) -> Team | "Technical" {
-    let body = baml.json.stringify({ "answers": { "route": { "type": "choice", "choice": key } } });
+    own body = baml.json.stringify({ "answers": { "route": { "type": "choice", "choice": key } } });
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(body)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
+        own cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
         ai.Agent.new(client = cl).run(ExactChoiceResult_spec("outage")).value.route
     })
 }
 
 test "class assembly keeps a chosen enum apart from an equal string literal" {
-    let literal: unknown = exact_class_choice("Technical");
+    own literal: unknown = exact_class_choice("Technical");
     assert.is_true(literal is string);
     assert.equal(literal, "Technical");
-    let chosen: unknown = exact_class_choice("tech");
+    own chosen: unknown = exact_class_choice("tech");
     assert.is_true(chosen is Team);
     assert.equal(chosen, Team.Technical)
 }
@@ -606,9 +606,9 @@ function rejects_media(media: image | audio | video | pdf) -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(noul_body(0.9))], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let result = ai.Agent.new(client = cl).run(MediaInput_spec(media)).value catch_all (e) {
-            let invalid: ai.errors.InvalidRequest => {
+        own cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
+        own result = ai.Agent.new(client = cl).run(MediaInput_spec(media)).value catch_all (e) {
+            own invalid: ai.errors.InvalidRequest => {
                 assert.equal(mock.request_count(), 0);
                 return true;
             },
@@ -639,20 +639,20 @@ test "reject pdf input" {
 }
 
 function wire_capture() -> bool {
-    let body = noul_body(0.9);
+    own body = noul_body(0.9);
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(body)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "private-key", base_url = mock.base_url());
-        let turn = cl.invoke(input(bool.type()));
+        own cl = typesafeai.Client.new(api_key = "private-key", base_url = mock.base_url());
+        own turn = cl.invoke(input(bool.type()));
         assert.equal(turn.calls.at(0)?.http_response?.body, body);
         assert.equal(turn.calls.at(0)?.http_request?.headers.get("authorization"), "REDACTED");
-        let quiet = typesafeai.Client.new(
+        own quiet = typesafeai.Client.new(
             api_key = "private-key",
             base_url = mock.base_url(),
             capture_wire = false,
         );
-        let no_body = quiet.invoke(input(bool.type()));
+        own no_body = quiet.invoke(input(bool.type()));
         assert.equal(no_body.calls.at(0)?.http_response?.body, null);
         true
     })
@@ -666,15 +666,15 @@ function http_error(status: int) -> string {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.with_headers(status, "failure", { "retry-after": "3" })], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let result = cl.invoke(input(bool.type())).terminal_text() catch_all (e) {
-            let limited: ai.errors.RateLimited => {
+        own cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
+        own result = cl.invoke(input(bool.type())).terminal_text() catch_all (e) {
+            own limited: ai.errors.RateLimited => {
                 return `limited:${limited.retry_after_ms ?? 0}`;
             },
-            let invalid: ai.errors.InvalidRequest => {
+            own invalid: ai.errors.InvalidRequest => {
                 return "invalid";
             },
-            let unavailable: ai.errors.NetworkFailure => {
+            own unavailable: ai.errors.NetworkFailure => {
                 return "unavailable";
             },
             _ => {
@@ -694,7 +694,7 @@ test "http rate limit preserves retry delay" {
 }
 
 function runtime_shorthand() -> string {
-    let provider = "typesafeai";
+    own provider = "typesafeai";
     ai.clients.resolve(`${provider}/jev-latest`).requested_model()
 }
 
@@ -703,20 +703,20 @@ test "runtime shorthand" {
 }
 
 function nested_report() -> bool {
-    let canned = `{"answers":{"route":{"type":"choice","choice":"tech"},"customer.angry":{"type":"noul","noul":0.88},"customer.churn":{"type":"noul","noul":0.42},"agent.angry":{"type":"noul","noul":0.1},"agent.churn":{"type":"noul","noul":0.2},"mood":{"type":"choice","choice":"angry"}}}`;
+    own canned = `{"answers":{"route":{"type":"choice","choice":"tech"},"customer.angry":{"type":"noul","noul":0.88},"customer.churn":{"type":"noul","noul":0.42},"agent.angry":{"type":"noul","noul":0.1},"agent.churn":{"type":"noul","noul":0.2},"mood":{"type":"choice","choice":"angry"}}}`;
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(canned)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let report = ai.Agent.new(client = cl).run(Assess_spec("outage")).value;
+        own cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
+        own report = ai.Agent.new(client = cl).run(Assess_spec("outage")).value;
         assert.equal(report.route, Team.Technical);
         assert.is_true(report.customer.angry);
         assert.equal(report.customer.churn, 0.42);
         assert.equal(report.agent.angry, false);
         assert.equal(report.mood, "angry");
-        let questions = baml.json.path<map<string, baml.json.json>>(mock.last_request().json(), ".questions");
+        own questions = baml.json.path<map<string, baml.json.json>>(mock.last_request().json(), ".questions");
         assert.equal(questions.length(), 6);
-        let customer = baml.json.path<string>(questions.get("customer.angry"), ".instructions");
+        own customer = baml.json.path<string>(questions.get("customer.angry"), ".instructions");
         assert.contains(customer, "You are triaging support tickets.");
         assert.contains(customer, "the customer.angry: Is the customer angry?");
         assert.contains(
@@ -739,8 +739,8 @@ function generic_class() -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(`{"answers":{"value":{"type":"choice","choice":"tech"},"confident":{"type":"noul","noul":0.9}}}`)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let value = ai.Agent.new(client = cl).run(Generic_spec("outage")).value;
+        own cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
+        own value = ai.Agent.new(client = cl).run(Generic_spec("outage")).value;
         value.value == Team.Technical && value.confident
     })
 }
@@ -779,7 +779,7 @@ function BigintClassResult(message: string, client: ai.Client? = null, on_event:
 }
 
 function bigint_class_choice(key: string) -> BigintChoice {
-    let body = baml.json.stringify(
+    own body = baml.json.stringify(
         {
             "answers": {
                 "selected.value": { "type": "choice", "choice": key },
@@ -790,8 +790,8 @@ function bigint_class_choice(key: string) -> BigintChoice {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(body)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let result = ai.Agent.new(client = cl).run(BigintClassResult_spec(key)).value;
+        own cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
+        own result = ai.Agent.new(client = cl).run(BigintClassResult_spec(key)).value;
         assert.is_true(result.selected.confident);
         result.selected.value
     })
@@ -816,9 +816,9 @@ function rejects(ty: reflect.Type, instructions: bool = true) -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok("{}")], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let rejected = cl.invoke(input(ty, instructions = instructions)).terminal_text() catch_all (e) {
-            let invalid: ai.errors.InvalidRequest => {
+        own cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
+        own rejected = cl.invoke(input(ty, instructions = instructions)).terminal_text() catch_all (e) {
+            own invalid: ai.errors.InvalidRequest => {
                 assert.equal(mock.request_count(), 0);
                 return true;
             },
@@ -922,12 +922,12 @@ function malformed(body: string, ty: reflect.Type? = null) -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(body)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let result = cl.invoke(input(ty ?? bool.type())).terminal_text() catch_all (e) {
-            let failed: ai.errors.ParseFailed => {
+        own cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
+        own result = cl.invoke(input(ty ?? bool.type())).terminal_text() catch_all (e) {
+            own failed: ai.errors.ParseFailed => {
                 return true;
             },
-            let invalid: ai.errors.InvalidResponse => {
+            own invalid: ai.errors.InvalidResponse => {
                 return true;
             },
             _ => {
@@ -963,8 +963,8 @@ test "reject missing choice" {
 }
 
 function preview_metadata() -> bool {
-    let cl = typesafeai.Client.new(api_key = "secret");
-    let req = cl.render(input(Override.type(), instructions = false));
+    own cl = typesafeai.Client.new(api_key = "secret");
+    own req = cl.render(input(Override.type(), instructions = false));
     assert.equal(req.headers.has("authorization"), false);
     assert.equal(req.url, "https://api.typesafe.ai/v1/systemone");
     assert.equal(
@@ -980,7 +980,7 @@ test "preview and description precedence" {
 }
 
 function boolean_union() -> string {
-    let cl = typesafeai.Client.new();
+    own cl = typesafeai.Client.new();
     baml.json.path<string>(
         baml.json.parse(cl.render(input(reflect.Type.of<true | false>())).body),
         ".questions.result.type",
@@ -992,10 +992,10 @@ test "true or false normalizes to noul" {
 }
 
 function skipped_subset() -> bool {
-    let req = typesafeai.Client.new().render(
+    own req = typesafeai.Client.new().render(
         input(reflect.Type.of<Team.Billing | Team.Technical | Team.Hidden>()),
     );
-    let choices = baml.json.path<map<string, baml.json.json>>(
+    own choices = baml.json.path<map<string, baml.json.json>>(
         baml.json.parse(req.body),
         ".questions.result.criteria",
     );
@@ -1010,14 +1010,14 @@ function skipped_fields() -> bool {
     root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(`{"answers":{"route":{"type":"choice","choice":"tech"}}}`)], (
         mock: root.llm_mock.MockJsonServer,
     ) -> {
-        let cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
-        let value = ai.Agent.new(client = cl).run(SkipFields_spec("outage")).value;
+        own cl = typesafeai.Client.new(api_key = "k", base_url = mock.base_url());
+        own value = ai.Agent.new(client = cl).run(SkipFields_spec("outage")).value;
         assert.equal(value.route, Team.Technical);
         assert.equal(value.notes, null);
         assert.equal(value.internal, null);
         assert.equal(value.flag, null);
         assert.equal(value.media, null);
-        let questions = baml.json.path<map<string, baml.json.json>>(mock.last_request().json(), ".questions");
+        own questions = baml.json.path<map<string, baml.json.json>>(mock.last_request().json(), ".questions");
         assert.equal(questions.length(), 1);
         assert.is_true(questions.has("route"));
         true

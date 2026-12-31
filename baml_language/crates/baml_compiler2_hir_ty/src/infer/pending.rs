@@ -136,7 +136,7 @@ pub(super) enum PendingDiag<'db> {
         specialization_example_is_safe: bool,
         specialization_syntax_available: bool,
     },
-    /// A value typed by a block-scoped `let type T = …` binding would be
+    /// A value typed by a block-scoped `type T = …` binding would be
     /// observable outside its block: the block's value (anchored at the
     /// tail), or a thrown type an inferred clause would publish (anchored
     /// at the throw). `value` is the escaping type, `name` the binding's.
@@ -157,7 +157,7 @@ pub(super) enum PendingDiag<'db> {
         ty: Ty,
         container: SpreadContainer,
     },
-    LetElseMustDiverge {
+    BindingElseMustDiverge {
         expr: ExprId,
         got: Ty,
     },

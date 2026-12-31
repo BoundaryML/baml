@@ -176,6 +176,7 @@ jobs:
           if git diff --quiet "${MERGE_BASE}...HEAD" -- \
             ':baml_language/crates/baml_syntax/**' \
             ':baml_language/crates/baml_syntax_macros/**' \
+            ':baml_language/crates/baml_words/**' \
             ':baml_language/crates/baml_base/**' \
             ':baml_language/Cargo.toml' \
             ':baml_language/Cargo.lock' \
@@ -194,6 +195,7 @@ jobs:
             ':baml_language/crates/baml_parser/**' \
             ':baml_language/crates/baml_syntax/**' \
             ':baml_language/crates/baml_syntax_macros/**' \
+            ':baml_language/crates/baml_words/**' \
             ':baml_language/crates/baml_base/**' \
           ; then
             echo "changed=false" >> "$GITHUB_OUTPUT"

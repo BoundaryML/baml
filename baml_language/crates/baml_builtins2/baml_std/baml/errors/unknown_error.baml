@@ -7,20 +7,20 @@ class UnknownError {
     /// `UnknownError` through, or wrap an otherwise unknown value.
     function from<T>(data: unknown) -> T | UnknownError throws never {
         match (data) {
-            let value: T => {
+            own value: T => {
                 UnknownError._preserve_context(data, value);
                 value
             },
-            UnknownError { data: let inner: T } => {
+            own UnknownError { data: inner: T } => {
                 UnknownError._preserve_context(data, inner);
                 inner
             },
-            let error: UnknownError => {
+            own error: UnknownError => {
                 UnknownError._preserve_context(data, error);
                 error
             },
             _ => {
-                let error = UnknownError {
+                own error = UnknownError {
                     data: data,
                     message: [],
                 };
@@ -34,21 +34,21 @@ class UnknownError {
     /// unknown.
     function with_message<T>(data: unknown, message: string) -> T | UnknownError throws never {
         match (data) {
-            let value: T => {
+            own value: T => {
                 UnknownError._preserve_context(data, value);
                 value
             },
-            UnknownError { data: let inner: T } => {
+            own UnknownError { data: inner: T } => {
                 UnknownError._preserve_context(data, inner);
                 inner
             },
-            let error: UnknownError => {
+            own error: UnknownError => {
                 error.message = error.message.concat([message]);
                 UnknownError._preserve_context(data, error);
                 error
             },
             _ => {
-                let error = UnknownError {
+                own error = UnknownError {
                     data: data,
                     message: [message],
                 };
@@ -70,7 +70,7 @@ class UnknownError {
 
     implements root.ToString {
         function to_string(self) -> string throws never {
-            let detail = self.data.to_string();
+            own detail = self.data.to_string();
             if (self.message.length() == 0) {
                 `UnknownError: ${detail}`
             } else {

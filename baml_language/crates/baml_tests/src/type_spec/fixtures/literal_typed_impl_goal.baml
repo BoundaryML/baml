@@ -13,7 +13,7 @@ implements LiGoal<int> for int {
 }
 
 function li_child() -> string throws never {
-    let child: LiGoal<int> = 1;
+    own child: LiGoal<int> = 1;
      // ^^^^^ user.LiGoal<int>
     child.tag()
 }

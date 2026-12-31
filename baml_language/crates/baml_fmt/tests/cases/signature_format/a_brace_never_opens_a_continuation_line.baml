@@ -14,19 +14,19 @@ function commented(x: int) -> // c
 type FT = (a: int) -> int throws LongExceptionNameNumberOne | LongExceptionNameNumberTwo | LongExceptionNameThree;
 
 function f(items: int[], parsed: map<string, int>?, y: int) -> int {
-    let g = (x: int) -> LongTypeNameAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA | LongTypeNameBBBBBBBBBBBBBBBBBBBBBBBBBBBB { x };
-    if let w: int = items.find((entry) -> bool { entry > 1000000000 && entry < 2000000000 && entry != 1500000000 }) {
+    own g = (x: int) -> LongTypeNameAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA | LongTypeNameBBBBBBBBBBBBBBBBBBBBBBBBBBBB { x };
+    if own w: int = items.find((entry) -> bool { entry > 1000000000 && entry < 2000000000 && entry != 1500000000 }) {
         1;
     }
-    if let x = match (y) { 1 => 2, _ => 3 } {
+    if own x = match (y) { 1 => 2, _ => 3 } {
         1;
     }
-    if let value: aws.internal.ReasoningContentBlockDelta = e.delta?.reasoningContent?.text?.first {
+    if own value: aws.internal.ReasoningContentBlockDelta = e.delta?.reasoningContent?.text?.first {
         1;
     }
-    let object: map<string, baml.json.json_value_with_a_long_name_xxxxxx> = parsed_value_longer else {
+    own object: map<string, baml.json.json_value_with_a_long_name_xxxxxx> = parsed_value_longer else {
         return 1;
     };
-    let type U extends Foo & Bar = LongTypeNameAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA | LongTypeNameBBBBBBBBBBBBB;
+    type U extends Foo & Bar = LongTypeNameAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA | LongTypeNameBBBBBBBBBBBBB;
     1
 }

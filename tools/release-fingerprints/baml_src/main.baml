@@ -114,14 +114,14 @@ function families() -> Family[] {
 /// Whether `value` is a Git object name: 40 (SHA-1) or 64 (SHA-256) lowercase
 /// hex digits, the only form `baml_artifact` accepts as a fingerprint.
 function is_commit_id(value: string) -> bool {
-    let digits = value.chars();
-    let hex = "0123456789abcdef".chars();
+    own digits = value.chars();
+    own hex = "0123456789abcdef".chars();
     (digits.length() == 40 || digits.length() == 64)
         && digits.every((digit) -> bool { hex.includes(digit) })
 }
 
 function files(dir: string, pattern: string) -> string[] {
-    let options = baml.glob.ScanOptions {
+    own options = baml.glob.ScanOptions {
         cwd: dir,
         dot: null,
         absolute: true,
@@ -133,9 +133,9 @@ function files(dir: string, pattern: string) -> string[] {
 }
 
 function unpack(archive: string) -> string? {
-    let destination = `${archive}.unpacked`;
+    own destination = `${archive}.unpacked`;
     baml.fs.mkdir(destination, baml.fs.MkdirOptions { recursive: true });
-    let result = if (archive.ends_with(".tar.gz")) {
+    own result = if (archive.ends_with(".tar.gz")) {
         baml.sys.run(
             "tar",
             args = ["-xzf", archive, "-C", destination],
@@ -161,7 +161,7 @@ function unpack(archive: string) -> string? {
 /// A plain byte search is exact here: nothing but the build fingerprint embeds
 /// the full commit id.
 function fingerprint_problem(binary: string, commit: string) -> string? {
-    let result = baml.sys.run(
+    own result = baml.sys.run(
         "grep",
         args = ["-a", "-q", "-F", "-e", commit, "--", binary],
         input = "",
@@ -177,21 +177,21 @@ function fingerprint_problem(binary: string, commit: string) -> string? {
 }
 
 function artifact_problems(dir: string, expectation: Fingerprinted, commit: string) -> string[] {
-    let problems: string[] = [];
-    for (let pattern in expectation.unpack) {
-        for (let archive in files(dir, pattern)) {
-            if let problem: string = unpack(archive) {
+    own problems: string[] = [];
+    for (own pattern in expectation.unpack) {
+        for (own archive in files(dir, pattern)) {
+            if own problem: string = unpack(archive) {
                 problems.push(problem);
             }
         }
     }
-    for (let pattern in expectation.binaries) {
-        let binaries = files(dir, pattern);
+    for (own pattern in expectation.binaries) {
+        own binaries = files(dir, pattern);
         if (binaries.length() == 0) {
             problems.push(`${dir}: nothing matches ${pattern}`);
         }
-        for (let binary in binaries) {
-            if let problem: string = fingerprint_problem(binary, commit) {
+        for (own binary in binaries) {
+            if own problem: string = fingerprint_problem(binary, commit) {
                 problems.push(problem);
             }
         }
@@ -210,45 +210,45 @@ function check(artifacts: string, commit: string) -> null {
         baml.sys.exit(2);
     }
 
-    let all_families = families();
-    let seen: string[] = [];
-    let problems: string[] = [];
-    let names: string[] = [];
-    for (let entry in baml.fs.read_dir(artifacts)) {
+    own all_families = families();
+    own seen: string[] = [];
+    own problems: string[] = [];
+    own names: string[] = [];
+    for (own entry in baml.fs.read_dir(artifacts)) {
         if (entry.is_dir) {
             names.push(entry.name);
         }
     }
 
-    for (let name in names.sort()) {
-        let matching = all_families.filter((family) -> bool { family.contains(name) });
+    for (own name in names.sort()) {
+        own matching = all_families.filter((family) -> bool { family.contains(name) });
         if (matching.length() != 1) {
             problems.push(
                 `${name}: belongs to ${matching.length()} artifact families; classify it in tools/release-fingerprints`,
             );
             continue;
         }
-        let family = matching[0];
+        own family = matching[0];
         seen.push(family.name);
         match (family.expectation) {
-            let expectation: Fingerprinted => {
-                let found = artifact_problems(`${artifacts}/${name}`, expectation, commit);
+            own expectation: Fingerprinted => {
+                own found = artifact_problems(`${artifacts}/${name}`, expectation, commit);
                 if (found.length() == 0) {
                     baml.io.println(`ok       ${name}`);
                 } else {
-                    for (let problem in found) {
+                    for (own problem in found) {
                         problems.push(`${name}: ${problem}`);
                     }
                 }
             },
-            let skipped: Unfingerprinted => {
+            own skipped: Unfingerprinted => {
                 baml.io.println(`skipped  ${name} (${skipped.why})`);
             },
         }
     }
 
     // An empty or partial download must not pass by checking nothing.
-    for (let family in all_families) {
+    for (own family in all_families) {
         match (family.expectation) {
             Fingerprinted => {
                 if (!seen.includes(family.name)) {
@@ -260,7 +260,7 @@ function check(artifacts: string, commit: string) -> null {
     }
 
     if (problems.length() != 0) {
-        for (let problem in problems) {
+        for (own problem in problems) {
             baml.io.eprintln(`FAIL     ${problem}`);
         }
         baml.sys.exit(1);
@@ -277,7 +277,7 @@ test "commit ids are full lowercase hex" {
 }
 
 test "every artifact name belongs to exactly one family" {
-    let names = [
+    own names = [
         "toolchain-aarch64-unknown-linux-gnu",
         "rust-wrapper-x86_64-unknown-linux-musl",
         "wrapper-baml",
@@ -288,8 +288,8 @@ test "every artifact name belongs to exactly one family" {
         "baml-vscode-vsix",
         "release-plan",
     ];
-    for (let name in names) {
-        let matching = families().filter((family) -> bool { family.contains(name) });
+    for (own name in names) {
+        own matching = families().filter((family) -> bool { family.contains(name) });
         assert.equal(matching.length(), 1);
     }
     assert.equal(
@@ -301,7 +301,7 @@ test "every artifact name belongs to exactly one family" {
 }
 
 test "published wrappers require fingerprints and Rust references stay separate" {
-    for (let family in families()) {
+    for (own family in families()) {
         if (family.contains("wrapper-baml")) {
             match (family.expectation) {
                 Fingerprinted => {},

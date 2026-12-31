@@ -73,7 +73,7 @@ hyphenated identifiers are single words, spaced minus is subtraction
 ==================
 
 function f() -> int {
-  let model = gpt-4o;
+  own model = gpt-4o;
   n - 1
 }
 
@@ -86,10 +86,9 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (identifier))
       (expression_statement
         (binary_expression
@@ -101,9 +100,9 @@ optional chaining, optional index, optional call, coalesce
 ==================
 
 function f() -> int {
-  let a = user?.profile?.name;
-  let b = items?.[0];
-  let c = callback?.(42).length;
+  own a = user?.profile?.name;
+  own b = items?.[0];
+  own c = callback?.(42).length;
   node?.children?.[0].next?.value = user?.id ?? 0;
   items?.[0] += 10;
   b1 ?? 0
@@ -118,26 +117,23 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (member_expression
           (member_expression
             (identifier)
             (property_identifier))
           (property_identifier)))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (index_expression
           (identifier)
           (number)))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (member_expression
           (optional_call_expression
             (identifier)
@@ -176,7 +172,7 @@ constructor with fields, spread, and explicit type arguments
 ==================
 
 function f() -> User {
-  let y = MyClass { a: 1, ...x };
+  own y = MyClass { a: 1, ...x };
   Map<T, R, E, E2> { iter: self, func: fn }
 }
 
@@ -189,10 +185,9 @@ function f() -> User {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (constructor_expression
           (identifier)
           (constructor_body
@@ -226,9 +221,9 @@ lambdas: typed, inferred, IIFE, higher order
 ==================
 
 function f() -> int {
-  let double = (x: int) -> int { x * 2 };
-  let inferred = (x) -> { x + 1 };
-  let apply = (f: (int) -> int, x: int) -> int { f(f(x)) };
+  own double = (x: int) -> int { x * 2 };
+  own inferred = (x) -> { x + 1 };
+  own apply = (f: (int) -> int, x: int) -> int { f(f(x)) };
   ((x: int) -> int { x * x })(7)
 }
 
@@ -241,10 +236,9 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (lambda_expression
           (lambda_parameters
             (parameter
@@ -258,10 +252,9 @@ function f() -> int {
               (binary_expression
                 (identifier)
                 (number))))))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (lambda_expression
           (lambda_parameters
             (parameter
@@ -271,10 +264,9 @@ function f() -> int {
               (binary_expression
                 (identifier)
                 (number))))))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (lambda_expression
           (lambda_parameters
             (parameter
@@ -325,8 +317,8 @@ call with explicit type arguments
 ==================
 
 function f() -> int {
-  let v: int = f.zero<int>() ?? 5;
-  let c = root.convert<map<string, PatternInput>, string>(input);
+  own v: int = f.zero<int>() ?? 5;
+  own c = root.convert<map<string, PatternInput>, string>(input);
   baml.json.from_string<ServerReply>(res.text())
 }
 
@@ -339,11 +331,9 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (chain_pattern
-          (type_pattern
-            (type_path
-              (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier)
           (type_pattern
             (type_path
               (identifier))))
@@ -357,10 +347,9 @@ function f() -> int {
                 (identifier)))
             (arguments))
           (number)))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (call_expression
           (member_expression
             (identifier)
@@ -398,8 +387,8 @@ method chains, index access, array literals, map literals
 ==================
 
 function f() -> json {
-  let a = [1, 2, 3][0];
-  let m = { "a": 1, "b": [2, 3], "c": { "nested": null } };
+  own a = [1, 2, 3][0];
+  own m = { "a": 1, "b": [2, 3], "c": { "nested": null } };
   matrix.map((row: int[]) -> { row.map((x) -> { x * x }) })
 }
 
@@ -412,20 +401,18 @@ function f() -> json {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (index_expression
           (array_expression
             (number)
             (number)
             (number))
           (number)))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (map_expression
           (map_entry
             (string)
@@ -476,8 +463,8 @@ spawn, await, spawn with a name and several modifiers
 ==================
 
 function f() -> int {
-  let fut = spawn { run_turn(history, msg) };
-  let g = spawn "worker" with tok, limiter(cap = 2, strict = true) { 42 };
+  own fut = spawn { run_turn(history, msg) };
+  own g = spawn "worker" with tok, limiter(cap = 2, strict = true) { 42 };
   (await fut) + (await g)
 }
 
@@ -490,10 +477,9 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (spawn_expression
           (block
             (expression_statement
@@ -502,17 +488,16 @@ function f() -> int {
                 (arguments
                   (identifier)
                   (identifier)))))))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (spawn_expression
           (string)
           (identifier)
           (call_expression
             (identifier)
             (arguments
-              (assignment_expression
+              (named_argument
                 (identifier)
                 (number))
               (named_argument
@@ -531,11 +516,42 @@ function f() -> int {
               (identifier))))))))
 
 ==================
+scope: a block, and a name
+==================
+
+function f() -> int {
+  scope { spawn { g(); } };
+  scope
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameter_list)
+    (type_path
+      (identifier))
+    (function_body
+      (expression_statement
+        (scope_expression
+          (block
+            (expression_statement
+              (spawn_expression
+                (block
+                  (expression_statement
+                    (call_expression
+                      (identifier)
+                      (arguments)))))))))
+      (expression_statement
+        (identifier)))))
+
+==================
 dollar-joined identifiers and $-prefixed members
 ==================
 
 function f() -> string {
-  let tests = GenerateTests$parse(data);
+  own tests = GenerateTests$parse(data);
   foo.$watch
 }
 
@@ -548,10 +564,9 @@ function f() -> string {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (call_expression
           (identifier)
           (arguments
@@ -660,12 +675,12 @@ function f() -> string {
           (property_identifier))))))
 
 ==================
-const is contextual: usable as an identifier
+const is a plain name
 ==================
 
 function ConstToken() -> int {
-  const x = 1;
-  let const = x;
+  own x = 1;
+  own const = x;
   const
 }
 
@@ -678,15 +693,13 @@ function ConstToken() -> int {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (number))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (identifier))
       (expression_statement
         (identifier)))))
@@ -696,9 +709,9 @@ numbers: int, float, scientific, bigint
 ==================
 
 function f() -> float {
-  const base: int = 16;
-  const big = 9007199254740993n;
-  const rate = 1.5e-3;
+  own base: int = 16;
+  own big = 9007199254740993n;
+  own rate = 1.5e-3;
   1e10 + 3.14
 }
 
@@ -711,24 +724,20 @@ function f() -> float {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (chain_pattern
-          (type_pattern
-            (type_path
-              (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier)
           (type_pattern
             (type_path
               (identifier))))
         (number))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (number))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (number))
       (expression_statement
         (binary_expression
@@ -740,8 +749,8 @@ specialized function value
 ==================
 
 function f() -> int {
-  let g = same<int>;
-  let h = UseBody<string> { body: pick<int> };
+  own g = same<int>;
+  own h = UseBody<string> { body: pick<int> };
   0
 }
 
@@ -754,19 +763,17 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (specialized_expression
           (identifier)
           (type_arguments
             (type_path
               (identifier)))))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (constructor_expression
           (identifier)
           (type_arguments
@@ -788,9 +795,9 @@ tuple literals and numeric slot access
 ==================
 
 function F(t: (int, (string, bool))?) -> (int,) {
-  let p = (1, "a",);
-  let one = (p.0,);
-  let deep = t?.1.0;
+  own p = (1, "a",);
+  own one = (p.0,);
+  own deep = t?.1.0;
   (t.0)(p)
 }
 
@@ -815,25 +822,22 @@ function F(t: (int, (string, bool))?) -> (int,) {
       (type_path
         (identifier)))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (tuple_expression
           (number)
           (string)))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (tuple_expression
           (tuple_field_expression
             (identifier)
             (tuple_index))))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (tuple_field_expression
           (tuple_field_expression
             (identifier)
@@ -853,8 +857,8 @@ spread in array literals and map literals
 ==================
 
 function f() -> json {
-  let a = [0, ...xs, ...ys.slice(0, 1), 3];
-  let m = { ...defaults, "type": 3, ...{ "k": [...xs] } };
+  own a = [0, ...xs, ...ys.slice(0, 1), 3];
+  own m = { ...defaults, "type": 3, ...{ "k": [...xs] } };
   { ...m }
 }
 
@@ -867,10 +871,9 @@ function f() -> json {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (array_expression
           (number)
           (spread_element
@@ -884,10 +887,9 @@ function f() -> json {
                 (number)
                 (number))))
           (number)))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (map_expression
           (spread_element
             (identifier))

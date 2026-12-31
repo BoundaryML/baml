@@ -6,14 +6,14 @@ enum TelemetryDelivery {
     Unavailable,
 }
 
-const TELEMETRY_REQUEST_TIMEOUT = baml.time.Duration.from_seconds(2);
-const TELEMETRY_DRAIN_LOCK_TIMEOUT = baml.time.Duration.from_seconds(5);
-const TELEMETRY_QUEUE_TTL = baml.time.Duration.from_hours(24);
-const TELEMETRY_ORPHAN_AGE = baml.time.Duration.from_minutes(30);
-const TELEMETRY_QUEUE_DIRECTORY = "wrapper-telemetry";
-const TELEMETRY_CONFIG_FILE = "wrapper-telemetry.toml";
-const FLUSH_TELEMETRY_COMMAND = "__flush-wrapper-telemetry";
-const TELEMETRY_DISABLED_VALUES = ["0", "false", "no", "off"];
+global TELEMETRY_REQUEST_TIMEOUT = baml.time.Duration.from_seconds(2);
+global TELEMETRY_DRAIN_LOCK_TIMEOUT = baml.time.Duration.from_seconds(5);
+global TELEMETRY_QUEUE_TTL = baml.time.Duration.from_hours(24);
+global TELEMETRY_ORPHAN_AGE = baml.time.Duration.from_minutes(30);
+global TELEMETRY_QUEUE_DIRECTORY = "wrapper-telemetry";
+global TELEMETRY_CONFIG_FILE = "wrapper-telemetry.toml";
+global FLUSH_TELEMETRY_COMMAND = "__flush-wrapper-telemetry";
+global TELEMETRY_DISABLED_VALUES = ["0", "false", "no", "off"];
 
 class TelemetryQueue {
     directory: string,
@@ -36,8 +36,8 @@ class TelemetryQueue {
         }
         // Helpers retry contention so a concurrent invocation's newly sealed
         // file is not stranded after the current owner's directory scan.
-        let started = baml.time.Instant.now();
-        let handle = try_lock(`${baml_home()}/.wrapper-telemetry-drain.lock`);
+        own started = baml.time.Instant.now();
+        own handle = try_lock(`${baml_home()}/.wrapper-telemetry-drain.lock`);
         if (handle == null) {
             baml.io.eprintln("waiting for wrapper telemetry drain lock") catch (error) {
                 _ => null,
@@ -51,8 +51,8 @@ class TelemetryQueue {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
             handle = try_lock(`${baml_home()}/.wrapper-telemetry-drain.lock`);
         }
-        let lock = match (handle) {
-            let file: baml.fs.Lock => file,
+        own lock = match (handle) {
+            own file: baml.fs.Lock => file,
             null => {
                 return null;
             },
@@ -60,9 +60,9 @@ class TelemetryQueue {
         defer {
             lock.close();
         }
-        let disabled = WrapperTelemetryConfig.disabled_for_delivery();
+        own disabled = WrapperTelemetryConfig.disabled_for_delivery();
         for (
-            let entry in baml.fs.read_dir(self.directory).filter((entry) -> bool {
+            own entry in baml.fs.read_dir(self.directory).filter((entry) -> bool {
                 telemetry_queue_name(entry.name) && !entry.is_dir
             })
         ) {
@@ -74,11 +74,11 @@ class TelemetryQueue {
             return null;
         }
         for (
-            let entry in baml.fs.read_dir(self.directory).filter((entry) -> bool {
+            own entry in baml.fs.read_dir(self.directory).filter((entry) -> bool {
                 entry.name.starts_with("sealed_") && !entry.is_dir
             })
         ) {
-            let outcome = self.deliver(entry.name) catch (error) {
+            own outcome = self.deliver(entry.name) catch (error) {
                 baml.errors.Io => TelemetryDelivery.Rejected,
             };
             match (outcome) {
@@ -92,13 +92,13 @@ class TelemetryQueue {
     }
 
     function sweep(self, name: string, disabled: bool) -> null {
-        let path = `${self.directory}/${name}`;
+        own path = `${self.directory}/${name}`;
         if (disabled) {
             baml.fs.remove(path);
             return null;
         }
-        if let modified: int = baml.fs.metadata(path).modified_ms {
-            let age = baml.time.Instant.from_timestamp_milliseconds(
+        if own modified: int = baml.fs.metadata(path).modified_ms {
+            own age = baml.time.Instant.from_timestamp_milliseconds(
                 bigint.parse(modified.to_string()),
             )
             .elapsed();
@@ -123,15 +123,15 @@ class TelemetryQueue {
     }
 
     function deliver(self, name: string) -> TelemetryDelivery {
-        let original = `${self.directory}/${name}`;
-        let claimed = `${self.directory}/sending_${baml.sys.pid()}_${name}`;
+        own original = `${self.directory}/${name}`;
+        own claimed = `${self.directory}/sending_${baml.sys.pid()}_${name}`;
         baml.fs.rename(original, claimed);
         defer {
             if (baml.fs.exists(claimed)) {
                 baml.fs.rename(claimed, original);
             }
         }
-        let outcome = self.send_file(claimed) catch (error) {
+        own outcome = self.send_file(claimed) catch (error) {
             baml.errors.Io | baml.errors.Timeout => TelemetryDelivery.Unavailable,
         };
         match (outcome) {
@@ -144,7 +144,7 @@ class TelemetryQueue {
     }
 
     function send_file(self, path: string) -> TelemetryDelivery {
-        let host = baml.env.get("BAML_WRAPPER_TELEMETRY_HOST") ?? telemetry_default_host();
+        own host = baml.env.get("BAML_WRAPPER_TELEMETRY_HOST") ?? telemetry_default_host();
         ensure(
             secure_url(host),
             "telemetry host must use HTTPS or loopback HTTP",
@@ -152,18 +152,18 @@ class TelemetryQueue {
         while (host.ends_with("/")) {
             host = host.slice(0, host.length() - 1);
         }
-        let text = baml.fs.read(path) catch (error) {
+        own text = baml.fs.read(path) catch (error) {
             baml.errors.Io => {
                 return TelemetryDelivery.Rejected;
             },
         };
-        let lines = text.split("\n").filter((line) -> bool {
+        own lines = text.split("\n").filter((line) -> bool {
             line.trim() != ""
         });
-        let remaining = lines.length();
-        for (let line in lines) {
+        own remaining = lines.length();
+        for (own line in lines) {
             remaining -= 1;
-            let valid = baml.json.decode<baml.json.json>(line) catch (error) {
+            own valid = baml.json.decode<baml.json.json>(line) catch (error) {
                 baml.json.ParseError | baml.json.DecodeError => {
                     continue;
                 },
@@ -174,12 +174,12 @@ class TelemetryQueue {
             if (WrapperTelemetryConfig.disabled_for_delivery()) {
                 return TelemetryDelivery.Delivered;
             }
-            let request = baml.http.Request.from_url(`${host}/capture/`)
+            own request = baml.http.Request.from_url(`${host}/capture/`)
                 .set_method("POST")
                 .set_headers({ "content-type": "application/json" })
                 .set_body(line)
                 .set_timeout(TELEMETRY_REQUEST_TIMEOUT);
-            let response = baml.http.send(request);
+            own response = baml.http.send(request);
             discard_response_body(response);
             if (!response.ok()) {
                 return TelemetryDelivery.Rejected;

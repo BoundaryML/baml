@@ -7,7 +7,7 @@ function f(a: int) -> int {
         -a, //C2
         1,
     );
-    let x = [
+    own x = [
         // c
         -a, //C2
         1,

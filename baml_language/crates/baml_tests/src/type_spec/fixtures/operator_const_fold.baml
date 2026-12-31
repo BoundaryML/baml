@@ -12,7 +12,7 @@ function cf_int_add() -> 3 throws never {
     1 + 2
 }
 function cf_binding_widens() -> bigint throws never {
-    let x = 1n + 2n
+    own x = 1n + 2n
      // ^ bigint
     x
 }

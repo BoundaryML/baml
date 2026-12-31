@@ -71,7 +71,7 @@ function decide_int() -> int {
 }
 
 function pick_int_chain() -> string {
-    let stale = 7;
+    own stale = 7;
     match (decide_int()) {
         1 => "one",
         2 => "two",

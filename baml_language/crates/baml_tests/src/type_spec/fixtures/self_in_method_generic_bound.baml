@@ -39,10 +39,10 @@ class SimgProbe {
 }
 
 function simg_main() -> bool throws never {
-    let b = SimgBox { v: 1 };
-    let whole = b.matches(SimgProbe {});
+    own b = SimgBox { v: 1 };
+    own whole = b.matches(SimgProbe {});
      // ^^^^^ bool
-    let part = b.any(SimgProbe {});
+    own part = b.any(SimgProbe {});
      // ^^^^ bool
     whole && part
 }

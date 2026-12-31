@@ -15,14 +15,14 @@ function call_inferred_with_string() -> int { get_identity()("x") }
 
 function call_written_with_string() -> int { get_identity_written()("x") }
 
-function call_let_bound_with_string() -> int {
-    let f: (int) -> int throws never = identity;
+function call_own_bound_with_string() -> int {
+    own f: (int) -> int throws never = identity;
     f("x")
 }
 
-// An unannotated `let` has nothing to infer the instantiation from, so the
+// An unannotated `own` has nothing to infer the instantiation from, so the
 // reference is refused where it is stored.
-function call_unannotated_let() -> int {
-    let f = identity;
+function call_unannotated_own() -> int {
+    own f = identity;
     f(1)
 }

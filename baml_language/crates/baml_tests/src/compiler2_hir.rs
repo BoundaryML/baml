@@ -522,7 +522,7 @@ mod tests {
         let _type_file = db.file("types.baml", "type Backend = string");
         let _client_file = db.file(
             "clients.baml",
-            r#"const Backend = openai.ResponsesClient.new(model = "gpt-4o-mini");"#,
+            r#"global Backend = openai.ResponsesClient.new(model = "gpt-4o-mini");"#,
         );
 
         let ns_id = NamespaceId::new(&db, db.workspace_root().unwrap(), vec![]);
@@ -534,7 +534,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.definition.kind_name())
                 .collect::<std::collections::HashSet<_>>(),
-            std::collections::HashSet::from(["type", "const"])
+            std::collections::HashSet::from(["type", "global"])
         );
     }
 
@@ -744,7 +744,7 @@ mod tests {
             "dup_array_pattern.baml",
             r#"
 function foo(xs: int[]) -> int {
-  let [let x, let x] = xs else { return 0 };
+  own [x, x] = xs else { return 0 };
   x
 }
 "#,
@@ -771,7 +771,7 @@ class User {
 }
 
 function foo(user: User) -> int {
-  let User { a: let x, b: let x } = user;
+  own User { a: x, b: x } = user;
   x
 }
 "#,
@@ -797,7 +797,7 @@ class User {
 }
 
 function foo(user: User) -> string {
-  let x: User { name: let x } = user;
+  own x: own User { name: x } = user;
   x
 }
 "#,
@@ -818,7 +818,7 @@ function foo(user: User) -> string {
         let mut db = make_db();
         let file = db.file(
             "initializer_shadow.baml",
-            "function foo() -> int {\n  let x = 1;\n  let x = x + 1;\n  x\n}",
+            "function foo() -> int {\n  own x = 1;\n  own x = x + 1;\n  x\n}",
         );
 
         let index = file_semantic_index(&db, file);
@@ -861,7 +861,7 @@ function foo(user: User) -> string {
         let mut db = make_db();
         let file = db.file(
             "lambda_local_block.baml",
-            "function foo() -> int {\n  let f = () -> int {\n    { let x = 1; x }\n  };\n  f()\n}",
+            "function foo() -> int {\n  own f = () -> int {\n    { own x = 1; x }\n  };\n  f()\n}",
         );
 
         let index = file_semantic_index(&db, file);
@@ -890,7 +890,7 @@ function foo(user: User) -> string {
         let mut db = make_db();
         let file = db.file(
             "lambda_default_capture.baml",
-            "function foo() -> int {\n  let seed = 1;\n  let f = (x: int = seed) -> int { x };\n  f()\n}",
+            "function foo() -> int {\n  own seed = 1;\n  own f = (x: int = seed) -> int { x };\n  f()\n}",
         );
 
         let index = file_semantic_index(&db, file);
@@ -911,23 +911,23 @@ function foo(user: User) -> string {
         );
     }
 
-    /// A `let` inside a while body must not share the enclosing function's
+    /// An `own` inside a while body must not share the enclosing function's
     /// scope. The body is an `Expr::Block` which pushes its own scope, so
-    /// the inner `let x = 99` must register in that scope, not the function
+    /// the inner `own x = 99` must register in that scope, not the function
     /// scope.
     ///
     /// This test pins the desired invariant. Without `Stmt::While` walking the
     /// body inside its own block scope, find-references / rename / capture
     /// analysis would walk ancestors from the wrong starting scope.
     #[test]
-    fn while_body_let_lives_in_inner_scope() {
+    fn while_body_binding_lives_in_inner_scope() {
         use baml_compiler2_hir::scope::ScopeKind;
         use text_size::TextSize;
 
         let mut db = make_db();
         let file = db.file(
             "while_scope.baml",
-            "function foo() -> int {\n  let x = 1;\n  let once = true;\n  while (once) {\n    let x = 99;\n    once = false;\n  };\n  x\n}",
+            "function foo() -> int {\n  own x = 1;\n  own once = true;\n  while (once) {\n    own x = 99;\n    once = false;\n  };\n  x\n}",
         );
 
         let index = file_semantic_index(&db, file);
@@ -949,7 +949,7 @@ function foo(user: User) -> string {
         let scope_at_inner = index.scope_at_offset(inner_x_offset, Some(&Name::new("foo")));
         assert_ne!(
             scope_at_inner, function_scope,
-            "inner `let x = 99` inside while body must resolve to a non-function scope; got function scope"
+            "inner `own x = 99` inside while body must resolve to a non-function scope; got function scope"
         );
 
         let inner_bindings = index.scope_bindings[scope_at_inner.index() as usize]
@@ -969,7 +969,7 @@ function foo(user: User) -> string {
             .count();
         assert_eq!(
             outer_x_in_function, 1,
-            "outer `let x = 1` must stay in function scope; got {} `x` bindings",
+            "outer `own x = 1` must stay in function scope; got {} `x` bindings",
             outer_x_in_function
         );
     }
@@ -987,11 +987,11 @@ function foo(user: User) -> string {
         let file = db.file(
             "scope_kinds.baml",
             r#"function f(x: int) -> int {
-  let _local = 1
+  own _local = 1
   {
-    let _block_local = 2
+    own _block_local = 2
   }
-  let _matched = match (x) {
+  own _matched = match (x) {
     n => n
     _ => 0
   }
@@ -1770,7 +1770,7 @@ implements MyIface for MyClass {
 
 function MyTemplate(x: string) -> string { `${x}` }
 
-const MyClient = openai.ResponsesClient.new(model = "gpt-4o-mini");
+global MyClient = openai.ResponsesClient.new(model = "gpt-4o-mini");
 
 function target() -> int { 1 }
 "##;
@@ -1828,14 +1828,14 @@ function target() -> int { 1 }
             "MyTemplate"
         );
 
-        let find_let = |name: &str| {
-            *item_data::file_lets(&db, file)
+        let find_global = |name: &str| {
+            *item_data::file_globals(&db, file)
                 .iter()
-                .find(|&&l| item_data::let_data(&db, l).name.as_str() == name)
+                .find(|&&l| item_data::global_data(&db, l).name.as_str() == name)
                 .unwrap()
         };
         assert_eq!(
-            text(item_data::let_source_map(&db, find_let("MyClient")).name_span),
+            text(item_data::global_source_map(&db, find_global("MyClient")).name_span),
             "MyClient"
         );
 

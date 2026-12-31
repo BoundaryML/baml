@@ -13,9 +13,9 @@
 // `baml.Array.filled(n, value)` returns an array of length `n` with every slot
 // set to `value` (the canonical zero-initialized buffer use case).
 function array_filled_length_and_value() -> int {
-    let xs = baml.Array.filled(5, 0);
-    let total = xs.length();
-    for (let x in xs) {
+    own xs = baml.Array.filled(5, 0);
+    own total = xs.length();
+    for (own x in xs) {
         if (x != 0) { total += 100; }
     }
     total
@@ -41,7 +41,7 @@ test "array_filled_non_positive_is_empty" {
 // The element type is inferred from `value`, so a string fill yields a
 // `string[]` whose entries are usable as strings.
 function array_filled_infers_element_type() -> string {
-    let xs = baml.Array.filled(3, "ab");
+    own xs = baml.Array.filled(3, "ab");
     xs.join("-")
 }
 
@@ -57,13 +57,13 @@ test "array_filled_infers_element_type" {
 // aliases the same inner array, so all rows have length 2 after one push:
 // 2 + 2 + 2 = 6.
 function array_filled_mutable_value_aliases_all_slots() -> int {
-    let rows = baml.Array.filled(3, [0]);
+    own rows = baml.Array.filled(3, [0]);
     match (rows.at(0)) {
         null => 0,
-        let first: int[] => {
+        own first: int[] => {
             first.push(1);
-            let total = 0;
-            for (let row in rows) {
+            own total = 0;
+            for (own row in rows) {
                 total += row.length();
             }
             total

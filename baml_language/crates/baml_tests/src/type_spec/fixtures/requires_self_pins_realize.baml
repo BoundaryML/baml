@@ -23,7 +23,7 @@ interface Sink requires Source<Item = Self.Item> {
 }
 
 function roundtrip<T extends Sink>(io: T, c: bool) -> bool throws never {
-    let v = io.pull();
+    own v = io.pull();
      // ^ (T as user.Sink).Item
     if (c) { io.push(v) } else { false }
 }
@@ -45,7 +45,7 @@ class Pipe {
 }
 
 function concrete(p: Pipe) -> int throws never {
-    let x = p.pull();
+    own x = p.pull();
      // ^ int
     x
 }

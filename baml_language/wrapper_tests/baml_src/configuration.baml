@@ -1,10 +1,10 @@
 testset "configuration validation" {
-    let candidate = root.harness.Candidate.from_environment();
+    own candidate = root.harness.Candidate.from_environment();
 
     test "project edits preserve embedding build settings for pack and bridge" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let settings = `
+        own settings = `
             [telemetry.build]
             embed_telemetry_api_key_from_env_var = "PACK_KEY"
             embed_telemetry_env = "Production"
@@ -22,12 +22,12 @@ testset "configuration validation" {
     }
 
     test "project edits reject malformed embedding build settings before writing" {
-        for (let producer in ["build", "bridge"]) {
-            for (let key in ["embed_telemetry_api_key_from_env_var", "embed_telemetry_env"]) {
-                for (let value in ["42", "2026-11-03"]) {
-                    let fixture = root.harness.Fixture.start();
+        for (own producer in ["build", "bridge"]) {
+            for (own key in ["embed_telemetry_api_key_from_env_var", "embed_telemetry_env"]) {
+                for (own value in ["42", "2026-11-03"]) {
+                    own fixture = root.harness.Fixture.start();
                     defer { fixture.close(); }
-                    let content = `[telemetry.${producer}]\n${key} = ${value}\n`;
+                    own content = `[telemetry.${producer}]\n${key} = ${value}\n`;
                     fixture.write(PROJECT_MANIFEST_FILE, content);
                     fixture.absent(NEXT_VERSION);
                     fixture.manage(candidate, ["toolchain", "use", NEXT_VERSION], success = false);
@@ -44,7 +44,7 @@ testset "configuration validation" {
 
     if (candidate.supports([root.harness.Capability.PosixPermissions])) {
         test "project edits preserve restricted permissions" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.chmod(PROJECT_MANIFEST_FILE, "600");
             fixture.manage(candidate, ["toolchain", "use", NEXT_VERSION]);
@@ -53,7 +53,7 @@ testset "configuration validation" {
         }
 
         test "global edits preserve restricted permissions" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.chmod(USER_CONFIG_FILE, "640");
             fixture.manage(candidate, ["toolchain", "use", "--global", NEXT_VERSION]);
@@ -62,7 +62,7 @@ testset "configuration validation" {
         }
 
         test "channel updates preserve restricted state permissions" {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.config("canary");
             fixture.channel("canary", NEXT_VERSION);
@@ -74,10 +74,10 @@ testset "configuration validation" {
     }
 
     test "project edits made during downloads are preserved" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(NEXT_VERSION);
-        let extension = if (fixture.windows) {
+        own extension = if (fixture.windows) {
             ".zip"
         } else {
             ".tar.gz"
@@ -101,10 +101,10 @@ testset "configuration validation" {
     }
 
     test "global edits made during downloads are preserved" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(NEXT_VERSION);
-        let extension = if (fixture.windows) {
+        own extension = if (fixture.windows) {
             ".zip"
         } else {
             ".tar.gz"
@@ -128,7 +128,7 @@ testset "configuration validation" {
     }
 
     test "malformed unused update setting does not block launch" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.write(
             USER_CONFIG_FILE,
@@ -143,7 +143,7 @@ testset "configuration validation" {
     }
 
     test "malformed unselected channel does not block launch" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
         fixture.write(
@@ -161,7 +161,7 @@ testset "configuration validation" {
     }
 
     test "malformed unused channel metadata does not block launch" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
         fixture.write(
@@ -177,9 +177,9 @@ testset "configuration validation" {
     }
 
     test "config writes preserve unknown fields" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let config_before = fixture.read(USER_CONFIG_FILE);
+        own config_before = fixture.read(USER_CONFIG_FILE);
 
         fixture.write(
             USER_CONFIG_FILE,
@@ -209,13 +209,13 @@ testset "configuration validation" {
     }
 
     test "failed state commit preserves channel mapping" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
         fixture.channel("canary", NEXT_VERSION);
         fixture.absent(NEXT_VERSION);
         fixture.manage(candidate, ["toolchain", "status"]);
-        let blocked = if (fixture.windows) {
+        own blocked = if (fixture.windows) {
             CHANNEL_STATE_FILE
         } else {
             "baml"
@@ -238,8 +238,8 @@ testset "configuration validation" {
                 },
             );
         }
-        let state = fixture.read(CHANNEL_STATE_FILE);
-        let output = fixture.run(candidate, ["toolchain", "update"]);
+        own state = fixture.read(CHANNEL_STATE_FILE);
+        own output = fixture.run(candidate, ["toolchain", "update"]);
         fixture.chmod(
             blocked,
             if (fixture.windows) {
@@ -258,7 +258,7 @@ testset "configuration validation" {
     }
 
     test "invalid environment version is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_TOOLCHAIN"] = "not-a-version";
         fixture.failed_check(candidate);
@@ -266,7 +266,7 @@ testset "configuration validation" {
     }
 
     test "invalid prerelease version is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_TOOLCHAIN"] = "1.2.3-01";
         fixture.failed_check(candidate);
@@ -274,7 +274,7 @@ testset "configuration validation" {
     }
 
     test "overflowing version is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.env["BAML_TOOLCHAIN"] = "18446744073709551616.0.0";
         fixture.failed_check(candidate);
@@ -282,7 +282,7 @@ testset "configuration validation" {
     }
 
     test "traversal in project version is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project("../../escape");
         fixture.failed_check(candidate);
@@ -290,7 +290,7 @@ testset "configuration validation" {
     }
 
     test "traversal in recorded channel version is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
         fixture.write(
@@ -307,7 +307,7 @@ testset "configuration validation" {
     }
 
     test "inconsistent exact version manifest is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.write(
@@ -322,7 +322,7 @@ testset "configuration validation" {
     }
 
     test "inconsistent channel manifest is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.config("nightly");
@@ -336,7 +336,7 @@ testset "configuration validation" {
     }
 
     test "malformed global selector is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.write(
             USER_CONFIG_FILE,
@@ -350,7 +350,7 @@ testset "configuration validation" {
     }
 
     test "malformed active channel is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.config("canary");
         fixture.write(
@@ -365,22 +365,22 @@ testset "configuration validation" {
     }
 
     test "global use validates complete config before writing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = USER_CONFIG_FILE;
-        let content = `
+        own path = USER_CONFIG_FILE;
+        own content = `
             [default]
             selector = "${BASE_VERSION}"
             [update]
             auto_check = []\n
         `;
-        let args = ["toolchain", "use", "--global", NEXT_VERSION];
+        own args = ["toolchain", "use", "--global", NEXT_VERSION];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -394,20 +394,20 @@ testset "configuration validation" {
     }
 
     test "project use validates package before writing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = PROJECT_MANIFEST_FILE;
-        let content = `
+        own path = PROJECT_MANIFEST_FILE;
+        own content = `
             [package]
             name = 42\n
         `;
-        let args = ["toolchain", "use", NEXT_VERSION];
+        own args = ["toolchain", "use", NEXT_VERSION];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -421,20 +421,20 @@ testset "configuration validation" {
     }
 
     test "project use validates dependencies before writing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = PROJECT_MANIFEST_FILE;
-        let content = `
+        own path = PROJECT_MANIFEST_FILE;
+        own content = `
             [dependencies]
             helper = { path = 42 }\n
         `;
-        let args = ["toolchain", "use", NEXT_VERSION];
+        own args = ["toolchain", "use", NEXT_VERSION];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -448,20 +448,20 @@ testset "configuration validation" {
     }
 
     test "project use validates scripts before writing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = PROJECT_MANIFEST_FILE;
-        let content = `
+        own path = PROJECT_MANIFEST_FILE;
+        own content = `
             [scripts]
             dev = 42\n
         `;
-        let args = ["toolchain", "use", NEXT_VERSION];
+        own args = ["toolchain", "use", NEXT_VERSION];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -475,20 +475,20 @@ testset "configuration validation" {
     }
 
     test "project use validates bridge before writing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = PROJECT_MANIFEST_FILE;
-        let content = `
+        own path = PROJECT_MANIFEST_FILE;
+        own content = `
             [bridge.client]
             language = 42\n
         `;
-        let args = ["toolchain", "use", NEXT_VERSION];
+        own args = ["toolchain", "use", NEXT_VERSION];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -502,20 +502,20 @@ testset "configuration validation" {
     }
 
     test "project use validates test profile before writing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = PROJECT_MANIFEST_FILE;
-        let content = `
+        own path = PROJECT_MANIFEST_FILE;
+        own content = `
             [test.profiles.ci]
             args = 42\n
         `;
-        let args = ["toolchain", "use", NEXT_VERSION];
+        own args = ["toolchain", "use", NEXT_VERSION];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -529,20 +529,20 @@ testset "configuration validation" {
     }
 
     test "project use rejects date in string field before writing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = PROJECT_MANIFEST_FILE;
-        let content = `
+        own path = PROJECT_MANIFEST_FILE;
+        own content = `
             [bridge.client]
             language = 2026-01-01\n
         `;
-        let args = ["toolchain", "use", NEXT_VERSION];
+        own args = ["toolchain", "use", NEXT_VERSION];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -556,20 +556,20 @@ testset "configuration validation" {
     }
 
     test "project use cannot overwrite invalid selector" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = PROJECT_MANIFEST_FILE;
-        let content = `
+        own path = PROJECT_MANIFEST_FILE;
+        own content = `
             [toolchain]
             version = []\n
         `;
-        let args = ["toolchain", "use", NEXT_VERSION];
+        own args = ["toolchain", "use", NEXT_VERSION];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -583,20 +583,20 @@ testset "configuration validation" {
     }
 
     test "global use cannot overwrite invalid selector" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = USER_CONFIG_FILE;
-        let content = `
+        own path = USER_CONFIG_FILE;
+        own content = `
             [default]
             selector = []\n
         `;
-        let args = ["toolchain", "use", "--global", NEXT_VERSION];
+        own args = ["toolchain", "use", "--global", NEXT_VERSION];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -610,10 +610,10 @@ testset "configuration validation" {
     }
 
     test "update validates all channels before installing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = CHANNEL_STATE_FILE;
-        let content = `
+        own path = CHANNEL_STATE_FILE;
+        own content = `
             [channels.canary]
             active_version = "${BASE_VERSION}"
             resolved_at = "x"
@@ -621,7 +621,7 @@ testset "configuration validation" {
             [channels.nightly]
             active_version = []\n
         `;
-        let args = ["toolchain", "update"];
+        own args = ["toolchain", "update"];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
@@ -630,7 +630,7 @@ testset "configuration validation" {
         fixture.channel("canary", NEXT_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -644,10 +644,10 @@ testset "configuration validation" {
     }
 
     test "automatic install validates all channels before writing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = CHANNEL_STATE_FILE;
-        let content = `
+        own path = CHANNEL_STATE_FILE;
+        own content = `
             [channels.canary]
             active_version = "${BASE_VERSION}"
             resolved_at = "x"
@@ -655,7 +655,7 @@ testset "configuration validation" {
             [channels.nightly]
             active_version = []\n
         `;
-        let args = ["check"];
+        own args = ["check"];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
@@ -664,7 +664,7 @@ testset "configuration validation" {
         fixture.channel("canary", NEXT_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -678,17 +678,17 @@ testset "configuration validation" {
     }
 
     test "global use rejects config syntax before installing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = USER_CONFIG_FILE;
-        let content = "[invalid";
-        let args = ["toolchain", "use", "--global", NEXT_VERSION];
+        own path = USER_CONFIG_FILE;
+        own content = "[invalid";
+        own args = ["toolchain", "use", "--global", NEXT_VERSION];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -702,11 +702,11 @@ testset "configuration validation" {
     }
 
     test "update rejects state syntax before installing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = CHANNEL_STATE_FILE;
-        let content = "[invalid";
-        let args = ["toolchain", "update"];
+        own path = CHANNEL_STATE_FILE;
+        own content = "[invalid";
+        own args = ["toolchain", "update"];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
@@ -715,7 +715,7 @@ testset "configuration validation" {
         fixture.channel("canary", NEXT_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -729,17 +729,17 @@ testset "configuration validation" {
     }
 
     test "project use rejects project syntax before installing" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let path = PROJECT_MANIFEST_FILE;
-        let content = "[invalid";
-        let args = ["toolchain", "use", NEXT_VERSION];
+        own path = PROJECT_MANIFEST_FILE;
+        own content = "[invalid";
+        own args = ["toolchain", "use", NEXT_VERSION];
 
         fixture.absent(NEXT_VERSION);
         fixture.absent(BASE_VERSION);
 
         fixture.write(path, content);
-        let output = fixture.manage(candidate, args, success = false);
+        own output = fixture.manage(candidate, args, success = false);
         root.harness.require(
             fixture.read(path) == content
                 && fixture.requests().length() == 0
@@ -753,10 +753,10 @@ testset "configuration validation" {
     }
 
     test "project option requires value" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let args = ["--project-dir"];
-        let result = fixture.run(candidate, args);
+        own args = ["--project-dir"];
+        own result = fixture.run(candidate, args);
         root.harness.require(!result.ok(), "invalid project flags succeeded");
         root.harness.require(
             fixture.calls().length() == 0 && fixture.requests().length() == 0,
@@ -765,10 +765,10 @@ testset "configuration validation" {
     }
 
     test "project option requires existing project" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let args = ["--project-dir", "../absent", "check"];
-        let result = fixture.run(candidate, args);
+        own args = ["--project-dir", "../absent", "check"];
+        own result = fixture.run(candidate, args);
         root.harness.require(!result.ok(), "invalid project flags succeeded");
         root.harness.require(
             fixture.calls().length() == 0 && fixture.requests().length() == 0,
@@ -777,10 +777,10 @@ testset "configuration validation" {
     }
 
     test "duplicate project option is rejected" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let args = ["--project-dir", ".", "--project-dir", ".", "check"];
-        let result = fixture.run(candidate, args);
+        own args = ["--project-dir", ".", "--project-dir", ".", "check"];
+        own result = fixture.run(candidate, args);
         root.harness.require(!result.ok(), "invalid project flags succeeded");
         root.harness.require(
             fixture.calls().length() == 0 && fixture.requests().length() == 0,
@@ -789,14 +789,14 @@ testset "configuration validation" {
     }
 
     test "errors are human readable and keep stdout clean" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let output = fixture.manage(candidate, ["toolchain", "use", "./missing/baml-cli"], success = false);
+        own output = fixture.manage(candidate, ["toolchain", "use", "./missing/baml-cli"], success = false);
         root.harness.require(output.stderr.to_string().starts_with("error:"), "management error was not human-readable");
         root.harness.require(output.stdout.to_string() == "", "management error polluted stdout");
         fixture.write(PROJECT_MANIFEST_FILE, "[invalid");
-        let malformed = fixture.manage(candidate, ["toolchain", "status"], success = false);
-        let diagnostic = malformed.stderr.to_string();
+        own malformed = fixture.manage(candidate, ["toolchain", "status"], success = false);
+        own diagnostic = malformed.stderr.to_string();
         root.harness.require(
             diagnostic.includes("error:") && diagnostic.includes("baml.toml"),
             "parse error omitted context",

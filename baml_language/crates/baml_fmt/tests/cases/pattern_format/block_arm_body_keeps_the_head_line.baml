@@ -3,7 +3,7 @@ function f(x: int, e: string) -> int {
         SomeLongVariant
         | AnotherLongVariant
         | Third => {
-            let y = x + 1;
+            own y = x + 1;
             y
         },
         0 => {
@@ -16,6 +16,6 @@ function f(x: int, e: string) -> int {
 
 function g() -> int {
     h() catch (e) {
-        root.errors.InvalidArgument { message } => { root.sys.panic("Instant.to_string: " + message + "!") },
+        own root.errors.InvalidArgument { message } => { root.sys.panic("Instant.to_string: " + message + "!") },
     }
 }

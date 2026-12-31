@@ -30,7 +30,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × function type must declare an explicit `throws` clause; add `throws never` if calling it cannot throw
    ╭─[negative.baml:9:10]
- 9 │   let f: (x: int) -> int = (x: int) -> int { x };
+ 9 │   own f: (x: int) -> int = (x: int) -> int { x };
    ·          ───────────────
    ╰────
 
@@ -62,7 +62,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × function type must declare an explicit `throws` clause; add `throws never` if calling it cannot throw
     ╭─[negative.baml:26:19]
- 26 │   let apply = (f: (value: int) -> int, x: int) -> int { f(x) };
+ 26 │   own apply = (f: (value: int) -> int, x: int) -> int { f(x) };
     ·                   ───────────────────
     ╰────
 
@@ -71,7 +71,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × non-exhaustive match on type (int) -> int throws callback; missing: _
     ╭─[negative.baml:31:3]
  31 │ ╭─▶   match (cb) {
- 32 │ │       let f: (value: int) -> int => f(1)
+ 32 │ │       own f: (value: int) -> int => f(1)
  33 │ ╰─▶   }
     ╰────
 
@@ -79,6 +79,6 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × function type must declare an explicit `throws` clause; add `throws never` if calling it cannot throw
     ╭─[negative.baml:32:12]
- 32 │     let f: (value: int) -> int => f(1)
+ 32 │     own f: (value: int) -> int => f(1)
     ·            ───────────────────
     ╰────

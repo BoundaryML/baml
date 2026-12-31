@@ -1,4 +1,4 @@
 function f() -> int {
-    let g = foo<int>
+    own g = foo<int>
     g(5)
 }

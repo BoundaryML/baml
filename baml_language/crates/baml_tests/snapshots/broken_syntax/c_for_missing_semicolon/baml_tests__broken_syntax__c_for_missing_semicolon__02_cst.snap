@@ -21,8 +21,8 @@ SourceFile@107..210
         kw: For "for" @133..136
         header: CForHeader@137..162
           l: LParen "(" @137..138
-          init: LetStmt@138..147
-            introducer: Let "let" @138..141
+          init: BindingStmt@138..147
+            introducer: Own "own" @138..141
             pattern: BindingPattern@142..143
               name: Name@142..143
                 token: Word "i" @142..143
@@ -53,8 +53,8 @@ SourceFile@107..210
         kw: For "for" @170..173
         header: CForHeader@174..199
           l: LParen "(" @174..175
-          init: LetStmt@175..184
-            introducer: Let "let" @175..178
+          init: BindingStmt@175..184
+            introducer: Own "own" @175..178
             pattern: BindingPattern@179..180
               name: Name@179..180
                 token: Word "i" @179..180

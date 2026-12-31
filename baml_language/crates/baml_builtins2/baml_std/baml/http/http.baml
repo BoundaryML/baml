@@ -2,12 +2,12 @@
 ///
 /// Build one as a literal, or with `Request.from_url` and the `set_*` methods:
 /// ```baml
-/// let req = baml.http.Request.from_url("https://api.example.com/items")
+/// own req = baml.http.Request.from_url("https://api.example.com/items")
 ///     .set_method("POST")
 ///     .set_headers({ "content-type": "application/json" })
 ///     .set_body("{}")
 ///     .set_timeout(baml.time.Duration.from_seconds(10));
-/// let resp = baml.http.send(req);
+/// own resp = baml.http.send(req);
 /// ```
 ///
 /// An `http.Server` handler receives a `ServerRequest`, not this class.
@@ -28,7 +28,7 @@ class Request {
     /// `set_method` before sending: a request with no method is rejected with
     /// `InvalidArgument`.
     function from_url(url: string | root.url.Url) -> Request throws never {
-        let raw_url = _url_as_str(url);
+        own raw_url = _url_as_str(url);
         Request {
             method: "",
             url: raw_url,
@@ -139,7 +139,7 @@ class Response {
     /// writes must run after the handler hands the response back — typically from a
     /// `spawn`ed task that captures it, mirroring hyper's channel-backed body:
     /// ```baml
-    /// let resp = baml.http.Response.new_streaming(200, { "content-type": "text/event-stream" });
+    /// own resp = baml.http.Response.new_streaming(200, { "content-type": "text/event-stream" });
     /// spawn {
     ///   resp.write("data: one\n\n".to_utf8());
     ///   resp.write("data: two\n\n".to_utf8());
@@ -255,7 +255,7 @@ function _render_url_single(url: string | root.url.Url) -> string throws never {
 /// `to_string` effect hole on `baml.http.fetch`.
 function _url_as_str(url: string | root.url.Url) -> string throws never {
     match (url) {
-        let s: string => s,
+        own s: string => s,
         _ => _render_url_single(url),
     }
 }
@@ -271,7 +271,7 @@ function _url_as_str(url: string | root.url.Url) -> string throws never {
 function fetch(url: string | root.url.Url, timeout: root.time.Duration? = null) -> Response
     throws root.errors.Io | root.errors.Timeout
 {
-    let raw_url = _url_as_str(url);
+    own raw_url = _url_as_str(url);
     // Thin wrapper resolving the default: async rust functions don't fill
     // omitted args, so `fetch` forwards to the all-required `_fetch` sys-op.
     _fetch(

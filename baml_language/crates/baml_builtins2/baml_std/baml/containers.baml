@@ -44,8 +44,8 @@ class Array<T> {
     /// baml.Array.filled(3, 0)     // [0, 0, 0]
     /// baml.Array.filled(-1, 0)    // []
     ///
-    /// let shared: int[] = [];
-    /// let rows = baml.Array.filled(3, shared);   // every slot is `shared` itself
+    /// own shared: int[] = [];
+    /// own rows = baml.Array.filled(3, shared);   // every slot is `shared` itself
     /// rows[0].push(1);                      // rows is now [[1], [1], [1]]
     /// ```
     //baml:trust_me_bro
@@ -79,8 +79,8 @@ class Array<T> {
     /// baml.Array.generate(rows, (r: int) -> int[] { baml.Array.filled(cols, 0) })
     /// ```
     function generate<E>(length: int, f: (int) -> T throws E) -> T[] throws E {
-        let out: T[] = [];
-        let i = 0;
+        own out: T[] = [];
+        own i = 0;
         while (i < length) {
             out.push(f(i));
             i += 1;
@@ -175,7 +175,7 @@ class Array<T> {
     ///
     /// # Examples
     /// ```baml
-    /// let xs = [10, 20, 30];
+    /// own xs = [10, 20, 30];
     /// xs.remove_at(1)   // 20   xs is now [10, 30]
     /// xs.remove_at(-1)  // 30   xs is now [10]
     /// xs.remove_at(99)  // null
@@ -204,7 +204,7 @@ class Array<T> {
 
     /// Calls `fn` once for each element, left to right.
     function for_each<E>(self, fn: (T) -> void throws E) -> void throws E {
-        for (let x in self.slice(0, self.length())) {
+        for (own x in self.slice(0, self.length())) {
             fn(x);
         }
     }
@@ -215,12 +215,12 @@ class Array<T> {
     /// [`Array.prototype.filter`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/filter).
     /// For a lazy version, use `iter().filter(predicate)`.
     function filter<E>(self, predicate: (T) -> bool throws E) -> T[] throws E {
-        let items = self.slice(0, self.length());
-        let out: T[] = [];
-        let n = items.length();
-        let i = 0;
+        own items = self.slice(0, self.length());
+        own out: T[] = [];
+        own n = items.length();
+        own i = 0;
         while (i < n) {
-            let x = items[i];
+            own x = items[i];
             if (predicate(x)) {
                 out.push(x);
             }
@@ -236,11 +236,11 @@ class Array<T> {
     /// indistinguishable from a drop when `U` is itself nullable. For a lazy
     /// version, use `iter().filter_map(fn)`.
     function filter_map<U, E>(self, fn: (T) -> U? throws E) -> U[] throws E {
-        let out: U[] = [];
-        for (let x in self.slice(0, self.length())) {
+        own out: U[] = [];
+        for (own x in self.slice(0, self.length())) {
             match (fn(x)) {
                 null => {},
-                let y: U => {
+                own y: U => {
                     out.push(y);
                 },
             }
@@ -257,8 +257,8 @@ class Array<T> {
     /// # Examples
     ///
     /// ```baml
-    /// let arr = [1, 2, 3];
-    /// let reversed = arr.reverse();
+    /// own arr = [1, 2, 3];
+    /// own reversed = arr.reverse();
     /// assert.equal(reversed, [3, 2, 1]);
     /// ```
     //baml:trust_me_bro
@@ -295,26 +295,26 @@ class Array<T> {
     /// xs.sort_by((a: int, b: int) -> baml.ops.Ordering throws never { a.cmp(b) })
     /// ```
     function sort_by<E>(self, compare: (T, T) -> root.ops.Ordering throws E) -> T[] throws E {
-        let n = self.length();
+        own n = self.length();
         if (n <= 1) {
             return self;
         }
-        let source = self.slice(0, n);
-        let merged: T[] = [];
-        let width = 1;
+        own source = self.slice(0, n);
+        own merged: T[] = [];
+        own width = 1;
         while (width < n) {
-            let run_start = 0;
+            own run_start = 0;
             while (run_start < n) {
-                let middle = run_start + width;
+                own middle = run_start + width;
                 if (middle > n) {
                     middle = n;
                 }
-                let run_end = middle + width;
+                own run_end = middle + width;
                 if (run_end > n) {
                     run_end = n;
                 }
-                let left = run_start;
-                let right = middle;
+                own left = run_start;
+                own right = middle;
                 while (left < middle && right < run_end) {
                     match (compare(source[left], source[right])) {
                         root.ops.Ordering.Greater => {
@@ -337,14 +337,14 @@ class Array<T> {
                 }
                 run_start = run_end;
             }
-            let tmp = source;
+            own tmp = source;
             source = merged;
             merged = tmp;
             merged.clear();
             width *= 2;
         }
         self.clear();
-        let i = 0;
+        own i = 0;
         while (i < n) {
             self.push(source[i]);
             i += 1;
@@ -370,20 +370,20 @@ class Array<T> {
     function sort_by_key<U extends root.ops.Compare, E>(self, key: (T) -> U throws E) -> T[]
         throws E
     {
-        let n = self.length();
+        own n = self.length();
         if (n <= 1) {
             return self;
         }
-        let items = self.slice(0, n);
-        let decorated: (U, T)[] = [];
-        for (let item in items) {
+        own items = self.slice(0, n);
+        own decorated: (U, T)[] = [];
+        for (own item in items) {
             decorated.push((key(item), item));
         }
         decorated.sort_by((a: (U, T), b: (U, T)) -> root.ops.Ordering throws never {
             a.0.cmp(b.0)
         });
         self.clear();
-        for (let pair in decorated) {
+        for (own pair in decorated) {
             self.push(pair.1);
         }
         return self;
@@ -454,10 +454,10 @@ class Array<T> {
     /// ["a", "bb", "ccc"].map((x: string) -> int { x.length() })  // [1, 2, 3]
     /// ```
     function map<U, E>(self, f: (T) -> U throws E) -> U[] throws E {
-        let items = self.slice(0, self.length());
-        let out: U[] = [];
-        let n = items.length();
-        let i = 0;
+        own items = self.slice(0, self.length());
+        own out: U[] = [];
+        own n = items.length();
+        own i = 0;
         while (i < n) {
             out.push(f(items[i]));
             i += 1;
@@ -479,9 +479,9 @@ class Array<T> {
     /// [].some((x: int) -> bool { true })           // false
     /// ```
     function some<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
-        let items = self.slice(0, self.length());
-        let n = items.length();
-        let i = 0;
+        own items = self.slice(0, self.length());
+        own n = items.length();
+        own i = 0;
         while (i < n) {
             if (predicate(items[i])) {
                 return true;
@@ -504,9 +504,9 @@ class Array<T> {
     /// [].every((x: int) -> bool { false })               // true
     /// ```
     function every<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
-        let items = self.slice(0, self.length());
-        let n = items.length();
-        let i = 0;
+        own items = self.slice(0, self.length());
+        own n = items.length();
+        own i = 0;
         while (i < n) {
             if (!predicate(items[i])) {
                 return false;
@@ -528,11 +528,11 @@ class Array<T> {
     /// [1, 2, 3].find((x: int) -> bool { x > 9 })      // null
     /// ```
     function find<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
-        let items = self.slice(0, self.length());
-        let n = items.length();
-        let i = 0;
+        own items = self.slice(0, self.length());
+        own n = items.length();
+        own i = 0;
         while (i < n) {
-            let x = items[i];
+            own x = items[i];
             if (predicate(x)) {
                 return x;
             }
@@ -553,9 +553,9 @@ class Array<T> {
     /// [1, 2].find_index((x: int) -> bool { x > 9 })         // null
     /// ```
     function find_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
-        let items = self.slice(0, self.length());
-        let n = items.length();
-        let i = 0;
+        own items = self.slice(0, self.length());
+        own n = items.length();
+        own i = 0;
         while (i < n) {
             if (predicate(items[i])) {
                 return i;
@@ -576,10 +576,10 @@ class Array<T> {
     /// [1, 2, 3].find_last((x: int) -> bool { x > 9 })      // null
     /// ```
     function find_last<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
-        let items = self.slice(0, self.length());
-        let i = items.length() - 1;
+        own items = self.slice(0, self.length());
+        own i = items.length() - 1;
         while (i >= 0) {
-            let x = items[i];
+            own x = items[i];
             if (predicate(x)) {
                 return x;
             }
@@ -599,8 +599,8 @@ class Array<T> {
     /// [1, 2, 1, 2].find_last_index((x: int) -> bool { x == 1 })   // 2
     /// ```
     function find_last_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
-        let items = self.slice(0, self.length());
-        let i = items.length() - 1;
+        own items = self.slice(0, self.length());
+        own i = items.length() - 1;
         while (i >= 0) {
             if (predicate(items[i])) {
                 return i;
@@ -618,7 +618,7 @@ class Array<T> {
     /// ```baml
     /// ```
     function includes(self, item: T) -> bool throws never {
-        for (let element in self) {
+        for (own element in self) {
             if (element == item) {
                 return true;
             }
@@ -636,7 +636,7 @@ class Array<T> {
     /// [10, 20].index_of(99)       // null
     /// ```
     function index_of(self, item: T) -> int? throws never {
-        for (let (let index, let element) in self.enumerate()) {
+        for (own (index, element) in self.enumerate()) {
             if (element == item) {
                 return index;
             }
@@ -655,7 +655,7 @@ class Array<T> {
     /// [10, 20].last_index_of(99)       // null
     /// ```
     function last_index_of(self, item: T) -> int? throws never {
-        let index = self.length() - 1;
+        own index = self.length() - 1;
         while (index >= 0) {
             if (index < self.length() && self[index] == item) {
                 return index;
@@ -681,10 +681,10 @@ class Array<T> {
     /// [].reduce((acc: int, x: int) -> int { acc + x }, 42)            // 42
     /// ```
     function reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E {
-        let items = self.slice(0, self.length());
-        let n = items.length();
-        let acc = initial;
-        let i = 0;
+        own items = self.slice(0, self.length());
+        own n = items.length();
+        own acc = initial;
+        own i = 0;
         while (i < n) {
             acc = reducer(acc, items[i]);
             i += 1;
@@ -706,14 +706,14 @@ class Array<T> {
     /// [1, 2].flat_map((x: int) -> int[] { [] })   // []
     /// ```
     function flat_map<U, E>(self, f: (T) -> U[] throws E) -> U[] throws E {
-        let items = self.slice(0, self.length());
-        let out: U[] = [];
-        let n = items.length();
-        let i = 0;
+        own items = self.slice(0, self.length());
+        own out: U[] = [];
+        own n = items.length();
+        own i = 0;
         while (i < n) {
-            let sub = f(items[i]);
-            let m = sub.length();
-            let j = 0;
+            own sub = f(items[i]);
+            own m = sub.length();
+            own j = 0;
             while (j < m) {
                 out.push(sub[j]);
                 j += 1;
@@ -748,13 +748,13 @@ class Array<T> {
     ///
     /// # Examples
     /// ```baml
-    /// let xs = [1, 2, 3];
+    /// own xs = [1, 2, 3];
     /// xs.take_all()   // [1, 2, 3]
     /// xs              // []
     /// xs.take_all()   // []
     /// ```
     function take_all(self) -> T[] throws never {
-        let taken = self.slice(0, self.length());
+        own taken = self.slice(0, self.length());
         self.clear();
         taken
     }
@@ -767,7 +767,7 @@ class Array<T> {
     ///
     /// # Examples
     /// ```baml
-    /// let xs = [1, 2, 3];
+    /// own xs = [1, 2, 3];
     /// xs.shift()      // 1
     /// xs              // [2, 3]
     /// [].shift()      // null
@@ -783,7 +783,7 @@ class Array<T> {
     ///
     /// # Examples
     /// ```baml
-    /// let xs = [2, 3];
+    /// own xs = [2, 3];
     /// xs.unshift(1)   // 3   (new length)
     /// xs              // [1, 2, 3]
     /// ```
@@ -808,7 +808,7 @@ class Array<T> {
     ///
     /// # Examples
     /// ```baml
-    /// let xs = [1, 2, 4];
+    /// own xs = [1, 2, 4];
     /// xs.insert(3, 2)        // 4   inserts 3 at index 2; xs is now [1, 2, 3, 4]
     /// xs.insert(9, -1)       // 5   inserts before the last; xs is now [1, 2, 3, 9, 4]
     /// xs.insert(0, 100)      // throws — idx beyond length
@@ -848,7 +848,7 @@ class Array<T> {
     ///
     /// # Examples
     /// ```baml
-    /// let xs = [0, 1, 2, 3, 4];
+    /// own xs = [0, 1, 2, 3, 4];
     /// xs.splice(1, 2, [9, 9, 9])   // xs is now [0, 9, 9, 9, 3, 4]
     /// xs.splice(0, 0, [-1])        // pure insertion: [-1, 0, 9, 9, 9, 3, 4]
     /// xs.splice(-1, 1, [])         // removes the last element: [-1, 0, 9, 9, 9, 3]
@@ -984,14 +984,14 @@ class Map<K, V> {
     function from_entries<E>(entries: root.iter.Iterable<Item = (K, V), Error = E>) -> map<K, V>
         throws E
     {
-        let result: map<K, V> = {};
-        let iterator = entries.iter();
+        own result: map<K, V> = {};
+        own iterator = entries.iter();
         while (true) {
             match (iterator.next()) {
                 root.iter.Done => {
                     break;
                 },
-                let pair: (K, V) => {
+                own pair: (K, V) => {
                     result.set(pair.0, pair.1);
                 },
             }
@@ -1008,7 +1008,7 @@ class Map<K, V> {
     ///
     /// # Examples
     /// ```baml
-    /// let m: map<string, int> = {};
+    /// own m: map<string, int> = {};
     /// m.set("a", 1)         // null  (was absent)
     /// m.set("a", 2)         // 1     (returns the old value)
     /// ```
@@ -1031,7 +1031,7 @@ class Map<K, V> {
     ///
     /// # Examples
     /// ```baml
-    /// let m: map<string, int> = {"a": 1};
+    /// own m: map<string, int> = {"a": 1};
     /// m.get("a")     // 1
     /// m.get("b")     // null
     /// ```
@@ -1070,7 +1070,7 @@ class Map<K, V> {
     ///
     /// # Examples
     /// ```baml
-    /// let m: map<string, int> = {"a": 1, "b": 2};
+    /// own m: map<string, int> = {"a": 1, "b": 2};
     /// m.delete("a")     // 1
     /// m.delete("a")     // null  (already gone)
     /// ```
@@ -1099,7 +1099,7 @@ class Map<K, V> {
     ///
     /// # Examples
     /// ```baml
-    /// let m: map<string, int> = {};
+    /// own m: map<string, int> = {};
     /// m.get_or_insert("k", 10)   // 10  (inserted)
     /// m.get_or_insert("k", 99)   // 10  (existing — `99` ignored)
     /// ```
@@ -1140,13 +1140,13 @@ class Map<K, V> {
     ///
     /// # Examples
     /// ```baml
-    /// let m = { "a": 1, "b": 2 };
+    /// own m = { "a": 1, "b": 2 };
     /// m.take_all()   // {"a": 1, "b": 2}
     /// m              // {}
     /// m.take_all()   // {}
     /// ```
     function take_all(self) -> map<K, V> throws never {
-        let taken: map<K, V> = { ...self };
+        own taken: map<K, V> = { ...self };
         self.clear();
         taken
     }
@@ -1174,11 +1174,11 @@ class Set<T> {
     ///
     /// # Examples
     /// ```baml
-    /// let s: set<int> = set.new();
-    /// let s2 = baml.Set.new<string>();
+    /// own s: set<int> = set.new();
+    /// own s2 = baml.Set.new<string>();
     /// ```
     function new() -> Set<T> throws never {
-        let entries: map<T, null> = {};
+        own entries: map<T, null> = {};
         Set<T> { _entries: entries }
     }
 
@@ -1187,12 +1187,12 @@ class Set<T> {
     ///
     /// # Examples
     /// ```baml
-    /// let s = set.from([1, 2, 2, 3]);
+    /// own s = set.from([1, 2, 2, 3]);
     /// s.values()  // [1, 2, 3]
     /// ```
     function from(items: T[]) -> Set<T> throws never {
-        let entries: map<T, null> = {};
-        for (let item in items) {
+        own entries: map<T, null> = {};
+        for (own item in items) {
             entries.set(item, null);
         }
         Set<T> { _entries: entries }
@@ -1249,11 +1249,11 @@ class Set<T> {
     /// `other`, preserving `self`'s insertion order followed by new elements
     /// from `other`. Neither input is mutated.
     function union(self, other: Set<T>) -> Set<T> throws never {
-        let entries: map<T, null> = {};
-        for (let item in self._entries.keys()) {
+        own entries: map<T, null> = {};
+        for (own item in self._entries.keys()) {
             entries.set(item, null);
         }
-        for (let item in other._entries.keys()) {
+        for (own item in other._entries.keys()) {
             entries.set(item, null);
         }
         Set<T> { _entries: entries }
@@ -1262,8 +1262,8 @@ class Set<T> {
     /// Returns a new set containing elements present in both `self` and
     /// `other`, preserving `self`'s insertion order. Neither input is mutated.
     function intersection(self, other: Set<T>) -> Set<T> throws never {
-        let entries: map<T, null> = {};
-        for (let item in self._entries.keys()) {
+        own entries: map<T, null> = {};
+        for (own item in self._entries.keys()) {
             if (other._entries.has(item)) {
                 entries.set(item, null);
             }
@@ -1274,8 +1274,8 @@ class Set<T> {
     /// Returns a new set containing elements present in `self` but not in
     /// `other`, preserving `self`'s insertion order. Neither input is mutated.
     function difference(self, other: Set<T>) -> Set<T> throws never {
-        let entries: map<T, null> = {};
-        for (let item in self._entries.keys()) {
+        own entries: map<T, null> = {};
+        for (own item in self._entries.keys()) {
             if (!other._entries.has(item)) {
                 entries.set(item, null);
             }
@@ -1301,7 +1301,7 @@ class Set<T> {
             if (self._entries.length() != other._entries.length()) {
                 return false;
             }
-            for (let item in self._entries.keys()) {
+            for (own item in self._entries.keys()) {
                 if (!other._entries.has(item)) {
                     return false;
                 }
@@ -1358,8 +1358,8 @@ implement Summable for int[] {
     /// [].sum()          // 0
     /// ```
     function sum(self) -> int throws never {
-        let total = 0;
-        for (let x in self) {
+        own total = 0;
+        for (own x in self) {
             total += x;
         }
         total
@@ -1384,8 +1384,8 @@ implement Summable for float[] {
     /// [].sum()                // 0.0
     /// ```
     function sum(self) -> float throws never {
-        let total = 0.0;
-        for (let x in self) {
+        own total = 0.0;
+        for (own x in self) {
             total += x;
         }
         total
@@ -1461,22 +1461,22 @@ implement FloatStats for float[] {
     /// [].median()                     // throws InvalidArgument
     /// ```
     function median(self) -> float throws root.errors.InvalidArgument {
-        let n = self.length();
+        own n = self.length();
         if (n == 0) {
             throw root.errors.InvalidArgument {
                 message: "float[].median: cannot take the median of an empty array",
             };
         }
-        let sorted = self.slice(0, n);
+        own sorted = self.slice(0, n);
         sorted.sort_by((a: float, b: float) -> root.ops.Ordering throws never {
             a.cmp(b)
         });
-        let mid = n / 2;
+        own mid = n / 2;
         if (n % 2 == 1) {
             return sorted[mid];
         }
-        let a = sorted[mid - 1];
-        let b = sorted[mid];
+        own a = sorted[mid - 1];
+        own b = sorted[mid];
         if (a.is_infinite() || b.is_infinite() || a.is_nan() || b.is_nan()) {
             return (a + b) / 2.0;
         }

@@ -26,10 +26,10 @@ function recording_options(capture: bool) -> trace.Options {
 function context_record(capture: bool) -> int throws string {
     (
         () -> {
-            let initial_metadata = trace.current_context().metadata;
-            let options = recording_options(capture);
-            let child = spawn { context_leaf(false, $trace = options) };
-            let value = context_leaf(false, $trace = options);
+            own initial_metadata = trace.current_context().metadata;
+            own options = recording_options(capture);
+            own child = spawn { context_leaf(false, $trace = options) };
+            own value = context_leaf(false, $trace = options);
             if (trace.current_context().metadata != initial_metadata) {
                 throw "child context leaked";
             }
@@ -49,9 +49,9 @@ function context_failure() -> int throws string {
 function context_many() -> int throws string {
     (
         () -> {
-            let options = recording_options(false);
-            let sum = 0;
-            let index = 0;
+            own options = recording_options(false);
+            own sum = 0;
+            own index = 0;
             while (index < 4096) {
                 sum += context_leaf(false, $trace = options);
                 index += 1;

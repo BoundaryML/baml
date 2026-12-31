@@ -15,7 +15,7 @@ function dispatch(
     name: string,
     args: map<string, unknown>,
 ) -> string throws never {
-    let f = tools.get(name);
+    own f = tools.get(name);
     if (f is null) {
         return "no-such-tool";
     }
@@ -27,7 +27,7 @@ function dispatch(
 }
 
 function main() -> string throws never {
-    let tools: map<string, reflect.AnyFunction<Returns = string, Throws = ToolError>> = { "shout": shout, "fail": fail };
+    own tools: map<string, reflect.AnyFunction<Returns = string, Throws = ToolError>> = { "shout": shout, "fail": fail };
     return dispatch(tools, "shout", { "s": "hi" })
         + "/"
         + dispatch(tools, "fail", { "s": "down" })

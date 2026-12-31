@@ -103,49 +103,49 @@ function classify(v: int | string | float | bool | null | Sq | int[]) -> string 
 }
 
 function build(depth: int) -> Node {
-  let kids: Node[] = [];
+  own kids: Node[] = [];
   if (depth > 0) {
-    let i = 0;
+    own i = 0;
     while (i < 3) { kids.push(build(depth - 1)); i += 1; }
   }
   Node { val: depth, kids: kids }
 }
 
 function total(n: Node) -> int {
-  let t = n.val;
-  for (let k in n.kids) { t += total(k); }
+  own t = n.val;
+  for (own k in n.kids) { t += total(k); }
   t
 }
 
 function main() -> string {
-  let out = "";
-  let shapes: Shape[] = [Sq { s: 2.0 }, Circ { r: 1.5, tag: null }, Circ { r: 0.5, tag: "t" }];
-  for (let s in shapes) {
-    let f = s.name;
+  own out = "";
+  own shapes: Shape[] = [Sq { s: 2.0 }, Circ { r: 1.5, tag: null }, Circ { r: 0.5, tag: "t" }];
+  for (own s in shapes) {
+    own f = s.name;
     out = out + `${s.name()}=${s.area()} ${f()};`;
   }
   out = out + "\n";
-  let k1 = Key { a: 1, b: "x" };
+  own k1 = Key { a: 1, b: "x" };
   out = out + `${k1} ${string.from(k1)} ${[k1, Key { a: 2, b: "y" }]} ${baml.json.stringify(k1)}\n`;
-  let p = Pair { first: 1, second: "two" };
-  let q = swap(p);
+  own p = Pair { first: 1, second: "two" };
+  own q = swap(p);
   out = out + `${q.first}${q.second} ${pick([1, 2, 3], 5, 9)} ${pick(["a"], 0, "z")} ${baml.json.stringify(swap(Pair { first: [1.5], second: { "k": null } }))}\n`;
-  for (let c in [Color.Red, Color.Green, Color.Blue, Color.Cyan, Color.Magenta, Color.Yellow, Color.Black, Color.White]) {
+  for (own c in [Color.Red, Color.Green, Color.Blue, Color.Cyan, Color.Magenta, Color.Yellow, Color.Black, Color.White]) {
     out = out + `${c}:${color_num(c)} `;
   }
   out = out + "\n";
-  for (let n in [0, 1, 2, 7, 100, 1000000, -5, 9223372036854775807, -9223372036854775807 - 1, 15, 16, -1]) {
+  for (own n in [0, 1, 2, 7, 100, 1000000, -5, 9223372036854775807, -9223372036854775807 - 1, 15, 16, -1]) {
     out = out + `${sparse(n)}/${dense(n)} `;
   }
   out = out + "\n";
-  let vs: (int | string | float | bool | null | Sq | int[])[] = [1, "s", 1.5, true, null, Sq { s: 1.0 }, [1]];
-  for (let v in vs) { out = out + classify(v) + " "; }
+  own vs: (int | string | float | bool | null | Sq | int[])[] = [1, "s", 1.5, true, null, Sq { s: 1.0 }, [1]];
+  for (own v in vs) { out = out + classify(v) + " "; }
   out = out + "\n";
-  let tree = build(6);
+  own tree = build(6);
   out = out + `${total(tree)} ${tree.kids.length()} ${tree.kids[2].kids[1].val}\n`;
-  let maybe: Node? = tree.kids[0].kids[0];
+  own maybe: Node? = tree.kids[0].kids[0];
   out = out + `${maybe?.kids[0].val ?? -1} ${maybe?.val ?? -1}\n`;
-  let none: Node? = null;
+  own none: Node? = null;
   out = out + `${none?.val ?? -2} ${none?.kids.length() ?? -3}\n`;
   out
 }

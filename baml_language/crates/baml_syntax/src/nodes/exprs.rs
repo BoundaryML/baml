@@ -42,10 +42,11 @@ pub enum AnyExpr {
     TupleField(Id<TupleFieldExpr>),
     Block(Id<Block>),
     If(Id<IfExpr>),
-    IfLet(Id<IfLetExpr>),
+    IfBinding(Id<IfBindingExpr>),
     Match(Id<MatchExpr>),
     Lambda(Id<LambdaExpr>),
     Quote(Id<QuoteExpr>),
+    Scope(Id<ScopeExpr>),
     Array(Id<ArrayLiteral>),
     Map(Id<MapLiteral>),
     Object(Id<ObjectLiteral>),
@@ -296,14 +297,14 @@ pub struct ElseBranch {
 pub enum AnyElse {
     Block(Id<Block>),
     If(Id<IfExpr>),
-    IfLet(Id<IfLetExpr>),
+    IfBinding(Id<IfBindingExpr>),
     Bogus(Id<Bogus>),
 }
 
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct IfLetExpr {
+pub struct IfBindingExpr {
     pub kw: Token!["if"],
-    pub introducer: Token![LetIntroducer],
+    pub introducer: Token![BindingWord],
     pub pattern: Result<AnyPattern, Missing>,
     pub eq: Result<Token!["="], Missing>,
     pub scrutinee: Result<AnyExpr, Missing>,
@@ -365,6 +366,13 @@ pub struct LambdaExpr {
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct QuoteExpr {
     pub kw: Token!["quote"],
+    pub body: Id<Block>,
+}
+
+/// `scope { … }`: a block that ends only when every task spawned in it has.
+#[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ScopeExpr {
+    pub kw: Token![Scope],
     pub body: Id<Block>,
 }
 

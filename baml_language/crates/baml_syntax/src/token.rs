@@ -28,6 +28,7 @@ use crate::{
 ///
 /// Kinds without a pattern are produced by a callback or the lexer's driver
 /// rather than a match: the `//` comment kinds (one rule classifies them), the
+/// `#[word(…)]` keywords (spelled by a constant of `baml_words`), the
 /// template-text kinds, [`Error`](Self::Error) and the `Unclosed*` kinds.
 /// `Default` is `Error`, which Logos requires of its error value: a failed
 /// match yields it, so every lexer step yields a kind.
@@ -100,6 +101,7 @@ pub enum TokenKind {
     #[group(keyword)]
     #[token("while")]
     While,
+    /// Not a BAML word: read as the start of a binding, and reported.
     #[group(keyword)]
     #[token("let")]
     Let,
@@ -168,9 +170,6 @@ pub enum TokenKind {
     #[token("type")]
     Type,
     #[group(contextual)]
-    #[token("const")]
-    Const,
-    #[group(contextual)]
     #[token("with")]
     With,
     #[group(contextual)]
@@ -231,6 +230,41 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("quote")]
     Quote,
+    /// `scope { … }`: a block that waits for its tasks. A name before anything
+    /// but a `{`.
+    #[group(contextual)]
+    #[word(baml_words::SCOPE)]
+    Scope,
+    #[group(contextual)]
+    #[word(baml_words::OWN)]
+    Own,
+    #[group(contextual)]
+    #[word(baml_words::BORROW)]
+    Borrow,
+    #[group(contextual)]
+    #[word(baml_words::MUT)]
+    Mut,
+    #[group(contextual)]
+    #[word(baml_words::LENDS)]
+    Lends,
+    #[group(contextual)]
+    #[word(baml_words::LEND)]
+    Lend,
+    #[group(contextual)]
+    #[word(baml_words::LAST)]
+    Last,
+    #[group(contextual)]
+    #[word(baml_words::GLOBAL)]
+    Global,
+    #[group(contextual)]
+    #[word(baml_words::GLOBAL_SPAWN)]
+    GlobalSpawn,
+    #[group(contextual)]
+    #[word(baml_words::BINDING_LIFETIME)]
+    BindingLifetime,
+    #[group(contextual)]
+    #[word(baml_words::DROP)]
+    Drop,
 
     #[group(punct)]
     #[token("{")]
@@ -572,7 +606,8 @@ pub mod sets {
 
     token_set! {
         MemberSep = Comma | Semicolon;
-        LetIntroducer = Let | Const;
+        /// The word that starts a binding, or `Let` where someone wrote `own`.
+        BindingWord = Own | Global | Let;
         AnyArrow = Arrow | FatArrow;
         ImplementsKw = Implements | Implement;
         FunctionModifier = Rust | Builtin;
@@ -614,7 +649,7 @@ pub mod sets {
 }
 
 pub mod by_name {
-    pub use super::{Ident, doc::*, lit::*, sets::*};
+    pub use super::{Ident, doc::*, lit::*, sets::*, word::*};
     pub use crate::ops::UnaryOpToken;
 }
 

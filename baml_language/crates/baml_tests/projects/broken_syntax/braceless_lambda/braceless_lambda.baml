@@ -5,14 +5,14 @@
 // dangling, which used to emit `unresolved type: x` and `operator + cannot be
 // applied to a function` *before* the real syntax error).
 function Braceless() -> int {
-  let add1 = (x: int) => x + 1;
+  own add1 = (x: int) => x + 1;
   add1(2)
 }
 
 // An incomplete binary expression after the arrow must still produce a focused
 // required-block diagnostic without cascading type errors.
 function Braceless2() -> int {
-  let add1 = (x: int) => x + ;
+  own add1 = (x: int) => x + ;
   add1(2)
 }
 

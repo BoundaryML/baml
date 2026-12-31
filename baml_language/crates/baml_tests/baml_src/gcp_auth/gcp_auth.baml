@@ -37,7 +37,7 @@ function gcp_test_rsa_pkcs8_pem() -> string throws never {
 }
 
 function gcp_fake_sa_json() -> string {
-    let doc: map<string, string> = {
+    own doc: map<string, string> = {
         "type": "service_account",
         "project_id": "gcp-test-proj",
         "quota_project_id": "gcp-quota-proj",
@@ -49,9 +49,9 @@ function gcp_fake_sa_json() -> string {
 }
 
 function gcp_access_token_error(credentials_json: string?, scope: string) -> string {
-    let out = ai.internal._gcp_access_token(credentials_json, scope) catch (e) {
-        let access: baml.errors.AccessError => `AccessError:${access.message}`,
-        let io: baml.errors.Io => `Io:${io.message}`,
+    own out = ai.internal._gcp_access_token(credentials_json, scope) catch (e) {
+        own access: baml.errors.AccessError => `AccessError:${access.message}`,
+        own io: baml.errors.Io => `Io:${io.message}`,
     };
     out
 }
@@ -59,7 +59,7 @@ function gcp_access_token_error(credentials_json: string?, scope: string) -> str
 // ─── _describe_unreadable_credential_file ────────────────────────────────────
 
 test "describe_unreadable_plain_json_path_includes_path_and_read_error" {
-    let msg = ai.internal._describe_unreadable_credential_file(
+    own msg = ai.internal._describe_unreadable_credential_file(
         "Vertex AI credentials_file",
         "/etc/gcp/key.json",
         "No such file or directory",
@@ -72,8 +72,8 @@ test "describe_unreadable_plain_json_path_includes_path_and_read_error" {
 }
 
 test "describe_unreadable_document_gives_hint_and_hides_secrets" {
-    let sa = gcp_fake_sa_json();
-    let msg = ai.internal._describe_unreadable_credential_file(
+    own sa = gcp_fake_sa_json();
+    own msg = ai.internal._describe_unreadable_credential_file(
         "Vertex AI credentials_file",
         sa,
         "filename too long",
@@ -87,11 +87,11 @@ test "describe_unreadable_document_gives_hint_and_hides_secrets" {
 }
 
 test "describe_unreadable_wrapped_and_vowel_and_unknown_documents" {
-    let auth_user = baml.json.stringify({
+    own auth_user = baml.json.stringify({
         "type": "authorized_user",
         "client_secret": "TOPSECRET_AU",
     });
-    let msg_au = ai.internal._describe_unreadable_credential_file(
+    own msg_au = ai.internal._describe_unreadable_credential_file(
         "setting",
         auth_user,
         "err",
@@ -100,8 +100,8 @@ test "describe_unreadable_wrapped_and_vowel_and_unknown_documents" {
     assert.is_true(msg_au.includes("setting holds an authorized_user credential document ("));
     assert.is_true(!msg_au.includes("TOPSECRET_AU"));
 
-    let wrapped = baml.json.stringify(auth_user);
-    let msg_wrapped = ai.internal._describe_unreadable_credential_file(
+    own wrapped = baml.json.stringify(auth_user);
+    own msg_wrapped = ai.internal._describe_unreadable_credential_file(
         "setting",
         wrapped,
         "err",
@@ -110,8 +110,8 @@ test "describe_unreadable_wrapped_and_vowel_and_unknown_documents" {
     assert.is_true(msg_wrapped.includes("setting holds an authorized_user credential document ("));
     assert.is_true(!msg_wrapped.includes("TOPSECRET_AU"));
 
-    let unknown = `{"type":"custom_secret_kind","token":"SHOULD_NOT_SHOW"}`;
-    let msg_unknown = ai.internal._describe_unreadable_credential_file(
+    own unknown = `{"type":"custom_secret_kind","token":"SHOULD_NOT_SHOW"}`;
+    own msg_unknown = ai.internal._describe_unreadable_credential_file(
         "setting",
         unknown,
         "err",
@@ -135,8 +135,8 @@ test "describe_unreadable_empty_quoted_padded_and_unrecognized" {
         ai.internal._describe_unreadable_credential_file("MY_OPT", "  /creds/key.JSON \n", "enoent", "doc_opt"),
         "MY_OPT holds the path '/creds/key.JSON' with whitespace around it; set it without the whitespace",
     );
-    let opaque = "ya29.a0-secret-token";
-    let msg = ai.internal._describe_unreadable_credential_file("MY_OPT", opaque, "enoent", "doc_opt");
+    own opaque = "ya29.a0-secret-token";
+    own msg = ai.internal._describe_unreadable_credential_file("MY_OPT", opaque, "enoent", "doc_opt");
     assert.equal(
         msg,
         "MY_OPT does not name a readable file (the value, 20 characters, is not shown because it does not look like a path to a .json file)",
@@ -147,25 +147,25 @@ test "describe_unreadable_empty_quoted_padded_and_unrecognized" {
 // ─── _gcp_access_token error classification & secret safety ──────────────────
 
 test "gcp_access_token_broken_inline_json_throws_access_error_without_leaking" {
-    let broken = gcp_fake_sa_json();
-    let msg = gcp_access_token_error(broken, "https://www.googleapis.com/auth/cloud-platform");
+    own broken = gcp_fake_sa_json();
+    own msg = gcp_access_token_error(broken, "https://www.googleapis.com/auth/cloud-platform");
     assert.is_true(msg.starts_with("AccessError:Google Cloud:"));
     assert.is_true(!msg.includes("SECRETMATERIALDONOTLEAK"));
     assert.is_true(!msg.includes("secret-key-id-9999"));
 
-    let malformed = `{ not valid json SUPER_SECRET_VALUE`;
-    let msg2 = gcp_access_token_error(malformed, "scope");
+    own malformed = `{ not valid json SUPER_SECRET_VALUE`;
+    own msg2 = gcp_access_token_error(malformed, "scope");
     assert.is_true(msg2.starts_with("AccessError:Google Cloud: the inline credential is not a credential document: it is not a JSON object ("));
     assert.is_true(!msg2.includes("SUPER_SECRET_VALUE"))
 }
 
 test "gcp_access_token_path_in_credentials_json_gives_credentials_file_hint" {
-    let msg = gcp_access_token_error("/creds/service-account.json", "scope");
+    own msg = gcp_access_token_error("/creds/service-account.json", "scope");
     assert.equal(
         msg,
         "AccessError:Google Cloud: the inline credential is not a credential document: it looks like the path '/creds/service-account.json', which goes in credentials_file",
     );
-    let empty_msg = gcp_access_token_error("  ", "scope");
+    own empty_msg = gcp_access_token_error("  ", "scope");
     assert.equal(
         empty_msg,
         "AccessError:Google Cloud: the inline credential is not a credential document: it is empty",
@@ -175,7 +175,7 @@ test "gcp_access_token_path_in_credentials_json_gives_credentials_file_hint" {
 // ─── _gcp_project_id & _gcp_quota_project_id ─────────────────────────────────
 
 test "gcp_project_id_reads_inline_and_wrapped_documents" {
-    let sa = baml.json.stringify({
+    own sa = baml.json.stringify({
         "type": "service_account",
         "project_id": "inline-proj-1",
         "quota_project_id": "quota-proj-1",
@@ -183,11 +183,11 @@ test "gcp_project_id_reads_inline_and_wrapped_documents" {
     assert.equal(ai.internal._gcp_project_id(sa), "inline-proj-1");
 
     // JSON-string-wrapped document (e.g. from `vercel env pull`).
-    let wrapped = baml.json.stringify(sa);
+    own wrapped = baml.json.stringify(sa);
     assert.equal(ai.internal._gcp_project_id(wrapped), "inline-proj-1");
 
     // `authorized_user` falls back to `quota_project_id`.
-    let au = baml.json.stringify({
+    own au = baml.json.stringify({
         "type": "authorized_user",
         "quota_project_id": "au-quota-proj",
     });
@@ -195,12 +195,12 @@ test "gcp_project_id_reads_inline_and_wrapped_documents" {
 }
 
 test "gcp_quota_project_id_reads_inline_and_wrapped_documents" {
-    let doc = baml.json.stringify({
+    own doc = baml.json.stringify({
         "type": "authorized_user",
         "quota_project_id": "doc-quota-proj",
     });
-    let expected = match (baml.env.get("GOOGLE_CLOUD_QUOTA_PROJECT")) {
-        let v: string => v.trim(),
+    own expected = match (baml.env.get("GOOGLE_CLOUD_QUOTA_PROJECT")) {
+        own v: string => v.trim(),
         null => "doc-quota-proj",
     };
     assert.equal(ai.internal._gcp_quota_project_id(doc), expected);
@@ -217,9 +217,9 @@ class GcpRecordedRequest {
 }
 
 function gcp_run_service_account_loopback() -> string {
-    let recorded: GcpRecordedRequest[] = [];
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let task = spawn {
+    own recorded: GcpRecordedRequest[] = [];
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    own task = spawn {
         server.serve((req: baml.http.ServerRequest) -> baml.http.Response throws never {
             recorded.push(GcpRecordedRequest {
                 method: req.method,
@@ -227,68 +227,68 @@ function gcp_run_service_account_loopback() -> string {
                 content_type: req.headers.get("content-type"),
                 body: req.body,
             });
-            let body = `{"access_token":"ya29.sa-loopback-token","token_type":"Bearer","expires_in":3600}`;
+            own body = `{"access_token":"ya29.sa-loopback-token","token_type":"Bearer","expires_in":3600}`;
             baml.http.Response.new(200, { "content-type": "application/json" }, body.to_utf8())
         })
     };
-    defer { let _ = task.cancel(); }
+    defer { own _ = task.cancel(); }
 
-    let token_uri = `http://${server.addr()}/oauth2/token`;
-    let sa = baml.json.stringify({
+    own token_uri = `http://${server.addr()}/oauth2/token`;
+    own sa = baml.json.stringify({
         "type": "service_account",
         "project_id": "loopback-proj",
         "client_email": "sa@loopback-proj.iam.gserviceaccount.com",
         "private_key": gcp_test_rsa_pkcs8_pem(),
         "token_uri": token_uri,
     });
-    let scope = "https://www.googleapis.com/auth/cloud-platform";
-    let first = ai.internal._gcp_access_token(sa, scope);
+    own scope = "https://www.googleapis.com/auth/cloud-platform";
+    own first = ai.internal._gcp_access_token(sa, scope);
     // Second call with identical credential material & scope hits the per-engine cache.
-    let second = ai.internal._gcp_access_token(sa, scope);
+    own second = ai.internal._gcp_access_token(sa, scope);
 
     assert.equal(first, "ya29.sa-loopback-token");
     assert.equal(second, "ya29.sa-loopback-token");
     assert.equal(recorded.length(), 1);
-    let req = recorded[0];
+    own req = recorded[0];
     assert.equal(req.method, "POST");
     assert.equal(req.url, "/oauth2/token");
     assert.equal(req.content_type, "application/x-www-form-urlencoded");
     assert.is_true(req.body.starts_with("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant%2Dtype%3Ajwt%2Dbearer&assertion="));
 
     // Verify the JWT assertion has 3 base64url segments (`header.claims.sig`) and RS256 header.
-    let assertion = req.body.slice(
+    own assertion = req.body.slice(
         "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant%2Dtype%3Ajwt%2Dbearer&assertion=".length(),
         req.body.length(),
     );
-    let jwt_parts = assertion.split("%2E");
+    own jwt_parts = assertion.split("%2E");
     assert.equal(jwt_parts.length(), 3);
-    let h_b64 = jwt_parts[0].replace_all("%2D", "-").replace_all("%5F", "_");
-    let c_b64 = jwt_parts[1].replace_all("%2D", "-").replace_all("%5F", "_");
-    let s_b64 = jwt_parts[2].replace_all("%2D", "-").replace_all("%5F", "_");
-    let header_json = uint8array.from_base64(h_b64).to_string();
-    let header = baml.json.parse(header_json);
+    own h_b64 = jwt_parts[0].replace_all("%2D", "-").replace_all("%5F", "_");
+    own c_b64 = jwt_parts[1].replace_all("%2D", "-").replace_all("%5F", "_");
+    own s_b64 = jwt_parts[2].replace_all("%2D", "-").replace_all("%5F", "_");
+    own header_json = uint8array.from_base64(h_b64).to_string();
+    own header = baml.json.parse(header_json);
     assert.equal(baml.json.field(header, "alg"), "RS256");
     assert.equal(baml.json.field(header, "typ"), "JWT");
-    let claims_json = uint8array.from_base64(c_b64).to_string();
-    let claims = baml.json.parse(claims_json);
+    own claims_json = uint8array.from_base64(c_b64).to_string();
+    own claims = baml.json.parse(claims_json);
     assert.equal(baml.json.field(claims, "iss"), "sa@loopback-proj.iam.gserviceaccount.com");
     assert.equal(baml.json.field(claims, "scope"), scope);
     assert.equal(baml.json.field(claims, "aud"), token_uri);
-    let iat = match (baml.json.field(claims, "iat")) {
-        let n: int => n,
+    own iat = match (baml.json.field(claims, "iat")) {
+        own n: int => n,
         _ => -1,
     };
-    let exp = match (baml.json.field(claims, "exp")) {
-        let n: int => n,
+    own exp = match (baml.json.field(claims, "exp")) {
+        own n: int => n,
         _ => -1,
     };
     assert.is_true(iat > 0);
     assert.equal(exp - iat, 3600);
-    let sig_bytes = uint8array.from_base64(s_b64);
+    own sig_bytes = uint8array.from_base64(s_b64);
     assert.equal(sig_bytes.length(), 256);
     // RSASSA-PKCS1-v1_5 with SHA-256 is deterministic: verify the signature bytes
     // match signing the exact captured `<header>.<claims>` with the fixture key.
-    let expected_sig = baml.crypto.RsaSha256.from_pkcs8_pem(gcp_test_rsa_pkcs8_pem())
+    own expected_sig = baml.crypto.RsaSha256.from_pkcs8_pem(gcp_test_rsa_pkcs8_pem())
         .sign(`${h_b64}.${c_b64}`.to_utf8());
     assert.equal(sig_bytes.to_hex(), expected_sig.to_hex());
 
@@ -300,9 +300,9 @@ test "gcp_service_account_rs256_jwt_minting_and_caching_loopback" {
 }
 
 function gcp_run_authorized_user_loopback() -> string {
-    let recorded: GcpRecordedRequest[] = [];
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let task = spawn {
+    own recorded: GcpRecordedRequest[] = [];
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    own task = spawn {
         server.serve((req: baml.http.ServerRequest) -> baml.http.Response throws never {
             recorded.push(GcpRecordedRequest {
                 method: req.method,
@@ -310,21 +310,21 @@ function gcp_run_authorized_user_loopback() -> string {
                 content_type: req.headers.get("content-type"),
                 body: req.body,
             });
-            let body = `{"access_token":"ya29.au-loopback-token","token_type":"Bearer","expires_in":3600}`;
+            own body = `{"access_token":"ya29.au-loopback-token","token_type":"Bearer","expires_in":3600}`;
             baml.http.Response.new(200, { "content-type": "application/json" }, body.to_utf8())
         })
     };
-    defer { let _ = task.cancel(); }
+    defer { own _ = task.cancel(); }
 
-    let token_uri = `http://${server.addr()}/token`;
-    let au = baml.json.stringify({
+    own token_uri = `http://${server.addr()}/token`;
+    own au = baml.json.stringify({
         "type": "authorized_user",
         "client_id": "cid-1",
         "client_secret": "csec-1",
         "refresh_token": "rtok-1",
         "token_uri": token_uri,
     });
-    let token = ai.internal._gcp_access_token(au, "https://www.googleapis.com/auth/cloud-platform");
+    own token = ai.internal._gcp_access_token(au, "https://www.googleapis.com/auth/cloud-platform");
     assert.equal(recorded.length(), 1);
     assert.equal(recorded[0].method, "POST");
     assert.equal(recorded[0].url, "/token");
@@ -340,58 +340,58 @@ test "gcp_authorized_user_refresh_grant_loopback" {
 }
 
 function gcp_run_token_endpoint_error_loopback() -> string {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let task = spawn {
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    own task = spawn {
         server.serve((req: baml.http.ServerRequest) -> baml.http.Response throws never {
             if (req.url == "/oauth-err") {
-                let body = `{"error":"invalid_grant","error_description":"Token expired"}`;
+                own body = `{"error":"invalid_grant","error_description":"Token expired"}`;
                 baml.http.Response.new(400, { "content-type": "application/json" }, body.to_utf8())
             } else if (req.url == "/oauth-echo-secret") {
-                let body = `{"error":"invalid_grant","error_description":"bad refresh_token=rtok-secret-echo-999"}`;
+                own body = `{"error":"invalid_grant","error_description":"bad refresh_token=rtok-secret-echo-999"}`;
                 baml.http.Response.new(400, { "content-type": "application/json" }, body.to_utf8())
             } else {
-                let body = "opaque server secret dump DO_NOT_ECHO";
+                own body = "opaque server secret dump DO_NOT_ECHO";
                 baml.http.Response.new(500, { "content-type": "text/plain" }, body.to_utf8())
             }
         })
     };
-    defer { let _ = task.cancel(); }
+    defer { own _ = task.cancel(); }
 
-    let doc1 = baml.json.stringify({
+    own doc1 = baml.json.stringify({
         "type": "authorized_user",
         "client_id": "cid-err-1",
         "client_secret": "csec-err-1",
         "refresh_token": "rtok-err-1",
         "token_uri": `http://${server.addr()}/oauth-err`,
     });
-    let msg1 = gcp_access_token_error(doc1, "scope");
+    own msg1 = gcp_access_token_error(doc1, "scope");
     assert.equal(
         msg1,
         "AccessError:Google Cloud: token endpoint returned status 400: invalid_grant: Token expired",
     );
 
-    let doc2 = baml.json.stringify({
+    own doc2 = baml.json.stringify({
         "type": "authorized_user",
         "client_id": "cid-err-2",
         "client_secret": "csec-err-2",
         "refresh_token": "rtok-err-2",
         "token_uri": `http://${server.addr()}/raw-err`,
     });
-    let msg2 = gcp_access_token_error(doc2, "scope");
+    own msg2 = gcp_access_token_error(doc2, "scope");
     assert.equal(
         msg2,
         "AccessError:Google Cloud: token endpoint returned status 500: a 37-byte body (not shown)",
     );
     assert.is_true(!msg2.includes("DO_NOT_ECHO"));
 
-    let doc3 = baml.json.stringify({
+    own doc3 = baml.json.stringify({
         "type": "authorized_user",
         "client_id": "cid-err-3",
         "client_secret": "csec-err-3",
         "refresh_token": "rtok-secret-echo-999",
         "token_uri": `http://${server.addr()}/oauth-echo-secret`,
     });
-    let msg3 = gcp_access_token_error(doc3, "scope");
+    own msg3 = gcp_access_token_error(doc3, "scope");
     assert.is_true(msg3.includes("invalid_grant"));
     assert.is_true(!msg3.includes("rtok-secret-echo-999"));
     assert.is_true(msg3.includes("[REDACTED]"));
@@ -403,8 +403,8 @@ test "gcp_token_endpoint_error_sanitization_loopback" {
 }
 
 test "gcp_redact_error_urls_preserves_unicode_offsets" {
-    let input = "İİİİİİ failed HTTP://user:pass@sts.example.com:8443/v1/tok?secret=TOPSECRET#frag";
-    let redacted = ai.internal._gcp_redact_error_urls(input);
+    own input = "İİİİİİ failed HTTP://user:pass@sts.example.com:8443/v1/tok?secret=TOPSECRET#frag";
+    own redacted = ai.internal._gcp_redact_error_urls(input);
     assert.equal(redacted, "İİİİİİ failed HTTP://sts.example.com:8443");
     assert.is_true(!redacted.includes("TOPSECRET"));
     assert.is_true(!redacted.includes("pass"));

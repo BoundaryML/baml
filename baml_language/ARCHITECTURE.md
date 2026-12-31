@@ -168,10 +168,10 @@ A database whose macros were not run (the editor's queries other than diagnostic
 **What lives here:**
 - **Exhaustive `FileTree` → AST lowering (`lower_tree/`):** Matching exhaustively over `Any*` unions so new syntax nodes are compile errors until lowered.
 - **Template lowering (`lower_tree/templates.rs`):** Untyped/default backtick templates (`` `…` ``) and custom tagged templates (`` tag`…` ``) lower to `Expr::Template` (`TemplateTag::Default` / `TemplateTag::Custom`), preserving user spans while marking synthesized elaboration nodes synthetic in `AstSourceMap`.
-- **Lambda expression bodies:** Lowered into the enclosing function's (or top-level `const`'s) `ExprBody` arena and referenced by `ExprId`.
+- **Lambda expression bodies:** Lowered into the enclosing function's (or `global`'s) `ExprBody` arena and referenced by `ExprId`.
 - **Parameter defaults, auto-derived methods, and test registrars:** Parameter defaults (`FunctionDefaults`), synthesized `AutoDerive` methods, and per-file `TestInitializer` functions (`$init_test_<file>` / `$tests_<file>` via `lower_cst::synthesize_test_list_let`).
-- **Control-flow & binding forms:** `Stmt::TypeBinding` (`let type T extends ... = ... else { ... }`), `Stmt::Defer`, `Stmt::While` / `Stmt::WhileLet` / `Stmt::For`, and `Let` with optional `else` branch.
-- **Removed-item / migration diagnostics:** e.g. top-level `let` (`TopLevelLetIntroducer`) and legacy config blocks.
+- **Control-flow & binding forms:** `Stmt::TypeBinding` (`type T extends ... = ... else { ... }`), `Stmt::Defer`, `Stmt::While` / `Stmt::WhileBinding` / `Stmt::For`, and `Stmt::Binding` with an optional `else` branch.
+- **Removed-item / migration diagnostics:** e.g. legacy config blocks.
 
 **What does NOT live here:** Salsa queries, name resolution, duplicate detection, or type knowledge.
 
@@ -216,7 +216,7 @@ A database whose macros were not run (the editor's queries other than diagnostic
 - **Interfaces, `implements ... for ...`, and coherence (`interfaces.rs`, `interfaces/impl_rules.rs`, `impls.rs`, `coherence.rs`, `method_resolution.rs`):** Method lookup, associated types, default impls, and orphan/overlap checks.
 - **On-demand `throws` inference (`callable.rs`, `throw_facts.rs`):** `callable_throws` resolves each function's thrown error union (declared `throws` wins; omitted clauses infer from the body, iterating mutual recursion to fixpoint from `never` via `cycle_initial`), backed by per-file `file_throw_facts` and package-level `function_throw_sets`.
 - **`inline function` analysis (`inline_analysis.rs`):** Validates `inline` targets, rejects recursion cycles among `inline` functions, propagates `uses_call_site`, and checks bare captures of call-site-sensitive `inline` functions.
-- **Global variable typing & initialization order (`globals.rs`):** Type inference (`global_value_type`) and dependency/cycle analysis (`package_global_init_plan`) for top-level `const` bindings.
+- **Global variable typing & initialization order (`globals.rs`):** Type inference (`global_value_type`) and dependency/cycle analysis (`package_global_init_plan`) for `global`s.
 - **Package interface & resolution context (`package_interface.rs`):** Produces `BcuMeta` / `PackageInterface`, `interface_digest`, `rust_interface_digest`, and `PackageResolutionContext`.
 
 **What does NOT live here:** Constructing new AST nodes or mutating syntax.
@@ -324,7 +324,7 @@ Project
       └─ Namespace (nested folders; may span multiple files)
           └─ File
               └─ Top-level items: Function, Class, Enum, TypeAlias, Let
-                  └─ Block (curly-brace blocks with local let bindings)
+                  └─ Block (curly-brace blocks with their local variables)
                       ├─ Lambda
                       ├─ MatchArm (pattern bindings visible to arm body and guard)
                       └─ CatchClause → CatchArm
@@ -340,7 +340,7 @@ Shadowing rules are scope-kind-dependent (for example, a match arm binding may s
 
 ### Lambda Expression Bodies
 
-A lambda's body is lowered into the **enclosing function's** (or top-level `const`'s) `ExprBody`, and the lambda holds an `ExprId` pointing to its root expression — one arena per body owner, never one per lambda.
+A lambda's body is lowered into the **enclosing function's** (or `global`'s) `ExprBody`, and the lambda holds an `ExprId` pointing to its root expression — one arena per body owner, never one per lambda.
 
 Lambdas still receive their own `ScopeKind::Lambda` scope for lexical scoping and HIR capture analysis. Because scopes and arenas are orthogonal:
 - File-level maps key on `ExprMetadataKey` (`ExprMetadataScope` + `ExprId`), since `ExprId` is unique only within its owning `ExprBody`.
@@ -356,11 +356,11 @@ Lambdas still receive their own `ScopeKind::Lambda` scope for lexical scoping an
 
 ## Global Variables and Initialization Order
 
-A top-level `const` declares a **global variable**: `const NAME = value;` or `const NAME: Type = value;` at file scope. A top-level `let` is a diagnostic error (`TopLevelLetIntroducer`), though it still lowers as the global it names so readers resolve without cascading errors.
+`global` declares a **global variable**: `global NAME = value;` or `global NAME: Type = value;` at file scope. The parser reports `own` there, and `global` in a body, and goes on as if the right word stood there, so nothing else fails because of it.
 
 ### Semantics
 
-- **One name, optionally annotated.** Destructuring, `_`, alias chains, and `const … else` are rejected at file scope (`InvalidTopLevelLet`). If annotated, the initializer is checked against the annotation; otherwise its type is inferred and widened (`baml_compiler2_hir_ty::globals::global_value_type`).
+- **One name, optionally annotated.** Destructuring, `_`, alias chains, and `else` are rejected at file scope (`InvalidGlobal`). If annotated, the initializer is checked against the annotation; otherwise its type is inferred and widened (`baml_compiler2_hir_ty::globals::global_value_type`).
 - **Scoping.** Globals live in the value namespace of their file's namespace alongside functions (`E0011` on duplicate). Bare names resolve in the file's namespace; cross-namespace/package references use `root.ns.NAME` or `dep.ns.NAME`. Locals and parameters shadow globals, type statics and enum variants win over a global root, and `root` cannot name a global (`E0176`).
 - **Immutable binding, shared contents.** `$init` writes each global once; reassigning the binding is rejected (`E0179`), while heap values held by a global are shared across calls in the runtime.
 - **Evaluated once at startup.** Initializers run in the package's `$init`. `return` (`E0180`) is refused where the initializer is written; an uncaught throw produces a warning (`E0183`).
@@ -394,8 +394,8 @@ A top-level `const` declares a **global variable**: `const NAME = value;` or `co
 
 Borrowed from TypeScript:
 - A literal expression (e.g. `42`, `"hello"`) starts as **fresh** (`Ty::Literal(lit, Freshness::Fresh)`).
-- When bound without a literal expectation (`let x = 42`), a fresh literal **widens** to its base primitive (`int`, `string`, `bool`).
-- When checked against an explicit literal or union-of-literals type (`let x: 42 = 42`), the literal remains un-widened (`Freshness::Regular`).
+- When bound without a literal expectation (`own x = 42`), a fresh literal **widens** to its base primitive (`int`, `string`, `bool`).
+- When checked against an explicit literal or union-of-literals type (`own x: 42 = 42`), the literal remains un-widened (`Freshness::Regular`).
 
 ### `Unknown`, `Error`, and `Infer`
 
@@ -410,8 +410,8 @@ Borrowed from TypeScript:
 ### Bidirectional Type Checking and Narrowing
 
 `baml_compiler2_hir_ty/src/infer.rs` implements bidirectional type checking:
-- **Synthesis (bottom-up):** Computes a type from expression structure alone (literals, locals, field access, unannotated `let` initializers).
-- **Checking (top-down / contextual typing):** Propagates an expected type into `let x: T = init`, `return expr`, concrete function arguments, array/map/object literals, and lambdas.
+- **Synthesis (bottom-up):** Computes a type from expression structure alone (literals, locals, field access, initializers of unannotated variables).
+- **Checking (top-down / contextual typing):** Propagates an expected type into `own x: T = init`, `return expr`, concrete function arguments, array/map/object literals, and lambdas.
 
 **Control-flow narrowing** (`infer/`) tracks type refinements across `x != null`, `x == null`, `instanceof`, `match` arms, `!expr`, truthiness checks, and diverging guard clauses (e.g. `if (x == null) { return; }` narrows `x` for the remainder of the block).
 
@@ -443,7 +443,7 @@ Borrowed from TypeScript:
 
 ## Loop Representation and Diagnostic Preservation
 
-BAML has four source-level loop forms: `while`, `while let`, C-style `for (init; cond; step)`, and iterator `for (let x in col)`.
+BAML has four source-level loop forms: `while`, `while` with a pattern, C-style `for (init; cond; step)`, and iterator `for (own x in col)`.
 
 In `baml_compiler2_ast::Stmt`:
 - `Stmt::While { condition, body, after, origin: LoopOrigin }` represents both `while` (`LoopOrigin::While`, `after: None`) and C-style `for` (`LoopOrigin::For { init }`, `after: Some(step)`), preserving the loop origin so diagnostics and control-flow analysis report accurate source-level errors.
@@ -470,7 +470,7 @@ MIR lowers all loop forms uniformly into basic-block CFG loops after type checki
 
 ## Mutability
 
-BAML supports mutable local variables (`let x = ...; x = newValue;`, compound assignments `+=`, `-=`, …) and in-place container/object mutation (`.push()`, field assignment). MIR models these with `Assign` / `AssignOp` statements and typed heap ops (`InlineHeapOp` / `InPlaceMut`), wrapping mutable variables captured by closures in `CellId` indirection cells so inner and outer scopes observe the same mutation. Top-level `const` bindings cannot be reassigned, though heap objects they point to remain mutable.
+BAML supports mutable local variables (`own x = ...; x = newValue;`, compound assignments `+=`, `-=`, …) and in-place container/object mutation (`.push()`, field assignment). MIR models these with `Assign` / `AssignOp` statements and typed heap ops (`InlineHeapOp` / `InPlaceMut`), wrapping mutable variables captured by closures in `CellId` indirection cells so inner and outer scopes observe the same mutation. A `global` cannot be reassigned, though heap objects they point to remain mutable.
 
 ---
 

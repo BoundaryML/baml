@@ -112,32 +112,32 @@ package_name = "baml_sdk"          # optional; supported on python*, typescript*
 
 The silent traps first. These compile and quietly do the wrong thing, or fail where TypeScript wouldn't:
 
-- **Arithmetic is type-driven, not TS-style.** `int / int` is **truncating integer division** (`285 / 100 == 2`, NOT `2.85`) and `%` is the remainder (`285 % 100 == 85`); this compiles fine and just gives a quietly-wrong number, so it's the highest-value gotcha. Mix in a float to get float division (`285 / 100.0 == 2.85`, `285.0 / 100 == 2.85`); any mixed `int`/`float` op promotes to `float` (`5 + 2.0 == 7.0`). There is **no `.to_float()`**; convert an int with `n * 1.0` (or divide by a float). An `int` result does **not** auto-coerce to `float` on assignment (`let x: float = 285 / 100` is a compile error).
+- **Arithmetic is type-driven, not TS-style.** `int / int` is **truncating integer division** (`285 / 100 == 2`, NOT `2.85`) and `%` is the remainder (`285 % 100 == 85`); this compiles fine and just gives a quietly-wrong number, so it's the highest-value gotcha. Mix in a float to get float division (`285 / 100.0 == 2.85`, `285.0 / 100 == 2.85`); any mixed `int`/`float` op promotes to `float` (`5 + 2.0 == 7.0`). There is **no `.to_float()`**; convert an int with `n * 1.0` (or divide by a float). An `int` result does **not** auto-coerce to `float` on assignment (`own x: float = 285 / 100` is a compile error).
 - **`+` is numeric-only.** String concat needs both sides already `string` (`"n=" + 5` won't compile). ``score=${n}`` stringifies any value (implicit `.to_string()`); call `.to_string()` for the string alone.
-- **No ternary: `if/else` is the expression.** There's no `cond ? a : b`; `if (cond) { a } else { b }` *is* an expression that returns a value, so assign it directly: `let label = if (x > 3) { "big" } else { "small" };`. Each branch is a block whose last expression is its value (no `return`).
+- **No ternary: `if/else` is the expression.** There's no `cond ? a : b`; `if (cond) { a } else { b }` *is* an expression that returns a value, so assign it directly: `own label = if (x > 3) { "big" } else { "small" };`. Each branch is a block whose last expression is its value (no `return`).
 - **`T?` does NOT make an argument optional.** Unlike TS `b?: T`, a `b: T?` param is still *required* (you must pass `null`, else `expected N argument(s), got …`); add `= null` to make it omittable. A class literal is different: it may leave out a field typed `T?`, and that field is then `null`. `Options { open: true }` is correct when the other fields are optional, and a `field: null,` line adds nothing.
 - **Args: defaults with `=`, keyword calls with `=` (never `:`).** Declare a default in the signature: `function f(a: int, b: int = 10)`; call `f(1)` or `f(1, b = 2)`. A **defaulted param must be passed by name**: `f(1, 2)` is an error (`defaulted parameter 'b' must be passed by name`). Any param (even required) may be passed by name (`f(a = 1, b = 2)`), and you can skip a middle default to set a later one (`f(1, c = 9)`). Keyword syntax is `name = value`; `name: value` won't parse (`:` is for types/fields). Built-ins follow this: `baml.http.fetch(url, timeout = baml.time.Duration.from_seconds(10))`.
-- **Narrowing: locals only.** `v is T`, `v != null` / `v == null` and a truthy test narrow `v` only when `v` is a **local** (a `let` or a parameter) that **no closure captures**: in the guarded `if` / `while` branch, after an early exit (`if (!(v is T)) { return … }`), and on the right side of `&&` (left side true) and `||` (left side false), as in `v is T && v.f == 1`, `s == null || s.length() == 0`. NOT narrowed: a captured local, a **field path** (`h.v is T && h.v.f` → `E0007`) and an index path (`xs[0] is T`). Tasks can interleave between statements, so another task or an alias can change a field between the test and the read. For a field write `let v = h.v;` first, or `if let v: T = h.v { … }`, or `match (h.v) { let v: T => … }` (each reads the field one time). An assignment to the local replaces the fact with the assigned type. `baml describe is`.
+- **Narrowing: locals only.** `v is T`, `v != null` / `v == null` and a truthy test narrow `v` only when `v` is a **local** (an `own` or a parameter) that **no closure captures**: in the guarded `if` / `while` branch, after an early exit (`if (!(v is T)) { return … }`), and on the right side of `&&` (left side true) and `||` (left side false), as in `v is T && v.f == 1`, `s == null || s.length() == 0`. NOT narrowed: a captured local, a **field path** (`h.v is T && h.v.f` → `E0007`) and an index path (`xs[0] is T`). Tasks can interleave between statements, so another task or an alias can change a field between the test and the read. For a field write `own v = h.v;` first, or `if own v: T = h.v { … }`, or `match (h.v) { own v: T => … }` (each reads the field one time). An assignment to the local replaces the fact with the assigned type. `baml describe is`.
 - **Subscript panics on a missing index/key.** Use `.at(i)`/`.get(k)` (→ `T?`), reach through with `?.`, default with `??` (parenthesize: `(m.get(k) ?? 0) + 1`).
 - **Classes are reference types.** `find`/`at(i)`/subscript return a *live alias*, not a copy, so mutating the result mutates that element inside the array (`xs.find(p)?.n += 1` updates `xs`), and a class passed to a function can be mutated by the callee.
 - **Enums are plain variants: no methods, no associated data** (`E.A.foo()` won't compile). `enum E { A, B }`, access `E.A`. For variants that carry data, use a union of classes (`type Shape = Circle | Rect;`).
 
 The rest of the language:
 
-- **Blocks are expressions**: the last expression is the value (no `;`); `return x;` for early exit. A side-effect-only function returns `void` (another spelling of `null`, the unit type) and may omit its final expression or `return;`. A value left as the final expression of such a body is an error, not discarded: end it with `;` (`xs.push(x);`, since `push` returns the new length). `for (let x in xs)` iterates VALUES; `while (cond) { … }` loops; `while let PATTERN = expr { … }` loops until the pattern fails (e.g. draining a `T?`-returning `.pop()`).
+- **Blocks are expressions**: the last expression is the value (no `;`); `return x;` for early exit. A side-effect-only function returns `void` (another spelling of `null`, the unit type) and may omit its final expression or `return;`. A value left as the final expression of such a body is an error, not discarded: end it with `;` (`xs.push(x);`, since `push` returns the new length). `for (own x in xs)` iterates VALUES; `while (cond) { … }` loops; `while own PATTERN = expr { … }` loops until the pattern fails (e.g. draining a `T?`-returning `.pop()`).
 - **Conditions use truthiness.** `if`, `while`, match guards, `&&`, `||`, and `!` accept any value. Falsy values are `false`, `null`, numeric zero, empty strings, empty arrays/maps, and empty bytes; everything else is truthy. `&&` and `||` still return `bool`, not an operand value; they short-circuit. A truthy optional local narrows in the taken branch and on the right side of `&&` (`s && s.length() > 0`).
-- **Locals.** `let` bindings are reassignable (`x = x + 1`), with no `mut` keyword (it's TS `let`, not Rust); inside a body `const` currently means the same as `let`, so use `let` for locals. An empty `{}` or `[]` takes its type from later use (`m.set("a", 1)`); annotate it (`let m: map<string, int> = {};`) when nothing pins it (E0155).
-- **Global variables = top-level `const`.** `const MAX_RETRIES = 3;` / `const TAGS: string[] = ["a"];` at file scope (a top-level `let` is an error). Evaluated **once at startup**, in dependency order (forward references are fine; a cycle is E0181). Visible bare in its namespace; elsewhere `root.<ns>.NAME`. The binding is **immutable** (`X = …` is E0179), but its contents are shared by every call: `X.field = v` / `X.push(…)` mutate one engine-wide value. Initializers can't `return` (E0180); an uncaught throw stops startup (warning E0183; `catch` it). Locals/params shadow globals.
+- **Locals.** `own x = 1;` declares a variable. It can be reassigned (`x = x + 1`), with no `mut` keyword. An empty `{}` or `[]` takes its type from later use (`m.set("a", 1)`); annotate it (`own m: map<string, int> = {};`) when nothing pins it (E0155).
+- **Global variables.** `global MAX_RETRIES = 3;` / `global TAGS: string[] = ["a"];` at file scope (`own` there is an error, and so is `global` in a body). Evaluated **once at startup**, in dependency order (forward references are fine; a cycle is E0181). Visible bare in its namespace; elsewhere `root.<ns>.NAME`. The binding is **immutable** (`X = …` is E0179), but its contents are shared by every call: `X.field = v` / `X.push(…)` mutate one engine-wide value. Initializers can't `return` (E0180); an uncaught throw stops startup (warning E0183; `catch` it). Locals/params shadow globals.
 - **Classes.** Fields are `name: type,` (the colon is required; the older `name type` is an error); construct with `Type { field: val }`. Methods take a bare `self`; a function in a class without `self`, such as `function new(...) -> Self`, is static and is called as `Type.new(...)`. **Fields are mutable** (like TS): `obj.field = v` and `obj.field += n` work, and a `self` method can mutate in place (a side-effect method returns `void`). Struct-update spread is supported: `User { ...u, tier: Tier.Free }`. **Empty classes are legal** (`class Marker {}`), handy as union variants.
 - **Interfaces = shared behavior + dynamic dispatch.** `interface I { function m(self) -> T throws never; }`; each method declares its `throws` clause. A method with a body is a default implementation, which an implementor may override. A class opts in via `implements I { … }` inside the class; a value typed `I` (or `I[]`) dispatches to the implementor at runtime. Interfaces can also declare associated types and generic bounds. `baml describe interfaces`.
 - **Operators are interfaces, like Rust's traits.** `<`, `>`, and sorting need `baml.ops.Compare` (`cmp` returns a `baml.ops.Ordering`); `+`, `-`, `*`, `/`, and `%` call `baml.ops.Add<Rhs>`, `Subtract`, `Multiply`, `Divide`, and `Remainder`, each with a `type Output`; `==` compares structurally (deep, across classes/arrays/maps) unless the type implements `baml.ops.Equals`. `${}` uses `baml.ToString`, and json uses `baml.ToJson` / `baml.FromJson`. Implement them on your own classes to get the operator. `baml describe baml.ops`.
 - **`requires`, not inheritance.** BAML has no inheritance: a class can't extend a class. `interface Pet requires Animal, Named { … }` makes those interfaces prerequisites of `Pet`. `Pet`'s default bodies can call their methods, and a value typed `Pet` exposes them. Every `Pet` implementor also writes its own `implements Animal` and `implements Named` blocks (E0125 otherwise). A diamond of `requires` compiles, and the shared interface is implemented once; a cycle is an error. When two interfaces on one class declare the same method name, an unqualified call is an error (E0121); call `obj.upcast<I>().m()` instead.
-- **Pattern matching.** `match (v) { … }` over values/types; arms are `pattern => expr`: literals, `let x: T` (bind + narrow), class destructure `T { f: let y }`, or-patterns `A | B`, guards `… if cond`, `_`; must be exhaustive. Also `v is T` → bool (narrows), which takes any pattern (`k is Kind.A | Kind.B`), and `if let x: T = v { … } else { … }`. `baml describe patterns`.
+- **Pattern matching.** `match (v) { … }` over values/types; arms are `pattern => expr`: literals, `own x: T` (bind + narrow), class destructure `own T { f: y }` (one `own` in front covers every name in the pattern; inside it a type check is written `_: int`), or-patterns `A | B`, guards `… if cond`, `_`; must be exhaustive. Also `v is T` → bool (narrows), which takes any pattern (`k is Kind.A | Kind.B`), and `if own x: T = v { … } else { … }`. `baml describe patterns`.
 - **Closures** `(x) -> { ... }` infer param/return from context (annotate `(x: T) -> R` only when ambiguous; the `->` is required).
 - **Stdlib methods are snake_case, called on a value.** Some return new, some mutate in place, a few do both (`sort_by_key` sorts the receiver *and* returns it). To read the docs, run `baml describe <word/type/identifier/keyword/etc>`.
 - **Arrays have a JS-like method set**: `map`/`filter`/`filter_map`/`reduce`/`find`/`some`/`every`/`flat_map`/`slice`/`concat`/`join`/`includes`/length(), plus in-place `push`/`pop`/`shift`/`unshift`/`sort_by`/`sort_by_key`/`take_all` (returns the contents and leaves the array empty; maps have it too). Most take closures that can `throws`. `.map`/`.filter` return arrays directly (no `.collect()`). `baml describe Array` gives more info.
-- **Spread in list and map literals.** `[0, ...xs, 3]` builds a new list with the elements of `xs` copied in at that position, and `{ ...defaults, "type": 3 }` builds a new map with the entries of `defaults` copied in. A literal can hold several spreads in any position (`[...a, ...b]`, `{ ...a, "k": 1, ...b }`). The copy is shallow: the new container holds the same element and value references, so a class instance or nested list is shared with the operand. The operand is never changed, and the result is never an alias of it. Members are evaluated left to right, each operand once. In a map, a later member overrides an earlier one with an equal key; the key keeps the position where it first appeared, as with `m.set`. The operand of a list spread must have a list type and the operand of a map spread a map type, known at compile time (E0190 otherwise). A nullable container (`T[]?`), `unknown`, `baml.json.json`, any other union, and a class instance are rejected. Handle `null` first (`[...(xs ?? [])]`, `{ ...(m ?? {}) }`) or narrow with `match`. Because the result is a new container, an operand's elements only need to fit the result's element type: `let animals: Animal[] = [...dogs];` compiles although a `Dog[]` is not an `Animal[]`. In a `match` arm or an `if` body, `{` opens a block, so parenthesize a map literal there: `_ => ({ ...m, "k": 1 })`.
-- **Tuples.** `let pair: (int, string) = (1, "a");` groups values with fixed, individually typed slots. Read with `pair.0` / `pair.1`, or destructure with `let (let n, let s) = pair;`. Slots cannot be reassigned. A one-element tuple needs a trailing comma: `(int,)` / `(1,)`.
+- **Spread in list and map literals.** `[0, ...xs, 3]` builds a new list with the elements of `xs` copied in at that position, and `{ ...defaults, "type": 3 }` builds a new map with the entries of `defaults` copied in. A literal can hold several spreads in any position (`[...a, ...b]`, `{ ...a, "k": 1, ...b }`). The copy is shallow: the new container holds the same element and value references, so a class instance or nested list is shared with the operand. The operand is never changed, and the result is never an alias of it. Members are evaluated left to right, each operand once. In a map, a later member overrides an earlier one with an equal key; the key keeps the position where it first appeared, as with `m.set`. The operand of a list spread must have a list type and the operand of a map spread a map type, known at compile time (E0190 otherwise). A nullable container (`T[]?`), `unknown`, `baml.json.json`, any other union, and a class instance are rejected. Handle `null` first (`[...(xs ?? [])]`, `{ ...(m ?? {}) }`) or narrow with `match`. Because the result is a new container, an operand's elements only need to fit the result's element type: `own animals: Animal[] = [...dogs];` compiles although a `Dog[]` is not an `Animal[]`. In a `match` arm or an `if` body, `{` opens a block, so parenthesize a map literal there: `_ => ({ ...m, "k": 1 })`.
+- **Tuples.** `own pair: (int, string) = (1, "a");` groups values with fixed, individually typed slots. Read with `pair.0` / `pair.1`, or destructure with `own (n, s) = pair;`. Slots cannot be reassigned. A one-element tuple needs a trailing comma: `(int,)` / `(1,)`.
 - **Strings.** Backtick strings interpolate `${...}`; the old `#" "#` syntax is removed. Escape with `` \` `` / `\${`; nest with extra backticks.
 - **Namespaces = folders, no imports.** A project's `.baml` files are in its `baml_src/`, and only there. Files directly in `baml_src/` are the `root` namespace, and every folder of BAML files inside it is a namespace named exactly like the folder: `baml_src/billing/` is `root.billing`, `baml_src/billing/stripe/` is `root.billing.stripe`. So folder names must be BAML names, and not keywords (`tests/`, not `test/`). A folder starting with `_` is not a namespace: its files belong to the namespace around it. A folder with its own `baml.toml` is a separate package. Same namespace = same scope: files share definitions with no import. To reach *another* namespace, use the **absolute** path `root.<ns>.<name>` (for example, `root.llm.Response`). Run a target by its namespace-relative path (`baml run agent.main`), but `baml run -e` evaluates in the root scope, so reach in with the absolute form: `baml run -e 'root.agent.main()'`. Keep namespaces as flat as practical, like Go packages.
 - **Logging.** BAML has `log.info(..)`, `log.debug(..)`, `log.warn(..)`, and `log.error(..)`.
@@ -157,7 +157,7 @@ The rest of the language:
 
 ## Concurrency and resources
 
-- **Concurrency = green threads.** `spawn { … }` returns a `Future`; `await` collects it. Combine many with `baml.future.all` / `all_settled` / `race` / `any`. `all_settled` returns `Success<T>`, `Failure<E>`, or `Panicked` for each input; input cancellation is a `Panicked` outcome. A task that throws or panics with nobody awaiting it is still reported: it fails `baml test` (as `testing::unhandled_spawn_error`) and `baml run`. Configure a spawn with a `with` clause: `spawn with limit, token { … }`. Each value listed is a `baml.spawn.Modifier` that transforms the plan the spawn builds, left to right. `baml.sync.Semaphore.new(n)` caps concurrency (excess spawns queue; a running task takes a slot with `sem.with(fn)`), `baml.spawn.CancelToken.new()` makes a token: `tok.cancel()` cancels every task spawned `with tok`, and awaiting one throws `baml.panics.Cancelled` (catchable); `tok.is_cancelled()` checks it, and `CancelToken.any([a, b])` fires when any input fires (cancelling it doesn't cancel the inputs). `baml.spawn.Root.new()` detaches the task from its spawner's cancellation. Use it to parallelize LLM and HTTP calls. Tasks run in parallel even between awaits, so guard an object's own state with `baml.sync.atomic(self, () -> { ... })`, or several objects at once with `baml.sync.atomic([a, b], ...)` (re-entrant; only other `atomic` blocks on the same key are excluded, code outside them is not protected). `baml describe spawn` / `baml describe baml.sync` / `baml describe baml.future`.
+- **Concurrency = green threads.** `spawn { … }` returns a `Future`; `await` collects it. Combine many with `baml.future.all` / `all_settled` / `race` / `any`. `all_settled` returns `Success<T>`, `Failure<E>`, or `Panicked` for each input; input cancellation is a `Panicked` outcome. A task that throws or panics with nobody awaiting it is still reported: it fails `baml test` (as `testing::unhandled_spawn_error`) and `baml run`. Configure a spawn with a `with` clause: `spawn with limit, token { … }`. Each value listed is a `baml.spawn.Modifier` that transforms the plan the spawn builds, left to right. `baml.sync.Semaphore.new(n)` caps concurrency (excess spawns queue; a running task takes a slot with `sem.with(fn)`), `baml.spawn.CancelToken.new()` makes a token: `tok.cancel()` cancels every task spawned `with tok`, and awaiting one throws `baml.panics.Cancelled` (catchable); `tok.is_cancelled()` checks it, and `CancelToken.any([a, b])` fires when any input fires (cancelling it doesn't cancel the inputs). `baml.spawn.Root.new()` detaches the task from its spawner's cancellation. Use it to parallelize LLM and HTTP calls. `scope { … }` is a block that ends only when every task spawned directly in it has: it throws the error of a task nobody awaited, and cancels and waits for the tasks when an error leaves it. Tasks run in parallel even between awaits, so guard state they share with a `baml.sync.Semaphore.new(1)` kept beside it and `sem.with(() -> { ... })` around every use (not re-entrant: a nested `with` on the same semaphore waits forever). `baml describe spawn` / `baml describe scope` / `baml describe baml.sync` / `baml describe baml.future`.
 - **Resource safety.** `defer { … }` runs a block at scope exit, LIFO, on *every* path (return / throw / panic / fall-through), like Go. A class method named `function drop(self) -> void` is a **finalizer**: it runs at most once per instance whether you call it, `defer` it, or the GC reclaims it.
 
 ## Tracing
@@ -187,15 +187,15 @@ function fee(cents: int) -> int {
 }
 
 function checkout(account: Account) -> int {
-    let paid = charge(account, 500);
-    let billing = trace.context(distinct_id = account.name, metadata = {
+    own paid = charge(account, 500);
+    own billing = trace.context(distinct_id = account.name, metadata = {
         "phase": "billing",
     });
     paid + fee(paid, $trace = billing.span())
 }
 
 test "checkout charges and adds the fee" {
-    let account = Account {
+    own account = Account {
         name: "ann",
         api_key: "sk-1",
     };
@@ -252,7 +252,7 @@ function Extract(raw: string, client: ai.Client? = null) -> Resume {
 - **Prompts are `prompt` templates with `${...}` interpolation.** `ctx` and `role(...)` are in scope. **Always inject `${ctx.output_format()}`** for a structured return. `from_prompt` above adapts a template to the spec; declare it once per project.
 - **Tools** go in the spec: `toolbox: ai.tools.Toolbox.new([ai.tools.tool(lookup)])`. Pass an empty list for none.
 - **A host SDK skips a function with a parameter it cannot represent**, and `ai.Client` is one. Export a function without the `client` parameter.
-- **Bind a client value with `const`.** `const Fast = openai.ResponsesClient.new(model = "…", api_key = env.OPENAI_API_KEY);`. Anything implementing `ai.Client` works (`openai.ResponsesClient`, `openai.ChatClient`, `anthropic.Client`, …; constructor parameters differ by provider). `api_key` and `base_url` accept `ai.Credential`: a literal string, `null` for the provider default, or a late-bound `env.NAME` reference resolved at request time. Compose reliability by **wrapping**: `ai.clients.Retry.new(inner = c, max_attempts = 3)` and `ai.clients.RoundRobin.new(members = […])` have `.new`, but `ai.clients.Fallback { members: […] }` does **not**; construct it as a class literal. Then set `default_client: Fast` in the spec; `ai.clients.resolve("openai/gpt-6-luna")` turns a runtime string into a client. `baml describe openai` / `baml describe ai.Credential` / `baml describe ai.clients`.
+- **Bind a client value with `global`.** `global Fast = openai.ResponsesClient.new(model = "…", api_key = env.OPENAI_API_KEY);`. Anything implementing `ai.Client` works (`openai.ResponsesClient`, `openai.ChatClient`, `anthropic.Client`, …; constructor parameters differ by provider). `api_key` and `base_url` accept `ai.Credential`: a literal string, `null` for the provider default, or a late-bound `env.NAME` reference resolved at request time. Compose reliability by **wrapping**: `ai.clients.Retry.new(inner = c, max_attempts = 3)` and `ai.clients.RoundRobin.new(members = […])` have `.new`, but `ai.clients.Fallback { members: […] }` does **not**; construct it as a class literal. Then set `default_client: Fast` in the spec; `ai.clients.resolve("openai/gpt-6-luna")` turns a runtime string into a client. `baml describe openai` / `baml describe ai.Credential` / `baml describe ai.clients`.
 - **Shape the schema with attributes, written before the field, enum variant, class or enum they annotate.** `@sap.Description(text = "…")` adds a `///` hint the model sees in `${ctx.output_format()}`; `@sap.Alias(name = "name")` renames the emitted JSON key. Stack them: `@sap.Alias(name = "labels") @sap.Description(text = "…") tags: string[]`, or one per line, which is how `baml fmt` writes them. On output types, `///` comments, `@sap.Description`, and enum names all render into `ctx.output_format()`, so editing them edits the prompt; put notes in `//` comments.
 
 ### Running a spec
@@ -293,7 +293,7 @@ baml local recordings query "SELECT network_event_values FROM spans
   WHERE span_type = 'network_span' AND parent_span_id = '<span_id>' ORDER BY start_time"
 ```
 
-`baml_code` returns a block whose value is the recorded type: bind it with `let type`. Replay the model's reply with `sap.parse`, so the test never calls the model:
+`baml_code` returns a block whose value is the recorded type: bind it with `type T = …;`. Replay the model's reply with `sap.parse`, so the test never calls the model:
 
 ```baml
 class Row {
@@ -303,10 +303,10 @@ class Row {
 
 test "Extract parses the recorded reply" {
     // Step 2's output: a block whose value is the recorded type.
-    let t = { reflect.Type.of<Row>() };
-    let type T = t;
+    own t = { reflect.Type.of<Row>() };
+    type T = t;
     // Step 3's message text. `sap.parse` replays it, so the test never calls the model.
-    let row = sap.parse<T>(`{"name": "widget", "qty": 3}`);
+    own row = sap.parse<T>(`{"name": "widget", "qty": 3}`);
     assert.equal(row, Row {
         name: "widget",
         qty: 3,
@@ -348,13 +348,13 @@ class Invoice {
 
 // Clients are ordinary values implementing `ai.Client`.
 // `env.OPENAI_API_KEY` is a late-bound reference resolved when a request runs.
-const Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
+global Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
 
 // Compose reliability by wrapping a client. `Retry`/`RoundRobin` have `.new(...)`;
 // `Fallback` has no `.new`, so construct it as a class literal.
-const Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = 3);
+global Reliable = ai.clients.Retry.new(inner = Fast, max_attempts = 3);
 
-const Safe = ai.clients.Fallback {
+global Safe = ai.clients.Fallback {
     members: [Reliable, anthropic.Client.new(model = "claude-sonnet-5-5")],
 };
 
@@ -403,7 +403,7 @@ function high_total(inv: Invoice, min_amount: float = 0.0) -> float {
 }
 
 test "post-process a literal Invoice - no model call" {
-    let inv = Invoice {
+    own inv = Invoice {
         vendor: "Acme",
         status: "final",
         note: null,
@@ -423,7 +423,7 @@ test "post-process a literal Invoice - no model call" {
     assert.equal(high_total(inv), 900.0); // default min_amount = 0.0
     assert.equal(high_total(inv, min_amount = 1000.0), 0.0); // keyword arg
     // `Extract_spec(...)` binds the call without running it; `.parse` reads a saved reply.
-    let parsed =
+    own parsed =
         Extract_spec("raw").parse(`{"seller":"Acme","status":"draft","items":[],"note":null}`);
     assert.equal(parsed.vendor, "Acme")
 }
@@ -470,8 +470,8 @@ function top_label(us: User[]) -> string {
 
 // map<string,int>: .get ?? default; explicit .to_string()
 function tier_counts(us: User[]) -> map<string, int> {
-    let counts: map<string, int> = {};
-    for (let u in us) {
+    own counts: map<string, int> = {};
+    for (own u in us) {
         counts.set(
             u.tier.to_string(),
             (counts.get(u.tier.to_string()) ?? 0) + 1,
@@ -506,15 +506,15 @@ function truthy_label(s: string?) -> string {
 }
 
 test "lang" {
-    let us = [User.new("ada", 90), User.new("bo", 30)];
+    own us = [User.new("ada", 90), User.new("bo", 30)];
     log.info(us);
     assert.equal(top_label(us), "ADA:90");
     assert.equal(tier_counts(us).get("Pro") ?? 0, 2);
-    let kit = User.new("kit", 5);
+    own kit = User.new("kit", 5);
     kit.celebrate(); // mutate in place
     kit.tier = Tier.Free; // direct field assignment
     assert.equal(kit.score, 105);
-    let upgraded = User {
+    own upgraded = User {
         ...kit,
         tier: Tier.Pro,
     };
@@ -582,15 +582,15 @@ function chorus(animals: Animal[]) -> string {
 }
 
 test "interfaces" {
-    let animals: Animal[] = [Dog { name: "Rex" }, Cat { indoor: true }];
+    own animals: Animal[] = [Dog { name: "Rex" }, Cat { indoor: true }];
     assert.equal(chorus(animals), "woof! quiet meow");
-    let pet: Pet = Dog { name: "Rex" };
+    own pet: Pet = Dog { name: "Rex" };
     assert.equal(pet.greet(), "Rex: woof!");
     assert.equal(pet.sound(), "woof") // Animal's methods, through Pet
 }
 ```
 
-### Example 4: pattern matching (`match` over values + types, `is`, `if let`)
+### Example 4: pattern matching (`match` over values + types, `is`, `if` with a pattern)
 
 ```baml
 // One class per state; a union of them is matched exhaustively.
@@ -606,15 +606,15 @@ class Done {
 
 type Job = Queued | Retrying | Done;
 
-const MAX_ATTEMPTS = 3;
+global MAX_ATTEMPTS = 3;
 
 function status(job: Job) -> string {
     match (job) {
         Queued => "queued", // class pattern, no binding
         Done { result: "" } => "done, empty", // literal field
-        let d: Done => `done: ${d.result}`, // typed binding (matches + narrows)
-        Retrying { attempt: let n } if n >= MAX_ATTEMPTS => "giving up", // destructure + guard
-        Retrying { attempt: let n } => `retry ${n}`,
+        own d: Done => `done: ${d.result}`, // typed binding (matches + narrows)
+        own Retrying { attempt: n } if n >= MAX_ATTEMPTS => "giving up", // destructure + guard
+        own Retrying { attempt: n } => `retry ${n}`,
     }
 }
 
@@ -622,7 +622,7 @@ function classify(n: int) -> string {
     match (n) {
         0 => "zero",
         1 | 2 | 3 => "small", // or-pattern
-        let x if x < 0 => "neg", // binding + guard
+        own x if x < 0 => "neg", // binding + guard
         _ => "big", // wildcard
     }
 }
@@ -632,9 +632,9 @@ function finished(jobs: Job[]) -> int {
     jobs.filter((j) -> { j is Done }).length()
 }
 
-// `if let PATTERN = expr { } else { }` binds and narrows in one step
+// `if own PATTERN = expr { } else { }` binds and narrows in one step
 function result_or_empty(job: Job) -> string {
-    if let d: Done = job {
+    if own d: Done = job {
         d.result
     } else {
         ""
@@ -658,7 +658,7 @@ test "patterns" {
 }
 ```
 
-### Example 5: resource safety + structured concurrency (defer, drop, error context, spawn options, futures, while-let)
+### Example 5: resource safety + structured concurrency (defer, drop, error context, spawn options, futures, `while` with a pattern)
 
 ```baml
 class DbConn {
@@ -671,7 +671,7 @@ class DbConn {
 }
 
 function use_conn() -> string[] {
-    let c = DbConn { log: [] };
+    own c = DbConn { log: [] };
     {
         defer { c.drop() } // deferred blocks run LIFO at scope exit,
         defer { c.log.push("commit") } // on every path (return / throw / fall-through)
@@ -700,7 +700,7 @@ function root_cause_demo() -> string {
             fail_b() catch (e2, ctx2) {
                 baml.errors.InvalidArgument => {
                     match (ctx2.root_cause().error) { // ctx.to_string() renders the full chain
-                        let io: baml.errors.Io => io.message, // "disk full" - the original cause
+                        own io: baml.errors.Io => io.message, // "disk full" - the original cause
                         _ => "unknown",
                     }
                 },
@@ -712,12 +712,12 @@ function root_cause_demo() -> string {
 // spawn returns a Future; baml.future.all/all_settled/race/any combine many.
 function concurrent_squares(xs: int[]) -> int {
     // all run concurrently
-    let futures = xs.map((x) -> {
+    own futures = xs.map((x) -> {
         spawn {
             x * x
         }
     });
-    let squares = await baml.future.all(futures);
+    own squares = await baml.future.all(futures);
     squares.reduce((a, b) -> { a + b }, 0)
 }
 
@@ -733,16 +733,16 @@ function fetch_all(urls: string[]) -> string[] {
 // Each value after `with` is a `baml.spawn.Modifier`: a Semaphore caps concurrency (excess
 // spawns queue), a CancelToken cancels cooperatively, a Root detaches from the spawner.
 function rate_limited() -> int {
-    let g = baml.sync.Semaphore.new(2);
-    let a = spawn with g { 1 };
-    let b = spawn with g { 2 };
+    own g = baml.sync.Semaphore.new(2);
+    own a = spawn with g { 1 };
+    own b = spawn with g { 2 };
     (await a) + (await b)
 }
 
 // Cancelling a token cancels its tasks; awaiting one throws baml.panics.Cancelled.
 function cancel_demo() -> int {
-    let tok = baml.spawn.CancelToken.new();
-    let slow = spawn with tok {
+    own tok = baml.spawn.CancelToken.new();
+    own slow = spawn with tok {
         baml.sys.sleep(baml.time.Duration.from_seconds(60n));
         42
     };
@@ -752,10 +752,10 @@ function cancel_demo() -> int {
     }
 }
 
-// while-let drains an optional-returning source; the loop exits when the pattern fails.
+// `while` with a pattern drains an optional-returning source; the loop exits when the pattern fails.
 function drain(stack: string[]) -> string {
-    let out: string[] = [];
-    while let item: string = stack.pop() {
+    own out: string[] = [];
+    while own item: string = stack.pop() {
         out.push(item);
     }
     out.join("")
@@ -796,7 +796,7 @@ function is_full(xs: string[]) -> bool {
 Good:
 
 ```baml
-const PAGE_SIZE = 25;
+global PAGE_SIZE = 25;
 
 function page(xs: string[]) -> string[] {
     xs.slice(0, PAGE_SIZE)
@@ -860,8 +860,8 @@ class User {
 }
 
 function active_names(users: User[]) -> string[] {
-    let out: string[] = [];
-    for (let u in users) {
+    own out: string[] = [];
+    for (own u in users) {
         if (u.active) {
             out.push(u.name);
         }
@@ -1078,7 +1078,7 @@ enum Method {
 }
 
 function request_line(method: Method, path: string) -> string {
-    let verb = match (method) {
+    own verb = match (method) {
         Method.Get => "GET",
         Method.Post => "POST",
     };
@@ -1374,8 +1374,8 @@ class Job {
 }
 
 function describe(job: Job) -> string {
-    let result = job.result;
-    let error = job.error;
+    own result = job.result;
+    own error = job.error;
     if (error) {
         `failed: ${error}`
     } else if (result) {
@@ -1404,8 +1404,8 @@ type Job = Running | Done | Failed;
 function describe(job: Job) -> string {
     match (job) {
         Running => "running",
-        let d: Done => `done: ${d.result}`,
-        let f: Failed => `failed: ${f.error}`,
+        own d: Done => `done: ${d.result}`,
+        own f: Failed => `failed: ${f.error}`,
     }
 }
 ```
@@ -1460,8 +1460,8 @@ class Rect {
 
 function area(shape: Square | Rect) -> float {
     match (shape) {
-        let s: Square => s.side * s.side,
-        let r: Rect => r.width * r.height,
+        own s: Square => s.side * s.side,
+        own r: Rect => r.width * r.height,
     }
 }
 ```
@@ -1514,9 +1514,9 @@ class BadEmail {
 function email_domain(emails: map<string, string>, id: string) -> string
     throws UserNotFound | BadEmail
 {
-    let email = emails.get(id);
+    own email = emails.get(id);
     if (email) {
-        let domain = email.split("@").at(1);
+        own domain = email.split("@").at(1);
         if (domain) {
             domain
         } else {
@@ -1542,7 +1542,7 @@ class BadEmail {
 function email_domain(emails: map<string, string>, id: string) -> string
     throws UserNotFound | BadEmail
 {
-    let email = emails.get(id) ?? throw UserNotFound { id: id };
+    own email = emails.get(id) ?? throw UserNotFound { id: id };
     email.split("@").at(1) ?? throw BadEmail { email: email }
 }
 ```
@@ -1556,7 +1556,7 @@ a default.
 Bad:
 
 ```baml
-const DEFAULT_SETTINGS = "{}";
+global DEFAULT_SETTINGS = "{}";
 
 function load_settings(path: string) -> string {
     baml.fs.read(path) catch (e) {
@@ -1568,7 +1568,7 @@ function load_settings(path: string) -> string {
 Good:
 
 ```baml
-const DEFAULT_SETTINGS = "{}";
+global DEFAULT_SETTINGS = "{}";
 
 function load_settings(path: string) -> string throws baml.errors.ParseError {
     baml.fs.read(path) catch (e) {
@@ -1779,7 +1779,7 @@ function double_tool() -> Tool {
     Tool {
         name: "double",
         run: (input: string) -> string {
-            let n = int.parse(input) catch (e) {
+            own n = int.parse(input) catch (e) {
                 baml.errors.ParseError => throw ToolFailed {
                     tool: "double",
                     reason: e.to_string(),
@@ -1812,7 +1812,7 @@ it enters with `baml.errors.UnknownError.from<ToolFailed>(e)` and declare
 ```baml
 function hello() -> string {
     //# Start loading data
-    let greeting = "hello";
+    own greeting = "hello";
     //# Return the result
     greeting
 }

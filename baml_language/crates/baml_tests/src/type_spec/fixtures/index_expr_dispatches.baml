@@ -5,9 +5,9 @@
 // instructions, the `Equals for T[]` discipline). Index ASSIGNMENT
 // checks the value against the dispatched element type.
 function f(xs: int[], i: int) -> int throws never {
-    let a = xs[0];
+    own a = xs[0];
      // ^ int
-    let b = xs[i];
+    own b = xs[i];
      // ^ int
     xs[0] = 7;
     a + b

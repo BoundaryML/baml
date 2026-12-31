@@ -27,13 +27,13 @@ function pn_take<T extends PnSource<Item = string>>(source: T) -> T.Item throws 
 }
 
 function pn_concat(t: PnText) -> string throws never {
-    let s = pn_take(t) + ":";
+    own s = pn_take(t) + ":";
      // ^ string
     s
 }
 
 function pn_chain(t: PnText) -> int throws never {
-    let n = pn_take(t).length();
+    own n = pn_take(t).length();
      // ^ int
     n
 }

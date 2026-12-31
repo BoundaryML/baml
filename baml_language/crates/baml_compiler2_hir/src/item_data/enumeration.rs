@@ -12,7 +12,7 @@ use baml_base::SourceFile;
 
 use crate::{
     item_data::ScopeOwner,
-    loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
+    loc::{ClassLoc, EnumLoc, FunctionLoc, GlobalLoc, ImplLoc, InterfaceLoc, TypeAliasLoc},
 };
 
 macro_rules! file_items {
@@ -44,7 +44,7 @@ file_items!(file_functions, Function, FunctionLoc);
 file_items!(file_enums, Enum, EnumLoc);
 file_items!(file_interfaces, Interface, InterfaceLoc);
 file_items!(file_type_aliases, TypeAlias, TypeAliasLoc);
-file_items!(file_lets, Let, LetLoc);
+file_items!(file_globals, Global, GlobalLoc);
 
 /// Every `implements` block in `file`, in source order — both in-body and
 /// out-of-body.

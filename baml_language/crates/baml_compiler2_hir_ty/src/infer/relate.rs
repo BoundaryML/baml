@@ -229,7 +229,7 @@ impl InferenceContext<'_> {
         let ty = match (ty.kind(), other.kind()) {
             // An alias is the type it names, so it unfolds where the
             // structural rules must see through it: against a function type
-            // (`let f: StringCallback = identity`), and in a pair with
+            // (`own f: StringCallback = identity`), and in a pair with
             // variables to infer. A bare variable opposite keeps the alias
             // name as its bound, and a ground pair keeps it for diagnostics.
             (InferTy::TypeAlias(..), against)
@@ -630,7 +630,7 @@ impl InferenceContext<'_> {
 
     /// rustc's universe check at a bound's deposit point: a variable minted
     /// outside a block may not be solved to a type mentioning a binding the
-    /// block introduced (an outer `let xs = []` must not become `T[]`
+    /// block introduced (an outer `own xs = []` must not become `T[]`
     /// through a `push` inside the block). Reported at the current anchor
     /// (E0172); the variable takes the `Error` fill so the failure does not
     /// cascade into an unresolved-type report.

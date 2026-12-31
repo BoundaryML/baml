@@ -1,8 +1,8 @@
 function f(v: int | string, d: string) -> string {
-    let r = match (v) {
-        let s: string => s,
+    own r = match (v) {
+        own s: string => s,
               //         ^ string
-        let n: int => d,
+        own n: int => d,
     };
     r
  // ^ string

@@ -320,10 +320,10 @@ implement Equals for bool {
 implement Compare for bool {
     function cmp(self, other: Self) -> Ordering throws never {
         match (self, other) {
-            (let _self: false, let _other: false) => Ordering.Equal,
-            (let _self: false, let _other: true) => Ordering.Less,
-            (let _self: true, let _other: false) => Ordering.Greater,
-            (let _self: true, let _other: true) => Ordering.Equal,
+            own (_self: false, _other: false) => Ordering.Equal,
+            own (_self: false, _other: true) => Ordering.Less,
+            own (_self: true, _other: false) => Ordering.Greater,
+            own (_self: true, _other: true) => Ordering.Equal,
         }
     }
 }

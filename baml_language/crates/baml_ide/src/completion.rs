@@ -110,7 +110,7 @@ mod tests {
     fn a_bare_dot_offers_the_receivers_members() {
         let test = CursorTest::new(
             r#"function f() -> int {
-    let a = "hi";
+    own a = "hi";
     a.<[CURSOR]
     0
 }
@@ -130,8 +130,8 @@ mod tests {
     fn a_partial_member_replaces_only_what_was_typed() {
         let test = CursorTest::new(
             r#"function f() -> int {
-    let a = "hi";
-    let b = a.le<[CURSOR];
+    own a = "hi";
+    own b = a.le<[CURSOR];
     0
 }
 "#,
@@ -258,14 +258,14 @@ function f(t: Tag) -> int {
             r#"function helper(n: int) -> int throws never { n }
 
 function f(seed: int) -> int throws never {
-    let total = seed;
+    own total = seed;
     to<[CURSOR]
 }
 "#,
         );
         let items = complete(&test);
         let labels = labels(&items);
-        for expected in ["total", "seed", "helper", "baml", "let", "match"] {
+        for expected in ["total", "seed", "helper", "baml", "own", "match"] {
             assert!(
                 labels.contains(&expected),
                 "value position should offer `{expected}`, got {labels:?}"
@@ -295,7 +295,7 @@ function f(seed: int) -> int throws never {
     fn a_shadowed_name_is_offered_once_as_the_binding_that_wins() {
         let test = CursorTest::new(
             r#"function f(x: int) -> int throws never {
-    let x = 2;
+    own x = 2;
     <[CURSOR]
 }
 "#,
@@ -304,7 +304,7 @@ function f(seed: int) -> int throws never {
         assert_eq!(
             items.iter().filter(|item| item.label == "x").count(),
             1,
-            "the inner `let x` hides the parameter, so `x` is offered once"
+            "the inner `own x` hides the parameter, so `x` is offered once"
         );
     }
 
@@ -314,7 +314,7 @@ function f(seed: int) -> int throws never {
             r#"function alpha() -> int throws never { 1 }
 
 function f() -> int throws never {
-    let beta = 1;
+    own beta = 1;
     <[CURSOR]
 }
 "#,
@@ -387,7 +387,7 @@ function f() -> int throws never {
             r#"function search(query: string, limit: int = 10) -> int throws never { limit }
 
 function f() -> int throws never {
-    let cap = 3;
+    own cap = 3;
     search("cats", limit = <[CURSOR])
 }
 "#,
@@ -413,7 +413,7 @@ function f() -> int throws never {
 }
 
 function f() -> int throws never {
-    let p = Point { x: 1, <[CURSOR] };
+    own p = Point { x: 1, <[CURSOR] };
     p.x
 }
 "#,
@@ -703,7 +703,7 @@ function f() -> int throws never {
     fn a_type_qualifier_offers_statics_and_instance_methods() {
         let test = CursorTest::new(
             r#"function f() -> int {
-    let a = baml.iter.Range.<[CURSOR]
+    own a = baml.iter.Range.<[CURSOR]
     0
 }
 "#,
@@ -731,7 +731,7 @@ function f() -> int throws never {
 }
 
 function f() -> int {
-    let a = Point.<[CURSOR]
+    own a = Point.<[CURSOR]
     0
 }
 "#,
@@ -754,7 +754,7 @@ function f() -> int {
             r#"enum Status { Active Done }
 
 function f() -> int {
-    let a = Status.<[CURSOR]
+    own a = Status.<[CURSOR]
     0
 }
 "#,
@@ -832,7 +832,7 @@ implement Named for Status {
 }
 
 function f() -> int {
-    let a = Status.<[CURSOR]
+    own a = Status.<[CURSOR]
     0
 }
 "#,
@@ -849,7 +849,7 @@ function f() -> int {
     fn a_value_receiver_never_offers_a_static() {
         let test = CursorTest::new(
             r#"function f(n: int) -> int {
-    let a = n.<[CURSOR]
+    own a = n.<[CURSOR]
     0
 }
 "#,
@@ -870,14 +870,14 @@ function f() -> int {
     fn the_two_rungs_render_the_self_receiver_differently() {
         let through_value = CursorTest::new(
             r#"function f(n: int) -> int {
-    let a = n.<[CURSOR]
+    own a = n.<[CURSOR]
     0
 }
 "#,
         );
         let through_type = CursorTest::new(
             r#"function f() -> int {
-    let a = int.<[CURSOR]
+    own a = int.<[CURSOR]
     0
 }
 "#,
@@ -904,7 +904,7 @@ function f() -> int {
     fn a_package_qualifier_hides_only_the_carriers_with_another_spelling() {
         let test = CursorTest::new(
             r#"function f() -> int {
-    let a = baml.<[CURSOR]
+    own a = baml.<[CURSOR]
     0
 }
 "#,
@@ -942,7 +942,7 @@ function f() -> int {
         const ALIASES: [&str; 4] = ["image", "audio", "video", "pdf"];
 
         let carrier_path =
-            CursorTest::new("function f() -> int {\n    let a = baml.media.<[CURSOR]\n    0\n}\n");
+            CursorTest::new("function f() -> int {\n    own a = baml.media.<[CURSOR]\n    0\n}\n");
         let under_media = complete(&carrier_path);
         let offered = labels(&under_media);
         for class in ["Image", "Audio", "Video", "Pdf"] {
@@ -954,7 +954,7 @@ function f() -> int {
 
         for source in [
             "function f(a: <[CURSOR]) -> int throws never { 0 }\n",
-            "function f() -> int {\n    let a = <[CURSOR]\n    0\n}\n",
+            "function f() -> int {\n    own a = <[CURSOR]\n    0\n}\n",
         ] {
             let test = CursorTest::new(source);
             let items = complete(&test);
@@ -972,7 +972,7 @@ function f() -> int {
     fn a_self_spelled_builtin_is_offered_under_its_own_path() {
         for (source, expected) in [
             (
-                "function f() -> int {\n    let a = reflect.<[CURSOR]\n    0\n}\n",
+                "function f() -> int {\n    own a = reflect.<[CURSOR]\n    0\n}\n",
                 "Type",
             ),
             (
@@ -980,7 +980,7 @@ function f() -> int {
                 "Type",
             ),
             (
-                "function f() -> int {\n    let a = baml.future.<[CURSOR]\n    0\n}\n",
+                "function f() -> int {\n    own a = baml.future.<[CURSOR]\n    0\n}\n",
                 "Future",
             ),
         ] {
@@ -996,7 +996,7 @@ function f() -> int {
 
     #[test]
     fn value_position_offers_builtin_aliases_as_qualifiers() {
-        let test = CursorTest::new("function f() -> int {\n    let a = <[CURSOR]\n    0\n}\n");
+        let test = CursorTest::new("function f() -> int {\n    own a = <[CURSOR]\n    0\n}\n");
         let items = complete(&test);
         let int_item = items
             .iter()
@@ -1013,8 +1013,8 @@ function f() -> int {
 function helper() -> int throws never { 0 }
 
 function f() -> int {
-    let seed = 3;
-    let x: <[CURSOR]
+    own seed = 3;
+    own x: <[CURSOR]
     0
 }
 "#,
@@ -1027,7 +1027,7 @@ function f() -> int {
                 "missing `{expected}`: {labels:?}"
             );
         }
-        for absent in ["helper", "seed", "let", "return"] {
+        for absent in ["helper", "seed", "own", "return"] {
             assert!(
                 !labels.contains(&absent),
                 "`{absent}` is not a type: {labels:?}"
@@ -1041,7 +1041,7 @@ function f() -> int {
             r#"class Circle { r: int }
 
 function f(x: int | Circle) -> int {
-    let seed = 3;
+    own seed = 3;
     match (x) {
         <[CURSOR]
     }
@@ -1081,7 +1081,7 @@ function f(x: int | Circle) -> int {
     fn a_qualified_type_position_reaches_only_types() {
         let test = CursorTest::new(
             r#"function f() -> int {
-    let x: baml.<[CURSOR]
+    own x: baml.<[CURSOR]
     0
 }
 "#,
@@ -1136,7 +1136,7 @@ function f(s: Status) -> int {
         // 2026-08-25, superseding return-slots-only): `spawn` of a void
         // function makes `Future<void, E>` real, so `void` flows into
         // generic arguments and a slot restriction has no clean boundary.
-        let annot = CursorTest::new("function f() -> int {\n    let x: <[CURSOR]\n    0\n}\n");
+        let annot = CursorTest::new("function f() -> int {\n    own x: <[CURSOR]\n    0\n}\n");
         let items = complete(&annot);
         let labels = labels(&items);
         for intrinsic in ["void", "never", "unknown"] {
@@ -1175,11 +1175,11 @@ function f() -> int throws <[CURSOR]
             "interface",
             "type",
             "test",
-            "const",
+            "global",
         ] {
             assert!(labels.contains(&keyword), "missing `{keyword}`: {labels:?}");
         }
-        for absent in ["return", "await", "Later", "let"] {
+        for absent in ["return", "await", "Later", "own"] {
             assert!(
                 !labels.contains(&absent),
                 "`{absent}` is not an item: {labels:?}"
@@ -1196,10 +1196,10 @@ function f() -> int throws <[CURSOR]
             test_item.insert,
             CompletionInsert::Snippet("test \"${1:name}\" {\n\t$0\n}".to_string())
         );
-        let global = items.iter().find(|item| item.label == "const").unwrap();
+        let global = items.iter().find(|item| item.label == "global").unwrap();
         assert_eq!(
             global.insert,
-            CompletionInsert::Snippet("const ${1:name} = $0;".to_string())
+            CompletionInsert::Snippet("global ${1:name} = $0;".to_string())
         );
     }
 
@@ -1516,7 +1516,7 @@ class User {
     fn the_stdlibs_internal_members_are_not_offered() {
         let test = CursorTest::new(
             r#"function f() -> int throws never {
-    let t = int.type();
+    own t = int.type();
     t.<[CURSOR]
     0
 }
@@ -1537,7 +1537,7 @@ class User {
     fn a_typed_underscore_asks_for_the_internals() {
         let test = CursorTest::new(
             r#"function f() -> int throws never {
-    let t = int.type();
+    own t = int.type();
     t._<[CURSOR]
     0
 }
@@ -1635,7 +1635,7 @@ function f(p: Point) -> int throws never {
             r#"function _helper() -> int throws never { 1 }
 
 function f() -> int throws never {
-    let _seen = 1;
+    own _seen = 1;
     <[CURSOR]
     0
 }

@@ -37,19 +37,19 @@ class PdcBoolBox {
 function pdc_tag(id: int) -> PdcTag { PdcTag { id: id } }
 
 function pdc_eq_into_field_true() -> bool {
-    let b = PdcBoolBox { flag: false };
+    own b = PdcBoolBox { flag: false };
     b.flag = (pdc_tag(1) == pdc_tag(1));
     b.flag
 }
 
 function pdc_eq_into_field_false() -> bool {
-    let b = PdcBoolBox { flag: true };
+    own b = PdcBoolBox { flag: true };
     b.flag = (pdc_tag(1) == pdc_tag(2));
     b.flag
 }
 
 function pdc_ne_into_field_true() -> bool {
-    let b = PdcBoolBox { flag: false };
+    own b = PdcBoolBox { flag: false };
     b.flag = (pdc_tag(1) != pdc_tag(2));
     b.flag
 }
@@ -83,15 +83,15 @@ class PdcNo {
 }
 
 function pdc_flag_into_field_true() -> bool {
-    let f: PdcFlag = PdcYes {};
-    let b = PdcBoolBox { flag: false };
+    own f: PdcFlag = PdcYes {};
+    own b = PdcBoolBox { flag: false };
     b.flag = f.flag();
     b.flag
 }
 
 function pdc_flag_into_field_false() -> bool {
-    let f: PdcFlag = PdcNo {};
-    let b = PdcBoolBox { flag: true };
+    own f: PdcFlag = PdcNo {};
+    own b = PdcBoolBox { flag: true };
     b.flag = f.flag();
     b.flag
 }
@@ -124,7 +124,7 @@ class PdcStore {
 }
 
 function pdc_call_base_nested_assignment() -> bool {
-    let store = PdcStore {
+    own store = PdcStore {
         record: PdcRecord { info: PdcInfo { title: null } },
         calls: 0,
     };

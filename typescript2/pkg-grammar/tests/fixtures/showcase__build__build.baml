@@ -11,7 +11,7 @@ class Target {
 }
 
 // Two toolchain-0.11.x workarounds in the loop below:
-// - `while` + index instead of `for (let t in targets)`, and `cmd` passed to
+// - `while` + index instead of `for (own t in targets)`, and `cmd` passed to
 //   baml.sys.shell as its ONLY use. If a concat-built string is consumed by
 //   another builtin first (e.g. println("→ " + cmd)), sys.shell receives an
 //   empty command and silently no-ops (exit 0, no output, no side effects).
@@ -20,18 +20,18 @@ class Target {
 //
 // throws: our own failure message, plus what baml.sys.shell itself can throw.
 function run() -> string throws string | baml.errors.Io | baml.errors.Timeout {
-    let targets = [
+    own targets = [
         Target { entry: "agent.main", out: "dist/bamlcode" },
         Target { entry: "server.serve", out: "dist/server" },
     ];
 
-    let i = 0;
+    own i = 0;
     while (i < targets.length()) {
-        let t = targets[i];
+        own t = targets[i];
         i = i + 1;
         baml.io.println("→ baml pack " + t.entry + " -o " + t.out);
-        let cmd = "mkdir -p dist && baml pack " + t.entry + " --output-format debug -o " + t.out;
-        let res = baml.sys.shell(cmd, null);
+        own cmd = "mkdir -p dist && baml pack " + t.entry + " --output-format debug -o " + t.out;
+        own res = baml.sys.shell(cmd, null);
         if (res.exit_code != 0) {
             throw "pack failed for " + t.entry + ":\n" + res.stderr.to_string();
         };

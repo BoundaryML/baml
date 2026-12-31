@@ -16,8 +16,8 @@ function pin<T>(t: T<Item = int>) -> int {
     0
 }
 
-function let_annotation<T>(t: T) -> int {
-    let same: T<int> = t;
+function own_annotation<T>(t: T) -> int {
+    own same: T<int> = t;
     0
 }
 

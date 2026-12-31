@@ -88,7 +88,7 @@ impl VarPolicy {
     /// The class policy after a var-var union. `Value` is the identity; a
     /// lambda parameter absorbed into a container class takes that class's
     /// policy (its behavior set is a strict superset - real case:
-    /// `let xs = []; xs.push(x)` inside a lambda unions the element slot with
+    /// `own xs = []; xs.push(x)` inside a lambda unions the element slot with
     /// the parameter). An effect class joining any specialized class is not
     /// constructible under the current minting discipline (effects only ever
     /// unify with throws slots - ground, effect vars, or plain hole vars -
@@ -120,7 +120,7 @@ struct OpenClass {
     policy: VarPolicy,
     /// The block-scope depth the class was minted in (see
     /// [`InferenceTable::bind_scoped_param`]): a solution may mention a
-    /// scoped `let type T = …` parameter only from a depth at most this.
+    /// scoped `type T = …` parameter only from a depth at most this.
     universe: u32,
     /// Whether the class has been related to the `Error` sentinel. The
     /// relation itself is a no-op (`Error` unifies with everything, the
@@ -349,11 +349,11 @@ impl InferenceTable {
             .collect()
     }
 
-    /// Opens the scope of a block-level `let type T = …` binding: variables
+    /// Opens the scope of a block-level `type T = …` binding: variables
     /// minted from here until the matching
     /// [`InferenceTable::close_scopes_to`] live one universe deeper and may
     /// be solved to `param`; variables minted outside may not (rustc's
-    /// universe check on placeholders - an outer `let xs = []` must not
+    /// universe check on placeholders - an outer `own xs = []` must not
     /// become `T[]` through a push inside the block). The scope opens at
     /// the STATEMENT, not the block: a value created earlier in the same
     /// block has its type fixed at allocation, and the parameter's frame

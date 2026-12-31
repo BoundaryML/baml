@@ -16,8 +16,8 @@ class ClsFormatter {
 }
 
 function closures_bound_formatter_mapper() -> string[] {
-  let fmt = ClsFormatter { prefix: ">> " };
-  let transform = fmt.format;
+  own fmt = ClsFormatter { prefix: ">> " };
+  own transform = fmt.format;
   ["a", "b"].map(transform)
 }
 
@@ -34,7 +34,7 @@ class ClsEmployee {
 }
 
 function closures_unbound_in_map() -> string[] {
-  let employees = [
+  own employees = [
     ClsEmployee { first: "Alice", last: "Smith" },
     ClsEmployee { first: "Bob", last: "Jones" },
   ];
@@ -54,8 +54,8 @@ class ClsRangeCheck {
 }
 
 function closures_bound_validator_mapped() -> bool[] {
-  let valid = ClsRangeCheck { min: 10, max: 50 };
-  let check = valid.is_valid;
+  own valid = ClsRangeCheck { min: 10, max: 50 };
+  own check = valid.is_valid;
   [5, 15, 25, 75].map(check)
 }
 
@@ -72,8 +72,8 @@ class ClsCounter {
 }
 
 function closures_mutation_after_bind() -> int {
-  let c = ClsCounter { value: 0 };
-  let inc = c.increment;
+  own c = ClsCounter { value: 0 };
+  own inc = c.increment;
   c.value = 100;
   inc()
 }
@@ -85,8 +85,8 @@ test "mutation_after_bind" {
 // ─── repeated_bound_calls ─────────────────────────────────────────────────────
 
 function closures_repeated_bound_calls() -> int {
-  let c = ClsCounter { value: 0 };
-  let inc = c.increment;
+  own c = ClsCounter { value: 0 };
+  own inc = c.increment;
   inc();
   inc();
   inc()
@@ -108,8 +108,8 @@ class ClsConfig {
 }
 
 function closures_field_chain_bind() -> string {
-  let cfg = ClsConfig { encoder: ClsEncoder { charset: "utf8" } };
-  let enc = cfg.encoder.encode;
+  own cfg = ClsConfig { encoder: ClsEncoder { charset: "utf8" } };
+  own enc = cfg.encoder.encode;
   enc("hi")
 }
 
@@ -129,10 +129,10 @@ class ClsCalculator {
 function closures_apply(f: (int, int) -> int, a: int, b: int) -> int { f(a, b) }
 
 function closures_strategy_swap() -> int[] {
-  let add_calc = ClsCalculator { op: "add" };
-  let mul_calc = ClsCalculator { op: "mul" };
-  let do_add = add_calc.compute;
-  let do_mul = mul_calc.compute;
+  own add_calc = ClsCalculator { op: "add" };
+  own mul_calc = ClsCalculator { op: "mul" };
+  own do_add = add_calc.compute;
+  own do_mul = mul_calc.compute;
   [closures_apply(do_add, 3, 4), closures_apply(do_mul, 3, 4)]
 }
 
@@ -148,8 +148,8 @@ class ClsBox<T> {
 }
 
 function closures_generic_unwrap() -> int {
-  let b = ClsBox { value: 42 };
-  let get = b.unwrap;
+  own b = ClsBox { value: 42 };
+  own get = b.unwrap;
   get()
 }
 
@@ -167,9 +167,9 @@ class ClsEmployee2 {
 }
 
 function closures_bound_in_lambda() -> string {
-  let emp = ClsEmployee2 { first: "Alice", last: "Smith" };
-  let make_greeter = () -> { emp.greet };
-  let greeter = make_greeter();
+  own emp = ClsEmployee2 { first: "Alice", last: "Smith" };
+  own make_greeter = () -> { emp.greet };
+  own greeter = make_greeter();
   greeter("Hello")
 }
 
@@ -188,8 +188,8 @@ class ClsWorker {
 }
 
 function closures_bound_throwing_method_reference_catches_error() -> int {
-  let worker = ClsWorker { factor: 2 };
-  let run = worker.risky;
+  own worker = ClsWorker { factor: 2 };
+  own run = worker.risky;
   run(-1) catch (e) {
     "negative" => -1,
     _ => -2

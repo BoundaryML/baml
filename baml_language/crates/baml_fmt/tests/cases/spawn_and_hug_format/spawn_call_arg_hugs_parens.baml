@@ -1,6 +1,6 @@
 function f(calls: int[]) -> int[] {
-    let futures: baml.future.Future<int, null>[] = [];
-    for (let c in calls) {
+    own futures: baml.future.Future<int, null>[] = [];
+    for (own c in calls) {
         futures
             .push(
                 spawn {

@@ -3,9 +3,10 @@ use baml_syntax::{
     nodes::{
         AnyArrayElement, AnyArrayPatternElement, AnyElse, AnyExpr, AnyForHeader, AnyForInit,
         AnyForStep, AnyMapMember, AnyMatchScrutinee, AnyObjectCtor, AnyObjectKey, AnyObjectMember,
-        AnyPattern, AnyStmt, AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingPattern, Block,
-        DestructurePattern, FileTree, GenericArgs, IfExpr, IfLetExpr, LambdaExpr, LetStmt,
-        ObjectLiteral, ParamList, PathExpr, QuoteExpr, StringLit, TestDef, UnaryExpr, WithClause,
+        AnyPattern, AnyStmt, AnyTypeArg, ArgList, ArrayPattern, AssignStmt, BindingPattern,
+        BindingStmt, Block, DestructurePattern, FileTree, GenericArgs, IfBindingExpr, IfExpr,
+        LambdaExpr, ObjectLiteral, ParamList, PathExpr, QuoteExpr, ScopeExpr, StringLit, TestDef,
+        UnaryExpr, WithClause,
     },
     ops,
     token::TokenKind,
@@ -19,7 +20,7 @@ use crate::{
     ast::{
         ArrayExprElement, ArrayRestPat, AssignOp, AstSourceMap, BinaryOp, CallArg, CatchArm,
         CatchClause, CatchClauseKind, DefaultExprId, Expr, ExprBody, ExprId, FieldPat,
-        FunctionDefaults, LambdaDef, LambdaKind, LetOrigin, LoopOrigin, MapExprMember, MatchArm,
+        FunctionDefaults, LambdaDef, LambdaKind, LoopOrigin, MapExprMember, MatchArm,
         ObjectExprField, ObjectExprMember, Param, PatId, Pattern, Stmt, StmtId, TypeExpr,
         TypeExprKind, UnaryOp,
     },
@@ -93,7 +94,7 @@ pub(super) fn block_body(
 
 fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<StmtId> {
     Some(match stmt {
-        AnyStmt::Let(id) => let_stmt(ctx, v, id),
+        AnyStmt::Binding(id) => binding_stmt(ctx, v, id),
         AnyStmt::Assign(id) => assignment(ctx, v, id),
         AnyStmt::Expr(id) => {
             let node = *v.node(id);
@@ -121,7 +122,7 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
             let node = *v.node(id);
             let span = v.range_of(id);
             let body = match node.body {
-                Ok(block) => block_expr(ctx, v, block),
+                Ok(block) => ctx.outside_scope(|ctx| block_expr(ctx, v, block)),
                 Err(_) => ctx.alloc_expr(Expr::Missing, span),
             };
             ctx.alloc_stmt(Stmt::Defer { body }, span)
@@ -179,13 +180,9 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
             }
             stmt
         }
-        AnyStmt::WhileLet(id) => {
+        AnyStmt::WhileBinding(id) => {
             let node = *v.node(id);
             let span = v.range_of(id);
-            warn_const_introducer(ctx, v, node.introducer);
-            if let Ok(pattern) = node.pattern {
-                check_const_pattern(ctx, v, pattern, node.introducer);
-            }
             let pattern = match node.pattern {
                 Ok(pattern) => self::pattern(ctx, v, pattern),
                 Err(_) => ctx.alloc_pattern(Pattern::Wildcard, span),
@@ -193,7 +190,7 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
             let scrutinee = expr_or_missing(ctx, v, node.scrutinee, span);
             let body = block_or_missing(ctx, v, node.body, span);
             ctx.alloc_stmt(
-                Stmt::WhileLet {
+                Stmt::WhileBinding {
                     pattern,
                     scrutinee,
                     body,
@@ -227,7 +224,7 @@ fn statement(ctx: &mut LoweringContext, v: View<'_>, stmt: AnyStmt) -> Option<St
 /// do not nest), so the collector is cleared for its duration.
 pub(crate) fn lambda_body(ctx: &mut LoweringContext, v: View<'_>, block: Id<Block>) -> ExprId {
     let saved = ctx.testset_collector_var.take();
-    let body = block_expr(ctx, v, block);
+    let body = ctx.outside_scope(|ctx| block_expr(ctx, v, block));
     ctx.testset_collector_var = saved;
     body
 }
@@ -239,7 +236,7 @@ pub(crate) fn testset_collector_body(
     collector: Name,
 ) -> ExprId {
     let saved = ctx.testset_collector_var.replace(collector);
-    let body = block_expr(ctx, v, block);
+    let body = ctx.outside_scope(|ctx| block_expr(ctx, v, block));
     ctx.testset_collector_var = saved;
     body
 }
@@ -331,7 +328,7 @@ pub(crate) fn test_runner(
     }
 }
 
-pub(super) fn let_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<LetStmt>) -> StmtId {
+pub(super) fn binding_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<BindingStmt>) -> StmtId {
     let node = *v.node(id);
     let span = v.range_of(id);
     let pattern = node
@@ -343,34 +340,15 @@ pub(super) fn let_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<LetStmt>) 
         .else_branch
         .and_then(|else_branch| else_branch.block.ok())
         .map(|block| block_expr(ctx, v, block));
-    warn_const_introducer(ctx, v, node.introducer);
-    if let Ok(pattern) = node.pattern {
-        check_const_pattern(ctx, v, pattern, node.introducer);
-    }
     let pattern = pattern.unwrap_or_else(|| ctx.alloc_pattern(Pattern::Wildcard, span));
     ctx.alloc_stmt(
-        Stmt::Let {
+        Stmt::Binding {
             pattern,
             initializer,
-            origin: LetOrigin::Source,
             else_branch,
         },
         span,
     )
-}
-
-pub(super) fn warn_const_introducer(
-    ctx: &mut LoweringContext,
-    v: View<'_>,
-    introducer: baml_syntax::token::Token<baml_syntax::token::sets::LetIntroducer>,
-) {
-    if v.tree.tokens().kind(introducer.idx) != TokenKind::Const {
-        return;
-    }
-    let span = v.token_range(introducer.idx);
-    if ctx.file_scope_introducer != Some(span) {
-        ctx.warn_const_introducer(span);
-    }
 }
 
 pub(super) fn assignment(ctx: &mut LoweringContext, v: View<'_>, id: Id<AssignStmt>) -> StmtId {
@@ -428,10 +406,6 @@ fn for_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<baml_syntax::nodes::F
         Ok(AnyForHeader::Bogus(_)) | Err(_) => None,
     };
     let binding = header.and_then(|header| {
-        warn_const_introducer(ctx, v, header.introducer);
-        if let Ok(pattern) = header.pattern {
-            check_const_pattern(ctx, v, pattern, header.introducer);
-        }
         header
             .pattern
             .ok()
@@ -463,7 +437,7 @@ fn c_style_for(
 ) -> StmtId {
     let header = *v.node(header);
     let init_stmt = match header.init {
-        Some(AnyForInit::Let(init)) => let_stmt(ctx, v, init),
+        Some(AnyForInit::Binding(init)) => binding_stmt(ctx, v, init),
         Some(AnyForInit::Expr(_) | AnyForInit::Bogus(_)) | None => {
             ctx.alloc_stmt(Stmt::Missing, span)
         }
@@ -707,7 +681,7 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
         },
         AnyExpr::Block(id) => block_expr(ctx, v, id),
         AnyExpr::If(id) => if_expr(ctx, v, id),
-        AnyExpr::IfLet(id) => if_let_expr(ctx, v, id),
+        AnyExpr::IfBinding(id) => if_binding_expr(ctx, v, id),
         AnyExpr::Match(id) => match_expr(ctx, v, id),
         AnyExpr::Is(id) => {
             let node = *v.node(id);
@@ -784,6 +758,7 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
         AnyExpr::Object(id) => object_literal(ctx, v, id),
         AnyExpr::Catch(id) => catch_expr(ctx, v, id),
         AnyExpr::Spawn(id) => spawn_expr(ctx, v, id),
+        AnyExpr::Scope(id) => scope_expr(ctx, v, id),
         AnyExpr::Array(id) => {
             let node = *v.node(id);
             let elements: Vec<_> = v.tree.list(node.elements).to_vec();
@@ -1208,9 +1183,7 @@ fn spawn_expr(
         return ctx.alloc_expr(Expr::Missing, span);
     };
     let block_span = v.range_of(block);
-    let saved_collector = ctx.testset_collector_var.take();
-    let body = block_expr(ctx, v, block);
-    ctx.testset_collector_var = saved_collector;
+    let body = lambda_body(ctx, v, block);
     let lambda = LambdaDef {
         kind: LambdaKind::Spawn,
         params: Vec::new(),
@@ -1256,14 +1229,25 @@ fn spawn_expr(
         Expr::Path(baml_base::compiler_path!(baml.spawn.__spawn)),
         span,
     );
-    ctx.alloc_expr(
+    let launched = ctx.alloc_expr(
         Expr::Call {
             callee: launch,
             type_args: Vec::new(),
             args: vec![CallArg::positional(plan)],
         },
         span,
-    )
+    );
+    if let Some(spawns) = &mut ctx.scope_spawns {
+        spawns.push(launched);
+    }
+    launched
+}
+
+fn scope_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<ScopeExpr>) -> ExprId {
+    let outer = ctx.scope_spawns.replace(Vec::new());
+    let body = block_expr(ctx, v, v.node(id).body);
+    let spawns = std::mem::replace(&mut ctx.scope_spawns, outer).unwrap_or_default();
+    ctx.alloc_expr(Expr::Scope { body, spawns }, v.range_of(id))
 }
 
 fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> ExprId {
@@ -1283,12 +1267,8 @@ fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> Ex
         .throws
         .and_then(|clause| v.node(clause).ty.ok())
         .map(|ty| types::lower_type(v, &mut ctx.diags, ty));
-    let body = node.body.ok().map(|block| {
-        let saved_collector = ctx.testset_collector_var.take();
-        let body = block_expr(ctx, v, block);
-        ctx.testset_collector_var = saved_collector;
-        body
-    });
+    // The body lowers into this arena; a `test` inside it registers nowhere.
+    let body = node.body.ok().map(|block| lambda_body(ctx, v, block));
     let lambda = LambdaDef {
         kind: LambdaKind::Anonymous,
         params,
@@ -1606,18 +1586,14 @@ fn else_body(ctx: &mut LoweringContext, v: View<'_>, body: AnyElse) -> ExprId {
     match body {
         AnyElse::Block(block) => block_expr(ctx, v, block),
         AnyElse::If(id) => if_expr(ctx, v, id),
-        AnyElse::IfLet(id) => if_let_expr(ctx, v, id),
+        AnyElse::IfBinding(id) => if_binding_expr(ctx, v, id),
         AnyElse::Bogus(id) => ctx.alloc_expr(Expr::Missing, v.range_of(id)),
     }
 }
 
-fn if_let_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<IfLetExpr>) -> ExprId {
+fn if_binding_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<IfBindingExpr>) -> ExprId {
     let node = *v.node(id);
     let span = v.range_of(id);
-    warn_const_introducer(ctx, v, node.introducer);
-    if let Ok(pattern) = node.pattern {
-        check_const_pattern(ctx, v, pattern, node.introducer);
-    }
     let pattern = match node.pattern {
         Ok(pattern) => self::pattern(ctx, v, pattern),
         Err(_) => ctx.alloc_pattern(Pattern::Wildcard, span),
@@ -1629,7 +1605,7 @@ fn if_let_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<IfLetExpr>) -> Exp
         .and_then(|branch| branch.body.ok())
         .map(|body| else_body(ctx, v, body));
     ctx.alloc_expr(
-        Expr::IfLet {
+        Expr::IfBinding {
             pattern,
             scrutinee,
             then_branch,
@@ -1704,16 +1680,6 @@ pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPatter
         AnyPattern::Binding(id) => binding_pattern(ctx, v, id),
         AnyPattern::Wildcard(id) => {
             let node = *v.node(id);
-            if let Some(introducer) = node.introducer {
-                warn_const_introducer(ctx, v, introducer);
-            }
-            if let Some(introducer) = node.introducer
-                && let Some(sub) = node
-                    .ascription
-                    .and_then(|ascription| ascription.pattern.ok())
-            {
-                check_const_pattern(ctx, v, sub, introducer);
-            }
             match node
                 .ascription
                 .and_then(|ascription| ascription.pattern.ok())
@@ -1772,22 +1738,8 @@ pub(super) fn pattern(ctx: &mut LoweringContext, v: View<'_>, pattern: AnyPatter
 fn binding_pattern(ctx: &mut LoweringContext, v: View<'_>, id: Id<BindingPattern>) -> PatId {
     let node = *v.node(id);
     let span = v.range_of(id);
-    if let Some(introducer) = node.introducer {
-        warn_const_introducer(ctx, v, introducer);
-    }
     let name = v.name(node.name);
     let name_span = v.name_range(node.name);
-    if name.as_str() == "const" {
-        ctx.diags
-            .push(LoweringDiagnostic::ReservedConstBindingName { span: name_span });
-    }
-    if let Some(introducer) = node.introducer
-        && let Some(sub) = node
-            .ascription
-            .and_then(|ascription| ascription.pattern.ok())
-    {
-        check_const_pattern(ctx, v, sub, introducer);
-    }
     let subpat = node
         .ascription
         .and_then(|ascription| ascription.pattern.ok())
@@ -1804,12 +1756,6 @@ fn destructure_pattern(
 ) -> PatId {
     let node = *v.node(id);
     let span = v.range_of(id);
-    if let Some(introducer) = node.introducer {
-        warn_const_introducer(ctx, v, introducer);
-    }
-    if let Some(introducer) = node.introducer {
-        check_const_pattern(ctx, v, AnyPattern::Destructure(id), introducer);
-    }
     let path = *v.node(node.path);
     let mut class = vec![v.name(path.head)];
     for segment in v.tree.list(path.segments) {
@@ -1933,27 +1879,6 @@ impl LoweringContext {
             },
             span,
         )
-    }
-}
-
-fn check_const_pattern(
-    ctx: &mut LoweringContext,
-    v: View<'_>,
-    pattern: AnyPattern,
-    introducer: baml_syntax::Token![LetIntroducer],
-) {
-    if v.tree.tokens().kind(introducer.idx) != TokenKind::Const {
-        return;
-    }
-    let range = v.range_any(&pattern);
-    for token in v.tree.tokens().iter() {
-        let span = v.token_range(token);
-        if range.contains_range(span) && v.tree.tokens().kind(token) == TokenKind::Let {
-            ctx.diags.push(LoweringDiagnostic::LetInConstDestructure {
-                span,
-                const_span: v.token_range(introducer.idx),
-            });
-        }
     }
 }
 

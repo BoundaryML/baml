@@ -22,8 +22,8 @@ function HelloWorld(client: ai.Client? = null, on_event: ((ai.events.Event) -> v
 
 function check_hello_world(client: ai.Client) -> void {
     assert.equal(ai.Agent.new(client = client).run(HelloWorld_spec()).value, "hello world");
-    let streaming: ai.stream.StreamingClient = match (client) {
-        let s: ai.stream.StreamingClient => s,
+    own streaming: ai.stream.StreamingClient = match (client) {
+        own s: ai.stream.StreamingClient => s,
         _ => {
             throw ai.errors.StreamingUnsupported { requested_model: client.requested_model() }
         },
@@ -75,8 +75,8 @@ function CachedReference(nonce: string, reference: string, question: string, cli
 // About 12,000 tokens of filler for a cached prefix: three times Claude Haiku
 // 4.5's 4,096-token minimum, and well over OpenAI's 1,024.
 function cache_reference() -> string {
-    let lines: string[] = [];
-    let i = 0;
+    own lines: string[] = [];
+    own i = 0;
     while (i < 600) {
         lines.push(`Entry ${i}: the quick brown fox jumps over the lazy dog, item ${i * 7}.`);
         i += 1;
@@ -87,17 +87,17 @@ function cache_reference() -> string {
 // Two calls sharing a fresh prefix, the first answering "one" and the second
 // "two". Returns the two calls' usage, logged under `name`.
 function cache_round_trip(name: string, client: ai.Client) -> ai.events.Usage[] {
-    let nonce = baml.time.Instant.now().to_string();
-    let reference = cache_reference();
-    let agent = ai.Agent.new(client = client);
+    own nonce = baml.time.Instant.now().to_string();
+    own reference = cache_reference();
+    own agent = ai.Agent.new(client = client);
 
-    let first = agent.run(CachedReference_spec(nonce, reference, "Reply with exactly: one"));
-    let first_usage = only_usage(first.usage);
+    own first = agent.run(CachedReference_spec(nonce, reference, "Reply with exactly: one"));
+    own first_usage = only_usage(first.usage);
     log.info(`${name} first call: ${baml.json.stringify(first_usage)}`);
     assert.equal(first.value, "one");
 
-    let second = agent.run(CachedReference_spec(nonce, reference, "Reply with exactly: two"));
-    let second_usage = only_usage(second.usage);
+    own second = agent.run(CachedReference_spec(nonce, reference, "Reply with exactly: two"));
+    own second_usage = only_usage(second.usage);
     log.info(`${name} second call: ${baml.json.stringify(second_usage)}`);
     assert.equal(second.value, "two");
     [first_usage, second_usage]
@@ -112,7 +112,7 @@ function only_usage(usage: ai.events.ModelUsage[]) -> ai.events.Usage {
 // Claude caches only where it is marked, so the default marker is what makes
 // the first call write the prefix and the second read the same count back.
 function check_claude_cache(name: string, client: ai.Client) -> void {
-    let usage = cache_round_trip(name, client);
+    own usage = cache_round_trip(name, client);
     assert.is_true((usage[0].cache_write_input_tokens ?? 0) > 4096);
     assert.equal(usage[1].cached_input_tokens, usage[0].cache_write_input_tokens);
 }
@@ -123,7 +123,7 @@ function check_claude_cache(name: string, client: ai.Client) -> void {
 // GPT-5.5 and earlier, a marker would be a 400) and that the prefix is read
 // back.
 function check_openai_cache(name: string, client: ai.Client) -> void {
-    let usage = cache_round_trip(name, client);
+    own usage = cache_round_trip(name, client);
     assert.is_true((usage[1].cached_input_tokens ?? 0) > 1024);
 }
 
@@ -154,13 +154,13 @@ function check_AnthropicHaiku45Cache() -> void {
 }
 
 function check_OpenAIChatGpt56Cache() -> void {
-    let cl = openai.ChatClient.new(model = "gpt-5.6-luna", api_key = env.OPENAI_API_KEY);
+    own cl = openai.ChatClient.new(model = "gpt-5.6-luna", api_key = env.OPENAI_API_KEY);
     assert.equal(cl.default_cache_args(), { "mode": "explicit" });
     check_openai_cache("OpenAIChatGpt56Cache", cl)
 }
 
 function check_OpenAIResponsesGpt56Cache() -> void {
-    let cl = openai.ResponsesClient.new(model = "gpt-5.6-luna", api_key = env.OPENAI_API_KEY, store = false);
+    own cl = openai.ResponsesClient.new(model = "gpt-5.6-luna", api_key = env.OPENAI_API_KEY, store = false);
     assert.equal(cl.default_cache_args(), { "mode": "explicit" });
     check_openai_cache("OpenAIResponsesGpt56Cache", cl)
 }
@@ -168,7 +168,7 @@ function check_OpenAIResponsesGpt56Cache() -> void {
 // A deployment on the resource behind AZURE_OPENAI_RESPONSES_BASE_URL, through
 // the chat completions client. Each deployment is named after its model.
 function azure_chat(deployment: string) -> openai.AzureClient {
-    let resource = baml.env.get_or_panic("AZURE_OPENAI_RESPONSES_BASE_URL").replace("/openai/v1", "");
+    own resource = baml.env.get_or_panic("AZURE_OPENAI_RESPONSES_BASE_URL").replace("/openai/v1", "");
     openai.AzureClient.new(
         model = deployment,
         base_url = `${resource}/openai/deployments/${deployment}`,
@@ -179,7 +179,7 @@ function azure_chat(deployment: string) -> openai.AzureClient {
 }
 
 function check_AzureChatGpt56Cache() -> void {
-    let cl = azure_chat("gpt-5.6-luna");
+    own cl = azure_chat("gpt-5.6-luna");
     assert.equal(cl.default_cache_args(), { "mode": "explicit" });
     check_openai_cache("AzureChatGpt56Cache", cl)
 }
@@ -189,9 +189,9 @@ function check_AzureChatGpt56Cache() -> void {
 // marker, Azure's implicit cache is all there is, and it misses often enough
 // on the second call to flake.
 function check_AzureChatGpt5MiniCache() -> void {
-    let cl = azure_chat("gpt-5-mini");
+    own cl = azure_chat("gpt-5-mini");
     assert.equal(cl.default_cache_args(), null);
-    let _ = cache_round_trip("AzureChatGpt5MiniCache", cl);
+    own _ = cache_round_trip("AzureChatGpt5MiniCache", cl);
 }
 
 function check_BedrockGptOss20b() -> void {
@@ -208,7 +208,7 @@ function check_BedrockGptOss20b() -> void {
 }
 
 function check_AzureGpt5MiniLow() -> void {
-    let key = baml.env.get_or_panic("AZURE_OPENAI_API_KEY");
+    own key = baml.env.get_or_panic("AZURE_OPENAI_API_KEY");
     check_hello_world(
         openai.ResponsesClient.new(
             model = "gpt-5-mini",
@@ -243,7 +243,7 @@ function check_VertexGeminiFlashLiteLow() -> void {
 }
 
 function check_VertexLlama4ScoutRouter() -> void {
-    let token = baml.env.get("VERTEX_ACCESS_TOKEN")
+    own token = baml.env.get("VERTEX_ACCESS_TOKEN")
         ?? google.internal.gcp_access_token(
             baml.env.get("GOOGLE_APPLICATION_CREDENTIALS_CONTENT"),
             "https://www.googleapis.com/auth/cloud-platform",
@@ -328,7 +328,7 @@ function LiveStructuredCities(client: ai.Client? = null, on_event: ((ai.events.E
 }
 
 function check_structured(client: ai.Client) -> void {
-    let report = ai.Agent.new(client = client).run(LiveStructuredReport_spec()).value;
+    own report = ai.Agent.new(client = client).run(LiveStructuredReport_spec()).value;
     assert.equal(report.title, "Trip");
     assert.equal(report.mood, LiveMood.Happy);
     assert.equal(report.count, 3);

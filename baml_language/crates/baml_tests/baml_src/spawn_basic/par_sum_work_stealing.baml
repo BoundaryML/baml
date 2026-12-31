@@ -3,19 +3,19 @@
 // at once, so idle workers steal from busy ones.
 
 function pswc_par_sum(lo: int, hi: int) -> int throws never {
-    let len = hi - lo;
+    own len = hi - lo;
     if (len <= 64) {
-        let acc = 0;
-        let i = lo;
+        own acc = 0;
+        own i = lo;
         while (i < hi) {
             acc += i;
             i += 1;
         }
         return acc;
     }
-    let mid = lo + len / 2;
-    let left = spawn { pswc_par_sum(lo, mid) };
-    let right_sum = pswc_par_sum(mid, hi);
+    own mid = lo + len / 2;
+    own left = spawn { pswc_par_sum(lo, mid) };
+    own right_sum = pswc_par_sum(mid, hi);
     (await left) + right_sum
 }
 

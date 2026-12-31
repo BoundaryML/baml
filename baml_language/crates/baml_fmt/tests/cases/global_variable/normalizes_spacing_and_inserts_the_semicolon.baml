@@ -1,2 +1,2 @@
-const   MAX:int=3
-const  NAME =  "x" ;
+global   MAX:int=3
+global  NAME =  "x" ;

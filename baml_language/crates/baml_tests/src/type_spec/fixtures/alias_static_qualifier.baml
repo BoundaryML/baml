@@ -11,8 +11,8 @@ class AqBox {
 type AqInner = AqBox
 type AqOuter = AqInner
 function aq_from_json() -> int throws baml.json.ParseError | baml.json.DecodeError {
-    let j = baml.json.parse("{}")
-    let b = AqOuter.from_json(j)
+    own j = baml.json.parse("{}")
+    own b = AqOuter.from_json(j)
      // ^ user.AqBox
     b.y
 }
@@ -25,7 +25,7 @@ class AqMake {
 }
 type AqMaker = AqMake
 function aq_static() -> int throws never {
-    let m = AqMaker.make(7)
+    own m = AqMaker.make(7)
      // ^ user.AqMake
     m.n
 }

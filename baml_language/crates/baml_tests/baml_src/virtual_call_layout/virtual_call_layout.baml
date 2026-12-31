@@ -36,7 +36,7 @@ interface VclFormatter {
         value: string,
         note: string? = "default-note",
     ) -> string throws never {
-        let rendered = if (note == null) { "explicit-null" } else { note };
+        own rendered = if (note == null) { "explicit-null" } else { note };
         `${value}:${rendered}`
     }
 }
@@ -79,7 +79,7 @@ class VclOverrideSame {
             value: string,
             note: string? = "same-note",
         ) -> string throws never {
-            let rendered = if (note == null) { "same-null" } else { note };
+            own rendered = if (note == null) { "same-null" } else { note };
             `${self.tag}:${value}:${rendered}`
         }
     }
@@ -121,7 +121,7 @@ class VclOverrideReordered {
             extra: string = "+",
             note: string? = "reordered-note",
         ) -> string throws never {
-            let rendered = if (note == null) { "reordered-null" } else { note };
+            own rendered = if (note == null) { "reordered-null" } else { note };
             `${self.tag}:${value}${extra}${rendered}`
         }
     }
@@ -130,8 +130,8 @@ class VclOverrideReordered {
 // Generic interface + generic method with optional/named arguments.
 interface VclGenOp<A> {
     function plain_check<T>(self, a_val: unknown, t_val: unknown) -> string throws never {
-        let a_ok = a_val is A;
-        let t_ok = t_val is T;
+        own a_ok = a_val is A;
+        own t_ok = t_val is T;
         `${a_ok},${t_ok}`
     }
 
@@ -142,10 +142,10 @@ interface VclGenOp<A> {
         prefix: string = "<",
         suffix: string = ">",
     ) -> string throws never {
-        let a_ok = a_val is A;
-        let t_ok = t_val is T;
-        let self_unk: unknown = self;
-        let self_ok = self_unk is Self;
+        own a_ok = a_val is A;
+        own t_ok = t_val is T;
+        own self_unk: unknown = self;
+        own self_ok = self_unk is Self;
         `${prefix}${a_ok},${t_ok},${self_ok}${suffix}`
     }
 }
@@ -162,8 +162,8 @@ class VclGenOverride<B> {
 
     implements VclGenOp<B> {
         function plain_check<T>(self, a_val: unknown, t_val: unknown) -> string throws never {
-            let a_ok = a_val is B;
-            let t_ok = t_val is T;
+            own a_ok = a_val is B;
+            own t_ok = t_val is T;
             `${self.label}:${a_ok},${t_ok}`
         }
 
@@ -175,8 +175,8 @@ class VclGenOverride<B> {
             suffix: string = ")",
             prefix: string = "(",
         ) -> string throws never {
-            let a_ok = a_val is B;
-            let t_ok = t_val is T;
+            own a_ok = a_val is B;
+            own t_ok = t_val is T;
             `${self.label}:${prefix}${a_ok},${t_ok}${extra}${suffix}`
         }
     }
@@ -249,18 +249,18 @@ function vcl_gen_mixed<A, T>(op: VclGenOp<A>, a_val: unknown, t_val: unknown) ->
 }
 
 test "positional_virtual_call_regression" {
-    let d = VclDefaultFmt {};
-    let s = VclOverrideSame { tag: "S" };
-    let r = VclOverrideReordered { tag: "R" };
+    own d = VclDefaultFmt {};
+    own s = VclOverrideSame { tag: "S" };
+    own r = VclOverrideReordered { tag: "R" };
     assert.equal(vcl_plain(d, "Ada"), "plain:Ada");
     assert.equal(vcl_plain(s, "Ada"), "S:Ada");
     assert.equal(vcl_plain(r, "Ada"), "R!Ada")
 }
 
 test "virtual_call_omitted_optional_defaults" {
-    let d = VclDefaultFmt {};
-    let s = VclOverrideSame { tag: "S" };
-    let r = VclOverrideReordered { tag: "R" };
+    own d = VclDefaultFmt {};
+    own s = VclOverrideSame { tag: "S" };
+    own r = VclOverrideReordered { tag: "R" };
     assert.equal(vcl_omitted(d, "Ada"), "[Ada]");
     assert.equal(vcl_omitted(s, "Ada"), "S:(Ada)");
     assert.equal(vcl_omitted(r, "Ada"), "R:{Ada!}");
@@ -270,9 +270,9 @@ test "virtual_call_omitted_optional_defaults" {
 }
 
 test "virtual_call_named_reordered_arguments" {
-    let d = VclDefaultFmt {};
-    let s = VclOverrideSame { tag: "S" };
-    let r = VclOverrideReordered { tag: "R" };
+    own d = VclDefaultFmt {};
+    own s = VclOverrideSame { tag: "S" };
+    own r = VclOverrideReordered { tag: "R" };
     assert.equal(vcl_named_reordered(d, "Ada"), "<<Ada>>");
     assert.equal(vcl_named_reordered(s, "Ada"), "S:<<Ada>>");
     assert.equal(vcl_named_reordered(r, "Ada"), "R:<<Ada!>>");
@@ -282,9 +282,9 @@ test "virtual_call_named_reordered_arguments" {
 }
 
 test "virtual_call_mixed_positional_named_and_defaulted" {
-    let d = VclDefaultFmt {};
-    let s = VclOverrideSame { tag: "S" };
-    let r = VclOverrideReordered { tag: "R" };
+    own d = VclDefaultFmt {};
+    own s = VclOverrideSame { tag: "S" };
+    own r = VclOverrideReordered { tag: "R" };
     assert.equal(vcl_mixed_suffix_only(d, "Ada"), "[Ada>>");
     assert.equal(vcl_mixed_suffix_only(s, "Ada"), "S:(Ada>>");
     assert.equal(vcl_mixed_suffix_only(r, "Ada"), "R:{Ada!>>");
@@ -300,9 +300,9 @@ test "virtual_call_mixed_positional_named_and_defaulted" {
 }
 
 test "virtual_call_omitted_default_vs_explicit_null" {
-    let d = VclDefaultFmt {};
-    let s = VclOverrideSame { tag: "S" };
-    let r = VclOverrideReordered { tag: "R" };
+    own d = VclDefaultFmt {};
+    own s = VclOverrideSame { tag: "S" };
+    own r = VclOverrideReordered { tag: "R" };
     assert.equal(vcl_note_omitted(d, "x"), "x:default-note");
     assert.equal(vcl_note_omitted(s, "x"), "S:x:same-note");
     assert.equal(vcl_note_omitted(r, "x"), "R:x+reordered-note");
@@ -315,8 +315,8 @@ test "virtual_call_omitted_default_vs_explicit_null" {
 }
 
 test "generic_interface_and_method_virtual_call_with_named_and_optional_args" {
-    let gd = VclGenDefault<int> { item: 1 };
-    let go = VclGenOverride<int> { label: "G", item: 2 };
+    own gd = VclGenDefault<int> { item: 1 };
+    own go = VclGenOverride<int> { label: "G", item: 2 };
     assert.equal(vcl_gen_plain<int, string>(gd, 42, "ok"), "true,true");
     assert.equal(vcl_gen_plain<int, string>(go, 42, 99), "G:true,false");
     assert.equal(vcl_gen_omitted<int, string>(gd, 42, "ok"), "<true,true,true>");

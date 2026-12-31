@@ -346,6 +346,14 @@ pub unsafe fn future_mark_observed(future: *const FutureObject) {
     }
 }
 
+/// Whether [`future_mark_observed`] was called on this future.
+#[inline]
+pub unsafe fn future_is_observed(future: *const FutureObject) -> bool {
+    // SAFETY: Caller guarantees `future` is a valid `FutureObject` pointer.
+    let flags = unsafe { (*future).flags.load(Ordering::Acquire) };
+    flags & FutureFlags::OBSERVED.bits() != 0
+}
+
 /// Bit 1 of [`FutureObject::flags`]: claimed atomically by the winning settler
 /// before writing `value` and `trace`, preventing racing settlers from clobbering
 /// an already-settled future's payload.

@@ -466,7 +466,7 @@ function tag(body: (role: string, ctx: int) -> string) -> string { body(\"\", 1)
 class Tag { x: int }";
         let tools = request(
             "tools",
-            &[("sub/m.baml", macros), ("plain.baml", "const LIMIT = 1;")],
+            &[("sub/m.baml", macros), ("plain.baml", "global LIMIT = 1;")],
         );
         let app = request_mounting(
             "tools",

@@ -58,15 +58,15 @@ function off_method_hook(
 }
 
 function off_main() -> int {
-    let counts = OffCounts { hooks: 0, defaults: 0, bodies: 0 };
+    own counts = OffCounts { hooks: 0, defaults: 0, bodies: 0 };
     assert.equal(off_target(counts), 17);
-    let callback = off_target;
+    own callback = off_target;
     assert.equal(callback(counts, value = 18), 18);
-    let receiver = OffReceiver { counts };
-    let bound = receiver.run;
+    own receiver = OffReceiver { counts };
+    own bound = receiver.run;
     assert.equal(bound(19), 19);
     assert.equal(off_generic(counts, "value"), "value");
-    let child = spawn { off_target(counts, value = 20) };
+    own child = spawn { off_target(counts, value = 20) };
     assert.equal(await child, 20);
     assert.equal(off_builtin(counts), 21);
     assert.equal(counts.hooks, 0);

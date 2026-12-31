@@ -2,7 +2,7 @@
 // goes into whichever container the value is, so it must fit every element
 // type.
 function sc_list(u: int[] | string[]) -> void {
-    let read = u[0];
+    own read = u[0];
      // ^^^^ int | string
     u[0] = 1;
         // ^ mismatch: expected string, got 1

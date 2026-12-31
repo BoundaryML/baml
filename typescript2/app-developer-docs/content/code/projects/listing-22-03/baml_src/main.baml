@@ -11,18 +11,18 @@ function advance(position: int) -> Step {
 
 // docs:start same-scope
 function first_label() -> string {
-    let position = 0;
-    let Step { position, label } = advance(position);
+    own position = 0;
+    own Step { position, label } = advance(position);
     `${label}, now at ${position}`
 }
 // docs:end same-scope
 
 // docs:start loop
 function walk() -> string {
-    let position = 0;
-    let labels: string[] = [];
+    own position = 0;
+    own labels: string[] = [];
     while (position < 6) {
-        let Step { position: let next, label } = advance(position);
+        own Step { position: next, label } = advance(position);
         position = next;
         labels.push(label);
     }

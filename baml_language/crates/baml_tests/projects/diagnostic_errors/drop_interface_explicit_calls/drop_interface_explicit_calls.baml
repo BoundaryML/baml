@@ -47,7 +47,7 @@ function f_both_qual(b: Both) -> void {
     (Both as baml.Drop).drop(b);
 }
 function f_infer_var_generic() -> void {
-    let b = Box { items: [] };
+    own b = Box { items: [] };
     b.drop();
     b.items.push(Item {});
 }

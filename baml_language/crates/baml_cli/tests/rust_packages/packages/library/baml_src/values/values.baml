@@ -55,7 +55,7 @@ testset "values" {
     test "strings, short and long" {
         assert.equal(shout("hé"), "HÉ");
         assert.equal(shout(""), "");
-        let long = "a long string that does not fit in place 🌍";
+        own long = "a long string that does not fit in place 🌍";
         assert.equal(same_text(long), long);
         assert.equal(same_text("short"), "short")
     }
@@ -81,11 +81,11 @@ testset "values" {
         assert.equal(count_words(["a", "b", "a"]), { "a": 2, "b": 1 })
     }
     test "lists and maps have the types that were declared" {
-        let counts: unknown = count_words(["a"]);
+        own counts: unknown = count_words(["a"]);
         assert.is_true(counts is map<string, int>);
-        let words: unknown = words("a b");
+        own words: unknown = words("a b");
         assert.is_true(words is string[]);
-        let parts: unknown = split_bytes("ab".to_utf8());
+        own parts: unknown = split_bytes("ab".to_utf8());
         assert.is_true(parts is uint8array[])
     }
     test "one of several types" {

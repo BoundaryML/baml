@@ -1,0 +1,720 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== main.baml ===
+SourceFile@165..1559
+  items: ClassDef@165..213
+    kw: Class "class" @165..170
+    name: Name@171..178
+      token: Word "CdPoint" @171..178
+    l: LBrace "{" @179..180
+    members: Field@185..192
+      name: Name@185..186
+        token: Word "x" @185..186
+      colon: Colon ":" @186..187
+      ty: PathType@188..191
+        head: Name@188..191
+          token: Word "int" @188..191
+      sep: Comma "," @191..192
+    members: Field@197..211
+      name: Name@197..198
+        token: Word "y" @197..198
+      colon: Colon ":" @198..199
+      ty: TupleType@200..210
+        l: LParen "(" @200..201
+        elements: PathType@201..204
+          head: Name@201..204
+            token: Word "int" @201..204
+        elements: Comma "," @204..205
+        elements: PathType@206..209
+          head: Name@206..209
+            token: Word "int" @206..209
+        r: RParen ")" @209..210
+      sep: Comma "," @210..211
+    r: RBrace "}" @212..213
+  items: FunctionDef@215..304
+    kw: Function "function" @215..223
+    name: Name@224..238
+      token: Word "own_in_a_tuple" @224..238
+    params: ParamList@238..256
+      l: LParen "(" @238..239
+      params: Param@239..255
+        name: Name@239..243
+          token: Word "pair" @239..243
+        ascription: TypeAscription@243..255
+          colon: Colon ":" @243..244
+          ty: TupleType@245..255
+            l: LParen "(" @245..246
+            elements: PathType@246..249
+              head: Name@246..249
+                token: Word "int" @246..249
+            elements: Comma "," @249..250
+            elements: PathType@251..254
+              head: Name@251..254
+                token: Word "int" @251..254
+            r: RParen ")" @254..255
+      r: RParen ")" @255..256
+    ret: ReturnType@257..263
+      arrow: Arrow "->" @257..259
+      ty: PathType@260..263
+        head: Name@260..263
+          token: Word "int" @260..263
+    body: Block@264..304
+      l: LBrace "{" @264..265
+      stmts: BindingStmt@270..292
+        introducer: Own "own" @270..273
+        pattern: TuplePattern@274..284
+          l: LParen "(" @274..275
+          elements: BindingPattern@275..280
+            introducer: Own "own" @275..278
+            name: Name@279..280
+              token: Word "a" @279..280
+          elements: Comma "," @280..281
+          elements: BindingPattern@282..283
+            name: Name@282..283
+              token: Word "b" @282..283
+          r: RParen ")" @283..284
+        eq: Equals "=" @285..286
+        init: PathExpr@287..291
+          head: Name@287..291
+            token: Word "pair" @287..291
+        semi: Semicolon ";" @291..292
+      tail: BinaryExpr@297..302
+        lhs: PathExpr@297..298
+          head: Name@297..298
+            token: Word "a" @297..298
+        op: Plus "+" @299..300
+        rhs: PathExpr@301..302
+          head: Name@301..302
+            token: Word "b" @301..302
+      r: RBrace "}" @303..304
+  items: FunctionDef@306..422
+    kw: Function "function" @306..314
+    name: Name@315..336
+      token: Word "own_in_a_nested_tuple" @315..336
+    params: ParamList@336..363
+      l: LParen "(" @336..337
+      params: Param@337..362
+        name: Name@337..343
+          token: Word "nested" @337..343
+        ascription: TypeAscription@343..362
+          colon: Colon ":" @343..344
+          ty: TupleType@345..362
+            l: LParen "(" @345..346
+            elements: PathType@346..349
+              head: Name@346..349
+                token: Word "int" @346..349
+            elements: Comma "," @349..350
+            elements: TupleType@351..361
+              l: LParen "(" @351..352
+              elements: PathType@352..355
+                head: Name@352..355
+                  token: Word "int" @352..355
+              elements: Comma "," @355..356
+              elements: PathType@357..360
+                head: Name@357..360
+                  token: Word "int" @357..360
+              r: RParen ")" @360..361
+            r: RParen ")" @361..362
+      r: RParen ")" @362..363
+    ret: ReturnType@364..370
+      arrow: Arrow "->" @364..366
+      ty: PathType@367..370
+        head: Name@367..370
+          token: Word "int" @367..370
+    body: Block@371..422
+      l: LBrace "{" @371..372
+      stmts: BindingStmt@377..406
+        introducer: Own "own" @377..380
+        pattern: TuplePattern@381..396
+          l: LParen "(" @381..382
+          elements: BindingPattern@382..383
+            name: Name@382..383
+              token: Word "a" @382..383
+          elements: Comma "," @383..384
+          elements: TuplePattern@385..395
+            l: LParen "(" @385..386
+            elements: BindingPattern@386..391
+              introducer: Own "own" @386..389
+              name: Name@390..391
+                token: Word "b" @390..391
+            elements: Comma "," @391..392
+            elements: BindingPattern@393..394
+              name: Name@393..394
+                token: Word "c" @393..394
+            r: RParen ")" @394..395
+          r: RParen ")" @395..396
+        eq: Equals "=" @397..398
+        init: PathExpr@399..405
+          head: Name@399..405
+            token: Word "nested" @399..405
+        semi: Semicolon ";" @405..406
+      tail: BinaryExpr@411..420
+        lhs: BinaryExpr@411..416
+          lhs: PathExpr@411..412
+            head: Name@411..412
+              token: Word "a" @411..412
+          op: Plus "+" @413..414
+          rhs: PathExpr@415..416
+            head: Name@415..416
+              token: Word "b" @415..416
+        op: Plus "+" @417..418
+        rhs: PathExpr@419..420
+          head: Name@419..420
+            token: Word "c" @419..420
+      r: RBrace "}" @421..422
+  items: FunctionDef@424..568
+    kw: Function "function" @424..432
+    name: Name@433..446
+      token: Word "own_in_a_list" @433..446
+    params: ParamList@446..457
+      l: LParen "(" @446..447
+      params: Param@447..456
+        name: Name@447..449
+          token: Word "xs" @447..449
+        ascription: TypeAscription@449..456
+          colon: Colon ":" @449..450
+          ty: ArrayType@451..456
+            inner: PathType@451..454
+              head: Name@451..454
+                token: Word "int" @451..454
+            l: LBracket "[" @454..455
+            r: RBracket "]" @455..456
+      r: RParen ")" @456..457
+    ret: ReturnType@458..464
+      arrow: Arrow "->" @458..460
+      ty: PathType@461..464
+        head: Name@461..464
+          token: Word "int" @461..464
+    body: Block@465..568
+      l: LBrace "{" @465..466
+      stmts: BindingStmt@471..531
+        introducer: Own "own" @471..474
+        pattern: ArrayPattern@475..506
+          l: LBracket "[" @475..476
+          elements: BindingPattern@476..481
+            name: Name@476..481
+              token: Word "first" @476..481
+          elements: Comma "," @481..482
+          elements: BindingPattern@483..493
+            introducer: Own "own" @483..486
+            name: Name@487..493
+              token: Word "second" @487..493
+          elements: Comma "," @493..494
+          elements: RestPattern@495..505
+            dots: DotDot ".." @495..497
+            pattern: BindingPattern@497..505
+              introducer: Own "own" @497..500
+              name: Name@501..505
+                token: Word "rest" @501..505
+          r: RBracket "]" @505..506
+        eq: Equals "=" @507..508
+        init: PathExpr@509..511
+          head: Name@509..511
+            token: Word "xs" @509..511
+        kw: Else "else" @512..516
+        block: Block@517..530
+          l: LBrace "{" @517..518
+          stmts: ExprStmt@519..528
+            expr: ReturnExpr@519..527
+              kw: Return "return" @519..525
+              value: LiteralExpr@526..527
+                token: Integer "0" @526..527
+            semi: Semicolon ";" @527..528
+          r: RBrace "}" @529..530
+        semi: Semicolon ";" @530..531
+      tail: BinaryExpr@536..566
+        lhs: BinaryExpr@536..550
+          lhs: PathExpr@536..541
+            head: Name@536..541
+              token: Word "first" @536..541
+          op: Plus "+" @542..543
+          rhs: PathExpr@544..550
+            head: Name@544..550
+              token: Word "second" @544..550
+        op: Plus "+" @551..552
+        rhs: CallExpr@553..566
+          callee: PathExpr@553..564
+            head: Name@553..557
+              token: Word "rest" @553..557
+            dot: Dot "." @557..558
+            name: Name@558..564
+              token: Word "length" @558..564
+          args: ArgList@564..566
+            l: LParen "(" @564..565
+            r: RParen ")" @565..566
+      r: RBrace "}" @567..568
+  items: FunctionDef@570..677
+    kw: Function "function" @570..578
+    name: Name@579..593
+      token: Word "own_in_a_class" @579..593
+    params: ParamList@593..605
+      l: LParen "(" @593..594
+      params: Param@594..604
+        name: Name@594..595
+          token: Word "p" @594..595
+        ascription: TypeAscription@595..604
+          colon: Colon ":" @595..596
+          ty: PathType@597..604
+            head: Name@597..604
+              token: Word "CdPoint" @597..604
+      r: RParen ")" @604..605
+    ret: ReturnType@606..612
+      arrow: Arrow "->" @606..608
+      ty: PathType@609..612
+        head: Name@609..612
+          token: Word "int" @609..612
+    body: Block@613..677
+      l: LBrace "{" @613..614
+      stmts: BindingStmt@619..660
+        introducer: Own "own" @619..622
+        pattern: DestructurePattern@623..655
+          path: PathType@623..630
+            head: Name@623..630
+              token: Word "CdPoint" @623..630
+          l: LBrace "{" @631..632
+          fields: FieldPattern@633..642
+            name: Name@633..634
+              token: Word "x" @633..634
+            colon: Colon ":" @634..635
+            pattern: BindingPattern@636..642
+              introducer: Own "own" @636..639
+              name: Name@640..642
+                token: Word "px" @640..642
+          fields: Comma "," @642..643
+          fields: FieldPattern@644..653
+            name: Name@644..645
+              token: Word "y" @644..645
+            colon: Colon ":" @645..646
+            pattern: TuplePattern@647..653
+              l: LParen "(" @647..648
+              elements: BindingPattern@648..649
+                name: Name@648..649
+                  token: Word "a" @648..649
+              elements: Comma "," @649..650
+              elements: BindingPattern@651..652
+                name: Name@651..652
+                  token: Word "b" @651..652
+              r: RParen ")" @652..653
+          r: RBrace "}" @654..655
+        eq: Equals "=" @656..657
+        init: PathExpr@658..659
+          head: Name@658..659
+            token: Word "p" @658..659
+        semi: Semicolon ";" @659..660
+      tail: BinaryExpr@665..675
+        lhs: BinaryExpr@665..671
+          lhs: PathExpr@665..667
+            head: Name@665..667
+              token: Word "px" @665..667
+          op: Plus "+" @668..669
+          rhs: PathExpr@670..671
+            head: Name@670..671
+              token: Word "a" @670..671
+        op: Plus "+" @672..673
+        rhs: PathExpr@674..675
+          head: Name@674..675
+            token: Word "b" @674..675
+      r: RBrace "}" @676..677
+  items: FunctionDef@679..834
+    kw: Function "function" @679..687
+    name: Name@688..707
+      token: Word "own_in_a_for_header" @688..707
+    params: ParamList@707..728
+      l: LParen "(" @707..708
+      params: Param@708..727
+        name: Name@708..713
+          token: Word "pairs" @708..713
+        ascription: TypeAscription@713..727
+          colon: Colon ":" @713..714
+          ty: ArrayType@715..727
+            inner: TupleType@715..725
+              l: LParen "(" @715..716
+              elements: PathType@716..719
+                head: Name@716..719
+                  token: Word "int" @716..719
+              elements: Comma "," @719..720
+              elements: PathType@721..724
+                head: Name@721..724
+                  token: Word "int" @721..724
+              r: RParen ")" @724..725
+            l: LBracket "[" @725..726
+            r: RBracket "]" @726..727
+      r: RParen ")" @727..728
+    ret: ReturnType@729..735
+      arrow: Arrow "->" @729..731
+      ty: PathType@732..735
+        head: Name@732..735
+          token: Word "int" @732..735
+    body: Block@736..834
+      l: LBrace "{" @736..737
+      stmts: BindingStmt@742..756
+        introducer: Own "own" @742..745
+        pattern: BindingPattern@746..751
+          name: Name@746..751
+            token: Word "total" @746..751
+        eq: Equals "=" @752..753
+        init: LiteralExpr@754..755
+          token: Integer "0" @754..755
+        semi: Semicolon ";" @755..756
+      stmts: ForStmt@761..822
+        kw: For "for" @761..764
+        header: ParenForInHeader@765..790
+          l: LParen "(" @765..766
+          header: ForInHeader@766..789
+            introducer: Own "own" @766..769
+            pattern: TuplePattern@770..780
+              l: LParen "(" @770..771
+              elements: BindingPattern@771..776
+                introducer: Own "own" @771..774
+                name: Name@775..776
+                  token: Word "a" @775..776
+              elements: Comma "," @776..777
+              elements: BindingPattern@778..779
+                name: Name@778..779
+                  token: Word "b" @778..779
+              r: RParen ")" @779..780
+            in_kw: In "in" @781..783
+            iter: PathExpr@784..789
+              head: Name@784..789
+                token: Word "pairs" @784..789
+          r: RParen ")" @789..790
+        body: Block@791..822
+          l: LBrace "{" @791..792
+          stmts: AssignStmt@801..816
+            target: PathExpr@801..806
+              head: Name@801..806
+                token: Word "total" @801..806
+            op: PlusEquals "+=" @807..809
+            value: BinaryExpr@810..815
+              lhs: PathExpr@810..811
+                head: Name@810..811
+                  token: Word "a" @810..811
+              op: Plus "+" @812..813
+              rhs: PathExpr@814..815
+                head: Name@814..815
+                  token: Word "b" @814..815
+            semi: Semicolon ";" @815..816
+          r: RBrace "}" @821..822
+      tail: PathExpr@827..832
+        head: Name@827..832
+          token: Word "total" @827..832
+      r: RBrace "}" @833..834
+  items: FunctionDef@836..979
+    kw: Function "function" @836..844
+    name: Name@845..863
+      token: Word "own_in_a_match_arm" @845..863
+    params: ParamList@863..881
+      l: LParen "(" @863..864
+      params: Param@864..880
+        name: Name@864..868
+          token: Word "pair" @864..868
+        ascription: TypeAscription@868..880
+          colon: Colon ":" @868..869
+          ty: TupleType@870..880
+            l: LParen "(" @870..871
+            elements: PathType@871..874
+              head: Name@871..874
+                token: Word "int" @871..874
+            elements: Comma "," @874..875
+            elements: PathType@876..879
+              head: Name@876..879
+                token: Word "int" @876..879
+            r: RParen ")" @879..880
+      r: RParen ")" @880..881
+    ret: ReturnType@882..888
+      arrow: Arrow "->" @882..884
+      ty: PathType@885..888
+        head: Name@885..888
+          token: Word "int" @885..888
+    body: Block@889..979
+      l: LBrace "{" @889..890
+      tail: MatchExpr@895..977
+        kw: Match "match" @895..900
+        scrutinee: MatchParen@901..907
+          l: LParen "(" @901..902
+          expr: PathExpr@902..906
+            head: Name@902..906
+              token: Word "pair" @902..906
+          r: RParen ")" @906..907
+        l: LBrace "{" @908..909
+        arms: MatchArm@918..938
+          pattern: TuplePattern@918..932
+            introducer: Own "own" @918..921
+            l: LParen "(" @922..923
+            elements: BindingPattern@923..928
+              introducer: Own "own" @923..926
+              name: Name@927..928
+                token: Word "a" @927..928
+            elements: Comma "," @928..929
+            elements: TypePattern@930..931
+              ty: LiteralType@930..931
+                value: Integer "1" @930..931
+            r: RParen ")" @931..932
+          arrow: FatArrow "=>" @933..935
+          body: PathExpr@936..937
+            head: Name@936..937
+              token: Word "a" @936..937
+          comma: Comma "," @937..938
+        arms: MatchArm@947..971
+          pattern: TuplePattern@947..961
+            introducer: Own "own" @947..950
+            l: LParen "(" @951..952
+            elements: BindingPattern@952..953
+              name: Name@952..953
+                token: Word "a" @952..953
+            elements: Comma "," @953..954
+            elements: BindingPattern@955..960
+              introducer: Own "own" @955..958
+              name: Name@959..960
+                token: Word "b" @959..960
+            r: RParen ")" @960..961
+          arrow: FatArrow "=>" @962..964
+          body: BinaryExpr@965..970
+            lhs: PathExpr@965..966
+              head: Name@965..966
+                token: Word "a" @965..966
+            op: Plus "+" @967..968
+            rhs: PathExpr@969..970
+              head: Name@969..970
+                token: Word "b" @969..970
+          comma: Comma "," @970..971
+        r: RBrace "}" @976..977
+      r: RBrace "}" @978..979
+  items: FunctionDef@1025..1162
+    kw: Function "function" @1025..1033
+    name: Name@1034..1050
+      token: Word "own_on_each_name" @1034..1050
+    params: ParamList@1050..1068
+      l: LParen "(" @1050..1051
+      params: Param@1051..1067
+        name: Name@1051..1055
+          token: Word "pair" @1051..1055
+        ascription: TypeAscription@1055..1067
+          colon: Colon ":" @1055..1056
+          ty: TupleType@1057..1067
+            l: LParen "(" @1057..1058
+            elements: PathType@1058..1061
+              head: Name@1058..1061
+                token: Word "int" @1058..1061
+            elements: Comma "," @1061..1062
+            elements: PathType@1063..1066
+              head: Name@1063..1066
+                token: Word "int" @1063..1066
+            r: RParen ")" @1066..1067
+      r: RParen ")" @1067..1068
+    ret: ReturnType@1069..1075
+      arrow: Arrow "->" @1069..1071
+      ty: PathType@1072..1075
+        head: Name@1072..1075
+          token: Word "int" @1072..1075
+    body: Block@1076..1162
+      l: LBrace "{" @1076..1077
+      tail: MatchExpr@1082..1160
+        kw: Match "match" @1082..1087
+        scrutinee: MatchParen@1088..1094
+          l: LParen "(" @1088..1089
+          expr: PathExpr@1089..1093
+            head: Name@1089..1093
+              token: Word "pair" @1089..1093
+          r: RParen ")" @1093..1094
+        l: LBrace "{" @1095..1096
+        arms: MatchArm@1105..1121
+          pattern: TuplePattern@1105..1115
+            l: LParen "(" @1105..1106
+            elements: BindingPattern@1106..1111
+              introducer: Own "own" @1106..1109
+              name: Name@1110..1111
+                token: Word "a" @1110..1111
+            elements: Comma "," @1111..1112
+            elements: TypePattern@1113..1114
+              ty: LiteralType@1113..1114
+                value: Integer "1" @1113..1114
+            r: RParen ")" @1114..1115
+          arrow: FatArrow "=>" @1116..1118
+          body: PathExpr@1119..1120
+            head: Name@1119..1120
+              token: Word "a" @1119..1120
+          comma: Comma "," @1120..1121
+        arms: MatchArm@1130..1154
+          pattern: TuplePattern@1130..1144
+            l: LParen "(" @1130..1131
+            elements: BindingPattern@1131..1136
+              introducer: Own "own" @1131..1134
+              name: Name@1135..1136
+                token: Word "a" @1135..1136
+            elements: Comma "," @1136..1137
+            elements: BindingPattern@1138..1143
+              introducer: Own "own" @1138..1141
+              name: Name@1142..1143
+                token: Word "b" @1142..1143
+            r: RParen ")" @1143..1144
+          arrow: FatArrow "=>" @1145..1147
+          body: BinaryExpr@1148..1153
+            lhs: PathExpr@1148..1149
+              head: Name@1148..1149
+                token: Word "a" @1148..1149
+            op: Plus "+" @1150..1151
+            rhs: PathExpr@1152..1153
+              head: Name@1152..1153
+                token: Word "b" @1152..1153
+          comma: Comma "," @1153..1154
+        r: RBrace "}" @1159..1160
+      r: RBrace "}" @1161..1162
+  items: FunctionDef@1233..1366
+    kw: Function "function" @1233..1241
+    name: Name@1242..1259
+      token: Word "own_after_a_colon" @1242..1259
+    params: ParamList@1259..1286
+      l: LParen "(" @1259..1260
+      params: Param@1260..1285
+        name: Name@1260..1266
+          token: Word "nested" @1260..1266
+        ascription: TypeAscription@1266..1285
+          colon: Colon ":" @1266..1267
+          ty: TupleType@1268..1285
+            l: LParen "(" @1268..1269
+            elements: PathType@1269..1272
+              head: Name@1269..1272
+                token: Word "int" @1269..1272
+            elements: Comma "," @1272..1273
+            elements: TupleType@1274..1284
+              l: LParen "(" @1274..1275
+              elements: PathType@1275..1278
+                head: Name@1275..1278
+                  token: Word "int" @1275..1278
+              elements: Comma "," @1278..1279
+              elements: PathType@1280..1283
+                head: Name@1280..1283
+                  token: Word "int" @1280..1283
+              r: RParen ")" @1283..1284
+            r: RParen ")" @1284..1285
+      r: RParen ")" @1285..1286
+    ret: ReturnType@1287..1293
+      arrow: Arrow "->" @1287..1289
+      ty: PathType@1290..1293
+        head: Name@1290..1293
+          token: Word "int" @1290..1293
+    body: Block@1294..1366
+      l: LBrace "{" @1294..1295
+      stmts: BindingStmt@1300..1340
+        introducer: Own "own" @1300..1303
+        pattern: TuplePattern@1304..1330
+          l: LParen "(" @1304..1305
+          elements: BindingPattern@1305..1306
+            name: Name@1305..1306
+              token: Word "a" @1305..1306
+          elements: Comma "," @1306..1307
+          elements: BindingPattern@1308..1329
+            name: Name@1308..1313
+              token: Word "inner" @1308..1313
+            colon: Colon ":" @1313..1314
+            pattern: TuplePattern@1315..1329
+              l: LParen "(" @1315..1316
+              elements: BindingPattern@1316..1321
+                introducer: Own "own" @1316..1319
+                name: Name@1320..1321
+                  token: Word "b" @1320..1321
+              elements: Comma "," @1321..1322
+              elements: BindingPattern@1323..1328
+                introducer: Own "own" @1323..1326
+                name: Name@1327..1328
+                  token: Word "c" @1327..1328
+              r: RParen ")" @1328..1329
+          r: RParen ")" @1329..1330
+        eq: Equals "=" @1331..1332
+        init: PathExpr@1333..1339
+          head: Name@1333..1339
+            token: Word "nested" @1333..1339
+        semi: Semicolon ";" @1339..1340
+      tail: BinaryExpr@1345..1364
+        lhs: BinaryExpr@1345..1354
+          lhs: BinaryExpr@1345..1350
+            lhs: PathExpr@1345..1346
+              head: Name@1345..1346
+                token: Word "a" @1345..1346
+            op: Plus "+" @1347..1348
+            rhs: PathExpr@1349..1350
+              head: Name@1349..1350
+                token: Word "b" @1349..1350
+          op: Plus "+" @1351..1352
+          rhs: PathExpr@1353..1354
+            head: Name@1353..1354
+              token: Word "c" @1353..1354
+        op: Plus "+" @1355..1356
+        rhs: TupleFieldExpr@1357..1364
+          base: PathExpr@1357..1362
+            head: Name@1357..1362
+              token: Word "inner" @1357..1362
+          dot: Dot "." @1362..1363
+          slot: Integer "0" @1363..1364
+      r: RBrace "}" @1365..1366
+  items: FunctionDef@1453..1559
+    kw: Function "function" @1453..1461
+    name: Name@1462..1476
+      token: Word "own_is_missing" @1462..1476
+    params: ParamList@1476..1488
+      l: LParen "(" @1476..1477
+      params: Param@1477..1487
+        name: Name@1477..1478
+          token: Word "p" @1477..1478
+        ascription: TypeAscription@1478..1487
+          colon: Colon ":" @1478..1479
+          ty: PathType@1480..1487
+            head: Name@1480..1487
+              token: Word "CdPoint" @1480..1487
+      r: RParen ")" @1487..1488
+    ret: ReturnType@1489..1495
+      arrow: Arrow "->" @1489..1491
+      ty: PathType@1492..1495
+        head: Name@1492..1495
+          token: Word "int" @1492..1495
+    body: Block@1496..1559
+      l: LBrace "{" @1496..1497
+      tail: MatchExpr@1502..1557
+        kw: Match "match" @1502..1507
+        scrutinee: MatchParen@1508..1511
+          l: LParen "(" @1508..1509
+          expr: PathExpr@1509..1510
+            head: Name@1509..1510
+              token: Word "p" @1509..1510
+          r: RParen ")" @1510..1511
+        l: LBrace "{" @1512..1513
+        arms: MatchArm@1522..1551
+          pattern: DestructurePattern@1522..1543
+            path: PathType@1522..1529
+              head: Name@1522..1529
+                token: Word "CdPoint" @1522..1529
+            l: LBrace "{" @1530..1531
+            fields: FieldPattern@1532..1538
+              name: Name@1532..1533
+                token: Word "x" @1532..1533
+              colon: Colon ":" @1533..1534
+              pattern: TypePattern@1535..1538
+                ty: PathType@1535..1538
+                  head: Name@1535..1538
+                    token: Word "int" @1535..1538
+            fields: Comma "," @1538..1539
+            fields: FieldPattern@1540..1541
+              name: Name@1540..1541
+                token: Word "y" @1540..1541
+            r: RBrace "}" @1542..1543
+          arrow: FatArrow "=>" @1544..1546
+          body: TupleFieldExpr@1547..1550
+            base: PathExpr@1547..1548
+              head: Name@1547..1548
+                token: Word "y" @1547..1548
+            dot: Dot "." @1548..1549
+            slot: Integer "0" @1549..1550
+          comma: Comma "," @1550..1551
+        r: RBrace "}" @1556..1557
+      r: RBrace "}" @1558..1559
+error @275..278: the `own` in front of the whole pattern already covers this name
+error @386..389: the `own` in front of the whole pattern already covers this name
+error @483..486: the `own` in front of the whole pattern already covers this name
+error @497..500: the `own` in front of the whole pattern already covers this name
+error @636..639: the `own` in front of the whole pattern already covers this name
+error @771..774: the `own` in front of the whole pattern already covers this name
+error @923..926: the `own` in front of the whole pattern already covers this name
+error @955..958: the `own` in front of the whole pattern already covers this name
+error @1540..1541: this names a new variable, so it needs an `own`: write it in front of the class

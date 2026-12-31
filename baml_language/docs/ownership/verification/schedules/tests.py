@@ -5,7 +5,10 @@ import sys
 from base import *
 # name: (program, accepted by the doc's rules, {expected facts}, options)
 #   out: number of outcomes   dead: is a deadlock possible   bad: kinds that must show (any one of them), '' = none
-#   logs: what the main task wrote, in order   ends: the error the program ends with
+#   logs: what the main task wrote, in order   ends: the error the program ends with. Not given: an accepted program ends without one,
+#   unless something in it is cancelled on purpose (kill)
+IDX = 'function idx(mut n: int) -> int { n += 1; 0 }\nfunction same(n: int) -> int { n }\nfunction two(a: int, b: int) -> void { print(a, b); }\n'
+SHUT = 'function shut(q: Mutex<int>, a: int[]) -> int[] lends { a, q } { defer { log("shut"); q.lock() += 1; } lend a }\n'
 RELOCK = 'function relock(q: Mutex<int>) -> void { defer { q.lock() += 1; } }\n'
 T = {
 'two looks': ('scope { spawn { print(xs); }; spawn { print(xs); }; print(xs); }', 1, dict(out=1, dead=0)),
@@ -21,7 +24,7 @@ T = {
 'await in a lock': ('own q = Mutex.new(0); scope { own a = spawn { q.lock() += 1; 5 }; borrow g = q.lock(); print(await a); }', 1, dict(dead=1)),
 'await in a lock, fine': ('own q = Mutex.new(0); scope { own a = spawn { 5 }; borrow mut g = q.lock(); g += await a; } print(q.lock());', 1, dict(out=1, dead=0)),
 'lock cycle': ('own p = Mutex.new(0); own q = Mutex.new(0); scope { spawn { borrow a = p.lock(); borrow b = q.lock(); }; spawn { borrow a = q.lock(); borrow b = p.lock(); }; }', 1, dict(dead=1)),
-'lock twice': ('own q = Mutex.new(0); borrow a = q.lock(); borrow b = q.lock();', 1, dict(out=1, dead=0)),
+'lock twice': ('own q = Mutex.new(0); borrow a = q.lock(); borrow b = q.lock();', 1, dict(out=1, dead=0, ends="'locked twice'")),
 'loaned lock': ('own q = Mutex.new(0); scope { spawn { borrow mut c = grab(q); c += 1; log("io"); c += 1; }; spawn { borrow mut c = grab(q); print(c); }; }', 1, dict(out=2, dead=0)),
 'loaned part of a lock': ('own q = Mutex.new(Base { a: [1], b: [], n: 0 }); scope { spawn { borrow mut c = part(q); c.push(1); }; spawn { borrow mut c = part(q); c.push(2); }; } borrow e = part(q); print(e);', 1, dict(out=2, dead=0)),
 'lock lent to a task': ('own q = Mutex.new(0); borrow mut g = q.lock(); scope { spawn |mut g| { g += 1; }; } drop g; print(q.lock());', 1, dict(out=1, dead=0)),
@@ -104,6 +107,20 @@ T = {
 'part of a lock to a function': ('own q = Mutex.new(Base { a: [1], b: [], n: 0 }); scope { spawn { pushes(mut q.lock().a, 7); }; spawn { q.lock().a.push(2); }; } print(q.lock());', 1, dict(out=2, dead=0)),
 'cloned list, cloned handle': ('own q = Mutex.new(0); own h = q.clone(); own ys = xs.clone(); scope { spawn |mut xs| { xs.push(3); h.lock() += 1; }; ys.push(4); print(ys); } print(xs, q.lock());', 1, dict(logs='[1,2,4]|[1,2,3] 1')),
 'argument changed by a later one': ('function grow(mut a: int[]) -> int { a.push(3); a.length() }\nborrow f = (x: int[], y: int) -> { print(x, y); }; f(xs, grow(mut xs)); print(xs, grow(mut xs));', 1, dict(logs='[1,2,3] 3|[1,2,3,3] 4')),
+# the index of an argument is worked out in its turn, and only once
+'index, then a later argument: print': (IDX + 'print(xs[idx(mut n)], same(n)); print(n);', 1, dict(logs='1 1|1')),
+'index, then a later argument: function': (IDX + 'two(xs[idx(mut n)], same(n)); print(n);', 1, dict(logs='1 1|1')),
+'index, then a later argument: closure': (IDX + 'borrow f = (a: int, b: int) -> { print(a, b); }; f(xs[idx(mut n)], same(n)); print(n);', 1, dict(logs='1 1|1')),
+'index in front of a method': (IDX + 'class W { l: int[] function len(self) -> int { self.l.length() } }\nown ws = [W { l: [1] }]; print(ws[idx(mut n)].len()); print(n);', 1, dict(logs='1|1')),
+'index in a list of borrows': (IDX + 'borrow b = [xs[idx(mut n)]]; print(b, n);', 1, dict(logs='[1] 1')),
+'element removed by a later argument': ('own l = [[1], [2]]; print(l[0], l.remove(0)); own k = [[1]]; { print(k[0], k.remove(0)); } catch { print(l); }', 1, dict(logs='[2] [1]|caught no such element|[[2]]')),
+# cleanup that fails: the rest still runs, and the newest error comes out
+'cleanup fails during an error': (RELOCK + 'own q = Mutex.new(0); borrow g = q.lock(); { defer { log("last"); } defer { relock(q); } throw "e"; } catch { print(xs); }', 1, dict(logs="'last'|caught locked twice|[1,2]")),
+'two cleanups fail': (RELOCK + 'own q = Mutex.new(0); borrow g = q.lock(); { defer { risky([1, 2]); } defer { relock(q); } log("a"); } catch { print(xs); }', 1, dict(logs="'a'|caught 'risky'|[1,2]")),
+'two loans to one call fail to end': (SHUT + 'own q = Mutex.new(0); borrow g = q.lock(); { print(shut(q, xs), shut(q, ys)); } catch { xs.push(3); ys.push(5); print(xs, ys); }', 1, dict(logs="[1,2] [4]|'shut'|'shut'|caught locked twice|[1,2,3] [4,5]")),
+'cleanup fails during a cancel': ('own q = Mutex.new(0); own c: Channel<int> = Channel.new(); own t = c.sender(); { scope { spawn { { borrow g = q.lock(); defer { q.lock() += 1; } print(await c.receive()); } catch { log("caught inside"); } log("after"); }; throw "e"; } } catch { print(xs); }', 1, dict(logs="caught 'e'|[1,2]", task='')),
+# an error nobody awaited comes out, however the scope is left
+'task fails, scope left by a lend': ('function f(a: int[]) -> int[] lends { a } { scope { defer { log("d"); } spawn { throw "t"; }; if (a.length() > 0) { lend a } } lend a }\n{ borrow b = f(xs); print(b); } catch { xs.push(3); print(xs); }', 1, dict(logs="'d'|caught 't'|[1,2,3]")),
 }
 def main():
     fail = 0
@@ -119,9 +136,11 @@ def main():
             if ok == 1 and kinds: why.append(f'BAD {r.bads}')
             if want.get('bad') and not kinds & set(want['bad'].split()): why.append(f'wanted {want["bad"]}, saw {kinds}')
             if 'out' in want and ok and len(r.outcomes) != want['out']: why.append(f'{len(r.outcomes)} outcomes')
-            if 'logs' in want and {'|'.join(dict(o[1]).get('m', ())) for o in r.outcomes} != {want['logs']}: why.append(f'logs {[o[1] for o in r.outcomes]}')
-            if 'ends' in want and {dict(o[0])['failed'] for o in r.outcomes} != {want['ends']}: why.append(f'ends {[o[0][-1] for o in r.outcomes]}')
-            if 'dead' in want and bool(r.deadlocks) != bool(want['dead']): why.append(f'deadlocks {list(r.deadlocks)}')
+            for key, task in ('logs', 'm'), ('task', 'm.1'):               # what the main task and the first one it started wrote
+                if key in want and {'|'.join(dict(o[1]).get(task, ())) for o in r.outcomes} != {want[key]}: why.append(f'{key} {[o[1] for o in r.outcomes]}')
+            ended = {dict(o[0])['failed'] for o in r.outcomes}
+            if ended != {want['ends']} if 'ends' in want else ok == 1 and not opt.get('kill') and ended - {''}: why.append(f'ends {[o[0][-1] for o in r.outcomes]}')
+            if (ok or 'dead' in want) and bool(r.deadlocks) != bool(want.get('dead')): why.append(f'deadlocks {list(r.deadlocks)}')
         if any(set(r.outcomes) != set(rs[0].outcomes) or set(r.deadlocks) != set(rs[0].deadlocks) for r in rs[1:]) and not rs[0].bads: why.append('modes disagree')
         fail += bool(why); print('FAIL' if why else 'ok  ', name.ljust(24), f'{rs[0].states:5} states {rs[0].paths:9} schedules | fast {rs[1].states:4}', *why[:2])
     print(f'{len(T)} programs, {fail} wrong'); return fail

@@ -9,13 +9,13 @@ class TsfPlain {
 }
 
 function big_str() -> string throws never {
-    let s = 42n.to_string();
+    own s = 42n.to_string();
      // ^ string
     s
 }
 
 function float_str(f: float) -> string throws never {
-    let t = (-0.5).to_string();
+    own t = (-0.5).to_string();
      // ^ string
     f.to_string()
 }

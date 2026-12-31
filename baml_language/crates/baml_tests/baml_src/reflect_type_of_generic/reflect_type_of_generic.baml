@@ -93,7 +93,7 @@ function make_describer<T>() -> () -> string throws never {
 }
 
 function closure_captures_type_arg_user_fn() -> string {
-    let f = make_describer<User>();
+    own f = make_describer<User>();
     f()
 }
 
@@ -102,7 +102,7 @@ test "closure_captures_type_arg_user" {
 }
 
 function closure_captures_type_arg_int_fn() -> string {
-    let f = make_describer<int>();
+    own f = make_describer<int>();
     f()
 }
 
@@ -179,7 +179,7 @@ function make_array_describer<T>() -> () -> string throws never {
 }
 
 function closure_captures_type_arg_array_of_user_fn() -> string {
-    let f = make_array_describer<User>();
+    own f = make_array_describer<User>();
     f()
 }
 
@@ -192,7 +192,7 @@ function make_opt_describer<T>() -> () -> string throws never {
 }
 
 function closure_captures_type_arg_optional_of_int_fn() -> string {
-    let f = make_opt_describer<int>();
+    own f = make_opt_describer<int>();
     f()
 }
 
@@ -215,7 +215,7 @@ class Holder {
 }
 
 function type_of_depth3_path_in_method_fn() -> string {
-    let h: Holder = Holder { box: Box<int> { value: 42 } };
+    own h: Holder = Holder { box: Box<int> { value: 42 } };
     h.box.describe()
 }
 
@@ -240,7 +240,7 @@ class Outer<T> {
 }
 
 function type_of_depth3_picks_inner_type_param_fn() -> string {
-    let o: Outer<int> = Outer<int> { inner: Inner<int> { v: 7 } };
+    own o: Outer<int> = Outer<int> { inner: Inner<int> { v: 7 } };
     o.outer_describe()
 }
 
@@ -265,7 +265,7 @@ class HolderStr<T> {
 }
 
 function type_of_self_field_method_depth3_fn() -> string {
-    let h: HolderStr<string> = HolderStr<string> { inner: InnerShow<string> { v: "x" } };
+    own h: HolderStr<string> = HolderStr<string> { inner: InnerShow<string> { v: "x" } };
     h.delegate()
 }
 
@@ -290,7 +290,7 @@ class Root {
 }
 
 function type_of_depth4_path_picks_prefix_class_args_fn() -> string {
-    let r: Root = Root { mid: Mid { leaf: Leaf<int> { v: 1 } } };
+    own r: Root = Root { mid: Mid { leaf: Leaf<int> { v: 1 } } };
     r.mid.leaf.describe()
 }
 
@@ -312,7 +312,7 @@ function make_eight_describer<A, B, C, D, E, F, G, H>() -> () -> string throws n
 }
 
 function eight_type_args_fn() -> string[] {
-    let describers = [
+    own describers = [
         make_eight_describer<int, string, bool, float, int, string, bool, float>(),
         make_eight_describer<int, string, bool, float, int, string, bool, User>(),
         make_eight_describer<int, string, bool, float, int, string, bool, float>(),
@@ -335,7 +335,7 @@ function make_nine_describer<A, B, C, D, E, F, G, H, I>() -> () -> string throws
 }
 
 function nine_type_args_fn() -> string[] {
-    let describers = [
+    own describers = [
         make_nine_describer<int, string, bool, float, int, string, bool, float, int>(),
         make_nine_describer<int, string, bool, float, int, string, bool, float, User>(),
         make_nine_describer<int, string, bool, float, int, string, bool, float, int>(),
@@ -358,7 +358,7 @@ function make_ten_describer<A, B, C, D, E, F, G, H, I, J>() -> () -> string thro
 }
 
 function ten_type_args_fn() -> string[] {
-    let describers = [
+    own describers = [
         make_ten_describer<int, string, bool, float, int, string, bool, float, int, string>(),
         make_ten_describer<int, string, bool, float, int, string, bool, float, int, User>(),
         make_ten_describer<int, string, bool, float, int, string, bool, float, int, string>(),

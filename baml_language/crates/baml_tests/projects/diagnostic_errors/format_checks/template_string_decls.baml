@@ -54,7 +54,7 @@ TriviaTemplate // name trailing
 
 function WithControl(items: string[]) -> string {
     `
-        ${for (let item in items)}
+        ${for (own item in items)}
         - ${item}
         ${endfor}
     `

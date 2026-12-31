@@ -8,9 +8,9 @@ function ErrorDiagnostics(files: map<string, string>) -> reflect.Diagnostic[] th
 }
 
 function AssertHasAnyMessage(files: map<string, string>, needles: string[]) -> void throws never {
-    let diagnostics = ErrorDiagnostics(files);
-    for (let needle in needles) {
-        for (let diagnostic in diagnostics) {
+    own diagnostics = ErrorDiagnostics(files);
+    for (own needle in needles) {
+        for (own diagnostic in diagnostics) {
             if (diagnostic.message.includes(needle)) {
                 return;
             }
@@ -24,10 +24,10 @@ function AssertHasDiagnostic(
     code: string,
     needles: string[],
 ) -> void throws never {
-    for (let diagnostic in ErrorDiagnostics(files)) {
+    for (own diagnostic in ErrorDiagnostics(files)) {
         if (code == "" || diagnostic.code == code) {
-            let matches = true;
-            for (let needle in needles) {
+            own matches = true;
+            for (own needle in needles) {
                 if (!diagnostic.message.includes(needle)) {
                     matches = false;
                 }
@@ -41,7 +41,7 @@ function AssertHasDiagnostic(
 }
 
 function AssertLacksCode(files: map<string, string>, code: string) -> void throws never {
-    for (let diagnostic in ErrorDiagnostics(files)) {
+    for (own diagnostic in ErrorDiagnostics(files)) {
         if (diagnostic.code == code) {
             baml.sys.panic(`unexpected compiler diagnostic code ${code}`)
         }
@@ -49,9 +49,9 @@ function AssertLacksCode(files: map<string, string>, code: string) -> void throw
 }
 
 function AssertLacksDiagnostic(files: map<string, string>, needles: string[]) -> void throws never {
-    for (let diagnostic in ErrorDiagnostics(files)) {
-        let matches = true;
-        for (let needle in needles) {
+    for (own diagnostic in ErrorDiagnostics(files)) {
+        own matches = true;
+        for (own needle in needles) {
             if (!diagnostic.message.includes(needle)) {
                 matches = false;
             }
@@ -67,8 +67,8 @@ function AssertCodeCount(
     code: string,
     expected: int,
 ) -> void throws never {
-    let count = 0;
-    for (let diagnostic in ErrorDiagnostics(files)) {
+    own count = 0;
+    for (own diagnostic in ErrorDiagnostics(files)) {
         if (diagnostic.code == code) {
             count += 1;
         }
@@ -87,7 +87,7 @@ function AssertHasErrors(files: map<string, string>) -> void throws never {
 }
 
 function AssertAllErrorsContain(files: map<string, string>, needle: string) -> void throws never {
-    for (let diagnostic in ErrorDiagnostics(files)) {
+    for (own diagnostic in ErrorDiagnostics(files)) {
         if (!diagnostic.message.includes(needle)) {
             baml.sys.panic(`unexpected diagnostic without ${needle}: ${diagnostic.message}`)
         }
@@ -95,8 +95,8 @@ function AssertAllErrorsContain(files: map<string, string>, needle: string) -> v
 }
 
 function AssertAllErrorsLack(files: map<string, string>, needles: string[]) -> void throws never {
-    for (let diagnostic in ErrorDiagnostics(files)) {
-        for (let needle in needles) {
+    for (own diagnostic in ErrorDiagnostics(files)) {
+        for (own needle in needles) {
             if (diagnostic.message.includes(needle)) {
                 baml.sys.panic(`unexpected diagnostic containing ${needle}: ${diagnostic.message}`)
             }
@@ -429,7 +429,7 @@ test "class_without_implements_cannot_satisfy_interface_param" {
                 }
 
                 function main() -> string {
-                    let r = Robot {}
+                    own r = Robot {}
                     return describe(r)
                 }
             `,
@@ -494,7 +494,7 @@ test "class_own_method_does_not_resolve_ambiguous_interface_method_call" {
                     }
                 }
                 function main() -> string {
-                    let h = Hybrid {}
+                    own h = Hybrid {}
                     return h.encode()
                 }
             `,
@@ -515,7 +515,7 @@ test "qualified_interface_field_construction_is_compile_error" {
                     implements Config {}
                 }
                 function main() -> string {
-                    let s = Server { Config.host: "localhost" }
+                    own s = Server { Config.host: "localhost" }
                     return s.host
                 }
             `,
@@ -538,7 +538,7 @@ test "simple_interface_field_view_construction_is_compile_error" {
                     }
                 }
                 function main() -> string {
-                    let p = Person { name: "Ada" }
+                    own p = Person { name: "Ada" }
                     return p.title
                 }
             `,
@@ -577,7 +577,7 @@ test "unqualified_same_name_interface_field_access_is_ambiguous" {
                     implements Labeled { name as labeled_name }
                 }
                 function main() -> string {
-                    let i = Item { named_name: "widget", labeled_name: "WIDGET-001" }
+                    own i = Item { named_name: "widget", labeled_name: "WIDGET-001" }
                     return i.name
                 }
             `,
@@ -604,9 +604,9 @@ test "generic_interface_field_links_swapped_type_var_impls_overlap" {
                     }
                 }
                 function main() -> bool {
-                    let p: Pair<int, string> = Pair { left: 7, right: "seven" }
-                    let lr: Slot<int, string> = p
-                    let rl: Slot<string, int> = p
+                    own p: Pair<int, string> = Pair { left: 7, right: "seven" }
+                    own lr: Slot<int, string> = p
+                    own rl: Slot<string, int> = p
                     return lr.value == 7 && rl.value == "seven"
                 }
             `,
@@ -637,9 +637,9 @@ test "generic_interface_method_swapped_type_var_impls_overlap" {
                     }
                 }
                 function main() -> bool {
-                    let p: Pair<int, string> = Pair { left: 7, right: "seven" }
-                    let lr: Reporter<int, string> = p
-                    let rl: Reporter<string, int> = p
+                    own p: Pair<int, string> = Pair { left: 7, right: "seven" }
+                    own lr: Reporter<int, string> = p
+                    own rl: Reporter<string, int> = p
                     return lr.show() == 7 && rl.show() == "seven"
                 }
             `,
@@ -661,7 +661,7 @@ test "old_interface_qualified_projection_is_compile_error" {
                     }
                 }
                 function bad() -> string {
-                    let d = Dog {}
+                    own d = Dog {}
                     return d.Animal.speak()
                 }
             `,
@@ -726,7 +726,7 @@ test "bound_self_method_value_rejects_heterogeneous_arg" {
                     function addOne(self, other: Self) -> int throws never
                 }
                 function cross<T extends Adder, U extends Adder>(x: T, y: U) -> int {
-                    let f = x.addOne
+                    own f = x.addOne
                     return f(y)
                 }
             `,
@@ -886,7 +886,7 @@ test "generic_bound_violation_is_compile_error" {
                     return items[0].name
                 }
                 function main() -> string {
-                    let xs: int[] = [1, 2, 3]
+                    own xs: int[] = [1, 2, 3]
                     return first_name<int>(xs)
                 }
             `,
@@ -904,7 +904,7 @@ test "generic_bound_violation_in_instantiation_expr_is_compile_error" {
                     return items[0].name
                 }
                 function main() -> string {
-                    let f = first_name<int>;
+                    own f = first_name<int>;
                     return "ok"
                 }
             `,
@@ -960,7 +960,7 @@ test "generic_interface_method_explicit_type_args_are_checked" {
                     }
                 }
                 function bad() -> string {
-                    let e: Echo<int> = Echoer {}
+                    own e: Echo<int> = Echoer {}
                     return e.echo<int>("nope")
                 }
             `,
@@ -1300,8 +1300,8 @@ test "cast_from_one_interface_to_another_when_class_implements_both_is_error" {
                     }
                 }
                 function main() -> string {
-                    let a: Animal = Dog {}
-                    let s: Swimmer = a
+                    own a: Animal = Dog {}
+                    own s: Swimmer = a
                     return s.swim()
                 }
             `,
@@ -1329,7 +1329,7 @@ test "as_rejects_interface_downcast" {
                     }
                 }
                 function bad(a: Animal) -> string {
-                    let s = a.upcast<Swimmer>()
+                    own s = a.upcast<Swimmer>()
                     return s.swim()
                 }
             `,
@@ -1403,7 +1403,7 @@ test "default_keyword_inside_lambda_inside_implements_block" {
                 class L {
                     implements Logger {
                         function log(self, msg: string) -> string {
-                            let f = (m: string) => default.log(m)
+                            own f = (m: string) => default.log(m)
                             return f(msg)
                         }
                     }
@@ -1775,7 +1775,7 @@ test "inherited_generic_interface_field_construction_uses_parent_args" {
                     }
                 }
                 function main() -> void {
-                    let b = Box { value: "wrong" }
+                    own b = Box { value: "wrong" }
                 }
             `,
         },
@@ -1796,7 +1796,7 @@ test "bare_interface_method_value_requires_inferable_self" {
                     implements Label<int> {}
                 }
                 function main() -> void {
-                    let label = Label.label
+                    own label = Label.label
                 }
             `,
         },
@@ -1839,8 +1839,8 @@ test "cross_interface_assignment_is_compile_error" {
                     }
                 }
                 function bad() -> string {
-                    let a: Animal = Duck {}
-                    let s: Swimmer = a
+                    own a: Animal = Duck {}
+                    own s: Swimmer = a
                     return s.swim()
                 }
             `,
@@ -2055,7 +2055,7 @@ test "form2_does_not_apply_when_bound_not_satisfied" {
                     function display(self) -> string { return self.name }
                 }
                 function bad() -> string {
-                    let item: Printable = Rock { label: "igneous" }
+                    own item: Printable = Rock { label: "igneous" }
                     return item.display()
                 }
             `,
@@ -2072,7 +2072,7 @@ test "bounded_generic_function_type_annotation_is_rejected" {
                     function myMethod(self) -> int throws never
                 }
                 function main() -> void {
-                    let method : <T extends MyInterface>(T) -> int = MyInterface.myMethod
+                    own method : <T extends MyInterface>(T) -> int = MyInterface.myMethod
                 }
             `,
         },
@@ -2086,7 +2086,7 @@ test "parenthesized_generic_apply_is_rejected" {
             "parenthesized_generic_apply_is_rejected.baml": `
                 function identity<T>(x: T) -> T { x }
                 function caller() -> string {
-                    let f = (identity)<int>
+                    own f = (identity)<int>
                     return "ok"
                 }
             `,
@@ -2104,7 +2104,7 @@ test "inferred_interface_method_reference_rejects_receiver_outside_bound" {
                 }
                 class Other {}
                 function main() -> int {
-                    let method = MyInterface.myMethod
+                    own method = MyInterface.myMethod
                     return method(Other {})
                 }
             `,
@@ -2765,9 +2765,9 @@ test "fuzz_bug08_generic_class_overlapping_type_arg_impls_rejected" {
                 }
 
                 function main() -> bool {
-                    let p: Pair<int, string> = Pair { left: 7, right: "seven" }
-                    let gr: Getter<string> = p
-                    let val = gr.get()
+                    own p: Pair<int, string> = Pair { left: 7, right: "seven" }
+                    own gr: Getter<string> = p
+                    own val = gr.get()
                     return val == "seven"
                 }
             `,
@@ -2796,7 +2796,7 @@ test "fuzz_bug09_same_generic_iface_diff_typeargs_unqualified_call_ambiguous" {
                 }
 
                 function main() -> int {
-                    let m = MultiFormat { int_val: 42, str_val: "hello" }
+                    own m = MultiFormat { int_val: 42, str_val: "hello" }
                     return m.convert()
                 }
             `,
@@ -2821,7 +2821,7 @@ test "fuzz_bug11_ambiguous_generic_field_error_includes_type_args" {
                 }
 
                 function main() -> int {
-                    let b = MultiBox { int_v: 42, str_v: "hello" }
+                    own b = MultiBox { int_v: 42, str_v: "hello" }
                     return b.value
                 }
             `,
@@ -2850,11 +2850,11 @@ test "fuzz_bug12_generic_pair_overlapping_type_arg_impls_rejected" {
                 }
 
                 function main() -> bool {
-                    let p: GenPair<int, string> = GenPair { left: 42, right: "world" }
-                    let rl: Slot<int> = p
-                    let rr: Slot<string> = p
-                    let lv = rl.get()
-                    let rv = rr.get()
+                    own p: GenPair<int, string> = GenPair { left: 42, right: "world" }
+                    own rl: Slot<int> = p
+                    own rr: Slot<string> = p
+                    own lv = rl.get()
+                    own rv = rr.get()
                     // Each interface view dispatches to its own impl block:
                     // lv == 42 (Slot<int>) && rv == "world" (Slot<string>).
                     return lv == 42 && rv == "world"
@@ -2885,9 +2885,9 @@ test "fuzz_bug13_generic_field_link_overlapping_type_arg_impls_rejected" {
                 }
 
                 function main() -> bool {
-                    let p: GenPair<int, string> = GenPair { left: 7, right: "seven" }
-                    let i: Slot<int> = p
-                    let s: Slot<string> = p
+                    own p: GenPair<int, string> = GenPair { left: 7, right: "seven" }
+                    own i: Slot<int> = p
+                    own s: Slot<string> = p
                     // Each field-link view selects the impl block matching its type arg:
                     // i.value == 7 (Slot<int>) && s.value == "seven" (Slot<string>).
                     return i.value == 7 && s.value == "seven"
@@ -2918,9 +2918,9 @@ test "fuzz_bug14_generic_overlapping_type_arg_impls_reject_as_projection" {
                 }
 
                 function main() -> bool {
-                    let p: GenPair<int, string> = GenPair { left: 42, right: "world" }
+                    own p: GenPair<int, string> = GenPair { left: 42, right: "world" }
                     // Explicit .upcast<>() projection should select the Slot<string> block
-                    let rv = p.upcast<Slot<string>>().get()
+                    own rv = p.upcast<Slot<string>>().get()
                     return rv == "world"
                 }
             `,
@@ -2965,7 +2965,7 @@ test "fuzz_bug22_old_projection_syntax_is_no_member_error" {
                     }
                 }
                 function main() -> int {
-                    let b = IntBox { value: 42 }
+                    own b = IntBox { value: 42 }
                     return b.Container.get()
                 }
             `,
@@ -2991,7 +2991,7 @@ test "fuzz_bug25_two_same_named_default_methods_are_ambiguous" {
                 }
 
                 function main() -> string {
-                    let x = Both {}
+                    own x = Both {}
                     return x.tag()
                 }
             `,
@@ -3019,7 +3019,7 @@ test "fuzz_bug26_default_plus_required_same_name_is_ambiguous" {
                 }
 
                 function main() -> string {
-                    let x = Impl {}
+                    own x = Impl {}
                     return x.process()  // E0121: ambiguous between the default and required \`process\`
                 }
             `,
@@ -3046,7 +3046,7 @@ test "fuzz_bug27_same_generic_iface_diff_typeargs_no_receiver_is_ambiguous" {
                 }
 
                 function main() -> int {
-                    let m = Multi {}
+                    own m = Multi {}
                     return m.convert()  // E0121: ambiguous between Converter<int> and Converter<string>
                 }
             `,
@@ -3071,7 +3071,7 @@ test "fuzz_bug28_ambiguous_generic_field_error_lists_type_args" {
                 }
 
                 function main() -> string {
-                    let p = Pair { int_value: 1, str_value: "hi" }
+                    own p = Pair { int_value: 1, str_value: "hi" }
                     return p.value
                 }
             `,
@@ -3115,8 +3115,8 @@ test "wf3_generic_default_method_overlapping_type_arg_impls_rejected" {
                     }
                 }
                 function main() -> string {
-                    let p: GenPair<int, string> = GenPair { left: 7, right: "seven" }
-                    let s: Slot<string> = p
+                    own p: GenPair<int, string> = GenPair { left: 7, right: "seven" }
+                    own s: Slot<string> = p
                     return s.describe()
                 }
             `,
@@ -3143,7 +3143,7 @@ test "wf3_monomorph_collision_overlapping_impls_rejected" {
                     }
                 }
                 function main() -> int {
-                    let p: Pair<int, int> = Pair { left: 7, right: 99 }
+                    own p: Pair<int, int> = Pair { left: 7, right: 99 }
                     return p.get()
                 }
             `,
@@ -3164,7 +3164,7 @@ test "wf3_unsatisfied_blanket_bound_message_names_bound" {
                     function display(self) -> string { return self.value.name }
                 }
                 function main() -> string {
-                    let item: Printable = Box<Rock> { value: Rock { label: "ig" } }
+                    own item: Printable = Box<Rock> { value: Rock { label: "ig" } }
                     return item.display()
                 }
             `,
@@ -3189,7 +3189,7 @@ test "wf3_as_to_unimplemented_interface_message_mentions_implement" {
                     }
                 }
                 function main() -> string {
-                    let c = Cat {}
+                    own c = Cat {}
                     return c.upcast<Vehicle>().drive()
                 }
             `,
@@ -3208,13 +3208,13 @@ test "wf3_default_as_bare_value_is_rejected" {
                 class C {
                     implements Logger {
                         function log(self, msg: string) -> string {
-                            let x = default
+                            own x = default
                             return msg
                         }
                     }
                 }
                 function main() -> string {
-                    let c = C {}
+                    own c = C {}
                     return c.log("hi")
                 }
             `,
@@ -3260,7 +3260,7 @@ test "wf3_all_default_requires_parent_still_needs_explicit_implements" {
                     implements B {}
                 }
                 function main() -> string {
-                    let c: B = C {}
+                    own c: B = C {}
                     return c.bye()
                 }
             `,
@@ -3280,7 +3280,7 @@ test "wf3_requires_cycle_reports_full_path" {
                     implements B { function fb(self) -> string { return "b" } }
                 }
                 function main() -> string {
-                    let c: A = C {}
+                    own c: A = C {}
                     return c.fa()
                 }
             `,
@@ -3415,7 +3415,7 @@ test "union_fuzz_pr_shared_implementor_method_in_iface_union_has_no_common_inter
                 interface B { function m(self) -> string  throws never { return "from-B" } }
                 class C { implements A {} implements B {} }
                 function call(x: A | B) -> string { return x.m() }
-                function main() -> string { let c: A = C {}; return call(c) }
+                function main() -> string { own c: A = C {}; return call(c) }
             `,
         },
         "no common interface that declares",
@@ -3432,8 +3432,8 @@ test "union_fuzz_pr_disjoint_implementors_iface_union_is_rejected" {
                 class Cat { implements B {} }
                 function call(x: A | B) -> string { return x.m() }
                 function main() -> string {
-                  let d: A = Dog {}
-                  let c: B = Cat {}
+                  own d: A = Dog {}
+                  own c: B = Cat {}
                   return call(d) + call(c)
                 }
             `,
@@ -3454,8 +3454,8 @@ test "union_fuzz_f03_conflicting_union_field_has_no_common_interface" {
                   if b { return Dog { id: "rex" } } else { return Car { id: 7 } }
                 }
                 function main() -> string {
-                  let u: Animal | Vehicle = pick(false)
-                  let v: string = u.id
+                  own u: Animal | Vehicle = pick(false)
+                  own v: string = u.id
                   return v
                 }
             `,
@@ -3485,7 +3485,7 @@ test "union_fuzz_f07_shared_method_on_iface_union_is_a_compile_error" {
                   }
                 }
                 function main() -> string {
-                  let v: Animal | Vehicle = Dog {};
+                  own v: Animal | Vehicle = Dog {};
                   return v.speak();
                 }
             `,
@@ -3503,7 +3503,7 @@ test "union_fuzz_f11_conflicting_union_field_read_is_rejected" {
                 class Dog { id: string  implements Animal {} }
                 class Car { id: int  implements Vehicle {} }
                 function readBool(u: Animal | Vehicle) -> bool {
-                  let v: bool = u.id
+                  own v: bool = u.id
                   return v
                 }
                 function main() -> bool { return readBool(Dog { id: "x" }) }
@@ -3556,7 +3556,7 @@ test "union_fuzz_f17_projection_failure_names_full_generic_interface" {
                   return x.upcast<Cargo<int>>().payload
                 }
                 function main() -> int {
-                  let b: Box<int> | Box<string> = Box<string> { inner: "oops" }
+                  own b: Box<int> | Box<string> = Box<string> { inner: "oops" }
                   return takeInt(b)
                 }
             `,
@@ -3582,7 +3582,7 @@ test "field_chain_abstract_interface_method_arity_checked" {
                     c: Conv
                 }
                 function main() -> int {
-                    let h = Holder { c: Celsius { tag: "x" } };
+                    own h = Holder { c: Celsius { tag: "x" } };
                     h.c.convert<int, string>(5)
                 }
             `,
@@ -3842,8 +3842,8 @@ test "match_without_catchall_on_interface_is_compile_error" {
 
                 function describe(a: Animal) -> string {
                     return match (a) {
-                        let d: Dog => "dog"
-                        let c: Cat => "cat"
+                        own d: Dog => "dog"
+                        own c: Cat => "cat"
                     }
                 }
             `,
@@ -3920,7 +3920,7 @@ test "unqualified_call_on_ambiguous_class_errors" {
                     }
                 }
                 function main() -> string {
-                    let h = Hybrid {}
+                    own h = Hybrid {}
                     return h.encode()
                 }
             `,
@@ -3956,7 +3956,7 @@ test "three_way_unqualified_call_lists_every_source" {
                     }
                 }
                 function main() -> string {
-                    let t = Tri {}
+                    own t = Tri {}
                     return t.id()
                 }
             `,
@@ -3980,9 +3980,9 @@ test "bounded_blanket_impl_does_not_discharge_against_unrelated_env_param" {
                     function probe_tag(self) -> int { return 1 }
                 }
                 function probe_caller<T extends ProbeMarker>(x: T) -> int {
-                    let items = [];
-                    let b = ProbeBin { value: items };
-                    let n = b.probe_tag();
+                    own items = [];
+                    own b = ProbeBin { value: items };
+                    own n = b.probe_tag();
                     items.push(3);
                     return n
                 }
@@ -4221,7 +4221,7 @@ test "qualified_generic_constructor_preserves_concrete_type_in_diagnostics" {
 test "wf3_ambiguous_method_suggestion_resolvable_inside_namespace" {
     root.compiler.AssertHasMessage(
         {
-            "main.baml": `function main() -> string { let p = birds.Parrot {} return p.run() }`,
+            "main.baml": `function main() -> string { own p = birds.Parrot {} return p.run() }`,
             "birds/birds.baml": `
                 class Parrot {
                     implements root.zoo.Animal { function speak(self) -> string { return "squawk" } }
@@ -4260,7 +4260,7 @@ test "selfless_interface_method_is_not_reachable_through_a_value" {
                     }
                 }
                 function main() -> void {
-                    let g = Gadget {}
+                    own g = Gadget {}
                     g.build(1)
                 }
             `,
@@ -4280,8 +4280,8 @@ test "selfless_interface_method_is_not_reachable_through_a_value" {
                     }
                 }
                 function main() -> void {
-                    let g = Gadget {}
-                    let f = g.build
+                    own g = Gadget {}
+                    own f = g.build
                 }
             `,
         },
@@ -4299,7 +4299,7 @@ test "selfless_inherent_method_is_not_reachable_through_a_value" {
                     function make(seed: int) -> Widget throws never { Widget { n: seed } }
                 }
                 function main() -> void {
-                    let w = Widget { n: 0 }
+                    own w = Widget { n: 0 }
                     w.make(1)
                 }
             `,
@@ -4315,8 +4315,8 @@ test "selfless_inherent_method_is_not_reachable_through_a_value" {
                     function make(seed: int) -> Widget throws never { Widget { n: seed } }
                 }
                 function main() -> void {
-                    let w = Widget { n: 0 }
-                    let f = w.make
+                    own w = Widget { n: 0 }
+                    own f = w.make
                 }
             `,
         },
@@ -4345,7 +4345,7 @@ test "form1_bounded_generic_receiver_rejects_when_bound_not_satisfied" {
                     function display(self) -> string { return self.inner.name }
                 }
                 function bad() -> string {
-                    let item: Printable = Wrapper<Rock> { inner: Rock { label: "igneous" } }
+                    own item: Printable = Wrapper<Rock> { inner: Rock { label: "igneous" } }
                     return item.display()
                 }
             `,
@@ -4371,7 +4371,7 @@ test "form1_bounded_generic_receiver_rejects_when_bound_not_satisfied" {
                     function display(self) -> string { return self.inner.name }
                 }
                 function bad() -> string {
-                    let item: Printable = Wrapper<Rock> { inner: Rock { label: "igneous" } }
+                    own item: Printable = Wrapper<Rock> { inner: Rock { label: "igneous" } }
                     return item.display()
                 }
             `,
@@ -4493,7 +4493,7 @@ test "ambiguous_method_across_namespaces_uses_qualified_interface_names" {
                     }
                 }
                 function main() -> string {
-                    let p = Parrot {}
+                    own p = Parrot {}
                     return p.speak()
                 }
             `,
@@ -4529,8 +4529,8 @@ test "wf3_self_return_wrong_concrete_class_is_rejected" {
                     }
                 }
                 function main() -> int {
-                    let b = Box { boxField: 1 }
-                    let c = b.clone()
+                    own b = Box { boxField: 1 }
+                    own c = b.clone()
                     return c.boxField
                 }
             `,
@@ -4556,8 +4556,8 @@ test "wf3_monomorph_collision_assignment_is_diagnosed" {
                     }
                 }
                 function main() -> int {
-                    let p: Pair<int, int> = Pair { left: 7, right: 99 }
-                    let g: Getter<int> = p
+                    own p: Pair<int, int> = Pair { left: 7, right: 99 }
+                    own g: Getter<int> = p
                     return g.get()
                 }
             `,
@@ -4566,9 +4566,9 @@ test "wf3_monomorph_collision_assignment_is_diagnosed" {
 }
 
 test "wf3_self_in_field_type_has_no_contradictory_diagnostics" {
-    let advice_is_self_opt = false;
+    own advice_is_self_opt = false;
     for (
-        let diagnostic in ErrorDiagnostics(
+        own diagnostic in ErrorDiagnostics(
             {
                 "wf3_self_in_field_type_has_no_contradictory_diagnostics_concrete.baml": `
                     interface Node {
@@ -4581,10 +4581,10 @@ test "wf3_self_in_field_type_has_no_contradictory_diagnostics" {
                         implements Node {}
                     }
                     function main() -> int {
-                        let tail = LinkedItem { value: 2, next: null }
-                        let head = LinkedItem { value: 1, next: tail }
+                        own tail = LinkedItem { value: 2, next: null }
+                        own head = LinkedItem { value: 1, next: tail }
                         return match (head.next) {
-                            let n: LinkedItem => n.value,
+                            own n: LinkedItem => n.value,
                             _ => -1,
                         }
                     }
@@ -4596,9 +4596,9 @@ test "wf3_self_in_field_type_has_no_contradictory_diagnostics" {
             advice_is_self_opt = true;
         }
     }
-    let self_opt_is_unresolved = false;
+    own self_opt_is_unresolved = false;
     for (
-        let diagnostic in ErrorDiagnostics(
+        own diagnostic in ErrorDiagnostics(
             {
                 "wf3_self_in_field_type_has_no_contradictory_diagnostics_self.baml": `
                     interface Node {
@@ -4644,7 +4644,7 @@ test "wf3_method_on_interface_union_blames_correct_member" {
                     return x.speak()
                 }
                 function main() -> string {
-                    let a: Animal = Dog {}
+                    own a: Animal = Dog {}
                     return describe(a)
                 }
             `,
@@ -4672,7 +4672,7 @@ test "wf3_method_on_interface_union_blames_correct_member" {
                     return x.speak()
                 }
                 function main() -> string {
-                    let a: Animal = Dog {}
+                    own a: Animal = Dog {}
                     return describe(a)
                 }
             `,
@@ -4768,7 +4768,7 @@ test "union_fuzz_f12_iface_union_call_diagnostic_does_not_leak_internals" {
                   return x.speak()
                 }
                 function main() -> string {
-                  let a: Animal = Dog {}
+                  own a: Animal = Dog {}
                   return describe(a)
                 }
             `,
@@ -4790,8 +4790,8 @@ test "union_fuzz_f13_exhaustiveness_witness_does_not_leak_user_prefix" {
                   }
                 }
                 function main() -> string {
-                  let p: Person = Person { name: "Bob" }
-                  let d: Dog = Dog { owner: p }
+                  own p: Person = Person { name: "Bob" }
+                  own d: Dog = Dog { owner: p }
                   return describe(d)
                 }
             `,
@@ -4810,8 +4810,8 @@ test "union_fuzz_f13_exhaustiveness_witness_does_not_leak_user_prefix" {
                   }
                 }
                 function main() -> string {
-                  let p: Person = Person { name: "Bob" }
-                  let d: Dog = Dog { owner: p }
+                  own p: Person = Person { name: "Bob" }
+                  own d: Dog = Dog { owner: p }
                   return describe(d)
                 }
             `,
@@ -4821,9 +4821,9 @@ test "union_fuzz_f13_exhaustiveness_witness_does_not_leak_user_prefix" {
 }
 
 test "union_fuzz_f14_exhaustiveness_witness_names_interface_members" {
-    let found = false;
+    own found = false;
     for (
-        let diagnostic in ErrorDiagnostics(
+        own diagnostic in ErrorDiagnostics(
             {
                 "union_fuzz_f14_exhaustiveness_witness_names_interface_members.baml": `
                     interface Animal { function speak(self) -> string throws never }
@@ -4832,12 +4832,12 @@ test "union_fuzz_f14_exhaustiveness_witness_names_interface_members" {
                     class Car { model: string  implements Vehicle { function drive(self) -> string { return "Vroom" } } }
                     function describe(x: Animal | Vehicle) -> string {
                       match (x) {
-                        Dog { name } => "dog " + name
-                        Car { model } => "car " + model
+                        own Dog { name } => "dog " + name
+                        own Car { model } => "car " + model
                       }
                     }
                     function main() -> string {
-                      let c: Car = Car { model: "T" }
+                      own c: Car = Car { model: "T" }
                       return describe(c)
                     }
                 `,
@@ -4863,7 +4863,7 @@ test "union_fuzz_f15_union_method_blame_skips_satisfying_member" {
                 implements Debuggable for int { function debug(self) -> string { return "int" } }
                 class Dog { name: string }
                 function main() -> string {
-                  let x: int | Dog = 7
+                  own x: int | Dog = 7
                   return x.debug()
                 }
             `,
@@ -4878,7 +4878,7 @@ test "union_fuzz_f15_union_method_blame_skips_satisfying_member" {
                 implements Debuggable for int { function debug(self) -> string { return "int" } }
                 class Dog { name: string }
                 function main() -> string {
-                  let x: int | Dog = 7
+                  own x: int | Dog = 7
                   return x.debug()
                 }
             `,
@@ -5308,7 +5308,7 @@ test "wf3_bare_generic_interface_reflection_is_arity_error" {
                     }
                 }
                 function main() -> bool {
-                    let bare = reflect.Type.of<Box>()
+                    own bare = reflect.Type.of<Box>()
                     return bare.implemented_by(IntBox.type())
                 }
             `,

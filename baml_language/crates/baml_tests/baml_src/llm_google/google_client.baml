@@ -32,7 +32,7 @@ function GoogleEcho(question: string, client: ai.Client? = null, on_event: ((ai.
 
 /// Report the weather for a city.
 function weather_lookup(city: string) -> string {
-    let answer = `sunny in ${city}`;
+    own answer = `sunny in ${city}`;
     answer
 }
 
@@ -53,7 +53,7 @@ function GoogleToolEcho(question: string, client: ai.Client? = null, on_event: (
 
 // One completed non-streaming Gemini turn.
 function _canned_turn() -> string {
-    let body = `{"candidates":[{"content":{"role":"model","parts":[{"text":"pong"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4},"modelVersion":"gemini-2.5-flash"}`;
+    own body = `{"candidates":[{"content":{"role":"model","parts":[{"text":"pong"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4},"modelVersion":"gemini-2.5-flash"}`;
     body
 }
 
@@ -66,9 +66,9 @@ function google_request_shape() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_canned_turn())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let extra_headers: map<string, string> = { "X-Custom": "yes" };
-            let extra_query: map<string, string> = { "trace": "abc" };
-            let cl = google.GeminiClient.new(
+            own extra_headers: map<string, string> = { "X-Custom": "yes" };
+            own extra_query: map<string, string> = { "trace": "abc" };
+            own cl = google.GeminiClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -83,9 +83,9 @@ function google_request_shape() -> string {
                     google.SafetySetting.new("HARM_CATEGORY_HARASSMENT", "BLOCK_ONLY_HIGH"),
                 ],
             );
-            let result = ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong."));
-            let sent = mock.last_request();
-            let body = sent.json();
+            own result = ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong."));
+            own sent = mock.last_request();
+            own body = sent.json();
             [
                 result.value,
                 sent.method,
@@ -111,7 +111,7 @@ function google_request_shape() -> string {
 }
 
 test "google_request_shape" {
-    let got = google_request_shape();
+    own got = google_request_shape();
     assert.contains(got, "pong|POST|/models/gemini-2.5-flash:generateContent|trace=abc|test-key|");
     assert.contains(got, "application/json|yes|Be brief.|Answer in one word.|user|");
     assert.contains(got, "Say pong.");
@@ -125,19 +125,19 @@ function google_request_omits_unset_fields() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_canned_turn())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = google.GeminiClient.new(
+            own cl = google.GeminiClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let _ = ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong."));
+            own _ = ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong."));
             mock.last_request().body
         },
     )
 }
 
 test "google_request_omits_unset_fields" {
-    let body = google_request_omits_unset_fields();
+    own body = google_request_omits_unset_fields();
     assert.contains(body, "\"systemInstruction\"");
     assert.is_true(!body.includes("null"));
     assert.is_true(!body.includes("\"tools\""));
@@ -152,11 +152,11 @@ function google_request_body_passthrough() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_canned_turn())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let overrides: json = {
+            own overrides: json = {
                 "generationConfig": { "thinkingConfig": { "thinkingBudget": 0 }, "topK": null },
                 "cachedContent": "projects/p/cachedContents/1",
             };
-            let cl = google.GeminiClient.new(
+            own cl = google.GeminiClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -164,8 +164,8 @@ function google_request_body_passthrough() -> string {
                 temperature = 0.5,
                 top_k = 40,
             );
-            let _ = ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong."));
-            let body = mock.last_request().json();
+            own _ = ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong."));
+            own body = mock.last_request().json();
             [
                 baml.json.path<float>(body, ".generationConfig.temperature").to_string(),
                 baml.json.path<int>(body, ".generationConfig.thinkingConfig.thinkingBudget").to_string(),
@@ -190,13 +190,13 @@ function google_tool_declarations() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_canned_turn())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = google.GeminiClient.new(
+            own cl = google.GeminiClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let _ = ai.Agent.new(client = cl).run(GoogleToolEcho_spec("Weather in NYC?"));
-            let body = mock.last_request().json();
+            own _ = ai.Agent.new(client = cl).run(GoogleToolEcho_spec("Weather in NYC?"));
+            own body = mock.last_request().json();
             [
                 baml.json.path<string>(body, ".tools[0].functionDeclarations[0].name"),
                 baml.json.path<string>(
@@ -219,7 +219,7 @@ test "google_tool_declarations" {
 // usageMetadata lands in ai.events.Usage — including cachedContentTokenCount
 // and thoughtsTokenCount, which the Rust builders dropped.
 function google_parse_thoughts_and_usage() -> string {
-    let raw: json = {
+    own raw: json = {
         "candidates": [
             {
                 "content": { "parts": [{ "text": "weighing it up", "thought": true }, { "text": "answer" }] },
@@ -234,9 +234,9 @@ function google_parse_thoughts_and_usage() -> string {
             "totalTokenCount": 27,
         },
     };
-    let response = baml.json.to<google.internal.GmResponse>(raw);
-    let turn = google.internal.parse(response, 0);
-    let usage = google.internal._gm_usage(response.usageMetadata);
+    own response = baml.json.to<google.internal.GmResponse>(raw);
+    own turn = google.internal.parse(response, 0);
+    own usage = google.internal._gm_usage(response.usageMetadata);
     [
         turn.terminal_text() ?? "",
         turn.content.length().to_string(),
@@ -255,7 +255,7 @@ test "google_parse_thoughts_and_usage" {
 // Function calls carry no id on the wire, so one is synthesized from the
 // journal position; the turn stops for tool use.
 function google_parse_function_call() -> string {
-    let raw: json = {
+    own raw: json = {
         "candidates": [
             {
                 "content": {
@@ -265,7 +265,7 @@ function google_parse_function_call() -> string {
             },
         ],
     };
-    let turn = google.internal.parse(baml.json.to<google.internal.GmResponse>(raw), 7);
+    own turn = google.internal.parse(baml.json.to<google.internal.GmResponse>(raw), 7);
     [
         turn.stop_reason.to_string(),
         turn.tool_uses().at(0)?.id ?? "",
@@ -281,7 +281,7 @@ test "google_parse_function_call" {
 // ai.content.Media blocks (so a `-> image` function has something to return)
 // while the text parts stay text.
 function google_parse_inline_media() -> string {
-    let raw: json = {
+    own raw: json = {
         "candidates": [
             {
                 "content": {
@@ -294,11 +294,11 @@ function google_parse_inline_media() -> string {
             },
         ],
     };
-    let turn = google.internal.parse(baml.json.to<google.internal.GmResponse>(raw), 0);
-    let kinds: string[] = [];
-    for (let m in turn.media()) {
+    own turn = google.internal.parse(baml.json.to<google.internal.GmResponse>(raw), 0);
+    own kinds: string[] = [];
+    for (own m in turn.media()) {
         match (m) {
-            let img: baml.media.Image => {
+            own img: baml.media.Image => {
                 kinds.push(`image:${img.mime_type() ?? ""}`);
                 null
             },
@@ -318,17 +318,17 @@ test "google_parse_inline_media" {
 // A blocked prompt and a safety-stopped candidate both mean Refused; an
 // unknown finish reason must NOT be mistaken for one.
 function _stop_reason_of(raw: json) -> string {
-    let resp = baml.json.to<google.internal.GmResponse>(raw);
+    own resp = baml.json.to<google.internal.GmResponse>(raw);
     google.internal.parse(resp, 0).stop_reason.to_string()
 }
 
 function google_parse_stop_reasons() -> string {
-    let blocked: json = { "promptFeedback": { "blockReason": "SAFETY" } };
-    let safety: json = { "candidates": [{ "content": { "parts": [{ "text": "" }] }, "finishReason": "SAFETY" }] };
-    let truncated: json = {
+    own blocked: json = { "promptFeedback": { "blockReason": "SAFETY" } };
+    own safety: json = { "candidates": [{ "content": { "parts": [{ "text": "" }] }, "finishReason": "SAFETY" }] };
+    own truncated: json = {
         "candidates": [{ "content": { "parts": [{ "text": "half" }] }, "finishReason": "MAX_TOKENS" }],
     };
-    let unknown: json = {
+    own unknown: json = {
         "candidates": [{ "content": { "parts": [{ "text": "ok" }] }, "finishReason": "SOMETHING_NEW" }],
     };
     [
@@ -348,10 +348,10 @@ test "google_parse_stop_reasons" {
 // not an empty answer. A finishReason with empty content IS the provider
 // explaining itself and still parses.
 function _parse_label(raw: json) -> string {
-    let resp = baml.json.to<google.internal.GmResponse>(raw);
+    own resp = baml.json.to<google.internal.GmResponse>(raw);
     google.internal.parse(resp, 0).stop_reason.to_string() catch_all (e) {
-        let invalid: ai.errors.InvalidResponse => "InvalidResponse",
-        let reported: ai.errors.ProviderError => "ProviderError",
+        own invalid: ai.errors.InvalidResponse => "InvalidResponse",
+        own reported: ai.errors.ProviderError => "ProviderError",
         _ => "other",
     }
 }
@@ -380,7 +380,7 @@ function google_empty_response_e2e() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(`{}`)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = google.GeminiClient.new(
+            own cl = google.GeminiClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "test-key",
                 base_url = mock.base_url(),
@@ -389,8 +389,8 @@ function google_empty_response_e2e() -> string {
                 catch_all (e) {
                 _ => {
                     match (e) {
-                        let failed: ai.errors.ParseFailed => "ParseFailed",
-                        let invalid: ai.errors.InvalidResponse => "InvalidResponse",
+                        own failed: ai.errors.ParseFailed => "ParseFailed",
+                        own invalid: ai.errors.InvalidResponse => "InvalidResponse",
                         _ => "other",
                     }
                 },
@@ -412,7 +412,7 @@ test "google_empty_response_e2e" {
 // synthesized call id (`call_<seq>_<i>~gts~<sig>`) through the journal and is
 // re-attached to the wire part on replay.
 function google_parse_thought_signature() -> string {
-    let raw: json = {
+    own raw: json = {
         "candidates": [
             {
                 "content": {
@@ -427,7 +427,7 @@ function google_parse_thought_signature() -> string {
             },
         ],
     };
-    let turn = google.internal.parse(baml.json.to<google.internal.GmResponse>(raw), 7);
+    own turn = google.internal.parse(baml.json.to<google.internal.GmResponse>(raw), 7);
     turn.tool_uses().at(0)?.id ?? ""
 }
 
@@ -448,15 +448,15 @@ function google_tool_loop_replays_signature(signature_json: string) -> string {
             ),
         ],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = google.GeminiClient.new(
+            own cl = google.GeminiClient.new(
                 model = "gemini-3-flash",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let result = ai.Agent.new(client = cl).run(
+            own result = ai.Agent.new(client = cl).run(
                 GoogleToolEcho_spec("Weather in NYC?"),
             );
-            let replay = mock.last_request().json();
+            own replay = mock.last_request().json();
             [
                 result.value,
                 mock.request_count().to_string(),
@@ -522,20 +522,20 @@ function GoogleWatch(clip: video, client: ai.Client? = null, on_event: ((ai.even
 // being fetched and base64-inlined — which also keeps large media out of the
 // inline request-size cap.
 function vertex_media_url_passthrough() -> string {
-    let img = baml.media.Image.from_url("https://example.test/cat.png", null);
-    let input = ai.ModelTurnInput {
+    own img = baml.media.Image.from_url("https://example.test/cat.png", null);
+    own input = ai.ModelTurnInput {
         prompt: GoogleVision_spec(img).prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: ai.tools.Toolbox.new([]),
         output_type: string.type(),
     };
-    let cl = google.VertexClient.new(
+    own cl = google.VertexClient.new(
         model = "gemini-2.5-flash",
         project_id = "my-project",
         location = "us-central1",
         api_key = "express-key",
     );
-    let body = baml.json.parse(google.internal.vertex_render(cl, input).body);
+    own body = baml.json.parse(google.internal.vertex_render(cl, input).body);
     [
         baml.json.path<string>(body, ".contents[0].parts[1].fileData.fileUri"),
         baml.json.path<string>(body, ".contents[0].parts[1].fileData.mimeType"),
@@ -553,23 +553,23 @@ test "vertex_media_url_passthrough" {
 // The Developer API has no server-side URL fetch, so an ordinary http(s) URL
 // IS downloaded and inlined there.
 function google_media_url_inlined() -> string {
-    let png_headers: map<string, string> = { "content-type": "image/png" };
+    own png_headers: map<string, string> = { "content-type": "image/png" };
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.with_headers(200, "PNGDATA", png_headers)],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let img = baml.media.Image.from_url(`${mock.base_url()}/cat.png`, null);
-            let input = ai.ModelTurnInput {
+            own img = baml.media.Image.from_url(`${mock.base_url()}/cat.png`, null);
+            own input = ai.ModelTurnInput {
         prompt: GoogleVision_spec(img).prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: ai.tools.Toolbox.new([]),
         output_type: string.type(),
     };
-            let cl = google.GeminiClient.new(
+            own cl = google.GeminiClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "test-key",
                 base_url = "https://example.test",
             );
-            let body = baml.json.parse(google.internal.render(cl, input).body);
+            own body = baml.json.parse(google.internal.render(cl, input).body);
             [
                 baml.json.path<string>(body, ".contents[0].parts[1].inlineData.mimeType"),
                 baml.json.path<string>(body, ".contents[0].parts[1].inlineData.data"),
@@ -587,19 +587,19 @@ test "google_media_url_inlined" {
 // must never be fetched: downloading it inlines the watch PAGE's HTML as
 // base64 "video". No mimeType is guessable from such a URL, so none is sent.
 function google_media_youtube_passthrough() -> string {
-    let clip = baml.media.Video.from_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ", null);
-    let input = ai.ModelTurnInput {
+    own clip = baml.media.Video.from_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ", null);
+    own input = ai.ModelTurnInput {
         prompt: GoogleWatch_spec(clip).prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: ai.tools.Toolbox.new([]),
         output_type: string.type(),
     };
-    let cl = google.GeminiClient.new(
+    own cl = google.GeminiClient.new(
         model = "gemini-2.5-flash",
         api_key = "test-key",
         base_url = "https://example.test",
     );
-    let body = baml.json.parse(google.internal.render(cl, input).body);
+    own body = baml.json.parse(google.internal.render(cl, input).body);
     [
         baml.json.path<string>(body, ".contents[0].parts[1].fileData.fileUri"),
         baml.json.path_or<string>(body, ".contents[0].parts[1].fileData.mimeType", "absent"),
@@ -631,17 +631,17 @@ function google_stream_decode() -> string {
             ),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = google.GeminiClient.new(
+            own cl = google.GeminiClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let stream = ai.stream.from_spec<string>(
+            own stream = ai.stream.from_spec<string>(
                 GoogleEcho_spec("Say pong."),
                 client = cl,
             );
-            let final = stream.final();
-            let sent = mock.last_request();
+            own final = stream.final();
+            own sent = mock.last_request();
             [final, sent.path(), sent.query() ?? ""].join("|")
         },
     )
@@ -664,13 +664,13 @@ function google_stream_usage_splits_the_cache() -> string {
             ),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = google.GeminiClient.new(
+            own cl = google.GeminiClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let spec = GoogleEcho_spec("Say pong.");
-            let turn = cl
+            own spec = GoogleEcho_spec("Say pong.");
+            own turn = cl
                 .invoke_stream(
                 ai.ModelTurnInput {
                     prompt: spec.prompt_template,
@@ -680,7 +680,7 @@ function google_stream_usage_splits_the_cache() -> string {
                 },
                 )
                 .final_turn();
-            let u = ai.events.usage_for(ai.events.call_usage(turn.calls), ai.events.ModelKey { provider: "google", model: "gemini-2.5-flash" });
+            own u = ai.events.usage_for(ai.events.call_usage(turn.calls), ai.events.ModelKey { provider: "google", model: "gemini-2.5-flash" });
             `${u?.input_tokens ?? -1}/${u?.cached_input_tokens ?? -1}/${u?.cache_write_input_tokens ?? -1}/${u?.uncached_input_tokens ?? -1}/${u?.output_tokens ?? -1}/${u?.reasoning_tokens ?? -1}`
         },
     )
@@ -699,21 +699,21 @@ function _stream_failure_label(events: string[]) -> string {
     root.llm_mock.mock_sse_serve(
         events,
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = google.GeminiClient.new(
+            own cl = google.GeminiClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "test-key",
                 base_url = mock.base_url(),
             );
-            let stream = ai.stream.from_spec<string>(
+            own stream = ai.stream.from_spec<string>(
                 GoogleEcho_spec("Say pong."),
                 client = cl,
             );
             stream.final() catch_all (e) {
                 _ => {
                     match (e) {
-                        let net: ai.errors.NetworkFailure => "NetworkFailure",
-                        let failed: ai.errors.ParseFailed => "ParseFailed",
-                        let invalid: ai.errors.InvalidResponse => "InvalidResponse",
+                        own net: ai.errors.NetworkFailure => "NetworkFailure",
+                        own failed: ai.errors.ParseFailed => "ParseFailed",
+                        own invalid: ai.errors.InvalidResponse => "InvalidResponse",
                         _ => "other",
                     }
                 },
@@ -753,7 +753,7 @@ test "google_stream_malformed_payload" {
 // The regional endpoint: host prefixed with the location, project and location
 // in the path, `publishers/google/models`.
 function vertex_url_regional() -> string {
-    let cl = google.VertexClient.new(
+    own cl = google.VertexClient.new(
         model = "gemini-2.5-flash",
         project_id = "my-project",
         location = "europe-west4",
@@ -771,7 +771,7 @@ test "vertex_url_regional" {
 // The `global` location uses the region-less host, and the path keeps
 // `locations/global`.
 function vertex_url_global() -> string {
-    let cl = google.VertexClient.new(
+    own cl = google.VertexClient.new(
         model = "gemini-2.5-flash",
         project_id = "my-project",
         location = "global",
@@ -789,8 +789,8 @@ test "vertex_url_global" {
 // Streaming appends `?alt=sse`; express mode adds the key as a SECOND query
 // parameter, after the caller's own.
 function vertex_url_streaming_express() -> string {
-    let extra_query: map<string, string> = { "trace": "abc" };
-    let cl = google.VertexClient.new(
+    own extra_query: map<string, string> = { "trace": "abc" };
+    own cl = google.VertexClient.new(
         model = "gemini-2.5-flash",
         project_id = "my-project",
         location = "us-central1",
@@ -810,7 +810,7 @@ test "vertex_url_streaming_express" {
 // An explicit base_url replaces the whole publisher prefix — the caller owns
 // the path from there on (this is also how the mock is reached).
 function vertex_url_base_url_override() -> string {
-    let cl = google.VertexClient.new(
+    own cl = google.VertexClient.new(
         model = "gemini-2.5-flash",
         base_url = "https://example.test/v1/projects/p/locations/l/publishers/google/models",
         project_id = "ignored",
@@ -834,15 +834,15 @@ function vertex_request_shape() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_canned_turn())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let cl = google.VertexClient.new(
+            own cl = google.VertexClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "express-key",
                 base_url = mock.base_url(),
                 temperature = 0.25,
             );
-            let result = ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong."));
-            let sent = mock.last_request();
-            let body = sent.json();
+            own result = ai.Agent.new(client = cl).run(GoogleEcho_spec("Say pong."));
+            own sent = mock.last_request();
+            own body = sent.json();
             [
                 result.value,
                 sent.method,
@@ -870,21 +870,21 @@ function vertex_request_timeout() -> string {
     root.llm_mock.mock_json_serve(
         [root.llm_mock.MockResponse.ok(_canned_turn())],
         (mock: root.llm_mock.MockJsonServer) -> {
-            let spec = GoogleEcho_spec("Say pong.");
-            let input = ai.ModelTurnInput {
+            own spec = GoogleEcho_spec("Say pong.");
+            own input = ai.ModelTurnInput {
                 prompt: spec.prompt_template,
                 journal: ai.Journal { log: [] },
                 toolbox: spec.tools(),
                 output_type: spec.output_type(),
             };
-            let cl = google.VertexClient.new(
+            own cl = google.VertexClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "express-key",
                 base_url = mock.base_url(),
                 timeout = baml.time.Duration.from_milliseconds(20),
             );
-            let outcome = `turn:${cl.invoke(input).terminal_text() ?? ""}` catch_all (e) {
-                let timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}`,
+            own outcome = `turn:${cl.invoke(input).terminal_text() ?? ""}` catch_all (e) {
+                own timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}`,
                 _ => `other:${e.to_string()}`,
             };
             `${outcome}`
@@ -902,21 +902,21 @@ test "vertex_request_timeout" {
 // `anthropic_version` field — and WITHOUT `model`, which on this platform is
 // named by the endpoint URL and not passed in the body.
 function vertex_claude_raw_predict() -> string {
-    let spec = GoogleEcho_spec("Say pong.");
-    let input = ai.ModelTurnInput {
+    own spec = GoogleEcho_spec("Say pong.");
+    own input = ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: ai.tools.Toolbox.new([]),
         output_type: string.type(),
     };
-    let cl = google.VertexClient.new(
+    own cl = google.VertexClient.new(
         model = "claude-sonnet-4-5",
         project_id = "my-project",
         location = "us-east5",
         api_key = "express-key",
     );
-    let req = google.internal.vertex_render(cl, input);
-    let body = baml.json.parse(req.body);
+    own req = google.internal.vertex_render(cl, input);
+    own body = baml.json.parse(req.body);
     [
         req.url,
         baml.json.path<string>(body, ".anthropic_version"),
@@ -929,7 +929,7 @@ function vertex_claude_raw_predict() -> string {
 }
 
 test "vertex_claude_raw_predict" {
-    let got = vertex_claude_raw_predict();
+    own got = vertex_claude_raw_predict();
     assert.contains(got, "us-east5-aiplatform.googleapis.com");
     assert.contains(got, "/publishers/anthropic/models/claude-sonnet-4-5:rawPredict");
     assert.contains(got, "|vertex-2023-10-16|absent|8192|user")
@@ -969,18 +969,18 @@ function VertexCacheDefault(question: string, client: ai.Client? = null, on_even
 }
 
 function _vertex_cached_body(model: string, default_args: bool = false) -> string {
-    let spec = if (default_args) {
+    own spec = if (default_args) {
         VertexCacheDefault_spec("Say pong.")
     } else {
         VertexCached_spec("Say pong.")
     };
-    let input = ai.ModelTurnInput {
+    own input = ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: ai.tools.Toolbox.new([]),
         output_type: string.type(),
     };
-    let cl = google.VertexClient.new(
+    own cl = google.VertexClient.new(
         model = model,
         project_id = "my-project",
         location = "us-east5",
@@ -990,8 +990,8 @@ function _vertex_cached_body(model: string, default_args: bool = false) -> strin
 }
 
 test "vertex_cache_delimiter" {
-    let claude = baml.json.parse(_vertex_cached_body("claude-sonnet-4-5"));
-    let system: json = [
+    own claude = baml.json.parse(_vertex_cached_body("claude-sonnet-4-5"));
+    own system: json = [
         {
             "type": "text",
             "text": "Follow the rules.",
@@ -999,7 +999,7 @@ test "vertex_cache_delimiter" {
         },
     ];
     assert.equal(baml.json.path<json>(claude, ".system"), system);
-    let gemini = _vertex_cached_body("gemini-2.5-flash");
+    own gemini = _vertex_cached_body("gemini-2.5-flash");
     assert.is_true(!gemini.includes("cache_control"));
     assert.is_true(!gemini.includes("ephemeral"))
 }
@@ -1007,12 +1007,12 @@ test "vertex_cache_delimiter" {
 // `${cache()}` on a Claude model is the Anthropic default, the same marker
 // `anthropic.Client` sends; on a Gemini model there is no default.
 test "vertex_cache_default_args" {
-    let claude = baml.json.parse(_vertex_cached_body("claude-sonnet-4-5", default_args = true));
-    let system: json = [
+    own claude = baml.json.parse(_vertex_cached_body("claude-sonnet-4-5", default_args = true));
+    own system: json = [
         { "type": "text", "text": "Follow the rules.", "cache_control": { "type": "ephemeral" } },
     ];
     assert.equal(baml.json.path<json>(claude, ".system"), system);
-    let gemini = _vertex_cached_body("gemini-2.5-flash", default_args = true);
+    own gemini = _vertex_cached_body("gemini-2.5-flash", default_args = true);
     assert.is_true(!gemini.includes("cache_control"));
     assert.is_true(!gemini.includes("ephemeral"))
 }
@@ -1020,21 +1020,21 @@ test "vertex_cache_default_args" {
 // …and a caller who wants it back puts it in `request_body`, which merges
 // after the Vertex constants.
 function vertex_claude_model_override() -> string {
-    let spec = GoogleEcho_spec("Say pong.");
-    let input = ai.ModelTurnInput {
+    own spec = GoogleEcho_spec("Say pong.");
+    own input = ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: ai.tools.Toolbox.new([]),
         output_type: string.type(),
     };
-    let cl = google.VertexClient.new(
+    own cl = google.VertexClient.new(
         model = "claude-sonnet-4-5",
         project_id = "my-project",
         location = "us-east5",
         api_key = "express-key",
         request_body = { "model": "claude-opus-4-1" },
     );
-    let body = baml.json.parse(google.internal.vertex_render(cl, input).body);
+    own body = baml.json.parse(google.internal.vertex_render(cl, input).body);
     baml.json.path_or<string>(body, ".model", "absent")
 }
 
@@ -1045,12 +1045,12 @@ test "vertex_claude_model_override" {
 // The data-residency multi-region endpoints have their own host shape:
 // `aiplatform.{us|eu}.rep.googleapis.com`, not `{loc}-aiplatform`.
 function vertex_url_multi_region() -> string {
-    let us = google.VertexClient.new(
+    own us = google.VertexClient.new(
         model = "gemini-2.5-flash",
         project_id = "my-project",
         location = "us",
     );
-    let eu = google.VertexClient.new(
+    own eu = google.VertexClient.new(
         model = "gemini-2.5-flash",
         project_id = "my-project",
         location = "eu",
@@ -1070,8 +1070,8 @@ test "vertex_url_multi_region" {
 // runtime) must not re-point it at a project-scoped URL the key cannot
 // authorize. An explicit project_id option still wins — that IS configuration.
 function vertex_express_ignores_ambient_project() -> string {
-    let express = google.VertexClient.new(model = "gemini-2.5-flash", api_key = "express-key");
-    let configured = google.VertexClient.new(
+    own express = google.VertexClient.new(model = "gemini-2.5-flash", api_key = "express-key");
+    own configured = google.VertexClient.new(
         model = "gemini-2.5-flash",
         api_key = "express-key",
         project_id = "explicit-project",
@@ -1100,17 +1100,17 @@ function vertex_stream_decode() -> string {
             ),
         ],
         (mock: root.llm_mock.MockSseServer) -> {
-            let cl = google.VertexClient.new(
+            own cl = google.VertexClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "express-key",
                 base_url = mock.base_url(),
             );
-            let stream = ai.stream.from_spec<string>(
+            own stream = ai.stream.from_spec<string>(
                 GoogleEcho_spec("Say pong."),
                 client = cl,
             );
-            let final = stream.final();
-            let sent = mock.last_request();
+            own final = stream.final();
+            own sent = mock.last_request();
             [final, sent.path(), sent.query() ?? ""].join("|")
         },
     )
@@ -1129,7 +1129,7 @@ function vertex_stream_first_token_timeout() -> string {
         (mock: root.llm_mock.MockSseServer) -> {
             // The mock holds the first event for 10s, so only the 20ms TTFT can
             // end this call, however slow the machine is.
-            let cl = google.VertexClient.new(
+            own cl = google.VertexClient.new(
                 model = "gemini-2.5-flash",
                 api_key = "express-key",
                 base_url = mock.base_url(),
@@ -1141,11 +1141,11 @@ function vertex_stream_first_token_timeout() -> string {
             // Opening the stream is inside the catch: the first-token clock
             // starts at dispatch, so a slow connect can spend the 20ms before
             // the response opens, and the timeout is then thrown at open.
-            let outcome = ai.stream.from_spec<string>(
+            own outcome = ai.stream.from_spec<string>(
                 GoogleEcho_spec("Say pong."),
                 client = cl,
             ).final() catch_all (e) {
-                let timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}:${timeout.duration?.to_milliseconds() ?? -1n}`,
+                own timeout: baml.errors.Timeout => `Timeout:${timeout.timeout_type}:${timeout.duration?.to_milliseconds() ?? -1n}`,
                 _ => `other:${e.to_string()}`,
             };
             `${outcome}`
@@ -1164,13 +1164,13 @@ test "vertex_stream_first_token_timeout" {
 // judgment tells a provider rejection from a transport failure by its class
 // and status. 429 is RateLimited and 503 is a genuine NetworkFailure.
 function google_error_taxonomy() -> string {
-    let outcomes: string[] = [];
-    let statuses = [400, 429, 503];
-    for (let status in statuses) {
-        let label = root.llm_mock.mock_json_serve(
+    own outcomes: string[] = [];
+    own statuses = [400, 429, 503];
+    for (own status in statuses) {
+        own label = root.llm_mock.mock_json_serve(
             [root.llm_mock.MockResponse.error(status, `{"error":{"code":${status},"message":"nope"}}`)],
             (mock: root.llm_mock.MockJsonServer) -> {
-                let cl = google.GeminiClient.new(
+                own cl = google.GeminiClient.new(
                     model = "gemini-2.5-flash",
                     api_key = "test-key",
                     base_url = mock.base_url(),
@@ -1179,9 +1179,9 @@ function google_error_taxonomy() -> string {
                     catch_all (e) {
                     _ => {
                         match (e) {
-                            let bad: ai.errors.InvalidRequest => "InvalidRequest",
-                            let limited: ai.errors.RateLimited => "RateLimited",
-                            let down: ai.errors.NetworkFailure => "NetworkFailure",
+                            own bad: ai.errors.InvalidRequest => "InvalidRequest",
+                            own limited: ai.errors.RateLimited => "RateLimited",
+                            own down: ai.errors.NetworkFailure => "NetworkFailure",
                             _ => "other",
                         }
                     },
@@ -1222,12 +1222,12 @@ function _google_missing_key_client() -> google.GeminiClient {
 }
 
 function google_missing_key_resolve() -> string {
-    let outcome = _google_missing_key_client().resolved_api_key() catch_all (e) {
+    own outcome = _google_missing_key_client().resolved_api_key() catch_all (e) {
         _ => `caught:${e.to_string()}`,
     };
     if (baml.env.get("GOOGLE_API_KEY") != null) {
         // the canonical variable is present: the fallback resolves it
-        let resolved = if (outcome.starts_with("caught:")) {
+        own resolved = if (outcome.starts_with("caught:")) {
             outcome
         } else {
             "resolved-from-env"
@@ -1248,8 +1248,8 @@ test "google_missing_key_resolve" {
 // The same misconfiguration through `invoke`: caught at the client boundary and
 // classified, which is what wrapper-client composition needs.
 function google_missing_key_invoke() -> string {
-    let cl = _google_missing_key_client();
-    let input = ai.ModelTurnInput {
+    own cl = _google_missing_key_client();
+    own input = ai.ModelTurnInput {
         prompt: GoogleEcho_spec("Say pong.").prompt_template,
         journal: ai.Journal { log: [] },
         toolbox: ai.tools.Toolbox.new([]),
@@ -1259,15 +1259,15 @@ function google_missing_key_invoke() -> string {
     // configuration error and a transport error are both typed, and matching
     // them by class is what proves the failure was CLASSIFIED rather than
     // escaping as a raw panic or an unknown.
-    let outcome = `turn:${cl.invoke(input).terminal_text() ?? ""}` catch_all (e) {
-        let f: ai.errors.InvalidRequest => `caught:InvalidRequest|${f.detail}`,
-        let f: ai.errors.NetworkFailure => `caught:NetworkFailure|${f.detail}`,
+    own outcome = `turn:${cl.invoke(input).terminal_text() ?? ""}` catch_all (e) {
+        own f: ai.errors.InvalidRequest => `caught:InvalidRequest|${f.detail}`,
+        own f: ai.errors.NetworkFailure => `caught:NetworkFailure|${f.detail}`,
         _ => `caught-unclassified:${e.to_string()}`,
     };
     if (baml.env.get("GOOGLE_API_KEY") != null) {
         // a key resolved: the request fails on transport against the closed
         // port instead, which is still a caught, typed failure.
-        let labeled = `key-present:${outcome}`;
+        own labeled = `key-present:${outcome}`;
         labeled
     } else {
         outcome
@@ -1312,12 +1312,12 @@ function live_gemini_answers() -> bool {
 // project_id is deliberately left unset: it resolves from GOOGLE_CLOUD_PROJECT
 // or from the credential document itself.
 function live_vertex_answers() -> bool {
-    let cl = google.VertexClient.new(
+    own cl = google.VertexClient.new(
         model = "gemini-2.5-flash",
         credentials_json = env.INTEG_TESTS_GOOGLE_APPLICATION_CREDENTIALS_CONTENT,
         location = baml.env.get("GOOGLE_CLOUD_LOCATION") ?? "us-central1",
     );
-    let result = ai.Agent.new(client = cl).run(LiveGeminiEcho_spec("Say pong."));
+    own result = ai.Agent.new(client = cl).run(LiveGeminiEcho_spec("Say pong."));
     result.value.trim().length() > 0
 }
 
@@ -1349,7 +1349,7 @@ testset "live" with testing.Sequential() {
 // `functionResponse.parts`. Both backends lower the same way.
 
 function _google_media_input() -> ai.ModelTurnInput {
-    let spec = GoogleToolEcho_spec("Weather in NYC?");
+    own spec = GoogleToolEcho_spec("Weather in NYC?");
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: root.llm_mock.media_journal("google/gemini-2.5-flash", root.llm_mock.media_png()),
@@ -1359,7 +1359,7 @@ function _google_media_input() -> ai.ModelTurnInput {
 }
 
 function _google_media_shape(body: json) -> string {
-    let results = ".contents[2].parts";
+    own results = ".contents[2].parts";
     [
         baml.json.path<string>(body, ".contents[1].parts[1].functionCall.name"),
         baml.json.path<string>(body, `${results}[0].functionResponse.response.result`),
@@ -1375,7 +1375,7 @@ function _google_media_shape(body: json) -> string {
 }
 
 function google_journal_image_accepted() -> string {
-    let cl = google.GeminiClient.new(
+    own cl = google.GeminiClient.new(
         model = "gemini-2.5-flash",
         api_key = "test-key",
         base_url = "https://example.test",
@@ -1391,7 +1391,7 @@ test "google_journal_image_accepted" {
 }
 
 function vertex_journal_image_accepted() -> string {
-    let cl = google.VertexClient.new(
+    own cl = google.VertexClient.new(
         model = "gemini-2.5-flash",
         project_id = "my-project",
         location = "us-central1",

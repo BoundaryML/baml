@@ -9,7 +9,7 @@ function pick() -> int | string {
 }
 
 function f() -> int | string {
-    let v = pick();
+    own v = pick();
     if (v is int) {
         v = pick();
     }

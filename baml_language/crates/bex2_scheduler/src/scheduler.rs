@@ -36,20 +36,19 @@ use crate::{
     park::{TIMER_SLOT_EXTERNAL, TimerEntry, TimerHandle, TimerHeap, TimerTarget},
     pkg_init::PackageInitTable,
     sync::{
-        AtomicLockTable, AtomicWaitTicket, CancelNode, CancelTokenInner, ChannelInner,
-        ChannelWaiter, PermitHandle, PermitHold, SemaphoreCoordinator, SemaphoreInner,
-        TryRecvOutcome, TrySendOutcome, WaiterPollResult, snapshot_array_len_and_storage,
+        CancelNode, CancelTokenInner, ChannelInner, ChannelWaiter, PermitHandle, PermitHold,
+        SemaphoreCoordinator, SemaphoreInner, TryRecvOutcome, TrySendOutcome, WaiterPollResult,
+        snapshot_array_len_and_storage,
     },
     task::{
         ActiveWait, BexTask, BexTaskRef, BexTaskSlab, BootSlots, CHANNEL_WAIT_CLOSED,
         CHANNEL_WAIT_OK, CHANNEL_WAIT_TIMED_OUT, LOCAL_TASK_CACHE_CAP, NET_WAIT_CLOSED,
         NET_WAIT_READY, NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask,
-        PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
-        PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
-        PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
-        PARK_OP_YIELD, RootCall, RootCallEnd, RunItem, TASK_DEAD, TASK_NOTIFIED, TASK_PARKED,
-        TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, catch_unwind_swallow, pack_state_gen,
-        unpack_task_handle,
+        PARK_OP_ASYNC_AWAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT,
+        PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT,
+        PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD,
+        RootCall, RootCallEnd, RunItem, TASK_DEAD, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING,
+        TASK_RUNNABLE, TASK_RUNNING, catch_unwind_swallow, pack_state_gen, unpack_task_handle,
     },
 };
 
@@ -853,7 +852,6 @@ pub struct BexScheduler {
     pub stacks: BexStackArenaPool,
     pub waiters: WaiterPool,
     pub semaphores: Arc<SemaphoreCoordinator>,
-    pub atomic_locks: AtomicLockTable,
     pub pkg_init: PackageInitTable,
     wake_gate: Arc<SchedulerWakeGate>,
     backend: backend::SchedulerBackend,
@@ -1042,7 +1040,6 @@ impl BexScheduler {
             stacks: BexStackArenaPool::new(task_stack_usable_bytes(), max_workers),
             waiters: WaiterPool::new(),
             semaphores: SemaphoreCoordinator::new(),
-            atomic_locks: AtomicLockTable::new(),
             pkg_init: PackageInitTable::new(),
             wake_gate,
             backend: backend::SchedulerBackend::new(max_workers),
@@ -2833,17 +2830,15 @@ impl BexScheduler {
         }
     }
 
-    #[allow(clippy::type_complexity)]
     fn release_task_resources(
         &self,
         slot: Option<usize>,
         task: *mut BexTask,
-    ) -> (Vec<(*mut BexTask, u32)>, Vec<(*mut BexTask, u32)>) {
+    ) -> Vec<(*mut BexTask, u32)> {
         self.finish_task_cancel_node(slot, task);
 
         // SAFETY: Exclusive ownership of `TASK_DEAD` `task`.
         let t = unsafe { &mut *task };
-        let task_gen = t.generation(Ordering::Acquire);
         let sem_wakes = if !t.held_semaphores.is_empty() {
             let held_sems = std::mem::take(&mut t.held_semaphores);
             self.semaphores.release_spawn_semaphores(&held_sems)
@@ -2851,31 +2846,19 @@ impl BexScheduler {
             Vec::new()
         };
 
-        // Guard `AtomicLockTable`'s mutex behind `t.atomic_lock_depth > 0` so
-        // normal tasks NEVER touch `AtomicLockTable`'s lock!
-        let atomic_wakes = if t.atomic_lock_depth > 0 {
-            t.atomic_lock_depth = 0;
-            self.atomic_locks.release_all_for_task(task, task_gen)
-        } else {
-            Vec::new()
-        };
-
         if let Some(stack) = t.stack.take() {
             self.release_stack_fast(slot, stack);
         }
-        (sem_wakes, atomic_wakes)
+        sem_wakes
     }
 
     fn finish_and_free_spawned_task(&self, slot: Option<usize>, task: *mut BexTask) {
         let on_done = unsafe { (*task).on_done.take() };
-        let (sem_wakes, atomic_wakes) = self.release_task_resources(slot, task);
+        let sem_wakes = self.release_task_resources(slot, task);
         // SAFETY: `task` is `TASK_DEAD`, stack released, cancel node finished.
         unsafe { self.free_task_fast(slot, task) };
 
         for (w, g) in sem_wakes {
-            self.wake_task(w, g);
-        }
-        for (w, g) in atomic_wakes {
             self.wake_task(w, g);
         }
         if let Some(cb) = on_done {
@@ -3138,41 +3121,6 @@ impl BexScheduler {
                 unsafe { t.set_switch_frame_raw_result(net_wait_status_word(NET_WAIT_READY), 0) };
                 WaitResolution::Resume
             }
-            ActiveWait::AtomicLock { ticket, shielded } => {
-                let shielded = shielded && !abandoned;
-                if self.atomic_locks.is_granted(&ticket) {
-                    t.park_val0 = Value::NULL;
-                    // SAFETY: `task` has a valid `SwitchFrame`.
-                    unsafe { t.set_switch_frame_result(Value::NULL) };
-                    return WaitResolution::Resume;
-                }
-                if abandoned || (!shielded && t.is_cancelled()) {
-                    let wakes = self.atomic_locks.cancel_ticket(&ticket);
-                    for (w, g) in wakes {
-                        self.wake_task(w, g);
-                    }
-                    t.park_val0 = Value::NULL;
-                    Self::set_task_cancelled_exception(worker, task);
-                    return WaitResolution::Resume;
-                }
-                t.set_state(TASK_PARKING, Ordering::SeqCst);
-                t.active_wait = ActiveWait::AtomicLock {
-                    ticket: Arc::clone(&ticket),
-                    shielded,
-                };
-                if self.atomic_locks.is_granted(&ticket)
-                    || abandoned
-                    || (!shielded && t.is_cancelled())
-                {
-                    t.set_state(TASK_RUNNABLE, Ordering::Release);
-                    return self.resolve_active_wait(slot, worker, task);
-                }
-                if self.commit_park(task) {
-                    WaitResolution::ReParked
-                } else {
-                    self.resolve_active_wait(slot, worker, task)
-                }
-            }
             ActiveWait::SemaphorePermit { hold, shielded } => {
                 let shielded = shielded && !abandoned;
                 if hold.is_admitted() {
@@ -3361,7 +3309,6 @@ impl BexScheduler {
                 self.yield_run_item(RunItem::from_bex_task(task));
                 StepNext::YieldToScheduler
             }
-            PARK_OP_ATOMIC_WAIT => self.handle_atomic_wait(slot, worker, task),
             PARK_OP_SEMAPHORE_WAIT => self.handle_semaphore_wait(slot, worker, task),
             PARK_OP_FINALIZER_NEXT => self.handle_finalizer_next(task),
             PARK_OP_COLLECT_GARBAGE => self.handle_collect_garbage(slot, worker, task),
@@ -3388,15 +3335,6 @@ impl BexScheduler {
             t.transfer_target = Value::NULL;
             t.transfer_ctx = Value::NULL;
 
-            if t.atomic_lock_depth > 0 {
-                let task_gen = t.generation(Ordering::Acquire);
-                t.atomic_lock_depth = 0;
-                let atomic_wakes = self.atomic_locks.release_all_for_task(task, task_gen);
-                for (w, g) in atomic_wakes {
-                    self.wake_task(w, g);
-                }
-            }
-
             t.boot_receiver = Value::NULL;
             let done_epoch = t.active_finalizer_epoch;
             t.active_finalizer_epoch = 0;
@@ -3406,7 +3344,10 @@ impl BexScheduler {
                 // Best-effort diagnostic after state cleanup & epoch completion so a
                 // panicking writer can never abort finalizer progress or starve GC.
                 let _ = catch_unwind_swallow(|| {
-                    write_diagnostic("baml: uncaught exception inside baml.Drop hook (swallowed)");
+                    write_diagnostic(&format!(
+                        "baml: uncaught exception inside baml.{} hook (swallowed)",
+                        baml_words::DROP_INTERFACE
+                    ));
                 });
             }
         }
@@ -4269,60 +4210,6 @@ impl BexScheduler {
             };
         }
 
-        if self.commit_park(task) {
-            StepNext::YieldToScheduler
-        } else {
-            match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
-                }
-            }
-        }
-    }
-
-    fn handle_atomic_wait(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-    ) -> StepNext {
-        let t = unsafe { &mut *task };
-        let shielded = t.park_arg != 0 || t.shielded_depth > 0;
-        let Some(ticket) = extract_rust_handle_arc::<AtomicWaitTicket>(t.park_val0) else {
-            t.park_val0 = Value::NULL;
-            unsafe { t.set_switch_frame_result(Value::NULL) };
-            return StepNext::ContinueSameTask;
-        };
-        t.park_val0 = Value::NULL;
-
-        if self.atomic_locks.is_granted(&ticket) {
-            unsafe { t.set_switch_frame_result(Value::NULL) };
-            return StepNext::ContinueSameTask;
-        }
-        if !shielded && t.is_cancelled() {
-            let wakes = self.atomic_locks.cancel_ticket(&ticket);
-            for (w, g) in wakes {
-                self.wake_task(w, g);
-            }
-            Self::set_task_cancelled_exception(worker, task);
-            return StepNext::ContinueSameTask;
-        }
-
-        t.set_state(TASK_PARKING, Ordering::SeqCst);
-        t.active_wait = ActiveWait::AtomicLock {
-            ticket: Arc::clone(&ticket),
-            shielded,
-        };
-        if self.atomic_locks.is_granted(&ticket) || (!shielded && t.is_cancelled()) {
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            return match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
-                }
-            };
-        }
         if self.commit_park(task) {
             StepNext::YieldToScheduler
         } else {

@@ -17,11 +17,11 @@ class User {
 
 function test_tokens() -> string {
   // Status.Active — "Active" should be enumMember, not property
-  let s = Status.Active
+  own s = Status.Active
 
   // user.greet() — "greet" should be function, not property
-  let u = User { name: "hi" }
-  let g = u.greet()
+  own u = User { name: "hi" }
+  own g = u.greet()
 
   // user.name — "name" should be property (this is correct already)
   u.name

@@ -1,13 +1,5 @@
-function prompt(body: string) -> string {
-    `
-        function G() -> (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError {
-          prompt\`${body}\`
-        }\n
-    `
-}
-
 test "failed compile exposes structured diagnostic fidelity" {
-    let diagnostics = root.compiler.CompileDiagnostics(
+    own diagnostics = root.compiler.CompileDiagnostics(
         {
             "first.baml": `class Widget { first: int }`,
             "second.baml": `class Widget { second: string }`,
@@ -15,7 +7,7 @@ test "failed compile exposes structured diagnostic fidelity" {
     );
     assert.equal(diagnostics.length(), 1);
 
-    let diagnostic = diagnostics[0];
+    own diagnostic = diagnostics[0];
     assert.equal(diagnostic.code, "E0011");
     assert.equal(diagnostic.severity, "error");
     assert.equal(diagnostic.phase, "validation");
@@ -25,10 +17,10 @@ test "failed compile exposes structured diagnostic fidelity" {
     assert.equal(diagnostic.message_highlights.length(), 1);
     assert.equal(diagnostic.message_highlights[0].kind, "code");
     assert.equal(diagnostic.annotations.length(), 2);
-    let primary = diagnostic.annotations.filter((annotation) -> bool {
+    own primary = diagnostic.annotations.filter((annotation) -> bool {
         annotation.is_primary
     });
-    let secondary = diagnostic.annotations.filter((annotation) -> bool {
+    own secondary = diagnostic.annotations.filter((annotation) -> bool {
         !annotation.is_primary
     });
     assert.equal(primary.length(), 1);
@@ -36,7 +28,7 @@ test "failed compile exposes structured diagnostic fidelity" {
     assert.equal(primary[0].message, diagnostic.primary_label);
     assert.equal(primary[0].message_highlights.length(), 0);
     assert.equal(secondary[0].message_highlights.length(), 0);
-    let files = diagnostic.annotations.map((annotation) -> string? {
+    own files = diagnostic.annotations.map((annotation) -> string? {
         annotation.span.file
     });
     assert.is_true(files.includes("first.baml"));
@@ -44,29 +36,19 @@ test "failed compile exposes structured diagnostic fidelity" {
     assert.equal(diagnostic.related_info.length(), 0)
 }
 
-test "const introducer warns in if let" {
-    let diagnostics = root.compiler.CompileSuccessDiagnostics(
-        { "warning.baml": "function f(x: int?) -> int {\n  if const y: int = x { y } else { 0 }\n}\n" },
-    );
-    let matches = diagnostics.filter((diagnostic) -> bool {
-        diagnostic.message.includes("treated like `let`")
-    });
-    assert.equal(matches.length(), 1)
-}
-
 test "successful public compile exposes warnings" {
-    let diagnostics = root.compiler.CompileSuccessDiagnostics(
-        { "warning.baml": prompt("${for (const x in [1, 2])}${x}${endfor}") },
+    own diagnostics = root.compiler.CompileSuccessDiagnostics(
+        { "warning.baml": "class quote { a: int }" },
     );
-    let matches = diagnostics.filter((diagnostic) -> bool {
-        diagnostic.message.includes("treated like `let`")
+    own matches = diagnostics.filter((diagnostic) -> bool {
+        diagnostic.message.includes("type named `quote`")
     });
     assert.equal(matches.length(), 1);
 
-    let warning = matches[0];
+    own warning = matches[0];
     assert.equal(warning.severity, "warning");
     assert.not_null(warning.phase);
-    assert.is_true(warning.headline.includes("treated like `let`"));
+    assert.is_true(warning.headline.includes("type named `quote`"));
     assert.is_true(warning.message_highlights.length() > 0);
     assert.equal(warning.annotations.length(), 1);
     assert.is_true(warning.annotations[0].is_primary);
@@ -74,7 +56,7 @@ test "successful public compile exposes warnings" {
 }
 
 test "compiler related locations and their highlights stay structured" {
-    let diagnostics = root.compiler.CompileDiagnostics(
+    own diagnostics = root.compiler.CompileDiagnostics(
         {
             "tag.baml": `
                 function sql(body: (x: int) -> baml.TaggedString) -> string { "ok" }
@@ -82,16 +64,16 @@ test "compiler related locations and their highlights stay structured" {
             `,
         },
     );
-    let matches = diagnostics.filter((diagnostic) -> bool {
+    own matches = diagnostics.filter((diagnostic) -> bool {
         diagnostic.message.includes("not a tagged-string function")
     });
     assert.equal(matches.length(), 1);
 
-    let diagnostic = matches[0];
+    own diagnostic = matches[0];
     assert.equal(diagnostic.severity, "error");
     assert.equal(diagnostic.phase, "type");
     assert.equal(diagnostic.related_info.length(), 1);
-    let related = diagnostic.related_info[0];
+    own related = diagnostic.related_info[0];
     assert.equal(related.span.file, "tag.baml");
     assert.is_true(related.message.includes("add a `//baml:tagged_string` marker"));
     assert.equal(related.message_highlights.length(), 1);

@@ -11,9 +11,9 @@
 // PROPAGATES it; `T extends baml.iter.Iterator<Error = never>` is the
 // pinned spelling when a caller needs `throws never`.
 function first<T extends baml.iter.Iterator>(it: T) -> T.Item? throws T.Error {
-    let r = match (it.next()) {
+    own r = match (it.next()) {
         baml.iter.Done => null,
-        let item: T.Item => item,
+        own item: T.Item => item,
     };
     r
  // ^ (T as baml.iter.Iterator).Item | null

@@ -31,13 +31,13 @@ function matrix_span_defaults(
     reserved: bool,
     fail: bool,
 ) -> unknown throws unknown {
-    let options = if (chained) {
-        let base = trace.span(inputs = true);
+    own options = if (chained) {
+        own base = trace.span(inputs = true);
         if (empty) { base.empty_span() } else { base.span() }
     } else {
         if (empty) { trace.empty_span() } else { trace.span() }
     };
-    let attachment = if (reserved) { options.reserve() } else { options };
+    own attachment = if (reserved) { options.reserve() } else { options };
     if (fail) {
         matrix_fail(value, $trace = attachment)
     } else {
@@ -53,8 +53,8 @@ function matrix_case(
     reserved: bool,
     fail: bool,
 ) -> unknown throws unknown {
-    let options = trace.span(inputs = inputs, output = output, error = error);
-    let attachment = if (reserved) { options.reserve() } else { options };
+    own options = trace.span(inputs = inputs, output = output, error = error);
+    own attachment = if (reserved) { options.reserve() } else { options };
     if (fail) {
         matrix_fail(value, $trace = attachment)
     } else {
@@ -68,14 +68,14 @@ function matrix_observed(value: string, expected_span: bool) -> string {
 }
 
 function matrix_mode(mode: string, expected_span: bool, reserved: bool) -> string {
-    let options = trace.span(inputs = true, output = true, error = true);
-    let configured = match (mode) {
+    own options = trace.span(inputs = true, output = true, error = true);
+    own configured = match (mode) {
         "hidden" => options.mode(trace.Mode.Hidden),
         "timing" => options.mode(trace.Mode.Timing),
         "default" => options.mode(null),
         _ => options,
     };
-    let attachment = if (reserved) { configured.reserve() } else { configured };
+    own attachment = if (reserved) { configured.reserve() } else { configured };
     matrix_observed(mode, expected_span, $trace = attachment)
 }
 
@@ -112,7 +112,7 @@ function matrix_no_args() -> int {
 }
 
 function matrix_caught_target(value: string) -> unknown {
-    let caught = matrix_fail(value) catch (error) {
+    own caught = matrix_fail(value) catch (error) {
         _ => "caught",
     };
     caught
@@ -127,7 +127,7 @@ function matrix_parent(value: string) -> unknown {
 }
 
 function matrix_nested(hidden: bool) -> unknown {
-    let options = if (hidden) { trace.hidden() } else { trace.span(inputs = true, output = true) };
+    own options = if (hidden) { trace.hidden() } else { trace.span(inputs = true, output = true) };
     matrix_parent("parent", $trace = options)
 }
 
@@ -136,16 +136,16 @@ function matrix_parent_no_capture() -> unknown {
 }
 
 function matrix_spawned() -> unknown {
-    let reserved = trace.span(inputs = true, output = true).reserve();
-    let child = spawn { matrix_echo("spawned", $trace = reserved) };
+    own reserved = trace.span(inputs = true, output = true).reserve();
+    own child = spawn { matrix_echo("spawned", $trace = reserved) };
     await child
 }
 
 function matrix_reused(deep_copy: bool) -> unknown {
-    let reserved = trace.span(inputs = true, output = true).reserve();
-    let alias = if (deep_copy) { baml.deep_copy(reserved) } else { reserved };
+    own reserved = trace.span(inputs = true, output = true).reserve();
+    own alias = if (deep_copy) { baml.deep_copy(reserved) } else { reserved };
     matrix_echo("first", $trace = reserved);
-    let rejected = {
+    own rejected = {
         matrix_echo("rejected", $trace = alias);
         false
     } catch_all_panics (error) {
@@ -167,11 +167,11 @@ function matrix_mutate(node: MatrixNode) -> MatrixNode {
 }
 
 function matrix_cycle(cycle: bool) -> int {
-    let node = MatrixNode { value: 1, next: null };
+    own node = MatrixNode { value: 1, next: null };
     if (cycle) {
         node.next = node;
     }
-    let result = matrix_mutate(node, $trace = trace.span(inputs = true, output = true));
+    own result = matrix_mutate(node, $trace = trace.span(inputs = true, output = true));
     result.value = 3;
     result.value
 }
@@ -186,13 +186,13 @@ function matrix_enum() -> unknown {
 }
 
 function matrix_aliases() -> unknown {
-    let shared: int[] = [1, 2];
-    let values: int[][] = [shared, shared];
+    own shared: int[] = [1, 2];
+    own values: int[][] = [shared, shared];
     matrix_echo(values, $trace = trace.span(inputs = true, output = true))
 }
 
 function matrix_map(empty: bool) -> unknown {
-    let values: map<string, int> = {};
+    own values: map<string, int> = {};
     if (!empty) {
         values["first"] = 1;
         values["second"] = 2;
@@ -227,9 +227,9 @@ class MatrixMethod {
 }
 
 function matrix_method(bound: bool) -> string {
-    let receiver = MatrixMethod { prefix: "method:" };
+    own receiver = MatrixMethod { prefix: "method:" };
     if (bound) {
-        let call = receiver.echo;
+        own call = receiver.echo;
         call("input", $trace = trace.span(inputs = true, output = true))
     } else {
         receiver.echo("input", $trace = trace.span(inputs = true, output = true))
@@ -237,8 +237,8 @@ function matrix_method(bound: bool) -> string {
 }
 
 function matrix_closure() -> string {
-    let prefix = "closure:";
-    let call = (value: string) -> string { prefix + value };
+    own prefix = "closure:";
+    own call = (value: string) -> string { prefix + value };
     call("input", $trace = trace.span(inputs = true, output = true))
 }
 
@@ -251,12 +251,12 @@ function matrix_optional_call(call: ((value: string) -> string)?) -> string? {
 }
 
 function matrix_optional(present: bool) -> string? {
-    let call = if (present) { matrix_optional_target } else { null };
+    own call = if (present) { matrix_optional_target } else { null };
     matrix_optional_call(call)
 }
 
 function matrix_empty_array() -> unknown {
-    let values: int[] = [];
+    own values: int[] = [];
     matrix_echo(values, $trace = trace.span(inputs = true, output = true))
 }
 
@@ -265,7 +265,7 @@ class MatrixBox<T> {
 }
 
 function matrix_generic() -> unknown {
-    let value = MatrixBox<int> { value: 7 };
+    own value = MatrixBox<int> { value: 7 };
     matrix_echo(value, $trace = trace.span(inputs = true, output = true))
 }
 
@@ -274,7 +274,7 @@ function matrix_union_target(value: int | string) -> int | string {
 }
 
 function matrix_union(use_string: bool) -> int | string {
-    let value: int | string = if (use_string) { "union" } else { 7 };
+    own value: int | string = if (use_string) { "union" } else { 7 };
     matrix_union_target(value, $trace = trace.span(inputs = true, output = true))
 }
 
@@ -305,9 +305,9 @@ function matrix_llm_policy(
     error: bool?,
     reserved: bool,
 ) -> string {
-    let cl = openai.ChatClient.new(api_key = "test", base_url = base_url);
-    let options = trace.span(inputs = inputs, output = output, error = error);
-    let attachment = if (reserved) { options.reserve() } else { options };
+    own cl = openai.ChatClient.new(api_key = "test", base_url = base_url);
+    own options = trace.span(inputs = inputs, output = output, error = error);
+    own attachment = if (reserved) { options.reserve() } else { options };
     matrix_llm(
         "llm input",
         client = cl,
@@ -316,7 +316,7 @@ function matrix_llm_policy(
 }
 
 function matrix_native_rejected(call: () -> trace.SpanId?) -> unknown {
-    let rejected = {
+    own rejected = {
         call($trace = trace.span(inputs = true, output = true));
         false
     } catch_all_panics (error) {

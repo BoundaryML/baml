@@ -51,7 +51,7 @@ pub(super) fn resolve_token_class(
         loop {
             let scope = &sem_index.scopes[owner_fsi.index() as usize];
             let stops = match scope.kind {
-                ScopeKind::Function | ScopeKind::Let => true,
+                ScopeKind::Function | ScopeKind::Global => true,
                 ScopeKind::Lambda => !scope.is_template_body,
                 _ => false,
             };
@@ -108,7 +108,7 @@ pub(super) fn build(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Resolu
         if scope.is_template_body
             || !matches!(
                 scope.kind,
-                ScopeKind::Function | ScopeKind::Lambda | ScopeKind::Let
+                ScopeKind::Function | ScopeKind::Lambda | ScopeKind::Global
             )
         {
             continue;

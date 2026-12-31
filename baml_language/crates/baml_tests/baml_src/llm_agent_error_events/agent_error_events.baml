@@ -51,13 +51,13 @@ class AeeScriptedClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            own _ = input;
             baml.http.Request { method: "POST", url: "https://example.invalid/agent-error-events", headers: {}, body: "{}" }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
-            let step = self.script.at(self.turn) ?? "throw";
+            own _ = input;
+            own step = self.script.at(self.turn) ?? "throw";
             self.turn += 1;
             if (step == "throw") {
                 throw ai.errors.InvalidRequest {
@@ -67,8 +67,8 @@ class AeeScriptedClient {
                     raw_body: null,
                 }
             }
-            let content: ai.content.ModelBlock[] = [];
-            let stop_reason: ai.content.StopReason = ai.content.StopReason.Complete;
+            own content: ai.content.ModelBlock[] = [];
+            own stop_reason: ai.content.StopReason = ai.content.StopReason.Complete;
             if (step == "max_tokens") {
                 content.push(ai.content.Text { text: "{\"value\": " });
                 stop_reason = ai.content.StopReason.MaxTokens;
@@ -76,13 +76,13 @@ class AeeScriptedClient {
                 content.push(ai.content.Text { text: "I will not answer that." });
                 stop_reason = ai.content.StopReason.Refused;
             } else if (step == "tool") {
-                let args: map<string, unknown> = { "reason": "scripted" };
+                own args: map<string, unknown> = { "reason": "scripted" };
                 content.push(ai.content.ToolUse { id: `call_${self.turn}`, name: "aee_failing_tool", args: args });
                 stop_reason = ai.content.StopReason.ToolUse;
             } else {
                 content.push(ai.content.Text { text: step });
             }
-            let turn = ai.ModelTurn { child_turns: [], calls: [], content: content, stop_reason: stop_reason };
+            own turn = ai.ModelTurn { child_turns: [], calls: [], content: content, stop_reason: stop_reason };
             if (self.with_usage) {
                 ai.internal.with_own_call(
                     turn,
@@ -107,14 +107,14 @@ class AeeScriptedClient {
 
 function aee_label(event: ai.events.Event) -> string {
     match (event) {
-        let x: ai.events.RunStarted => "RunStarted",
-        let x: ai.events.UserMessage => "UserMessage",
-        let x: ai.events.AssistantMessage => "AssistantMessage",
-        let x: ai.events.ToolRequested => "ToolRequested",
-        let x: ai.events.ToolCompleted => "ToolCompleted",
-        let x: ai.events.ToolFailed => "ToolFailed",
-        let x: ai.events.ModelCall => "ModelCall",
-        let x: ai.events.FinalProduced => "FinalProduced",
+        own x: ai.events.RunStarted => "RunStarted",
+        own x: ai.events.UserMessage => "UserMessage",
+        own x: ai.events.AssistantMessage => "AssistantMessage",
+        own x: ai.events.ToolRequested => "ToolRequested",
+        own x: ai.events.ToolCompleted => "ToolCompleted",
+        own x: ai.events.ToolFailed => "ToolFailed",
+        own x: ai.events.ModelCall => "ModelCall",
+        own x: ai.events.FinalProduced => "FinalProduced",
     }
 }
 
@@ -135,50 +135,50 @@ function aee_run(
     tool_errors: ai.tools.ErrorMode,
     with_usage: bool,
 ) -> string {
-    let probe = AeeProbe { labels: [] };
-    let listen = (event: ai.events.Event) -> void {
+    own probe = AeeProbe { labels: [] };
+    own listen = (event: ai.events.Event) -> void {
         probe.labels.push(aee_label(event));
     };
-    let agent = ai.Agent.new(
+    own agent = ai.Agent.new(
         client = AeeScriptedClient { script: script, turn: 0, with_usage: with_usage },
         schema_attempts = schema_attempts,
         max_steps = max_steps,
         tool_errors = tool_errors,
         on_event = listen,
     );
-    let spec = AeeExtract_spec("How many?");
+    own spec = AeeExtract_spec("How many?");
     spec.toolbox = ai.tools.Toolbox.new(
         [ai.tools.tool(aee_failing_tool, name = "aee_failing_tool", description = "Always fails.")],
     );
-    let ended = aee_end_of_run(agent, spec, probe);
+    own ended = aee_end_of_run(agent, spec, probe);
     `${ended}: ${probe.labels.join(",")}`
 }
 
 function aee_end_of_run(agent: ai.Agent, spec: ai.FunctionSpec<AeeValue>, probe: AeeProbe) -> string {
-    let result = agent.run(spec) catch_all (e) {
-        let failed: ai.errors.ParseFailed => {
+    own result = agent.run(spec) catch_all (e) {
+        own failed: ai.errors.ParseFailed => {
             return "ParseFailed";
         },
-        let failed: ai.errors.FinishReasonError => {
+        own failed: ai.errors.FinishReasonError => {
             return "FinishReasonError";
         },
-        let failed: ai.errors.Refused => {
+        own failed: ai.errors.Refused => {
             return "Refused";
         },
-        let failed: ai.errors.InvalidRequest => {
+        own failed: ai.errors.InvalidRequest => {
             return "InvalidRequest";
         },
-        let failed: ai.errors.ToolFailedError => {
+        own failed: ai.errors.ToolFailedError => {
             return "ToolFailedError";
         },
-        let failed: ai.errors.StepBudgetExceeded => {
+        own failed: ai.errors.StepBudgetExceeded => {
             return "StepBudgetExceeded";
         },
         _ => {
             return `other: ${e.to_string()}`;
         },
     };
-    let journal = result.journal.entries().map((event) -> { aee_label(event) });
+    own journal = result.journal.entries().map((event) -> { aee_label(event) });
     if (journal.join(",") == probe.labels.join(",")) {
         `value ${result.value.value}`
     } else {

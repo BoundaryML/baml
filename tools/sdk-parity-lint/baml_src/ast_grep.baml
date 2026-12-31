@@ -1,6 +1,6 @@
 function configured_ast_grep_version(repo_root: string) -> string {
-    for (let line in baml.fs.read(`${repo_root}/mise.toml`).lines()) {
-        let trimmed = line.trim();
+    for (own line in baml.fs.read(`${repo_root}/mise.toml`).lines()) {
+        own trimmed = line.trim();
         if (trimmed.starts_with("ast-grep = \"") && trimmed.ends_with("\"")) {
             return trimmed.slice(12, trimmed.length() - 1);
         }
@@ -11,8 +11,8 @@ function configured_ast_grep_version(repo_root: string) -> string {
 }
 
 function verify_ast_grep(repo_root: string) -> string {
-    let expected = configured_ast_grep_version(repo_root);
-    let result = baml.sys.run(
+    own expected = configured_ast_grep_version(repo_root);
+    own result = baml.sys.run(
         "mise",
         args = ["exec", "ast-grep", "--", "ast-grep", "--version"],
         cwd = repo_root,
@@ -24,7 +24,7 @@ function verify_ast_grep(repo_root: string) -> string {
             message: `mise could not run ast-grep: ${baml.String.from_utf8(result.stderr)}`,
         };
     }
-    let actual = baml.String.from_utf8(result.stdout).trim();
+    own actual = baml.String.from_utf8(result.stdout).trim();
     if (actual != `ast-grep ${expected}`) {
         throw baml.errors.InvalidArgument {
             message: `mise.toml pins ast-grep ${expected}, but mise ran ${actual}`,
@@ -63,11 +63,11 @@ function owned_ast_meta_value(value: AstMetaValue) -> AstMetaValue {
 }
 
 function owned_ast_meta_variables(meta_variables: AstMetaVariables?) -> AstMetaVariables? {
-    if let present: AstMetaVariables = meta_variables {
-        let single: map<string, AstMetaValue> = {};
-        for (let name in present.single.keys()) {
-            if let value: AstMetaValue = present.single.get(name) {
-                let _ = single.set(owned_string(name), owned_ast_meta_value(value));
+    if own present: AstMetaVariables = meta_variables {
+        own single: map<string, AstMetaValue> = {};
+        for (own name in present.single.keys()) {
+            if own value: AstMetaValue = present.single.get(name) {
+                own _ = single.set(owned_string(name), owned_ast_meta_value(value));
             }
         }
         AstMetaVariables { single: single }
@@ -87,17 +87,17 @@ function owned_ast_match(ast_match: AstMatch) -> AstMatch {
 }
 
 function parse_ast_grep_stream(stdout: uint8array, config: SourceConfig) -> AstMatch[] {
-    let matches: AstMatch[] = [];
-    for (let line in baml.String.from_utf8(stdout).lines()) {
+    own matches: AstMatch[] = [];
+    for (own line in baml.String.from_utf8(stdout).lines()) {
         if (line.trim().length() > 0) {
-            let decoded: AstMatch = baml.json.decode<AstMatch>(line);
-            let ast_match = owned_ast_match(decoded);
+            own decoded: AstMatch = baml.json.decode<AstMatch>(line);
+            own ast_match = owned_ast_match(decoded);
             if (!ast_match.file.starts_with(`${config.source_root}/`)) {
                 throw baml.errors.InvalidArgument {
                     message: `ast-grep returned ${ast_match.file} outside ${config.source_root}`,
                 };
             }
-            let _ = category_for(config, ast_match.file);
+            own _ = category_for(config, ast_match.file);
             if (!ast_match.file.ends_with(config.suffix)) {
                 throw baml.errors.InvalidArgument {
                     message: `ast-grep returned an unexpected file type for ${config.language}: ${ast_match.file}`,
@@ -118,7 +118,7 @@ function scan_source(repo_root: string, config: SourceConfig) -> SourceScan {
             message: `missing ast-grep rule file ${config.rule_file}`,
         };
     }
-    let result = baml.sys.run(
+    own result = baml.sys.run(
         "mise",
         args = config.argv,
         cwd = repo_root,
@@ -142,16 +142,16 @@ function scan_all_sources(repo_root: string, configs: SourceConfig[]) -> SourceS
             message: `expected four SDK source configurations, got ${configs.length()}`,
         };
     }
-    let python = spawn { scan_source(repo_root, configs[0]) };
-    let typescript = spawn { scan_source(repo_root, configs[1]) };
-    let rust = spawn { scan_source(repo_root, configs[2]) };
-    let go = spawn { scan_source(repo_root, configs[3]) };
+    own python = spawn { scan_source(repo_root, configs[0]) };
+    own typescript = spawn { scan_source(repo_root, configs[1]) };
+    own rust = spawn { scan_source(repo_root, configs[2]) };
+    own go = spawn { scan_source(repo_root, configs[3]) };
     [await python, await typescript, await rust, await go]
 }
 
 function ast_single(ast_match: AstMatch, name: string) -> AstMetaValue {
-    if let meta_variables: AstMetaVariables = ast_match.metaVariables {
-        if let value: AstMetaValue = meta_variables.single.get(name) {
+    if own meta_variables: AstMetaVariables = ast_match.metaVariables {
+        if own value: AstMetaValue = meta_variables.single.get(name) {
             return value;
         }
     }

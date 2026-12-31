@@ -1,8 +1,8 @@
 use baml_syntax::{
     nodes::{
-        AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, Block, CForHeader,
-        DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt, LetElse, LetStmt, ParenForInHeader,
-        TypeBindingStmt, WhileLetStmt, WhileStmt,
+        AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, BindingElse,
+        BindingStmt, Block, CForHeader, DeferStmt, EmptyStmt, ExprStmt, ForInHeader, ForStmt,
+        ParenForInHeader, TypeBindingStmt, WhileBindingStmt, WhileStmt,
     },
     token::TokenIdx,
     tree::{Id, NodeUnion as _},
@@ -92,7 +92,7 @@ fn initialiser<'a>(
     f: &Formatter<'a>,
     eq: TokenIdx,
     init: AnyExpr,
-    else_branch: Option<LetElse>,
+    else_branch: Option<BindingElse>,
     is_type: bool,
 ) -> Doc<'a> {
     let d = f.docs;
@@ -118,7 +118,7 @@ fn initialiser<'a>(
     }
 }
 
-fn let_stmt<'a>(f: &Formatter<'a>, id: Id<LetStmt>, semi: Doc<'a>) -> Doc<'a> {
+fn binding_stmt<'a>(f: &Formatter<'a>, id: Id<BindingStmt>, semi: Doc<'a>) -> Doc<'a> {
     let node = f.tree.get(id);
     let pattern = f.tree.present(node.pattern);
     f.docs.concat([
@@ -143,10 +143,10 @@ fn let_stmt<'a>(f: &Formatter<'a>, id: Id<LetStmt>, semi: Doc<'a>) -> Doc<'a> {
     ])
 }
 
-impl FormatNode for LetStmt {
+impl FormatNode for BindingStmt {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let semi = f.separator(f.tree.get(id).semi, ";");
-        let_stmt(f, id, semi)
+        binding_stmt(f, id, semi)
     }
 }
 
@@ -155,9 +155,7 @@ impl FormatNode for TypeBindingStmt {
         let node = f.tree.get(id);
         let d = f.docs;
         d.concat([
-            f.token(node.let_kw),
-            Doc::SPACE,
-            f.token(node.type_kw),
+            f.token(node.kw),
             Doc::SPACE,
             f.node(f.tree.present(node.name)),
             node.bounds
@@ -228,7 +226,7 @@ impl FormatNode for WhileStmt {
     }
 }
 
-impl FormatNode for WhileLetStmt {
+impl FormatNode for WhileBindingStmt {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         let d = f.docs;
@@ -308,7 +306,9 @@ impl FormatNode for CForHeader {
         let node = f.tree.get(id);
         let d = f.docs;
         let init = match node.init {
-            Some(AnyForInit::Let(stmt)) => f.with_comments(stmt, let_stmt(f, stmt, Doc::NIL)),
+            Some(AnyForInit::Binding(stmt)) => {
+                f.with_comments(stmt, binding_stmt(f, stmt, Doc::NIL))
+            }
             Some(AnyForInit::Expr(expr)) => f.alt(expr),
             Some(AnyForInit::Bogus(bogus)) => f.tree.absent(bogus),
             None => Doc::NIL,

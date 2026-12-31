@@ -10,7 +10,7 @@ function risky(c: bool) -> int {
 }
 
 function g(c: bool) -> int {
-    let r = risky(c) catch_all (e) { _ => 0 };
+    own r = risky(c) catch_all (e) { _ => 0 };
      // ^ int
     r
 }

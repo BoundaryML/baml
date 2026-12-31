@@ -12,13 +12,13 @@ interface Child requires Parent<Item = Self.Item> {
 }
 
 function plain<T extends Child>(t: T) -> T.Item throws never {
-    let v = t.get();
+    own v = t.get();
      // ^ (T as user.Child).Item
     v
 }
 
 function qualified<T extends Child>(t: T) -> (T as Parent).Item throws never {
-    let v = t.own();
+    own v = t.own();
      // ^ (T as user.Child).Item
     v
 }
@@ -31,7 +31,7 @@ interface Pair {
 }
 
 function other_member<T extends Pair<A = int>>(t: T) -> T.B throws never {
-    let v: T.B = t.b();
+    own v: T.B = t.b();
      // ^ (T as user.Pair).B
     v
 }

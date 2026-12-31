@@ -30,7 +30,7 @@ use crate::{
     future::{AwaitAnyGroup, WaiterNode},
     park::TimerHandle,
     scheduler::SchedulerWakeGate,
-    sync::{AtomicWaitTicket, CancelNode, ChannelInner, ChannelWaiter, PermitHold, SemaphoreInner},
+    sync::{CancelNode, ChannelInner, ChannelWaiter, PermitHold, SemaphoreInner},
 };
 
 pub const TASK_FREE: u32 = 0;
@@ -69,7 +69,6 @@ pub const PARK_OP_AWAIT_ANY: u32 = 5;
 pub const PARK_OP_SLEEP: u32 = 6;
 pub const PARK_OP_IO_WAIT: u32 = 7;
 pub const PARK_OP_YIELD: u32 = 8;
-pub const PARK_OP_ATOMIC_WAIT: u32 = 9;
 pub const PARK_OP_SEMAPHORE_WAIT: u32 = 10;
 pub const PARK_OP_ASYNC_AWAIT: u32 = 11;
 pub const PARK_OP_NET_WAIT: u32 = 12;
@@ -89,7 +88,7 @@ pub const NET_WAIT_TIMED_OUT: i64 = 1;
 pub const NET_WAIT_CLOSED: i64 = -1;
 
 /// Generation-checked identity for a [`BexTask`] slab slot, eliminating pointer-reuse
-/// ABA bugs in `PackageInitTable` ownership and `AtomicLockTable` lock slots.
+/// ABA bugs in `PackageInitTable` ownership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BexTaskRef {
     pub ptr: *mut BexTask,
@@ -961,10 +960,6 @@ pub enum ActiveWait {
         timer: Option<TimerHandle>,
         shielded: bool,
     },
-    AtomicLock {
-        ticket: Arc<AtomicWaitTicket>,
-        shielded: bool,
-    },
     SemaphorePermit {
         hold: Arc<PermitHold>,
         shielded: bool,
@@ -1128,7 +1123,6 @@ pub struct BexTask {
     pub transfer_ctx: Value,
     pub cancel: CancelNode,
     pub held_semaphores: Vec<(Arc<SemaphoreInner>, usize)>,
-    pub atomic_lock_depth: u32,
     pub active_wait: ActiveWait,
     pub cached_channel_waiter: Option<Arc<ChannelWaiter>>,
     pub active_async_op: *mut c_void,
@@ -1242,7 +1236,6 @@ impl BexTask {
             transfer_ctx: Value::NULL,
             cancel: CancelNode::new(ptr::null_mut()),
             held_semaphores: Vec::new(),
-            atomic_lock_depth: 0,
             active_wait: ActiveWait::None,
             cached_channel_waiter: None,
             active_async_op: ptr::null_mut(),
@@ -1437,7 +1430,6 @@ impl BexTask {
         self.transfer_target = Value::NULL;
         self.transfer_ctx = Value::NULL;
         self.held_semaphores.clear();
-        self.atomic_lock_depth = 0;
         self.active_wait = ActiveWait::None;
         self.cached_channel_waiter = None;
         self.active_async_op = ptr::null_mut();

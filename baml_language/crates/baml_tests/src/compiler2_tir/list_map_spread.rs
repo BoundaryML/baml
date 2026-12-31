@@ -67,7 +67,7 @@ fn list_spread_rejects_a_nullable_list() {
         "list",
     );
     assert_invalid_operand(
-        "function f(xs: int[]?) -> int { let ys = [1, ...xs]; 0 }",
+        "function f(xs: int[]?) -> int { own ys = [1, ...xs]; 0 }",
         "int[] | null",
         "list",
     );
@@ -123,7 +123,7 @@ fn list_spread_rejects_json() {
     assert_accepted(
         r#"function f(xs: baml.json.json) -> baml.json.json[] {
     match (xs) {
-        let items: baml.json.json[] => [...items],
+        own items: baml.json.json[] => [...items],
         _ => [],
     }
 }"#,
@@ -240,10 +240,10 @@ fn an_operand_that_fails_to_type_reports_once() {
 #[test]
 fn an_operand_whose_type_never_resolves_is_still_rejected() {
     for source in [
-        "function f() -> int { let g = (xs) -> { [...xs] }; 0 }",
-        "function f() -> int { let g = (m) -> { { ...m } }; 0 }",
+        "function f() -> int { own g = (xs) -> { [...xs] }; 0 }",
+        "function f() -> int { own g = (m) -> { { ...m } }; 0 }",
         "function make<T>() -> T { throw \"no\" }\nfunction f() -> int[] { [...make()] }",
-        "function make<T>() -> T { throw \"no\" }\nfunction f() -> int { let ys = [...make()]; 0 }",
+        "function make<T>() -> T { throw \"no\" }\nfunction f() -> int { own ys = [...make()]; 0 }",
         "function make<T>() -> T { throw \"no\" }\nfunction f() -> map<string, int> { { ...make() } }",
     ] {
         let diags = diagnostics(source);
@@ -256,9 +256,9 @@ fn an_operand_whose_type_is_solved_later_is_rejected() {
     let diags = diagnostics(
         r#"function make<T>() -> T { throw "no" }
 function f() -> int[] {
-    let xs = make();
-    let ys = [...xs];
-    let zs: int[] = xs;
+    own xs = make();
+    own ys = [...xs];
+    own zs: int[] = xs;
     ys
 }"#,
     );
@@ -309,7 +309,7 @@ fn map_spread_rejects_json() {
     assert_accepted(
         r#"function f(m: baml.json.json) -> map<string, baml.json.json> {
     match (m) {
-        let entries: map<string, baml.json.json> => ({ ...entries }),
+        own entries: map<string, baml.json.json> => ({ ...entries }),
         _ => ({}),
     }
 }"#,
@@ -334,7 +334,7 @@ fn class_spread_is_checked_before_a_later_field() {
         r#"class P { x: int }
 function g(n: int) -> P { P { x: n } }
 function f() -> P {
-    let a: int? = null;
+    own a: int? = null;
     P { ...g(a), x: { a = 5; 1 } }
 }"#,
         "expected `int`, found `int | null`",

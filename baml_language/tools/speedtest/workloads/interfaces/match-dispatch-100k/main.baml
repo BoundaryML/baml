@@ -17,14 +17,14 @@ function pick(i: int) -> Animal {
 }
 function code(a: Animal) -> int {
   return match (a) {
-    let d: Dog => d.noise()
-    let c: Cat => c.noise()
+    own d: Dog => d.noise()
+    own c: Cat => c.noise()
     _ => 0
   }
 }
 function main() -> int {
-  let acc = 0;
-  for (let i = 0; i < 100000; i += 1) {
+  own acc = 0;
+  for (own i = 0; i < 100000; i += 1) {
     acc += code(pick(i));
   };
   return acc;

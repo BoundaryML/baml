@@ -2,17 +2,17 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 function f(c: bool, a: int) -> int {
-    let q = if (c) {
+    own q = if (c) {
         1 /* c */
     } else {
         2
     };
-    let x = if (a > 0) {
+    own x = if (a > 0) {
         "a"
     } /* c */ else {
         "b"
     };
-    let y = if (c) { 1 } else { 2 };
+    own y = if (c) { 1 } else { 2 };
     spawn {
         work()
     }

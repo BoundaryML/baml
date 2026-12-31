@@ -30,8 +30,8 @@ fn selfless_method_on_a_receiver_still_being_inferred() {
 interface Maker { function make(n: int) -> int throws never }
 implement<T> Maker for T[] { function make(n: int) -> int throws never { n } }
 function f() -> int throws never {
-    let x = [];
-    let made = x.make(7);
+    own x = [];
+    own made = x.make(7);
     x.push("a");
     made
 }

@@ -5,7 +5,7 @@ use baml_compiler2_ast::{AstSourceMap, BuiltinKind, Expr, ExprBody, FunctionBody
 
 use crate::{
     item_data::ScopeOwner,
-    loc::{ClassLoc, EnumLoc, FunctionLoc, LetLoc},
+    loc::{ClassLoc, EnumLoc, FunctionLoc, GlobalLoc},
 };
 
 /// Semantic function body — either an expression body, a builtin, or missing.
@@ -75,24 +75,24 @@ pub fn function_body_source_map<'db>(
     }
 }
 
-/// Salsa query: the initializer expression of a let binding (no source map),
+/// Salsa query: the initializer expression of a binding (no source map),
 /// `None` if it was omitted or could not be parsed.
 ///
 /// Downstream type-checking queries depend on this and will NOT re-run on
 /// whitespace-only file changes (the `ExprBody` arena is span-free).
 #[salsa::tracked(returns(as_ref))]
-pub fn let_body<'db>(db: &'db dyn crate::Db, let_binding: LetLoc<'db>) -> Option<ExprBody> {
-    let (expr_body, _source_map) = let_binding.def(db).initializer.as_ref()?;
+pub fn global_body<'db>(db: &'db dyn crate::Db, global: GlobalLoc<'db>) -> Option<ExprBody> {
+    let (expr_body, _source_map) = global.def(db).initializer.as_ref()?;
     Some(expr_body.clone())
 }
 
-/// The spans of [`let_body`].
+/// The spans of [`global_body`].
 #[salsa::tracked(returns(as_ref))]
-pub fn let_body_source_map<'db>(
+pub fn global_body_source_map<'db>(
     db: &'db dyn crate::Db,
-    let_binding: LetLoc<'db>,
+    global: GlobalLoc<'db>,
 ) -> Option<AstSourceMap> {
-    let (_body, source_map) = let_binding.def(db).initializer.as_ref()?;
+    let (_body, source_map) = global.def(db).initializer.as_ref()?;
     Some(source_map.clone())
 }
 
@@ -104,7 +104,7 @@ pub fn let_body_source_map<'db>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::SalsaValue)]
 pub enum BodyOwnerId<'db> {
     Function(FunctionLoc<'db>),
-    Let(LetLoc<'db>),
+    Global(GlobalLoc<'db>),
     /// A function's parameter-default expressions - ONE owner per
     /// function because all its defaults share one arena
     /// (`FunctionDefaults.exprs`).
@@ -122,7 +122,7 @@ impl<'db> BodyOwnerId<'db> {
             BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
                 function.into()
             }
-            BodyOwnerId::Let(let_binding) => let_binding.into(),
+            BodyOwnerId::Global(global) => global.into(),
             BodyOwnerId::ClassTags(class) => class.into(),
             BodyOwnerId::EnumTags(enm) => enm.into(),
             BodyOwnerId::FunctionTags(function) => ScopeOwner::FunctionTags(function),
@@ -148,9 +148,9 @@ impl<'db> From<FunctionLoc<'db>> for BodyOwnerId<'db> {
     }
 }
 
-impl<'db> From<LetLoc<'db>> for BodyOwnerId<'db> {
-    fn from(let_binding: LetLoc<'db>) -> BodyOwnerId<'db> {
-        BodyOwnerId::Let(let_binding)
+impl<'db> From<GlobalLoc<'db>> for BodyOwnerId<'db> {
+    fn from(global: GlobalLoc<'db>) -> BodyOwnerId<'db> {
+        BodyOwnerId::Global(global)
     }
 }
 
@@ -161,7 +161,7 @@ pub fn body<'db>(db: &'db dyn crate::Db, owner: BodyOwnerId<'db>) -> Option<&'db
             FunctionBody::Expr(expr_body) => Some(expr_body),
             FunctionBody::Builtin(_) | FunctionBody::Missing => None,
         },
-        BodyOwnerId::Let(let_binding) => let_body(db, let_binding),
+        BodyOwnerId::Global(global) => global_body(db, global),
         BodyOwnerId::ParameterDefaults(function) => Some(
             &crate::signature::function_parameter_defaults(db, function)
                 .defaults
@@ -181,7 +181,7 @@ pub fn body_source_map<'db>(
 ) -> Option<&'db AstSourceMap> {
     match owner {
         BodyOwnerId::Function(function) => function_body_source_map(db, function),
-        BodyOwnerId::Let(let_binding) => let_body_source_map(db, let_binding),
+        BodyOwnerId::Global(global) => global_body_source_map(db, global),
         BodyOwnerId::ParameterDefaults(function) => Some(
             &crate::signature::function_parameter_defaults(db, function)
                 .defaults
@@ -213,22 +213,22 @@ pub fn file_body_owners(db: &dyn crate::Db, file: baml_base::SourceFile) -> Vec<
         .iter()
         .copied()
         .map(Into::into);
-    let lets = crate::item_data::file_lets(db, file)
+    let globals = crate::item_data::file_globals(db, file)
         .iter()
         .copied()
         .map(Into::into);
-    functions.chain(lets).collect()
+    functions.chain(globals).collect()
 }
 
 /// Everything in `file` that is inferred as a body: each function followed by
-/// its parameter defaults, then top-level lets, then the tag arguments of
+/// its parameter defaults, then globals, then the tag arguments of
 /// classes, enums and functions, each group in source order.
 pub fn file_inferred_owners(
     db: &dyn crate::Db,
     file: baml_base::SourceFile,
 ) -> Vec<BodyOwnerId<'_>> {
     use crate::item_data::{
-        file_classes, file_enums, file_functions, file_lets, file_tagged_functions,
+        file_classes, file_enums, file_functions, file_globals, file_tagged_functions,
     };
     let functions = file_functions(db, file).iter().flat_map(|&function| {
         [
@@ -236,7 +236,10 @@ pub fn file_inferred_owners(
             BodyOwnerId::ParameterDefaults(function),
         ]
     });
-    let lets = file_lets(db, file).iter().copied().map(BodyOwnerId::Let);
+    let globals = file_globals(db, file)
+        .iter()
+        .copied()
+        .map(BodyOwnerId::Global);
     let classes = file_classes(db, file)
         .iter()
         .copied()
@@ -250,7 +253,7 @@ pub fn file_inferred_owners(
         .copied()
         .map(BodyOwnerId::FunctionTags);
     functions
-        .chain(lets)
+        .chain(globals)
         .chain(classes)
         .chain(enums)
         .chain(tagged)

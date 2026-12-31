@@ -40,12 +40,12 @@ function inferred(g: G?) -> string { generic(g)?.text ?? "" }
 function nonnullable_index(xs: int[], key: Key) -> int { xs?.[key] }
 function recursive(xs: Recursive) -> int? { xs?.length() }
 function fresh(c: bool) -> int {
-    let v = (if (c) { 1 } else { null }) ?? 2;
+    own v = (if (c) { 1 } else { null }) ?? 2;
     v
 }
 function capture(text: string) -> string {
-    let m = baml.regex.new("(a)").match_once(text);
-    if let found: baml.regex.Match = m {
+    own m = baml.regex.new("(a)").match_once(text);
+    if own found: baml.regex.Match = m {
         found.groups.at(1)?.text ?? ""
     } else { "" }
 }
@@ -128,21 +128,21 @@ function string_includes_returns_bool(s: string) -> bool { s.includes("ell") }
 // string_to_lower_case_returns_string
 function string_to_lower_case_returns_string(s: string) -> string { s.to_lower_case() }
 
-// let_inferred_from_array_length
-function let_inferred_from_array_length(arr: int[]) -> int {
-    let len = arr.length()
+// own_inferred_from_array_length
+function own_inferred_from_array_length(arr: int[]) -> int {
+    own len = arr.length()
     len
 }
 
-// let_inferred_from_array_at
-function let_inferred_from_array_at(arr: int[]) -> int? {
-    let x = arr.at(0)
+// own_inferred_from_array_at
+function own_inferred_from_array_at(arr: int[]) -> int? {
+    own x = arr.at(0)
     x
 }
 
-// let_inferred_from_map_keys
-function let_inferred_from_map_keys(m: map<string, int>) -> baml.iter.Iterator<Item = string, Error = never> {
-    let keys = m.keys()
+// own_inferred_from_map_keys
+function own_inferred_from_map_keys(m: map<string, int>) -> baml.iter.Iterator<Item = string, Error = never> {
+    own keys = m.keys()
     keys
 }
 
@@ -152,9 +152,9 @@ function snapshot_builtin_method_calls(
     m: map<string, int>,
     s: string,
 ) -> int {
-    let len = arr.length()
-    let keys = m.keys()
-    let parts = s.split(",")
+    own len = arr.length()
+    own keys = m.keys()
+    own parts = s.split(",")
     len
 }
 "#,
@@ -341,7 +341,7 @@ fn optional_call_checks_higher_order_function_arguments() {
     let output = tir_of(
         r#"
 function demo(cb: (((x: int) -> int throws never) -> int throws never)?) -> int? throws never {
-  let risky = (x: int) -> int throws string {
+  own risky = (x: int) -> int throws string {
     throw "boom"
   }
 
@@ -352,7 +352,7 @@ function demo(cb: (((x: int) -> int throws never) -> int throws never)?) -> int?
     insta::assert_snapshot!(output, @r#"
     function user.demo(cb: (((x: int) -> int throws never) -> int throws never) | null) -> int | null throws never {
       { : int | null
-        let risky = : (x: int) -> int throws string
+        own risky = : (x: int) -> int throws string
           (x: int) -> int throws string { ... } : (x: int) -> int throws string
             {
               throw "boom"
@@ -472,7 +472,7 @@ fn optional_call_null_short_circuit_still_checks_args() {
     let output = tir_of(
         r#"
 function f() -> null {
-    let cb = null
+    own cb = null
     return cb?.(unknown_name)
 }
 "#,
@@ -488,7 +488,7 @@ fn optional_call_null_short_circuit_does_not_emit_call_diagnostics() {
     let output = tir_of(
         r#"
 function f() -> null {
-    let cb = null
+    own cb = null
     return cb?.(1, 2)
 }
 "#,
@@ -504,7 +504,7 @@ fn optional_call_null_short_circuit_respects_expected() {
     let output = tir_of(
         r#"
 function f() -> int {
-    let cb = null
+    own cb = null
     return cb?.(1)
 }
 "#,
@@ -512,7 +512,7 @@ function f() -> int {
     insta::assert_snapshot!(output, @"
     function user.f() -> int throws never {
       { : never
-        let cb = null : null
+        own cb = null : null
         return cb?.(1) : null | !error
       }
       !! 52..54: `never` is not a function and cannot be called
@@ -525,7 +525,7 @@ fn optional_push_establishes_element_type() {
     let output = tir_of(
         r#"
 function f() -> null {
-    let xs = []
+    own xs = []
     xs?.push?.(1)
     xs.push("a")
     return null
@@ -535,7 +535,7 @@ function f() -> null {
     insta::assert_snapshot!(output, @r#"
     function user.f() -> null throws never {
       { : never
-        let xs = [] : int[]
+        own xs = [] : int[]
         xs?.push?.(1) : int
         xs.push("a") : int
         return null : null
@@ -554,7 +554,7 @@ fn empty_array_reassignment_keeps_declared_element_type() {
     let tir = tir_of(
         r#"
 function f() -> null {
-    let x: int[] = [1]
+    own x: int[] = [1]
     x = []
     x.push("hello")
     return null
@@ -582,7 +582,7 @@ class Box<T> {
     items: T[]
 }
 function f() -> int {
-    let b = Box { items: [] }
+    own b = Box { items: [] }
     0
 }
 "#,
@@ -624,7 +624,7 @@ class Pair<T, U> {
     first: T[]
 }
 function f() -> int {
-    let p = Pair { first: [1] }
+    own p = Pair { first: [1] }
     0
 }
 "#,
@@ -647,7 +647,7 @@ fn assignment_nested_empty_container_adopts_declared_type() {
     let tir = tir_of(
         r#"
 function f() -> null {
-    let x: int[][] = [[1]]
+    own x: int[][] = [[1]]
     x = [[]]
     return null
 }
@@ -691,7 +691,7 @@ fn direct_optional_push_establishes_element_type() {
     let output = tir_of(
         r#"
 function f() -> null {
-    let xs = []
+    own xs = []
     xs?.push(1)
     xs.push("a")
     return null
@@ -701,7 +701,7 @@ function f() -> null {
     insta::assert_snapshot!(output, @r#"
     function user.f() -> null throws never {
       { : never
-        let xs = [] : int[]
+        own xs = [] : int[]
         xs?.push(1) : int
         xs.push("a") : int
         return null : null
@@ -730,7 +730,7 @@ function f(xs: int[]?) -> int? {
 }
 
 #[test]
-fn push_establishment_updates_let_binding_type_for_function_values() {
+fn push_establishment_updates_binding_type_for_function_values() {
     let output = tir_of(
         r#"
 function cb() -> int {
@@ -738,7 +738,7 @@ function cb() -> int {
 }
 
 function f() -> null {
-    let callbacks = []
+    own callbacks = []
     callbacks.push(cb)
     return null
 }
@@ -752,7 +752,7 @@ function f() -> null {
     }
     function user.f() -> null throws never {
       { : never
-        let callbacks = [] : (() -> int throws never)[]
+        own callbacks = [] : (() -> int throws never)[]
         callbacks.push(cb) : int
         return null : null
       }
@@ -788,7 +788,7 @@ function wrap(cb: (x: int) -> string) -> string {
 }
 
 function f() -> null {
-    let g = wrap
+    own g = wrap
     g
     return null
 }
@@ -811,7 +811,7 @@ function wrap(cb: (x: int) -> string) -> string {
 }
 
 function f() -> null {
-    let g = wrap
+    own g = wrap
     g
     return null
 }
@@ -838,7 +838,7 @@ function make() -> ((cb: (x: int) -> int throws string) -> int throws string) {
 }
 
 function f() -> null {
-    let g = make()
+    own g = make()
     g
     return null
 }
@@ -863,7 +863,7 @@ function wrap(cb: () -> int throws string) -> int {
 }
 
 function f() -> null {
-    let g = wrap
+    own g = wrap
     g
     return null
 }
@@ -891,7 +891,7 @@ class Worker {
 }
 
 function f(worker: Worker) -> null {
-    let cb = worker.risky
+    own cb = worker.risky
     cb
     return null
 }
@@ -910,7 +910,7 @@ fn builtin_member_value_preserves_declared_throws() {
         "test.baml",
         r#"
 function f(file: baml.fs.File) -> null {
-    let read = file.read
+    own read = file.read
     read
     return null
 }
@@ -934,7 +934,7 @@ fn builtin_map_method_value_preserves_callback_surface() {
         "test.baml",
         r#"
 function f(xs: int[]) -> null {
-    let m = xs.map
+    own m = xs.map
     m
     return null
 }
@@ -961,7 +961,7 @@ function builtin_map(cb: (value: int) -> int, values: int[]) -> int[] {
 }
 
 function f() -> null {
-    let g = builtin_map
+    own g = builtin_map
     g
     return null
 }
@@ -980,7 +980,7 @@ fn lambda_value_preserves_explicit_throws() {
         "test.baml",
         r#"
 function f() -> null {
-    let risky = (x: int) -> int throws string {
+    own risky = (x: int) -> int throws string {
         if (x < 0) { throw "negative" }
         x
     }
@@ -1007,7 +1007,7 @@ fn stored_lambda_with_omitted_throws_infers_throws_in_expr_type() {
         "test.baml",
         r#"
 function f() -> null {
-    let risky = (x: int) -> int {
+    own risky = (x: int) -> int {
         throw "boom"
     }
     risky
@@ -1028,9 +1028,9 @@ fn returned_triple_nested_lambda_reads_cleanly() {
         "test.baml",
         r#"
 function f() -> null {
-    let triple = () -> {
-        let middle = () -> {
-            let inner = (n: int) -> int { n }
+    own triple = () -> {
+        own middle = () -> {
+            own inner = (n: int) -> int { n }
             inner
         }
         middle
@@ -1047,13 +1047,13 @@ function f() -> null {
     insta::assert_snapshot!(render_tir(&db, file), @"
     function user.f() -> null throws never {
       { : never
-        let triple = : () -> (() -> ((n: int) -> int throws never) throws never) throws never
+        own triple = : () -> (() -> ((n: int) -> int throws never) throws never) throws never
           () -> { ... } : () -> (() -> ((n: int) -> int throws never) throws never) throws never
             {
-              let middle = ...
+              own middle = ...
                 () -> { ... }
                   {
-                    let inner = ...
+                    own inner = ...
                       (n: int) -> int { ... }
                         {
                           n
@@ -1082,10 +1082,10 @@ fn returned_quadruple_nested_lambda_reads_cleanly() {
         "test.baml",
         r#"
 function f() -> null {
-    let quadruple = () -> {
-        let third = () -> {
-            let second = () -> {
-                let first = (n: int) -> int { n }
+    own quadruple = () -> {
+        own third = () -> {
+            own second = () -> {
+                own first = (n: int) -> int { n }
                 first
             }
             second
@@ -1104,16 +1104,16 @@ function f() -> null {
     insta::assert_snapshot!(render_tir(&db, file), @"
     function user.f() -> null throws never {
       { : never
-        let quadruple = : () -> (() -> (() -> ((n: int) -> int throws never) throws never) throws never) throws never
+        own quadruple = : () -> (() -> (() -> ((n: int) -> int throws never) throws never) throws never) throws never
           () -> { ... } : () -> (() -> (() -> ((n: int) -> int throws never) throws never) throws never) throws never
             {
-              let third = ...
+              own third = ...
                 () -> { ... }
                   {
-                    let second = ...
+                    own second = ...
                       () -> { ... }
                         {
-                          let first = ...
+                          own first = ...
                             (n: int) -> int { ... }
                               {
                                 n
@@ -1318,11 +1318,11 @@ function f(callback: ((x: int) -> int throws never)?) -> int? {
 }
 
 #[test]
-fn index_assignment_establishment_updates_let_binding_type() {
+fn index_assignment_establishment_updates_binding_type() {
     let output = tir_of(
         r#"
 function f() -> int {
-    let xs = []
+    own xs = []
     xs[0] = 1
     return xs[0]
 }
@@ -1330,8 +1330,8 @@ function f() -> int {
     );
 
     assert!(
-        output.contains("let xs = [] : int[]"),
-        "expected indexed assignment to sync the let binding type, got:\n{output}"
+        output.contains("own xs = [] : int[]"),
+        "expected indexed assignment to sync the binding type, got:\n{output}"
     );
     assert!(
         !output.contains("`, found `"),
@@ -1344,9 +1344,9 @@ fn lambda_body_container_establishment_does_not_leak_to_parent_scope() {
     let output = tir_of(
         r#"
 function f() -> int {
-    let xs = []
-    let _f = () -> int {
-        let xs = []
+    own xs = []
+    own _f = () -> int {
+        own xs = []
         xs.push("inner")
         0
     }
@@ -1357,7 +1357,7 @@ function f() -> int {
     );
 
     assert!(
-        output.contains("let xs = [] : int[]"),
+        output.contains("own xs = [] : int[]"),
         "expected parent xs binding to be established by parent push, got:\n{output}"
     );
     assert!(
@@ -1371,8 +1371,8 @@ fn for_body_container_assignment_establishes_outer_type() {
     let output = tir_of(
         r#"
 function f() -> int {
-    let xs = []
-    for (let n in []) {
+    own xs = []
+    for (own n in []) {
         xs.push("not guaranteed")
     }
     xs.push(1)
@@ -1382,7 +1382,7 @@ function f() -> int {
     );
 
     assert!(
-        output.contains("let xs = [] : string[]"),
+        output.contains("own xs = [] : string[]"),
         "expected xs to be established by the first push in the loop body, got:\n{output}"
     );
     assert!(
@@ -1396,8 +1396,8 @@ fn refutable_array_pattern_is_rejected_in_for_binding() {
     let output = tir_of(
         r#"
 function f(rows: int[][]) -> int {
-    let total = 0
-    for (let [let x] in rows) {
+    own total = 0
+    for (own [x] in rows) {
         total += x
     }
     return total
@@ -1406,8 +1406,8 @@ function f(rows: int[][]) -> int {
     );
 
     assert!(
-        output.contains("refutable pattern in for-let binding"),
-        "exact array pattern in for-let should be rejected as refutable, got:\n{output}"
+        output.contains("refutable pattern in a `for` loop"),
+        "exact array pattern in a `for` loop should be rejected as refutable, got:\n{output}"
     );
 }
 
@@ -1425,7 +1425,7 @@ class B {
 
 function f(value: A | B) -> int {
     match (value) {
-        A { field: let x } | B { field: let x } => 1
+        own A { field: x } | B { field: x } => 1
     }
 }
 "#,
@@ -1438,7 +1438,7 @@ function f(value: A | B) -> int {
 }
 
 #[test]
-fn class_destructure_unknown_field_in_let_reports_field_error() {
+fn class_destructure_unknown_field_in_own_reports_field_error() {
     let output = tir_of(
         r#"
 class Point {
@@ -1446,7 +1446,7 @@ class Point {
 }
 
 function f() -> int {
-    let Point { valeu } = Point { value: 1 }
+    own Point { valeu } = Point { value: 1 }
     valeu
     return 0
 }
@@ -1455,11 +1455,11 @@ function f() -> int {
 
     assert!(
         output.contains("class `Point` has no field `valeu`"),
-        "unknown field in let-pattern should be diagnosed at the pattern, got:\n{output}"
+        "unknown field in an `own` pattern should be diagnosed at the pattern, got:\n{output}"
     );
     assert!(
         output.contains("Did you mean `value`?"),
-        "unknown let-pattern field should include typo suggestion, got:\n{output}"
+        "unknown `own` pattern field should include typo suggestion, got:\n{output}"
     );
     assert!(
         !output.contains("unresolved name: `valeu"),
@@ -1479,7 +1479,7 @@ class Point {
 function f(p: Point) -> string {
     match (p) {
         Point { xx: 5 } => "a",
-        Point { x, y } => "b",
+        own Point { x, y } => "b",
     }
 }
 "#,
@@ -1510,7 +1510,7 @@ class B {
 function f(v: A | B) -> string {
     match (v) {
         A { valeu: 1 } => "a",
-        B { value } => "b",
+        own B { value } => "b",
     }
 }
 "#,
@@ -1535,7 +1535,7 @@ class Item {
 }
 
 function f(items: Item[]) -> int {
-    for (let Item { valeu } in items) {
+    for (own Item { valeu } in items) {
         valeu
     }
     return 0
@@ -1570,7 +1570,7 @@ function produce<T>() -> T {
 }
 
 function f() -> int {
-    let A { field } | [..let field] = produce()
+    own A { field } | [..field] = produce()
     return field
 }
 "#,
@@ -1603,7 +1603,7 @@ class Proj<T extends HasOut> {
     v: T.Out
 }
 function f() -> int {
-    let p: Proj<IntOut> = Proj { v: 3 };
+    own p: Proj<IntOut> = Proj { v: 3 };
     p.v
 }
 "#,
@@ -1644,40 +1644,40 @@ class Box {
 
 function union_exhaustive_and_narrowed(v: int | string) -> int {
     match (v) {
-        let _: int => v + 1,
-        let _: string => v.length(),
+        own _: int => v + 1,
+        own _: string => v.length(),
     }
 }
 
 function class_union_exhaustive(p: Dog | Cat) -> int {
     match (p) {
-        let _: Dog => p.bark,
-        let _: Cat => p.lives,
+        own _: Dog => p.bark,
+        own _: Cat => p.lives,
     }
 }
 
 function interface_narrowing(x: Named | int) -> int {
     match (x) {
-        let _: Named => x.name.length(),
-        let _: int => x,
+        own _: Named => x.name.length(),
+        own _: int => x,
     }
 }
 
 function nested_typed_wildcards(xs: (int | string)[], b: Box, pair: (int | string, string)) -> int {
-    let _: int[] = [];
-    let a = match (xs) {
-        [let _: int, ..] => 1,
+    own _: int[] = [];
+    own a = match (xs) {
+        [own _: int, ..] => 1,
         _ => 2,
     };
-    let c = match (b) {
-        Box { value: let _: string } => 3,
+    own c = match (b) {
+        Box { value: own _: string } => 3,
         _ => 4,
     };
-    let d = match (pair) {
-        (let _: int, let s: string) => s.length(),
+    own d = match (pair) {
+        own (_: int, s: string) => s.length(),
         _ => 0,
     };
-    let _: (int[] | null) | bool = [];
+    own _: (int[] | null) | bool = [];
     a + c + d
 }
 "#,
@@ -1696,16 +1696,16 @@ fn typed_wildcard_non_exhaustive_and_does_not_bind_underscore() {
         r#"
 function missing_bool(v: int | string | bool) -> int {
     match (v) {
-        let _: int => 1,
-        let _: string => 2,
+        own _: int => 1,
+        own _: string => 2,
     }
 }
 
 function unreachable_duplicate(v: int | string) -> int {
     match (v) {
-        let _: int => 1,
-        let _: int => 2,
-        let _: string => 3,
+        own _: int => 1,
+        own _: int => 2,
+        own _: string => 3,
     }
 }
 "#,
@@ -1717,17 +1717,17 @@ function unreachable_duplicate(v: int | string) -> int {
     );
     assert!(
         tir.contains("unreachable arm"),
-        "duplicate `let _: int` arm must report unreachable arm, got:\n{tir}"
+        "duplicate `own _: int` arm must report unreachable arm, got:\n{tir}"
     );
 
-    // Check initializer type mismatch on `let _: T = e` in isolation so another
+    // Check initializer type mismatch on `own _: T = e` in isolation so another
     // function's error cannot satisfy the assertion.
     let mut db_mismatch = make_db();
     let f_mismatch = db_mismatch.file(
         "mismatch.baml",
         r#"
 function stmt_type_mismatch() -> int {
-    let _: int = "nope";
+    own _: int = "nope";
     0
 }
 "#,
@@ -1735,7 +1735,7 @@ function stmt_type_mismatch() -> int {
     let tir_mismatch = render_tir(&db_mismatch, f_mismatch);
     assert!(
         tir_mismatch.contains("  !! ") && tir_mismatch.contains("int"),
-        "mismatched `let _: int = \"nope\"` must report an int type-mismatch diagnostic, got:\n{tir_mismatch}"
+        "mismatched `own _: int = \"nope\"` must report an int type-mismatch diagnostic, got:\n{tir_mismatch}"
     );
 
     let mut db2 = make_db();
@@ -1744,8 +1744,8 @@ function stmt_type_mismatch() -> int {
         r#"
 function tries_to_use_wildcard(v: int | string) -> int {
     match (v) {
-        let _: int => _ + 1,
-        let _: string => 0,
+        own _: int => _ + 1,
+        own _: string => 0,
     }
 }
 "#,
@@ -1754,7 +1754,7 @@ function tries_to_use_wildcard(v: int | string) -> int {
     let tir2 = render_tir(&db2, f2);
     assert!(
         !errors.is_empty() || tir2.contains("  !! ") || tir2.contains("!error"),
-        "`let _: int` must not introduce a usable `_` variable in scope, got:\n{tir2}"
+        "`own _: int` must not introduce a usable `_` variable in scope, got:\n{tir2}"
     );
 }
 
@@ -1764,7 +1764,7 @@ fn global_set_variable_method_call_is_not_hijacked_by_set_alias() {
     let file = db.file(
         "global_set.baml",
         r#"
-const set: int[] = [1, 2];
+global set: int[] = [1, 2];
 
 function main() -> int {
     set.length()
@@ -1776,7 +1776,7 @@ function main() -> int {
     let idx = baml_compiler2_hir::file_semantic_index(&db, file);
     assert!(
         parse_errors.is_empty() && ast.diagnostics.is_empty() && idx.diagnostics().is_empty(),
-        "global `const set: int[]` should have zero parse/AST/HIR diagnostics, got: {:?} {:?} {:?}",
+        "the global `global set: int[]` should have zero parse/AST/HIR diagnostics, got: {:?} {:?} {:?}",
         parse_errors,
         ast.diagnostics,
         idx.diagnostics()
@@ -1784,14 +1784,14 @@ function main() -> int {
     let tir = render_tir(&db, file);
     assert!(
         !tir.contains("  !! ") && !tir.contains("!error"),
-        "top-level `const set: int[] = [1, 2]; set.length()` should resolve to Array.length, got:\n{tir}"
+        "`global set: int[] = [1, 2]; set.length()` should resolve to Array.length, got:\n{tir}"
     );
 
     let mut db2 = make_db();
     let f2 = db2.file(
         "global_set_ctor.baml",
         r#"
-const set: set<int> = set.from([1, 2]);
+global set: set<int> = set.from([1, 2]);
 
 function main() -> int {
     set.length()
@@ -1803,51 +1803,51 @@ function main() -> int {
     let idx2 = baml_compiler2_hir::file_semantic_index(&db2, f2);
     assert!(
         parse_errors2.is_empty() && ast2.diagnostics.is_empty() && idx2.diagnostics().is_empty(),
-        "global `const set: set<int> = set.from([1, 2])` should have zero parse/AST/HIR diagnostics, got: {:?} {:?} {:?}",
+        "the global `global set: set<int> = set.from([1, 2])` should have zero parse/AST/HIR diagnostics, got: {:?} {:?} {:?}",
         parse_errors2,
         ast2.diagnostics,
         idx2.diagnostics()
     );
-    let mut checked_lets = 0usize;
+    let mut checked_globals = 0usize;
     for &scope_id in &idx2.scope_ids {
-        let Some(owner @ baml_compiler2_hir::body::BodyOwnerId::Let(_)) =
+        let Some(owner @ baml_compiler2_hir::body::BodyOwnerId::Global(_)) =
             baml_compiler2_hir_ty::ide::owner_for_scope(&db2, scope_id)
         else {
             continue;
         };
-        checked_lets += 1;
-        let let_inf = baml_compiler2_hir_ty::infer::infer_body(&db2, owner);
+        checked_globals += 1;
+        let global_inf = baml_compiler2_hir_ty::infer::infer_body(&db2, owner);
         assert!(
-            let_inf.diagnostics.is_empty(),
-            "global `const set: set<int> = set.from([1, 2])` initializer should typecheck with zero diagnostics, got: {:?}",
-            let_inf.diagnostics
+            global_inf.diagnostics.is_empty(),
+            "the global `global set: set<int> = set.from([1, 2])` initializer should typecheck with zero diagnostics, got: {:?}",
+            global_inf.diagnostics
         );
     }
     assert!(
-        checked_lets >= 1,
-        "expected at least one top-level `const set` binding scope"
+        checked_globals >= 1,
+        "expected at least one `global set` binding scope"
     );
     let tir2 = render_tir(&db2, f2);
     assert!(
         !tir2.contains("  !! ") && !tir2.contains("!error"),
-        "top-level `const set: set<int> = set.from([1, 2]); set.length()` should typecheck cleanly, got:\n{tir2}"
+        "`global set: set<int> = set.from([1, 2]); set.length()` should typecheck cleanly, got:\n{tir2}"
     );
 }
 
 #[test]
 fn captured_local_is_not_narrowed_by_typed_wildcard_match() {
     // A local captured by a closure/task could be mutated concurrently, so
-    // `let _: int => ...` must NOT narrow `v` (it requires an explicit rebind).
+    // `own _: int => ...` must NOT narrow `v` (it requires an explicit rebind).
     let mut db = make_db();
     let f = db.file(
         "captured_wildcard_narrow.baml",
         r#"
 function classify(v: int | string) -> string {
-    let mutate = () -> { v = 10; };
+    own mutate = () -> { v = 10; };
     mutate();
     match (v) {
-        let _: int => `int:${v + 1}`,
-        let _: string => `str:${v.length()}`,
+        own _: int => `int:${v + 1}`,
+        own _: string => `str:${v.length()}`,
     }
 }
 "#,
@@ -1855,7 +1855,7 @@ function classify(v: int | string) -> string {
     let tir = render_tir(&db, f);
     assert!(
         tir.contains("  !! "),
-        "captured local `v` must not narrow under `let _: T` match arm, got:\n{tir}"
+        "captured local `v` must not narrow under `own _: T` match arm, got:\n{tir}"
     );
 
     let mut db2 = make_db();
@@ -1863,11 +1863,11 @@ function classify(v: int | string) -> string {
         "captured_rebind_match.baml",
         r#"
 function classify(v: int | string) -> string {
-    let mutate = () -> { v = 10; };
+    own mutate = () -> { v = 10; };
     mutate();
     match (v) {
-        let n: int => `int:${n + 1}`,
-        let s: string => `str:${s.length()}`,
+        own n: int => `int:${n + 1}`,
+        own s: string => `str:${s.length()}`,
     }
 }
 "#,

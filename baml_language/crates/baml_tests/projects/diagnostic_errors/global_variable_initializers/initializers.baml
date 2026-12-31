@@ -6,22 +6,22 @@
 // initializer is written, instead of failing engine creation at startup.
 
 // ── Clean: dependency order, not source order ────────────────────────────────
-const USES_LATER = LATER + 1;
-const LATER = 41;
+global USES_LATER = LATER + 1;
+global LATER = 41;
 
 // ── An initialization cycle, directly ────────────────────────────────────────
-const PING = PONG + 1;
-const PONG = PING + 1;
+global PING = PONG + 1;
+global PONG = PING + 1;
 
 // ── A cycle through a function's body ────────────────────────────────────────
-const THROUGH_HELPER: int = reads_through_helper();
+global THROUGH_HELPER: int = reads_through_helper();
 
 function reads_through_helper() -> int {
     THROUGH_HELPER + 1
 }
 
 // ── A cycle through a parameter default, which every call evaluates ─────────
-const THROUGH_DEFAULT: int = with_default();
+global THROUGH_DEFAULT: int = with_default();
 
 function with_default(value: int = THROUGH_DEFAULT) -> int {
     value
@@ -30,14 +30,14 @@ function with_default(value: int = THROUGH_DEFAULT) -> int {
 // ── A cycle through a lambda: references are lexical ────────────────────────
 // Whether `$init` ever calls the stored function is a question about values;
 // initialization order is decided from the source alone, as in Go.
-const STORED: () -> int throws never = () -> int { STORED_PEER() };
-const STORED_PEER: () -> int throws never = () -> int { STORED() };
+global STORED: () -> int throws never = () -> int { STORED_PEER() };
+global STORED_PEER: () -> int throws never = () -> int { STORED() };
 
 // ── A global reading itself ──────────────────────────────────────────────────
-const SELF_REFERENCE: int = SELF_REFERENCE + 1;
+global SELF_REFERENCE: int = SELF_REFERENCE + 1;
 
 // ── `return` belongs to function bodies ──────────────────────────────────────
-const EARLY_EXIT = {
+global EARLY_EXIT = {
     if (LATER > 0) {
         return 1;
     }
@@ -45,7 +45,7 @@ const EARLY_EXIT = {
 };
 
 // ── …but a lambda the initializer builds may return ─────────────────────────
-const LAMBDA_RETURNS = (x: int) -> int {
+global LAMBDA_RETURNS = (x: int) -> int {
     if (x > 0) {
         return x;
     }
@@ -57,9 +57,9 @@ function may_fail() -> int throws string {
     throw "failed"
 }
 
-const UNCAUGHT = may_fail();
+global UNCAUGHT = may_fail();
 
 // ── Clean: a caught throw ────────────────────────────────────────────────────
-const CAUGHT = may_fail() catch (e) {
+global CAUGHT = may_fail() catch (e) {
     string => 0
 };

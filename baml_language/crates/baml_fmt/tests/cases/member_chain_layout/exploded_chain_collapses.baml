@@ -1,5 +1,5 @@
 function f() -> int {
-    let result = root
+    own result = root
         .ai
         .Agent<Itinerary>
         .new()

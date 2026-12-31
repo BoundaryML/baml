@@ -54,7 +54,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: Item
     ╭─[main.baml:36:12]
- 36 │     let p: Plain<Item = int> = Plain { x: 1 }
+ 36 │     own p: Plain<Item = int> = Plain { x: 1 }
     ·            ─────────────────
     ╰────
 
@@ -62,7 +62,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: Item
     ╭─[main.baml:42:20]
- 42 │         let plain: Plain<Item = int> => 0,
+ 42 │         own plain: Plain<Item = int> => 0,
     ·                    ─────────────────
     ╰────
 
@@ -70,8 +70,8 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: Item
     ╭─[main.baml:49:9]
- 49 │         Plain<Item = int> { x } => x,
-    ·         ───────────────────────
+ 49 │         own Plain<Item = int> { x } => x,
+    ·         ───────────────────────────
     ╰────
 
   [type] E0002
@@ -85,15 +85,15 @@ source: crates/baml_tests/src/generated_tests.rs
   [type] E0002
 
   × unresolved type: A
-    ╭─[main.baml:72:10]
- 72 │         (Plain<A = int, B = string> { x }, _) => x,
-    ·          ────────────────────────────────
+    ╭─[main.baml:72:14]
+ 72 │         own (Plain<A = int, B = string> { x }, _) => x,
+    ·              ────────────────────────────────
     ╰────
 
   [type] E0002
 
   × unresolved type: B
-    ╭─[main.baml:72:10]
- 72 │         (Plain<A = int, B = string> { x }, _) => x,
-    ·          ────────────────────────────────
+    ╭─[main.baml:72:14]
+ 72 │         own (Plain<A = int, B = string> { x }, _) => x,
+    ·              ────────────────────────────────
     ╰────

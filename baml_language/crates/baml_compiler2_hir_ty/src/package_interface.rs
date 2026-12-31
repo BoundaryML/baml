@@ -28,7 +28,7 @@ use indexmap::IndexMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    extern_loc::{ExternFunctionLoc, ExternLetLoc},
+    extern_loc::{ExternFunctionLoc, ExternGlobalLoc},
     lower::{class_qualified_name, interface_qualified_name, qualify_def},
     render::{Spell, Viewpoint},
 };
@@ -53,11 +53,11 @@ pub struct FileInterfaceFragment {
 /// is its real definition; a served package's result is the identity of its
 /// exported row, whose facts every consumer reads through
 /// [`crate::extern_loc::extern_function_row`] for a function and
-/// [`crate::extern_loc::extern_let_row`] for a top-level binding.
+/// [`crate::extern_loc::extern_global_row`] for a top-level binding.
 pub enum ResolvedValue<'db> {
     Source(Definition<'db>),
     External(ExternFunctionLoc<'db>),
-    ExternalLet(ExternLetLoc<'db>),
+    ExternalGlobal(ExternGlobalLoc<'db>),
 }
 
 /// The type row `root` exports at `namespace.item`: its own row, or — for
@@ -1120,15 +1120,15 @@ pub fn rust_interface_digest(
 
 /// Whether the compiler made `definition` from a test.
 fn is_for_tests(db: &dyn baml_compiler2_hir::Db, definition: Definition<'_>) -> bool {
-    use baml_compiler2_ast::{FunctionOrigin, LetOrigin};
-    use baml_compiler2_hir::item_data::{function_data, let_data};
+    use baml_compiler2_ast::{FunctionOrigin, GlobalOrigin};
+    use baml_compiler2_hir::item_data::{function_data, global_data};
     match definition {
         Definition::Function(function) => {
             function_data(db, function).metadata.origin == FunctionOrigin::TestInitializer
         }
-        Definition::Let(binding) => matches!(
-            let_data(db, binding).origin,
-            LetOrigin::TestFile | LetOrigin::TestList
+        Definition::Global(binding) => matches!(
+            global_data(db, binding).origin,
+            GlobalOrigin::TestFile | GlobalOrigin::TestList
         ),
         _ => false,
     }
@@ -1471,7 +1471,7 @@ pub fn file_interface_fragment(
             Definition::Enum(enum_loc) => lower_enum_export(db, enum_loc),
             Definition::TypeAlias(ta_loc) => lower_alias_export(db, ta_loc),
             Definition::Interface(interface_loc) => lower_interface_export(db, interface_loc),
-            Definition::Function(_) | Definition::Let(_) => continue,
+            Definition::Function(_) | Definition::Global(_) => continue,
         };
         types.insert(name.clone(), exported);
     }
@@ -1486,12 +1486,13 @@ pub fn file_interface_fragment(
             Definition::Function(func_loc) => {
                 functions.insert(name.clone(), exported_function(db, func_loc));
             }
-            Definition::Let(let_loc) => {
+            Definition::Global(global_loc) => {
                 values.insert(
                     name.clone(),
                     ExportedValue {
                         name: name.clone(),
-                        ty: crate::globals::global_value_type(db, let_loc).unwrap_or(Ty::Unknown),
+                        ty: crate::globals::global_value_type(db, global_loc)
+                            .unwrap_or(Ty::Unknown),
                     },
                 );
             }

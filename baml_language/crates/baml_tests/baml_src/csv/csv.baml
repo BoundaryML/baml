@@ -6,7 +6,7 @@
 //
 // Error tests use the `{ <body>; baml.sys.panic("…") } catch (e) { <Class> =>
 // … }` pattern (cf. time/time.baml), with `catch` attached to a whole
-// block at a `let` binding or in function-trailing position.
+// block at an `own` binding or in function-trailing position.
 //
 // HERMETICITY: file-IO tests use unique paths under /tmp (prefixed with
 // baml_csv_<testname>) and remove the files they create before returning.
@@ -29,9 +29,9 @@ function kind_name(k: baml.csv.ErrorKind) -> string {
 }
 
 function join(parts: string[], sep: string) -> string {
-    let out = "";
-    let first = true;
-    for (let p in parts) {
+    own out = "";
+    own first = true;
+    for (own p in parts) {
         if (first) {
             out = p;
             first = false;
@@ -44,8 +44,8 @@ function join(parts: string[], sep: string) -> string {
 
 /// Render `string[][]` as "a|b;c|d" for compact assertions.
 function grid(rows: string[][]) -> string {
-    let out: string[] = [];
-    for (let r in rows) {
+    own out: string[] = [];
+    for (own r in rows) {
         out.push(join(r, "|"));
     }
     join(out, ";")
@@ -54,17 +54,17 @@ function grid(rows: string[][]) -> string {
 function int_or(v: int?, fallback: string) -> string {
     match (v) {
         null => fallback,
-        let i: int => baml.json.stringify(i),
+        own i: int => baml.json.stringify(i),
     }
 }
 
 // ─── Dialect: line endings, quoting, trailing newline ──────────────────────
 
 function csv_parse_line_endings() -> string {
-    let opts = baml.csv.ReaderOptions { has_header: false };
-    let crlf = grid(baml.csv.parse("a,b\r\n1,2\r\n", options = opts));
-    let bare_cr = grid(baml.csv.parse("a,b\r1,2", options = opts));
-    let lf = grid(baml.csv.parse("a,b\n1,2", options = opts));
+    own opts = baml.csv.ReaderOptions { has_header: false };
+    own crlf = grid(baml.csv.parse("a,b\r\n1,2\r\n", options = opts));
+    own bare_cr = grid(baml.csv.parse("a,b\r1,2", options = opts));
+    own lf = grid(baml.csv.parse("a,b\n1,2", options = opts));
     crlf + " / " + bare_cr + " / " + lf
 }
 
@@ -74,7 +74,7 @@ test "csv_parse_line_endings" {
 
 function csv_parse_quotes() -> string {
     // Embedded delimiter, raw newline, and `""` doubling inside quotes.
-    let rows = baml.csv.parse("\"x,y\",\"l1\nl2\",\"say \"\"hi\"\"\"", options = baml.csv.ReaderOptions { has_header: false });
+    own rows = baml.csv.parse("\"x,y\",\"l1\nl2\",\"say \"\"hi\"\"\"", options = baml.csv.ReaderOptions { has_header: false });
     grid(rows)
 }
 
@@ -84,8 +84,8 @@ test "csv_parse_quotes" {
 
 function csv_parse_no_phantom_record() -> int {
     // Trailing newline is optional and never produces a phantom record.
-    let with_nl = baml.csv.parse("a\n1\n").length();
-    let without_nl = baml.csv.parse("a\n1").length();
+    own with_nl = baml.csv.parse("a\n1\n").length();
+    own without_nl = baml.csv.parse("a\n1").length();
     with_nl * 10 + without_nl
 }
 
@@ -132,16 +132,16 @@ test "csv_tsv" {
 // callbacks, etc.) belong outside this conformance block.
 
 function csv_papaparse_quote_boundaries() -> string {
-    let opts = baml.csv.ReaderOptions { has_header: false };
+    own opts = baml.csv.ReaderOptions { has_header: false };
 
     // PapaParse: "Quoted field with escaped quotes at boundaries".
-    let boundaries = grid(baml.csv.parse("A,\"\"\"B\"\"\",C", options = opts));
+    own boundaries = grid(baml.csv.parse("A,\"\"\"B\"\"\",C", options = opts));
 
     // PapaParse: "Quoted field with quotes around delimiter".
-    let around_delimiter = grid(baml.csv.parse("A,\"\"\",\"\"\",C", options = opts));
+    own around_delimiter = grid(baml.csv.parse("A,\"\"\",\"\"\",C", options = opts));
 
     // PapaParse: "Quoted field with 5 quotes in a row and a delimiter in there, too".
-    let dense_quotes = grid(baml.csv.parse("\"1\",\"cnonce=\"\"\"\",nc=\"\"\"\"\",\"2\"", options = opts));
+    own dense_quotes = grid(baml.csv.parse("\"1\",\"cnonce=\"\"\"\",nc=\"\"\"\"\",\"2\"", options = opts));
 
     boundaries + " / " + around_delimiter + " / " + dense_quotes
 }
@@ -154,19 +154,19 @@ test "csv_papaparse_quote_boundaries" {
 }
 
 function csv_papaparse_empty_field_edges() -> string {
-    let opts = baml.csv.ReaderOptions { has_header: false };
+    own opts = baml.csv.ReaderOptions { has_header: false };
 
     // PapaParse: "Input is just the delimiter (2 empty fields)".
-    let delimiter_only = grid(baml.csv.parse(",", options = opts));
+    own delimiter_only = grid(baml.csv.parse(",", options = opts));
 
     // PapaParse: "Multiple consecutive empty fields".
-    let consecutive = grid(baml.csv.parse("a,b,,,c,d\n,,e,,,f", options = opts));
+    own consecutive = grid(baml.csv.parse("a,b,,,c,d\n,,e,,,f", options = opts));
 
     // PapaParse: "Line starts with unquoted empty field".
-    let starts_empty = grid(baml.csv.parse(",b,c\n\"d\",e,f", options = opts));
+    own starts_empty = grid(baml.csv.parse(",b,c\n\"d\",e,f", options = opts));
 
     // PapaParse: "Empty quoted field at EOF is empty".
-    let quoted_empty_eof = grid(baml.csv.parse("a,b,\"\"\na,b,\"\"", options = opts));
+    own quoted_empty_eof = grid(baml.csv.parse("a,b,\"\"\na,b,\"\"", options = opts));
 
     delimiter_only + " / " + consecutive + " / " + starts_empty + " / " + quoted_empty_eof
 }
@@ -179,13 +179,13 @@ test "csv_papaparse_empty_field_edges" {
 }
 
 function csv_papaparse_comment_runs() -> string {
-    let opts = baml.csv.ReaderOptions { has_header: false, comment: "#" };
+    own opts = baml.csv.ReaderOptions { has_header: false, comment: "#" };
 
     // PapaParse: consecutive comments at beginning/middle/end and comment-only input.
-    let at_beginning = grid(baml.csv.parse("#comment1\n#comment2\n#comment3\na,b,c", options = opts));
-    let in_middle = grid(baml.csv.parse("a,b,c\n#comment1\n#comment2\nd,e,f", options = opts));
-    let at_end = grid(baml.csv.parse("a,b,c\n#comment1\n#comment2", options = opts));
-    let only_comments = baml.csv.parse("#comment1\n#comment2\n#comment3", options = opts).length();
+    own at_beginning = grid(baml.csv.parse("#comment1\n#comment2\n#comment3\na,b,c", options = opts));
+    own in_middle = grid(baml.csv.parse("a,b,c\n#comment1\n#comment2\nd,e,f", options = opts));
+    own at_end = grid(baml.csv.parse("a,b,c\n#comment1\n#comment2", options = opts));
+    own only_comments = baml.csv.parse("#comment1\n#comment2\n#comment3", options = opts).length();
 
     at_beginning + " / " + in_middle + " / " + at_end + " / only=" + baml.json.stringify(only_comments)
 }
@@ -195,12 +195,12 @@ test "csv_papaparse_comment_runs" {
 }
 
 function csv_papaparse_line_endings_inside_quotes() -> string {
-    let opts = baml.csv.ReaderOptions { has_header: false };
+    own opts = baml.csv.ReaderOptions { has_header: false };
 
     // PapaParse: quoted fields with CRLF, CR, and LF inside the cell.
-    let crlf = grid(baml.csv.parse("A,\"B\r\nB\",C", options = opts));
-    let cr = grid(baml.csv.parse("A,\"B\rB\",C", options = opts));
-    let lf = grid(baml.csv.parse("A,\"B\nB\",C", options = opts));
+    own crlf = grid(baml.csv.parse("A,\"B\r\nB\",C", options = opts));
+    own cr = grid(baml.csv.parse("A,\"B\rB\",C", options = opts));
+    own lf = grid(baml.csv.parse("A,\"B\nB\",C", options = opts));
 
     crlf + " / " + cr + " / " + lf
 }
@@ -223,21 +223,21 @@ class SpectrumAddress {
 }
 
 function csv_spectrum_core_fixtures() -> string {
-    let comma = baml.csv.decode<SpectrumAddress>("first,last,address,city,zip\nJohn,Doe,120 any st.,\"Anytown, WW\",08123");
-    let escaped = baml.csv.decode<SpectrumAB>("a,b\n1,\"ha \"\"ha\"\" ha\"\n3,4");
-    let quotes_newlines = baml.csv.decode<SpectrumAB>("a,b\n1,\"ha \n\"\"ha\"\" \nha\"\n3,4");
+    own comma = baml.csv.decode<SpectrumAddress>("first,last,address,city,zip\nJohn,Doe,120 any st.,\"Anytown, WW\",08123");
+    own escaped = baml.csv.decode<SpectrumAB>("a,b\n1,\"ha \"\"ha\"\" ha\"\n3,4");
+    own quotes_newlines = baml.csv.decode<SpectrumAB>("a,b\n1,\"ha \n\"\"ha\"\" \nha\"\n3,4");
 
-    let city = match (comma.at(0)) {
+    own city = match (comma.at(0)) {
         null => "missing",
-        let row: SpectrumAddress => row.city + ":" + row.zip,
+        own row: SpectrumAddress => row.city + ":" + row.zip,
     };
-    let escaped_b = match (escaped.at(0)) {
+    own escaped_b = match (escaped.at(0)) {
         null => "missing",
-        let row: SpectrumAB => row.b,
+        own row: SpectrumAB => row.b,
     };
-    let newline_b = match (quotes_newlines.at(0)) {
+    own newline_b = match (quotes_newlines.at(0)) {
         null => "missing",
-        let row: SpectrumAB => row.b,
+        own row: SpectrumAB => row.b,
     };
 
     city
@@ -256,11 +256,11 @@ test "csv_spectrum_core_fixtures" {
 
 function csv_bom_stripped_by_default() -> string {
     // A real UTF-8 BOM (EF BB BF) via a byte-string source.
-    let rows = baml.csv.parse(b"\xEF\xBB\xBFid\n7\n");
-    let r = baml.csv.reader(b"\xEF\xBB\xBFid\n7\n");
+    own rows = baml.csv.parse(b"\xEF\xBB\xBFid\n7\n");
+    own r = baml.csv.reader(b"\xEF\xBB\xBFid\n7\n");
     // `headers()` is `string[]?`; the empty fallback needs a `string[]` type so
     // the coalesced value is `string[]` (a bare `[]` is otherwise `_[]`).
-    let h: string[] = r.headers() ?? [];
+    own h: string[] = r.headers() ?? [];
     grid(rows) + "/" + join(h, "|")
 }
 
@@ -269,9 +269,9 @@ test "csv_bom_stripped_by_default" {
 }
 
 function csv_comment_lines() -> string {
-    let with_comment = grid(baml.csv.parse("# note\n1,2\n# more\n3,4\n", options = baml.csv.ReaderOptions { has_header: false, comment: "#" }));
+    own with_comment = grid(baml.csv.parse("# note\n1,2\n# more\n3,4\n", options = baml.csv.ReaderOptions { has_header: false, comment: "#" }));
     // Off by default: `#` is data.
-    let without = grid(baml.csv.parse("# note\n", options = baml.csv.ReaderOptions { has_header: false }));
+    own without = grid(baml.csv.parse("# note\n", options = baml.csv.ReaderOptions { has_header: false }));
     with_comment + " / " + without
 }
 
@@ -288,8 +288,8 @@ test "csv_skip_lines" {
 }
 
 function csv_blank_records() -> string {
-    let skipped = baml.csv.parse("a\n\n1\n\n2\n", options = baml.csv.ReaderOptions { has_header: false }).length();
-    let kept = baml.csv.parse("a\n\n1\n", options = baml.csv.ReaderOptions { has_header: false, skip_blank_records: false }).length();
+    own skipped = baml.csv.parse("a\n\n1\n\n2\n", options = baml.csv.ReaderOptions { has_header: false }).length();
+    own kept = baml.csv.parse("a\n\n1\n", options = baml.csv.ReaderOptions { has_header: false, skip_blank_records: false }).length();
     baml.json.stringify(skipped) + ":" + baml.json.stringify(kept)
 }
 
@@ -298,12 +298,12 @@ test "csv_blank_records" {
 }
 
 function csv_trim_all() -> string {
-    let r = baml.csv.reader("  name , score \n  alice ,  9 \n", options = baml.csv.ReaderOptions { trim: "all" });
-    let headers: string[] = r.headers() ?? [];
-    let h = join(headers, "|");
-    let row = match (r.next()) {
+    own r = baml.csv.reader("  name , score \n  alice ,  9 \n", options = baml.csv.ReaderOptions { trim: "all" });
+    own headers: string[] = r.headers() ?? [];
+    own h = join(headers, "|");
+    own row = match (r.next()) {
         baml.iter.Done => "none",
-        let rec: baml.csv.Record => join(rec.fields(), "|"),
+        own rec: baml.csv.Record => join(rec.fields(), "|"),
     };
     h + "/" + row
 }
@@ -336,7 +336,7 @@ test "csv_encoding_strict_throws" {
 }
 
 function csv_encoding_lossy() -> int {
-    let rows = baml.csv.parse(b"a,b\n\xFF,2\n", options = baml.csv.ReaderOptions { encoding: "utf8-lossy" });
+    own rows = baml.csv.parse(b"a,b\n\xFF,2\n", options = baml.csv.ReaderOptions { encoding: "utf8-lossy" });
     // The invalid byte became U+FFFD (one character).
     rows[0][0].length()
 }
@@ -355,10 +355,10 @@ class NullProbe {
 }
 
 function csv_null_semantics_empty_unquoted() -> string {
-    let rows = baml.csv.decode<NullProbe>("a,s,so,io\nx,,,\n");
+    own rows = baml.csv.decode<NullProbe>("a,s,so,io\nx,,,\n");
     match (rows.at(0)) {
         null => "missing",
-        let p: NullProbe => "s=" + p.s + " so=" + (p.so ?? "<null>") + " io=" + int_or(p.io, "<null>"),
+        own p: NullProbe => "s=" + p.s + " so=" + (p.so ?? "<null>") + " io=" + int_or(p.io, "<null>"),
     }
 }
 
@@ -369,11 +369,11 @@ test "csv_null_semantics_empty_unquoted" {
 
 function csv_null_semantics_quoted_empty() -> string {
     // Quoted empty is always the empty string; for int? it is a Decode error.
-    let ok = match (baml.csv.decode<NullProbe>("a,s,so,io\nx,\"\",\"\",1\n").at(0)) {
+    own ok = match (baml.csv.decode<NullProbe>("a,s,so,io\nx,\"\",\"\",1\n").at(0)) {
         null => "missing",
-        let p: NullProbe => "so=" + (p.so ?? "<null>"),
+        own p: NullProbe => "so=" + (p.so ?? "<null>"),
     };
-    let err = {
+    own err = {
         baml.csv.decode<NullProbe>("a,s,so,io\nx,,,\"\"\n");
         "no-throw"
     } catch (e) {
@@ -387,22 +387,22 @@ test "csv_null_semantics_quoted_empty" {
 }
 
 function csv_null_values_option() -> string {
-    let opts = baml.csv.ReaderOptions { null_values: ["N/A"] };
-    let ok = match (baml.csv.decode<NullProbe>("a,s,so,io\nx,y,N/A,N/A\n", options = opts).at(0)) {
+    own opts = baml.csv.ReaderOptions { null_values: ["N/A"] };
+    own ok = match (baml.csv.decode<NullProbe>("a,s,so,io\nx,y,N/A,N/A\n", options = opts).at(0)) {
         null => "missing",
-        let p: NullProbe => "so=" + (p.so ?? "<null>") + " io=" + int_or(p.io, "<null>"),
+        own p: NullProbe => "so=" + (p.so ?? "<null>") + " io=" + int_or(p.io, "<null>"),
     };
     // Declaring "N/A" null and a field non-optional is a contradiction → Decode.
-    let err = {
+    own err = {
         baml.csv.decode<NullProbe>("a,s,so,io\nx,N/A,,\n", options = opts);
         "no-throw"
     } catch (e) {
         baml.csv.Error => kind_name(e.kind),
     };
     // Quoted cells never match null_values.
-    let quoted = match (baml.csv.decode<NullProbe>("a,s,so,io\nx,y,\"N/A\",\n", options = opts).at(0)) {
+    own quoted = match (baml.csv.decode<NullProbe>("a,s,so,io\nx,y,\"N/A\",\n", options = opts).at(0)) {
         null => "missing",
-        let p: NullProbe => p.so ?? "<null>",
+        own p: NullProbe => p.so ?? "<null>",
     };
     ok + "/" + err + "/" + quoted
 }
@@ -429,11 +429,11 @@ class FullRow {
 }
 
 function csv_decode_all_cell_types() -> string {
-    let text = "name,count,big,ratio,flag,verdict,at\nx,+42,123456789012345678901234567890,2.5e-1,TRUE,Approve,2026-01-02T03:04:05Z\n";
+    own text = "name,count,big,ratio,flag,verdict,at\nx,+42,123456789012345678901234567890,2.5e-1,TRUE,Approve,2026-01-02T03:04:05Z\n";
     match (baml.csv.decode<FullRow>(text).at(0)) {
         null => "missing",
-        let r: FullRow => {
-            let parts: string[] = [];
+        own r: FullRow => {
+            own parts: string[] = [];
             parts.push(r.name);
             parts.push(baml.json.stringify(r.count));
             parts.push(baml.json.stringify(r.big == 123456789012345678901234567890n));
@@ -460,10 +460,10 @@ class Pos {
 
 function csv_decode_positional() -> string {
     // No header at all: fields decode positionally in declaration order.
-    let rows = baml.csv.decode<Pos>("a,1\nb,2\n", options = baml.csv.ReaderOptions { has_header: false });
+    own rows = baml.csv.decode<Pos>("a,1\nb,2\n", options = baml.csv.ReaderOptions { has_header: false });
     match (rows.at(1)) {
         null => "missing",
-        let p: Pos => p.first + baml.json.stringify(p.second),
+        own p: Pos => p.first + baml.json.stringify(p.second),
     }
 }
 
@@ -473,17 +473,17 @@ test "csv_decode_positional" {
 
 function csv_decode_headers_override() -> string {
     // The renaming tool for ugly headers: file header consumed, names replaced.
-    let renamed = baml.csv.decode<Pos>("Display Name,amount ($)\nx,7\n", options = baml.csv.ReaderOptions { headers: ["first", "second"] });
-    let a = match (renamed.at(0)) {
+    own renamed = baml.csv.decode<Pos>("Display Name,amount ($)\nx,7\n", options = baml.csv.ReaderOptions { headers: ["first", "second"] });
+    own a = match (renamed.at(0)) {
         null => "missing",
-        let p: Pos => p.first + baml.json.stringify(p.second),
+        own p: Pos => p.first + baml.json.stringify(p.second),
     };
     // headers + has_header: false supplies names without consuming a row;
     // the override names columns positionally, so column 0 is `second`.
-    let supplied = baml.csv.decode<Pos>("9,y\n", options = baml.csv.ReaderOptions { has_header: false, headers: ["second", "first"] });
-    let b = match (supplied.at(0)) {
+    own supplied = baml.csv.decode<Pos>("9,y\n", options = baml.csv.ReaderOptions { has_header: false, headers: ["second", "first"] });
+    own b = match (supplied.at(0)) {
         null => "missing",
-        let p: Pos => p.first + baml.json.stringify(p.second),
+        own p: Pos => p.first + baml.json.stringify(p.second),
     };
     a + "/" + b
 }
@@ -512,7 +512,7 @@ class OnlyFirst {
 function csv_decode_extra_columns_ignored() -> string {
     match (baml.csv.decode<OnlyFirst>("first,extra1,extra2\nx,y,z\n").at(0)) {
         null => "missing",
-        let p: OnlyFirst => p.first,
+        own p: OnlyFirst => p.first,
     }
 }
 
@@ -521,17 +521,17 @@ test "csv_decode_extra_columns_ignored" {
 }
 
 function csv_duplicate_column_matched_is_header_error() -> string {
-    let err = {
+    own err = {
         baml.csv.decode<OnlyFirst>("first,first\nx,y\n");
         "no-throw"
     } catch (e) {
         baml.csv.Error => kind_name(e.kind),
     };
     // Positional access is unaffected by duplicate names.
-    let r = baml.csv.reader("first,first\nx,y\n");
-    let positional = match (r.next()) {
+    own r = baml.csv.reader("first,first\nx,y\n");
+    own positional = match (r.next()) {
         baml.iter.Done => "none",
-        let rec: baml.csv.Record => rec.get_at<string>(1) ?? "<null>",
+        own rec: baml.csv.Record => rec.get_at<string>(1) ?? "<null>",
     };
     err + "/" + positional
 }
@@ -561,13 +561,13 @@ test "csv_decode_error_details" {
 }
 
 function csv_decode_rejects_locale_numbers() -> string {
-    let one = {
+    own one = {
         baml.csv.decode<IntRow>("n\n\"1,000\"\n");
         "no-throw"
     } catch (e) {
         baml.csv.Error => kind_name(e.kind),
     };
-    let two = {
+    own two = {
         baml.csv.decode<IntRow>("n\n 5\n");
         "no-throw"
     } catch (e) {
@@ -615,10 +615,10 @@ test "csv_ragged_strict" {
 }
 
 function csv_ragged_pad() -> string {
-    let opts = baml.csv.ReaderOptions { ragged: "pad" };
-    let short = grid(baml.csv.parse("a,b\n1\n", options = opts));
+    own opts = baml.csv.ReaderOptions { ragged: "pad" };
+    own short = grid(baml.csv.parse("a,b\n1\n", options = opts));
     // Long records still throw under "pad".
-    let long = {
+    own long = {
         baml.csv.parse("a,b\n1,2,3\n", options = opts);
         "no-throw"
     } catch (e) {
@@ -632,9 +632,9 @@ test "csv_ragged_pad" {
 }
 
 function csv_ragged_truncate() -> string {
-    let opts = baml.csv.ReaderOptions { ragged: "truncate" };
-    let long = grid(baml.csv.parse("a,b\n1,2,3\n", options = opts));
-    let short = {
+    own opts = baml.csv.ReaderOptions { ragged: "truncate" };
+    own long = grid(baml.csv.parse("a,b\n1,2,3\n", options = opts));
+    own short = {
         baml.csv.parse("a,b\n1\n", options = opts);
         "no-throw"
     } catch (e) {
@@ -650,14 +650,14 @@ test "csv_ragged_truncate" {
 // ─── Per-record errors: resumability and skip mode ──────────────────────────
 
 function csv_reader_resumes_after_throw() -> string {
-    let r = baml.csv.reader("a,b\n1,2\n3\n4,5\n");
-    let seen: string[] = [];
-    let bad = 0;
+    own r = baml.csv.reader("a,b\n1,2\n3\n4,5\n");
+    own seen: string[] = [];
+    own bad = 0;
     while (true) {
-        let step = {
+        own step = {
             match (r.next()) {
                 baml.iter.Done => "done",
-                let rec: baml.csv.Record => join(rec.fields(), "|"),
+                own rec: baml.csv.Record => join(rec.fields(), "|"),
             }
         } catch (e) {
             baml.csv.Error => {
@@ -677,23 +677,23 @@ test "csv_reader_resumes_after_throw" {
 }
 
 function csv_unterminated_quote_exhausts() -> string {
-    let r = baml.csv.reader("a\n\"open\n1\n", options = baml.csv.ReaderOptions { has_header: false });
-    let first = match (r.next()) {
+    own r = baml.csv.reader("a\n\"open\n1\n", options = baml.csv.ReaderOptions { has_header: false });
+    own first = match (r.next()) {
         baml.iter.Done => "done",
-        let rec: baml.csv.Record => join(rec.fields(), "|"),
+        own rec: baml.csv.Record => join(rec.fields(), "|"),
     };
-    let second = {
+    own second = {
         match (r.next()) {
             baml.iter.Done => "done",
-            let rec: baml.csv.Record => join(rec.fields(), "|"),
+            own rec: baml.csv.Record => join(rec.fields(), "|"),
         }
     } catch (e) {
         baml.csv.Error => kind_name(e.kind),
     };
     // An unterminated quote legally consumes the rest of the input.
-    let third = match (r.next()) {
+    own third = match (r.next()) {
         baml.iter.Done => "done",
-        let rec: baml.csv.Record => join(rec.fields(), "|"),
+        own rec: baml.csv.Record => join(rec.fields(), "|"),
     };
     first + "/" + second + "/" + third
 }
@@ -703,17 +703,17 @@ test "csv_unterminated_quote_exhausts" {
 }
 
 function csv_skip_mode_diagnostics() -> string {
-    let r = baml.csv.reader("a,b\n1,2\nbad\n3,4\nworse\n", options = baml.csv.ReaderOptions {
+    own r = baml.csv.reader("a,b\n1,2\nbad\n3,4\nworse\n", options = baml.csv.ReaderOptions {
         on_error: "skip",
         max_skipped: 1,
     });
-    let count = 0;
-    for (let rec in r) {
+    own count = 0;
+    for (own rec in r) {
         count += 1;
     }
-    let first_line = match (r.skipped().at(0)) {
+    own first_line = match (r.skipped().at(0)) {
         null => "?",
-        let e: baml.csv.Error => int_or(e.line, "?"),
+        own e: baml.csv.Error => int_or(e.line, "?"),
     };
     baml.json.stringify(count)
         + " skipped=" + baml.json.stringify(r.skipped_count())
@@ -727,16 +727,16 @@ test "csv_skip_mode_diagnostics" {
 }
 
 function csv_on_skip_observer() -> string {
-    let log: string[] = [];
-    let r = baml.csv.reader("a,b\n1\n2,3\n", options = baml.csv.ReaderOptions {
+    own log: string[] = [];
+    own r = baml.csv.reader("a,b\n1\n2,3\n", options = baml.csv.ReaderOptions {
         on_error: "skip",
         on_skip: (e: baml.csv.Error) -> null {
             log.push(kind_name(e.kind));
             null
         },
     });
-    let count = 0;
-    for (let rec in r) {
+    own count = 0;
+    for (own rec in r) {
         count += 1;
     }
     baml.json.stringify(count) + ":" + join(log, ",")
@@ -748,9 +748,9 @@ test "csv_on_skip_observer" {
 
 function csv_skip_mode_typed_decode() -> string {
     // Undecodable cells are skippable record-scoped errors for rows<T>.
-    let r = baml.csv.reader("n\n1\noops\n3\n", options = baml.csv.ReaderOptions { on_error: "skip" });
-    let total = 0;
-    for (let row in r.rows<IntRow>()) {
+    own r = baml.csv.reader("n\n1\noops\n3\n", options = baml.csv.ReaderOptions { on_error: "skip" });
+    own total = 0;
+    for (own row in r.rows<IntRow>()) {
         total += row.n;
     }
     baml.json.stringify(total) + ":" + baml.json.stringify(r.skipped_count())
@@ -763,15 +763,15 @@ test "csv_skip_mode_typed_decode" {
 // ─── Cardinality one-shots ──────────────────────────────────────────────────
 
 function csv_decode_optional_cases() -> string {
-    let zero = match (baml.csv.decode_optional<IntRow>("n\n")) {
+    own zero = match (baml.csv.decode_optional<IntRow>("n\n")) {
         null => "null",
-        let r: IntRow => baml.json.stringify(r.n),
+        own r: IntRow => baml.json.stringify(r.n),
     };
-    let one = match (baml.csv.decode_optional<IntRow>("n\n7\n")) {
+    own one = match (baml.csv.decode_optional<IntRow>("n\n7\n")) {
         null => "null",
-        let r: IntRow => baml.json.stringify(r.n),
+        own r: IntRow => baml.json.stringify(r.n),
     };
-    let two = {
+    own two = {
         baml.csv.decode_optional<IntRow>("n\n1\n2\n");
         "no-throw"
     } catch (e) {
@@ -785,16 +785,16 @@ test "csv_decode_optional_cases" {
 }
 
 function csv_decode_one_cases() -> string {
-    let zero = {
+    own zero = {
         baml.csv.decode_one<IntRow>("n\n");
         "no-throw"
     } catch (e) {
         baml.csv.Error => kind_name(e.kind),
     };
-    let one = baml.json.stringify(baml.csv.decode_one<IntRow>("n\n7\n").n);
+    own one = baml.json.stringify(baml.csv.decode_one<IntRow>("n\n7\n").n);
     // A bare row, positionally decoded: the LLM single-row case.
-    let bare = baml.json.stringify(baml.csv.decode_one<IntRow>("9\n", options = baml.csv.ReaderOptions { has_header: false }).n);
-    let two = {
+    own bare = baml.json.stringify(baml.csv.decode_one<IntRow>("9\n", options = baml.csv.ReaderOptions { has_header: false }).n);
+    own two = {
         baml.csv.decode_one<IntRow>("n\n1\n2\n");
         "no-throw"
     } catch (e) {
@@ -810,18 +810,18 @@ test "csv_decode_one_cases" {
 // ─── Record API ──────────────────────────────────────────────────────────
 
 function csv_record_api() -> string {
-    let r = baml.csv.reader("name,score\nalice,9\n");
+    own r = baml.csv.reader("name,score\nalice,9\n");
     match (r.next()) {
         baml.iter.Done => "none",
-        let rec: baml.csv.Record => {
-            let parts: string[] = [];
+        own rec: baml.csv.Record => {
+            own parts: string[] = [];
             parts.push(baml.json.stringify(rec.length()));
             parts.push(join(rec.fields(), "|"));
             parts.push(rec.get<string>("name") ?? "<null>");
             parts.push(int_or(rec.get<int>("score"), "<null>"));
             parts.push(rec.get<string>("absent") ?? "<absent-null>");
             parts.push(rec.get_at<string>(99) ?? "<oob-null>");
-            let m = rec.to_map();
+            own m = rec.to_map();
             parts.push(m["name"]);
             join(parts, " ")
         },
@@ -833,11 +833,11 @@ test "csv_record_api" {
 }
 
 function csv_record_get_decode_error() -> string {
-    let r = baml.csv.reader("n\noops\n");
+    own r = baml.csv.reader("n\noops\n");
     {
         match (r.next()) {
             baml.iter.Done => "none",
-            let rec: baml.csv.Record => {
+            own rec: baml.csv.Record => {
                 rec.get<int>("n");
                 "no-throw"
             },
@@ -852,11 +852,11 @@ test "csv_record_get_decode_error" {
 }
 
 function csv_record_get_without_headers() -> string {
-    let r = baml.csv.reader("1,2\n", options = baml.csv.ReaderOptions { has_header: false });
+    own r = baml.csv.reader("1,2\n", options = baml.csv.ReaderOptions { has_header: false });
     {
         match (r.next()) {
             baml.iter.Done => "none",
-            let rec: baml.csv.Record => {
+            own rec: baml.csv.Record => {
                 rec.get<int>("n");
                 "no-throw"
             },
@@ -872,10 +872,10 @@ test "csv_record_get_without_headers" {
 
 function csv_record_decode_single() -> string {
     // Per-record typed decode, useful for routing heterogeneous rows.
-    let r = baml.csv.reader("n\n5\n");
+    own r = baml.csv.reader("n\n5\n");
     match (r.next()) {
         baml.iter.Done => "none",
-        let rec: baml.csv.Record => baml.json.stringify(rec.decode<IntRow>().n),
+        own rec: baml.csv.Record => baml.json.stringify(rec.decode<IntRow>().n),
     }
 }
 
@@ -885,13 +885,13 @@ test "csv_record_decode_single" {
 
 function csv_record_snapshot_outlives_reader() -> string {
     // Records have snapshot semantics: still valid after the reader advances.
-    let r = baml.csv.reader("a\nfirst\nsecond\n");
-    let kept: baml.csv.Record[] = [];
-    for (let rec in r) {
+    own r = baml.csv.reader("a\nfirst\nsecond\n");
+    own kept: baml.csv.Record[] = [];
+    for (own rec in r) {
         kept.push(rec);
     }
-    let parts: string[] = [];
-    for (let rec in kept) {
+    own parts: string[] = [];
+    for (own rec in kept) {
         parts.push(rec.fields()[0]);
     }
     join(parts, ",")
@@ -904,14 +904,14 @@ test "csv_record_snapshot_outlives_reader" {
 // ─── Reader API ──────────────────────────────────────────────────────────
 
 function csv_headers_variants() -> string {
-    let with_header = join(baml.csv.reader("a,b\n1,2\n").headers() ?? ["<null>"], "|");
-    let no_header = match (baml.csv.reader("1,2\n", options = baml.csv.ReaderOptions { has_header: false }).headers()) {
+    own with_header = join(baml.csv.reader("a,b\n1,2\n").headers() ?? ["<null>"], "|");
+    own no_header = match (baml.csv.reader("1,2\n", options = baml.csv.ReaderOptions { has_header: false }).headers()) {
         null => "<null>",
-        let h: string[] => join(h, "|"),
+        own h: string[] => join(h, "|"),
     };
-    let empty_input = match (baml.csv.reader("").headers()) {
+    own empty_input = match (baml.csv.reader("").headers()) {
         null => "<null>",
-        let h: string[] => join(h, "|"),
+        own h: string[] => join(h, "|"),
     };
     with_header + " / " + no_header + " / " + empty_input
 }
@@ -929,11 +929,11 @@ test "csv_reader_limit" {
 }
 
 function csv_reader_position() -> string {
-    let r = baml.csv.reader("a,b\n1,2\n3,4\n");
+    own r = baml.csv.reader("a,b\n1,2\n3,4\n");
     r.headers();
-    let p1 = r.position();
+    own p1 = r.position();
     r.next();
-    let p2 = r.position();
+    own p2 = r.position();
     "byte=" + baml.json.stringify(p1.byte) + " line=" + baml.json.stringify(p1.line) + " record=" + baml.json.stringify(p1.record)
         + " then byte=" + baml.json.stringify(p2.byte) + " line=" + baml.json.stringify(p2.line) + " record=" + baml.json.stringify(p2.record)
 }
@@ -946,11 +946,11 @@ test "csv_reader_position" {
 }
 
 function csv_reader_close() -> string {
-    let r = baml.csv.reader("a\n1\n");
+    own r = baml.csv.reader("a\n1\n");
     r.next();
     r.close();
     r.close(); // idempotent
-    let err = {
+    own err = {
         r.next();
         "no-throw"
     } catch (e) {
@@ -966,7 +966,7 @@ test "csv_reader_close" {
 
 function csv_rows_validates_eagerly() -> string {
     // rows<T>() throws Header at the call site, before any row is read.
-    let r = baml.csv.reader("other\nx\n");
+    own r = baml.csv.reader("other\nx\n");
     {
         r.rows<IntRow>();
         "no-throw"
@@ -988,7 +988,7 @@ class Nested {
 }
 
 function csv_rows_rejects_nested_class() -> string {
-    let r = baml.csv.reader("inner\nx\n");
+    own r = baml.csv.reader("inner\nx\n");
     {
         r.rows<Nested>();
         "no-throw"
@@ -1004,10 +1004,10 @@ test "csv_rows_rejects_nested_class" {
 
 function csv_iterator_adapters() -> int {
     // BEP-051 default methods work on the typed iterator.
-    let r = baml.csv.reader("n\n1\n2\n3\n4\n");
-    let doubled = r.rows<IntRow>().map((row: IntRow) -> int { row.n * 2 }).collect();
-    let total = 0;
-    for (let v in doubled) {
+    own r = baml.csv.reader("n\n1\n2\n3\n4\n");
+    own doubled = r.rows<IntRow>().map((row: IntRow) -> int { row.n * 2 }).collect();
+    own total = 0;
+    for (own v in doubled) {
         total += v;
     }
     total
@@ -1020,13 +1020,13 @@ test "csv_iterator_adapters" {
 // ─── Options validation ─────────────────────────────────────────────────────
 
 function csv_options_validation() -> string {
-    let multi = {
+    own multi = {
         baml.csv.reader("a\n", options = baml.csv.ReaderOptions { delimiter: "ab" });
         "no-throw"
     } catch (e) {
         baml.csv.Error => kind_name(e.kind),
     };
-    let clash = {
+    own clash = {
         baml.csv.reader("a\n", options = baml.csv.ReaderOptions { delimiter: "\"" });
         "no-throw"
     } catch (e) {
@@ -1052,7 +1052,7 @@ class Pos2 {
 }
 
 function csv_writer_buffer_basics() -> string {
-    let w = baml.csv.buffer();
+    own w = baml.csv.buffer();
     w.write_rows<OutRow>([
         OutRow { id: 1, note: "needs, quoting" },
         OutRow { id: 2, note: null },
@@ -1065,8 +1065,8 @@ test "csv_writer_buffer_basics" {
 }
 
 function csv_writer_quote_styles() -> string {
-    let all = baml.csv.stringify<OutRow>([OutRow { id: 1, note: "x" }], options = baml.csv.WriterOptions { quote_style: "all" });
-    let never_err = {
+    own all = baml.csv.stringify<OutRow>([OutRow { id: 1, note: "x" }], options = baml.csv.WriterOptions { quote_style: "all" });
+    own never_err = {
         baml.csv.stringify<OutRow>([OutRow { id: 1, note: "a,b" }], options = baml.csv.WriterOptions { quote_style: "never" });
         "no-throw"
     } catch (e) {
@@ -1102,10 +1102,10 @@ test "csv_writer_headers_override" {
 }
 
 function csv_writer_explicit_header() -> string {
-    let w = baml.csv.buffer();
+    own w = baml.csv.buffer();
     w.write_header(["a", "b"]);
     w.write_row<Pos2>(Pos2 { a: 1, b: 2 }); // no auto header after explicit one
-    let after_data = {
+    own after_data = {
         w.write_header(["x"]);
         "no-throw"
     } catch (e) {
@@ -1119,8 +1119,8 @@ test "csv_writer_explicit_header" {
 }
 
 function csv_writer_write_record_raw() -> string {
-    let w = baml.csv.buffer(options = baml.csv.WriterOptions { write_header: false });
-    let record: baml.csv.Value[] = [null, true, 7, 12345678901234567890123n, 2.5, "txt"];
+    own w = baml.csv.buffer(options = baml.csv.WriterOptions { write_header: false });
+    own record: baml.csv.Value[] = [null, true, 7, 12345678901234567890123n, 2.5, "txt"];
     w.write_record(record);
     w.text()
 }
@@ -1131,8 +1131,8 @@ test "csv_writer_write_record_raw" {
 }
 
 function csv_writer_float_canonical() -> string {
-    let w = baml.csv.buffer(options = baml.csv.WriterOptions { write_header: false });
-    let record: baml.csv.Value[] = [2.0, 0.1];
+    own w = baml.csv.buffer(options = baml.csv.WriterOptions { write_header: false });
+    own record: baml.csv.Value[] = [2.0, 0.1];
     w.write_record(record);
     w.text()
 }
@@ -1142,8 +1142,8 @@ test "csv_writer_float_canonical" {
 }
 
 function csv_writer_nonfinite_float_throws() -> string {
-    let w = baml.csv.buffer(options = baml.csv.WriterOptions { write_header: false });
-    let record: baml.csv.Value[] = [float.nan()];
+    own w = baml.csv.buffer(options = baml.csv.WriterOptions { write_header: false });
+    own record: baml.csv.Value[] = [float.nan()];
     {
         w.write_record(record);
         "no-throw"
@@ -1158,8 +1158,8 @@ test "csv_writer_nonfinite_float_throws" {
 }
 
 function csv_writer_sanitize_formulas() -> string {
-    let w = baml.csv.buffer(options = baml.csv.WriterOptions { write_header: false, sanitize_formulas: true });
-    let record: baml.csv.Value[] = ["=SUM(A1)", "safe"];
+    own w = baml.csv.buffer(options = baml.csv.WriterOptions { write_header: false, sanitize_formulas: true });
+    own record: baml.csv.Value[] = ["=SUM(A1)", "safe"];
     w.write_record(record);
     w.text()
 }
@@ -1169,10 +1169,10 @@ test "csv_writer_sanitize_formulas" {
 }
 
 function csv_writer_bom() -> string {
-    let w = baml.csv.buffer(options = baml.csv.WriterOptions { write_header: false, bom: true });
-    let record: baml.csv.Value[] = ["x"];
+    own w = baml.csv.buffer(options = baml.csv.WriterOptions { write_header: false, bom: true });
+    own record: baml.csv.Value[] = ["x"];
     w.write_record(record);
-    let out = w.text();
+    own out = w.text();
     // BOM + "x" + "\n" = 3 chars; the BOM strips on a default read-back.
     baml.json.stringify(out.length())
         + ":" + out.slice(1, 2)
@@ -1184,9 +1184,9 @@ test "csv_writer_bom" {
 }
 
 function csv_writer_text_on_file_writer_throws() -> string {
-    let path = `/tmp/baml_csv_text_on_file_${baml.time.Instant.now().to_timestamp_milliseconds()}.csv`;
-    let w = baml.csv.create(path);
-    let err = {
+    own path = `/tmp/baml_csv_text_on_file_${baml.time.Instant.now().to_timestamp_milliseconds()}.csv`;
+    own w = baml.csv.create(path);
+    own err = {
         w.text();
         "no-throw"
     } catch (e) {
@@ -1202,11 +1202,11 @@ test "csv_writer_text_on_file_writer_throws" {
 }
 
 function csv_writer_closed_throws() -> string {
-    let w = baml.csv.buffer();
+    own w = baml.csv.buffer();
     w.write_row<Pos2>(Pos2 { a: 1, b: 2 });
     w.close();
     w.close(); // idempotent
-    let err = {
+    own err = {
         w.write_row<Pos2>(Pos2 { a: 3, b: 4 });
         "no-throw"
     } catch (e) {
@@ -1221,8 +1221,8 @@ test "csv_writer_closed_throws" {
 }
 
 function csv_stringify_records_roundtrip() -> string {
-    let text = baml.csv.stringify_records([["a", "b"], ["1", "x\ny"]]);
-    let back = baml.csv.parse(text, options = baml.csv.ReaderOptions { has_header: false });
+    own text = baml.csv.stringify_records([["a", "b"], ["1", "x\ny"]]);
+    own back = baml.csv.parse(text, options = baml.csv.ReaderOptions { has_header: false });
     text + "#" + grid(back)
 }
 
@@ -1233,15 +1233,15 @@ test "csv_stringify_records_roundtrip" {
 // ─── File IO ────────────────────────────────────────────────────────────────
 
 function csv_file_roundtrip() -> string {
-    let path = `/tmp/baml_csv_file_roundtrip_${baml.time.Instant.now().to_timestamp_milliseconds()}.csv`;
-    let bytes = baml.csv.write<OutRow>(path, [
+    own path = `/tmp/baml_csv_file_roundtrip_${baml.time.Instant.now().to_timestamp_milliseconds()}.csv`;
+    own bytes = baml.csv.write<OutRow>(path, [
         OutRow { id: 1, note: "hello" },
         OutRow { id: 2, note: null },
     ]);
-    let back = baml.csv.read<OutRow>(path);
-    let first_note = match (back.at(0)) {
+    own back = baml.csv.read<OutRow>(path);
+    own first_note = match (back.at(0)) {
         null => "missing",
-        let r: OutRow => r.note ?? "<null>",
+        own r: OutRow => r.note ?? "<null>",
     };
     baml.fs.remove(path);
     baml.json.stringify(bytes > 0) + ":" + baml.json.stringify(back.length()) + ":" + first_note
@@ -1252,11 +1252,11 @@ test "csv_file_roundtrip" {
 }
 
 function csv_open_streams_file() -> string {
-    let path = `/tmp/baml_csv_open_streams_${baml.time.Instant.now().to_timestamp_milliseconds()}.csv`;
+    own path = `/tmp/baml_csv_open_streams_${baml.time.Instant.now().to_timestamp_milliseconds()}.csv`;
     baml.fs.write(path, "n\n10\n20\n30\n");
-    let r = baml.csv.open(path);
-    let total = 0;
-    for (let row in r.rows<IntRow>()) {
+    own r = baml.csv.open(path);
+    own total = 0;
+    for (own row in r.rows<IntRow>()) {
         total += row.n;
     }
     r.close();
@@ -1269,13 +1269,13 @@ test "csv_open_streams_file" {
 }
 
 function csv_create_then_fs_read() -> string {
-    let path = `/tmp/baml_csv_create_read_${baml.time.Instant.now().to_timestamp_milliseconds()}.csv`;
-    let w = baml.csv.create(path);
+    own path = `/tmp/baml_csv_create_read_${baml.time.Instant.now().to_timestamp_milliseconds()}.csv`;
+    own w = baml.csv.create(path);
     w.write_header(["k", "v"]);
-    let record: baml.csv.Value[] = ["x", 1];
+    own record: baml.csv.Value[] = ["x", 1];
     w.write_record(record);
     w.close();
-    let content = baml.fs.read(path);
+    own content = baml.fs.read(path);
     baml.fs.remove(path);
     content
 }
@@ -1346,8 +1346,8 @@ test "csv_to_markdown_records_default_headers" {
 // ─── The Excel profile (documented recipe) ──────────────────────────────────
 
 function csv_excel_profile() -> string {
-    let rows = baml.csv.parse("a;b\n1;2\n", options = baml.csv.ReaderOptions { delimiter: ";", encoding: "utf8-lossy" });
-    let out = baml.csv.stringify_records([["x"]], options = baml.csv.WriterOptions {
+    own rows = baml.csv.parse("a;b\n1;2\n", options = baml.csv.ReaderOptions { delimiter: ";", encoding: "utf8-lossy" });
+    own out = baml.csv.stringify_records([["x"]], options = baml.csv.WriterOptions {
         terminator: "crlf",
         bom: true,
         sanitize_formulas: true,
@@ -1365,18 +1365,18 @@ test "csv_excel_profile" {
 function csv_malformed_header_exhausts_reader() -> string {
     // A corrupt header must NOT silently install the first data row as the
     // header; the reader is exhausted after the throw.
-    let r = baml.csv.reader("\"h1\"x,h2\na,b\nc,d\n");
-    let first = {
+    own r = baml.csv.reader("\"h1\"x,h2\na,b\nc,d\n");
+    own first = {
         match (r.next()) {
             baml.iter.Done => "done",
-            let rec: baml.csv.Record => join(rec.fields(), "|"),
+            own rec: baml.csv.Record => join(rec.fields(), "|"),
         }
     } catch (e) {
         baml.csv.Error => "<" + kind_name(e.kind) + ">",
     };
-    let second = match (r.next()) {
+    own second = match (r.next()) {
         baml.iter.Done => "done",
-        let rec: baml.csv.Record => join(rec.fields(), "|"),
+        own rec: baml.csv.Record => join(rec.fields(), "|"),
     };
     first + "/" + second
 }
@@ -1388,26 +1388,26 @@ test "csv_malformed_header_exhausts_reader" {
 function csv_malformed_header_failure_is_terminal_for_headers() -> string {
     // After the malformed header is consumed and thrown from next(), headers()
     // must not reinterpret the first data row ("a,b") as column names.
-    let r = baml.csv.reader("\"h1\"x,h2\na,b\nc,d\n");
-    let first = {
+    own r = baml.csv.reader("\"h1\"x,h2\na,b\nc,d\n");
+    own first = {
         match (r.next()) {
             baml.iter.Done => "done",
-            let rec: baml.csv.Record => join(rec.fields(), "|"),
+            own rec: baml.csv.Record => join(rec.fields(), "|"),
         }
     } catch (e) {
         baml.csv.Error => "<" + kind_name(e.kind) + ">",
     };
-    let headers_after = {
+    own headers_after = {
         match (r.headers()) {
             null => "<null>",
-            let h: string[] => join(h, "|"),
+            own h: string[] => join(h, "|"),
         }
     } catch (e) {
         baml.csv.Error => "<" + kind_name(e.kind) + ">",
     };
-    let next_after = match (r.next()) {
+    own next_after = match (r.next()) {
         baml.iter.Done => "done",
-        let rec: baml.csv.Record => join(rec.fields(), "|"),
+        own rec: baml.csv.Record => join(rec.fields(), "|"),
     };
     first + "/" + headers_after + "/" + next_after
 }
@@ -1419,26 +1419,26 @@ test "csv_malformed_header_failure_is_terminal_for_headers" {
 function csv_header_encoding_failure_is_terminal_for_headers() -> string {
     // Header UTF-8 failures also consume the header record. A later headers()
     // call must not promote the first data row to headers.
-    let r = baml.csv.reader(b"\xff,h2\na,b\nc,d\n");
-    let first = {
+    own r = baml.csv.reader(b"\xff,h2\na,b\nc,d\n");
+    own first = {
         match (r.next()) {
             baml.iter.Done => "done",
-            let rec: baml.csv.Record => join(rec.fields(), "|"),
+            own rec: baml.csv.Record => join(rec.fields(), "|"),
         }
     } catch (e) {
         baml.csv.Error => "<" + kind_name(e.kind) + ">",
     };
-    let headers_after = {
+    own headers_after = {
         match (r.headers()) {
             null => "<null>",
-            let h: string[] => join(h, "|"),
+            own h: string[] => join(h, "|"),
         }
     } catch (e) {
         baml.csv.Error => "<" + kind_name(e.kind) + ">",
     };
-    let next_after = match (r.next()) {
+    own next_after = match (r.next()) {
         baml.iter.Done => "done",
-        let rec: baml.csv.Record => join(rec.fields(), "|"),
+        own rec: baml.csv.Record => join(rec.fields(), "|"),
     };
     first + "/" + headers_after + "/" + next_after
 }
@@ -1451,8 +1451,8 @@ function csv_writer_state_survives_encode_error() -> string {
     // A caught Encode error must leave the writer untouched: the auto header
     // still goes out with the next successful row, and nothing phantom is
     // counted.
-    let w = baml.csv.buffer();
-    let caught = {
+    own w = baml.csv.buffer();
+    own caught = {
         w.write_row<MdRow>(MdRow { metric: "bad", value: float.nan() });
         "no-throw"
     } catch (e) {
@@ -1471,21 +1471,21 @@ test "csv_writer_state_survives_encode_error" {
 
 function csv_writer_bom_survives_encode_error() -> string {
     // The pending BOM must not be consumed by a line that was never emitted.
-    let w = baml.csv.buffer(options = baml.csv.WriterOptions {
+    own w = baml.csv.buffer(options = baml.csv.WriterOptions {
         write_header: false,
         bom: true,
         quote_style: "never",
     });
-    let bad: baml.csv.Value[] = ["a,b"];
-    let caught = {
+    own bad: baml.csv.Value[] = ["a,b"];
+    own caught = {
         w.write_record(bad);
         "no-throw"
     } catch (e) {
         baml.csv.Error => kind_name(e.kind),
     };
-    let good: baml.csv.Value[] = ["x"];
+    own good: baml.csv.Value[] = ["x"];
     w.write_record(good);
-    let out = w.text();
+    own out = w.text();
     // BOM + "x" + "\n" = 3 chars.
     caught + "#" + baml.json.stringify(out.length()) + ":" + out.slice(1, 2)
 }
@@ -1497,8 +1497,8 @@ test "csv_writer_bom_survives_encode_error" {
 function csv_write_rows_batch_is_atomic() -> string {
     // write_rows is one atomic batch: a mid-batch failure emits and counts
     // nothing.
-    let w = baml.csv.buffer();
-    let caught = {
+    own w = baml.csv.buffer();
+    own caught = {
         w.write_rows<MdRow>([
             MdRow { metric: "good", value: 1.0 },
             MdRow { metric: "bad", value: float.nan() },
@@ -1518,16 +1518,16 @@ function csv_caller_owned_handles_stay_open() -> string {
     // Handles passed to writer(file)/reader(file) belong to the caller:
     // closing the CSV handle must not close them. open()/create() handles
     // are owned and do get closed.
-    let path = `/tmp/baml_csv_caller_owned_${baml.time.Instant.now().to_timestamp_milliseconds()}.csv`;
-    let wf = baml.fs.open(path, "w");
-    let w = baml.csv.writer(wf);
-    let record: baml.csv.Value[] = ["x", 1];
+    own path = `/tmp/baml_csv_caller_owned_${baml.time.Instant.now().to_timestamp_milliseconds()}.csv`;
+    own wf = baml.fs.open(path, "w");
+    own w = baml.csv.writer(wf);
+    own record: baml.csv.Value[] = ["x", 1];
     w.write_record(record);
     w.close();
     // The caller's handle is still usable after w.close().
-    let appended = wf.write("tail\n");
+    own appended = wf.write("tail\n");
     wf.close();
-    let content = baml.fs.read(path);
+    own content = baml.fs.read(path);
     baml.fs.remove(path);
     baml.json.stringify(appended > 0) + "#" + content
 }
@@ -1544,13 +1544,13 @@ class DatedRow {
 function csv_plaindate_cells_roundtrip() -> string {
     // PlainDate / PlainDateTime have shipped textual contracts and decode /
     // encode as CSV cells.
-    let rows = baml.csv.decode<DatedRow>("day,at\n2026-06-11,2026-06-11T08:30:00\n");
-    let rendered = match (rows.at(0)) {
+    own rows = baml.csv.decode<DatedRow>("day,at\n2026-06-11,2026-06-11T08:30:00\n");
+    own rendered = match (rows.at(0)) {
         null => "missing",
-        let r: DatedRow => r.day.to_string() + " " + r.at.to_string(),
+        own r: DatedRow => r.day.to_string() + " " + r.at.to_string(),
     };
-    let back = baml.csv.stringify<DatedRow>(rows);
-    let bad = {
+    own back = baml.csv.stringify<DatedRow>(rows);
+    own bad = {
         baml.csv.decode<DatedRow>("day,at\nnot-a-date,2026-06-11T08:30:00\n");
         "no-throw"
     } catch (e) {

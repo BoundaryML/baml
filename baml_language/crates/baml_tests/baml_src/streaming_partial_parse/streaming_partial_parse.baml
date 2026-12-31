@@ -46,7 +46,7 @@ class ChunkedStreamClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            own _ = input;
             baml.http.Request {
                 method: "POST",
                 url: "https://example.invalid/chunked",
@@ -56,7 +56,7 @@ class ChunkedStreamClient {
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
+            own _ = input;
             ai.ModelTurn {
                 child_turns: [],
                 calls: [],
@@ -68,7 +68,7 @@ class ChunkedStreamClient {
 
     implements ai.stream.StreamingClient {
         function invoke_stream(self, input: ai.ModelTurnInput) -> ai.stream.TurnStream {
-            let _ = input;
+            own _ = input;
             ai.stream.TurnStream.from_chunks(self.chunks)
         }
     }
@@ -76,15 +76,15 @@ class ChunkedStreamClient {
 
 // Drains `chunks` through `ExtractNote_stream`: "<any partials>|<final title>/<final body>".
 function stream_note(chunks: string[]) -> string {
-    let stream = ai.stream.from_spec<Note>(
+    own stream = ai.stream.from_spec<Note>(
         ExtractNote_spec("x"),
         client = ChunkedStreamClient { chunks: chunks },
     );
-    let titles: string[] = [];
-    while let partial: Note = stream.next() {
+    own titles: string[] = [];
+    while own partial: Note = stream.next() {
         titles.push(partial.title);
     }
-    let note = stream.final();
+    own note = stream.final();
     `${titles.length() > 0}|${note.title}/${note.body}`
 }
 
@@ -103,16 +103,16 @@ test "stream_skips_partials_for_prose_before_the_json" {
 }
 
 function stream_unparseable_reply() -> string {
-    let stream = ai.stream.from_spec<Note>(
+    own stream = ai.stream.from_spec<Note>(
         ExtractNote_spec("x"),
         client = ChunkedStreamClient { chunks: ["no", " json", " here"] },
     );
-    let partials = 0;
-    while let partial: Note = stream.next() {
-        let _ = partial;
+    own partials = 0;
+    while own partial: Note = stream.next() {
+        own _ = partial;
         partials += 1;
     }
-    let final_outcome = stream.final().title catch_all (e) {
+    own final_outcome = stream.final().title catch_all (e) {
         _ => "final-threw",
     };
     `${partials}|${final_outcome}`
@@ -123,9 +123,9 @@ test "stream_still_reports_an_unparseable_final_reply" {
 }
 
 test "stream EOF settles and repeated final returns cached value" {
-    let stream = ExtractNote_stream("x", client = ChunkedStreamClient { chunks: ["{\"title\": \"Hi\", \"body\": \"there\"}"] });
-    while let partial: Note = stream.next() {
-        let _ = partial;
+    own stream = ExtractNote_stream("x", client = ChunkedStreamClient { chunks: ["{\"title\": \"Hi\", \"body\": \"there\"}"] });
+    while own partial: Note = stream.next() {
+        own _ = partial;
     }
     assert.equal(stream._span.is_closed(), true);
     assert.equal(stream.final().title, "Hi");
@@ -134,17 +134,17 @@ test "stream EOF settles and repeated final returns cached value" {
 }
 
 function abandon_partial_stream() -> trace.Span {
-    let abandoned = ExtractNote_stream("x", client = ChunkedStreamClient { chunks: ["{"] });
+    own abandoned = ExtractNote_stream("x", client = ChunkedStreamClient { chunks: ["{"] });
     abandoned._span
 }
 
 test "stream EOF caches parse failure and cleanup closes abandonment" {
-    let bad = ExtractNote_stream("x", client = ChunkedStreamClient { chunks: ["invalid"] });
-    while let partial: Note = bad.next() {
-        let _ = partial;
+    own bad = ExtractNote_stream("x", client = ChunkedStreamClient { chunks: ["invalid"] });
+    while own partial: Note = bad.next() {
+        own _ = partial;
     }
     assert.equal(bad._span.is_closed(), true);
-    let errors = 0;
+    own errors = 0;
     bad.final() catch_all (e) {
         _ => {
             errors += 1;
@@ -156,7 +156,7 @@ test "stream EOF caches parse failure and cleanup closes abandonment" {
         }
     };
     assert.equal(errors, 2);
-    let abandoned_span = abandon_partial_stream();
+    own abandoned_span = abandon_partial_stream();
     baml.sys.collect_garbage();
     assert.equal(abandoned_span.is_closed(), true);
 }
@@ -170,14 +170,14 @@ class StreamHolder {
 }
 
 test "stream handoff retains lifetime through a spawned consumer" {
-    let holder = StreamHolder { stream: make_handoff_stream() };
-    let original_id = holder.stream._span.id();
-    let task = spawn {
-        let _ = holder.stream.next();
+    own holder = StreamHolder { stream: make_handoff_stream() };
+    own original_id = holder.stream._span.id();
+    own task = spawn {
+        own _ = holder.stream.next();
         assert.equal(holder.stream._span.id(), original_id);
         holder.stream.final()
     };
-    let result = await task;
+    own result = await task;
     assert.equal(result.title, "Hi");
     assert.equal(holder.stream.final().body, "there");
     assert.equal(holder.stream._span.is_closed(), true);
@@ -214,15 +214,15 @@ function HookedNote_stream(input: string, counter: HookCounter, client: ai.strea
 }
 
 test "hooks run only on direct and pointer calls to their target" {
-    let counter = HookCounter { calls: 0 };
-    let provider = ChunkedStreamClient { chunks: ["{\"title\":\"Hi\",\"body\":\"there\"}"] };
+    own counter = HookCounter { calls: 0 };
+    own provider = ChunkedStreamClient { chunks: ["{\"title\":\"Hi\",\"body\":\"there\"}"] };
     // With telemetry disabled hooks are suppressed; compare paths to the first call.
     assert.equal(HookedNote("x", counter, client = provider).title, "Hi");
-    let per_call = counter.calls;
-    let callable = HookedNote;
+    own per_call = counter.calls;
+    own callable = HookedNote;
     assert.equal(callable("x", counter, client = provider).title, "Hi");
     assert.equal(counter.calls, per_call * 2);
-    let spec = HookedNote_spec("x", counter);
+    own spec = HookedNote_spec("x", counter);
     assert.equal(spec.call(client = provider).title, "Hi");
     assert.equal(ai.Agent.new(client = provider).run(spec).value.title, "Hi");
     assert.equal(HookedNote_stream("x", counter, client = provider).final().title, "Hi");
@@ -232,15 +232,15 @@ test "hooks run only on direct and pointer calls to their target" {
 }
 
 test "stream claims its reservation and a second stream cannot reclaim it" {
-    let reserved = trace.span(inputs = true, output = true).reserve();
-    let stream = ai.stream.from_spec<Note>(ExtractNote_spec("x"), client = ChunkedStreamClient {
+    own reserved = trace.span(inputs = true, output = true).reserve();
+    own stream = ai.stream.from_spec<Note>(ExtractNote_spec("x"), client = ChunkedStreamClient {
         chunks: ["{\"title\":\"Hi\",\"body\":\"there\"}"],
     }, $trace = reserved);
     if (stream._span.id() != null) {
         assert.equal(stream._span.id(), reserved.id());
     }
     assert.equal(stream.final().title, "Hi");
-    let rejected = false;
+    own rejected = false;
     ai.stream.from_spec<Note>(ExtractNote_spec("x"), client = ChunkedStreamClient { chunks: [] }, $trace = reserved) catch_all_panics (e) {
         _ => { rejected = true; },
     };
@@ -248,9 +248,9 @@ test "stream claims its reservation and a second stream cannot reclaim it" {
 }
 
 test "independent spec executions preserve their argument map and reservations" {
-    let provider = ChunkedStreamClient { chunks: ["{\"title\":\"Hi\",\"body\":\"there\"}"] };
-    let spec = ExtractNote_spec("x");
-    let first = trace.span().reserve();
+    own provider = ChunkedStreamClient { chunks: ["{\"title\":\"Hi\",\"body\":\"there\"}"] };
+    own spec = ExtractNote_spec("x");
+    own first = trace.span().reserve();
     assert.equal(spec.call(client = provider, $trace = first).title, "Hi");
     assert.equal(spec.call(client = provider, $trace = trace.span().reserve()).title, "Hi");
     assert.equal(ai.Agent.new(client = provider).run(spec, $trace = trace.span().reserve()).value.title, "Hi");
@@ -259,13 +259,13 @@ test "independent spec executions preserve their argument map and reservations" 
 
 
 test "stream panic closes its operation and rethrows the cached panic" {
-    let stream = ExtractNote_stream("panic during read", client = ChunkedStreamClient {
+    own stream = ExtractNote_stream("panic during read", client = ChunkedStreamClient {
         chunks: ["{\"title\":\"Hi\",\"body\":\"there\"}"],
     });
     stream._next_text = () -> { baml.sys.panic("stream read failed") };
-    let caught = 0;
+    own caught = 0;
     stream.next() catch_all_panics (error) {
-        let panic: baml.panics.UserPanic => {
+        own panic: baml.panics.UserPanic => {
             assert.equal(panic.message, "stream read failed");
             caught += 1;
         },
@@ -273,7 +273,7 @@ test "stream panic closes its operation and rethrows the cached panic" {
     };
     assert.equal(stream._span.is_closed(), true);
     stream.final() catch_all_panics (error) {
-        let panic: baml.panics.UserPanic => {
+        own panic: baml.panics.UserPanic => {
             assert.equal(panic.message, "stream read failed");
             caught += 1;
         },
@@ -314,13 +314,13 @@ function InvalidClientNote(input: string, client: ai.Client? = null, on_event: (
 }
 
 test "client resolution failure consumes its eager reservation claim" {
-    let reserved = trace.span().reserve();
-    let failed = false;
+    own reserved = trace.span().reserve();
+    own failed = false;
     ai.stream.from_spec<Note>(InvalidClientNote_spec("bad client"), $trace = reserved) catch_all (error) {
         _ => { failed = true; },
     };
     assert.equal(failed, true);
-    let rejected = false;
+    own rejected = false;
     ExtractNote("retry", client = ChunkedStreamClient { chunks: ["{}"] }, $trace = reserved) catch_all_panics (error) {
         _ => { rejected = true; },
     };

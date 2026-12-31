@@ -24,7 +24,7 @@ class SemicolonValue {
 }
 
 function semicolon_declarations_main() -> string {
-    let source: SemicolonSource<Item = SemicolonName, Error = never> = SemicolonValue { value: "named" };
+    own source: SemicolonSource<Item = SemicolonName, Error = never> = SemicolonValue { value: "named" };
     source.again()
 }
 

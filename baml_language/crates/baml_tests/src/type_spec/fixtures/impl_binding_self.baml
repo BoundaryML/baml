@@ -40,13 +40,13 @@ function pinned<S extends Source<Items = int[]>>(s: S) -> int[] throws never {
 }
 
 function use(a: A, b: Box<string>) -> void throws never {
-    let xs = all(a);
+    own xs = all(a);
     xs;
 //  ^^ int[]
-    let ys = all(b);
+    own ys = all(b);
     ys;
 //  ^^ string[]
     pinned(a);
-    let next: (Box<string> as Source).Next = b;
-    let again: (A as Source).Next = a;
+    own next: (Box<string> as Source).Next = b;
+    own again: (A as Source).Next = a;
 }

@@ -845,7 +845,7 @@ async fn initial_session_rejection_allows_running_and_rooted_work_to_finish() {
         r#"
 function main() -> int {
     baml.io.println("execution-started");
-    let child = spawn with baml.spawn.Root.new() {
+    own child = spawn with baml.spawn.Root.new() {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(600n));
         1
     };
@@ -1230,7 +1230,7 @@ async fn a_runtime_compile_registers_a_dynamic_build_and_opting_out_withholds_so
 
     let temp = fixture(
         r#"function main() -> int throws unknown {
-  let leaf = reflect.Package.compile({"lib.baml": "function leaf() -> int { 1 }"})
+  own leaf = reflect.Package.compile({"lib.baml": "function leaf() -> int { 1 }"})
   7
 }
 "#,
@@ -1310,14 +1310,14 @@ async fn a_runtime_compiled_function_names_its_build() {
         r#"type Nested = () -> int throws unknown
 
 function main() -> int throws unknown {
-  let outer = reflect.Package.compile({"outer.baml": `
+  own outer = reflect.Package.compile({"outer.baml": `
 function nested() -> int throws unknown {
-  let inner = reflect.Package.compile({"inner.baml": "function leaf() -> int { 1 }"})
-  let leaf = inner.get_function<() -> int>("root.leaf")
+  own inner = reflect.Package.compile({"inner.baml": "function leaf() -> int { 1 }"})
+  own leaf = inner.get_function<() -> int>("root.leaf")
   leaf()
 }
 `})
-  let nested = outer.get_function<Nested>("root.nested")
+  own nested = outer.get_function<Nested>("root.nested")
   nested()
 }
 "#,
@@ -1419,7 +1419,7 @@ async fn an_unobserved_runtime_compiled_function_is_defined_before_its_log_and_e
 type Fail = () -> int throws string
 
 function main() -> int throws unknown {
-  let compiled = reflect.Package.compile({"speak.baml": `
+  own compiled = reflect.Package.compile({"speak.baml": `
 function speak() -> int {
   log.info("hi")
   1
@@ -1429,9 +1429,9 @@ function fail() -> int throws string {
   throw "boom"
 }
 `})
-  let speak = compiled.get_function<Speak>("root.speak")
-  let fail = compiled.get_function<Fail>("root.fail")
-  let caught = fail($trace = trace.hidden()) catch (e) {
+  own speak = compiled.get_function<Speak>("root.speak")
+  own fail = compiled.get_function<Fail>("root.fail")
+  own caught = fail($trace = trace.hidden()) catch (e) {
     _ => 2
   }
   speak($trace = trace.hidden()) + caught

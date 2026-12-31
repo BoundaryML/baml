@@ -20,8 +20,8 @@
 //! - `ResolvedName::Item(Definition::TypeAlias(_))` — builds `TypeInfo::TypeAlias`
 //!   with the expansion type from `resolve_type_alias`.
 //!
-//! - `ResolvedName::Item(Definition::Let(_))` — builds `TypeInfo::OtherItem`
-//!   with the kind label the binding was written as (`client` or `let`).
+//! - `ResolvedName::Item(Definition::Global(_))` — builds `TypeInfo::OtherItem`
+//!   with the kind label the binding was written as (`client` or `global`).
 //!
 //! - `ResolvedName::Local { definition_site: Parameter(idx) }` — builds
 //!   `TypeInfo::LocalVar` with the parameter type from `function_signature`.
@@ -45,6 +45,7 @@ use baml_syntax::{
     token::{TokenKind, TokenSet as _, sets::StringToken},
 };
 use baml_type::BuiltinTypeName;
+use baml_words::{GLOBAL, OWN};
 use serde::Serialize;
 use text_size::{TextRange, TextSize};
 
@@ -125,7 +126,7 @@ pub enum TypeInfo {
     LocalVar {
         name: String,
         ty: String,
-        is_let: bool,
+        is_own: bool,
         owner: Option<String>,
     },
     Symbol {
@@ -295,10 +296,10 @@ impl TypeInfo {
                 name, expansion, ..
             } => format!("type {name} = {expansion}"),
             TypeInfo::LocalVar {
-                name, ty, is_let, ..
+                name, ty, is_own, ..
             } => {
-                if *is_let {
-                    format!("let {name}: {ty}")
+                if *is_own {
+                    format!("{OWN} {name}: {ty}")
                 } else {
                     format!("{name}: {ty}")
                 }
@@ -430,7 +431,7 @@ fn target_type_info(
             Some(TypeInfo::LocalVar {
                 name: field.name.as_str().to_string(),
                 ty,
-                is_let: false,
+                is_own: false,
                 owner: Some(render::display_ty_canonical_for_file(
                     db,
                     cursor_file,
@@ -492,7 +493,7 @@ fn target_type_info(
             Some(TypeInfo::LocalVar {
                 name: field.name.as_str().to_string(),
                 ty: render::display_type_ref(&iface_data.type_refs, field.type_ref),
-                is_let: false,
+                is_own: false,
                 owner: Some(render::addressable_path_for_file(db, cursor_file, &qtn)),
             })
         }
@@ -505,7 +506,7 @@ fn target_type_info(
             Some(TypeInfo::LocalVar {
                 name: name.as_str().to_string(),
                 ty: render::display_ty_canonical_for_file(db, cursor_file, ty),
-                is_let: false,
+                is_own: false,
                 owner: Some(render::addressable_path_for_file(
                     db,
                     cursor_file,
@@ -546,7 +547,7 @@ fn target_type_info(
             Some(TypeInfo::LocalVar {
                 name: name.as_str().to_string(),
                 ty: render::display_ty_canonical_for_file(db, cursor_file, ty),
-                is_let: false,
+                is_own: false,
                 owner: Some(render::addressable_path_for_file(
                     db,
                     cursor_file,
@@ -582,7 +583,7 @@ fn local_target_type_info(
                     return Some(TypeInfo::LocalVar {
                         name: index.binding_name(binding)?.as_str().to_string(),
                         ty: render::PENDING_INFERENCE.to_string(),
-                        is_let: false,
+                        is_own: false,
                         owner: None,
                     });
                 }
@@ -602,7 +603,7 @@ fn local_target_type_info(
             Some(TypeInfo::LocalVar {
                 name: param.name.as_str().to_string(),
                 ty,
-                is_let: false,
+                is_own: false,
                 owner: None,
             })
         }
@@ -620,7 +621,7 @@ fn local_target_type_info(
             Some(TypeInfo::LocalVar {
                 name: local.name.as_str().to_string(),
                 ty,
-                is_let: true,
+                is_own: true,
                 owner: None,
             })
         }
@@ -842,7 +843,7 @@ fn template_frame_param_info(
     Some(TypeInfo::LocalVar {
         name: name.as_str().to_string(),
         ty: render::display_ty_canonical_for_file(db, file, &param.ty),
-        is_let: false,
+        is_own: false,
         owner: None,
     })
 }
@@ -1172,11 +1173,11 @@ fn type_info_for_source_definition(
             }
         }
 
-        Definition::Let(loc) => {
-            let data = baml_compiler2_hir::item_data::let_data(db, loc);
+        Definition::Global(loc) => {
+            let data = baml_compiler2_hir::item_data::global_data(db, loc);
             let declaration = match baml_compiler2_hir_ty::globals::global_value_type(db, loc) {
-                Some(ty) => format!("const {}: {}", data.name, reader.display_ty(&ty)),
-                None => format!("const {}", data.name),
+                Some(ty) => format!("{GLOBAL} {}: {}", data.name, reader.display_ty(&ty)),
+                None => format!("{GLOBAL} {}", data.name),
             };
             TypeInfo::Symbol {
                 declaration,
@@ -2018,9 +2019,9 @@ mod tests {
     }
 
     #[test]
-    fn let_type_keyword_hover_documents_let_type() {
+    fn type_keyword_hover_documents_the_type_binding() {
         let test = CursorTest::new(
-            "interface Named { name: string }\nfunction f(t: reflect.Type) -> string {\n  let ty<[CURSOR]pe T extends Named = t;\n  \"x\"\n}\n",
+            "interface Named { name: string }\nfunction f(t: reflect.Type) -> string {\n  ty<[CURSOR]pe T extends Named = t;\n  \"x\"\n}\n",
         );
         let TypeInfo::Documentation { label, detail } = info_at(&test) else {
             panic!("the `type` keyword hovers as documentation");
@@ -2032,15 +2033,15 @@ mod tests {
             topic
                 .syntax
                 .as_deref()
-                .is_some_and(|syntax| syntax.contains("let type T = t;")),
-            "the keyword docs show the `let type` spelling: {topic:?}"
+                .is_some_and(|syntax| syntax.contains("type T = t;")),
+            "the keyword docs show the `type` spelling: {topic:?}"
         );
     }
 
     #[test]
-    fn a_bounded_let_type_value_reaches_the_bound_member() {
+    fn a_bounded_type_binding_value_reaches_the_bound_member() {
         let test = CursorTest::new(
-            "interface Named { name: string }\nfunction f(t: reflect.Type) -> string {\n  let type T extends Named = t else { return \"\" };\n  let v = baml.json.to<T>({});\n  v.na<[CURSOR]me\n}\n",
+            "interface Named { name: string }\nfunction f(t: reflect.Type) -> string {\n  type T extends Named = t else { return \"\" };\n  own v = baml.json.to<T>({});\n  v.na<[CURSOR]me\n}\n",
         );
         assert_eq!(info_at(&test).to_describe_block(), "name: string");
     }
@@ -2191,14 +2192,14 @@ mod tests {
 }
 
 function main() -> int {
-  let <[CURSOR]f: (x: int, b?: int) -> int = combine
+  own <[CURSOR]f: (x: int, b?: int) -> int = combine
   return f(1, b = 5)
 }"#,
         );
 
         assert_eq!(
             info_at(&test).to_describe_block(),
-            "let f: (x: int, b?: int) -> int throws never"
+            "own f: (x: int, b?: int) -> int throws never"
         );
     }
 
@@ -2206,15 +2207,15 @@ function main() -> int {
     fn local_var_info_for_for_loop_binding_uses_iterable_item_type() {
         let test = CursorTest::new(
             r#"function sum() -> int {
-  let total = 0
-  for (let <[CURSOR]x in [1, 2]) {
+  own total = 0
+  for (own <[CURSOR]x in [1, 2]) {
     total += x
   }
   return total
 }"#,
         );
 
-        assert_eq!(info_at(&test).to_describe_block(), "let x: int");
+        assert_eq!(info_at(&test).to_describe_block(), "own x: int");
     }
 
     #[test]
@@ -2323,7 +2324,7 @@ class Foo<[CURSOR] {
     fn array_method_owner_is_the_companion_subject_type() {
         let test = CursorTest::new(
             r#"function example() -> int {
-  let xs: int[] = [1, 2, 3];
+  own xs: int[] = [1, 2, 3];
   xs.a<[CURSOR]t(0);
   0
 }"#,
@@ -2346,7 +2347,7 @@ class Foo<[CURSOR] {
     fn map_method_owner_is_the_companion_subject_type() {
         let test = CursorTest::new(
             r#"function example() -> int {
-  let scores: map<string, int> = { "a": 1 };
+  own scores: map<string, int> = { "a": 1 };
   scores.ke<[CURSOR]ys();
   0
 }"#,
@@ -2363,7 +2364,7 @@ class Foo<[CURSOR] {
     fn free_impl_method_owner_is_the_for_target() {
         let test = CursorTest::new(
             r#"function example() -> int {
-  let xs: int[] = [1, 2, 3];
+  own xs: int[] = [1, 2, 3];
   xs.su<[CURSOR]m()
 }"#,
         );
@@ -2375,7 +2376,7 @@ class Foo<[CURSOR] {
     fn blanket_impl_method_owner_keeps_the_impl_generics() {
         let test = CursorTest::new(
             r#"function example() -> int[] {
-  let xs: int[] = [3, 1, 2];
+  own xs: int[] = [3, 1, 2];
   xs.so<[CURSOR]rt()
 }"#,
         );
@@ -2566,7 +2567,7 @@ implements Yielding for Widget {
     Active
 }
 
-let current = Status.Active<[CURSOR]"#,
+global current = Status.Active<[CURSOR]"#,
         );
         let (declaration, owner, _) = symbol_parts(info_at(&test));
         assert!(

@@ -49,7 +49,7 @@ function FirstLineFlush() -> string {
 // A `${for}` block tag triggers §13 whitespace control, so the interior is left
 // verbatim instead of re-indented.
 function ForLoopVerbatim(xs: string[]) -> string {
-    `${for (let x in xs)}- ${x}
+    `${for (own x in xs)}- ${x}
 ${endfor}`
 }
 

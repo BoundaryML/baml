@@ -7,7 +7,7 @@ function named_last(value: string, value: int) -> string {
 }
 
 function lambda_first() -> int {
-    let f = (value: int, value: string) -> int {
+    own f = (value: int, value: string) -> int {
         value = true;
         value
     };
@@ -15,7 +15,7 @@ function lambda_first() -> int {
 }
 
 function lambda_last() -> int {
-    let f = (value: string, value: int) -> string {
+    own f = (value: string, value: int) -> string {
         value = true;
         value
     };

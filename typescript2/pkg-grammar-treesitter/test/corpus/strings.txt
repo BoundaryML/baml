@@ -3,8 +3,8 @@ regular strings with escapes
 ==================
 
 function f() -> string {
-  let a = "hello world";
-  let b = "escaped \" quote and \\ backslash";
+  own a = "hello world";
+  own b = "escaped \" quote and \\ backslash";
   "https://google.com"
 }
 
@@ -17,15 +17,13 @@ function f() -> string {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (string))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (string))
       (expression_statement
         (string)))))
@@ -35,8 +33,8 @@ byte strings
 ==================
 
 function f() -> int {
-  let data = b"\x48\x65\x6c";
-  let empty = b"";
+  own data = b"\x48\x65\x6c";
+  own empty = b"";
   b"abc".length()
 }
 
@@ -49,15 +47,13 @@ function f() -> int {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (byte_string))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (byte_string))
       (expression_statement
         (call_expression
@@ -71,8 +67,8 @@ raw quoted strings
 ==================
 
 function f() -> string {
-  let p = r"\d+\"x";
-  let r = "x";
+  own p = r"\d+\"x";
+  own r = "x";
   r + p
 }
 
@@ -85,15 +81,13 @@ function f() -> string {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (raw_quoted_string))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (string))
       (expression_statement
         (binary_expression
@@ -105,9 +99,9 @@ backtick strings: plain, escapes, multi-tick
 ==================
 
 function f() -> string {
-  let a = `hello world`;
-  let b = `before \` after \${name}`;
-  let c = ``inline `code` here``;
+  own a = `hello world`;
+  own b = `before \` after \${name}`;
+  own c = ``inline `code` here``;
   ```nested ``double`` ticks```
 }
 
@@ -120,26 +114,23 @@ function f() -> string {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (backtick_string
           (string_content)))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (backtick_string
           (string_content)
           (escape_sequence)
           (string_content)
           (escape_sequence)
           (string_content)))
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (backtick_string
           (string_content)
           (string_content)
@@ -159,8 +150,8 @@ backtick strings: interpolation with expressions and block bodies
 ==================
 
 function f(name: string, items: int[]) -> string {
-  let a = `Hello, ${name}!`;
-  `head: ${ let first = items[0]; first }`
+  own a = `Hello, ${name}!`;
+  `head: ${ own first = items[0]; first }`
 }
 
 ---
@@ -181,10 +172,9 @@ function f(name: string, items: int[]) -> string {
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (backtick_string
           (string_content)
           (interpolation
@@ -195,10 +185,9 @@ function f(name: string, items: int[]) -> string {
         (backtick_string
           (string_content)
           (interpolation
-            (let_declaration
-              (type_pattern
-                (type_path
-                  (identifier)))
+            (own_declaration
+              (binding_pattern
+                (identifier))
               (index_expression
                 (identifier)
                 (number)))
@@ -210,7 +199,7 @@ backtick strings: block control tags
 ==================
 
 function f(xs: string[], n: int) -> string {
-  let a = `${for (let x in xs)}- ${x}
+  own a = `${for (own x in xs)}- ${x}
 ${endfor}`;
   `${if (n > 0)}pos${else if (n < 0)}neg${else}zero${endif}`
 }
@@ -233,16 +222,14 @@ ${endfor}`;
     (type_path
       (identifier))
     (function_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (backtick_string
           (interpolation
             (template_for_open
-              (type_pattern
-                (type_path
-                  (identifier)))
+              (binding_pattern
+                (identifier))
               (identifier)))
           (string_content)
           (interpolation
@@ -277,16 +264,14 @@ ${endfor}`;
 tagged template
 ==================
 
-let p = prompt`Hi ${name}`;
-let q = a.tag`x`;
+global p = prompt`Hi ${name}`;
+global q = a.tag`x`;
 
 ---
 
 (source_file
-  (let_declaration
-    (type_pattern
-      (type_path
-        (identifier)))
+  (global_declaration
+    (identifier)
     (tagged_template
       (identifier)
       (backtick_string
@@ -294,10 +279,8 @@ let q = a.tag`x`;
         (interpolation
           (expression_statement
             (identifier))))))
-  (let_declaration
-    (type_pattern
-      (type_path
-        (identifier)))
+  (global_declaration
+    (identifier)
     (tagged_template
       (member_expression
         (identifier)

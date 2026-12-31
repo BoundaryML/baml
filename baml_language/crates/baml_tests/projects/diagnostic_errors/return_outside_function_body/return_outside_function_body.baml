@@ -10,20 +10,20 @@ function sql(body: (x: int) -> baml.TaggedString) -> string {
     "ok"
 }
 
-const THRESHOLD: int = 1;
+global THRESHOLD: int = 1;
 
 function return_in_a_parameter_default(a: int = { if (THRESHOLD > 0) { return "str"; } 3 }) -> int {
     a
 }
 
 function return_in_a_template_interpolation(a: int) -> int {
-    let s = sql`hi ${ { if (a > 0) { return 5; } 1 } }`;
+    own s = sql`hi ${ { if (a > 0) { return 5; } 1 } }`;
     7
 }
 
 function return_in_a_template_inside_a_lambda(a: int) -> int {
-    let f = () -> int {
-        let s = sql`hi ${ { if (a > 0) { return 5; } 1 } }`;
+    own f = () -> int {
+        own s = sql`hi ${ { if (a > 0) { return 5; } 1 } }`;
         7
     };
     f()
@@ -35,6 +35,6 @@ function lambda_in_a_default_returns_from_the_lambda(a: () -> int = () -> int { 
 }
 
 function lambda_in_an_interpolation_returns_from_the_lambda(a: int) -> int {
-    let s = sql`hi ${ (() -> int { return 1; })() }`;
+    own s = sql`hi ${ (() -> int { return 1; })() }`;
     7
 }

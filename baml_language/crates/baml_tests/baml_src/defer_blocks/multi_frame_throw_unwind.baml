@@ -26,16 +26,16 @@ class MfuRun {
 }
 
 function mfu_run() -> MfuRun throws never {
-    let log: string[] = [];
-    let caught = {
+    own log: string[] = [];
+    own caught = {
         defer {
             log.push("outer_defer");
         }
         mfu_middle_throwing(log)
     } catch (e) {
-        let msg: string => `caught:${msg}`,
+        own msg: string => `caught:${msg}`,
     };
-    let ok_val = mfu_middle(log, false) catch (_) {
+    own ok_val = mfu_middle(log, false) catch (_) {
         _ => -1,
     };
     MfuRun { caught: caught, ok_val: ok_val, log: log }

@@ -6,7 +6,7 @@ function validate(x: int) -> int {
   return x;
 }
 function main() -> int {
-  let s = 0;
-  for (let i = 0; i < 1000000; i += 1) { s += validate(i); };
+  own s = 0;
+  for (own i = 0; i < 1000000; i += 1) { s += validate(i); };
   return s;
 }

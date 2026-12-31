@@ -21,9 +21,9 @@ function sp_explode() -> int {
 }
 
 function sp_await_reraises() -> string {
-    let task = spawn { sp_explode() };
-    let value = (await task) catch (raised) {
-        let panic: baml.panics.UserPanic => return `panic: ${panic.message}`,
+    own task = spawn { sp_explode() };
+    own value = (await task) catch (raised) {
+        own panic: baml.panics.UserPanic => return `panic: ${panic.message}`,
     };
     `value: ${value}`
 }
@@ -35,15 +35,15 @@ test "await re-raises a spawned task's panic with its payload" {
 // The inner `catch_all` is exhaustive over errors and still lets the panic
 // through; the outer arm that names the panic class is what traps it.
 function sp_await_inside_catch_all() -> string {
-    let task = spawn { sp_explode() };
-    let guarded = () -> string {
-        let value = (await task) catch_all (e) {
+    own task = spawn { sp_explode() };
+    own guarded = () -> string {
+        own value = (await task) catch_all (e) {
             _ => return "caught as an error",
         };
         `value: ${value}`
     };
     guarded() catch (raised) {
-        let panic: baml.panics.UserPanic => `panic: ${panic.message}`,
+        own panic: baml.panics.UserPanic => `panic: ${panic.message}`,
     }
 }
 
@@ -52,12 +52,12 @@ test "catch_all around an await does not catch the task's panic" {
 }
 
 function sp_settled_outcome() -> string {
-    let task = spawn { sp_explode() };
-    let outcomes = await baml.future.all_settled([task]);
+    own task = spawn { sp_explode() };
+    own outcomes = await baml.future.all_settled([task]);
     match (outcomes[0]) {
-        let success: baml.future.Success<int> => `value: ${success.value}`,
-        let panicked: baml.future.Panicked => match (panicked.panic) {
-            let panic: baml.panics.UserPanic => `panicked: ${panic.message}`,
+        own success: baml.future.Success<int> => `value: ${success.value}`,
+        own panicked: baml.future.Panicked => match (panicked.panic) {
+            own panic: baml.panics.UserPanic => `panicked: ${panic.message}`,
             _ => "panicked: another panic",
         },
         _ => "failure",
@@ -69,13 +69,13 @@ test "all_settled reports a single panicked task as Panicked" {
 }
 
 function sp_defer_then_settled() -> string[] {
-    let log: string[] = [];
-    let task = spawn {
+    own log: string[] = [];
+    own task = spawn {
         defer { log.push("deferred") }
         log.push("started");
         sp_explode()
     };
-    let outcomes = await baml.future.all_settled([task]);
+    own outcomes = await baml.future.all_settled([task]);
     log.push(match (outcomes[0]) {
         baml.future.Panicked => "settled: panicked",
         _ => "settled: other",
@@ -92,12 +92,12 @@ test "a defer in a panicking task runs before the task settles" {
 }
 
 function sp_defer_then_await() -> string[] {
-    let log: string[] = [];
-    let task = spawn {
+    own log: string[] = [];
+    own task = spawn {
         defer { log.push("deferred") }
         sp_explode()
     };
-    let _ = (await task) catch (raised) {
+    own _ = (await task) catch (raised) {
         baml.panics.UserPanic => {
             log.push("awaiter saw the panic");
             0

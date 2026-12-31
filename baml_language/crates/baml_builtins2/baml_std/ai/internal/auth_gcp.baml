@@ -1,14 +1,14 @@
-const _GCP_CLOUD_PLATFORM_SCOPE: string = "https://www.googleapis.com/auth/cloud-platform";
-const _GCP_DEFAULT_TOKEN_URI: string = "https://oauth2.googleapis.com/token";
-const _GCP_DEFAULT_STS_TOKEN_URL: string = "https://sts.googleapis.com/v1/token";
-const _GCP_METADATA_TOKEN_URL: string =
+global _GCP_CLOUD_PLATFORM_SCOPE: string = "https://www.googleapis.com/auth/cloud-platform";
+global _GCP_DEFAULT_TOKEN_URI: string = "https://oauth2.googleapis.com/token";
+global _GCP_DEFAULT_STS_TOKEN_URL: string = "https://sts.googleapis.com/v1/token";
+global _GCP_METADATA_TOKEN_URL: string =
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token";
-const _GCP_METADATA_PROJECT_URL: string =
+global _GCP_METADATA_PROJECT_URL: string =
     "http://metadata.google.internal/computeMetadata/v1/project/project-id";
 
-const _GCP_REFRESH_THRESHOLD_SECS: bigint = 225n;
+global _GCP_REFRESH_THRESHOLD_SECS: bigint = 225n;
 
-const _GCP_MAX_ERROR_TEXT: int = 300;
+global _GCP_MAX_ERROR_TEXT: int = 300;
 
 class _GcpToken {
     access_token: string,
@@ -19,9 +19,14 @@ class _GcpToken {
 
 class _GcpTokenCache {
     tokens: map<string, _GcpToken>,
+    /// Held to read or write `tokens`. `Mutex` will replace it.
+    lock: baml.sync.Semaphore,
 }
 
-const _GCP_TOKEN_CACHE: _GcpTokenCache = _GcpTokenCache { tokens: {} };
+global _GCP_TOKEN_CACHE: _GcpTokenCache = _GcpTokenCache {
+    tokens: {},
+    lock: baml.sync._lock(),
+};
 
 class _GcpHttpResponse {
     status: int,
@@ -75,7 +80,7 @@ function _gcp_is_known_credential_type(type_field: string) -> bool throws never 
 
 function _gcp_document_kind(doc: map<string, baml.json.json>) -> string? throws never {
     match (doc.get("type")) {
-        let t: string => if (_gcp_is_known_credential_type(t)) {
+        own t: string => if (_gcp_is_known_credential_type(t)) {
             t
         } else {
             null
@@ -88,24 +93,24 @@ function _gcp_document_kind(doc: map<string, baml.json.json>) -> string? throws 
 /// text a JSON string holds when that is one (`vercel env pull` and friends
 /// store documents so). `null` for anything else.
 function _gcp_parse_credential_document(text: string) -> _GcpParsedDocument? throws never {
-    let parsed = baml.json.parse(text) catch (_) {
+    own parsed = baml.json.parse(text) catch (_) {
         baml.json.ParseError => {
             return null;
         },
     };
     match (parsed) {
-        let obj: map<string, baml.json.json> => _GcpParsedDocument {
+        own obj: map<string, baml.json.json> => _GcpParsedDocument {
             text: text,
             doc: obj,
         },
-        let inner: string => {
-            let inner_parsed = baml.json.parse(inner) catch (_) {
+        own inner: string => {
+            own inner_parsed = baml.json.parse(inner) catch (_) {
                 baml.json.ParseError => {
                     return null;
                 },
             };
             match (inner_parsed) {
-                let obj: map<string, baml.json.json> => _GcpParsedDocument {
+                own obj: map<string, baml.json.json> => _GcpParsedDocument {
                     text: inner,
                     doc: obj,
                 },
@@ -120,11 +125,11 @@ function _gcp_is_plain_path(value: string) -> bool throws never {
     if (value.byte_length() > 512) {
         return false;
     }
-    let suffix = value.slice(-5, value.length());
+    own suffix = value.slice(-5, value.length());
     if (suffix.length() != 5 || !suffix.is_ascii() || suffix.to_lower_case() != ".json") {
         return false;
     }
-    for (let ch in value.chars()) {
+    for (own ch in value.chars()) {
         if (ch == "{" || ch == "}" || ch == "\"" || ch == "'" || ch.is_control()) {
             return false;
         }
@@ -133,22 +138,22 @@ function _gcp_is_plain_path(value: string) -> bool throws never {
 }
 
 function _gcp_classify_path_setting(value: string) -> _GcpPathSetting throws never {
-    let length = value.length();
-    let trimmed = value.trim();
+    own length = value.length();
+    own trimmed = value.trim();
     if (trimmed.is_empty()) {
         return _GcpPathEmpty {};
     }
-    if let parsed: _GcpParsedDocument = _gcp_parse_credential_document(value) {
+    if own parsed: _GcpParsedDocument = _gcp_parse_credential_document(value) {
         return _GcpPathDocument {
             kind: _gcp_document_kind(parsed.doc),
             length: length,
         };
     }
-    let json_val: baml.json.json = baml.json.parse(value) catch (_) {
+    own json_val: baml.json.json = baml.json.parse(value) catch (_) {
         baml.json.ParseError => null,
     };
     match (json_val) {
-        let inner: string => {
+        own inner: string => {
             if (_gcp_is_plain_path(inner)) {
                 return _GcpPathQuoted { path: inner };
             }
@@ -170,14 +175,14 @@ function _gcp_describe_unreadable_path_setting(held: _GcpPathSetting, setting: s
 {
     match (held) {
         _GcpPathEmpty => `${setting} is set but empty`,
-        let p: _GcpPathPlain => `${setting} points to '${p.path}' but the file could not be read`,
-        let q: _GcpPathQuoted =>
+        own p: _GcpPathPlain => `${setting} points to '${p.path}' but the file could not be read`,
+        own q: _GcpPathQuoted =>
             `${setting} holds the path '${q.path}' wrapped in quotes; set it without the quotes`,
-        let d: _GcpPathPadded => `${setting} holds the path '${d.path}' with whitespace around it; set it without the whitespace`,
-        let doc: _GcpPathDocument => {
-            let document = match (doc.kind) {
-                let name: string => {
-                    let article = if (
+        own d: _GcpPathPadded => `${setting} holds the path '${d.path}' with whitespace around it; set it without the whitespace`,
+        own doc: _GcpPathDocument => {
+            own document = match (doc.kind) {
+                own name: string => {
+                    own article = if (
                         name.starts_with("a")
                             || name.starts_with("e")
                             || name.starts_with("i")
@@ -194,7 +199,7 @@ function _gcp_describe_unreadable_path_setting(held: _GcpPathSetting, setting: s
             };
             `${setting} holds ${document} (${doc.length} characters, not shown), but it must be a file path`
         },
-        let u: _GcpPathUnrecognized => `${setting} does not name a readable file (the value, ${u.length} characters, is not shown because it does not look like a path to a .json file)`,
+        own u: _GcpPathUnrecognized => `${setting} does not name a readable file (the value, ${u.length} characters, is not shown because it does not look like a path to a .json file)`,
     }
 }
 
@@ -212,8 +217,8 @@ function _describe_unreadable_credential_file(
     read_error: string,
     document_option: string,
 ) -> string throws never {
-    let held = _gcp_classify_path_setting(value);
-    let described = _gcp_describe_unreadable_path_setting(held, setting);
+    own held = _gcp_classify_path_setting(value);
+    own described = _gcp_describe_unreadable_path_setting(held, setting);
     match (held) {
         _GcpPathPlain => `${described}: ${read_error}`,
         _GcpPathDocument => `${described}; pass the document through ${document_option} instead`,
@@ -222,14 +227,14 @@ function _describe_unreadable_credential_file(
 }
 
 function _gcp_not_a_document_message(text: string) -> string throws never {
-    let held = _gcp_classify_path_setting(text);
-    let reason = match (held) {
+    own held = _gcp_classify_path_setting(text);
+    own reason = match (held) {
         _GcpPathEmpty => "it is empty",
-        let p: _GcpPathPlain =>
+        own p: _GcpPathPlain =>
             `it looks like the path '${p.path}', which goes in credentials_file`,
-        let q: _GcpPathQuoted =>
+        own q: _GcpPathQuoted =>
             `it looks like the path '${q.path}', which goes in credentials_file`,
-        let d: _GcpPathPadded =>
+        own d: _GcpPathPadded =>
             `it looks like the path '${d.path}', which goes in credentials_file`,
         _ => `it is not a JSON object (${text.length()} characters, not shown)`,
     };
@@ -240,7 +245,7 @@ function _gcp_document(credentials_json: string) -> _GcpParsedDocument
     throws baml.errors.AccessError
 {
     match (_gcp_parse_credential_document(credentials_json)) {
-        let parsed: _GcpParsedDocument => parsed,
+        own parsed: _GcpParsedDocument => parsed,
         null => {
             throw baml.errors.AccessError {
                 message: _gcp_not_a_document_message(credentials_json),
@@ -250,7 +255,7 @@ function _gcp_document(credentials_json: string) -> _GcpParsedDocument
 }
 
 function _gcp_now_unix() -> bigint throws never {
-    let secs = baml.time.Instant.now().to_timestamp_seconds();
+    own secs = baml.time.Instant.now().to_timestamp_seconds();
     if (secs < 0n) {
         0n
     } else {
@@ -267,7 +272,7 @@ function _gcp_zero_byte() -> uint8array throws never {
 /// Cache keys are SHA-256 over the credential material + NUL + scope so the
 /// cache map never holds raw credentials and distinct identities never collide.
 function _gcp_cache_key(credential_material: string, scope: string) -> string throws never {
-    let hasher = baml.crypto.Sha256.new();
+    own hasher = baml.crypto.Sha256.new();
     hasher.update(credential_material.to_utf8());
     hasher.update(_gcp_zero_byte());
     hasher.update(scope.to_utf8());
@@ -275,8 +280,8 @@ function _gcp_cache_key(credential_material: string, scope: string) -> string th
 }
 
 function _gcp_metadata_cache_key(scope: string) -> string throws never {
-    let sep = _gcp_zero_byte();
-    let hasher = baml.crypto.Sha256.new();
+    own sep = _gcp_zero_byte();
+    own hasher = baml.crypto.Sha256.new();
     hasher.update(sep);
     hasher.update("gce-metadata".to_utf8());
     hasher.update(sep);
@@ -285,13 +290,13 @@ function _gcp_metadata_cache_key(scope: string) -> string throws never {
 }
 
 function _gcp_cached_token(key: string) -> string? throws never {
-    let now = _gcp_now_unix();
-    baml.sync.atomic(_GCP_TOKEN_CACHE, () -> string? throws never {
+    own now = _gcp_now_unix();
+    _GCP_TOKEN_CACHE.lock.with(() -> string? throws never {
         match (_GCP_TOKEN_CACHE.tokens.get(key)) {
             null => null,
-            let entry: _GcpToken => match (entry.expires_at) {
+            own entry: _GcpToken => match (entry.expires_at) {
                 null => entry.access_token,
-                let exp: bigint => if (now + _GCP_REFRESH_THRESHOLD_SECS < exp) {
+                own exp: bigint => if (now + _GCP_REFRESH_THRESHOLD_SECS < exp) {
                     entry.access_token
                 } else {
                     null
@@ -302,31 +307,31 @@ function _gcp_cached_token(key: string) -> string? throws never {
 }
 
 function _gcp_store_token(key: string, token: _GcpToken) -> void throws never {
-    baml.sync.atomic(_GCP_TOKEN_CACHE, () -> void throws never {
-        let _ = _GCP_TOKEN_CACHE.tokens.set(key, token);
+    _GCP_TOKEN_CACHE.lock.with(() -> void throws never {
+        own _ = _GCP_TOKEN_CACHE.tokens.set(key, token);
     })
 }
 
 function _gcp_hex_digit(n: int) -> string throws never {
-    let digits = "0123456789ABCDEF";
+    own digits = "0123456789ABCDEF";
     digits.slice(n, n + 1)
 }
 
 function _gcp_percent_encode(s: string) -> string throws never {
-    let bytes = s.to_utf8();
-    let len = bytes.length();
-    let parts: string[] = [];
-    let i = 0;
+    own bytes = s.to_utf8();
+    own len = bytes.length();
+    own parts: string[] = [];
+    own i = 0;
     while (i < len) {
-        let b = bytes[i];
+        own b = bytes[i];
         if ((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) {
-            let ch = string.from_code_points([b]) catch (_) {
+            own ch = string.from_code_points([b]) catch (_) {
                 baml.errors.InvalidArgument => "",
             };
             parts.push(ch);
         } else {
-            let hi = _gcp_hex_digit((b >> 4) & 15);
-            let lo = _gcp_hex_digit(b & 15);
+            own hi = _gcp_hex_digit((b >> 4) & 15);
+            own lo = _gcp_hex_digit(b & 15);
             parts.push(`%${hi}${lo}`);
         }
         i += 1;
@@ -360,11 +365,11 @@ function _gcp_read_file(path: string) -> string? throws never {
 /// in `s` without lowercasing `s`, so character offsets stay aligned even when
 /// `s` contains characters whose lowercase form expands (e.g. U+0130 `İ`).
 function _gcp_find_http_scheme_start(s: string) -> int? throws never {
-    let offset = 0;
-    let cursor = s;
+    own offset = 0;
+    own cursor = s;
     while (!cursor.is_empty()) {
-        let sep = match (cursor.index_of("://")) {
-            let idx: int => idx,
+        own sep = match (cursor.index_of("://")) {
+            own idx: int => idx,
             null => {
                 return null;
             },
@@ -386,25 +391,25 @@ function _gcp_find_http_scheme_start(s: string) -> int? throws never {
 /// path, `?query`, and `#fragment` so credentials in a WIF `credential_source.url`
 /// are never echoed in thrown exceptions.
 function _gcp_redact_error_urls(msg: string) -> string throws never {
-    let out: string[] = [];
-    let rest = msg;
+    own out: string[] = [];
+    own rest = msg;
     while (!rest.is_empty()) {
-        let url_start = match (_gcp_find_http_scheme_start(rest)) {
-            let i: int => i,
+        own url_start = match (_gcp_find_http_scheme_start(rest)) {
+            own i: int => i,
             null => {
                 out.push(rest);
                 return out.join("");
             },
         };
-        let wrapped_in_parens = url_start > 0 && rest.slice(url_start - 1, url_start) == "(";
+        own wrapped_in_parens = url_start > 0 && rest.slice(url_start - 1, url_start) == "(";
         out.push(rest.slice(0, url_start));
-        let tail = rest.slice(url_start, rest.length());
-        let chars = tail.chars();
-        let n = chars.length();
-        let url_end = n;
-        let i = 0;
+        own tail = rest.slice(url_start, rest.length());
+        own chars = tail.chars();
+        own n = chars.length();
+        own url_end = n;
+        own i = 0;
         while (i < n) {
-            let ch = chars[i];
+            own ch = chars[i];
             if (ch == " " || ch == "'" || ch == "\"" || ch == "\n" || ch == "\r" || ch == "\t") {
                 url_end = i;
                 break;
@@ -414,28 +419,28 @@ function _gcp_redact_error_urls(msg: string) -> string throws never {
         if (wrapped_in_parens && url_end > 0 && chars[url_end - 1] == ")") {
             url_end -= 1;
         }
-        let raw_url = tail.slice(0, url_end);
-        let sep = raw_url.index_of("://") ?? 0;
-        let scheme_prefix = raw_url.slice(0, sep + 3);
-        let after_scheme = raw_url.slice(sep + 3, raw_url.length());
-        let auth_end = after_scheme.length();
-        if let slash: int = after_scheme.index_of("/") {
+        own raw_url = tail.slice(0, url_end);
+        own sep = raw_url.index_of("://") ?? 0;
+        own scheme_prefix = raw_url.slice(0, sep + 3);
+        own after_scheme = raw_url.slice(sep + 3, raw_url.length());
+        own auth_end = after_scheme.length();
+        if own slash: int = after_scheme.index_of("/") {
             if (slash < auth_end) {
                 auth_end = slash;
             }
         }
-        if let qmark: int = after_scheme.index_of("?") {
+        if own qmark: int = after_scheme.index_of("?") {
             if (qmark < auth_end) {
                 auth_end = qmark;
             }
         }
-        if let hash: int = after_scheme.index_of("#") {
+        if own hash: int = after_scheme.index_of("#") {
             if (hash < auth_end) {
                 auth_end = hash;
             }
         }
-        let authority = after_scheme.slice(0, auth_end);
-        let host_port = if let at: int = authority.last_index_of("@") {
+        own authority = after_scheme.slice(0, auth_end);
+        own host_port = if own at: int = authority.last_index_of("@") {
             authority.slice(at + 1, authority.length())
         } else {
             authority
@@ -450,33 +455,33 @@ function _gcp_redact_error_urls(msg: string) -> string throws never {
 /// `https://` (allowing `http://` only for loopback `localhost`, `127.0.0.0/8`,
 /// or `[::1]` so local test servers work without allowing plaintext remote hops).
 function _gcp_validate_token_exchange_url(url: string) -> void throws baml.errors.AccessError {
-    let sep = match (url.index_of("://")) {
-        let idx: int => idx,
+    own sep = match (url.index_of("://")) {
+        own idx: int => idx,
         null => {
             throw baml.errors.AccessError {
                 message: "Google Cloud: credential exchange URL is not a valid URL",
             };
         },
     };
-    let scheme = url.slice(0, sep).to_lower_case();
-    let rest = url.slice(sep + 3, url.length());
-    let auth_end = rest.length();
-    if let slash: int = rest.index_of("/") {
+    own scheme = url.slice(0, sep).to_lower_case();
+    own rest = url.slice(sep + 3, url.length());
+    own auth_end = rest.length();
+    if own slash: int = rest.index_of("/") {
         if (slash < auth_end) {
             auth_end = slash;
         }
     }
-    if let qmark: int = rest.index_of("?") {
+    if own qmark: int = rest.index_of("?") {
         if (qmark < auth_end) {
             auth_end = qmark;
         }
     }
-    if let hash: int = rest.index_of("#") {
+    if own hash: int = rest.index_of("#") {
         if (hash < auth_end) {
             auth_end = hash;
         }
     }
-    let authority = rest.slice(0, auth_end);
+    own authority = rest.slice(0, auth_end);
     if (authority.is_empty() || authority.includes("@")) {
         throw baml.errors.AccessError {
             message: "Google Cloud: credential exchange URL has an invalid host",
@@ -490,12 +495,12 @@ function _gcp_validate_token_exchange_url(url: string) -> void throws baml.error
             message: `Google Cloud: credential exchange URL must use https (got scheme '${scheme}')`,
         };
     }
-    let host = if (authority.starts_with("[")) {
+    own host = if (authority.starts_with("[")) {
         match (authority.index_of("]")) {
-            let close: int => authority.slice(0, close + 1).to_lower_case(),
+            own close: int => authority.slice(0, close + 1).to_lower_case(),
             null => "",
         }
-    } else if let colon: int = authority.last_index_of(":") {
+    } else if own colon: int = authority.last_index_of(":") {
         authority.slice(0, colon).to_lower_case()
     } else {
         authority.to_lower_case()
@@ -503,15 +508,15 @@ function _gcp_validate_token_exchange_url(url: string) -> void throws baml.error
     if (host == "localhost" || host == "[::1]") {
         return;
     }
-    let octets = host.split(".");
+    own octets = host.split(".");
     if (octets.length() == 4 && octets[0] == "127") {
-        let ok = true;
-        for (let part in octets) {
+        own ok = true;
+        for (own part in octets) {
             if (part.is_empty() || part.length() > 3 || !part.is_ascii_numeric()) {
                 ok = false;
                 break;
             }
-            let n = int.parse(part) catch (_) {
+            own n = int.parse(part) catch (_) {
                 baml.errors.ParseError => -1,
             };
             if (n < 0 || n > 255) {
@@ -534,7 +539,7 @@ function _gcp_http(
     headers: map<string, string>,
     body: string,
 ) -> _GcpHttpResponse throws baml.errors.Io {
-    let req = baml.http.Request {
+    own req = baml.http.Request {
         method: method,
         url: url,
         headers: headers,
@@ -544,30 +549,30 @@ function _gcp_http(
         timeout: baml.time.Duration.from_seconds(5),
         connect_timeout: baml.time.Duration.from_seconds(0),
     };
-    let resp = baml.http.send(req) catch (e) {
-        let io: baml.errors.Io => {
+    own resp = baml.http.send(req) catch (e) {
+        own io: baml.errors.Io => {
             throw baml.errors.Io {
                 message: `Google Cloud: ${_gcp_redact_error_urls(io.message)}`,
             };
         },
-        let timeout: baml.errors.Timeout => {
+        own timeout: baml.errors.Timeout => {
             throw baml.errors.Io {
                 message: `Google Cloud: ${_gcp_redact_error_urls(timeout.message)}`,
             };
         },
-        let invalid: baml.errors.InvalidArgument => {
+        own invalid: baml.errors.InvalidArgument => {
             throw baml.errors.Io {
                 message: `Google Cloud: ${_gcp_redact_error_urls(invalid.message)}`,
             };
         },
     };
-    let text = resp.text() catch (e) {
-        let io: baml.errors.Io => {
+    own text = resp.text() catch (e) {
+        own io: baml.errors.Io => {
             throw baml.errors.Io {
                 message: `Google Cloud: ${_gcp_redact_error_urls(io.message)}`,
             };
         },
-        let timeout: baml.errors.Timeout => {
+        own timeout: baml.errors.Timeout => {
             throw baml.errors.Io {
                 message: `Google Cloud: ${_gcp_redact_error_urls(timeout.message)}`,
             };
@@ -591,19 +596,19 @@ function _gcp_stringify(value: unknown) -> string throws baml.errors.AccessError
 }
 
 function _gcp_empty_json_object() -> map<string, baml.json.json> throws never {
-    let empty: map<string, baml.json.json> = {};
+    own empty: map<string, baml.json.json> = {};
     empty
 }
 
 function _gcp_empty_headers() -> map<string, string> throws never {
-    let empty: map<string, string> = {};
+    own empty: map<string, string> = {};
     empty
 }
 
 function _gcp_parse_json_object(text: string, what: string) -> map<string, baml.json.json>
     throws baml.errors.AccessError
 {
-    let parsed = baml.json.parse(text) catch (_) {
+    own parsed = baml.json.parse(text) catch (_) {
         baml.json.ParseError => {
             throw baml.errors.AccessError {
                 message: `Google Cloud: failed to parse ${what}: invalid JSON`,
@@ -611,7 +616,7 @@ function _gcp_parse_json_object(text: string, what: string) -> map<string, baml.
         },
     };
     match (parsed) {
-        let obj: map<string, baml.json.json> => obj,
+        own obj: map<string, baml.json.json> => obj,
         _ => _gcp_empty_json_object(),
     }
 }
@@ -622,7 +627,7 @@ function _gcp_str_field(
     credential_type: string,
 ) -> string throws baml.errors.AccessError {
     match (doc.get(key)) {
-        let s: string => s,
+        own s: string => s,
         _ => {
             throw baml.errors.AccessError {
                 message: `Google Cloud: ${credential_type} ADC missing '${key}'`,
@@ -633,15 +638,15 @@ function _gcp_str_field(
 
 function _gcp_opt_str_field(doc: map<string, baml.json.json>, key: string) -> string? throws never {
     match (doc.get(key)) {
-        let s: string => s,
+        own s: string => s,
         _ => null,
     }
 }
 
 function _gcp_opt_u64_field(doc: map<string, baml.json.json>, key: string) -> bigint? throws never {
     match (doc.get(key)) {
-        let n: int => if (n >= 0) { 0n + n } else { null },
-        let n: bigint => if (n >= 0n) { n } else { null },
+        own n: int => if (n >= 0) { 0n + n } else { null },
+        own n: bigint => if (n >= 0n) { n } else { null },
         _ => null,
     }
 }
@@ -649,17 +654,17 @@ function _gcp_opt_u64_field(doc: map<string, baml.json.json>, key: string) -> bi
 /// `text` cut to `_GCP_MAX_ERROR_TEXT` characters, marked when cut, with
 /// control characters replaced by spaces so it cannot rewrite a log.
 function _gcp_bounded_text(text: string) -> string throws never {
-    let chars = text.chars();
-    let total = chars.length();
-    let limit = if (total > _GCP_MAX_ERROR_TEXT) {
+    own chars = text.chars();
+    own total = chars.length();
+    own limit = if (total > _GCP_MAX_ERROR_TEXT) {
         _GCP_MAX_ERROR_TEXT
     } else {
         total
     };
-    let parts: string[] = [];
-    let i = 0;
+    own parts: string[] = [];
+    own i = 0;
     while (i < limit) {
-        let ch = chars[i];
+        own ch = chars[i];
         parts.push(if (ch.is_control()) { " " } else { ch });
         i += 1;
     }
@@ -670,11 +675,11 @@ function _gcp_bounded_text(text: string) -> string throws never {
 }
 
 function _gcp_redact_secrets(text: string, secrets: string[]) -> string throws never {
-    let out = text;
-    for (let secret in secrets) {
+    own out = text;
+    for (own secret in secrets) {
         if (!secret.is_empty()) {
             out = out.replace_all(secret, "[REDACTED]");
-            let encoded = _gcp_percent_encode(secret);
+            own encoded = _gcp_percent_encode(secret);
             if (encoded != secret && !encoded.is_empty()) {
                 out = out.replace_all(encoded, "[REDACTED]");
             }
@@ -688,39 +693,39 @@ function _gcp_redact_secrets(text: string, secrets: string[]) -> string throws n
 /// `error.message`) fields, each scrubbed of submitted secrets, bounded, and
 /// scrubbed of control chars. Any other body is described by its byte length.
 function _gcp_describe_error_body(body: string, secrets: string[]) -> string throws never {
-    let parsed: baml.json.json = baml.json.parse(body) catch (_) {
+    own parsed: baml.json.json = baml.json.parse(body) catch (_) {
         baml.json.ParseError => null,
     };
-    let obj: map<string, baml.json.json> = match (parsed) {
-        let m: map<string, baml.json.json> => m,
+    own obj: map<string, baml.json.json> = match (parsed) {
+        own m: map<string, baml.json.json> => m,
         _ => {
             return `a ${body.byte_length()}-byte body (not shown)`;
         },
     };
-    let description: string? = match (obj.get("error_description")) {
-        let s: string => _gcp_bounded_text(_gcp_redact_secrets(s, secrets)),
+    own description: string? = match (obj.get("error_description")) {
+        own s: string => _gcp_bounded_text(_gcp_redact_secrets(s, secrets)),
         _ => null,
     };
-    let parts: string[] = [];
+    own parts: string[] = [];
     match (obj.get("error")) {
-        let code: string => {
+        own code: string => {
             parts.push(_gcp_bounded_text(_gcp_redact_secrets(code, secrets)));
-            if let desc: string = description {
+            if own desc: string = description {
                 parts.push(desc);
             }
             null
         },
-        let err_obj: map<string, baml.json.json> => {
-            if let st: string = _gcp_opt_str_field(err_obj, "status") {
+        own err_obj: map<string, baml.json.json> => {
+            if own st: string = _gcp_opt_str_field(err_obj, "status") {
                 parts.push(_gcp_bounded_text(_gcp_redact_secrets(st, secrets)));
             }
-            if let msg: string = _gcp_opt_str_field(err_obj, "message") {
+            if own msg: string = _gcp_opt_str_field(err_obj, "message") {
                 parts.push(_gcp_bounded_text(_gcp_redact_secrets(msg, secrets)));
             }
             null
         },
         _ => {
-            if let desc: string = description {
+            if own desc: string = description {
                 parts.push(desc);
             }
             null
@@ -743,11 +748,11 @@ function _gcp_parse_nonneg_int(s: string) -> int? throws never {
 }
 
 function _gcp_days_from_civil(year: int, month: int, day: int) -> int throws never {
-    let y = if (month <= 2) { year - 1 } else { year };
-    let era = (if (y >= 0) { y } else { y - 399 }) / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    own y = if (month <= 2) { year - 1 } else { year };
+    own era = (if (y >= 0) { y } else { y - 399 }) / 400;
+    own yoe = y - era * 400;
+    own doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    own doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146097 + doe - 719468
 }
 
@@ -755,33 +760,33 @@ function _gcp_rfc3339_to_unix(s: string) -> bigint? throws never {
     if (!s.ends_with("Z")) {
         return null;
     }
-    let without_z = s.slice(0, s.length() - 1);
-    let t_idx = match (without_z.index_of("T")) {
-        let i: int => i,
+    own without_z = s.slice(0, s.length() - 1);
+    own t_idx = match (without_z.index_of("T")) {
+        own i: int => i,
         null => {
             return null;
         },
     };
-    let date_str = without_z.slice(0, t_idx);
-    let time_full = without_z.slice(t_idx + 1, without_z.length());
+    own date_str = without_z.slice(0, t_idx);
+    own time_full = without_z.slice(t_idx + 1, without_z.length());
 
-    let date_parts = date_str.split("-");
+    own date_parts = date_str.split("-");
     if (date_parts.length() != 3) {
         return null;
     }
-    let year = baml.Int.parse(date_parts[0]) catch (_) {
+    own year = baml.Int.parse(date_parts[0]) catch (_) {
         baml.errors.ParseError => {
             return null;
         },
     };
-    let month = match (_gcp_parse_nonneg_int(date_parts[1])) {
-        let m: int => m,
+    own month = match (_gcp_parse_nonneg_int(date_parts[1])) {
+        own m: int => m,
         null => {
             return null;
         },
     };
-    let day = match (_gcp_parse_nonneg_int(date_parts[2])) {
-        let d: int => d,
+    own day = match (_gcp_parse_nonneg_int(date_parts[2])) {
+        own d: int => d,
         null => {
             return null;
         },
@@ -790,26 +795,26 @@ function _gcp_rfc3339_to_unix(s: string) -> bigint? throws never {
         return null;
     }
 
-    let time_parts_dot = time_full.split(".");
-    let time_str = time_parts_dot[0];
-    let time_parts = time_str.split(":");
+    own time_parts_dot = time_full.split(".");
+    own time_str = time_parts_dot[0];
+    own time_parts = time_str.split(":");
     if (time_parts.length() != 3) {
         return null;
     }
-    let hour = match (_gcp_parse_nonneg_int(time_parts[0])) {
-        let h: int => h,
+    own hour = match (_gcp_parse_nonneg_int(time_parts[0])) {
+        own h: int => h,
         null => {
             return null;
         },
     };
-    let minute = match (_gcp_parse_nonneg_int(time_parts[1])) {
-        let m: int => m,
+    own minute = match (_gcp_parse_nonneg_int(time_parts[1])) {
+        own m: int => m,
         null => {
             return null;
         },
     };
-    let second = match (_gcp_parse_nonneg_int(time_parts[2])) {
-        let sec: int => sec,
+    own second = match (_gcp_parse_nonneg_int(time_parts[2])) {
+        own sec: int => sec,
         null => {
             return null;
         },
@@ -818,7 +823,7 @@ function _gcp_rfc3339_to_unix(s: string) -> bigint? throws never {
         return null;
     }
 
-    let days = _gcp_days_from_civil(year, month, day);
+    own days = _gcp_days_from_civil(year, month, day);
     if (days < 0) {
         return null;
     }
@@ -826,17 +831,17 @@ function _gcp_rfc3339_to_unix(s: string) -> bigint? throws never {
 }
 
 function _gcp_parse_token_response(body: string) -> _GcpToken throws baml.errors.AccessError {
-    let obj = _gcp_parse_json_object(body, "token response");
-    let access_token = match (obj.get("access_token")) {
-        let s: string => s,
+    own obj = _gcp_parse_json_object(body, "token response");
+    own access_token = match (obj.get("access_token")) {
+        own s: string => s,
         _ => {
             throw baml.errors.AccessError {
                 message: "Google Cloud: token response missing 'access_token'",
             };
         },
     };
-    let expires_at: bigint? = match (_gcp_opt_u64_field(obj, "expires_in")) {
-        let secs: bigint => _gcp_now_unix() + secs,
+    own expires_at: bigint? = match (_gcp_opt_u64_field(obj, "expires_in")) {
+        own secs: bigint => _gcp_now_unix() + secs,
         null => null,
     };
     _GcpToken {
@@ -852,12 +857,12 @@ function _gcp_post_token_form(
     secrets: string[],
 ) -> _GcpToken throws baml.errors.Io | baml.errors.AccessError {
     _gcp_validate_token_exchange_url(url);
-    let req_headers: map<string, string> = {};
-    for (let (let k, let v) in headers.entries()) {
-        let _ = req_headers.set(k, v);
+    own req_headers: map<string, string> = {};
+    for (own (k, v) in headers.entries()) {
+        own _ = req_headers.set(k, v);
     }
-    let _ = req_headers.set("content-type", "application/x-www-form-urlencoded");
-    let resp = _gcp_http("POST", url, req_headers, body);
+    own _ = req_headers.set("content-type", "application/x-www-form-urlencoded");
+    own resp = _gcp_http("POST", url, req_headers, body);
     if (!resp.url.is_empty()) {
         _gcp_validate_token_exchange_url(resp.url);
     }
@@ -872,50 +877,50 @@ function _gcp_post_token_form(
 function _gcp_mint_service_account(doc: map<string, baml.json.json>, scope: string) -> _GcpToken
     throws baml.errors.Io | baml.errors.AccessError
 {
-    let client_email = _gcp_str_field(doc, "client_email", "service_account");
-    let private_key = _gcp_str_field(doc, "private_key", "service_account");
-    let token_uri = _gcp_opt_str_field(doc, "token_uri") ?? _GCP_DEFAULT_TOKEN_URI;
+    own client_email = _gcp_str_field(doc, "client_email", "service_account");
+    own private_key = _gcp_str_field(doc, "private_key", "service_account");
+    own token_uri = _gcp_opt_str_field(doc, "token_uri") ?? _GCP_DEFAULT_TOKEN_URI;
 
-    let now = _gcp_now_unix();
-    let now_int = now.to_int() catch (_) {
+    own now = _gcp_now_unix();
+    own now_int = now.to_int() catch (_) {
         baml.errors.InvalidArgument => 0,
     };
-    let header: map<string, baml.json.json> = { "alg": "RS256", "typ": "JWT" };
-    let claims: map<string, baml.json.json> = {
+    own header: map<string, baml.json.json> = { "alg": "RS256", "typ": "JWT" };
+    own claims: map<string, baml.json.json> = {
         "iss": client_email,
         "scope": scope,
         "aud": token_uri,
         "iat": now_int,
         "exp": now_int + 3600,
     };
-    let header_b64 = _gcp_base64url_no_pad(_gcp_stringify(header).to_utf8());
-    let claims_b64 = _gcp_base64url_no_pad(_gcp_stringify(claims).to_utf8());
-    let signing_input = `${header_b64}.${claims_b64}`;
+    own header_b64 = _gcp_base64url_no_pad(_gcp_stringify(header).to_utf8());
+    own claims_b64 = _gcp_base64url_no_pad(_gcp_stringify(claims).to_utf8());
+    own signing_input = `${header_b64}.${claims_b64}`;
 
-    let signer = baml.crypto.RsaSha256.from_pkcs8_pem(private_key) catch (e) {
-        let err: baml.crypto.InvalidKey => {
+    own signer = baml.crypto.RsaSha256.from_pkcs8_pem(private_key) catch (e) {
+        own err: baml.crypto.InvalidKey => {
             throw baml.errors.AccessError {
                 message: `Google Cloud: failed to parse PKCS8 private key: ${err.message}`,
             };
         },
     };
-    let sig = signer.sign(signing_input.to_utf8());
-    let sig_b64 = _gcp_base64url_no_pad(sig);
-    let jwt = `${signing_input}.${sig_b64}`;
+    own sig = signer.sign(signing_input.to_utf8());
+    own sig_b64 = _gcp_base64url_no_pad(sig);
+    own jwt = `${signing_input}.${sig_b64}`;
 
-    let body = `grant_type=${_gcp_percent_encode("urn:ietf:params:oauth:grant-type:jwt-bearer")}&assertion=${_gcp_percent_encode(jwt)}`;
+    own body = `grant_type=${_gcp_percent_encode("urn:ietf:params:oauth:grant-type:jwt-bearer")}&assertion=${_gcp_percent_encode(jwt)}`;
     _gcp_post_token_form(token_uri, _gcp_empty_headers(), body, [jwt, private_key])
 }
 
 function _gcp_mint_authorized_user(doc: map<string, baml.json.json>) -> _GcpToken
     throws baml.errors.Io | baml.errors.AccessError
 {
-    let client_id = _gcp_str_field(doc, "client_id", "authorized_user");
-    let client_secret = _gcp_str_field(doc, "client_secret", "authorized_user");
-    let refresh_token = _gcp_str_field(doc, "refresh_token", "authorized_user");
-    let token_uri = _gcp_opt_str_field(doc, "token_uri") ?? _GCP_DEFAULT_TOKEN_URI;
+    own client_id = _gcp_str_field(doc, "client_id", "authorized_user");
+    own client_secret = _gcp_str_field(doc, "client_secret", "authorized_user");
+    own refresh_token = _gcp_str_field(doc, "refresh_token", "authorized_user");
+    own token_uri = _gcp_opt_str_field(doc, "token_uri") ?? _GCP_DEFAULT_TOKEN_URI;
 
-    let body = `grant_type=refresh_token&client_id=${_gcp_percent_encode(client_id)}&client_secret=${_gcp_percent_encode(client_secret)}&refresh_token=${_gcp_percent_encode(refresh_token)}`;
+    own body = `grant_type=refresh_token&client_id=${_gcp_percent_encode(client_id)}&client_secret=${_gcp_percent_encode(client_secret)}&refresh_token=${_gcp_percent_encode(refresh_token)}`;
     _gcp_post_token_form(token_uri, _gcp_empty_headers(), body, [
         client_secret,
         refresh_token,
@@ -925,29 +930,29 @@ function _gcp_mint_authorized_user(doc: map<string, baml.json.json>) -> _GcpToke
 function _gcp_fetch_subject_token(source: map<string, baml.json.json>) -> string
     throws baml.errors.Io | baml.errors.AccessError
 {
-    let raw = if let file: string = _gcp_opt_str_field(source, "file") {
+    own raw = if own file: string = _gcp_opt_str_field(source, "file") {
         match (_gcp_read_file(file)) {
-            let contents: string => contents,
+            own contents: string => contents,
             null => {
                 throw baml.errors.Io {
                     message: `Google Cloud: failed to read WIF subject-token file '${file}'`,
                 };
             },
         }
-    } else if let url: string = _gcp_opt_str_field(source, "url") {
-        let headers: map<string, string> = {};
+    } else if own url: string = _gcp_opt_str_field(source, "url") {
+        own headers: map<string, string> = {};
         match (source.get("headers")) {
-            let hs: map<string, baml.json.json> => {
-                for (let (let k, let v) in hs.entries()) {
-                    if let s: string = v {
-                        let _ = headers.set(k, s);
+            own hs: map<string, baml.json.json> => {
+                for (own (k, v) in hs.entries()) {
+                    if own s: string = v {
+                        own _ = headers.set(k, s);
                     }
                 }
                 null
             },
             _ => null,
         };
-        let resp = _gcp_http("GET", url, headers, "");
+        own resp = _gcp_http("GET", url, headers, "");
         if (resp.status < 200 || resp.status >= 300) {
             throw baml.errors.AccessError {
                 message: `Google Cloud: WIF subject-token endpoint returned status ${resp.status}`,
@@ -960,23 +965,23 @@ function _gcp_fetch_subject_token(source: map<string, baml.json.json>) -> string
         };
     };
 
-    let format_obj: map<string, baml.json.json> = match (source.get("format")) {
-        let m: map<string, baml.json.json> => m,
+    own format_obj: map<string, baml.json.json> = match (source.get("format")) {
+        own m: map<string, baml.json.json> => m,
         _ => _gcp_empty_json_object(),
     };
-    let format_type = _gcp_opt_str_field(format_obj, "type") ?? "text";
+    own format_type = _gcp_opt_str_field(format_obj, "type") ?? "text";
     if (format_type == "json") {
-        let field = match (_gcp_opt_str_field(format_obj, "subject_token_field_name")) {
-            let f: string => f,
+        own field = match (_gcp_opt_str_field(format_obj, "subject_token_field_name")) {
+            own f: string => f,
             null => {
                 throw baml.errors.AccessError {
                     message: "Google Cloud: external_account JSON format missing 'subject_token_field_name'",
                 };
             },
         };
-        let parsed = _gcp_parse_json_object(raw, "subject token JSON");
+        own parsed = _gcp_parse_json_object(raw, "subject token JSON");
         match (_gcp_opt_str_field(parsed, field)) {
-            let tok: string => tok,
+            own tok: string => tok,
             null => {
                 throw baml.errors.AccessError {
                     message: `Google Cloud: subject token JSON missing '${field}'`,
@@ -991,20 +996,20 @@ function _gcp_fetch_subject_token(source: map<string, baml.json.json>) -> string
 function _gcp_mint_external_account(doc: map<string, baml.json.json>, scope: string) -> _GcpToken
     throws baml.errors.Io | baml.errors.AccessError
 {
-    let audience = _gcp_str_field(doc, "audience", "external_account");
-    let subject_token_type = _gcp_str_field(doc, "subject_token_type", "external_account");
-    let token_url = _gcp_opt_str_field(doc, "token_url") ?? _GCP_DEFAULT_STS_TOKEN_URL;
+    own audience = _gcp_str_field(doc, "audience", "external_account");
+    own subject_token_type = _gcp_str_field(doc, "subject_token_type", "external_account");
+    own token_url = _gcp_opt_str_field(doc, "token_url") ?? _GCP_DEFAULT_STS_TOKEN_URL;
     if (!doc.has("credential_source")) {
         throw baml.errors.AccessError {
             message: "Google Cloud: external_account missing 'credential_source'",
         };
     }
-    let source: map<string, baml.json.json> = match (doc.get("credential_source")) {
-        let m: map<string, baml.json.json> => m,
+    own source: map<string, baml.json.json> = match (doc.get("credential_source")) {
+        own m: map<string, baml.json.json> => m,
         _ => _gcp_empty_json_object(),
     };
 
-    if let env_id: string = _gcp_opt_str_field(source, "environment_id") {
+    if own env_id: string = _gcp_opt_str_field(source, "environment_id") {
         if (env_id.starts_with("aws")) {
             throw baml.errors.AccessError {
                 message: "Google Cloud: AWS-sourced workload identity federation is not supported",
@@ -1017,57 +1022,57 @@ function _gcp_mint_external_account(doc: map<string, baml.json.json>, scope: str
         };
     }
 
-    let subject_token = _gcp_fetch_subject_token(source);
-    let impersonation_url = _gcp_opt_str_field(doc, "service_account_impersonation_url");
-    let sts_scope = if (impersonation_url != null) {
+    own subject_token = _gcp_fetch_subject_token(source);
+    own impersonation_url = _gcp_opt_str_field(doc, "service_account_impersonation_url");
+    own sts_scope = if (impersonation_url != null) {
         _GCP_CLOUD_PLATFORM_SCOPE
     } else {
         scope
     };
 
-    let body = `grant_type=${_gcp_percent_encode("urn:ietf:params:oauth:grant-type:token-exchange")}&audience=${_gcp_percent_encode(audience)}&scope=${_gcp_percent_encode(sts_scope)}&requested_token_type=${_gcp_percent_encode("urn:ietf:params:oauth:token-type:access_token")}&subject_token=${_gcp_percent_encode(subject_token)}&subject_token_type=${_gcp_percent_encode(subject_token_type)}`;
+    own body = `grant_type=${_gcp_percent_encode("urn:ietf:params:oauth:grant-type:token-exchange")}&audience=${_gcp_percent_encode(audience)}&scope=${_gcp_percent_encode(sts_scope)}&requested_token_type=${_gcp_percent_encode("urn:ietf:params:oauth:token-type:access_token")}&subject_token=${_gcp_percent_encode(subject_token)}&subject_token_type=${_gcp_percent_encode(subject_token_type)}`;
 
-    let headers: map<string, string> = {};
-    let secrets: string[] = [subject_token];
-    let client_id = _gcp_opt_str_field(doc, "client_id");
-    let client_secret = _gcp_opt_str_field(doc, "client_secret");
+    own headers: map<string, string> = {};
+    own secrets: string[] = [subject_token];
+    own client_id = _gcp_opt_str_field(doc, "client_id");
+    own client_secret = _gcp_opt_str_field(doc, "client_secret");
     match ((client_id, client_secret)) {
-        (let id: string, let secret: string) => {
+        own (id: string, secret: string) => {
             secrets.push(secret);
-            let pair = `${id}:${secret}`;
-            let basic = pair.to_utf8().to_base64();
+            own pair = `${id}:${secret}`;
+            own basic = pair.to_utf8().to_base64();
             secrets.push(basic);
-            let _ = headers.set("authorization", `Basic ${basic}`);
+            own _ = headers.set("authorization", `Basic ${basic}`);
             null
         },
         _ => {
-            if let user_project: string = _gcp_opt_str_field(doc, "workforce_pool_user_project") {
-                let options = _gcp_stringify({ "userProject": user_project });
+            if own user_project: string = _gcp_opt_str_field(doc, "workforce_pool_user_project") {
+                own options = _gcp_stringify({ "userProject": user_project });
                 body = `${body}&options=${_gcp_percent_encode(options)}`;
             }
             null
         },
     };
 
-    let sts_token = _gcp_post_token_form(token_url, headers, body, secrets);
+    own sts_token = _gcp_post_token_form(token_url, headers, body, secrets);
     match (impersonation_url) {
         null => sts_token,
-        let url: string => _gcp_impersonate(url, sts_token.access_token, scope, false, null),
+        own url: string => _gcp_impersonate(url, sts_token.access_token, scope, false, null),
     }
 }
 
 function _gcp_mint_external_account_authorized_user(doc: map<string, baml.json.json>) -> _GcpToken
     throws baml.errors.Io | baml.errors.AccessError
 {
-    let refresh_token = _gcp_str_field(doc, "refresh_token", "external_account_authorized_user");
-    let client_id = _gcp_str_field(doc, "client_id", "external_account_authorized_user");
-    let client_secret = _gcp_str_field(doc, "client_secret", "external_account_authorized_user");
-    let token_url = _gcp_opt_str_field(doc, "token_url") ?? _GCP_DEFAULT_STS_TOKEN_URL;
+    own refresh_token = _gcp_str_field(doc, "refresh_token", "external_account_authorized_user");
+    own client_id = _gcp_str_field(doc, "client_id", "external_account_authorized_user");
+    own client_secret = _gcp_str_field(doc, "client_secret", "external_account_authorized_user");
+    own token_url = _gcp_opt_str_field(doc, "token_url") ?? _GCP_DEFAULT_STS_TOKEN_URL;
 
-    let pair = `${client_id}:${client_secret}`;
-    let basic = pair.to_utf8().to_base64();
-    let headers: map<string, string> = { "authorization": `Basic ${basic}` };
-    let body = `grant_type=refresh_token&refresh_token=${_gcp_percent_encode(refresh_token)}`;
+    own pair = `${client_id}:${client_secret}`;
+    own basic = pair.to_utf8().to_base64();
+    own headers: map<string, string> = { "authorization": `Basic ${basic}` };
+    own body = `grant_type=refresh_token&refresh_token=${_gcp_percent_encode(refresh_token)}`;
     _gcp_post_token_form(token_url, headers, body, [
         client_secret,
         refresh_token,
@@ -1083,40 +1088,40 @@ function _gcp_impersonate(
     delegates: baml.json.json,
 ) -> _GcpToken throws baml.errors.Io | baml.errors.AccessError {
     _gcp_validate_token_exchange_url(url);
-    let scopes: baml.json.json[] = [scope];
-    let req_body: map<string, baml.json.json> = { "scope": scopes, "lifetime": "3600s" };
+    own scopes: baml.json.json[] = [scope];
+    own req_body: map<string, baml.json.json> = { "scope": scopes, "lifetime": "3600s" };
     if (has_delegates) {
-        let _ = req_body.set("delegates", delegates);
+        own _ = req_body.set("delegates", delegates);
     }
-    let headers: map<string, string> = {
+    own headers: map<string, string> = {
         "content-type": "application/json",
         "authorization": `Bearer ${source_bearer}`,
     };
-    let resp = _gcp_http("POST", url, headers, _gcp_stringify(req_body));
+    own resp = _gcp_http("POST", url, headers, _gcp_stringify(req_body));
     if (resp.status < 200 || resp.status >= 300) {
         throw baml.errors.AccessError {
             message: `Google Cloud: service-account impersonation endpoint returned status ${resp.status}: ${_gcp_describe_error_body(resp.body, [source_bearer])}`,
         };
     }
-    let obj = _gcp_parse_json_object(resp.body, "impersonation response");
-    let access_token = match (obj.get("accessToken")) {
-        let s: string => s,
+    own obj = _gcp_parse_json_object(resp.body, "impersonation response");
+    own access_token = match (obj.get("accessToken")) {
+        own s: string => s,
         _ => {
             throw baml.errors.AccessError {
                 message: "Google Cloud: impersonation response missing 'accessToken'",
             };
         },
     };
-    let ts = match (_gcp_opt_str_field(obj, "expireTime")) {
-        let s: string => s,
+    own ts = match (_gcp_opt_str_field(obj, "expireTime")) {
+        own s: string => s,
         _ => {
             throw baml.errors.AccessError {
                 message: "Google Cloud: impersonation response missing 'expireTime'",
             };
         },
     };
-    let expires_at: bigint = match (_gcp_rfc3339_to_unix(ts)) {
-        let secs: bigint => secs,
+    own expires_at: bigint = match (_gcp_rfc3339_to_unix(ts)) {
+        own secs: bigint => secs,
         null => {
             throw baml.errors.AccessError {
                 message: "Google Cloud: impersonation response has an unparseable 'expireTime'",
@@ -1132,7 +1137,7 @@ function _gcp_impersonate(
 function _gcp_mint_impersonated(doc: map<string, baml.json.json>, scope: string) -> _GcpToken
     throws baml.errors.Io | baml.errors.AccessError
 {
-    let url = _gcp_str_field(
+    own url = _gcp_str_field(
         doc,
         "service_account_impersonation_url",
         "impersonated_service_account",
@@ -1142,12 +1147,12 @@ function _gcp_mint_impersonated(doc: map<string, baml.json.json>, scope: string)
             message: "Google Cloud: impersonated_service_account missing 'source_credentials'",
         };
     }
-    let source: map<string, baml.json.json> = match (doc.get("source_credentials")) {
-        let m: map<string, baml.json.json> => m,
+    own source: map<string, baml.json.json> = match (doc.get("source_credentials")) {
+        own m: map<string, baml.json.json> => m,
         _ => _gcp_empty_json_object(),
     };
-    let source_token = match (source.get("type")) {
-        let t: string => if (t == "authorized_user") {
+    own source_token = match (source.get("type")) {
+        own t: string => if (t == "authorized_user") {
             _gcp_mint_authorized_user(source)
         } else if (t == "service_account") {
             _gcp_mint_service_account(source, _GCP_CLOUD_PLATFORM_SCOPE)
@@ -1162,8 +1167,8 @@ function _gcp_mint_impersonated(doc: map<string, baml.json.json>, scope: string)
             };
         },
     };
-    let has_delegates = doc.has("delegates");
-    let delegates: baml.json.json = if (has_delegates) {
+    own has_delegates = doc.has("delegates");
+    own delegates: baml.json.json = if (has_delegates) {
         doc.get("delegates")
     } else {
         null
@@ -1180,9 +1185,9 @@ function _gcp_mint_impersonated(doc: map<string, baml.json.json>, scope: string)
 function _gcp_mint_metadata(scope: string) -> _GcpToken
     throws baml.errors.Io | baml.errors.AccessError
 {
-    let url = `${_GCP_METADATA_TOKEN_URL}?scopes=${_gcp_percent_encode(scope)}`;
-    let headers: map<string, string> = { "Metadata-Flavor": "Google" };
-    let resp = _gcp_http("GET", url, headers, "");
+    own url = `${_GCP_METADATA_TOKEN_URL}?scopes=${_gcp_percent_encode(scope)}`;
+    own headers: map<string, string> = { "Metadata-Flavor": "Google" };
+    own resp = _gcp_http("GET", url, headers, "");
     if (resp.status < 200 || resp.status >= 300) {
         throw baml.errors.AccessError {
             message: `Google Cloud: no ADC credentials found (checked GOOGLE_APPLICATION_CREDENTIALS, the gcloud ADC file, and the GCE metadata server, which returned status ${resp.status}). To set up ADC, run \`gcloud auth application-default login\` or see https://cloud.google.com/docs/authentication/external/set-up-adc`,
@@ -1192,8 +1197,8 @@ function _gcp_mint_metadata(scope: string) -> _GcpToken
 }
 
 function _gcp_metadata_project_id() -> string? throws never {
-    let headers: map<string, string> = { "Metadata-Flavor": "Google" };
-    let resp = _gcp_http("GET", _GCP_METADATA_PROJECT_URL, headers, "") catch (_) {
+    own headers: map<string, string> = { "Metadata-Flavor": "Google" };
+    own resp = _gcp_http("GET", _GCP_METADATA_PROJECT_URL, headers, "") catch (_) {
         baml.errors.Io => {
             return null;
         },
@@ -1201,7 +1206,7 @@ function _gcp_metadata_project_id() -> string? throws never {
     if (resp.status < 200 || resp.status >= 300) {
         return null;
     }
-    let pid = resp.body.trim();
+    own pid = resp.body.trim();
     if (pid.is_empty()) {
         null
     } else {
@@ -1212,9 +1217,9 @@ function _gcp_metadata_project_id() -> string? throws never {
 function _gcp_mint_from_credentials_json(json_str: string, scope: string) -> _GcpToken
     throws baml.errors.Io | baml.errors.AccessError
 {
-    let doc = _gcp_parse_json_object(json_str, "credential JSON");
+    own doc = _gcp_parse_json_object(json_str, "credential JSON");
     match (doc.get("type")) {
-        let t: string => if (t == "authorized_user") {
+        own t: string => if (t == "authorized_user") {
             _gcp_mint_authorized_user(doc)
         } else if (t == "service_account") {
             _gcp_mint_service_account(doc, scope)
@@ -1244,30 +1249,30 @@ function _gcp_mint_from_credentials_json(json_str: string, scope: string) -> _Gc
 function _gcp_token_from_credentials_json(json_str: string, scope: string) -> string
     throws baml.errors.Io | baml.errors.AccessError
 {
-    let key = _gcp_cache_key(json_str, scope);
-    if let cached: string = _gcp_cached_token(key) {
+    own key = _gcp_cache_key(json_str, scope);
+    if own cached: string = _gcp_cached_token(key) {
         return cached;
     }
-    let token = _gcp_mint_from_credentials_json(json_str, scope);
+    own token = _gcp_mint_from_credentials_json(json_str, scope);
     _gcp_store_token(key, token);
     token.access_token
 }
 
 function _gcp_gcloud_config_dir() -> string? throws never {
-    if let dir: string = _gcp_env("CLOUDSDK_CONFIG") {
+    if own dir: string = _gcp_env("CLOUDSDK_CONFIG") {
         return dir;
     }
-    if let home: string = _gcp_env("HOME") {
+    if own home: string = _gcp_env("HOME") {
         return `${home}/.config/gcloud`;
     }
-    if let appdata: string = _gcp_env("APPDATA") {
+    if own appdata: string = _gcp_env("APPDATA") {
         return `${appdata}/gcloud`;
     }
     null
 }
 
 function _gcp_adc_config_path() -> string? throws never {
-    if let dir: string = _gcp_gcloud_config_dir() {
+    if own dir: string = _gcp_gcloud_config_dir() {
         `${dir}/application_default_credentials.json`
     } else {
         null
@@ -1275,19 +1280,19 @@ function _gcp_adc_config_path() -> string? throws never {
 }
 
 function _gcp_gac_contents() -> string? throws baml.errors.AccessError {
-    let value = match (_gcp_env("GOOGLE_APPLICATION_CREDENTIALS")) {
-        let v: string => v,
+    own value = match (_gcp_env("GOOGLE_APPLICATION_CREDENTIALS")) {
+        own v: string => v,
         null => {
             return null;
         },
     };
     match (_gcp_read_file(value)) {
-        let contents: string => contents,
+        own contents: string => contents,
         null => {
-            let held = _gcp_classify_path_setting(value);
-            let described =
+            own held = _gcp_classify_path_setting(value);
+            own described =
                 _gcp_describe_unreadable_path_setting(held, "GOOGLE_APPLICATION_CREDENTIALS");
-            let hint = match (held) {
+            own hint = match (held) {
                 _GcpPathDocument => "; pass a document through GOOGLE_APPLICATION_CREDENTIALS_CONTENT or the client's credentials_json",
                 _ => "",
             };
@@ -1299,9 +1304,9 @@ function _gcp_gac_contents() -> string? throws baml.errors.AccessError {
 }
 
 function _gcp_parse_gcloud_config_project(contents: string) -> string? throws never {
-    let in_core = false;
-    for (let raw_line in contents.lines()) {
-        let line = raw_line.trim();
+    own in_core = false;
+    for (own raw_line in contents.lines()) {
+        own line = raw_line.trim();
         if (line.starts_with("[")) {
             in_core = line == "[core]";
             continue;
@@ -1309,10 +1314,10 @@ function _gcp_parse_gcloud_config_project(contents: string) -> string? throws ne
         if (!in_core) {
             continue;
         }
-        if let eq: int = line.index_of("=") {
-            let key = line.slice(0, eq).trim();
+        if own eq: int = line.index_of("=") {
+            own key = line.slice(0, eq).trim();
             if (key == "project") {
-                let val = line.slice(eq + 1, line.length()).trim();
+                own val = line.slice(eq + 1, line.length()).trim();
                 if (!val.is_empty()) {
                     return val;
                 }
@@ -1323,21 +1328,21 @@ function _gcp_parse_gcloud_config_project(contents: string) -> string? throws ne
 }
 
 function _gcp_gcloud_config_project() -> string? throws never {
-    let dir = match (_gcp_gcloud_config_dir()) {
-        let d: string => d,
+    own dir = match (_gcp_gcloud_config_dir()) {
+        own d: string => d,
         null => {
             return null;
         },
     };
-    let config_name = match (_gcp_env("CLOUDSDK_ACTIVE_CONFIG_NAME")) {
-        let name: string => name,
+    own config_name = match (_gcp_env("CLOUDSDK_ACTIVE_CONFIG_NAME")) {
+        own name: string => name,
         null => match (_gcp_read_file(`${dir}/active_config`)) {
-            let s: string => s.trim(),
+            own s: string => s.trim(),
             null => "default",
         },
     };
-    let contents = match (_gcp_read_file(`${dir}/configurations/config_${config_name}`)) {
-        let c: string => c,
+    own contents = match (_gcp_read_file(`${dir}/configurations/config_${config_name}`)) {
+        own c: string => c,
         null => {
             return null;
         },
@@ -1346,31 +1351,31 @@ function _gcp_gcloud_config_project() -> string? throws never {
 }
 
 function _gcp_project_id_from_json(json_str: string) -> string? throws never {
-    let parsed: baml.json.json = baml.json.parse(json_str) catch (_) {
+    own parsed: baml.json.json = baml.json.parse(json_str) catch (_) {
         baml.json.ParseError => {
             return null;
         },
     };
-    let obj: map<string, baml.json.json> = match (parsed) {
-        let m: map<string, baml.json.json> => m,
+    own obj: map<string, baml.json.json> = match (parsed) {
+        own m: map<string, baml.json.json> => m,
         _ => {
             return null;
         },
     };
-    if let pid: string = _gcp_opt_str_field(obj, "project_id") {
+    if own pid: string = _gcp_opt_str_field(obj, "project_id") {
         return pid;
     }
     _gcp_opt_str_field(obj, "quota_project_id")
 }
 
 function _gcp_quota_project_id_from_json(json_str: string) -> string? throws never {
-    let parsed: baml.json.json = baml.json.parse(json_str) catch (_) {
+    own parsed: baml.json.json = baml.json.parse(json_str) catch (_) {
         baml.json.ParseError => {
             return null;
         },
     };
-    let obj: map<string, baml.json.json> = match (parsed) {
-        let m: map<string, baml.json.json> => m,
+    own obj: map<string, baml.json.json> = match (parsed) {
+        own m: map<string, baml.json.json> => m,
         _ => {
             return null;
         },
@@ -1395,24 +1400,24 @@ function _gcp_access_token(credentials_json: string?, scope: string) -> string
     throws baml.errors.Io | baml.errors.AccessError
 {
     match (credentials_json) {
-        let raw: string => {
-            let parsed = _gcp_document(raw);
+        own raw: string => {
+            own parsed = _gcp_document(raw);
             _gcp_token_from_credentials_json(parsed.text, scope)
         },
         null => {
-            if let contents: string = _gcp_gac_contents() {
+            if own contents: string = _gcp_gac_contents() {
                 return _gcp_token_from_credentials_json(contents, scope);
             }
-            if let path: string = _gcp_adc_config_path() {
-                if let contents: string = _gcp_read_file(path) {
+            if own path: string = _gcp_adc_config_path() {
+                if own contents: string = _gcp_read_file(path) {
                     return _gcp_token_from_credentials_json(contents, scope);
                 }
             }
-            let key = _gcp_metadata_cache_key(scope);
-            if let cached: string = _gcp_cached_token(key) {
+            own key = _gcp_metadata_cache_key(scope);
+            if own cached: string = _gcp_cached_token(key) {
                 return cached;
             }
-            let token = _gcp_mint_metadata(scope);
+            own token = _gcp_mint_metadata(scope);
             _gcp_store_token(key, token);
             token.access_token
         },
@@ -1436,18 +1441,18 @@ function _gcp_access_token(credentials_json: string?, scope: string) -> string
 /// The project id, or `null` when it is not discoverable — the caller decides
 /// whether that is fatal.
 function _gcp_project_id(credentials_json: string?) -> string? throws baml.errors.AccessError {
-    let adc = true;
-    if let raw: string = credentials_json {
-        let parsed = _gcp_document(raw);
-        if let pid: string = _gcp_project_id_from_json(parsed.text) {
+    own adc = true;
+    if own raw: string = credentials_json {
+        own parsed = _gcp_document(raw);
+        if own pid: string = _gcp_project_id_from_json(parsed.text) {
             return pid;
         }
         adc = false;
     }
 
-    for (let env_key in ["GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT"]) {
-        if let val: string = _gcp_env(env_key) {
-            let trimmed = val.trim();
+    for (own env_key in ["GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT"]) {
+        if own val: string = _gcp_env(env_key) {
+            own trimmed = val.trim();
             // Ignore unexpanded `$VAR` placeholders from .env files. A set-but-
             // empty var is honored so the misconfiguration is visible.
             if (!trimmed.starts_with("$")) {
@@ -1457,21 +1462,21 @@ function _gcp_project_id(credentials_json: string?) -> string? throws baml.error
     }
 
     if (adc) {
-        if let contents: string = _gcp_gac_contents() {
-            if let pid: string = _gcp_project_id_from_json(contents) {
+        if own contents: string = _gcp_gac_contents() {
+            if own pid: string = _gcp_project_id_from_json(contents) {
                 return pid;
             }
         }
     }
 
-    if let pid: string = _gcp_gcloud_config_project() {
+    if own pid: string = _gcp_gcloud_config_project() {
         return pid;
     }
 
     if (adc) {
-        if let path: string = _gcp_adc_config_path() {
-            if let contents: string = _gcp_read_file(path) {
-                if let pid: string = _gcp_project_id_from_json(contents) {
+        if own path: string = _gcp_adc_config_path() {
+            if own contents: string = _gcp_read_file(path) {
+                if own pid: string = _gcp_project_id_from_json(contents) {
                     return pid;
                 }
             }
@@ -1482,26 +1487,26 @@ function _gcp_project_id(credentials_json: string?) -> string? throws baml.error
 }
 
 function _gcp_quota_project_id(credentials_json: string?) -> string? throws never {
-    if let val: string = _gcp_env("GOOGLE_CLOUD_QUOTA_PROJECT") {
+    if own val: string = _gcp_env("GOOGLE_CLOUD_QUOTA_PROJECT") {
         return val.trim();
     }
     match (credentials_json) {
-        let raw: string => match (_gcp_parse_credential_document(raw)) {
-            let parsed: _GcpParsedDocument => _gcp_quota_project_id_from_json(parsed.text),
+        own raw: string => match (_gcp_parse_credential_document(raw)) {
+            own parsed: _GcpParsedDocument => _gcp_quota_project_id_from_json(parsed.text),
             null => null,
         },
         null => {
-            let gac = _gcp_gac_contents() catch (_) {
+            own gac = _gcp_gac_contents() catch (_) {
                 baml.errors.AccessError => null,
             };
-            if let contents: string = gac {
-                if let qp: string = _gcp_quota_project_id_from_json(contents) {
+            if own contents: string = gac {
+                if own qp: string = _gcp_quota_project_id_from_json(contents) {
                     return qp;
                 }
             }
-            if let path: string = _gcp_adc_config_path() {
-                if let contents: string = _gcp_read_file(path) {
-                    if let qp: string = _gcp_quota_project_id_from_json(contents) {
+            if own path: string = _gcp_adc_config_path() {
+                if own contents: string = _gcp_read_file(path) {
+                    if own qp: string = _gcp_quota_project_id_from_json(contents) {
                         return qp;
                     }
                 }

@@ -10,7 +10,7 @@ class Holder<T> {
 }
 
 function bad_pop<T>(h: Holder<T>) -> T {
-    let r = match (h.items.pop()) { let x: T => x };
+    own r = match (h.items.pop()) { own x: T => x };
      // ^ !error
   //        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ non-exhaustive
     r

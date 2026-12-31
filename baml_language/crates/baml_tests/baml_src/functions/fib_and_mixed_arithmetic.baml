@@ -10,8 +10,8 @@ function fma_fib(n: int) -> int {
 }
 
 function fma_sum_to(n: int) -> int {
-    let sum = 0;
-    let i = 1;
+    own sum = 0;
+    own i = 1;
     while (i <= n) {
         sum += i;
         i += 1;

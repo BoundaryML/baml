@@ -39,8 +39,8 @@ class Validator {
     }
 
     function validate_conflicts(self, matcher: ArgMatcher) -> null throws Error {
-        for (let arg in self._present(matcher)) {
-            let clashing = self.conflicts_of(arg).filter((other: Arg) -> bool {
+        for (own arg in self._present(matcher)) {
+            own clashing = self.conflicts_of(arg).filter((other: Arg) -> bool {
                 matcher.check_explicit(other.id)
             });
             if (clashing) {
@@ -56,12 +56,12 @@ class Validator {
     }
 
     function _conflict_usage(self, matcher: ArgMatcher, clashing: Arg[]) -> string {
-        let excluded = clashing.map((arg: Arg) -> string { arg.id });
-        let kept = self._shown(matcher).filter((arg: Arg) -> bool {
+        own excluded = clashing.map((arg: Arg) -> string { arg.id });
+        own kept = self._shown(matcher).filter((arg: Arg) -> bool {
             !excluded.includes(arg.id)
         });
-        let kept_ids = kept.map((arg: Arg) -> string { arg.id });
-        let needed = kept
+        own kept_ids = kept.map((arg: Arg) -> string { arg.id });
+        own needed = kept
             .flat_map((arg: Arg) -> string[] { arg.require_ids })
             .filter((id: string) -> bool {
                 !kept_ids.includes(id) && !excluded.includes(id)
@@ -74,8 +74,8 @@ class Validator {
     }
 
     function validate_required(self, matcher: ArgMatcher) -> null throws Error {
-        let needed = self.required_ids(matcher);
-        let missing = self.cmd.arg_list.filter((arg: Arg) -> bool {
+        own needed = self.required_ids(matcher);
+        own missing = self.cmd.arg_list.filter((arg: Arg) -> bool {
             needed.includes(arg.id)
                 && !matcher.check_explicit(arg.id)
                 && !self.conflicts_of(arg).some((other: Arg) -> bool {
@@ -83,7 +83,7 @@ class Validator {
                 })
         });
         if (missing) {
-            let used = self
+            own used = self
                 ._shown(matcher)
                 .concat(missing)
                 .map((arg: Arg) -> string { arg.id });

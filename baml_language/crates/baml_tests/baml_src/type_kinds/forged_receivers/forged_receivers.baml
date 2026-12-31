@@ -21,63 +21,63 @@ function function_throws(v: reflect.Function) -> reflect.Type { v.throws_type() 
 function tuple_elements(v: reflect.Tuple) -> reflect.Type[] { v.element_types() }
 
 test "a forged class view panics" {
-    let c = C.type().as_class() ?? throw "c";
+    own c = C.type().as_class() ?? throw "c";
     c._ty = int.type();
-    assert.is_true({ let _ = class_fields(c); false } catch (e) { baml.panics.Panic => true })
-    assert.is_true({ let _ = class_name(c); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = class_fields(c); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = class_name(c); false } catch (e) { baml.panics.Panic => true })
 }
 
 test "a forged enum view panics" {
-    let en = E.type().as_enum() ?? throw "e";
+    own en = E.type().as_enum() ?? throw "e";
     en._ty = int.type();
-    assert.is_true({ let _ = enum_values(en); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = enum_values(en); false } catch (e) { baml.panics.Panic => true })
 }
 
 test "a forged union view panics" {
-    let u = reflect.Type.of<int | string>().as_union() ?? throw "u";
+    own u = reflect.Type.of<int | string>().as_union() ?? throw "u";
     u._ty = int.type();
-    assert.is_true({ let _ = union_members(u); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = union_members(u); false } catch (e) { baml.panics.Panic => true })
 }
 
 test "a forged literal view panics" {
-    let l = reflect.Type.of<"hi">().as_literal() ?? throw "l";
+    own l = reflect.Type.of<"hi">().as_literal() ?? throw "l";
     l._ty = int.type();
-    assert.is_true({ let _ = literal_value(l); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = literal_value(l); false } catch (e) { baml.panics.Panic => true })
 }
 
 test "a forged array view panics" {
-    let a = reflect.Type.of<int[]>().as_array() ?? throw "a";
+    own a = reflect.Type.of<int[]>().as_array() ?? throw "a";
     a._ty = int.type();
-    assert.is_true({ let _ = array_element(a); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = array_element(a); false } catch (e) { baml.panics.Panic => true })
 }
 
 test "a forged map view panics" {
-    let m = reflect.Type.of<map<string, int>>().as_map() ?? throw "m";
+    own m = reflect.Type.of<map<string, int>>().as_map() ?? throw "m";
     m._ty = int.type();
-    assert.is_true({ let _ = map_key(m); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = map_key(m); false } catch (e) { baml.panics.Panic => true })
 }
 
 test "a forged interface view panics" {
-    let i = reflect.Type.of<I>().as_interface() ?? throw "i";
+    own i = reflect.Type.of<I>().as_interface() ?? throw "i";
     i._ty = int.type();
-    assert.is_true({ let _ = interface_type(i); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = interface_type(i); false } catch (e) { baml.panics.Panic => true })
 }
 
 test "a forged primitive view panics" {
-    let p = int.type().as_primitive() ?? throw "p";
+    own p = int.type().as_primitive() ?? throw "p";
     p._ty = C.type();
-    assert.is_true({ let _ = primitive_type(p); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = primitive_type(p); false } catch (e) { baml.panics.Panic => true })
 }
 
 test "a forged function view panics" {
-    let f = reflect.Type.of<FnT>().as_function() ?? throw "f";
+    own f = reflect.Type.of<FnT>().as_function() ?? throw "f";
     f._ty = int.type();
-    assert.is_true({ let _ = function_return(f); false } catch (e) { baml.panics.Panic => true })
-    assert.is_true({ let _ = function_throws(f); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = function_return(f); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = function_throws(f); false } catch (e) { baml.panics.Panic => true })
 }
 
 test "a forged tuple view panics" {
-    let t = reflect.Type.of<(int, string)>().as_tuple() ?? throw "t";
+    own t = reflect.Type.of<(int, string)>().as_tuple() ?? throw "t";
     t._ty = int.type();
-    assert.is_true({ let _ = tuple_elements(t); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ own _ = tuple_elements(t); false } catch (e) { baml.panics.Panic => true })
 }

@@ -1,5 +1,5 @@
-//! Statement typing: `let` and `let … else`, assignment, loops and their jumps,
-//! and block-scoped `let type`.
+//! Statement typing: `own` and `own … else`, assignment, loops and their jumps,
+//! and block-scoped `type`.
 
 use super::{
     BindingId, BodyNode, DeclRef, Diverges, Expectation, Expr, ExprBody, ExprId, FrameKind,
@@ -23,18 +23,18 @@ impl InferenceContext<'_> {
                 if !bounds.is_empty() && else_branch.is_none() {
                     self.report_error(
                         stmt,
-                        TirTypeError::BoundedLetTypeRequiresElse { name: name.clone() },
+                        TirTypeError::BoundedTypeBindingRequiresElse { name: name.clone() },
                     );
                 }
                 self.bind_scoped_type(body, stmt, name.clone(), *operand, *else_branch);
             }
-            Stmt::Let {
+            Stmt::Binding {
                 pattern,
                 initializer,
                 else_branch,
                 ..
             } => {
-                self.infer_let(body, *pattern, *initializer, *else_branch);
+                self.infer_binding(body, *pattern, *initializer, *else_branch);
             }
             Stmt::Return(value) => {
                 self.infer_return(
@@ -98,7 +98,7 @@ impl InferenceContext<'_> {
             } => {
                 self.infer_while(body, stmt, None, *condition, *loop_body, *after);
             }
-            Stmt::WhileLet {
+            Stmt::WhileBinding {
                 pattern,
                 scrutinee,
                 body: loop_body,
@@ -133,7 +133,7 @@ impl InferenceContext<'_> {
     }
 
     /// Goes on from where paths out of a loop's body meet. A jump records the
-    /// flow it is taken in, inside the blocks it leaves, so what their `let
+    /// flow it is taken in, inside the blocks it leaves, so what their `own
     /// type` bindings narrowed ends here, as at a closing brace.
     fn continue_outside_body(&mut self, flows: Vec<flow::Flow>) -> bool {
         let reached = self.continue_from(flows);
@@ -150,7 +150,7 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// A `for let` loop. Its exits are zero iterations (the entry flow, where
+    /// A `for own` loop. Its exits are zero iterations (the entry flow, where
     /// the collection completes), the end of the last iteration, every
     /// `continue` (the header it returns to may end the loop) and every
     /// `break`.
@@ -183,8 +183,8 @@ impl InferenceContext<'_> {
         {
             self.report_error(
                 binding,
-                TirTypeError::RefutablePatternInLet {
-                    context: crate::diagnostics::IrrefutableContextKind::ForLet,
+                TirTypeError::RefutablePatternInBinding {
+                    context: crate::diagnostics::IrrefutableContextKind::ForBinding,
                 },
             );
         }
@@ -206,7 +206,7 @@ impl InferenceContext<'_> {
         self.continue_outside_body(exits);
     }
 
-    /// A `while` loop, or a `while let` with its `pattern`; `tested` is the
+    /// A `while` loop, or a `while own` with its `pattern`; `tested` is the
     /// condition or the scrutinee. The loop discipline (no fixpoint): drop
     /// the facts about every binding the loop assigns anywhere (its header,
     /// body and update slot `after`), then type each part once. The body runs
@@ -231,7 +231,7 @@ impl InferenceContext<'_> {
         self.enter_loop();
         let (facts, may_miss) = match pattern {
             Some(pattern) => {
-                self.set_loop_header(Some(LoopHeaderSlot::WhileLetScrutinee));
+                self.set_loop_header(Some(LoopHeaderSlot::WhileBindingScrutinee));
                 (self.infer_pattern_test(body, tested, pattern, false), true)
             }
             None => {
@@ -304,7 +304,7 @@ impl InferenceContext<'_> {
         ) == Some(true)
     }
 
-    /// `let type T extends … = operand else { … };`: mint the block-scoped
+    /// `type T extends … = operand else { … };`: mint the block-scoped
     /// rigid parameter, give it its declared bounds, and record where its
     /// runtime type comes from. The operand, the bounds and the `else` block
     /// are judged BEFORE the new name enters scope, so none of them can refer
@@ -320,10 +320,10 @@ impl InferenceContext<'_> {
         self.validate_runtime_type_operand(body, operand);
         let bounds = self.scoped_type_bounds(stmt);
         // The statement checks each bound at run time. A miss runs the
-        // `else` block, which must diverge like a `let … else`; a bounded
+        // `else` block, which must diverge like an `own … else`; a bounded
         // statement without one is reported where it is visited.
         if let Some(else_branch) = else_branch {
-            self.finish_let_else(body, else_branch, &FxHashMap::default());
+            self.finish_binding_else(body, else_branch, &FxHashMap::default());
         }
         // The parameter's identity is its statement's index in the body:
         // exact (two statements never share an index) and source-derived,
@@ -355,7 +355,7 @@ impl InferenceContext<'_> {
         self.scoped_type_bindings.push(binding);
     }
 
-    /// The written `extends` bounds of a `let type` statement as interface
+    /// The written `extends` bounds of a `type` statement as interface
     /// constraints. Each is judged by the rules of a generic parameter's bound:
     /// an unresolved name, a `_`, or a pin that misses its associated type's
     /// own bound reports at the bound, and a type that is not an interface (or
@@ -383,7 +383,7 @@ impl InferenceContext<'_> {
         bounds
     }
 
-    /// Close the `let type T = …` bindings this block introduced. Nothing typed
+    /// Close the `type T = …` bindings this block introduced. Nothing typed
     /// by a closed binding may be observable afterwards: the binding
     /// re-executes on every pass through its block and may bind `T` to a
     /// different type each time, so a `T`-typed value that outlived the
@@ -391,7 +391,7 @@ impl InferenceContext<'_> {
     /// satisfies. Hence:
     /// - the block's VALUE leaves only through an expected type that
     ///   mentions no closed binding and admits it (`-> unknown`,
-    ///   `let v: unknown = { … }`), or not at all when the value is
+    ///   `own v: unknown = { … }`), or not at all when the value is
     ///   discarded; otherwise E0172 at the tail and the `Error` fill;
     /// - flow narrowings typed by a closed binding end here (the binding
     ///   reverts to its declared type);
@@ -690,11 +690,11 @@ impl InferenceContext<'_> {
         !named.has_infer() && !named.has_error() && self.cached_subtype(&contribution, &named)
     }
 
-    /// The `let` rule: with an annotation, the initializer is CHECKED
+    /// The `own` rule: with an annotation, the initializer is CHECKED
     /// against it (`_` holes as fresh vars, filled by the resulting bounds);
     /// without one, the initializer synthesizes and fresh literals widen at
     /// the binding site.
-    pub(super) fn infer_let(
+    pub(super) fn infer_binding(
         &mut self,
         body: &ExprBody,
         pattern: PatId,
@@ -702,24 +702,24 @@ impl InferenceContext<'_> {
         else_branch: Option<ExprId>,
     ) {
         if let Some(else_branch) = else_branch {
-            // let-else is REFUTABLE: every pattern - the ascribed-bind form
-            // (`let o: Ok = r else ..`) included - is a pattern TEST against
+            // own … else is REFUTABLE: every pattern - the ascribed-bind form
+            // (`own o: Ok = r else ..`) included - is a pattern TEST against
             // the synthesized initializer, narrowing to the matched type;
             // the else arm covers the residual, so the initializer is never
             // CHECKED against the written type.
-            let outcome = self.infer_let_destructure(body, pattern, initializer, true);
+            let outcome = self.infer_destructuring_binding(body, pattern, initializer, true);
             let binding = initializer.and_then(|init| self.narrowable_binding(body, init));
             let facts = self.pattern_facts(binding, &outcome);
-            self.finish_let_else(body, else_branch, &facts.when_false);
+            self.finish_binding_else(body, else_branch, &facts.when_false);
             self.apply_facts(&facts.when_true);
             return;
         }
         // The leading ascription alone decides check-vs-synthesize: a
         // binding's, or the whole pattern of a typed wildcard
-        // (`let _: T = expr` lowers to a pure type ascription). The pattern
+        // (`own _: T = expr` lowers to a pure type ascription). The pattern
         // then lowers through the one recursive walk match arms use, so
-        // chains (`let x: let y`) and structural subpatterns
-        // (`let xs: [..]: int[]`) record every binding.
+        // chains (`own x: own y`) and structural subpatterns
+        // (`own xs: [..]: int[]`) record every binding.
         let (binds, ascription) = match &body.patterns[pattern] {
             Pattern::Bind { subpat, .. } => (true, *subpat),
             _ => (false, Some(pattern)),
@@ -732,7 +732,7 @@ impl InferenceContext<'_> {
             }
             (Some(annotation), None) => annotation,
             (None, _) if !binds => {
-                self.infer_let_destructure(body, pattern, initializer, false);
+                self.infer_destructuring_binding(body, pattern, initializer, false);
                 return;
             }
             (None, Some(init)) => {
@@ -927,7 +927,7 @@ impl InferenceContext<'_> {
                 if base_segments == segments.len() {
                     let name = match global {
                         DeclRef::Source(binding) => {
-                            baml_compiler2_hir::item_data::let_data(self.db, binding)
+                            baml_compiler2_hir::item_data::global_data(self.db, binding)
                                 .name
                                 .clone()
                         }
@@ -955,7 +955,7 @@ impl InferenceContext<'_> {
 
     /// The TYPE a binding's `:`-ascribed sub-pattern denotes, when it is
     /// a pure type ascription: a `Pattern::Type`, or an OR of type
-    /// ascriptions - `let v: int | string` parses its annotation as an
+    /// ascriptions - `own v: int | string` parses its annotation as an
     /// or-pattern, and the binding's recorded type is the WRITTEN union
     /// (narrowing is for uses). Structural sub-patterns return None (the destructure walk
     /// owns those).
@@ -976,10 +976,10 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// The `let ... else` tail: the else branch runs where the pattern
+    /// The `own ... else` tail: the else branch runs where the pattern
     /// failed (`when_false`) and must diverge. Its divergence does not leak
-    /// past the let.
-    fn finish_let_else(
+    /// past the binding.
+    fn finish_binding_else(
         &mut self,
         body: &ExprBody,
         else_branch: ExprId,
@@ -998,7 +998,7 @@ impl InferenceContext<'_> {
             && !resolved.has_error()
             && !matches!(resolved.kind(), InferTy::Never)
         {
-            self.report(PendingDiag::LetElseMustDiverge {
+            self.report(PendingDiag::BindingElseMustDiverge {
                 expr: else_branch,
                 got,
             });

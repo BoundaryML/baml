@@ -2,7 +2,7 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 function example() -> int {
-    let x = if (true) {
+    own x = if (true) {
         10
     } else {
         20

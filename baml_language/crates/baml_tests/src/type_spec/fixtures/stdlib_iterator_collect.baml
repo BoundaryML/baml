@@ -6,7 +6,7 @@
 // realize at impl selection only, never at a bound reference), so the
 // sound signature propagates it.
 function drain<T extends baml.iter.Iterator>(it: T) -> T.Item[] throws T.Error {
-    let r = it.collect();
+    own r = it.collect();
      // ^ (T as baml.iter.Iterator).Item[]
     r
 }

@@ -6,45 +6,45 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × initialization cycle: global `PING` needs its own value to be initialized (`PING` → `PONG` → `PING`) — globals are initialized once, at startup, in dependency order, and no order can satisfy a
   │ cycle
-    ╭─[initializers.baml:13:14]
- 13 │ const PING = PONG + 1;
-    ·              ────
+    ╭─[initializers.baml:13:15]
+ 13 │ global PING = PONG + 1;
+    ·               ────
     ╰────
 
   [type] E0181
 
   × initialization cycle: global `THROUGH_HELPER` needs its own value to be initialized (`THROUGH_HELPER` → `reads_through_helper` → `THROUGH_HELPER`) — globals are initialized once, at startup, in
   │ dependency order, and no order can satisfy a cycle
-    ╭─[initializers.baml:17:29]
- 17 │ const THROUGH_HELPER: int = reads_through_helper();
-    ·                             ────────────────────
+    ╭─[initializers.baml:17:30]
+ 17 │ global THROUGH_HELPER: int = reads_through_helper();
+    ·                              ────────────────────
     ╰────
 
   [type] E0181
 
   × initialization cycle: global `THROUGH_DEFAULT` needs its own value to be initialized (`THROUGH_DEFAULT` → `with_default` → `THROUGH_DEFAULT`) — globals are initialized once, at startup, in
   │ dependency order, and no order can satisfy a cycle
-    ╭─[initializers.baml:24:30]
- 24 │ const THROUGH_DEFAULT: int = with_default();
-    ·                              ────────────
+    ╭─[initializers.baml:24:31]
+ 24 │ global THROUGH_DEFAULT: int = with_default();
+    ·                               ────────────
     ╰────
 
   [type] E0181
 
   × initialization cycle: global `STORED` needs its own value to be initialized (`STORED` → `STORED_PEER` → `STORED`) — globals are initialized once, at startup, in dependency order, and no order
   │ can satisfy a cycle
-    ╭─[initializers.baml:33:52]
- 33 │ const STORED: () -> int throws never = () -> int { STORED_PEER() };
-    ·                                                    ───────────
+    ╭─[initializers.baml:33:53]
+ 33 │ global STORED: () -> int throws never = () -> int { STORED_PEER() };
+    ·                                                     ───────────
     ╰────
 
   [type] E0181
 
   × initialization cycle: global `SELF_REFERENCE` needs its own value to be initialized (`SELF_REFERENCE` → `SELF_REFERENCE`) — globals are initialized once, at startup, in dependency order, and no
   │ order can satisfy a cycle
-    ╭─[initializers.baml:37:29]
- 37 │ const SELF_REFERENCE: int = SELF_REFERENCE + 1;
-    ·                             ──────────────
+    ╭─[initializers.baml:37:30]
+ 37 │ global SELF_REFERENCE: int = SELF_REFERENCE + 1;
+    ·                              ──────────────
     ╰────
 
   [type] E0180
@@ -60,7 +60,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   ⚠ global `UNCAUGHT` can throw `string` while it is initialized — globals are evaluated once, at startup, and an uncaught throw there stops the program from starting; if that is not intended,
   │ handle it in the initializer with `catch`
-    ╭─[initializers.baml:60:7]
- 60 │ const UNCAUGHT = may_fail();
-    ·       ────────
+    ╭─[initializers.baml:60:8]
+ 60 │ global UNCAUGHT = may_fail();
+    ·        ────────
     ╰────

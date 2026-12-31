@@ -1,5 +1,5 @@
 function simple_while_loop() -> int {
-  let i = 0;
+  own i = 0;
   while (i < 10) {
     i = i + 1;
   };
@@ -7,9 +7,9 @@ function simple_while_loop() -> int {
 }
 
 function nested_while_loop() -> int {
-  let i = 0;
+  own i = 0;
   while (i < 10) {
-    let j = 0;
+    own j = 0;
     while (j < 10) {
       j = j + 1;
     };

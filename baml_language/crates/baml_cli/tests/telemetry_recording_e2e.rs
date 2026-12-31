@@ -292,42 +292,42 @@ class Canned {
 
     function handle(self, req: baml.http.ServerRequest) -> baml.http.Response {
         if (req.url.starts_with("/events")) {
-            let event = "data: event-" + "secret\n\n";
+            own event = "data: event-" + "secret\n\n";
             return baml.http.Response.new(200, { "content-type": "text/event-stream" }, event.to_utf8());
         }
         if (req.url.starts_with("/denied")) {
-            let reason = "error-" + "secret";
+            own reason = "error-" + "secret";
             return baml.http.Response.new(403, { "content-type": "text/plain" }, reason.to_utf8());
         }
-        let token = "response-" + "secret";
+        own token = "response-" + "secret";
         baml.http.Response.new(200, { "content-type": "text/plain" }, token.to_utf8())
     }
 }
 
 function main() -> bool {
-    let canned = Canned { server: baml.http.Server.bind("127.0.0.1:0") };
-    let task = spawn { canned.server.serve(canned.handle) };
-    let base = "http://" + canned.server.addr();
-    let text = baml.http.send(baml.http.Request {
+    own canned = Canned { server: baml.http.Server.bind("127.0.0.1:0") };
+    own task = spawn { canned.server.serve(canned.handle) };
+    own base = "http://" + canned.server.addr();
+    own text = baml.http.send(baml.http.Request {
         method: "POST",
         url: base + "/session",
         headers: { "content-type": "text/plain" },
         body: "request-" + "secret",
     }).text();
-    let events = baml.http.send_sse(baml.http.Request { method: "GET", url: base + "/events", headers: {}, body: "" });
-    let read = 0;
+    own events = baml.http.send_sse(baml.http.Request { method: "GET", url: base + "/events", headers: {}, body: "" });
+    own read = 0;
     while (events.next() != null) {
         read = read + 1;
     }
     // Caught here: a function the error left would record it, body included.
-    let refused = {
+    own refused = {
         baml.http.send_sse(baml.http.Request { method: "GET", url: base + "/denied", headers: {}, body: "" });
         false
     } catch (e) {
         baml.errors.Io => true,
         _ => false
     };
-    let _ = task.cancel();
+    own _ = task.cancel();
     text == "response-" + "secret" && read > 0 && refused
 }
 "#;

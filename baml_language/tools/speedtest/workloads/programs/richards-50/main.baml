@@ -16,9 +16,9 @@ function packet(link: Packet?, id: int, kind: int) -> Packet {
 function add_to(p: Packet, queue: Packet?) -> Packet {
   p.link = null;
   if (queue == null) { return p; }
-  let peek: Packet = queue;
+  own peek: Packet = queue;
   while (true) {
-    let next = peek.link;
+    own next = peek.link;
     if (next == null) { break; }
     peek = next;
   }
@@ -37,9 +37,9 @@ class Tcb {
   state: int
 }
 function tcb_run(t: Tcb, s: Scheduler) -> Tcb? {
-  let p: Packet? = null;
+  own p: Packet? = null;
   if (t.state == 3) {
-    let q = t.queue;
+    own q = t.queue;
     if (q != null) {
       p = q;
       t.queue = q.link;
@@ -70,38 +70,38 @@ class Scheduler {
   current_id: int
 }
 function add_task(s: Scheduler, id: int, priority: int, queue: Packet?, task: Task) -> Tcb {
-  let state = if (queue == null) { 2 } else { 3 };
-  let t = Tcb { link: s.list, id: id, priority: priority, queue: queue, task: task, state: state };
+  own state = if (queue == null) { 2 } else { 3 };
+  own t = Tcb { link: s.list, id: id, priority: priority, queue: queue, task: task, state: state };
   s.current = t;
   s.list = t;
   s.blocks[id] = t;
   t
 }
 function release(s: Scheduler, id: int) -> Tcb? {
-  let t = s.blocks[id];
+  own t = s.blocks[id];
   if (t == null) { return null; }
   t.state = t.state & -5;
-  let c = s.current;
+  own c = s.current;
   if (c == null || t.priority > c.priority) { return t; }
   c
 }
 function hold_current(s: Scheduler) -> Tcb? {
   s.hold_count += 1;
-  let c = s.current;
+  own c = s.current;
   if (c == null) { return null; }
   c.state = c.state | 4;
   c.link
 }
 function suspend_current(s: Scheduler) -> Tcb? {
-  let c = s.current;
+  own c = s.current;
   if (c == null) { return null; }
   c.state = c.state | 2;
   c
 }
 function enqueue(s: Scheduler, p: Packet) -> Tcb? {
-  let t = s.blocks[p.id];
+  own t = s.blocks[p.id];
   if (t == null) { return null; }
-  let c = s.current;
+  own c = s.current;
   if (c == null) { return null; }
   s.queue_count += 1;
   p.link = null;
@@ -129,7 +129,7 @@ class DeviceTask {
   implements Task {
     function run(self, s: Scheduler, packet: Packet?) -> Tcb? {
       if (packet == null) {
-        let v = self.v1;
+        own v = self.v1;
         if (v == null) { return suspend_current(s); }
         self.v1 = null;
         return enqueue(s, v);
@@ -148,7 +148,7 @@ class WorkerTask {
       if (self.v1 == 2) { self.v1 = 3; } else { self.v1 = 2; }
       packet.id = self.v1;
       packet.a1 = 0;
-      for (let i = 0; i < 4; i += 1) {
+      for (own i = 0; i < 4; i += 1) {
         self.v2 += 1;
         if (self.v2 > 26) { self.v2 = 1; }
         packet.a2[i] = self.v2;
@@ -166,11 +166,11 @@ class HandlerTask {
         if (packet.kind == 1) { self.v1 = add_to(packet, self.v1); }
         else { self.v2 = add_to(packet, self.v2); }
       }
-      let w = self.v1;
+      own w = self.v1;
       if (w != null) {
-        let count = w.a1;
+        own count = w.a1;
         if (count < 4) {
-          let d = self.v2;
+          own d = self.v2;
           if (d != null) {
             self.v2 = d.link;
             d.a1 = w.a2[count];
@@ -187,10 +187,10 @@ class HandlerTask {
   }
 }
 function richards() -> int {
-  let s = Scheduler { queue_count: 0, hold_count: 0, blocks: [null, null, null, null, null, null], list: null, current: null, current_id: 0 };
-  let idle = add_task(s, 0, 0, null, IdleTask { v1: 1, count: 1000 });
+  own s = Scheduler { queue_count: 0, hold_count: 0, blocks: [null, null, null, null, null, null], list: null, current: null, current_id: 0 };
+  own idle = add_task(s, 0, 0, null, IdleTask { v1: 1, count: 1000 });
   idle.state = 0;
-  let q = packet(null, 1, 1);
+  own q = packet(null, 1, 1);
   q = packet(q, 1, 1);
   add_task(s, 1, 1000, q, WorkerTask { v1: 2, v2: 0 });
   q = packet(null, 4, 0);
@@ -205,7 +205,7 @@ function richards() -> int {
   add_task(s, 5, 5000, null, DeviceTask { v1: null });
   s.current = s.list;
   while (true) {
-    let c = s.current;
+    own c = s.current;
     if (c == null) { break; }
     if (held_or_suspended(c)) {
       s.current = c.link;
@@ -217,7 +217,7 @@ function richards() -> int {
   s.queue_count * 10000 + s.hold_count
 }
 function main() -> int {
-  let total = 0;
-  for (let i = 0; i < 50; i += 1) { total += richards(); }
+  own total = 0;
+  for (own i = 0; i < 50; i += 1) { total += richards(); }
   total
 }

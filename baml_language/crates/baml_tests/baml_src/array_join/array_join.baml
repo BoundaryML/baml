@@ -41,7 +41,7 @@ function join_generic<T>(values: T[], separator: string) -> string {
 }
 
 test "join_counts_separators" {
-    let empty: string[] = [];
+    own empty: string[] = [];
     assert.equal(empty.join(","), "");
     assert.equal(["a"].join(","), "a");
     assert.equal([7].join(","), "7");
@@ -52,12 +52,12 @@ test "join_counts_separators" {
 }
 
 test "join_long_strings" {
-    let long = "x".repeat(2000);
-    let joined = [long, "mid", long].join("|");
+    own long = "x".repeat(2000);
+    own joined = [long, "mid", long].join("|");
     assert.equal(joined.length(), 4005);
     assert.equal(joined.slice(1998, 2007), "xx|mid|xx");
     assert.equal([long].join(","), long);
-    let declared: (string | int)[] = ["a", "b"];
+    own declared: (string | int)[] = ["a", "b"];
     assert.equal(declared.join("-"), "a-b")
 }
 
@@ -70,7 +70,7 @@ test "join_primitives" {
     assert.equal([1, -2, int.max_value()].join(", "), "1, -2, 9223372036854775807");
     assert.equal([1.0, 0.5, -0.0, float.nan()].join(" "), "1.0 0.5 -0.0 NaN");
     assert.equal([true, false].join("||"), "true||false");
-    let mixed: (int | string | float | bool | null)[] = [1, "a", 2.5, true, null];
+    own mixed: (int | string | float | bool | null)[] = [1, "a", 2.5, true, null];
     assert.equal(mixed.join(","), "1,a,2.5,true,null");
     assert.equal(join_generic([1, 2, 3], ""), "123")
 }
@@ -96,13 +96,13 @@ test "join_renders_structural_classes" {
         [JoinWallet { owner: "ann", money: JoinMoney { cents: 9 } }].join(","),
         "JoinWallet { owner: \"ann\", money: $9 }",
     );
-    let mixed: (JoinMoney | JoinPoint | string)[] = [JoinMoney { cents: 2 }, JoinPoint { x: 0, y: 1 }, "s"];
+    own mixed: (JoinMoney | JoinPoint | string)[] = [JoinMoney { cents: 2 }, JoinPoint { x: 0, y: 1 }, "s"];
     assert.equal(mixed.join("|"), "$2|JoinPoint { x: 0, y: 1 }|s")
 }
 
 test "join_calls_overrides_in_element_order" {
-    let log: string[] = [];
-    let values = [
+    own log: string[] = [];
+    own values = [
         JoinLogged { name: "a", log: log },
         JoinLogged { name: "b", log: log },
         JoinLogged { name: "c", log: log },
@@ -112,11 +112,11 @@ test "join_calls_overrides_in_element_order" {
 }
 
 test "join_long_array" {
-    let values: int[] = [];
-    for (let i = 0; i < 1000; i += 1) {
+    own values: int[] = [];
+    for (own i = 0; i < 1000; i += 1) {
         values.push(i);
     }
-    let joined = values.join(",");
+    own joined = values.join(",");
     assert.equal(joined.length(), 3889);
     assert.equal(joined.slice(0, 8), "0,1,2,3,");
     assert.equal(joined.slice(-7, joined.length()), "998,999")
@@ -140,8 +140,8 @@ function join_by_hand(
     values: (JoinCollecting | JoinBox | JoinPoint | string)[],
     separator: string,
 ) -> string {
-    let out = "";
-    for (let i = 0; i < values.length(); i += 1) {
+    own out = "";
+    for (own i = 0; i < values.length(); i += 1) {
         if (i > 0) {
             out = out + separator;
         }
@@ -151,14 +151,14 @@ function join_by_hand(
 }
 
 test "join_survives_collections_inside_overrides" {
-    let values: (JoinCollecting | JoinBox | JoinPoint | string)[] = [];
-    for (let i = 0; i < 4; i += 1) {
+    own values: (JoinCollecting | JoinBox | JoinPoint | string)[] = [];
+    for (own i = 0; i < 4; i += 1) {
         values.push(JoinCollecting { n: i });
         values.push(JoinBox { inner: JoinCollecting { n: -i } });
         values.push(JoinPoint { x: i, y: i + 1 });
         values.push(`s${i}`);
     }
-    let joined = values.join(", ");
+    own joined = values.join(", ");
     assert.equal(joined, join_by_hand(values, ", "));
     assert.equal(joined.slice(0, 51), "c0, JoinBox { inner: c0 }, JoinPoint { x: 0, y: 1 }")
 }

@@ -1,32 +1,32 @@
 function f(t: (int, string)?, ts: (int, string)[], us: (int,)[]) -> int {
-    if let (let a, "x") = t {
+    if own (a, "x") = t {
         a
-    } else if let (let b,) = (1,) {
+    } else if own (b,) = (1,) {
         b
     } else {
         0
     }
-    if const (const c, _) = t {
+    if own (c, _) = t {
         c
     } else {
         0
     }
-    while let (let d, _) = t {
+    while own (d, _) = t {
         break;
     }
-    while let (let e,) = (1,) {
+    while own (e,) = (1,) {
         break;
     }
-    let (let g, _) = t else {
+    own (g, _) = t else {
         return 0;
     };
-    let (0,) = (g,) else {
+    own (0,) = (g,) else {
         return 1;
     };
-    for (let (let h, let i) in ts) {
+    for (own (h, i) in ts) {
         h;
     }
-    for (const (const j,) in us) {
+    for (own (j,) in us) {
         j;
     }
     g

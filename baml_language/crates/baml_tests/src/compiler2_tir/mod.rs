@@ -161,7 +161,7 @@ pub(crate) mod support {
                     None => format!("if ({cond}) {then_desc}"),
                 }
             }
-            Expr::IfLet {
+            Expr::IfBinding {
                 scrutinee,
                 then_branch,
                 else_branch,
@@ -171,10 +171,10 @@ pub(crate) mod support {
                 let then_desc = expr_desc(*then_branch, body);
                 match else_branch {
                     Some(eb) => format!(
-                        "if let <pat> = {scrut} {then_desc} else {}",
+                        "if own <pat> = {scrut} {then_desc} else {}",
                         expr_desc(*eb, body)
                     ),
-                    None => format!("if let <pat> = {scrut} {then_desc}"),
+                    None => format!("if own <pat> = {scrut} {then_desc}"),
                 }
             }
             Expr::Match {
@@ -297,6 +297,7 @@ pub(crate) mod support {
                 let tail = if tail_expr.is_some() { " + tail" } else { "" };
                 format!("{{ {} stmts{tail} }}", stmts.len())
             }
+            Expr::Scope { body: block, .. } => format!("scope {}", expr_desc(*block, body)),
             Expr::MemberAccess { base, member } => {
                 format!("{}.{member}", expr_desc(*base, body))
             }
@@ -438,6 +439,7 @@ pub(crate) mod support {
         matches!(
             expr,
             Expr::Block { .. }
+                | Expr::Scope { .. }
                 | Expr::If { .. }
                 | Expr::Match { .. }
                 | Expr::Catch { .. }
@@ -484,6 +486,10 @@ pub(crate) mod support {
                     render_expr(vp, *tail, body, inference, indent + 2, output);
                 }
                 writeln!(output, "{pad}}}").ok();
+            }
+            Expr::Scope { body: block, .. } => {
+                writeln!(output, "{pad}scope : {ty}").ok();
+                render_expr(vp, *block, body, inference, indent + 2, output);
             }
             Expr::If {
                 condition,
@@ -603,6 +609,10 @@ pub(crate) mod support {
                 }
                 writeln!(output, "{pad}}}").ok();
             }
+            Expr::Scope { body: block, .. } => {
+                writeln!(output, "{pad}scope").ok();
+                render_expr_body_untyped(body, *block, indent + 2, output);
+            }
             Expr::If {
                 condition,
                 then_branch,
@@ -653,13 +663,9 @@ pub(crate) mod support {
                 let else_desc = else_branch
                     .map(|else_expr| format!(" else {}", expr_desc(else_expr, body)))
                     .unwrap_or_default();
-                writeln!(
-                    output,
-                    "{pad}let type {name}{bounds} = {operand}{else_desc}"
-                )
-                .ok();
+                writeln!(output, "{pad}type {name}{bounds} = {operand}{else_desc}").ok();
             }
-            Stmt::Let {
+            Stmt::Binding {
                 pattern,
                 initializer,
                 ..
@@ -675,7 +681,7 @@ pub(crate) mod support {
                         }
                     })
                     .unwrap_or_default();
-                writeln!(output, "{pad}let {pat}{init}").ok();
+                writeln!(output, "{pad}own {pat}{init}").ok();
                 if let Some(e) = *initializer
                     && is_compound(&body.exprs[e])
                 {
@@ -704,14 +710,14 @@ pub(crate) mod support {
                 writeln!(output, "{pad}while ({cond})").ok();
                 render_expr_body_untyped(body, *while_body, indent + 2, output);
             }
-            Stmt::WhileLet {
+            Stmt::WhileBinding {
                 pattern,
                 scrutinee,
                 body: while_body,
             } => {
                 let pat = pat_desc(*pattern, body);
                 let scrut = expr_desc(*scrutinee, body);
-                writeln!(output, "{pad}while let {pat} = {scrut}").ok();
+                writeln!(output, "{pad}while own {pat} = {scrut}").ok();
                 render_expr_body_untyped(body, *while_body, indent + 2, output);
             }
             Stmt::Return(Some(expr_id)) => {
@@ -814,7 +820,7 @@ pub(crate) mod support {
                 let operand_ty = expr_ty(vp, inference, *operand);
                 writeln!(
                     output,
-                    "{pad}let type {name}{bounds} = {operand_desc} : {operand_ty}"
+                    "{pad}type {name}{bounds} = {operand_desc} : {operand_ty}"
                 )
                 .ok();
                 if let Some(else_expr) = else_branch {
@@ -822,7 +828,7 @@ pub(crate) mod support {
                     render_expr(vp, *else_expr, body, inference, indent + 4, output);
                 }
             }
-            Stmt::Let {
+            Stmt::Binding {
                 pattern,
                 initializer,
                 ..
@@ -839,14 +845,14 @@ pub(crate) mod support {
                         _ => init_ty,
                     };
                     if is_compound(&body.exprs[*init]) {
-                        writeln!(output, "{pad}let {pat_name} = : {ty_display}").ok();
+                        writeln!(output, "{pad}own {pat_name} = : {ty_display}").ok();
                         render_expr(vp, *init, body, inference, indent + 2, output);
                     } else {
                         let init_desc = expr_desc_rich(*init, body, inference);
-                        writeln!(output, "{pad}let {pat_name} = {init_desc} : {ty_display}").ok();
+                        writeln!(output, "{pad}own {pat_name} = {init_desc} : {ty_display}").ok();
                     }
                 } else {
-                    writeln!(output, "{pad}let {pat_name}").ok();
+                    writeln!(output, "{pad}own {pat_name}").ok();
                 }
             }
             Stmt::Return(Some(expr_id)) => {
@@ -884,14 +890,14 @@ pub(crate) mod support {
                 writeln!(output, "{pad}while {cond_desc}").ok();
                 render_expr(vp, *body_expr, body, inference, indent + 2, output);
             }
-            Stmt::WhileLet {
+            Stmt::WhileBinding {
                 pattern,
                 scrutinee,
                 body: body_expr,
             } => {
                 let pat = pat_desc(*pattern, body);
                 let scrut_desc = expr_desc(*scrutinee, body);
-                writeln!(output, "{pad}while let {pat} = {scrut_desc}").ok();
+                writeln!(output, "{pad}while own {pat} = {scrut_desc}").ok();
                 render_expr(vp, *body_expr, body, inference, indent + 2, output);
             }
             Stmt::For {
@@ -1663,7 +1669,7 @@ pub(crate) mod support {
                         None => format!("if ({cond}) {then_desc}"),
                     }
                 }
-                Expr::IfLet {
+                Expr::IfBinding {
                     pattern,
                     scrutinee,
                     then_branch,
@@ -1674,10 +1680,10 @@ pub(crate) mod support {
                     let then_desc = expr_desc_hir(*then_branch, body, prefix, local_type_names);
                     match else_branch {
                         Some(eb) => format!(
-                            "if let {pat} = {scrut} {then_desc} else {}",
+                            "if global {pat} = {scrut} {then_desc} else {}",
                             expr_desc_hir(*eb, body, prefix, local_type_names)
                         ),
-                        None => format!("if let {pat} = {scrut} {then_desc}"),
+                        None => format!("if own {pat} = {scrut} {then_desc}"),
                     }
                 }
                 Expr::Match {
@@ -1822,6 +1828,12 @@ pub(crate) mod support {
                         .unwrap_or_default();
                     format!("{{ {} }}{tail}", stmt_strs.join("; "))
                 }
+                Expr::Scope { body: block, .. } => {
+                    format!(
+                        "scope {}",
+                        expr_desc_hir(*block, body, prefix, local_type_names)
+                    )
+                }
                 Expr::MemberAccess { base, member } => {
                     format!(
                         "{}.{member}",
@@ -1924,7 +1936,7 @@ pub(crate) mod support {
                     bounds,
                     else_branch,
                 } => format!(
-                    "let type {name}{} = {}{}",
+                    "own type {name}{} = {}{}",
                     type_binding_bounds_desc(bounds, |bound| {
                         type_expr_to_string_hir(bound, prefix, local_type_names)
                     }),
@@ -1936,7 +1948,7 @@ pub(crate) mod support {
                         ))
                         .unwrap_or_default()
                 ),
-                Stmt::Let {
+                Stmt::Binding {
                     pattern,
                     initializer,
                     ..
@@ -1945,7 +1957,7 @@ pub(crate) mod support {
                     let init = initializer
                         .map(|e| format!(" = {}", expr_desc_hir(e, body, prefix, local_type_names)))
                         .unwrap_or_default();
-                    format!("let {pat}{init}")
+                    format!("own {pat}{init}")
                 }
                 Stmt::Return(Some(expr_id)) => {
                     format!(
@@ -1970,12 +1982,12 @@ pub(crate) mod support {
                     expr_desc_hir(*condition, body, prefix, local_type_names),
                     expr_desc_hir(*be, body, prefix, local_type_names)
                 ),
-                Stmt::WhileLet {
+                Stmt::WhileBinding {
                     pattern,
                     scrutinee,
                     body: be,
                 } => format!(
-                    "while let {} = {} {}",
+                    "while own {} = {} {}",
                     pat_desc_hir(*pattern, body, prefix, local_type_names),
                     expr_desc_hir(*scrutinee, body, prefix, local_type_names),
                     expr_desc_hir(*be, body, prefix, local_type_names)

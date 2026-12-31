@@ -10,7 +10,7 @@ function throw_nested(n: Nested) -> int throws Nested {
 }
 
 function catch_nested(n: Nested) -> int throws never {
-    let r = throw_nested(n) catch (e) {
+    own r = throw_nested(n) catch (e) {
      // ^ int
         _ => 0
     };

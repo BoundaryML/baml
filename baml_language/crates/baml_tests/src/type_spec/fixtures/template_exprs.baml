@@ -6,13 +6,13 @@
 // `(Context) -> PromptAst` render closure), with the tag's body-lambda
 // params (`role`, `ctx`) in scope inside the interpolations.
 function untagged(name: string) -> string throws never {
-    let s = `Hello ${name} ${1 + 2}`;
+    own s = `Hello ${name} ${1 + 2}`;
      // ^ string
     s
 }
 
 function tagged() -> int throws never {
-    let render = prompt`${role("system")}You are helpful.${role("user")}Hi!`;
+    own render = prompt`${role("system")}You are helpful.${role("user")}Hi!`;
      // ^^^^^^ (ai.Context) -> ai.Prompt throws ai.errors.PromptRenderError
     0
 }

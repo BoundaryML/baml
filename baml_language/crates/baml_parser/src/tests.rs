@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use baml_syntax::token::TokenIdx;
+use baml_syntax::token::{TokenIdx, TokenKind};
 
 use crate::parse;
 
@@ -110,7 +110,7 @@ fn prefix_operators_bind_above_binary_operators() {
 #[test]
 fn there_are_no_increment_operators() {
     insta::assert_snapshot!(tree(
-        "function f(x: int) -> int {\n  let a = --x;\n  let b = ++x;\n  a\n}\n"
+        "function f(x: int) -> int {\n  own a = --x;\n  own b = ++x;\n  a\n}\n"
     ));
 }
 
@@ -133,7 +133,7 @@ fn a_line_opening_minus_subtracts_unless_glued() {
 #[test]
 fn a_c_style_for_header_demands_both_semicolons() {
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n  for (let i = 0 i < 3; i += 1) {}\n  for (let i = 0; i < 3 i += 1) {}\n  for (;;) {}\n  0\n}\n"
+        "function f() -> int {\n  for (own i = 0 i < 3; i += 1) {}\n  for (own i = 0; i < 3 i += 1) {}\n  for (;;) {}\n  0\n}\n"
     ));
 }
 
@@ -150,14 +150,14 @@ fn a_comparison_inside_a_parenthesised_argument_is_not_a_generic() {
 #[test]
 fn a_quoted_object_key_is_an_error_at_the_key() {
     insta::assert_snapshot!(tree(
-        "function f() -> Foo {\n  let s = Foo { \"a\": 1, b: 2, `c`: 3 };\n  s\n}\n"
+        "function f() -> Foo {\n  own s = Foo { \"a\": 1, b: 2, `c`: 3 };\n  s\n}\n"
     ));
 }
 
 #[test]
 fn zero_progress_shapes_terminate() {
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n  let m = map { < };\n  let o = Foo { catch_all_panics a: 1 };\n  x catch (e) { - => 1 }\n}\nclass A { x: int, implements I { @ } }\nimplements I for A { @ }\n"
+        "function f() -> int {\n  own m = map { < };\n  own o = Foo { catch_all_panics a: 1 };\n  x catch (e) { - => 1 }\n}\nclass A { x: int, implements I { @ } }\nimplements I for A { @ }\n"
     ));
 }
 
@@ -178,14 +178,14 @@ fn list_spreads_are_elements_in_any_position() {
 
 #[test]
 fn map_spreads_are_members_in_any_position() {
-    let text = "function f() -> map<string, int> {\n  let only = { ...a };\n  let kw = map { ...a, \"k\": 1 };\n  { ...a, \"k\": 1, ...b, \"j\": 2, ...c, }\n}\n";
+    let text = "function f() -> map<string, int> {\n  own only = { ...a };\n  own kw = map { ...a, \"k\": 1 };\n  { ...a, \"k\": 1, ...b, \"j\": 2, ...c, }\n}\n";
     assert_eq!(errors(text), "");
     insta::assert_snapshot!(tree(text));
 }
 
 #[test]
 fn spreads_nest_in_lists_and_maps() {
-    let text = "function f() -> int {\n  let a = [...[...xs, 1], ...{ ...m }.keys()];\n  let b = { ...{ ...m, \"k\": [...xs] } };\n  1\n}\n";
+    let text = "function f() -> int {\n  own a = [...[...xs, 1], ...{ ...m }.keys()];\n  own b = { ...{ ...m, \"k\": [...xs] } };\n  1\n}\n";
     assert_eq!(errors(text), "");
     insta::assert_snapshot!(tree(text));
 }
@@ -193,28 +193,28 @@ fn spreads_nest_in_lists_and_maps() {
 #[test]
 fn a_spread_outside_a_literal_is_an_error() {
     insta::assert_snapshot!(errors(
-        "function f(xs: int[], m: map<string, int>) -> int {\n  let a = (...xs);\n  let b = ...xs;\n  let c = if (true) { ...m } else { m };\n  let d = [..xs];\n  1\n}\n"
+        "function f(xs: int[], m: map<string, int>) -> int {\n  own a = (...xs);\n  own b = ...xs;\n  own c = if (true) { ...m } else { m };\n  own d = [..xs];\n  1\n}\n"
     ));
 }
 
 #[test]
 fn a_spread_without_an_operand_is_reported() {
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n  let a = [...];\n  let b = [..., 1];\n  let c = { ... };\n  let d = { ..., \"k\": 1 };\n  1\n}\n"
+        "function f() -> int {\n  own a = [...];\n  own b = [..., 1];\n  own c = { ... };\n  own d = { ..., \"k\": 1 };\n  1\n}\n"
     ));
 }
 
 #[test]
 fn lookahead_disagreements_are_reported() {
     insta::assert_snapshot!(tree(
-        "interface I requires <T> { x: int }\nfunction f() -> int {\n  let y = (f(x) as Foo).bar;\n  let z = ([1] as I).y;\n  1\n}\nclass C {\n  a: int\n  /// trailing doc at the end of the file"
+        "interface I requires <T> { x: int }\nfunction f() -> int {\n  own y = (f(x) as Foo).bar;\n  own z = ([1] as I).y;\n  1\n}\nclass C {\n  a: int\n  /// trailing doc at the end of the file"
     ));
 }
 
 #[test]
 fn header_shapes_are_reported_in_place() {
     insta::assert_snapshot!(tree(
-        "type M = `a${1}b`;\nfunction f() -> string {\n  for x in xs { x }\n  let t = ``;\n  t\n}\nfunction g() -> int { 1 }\n"
+        "type M = `a${1}b`;\nfunction f() -> string {\n  for x in xs { x }\n  own t = ``;\n  t\n}\nfunction g() -> int { 1 }\n"
     ));
 }
 
@@ -235,7 +235,7 @@ fn nesting_is_bounded() {
         deep.errors
     );
     let text = format!(
-        "function f() -> int {{\n  let x = {}{};\n  1\n}}\n",
+        "function f() -> int {{\n  own x = {}{};\n  1\n}}\n",
         "[".repeat(n),
         "]".repeat(n)
     );
@@ -251,7 +251,7 @@ fn nesting_is_bounded() {
     }
     let text = format!(
         "function f() -> int {{\n  {}1{}\n}}\n",
-        "g((x) -> {{ let y = g(".repeat(40),
+        "g((x) -> {{ own y = g(".repeat(40),
         "); y }})".repeat(40)
     );
     assert!(!parse(&text).errors.is_empty());
@@ -299,7 +299,7 @@ fn recovery_decides_after_parsing() {
 #[test]
 fn unclosed_bodies_resync_at_the_next_item() {
     insta::assert_snapshot!(tree(
-        "function f() -> int {\n\nclass Foo { a: int }\nconst X = 1;\n\ninterface R {\n\nenum E { A }\n"
+        "function f() -> int {\n\nclass Foo { a: int }\nglobal X = 1;\n\ninterface R {\n\nenum E { A }\n"
     ));
 }
 
@@ -312,7 +312,7 @@ fn test_runner_object_literal_is_not_the_body() {
 
 #[test]
 fn trailing_minus_at_end_of_file() {
-    insta::assert_snapshot!(tree("let x = 1\n-"));
+    insta::assert_snapshot!(tree("global x = 1\n-"));
 }
 
 #[test]
@@ -325,21 +325,21 @@ fn unclosed_block_comment_is_reported_once() {
 #[test]
 fn templates_are_structural() {
     insta::assert_snapshot!(tree(
-        "function f(xs: int[]) -> string {\n  let s = `n=${xs.len()} ${for (let x in xs)}${x},${endfor} ${if xs.len() > 1}many${else if xs.len() == 1}one${else}none${endif} ${if (true) { \"y\" } else { \"n\" }} ${ let w = 1; w }`\n  tag`x${s}`\n}\n"
+        "function f(xs: int[]) -> string {\n  own s = `n=${xs.len()} ${for (own x in xs)}${x},${endfor} ${if xs.len() > 1}many${else if xs.len() == 1}one${else}none${endif} ${if (true) { \"y\" } else { \"n\" }} ${ own w = 1; w }`\n  tag`x${s}`\n}\n"
     ));
 }
 
 #[test]
 fn template_tags_out_of_place_are_reported() {
     insta::assert_snapshot!(tree(
-        "function f() -> string {\n  `${endfor} ${for let x in xs}a${endif} ${if x}b${else}c${else}d${endif} ${if y}e`\n}\nfunction g() -> string { ``unclosed\n}\n"
+        "function f() -> string {\n  `${endfor} ${for own x in xs}a${endif} ${if x}b${else}c${else}d${endif} ${if y}e`\n}\nfunction g() -> string { ``unclosed\n}\n"
     ));
 }
 
 #[test]
 fn docs_and_directives_are_fields_of_their_declaration() {
     use baml_syntax::nodes::{AnyDoc, Directive, DirectiveKind, FunctionDef};
-    let text = "// file header\n\n/// Adds.\n// a plain comment is transparent\n/// Twice.\n//rust:allow_object_writes\n/// baml:$trace=trace.span\nfunction f(x: int) -> int { x } // tail\n\n@dynamic\nclass C {\n  /// The field.\n  @alias(\"y\")\n  x: int\n}\n\n/// alias\ntype A = int;\n/// global\nlet g = 1;\n";
+    let text = "// file header\n\n/// Adds.\n// a plain comment is transparent\n/// Twice.\n//rust:allow_object_writes\n/// baml:$trace=trace.span\nfunction f(x: int) -> int { x } // tail\n\n@dynamic\nclass C {\n  /// The field.\n  @alias(\"y\")\n  x: int\n}\n\n/// alias\ntype A = int;\n/// global\nglobal g = 1;\n";
     let parse = parse(text);
     assert!(parse.errors.is_empty(), "{:?}", parse.errors);
     let t = &parse.tree;
@@ -380,7 +380,7 @@ fn docs_that_document_nothing_are_errors() {
 #[test]
 fn string_escapes_are_reported_where_the_literal_is() {
     insta::assert_snapshot!(tree(
-        "function f(x: \"a\\d\") -> int {\n  let s = \"\\d\";\n  let b = b\"\\u{41}\u{e9}\";\n  let t = `a\\q${x}b\\z`;\n  let r = r\"\\d\";\n  match (x) { \"\\d\" => 1, _ => 2 }\n}\nclass C { @alias(\"\\d\") x: string }\n"
+        "function f(x: \"a\\d\") -> int {\n  own s = \"\\d\";\n  own b = b\"\\u{41}\u{e9}\";\n  own t = `a\\q${x}b\\z`;\n  own r = r\"\\d\";\n  match (x) { \"\\d\" => 1, _ => 2 }\n}\nclass C { @alias(\"\\d\") x: string }\n"
     ));
     let parse = parse("function f() -> string { \"\\d }");
     assert!(
@@ -396,7 +396,7 @@ fn string_escapes_are_reported_where_the_literal_is() {
 #[test]
 fn directives_belong_to_function_definitions() {
     insta::assert_snapshot!(tree(
-        "/// baml:$trace=hook\nclass C {\n  //rust:allow_object_writes\n  x: int\n  /// baml:$trace=hook\n  function m(self) -> int { 1 }\n}\n//baml:trace_passthrough\nenum E {\n  //rust:async\n  A\n}\n/// baml:$trace=bad()\ntype T = int;\ninterface I {\n  //rust:allow_object_writes\n  function s(self) -> int;\n}\n//baml:nope\nlet g = 1;\n/// baml:$trace=a\n/// baml:$trace=b\nfunction f() -> int { 1 }\n/// baml:$trace=bad()\nfunction g() -> int { 1 }\n/// baml:$trace=bad()\nfunction () -> int { 1 }\n"
+        "/// baml:$trace=hook\nclass C {\n  //rust:allow_object_writes\n  x: int\n  /// baml:$trace=hook\n  function m(self) -> int { 1 }\n}\n//baml:trace_passthrough\nenum E {\n  //rust:async\n  A\n}\n/// baml:$trace=bad()\ntype T = int;\ninterface I {\n  //rust:allow_object_writes\n  function s(self) -> int;\n}\n//baml:nope\nglobal g = 1;\n/// baml:$trace=a\n/// baml:$trace=b\nfunction f() -> int { 1 }\n/// baml:$trace=bad()\nfunction g() -> int { 1 }\n/// baml:$trace=bad()\nfunction () -> int { 1 }\n"
     ));
 }
 
@@ -410,7 +410,7 @@ fn attributes_precede_the_declaration_they_annotate() {
 #[test]
 fn an_attribute_before_what_takes_none_is_an_error() {
     insta::assert_snapshot!(tree(
-        "@b\ntype T = int\ninterface I {\n  @c\n  function m(self) -> int\n}\nclass C {\n  x: int\n  @orphan\n}\n@d\nlet g = 1;\n@end\n"
+        "@b\ntype T = int\ninterface I {\n  @c\n  function m(self) -> int\n}\nclass C {\n  x: int\n  @orphan\n}\n@d\nglobal g = 1;\n@end\n"
     ));
 }
 
@@ -433,7 +433,7 @@ fn functions_and_methods_take_attributes() {
 #[test]
 fn an_attribute_after_its_declaration_is_an_error() {
     insta::assert_snapshot!(tree(
-        "class C {\n  x: int @a(\"x\") @b,\n  y: int @c\n  z: int\n}\nenum E {\n  A @d\n  B\n}\ntype T = int @e\ninterface I {\n  function f(self) -> int @g\n  y: int\n}\nlet g = 1 @f\nclass D {}\n"
+        "class C {\n  x: int @a(\"x\") @b,\n  y: int @c\n  z: int\n}\nenum E {\n  A @d\n  B\n}\ntype T = int @e\ninterface I {\n  function f(self) -> int @g\n  y: int\n}\nglobal g = 1 @f\nclass D {}\n"
     ));
 }
 
@@ -582,22 +582,26 @@ fn rejected_spellings_of_upcast_name_the_accepted_one() {
     }
 }
 
+/// `upcast` is a keyword only in `.upcast<T>()`, and a keyword spelled by a
+/// constant only where the grammar gives it a meaning. Everywhere else a plain
+/// word may stand each reads as that word does: the tree and the diagnostics of
+/// each source below are those of the same source with an ordinary word in its
+/// place.
 #[test]
-fn upcast_is_an_ordinary_word_outside_the_view() {
-    const PLAIN: &str = "upcasx";
+fn contextual_keywords_are_ordinary_words_elsewhere() {
     let sources = [
         "function f() -> string { env.upcast }",
         "function f() -> string? { env.upcast ?? env.OTHER }",
-        "function f() -> int { let upcast = 1; upcast }",
-        "function f() -> int { const upcast = 1; upcast }",
-        "function f(xs: int[]) -> int { for (let upcast in xs) { upcast; } 0 }",
-        "function f(v: (int, int)) -> int { match (v) { (1, let upcast) => upcast, _ => 0 } }",
-        "function f(v: int?) -> int { if let upcast = v { upcast } else { 0 } }",
-        "function f(v: C) -> int { match (v) { C { upcast } => upcast, _ => 0 } }",
-        "function f(v: C) -> int { match (v) { C { upcast: let n } => n, _ => 0 } }",
+        "function f() -> int { own upcast = 1; upcast }",
+        "function f() -> int { own upcast = 1; upcast }",
+        "function f(xs: int[]) -> int { for (own upcast in xs) { upcast; } 0 }",
+        "function f(v: (int, int)) -> int { match (v) { own (1, upcast) => upcast, _ => 0 } }",
+        "function f(v: int?) -> int { if own upcast = v { upcast } else { 0 } }",
+        "function f(v: C) -> int { match (v) { own C { upcast } => upcast, _ => 0 } }",
+        "function f(v: C) -> int { match (v) { own C { upcast: n } => n, _ => 0 } }",
         "function f() -> int { g() catch (upcast) { _ => 1 } }",
-        "function f() -> int { let g = (upcast) => upcast; g(1) }",
-        "function f() -> int { let g = (upcast: int) -> int => upcast; g(1) }",
+        "function f() -> int { own g = (upcast) => upcast; g(1) }",
+        "function f() -> int { own g = (upcast: int) -> int => upcast; g(1) }",
         "function f(upcast: int) -> int { upcast }",
         "function f() -> int { g(upcast = 1) }",
         "function f() -> int { g(1, upcast = 1, other = 2) }",
@@ -639,32 +643,32 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         "function f(upcast: int) -> int[] { [upcast, upcast] }",
         "function f(upcast: string) -> string { `a ${upcast} b` }",
         "test upcast { }",
-        "test \"t\" { let upcast = 1; assert.equal(upcast, 1) }",
+        "test \"t\" { own upcast = 1; assert.equal(upcast, 1) }",
         "function upcast(x: string) -> string { x }",
         "@upcast class C { @alias(upcast) x: int }",
         "//baml:upcast\nfunction f() -> int { 1 }",
     ];
     let mut differences = String::new();
-    for source in sources {
-        let word = parse(&source.replace("upcast", PLAIN));
-        let keyword = parse(source);
-        let as_word = |text: String| {
-            text.replace("Upcast \"upcast\"", &format!("Word \"{PLAIN}\""))
-                .replace("upcast", PLAIN)
+    for &kind in [TokenKind::Upcast].iter().chain(TokenKind::WORDS) {
+        let keyword = kind.describe();
+        // The same length as the keyword, so every range is comparable.
+        let plain = format!("{}0", &keyword[..keyword.len() - 1]);
+        let read = |source: &str, word: &str| {
+            let parse = parse(&source.replace("upcast", word));
+            format!("{}{:#?}", parse.tree.debug_tree(), parse.errors)
+                .replace(&format!("{kind:?} \"{keyword}\""), "Word \"_\"")
+                .replace(keyword, "_")
+                .replace(&plain, "_")
         };
-        let expected = format!("{}{:#?}", word.tree.debug_tree(), word.errors);
-        let found = as_word(format!(
-            "{}{:#?}",
-            keyword.tree.debug_tree(),
-            keyword.errors
-        ));
-        if expected != found {
-            let _ = writeln!(differences, "{source}");
+        for source in sources {
+            if read(source, keyword) != read(source, &plain) {
+                let _ = writeln!(differences, "`{keyword}`: {source}");
+            }
         }
     }
     assert!(
         differences.is_empty(),
-        "`upcast` does not read as a plain word in:\n{differences}"
+        "these do not read as a plain word:\n{differences}"
     );
 }
 
@@ -757,28 +761,28 @@ class Box {
 }
 
 function f(v: int | string, xs: (int | string)[], b: Box, pair: (int | string, string)) -> int {
-    let _: int = 1;
-    let _: int | string = v;
-    let a = match (v) {
-        let _: int => 1,
-        let _: string => 2,
+    own _: int = 1;
+    own _: int | string = v;
+    own a = match (v) {
+        own _: int => 1,
+        own _: string => 2,
     };
-    let b1 = match (v) {
-        let _: int | string => 3,
+    own b1 = match (v) {
+        own _: int | string => 3,
     };
-    let b2 = match (v) {
-        (let _: int) | (let _: string) => 4,
+    own b2 = match (v) {
+        (own _: int) | (own _: string) => 4,
     };
-    let c = match (xs) {
-        [let _: int, ..] => 5,
-        let _ => 6,
+    own c = match (xs) {
+        [own _: int, ..] => 5,
+        own _ => 6,
     };
-    let d = match (b) {
-        Box { value: let _: string } => 7,
+    own d = match (b) {
+        Box { value: own _: string } => 7,
         _ => 8,
     };
-    let e = match (pair) {
-        (let _: int, let _: string) => 9,
+    own e = match (pair) {
+        (own _: int, own _: string) => 9,
         _ => 10,
     };
     a + b1 + b2 + c + d + e
@@ -795,16 +799,16 @@ function f(v: int | string, xs: (int | string)[], b: Box, pair: (int | string, s
         .count();
     assert_eq!(ascribed_count, 11, "expected 11 ascribed wildcard patterns");
 
-    let missing_ty = parse("function g(v: int) -> int { match (v) { let _: => 1 } }\n");
+    let missing_ty = parse("function g(v: int) -> int { match (v) { own _: => 1 } }\n");
     assert!(
         !missing_ty.errors.is_empty(),
-        "expected parse error for incomplete `let _:`"
+        "expected parse error for incomplete `own _:`"
     );
 
     let bare_ascribed = parse("function g(v: int) -> int { match (v) { _: int => 1 } }\n");
     assert!(
         !bare_ascribed.errors.is_empty(),
-        "expected parse error for bare `_: int` without `let`"
+        "expected parse error for bare `_: int` without `own`"
     );
 }
 
@@ -824,8 +828,8 @@ fn throws_and_implements_are_names_where_they_open_nothing() {
         "function f(c: C?) -> int? { c?.throws }",
         "function f() -> C { C { throws: 1, implements: 2 } }",
         "function f(throws: int, implements: int) -> C { C { throws, implements } }",
-        "function f(c: C) -> int { let C { throws, implements } = c; throws }",
-        "function f() -> int { let throws = 1; let implements = 2\n implements\n}",
+        "function f(c: C) -> int { own C { throws, implements } = c; throws }",
+        "function f() -> int { own throws = 1; own implements = 2\n implements\n}",
         "function f() -> int { g(throws = 1, implements = 2) }",
         "type T = (throws: int, implements: int) -> int throws E",
         "implements I for C {\n  throws as implements\n  implements as throws\n}",
@@ -843,8 +847,8 @@ fn throws_and_implements_still_open_their_clauses() {
             "ThrowsClause",
         ),
         ("type T = () -> int throws E", "ThrowsClause"),
-        ("const f = () -> int throws E { 1 }", "ThrowsClause"),
-        ("const f = () -> throws E { 1 }", "ThrowsClause"),
+        ("global f = () -> int throws E { 1 }", "ThrowsClause"),
+        ("global f = () -> throws E { 1 }", "ThrowsClause"),
         ("class C {\n  implements I { }\n}", "ImplementsBlock"),
         ("class C {\n  implements a.I<int> { }\n}", "ImplementsBlock"),
         (
@@ -889,7 +893,7 @@ fn an_implements_head_ends_an_unclosed_body() {
 #[test]
 fn dollar_names_are_errors() {
     let texts = [
-        "function f() -> int { let $x = 1; 2 }",
+        "function f() -> int { own $x = 1; 2 }",
         "function f($x: int) -> int { 1 }",
         "function f() -> int { $x }",
         "function f() -> int { g($x = 1) }",
@@ -899,7 +903,7 @@ fn dollar_names_are_errors() {
         "class C { $x: int }",
         "enum E { $x }",
         "type T = $x",
-        "const $x = 1",
+        "global $x = 1",
         "function f(a: a.$x) -> int { 1 }",
         "@$x\nclass C { }",
     ];
@@ -912,7 +916,7 @@ fn dollar_names_are_errors() {
         }
     }
     assert_eq!(errors("function f() -> int { g(1, $trace = t()) }"), "");
-    assert!(errors("function f() -> int { let $trace = 1; 2 }").contains("not a valid name"));
+    assert!(errors("function f() -> int { own $trace = 1; 2 }").contains("not a valid name"));
     let parameter = errors("function f($trace: int) -> int { 1 }");
     assert!(
         parameter.contains("reserved for invocation tracing")
@@ -926,12 +930,12 @@ fn macro_functions_and_attributes() {
     let text = "macro function logged(f: ast.Function) -> ast.Item[] { [f] }\n\
                 #[logged]\nfunction a() -> int { 1 }\n\
                 /// Docs.\n#[tools.deprecated(\"use b\", level = 2)]\n@Alias(\"x\")\nclass C {\n  x: int\n  #[logged]\n  function m(self) -> int { 1 }\n}\n\
-                #[m] enum E { A }\n#[m] type T = int\n#[m] interface I { }\n#[m] implements I for C { }\n#[m] const x = 1\n#[m] test \"t\" { 1 }\n";
+                #[m] enum E { A }\n#[m] type T = int\n#[m] interface I { }\n#[m] implements I for C { }\n#[m] global x = 1\n#[m] test \"t\" { 1 }\n";
     assert_eq!(errors(text), "");
     assert_eq!(tree(text).matches("MacroAttribute").count(), 9);
     // `macro` and `quote` are names everywhere else.
     assert_eq!(
-        errors("function macro(quote: int) -> int { let macro = quote; f(quote = macro) }"),
+        errors("function macro(quote: int) -> int { own macro = quote; f(quote = macro) }"),
         ""
     );
     assert!(errors("#[logged]\n").contains("must directly precede the declaration it changes"));
@@ -947,9 +951,9 @@ fn macro_functions_and_attributes() {
 fn a_macro_attribute_ends_an_unclosed_body() {
     for body in [
         "function f() -> int { 1",
-        "function f() -> int { let x = 1;",
-        "function f() -> int { let x = A { a: 1,",
-        "function f() -> int { let x = { \"a\": 1",
+        "function f() -> int { own x = 1;",
+        "function f() -> int { own x = A { a: 1,",
+        "function f() -> int { own x = { \"a\": 1",
         "function f() -> int { match (x) { 1 => 2,",
         "class A { a: int",
         "enum E { A",
@@ -963,14 +967,14 @@ fn a_macro_attribute_ends_an_unclosed_body() {
         }
     }
     // A stray `#` is no macro.
-    let stray = errors("function f() -> int { let x = 1; # one\n x }");
+    let stray = errors("function f() -> int { own x = 1; # one\n x }");
     assert!(stray.contains("\"expression\""), "{stray}");
 }
 
 #[test]
 fn quoted_code_has_splices() {
     let text =
-        "function f() -> int { let c = quote { let $x = g($y, $z.w); $body }; h(quote { }, c) }";
+        "function f() -> int { own c = quote { own $x = g($y, $z.w); $body }; h(quote { }, c) }";
     assert_eq!(errors(text), "");
     assert_eq!(tree(text).matches("QuoteExpr").count(), 2);
     assert_eq!(errors("function f() -> int { quote { a } }"), "");
@@ -981,10 +985,154 @@ fn quoted_code_has_splices() {
         assert!(!tree(&text).contains("QuoteExpr"), "{text}");
     }
     assert!(!tree("function f() -> int { if quote { 1 } else { 2 } }").contains("QuoteExpr"));
-    assert!(!tree("function f() -> int { let y = quote\n { 1 } }").contains("QuoteExpr"));
+    assert!(!tree("function f() -> int { own y = quote\n { 1 } }").contains("QuoteExpr"));
     // A splice ends with the quote.
     assert!(errors("function f() -> int { g(quote { $x }, $y) }").contains("`$y` is not a valid"));
     assert!(errors("function f() -> int { quote { quote { 1 } } }").contains("inside another"));
+}
+
+#[test]
+fn a_scope_is_a_block_and_scope_is_a_name() {
+    let text = "function f() -> int { own a = scope { own x = 1; x }; scope { }; g(scope { a }) }";
+    assert_eq!(errors(text), "");
+    assert_eq!(tree(text).matches("ScopeExpr").count(), 3);
+    let caught = "function f() -> int { scope { spawn { 1 }; 2 } catch (e) { _ => 3 } }";
+    assert_eq!(errors(caught), "");
+    assert!(tree(caught).contains("ScopeExpr"));
+    for source in [
+        "function f(scope: int) -> int { own y = scope + scope; scope }",
+        "function f() -> int { own scope = 1; scope }",
+        "function f(c: C) -> int { c.scope + c.scope() + scope(1) + scope[0] }",
+        "function scope() -> int { 1 }",
+        "class C { scope: int }",
+        "function f() -> C { C { scope: 1 } }",
+        // Braces with fields construct an object, and a body stays a body.
+        "function f() -> int { scope { a: 1 } }",
+        "function f() -> int { scope { a, b } }",
+        "function f() -> int { scope { ...q } }",
+        "function f() -> int { if scope { 1 } else { 2 } }",
+        "function f() -> int { while scope { 1 } 2 }",
+        "function f() -> int { own y = scope\n { 1 } }",
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        assert!(!tree(source).contains("ScopeExpr"), "{source}");
+    }
+}
+
+#[test]
+fn own_is_a_binding_before_a_name_and_a_name_elsewhere() {
+    for source in [
+        "function f() -> int { own x = 1; own // c\n y: int = 2; x + y }",
+        "function f(p: (int, int)) -> int { own (a, b) = p; own (c, (d, _)) = (1, p); a }",
+        "function f(xs: int[]) -> int { own as = 1; own [a, ..r] = xs else { return 0 }; own []: int[] = xs; a }",
+        "function f(c: C) -> int { own C { a, b: (x, y) } = c; own n.C<int> { a } = c; a }",
+        "function f(xs: int[]) -> int { for (own x in xs) { } for (own (a, b) in xs) { } 1 }",
+        "function f(c: C) -> int { if own x: int = c { x } else { while own [a] = c { } 1 } }",
+        "function f(c: C) -> int { match (c) { own C { a } | D { a } => a, own (a, 1) => a, own x => 1 } }",
+        "function f(c: C) -> int { match (c) { (own a, [own b, ..own r]) => a, C { a: own x } => x } }",
+        // `own` covers every alternative, and starts anew after a colon.
+        "function f(c: C) -> int { match (c) { own (a, 1) | (1, a) => a, own x: (own y, _) => y } }",
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        assert!(tree(source).contains("introducer: Own"), "{source}");
+    }
+    let every_alternative = "function f(c: C) -> int { match (c) { own (a, _) | (_, a) => a, own C { b: x } | D { b: x } => x } }";
+    assert_eq!(errors(every_alternative), "");
+    assert!(!tree(every_alternative).contains("TypePattern"));
+    for source in [
+        "function f(own: int) -> int { own + own * own }",
+        "function f(own: C) -> int { own.x + own.m() + own?.y }",
+        "function f(own: C) -> int { own(1); own(1, 2) == own[0] }",
+        "function f(own: int) -> int { own = 2; own += 1; own }",
+        "function f(own: int) -> int { if (own == 1) { own } else { -own } }",
+        "function f(own: int) -> bool { own is int }",
+        "function f(own: A) -> B { own as B }",
+        "function own() -> own { own }",
+        "class own { own: own }",
+        "function f(c: own) -> C { C { own: 1 } }",
+        "function f(c: C) -> int { match (c) { own => 1, own[] => 2, own.X => 3 } }",
+        "function f(c: C) -> bool { c is own }",
+        "function f(own: int) -> int { own catch_all_panics (e) { _ => 1 } }",
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        assert!(!tree(source).contains("introducer: Own"), "{source}");
+    }
+}
+
+#[test]
+fn a_binding_word_in_the_wrong_place_is_one_error() {
+    for (source, message) in [
+        (
+            "function f() -> int { let x = 1; x }",
+            "write `own` instead of `let`",
+        ),
+        (
+            "function f() -> int { let (a, b) = (1, 2); a }",
+            "write `own` instead of `let`",
+        ),
+        (
+            "function f(c: C) -> int { match (c) { let x: int => x, _ => 1 } }",
+            "write `own` instead of `let`",
+        ),
+        (
+            "function f() -> int { global x = 1; x }",
+            "only allowed outside a function",
+        ),
+        ("own x = 1;", "starts with `global`"),
+        ("let x = 1;", "starts with `global`"),
+        (
+            "function f(p: P) -> int { own (own a, b) = p; a }",
+            "already covers this name",
+        ),
+        (
+            "function f(p: P) -> int { own C { a: own x } = p; x }",
+            "already covers this name",
+        ),
+        (
+            "function f(p: P) -> int { match (p) { own C { a } | own D { a } => a } }",
+            "already covers this name",
+        ),
+        (
+            "function f(p: P) -> int { match (p) { C { a } => a, _ => 1 } }",
+            "needs an `own`",
+        ),
+        (
+            "function f() -> int { own a = own b = 1; a }",
+            "expected: \"expression\"",
+        ),
+    ] {
+        let found = errors(source);
+        assert_eq!(found.lines().count(), 1, "{source}\n{found}");
+        assert!(found.contains(message), "{source}\n{found}");
+    }
+}
+
+#[test]
+fn global_is_a_declaration_before_a_name_and_a_name_elsewhere() {
+    assert_eq!(errors("global x = 1;\nglobal y: int = x\nclass C { }"), "");
+    for source in [
+        "function f(global: int) -> int { global + global.x + global(1) }",
+        "function global() -> int { global = 2; global }",
+        "class global { global: global }",
+        "global global = 1;",
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+    }
+}
+
+#[test]
+fn type_binds_a_type_in_a_body() {
+    let bound =
+        "function f(t: T) -> int { type A = t; type B extends I & J = t else { return 1 }; 1 }";
+    assert_eq!(errors(bound), "");
+    assert_eq!(tree(bound).matches("TypeBindingStmt").count(), 2);
+    for source in [
+        "function f(type: int) -> int { type = 2; type + type.x }",
+        "function f(type: C) -> int { type(1); type\n x }",
+    ] {
+        assert_eq!(errors(source), "", "{source}");
+        assert!(!tree(source).contains("TypeBindingStmt"), "{source}");
+    }
 }
 
 /// A field or a declared parameter needs its `:`; a lambda's parameter may
@@ -1000,5 +1148,5 @@ fn a_type_needs_its_colon() {
     ] {
         assert!(errors(text).contains("expected: \"':'\""), "{text}");
     }
-    assert_eq!(errors("const f = (x) -> { x };"), "");
+    assert_eq!(errors("global f = (x) -> { x };"), "");
 }

@@ -84,7 +84,7 @@ function MultipleCatchArms(x: int) -> string {
 
 // Nested catch: inner catch wraps one call, outer catch wraps a different call
 function NestedCatch(x: int) -> string {
-    let inner = MayFail(x) catch (e) {
+    own inner = MayFail(x) catch (e) {
         _ => "inner caught"
     };
     AlsoMayFail(x) catch (e) {

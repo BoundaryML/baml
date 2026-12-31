@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -32,21 +32,21 @@ function Classify_render_prompt<T>(input: string) -> ai.Prompt {
 }
 
 function main() -> string {
-    let t = reflect.Enum.new(
+    own t = reflect.Enum.new(
         "Category",
         [
             reflect.Enum.value("RED"),
             reflect.Enum.value("BLUE"),
         ],
     );
-    let type T = t;
-    let prompt = Classify_render_prompt<T>("sample").text();
-    let parsed = Classify_parse<T>(`"RED"`);
+    type T = t;
+    own prompt = Classify_render_prompt<T>("sample").text();
+    own parsed = Classify_parse<T>(`"RED"`);
     return prompt + "\n<PARSED>" + reflect.Enum.get_value(parsed);
 }
 
 test "runtime_enum_renders_and_alias_round_trips_through_sap" {
-    let result = main();
+    own result = main();
     assert.contains(result, "Category");
     assert.contains(result, "RED");
     assert.contains(result, "BLUE");

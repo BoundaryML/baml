@@ -1,4 +1,4 @@
-const EXPLANATIONS = ````
+global EXPLANATIONS = ````
     <details>
     <summary>What these mean</summary>
 
@@ -15,8 +15,8 @@ const EXPLANATIONS = ````
 
     ```baml
     function capped_total(scores: int[]) -> int {
-        let total = 0;
-        for (let s in scores) {        // +1
+        own total = 0;
+        for (own s in scores) {        // +1
             if (s > 0) {               // +2, nested once
                 if (s > 100) {         // +3, nested twice
                     total += 100;
@@ -68,7 +68,7 @@ const EXPLANATIONS = ````
 
     ```baml
     function flags(a: bool, b: bool, c: bool) -> string {
-        let s = "";
+        own s = "";
         if (a) {        // x2
             s += "a";
         }
@@ -86,10 +86,10 @@ const EXPLANATIONS = ````
 
     ```baml
     function total_size(rows: Row[]) -> int {
-        let count = 0;
-        for (let row in rows) {                // 1
+        own count = 0;
+        for (own row in rows) {                // 1
             if (row.active) {                  // 2
-                for (let cell in row.cells) {  // 3
+                for (own cell in row.cells) {  // 3
                     count += cell.size;
                 }
             }

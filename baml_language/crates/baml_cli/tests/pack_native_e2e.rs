@@ -30,7 +30,7 @@ fn pack_native_single_entry_project_flags_defaults_and_json_args() {
         project.path(),
         r#"
 function main(name: string, times: int = 2, excited: bool = false) -> string throws never {
-    let suffix = if (excited) { "!" } else { "." };
+    own suffix = if (excited) { "!" } else { "." };
     `${name}x${times}${suffix}`
 }
 "#,
@@ -94,7 +94,7 @@ fn pack_native_parameterless_main_owns_argv() {
     common::write_project(
         project.path(),
         r#"function main() -> string {
-    let args = baml.sys.argv();
+    own args = baml.sys.argv();
     args.slice(1, args.length()).join("|")
 }"#,
     );
@@ -203,7 +203,7 @@ function mul(a: int, b: int) -> int throws never {
 }
 
 function echo() -> string {
-    let args = baml.sys.argv();
+    own args = baml.sys.argv();
     args.slice(1, args.length()).join("|")
 }
 "#,
@@ -285,8 +285,8 @@ class Temp {
 
     implements baml.FromJson {
         function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
-            let raw = baml.json.field(j, "c");
-            let c = baml.json.to<float>(raw);
+            own raw = baml.json.field(j, "c");
+            own c = baml.json.to<float>(raw);
             Temp { celsius: c + 100.0 }
         }
     }
@@ -354,11 +354,11 @@ fn pack_native_pure_compute_and_sleep_have_zero_tokio_symbols() {
         project.path(),
         r#"
 function main() -> int throws never {
-    let f1 = spawn {
+    own f1 = spawn {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
         20
     };
-    let f2 = spawn {
+    own f2 = spawn {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
         22
     };
@@ -528,10 +528,10 @@ fn pack_native_async_io_fs_http_tcp_cancellation_and_gc_stress() {
         project.path(),
         r#"
 function fetch_one(url: string) -> int throws baml.errors.Io | baml.errors.Timeout {
-    let resp = baml.http.fetch(url);
-    let ok = resp.ok();
-    let status = resp.status_code;
-    let body = resp.text();
+    own resp = baml.http.fetch(url);
+    own ok = resp.ok();
+    own status = resp.status_code;
+    own body = resp.text();
     if (ok && status == 200) {
         body.length()
     } else {
@@ -540,43 +540,43 @@ function fetch_one(url: string) -> int throws baml.errors.Io | baml.errors.Timeo
 }
 
 function tcp_roundtrip(addr: string) -> string throws baml.errors.Io | baml.errors.Timeout | baml.errors.InvalidArgument {
-    let conn = baml.net.TcpStream.connect(addr);
-    let written = conn.upcast<baml.io.Write>().write("ping-bex2");
-    let chunk = conn.upcast<baml.io.Read>().read(1024);
+    own conn = baml.net.TcpStream.connect(addr);
+    own written = conn.upcast<baml.io.Write>().write("ping-bex2");
+    own chunk = conn.upcast<baml.io.Read>().read(1024);
     conn.close();
-    let text = match (chunk) {
-        let b: uint8array => string.from_utf8(b),
+    own text = match (chunk) {
+        own b: uint8array => string.from_utf8(b),
         null => "",
     };
     `${written}:${text}`
 }
 
 function fs_roundtrip(dir: string) -> string throws baml.errors.Io | baml.errors.ParseError | baml.errors.InvalidArgument {
-    let path = `${dir}/data.txt`;
-    let big = "";
-    let i = 0;
+    own path = `${dir}/data.txt`;
+    own big = "";
+    own i = 0;
     while (i < 600) {
         big = big + "0123456789";
         i += 1;
     }
-    let n = baml.fs.write(path, big);
-    let exists1 = baml.fs.exists(path);
-    let read_back = baml.fs.read(path);
-    let fh = baml.fs.open(path, "r");
-    let via_handle = fh.text();
+    own n = baml.fs.write(path, big);
+    own exists1 = baml.fs.exists(path);
+    own read_back = baml.fs.read(path);
+    own fh = baml.fs.open(path, "r");
+    own via_handle = fh.text();
     fh.close();
     baml.fs.remove(path);
-    let exists2 = baml.fs.exists(path);
+    own exists2 = baml.fs.exists(path);
     `${n}|${exists1}|${read_back == big}|${via_handle == big}|${exists2}`
 }
 
 function cancel_slow_http(slow_url: string) -> bool throws never {
-    let f = spawn {
+    own f = spawn {
         baml.http.fetch(slow_url).text()
     };
     baml.sys.sleep(baml.time.Duration.from_milliseconds(40));
-    let cancelled = f.cancel();
-    let saw_cancel = (await f) catch_all (e) {
+    own cancelled = f.cancel();
+    own saw_cancel = (await f) catch_all (e) {
         baml.panics.Cancelled => "cancelled",
         _ => "other",
     };
@@ -584,20 +584,20 @@ function cancel_slow_http(slow_url: string) -> bool throws never {
 }
 
 function main(dir: string, http_port: int, tcp_port: int) -> string throws baml.errors.Io | baml.errors.Timeout | baml.errors.ParseError | baml.errors.InvalidArgument {
-    let base = `http://127.0.0.1:${http_port}`;
-    let f_fs = spawn { fs_roundtrip(dir) };
-    let f_h1 = spawn { fetch_one(`${base}/item/1`) };
-    let f_h2 = spawn { fetch_one(`${base}/item/2`) };
-    let f_h3 = spawn { fetch_one(`${base}/item/3`) };
-    let f_tcp = spawn { tcp_roundtrip(`127.0.0.1:${tcp_port}`) };
-    let f_cancel = spawn { cancel_slow_http(`${base}/slow`) };
+    own base = `http://127.0.0.1:${http_port}`;
+    own f_fs = spawn { fs_roundtrip(dir) };
+    own f_h1 = spawn { fetch_one(`${base}/item/1`) };
+    own f_h2 = spawn { fetch_one(`${base}/item/2`) };
+    own f_h3 = spawn { fetch_one(`${base}/item/3`) };
+    own f_tcp = spawn { tcp_roundtrip(`127.0.0.1:${tcp_port}`) };
+    own f_cancel = spawn { cancel_slow_http(`${base}/slow`) };
 
-    let fs_res = await f_fs;
-    let h1 = await f_h1;
-    let h2 = await f_h2;
-    let h3 = await f_h3;
-    let tcp_res = await f_tcp;
-    let cancel_ok = await f_cancel;
+    own fs_res = await f_fs;
+    own h1 = await f_h1;
+    own h2 = await f_h2;
+    own h3 = await f_h3;
+    own tcp_res = await f_tcp;
+    own cancel_ok = await f_cancel;
 
     `${fs_res}::${h1 == h2 && h2 == h3 && h1 > 5000}::${tcp_res}::${cancel_ok}`
 }
@@ -791,21 +791,21 @@ class Timing {
 }
 
 function measure() -> Timing throws baml.json.SerializationError | baml.json.ParseError | baml.json.DecodeError {
-    let start = baml.time.Instant.now();
-    let elapsed_ms = start.elapsed().to_milliseconds();
+    own start = baml.time.Instant.now();
+    own elapsed_ms = start.elapsed().to_milliseconds();
 
-    let zero = 0n;
-    let neg = -42n;
-    let huge_pos = 123456789012345678901234567890n;
-    let huge_neg = -99999999999999999999999999999n;
+    own zero = 0n;
+    own neg = -42n;
+    own huge_pos = 123456789012345678901234567890n;
+    own huge_neg = -99999999999999999999999999999n;
 
-    let s_pos = baml.json.stringify(huge_pos);
-    let s_neg = baml.json.stringify(huge_neg);
-    let s_zero = baml.json.stringify(zero);
+    own s_pos = baml.json.stringify(huge_pos);
+    own s_neg = baml.json.stringify(huge_neg);
+    own s_zero = baml.json.stringify(zero);
 
-    let d_pos = baml.json.decode<bigint>(s_pos);
-    let d_neg = baml.json.decode<bigint>(s_neg);
-    let d_zero = baml.json.decode<bigint>(s_zero);
+    own d_pos = baml.json.decode<bigint>(s_pos);
+    own d_neg = baml.json.decode<bigint>(s_neg);
+    own d_zero = baml.json.decode<bigint>(s_zero);
 
     Timing {
         millis: elapsed_ms,
@@ -917,13 +917,13 @@ fn pack_native_excludes_tests_and_panics_on_unimplemented_builtin() {
         r#"
 function main(call_unimplemented: bool = false) -> int {
     if (call_unimplemented) {
-        let _ = reflect.Class.builder("Probe");
+        own _ = reflect.Class.builder("Probe");
     }
     42
 }
 
 test "unreachable test using unimplemented builtin" {
-    let b = reflect.Class.builder("Unreachable");
+    own b = reflect.Class.builder("Unreachable");
     assert.is_true(b.type().resolved() == null);
 }
 "#,
@@ -981,7 +981,7 @@ fn test_native_baml_url_suite_and_tree_shaking() {
         project.path(),
         r#"
 test "url_smoke" {
-    let api = baml.url.parse("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html")
+    own api = baml.url.parse("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html")
         .join("../v2/items")
         .append_query_pair("tag", "a&b");
     assert.equal(api.as_str(), "https://example.com/docs/v2/items?tag=a%26b");
@@ -1011,7 +1011,7 @@ test "url_smoke" {
         plain_proj.path(),
         r#"
 function main() -> string throws never {
-    let req = baml.http.Request.from_url("https://example.com/plain");
+    own req = baml.http.Request.from_url("https://example.com/plain");
     req.url
 }
 "#,
@@ -1075,19 +1075,19 @@ class HostPoint {
 }
 
 macro function plus(f: ast.Function, n: int) -> ast.Item[] {
-    let body = f.body;
+    own body = f.body;
     [f.with_body(quote { $body + $n })]
 }
 
 function main() -> int {
-    let host_pkg = reflect.Package.root();
-    let dyn_pkg = reflect.Package.compile(
+    own host_pkg = reflect.Package.root();
+    own dyn_pkg = reflect.Package.compile(
         {
-            "main.baml": "const OFFSET = 1;\nmacro function next(f: ast.Function) -> ast.Item[] {\n  let body = f.body;\n  [f.with_body(quote { $body + 1 })]\n}\n#[next]\n#[host.plus(1)]\nfunction sum_point(p: host.HostPoint) -> int { p.x + p.y + OFFSET }",
+            "main.baml": "global OFFSET = 1;\nmacro function next(f: ast.Function) -> ast.Item[] {\n  own body = f.body;\n  [f.with_body(quote { $body + 1 })]\n}\n#[next]\n#[host.plus(1)]\nfunction sum_point(p: host.HostPoint) -> int { p.x + p.y + OFFSET }",
         },
         packages = { "host": host_pkg },
     );
-    let f = dyn_pkg.get_function<(HostPoint) -> int>("root.sum_point");
+    own f = dyn_pkg.get_function<(HostPoint) -> int>("root.sum_point");
     f(HostPoint { x: 19, y: 20 })
 }
 "#,
@@ -1182,21 +1182,21 @@ fn test_native_subprocess_under_timeout_and_deep_spawn_recursion() {
             r#"
 function deep_recurse(n: int) -> int {{
     if (n <= 0) {{ return 0; }}
-    let a = n + 1;
-    let b = a + 2;
-    let c = b + 3;
+    own a = n + 1;
+    own b = a + 2;
+    own c = b + 3;
     1 + deep_recurse(n - 1) + (c - c)
 }}
 
 test "subprocess under active timeout" {{
-    let out = {cmd_snippet};
+    own out = {cmd_snippet};
     assert.is_true(out.ok());
     assert.is_true(out.stdout.to_string().includes("hello"))
 }}
 
 test "spawn deep recursion" {{
-    let h = spawn {{ deep_recurse({recurse_depth}) }};
-    let res = await h;
+    own h = spawn {{ deep_recurse({recurse_depth}) }};
+    own res = await h;
     assert.equal(res, {recurse_depth})
 }}
 "#
@@ -1288,7 +1288,7 @@ implements baml.ToJson for Wrap<int> {
 
 implements baml.FromJson for Wrap<int> {
     function from_json(j: baml.json.json) -> Wrap<int> throws baml.json.DecodeError {
-        let n = baml.json.to<int>(j);
+        own n = baml.json.to<int>(j);
         Wrap<int> { value: n * 10 }
     }
 }
@@ -1313,8 +1313,8 @@ implements<T> baml.FromJson for GenericBox<T> {
 }
 
 test "specialized generic structural hooks fire when nested and stay safe for non-matching instantiations" {
-    let a = Boxed<PkgA> { pkg: PkgA { label: "std" }, name: "Foo" };
-    let oa = Outer<Boxed<PkgA>> { head: a };
+    own a = Boxed<PkgA> { pkg: PkgA { label: "std" }, name: "Foo" };
+    own oa = Outer<Boxed<PkgA>> { head: a };
     assert.equal(a.to_string(), "std.Foo");
     assert.equal(oa.to_string(), "Outer(std.Foo)");
     // Nested matching instances inside arrays must invoke specialized & conditional ToString overrides.
@@ -1323,12 +1323,12 @@ test "specialized generic structural hooks fire when nested and stay safe for no
 
     // Non-matching instantiation (`PkgB` has `id: int`, NOT `label: string`)
     // must use structural formatting instead of dispatching to `Boxed<PkgA>::to_string`.
-    let b = Boxed<PkgB> { pkg: PkgB { id: 0 }, name: "Bar" };
-    let ob = Outer<Boxed<PkgB>> { head: b };
-    let s = ob.to_string();
+    own b = Boxed<PkgB> { pkg: PkgB { id: 0 }, name: "Bar" };
+    own ob = Outer<Boxed<PkgB>> { head: b };
+    own s = ob.to_string();
     assert.is_true(s.includes("Bar"));
     assert.is_true(s.includes("Outer"));
-    let sb = [b].to_string();
+    own sb = [b].to_string();
     assert.is_true(sb.includes("Bar"));
     assert.is_true(sb.includes("Boxed"));
 
@@ -1337,27 +1337,27 @@ test "specialized generic structural hooks fire when nested and stay safe for no
     assert.equal(baml.json.stringify([Wrap<string> { value: "hi" }]), "[{\"value\":\"hi\"}]");
 
     // Nested FromJson: matching `Wrap<int>` uses custom hook (* 10), non-matching `Wrap<string>` decodes structurally.
-    let decoded_ints = baml.json.to<Wrap<int>[]>(baml.json.parse("[7]"));
+    own decoded_ints = baml.json.to<Wrap<int>[]>(baml.json.parse("[7]"));
     assert.equal(decoded_ints[0].value, 70);
-    let decoded_strs = baml.json.to<Wrap<string>[]>(baml.json.parse("[{\"value\":\"hi\"}]"));
+    own decoded_strs = baml.json.to<Wrap<string>[]>(baml.json.parse("[{\"value\":\"hi\"}]"));
     assert.equal(decoded_strs[0].value, "hi");
 
     // Unconditional generic FromJson must receive realized `T` (`int`), not `Unknown`.
-    let gb_ok = baml.json.to<GenericBox<int>>(baml.json.parse("42"));
+    own gb_ok = baml.json.to<GenericBox<int>>(baml.json.parse("42"));
     assert.equal(gb_ok.inner, 42);
-    let gb_err = baml.json.to<GenericBox<int>>(baml.json.parse("\"not_an_int\"")) catch (e) {
+    own gb_err = baml.json.to<GenericBox<int>>(baml.json.parse("\"not_an_int\"")) catch (e) {
         baml.json.DecodeError => GenericBox<int> { inner: -1 }
     };
     assert.equal(gb_err.inner, -1);
 
     // Nested Equals (eq + hash): matching `Wrap<int>` compares mod 10, non-matching `Wrap<string>` uses structural eq/hash.
     assert.is_true([Wrap<int> { value: 1 }] == [Wrap<int> { value: 11 }]);
-    let m: map<Wrap<int>, string> = {};
+    own m: map<Wrap<int>, string> = {};
     m.set(Wrap<int> { value: 3 }, "ok");
     assert.equal(m.get(Wrap<int> { value: 13 }), "ok");
     assert.is_true([Wrap<string> { value: "a" }] == [Wrap<string> { value: "a" }]);
     assert.is_true([Wrap<string> { value: "a" }] != [Wrap<string> { value: "b" }]);
-    let ms: map<Wrap<string>, int> = {};
+    own ms: map<Wrap<string>, int> = {};
     ms.set(Wrap<string> { value: "k" }, 42);
     assert.equal(ms.get(Wrap<string> { value: "k" }), 42);
 }
@@ -1447,34 +1447,34 @@ implements Score for S8 { function score(self) -> int { self.v + 8 } }
 implements Score for S9 { function score(self) -> int { self.v + 9 } }
 
 function total_score(items: Score[]) -> int {
-    let acc = 0;
-    for (let it in items) {
+    own acc = 0;
+    for (own it in items) {
         acc += it.score();
     }
     acc
 }
 
 function nested_closures_stress(rounds: int) -> int {
-    let total = 0;
-    let r = 0;
+    own total = 0;
+    own r = 0;
     while (r < rounds) {
-        let seen: map<int, bool> = {};
-        let out: int[] = [];
-        let c1 = (x: int) -> int {
+        own seen: map<int, bool> = {};
+        own out: int[] = [];
+        own c1 = (x: int) -> int {
             seen.set(x, true);
             out.push(x);
             x + 1
         };
-        let c2 = (x: int) -> int { c1(x) + c1(x + 1) };
-        let c3 = (x: int) -> int { c2(x) + out.length() };
-        let c4 = (x: int) -> int {
-            let s = `round_${r}_${x}`;
+        own c2 = (x: int) -> int { c1(x) + c1(x + 1) };
+        own c3 = (x: int) -> int { c2(x) + out.length() };
+        own c4 = (x: int) -> int {
+            own s = `round_${r}_${x}`;
             c3(x) + s.length()
         };
-        let c5 = (x: int) -> int { c4(x) + (if (seen.has(x)) { 1 } else { 0 }) };
-        let c6 = (x: int) -> int { c5(x) + c1(x + 10) };
-        let c7 = (x: int) -> int { c6(x) + out.length() };
-        let c8 = (x: int) -> int { c7(x) + seen.length() };
+        own c5 = (x: int) -> int { c4(x) + (if (seen.has(x)) { 1 } else { 0 }) };
+        own c6 = (x: int) -> int { c5(x) + c1(x + 10) };
+        own c7 = (x: int) -> int { c6(x) + out.length() };
+        own c8 = (x: int) -> int { c7(x) + seen.length() };
         total += c8(r);
         r += 1;
     }
@@ -1495,7 +1495,7 @@ test "dense br_table, sparse bsearch, capped virtual dispatch, and nested closur
     assert.equal(sparse_switch(99999), -1);
 
     // 10 implementors (> MAX_INLINE_NOMINAL_CASES = 8) exercises runtime fallback cleanly.
-    let items: Score[] = [
+    own items: Score[] = [
         S0 { v: 10 },
         S1 { v: 10 },
         S2 { v: 10 },
@@ -1762,7 +1762,7 @@ fn test_native_workspace_unified_single_binary() {
     write(
         "packages/search/baml_src/index.baml",
         "function boom() -> int {\n    throw \"init boom\"\n}\n\n\
-         let bad: int = boom();\n\n\
+         global bad: int = boom();\n\n\
          test \"search init boom\" {\n    assert.equal(bad, 1)\n}\n",
     );
     let out_iso = baml_cli_cmd(

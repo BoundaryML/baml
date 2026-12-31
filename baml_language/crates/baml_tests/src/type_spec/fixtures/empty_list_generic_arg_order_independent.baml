@@ -9,9 +9,9 @@ function both<T>(a: T[], b: T[]) -> T[] {
 }
 
 function f() -> int[] {
-    let x = both([], [1]);
+    own x = both([], [1]);
      // ^ int[]
-    let y = both([1], []);
+    own y = both([1], []);
      // ^ int[]
     x
 }

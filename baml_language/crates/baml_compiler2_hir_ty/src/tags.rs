@@ -18,7 +18,7 @@ use baml_compiler2_ast::{
 use baml_compiler2_hir::{
     body::{self, BodyOwnerId},
     item_data::{class_data, class_tags, enum_data, enum_tags, function_tags},
-    loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, LetLoc},
+    loc::{ClassLoc, DeclRef, EnumLoc, FunctionLoc, GlobalLoc},
     package::lang_roots,
 };
 use baml_type::{
@@ -95,7 +95,7 @@ pub struct ResolvedTag<'db> {
 
 impl<'db> ResolvedTag<'db> {
     /// Extracts a static string argument by parameter name when passed as a
-    /// string literal, pure backtick template, or module-level `const` binding
+    /// string literal, pure backtick template, or module-level `global` binding
     /// (including field projections on `const` objects) resolving to one.
     ///
     /// When the parameter was omitted at the tag site (defaulted stdlib tag
@@ -134,43 +134,44 @@ impl<'db> ResolvedTag<'db> {
     }
 }
 
-/// Follow empty single-tail blocks, module-level `const` bindings, and field
+/// Follow empty single-tail blocks, module-level `global` bindings, and field
 /// projections on `const` object literals to the underlying constant expression.
 ///
-/// `visited_lets` holds the bindings being followed. One failure fails the
+/// `visited_globals` holds the bindings being followed. One failure fails the
 /// whole resolution, so an early return leaves its binding in the set.
 fn resolve_static_const_expr<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
     expr_id: ExprId,
-    visited_lets: &mut FxHashSet<LetLoc<'db>>,
+    visited_globals: &mut FxHashSet<GlobalLoc<'db>>,
 ) -> Option<(BodyOwnerId<'db>, ExprId)> {
     let expr_body = body::body(db, owner)?;
     match &expr_body.exprs[expr_id] {
         Expr::Block {
             stmts,
             tail_expr: Some(inner),
-        } if stmts.is_empty() => resolve_static_const_expr(db, owner, *inner, visited_lets),
+        } if stmts.is_empty() => resolve_static_const_expr(db, owner, *inner, visited_globals),
         Expr::Path(path) => {
             let base = &infer_body(db, owner).path_resolutions.get(&expr_id)?.base;
-            let DeclRef::Source(let_loc) = base.global()? else {
+            let DeclRef::Source(global_loc) = base.global()? else {
                 return None;
             };
-            if !visited_lets.insert(let_loc) {
+            if !visited_globals.insert(global_loc) {
                 return None;
             }
-            let let_owner = BodyOwnerId::Let(let_loc);
-            let root_expr = body::body(db, let_owner)?.root_expr?;
-            let mut value = resolve_static_const_expr(db, let_owner, root_expr, visited_lets)?;
+            let global_owner = BodyOwnerId::Global(global_loc);
+            let root_expr = body::body(db, global_owner)?.root_expr?;
+            let mut value =
+                resolve_static_const_expr(db, global_owner, root_expr, visited_globals)?;
             for segment in &path[base.written_segments()..] {
-                value = resolve_object_field(db, value, segment, visited_lets)?;
+                value = resolve_object_field(db, value, segment, visited_globals)?;
             }
-            visited_lets.remove(&let_loc);
+            visited_globals.remove(&global_loc);
             Some(value)
         }
         Expr::MemberAccess { base, member } => {
-            let base = resolve_static_const_expr(db, owner, *base, visited_lets)?;
-            resolve_object_field(db, base, member, visited_lets)
+            let base = resolve_static_const_expr(db, owner, *base, visited_globals)?;
+            resolve_object_field(db, base, member, visited_globals)
         }
         _ => Some((owner, expr_id)),
     }
@@ -184,17 +185,17 @@ fn resolve_object_field<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     (owner, object): (BodyOwnerId<'db>, ExprId),
     field_name: &Name,
-    visited_lets: &mut FxHashSet<LetLoc<'db>>,
+    visited_globals: &mut FxHashSet<GlobalLoc<'db>>,
 ) -> Option<(BodyOwnerId<'db>, ExprId)> {
     let Expr::Object { members, .. } = &body::body(db, owner)?.exprs[object] else {
         return None;
     };
     members.iter().rev().find_map(|member| match member {
         ObjectExprMember::Field(field) => (field.name == *field_name)
-            .then(|| resolve_static_const_expr(db, owner, field.value, visited_lets)),
+            .then(|| resolve_static_const_expr(db, owner, field.value, visited_globals)),
         ObjectExprMember::Spread(spread) => Some(
-            resolve_static_const_expr(db, owner, *spread, visited_lets)
-                .and_then(|base| resolve_object_field(db, base, field_name, visited_lets)),
+            resolve_static_const_expr(db, owner, *spread, visited_globals)
+                .and_then(|base| resolve_object_field(db, base, field_name, visited_globals)),
         ),
     })?
 }
@@ -603,7 +604,7 @@ pub(crate) fn is_const_tag_expr<'db, T>(
 ) -> bool {
     ConstCheck {
         db,
-        lets: FxHashMap::default(),
+        globals: FxHashMap::default(),
     }
     .is_const(body, inference, is_error_ty, expr_id)
 }
@@ -613,7 +614,7 @@ struct ConstCheck<'db> {
     /// Each `const` binding reached so far, and whether it is a compile-time
     /// constant: `false` while its own initializer is being checked, since one
     /// that reads itself is not.
-    lets: FxHashMap<LetLoc<'db>, bool>,
+    globals: FxHashMap<GlobalLoc<'db>, bool>,
 }
 
 impl<'db> ConstCheck<'db> {
@@ -661,7 +662,7 @@ impl<'db> ConstCheck<'db> {
                     )
                 });
                 return match global {
-                    DeclRef::Source(let_loc) => only_fields && self.is_const_let(let_loc),
+                    DeclRef::Source(global_loc) => only_fields && self.is_const_global(global_loc),
                     DeclRef::External(_) => false,
                 };
             }
@@ -693,19 +694,19 @@ impl<'db> ConstCheck<'db> {
         })
     }
 
-    fn is_const_let(&mut self, let_loc: LetLoc<'db>) -> bool {
-        if let Some(&is_const) = self.lets.get(&let_loc) {
+    fn is_const_global(&mut self, global_loc: GlobalLoc<'db>) -> bool {
+        if let Some(&is_const) = self.globals.get(&global_loc) {
             return is_const;
         }
-        self.lets.insert(let_loc, false);
-        let owner = BodyOwnerId::Let(let_loc);
+        self.globals.insert(global_loc, false);
+        let owner = BodyOwnerId::Global(global_loc);
         let is_const = body::body(self.db, owner).is_some_and(|body| {
             body.root_expr.is_some_and(|root| {
                 let inference = infer_body(self.db, owner);
                 self.is_const(body, inference, baml_type::contains_error, root)
             })
         });
-        self.lets.insert(let_loc, is_const);
+        self.globals.insert(global_loc, is_const);
         is_const
     }
 }

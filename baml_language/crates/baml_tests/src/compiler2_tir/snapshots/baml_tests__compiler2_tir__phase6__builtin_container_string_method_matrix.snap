@@ -1,6 +1,6 @@
 ---
 source: crates/baml_tests/src/compiler2_tir/phase6.rs
-expression: "render_tir(&db, file)"
+expression: output
 ---
 function user.array_length_returns_int(arr: int[]) -> int throws never {
   { : int
@@ -62,29 +62,29 @@ function user.string_to_lower_case_returns_string(s: string) -> string throws ne
     s.to_lower_case() : string
   }
 }
-function user.let_inferred_from_array_length(arr: int[]) -> int throws never {
+function user.own_inferred_from_array_length(arr: int[]) -> int throws never {
   { : int
-    let len = arr.length() : int
+    own len = arr.length() : int
     len : int
   }
 }
-function user.let_inferred_from_array_at(arr: int[]) -> int | null throws never {
+function user.own_inferred_from_array_at(arr: int[]) -> int | null throws never {
   { : int | null
-    let x = arr.at(0) : int | null
+    own x = arr.at(0) : int | null
     x : int | null
   }
 }
-function user.let_inferred_from_map_keys(m: map<string, int>) -> baml.iter.Iterator<Error = never, Item = string> throws never {
+function user.own_inferred_from_map_keys(m: map<string, int>) -> baml.iter.Iterator<Error = never, Item = string> throws never {
   { : baml.iter.Iterator<Error = never, Item = string>
-    let keys = m.keys() : baml.iter.Iterator<Error = never, Item = string>
+    own keys = m.keys() : baml.iter.Iterator<Error = never, Item = string>
     keys : baml.iter.Iterator<Error = never, Item = string>
   }
 }
 function user.snapshot_builtin_method_calls(arr: string[], m: map<string, int>, s: string) -> int throws never {
   { : int
-    let len = arr.length() : int
-    let keys = m.keys() : baml.iter.Iterator<Error = never, Item = string>
-    let parts = s.split(",") : string[]
+    own len = arr.length() : int
+    own keys = m.keys() : baml.iter.Iterator<Error = never, Item = string>
+    own parts = s.split(",") : string[]
     len : int
   }
 }

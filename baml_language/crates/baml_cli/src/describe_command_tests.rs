@@ -129,7 +129,7 @@ enum Color {
             r#"
 /// Extract a point from text.
 function ExtractPoint(text: string) -> Point {
-    let result = Point { x: 0, y: 0 };
+    own result = Point { x: 0, y: 0 };
     return result;
 }
 "#,
@@ -356,7 +356,7 @@ interface Named {
     ///
     /// Meant for demos.
     function greet(self) -> string throws never {
-        let base = self.label();
+        own base = self.label();
         base
     }
 }
@@ -1498,6 +1498,12 @@ fn render_keyword_spawn() {
 }
 
 #[test]
+fn render_keyword_scope() {
+    let output = capture_keyword("scope");
+    insta::assert_snapshot!(output);
+}
+
+#[test]
 fn render_keyword_defer() {
     let output = capture_keyword("defer");
     insta::assert_snapshot!(output);
@@ -1808,7 +1814,7 @@ class Counter {
 }
 
 function use_counter() -> int {
-    let c = Counter.zero();
+    own c = Counter.zero();
     c.inc()
 }
 "#,
@@ -1850,7 +1856,7 @@ function use_counter() -> int {
 
 #[test]
 fn full_body_flag_shows_entire_body_without_truncation() {
-    let mut lines = String::from("function long_fn(x: int) -> int {\n    let acc = x;\n");
+    let mut lines = String::from("function long_fn(x: int) -> int {\n    own acc = x;\n");
     for i in 0..45 {
         lines.push_str(&format!("    acc = acc + {i};\n"));
     }

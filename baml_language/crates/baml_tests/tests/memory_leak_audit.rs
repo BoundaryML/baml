@@ -52,9 +52,9 @@ fn project_source(n_funcs: usize, edit_tag: usize) -> String {
         s.push_str(&format!(
             r#"
 function Process{i}(input: string, count: int) -> string {{
-  let x = input;
-  let y = count + {edit_tag};
-  let z = x;
+  own x = input;
+  own y = count + {edit_tag};
+  own z = x;
   if (y > 10) {{ z }} else {{ x }}
 }}
 "#
@@ -174,7 +174,7 @@ fn editing_session_rename_churn() {
     for i in 1..=iters {
         let name_suffix = format!("N{i}");
         let text = format!(
-            "{base}\nfunction Fresh{name_suffix}(a: string) -> string {{\n  let q = a;\n  q\n}}\n"
+            "{base}\nfunction Fresh{name_suffix}(a: string) -> string {{\n  own q = a;\n  q\n}}\n"
         );
         db.file(&file_path, &text);
         let _diags = baml_db::collect_compiler2_diagnostics(&db);

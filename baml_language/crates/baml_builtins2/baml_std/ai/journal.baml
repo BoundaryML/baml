@@ -21,7 +21,7 @@ class Journal {
 
     /// The driving runner is the only writer; clients and tools never append.
     function append_all(self, events: root.events.Event[]) -> void {
-        for (let e in events) {
+        for (own e in events) {
             self.log.push(e);
         }
     }

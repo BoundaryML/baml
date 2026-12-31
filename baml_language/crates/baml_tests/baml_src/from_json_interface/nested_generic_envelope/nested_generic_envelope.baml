@@ -22,13 +22,13 @@ function parse_json<T>(raw: string) -> T {
 }
 
 test "nested generic target decodes through the inner override" {
-    let e = baml.json.to<Envelope<Tag>>(baml.json.parse("{\"item\":1}"));
+    own e = baml.json.to<Envelope<Tag>>(baml.json.parse("{\"item\":1}"));
     assert.equal(e.item.id, 1)
     assert.equal(e.item.note, "decoded")
 }
 
 test "nested generic target decodes through a generic wrapper" {
-    let e = parse_json<Envelope<Tag>>("{\"item\":2}");
+    own e = parse_json<Envelope<Tag>>("{\"item\":2}");
     assert.equal(e.item.id, 2)
     assert.equal(e.item.note, "decoded")
 }

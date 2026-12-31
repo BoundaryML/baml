@@ -4,7 +4,7 @@
 function LoopStmts(items: int[], flag: bool) -> int {
 
     // ===== Basic while loop =====
-    let a = 0;
+    own a = 0;
     while (a < 10) {
         a += 1;
     };
@@ -67,29 +67,29 @@ function LoopStmts(items: int[], flag: bool) -> int {
     ///////////////////
 
     // ===== C-style for loop =====
-    let result = 0;
-    for (let i = 0; i < 10; i += 1) {
+    own result = 0;
+    for (own i = 0; i < 10; i += 1) {
         result += i;
     };
 
     // ===== C-style for with complex expressions =====
-    for (let i = 0; i < 100 && flag; i += 2) {
+    for (own i = 0; i < 100 && flag; i += 2) {
         result += i;
     };
 
     // ===== Iterator-style for loop =====
-    for (let item in items) {
+    for (own item in items) {
         result += item;
     };
 
     // ===== For-in with array literal =====
-    for (let x in [1, 2, 3, 4, 5]) {
+    for (own x in [1, 2, 3, 4, 5]) {
         result += x;
     };
 
     // ===== Nested for loops =====
-    for (let i in [1, 2, 3]) {
-        for (let j in [4, 5, 6]) {
+    for (own i in [1, 2, 3]) {
+        for (own j in [4, 5, 6]) {
             result += i * j;
         };
     };
@@ -100,7 +100,7 @@ function LoopStmts(items: int[], flag: bool) -> int {
     // 3 open paren leading
     ( // 4 open paren trailing
     // 5 init leading
-    let // 6 let trailing
+    own // 6 own trailing
     // 7 var name leading
     i // 8 var name trailing
     = // 9 equals trailing
@@ -129,7 +129,7 @@ function LoopStmts(items: int[], flag: bool) -> int {
     /* 3 open paren leading */
     ( /* 4 open paren trailing */
     /* 5 init leading */
-    let /* 6 let trailing */
+    own /* 6 own trailing */
     /* 7 var name leading */
     i /* 8 var name trailing */
     = /* 9 equals trailing */
@@ -157,8 +157,8 @@ function LoopStmts(items: int[], flag: bool) -> int {
     for // 2 for keyword trailing
     // 3 open paren leading
     ( // 4 open paren trailing
-    // 5 let leading
-    let // 6 let trailing
+    // 5 own leading
+    own // 6 own trailing
     // 7 var name leading
     item // 8 var name trailing
     // 9 in leading
@@ -179,8 +179,8 @@ function LoopStmts(items: int[], flag: bool) -> int {
     for /* 2 for keyword trailing */
     /* 3 open paren leading */
     ( /* 4 open paren trailing */
-    /* 5 let leading */
-    let /* 6 let trailing */
+    /* 5 own leading */
+    own /* 6 own trailing */
     /* 7 var name leading */
     item /* 8 var name trailing */
     /* 9 in leading */
@@ -207,22 +207,22 @@ function LoopStmts(items: int[], flag: bool) -> int {
     };
 
     // ===== Long C-style for exceeding limit =====
-    for (let very_long_variable_name = 0; very_long_variable_name < 1000 && flag; very_long_variable_name += 1) {
+    for (own very_long_variable_name = 0; very_long_variable_name < 1000 && flag; very_long_variable_name += 1) {
         result += very_long_variable_name;
     };
 
     // ===== Very long C-style for far exceeding limit =====
-    for (let extremely_long_loop_counter_variable = a * a + result * result; extremely_long_loop_counter_variable < 1000000 && flag && a > 0; extremely_long_loop_counter_variable += a + result) {
+    for (own extremely_long_loop_counter_variable = a * a + result * result; extremely_long_loop_counter_variable < 1000000 && flag && a > 0; extremely_long_loop_counter_variable += a + result) {
         result += extremely_long_loop_counter_variable;
     };
 
     // ===== Long for-in with long array exceeding limit =====
-    for (let item in ["very long string one", "very long string two", "very long string three", "very long string four"]) {
+    for (own item in ["very long string one", "very long string two", "very long string three", "very long string four"]) {
         result += 1;
     };
 
     // ===== Very long for-in with complex iterator exceeding limit =====
-    for (let extremely_long_item_variable_name in ["alpha bravo charlie", "delta echo foxtrot", "golf hotel india", "juliet kilo lima", "mike november oscar", "papa quebec romeo"]) {
+    for (own extremely_long_item_variable_name in ["alpha bravo charlie", "delta echo foxtrot", "golf hotel india", "juliet kilo lima", "mike november oscar", "papa quebec romeo"]) {
         result += 1;
     };
 
@@ -268,7 +268,7 @@ function LoopStmts(items: int[], flag: bool) -> int {
     // 3 open paren leading
     ( // 4 open paren trailing
     // 5 init leading
-    let // 6 let trailing
+    own // 6 own trailing
     // 7 name leading
     extremely_long_loop_counter_variable // 8 name trailing
     = // 9 equals trailing
@@ -297,7 +297,7 @@ function LoopStmts(items: int[], flag: bool) -> int {
     /* 3 open paren leading */
     ( /* 4 open paren trailing */
     /* 5 init leading */
-    let /* 6 let trailing */
+    own /* 6 own trailing */
     /* 7 name leading */
     extremely_long_loop_counter_variable /* 8 name trailing */
     = /* 9 equals trailing */
@@ -325,8 +325,8 @@ function LoopStmts(items: int[], flag: bool) -> int {
     for // 2 for trailing
     // 3 open paren leading
     ( // 4 open paren trailing
-    // 5 let leading
-    let // 6 let trailing
+    // 5 own leading
+    own // 6 own trailing
     // 7 name leading
     extremely_long_item_variable_name // 8 name trailing
     // 9 in leading
@@ -349,8 +349,8 @@ function LoopStmts(items: int[], flag: bool) -> int {
     for /* 2 for trailing */
     /* 3 open paren leading */
     ( /* 4 open paren trailing */
-    /* 5 let leading */
-    let /* 6 let trailing */
+    /* 5 own leading */
+    own /* 6 own trailing */
     /* 7 name leading */
     extremely_long_item_variable_name /* 8 name trailing */
     /* 9 in leading */
@@ -369,20 +369,20 @@ function LoopStmts(items: int[], flag: bool) -> int {
     ///////////////////
 
     // ===== Deeply nested loops (3 levels) =====
-    for (let i in [1, 2, 3]) {
-        for (let j in [4, 5, 6]) {
-            for (let k in [7, 8, 9]) {
+    for (own i in [1, 2, 3]) {
+        for (own j in [4, 5, 6]) {
+            for (own k in [7, 8, 9]) {
                 result += i * j * k;
             };
         };
     };
 
     // ===== Deeply nested while loops (3 levels) =====
-    let outer = 0;
+    own outer = 0;
     while (outer < 3) {
-        let middle = 0;
+        own middle = 0;
         while (middle < 3) {
-            let inner = 0;
+            own inner = 0;
             while (inner < 3) {
                 result += outer + middle + inner;
                 inner += 1;
@@ -393,32 +393,32 @@ function LoopStmts(items: int[], flag: bool) -> int {
     };
 
     // ===== Deeply nested loops with break/continue/match =====
-    for (let i in [1, 2, 3, 4, 5]) {
+    for (own i in [1, 2, 3, 4, 5]) {
         if (i == 3) {
             continue;
         }
-        for (let j in [10, 20, 30, 40, 50]) {
-            let val = match (i * j) {
+        for (own j in [10, 20, 30, 40, 50]) {
+            own val = match (i * j) {
                 0 => {
                     break;
                     0
                 },
-                let n: int if n > 100 => {
+                own n: int if n > 100 => {
                     continue;
                     n
                 },
-                let n: int => n
+                own n: int => n
             };
             result += val;
         };
     };
 
     // ===== Very deeply nested (4 levels) with mixed loop types =====
-    let lvl1 = 0;
+    own lvl1 = 0;
     while (lvl1 < 2) {
-        for (let lvl2 in [1, 2]) {
-            for (let lvl3 = 0; lvl3 < 2; lvl3 += 1) {
-                let lvl4 = 0;
+        for (own lvl2 in [1, 2]) {
+            for (own lvl3 = 0; lvl3 < 2; lvl3 += 1) {
+                own lvl4 = 0;
                 while (lvl4 < 2) {
                     result += lvl1 + lvl2 + lvl3 + lvl4;
                     lvl4 += 1;
@@ -429,16 +429,16 @@ function LoopStmts(items: int[], flag: bool) -> int {
     };
 
     // ===== Nested loop with long inner condition exceeding limit =====
-    for (let i in items) {
-        for (let j = i * i + result * result; j < 1000000 && flag && i > 0 && result > 0 && j != 42; j += i + result + 1) {
+    for (own i in items) {
+        for (own j = i * i + result * result; j < 1000000 && flag && i > 0 && result > 0 && j != 42; j += i + result + 1) {
             result += j;
         };
     };
 
     // ===== Deeply nested with if/match in body exceeding limit =====
-    for (let i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
-        for (let j in [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]) {
-            let computation = if (i * j > 500 && i + j < 100) {
+    for (own i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+        for (own j in [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]) {
+            own computation = if (i * j > 500 && i + j < 100) {
                 match (i % 3) {
                     0 => i * j + result,
                     1 => i * j - result,
@@ -456,31 +456,31 @@ function LoopStmts(items: int[], flag: bool) -> int {
         a += 1;
     };
 
-    for    (  let  i  =  0  ;  i  <  10  ;  i  +=  1  )    {
+    for    (  own  i  =  0  ;  i  <  10  ;  i  +=  1  )    {
         result += i;
     };
 
-    for    (  let  item  in  items  )    {
+    for    (  own  item  in  items  )    {
         result += item;
     };
 
     // ===== Let statement variations =====
-    let plain = 1;
-    let typed: int = 2;
-    let complex_init = a + result;
+    own plain = 1;
+    own typed: int = 2;
+    own complex_init = a + result;
 
-    // ===== Long let with type annotation exceeding limit =====
-    let very_long_variable_name_for_testing_wrapping: map<string, int | string | bool | float | null> = {"key": 42};
+    // ===== Long own with type annotation exceeding limit =====
+    own very_long_variable_name_for_testing_wrapping: map<string, int | string | bool | float | null> = {"key": 42};
 
-    // ===== Very long let with expression exceeding limit =====
-    let another_extremely_long_variable_name = a * a + result * result + a * result + a + result + a * a * a + result * result * result + a * result * a + result * a * result;
+    // ===== Very long own with expression exceeding limit =====
+    own another_extremely_long_variable_name = a * a + result * result + a * result + a + result + a * a * a + result * result * result + a * result * a + result * a * result;
 
-    // ===== Long let with nested generic type exceeding limit =====
-    let deeply_typed: map<string, map<string, map<string, int | string | bool>>> = {"outer": {"inner": {"deep": 42}}};
+    // ===== Long own with nested generic type exceeding limit =====
+    own deeply_typed: map<string, map<string, map<string, int | string | bool>>> = {"outer": {"inner": {"deep": 42}}};
 
-    // ===== Trivia on let statement (line comments) =====
-    // 1 let keyword leading
-    let // 2 let keyword trailing
+    // ===== Trivia on own statement (line comments) =====
+    // 1 own keyword leading
+    own // 2 own keyword trailing
     // 3 name leading
     trivia_var // 4 name trailing
     // 5 colon leading
@@ -493,9 +493,9 @@ function LoopStmts(items: int[], flag: bool) -> int {
     42 // 12 value trailing
     ; // 13 semicolon trailing
 
-    // ===== Trivia on let statement (block comments) =====
-    /* 1 let keyword leading */
-    let /* 2 let keyword trailing */
+    // ===== Trivia on own statement (block comments) =====
+    /* 1 own keyword leading */
+    own /* 2 own keyword trailing */
     /* 3 name leading */
     trivia_var_block /* 4 name trailing */
     /* 5 colon leading */
@@ -508,9 +508,9 @@ function LoopStmts(items: int[], flag: bool) -> int {
     42 /* 12 value trailing */
     ; /* 13 semicolon trailing */
 
-    // ===== Trivia on wrapping let with long type (line comments) =====
-    // 1 let leading
-    let // 2 let trailing
+    // ===== Trivia on wrapping own with long type (line comments) =====
+    // 1 own leading
+    own // 2 own trailing
     // 3 name leading
     very_long_variable_name_for_testing_wrapping // 4 name trailing
     // 5 colon leading
@@ -525,9 +525,9 @@ function LoopStmts(items: int[], flag: bool) -> int {
 
     ///////////////////
 
-    // ===== Trivia on wrapping let with long type (block comments) =====
-    /* 1 let leading */
-    let /* 2 let trailing */
+    // ===== Trivia on wrapping own with long type (block comments) =====
+    /* 1 own leading */
+    own /* 2 own trailing */
     /* 3 name leading */
     very_long_variable_name_for_testing_wrapping /* 4 name trailing */
     /* 5 colon leading */
@@ -542,9 +542,9 @@ function LoopStmts(items: int[], flag: bool) -> int {
 
     ///////////////////
 
-    // ===== Trivia on wrapping let with long expression (line comments) =====
-    // 1 let leading
-    let // 2 let trailing
+    // ===== Trivia on wrapping own with long expression (line comments) =====
+    // 1 own leading
+    own // 2 own trailing
     // 3 name leading
     another_extremely_long_variable_name // 4 name trailing
     // 5 equals leading
@@ -555,9 +555,9 @@ function LoopStmts(items: int[], flag: bool) -> int {
 
     ///////////////////
 
-    // ===== Trivia on wrapping let with long expression (block comments) =====
-    /* 1 let leading */
-    let /* 2 let trailing */
+    // ===== Trivia on wrapping own with long expression (block comments) =====
+    /* 1 own leading */
+    own /* 2 own trailing */
     /* 3 name leading */
     another_extremely_long_variable_name /* 4 name trailing */
     /* 5 equals leading */

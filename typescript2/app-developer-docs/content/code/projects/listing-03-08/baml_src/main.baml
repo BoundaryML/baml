@@ -1,7 +1,7 @@
 // docs:start all
 function route_for(tokens: int) -> string {
     // docs:start choice
-    let model = if (tokens <= 8_000) {
+    own model = if (tokens <= 8_000) {
         "mini"
     } else if (tokens <= 100_000) {
         "standard"

@@ -53,8 +53,8 @@ class TestCollector {
         runner: TestRunner?,
         declaration_offset: int?,
     ) -> void {
-        let full_name = root._qualified_test_name("test", self.prefix, name);
-        let _ = self.tests.push(TestRegistration {
+        own full_name = root._qualified_test_name("test", self.prefix, name);
+        own _ = self.tests.push(TestRegistration {
             name: root._claim_test_name(self.test_counts, full_name),
             body: body,
             runner: runner,
@@ -78,8 +78,8 @@ class TestCollector {
         runner: TestSetRunner?,
         declaration_offset: int?,
     ) -> void {
-        let full_name = root._qualified_test_name("testset", self.prefix, name);
-        let _ = self.testsets.push(TestSetRegistration {
+        own full_name = root._qualified_test_name("testset", self.prefix, name);
+        own _ = self.testsets.push(TestSetRegistration {
             name: root._claim_test_name(self.testset_counts, full_name),
             collector: collector,
             runner: runner,
@@ -89,7 +89,7 @@ class TestCollector {
 
     function _nested_site(self, declaration_offset: int?) -> string? {
         match ((self.source_site, declaration_offset)) {
-            (let base: string, let offset: int) => base + "@" + string.from(offset),
+            own (base: string, offset: int) => base + "@" + string.from(offset),
             _ => null,
         }
     }
@@ -106,8 +106,8 @@ class TestCollector {
         runner: TestRunner?,
         site: string,
     ) -> void {
-        let full_name = root._qualified_test_name("test", owner, name);
-        let _ = self.tests.push(TestRegistration {
+        own full_name = root._qualified_test_name("test", owner, name);
+        own _ = self.tests.push(TestRegistration {
             name: root._claim_test_name(self.test_counts, full_name),
             body: body,
             runner: runner,
@@ -123,8 +123,8 @@ class TestCollector {
         runner: TestSetRunner?,
         site: string,
     ) -> void {
-        let full_name = root._qualified_test_name("testset", owner, name);
-        let _ = self.testsets.push(TestSetRegistration {
+        own full_name = root._qualified_test_name("testset", owner, name);
+        own _ = self.testsets.push(TestSetRegistration {
             name: root._claim_test_name(self.testset_counts, full_name),
             collector: collector,
             runner: runner,
@@ -158,10 +158,10 @@ function _numbered_test_name(full_name: string, count: int) -> string {
 /// An id counts toward itself and toward its prefix before every `#`, so an
 /// explicit `name#x` is a duplicate of `name`.
 function _claim_test_name(counts: map<string, int>, full_name: string) -> string {
-    let final_name = root._numbered_test_name(full_name, counts.get(full_name) ?? 0);
-    let parts = final_name.split("#");
-    let counted = parts[0];
-    for (let i = 1; i < parts.length(); i += 1) {
+    own final_name = root._numbered_test_name(full_name, counts.get(full_name) ?? 0);
+    own parts = final_name.split("#");
+    own counted = parts[0];
+    for (own i = 1; i < parts.length(); i += 1) {
         counts.set(counted, (counts.get(counted) ?? 0) + 1);
         counted = counted + "#" + parts[i];
     }
@@ -185,8 +185,8 @@ implement reflect._TestSource for TestFile {
     function package_tests(self, package: reflect.Package) -> map<string, () -> null throws unknown>
         throws unknown
     {
-        let tests: map<string, () -> null throws unknown> = {};
-        for (let registered in root.registry(package = package).collector.tests) {
+        own tests: map<string, () -> null throws unknown> = {};
+        for (own registered in root.registry(package = package).collector.tests) {
             tests.set(registered.name, registered.body);
         }
         tests
@@ -200,13 +200,13 @@ implement reflect._TestSource for TestFile {
 /// to the program's root package, which is what a host that runs tests asks
 /// for.
 function registry(package: reflect.Package = reflect.Package.root()) -> TestRegistry {
-    let collector = TestCollector.new("");
-    let globals = package.globals();
-    for (let name in globals.keys()) {
+    own collector = TestCollector.new("");
+    own globals = package.globals();
+    for (own name in globals.keys()) {
         if (name.ends_with(".$tests")) {
-            if let sources: reflect._TestSource[] = globals[name] {
-                for (let source in sources) {
-                    if let file: TestFile = source {
+            if own sources: reflect._TestSource[] = globals[name] {
+                for (own source in sources) {
+                    if own file: TestFile = source {
                         (file.register)(collector)
                     }
                 }
@@ -248,17 +248,17 @@ class TestRegistry {
     /// Tests are serialized before testsets by design — tests are leaf items,
     /// testsets are containers.
     function serialize(self) -> SerializedTestDef[] {
-        let items: SerializedTestDef[] = [];
-        for (let t in self.collector.tests) {
+        own items: SerializedTestDef[] = [];
+        for (own t in self.collector.tests) {
             items.push(SerializedTest {
                 type: "test",
                 name: t.name,
             })
         }
-        for (let ts in self.collector.testsets) {
-            let expanded = self.expansions.get(ts.name);
+        for (own ts in self.collector.testsets) {
+            own expanded = self.expansions.get(ts.name);
             match (expanded) {
-                let sub: TestRegistry => {
+                own sub: TestRegistry => {
                     items.push(SerializedTestSet {
                         name: ts.name,
                         items: sub.serialize(),
@@ -278,12 +278,12 @@ class TestRegistry {
 
     /// Find test by name in root collector, then recurse into expanded sub-registries.
     function run_test(self, name: string) -> TestReport {
-        for (let t in self.collector.tests) {
+        for (own t in self.collector.tests) {
             if (t.name == name) {
                 return root._run_test(t.body, t.runner, root._default_test_timeout_ms());
             }
         }
-        for (let (let k, let sub) in self.expansions.entries()) {
+        for (own (k, sub) in self.expansions.entries()) {
             if (name.starts_with(k + "::")) {
                 return sub.run_test(name);
             }
@@ -292,7 +292,7 @@ class TestRegistry {
     }
 
     function run_testset(self, name: string) -> TestSetReport {
-        for (let ts in self.collector.testsets) {
+        for (own ts in self.collector.testsets) {
             if (ts.name == name) {
                 return root._run_testset(
                     root._testset_children(
@@ -304,7 +304,7 @@ class TestRegistry {
                 );
             }
         }
-        for (let (let k, let sub) in self.expansions.entries()) {
+        for (own (k, sub) in self.expansions.entries()) {
             if (name.starts_with(k + "::")) {
                 return sub.run_testset(name);
             }
@@ -341,16 +341,16 @@ class TestRegistry {
         // Always discover the selected leaf IDs first. Besides supplying canonical
         // console identities, this makes structural registration errors actionable
         // even when the unfiltered execution path preserves run_all semantics.
-        let selected_names = root._select_names_layered(
+        own selected_names = root._select_names_layered(
             self,
             profile_include,
             profile_exclude,
             cli_include,
             cli_exclude,
         );
-        let run = root._test_run(max_concurrency, timeout_ms);
+        own run = root._test_run(max_concurrency, timeout_ms);
         run.schedule = root._schedule(fail_fast);
-        let report = if (
+        own report = if (
             profile_include.length() == 0
                 && profile_exclude.length() == 0
                 && cli_include.length() == 0
@@ -386,13 +386,13 @@ class TestRegistry {
     /// Expand a lazy testset by name. Searches recursively through expanded
     /// sub-registries so nested testsets can be expanded too.
     function expand_set(self, name: string) -> SerializedTestDef[] {
-        for (let ts in self.collector.testsets) {
+        for (own ts in self.collector.testsets) {
             if (ts.name == name) {
                 self._expand_testset_registry(ts);
                 return self.serialize();
             }
         }
-        for (let (let k, let sub) in self.expansions.entries()) {
+        for (own (k, sub) in self.expansions.entries()) {
             if (name.starts_with(k + "::")) {
                 return sub.expand_set(name);
             }
@@ -402,18 +402,18 @@ class TestRegistry {
 
     function _expand_testset_registry(self, ts: TestSetRegistration) -> TestRegistry {
         match (self.expansions.get(ts.name)) {
-            let existing: TestRegistry => existing,
+            own existing: TestRegistry => existing,
             null => {
-                let start = baml.time.Instant.now();
-                let sub_collector = TestCollector.new(ts.name);
+                own start = baml.time.Instant.now();
+                own sub_collector = TestCollector.new(ts.name);
                 sub_collector.source_site = ts.site;
                 (ts.collector)(sub_collector);
-                let elapsed = start.elapsed().to_milliseconds().to_int() catch (_) {
-                    baml.errors.InvalidArgument { message } => {
+                own elapsed = start.elapsed().to_milliseconds().to_int() catch (_) {
+                    own baml.errors.InvalidArgument { message } => {
                         baml.sys.panic("testing: expansion duration: " + message)
                     },
                 };
-                let sub_registry = TestRegistry {
+                own sub_registry = TestRegistry {
                     collector: sub_collector,
                     expansions: {},
                     loading_time_ms: elapsed,
@@ -430,11 +430,11 @@ function _testset_children(
     run: _TestRun,
     under_runner: bool,
 ) -> TestSetChild[] {
-    let children: TestSetChild[] = [];
-    for (let t in registry.collector.tests) {
+    own children: TestSetChild[] = [];
+    for (own t in registry.collector.tests) {
         children.push(root._test_child(t, run, under_runner))
     }
-    for (let ts in registry.collector.testsets) {
+    for (own ts in registry.collector.testsets) {
         children.push(root._testset_child(registry, ts, run, under_runner))
     }
     children
@@ -446,16 +446,16 @@ function _testset_children_selected(
     run: _TestRun,
     under_runner: bool,
 ) -> TestSetChild[] {
-    let children: TestSetChild[] = [];
-    for (let t in registry.collector.tests) {
+    own children: TestSetChild[] = [];
+    for (own t in registry.collector.tests) {
         if (names.includes(t.name)) {
             children.push(root._test_child(t, run, under_runner))
         } else {
             null
         }
     }
-    for (let ts in registry.collector.testsets) {
-        let prefix = `${ts.name}::`;
+    for (own ts in registry.collector.testsets) {
+        own prefix = `${ts.name}::`;
         // Select testsets by descendant match only. `names` holds leaf paths, and a
         // testset contributes only "name::..." descendants — never a bare "name" — so
         // an exact ts.name match can happen only when a same-named top-level `test`
@@ -480,8 +480,8 @@ function _test_child(
     run: _TestRun,
     under_runner: bool,
 ) -> TestSetChild {
-    let name = registration.name;
-    let schedule = run.schedule;
+    own name = registration.name;
+    own schedule = run.schedule;
     TestSetChild {
         name: name,
         run: () -> ChildReport {
@@ -493,7 +493,7 @@ function _test_child(
                     runs: [],
                 };
             }
-            let report = root._run_test(registration.body, registration.runner, run.timeout_ms);
+            own report = root._run_test(registration.body, registration.runner, run.timeout_ms);
             if (!under_runner && report.outcome != "pass") {
                 schedule.signal()
             } else {
@@ -513,8 +513,8 @@ function _testset_child(
     run: _TestRun,
     under_runner: bool,
 ) -> TestSetChild {
-    let schedule = run.schedule;
-    let inner_under_runner = under_runner || ts.runner != null;
+    own schedule = run.schedule;
+    own inner_under_runner = under_runner || ts.runner != null;
     TestSetChild {
         name: ts.name,
         test_run: run,
@@ -536,8 +536,8 @@ function _testset_child(
             }
             // A collector that throws has no children to signal, so the
             // testset signals for it, as a runner signals its verdict.
-            let expansion_failed = false;
-            let report = root._run_testset(
+            own expansion_failed = false;
+            own report = root._run_testset(
                 root._testset_children(
                     registry._expand_testset_registry(ts),
                     run,
@@ -571,8 +571,8 @@ function _testset_child_selected(
     run: _TestRun,
     under_runner: bool,
 ) -> TestSetChild {
-    let schedule = run.schedule;
-    let inner_under_runner = under_runner || ts.runner != null;
+    own schedule = run.schedule;
+    own inner_under_runner = under_runner || ts.runner != null;
     TestSetChild {
         name: ts.name,
         test_run: run,
@@ -594,8 +594,8 @@ function _testset_child_selected(
             }
             // A collector that throws has no children to signal, so the
             // testset signals for it, as a runner signals its verdict.
-            let expansion_failed = false;
-            let report = root._run_testset(
+            own expansion_failed = false;
+            own report = root._run_testset(
                 root._testset_children_selected(
                     registry._expand_testset_registry(ts),
                     names,
@@ -636,16 +636,16 @@ function _signal_testset(schedule: _Schedule, signals: bool, report: TestSetRepo
 }
 
 function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport {
-    let passed = 0;
-    let failed = 0;
-    let has_error = false;
-    let failed_names: string[] = [];
-    let results: ChildReport[] = [];
-    let result_names: string[] = [];
-    for (let (let child_name, let result) in named_results) {
-        let outcome = match (result) {
-            let report: TestReport => report.outcome,
-            let report: TestSetReport => report.outcome,
+    own passed = 0;
+    own failed = 0;
+    own has_error = false;
+    own failed_names: string[] = [];
+    own results: ChildReport[] = [];
+    own result_names: string[] = [];
+    for (own (child_name, result) in named_results) {
+        own outcome = match (result) {
+            own report: TestReport => report.outcome,
+            own report: TestSetReport => report.outcome,
         };
         // Cut off before it started: in no report, like a refused child.
         if (outcome == "skip") {
@@ -657,9 +657,9 @@ function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport
             passed += 1;
         } else {
             failed += 1;
-            let child_failed_names = match (result) {
-                let report: TestReport => [child_name],
-                let report: TestSetReport => {
+            own child_failed_names = match (result) {
+                own report: TestReport => [child_name],
+                own report: TestSetReport => {
                     if (report.failed_names.length() > 0) {
                         report.failed_names
                     } else {
@@ -667,7 +667,7 @@ function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport
                     }
                 },
             };
-            for (let name in child_failed_names) {
+            for (own name in child_failed_names) {
                 failed_names.push(name)
             }
             if (outcome == "error") {
@@ -677,7 +677,7 @@ function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport
             }
         }
     }
-    let outcome: Outcome = if (has_error) {
+    own outcome: Outcome = if (has_error) {
         "error"
     } else if (failed == 0) {
         "pass"
@@ -704,6 +704,8 @@ function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport
 /// nothing (no VM thread, no watchdog timer) until a slot frees.
 class _TestRun {
     free: int,
+    // Held to change `free` and `waiters`. `Mutex` will replace it.
+    lock: baml.sync.Semaphore,
     // Per-test deadline in milliseconds. Zero or negative means no deadline.
     timeout_ms: int,
     waiters: _Waiter[],
@@ -711,8 +713,8 @@ class _TestRun {
 
     /// Wait for a concurrency slot.
     function acquire(self) -> null throws never {
-        let me = _Waiter { granted: false };
-        baml.sync.atomic(self, () -> null {
+        own me = _Waiter { granted: false };
+        self.lock.with(() -> null {
             self.waiters.push(me);
             self._grant()
         });
@@ -726,18 +728,18 @@ class _TestRun {
     }
 
     function release(self) -> null throws never {
-        baml.sync.atomic(self, () -> null {
+        self.lock.with(() -> null {
             self.free = self.free + 1;
             self._grant()
         })
     }
 
     // Hand free slots to waiting leaves in FIFO order. Callers hold
-    // `atomic(self)`.
+    // `self.lock`.
     function _grant(self) -> null throws never {
         while (self.free > 0 && self.waiters.length() > 0) {
             self.free = self.free - 1;
-            if let waiter: _Waiter = self.waiters.remove_at(0) {
+            if own waiter: _Waiter = self.waiters.remove_at(0) {
                 waiter.granted = true;
             } else {
                 null
@@ -765,10 +767,9 @@ class _Schedule {
         if (self.fail_fast == "off") {
             return null;
         }
-        baml.sync.atomic(self, () -> null {
-            self.stopped = true;
-            null
-        })
+        // One flag, only ever set, needs no lock. `Mutex` will guard it.
+        self.stopped = true;
+        null
     }
 }
 
@@ -789,13 +790,14 @@ function _default_test_timeout_ms() -> int {
 /// from creating thousands of live VM threads while staying above any real
 /// machine's core count (the CLI always passes an explicit budget).
 function _test_run(max_concurrency: int, timeout_ms: int) -> _TestRun {
-    let capacity = if (max_concurrency > 0) {
+    own capacity = if (max_concurrency > 0) {
         max_concurrency
     } else {
         64
     };
     _TestRun {
         free: capacity,
+        lock: baml.sync._lock(),
         timeout_ms: timeout_ms,
         waiters: [],
         schedule: root._schedule("off"),
@@ -803,9 +805,9 @@ function _test_run(max_concurrency: int, timeout_ms: int) -> _TestRun {
 }
 
 function _run_children_parallel(children: TestSetChild[]) -> TestSetReport throws never {
-    let futures: baml.future.Future<_NamedChildReport, never>[] = [];
-    for (let child in children) {
-        let run = child.test_run;
+    own futures: baml.future.Future<_NamedChildReport, never>[] = [];
+    for (own child in children) {
+        own run = child.test_run;
         if (child.is_container) {
             if (!(child.admit)()) {
                 continue;
@@ -827,7 +829,7 @@ function _run_children_parallel(children: TestSetChild[]) -> TestSetReport throw
                 continue;
             }
             futures.push(spawn {
-                let named = (child.name, (child.run)());
+                own named = (child.name, (child.run)());
                 // `run` is total: a leaf is `run_test`, whose runner arm
                 // catches middleware panics precisely so this release is
                 // reached on every outcome.
@@ -836,7 +838,7 @@ function _run_children_parallel(children: TestSetChild[]) -> TestSetReport throw
             })
         }
     }
-    let named_results = await baml.future.all(futures);
+    own named_results = await baml.future.all(futures);
     root._aggregate_reports(named_results)
 }
 
@@ -849,14 +851,14 @@ function _run_body(body: TestBody) -> RunReport throws never {
             message: null,
         }
     } catch_all (e, ctx) {
-        let p: baml.panics.UserPanic => {
+        own p: baml.panics.UserPanic => {
             RunReport {
                 outcome: "fail",
                 duration_ms: 0,
                 message: p.message,
             }
         },
-        let p: baml.panics.AssertionFailed => {
+        own p: baml.panics.AssertionFailed => {
             RunReport {
                 outcome: "fail",
                 duration_ms: 0,
@@ -888,20 +890,20 @@ function _run_body(body: TestBody) -> RunReport throws never {
 /// hanging the whole run. A non-positive value means no deadline: the body is
 /// called directly, in this task, with no spawn, timer, race or cancellation.
 function _run_test(body: TestBody, runner: TestRunner?, timeout_ms: int) -> TestReport {
-    let base_run: TestReportThunk = () -> TestReport {
-        let start = baml.time.Instant.now();
-        let result = if (timeout_ms > 0) {
-            let work: baml.future.Future<RunReport, never> = spawn { root._run_body(body) };
-            let timer: baml.future.Future<RunReport, never> = spawn {
+    own base_run: TestReportThunk = () -> TestReport {
+        own start = baml.time.Instant.now();
+        own result = if (timeout_ms > 0) {
+            own work: baml.future.Future<RunReport, never> = spawn { root._run_body(body) };
+            own timer: baml.future.Future<RunReport, never> = spawn {
                 baml.sys.sleep(baml.time.Duration.from_milliseconds(timeout_ms));
                 // Read before the race cancels the body: where it is stuck,
                 // and every task it is waiting on. Guard with `catch_all_panics`
                 // so native/non-host runtimes that panic with `HostUnavailable`
                 // still surface the timeout message.
-                let report = baml.future._task_report(work._id()) catch_all_panics (_) {
+                own report = baml.future._task_report(work._id()) catch_all_panics (_) {
                     _ => "",
                 };
-                let stuck = if (report == "") { "" } else { "\n" + report };
+                own stuck = if (report == "") { "" } else { "\n" + report };
                 RunReport {
                     outcome: "fail",
                     duration_ms: 0,
@@ -923,8 +925,8 @@ function _run_test(body: TestBody, runner: TestRunner?, timeout_ms: int) -> Test
         } else {
             root._run_body(body)
         };
-        let duration = start.elapsed().to_milliseconds().to_int() catch (_) {
-            baml.errors.InvalidArgument { message } => {
+        own duration = start.elapsed().to_milliseconds().to_int() catch (_) {
+            own baml.errors.InvalidArgument { message } => {
                 baml.sys.panic("testing: test duration: " + message)
             },
         };
@@ -941,13 +943,13 @@ function _run_test(body: TestBody, runner: TestRunner?, timeout_ms: int) -> Test
     };
     match (runner) {
         null => base_run(),
-        let r: TestRunner => {
+        own r: TestRunner => {
             // Runner middleware is user code with no totality contract of its
             // own. Catching here is what makes `run_test` total: a panicking
             // runner becomes a failed report, never a throw that escapes the
             // leaf's task.
             {
-                let wrapped: TestReportThunk = r(base_run);
+                own wrapped: TestReportThunk = r(base_run);
                 wrapped()
             } catch_all (e, ctx) {
                 _ => {
@@ -970,7 +972,7 @@ function _run_test(body: TestBody, runner: TestRunner?, timeout_ms: int) -> Test
 function _run_testset(children: TestSetChild[], runner: TestSetRunner?) -> TestSetReport {
     match (runner) {
         null => root._run_children_parallel(children),
-        let r: TestSetRunner => r(children),
+        own r: TestSetRunner => r(children),
     }
 }
 
@@ -996,29 +998,29 @@ function _expansion_error_report(name: string) -> TestSetReport {
 /// case-sensitive substrings. A selector containing '*' is an anchored glob
 /// where '*' matches any run of characters (including '::').
 function _glob_match(subject: string, pattern: string) -> bool {
-    let parts = pattern.split("*");
-    let n = parts.length();
+    own parts = pattern.split("*");
+    own n = parts.length();
     if (n == 1) {
         return subject.index_of(pattern) != null;
     }
-    let first = parts[0];
-    let last = parts[n - 1];
+    own first = parts[0];
+    own last = parts[n - 1];
     if (!subject.starts_with(first)) {
         return false;
     }
     if (!subject.ends_with(last)) {
         return false;
     }
-    let start = first.length();
-    let end_limit = subject.length() - last.length();
+    own start = first.length();
+    own end_limit = subject.length() - last.length();
     if (start > end_limit) {
         return false;
     }
-    let pos = start;
-    for (let i = 1; i < n - 1; i += 1) {
-        let part = parts[i];
+    own pos = start;
+    for (own i = 1; i < n - 1; i += 1) {
+        own part = parts[i];
         if (part != "") {
-            if let idx: int = subject.slice(pos, end_limit).index_of(part) {
+            if own idx: int = subject.slice(pos, end_limit).index_of(part) {
                 pos = pos + idx + part.length();
             } else {
                 return false;
@@ -1029,7 +1031,7 @@ function _glob_match(subject: string, pattern: string) -> bool {
 }
 
 function _any_pattern_matches(pats: string[], canonical_id: string) -> bool {
-    for (let p in pats) {
+    for (own p in pats) {
         if (root._glob_match(canonical_id, p)) {
             return true;
         }
@@ -1065,8 +1067,8 @@ function _leaf_selected_layered(
 /// that every leaf below a lazy testset is excluded. This intentionally handles
 /// only the provable/common case and otherwise expands conservatively.
 function _subtree_excluded(prefix: string, excludes: string[]) -> bool {
-    let descendant_prefix = prefix + "::";
-    for (let pattern in excludes) {
+    own descendant_prefix = prefix + "::";
+    for (own pattern in excludes) {
         if (pattern.index_of("*") == null && descendant_prefix.index_of(pattern) != null) {
             return true;
         }
@@ -1082,11 +1084,11 @@ function _subtree_excluded(prefix: string, excludes: string[]) -> bool {
 /// conservatively. For an explicit glob, the literal portion before the first
 /// `*` must be compatible with the canonical descendant prefix.
 function _pattern_may_match_descendant(pattern: string, prefix: string) -> bool {
-    let descendant_prefix = prefix + "::";
+    own descendant_prefix = prefix + "::";
     match (pattern.index_of("*")) {
         null => true,
-        let star: int => {
-            let literal = pattern.slice(0, star);
+        own star: int => {
+            own literal = pattern.slice(0, star);
             descendant_prefix.starts_with(literal) || literal.starts_with(descendant_prefix)
         },
     }
@@ -1099,7 +1101,7 @@ function _subtree_may_be_selected(prefix: string, include: string[], exclude: st
     if (include.length() == 0) {
         return true;
     }
-    for (let pattern in include) {
+    for (own pattern in include) {
         if (root._pattern_may_match_descendant(pattern, prefix)) {
             return true;
         }
@@ -1114,8 +1116,8 @@ function _select_names_layered(
     cli_include: string[],
     cli_exclude: string[],
 ) -> string[] {
-    let out: string[] = [];
-    for (let t in registry.collector.tests) {
+    own out: string[] = [];
+    for (own t in registry.collector.tests) {
         if (
             root._leaf_selected_layered(
                 t.name,
@@ -1128,14 +1130,14 @@ function _select_names_layered(
             out.push(t.name)
         }
     }
-    for (let ts in registry.collector.testsets) {
+    for (own ts in registry.collector.testsets) {
         // Each filter layer narrows independently. If either layer proves the
         // subtree cannot contribute a selected leaf, do not execute its collector.
         if (
             root._subtree_may_be_selected(ts.name, profile_include, profile_exclude)
                 && root._subtree_may_be_selected(ts.name, cli_include, cli_exclude)
         ) {
-            let names = root._collect_subtree_names_layered(
+            own names = root._collect_subtree_names_layered(
                 registry,
                 ts,
                 profile_include,
@@ -1143,7 +1145,7 @@ function _select_names_layered(
                 cli_include,
                 cli_exclude,
             );
-            for (let name in names) {
+            for (own name in names) {
                 out.push(name)
             }
         }
@@ -1166,9 +1168,9 @@ function _collect_subtree_names_layered(
         cli_include,
         cli_exclude,
     ) catch_all (e) {
-        let err: InvalidTestName => throw err,
+        own err: InvalidTestName => throw err,
         baml.panics.Panic => {
-            let sentinel = ts.name + "::(failed to expand)";
+            own sentinel = ts.name + "::(failed to expand)";
             if (
                 root._leaf_selected_layered(
                     sentinel,
@@ -1184,7 +1186,7 @@ function _collect_subtree_names_layered(
             }
         },
         _ => {
-            let sentinel = ts.name + "::(failed to expand)";
+            own sentinel = ts.name + "::(failed to expand)";
             if (
                 root._leaf_selected_layered(
                     sentinel,
@@ -1222,13 +1224,13 @@ class _LeafIdentities {
 }
 
 function _count_leaves(results: ChildReport[], tolerated_by_parent: bool) -> _LeafCounts {
-    let passed = 0;
-    let failed = 0;
-    let tolerated = 0;
-    let total = 0;
-    for (let r in results) {
-        let delta = match (r) {
-            let tr: TestReport => {
+    own passed = 0;
+    own failed = 0;
+    own tolerated = 0;
+    own total = 0;
+    for (own r in results) {
+        own delta = match (r) {
+            own tr: TestReport => {
                 if (tr.outcome == "skip") {
                     _LeafCounts {
                         passed: 0,
@@ -1259,8 +1261,8 @@ function _count_leaves(results: ChildReport[], tolerated_by_parent: bool) -> _Le
                     }
                 }
             },
-            let tsr: TestSetReport => {
-                let ft = tolerated_by_parent || (tsr.outcome == "pass");
+            own tsr: TestSetReport => {
+                own ft = tolerated_by_parent || (tsr.outcome == "pass");
                 if (tsr.results.length() > 0) {
                     root._count_leaves(tsr.results, ft)
                 } else if (ft) {
@@ -1297,8 +1299,8 @@ function _flatten_with_tolerated(
     report: TestSetReport,
     selected_names: string[],
 ) -> FlatTestReport {
-    let top_tolerated = report.outcome == "pass";
-    let counts = if (report.results.length() > 0) {
+    own top_tolerated = report.outcome == "pass";
+    own counts = if (report.results.length() > 0) {
         root._count_leaves(report.results, top_tolerated)
     } else if (top_tolerated) {
         _LeafCounts {
@@ -1315,11 +1317,11 @@ function _flatten_with_tolerated(
             total: report.total,
         }
     };
-    let messages: string[] = [];
+    own messages: string[] = [];
     root._collect_leaf_messages(report.results, messages);
-    let all_failed_names: string[] = [];
+    own all_failed_names: string[] = [];
     root._collect_all_failed_names(report, all_failed_names);
-    let executed = _LeafIdentities {
+    own executed = _LeafIdentities {
         passed: [],
         failed: [],
         tolerated: [],
@@ -1332,7 +1334,7 @@ function _flatten_with_tolerated(
     // Custom runners written before result_names existed may not; fall back to
     // selection/failure correlation only when the executed partition cannot
     // account for the leaf counts.
-    let identities = if (
+    own identities = if (
         executed.passed.length() == counts.passed
             && executed.failed.length() == counts.failed
             && executed.tolerated.length() == counts.tolerated
@@ -1356,12 +1358,12 @@ function _flatten_with_tolerated(
     // A testset runner can fail the aggregate without marking any child
     // failed. That verdict counts as one failure, so a failed run never
     // reports "0 failed".
-    let verdict_failures = if (report.outcome != "pass" && counts.failed == 0) {
+    own verdict_failures = if (report.outcome != "pass" && counts.failed == 0) {
         1
     } else {
         0
     };
-    let flat = FlatTestReport {
+    own flat = FlatTestReport {
         outcome: report.outcome,
         passed: counts.passed,
         failed: counts.failed,
@@ -1378,7 +1380,7 @@ function _flatten_with_tolerated(
         skipped_names_known: true,
     };
     // Before the verdict failure, which has no leaf name of its own.
-    let skipped_names = root._skipped_names(flat, selected_names);
+    own skipped_names = root._skipped_names(flat, selected_names);
     flat.skipped_names_known = skipped_names != null;
     flat.skipped_names = skipped_names ?? [];
     flat.failed = flat.failed + verdict_failures;
@@ -1390,14 +1392,14 @@ function _flatten_with_tolerated(
 /// Null when `flat`'s identities do not account for every counted leaf (an
 /// older custom runner), since then a missing name proves nothing.
 function _skipped_names(flat: FlatTestReport, selected_names: string[]) -> string[]? {
-    let reported =
+    own reported =
         flat.passed_names.length() + flat.failed_names.length() + flat.tolerated_names.length();
     if (reported != flat.passed + flat.failed + flat.tolerated) {
         return null;
     }
-    let ran: map<string, bool> = {};
-    for (let names in [flat.passed_names, flat.failed_names, flat.tolerated_names]) {
-        for (let name in names) {
+    own ran: map<string, bool> = {};
+    for (own names in [flat.passed_names, flat.failed_names, flat.tolerated_names]) {
+        for (own name in names) {
             ran.set(name, true);
         }
     }
@@ -1409,7 +1411,7 @@ function _classify_selected_names(
     hard_failed_names: string[],
     all_failed_names: string[],
 ) -> _LeafIdentities {
-    let out = _LeafIdentities {
+    own out = _LeafIdentities {
         passed: [],
         failed: [],
         tolerated: [],
@@ -1417,7 +1419,7 @@ function _classify_selected_names(
         failed_ms: [],
         tolerated_ms: [],
     };
-    for (let name in selected_names) {
+    for (own name in selected_names) {
         if (root._failure_matches_selected(name, all_failed_names)) {
             if (root._failure_matches_selected(name, hard_failed_names)) {
                 out.failed.push(name)
@@ -1432,7 +1434,7 @@ function _classify_selected_names(
 }
 
 function _name_in(name: string, names: string[]) -> bool {
-    for (let candidate in names) {
+    for (own candidate in names) {
         if (candidate == name) {
             return true;
         }
@@ -1444,10 +1446,10 @@ function _failure_matches_selected(selected: string, failed_names: string[]) -> 
     if (root._name_in(selected, failed_names)) {
         return true;
     }
-    let sentinel_suffix = "::(failed to expand)";
+    own sentinel_suffix = "::(failed to expand)";
     if (selected.ends_with(sentinel_suffix)) {
-        let prefix = selected.slice(0, selected.length() - sentinel_suffix.length()) + "::";
-        for (let failed in failed_names) {
+        own prefix = selected.slice(0, selected.length() - sentinel_suffix.length()) + "::";
+        for (own failed in failed_names) {
             if (failed.starts_with(prefix)) {
                 return true;
             }
@@ -1464,17 +1466,17 @@ function _collect_leaf_identities(
 ) -> void {
     match (report.result_names) {
         null => null,
-        let names: string[] => {
-            let limit = if (names.length() < report.results.length()) {
+        own names: string[] => {
+            own limit = if (names.length() < report.results.length()) {
                 names.length()
             } else {
                 report.results.length()
             };
-            for (let i = 0; i < limit; i += 1) {
-                let name = names[i];
+            for (own i = 0; i < limit; i += 1) {
+                own name = names[i];
                 match (report.results[i]) {
-                    let leaf: TestReport => {
-                        let leaf_ms = if (leaf.runs.length() > 0) {
+                    own leaf: TestReport => {
+                        own leaf_ms = if (leaf.runs.length() > 0) {
                             leaf.runs[0].duration_ms
                         } else {
                             -1
@@ -1492,8 +1494,8 @@ function _collect_leaf_identities(
                             out.failed_ms.push(leaf_ms)
                         }
                     },
-                    let nested: TestSetReport => {
-                        let nested_tolerated = tolerated_by_parent || (nested.outcome == "pass");
+                    own nested: TestSetReport => {
+                        own nested_tolerated = tolerated_by_parent || (nested.outcome == "pass");
                         if (nested.results.length() > 0) {
                             root._collect_leaf_identities(
                                 nested,
@@ -1502,8 +1504,8 @@ function _collect_leaf_identities(
                                 out,
                             )
                         } else if (nested.failed > 0) {
-                            let sentinel = name + "::(failed to expand)";
-                            let identity = if (root._name_in(sentinel, selected_names)) {
+                            own sentinel = name + "::(failed to expand)";
+                            own identity = if (root._name_in(sentinel, selected_names)) {
                                 sentinel
                             } else if (nested.failed_names.length() > 0) {
                                 nested.failed_names[0]
@@ -1528,32 +1530,32 @@ function _collect_leaf_identities(
 }
 
 function _collect_all_failed_names(report: TestSetReport, out: string[]) -> void {
-    for (let name in report.failed_names) {
+    for (own name in report.failed_names) {
         if (!root._name_in(name, out)) {
             out.push(name)
         }
     }
-    for (let child in report.results) {
+    for (own child in report.results) {
         match (child) {
             TestReport => null,
-            let nested: TestSetReport => root._collect_all_failed_names(nested, out),
+            own nested: TestSetReport => root._collect_all_failed_names(nested, out),
         }
     }
 }
 
 function _collect_leaf_messages(results: ChildReport[], out: string[]) -> void {
-    for (let r in results) {
+    for (own r in results) {
         match (r) {
-            let tr: TestReport => {
-                for (let run in tr.runs) {
+            own tr: TestReport => {
+                for (own run in tr.runs) {
                     if (run.outcome != "pass") {
-                        if let m: string = run.message {
+                        if own m: string = run.message {
                             out.push(m);
                         }
                     }
                 }
             },
-            let tsr: TestSetReport => {
+            own tsr: TestSetReport => {
                 root._collect_leaf_messages(tsr.results, out);
             },
         }

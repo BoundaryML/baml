@@ -20,8 +20,8 @@ function untagged_if_with_value(verbose: bool) -> string {
     `${ if (verbose) { "Explain in detail. " } }Answer.`
 }
 
-function untagged_if_let_with_value(note: string?) -> string {
-    `${ if let n: string = note { n } }Answer.`
+function untagged_if_own_with_value(note: string?) -> string {
+    `${ if own n: string = note { n } }Answer.`
 }
 
 function untagged_nested_if_with_value(verbose: bool) -> string {
@@ -57,7 +57,7 @@ function tagged_nullable(note: string?) -> string {
 // --- still fine: the interpolation runs and renders nothing ---
 
 function unit_interpolations(verbose: bool) -> string {
-    let a = `${ side(); }${ if (verbose) { side(); } }Answer.`;
-    let b = shout`${ side(); }${ if (verbose) { side(); } }Answer.`;
+    own a = `${ side(); }${ if (verbose) { side(); } }Answer.`;
+    own b = shout`${ side(); }${ if (verbose) { side(); } }Answer.`;
     a + b
 }

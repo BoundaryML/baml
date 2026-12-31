@@ -35,7 +35,7 @@ function two() -> int {
 }
 
 function two_plus_one() -> int {
-    let a = two();
+    own a = two();
     a + 1
 }
 
@@ -44,7 +44,7 @@ test "call_function_assign_to_variable" {
 }
 
 function mutable_variables_fn() -> int {
-    let y = 3;
+    own y = 3;
     y = 5;
     y
 }
@@ -58,7 +58,7 @@ function one_of(a: int, b: int) -> int {
 }
 
 function call_with_arguments_fn() -> int {
-    let v = one_of(1, 2);
+    own v = one_of(1, 2);
     v
 }
 
@@ -71,8 +71,8 @@ function get_greeting() -> string {
 }
 
 function unused_variable_fn() -> string {
-    let greeting = get_greeting();
-    let name = "World";
+    own greeting = get_greeting();
+    own name = "World";
     greeting
 }
 
@@ -90,20 +90,20 @@ test "early_return" {
 }
 
 function early_return_nested() -> int {
-    let a = 1;
+    own a = 1;
 
     if (a == 0) { return 0; }
 
     {
-        let b = 1;
+        own b = 1;
         if (a != b) {
             return 0;
         }
     }
 
     {
-        let c = 2;
-        let b = 3;
+        own c = 2;
+        own b = 3;
         while (b != c) {
             if (true) {
                 return 0;
@@ -143,7 +143,7 @@ function call_twice(f: (int, int) -> int, x: int, y: int) -> int {
 }
 
 function function_as_value_main() -> int {
-    let f = add;
+    own f = add;
     call_twice(f, 20, 1)
 }
 

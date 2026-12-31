@@ -6,28 +6,28 @@ type AsdInt = int
 type AsdNums = int | float
 type AsdJob = baml.future.Future<int, never>
 function asd_chain(m: AsdMaybe) -> int throws never {
-    let n = m?.length() ?? 0
+    own n = m?.length() ?? 0
      // ^ int
     n
 }
 function asd_lambda() -> string throws never {
-    let f: AsdHandler = (x) -> { "v" }
-    let r = f(1)
+    own f: AsdHandler = (x) -> { "v" }
+    own r = f(1)
      // ^ string
     r
 }
 function asd_operator(a: AsdInt, b: AsdInt) -> int throws never {
-    let r = a + b
+    own r = a + b
      // ^ int
     r
 }
 function asd_union_operand(a: AsdNums) -> int | float throws never {
-    let r = a + a
+    own r = a + a
      // ^ int | float
     r
 }
 function asd_await(j: AsdJob) -> int throws never {
-    let v = await j
+    own v = await j
      // ^ int
     v
 }

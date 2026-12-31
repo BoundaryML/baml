@@ -46,7 +46,7 @@ function generate<T>() -> Generate<T> {
 }
 
 function repro(task: Task<int>) -> int throws never {
-    let r = task.drive(generate());
+    own r = task.drive(generate());
              //        ^^^^^^^^^^ user.Generate<int>
     r
 }

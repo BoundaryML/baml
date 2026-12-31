@@ -4,25 +4,25 @@ function make_bytes() -> uint8array {
 
 function to_string_error(value: unknown) -> string {
     {
-        let _ = baml.json.stringify(value);
+        own _ = baml.json.stringify(value);
         "unexpected success"
     } catch (e) {
-        let err: baml.json.SerializationError => err.message,
+        own err: baml.json.SerializationError => err.message,
     }
 }
 
 function to_json_error(value: unknown) -> string {
     {
-        let _ = baml.json.from(value);
+        own _ = baml.json.from(value);
         "unexpected success"
     } catch (e) {
-        let err: baml.json.SerializationError => err.message,
+        own err: baml.json.SerializationError => err.message,
     }
 }
 
 function main() -> string {
-    let f: reflect.AnyFunction = make_bytes;
-    let value: unknown = reflect.call_any(f, {});
+    own f: reflect.AnyFunction = make_bytes;
+    own value: unknown = reflect.call_any(f, {});
     to_string_error(value) + "|" + to_json_error(value)
 }
 

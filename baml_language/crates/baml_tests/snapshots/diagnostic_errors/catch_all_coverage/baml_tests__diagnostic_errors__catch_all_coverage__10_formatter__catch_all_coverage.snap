@@ -86,20 +86,20 @@ function PanicsMissingPanics() -> string {
 
 // Exhaustive forms compile.
 function Exhaustive() -> string throws never {
-    let a = greet(1) catch_all (e) {
+    own a = greet(1) catch_all (e) {
         int => "int",
         string => "string",
         Greeting => "greeting",
     };
-    let b = greet(1) catch_all (e) {
+    own b = greet(1) catch_all (e) {
         _ => "any",
     };
-    let c = greet(1) catch_all_panics (e) {
+    own c = greet(1) catch_all_panics (e) {
         _ => "any",
     };
-    let d = greet(1) catch_all_panics (e) {
+    own d = greet(1) catch_all_panics (e) {
         int => "int",
-        let rest => "rest",
+        own rest => "rest",
     };
     a + b + c + d
 }

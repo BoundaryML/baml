@@ -24,7 +24,7 @@ class EmailNotifier {
 }
 
 function notifier_labels() -> string[] {
-    let notifier = EmailNotifier { address: "dev@example.com" };
+    own notifier = EmailNotifier { address: "dev@example.com" };
     [notifier.upcast<CustomerLabel>().label(), notifier.upcast<AuditLabel>().label()]
 }
 // docs:end excerpt-37

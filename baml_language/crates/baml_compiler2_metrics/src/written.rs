@@ -6,7 +6,7 @@ use baml_base::SourceFile;
 use baml_syntax::{
     nodes::{
         AnyDoc, AssocTypeDecl, AssocTypeDef, ClassDef, EnumDef, EnumVariant, Field, FileTree,
-        FunctionDef, InterfaceDef, LetItem, MethodSig, TestDef, TypeAliasDef,
+        FunctionDef, GlobalItem, InterfaceDef, MethodSig, TestDef, TypeAliasDef,
     },
     tree::{AnyNode, AnyNodeId, List},
 };
@@ -119,7 +119,7 @@ fn declarations(tree: &FileTree) -> Vec<Declaration> {
         |node| node.name.ok().map(AnyNodeId::of)
     );
     add!(Field EnumVariant, |node| Some(AnyNodeId::of(node.name)));
-    add!(LetItem, |node| tree
+    add!(GlobalItem, |node| tree
         .get(node.stmt)
         .pattern
         .ok()

@@ -7,8 +7,8 @@ class Counter {
 }
 
 function main() -> int throws never {
-    let c = Counter { base: 40 };
-    let m: reflect.AnyFunction<Returns = int, Throws = never> = c.bump;
+    own c = Counter { base: 40 };
+    own m: reflect.AnyFunction<Returns = int, Throws = never> = c.bump;
     return reflect.call_any(m, { "amount": 2 }) catch (e) {
         _ => -1
     };

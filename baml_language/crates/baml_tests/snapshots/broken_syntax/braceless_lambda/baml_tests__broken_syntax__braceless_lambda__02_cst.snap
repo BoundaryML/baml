@@ -17,8 +17,8 @@ SourceFile@437..912
           token: Word "int" @461..464
     body: Block@465..510
       l: LBrace "{" @465..466
-      stmts: LetStmt@469..498
-        introducer: Let "let" @469..472
+      stmts: BindingStmt@469..498
+        introducer: Own "own" @469..472
         pattern: BindingPattern@473..477
           name: Name@473..477
             token: Word "add1" @473..477
@@ -70,8 +70,8 @@ SourceFile@437..912
           token: Word "int" @677..680
     body: Block@681..725
       l: LBrace "{" @681..682
-      stmts: LetStmt@685..713
-        introducer: Let "let" @685..688
+      stmts: BindingStmt@685..713
+        introducer: Own "own" @685..688
         pattern: BindingPattern@689..693
           name: Name@689..693
             token: Word "add1" @689..693

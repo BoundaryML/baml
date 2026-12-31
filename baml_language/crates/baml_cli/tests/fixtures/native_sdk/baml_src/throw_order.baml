@@ -16,8 +16,8 @@ function ord_inner(k: int) -> int throws OrdB | OrdA {
 }
 
 function ord_outer(f: (int) -> int throws OrdA | OrdB, k: int) -> string {
-  let r = {
-    let v = f(k);
+  own r = {
+    own v = f(k);
     `ok ${v}`
   } catch (e) {
     OrdA => `OrdA ${e.a}`,
@@ -33,20 +33,20 @@ function ord_num_inner(k: int) -> int throws int | float {
 }
 
 function ord_num_outer(f: (int) -> int throws float | int, k: int) -> string {
-  let r = {
-    let v = f(k);
+  own r = {
+    own v = f(k);
     `ok ${v}`
   } catch (e) {
-    let x: float => `float ${x}`,
-    let n: int => `int ${n}`,
+    own x: float => `float ${x}`,
+    own n: int => `int ${n}`,
   };
   r
 }
 
 // The callback's throws union lacks OrdB.
 function ord_lacks_outer(f: (int) -> int throws OrdA | MyError, k: int) -> string {
-  let r = {
-    let v = f(k);
+  own r = {
+    own v = f(k);
     `ok ${v}`
   } catch (e) {
     OrdA => `OrdA ${e.a}`,

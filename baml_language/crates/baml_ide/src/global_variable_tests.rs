@@ -29,7 +29,7 @@ fn describe(test: &CursorTest, location: &Location) -> String {
 fn hover_on_a_global_shows_its_annotation_and_docs() {
     let test = CursorTest::new(
         r#"/// How many times to retry.
-const MAX_RETRIES: int = 3;
+global MAX_RETRIES: int = 3;
 
 function f() -> int {
     MAX_RE<[CURSOR]TRIES
@@ -37,28 +37,28 @@ function f() -> int {
 "#,
     );
     let info = hover(&test);
-    assert_eq!(info.to_hover_block(), "const MAX_RETRIES: int");
+    assert_eq!(info.to_hover_block(), "global MAX_RETRIES: int");
     assert_eq!(info.docs(), Some("How many times to retry."));
 }
 
 #[test]
 fn hover_on_an_unannotated_global_shows_the_widened_initializer_type() {
     let test = CursorTest::new(
-        r#"const LIMIT = 5;
-const NAMES = ["a", "b"];
+        r#"global LIMIT = 5;
+global NAMES = ["a", "b"];
 
 function f() -> int {
     LIM<[CURSOR]IT + NAMES.length()
 }
 "#,
     );
-    assert_eq!(hover(&test).to_hover_block(), "const LIMIT: int");
+    assert_eq!(hover(&test).to_hover_block(), "global LIMIT: int");
 }
 
 #[test]
 fn hover_on_a_global_with_a_client_value() {
     let test = CursorTest::new(
-        r#"const Model = openai.ChatClient.new(model = "gpt-4o-mini");
+        r#"global Model = openai.ChatClient.new(model = "gpt-4o-mini");
 
 function f() -> string {
     Mo<[CURSOR]del.model
@@ -66,7 +66,7 @@ function f() -> string {
 "#,
     );
     assert!(
-        hover(&test).to_hover_block().starts_with("const Model: "),
+        hover(&test).to_hover_block().starts_with("global Model: "),
         "{}",
         hover(&test).to_hover_block()
     );
@@ -82,11 +82,11 @@ fn goto_definition_follows_a_namespace_qualified_global() {
 }
 "#,
     );
-    builder.source("settings/settings.baml", "const TIMEOUT = 30;\n");
+    builder.source("settings/settings.baml", "global TIMEOUT = 30;\n");
     let test = builder.build();
     let location = definition_at(&test.db, test.cursor.file, test.cursor.offset)
         .expect("a qualified global navigates to its declaration");
-    assert_eq!(describe(&test, &location), "settings.baml:1:7 -> TIMEOUT");
+    assert_eq!(describe(&test, &location), "settings.baml:1:8 -> TIMEOUT");
 }
 
 #[test]
@@ -94,14 +94,14 @@ fn references_include_every_spelling_and_skip_shadowing_locals() {
     let mut builder = CursorTest::builder();
     builder.source(
         "main.baml",
-        r#"const LIMIT<[CURSOR] = 3;
+        r#"global LIMIT<[CURSOR] = 3;
 
 function direct() -> int {
     LIMIT
 }
 
 function shadowed() -> int {
-    let LIMIT = 100;
+    own LIMIT = 100;
     LIMIT
 }
 
@@ -110,14 +110,14 @@ function parameter(LIMIT: int) -> int {
 }
 "#,
     );
-    builder.source("child/child.baml", "const DOUBLE = root.LIMIT * 2;\n");
+    builder.source("child/child.baml", "global DOUBLE = root.LIMIT * 2;\n");
     let test = builder.build();
     let found = usages(&test);
     assert_eq!(
         found,
         vec![
-            "child.baml:1:21 -> LIMIT".to_string(),
-            "main.baml:1:7 -> LIMIT".to_string(),
+            "child.baml:1:22 -> LIMIT".to_string(),
+            "main.baml:1:8 -> LIMIT".to_string(),
             "main.baml:4:5 -> LIMIT".to_string(),
         ],
     );
@@ -135,15 +135,15 @@ fn references_to_a_child_namespace_global_include_its_qualified_reads() {
     );
     builder.source(
         "settings/settings.baml",
-        "const TIME<[CURSOR]OUT = 30;\nconst BUDGET = TIMEOUT * 3;\n",
+        "global TIME<[CURSOR]OUT = 30;\nglobal BUDGET = TIMEOUT * 3;\n",
     );
     let test = builder.build();
     assert_eq!(
         usages(&test),
         vec![
             "main.baml:2:19 -> TIMEOUT".to_string(),
-            "settings.baml:1:7 -> TIMEOUT".to_string(),
-            "settings.baml:2:16 -> TIMEOUT".to_string(),
+            "settings.baml:1:8 -> TIMEOUT".to_string(),
+            "settings.baml:2:17 -> TIMEOUT".to_string(),
         ],
     );
 }
@@ -151,13 +151,13 @@ fn references_to_a_child_namespace_global_include_its_qualified_reads() {
 #[test]
 fn a_local_inside_a_global_initializer_hovers_and_has_references() {
     let test = CursorTest::new(
-        r#"const TOTAL = {
-    let part = 1;
+        r#"global TOTAL = {
+    own part = 1;
     pa<[CURSOR]rt + part
 };
 "#,
     );
-    assert_eq!(hover(&test).to_hover_block(), "let part: int");
+    assert_eq!(hover(&test).to_hover_block(), "own part: int");
     assert_eq!(
         usages(&test),
         vec![
@@ -170,8 +170,8 @@ fn a_local_inside_a_global_initializer_hovers_and_has_references() {
 #[test]
 fn goto_definition_on_a_local_inside_a_global_initializer() {
     let test = CursorTest::new(
-        r#"const TOTAL = {
-    let part = 1;
+        r#"global TOTAL = {
+    own part = 1;
     pa<[CURSOR]rt + 2
 };
 "#,
@@ -188,8 +188,8 @@ fn a_member_inside_a_global_initializer_resolves() {
     retries: int
 }
 
-const SETTINGS = Settings { retries: 2 };
-const RETRIES = SETTINGS.retr<[CURSOR]ies;
+global SETTINGS = Settings { retries: 2 };
+global RETRIES = SETTINGS.retr<[CURSOR]ies;
 "#,
     );
     let TypeInfo::LocalVar { name, ty, .. } = hover(&test) else {
@@ -201,7 +201,7 @@ const RETRIES = SETTINGS.retr<[CURSOR]ies;
 #[test]
 fn completion_after_a_global_offers_its_members() {
     let test = CursorTest::new(
-        r#"const NAMES: string[] = ["a"];
+        r#"global NAMES: string[] = ["a"];
 
 function f() -> int {
     NAMES.<[CURSOR]
@@ -220,8 +220,8 @@ function f() -> int {
 #[test]
 fn completion_inside_a_global_initializer_offers_members() {
     let test = CursorTest::new(
-        r#"const NAMES: string[] = ["a"];
-const COUNT = NAMES.<[CURSOR];
+        r#"global NAMES: string[] = ["a"];
+global COUNT = NAMES.<[CURSOR];
 "#,
     );
     let items = completions(&test.db, test.cursor.file, test.cursor.offset);
@@ -251,11 +251,11 @@ fn an_unannotated_global_gets_a_type_hint_like_a_local() {
     3
 }
 
-const FROM_CALL = count();
-const ANNOTATED: int = count();
-const LITERAL<[CURSOR] = 4;
-const FROM_BLOCK = {
-    let inner = count();
+global FROM_CALL = count();
+global ANNOTATED: int = count();
+global LITERAL<[CURSOR] = 4;
+global FROM_BLOCK = {
+    own inner = count();
     inner
 };
 "#,
@@ -274,16 +274,16 @@ const FROM_BLOCK = {
 fn global_tokens_are_readonly_variables_and_qualifiers_are_namespaces() {
     use crate::tokens::{ModifierSet, SemanticTokenType, semantic_tokens};
 
-    let main = r#"const LIMIT = 3;
+    let main = r#"global LIMIT = 3;
 
 function f() -> int {
-    let local = 1;
+    own local = 1;
     LIMIT + root.settings.TIMEOUT + local
 }
 "#;
     let mut builder = CursorTest::builder();
     builder.source("main.baml", &format!("{main}<[CURSOR]"));
-    builder.source("settings/settings.baml", "const TIMEOUT = 30;\n");
+    builder.source("settings/settings.baml", "global TIMEOUT = 30;\n");
     let test = builder.build();
     let tokens = semantic_tokens(&test.db, test.cursor.file);
     let class_at = |needle: &str, nth: usize| {

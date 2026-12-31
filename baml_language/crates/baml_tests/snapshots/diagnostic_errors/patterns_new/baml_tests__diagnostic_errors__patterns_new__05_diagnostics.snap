@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × or-pattern alternatives must bind the same names. Inconsistent across branches: x, y
     ╭─[patterns_new.baml:10:10]
- 10 │         (let x) | (let y) => 1
+ 10 │         (own x) | (own y) => 1
     ·          ───────┬───────
     ·                 ╰── alternatives bind different names
     ╰────
@@ -15,16 +15,16 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × or-pattern alternatives must bind the same names. Inconsistent across branches: x, y, z
     ╭─[patterns_new.baml:17:9]
- 17 │         let x | let y | let z => 1
-    ·         ──────────┬──────────
-    ·                   ╰── alternatives bind different names
+ 17 │         own x | y | z => 1
+    ·         ──────┬──────
+    ·               ╰── alternatives bind different names
     ╰────
 
   [hir] E0094
 
   × or-pattern alternatives must bind the same names. Inconsistent across branches: x
     ╭─[patterns_new.baml:24:10]
- 24 │         (let x) | _ => 1
+ 24 │         (own x) | _ => 1
     ·          ─────┬────
     ·               ╰── alternatives bind different names
     ╰────
@@ -33,7 +33,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × or-pattern alternatives must bind the same names. Inconsistent across branches: x, y
     ╭─[patterns_new.baml:31:10]
- 31 │         (let x: int) | (let y: string) => 1
+ 31 │         (own x: int) | (own y: string) => 1
     ·          ──────────────┬─────────────
     ·                        ╰── alternatives bind different names
     ╰────
@@ -42,7 +42,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × or-pattern binding `x` has conflicting types: int and string
     ╭─[patterns_new.baml:41:9]
- 41 │         (let x: int) | (let x: string) => 1
+ 41 │         (own x: int) | (own x: string) => 1
     ·         ──────────────────────────────
     ╰────
 
@@ -50,7 +50,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × or-pattern binding `a` has conflicting types: int and string
     ╭─[patterns_new.baml:53:9]
- 53 │         (let a: let b: int) | (let a: let b: string) => 1
+ 53 │         (own a: own b: int) | (own a: own b: string) => 1
     ·         ────────────────────────────────────────────
     ╰────
 
@@ -58,40 +58,40 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × or-pattern binding `b` has conflicting types: int and string
     ╭─[patterns_new.baml:53:9]
- 53 │         (let a: let b: int) | (let a: let b: string) => 1
+ 53 │         (own a: own b: int) | (own a: own b: string) => 1
     ·         ────────────────────────────────────────────
     ╰────
 
   [type] E0111
 
-  × refutable pattern in let binding; refutable patterns belong in `match`
+  × refutable pattern in a binding; refutable patterns belong in `match`
     ╭─[patterns_new.baml:67:9]
- 67 │     let [] = xs;
+ 67 │     own [] = xs;
     ·         ──
     ╰────
 
   [type] E0111
 
-  × refutable pattern in let binding; refutable patterns belong in `match`
+  × refutable pattern in a binding; refutable patterns belong in `match`
     ╭─[patterns_new.baml:73:9]
- 73 │     let [let first, ..] = xs;
-    ·         ───────────────
+ 73 │     own [first, ..] = xs;
+    ·         ───────────
     ╰────
 
   [type] E0111
 
-  × refutable pattern in for-let binding; refutable patterns belong in `match`
+  × refutable pattern in a `for` loop; refutable patterns belong in `match`
     ╭─[patterns_new.baml:80:14]
- 80 │     for (let [let first, ..] in rows) {
-    ·              ───────────────
+ 80 │     for (own [first, ..] in rows) {
+    ·              ───────────
     ╰────
 
   [type] E0111
 
-  × refutable pattern in for-let binding; refutable patterns belong in `match`
+  × refutable pattern in a `for` loop; refutable patterns belong in `match`
     ╭─[patterns_new.baml:89:14]
- 89 │     for (let Team { scores: [let first, ..] } in teams) {
-    ·              ────────────────────────────────
+ 89 │     for (own Team { scores: [first, ..] } in teams) {
+    ·              ────────────────────────────
     ╰────
 
   [type] E0063

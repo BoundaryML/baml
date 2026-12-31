@@ -4,9 +4,9 @@ function estimate_tokens(text: string, chars_per_token: int = 4) -> int {
 }
 
 function total_tokens(messages: string[]) -> int {
-    let total = 0;
+    own total = 0;
     // docs:start loop
-    for (let message in messages) {
+    for (own message in messages) {
         if (message.trim() == "") {
             continue;
         }

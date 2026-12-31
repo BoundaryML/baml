@@ -147,7 +147,6 @@ macro_rules! with_runtime_imports {
             AwaitAny / await_any : Naked "baml_rt_await_any" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;
             Sleep / sleep : Naked "baml_rt_sleep" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;
             CollectGarbage / collect_garbage : Naked "baml_rt_collect_garbage" (Usize) -> () [Void], SUSPEND_THROW, Always;
-            SyncAtomicWait / sync_atomic_wait : Naked "baml_rt_sync_atomic_wait" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;
             SemaphoreWaitPermit / semaphore_wait_permit : Naked "baml_rt_semaphore_wait_permit" (Value, Usize) -> (Value) [Pair], SUSPEND_THROW, Always;
             ChannelWait / channel_wait : Naked "baml_rt_channel_wait" (Value, Usize, Usize, I64) -> (Value) [Pair], SUSPEND_THROW, Always;
 
@@ -280,6 +279,7 @@ macro_rules! with_runtime_imports {
             FutureCancel / future_cancel : Leaf "baml_rt_future_cancel" (Ptr, Value) -> (I8) [Bool], NONE, Always;
             FutureState / future_state : Leaf "baml_rt_future_state" (Ptr, Ptr, Value, Ptr) -> () [Out], NONE, Always;
             FutureId / future_id : Leaf "baml_rt_future_id" (Value) -> (I64) [Int], NONE, Always;
+            FutureFailedUnobserved / future_failed_unobserved : Leaf "baml_rt_future_failed_unobserved" (Value) -> (I8) [Bool], NONE, Always;
 
             CancelTokenNew / cancel_token_new : Anchored "baml_rt_cancel_token_new" (Ptr, Ptr, Ptr) -> () [Out], GC, Always;
             CancelTokenAny / cancel_token_any : Anchored "baml_rt_cancel_token_any" (Ptr, Ptr, Value, Ptr) -> () [Out], GC, Always;
@@ -294,9 +294,6 @@ macro_rules! with_runtime_imports {
             SemaphoreAdmitted / semaphore_admitted : Leaf "baml_rt_semaphore_admitted" (Value) -> (I8) [Bool], NONE, Always;
             PermitRelease / permit_release : Leaf "baml_rt_permit_release" (Ptr, Value) -> () [Void], NONE, Always;
 
-            SyncHeld / sync_held : Anchored "baml_rt_sync_held" (Ptr, Value, Ptr) -> () [Out], GC, Always;
-            SyncEnter / sync_enter : Anchored "baml_rt_sync_enter" (Ptr, Value, Ptr) -> () [Out], GC, Always;
-            SyncExit / sync_exit : Leaf "baml_rt_sync_exit" (Ptr, Value) -> () [Void], NONE, Always;
 
             ChannelNew / channel_new : Anchored "baml_rt_channel_new" (Ptr, Ptr, I64, Value, Ptr) -> () [Out], GC_THROW, Always;
             ChannelTrySendFast / channel_try_send_fast : Leaf "baml_rt_channel_try_send_fast" (Ptr, Value, Value) -> (I64) [Int], NONE, Always;

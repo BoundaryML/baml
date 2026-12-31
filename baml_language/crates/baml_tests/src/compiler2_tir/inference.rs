@@ -46,11 +46,11 @@ fn literal_int() {
 }
 
 #[test]
-fn let_binding_widens() {
-    insta::assert_snapshot!(tir_of("function f() -> int { let x = 1; return x; }"), @"
+fn binding_widens() {
+    insta::assert_snapshot!(tir_of("function f() -> int { own x = 1; return x; }"), @"
     function user.f() -> int throws never {
       { : never
-        let x = 1 : 1 -> int
+        own x = 1 : 1 -> int
         return x : int
       }
     }
@@ -62,7 +62,7 @@ fn resolver_initializer_shadowing_uses_previous_binding() {
     let mut db = make_db();
     let file = db.file(
         "test.baml",
-        "function f() -> int { let x = 1; let x = x + 1; x }",
+        "function f() -> int { own x = 1; own x = x + 1; x }",
     );
 
     let index = baml_compiler2_hir::file_semantic_index(&db, file);
@@ -359,7 +359,7 @@ fn function_type_throws_inference_opens_immediate_callback_param() {
     let mut db = make_db();
     let file = db.file(
         "callback.baml",
-        "function direct(cb: (value: int) -> string) -> string { let handler = cb; return \"ok\"; }",
+        "function direct(cb: (value: int) -> string) -> string { own handler = cb; return \"ok\"; }",
     );
 
     assert_eq!(
@@ -604,7 +604,7 @@ fn lambda_scope_retypes_capture_from_function_parameter() {
     let mut db = make_db();
     let file = db.file(
         "capture_param.baml",
-        "function main(x: int) -> int { let f = () -> int { x }; return f(); }",
+        "function main(x: int) -> int { own f = () -> int { x }; return f(); }",
     );
 
     let index = baml_compiler2_hir::file_semantic_index(&db, file);
@@ -662,8 +662,8 @@ fn lambda_parameter_shadowing_uses_parameter_declared_type() {
         "lambda_param_shadow.baml",
         r#"
 function main() -> int {
-    let x: string = "";
-    let f = (x: int) -> int {
+    own x: string = "";
+    own f = (x: int) -> int {
         x = 1;
         x
     };
@@ -696,7 +696,7 @@ fn reassign_empty_map_local_to_array_is_rejected() {
     assert!(
         has_type_mismatch(
             r#"function main() -> int {
-    let x = {};
+    own x = {};
     x = [];
     return 0;
 }"#
@@ -710,7 +710,7 @@ fn reassign_empty_array_local_to_map_is_rejected() {
     assert!(
         has_type_mismatch(
             r#"function main() -> int {
-    let x = [];
+    own x = [];
     x = {};
     return 0;
 }"#
@@ -724,7 +724,7 @@ fn reassign_if_else_with_empty_array_else_branch_is_rejected() {
     assert!(
         has_type_mismatch(
             r#"function main() -> int {
-    let x = {};
+    own x = {};
     x = if false { {"a": 1} } else { [] };
     return x["a"];
 }"#
@@ -739,7 +739,7 @@ fn reassign_unannotated_scalar_local_to_incompatible_type_is_rejected() {
     assert!(
         has_type_mismatch(
             r#"function main() -> int {
-    let n = 1;
+    own n = 1;
     n = "hello";
     return 0;
 }"#
@@ -753,7 +753,7 @@ fn list_indexed_by_string_key_is_rejected() {
     assert!(
         has_type_mismatch(
             r#"function main() -> int {
-    let x = [1, 2, 3];
+    own x = [1, 2, 3];
     return x["a"];
 }"#
         ),
@@ -766,7 +766,7 @@ fn list_index_assign_with_string_key_is_rejected() {
     assert!(
         has_type_mismatch(
             r#"function main() -> int {
-    let x = [];
+    own x = [];
     x["a"] = 1;
     return 0;
 }"#
@@ -780,7 +780,7 @@ fn map_indexed_by_int_key_is_rejected() {
     assert!(
         has_type_mismatch(
             r#"function main() -> int {
-    let m = {"a": 1};
+    own m = {"a": 1};
     return m[0];
 }"#
         ),
@@ -797,7 +797,7 @@ class Right<T> { value: T }
 class Wrapper<T, E> { body: () -> T throws E }
 
 function infer_from_spread(source: Left<int>) -> int {
-  let copy = Left { ...source };
+  own copy = Left { ...source };
   copy.value
 }
 
@@ -897,7 +897,7 @@ fn function_type_throws_inference_opens_optional_callback_param() {
     let mut db = make_db();
     let file = db.file(
         "callback.baml",
-        "function opt(cb: ((value: int) -> string)?) -> string { let handler = cb; return \"ok\"; }",
+        "function opt(cb: ((value: int) -> string)?) -> string { own handler = cb; return \"ok\"; }",
     );
 
     assert_eq!(

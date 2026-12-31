@@ -1,6 +1,6 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"function f() -> string {\\n  `${endfor} ${for let x in xs}a${endif} ${if x}b${else}c${else}d${endif} ${if y}e`\\n}\\nfunction g() -> string { ``unclosed\\n}\\n\")"
+expression: "tree(\"function f() -> string {\\n  `${endfor} ${for own x in xs}a${endif} ${if x}b${else}c${else}d${endif} ${if y}e`\\n}\\nfunction g() -> string { ``unclosed\\n}\\n\")"
 ---
 SourceFile@0..149
   items: FunctionDef@0..110
@@ -29,7 +29,7 @@ SourceFile@0..149
             open: DollarLBrace "${" @38..40
             kw: For "for" @40..43
             header: ForInHeader@44..55
-              introducer: Let "let" @44..47
+              introducer: Own "own" @44..47
               pattern: BindingPattern@48..49
                 name: Name@48..49
                   token: Word "x" @48..49

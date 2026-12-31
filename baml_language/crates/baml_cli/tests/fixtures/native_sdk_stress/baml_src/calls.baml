@@ -2,8 +2,8 @@
 // cancellation in the middle, and churn of function values and handles.
 
 function cs_call_many(f: (int) -> int, n: int) -> int {
-  let i = 0;
-  let s = 0;
+  own i = 0;
+  own s = 0;
   while (i < n) {
     s += f(i);
     i += 1;
@@ -21,9 +21,9 @@ function cs_descend(f: (int) -> int, n: int) -> int {
 }
 
 function cs_in_tasks(f: (int) -> int, n: int) -> int {
-  let a = spawn { f(1) };
-  let b = spawn { f(2) };
-  let c = spawn { f(n) };
+  own a = spawn { f(1) };
+  own b = spawn { f(2) };
+  own c = spawn { f(n) };
   (await a) + (await b) + (await c)
 }
 
@@ -47,10 +47,10 @@ function cs_token() -> baml.spawn.CancelToken throws never {
 }
 
 function cs_churn(n: int) -> int {
-  let i = 0;
-  let total = 0;
+  own i = 0;
+  own total = 0;
   while (i < n) {
-    let xs = [i, i + 1, i + 2];
+    own xs = [i, i + 1, i + 2];
     total += xs.length();
     i += 1;
   }
@@ -68,7 +68,7 @@ function cs_pass_host_error(f: (int) -> int throws baml.errors.HostCallable, x: 
 }
 
 function cs_catch_pass(f: (int) -> int throws baml.errors.HostCallable, g: (baml.errors.HostCallable) -> int, x: int) -> int {
-  let r = {
+  own r = {
     f(x)
   } catch (e) {
     _ => g(e),
@@ -82,7 +82,7 @@ function cs_hc_msg(e: baml.errors.HostCallable, x: int) -> string {
 
 // A callback that returns a handle (a cancel token).
 function cs_ret_token(f: (int) -> baml.spawn.CancelToken, x: int) -> int {
-  let t = f(x);
+  own t = f(x);
   if (t.is_cancelled()) {
     0
   } else {
@@ -91,8 +91,8 @@ function cs_ret_token(f: (int) -> baml.spawn.CancelToken, x: int) -> int {
 }
 
 function cs_nap_loop(f: (int) -> int, n: int, ms: int) -> int {
-  let i = 0;
-  let s = 0;
+  own i = 0;
+  own s = 0;
   while (i < n) {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
     s += f(i);
@@ -102,10 +102,10 @@ function cs_nap_loop(f: (int) -> int, n: int, ms: int) -> int {
 }
 
 function cs_late_many(f: (int) -> int, n: int, ms: int) -> int {
-  let i = 0;
+  own i = 0;
   while (i < n) {
-    let k = i;
-    let _t = spawn {
+    own k = i;
+    own _t = spawn {
       baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
       f(k)
     };
@@ -119,7 +119,7 @@ function cs_fn_unknown(n: int) -> unknown {
 }
 
 function cs_future_unknown(n: int) -> unknown {
-  let f = spawn { n + 1 };
+  own f = spawn { n + 1 };
   f
 }
 
@@ -132,7 +132,7 @@ class CsErr {
 }
 
 function cs_fail_unawaited(code: int) -> int {
-  let _f = spawn {
+  own _f = spawn {
     throw CsErr { code: code }
   };
   0
@@ -142,9 +142,9 @@ function cs_fail_unawaited(code: int) -> int {
 // handles its replies send must not pile up until the value is dropped.
 function cs_holder(f: (int) -> baml.spawn.CancelToken throws never) -> (int) -> int throws never {
   (n: int) -> int {
-    let i = 0;
+    own i = 0;
     while (i < n) {
-      let _t = f(i);
+      own _t = f(i);
       i += 1;
     }
     n

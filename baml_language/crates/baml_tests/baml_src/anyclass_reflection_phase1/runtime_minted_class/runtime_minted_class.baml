@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",
@@ -28,8 +28,8 @@ function Extract_render_prompt<T>(text: string) -> ai.Prompt {
 }
 
 function mismatch_is_catchable(value: reflect.AnyClass) -> bool throws never {
-    let ignored = value.get<int>("first") catch (e) {
-        reflect.errors.TypeMismatch { message } => {
+    own ignored = value.get<int>("first") catch (e) {
+        own reflect.errors.TypeMismatch { message } => {
             return message.includes("field `VetrecLike.first`");
         }
         reflect.errors.NotFound => {
@@ -40,8 +40,8 @@ function mismatch_is_catchable(value: reflect.AnyClass) -> bool throws never {
 }
 
 function main() -> bool {
-    let optional_string = string.type().optional().as_type();
-    let runtime_t = reflect.Class.new(
+    own optional_string = string.type().optional().as_type();
+    own runtime_t = reflect.Class.new(
         "VetrecLike",
         {
             "first": optional_string,
@@ -51,16 +51,16 @@ function main() -> bool {
             "fifth": optional_string,
         },
     );
-    let type Runtime = runtime_t;
-    let opaque = Extract_parse<Runtime>(`{"first":"one","second":"two","third":null,"fourth":"four","fifth":"five"}`);
-    let record: reflect.AnyClass = opaque else {
+    type Runtime = runtime_t;
+    own opaque = Extract_parse<Runtime>(`{"first":"one","second":"two","third":null,"fourth":"four","fifth":"five"}`);
+    own record: reflect.AnyClass = opaque else {
         throw "Expected class"
     };
 
-    let first_field: reflect.class.Field = record.find_field("first") else {
+    own first_field: reflect.class.Field = record.find_field("first") else {
         throw "Expected first field"
     };
-    let fields = record.list_fields();
+    own fields = record.list_fields();
     record.name() == "VetrecLike"
         && record.type() == runtime_t.as_type()
         && record.tag<sap.Alias>() == null

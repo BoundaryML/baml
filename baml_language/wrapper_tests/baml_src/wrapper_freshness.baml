@@ -1,5 +1,5 @@
 function wrapper_warning(candidate: root.harness.Candidate) -> string {
-    let instructions = if (candidate.self_update) {
+    own instructions = if (candidate.self_update) {
         "update using `baml self-update`"
     } else if ((baml.env.get("OS") ?? "") == "Windows_NT") {
         "update using `winget upgrade --id BoundaryML.BAML`"
@@ -12,17 +12,17 @@ function wrapper_warning(candidate: root.harness.Candidate) -> string {
 }
 
 testset "wrapper update checks" {
-    let candidate = root.harness.Candidate.from_environment();
+    own candidate = root.harness.Candidate.from_environment();
 
     test "pinned toolchain checks wrapper by default and throttles requests" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer {
             fixture.close();
         }
         fixture.project(BASE_VERSION);
         fixture.write(USER_CONFIG_FILE, "");
         fixture.wrapper_archive();
-        let state = fixture.read(CHANNEL_STATE_FILE);
+        own state = fixture.read(CHANNEL_STATE_FILE);
         fixture.check(
             candidate,
             BASE_VERSION,
@@ -48,7 +48,7 @@ testset "wrapper update checks" {
     }
 
     test "local toolchain still receives wrapper notices" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer {
             fixture.close();
         }
@@ -67,7 +67,7 @@ testset "wrapper update checks" {
     }
 
     test "disabled refresh preserves cached wrapper notice" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer {
             fixture.close();
         }
@@ -93,7 +93,7 @@ testset "wrapper update checks" {
     }
 
     test "disabled refresh without cache uses no network" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer {
             fixture.close();
         }
@@ -108,13 +108,13 @@ testset "wrapper update checks" {
 
     test "current older and build-equivalent wrapper releases do not warn" {
         for (
-            let version in [
+            own version in [
                 candidate.version ?? "0.4.0",
                 "0.0.0",
                 `${candidate.version ?? "0.4.0"}+build.123`,
             ]
         ) {
-            let fixture = root.harness.Fixture.start();
+            own fixture = root.harness.Fixture.start();
             defer {
                 fixture.close();
             }
@@ -130,8 +130,8 @@ testset "wrapper update checks" {
     }
 
     test "failed and malformed refreshes preserve child output and exit status" {
-        for (let mode in ["http", "json", "schema", "version"]) {
-            let fixture = root.harness.Fixture.start();
+        for (own mode in ["http", "json", "schema", "version"]) {
+            own fixture = root.harness.Fixture.start();
             defer {
                 fixture.close();
             }
@@ -186,7 +186,7 @@ testset "wrapper update checks" {
     }
 
     test "expired refresh retains valid cache after malformed response" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer {
             fixture.close();
         }
@@ -198,8 +198,8 @@ testset "wrapper update checks" {
             BASE_VERSION,
             expected_stderr = wrapper_warning(candidate),
         );
-        let cache = fixture.manifest_cache();
-        let original = baml.fs.read(`${cache}/wrapper.json`);
+        own cache = fixture.manifest_cache();
+        own original = baml.fs.read(`${cache}/wrapper.json`);
         baml.fs.write(`${cache}/wrapper.last-check`, "0");
         fixture.write("server/wrapper.json", "invalid response");
         fixture.check(
@@ -223,7 +223,7 @@ testset "wrapper update checks" {
     }
 
     test "corrupt wrapper cache fails open" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer {
             fixture.close();
         }
@@ -240,7 +240,7 @@ testset "wrapper update checks" {
     }
 
     test "wrapper cache is isolated by manifest source" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer {
             fixture.close();
         }
@@ -261,7 +261,7 @@ testset "wrapper update checks" {
     }
 
     test "toolchain and wrapper notices each appear once" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer {
             fixture.close();
         }
@@ -269,7 +269,7 @@ testset "wrapper update checks" {
         fixture.channel("canary", NEXT_VERSION);
         fixture.wrapper_archive();
         fixture.write(USER_CONFIG_FILE, "[update]\nauto_check = true\n");
-        let warning = "warning: Your version of baml for toolchain: canary is outdated. Update it with baml toolchain update.\n";
+        own warning = "warning: Your version of baml for toolchain: canary is outdated. Update it with baml toolchain update.\n";
         fixture.check(
             candidate,
             BASE_VERSION,

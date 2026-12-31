@@ -2,7 +2,7 @@
 
 Tree-sitter grammar for [BAML](https://boundaryml.com), the AI agent
 programming language — classes, enums, interfaces with generics, an expression language (lambdas, `match`
-patterns, `let`/`const` bindings, loops, `catch`/`throw`, `spawn`/`await`),
+patterns, `own` and `global` bindings, loops, `catch`/`throw`, `spawn`/`await`),
 and more.
 
 - Grammar name: `baml` · file type: `.baml` · scope: `source.baml`

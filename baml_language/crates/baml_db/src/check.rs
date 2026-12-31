@@ -655,24 +655,24 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
                 ));
             }
         }
-        for &let_loc in baml_compiler2_hir::item_data::file_lets(db, file) {
+        for &global_loc in baml_compiler2_hir::item_data::file_globals(db, file) {
             for (range, error) in
-                baml_compiler2_hir_ty::lower::let_lowering_diagnostics(db, let_loc)
+                baml_compiler2_hir_ty::lower::global_lowering_diagnostics(db, global_loc)
             {
                 diagnostics.push(error_at(range, error));
             }
-            if baml_compiler2_hir::body::body_scope(db, BodyOwnerId::Let(let_loc))
+            if baml_compiler2_hir::body::body_scope(db, BodyOwnerId::Global(global_loc))
                 .is_some_and(|scope| scope_tainted(scope.file_scope_id(db), true))
             {
                 continue;
             }
             for (range, error) in
-                baml_compiler2_hir_ty::globals::let_init_cycle_diagnostics(db, let_loc)
+                baml_compiler2_hir_ty::globals::global_init_cycle_diagnostics(db, global_loc)
             {
                 diagnostics.push(error_at(range, error));
             }
             for (range, error) in
-                baml_compiler2_hir_ty::globals::let_init_throw_diagnostics(db, let_loc)
+                baml_compiler2_hir_ty::globals::global_init_throw_diagnostics(db, global_loc)
             {
                 diagnostics.push(spanned_diagnostic(
                     db,
@@ -831,7 +831,7 @@ fn parse_error_tainted_scopes(
             ScopeKind::Function
                 | ScopeKind::Lambda
                 | ScopeKind::Block
-                | ScopeKind::Let
+                | ScopeKind::Global
                 | ScopeKind::MatchArm
                 | ScopeKind::CatchClause
                 | ScopeKind::CatchArm
@@ -1247,13 +1247,13 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::UnresolvedName { .. } | TirTypeError::UnresolvedPropertyShorthand { .. } => {
             DiagnosticId::UnknownVariable
         }
-        TirTypeError::ComputedGenericArgumentRequiresLetType { name } => {
-            runtime_type::computed_generic_argument_requires_let_type(name.as_str()).id
+        TirTypeError::ComputedGenericArgumentRequiresTypeBinding { name } => {
+            runtime_type::computed_generic_argument_requires_type_binding(name.as_str()).id
         }
-        TirTypeError::BoundedLetTypeRequiresElse { name } => {
-            runtime_type::bounded_let_type_requires_else(name.as_str()).id
+        TirTypeError::BoundedTypeBindingRequiresElse { name } => {
+            runtime_type::bounded_type_binding_requires_else(name.as_str()).id
         }
-        TirTypeError::LetTypePendingOperand => runtime_type::let_type_pending_operand().id,
+        TirTypeError::TypeBindingPendingOperand => runtime_type::type_binding_pending_operand().id,
         TirTypeError::MountedPackageCallUnsupported { path } => {
             runtime_type::mounted_package_call_unsupported(path.as_str()).id
         }
@@ -1312,8 +1312,8 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::OrPatternBindingTypeMismatch { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::GenericClassDestructureRequiresTypeArgs { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::RestSubPatternNotBinding => DiagnosticId::TypeMismatch,
-        TirTypeError::RefutablePatternInLet { .. } => DiagnosticId::RefutablePatternInLet,
-        TirTypeError::LetElseMustDiverge { .. } => DiagnosticId::LetElseMustDiverge,
+        TirTypeError::RefutablePatternInBinding { .. } => DiagnosticId::RefutablePatternInBinding,
+        TirTypeError::BindingElseMustDiverge { .. } => DiagnosticId::BindingElseMustDiverge,
         TirTypeError::DeferControlFlowEscape { .. } => DiagnosticId::DeferControlFlowEscape,
         TirTypeError::LoopControlOutsideLoop { .. } => DiagnosticId::LoopControlOutsideLoop,
         TirTypeError::LoopControlInLoopHeader { .. } => DiagnosticId::LoopControlInLoopHeader,
@@ -1568,7 +1568,7 @@ mod tests {
     #[test]
     fn dead_code_is_blamed_on_the_macro_that_made_it() {
         for (code, made, place) in [
-            ("{\n  let x = 1;\n  x\n}", "{ return 1; ", "#[m]"),
+            ("{\n  own x = 1;\n  x\n}", "{ return 1; ", "#[m]"),
             // What the user made unreachable is shown there.
             ("{ return 1; 2 }", "{ ", "2"),
         ] {
@@ -1605,17 +1605,17 @@ mod tests {
         use baml_compiler2_hir::resolve::{ResolvedName, resolve_name_at};
 
         for template in [
-            "${for (let x in xs)}${@x}${endfor}${if true}y${endif}",
-            "${for (let x in xs)}${@x}${endfor}${if true}${endif}",
-            "${for (let x in xs)}${@x}${endfor}${if true}y${else}n${endif}",
-            "${for (let x in xs)}${@x}${endfor}${if true}y${else if false}z${endif}",
-            "${for (let x in xs)}${if @x > 1}y${else}n${endif}${@x}${endfor}",
-            "${if true}${for (let x in xs)}${@x}${endfor}${else}n${endif}",
-            "${if true}y${endif}${for (let x in xs)}${@x}${endfor}",
-            "${for (let x = 0; x < 2; x += 1)}${@x}${endfor}${if true}y${endif}",
+            "${for (own x in xs)}${@x}${endfor}${if true}y${endif}",
+            "${for (own x in xs)}${@x}${endfor}${if true}${endif}",
+            "${for (own x in xs)}${@x}${endfor}${if true}y${else}n${endif}",
+            "${for (own x in xs)}${@x}${endfor}${if true}y${else if false}z${endif}",
+            "${for (own x in xs)}${if @x > 1}y${else}n${endif}${@x}${endfor}",
+            "${if true}${for (own x in xs)}${@x}${endfor}${else}n${endif}",
+            "${if true}y${endif}${for (own x in xs)}${@x}${endfor}",
+            "${for (own x = 0; x < 2; x += 1)}${@x}${endfor}${if true}y${endif}",
         ] {
             let source =
-                format!("function f(xs: int[]) -> int {{ let p = prompt`{template}`; 1 }}");
+                format!("function f(xs: int[]) -> int {{ own p = prompt`{template}`; 1 }}");
             let (db, file) = single_file(&source.replace('@', ""));
             for (count, (at, _)) in source.match_indices('@').enumerate() {
                 let at = TextSize::try_from(at - count).unwrap();
@@ -1637,8 +1637,19 @@ mod tests {
     }
 
     #[test]
-    fn b_1681_if_let_function_return_and_throws_unions_compile_without_parse_errors() {
-        let source = "function Demo(x: unknown) -> int { if let callback: (int, image) -> string | int throws unknown = x { 1 } else { 0 } }";
+    fn a_type_named_scope_is_warned_about() {
+        let (db, file) = single_file(
+            "class scope { a: int, b: int }
+            function f(a: int, b: int, s: scope) -> scope[] { [scope { a, b }, scope { ...s }] }",
+        );
+        let found = found(&db, file);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].2, "scope");
+    }
+
+    #[test]
+    fn b_1681_if_own_function_return_and_throws_unions_compile_without_parse_errors() {
+        let source = "function Demo(x: unknown) -> int { if own callback: (int, image) -> string | int throws unknown = x { 1 } else { 0 } }";
         let (db, file) = single_file(source);
         let parse_errors = baml_parser::typed_parse_errors(&db, file);
         assert!(
@@ -1648,7 +1659,7 @@ mod tests {
         let diagnostics = check_file(&db, file);
         assert!(
             diagnostics.is_empty(),
-            "the unparenthesized if-let function type should compile: {diagnostics:#?}"
+            "the unparenthesized `if own` function type should compile: {diagnostics:#?}"
         );
     }
 
@@ -2092,7 +2103,7 @@ function caller(tool: Tool) -> int throws never {
             r#"type AnyError = unknown
 
 function apply(f: () -> int throws unknown, e: AnyError) -> int {
-    let n = f();
+    own n = f();
     if (n > 0) {
         throw e;
     }
@@ -2217,8 +2228,8 @@ function demo() -> int throws Boom {
     fn an_unresolved_throws_clause_is_reported_once_at_its_own_span() {
         for body in [
             "0",
-            r#"let a: string = "x"; 0"#,
-            r#"let a: string = "x"; let b: bool = true; 0"#,
+            r#"own a: string = "x"; 0"#,
+            r#"own a: string = "x"; own b: bool = true; 0"#,
         ] {
             let source = format!("function f() -> int throws Nonexistent {{ {body} }}\n");
             let (db, file) = single_file(&source);
@@ -2242,7 +2253,7 @@ function demo() -> int throws Boom {
     #[test]
     fn an_unresolved_type_in_a_parameter_default_anchors_at_its_own_span() {
         let source = r#"function parameter_default(
-  value: int = { let typed: MissingDefault = 1; 1 }
+  value: int = { own typed: MissingDefault = 1; 1 }
 ) -> int {
   value
 }
@@ -2317,7 +2328,7 @@ interface Pair<A, B> {
         }
 
         let (db, file) = single_file(
-            "function f() -> int throws never {\n  let a: NoSuchType = 1\n  return a + 1\n}\n",
+            "function f() -> int throws never {\n  own a: NoSuchType = 1\n  return a + 1\n}\n",
         );
         let ids: Vec<_> = check_file(&db, file).into_iter().map(|d| d.id).collect();
         assert!(ids.contains(&DiagnosticId::UnknownType), "{ids:?}");
@@ -2455,7 +2466,7 @@ interface Pair<A, B> {
     #[test]
     fn parse_error_in_body_taints_scope_and_descendants() {
         let (db, file) = single_file(
-            "function Broken() -> int {\n  let broken = 1 + ;\n  let f = (x: int) -> { x + 1 };\n  f(2)\n}\n",
+            "function Broken() -> int {\n  own broken = 1 + ;\n  own f = (x: int) -> { x + 1 };\n  f(2)\n}\n",
         );
 
         let index = file_semantic_index(&db, file);

@@ -1,14 +1,14 @@
 function f(a: int) -> int {
-    let x = - // 2
+    own x = - // 2
         // 3
         a; // 4
-    let y = - /* 2 */
+    own y = - /* 2 */
         /* 3 */
         a; /* 4 */
-    let z = -
+    own z = -
         // c
         a;
-    let w = - // c
+    own w = - // c
         a
         // d
         ;

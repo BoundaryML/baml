@@ -1,6 +1,6 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"function f() -> int {\\n  let a = [...];\\n  let b = [..., 1];\\n  let c = { ... };\\n  let d = { ..., \\\"k\\\": 1 };\\n  1\\n}\\n\")"
+expression: "tree(\"function f() -> int {\\n  own a = [...];\\n  own b = [..., 1];\\n  own c = { ... };\\n  own d = { ..., \\\"k\\\": 1 };\\n  1\\n}\\n\")"
 ---
 SourceFile@0..110
   items: FunctionDef@0..110
@@ -17,8 +17,8 @@ SourceFile@0..110
           token: Word "int" @16..19
     body: Block@20..110
       l: LBrace "{" @20..21
-      stmts: LetStmt@24..38
-        introducer: Let "let" @24..27
+      stmts: BindingStmt@24..38
+        introducer: Own "own" @24..27
         pattern: BindingPattern@28..29
           name: Name@28..29
             token: Word "a" @28..29
@@ -30,8 +30,8 @@ SourceFile@0..110
             value: <missing @36>
           r: RBracket "]" @36..37
         semi: Semicolon ";" @37..38
-      stmts: LetStmt@41..58
-        introducer: Let "let" @41..44
+      stmts: BindingStmt@41..58
+        introducer: Own "own" @41..44
         pattern: BindingPattern@45..46
           name: Name@45..46
             token: Word "b" @45..46
@@ -46,8 +46,8 @@ SourceFile@0..110
             token: Integer "1" @55..56
           r: RBracket "]" @56..57
         semi: Semicolon ";" @57..58
-      stmts: LetStmt@61..77
-        introducer: Let "let" @61..64
+      stmts: BindingStmt@61..77
+        introducer: Own "own" @61..64
         pattern: BindingPattern@65..66
           name: Name@65..66
             token: Word "c" @65..66
@@ -59,8 +59,8 @@ SourceFile@0..110
             value: <missing @75>
           r: RBrace "}" @75..76
         semi: Semicolon ";" @76..77
-      stmts: LetStmt@80..104
-        introducer: Let "let" @80..83
+      stmts: BindingStmt@80..104
+        introducer: Own "own" @80..83
         pattern: BindingPattern@84..85
           name: Name@84..85
             token: Word "d" @84..85

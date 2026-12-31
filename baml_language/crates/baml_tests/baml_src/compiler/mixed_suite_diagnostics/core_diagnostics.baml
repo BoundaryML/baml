@@ -3,12 +3,12 @@ function assert_code_and_messages(
     code: string,
     needles: string[],
 ) -> void throws never {
-    for (let diagnostic in root.compiler.CompileDiagnostics(files)) {
+    for (own diagnostic in root.compiler.CompileDiagnostics(files)) {
         if (diagnostic.code != code) {
             continue;
         }
-        let matches = true;
-        for (let needle in needles) {
+        own matches = true;
+        for (own needle in needles) {
             if (!diagnostic.message.includes(needle)) {
                 matches = false;
             }
@@ -57,7 +57,7 @@ test "AnyClass blanket bound does not expose members on nonclasses" {
 test "runtime names accept what a declaration may be called" {
     // Contextual keywords are names in source (`class C { prompt: string }`),
     // so a runtime-built class takes them too; a reserved keyword is not.
-    let built = reflect.Class.new(
+    own built = reflect.Class.new(
         "Probe",
         {
             "prompt": string.type(),
@@ -67,14 +67,14 @@ test "runtime names accept what a declaration may be called" {
         },
     );
     assert.equal(built.name(), "Probe");
-    let rejected = reflect.Class.new("Nope", { "class": int.type() }) catch (error) {
+    own rejected = reflect.Class.new("Nope", { "class": int.type() }) catch (error) {
         reflect.errors.CompilationError => error.diagnostics[0].code,
     };
     assert.equal(rejected, "E0010")
 }
 
 test "an in-body implements block belongs to its own class, not a namesake" {
-    let diagnostics = root.compiler.CompileDiagnostics(
+    own diagnostics = root.compiler.CompileDiagnostics(
         {
             "main.baml": `
                 interface Sized { function size(self) -> int }
@@ -86,7 +86,7 @@ test "an in-body implements block belongs to its own class, not a namesake" {
             `,
         },
     );
-    let codes = diagnostics.map((diagnostic) -> string { diagnostic.code });
+    own codes = diagnostics.map((diagnostic) -> string { diagnostic.code });
     assert.is_true(codes.includes("E0011"));
     assert.is_true(!codes.includes("E0129"))
 }
@@ -97,7 +97,7 @@ test "pending runtime type is not a static reflect Type" {
             "main.baml": `
                 function accepts_type(value: reflect.Type) -> bool { true }
                 function main() -> bool {
-                    let builder = reflect.Class.builder("StillPending")
+                    own builder = reflect.Class.builder("StillPending")
                     accepts_type(builder.type())
                 }
             `,
@@ -106,13 +106,13 @@ test "pending runtime type is not a static reflect Type" {
     )
 }
 
-test "let type operand must be a type value" {
+test "a type binding's operand must be a type value" {
     root.compiler.AssertHasCode(
         {
             "main.baml": `
                 function generic<T>() -> bool { true }
                 function main() -> bool {
-                    let type Bad = 42;
+                    type Bad = 42;
                     generic<Bad>()
                 }
             `,
@@ -135,31 +135,32 @@ test "unknown values do not expose get_field" {
     )
 }
 
-test "computed generic argument diagnostic names let type" {
+test "computed generic argument diagnostic names the type binding" {
     assert_code_and_messages(
         {
             "main.baml": `
                 function id<T>(value: T) -> T { value }
                 function main() -> unknown {
-                    let runtime_t = string.type()
+                    own runtime_t = string.type()
                     id<runtime_t>("x")
                 }
             `,
         },
         "E0002",
-        ["let type T = runtime_t;"],
+        ["type T = runtime_t;"],
     )
 }
 
 test "top-level runtime type binding is rejected" {
-    root.compiler.AssertHasMessage(
+    assert_code_and_messages(
         {
             "main.baml": `
-                let type T = string.type();
+                type T = string.type();
                 function main() -> string { "unreachable" }
             `,
         },
-        "`let type` binds a type for the rest of a block, so it is only allowed inside a body",
+        "E0002",
+        ["unresolved type: string.type"],
     )
 }
 
@@ -168,12 +169,12 @@ test "block-scoped runtime type binding does not escape" {
         {
             "main.baml": `
                 function invalid() -> unknown {
-                    let t = string.type()
-                    let escaped: unknown = {
-                        let type T = t;
+                    own t = string.type()
+                    own escaped: unknown = {
+                        type T = t;
                         null
                     }
-                    let invalid: T = escaped
+                    own invalid: T = escaped
                     invalid
                 }
                 function main() -> null { null }

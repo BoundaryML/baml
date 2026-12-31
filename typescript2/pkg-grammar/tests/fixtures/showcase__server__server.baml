@@ -24,7 +24,7 @@ function build_response(body: string) -> string {
 
 // Pull "METHOD /path HTTP/1.1" off the first line for logging.
 function summarize_request(req: string) -> string {
-    let i = req.index_of("\r\n");
+    own i = req.index_of("\r\n");
     if (i < 0) {
         return req.trim();
     };
@@ -32,9 +32,9 @@ function summarize_request(req: string) -> string {
 }
 
 function handle(sock: baml.net.TcpStream, conn_id: int) -> null {
-    let label = "[conn " + baml.unstable.string(conn_id) + "]";
+    own label = "[conn " + baml.unstable.string(conn_id) + "]";
     baml.io.println(label + " accepted");
-    let raw = sock.read() catch_all (e) {
+    own raw = sock.read() catch_all (e) {
         _ => {
             baml.io.println(label + " read failed");
             return null;
@@ -45,18 +45,18 @@ function handle(sock: baml.net.TcpStream, conn_id: int) -> null {
     // Simulated work — without spawn this would dominate wall-clock time.
     baml.sys.sleep(500);
 
-    let body = baml.json.stringify({ "hello": "world", "conn": conn_id });
-    let _ = sock.write(build_response(body).to_utf8()) catch_all (e) {
+    own body = baml.json.stringify({ "hello": "world", "conn": conn_id });
+    own _ = sock.write(build_response(body).to_utf8()) catch_all (e) {
         _ => { baml.io.println(label + " write failed"); null },
     };
-    let _ = sock.close() catch_all (e) { _ => null };
+    own _ = sock.close() catch_all (e) { _ => null };
     baml.io.println(label + " done");
     null
 }
 
-// BAML's `let` is function-scoped, not block-scoped, AND spawn captures
+// BAML's `own` is function-scoped, not block-scoped, AND spawn captures
 // closure variables by reference. So spawning inside a loop with a bare
-// `let id = conn_id; spawn { handle(sock, id) }` would race — every spawn
+// `own id = conn_id; spawn { handle(sock, id) }` would race — every spawn
 // would see the loop's CURRENT id, not the one at spawn time. Wrapping the
 // spawn in a per-call helper isolates the capture: each call gets its own
 // `sock`/`id` function parameters.
@@ -69,16 +69,16 @@ function spawn_handler(
 
 /// Bind, accept, spawn per connection. Loops forever — Ctrl-C to exit.
 function serve() -> null {
-    let listener = baml.net.TcpListener.bind("127.0.0.1:8080");
+    own listener = baml.net.TcpListener.bind("127.0.0.1:8080");
     baml.io
         .println(
             "listening on http://127.0.0.1:8080 — fire concurrent curls and watch them all return in ~0.5s",
         );
-    let conn_id = 0;
+    own conn_id = 0;
     while (true) {
-        let sock = listener.accept();
+        own sock = listener.accept();
         conn_id = conn_id + 1;
-        let _ = spawn_handler(sock, conn_id);
+        own _ = spawn_handler(sock, conn_id);
     }
     null
 }

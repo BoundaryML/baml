@@ -25,7 +25,7 @@ function isolatedCatch() -> void throws int[] {
 }
 
 function isolatedLambda() -> void throws int[] {
-    let f = () -> { throw []; };
+    own f = () -> { throw []; };
     throw [1];
 }
 

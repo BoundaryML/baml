@@ -88,7 +88,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[implicit_unit.baml:44:19]
- 44 │   let x: int? = { side(); };
+ 44 │   own x: int? = { side(); };
     ·                   ───┬──
     ·                      ╰── expected `int | null`, but this value is discarded; remove the `;` to use it
     ╰────
@@ -106,7 +106,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[implicit_unit.baml:53:24]
- 53 │   let f = () -> int? { side(); };
+ 53 │   own f = () -> int? { side(); };
     ·                        ───┬──
     ·                           ╰── expected `int | null`, but this value is discarded; remove the `;` to use it
     ╰────
@@ -142,7 +142,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[implicit_unit.baml:75:17]
- 75 │   let x: int? = if (c) { side(); };
+ 75 │   own x: int? = if (c) { side(); };
     ·                 ─────────┬────────
     ·                          ╰── expected `int | null`, but an `if` without `else` evaluates to `null`; add an `else` branch
     ╰────
@@ -151,7 +151,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[implicit_unit.baml:81:17]
- 81 │   let x: int? = if (c) { 1 };
+ 81 │   own x: int? = if (c) { 1 };
     ·                 ──────┬─────
     ·                       ╰── expected `int | null`, but an `if` without `else` evaluates to `null`; add an `else` branch
     ╰────
@@ -187,7 +187,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[interpolation.baml:19:33]
- 19 │   `${ if let n: string = note { n } }Answer.`
+ 19 │   `${ if own n: string = note { n } }Answer.`
     ·                                 ┬
     ·                                 ╰── an `if` without `else` evaluates to `null`, so its branch cannot produce `string`; add an `else` branch, or end this with `;` to discard the value
     ╰────
@@ -248,7 +248,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[joined_unit.baml:22:33]
- 22 │   let x = if (c) { "big" } else { side(); };
+ 22 │   own x = if (c) { "big" } else { side(); };
     ·                                 ─────┬─────
     ·                                      ╰── expected `string`, but this block ends without a value
     ╰────
@@ -257,7 +257,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[joined_unit.baml:27:42]
- 27 │   let x = if let n: int = v { n } else { side(); };
+ 27 │   own x = if own n: int = v { n } else { side(); };
     ·                                          ───┬──
     ·                                             ╰── expected `int`, but this value is discarded; remove the `;` to use it
     ╰────
@@ -284,7 +284,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[joined_unit.baml:48:40]
- 48 │   let x = if (a) { 1 } else { if (b) { side(); } else { side(); } };
+ 48 │   own x = if (a) { 1 } else { if (b) { side(); } else { side(); } };
     ·                                        ───┬──
     ·                                           ╰── expected `int`, but this value is discarded; remove the `;` to use it
     ╰────
@@ -293,7 +293,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[joined_unit.baml:48:57]
- 48 │   let x = if (a) { 1 } else { if (b) { side(); } else { side(); } };
+ 48 │   own x = if (a) { 1 } else { if (b) { side(); } else { side(); } };
     ·                                                         ───┬──
     ·                                                            ╰── expected `int`, but this value is discarded; remove the `;` to use it
     ╰────
@@ -302,7 +302,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[joined_unit.baml:53:31]
- 53 │   let x = if (a) { 1 } else { if (b) { side(); } };
+ 53 │   own x = if (a) { 1 } else { if (b) { side(); } };
     ·                               ─────────┬────────
     ·                                        ╰── expected `int`, but an `if` without `else` evaluates to `null`; add an `else` branch
     ╰────
@@ -311,7 +311,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[joined_unit.baml:60:18]
- 60 │   let xs = ["a", { side(); }];
+ 60 │   own xs = ["a", { side(); }];
     ·                  ─────┬─────
     ·                       ╰── expected `string`, but this block ends without a value
     ╰────
@@ -320,7 +320,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[joined_unit.baml:65:28]
- 65 │   let m = { "a": 1, "b": { side(); } };
+ 65 │   own m = { "a": 1, "b": { side(); } };
     ·                            ───┬──
     ·                               ╰── expected `int`, but this value is discarded; remove the `;` to use it
     ╰────
@@ -329,7 +329,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[joined_unit.baml:72:35]
- 72 │   let f = (c: bool) -> { if (c) { return; } 5 };
+ 72 │   own f = (c: bool) -> { if (c) { return; } 5 };
     ·                                   ───┬───
     ·                                      ╰── expected a value of type `int`, but a bare `return` returns `null`
     ╰────
@@ -338,7 +338,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[joined_unit.baml:77:47]
- 77 │   let f = (c: bool) -> { if (c) { return 5; } side(); };
+ 77 │   own f = (c: bool) -> { if (c) { return 5; } side(); };
     ·                                               ───┬──
     ·                                                  ╰── expected `int`, but this value is discarded; remove the `;` to use it
     ╰────
@@ -347,7 +347,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[joined_unit.baml:84:18]
- 84 │   let x = v ?? { side(); };
+ 84 │   own x = v ?? { side(); };
     ·                  ───┬──
     ·                     ╰── expected `int`, but this value is discarded; remove the `;` to use it
     ╰────
@@ -356,7 +356,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[joined_unit.baml:94:56]
- 94 │   let ys = [1, 2].map((x) -> { if (yes()) { x } else { side(); } });
+ 94 │   own ys = [1, 2].map((x) -> { if (yes()) { x } else { side(); } });
     ·                                                        ───┬──
     ·                                                           ╰── expected `int`, but this value is discarded; remove the `;` to use it
     ╰────
@@ -365,7 +365,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × cannot infer type parameter `T`: its arguments give it the conflicting types `int` and `null`; write the type argument or annotate the expected type
     ╭─[joined_unit.baml:99:11]
- 99 │   let x = pick(1, { side(); });
+ 99 │   own x = pick(1, { side(); });
     ·           ────────────────────
     ╰────
 
@@ -373,7 +373,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
     ╭─[joined_unit.baml:99:19]
- 99 │   let x = pick(1, { side(); });
+ 99 │   own x = pick(1, { side(); });
     ·                   ─────┬─────
     ·                        ╰── expected `!error`, but this block ends without a value
     ╰────
@@ -382,7 +382,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × cannot infer type parameter `U`
      ╭─[joined_unit.baml:107:12]
- 107 │   let ys = [1, 2].filter_map((x) -> { side(); });
+ 107 │   own ys = [1, 2].filter_map((x) -> { side(); });
      ·            ─────────────────────────────────────
      ╰────
 
@@ -390,7 +390,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
      ╭─[joined_unit.baml:107:37]
- 107 │   let ys = [1, 2].filter_map((x) -> { side(); });
+ 107 │   own ys = [1, 2].filter_map((x) -> { side(); });
      ·                                     ─────┬─────
      ·                                          ╰── expected `!error | null`, but this block ends without a value
      ╰────
@@ -408,7 +408,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × missing value
      ╭─[joined_unit.baml:116:37]
- 116 │   let x = pick(() -> { 1 }, () -> { side(); });
+ 116 │   own x = pick(() -> { 1 }, () -> { side(); });
      ·                                     ───┬──
      ·                                        ╰── expected `int`, but this value is discarded; remove the `;` to use it
      ╰────
@@ -444,7 +444,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[unit_expected.baml:24:24]
- 24 │   let f = () -> void { produce() };
+ 24 │   own f = () -> void { produce() };
     ·                        ────┬────
     ·                            ╰── expected `null`, found `int`; end this with `;` to discard the value
     ╰────
@@ -471,7 +471,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[unit_expected.baml:42:19]
- 42 │   let u: void = { produce() };
+ 42 │   own u: void = { produce() };
     ·                   ────┬────
     ·                       ╰── expected `null`, found `int`; end this with `;` to discard the value
     ╰────
@@ -498,7 +498,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[unit_expected.baml:57:17]
- 57 │   let u: void = 1;
+ 57 │   own u: void = 1;
     ·                 ┬
     ·                 ╰── expected `null`, found `1`
     ╰────
@@ -516,7 +516,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[unit_expected.baml:68:20]
- 68 │   let x = if (c) { produce() };
+ 68 │   own x = if (c) { produce() };
     ·                    ────┬────
     ·                        ╰── an `if` without `else` evaluates to `null`, so its branch cannot produce `int`; add an `else` branch
     ╰────
@@ -525,7 +525,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[unit_expected.baml:73:31]
- 73 │   let x = if let n: int = v { n };
+ 73 │   own x = if own n: int = v { n };
     ·                               ┬
     ·                               ╰── an `if` without `else` evaluates to `null`, so its branch cannot produce `int`; add an `else` branch
     ╰────

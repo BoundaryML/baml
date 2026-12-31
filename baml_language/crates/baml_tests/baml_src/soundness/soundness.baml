@@ -31,18 +31,18 @@ function phi_right_operand_sub() -> int {
 
 // Cross-block field mutation: copy t = b.v BEFORE b.v is mutated.
 function cross_block_field_mutation_helper() -> int {
-    let b = SoundBox { v: 1 };
-    let t = b.v;
+    own b = SoundBox { v: 1 };
+    own t = b.v;
     if (1 == 1) {
     }
     b.v = 2;
     t
 }
 
-// Cross-block let mutation with c = true.
-function cross_block_let_mutation_true(c: bool) -> int {
-    let a = 1;
-    let b = a;
+// Cross-block own mutation with c = true.
+function cross_block_own_mutation_true(c: bool) -> int {
+    own a = 1;
+    own b = a;
     if (c) {
         a = 2;
     }
@@ -51,7 +51,7 @@ function cross_block_let_mutation_true(c: bool) -> int {
 
 // Cross-block param mutation with c = true, p = 10.
 function cross_block_param_mutation_helper(c: bool, p: int) -> int {
-    let x = p;
+    own x = p;
     if (c) {
         p = 2;
     }
@@ -60,15 +60,15 @@ function cross_block_param_mutation_helper(c: bool, p: int) -> int {
 
 // Copy of a mutable parameter: y = x; x = 2; y should still be the original.
 function copy_of_mutable_param_helper(x: int) -> int {
-    let y = x;
+    own y = x;
     x = 2;
     y
 }
 
 // Transitive copy: t = p; x = t — still unaffected by later p = 2.
 function transitive_param_copy_mutation_helper(c: bool, p: int) -> int {
-    let t = p;
-    let x = t;
+    own t = p;
+    own x = t;
     if (c) {
         p = 2;
     }
@@ -83,7 +83,7 @@ function sound_fail() -> int {
 }
 
 function multiple_defs_preserve_side_effects_helper() -> int {
-    let x = sound_fail();
+    own x = sound_fail();
     x = 2;
     x
 }
@@ -107,14 +107,14 @@ test "cross_block_field_mutation" {
     assert.equal(cross_block_field_mutation_helper(), 1)
 }
 
-// A copy taken before a later let mutation keeps the original value (c=true).
-test "cross_block_let_mutation" {
-    assert.equal(cross_block_let_mutation_true(true), 1)
+// A copy taken before a later own mutation keeps the original value (c=true).
+test "cross_block_own_mutation" {
+    assert.equal(cross_block_own_mutation_true(true), 1)
 }
 
 // Same code, false branch — copy still keeps original value.
-test "cross_block_let_mutation_false_branch" {
-    assert.equal(cross_block_let_mutation_true(false), 1)
+test "cross_block_own_mutation_false_branch" {
+    assert.equal(cross_block_own_mutation_true(false), 1)
 }
 
 // Copy of a parameter is unaffected by a later mutation of that parameter (c=true).
@@ -134,7 +134,7 @@ test "transitive_param_copy_mutation" {
     assert.equal(transitive_param_copy_mutation_helper(true, 7), 7)
 }
 
-// `let x = fail()` must execute fail() (and propagate its throw) even though
+// `own x = fail()` must execute fail() (and propagate its throw) even though
 // x is immediately reassigned afterward — side effects must not be elided.
 test "multiple_defs_preserve_side_effects" {
     {

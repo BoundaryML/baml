@@ -31,9 +31,9 @@ function hooks_name(h: Hooks) -> string {
 }
 
 function csv_first_cell(text: string) -> string {
-  let reader = baml.csv.reader(text);
+  own reader = baml.csv.reader(text);
   match (reader.next()) {
-    let record: baml.csv.Record => record.fields()[0],
+    own record: baml.csv.Record => record.fields()[0],
     _ => "",
   }
 }

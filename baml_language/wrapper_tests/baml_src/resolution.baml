@@ -1,21 +1,21 @@
 testset "toolchain status" {
-    let candidate = root.harness.Candidate.from_environment();
+    own candidate = root.harness.Candidate.from_environment();
 
     test "json status describes installed version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
-        let args = ["toolchain", "status", "--output-format", "json"];
+        own args = ["toolchain", "status", "--output-format", "json"];
 
-        let output = fixture.manage(candidate, args);
-        let result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
+        own output = fixture.manage(candidate, args);
+        own result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
         result.expect_project_selection(
             selector = BASE_VERSION,
             version = BASE_VERSION,
             managed = true,
             installed = true,
         );
-        let binary = `${fixture.root}/baml/toolchains/${BASE_VERSION}/bin/baml-cli${fixture.suffix}`;
+        own binary = `${fixture.root}/baml/toolchains/${BASE_VERSION}/bin/baml-cli${fixture.suffix}`;
         root.harness.require(
             fixture.canonicalize(result.toolchain_path) == fixture.canonicalize(binary),
             "wrong toolchain path",
@@ -23,11 +23,11 @@ testset "toolchain status" {
     }
 
     test "output format is a global option of every wrapper command" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         for (
-            let args in [
+            own args in [
                 ["--output-format", "json", "toolchain", "status"],
                 ["--output-format=json", "toolchain", "status"],
                 ["toolchain", "--output-format", "json", "status"],
@@ -35,15 +35,15 @@ testset "toolchain status" {
                 ["--color", "never", "--output-format", "json", "toolchain", "status"],
             ]
         ) {
-            let output = fixture.manage(candidate, args);
-            let result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
+            own output = fixture.manage(candidate, args);
+            own result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
             root.harness.require(
                 result.version == BASE_VERSION,
                 `${args.join(" ")} did not report the selection as JSON`,
             );
         }
         fixture.manage(candidate, ["self", "update", "--output-format", "json", "--help"]);
-        let text = fixture.manage(candidate, ["toolchain", "status", "--output-format", "text"]);
+        own text = fixture.manage(candidate, ["toolchain", "status", "--output-format", "text"]);
         root.harness.require(
             text.stdout.to_string().starts_with("active selector:"),
             "text output format did not report text",
@@ -51,11 +51,11 @@ testset "toolchain status" {
     }
 
     test "invalid invocations of wrapper commands are usage errors" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         for (
-            let args in [
+            own args in [
                 ["toolchain", "status", "--output-format", "yaml"],
                 ["toolchain", "update", "--output-format", "yaml"],
                 ["self", "update", "--output-format", "yaml"],
@@ -66,7 +66,7 @@ testset "toolchain status" {
                 ["-q", "toolchain", "list"],
             ]
         ) {
-            let result = fixture.manage(candidate, args, success = false);
+            own result = fixture.manage(candidate, args, success = false);
             root.harness.require(
                 result.exit_code == 2,
                 `${args.join(" ")} exited ${result.exit_code}, not with the usage status`,
@@ -76,19 +76,19 @@ testset "toolchain status" {
     }
 
     test "json status installs absent version by default" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.absent(BASE_VERSION);
-        let output = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"]);
-        let result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
+        own output = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"]);
+        own result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
         result.expect_project_selection(
             selector = BASE_VERSION,
             version = BASE_VERSION,
             managed = true,
             installed = true,
         );
-        let extension = if (fixture.windows) {
+        own extension = if (fixture.windows) {
             ".zip"
         } else {
             ".tar.gz"
@@ -108,23 +108,23 @@ testset "toolchain status" {
     }
 
     test "plain and json status warn and report absent version after failed acquisition" {
-        for (let flags in [[], ["--output-format", "json"]]) {
-            let fixture = root.harness.Fixture.start();
+        for (own flags in [[], ["--output-format", "json"]]) {
+            own fixture = root.harness.Fixture.start();
             defer { fixture.close(); }
             fixture.project(BASE_VERSION);
             fixture.absent(BASE_VERSION);
-            let state = fixture.read(CHANNEL_STATE_FILE);
-            let config = fixture.read(USER_CONFIG_FILE);
-            let project = fixture.read(PROJECT_MANIFEST_FILE);
-            let extension = if (fixture.windows) {
+            own state = fixture.read(CHANNEL_STATE_FILE);
+            own config = fixture.read(USER_CONFIG_FILE);
+            own project = fixture.read(PROJECT_MANIFEST_FILE);
+            own extension = if (fixture.windows) {
                 ".zip"
             } else {
                 ".tar.gz"
             };
             fixture.write(`server/${BASE_VERSION}${extension}.status`, "404");
-            let output = fixture.manage(candidate, ["toolchain", "status"].concat(flags));
+            own output = fixture.manage(candidate, ["toolchain", "status"].concat(flags));
             if (flags) {
-                let result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
+                own result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
                 result.expect_project_selection(
                     selector = BASE_VERSION,
                     version = BASE_VERSION,
@@ -163,13 +163,13 @@ testset "toolchain status" {
     }
 
     test "json status fails open when selected manifest is unavailable" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
         fixture.absent(BASE_VERSION);
         fixture.write(`server/version/${BASE_VERSION}.json.status`, "500");
-        let output = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"]);
-        let result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
+        own output = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"]);
+        own result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
         result.expect_project_selection(
             selector = BASE_VERSION,
             version = BASE_VERSION,
@@ -188,21 +188,21 @@ testset "toolchain status" {
     }
 
     test "json status with install downloads absent version" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
-        let args = ["toolchain", "status", "--output-format", "json", "--install"];
+        own args = ["toolchain", "status", "--output-format", "json", "--install"];
 
         fixture.absent(BASE_VERSION);
-        let output = fixture.manage(candidate, args);
-        let result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
+        own output = fixture.manage(candidate, args);
+        own result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
         result.expect_project_selection(
             selector = BASE_VERSION,
             version = BASE_VERSION,
             managed = true,
             installed = true,
         );
-        let binary = `${fixture.root}/baml/toolchains/${BASE_VERSION}/bin/baml-cli${fixture.suffix}`;
+        own binary = `${fixture.root}/baml/toolchains/${BASE_VERSION}/bin/baml-cli${fixture.suffix}`;
         root.harness.require(
             fixture.canonicalize(result.toolchain_path) == fixture.canonicalize(binary),
             "wrong toolchain path",
@@ -212,20 +212,20 @@ testset "toolchain status" {
     }
 
     test "json status resolves recorded channel" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let args = ["toolchain", "status", "--output-format", "json"];
+        own args = ["toolchain", "status", "--output-format", "json"];
 
         fixture.project("nightly", key = "channel");
-        let output = fixture.manage(candidate, args);
-        let result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
+        own output = fixture.manage(candidate, args);
+        own result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
         result.expect_project_selection(
             selector = "nightly",
             version = NEXT_VERSION,
             managed = true,
             installed = true,
         );
-        let binary = `${fixture.root}/baml/toolchains/${NEXT_VERSION}/bin/baml-cli${fixture.suffix}`;
+        own binary = `${fixture.root}/baml/toolchains/${NEXT_VERSION}/bin/baml-cli${fixture.suffix}`;
         root.harness.require(
             fixture.canonicalize(result.toolchain_path) == fixture.canonicalize(binary),
             "wrong toolchain path",
@@ -233,22 +233,22 @@ testset "toolchain status" {
     }
 
     test "json status with install records new channel" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let args = ["toolchain", "status", "--output-format", "json", "--install"];
+        own args = ["toolchain", "status", "--output-format", "json", "--install"];
 
         fixture.project("nightly", key = "channel");
         fixture.remove(CHANNEL_STATE_FILE);
         fixture.absent(NEXT_VERSION);
-        let output = fixture.manage(candidate, args);
-        let result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
+        own output = fixture.manage(candidate, args);
+        own result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
         result.expect_project_selection(
             selector = "nightly",
             version = NEXT_VERSION,
             managed = true,
             installed = true,
         );
-        let binary = `${fixture.root}/baml/toolchains/${NEXT_VERSION}/bin/baml-cli${fixture.suffix}`;
+        own binary = `${fixture.root}/baml/toolchains/${NEXT_VERSION}/bin/baml-cli${fixture.suffix}`;
         root.harness.require(
             fixture.canonicalize(result.toolchain_path) == fixture.canonicalize(binary),
             "wrong toolchain path",
@@ -258,20 +258,20 @@ testset "toolchain status" {
     }
 
     test "json status describes local binary without launching" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let args = ["toolchain", "status", "--output-format", "json"];
+        own args = ["toolchain", "status", "--output-format", "json"];
 
         fixture.project("./build/baml-cli", key = "path");
-        let output = fixture.manage(candidate, args);
-        let result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
+        own output = fixture.manage(candidate, args);
+        own result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
         result.expect_project_selection(
             selector = result.toolchain_path,
             version = null,
             managed = false,
             installed = true,
         );
-        let binary = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
+        own binary = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
         root.harness.require(
             fixture.canonicalize(result.toolchain_path) == fixture.canonicalize(binary),
             "wrong toolchain path",
@@ -280,9 +280,9 @@ testset "toolchain status" {
     }
 
     test "json status rejects missing local binary" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let args = ["toolchain", "status", "--output-format", "json"];
+        own args = ["toolchain", "status", "--output-format", "json"];
 
         fixture.project("./build/baml-cli", key = "path");
         fixture.remove(`project/build/baml-cli${fixture.suffix}`);
@@ -291,20 +291,20 @@ testset "toolchain status" {
     }
 
     test "status help does not contact release server" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
 
-        let output = fixture.manage(candidate, ["toolchain", "status", "--help"]);
+        own output = fixture.manage(candidate, ["toolchain", "status", "--help"]);
         root.harness.require(!output.stdout.to_string().ends_with("null\n"), "help printed return value");
         root.harness.require(fixture.requests().length() == 0, "status help used network");
     }
 
     test "plain status reports selection and latest releases" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(BASE_VERSION);
-        let output = fixture.manage(candidate, ["toolchain", "status"]).stdout.to_string();
+        own output = fixture.manage(candidate, ["toolchain", "status"]).stdout.to_string();
         root.harness.require(
             output.includes("active selector:") && output.includes("latest canary:"),
             "plain status omitted selection or releases",
@@ -312,20 +312,20 @@ testset "toolchain status" {
     }
 
     test "json status initializes unrecorded channel by default" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project("nightly", key = "channel");
         fixture.remove(CHANNEL_STATE_FILE);
         fixture.absent(NEXT_VERSION);
-        let output = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"]);
-        let result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
+        own output = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"]);
+        own result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
         result.expect_project_selection(
             selector = "nightly",
             version = NEXT_VERSION,
             managed = true,
             installed = true,
         );
-        let extension = if (fixture.windows) {
+        own extension = if (fixture.windows) {
             ".zip"
         } else {
             ".tar.gz"
@@ -341,14 +341,14 @@ testset "toolchain status" {
     }
 
     test "plain json status installs absent recorded version without advancing channel" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project("nightly", key = "channel");
         fixture.channel("nightly", LATEST_VERSION);
         fixture.absent(NEXT_VERSION);
-        let state = fixture.read(CHANNEL_STATE_FILE);
-        let output = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"]);
-        let result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
+        own state = fixture.read(CHANNEL_STATE_FILE);
+        own output = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"]);
+        own result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
         result.expect_project_selection(
             selector = "nightly",
             version = NEXT_VERSION,
@@ -375,7 +375,7 @@ testset "toolchain status" {
     }
 
     test "json status leaves unavailable unrecorded channel untouched" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project("nightly", key = "channel");
         fixture.remove(CHANNEL_STATE_FILE);
@@ -397,13 +397,13 @@ testset "toolchain status" {
     }
 
     test "json status inspects local executables with and without install" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(`./build/baml-cli${fixture.suffix}`, key = "path");
-        for (let flags in [[], ["--install"]]) {
-            let output = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"].concat(flags));
-            let result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
-            let binary = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
+        for (own flags in [[], ["--install"]]) {
+            own output = fixture.manage(candidate, ["toolchain", "status", "--output-format", "json"].concat(flags));
+            own result = baml.json.decode<root.harness.ResolutionResult>(output.stdout.to_string());
+            own binary = `${fixture.root}/project/build/baml-cli${fixture.suffix}`;
             root.harness.require(
                 fixture.canonicalize(result.toolchain_path) == fixture.canonicalize(binary),
                 "status returned the wrong local executable",
@@ -432,12 +432,12 @@ testset "toolchain status" {
     }
 
     test "json status identifies environment user default and fallback sources" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
-        let args = ["toolchain", "status", "--output-format", "json"];
+        own args = ["toolchain", "status", "--output-format", "json"];
         fixture.write(PROJECT_MANIFEST_FILE, "[invalid");
         fixture.env["BAML_TOOLCHAIN"] = NEXT_VERSION;
-        let environment = baml.json.decode<root.harness.ResolutionResult>(fixture.manage(candidate, args).stdout.to_string());
+        own environment = baml.json.decode<root.harness.ResolutionResult>(fixture.manage(candidate, args).stdout.to_string());
         root.harness.require(
             environment.selector == NEXT_VERSION
                 && environment.version == NEXT_VERSION
@@ -446,7 +446,7 @@ testset "toolchain status" {
         );
         fixture.env["BAML_TOOLCHAIN"] = "";
         fixture.write(PROJECT_MANIFEST_FILE, "");
-        let user = baml.json.decode<root.harness.ResolutionResult>(fixture.manage(candidate, args).stdout.to_string());
+        own user = baml.json.decode<root.harness.ResolutionResult>(fixture.manage(candidate, args).stdout.to_string());
         root.harness.require(
             user.selector == BASE_VERSION
                 && user.version == BASE_VERSION
@@ -455,7 +455,7 @@ testset "toolchain status" {
             "status did not identify the user default",
         );
         fixture.write(USER_CONFIG_FILE, "[update]\nauto_check = false\n");
-        let fallback = baml.json.decode<root.harness.ResolutionResult>(fixture.manage(candidate, args).stdout.to_string());
+        own fallback = baml.json.decode<root.harness.ResolutionResult>(fixture.manage(candidate, args).stdout.to_string());
         root.harness.require(
             fallback.selector == "canary"
                 && fallback.version == BASE_VERSION
@@ -465,7 +465,7 @@ testset "toolchain status" {
     }
 
     test "removed resolve command is rejected and absent from wrapper help" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.absent(BASE_VERSION);
         fixture.manage(
@@ -474,8 +474,8 @@ testset "toolchain status" {
             success = false,
             diagnostic = "resolve",
         );
-        for (let args in [["--help"], ["toolchain", "--help"], ["toolchain", "status", "--help"]]) {
-            let help = fixture.manage(candidate, args).stdout.to_string();
+        for (own args in [["--help"], ["toolchain", "--help"], ["toolchain", "status", "--help"]]) {
+            own help = fixture.manage(candidate, args).stdout.to_string();
             root.harness.require(
                 !help.split("\n").some((line) -> bool {
                     line.trim() == "resolve" || line.trim().starts_with("resolve ")

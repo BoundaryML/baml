@@ -80,19 +80,19 @@
 13:88-94     "string"           source.baml meta.function.baml meta.return-type.baml support.type.primitive.baml
 13:94-95     ">"                source.baml meta.function.baml meta.return-type.baml punctuation.definition.type.baml
 13:96-97     "{"                source.baml meta.function.baml meta.block.function.baml punctuation.definition.block.begin.baml
-14:3-6       "let"              source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
-14:7-13      "client"           source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
-14:14-15     "="                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml keyword.operator.assignment.baml
-14:16-18     "ai"               source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml variable.other.readwrite.baml
-14:18-19     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml punctuation.accessor.baml
-14:19-26     "clients"          source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml variable.other.readwrite.baml
-14:26-27     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml punctuation.accessor.baml
-14:27-34     "resolve"          source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml entity.name.function.baml
-14:34-35     "("                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
-14:35-36     "\""               source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.begin.baml
-14:36-49     "openai/gpt-4o"    source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml
-14:49-50     "\""               source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
-14:50-51     ")"                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
+14:3-6       "own"              source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+14:7-13      "client"           source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+14:14-15     "="                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml keyword.operator.assignment.baml
+14:16-18     "ai"               source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml variable.other.readwrite.baml
+14:18-19     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml punctuation.accessor.baml
+14:19-26     "clients"          source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml variable.other.readwrite.baml
+14:26-27     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml punctuation.accessor.baml
+14:27-34     "resolve"          source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml entity.name.function.baml
+14:34-35     "("                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
+14:35-36     "\""               source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.begin.baml
+14:36-49     "openai/gpt-4o"    source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml
+14:49-50     "\""               source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
+14:50-51     ")"                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
 14:51-52     ";"                source.baml meta.function.baml meta.block.function.baml punctuation.terminator.statement.baml
 15:3-6       "run"              source.baml meta.function.baml meta.block.function.baml meta.function-call.baml entity.name.function.baml
 15:6-7       "("                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
@@ -194,19 +194,19 @@
 25:46-52     "string"           source.baml meta.function.baml meta.return-type.baml support.type.primitive.baml
 25:52-53     ">"                source.baml meta.function.baml meta.return-type.baml punctuation.definition.type.baml
 25:54-55     "{"                source.baml meta.function.baml meta.block.function.baml punctuation.definition.block.begin.baml
-26:3-6       "let"              source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
-26:7-13      "client"           source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
-26:14-15     "="                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml keyword.operator.assignment.baml
-26:16-18     "ai"               source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml variable.other.readwrite.baml
-26:18-19     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml punctuation.accessor.baml
-26:19-26     "clients"          source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml variable.other.readwrite.baml
-26:26-27     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml punctuation.accessor.baml
-26:27-34     "resolve"          source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml entity.name.function.baml
-26:34-35     "("                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
-26:35-36     "\""               source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.begin.baml
-26:36-49     "openai/gpt-4o"    source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml
-26:49-50     "\""               source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
-26:50-51     ")"                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
+26:3-6       "own"              source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+26:7-13      "client"           source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+26:14-15     "="                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml keyword.operator.assignment.baml
+26:16-18     "ai"               source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml variable.other.readwrite.baml
+26:18-19     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml punctuation.accessor.baml
+26:19-26     "clients"          source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml variable.other.readwrite.baml
+26:26-27     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml punctuation.accessor.baml
+26:27-34     "resolve"          source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml entity.name.function.baml
+26:34-35     "("                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
+26:35-36     "\""               source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.begin.baml
+26:36-49     "openai/gpt-4o"    source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml
+26:49-50     "\""               source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml string.quoted.double.baml punctuation.definition.string.end.baml
+26:50-51     ")"                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
 26:51-52     ";"                source.baml meta.function.baml meta.block.function.baml punctuation.terminator.statement.baml
 27:3-6       "run"              source.baml meta.function.baml meta.block.function.baml meta.function-call.baml entity.name.function.baml
 27:6-7       "("                source.baml meta.function.baml meta.block.function.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml

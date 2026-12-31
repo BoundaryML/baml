@@ -54,10 +54,10 @@ class _Source {
     /// in their names.
     implements baml.ToString {
         function to_string(self) -> string throws never {
-            let parts = self.text().split("__baml_macro");
-            let out = parts[0];
-            for (let part in parts.slice(1, parts.length())) {
-                let digits = 0;
+            own parts = self.text().split("__baml_macro");
+            own out = parts[0];
+            for (own part in parts.slice(1, parts.length())) {
+                own digits = 0;
                 while (
                     digits < part.length() && "0123456789".includes(part.slice(digits, digits + 1))
                 ) {
@@ -75,8 +75,8 @@ function _joined(parts: (string | _Source)[]) -> _Source throws never {
     _Source {
         pieces: parts.flat_map((part) -> {
             match (part) {
-                let text: string => [_made_up(text)],
-                let source: _Source => source.pieces,
+                own text: string => [_made_up(text)],
+                own source: _Source => source.pieces,
             }
         }),
     }
@@ -84,7 +84,7 @@ function _joined(parts: (string | _Source)[]) -> _Source throws never {
 
 /// (internal) `sources` in a row, with `separator` between them.
 function _separated(sources: _Source[], separator: string) -> _Source throws never {
-    let all = sources.flat_map((source) -> { [_made_up(separator), ...source.pieces] });
+    own all = sources.flat_map((source) -> { [_made_up(separator), ...source.pieces] });
     _Source {
         pieces: all.slice(1, all.length()),
     }
@@ -107,7 +107,7 @@ function _code(text: string) -> _Source throws never {
 
 /// (internal) `text` as a BAML string literal.
 function _string_literal(text: string) -> string throws never {
-    let escaped = text
+    own escaped = text
         .replace_all("\\", "\\\\")
         .replace_all("\"", "\\\"")
         .replace_all("\n", "\\n")
@@ -119,7 +119,7 @@ function _string_literal(text: string) -> string throws never {
 /// (internal) A copy of `old`, which shares nothing with it, after `change` of the
 /// copy.
 function _changed<T>(old: T, change: (T) -> void throws never) -> T throws never {
-    let copy = baml.deep_copy(old);
+    own copy = baml.deep_copy(old);
     change(copy);
     copy
 }
@@ -148,8 +148,8 @@ class Name {
 /// (internal) A name given as text or as a name.
 function _name(name: string | Name) -> Name throws never {
     match (name) {
-        let text: string => Name.new(text),
-        let name: Name => name,
+        own text: string => Name.new(text),
+        own name: Name => name,
     }
 }
 
@@ -175,7 +175,7 @@ class Type {
     /// # Examples
     ///
     /// ```baml
-    /// f.with_returns(ast.Type.of(quote { let _: Entry[] = []; }))
+    /// f.with_returns(ast.Type.of(quote { own _: Entry[] = []; }))
     /// ```
     function of(code: Block) -> Type throws never {
         code.all("TypePattern").at(0)?.get("type")?.to_type()
@@ -283,7 +283,7 @@ class Block {
 
 /// (internal) Whether a `?` or a `[]` after the type is only of its last part.
 function _is_open(t: Type) -> bool throws never {
-    let text = t.to_string();
+    own text = t.to_string();
     text.includes("|") || text.includes("->")
 }
 
@@ -305,14 +305,14 @@ function _is_open(t: Type) -> bool throws never {
 /// }
 /// ```
 function optional(t: Type) -> Type throws never {
-    let text = t.to_string();
+    own text = t.to_string();
     // The `?` of `() -> int?` is not of the function.
     if (text.ends_with("?") && !text.includes("->")) {
         return t;
     }
     // `?` binds to the last member of a union and to the return type of a
     // function type.
-    let code = if (_is_open(t) || text.includes("//")) {
+    own code = if (_is_open(t) || text.includes("//")) {
         _in_parens(t._source)
     } else {
         t._source
@@ -634,11 +634,11 @@ class Function {
 /// (internal) The head of a function that is now in BAML. `//rust:async` goes with the
 /// `rust`.
 function _without_rust(head: _Source) -> _Source throws never {
-    let keywords = head.pieces[head.pieces.length() - 1].text;
+    own keywords = head.pieces[head.pieces.length() - 1].text;
     if (!keywords.starts_with("rust") && !keywords.starts_with("builtin")) {
         return head;
     }
-    let lines = head.pieces
+    own lines = head.pieces
         .slice(0, head.pieces.length() - 1)
         .filter((piece) -> { !piece.text.starts_with("//") });
     _Source {
@@ -1024,8 +1024,8 @@ class TypeAlias {
     }
 }
 
-/// `const limit: int = 10`, outside a function.
-class Let {
+/// `global limit: int = 10`, outside a function.
+class Global {
     name: Name,
     docs: string?,
     /// Null when none is written.
@@ -1034,40 +1034,40 @@ class Let {
     /// (internal)
     _head: _Source,
 
-    /// `const name: type = value`
-    function new(name: string | Name, type: Type, value: Expr) -> Let throws never {
-        Let {
+    /// `global name: type = value`
+    function new(name: string | Name, type: Type, value: Expr) -> Global throws never {
+        Global {
             name: _name(name),
             docs: null,
             type: type,
             value: value,
-            _head: _joined(["const "]),
+            _head: _joined(["global "]),
         }
     }
 
     /// A copy with another name.
-    function with_name(self, name: string | Name) -> Let throws never {
+    function with_name(self, name: string | Name) -> Global throws never {
         _changed(self, (copy) -> {
             copy.name = _name(name);
         })
     }
 
     /// A copy with other docs, or with none.
-    function with_docs(self, docs: string?) -> Let throws never {
+    function with_docs(self, docs: string?) -> Global throws never {
         _changed(self, (copy) -> {
             copy.docs = docs;
         })
     }
 
     /// A copy with another type, or with none.
-    function with_type(self, type: Type?) -> Let throws never {
+    function with_type(self, type: Type?) -> Global throws never {
         _changed(self, (copy) -> {
             copy.type = type;
         })
     }
 
     /// A copy with another value.
-    function with_value(self, value: Expr) -> Let throws never {
+    function with_value(self, value: Expr) -> Global throws never {
         _changed(self, (copy) -> {
             copy.value = value;
         })
@@ -1098,9 +1098,9 @@ class Test {
 
     /// A copy with another name.
     function with_name(self, name: string | Expr) -> Test throws never {
-        let code = match (name) {
-            let text: string => Expr.new(_string_literal(text)),
-            let code: Expr => code,
+        own code = match (name) {
+            own text: string => Expr.new(_string_literal(text)),
+            own code: Expr => code,
         };
         _changed(self, (copy) -> {
             copy.name = code;
@@ -1184,4 +1184,4 @@ class AssocType {
 /// Any declaration: what a macro returns a list of.
 ///
 /// A macro whose first parameter is an `ast.Item` goes on all of them.
-type Item = Function | Class | Enum | Interface | Implements | TypeAlias | Let | Test | AssocType;
+type Item = Function | Class | Enum | Interface | Implements | TypeAlias | Global | Test | AssocType;

@@ -117,15 +117,15 @@ class Command {
 
     function try_get_matches_from(self, args: string[]) -> ArgMatches throws Error {
         self.build();
-        let raw = RawArgs.new(args);
-        let matcher = ArgMatcher.new();
+        own raw = RawArgs.new(args);
+        own matcher = ArgMatcher.new();
         Parser.new(self).get_matches_with(matcher, raw, raw.cursor());
         matcher.propagate_globals(self._used_global_ids(matcher.matches));
         matcher.matches
     }
 
     function try_get_matches(self) -> ArgMatches throws Error {
-        let argv = baml.sys.argv();
+        own argv = baml.sys.argv();
         self.try_get_matches_from(argv.slice(1, argv.length()))
     }
 
@@ -151,9 +151,9 @@ class Command {
         self._inherit(inherited);
         self._add_builtin_args();
         self._add_help_subcommand();
-        let globals = self.arg_list.filter((arg: Arg) -> bool { arg.is_global });
-        for (let sub in self.subcommand_list) {
-            let passed = if (sub._is_builtin_help(self)) {
+        own globals = self.arg_list.filter((arg: Arg) -> bool { arg.is_global });
+        for (own sub in self.subcommand_list) {
+            own passed = if (sub._is_builtin_help(self)) {
                 []
             } else {
                 globals
@@ -176,9 +176,9 @@ class Command {
     }
 
     function _number_args(self) -> null {
-        let positional_index = 1;
-        let display_order = 0;
-        for (let arg in self.arg_list) {
+        own positional_index = 1;
+        own display_order = 0;
+        for (own arg in self.arg_list) {
             if (arg.is_positional()) {
                 arg.index = positional_index;
                 positional_index += 1;
@@ -192,7 +192,7 @@ class Command {
 
     function _add_builtin_args(self) -> null {
         if (!self.help_flag_disabled && self.find_arg("help") == null) {
-            let help = Arg.new("help")
+            own help = Arg.new("help")
                 .short("h")
                 .long("help")
                 .action(ArgAction.Help)
@@ -205,7 +205,7 @@ class Command {
                 && self.version_text != null
                 && self.find_arg("version") == null
         ) {
-            let version = Arg.new("version")
+            own version = Arg.new("version")
                 .short("V")
                 .long("version")
                 .action(ArgAction.Version)
@@ -234,7 +234,7 @@ class Command {
     }
 
     function _inherit(self, globals: Arg[]) -> null {
-        for (let global in globals) {
+        for (own global in globals) {
             if (self.find_arg(global.id) == null) {
                 self.arg_list.push(Arg { ...global });
             }
@@ -251,16 +251,16 @@ class Command {
     }
 
     function _used_global_ids(self, matches: ArgMatches) -> string[] {
-        let own = self.arg_list
+        own own = self.arg_list
             .filter((arg: Arg) -> bool {
                 arg.is_global && matches.contains_id(arg.id)
             })
             .map((arg: Arg) -> string { arg.id });
-        let below: string[] = match (matches.sub) {
+        own below: string[] = match (matches.sub) {
             null => [],
-            let sub: SubCommand => match (self.find_subcommand(sub.name)) {
+            own sub: SubCommand => match (self.find_subcommand(sub.name)) {
                 null => self._used_global_ids(sub.matches),
-                let cmd: Command => cmd._used_global_ids(sub.matches),
+                own cmd: Command => cmd._used_global_ids(sub.matches),
             },
         };
         own.concat(below.filter((id: string) -> bool { !own.includes(id) }))

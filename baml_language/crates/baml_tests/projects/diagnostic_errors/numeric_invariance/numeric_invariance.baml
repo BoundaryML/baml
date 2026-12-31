@@ -29,7 +29,7 @@ function IntLiteralToBigint() -> bigint {
 
 // An `int[]` variable is not assignable to a `bigint[]` slot.
 function IntArrayToBigintArray() -> bigint[] {
-    let a = [1, 2];
+    own a = [1, 2];
     a
 }
 
@@ -41,7 +41,7 @@ function IntLiteralArrayToBigint() -> bigint[] {
 
 // `int[]` is not assignable to `float[]`.
 function IntArrayToFloatArray() -> float[] {
-    let a = [1, 2];
+    own a = [1, 2];
     a
 }
 
@@ -52,7 +52,7 @@ function NestedIntArrayToBigint() -> bigint[][] {
 
 // `map<string, int>` is not assignable to `map<string, bigint>`.
 function IntMapToBigintMap() -> map<string, bigint> {
-    let m = {"a": 1};
+    own m = {"a": 1};
     m
 }
 

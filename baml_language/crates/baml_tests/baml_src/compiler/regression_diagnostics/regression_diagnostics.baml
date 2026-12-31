@@ -14,8 +14,8 @@ test "nullable array index is rejected before runtime" {
     root.compiler.AssertHasMessage(
         { "main.baml": `
             function main() -> string {
-                let arr = ["a", "b", "c"];
-                let idx: int? = null;
+                own arr = ["a", "b", "c"];
+                own idx: int? = null;
                 arr[idx]
             }
         ` },
@@ -57,9 +57,9 @@ test "integer literals outside the 64-bit range are rejected" {
 test "integer and hash-bounded generic map key annotations compile" {
     root.compiler.AssertCompiles({ "concrete.baml": `
         function main(nums: int[]) -> int {
-            let counts: map<int, int> = {};
-            for (let n in nums) {
-                let _ = counts.set(n, (counts.get(n) ?? 0) + 1);
+            own counts: map<int, int> = {};
+            for (own n in nums) {
+                own _ = counts.set(n, (counts.get(n) ?? 0) + 1);
             }
             0
         }
@@ -71,7 +71,7 @@ test "integer and hash-bounded generic map key annotations compile" {
     root.compiler.AssertCompiles({ "alias.baml": `
         type IntKey = int
         function main() -> int {
-            let counts: map<IntKey, int> = {};
+            own counts: map<IntKey, int> = {};
             0
         }
     ` })
@@ -158,7 +158,7 @@ test "open TypeVar union without its TypeVar arm is non-exhaustive" {
         { "main.baml": `
             function tag_or_value<T>(x: T | string | null) -> T? {
                 match (x) {
-                    let s: string => null,
+                    own s: string => null,
                     null => null,
                 }
             }

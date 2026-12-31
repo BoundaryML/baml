@@ -154,9 +154,10 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
             baml_compiler2_ast::Item::Function(function) => {
                 function.metadata.origin != baml_compiler2_ast::FunctionOrigin::TestInitializer
             }
-            baml_compiler2_ast::Item::Let(binding) => !matches!(
+            baml_compiler2_ast::Item::Global(binding) => !matches!(
                 binding.origin,
-                baml_compiler2_ast::LetOrigin::TestFile | baml_compiler2_ast::LetOrigin::TestList
+                baml_compiler2_ast::GlobalOrigin::TestFile
+                    | baml_compiler2_ast::GlobalOrigin::TestList
             ),
             _ => true,
         });
@@ -178,8 +179,8 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
                 baml_base::Path::new(segments)
             })
             .collect::<Vec<_>>();
-        items.push(baml_compiler2_ast::Item::Let(
-            baml_compiler2_ast::synthesize_test_list_let(&listed),
+        items.push(baml_compiler2_ast::Item::Global(
+            baml_compiler2_ast::synthesize_test_list_global(&listed),
         ));
     }
     FileAst { items, diagnostics }

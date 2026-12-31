@@ -19,7 +19,7 @@ class OmC {
 }
 
 function om_call(c: OmC) -> string throws never {
-    let s = c.x();
+    own s = c.x();
      // ^ string
     s
 }

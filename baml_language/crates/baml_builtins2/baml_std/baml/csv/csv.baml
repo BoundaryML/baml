@@ -359,16 +359,16 @@ class Reader {
         function next(self) -> Record | root.iter.Done throws Error | root.errors.Io {
             while (true) {
                 match (self._poll()) {
-                    let rec: Record => {
+                    own rec: Record => {
                         return rec;
                     },
-                    let d: root.iter.Done => {
+                    own d: root.iter.Done => {
                         return d;
                     },
-                    let s: _Skip => {
+                    own s: _Skip => {
                         match (self._on_skip) {
                             null => null,
-                            let cb: (Error) -> null throws never => cb(s.error),
+                            own cb: (Error) -> null throws never => cb(s.error),
                         };
                     },
                     _NeedData => {
@@ -400,7 +400,7 @@ class Reader {
     function headers(self) -> string[]? throws Error | root.errors.Io {
         while (true) {
             match (self._poll_headers()) {
-                let h: _Headers => {
+                own h: _Headers => {
                     return h.names;
                 },
                 _NeedData => {
@@ -474,7 +474,7 @@ class Reader {
         self._mark_closed();
         match (self._file) {
             null => null,
-            let f: root.fs.File => {
+            own f: root.fs.File => {
                 if (self._owns_file) {
                     f.close();
                 }
@@ -509,7 +509,7 @@ class Reader {
     /// arrives as an IO error, because `baml.io.Read` has no separate
     /// closed-handle error channel.
     function _read_chunk(self) -> void throws root.errors.Io {
-        let chunk = self._file?.read(65536) catch (e) {
+        own chunk = self._file?.read(65536) catch (e) {
             root.errors.Io => {
                 self._mark_exhausted();
                 throw e;
@@ -519,7 +519,7 @@ class Reader {
             null => {
                 self._feed_eof();
             },
-            let bytes: uint8array => {
+            own bytes: uint8array => {
                 self._feed(bytes);
             },
         }
@@ -562,18 +562,18 @@ class Rows<T> {
         function next(self) -> T | root.iter.Done throws Error | root.errors.Io {
             while (true) {
                 match (self.reader.next()) {
-                    let d: root.iter.Done => {
+                    own d: root.iter.Done => {
                         return d;
                     },
-                    let rec: Record => {
+                    own rec: Record => {
                         match (_try_decode<T>(rec, self.reader)) {
-                            let s: _Skip => {
+                            own s: _Skip => {
                                 match (self.reader._on_skip) {
                                     null => null,
-                                    let cb: (Error) -> null throws never => cb(s.error),
+                                    own cb: (Error) -> null throws never => cb(s.error),
                                 };
                             },
-                            let v: T => {
+                            own v: T => {
                                 return v;
                             },
                         }
@@ -689,7 +689,7 @@ class Writer {
         self._mark_closed();
         match (self._file) {
             null => null,
-            let f: root.fs.File => {
+            own f: root.fs.File => {
                 if (self._owns_file) {
                     f.close();
                 }
@@ -715,7 +715,7 @@ class Writer {
     function _emit(self, out: string) -> null throws root.errors.Io {
         match (self._file) {
             null => null,
-            let f: root.fs.File => {
+            own f: root.fs.File => {
                 if (out.length() > 0) {
                     f.write(out);
                 }
@@ -758,8 +758,8 @@ function reader(
 function open(path: string, options: ReaderOptions? = null) -> Reader
     throws Error | root.errors.Io
 {
-    let f = root.fs.open(path, "r") catch (_) {
-        root.errors.InvalidArgument { message } => throw root.errors.Io { message: message },
+    own f = root.fs.open(path, "r") catch (_) {
+        own root.errors.InvalidArgument { message } => throw root.errors.Io { message: message },
     };
     _reader(f, options, true)
 }
@@ -778,8 +778,8 @@ function open(path: string, options: ReaderOptions? = null) -> Reader
 function read<T>(path: string, options: ReaderOptions? = null) -> T[]
     throws Error | root.errors.Io
 {
-    let r = open(path, options = options);
-    let result = r.rows<T>().collect();
+    own r = open(path, options = options);
+    own result = r.rows<T>().collect();
     r.close();
     result
 }
@@ -800,21 +800,21 @@ function parse(source: string | uint8array, options: ReaderOptions? = null) -> s
     throws Error
 {
     {
-        let r = reader(source, options = options);
-        let out: string[][] = [];
+        own r = reader(source, options = options);
+        own out: string[][] = [];
         while (true) {
             match (r.next()) {
                 root.iter.Done => {
                     break;
                 },
-                let rec: Record => {
+                own rec: Record => {
                     out.push(rec.fields());
                 },
             }
         }
         out
     } catch (_) {
-        root.errors.Io { message } => {
+        own root.errors.Io { message } => {
             root.sys.panic("unreachable: in-memory CSV source raised Io: " + message)
         },
     }
@@ -835,7 +835,7 @@ function decode<T>(source: string | uint8array, options: ReaderOptions? = null) 
     throws Error
 {
     { reader(source, options = options).rows<T>().collect() } catch (_) {
-        root.errors.Io { message } => {
+        own root.errors.Io { message } => {
             root.sys.panic("unreachable: in-memory CSV source raised Io: " + message)
         },
     }
@@ -855,7 +855,7 @@ function decode<T>(source: string | uint8array, options: ReaderOptions? = null) 
 function decode_optional<T>(source: string | uint8array, options: ReaderOptions? = null) -> T?
     throws Error
 {
-    let all = decode<T>(source, options = options);
+    own all = decode<T>(source, options = options);
     if (all.length() > 1) {
         throw _error(
             ErrorKind.TooManyRows,
@@ -879,7 +879,7 @@ function decode_optional<T>(source: string | uint8array, options: ReaderOptions?
 function decode_one<T>(source: string | uint8array, options: ReaderOptions? = null) -> T
     throws Error
 {
-    let all = decode<T>(source, options = options);
+    own all = decode<T>(source, options = options);
     if (all.length() == 0) {
         throw _error(
             ErrorKind.NotFound,
@@ -894,7 +894,7 @@ function decode_one<T>(source: string | uint8array, options: ReaderOptions? = nu
     }
     match (all.at(0)) {
         null => root.sys.panic("unreachable: decode_one lost its record"),
-        let v: T => v,
+        own v: T => v,
     }
 }
 
@@ -924,8 +924,8 @@ function writer(file: root.fs.File, options: WriterOptions? = null) -> Writer th
 function create(path: string, options: WriterOptions? = null) -> Writer
     throws Error | root.errors.Io
 {
-    let f = root.fs.open(path, "w") catch (_) {
-        root.errors.InvalidArgument { message } => throw root.errors.Io { message: message },
+    own f = root.fs.open(path, "w") catch (_) {
+        own root.errors.InvalidArgument { message } => throw root.errors.Io { message: message },
     };
     _writer(f, options, true)
 }
@@ -959,7 +959,7 @@ function buffer(options: WriterOptions? = null) -> Writer throws Error {
 function write<T>(path: string, rows: T[], options: WriterOptions? = null) -> int
     throws Error | root.errors.Io
 {
-    let w = create(path, options = options);
+    own w = create(path, options = options);
     w.write_rows<T>(rows);
     w.close();
     w._bytes_written()
@@ -977,11 +977,11 @@ function write<T>(path: string, rows: T[], options: WriterOptions? = null) -> in
 /// - `Error` for anything `buffer` and `Writer.write_rows<T>` throw.
 function stringify<T>(rows: T[], options: WriterOptions? = null) -> string throws Error {
     {
-        let w = buffer(options = options);
+        own w = buffer(options = options);
         w.write_rows<T>(rows);
         w.text()
     } catch (_) {
-        root.errors.Io { message } => {
+        own root.errors.Io { message } => {
             root.sys.panic("unreachable: buffer writer raised Io: " + message)
         },
     }
@@ -1001,13 +1001,13 @@ function stringify_records(records: Value[][], options: WriterOptions? = null) -
     throws Error
 {
     {
-        let w = buffer(options = options);
-        for (let rec in records) {
+        own w = buffer(options = options);
+        for (own rec in records) {
             w.write_record(rec);
         }
         w.text()
     } catch (_) {
-        root.errors.Io { message } => {
+        own root.errors.Io { message } => {
             root.sys.panic("unreachable: buffer writer raised Io: " + message)
         },
     }
@@ -1040,27 +1040,27 @@ function to_markdown_records(
     headers: string[]? = null,
     max_rows: int = 100,
 ) -> string throws never {
-    let limit = if (max_rows > 0) { max_rows } else { 0 };
-    let total_rows = records.length();
-    let count = if (total_rows < limit) {
+    own limit = if (max_rows > 0) { max_rows } else { 0 };
+    own total_rows = records.length();
+    own count = if (total_rows < limit) {
         total_rows
     } else {
         limit
     };
-    let width = 0;
-    let i = 0;
+    own width = 0;
+    own i = 0;
     while (i < count) {
-        let rlen = records[i].length();
+        own rlen = records[i].length();
         if (rlen > width) {
             width = rlen;
         }
         i += 1;
     }
-    let header_names: string[] = match (headers) {
-        let hs: string[] => hs,
+    own header_names: string[] = match (headers) {
+        own hs: string[] => hs,
         null => {
-            let generated: string[] = [];
-            let c = 1;
+            own generated: string[] = [];
+            own c = 1;
             while (c <= width) {
                 generated.push(`col${c}`);
                 c += 1;
@@ -1071,27 +1071,27 @@ function to_markdown_records(
     if (header_names.length() == 0 && count == 0) {
         return "";
     }
-    let escape = (cell: string) -> string throws never {
+    own escape = (cell: string) -> string throws never {
         cell
             .replace_all("|", "\\|")
             .replace_all("\n", " ")
             .replace_all("\r", " ")
     };
-    let lines: string[] = [];
-    let header_parts: string[] = ["|"];
-    for (let h in header_names) {
+    own lines: string[] = [];
+    own header_parts: string[] = ["|"];
+    for (own h in header_names) {
         header_parts.push(" " + escape(h) + " |");
     }
     lines.push(header_parts.join(""));
-    let sep_parts: string[] = ["|"];
-    for (let _ in header_names) {
+    own sep_parts: string[] = ["|"];
+    for (own _ in header_names) {
         sep_parts.push(" --- |");
     }
     lines.push(sep_parts.join(""));
-    let r = 0;
+    own r = 0;
     while (r < count) {
-        let row_parts: string[] = ["|"];
-        for (let cell in records[r]) {
+        own row_parts: string[] = ["|"];
+        for (own cell in records[r]) {
             row_parts.push(" " + escape(cell) + " |");
         }
         lines.push(row_parts.join(""));

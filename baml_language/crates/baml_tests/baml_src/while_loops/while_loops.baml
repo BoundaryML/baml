@@ -30,12 +30,12 @@ test "while_loop_gcd" {
 // ── while_with_scope (Fibonacci) ──────────────────────────────────────────────
 
 function while_loops_fib(n: int) -> int {
-    let a = 0;
-    let b = 1;
+    own a = 0;
+    own b = 1;
 
     while (n > 0) {
         n -= 1;
-        let t = a + b;
+        own t = a + b;
         b = a;
         a = t;
     }
@@ -50,7 +50,7 @@ test "while_with_scope" {
 // ── while_with_break ──────────────────────────────────────────────────────────
 
 function while_loops_break_at_two() -> int {
-    let a = 1;
+    own a = 1;
 
     while (a < 5) {
         a += 1;
@@ -70,7 +70,7 @@ test "while_with_break" {
 // ── break_factorial ───────────────────────────────────────────────────────────
 
 function while_loops_factorial_break(limit: int) -> int {
-    let result = 1;
+    own result = 1;
 
     while (true) {
         if (limit == 0) {
@@ -90,7 +90,7 @@ test "break_factorial" {
 // ── break_nested ──────────────────────────────────────────────────────────────
 
 function while_loops_break_nested() -> int {
-    let a = 5;
+    own a = 5;
     while (true) {
         while (true) {
             a = a + 1;
@@ -109,7 +109,7 @@ test "break_nested" {
 // ── break_nested_with_variable_conditions ─────────────────────────────────────
 
 function while_loops_break_nested_var(x: bool, y: bool) -> int {
-    let a = 5;
+    own a = 5;
     while (x) {
         while (y) {
             a = a + 1;
@@ -128,7 +128,7 @@ test "break_nested_with_variable_conditions" {
 // ── while_with_conditional_break ──────────────────────────────────────────────
 
 function while_loops_count_down(n: int) -> int {
-    let result = 0;
+    own result = 0;
     while (true) {
         result = result + n;
         n = n - 1;
@@ -146,9 +146,9 @@ test "while_with_conditional_break" {
 // ── continue_factorial ────────────────────────────────────────────────────────
 
 function while_loops_factorial_continue(limit: int) -> int {
-    let result = 1;
+    own result = 1;
 
-    let should_continue = true;
+    own should_continue = true;
     while (should_continue) {
         result = result * limit;
         limit = limit - 1;
@@ -170,7 +170,7 @@ test "continue_factorial" {
 // ── continue_nested ───────────────────────────────────────────────────────────
 
 function while_loops_continue_nested() -> int {
-    let execute = true;
+    own execute = true;
     while (execute) {
         while (false) {
             continue;

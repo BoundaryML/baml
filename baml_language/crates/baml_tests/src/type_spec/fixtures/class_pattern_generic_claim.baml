@@ -9,10 +9,10 @@ class PgBox<T> {
 }
 
 function pg_field(box: PgBox<int> | PgBox<string>) -> int throws never {
-    let n = match (box) {
+    own n = match (box) {
      // ^ int
-        PgBox<int> { value: let v: int } => v,
-        PgBox<string> { value: let s: string } => s.length(),
+        own PgBox<int> { value: v: int } => v,
+        own PgBox<string> { value: s: string } => s.length(),
     };
     n
 }

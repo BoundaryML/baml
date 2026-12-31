@@ -12,11 +12,11 @@ function _from_shorthand(
     providers: (string, string) -> root.Client?,
     prefixes: string[],
 ) -> root.Client {
-    let separator = shorthand.index_of("/");
-    if let index: int = separator {
-        let prefix = shorthand.slice(0, index);
-        let model = shorthand.slice(index + 1, shorthand.length());
-        if let built: root.Client = providers(prefix, model) {
+    own separator = shorthand.index_of("/");
+    if own index: int = separator {
+        own prefix = shorthand.slice(0, index);
+        own model = shorthand.slice(index + 1, shorthand.length());
+        if own built: root.Client = providers(prefix, model) {
             built
         } else if (prefix == "azure") {
             // The compiler rejects a literal `"azure/…"` the same way

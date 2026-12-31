@@ -76,7 +76,7 @@ fn item_name(item: &baml_compiler2_ast::Item) -> Option<&Name> {
         Item::Class(c) => Some(&c.name),
         Item::Enum(e) => Some(&e.name),
         Item::TypeAlias(ta) => Some(&ta.name),
-        Item::Let(l) => Some(&l.name),
+        Item::Global(l) => Some(&l.name),
         Item::Interface(i) => Some(&i.name),
         Item::ImplementsFor(_) => None,
     }
@@ -123,7 +123,7 @@ pub struct NamespaceItems<'db> {
     /// Type-namespace items (classes, enums, interfaces, type aliases).
     /// First definition (alphabetically by file path) wins.
     pub types: IndexMap<Name, Definition<'db>>,
-    /// Value-namespace items (functions and top-level lets).
+    /// Value-namespace items (functions and globals).
     /// First definition (alphabetically by file path) wins.
     pub values: IndexMap<Name, Definition<'db>>,
     conflicts: Vec<NameConflict<'db>>,

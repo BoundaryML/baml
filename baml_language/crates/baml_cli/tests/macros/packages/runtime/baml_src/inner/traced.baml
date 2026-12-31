@@ -1,4 +1,4 @@
-const MARKS: int[] = [];
+global MARKS: int[] = [];
 
 function mark() -> int {
     MARKS.push(1);
@@ -7,7 +7,7 @@ function mark() -> int {
 
 /// `mark` is in this namespace, and `note` at the root.
 macro function traced(f: ast.Function) -> ast.Item[] {
-    let body = f.body;
+    own body = f.body;
     [
         f.with_body(quote {
             root.note(`mark ${mark()}`);

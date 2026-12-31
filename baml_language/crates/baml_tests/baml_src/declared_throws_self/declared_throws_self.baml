@@ -11,9 +11,9 @@ class DtsOops {
 }
 
 function dts_caught() -> int {
-    let oops = DtsOops { code: 7 };
+    own oops = DtsOops { code: 7 };
     oops.raise() catch (e) {
-        let caught: DtsOops => caught.code
+        own caught: DtsOops => caught.code
     }
 }
 

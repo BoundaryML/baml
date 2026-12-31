@@ -426,7 +426,7 @@ fn with_receiver(call: &Terminator, receiver: Operand) -> Terminator {
 }
 
 /// The test of each arm but the last, worked out before the body changes:
-/// what a `match` arm `let v: Member` tests ([`crate::lower::arm_test_template`]).
+/// what a `match` arm `own v: Member` tests ([`crate::lower::arm_test_template`]).
 fn arm_tests(
     interner: &mut ModuleInterner<'_>,
     frame: &Frame<'_>,

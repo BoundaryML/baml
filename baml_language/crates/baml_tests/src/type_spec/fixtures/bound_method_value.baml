@@ -13,13 +13,13 @@ class BmvCounter {
 }
 
 function grab(c: BmvCounter) -> int throws never {
-    let f = c.bump;
+    own f = c.bump;
      // ^ (d: int) -> int throws never
     f(2)
 }
 
 function ufcs(c: BmvCounter) -> int throws never {
-    let g = BmvCounter.bump;
+    own g = BmvCounter.bump;
      // ^ (self: user.BmvCounter, d: int) -> int throws never
     g(c, 3)
 }

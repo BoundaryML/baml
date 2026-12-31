@@ -209,30 +209,30 @@ inline function fast_fact(n: int) -> int throws never {
 #[test]
 fn inline_functions_that_call_each_other_through_values_compile() {
     let holds_the_next = "
-inline function first(x: int) -> int throws never { let f = second; f(x) }
+inline function first(x: int) -> int throws never { own f = second; f(x) }
 inline function second(x: int) -> int throws never { x + 1 }
 ";
     let holds_the_previous = "
 inline function second(x: int) -> int throws never { x + 1 }
-inline function first(x: int) -> int throws never { let f = second; f(x) }
+inline function first(x: int) -> int throws never { own f = second; f(x) }
 ";
     let in_a_lambda = "
 inline function first(x: int) -> int throws never {
-    let g = (y: int) -> int { let f = second; f(y) };
+    own g = (y: int) -> int { own f = second; f(y) };
     g(x)
 }
 inline function second(x: int) -> int throws never { x + 1 }
 ";
     let each_other = "
 inline function first(x: int) -> int throws never {
-    let f = second;
+    own f = second;
     if (x <= 0) { 0 } else { f(x - 1) }
 }
-inline function second(x: int) -> int throws never { let f = first; f(x) }
+inline function second(x: int) -> int throws never { own f = first; f(x) }
 ";
     let itself = "
 inline function first(x: int) -> int throws never {
-    let f = first;
+    own f = first;
     if (x <= 0) { 0 } else { f(x - 1) }
 }
 ";
@@ -293,12 +293,12 @@ inline function audit(msg: string) -> string throws never {
 }
 
 function test_captures(logger: Logger, items: string[]) -> void {
-    let f1 = log.info;
-    let f2 = reflect.Package.current;
-    let f3 = items.map(audit);
-    let f4 = logger.info;
-    let f5 = assert.is_type<int>;
-    let _ = (f1, f2, f3, f4, f5);
+    own f1 = log.info;
+    own f2 = reflect.Package.current;
+    own f3 = items.map(audit);
+    own f4 = logger.info;
+    own f5 = assert.is_type<int>;
+    own _ = (f1, f2, f3, f4, f5);
 }
 "#,
     );
@@ -349,8 +349,8 @@ inline function clamp(x: int, lo: int, hi: int) -> int throws never {
 }
 inline function double_it(x: int) -> int throws never { x * 2 }
 function run(xs: int[]) -> int[] throws never {
-    let f = clamp;
-    let _ = f(5, 0, 10);
+    own f = clamp;
+    own _ = f(5, 0, 10);
     xs.map(double_it)
 }
 "#,
@@ -369,8 +369,8 @@ class Env {
     inline: int,
 }
 function check(inline: int) -> int throws never {
-    let e = Env { inline };
-    let v = e.inline;
+    own e = Env { inline };
+    own v = e.inline;
     v + inline
 }
 "#,
@@ -660,7 +660,7 @@ fn tagged_string_inline_function_participates_in_inline_analysis() {
     let src = r#"
 //baml:tagged_string
 inline function tag_site(body: () -> baml.TaggedString) -> string throws never {
-    let _ = body;
+    own _ = body;
     `${__FILE__}:${__LINE__}`
 }
 
@@ -677,7 +677,7 @@ function caller() -> string throws never {
     let rec_src = r#"
 //baml:tagged_string
 inline function bad_tag(body: () -> baml.TaggedString) -> string throws never {
-    let _ = body;
+    own _ = body;
     bad_tag`again`
 }
 "#;
@@ -872,8 +872,8 @@ inline function emit(emit: string) -> string throws never {
 }
 
 function bad() -> void {
-    let f = emit;
-    let _ = f;
+    own f = emit;
+    own _ = f;
 }
 "#,
     );
@@ -1028,13 +1028,13 @@ inline function my_pkg() -> reflect.Package throws never {
 }
 
 function bad1() -> void {
-    let f = reflect.Package.current;
-    let _ = f;
+    own f = reflect.Package.current;
+    own _ = f;
 }
 
 function bad2() -> void {
-    let g = my_pkg;
-    let _ = g;
+    own g = my_pkg;
+    own _ = g;
 }
 "#,
     );

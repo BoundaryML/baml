@@ -63,32 +63,32 @@ function classify(t: reflect.Type) -> string {
 
 function walk(t: reflect.Type) -> int {
     match (t.kind()) {
-        let class_view: reflect.Class => 1,
-        let generic_class_view: reflect.GenericClass => 1,
-        let enum_view: reflect.Enum => 1,
-        let enum_variant_view: reflect.EnumVariant => 1,
-        let union_view: reflect.Union => {
-            let count = 1;
-            for (let member in union_view.member_types()) {
+        own class_view: reflect.Class => 1,
+        own generic_class_view: reflect.GenericClass => 1,
+        own enum_view: reflect.Enum => 1,
+        own enum_variant_view: reflect.EnumVariant => 1,
+        own union_view: reflect.Union => {
+            own count = 1;
+            for (own member in union_view.member_types()) {
                 count += walk(member);
             }
             count
         },
-        let literal_view: reflect.Literal => 1,
-        let array_view: reflect.Array => 1 + walk(array_view.element_type()),
-        let map_view: reflect.Map => 1,
-        let interface_view: reflect.Interface => 1,
-        let generic_interface_view: reflect.GenericInterface => 1,
-        let primitive_view: reflect.Primitive => 1,
-        let function_view: reflect.Function => 1,
-        let tuple_view: reflect.Tuple => {
-            let count = 1;
-            for (let element in tuple_view.element_types()) {
+        own literal_view: reflect.Literal => 1,
+        own array_view: reflect.Array => 1 + walk(array_view.element_type()),
+        own map_view: reflect.Map => 1,
+        own interface_view: reflect.Interface => 1,
+        own generic_interface_view: reflect.GenericInterface => 1,
+        own primitive_view: reflect.Primitive => 1,
+        own function_view: reflect.Function => 1,
+        own tuple_view: reflect.Tuple => {
+            own count = 1;
+            for (own element in tuple_view.element_types()) {
                 count += walk(element);
             }
             count
         },
-        let alias_view: reflect.TypeAlias => 1,
+        own alias_view: reflect.TypeAlias => 1,
     }
 }
 
@@ -99,9 +99,9 @@ function read_views(
     interface_view: reflect.Interface,
     function_view: reflect.Function,
 ) -> bool throws reflect.errors.CompilationError {
-    let params = function_view.params();
-    let function_schema = match (reflect.Function.type().kind()) {
-        let class_view: reflect.Class => class_view,
+    own params = function_view.params();
+    own function_schema = match (reflect.Function.type().kind()) {
+        own class_view: reflect.Class => class_view,
         _ => {
             return false;
         },
@@ -189,9 +189,9 @@ test "kind_union_is_exhaustive_and_classifies_all_nine_kinds" {
 }
 
 test "kind_casts_are_nullable_identity_preserving_views" {
-    let t = Foo.type();
-    let view = t.as_class() ?? throw "expected class kind";
-    let optional_count = t.as_class()?.fields()?.length();
+    own t = Foo.type();
+    own view = t.as_class() ?? throw "expected class kind";
+    own optional_count = t.as_class()?.fields()?.length();
 
     assert.equal(t.kind().as_type(), t);
     assert.equal(view.as_type(), t);
@@ -210,12 +210,12 @@ function literal_value(t: reflect.Literal) -> unknown throws never {
 }
 
 test "literal_values_preserve_primitive_values_and_types" {
-    let text = reflect.Type.of<EscapedLiteral>().as_literal() ?? throw "literal";
-    let integer = reflect.Type.of<-42>().as_literal() ?? throw "literal";
-    let large = reflect.Type.of<90071992547409931234567890n>().as_literal() ?? throw "literal";
-    let negative = reflect.Type.of<-90071992547409931234567890n>().as_literal() ?? throw "literal";
-    let yes = reflect.Type.of<true>().as_literal() ?? throw "literal";
-    let no = reflect.Type.of<false>().as_literal() ?? throw "literal";
+    own text = reflect.Type.of<EscapedLiteral>().as_literal() ?? throw "literal";
+    own integer = reflect.Type.of<-42>().as_literal() ?? throw "literal";
+    own large = reflect.Type.of<90071992547409931234567890n>().as_literal() ?? throw "literal";
+    own negative = reflect.Type.of<-90071992547409931234567890n>().as_literal() ?? throw "literal";
+    own yes = reflect.Type.of<true>().as_literal() ?? throw "literal";
+    own no = reflect.Type.of<false>().as_literal() ?? throw "literal";
 
     assert.equal(literal_value(text), "a\"b\\c\n");
     assert.equal(literal_value(integer), -42);
@@ -230,8 +230,8 @@ test "literal_values_preserve_primitive_values_and_types" {
 
 test "literal_values_preserve_enum_identity_not_alias_or_name_strings" {
     assert.is_true(reflect.Type.of<Color.Red>().as_literal() == null);
-    let red = reflect.Type.of<Color.Red>().as_enum_variant() ?? throw "enum variant";
-    let hidden = reflect.Type.of<WithSkippedVariant.Hidden>().as_enum_variant()
+    own red = reflect.Type.of<Color.Red>().as_enum_variant() ?? throw "enum variant";
+    own hidden = reflect.Type.of<WithSkippedVariant.Hidden>().as_enum_variant()
         ?? throw "enum variant";
     assert.equal(red.variant_value(), Color.Red);
     assert.equal(reflect.Type.of_value(red.variant_value()), Color.type());
@@ -243,7 +243,7 @@ test "literal_values_preserve_enum_identity_not_alias_or_name_strings" {
 }
 
 test "enum_get_value_rejects_a_non_enum_with_reflect_invalid_argument" {
-    let message = reflect.Enum.get_value(1) catch (e) {
+    own message = reflect.Enum.get_value(1) catch (e) {
         reflect.errors.InvalidArgument => e.message,
     };
     assert.equal(message, "reflect.Enum.get_value expects an enum value, got int")
@@ -258,46 +258,46 @@ test "runtime_literal_constructors_roundtrip_values" {
 }
 
 test "runtime_package_enum_literal_values_keep_their_declaration" {
-    let package = reflect.Package.compile(
+    own package = reflect.Package.compile(
         {
             "schema.baml": `enum Choice { FIRST SECOND } function pick() -> Choice.FIRST { Choice.FIRST }`,
         },
     );
-    let fn_view = package.functions().get("root.pick") ?? throw "missing function";
-    let variant_view = fn_view.return_type().as_enum_variant() ?? throw "enum variant";
-    let en = package.get_enum("root.Choice");
-    let value = variant_view.variant_value();
+    own fn_view = package.functions().get("root.pick") ?? throw "missing function";
+    own variant_view = fn_view.return_type().as_enum_variant() ?? throw "enum variant";
+    own en = package.get_enum("root.Choice");
+    own value = variant_view.variant_value();
     assert.equal(variant_view.enum_type().as_type(), en.as_type());
     assert.equal(reflect.Type.of_value(value), en.as_type());
     assert.equal(reflect.Enum.get_value(value), "FIRST")
 }
 
 test "class_and_enum_readback_preserves_schema_metadata" {
-    let class_view = Person.type().as_class() ?? throw "class";
-    let field = class_view.fields()[0];
-    let enum_view = Color.type().as_enum() ?? throw "enum";
-    let red = enum_view.values()[0];
+    own class_view = Person.type().as_class() ?? throw "class";
+    own field = class_view.fields()[0];
+    own enum_view = Color.type().as_enum() ?? throw "enum";
+    own red = enum_view.values()[0];
 
-    let class_alias = class_view.tag<sap.Alias>();
-    let class_desc = class_view.tag<sap.Description>();
+    own class_alias = class_view.tag<sap.Alias>();
+    own class_desc = class_view.tag<sap.Description>();
     assert.equal(if (class_alias != null) { class_alias.name } else { null }, "PersonAlias");
     assert.equal(if (class_desc != null) { class_desc.text } else { null }, "Person description");
     assert.equal(class_view.docstring(), "Person docs");
     assert.equal(field.name, "name");
     assert.equal(field.type, string.type());
-    let field_alias = field.tag<sap.Alias>();
-    let field_desc = field.tag<sap.Description>();
+    own field_alias = field.tag<sap.Alias>();
+    own field_desc = field.tag<sap.Description>();
     assert.equal(if (field_alias != null) { field_alias.name } else { null }, "full_name");
     assert.equal(if (field_desc != null) { field_desc.text } else { null }, "Name description");
     assert.equal(field.docstring(), "Name docs");
-    let enum_alias = enum_view.tag<sap.Alias>();
-    let enum_desc = enum_view.tag<sap.Description>();
+    own enum_alias = enum_view.tag<sap.Alias>();
+    own enum_desc = enum_view.tag<sap.Description>();
     assert.equal(if (enum_alias != null) { enum_alias.name } else { null }, "ColorAlias");
     assert.equal(if (enum_desc != null) { enum_desc.text } else { null }, "Color description");
     assert.equal(enum_view.docstring(), "Color docs");
     assert.equal(red.name, "Red");
-    let red_alias = red.tag<sap.Alias>();
-    let red_desc = red.tag<sap.Description>();
+    own red_alias = red.tag<sap.Alias>();
+    own red_desc = red.tag<sap.Description>();
     assert.equal(if (red_alias != null) { red_alias.name } else { null }, "rouge");
     assert.equal(if (red_desc != null) { red_desc.text } else { null }, "Red description");
     assert.equal(red.docstring(), "Red docs")
@@ -316,8 +316,8 @@ enum WithSkippedVariant {
 }
 
 test "skip_flag_reads_back_on_fields_and_variants_only" {
-    let class_view = WithSkippedField.type().as_class() ?? throw "class";
-    let enum_view = WithSkippedVariant.type().as_enum() ?? throw "enum";
+    own class_view = WithSkippedField.type().as_class() ?? throw "class";
+    own enum_view = WithSkippedVariant.type().as_enum() ?? throw "enum";
 
     assert.equal(class_view.fields()[0].has_tag<sap.Skip>(), false);
     assert.is_true(class_view.fields()[1].has_tag<sap.Skip>());
@@ -328,22 +328,22 @@ test "skip_flag_reads_back_on_fields_and_variants_only" {
 }
 
 test "enum_rebuilt_from_reflected_rows_keeps_skip" {
-    let enum_view = WithSkippedVariant.type().as_enum() ?? throw "enum";
-    let rows: (string | reflect.enum.Value)[] = [];
-    for (let row in enum_view.values()) {
+    own enum_view = WithSkippedVariant.type().as_enum() ?? throw "enum";
+    own rows: (string | reflect.enum.Value)[] = [];
+    for (own row in enum_view.values()) {
         rows.push(row);
     }
-    let rebuilt = reflect.Enum.new("Rebuilt", rows).as_type().as_enum() ?? throw "rebuilt";
+    own rebuilt = reflect.Enum.new("Rebuilt", rows).as_type().as_enum() ?? throw "rebuilt";
     assert.equal(rebuilt.values()[0].has_tag<sap.Skip>(), false);
     assert.is_true(rebuilt.values()[1].has_tag<sap.Skip>())
 }
 
 test "nested_type_walker_and_kind_specific_readback_work_end_to_end" {
-    let union_view = reflect.Type.of<int | string>().as_union() ?? throw "union";
-    let array_view = reflect.Type.of<Foo[]>().as_array() ?? throw "array";
-    let map_view = reflect.Type.of<map<string, Foo>>().as_map() ?? throw "map";
-    let interface_view = reflect.Type.of<Marker>().as_interface() ?? throw "interface";
-    let function_view = reflect.Type.of<Callback>().as_function() ?? throw "function";
+    own union_view = reflect.Type.of<int | string>().as_union() ?? throw "union";
+    own array_view = reflect.Type.of<Foo[]>().as_array() ?? throw "array";
+    own map_view = reflect.Type.of<map<string, Foo>>().as_map() ?? throw "map";
+    own interface_view = reflect.Type.of<Marker>().as_interface() ?? throw "interface";
+    own function_view = reflect.Type.of<Callback>().as_function() ?? throw "function";
 
     assert.equal(walk(reflect.Type.of<(Foo | string[])[]>()), 5);
     assert.is_true(read_views(union_view, array_view, map_view, interface_view, function_view));
@@ -354,22 +354,22 @@ test "nested_type_walker_and_kind_specific_readback_work_end_to_end" {
 }
 
 test "nested_views_of_a_runtime_type_keep_its_definitions" {
-    let choice = reflect.Enum.new("Choice", ["FIRST", "SECOND"]).as_type();
+    own choice = reflect.Enum.new("Choice", ["FIRST", "SECOND"]).as_type();
 
-    let root_type = reflect.Class.new("Root", { "choices": choice.array() }).as_type();
-    let root_class = root_type.as_class() ?? throw "expected class";
-    let field = root_class.fields().at(0) ?? throw "expected field";
-    let field_type = field.type;
-    let array = field_type.as_array() ?? throw "expected array";
-    let from_array = array.element_type().as_enum() ?? throw "expected array enum";
+    own root_type = reflect.Class.new("Root", { "choices": choice.array() }).as_type();
+    own root_class = root_type.as_class() ?? throw "expected class";
+    own field = root_class.fields().at(0) ?? throw "expected field";
+    own field_type = field.type;
+    own array = field_type.as_array() ?? throw "expected array";
+    own from_array = array.element_type().as_enum() ?? throw "expected array enum";
 
-    let map_view = reflect.Map.new(string.type(), choice).as_type().as_map() ?? throw "expected map";
-    let from_map_value = map_view.value_type().as_enum() ?? throw "expected map enum";
+    own map_view = reflect.Map.new(string.type(), choice).as_type().as_map() ?? throw "expected map";
+    own from_map_value = map_view.value_type().as_enum() ?? throw "expected map enum";
 
-    let union_view = reflect.Union.new([choice, int.type()]).as_type().as_union()
+    own union_view = reflect.Union.new([choice, int.type()]).as_type().as_union()
         ?? throw "expected union";
-    let member = union_view.member_types().at(0) ?? throw "expected member";
-    let from_union = member.as_enum() ?? throw "expected union enum";
+    own member = union_view.member_types().at(0) ?? throw "expected member";
+    own from_union = member.as_enum() ?? throw "expected union enum";
 
     assert.equal((from_array.values().at(0) ?? throw "array rows").name, "FIRST");
     assert.equal((from_map_value.values().at(1) ?? throw "map rows").name, "SECOND");
@@ -377,17 +377,17 @@ test "nested_views_of_a_runtime_type_keep_its_definitions" {
 }
 
 test "map_key_type_view_keeps_runtime_definitions" {
-    let choice = reflect.Enum.new("Choice", ["FIRST", "SECOND"]).as_type();
-    let map_view = reflect.Map.new(choice, int.type()).as_type().as_map() ?? throw "expected map";
-    let key_enum = map_view.key_type().as_enum() ?? throw "expected key enum";
+    own choice = reflect.Enum.new("Choice", ["FIRST", "SECOND"]).as_type();
+    own map_view = reflect.Map.new(choice, int.type()).as_type().as_map() ?? throw "expected map";
+    own key_enum = map_view.key_type().as_enum() ?? throw "expected key enum";
     assert.equal((key_enum.values().at(1) ?? throw "key rows").name, "SECOND")
 }
 
 test "literal_views_return_values_for_all_public_literal_kinds" {
-    let string_view = reflect.Literal.new("line\nquoted \"text\"");
-    let int_view = reflect.Type.of<-42>().as_literal() ?? throw "int literal";
-    let bigint_view = reflect.Type.of<123456789012345678901234567890n>().as_literal() ?? throw "bigint literal";
-    let bool_view = reflect.Type.of<true>().as_literal() ?? throw "bool literal";
+    own string_view = reflect.Literal.new("line\nquoted \"text\"");
+    own int_view = reflect.Type.of<-42>().as_literal() ?? throw "int literal";
+    own bigint_view = reflect.Type.of<123456789012345678901234567890n>().as_literal() ?? throw "bigint literal";
+    own bool_view = reflect.Type.of<true>().as_literal() ?? throw "bool literal";
 
     assert.equal(string_view.value(), "line\nquoted \"text\"");
     assert.equal((reflect.Type.of<"fixed">().as_literal() ?? throw "static string literal").value(), "fixed");
@@ -398,41 +398,41 @@ test "literal_views_return_values_for_all_public_literal_kinds" {
 }
 
 test "nested_class_of_a_runtime_package_type_reads_back" {
-    let package = reflect.Package.compile(
+    own package = reflect.Package.compile(
         { "schema.baml": `class Leaf { name: string } class Root { leaf: Leaf }` },
     );
-    let root_decl = package.get_class("root.Root").as_type().as_class()
+    own root_decl = package.get_class("root.Root").as_type().as_class()
         ?? throw "expected a class view";
-    let field = root_decl.fields().at(0) ?? throw "missing field";
-    let field_type = field.type;
-    let leaf = field_type.as_class() ?? throw "expected a class view";
-    let leaf_field = leaf.fields().at(0) ?? throw "expected a leaf field";
+    own field = root_decl.fields().at(0) ?? throw "missing field";
+    own field_type = field.type;
+    own leaf = field_type.as_class() ?? throw "expected a class view";
+    own leaf_field = leaf.fields().at(0) ?? throw "expected a leaf field";
     assert.equal(leaf_field.name, "name")
 }
 
 test "function_views_of_a_runtime_package_keep_its_definitions" {
-    let package = reflect.Package.compile({
+    own package = reflect.Package.compile({
         "schema.baml": `enum Choice { FIRST SECOND } class PickErr { detail: string } function pick(c: Choice) -> Choice throws PickErr { c }`,
     });
 
-    let view = package.functions().get("root.pick") ?? throw "missing pick";
-    let returned = view.return_type().as_enum() ?? throw "expected a return enum";
-    let returned_row = returned.values().at(0) ?? throw "no return rows";
-    let thrown = view.throws_type().as_class() ?? throw "expected a throws class";
-    let thrown_field = thrown.fields().at(0) ?? throw "no throws fields";
-    let param = view.params().at(0) ?? throw "expected a param";
-    let param_enum = param.type.as_enum() ?? throw "expected a param enum";
-    let param_row = param_enum.values().at(1) ?? throw "no param rows";
+    own view = package.functions().get("root.pick") ?? throw "missing pick";
+    own returned = view.return_type().as_enum() ?? throw "expected a return enum";
+    own returned_row = returned.values().at(0) ?? throw "no return rows";
+    own thrown = view.throws_type().as_class() ?? throw "expected a throws class";
+    own thrown_field = thrown.fields().at(0) ?? throw "no throws fields";
+    own param = view.params().at(0) ?? throw "expected a param";
+    own param_enum = param.type.as_enum() ?? throw "expected a param enum";
+    own param_row = param_enum.values().at(1) ?? throw "no param rows";
 
-    let callable = package.get_function<reflect.AnyFunction<Returns = unknown, Throws = unknown>>("root.pick");
-    let sig = reflect.signature(callable);
-    let sig_returns = sig.returns.as_enum() ?? throw "expected a signature return enum";
-    let sig_return_row = sig_returns.values().at(0) ?? throw "no signature return rows";
-    let sig_errors = sig.errors.as_class() ?? throw "expected a signature error class";
-    let sig_error_field = sig_errors.fields().at(0) ?? throw "no signature error fields";
-    let arg = sig.args.at(0) ?? throw "expected a signature arg";
-    let sig_arg = arg.type.as_enum() ?? throw "expected a signature arg enum";
-    let sig_arg_row = sig_arg.values().at(1) ?? throw "no signature arg rows";
+    own callable = package.get_function<reflect.AnyFunction<Returns = unknown, Throws = unknown>>("root.pick");
+    own sig = reflect.signature(callable);
+    own sig_returns = sig.returns.as_enum() ?? throw "expected a signature return enum";
+    own sig_return_row = sig_returns.values().at(0) ?? throw "no signature return rows";
+    own sig_errors = sig.errors.as_class() ?? throw "expected a signature error class";
+    own sig_error_field = sig_errors.fields().at(0) ?? throw "no signature error fields";
+    own arg = sig.args.at(0) ?? throw "expected a signature arg";
+    own sig_arg = arg.type.as_enum() ?? throw "expected a signature arg enum";
+    own sig_arg_row = sig_arg.values().at(1) ?? throw "no signature arg rows";
 
     assert.equal(returned_row.name, "FIRST");
     assert.equal(thrown_field.name, "detail");
@@ -494,54 +494,54 @@ class ThrowsService {
 }
 
 test "function_throws_type_reflects_error_signatures" {
-    let cb_view = reflect.Type.of<Callback>().as_function() ?? throw "callback";
+    own cb_view = reflect.Type.of<Callback>().as_function() ?? throw "callback";
     assert.equal(cb_view.throws_type(), string.type());
 
-    let pure_view = reflect.Type.of<PureCallback>().as_function() ?? throw "pure";
+    own pure_view = reflect.Type.of<PureCallback>().as_function() ?? throw "pure";
     assert.equal(pure_view.throws_type(), reflect.Type.of<never>());
 
-    let unknown_view = reflect.Type.of<UnknownThrowsCallback>().as_function() ?? throw "unknown";
+    own unknown_view = reflect.Type.of<UnknownThrowsCallback>().as_function() ?? throw "unknown";
     assert.equal(unknown_view.throws_type(), reflect.Type.of<unknown>());
 
-    let union_fn = reflect.Type.of<UnionThrowsCallback>().as_function() ?? throw "union fn";
+    own union_fn = reflect.Type.of<UnionThrowsCallback>().as_function() ?? throw "union fn";
     assert.equal(
         union_fn.throws_type(),
         reflect.Type.of<NotFoundErr | ConflictErr>(),
     );
-    let union_err = union_fn.throws_type().as_union() ?? throw "throws union";
+    own union_err = union_fn.throws_type().as_union() ?? throw "throws union";
     assert.equal(union_err.member_types().length(), 2);
 
-    let handler_view = reflect.Type.of_value(throw_union_handler).as_function() ?? throw "handler";
+    own handler_view = reflect.Type.of_value(throw_union_handler).as_function() ?? throw "handler";
     assert.equal(
         handler_view.throws_type(),
         reflect.Type.of<NotFoundErr | ConflictErr>(),
     );
 
-    let pure_val_view = reflect.Type.of_value(pure_handler).as_function() ?? throw "pure val";
+    own pure_val_view = reflect.Type.of_value(pure_handler).as_function() ?? throw "pure val";
     assert.equal(pure_val_view.throws_type(), reflect.Type.of<never>());
 
-    let spec_fn: (x: int, err: ConflictErr) -> int throws ConflictErr =
+    own spec_fn: (x: int, err: ConflictErr) -> int throws ConflictErr =
         generic_error_handler<ConflictErr>;
-    let spec_view = reflect.Type.of_value(spec_fn).as_function() ?? throw "generic spec";
+    own spec_view = reflect.Type.of_value(spec_fn).as_function() ?? throw "generic spec";
     assert.equal(spec_view.throws_type(), ConflictErr.type());
 
-    let lam = (x: int) -> int throws NotFoundErr {
+    own lam = (x: int) -> int throws NotFoundErr {
         if (x < 0) {
             throw NotFoundErr { id: "neg" };
         }
         x
     };
-    let lam_view = reflect.Type.of_value(lam).as_function() ?? throw "lambda";
+    own lam_view = reflect.Type.of_value(lam).as_function() ?? throw "lambda";
     assert.equal(lam_view.throws_type(), NotFoundErr.type());
 
-    let svc = ThrowsService { prefix: "ok" };
-    let bound_view = reflect.Type.of_value(svc.run).as_function() ?? throw "bound method";
+    own svc = ThrowsService { prefix: "ok" };
+    own bound_view = reflect.Type.of_value(svc.run).as_function() ?? throw "bound method";
     assert.equal(
         bound_view.throws_type(),
         reflect.Type.of<NotFoundErr | ConflictErr>(),
     );
 
-    let pkg_fn = reflect.Package.current()
+    own pkg_fn = reflect.Package.current()
         .functions()
         .get("root.type_kinds.throw_union_handler")
         ?? throw "pkg fn";
@@ -549,7 +549,7 @@ test "function_throws_type_reflects_error_signatures" {
         pkg_fn.throws_type(),
         reflect.Type.of<NotFoundErr | ConflictErr>(),
     );
-    let pkg_pure = reflect.Package.current()
+    own pkg_pure = reflect.Package.current()
         .functions()
         .get("root.type_kinds.pure_handler")
         ?? throw "pkg pure";

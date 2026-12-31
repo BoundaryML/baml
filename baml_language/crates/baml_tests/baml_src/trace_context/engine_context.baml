@@ -4,11 +4,11 @@ function engine_context_check(expected: string?) -> bool {
         assert.equal(trace.current_context().metadata["owner"], expected);
     } else {
         assert.is_true(!trace.current_context().metadata.has("owner"));
-        for (let key in trace.current_context().metadata.keys()) {
+        for (own key in trace.current_context().metadata.keys()) {
             assert.is_true(key.starts_with("baml.ctx."));
         }
     }
-    let child = spawn {
+    own child = spawn {
         assert.equal(trace.current_context().distinct_id, expected);
         (
             () -> {

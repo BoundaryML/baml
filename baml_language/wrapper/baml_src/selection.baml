@@ -3,7 +3,7 @@ class Selection {
     source: string,
 
     function new(value: string, source: string) -> Self {
-        let selector: ToolchainSelector = match (value) {
+        own selector: ToolchainSelector = match (value) {
             "canary" | "nightly" => ChannelSelector { value: value },
             _ => {
                 if (is_path(value)) {

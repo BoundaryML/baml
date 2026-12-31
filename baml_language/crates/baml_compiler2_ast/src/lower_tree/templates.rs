@@ -23,10 +23,7 @@ use text_size::{TextRange, TextSize};
 
 use super::{
     View,
-    body::{
-        block_body, expr_or_missing, expression, let_stmt, pattern, step_stmt,
-        warn_const_introducer,
-    },
+    body::{binding_stmt, block_body, expr_or_missing, expression, pattern, step_stmt},
 };
 use crate::{
     LoweringDiagnostic,
@@ -70,7 +67,7 @@ pub(super) fn tagged_template_expr(
     {
         ctx.exprs[tag] = Expr::Path(baml_base::compiler_path!(ai.prompt));
     }
-    let segments = template_segments(ctx, v, node.template);
+    let segments = ctx.outside_scope(|ctx| template_segments(ctx, v, node.template));
     let prev_synth = std::mem::replace(&mut ctx.synthesizing, true);
     let body = ctx.elaborate_tagged_body(&segments, span);
     ctx.synthesizing = prev_synth;
@@ -163,7 +160,7 @@ fn template_for(
         Ok(AnyForHeader::CStyle(header)) => {
             let header = *v.node(header);
             let init = match header.init {
-                Some(AnyForInit::Let(init)) => let_stmt(ctx, v, init),
+                Some(AnyForInit::Binding(init)) => binding_stmt(ctx, v, init),
                 Some(AnyForInit::Expr(_) | AnyForInit::Bogus(_)) | None => {
                     ctx.alloc_stmt(Stmt::Missing, open_span)
                 }
@@ -204,7 +201,6 @@ fn iterator_for(
         .and_then(|header| header.iter.ok())
         .map(|iter| expression(ctx, v, iter));
     let binding = header.and_then(|header| {
-        warn_const_introducer(ctx, v, header.introducer);
         header
             .pattern
             .ok()

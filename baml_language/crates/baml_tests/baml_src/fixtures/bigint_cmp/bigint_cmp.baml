@@ -7,8 +7,8 @@ function EqSameAlloc() -> bool {
 }
 
 function EqDistinctAllocs() -> bool {
-    let a: bigint = 42n;
-    let b: bigint = bigint.parse("42");
+    own a: bigint = 42n;
+    own b: bigint = bigint.parse("42");
     a == b
 }
 

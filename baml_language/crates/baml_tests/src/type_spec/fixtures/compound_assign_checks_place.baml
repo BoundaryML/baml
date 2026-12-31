@@ -24,7 +24,7 @@ class CaBox<T> {
 }
 
 function ca_valid(x: CaNode, y: CaNode?, items: int[]?, b: CaBox<int>?) -> void {
-    let read = y?.count;
+    own read = y?.count;
      // ^^^^ int | null
     x.count += 1;
     x.ratio += 1;
@@ -76,14 +76,14 @@ function ca_result_misfit(x: CaNode, y: CaNode?, i: CaCounted, j: CaCounted?, it
 }
 
 function ca_literal_place(step: 1 | 2) -> void {
-    let s: 1 | 2 = step;
+    own s: 1 | 2 = step;
     s += 1;
       // ^ mismatch: expected 1 | 2, got int
 }
 
 function ca_captured_local() -> int {
-    let n: int = 1;
-    let g = () -> int => { n };
+    own n: int = 1;
+    own g = () -> int => { n };
     n += 1;
     n += 1.5;
       // ^^^ mismatch: expected int, got float

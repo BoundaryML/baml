@@ -3,8 +3,8 @@ function step(value: int) -> int {
 }
 
 function cpu(seed: int) -> int {
-    let value = seed;
-    for (let i = 0; i < 1000; i += 1) {
+    own value = seed;
+    for (own i = 0; i < 1000; i += 1) {
         value = step(value);
     }
     value
@@ -15,8 +15,8 @@ function capture(seed: int, payload: string) -> int {
 }
 
 function many_captures() -> int {
-    let total = 0;
-    for (let i = 0; i < 256; i += 1) {
+    own total = 0;
+    for (own i = 0; i < 256; i += 1) {
         total += capture(i, "payload");
     }
     total

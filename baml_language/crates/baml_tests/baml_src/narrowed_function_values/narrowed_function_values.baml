@@ -15,7 +15,7 @@ function apply_generic<T>(f: (x: T, b?: int) -> T, value: T) -> T {
 }
 
 test "narrowed function value reorders named optionals" {
-    let f: (x: int, b?: int, a?: int) -> int throws never = reordered_combine;
+    own f: (x: int, b?: int, a?: int) -> int throws never = reordered_combine;
     assert.equal(f(1, b = 5, a = 2), 125)
 }
 
@@ -32,7 +32,7 @@ function nfv_answer() -> int throws never {
 }
 
 function nfv_choose(flag: bool) -> (() -> int throws never) throws never {
-    let chosen: (() -> int throws never)? = if (flag) {
+    own chosen: (() -> int throws never)? = if (flag) {
         nfv_answer
     } else {
         null

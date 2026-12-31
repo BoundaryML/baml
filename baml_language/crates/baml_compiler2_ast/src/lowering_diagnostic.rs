@@ -1,5 +1,6 @@
 use baml_base::{FileId, Span};
 use baml_compiler_diagnostics::diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity};
+use baml_words::{GLOBAL, OWN, SCOPE};
 use text_size::TextRange;
 
 pub const DESTRUCTURING_DOCS_URL: &str = "https://developer.boundaryml.com/baml/book/patterns";
@@ -55,12 +56,8 @@ pub enum LoweringDiagnostic {
         span: TextRange,
     },
 
-    InvalidTopLevelLet {
+    InvalidGlobal {
         reason: &'static str,
-        span: TextRange,
-    },
-
-    TopLevelLetType {
         span: TextRange,
     },
 
@@ -71,6 +68,11 @@ pub enum LoweringDiagnostic {
 
     /// A class or type alias named `quote`, where `quote { … }` can be the code of a macro.
     TypeNamedQuote {
+        span: TextRange,
+    },
+
+    /// A class or type alias named `scope`, where `scope { … }` can be the block that waits for tasks.
+    TypeNamedScope {
         span: TextRange,
     },
 
@@ -85,22 +87,6 @@ pub enum LoweringDiagnostic {
         span: TextRange,
     },
 
-    ConstBindingIntroducer {
-        span: TextRange,
-    },
-
-    LetInConstDestructure {
-        span: TextRange,
-        const_span: TextRange,
-    },
-
-    TopLevelLetIntroducer {
-        span: TextRange,
-    },
-
-    ReservedConstBindingName {
-        span: TextRange,
-    },
     InvalidAssignmentTarget {
         span: TextRange,
         destructure: bool,
@@ -204,17 +190,20 @@ impl LoweringDiagnostic {
                 DiagnosticId::WildcardTypeNotAllowed,
                 Severity::Error,
                 format!(
-                    "the `_` wildcard type can only be inferred in a `let` binding or a `throws` clause, not in {context}"
+                    "the `_` wildcard type can only be inferred in an `{OWN}` binding or a `throws` clause, not in {context}"
                 ),
                 *span,
                 "`_` cannot be inferred here",
             ),
-            LoweringDiagnostic::InvalidTopLevelLet { reason, span } => (
+            LoweringDiagnostic::InvalidGlobal { reason, span } => (
                 DiagnosticId::InvalidSyntax,
                 Severity::Error,
-                format!("invalid top-level `const`: {reason}"),
+                format!(
+                    "invalid `{GLOBAL}`: {reason}; write `{GLOBAL} NAME = value;` or \
+                     `{GLOBAL} NAME: Type = value;`"
+                ),
                 *span,
-                "a global variable binds one name: `const NAME = value;` or `const NAME: Type = value;`",
+                "a global variable binds one name",
             ),
             LoweringDiagnostic::UnexpandedMacro { span } => (
                 DiagnosticId::MacroError,
@@ -222,6 +211,16 @@ impl LoweringDiagnostic {
                 "`#[...]` was not run: this command does not run macros".to_string(),
                 *span,
                 "this macro was not run",
+            ),
+            LoweringDiagnostic::TypeNamedScope { span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Warning,
+                format!(
+                    "`{SCOPE} {{}}` and `{SCOPE} {{ name }}` wait for tasks, and do not construct a \
+                     type named `{SCOPE}`"
+                ),
+                *span,
+                "rename it, or construct it with its path, which starts with `root.`",
             ),
             LoweringDiagnostic::TypeNamedQuote { span } => (
                 DiagnosticId::InvalidSyntax,
@@ -253,49 +252,13 @@ impl LoweringDiagnostic {
                     }
                 },
             ),
-            LoweringDiagnostic::TopLevelLetType { span } => (
-                DiagnosticId::InvalidSyntax,
-                Severity::Error,
-                "`let type` binds a type for the rest of a block, so it is only allowed inside a body"
-                    .to_string(),
-                *span,
-                "move this binding into a function body",
-            ),
-            LoweringDiagnostic::ConstBindingIntroducer { span } => (
-                DiagnosticId::InvalidSyntax,
-                Severity::Warning,
-                "`const` is currently treated like `let`; BAML does not enforce immutability yet. Use `let` for current BAML semantics.".to_string(),
-                *span,
-                "`const` behaves like `let` for now",
-            ),
-            LoweringDiagnostic::LetInConstDestructure { span, .. } => (
-                DiagnosticId::InvalidSyntax,
-                Severity::Error,
-                "a destructure started with `const` binds only with `const`".to_string(),
-                *span,
-                "write `const` here, or start the destructure with `let` to mix introducers",
-            ),
-            LoweringDiagnostic::TopLevelLetIntroducer { span } => (
-                DiagnosticId::InvalidSyntax,
-                Severity::Error,
-                "global variables are declared with `const`: `const NAME = value;`".to_string(),
-                *span,
-                "write `const` here; `let` is only allowed inside a body",
-            ),
-            LoweringDiagnostic::ReservedConstBindingName { span } => (
-                DiagnosticId::InvalidSyntax,
-                Severity::Error,
-                "`const` is reserved and cannot be used as a binding name".to_string(),
-                *span,
-                "`const` is reserved here",
-            ),
             LoweringDiagnostic::InvalidAssignmentTarget { span, destructure } => (
                 DiagnosticId::InvalidSyntax,
                 Severity::Error,
                 if *destructure {
                     format!(
                         "invalid assignment target; the left side of `=` is an expression, \
-                         not a pattern. To destructure, use a `let` pattern: see \
+                         not a pattern. To destructure, use an `{OWN}` pattern: see \
                          {DESTRUCTURING_DOCS_URL}"
                     )
                 } else {
@@ -354,18 +317,8 @@ impl LoweringDiagnostic {
             }
         };
 
-        let diagnostic =
-            Diagnostic::new(id, severity, message).with_primary(Span { file_id, range }, label);
-        let diagnostic = match self {
-            Self::LetInConstDestructure { const_span, .. } => diagnostic.with_secondary(
-                Span {
-                    file_id,
-                    range: *const_span,
-                },
-                "the destructure starts with `const` here",
-            ),
-            _ => diagnostic,
-        };
-        diagnostic.with_phase(DiagnosticPhase::Hir)
+        Diagnostic::new(id, severity, message)
+            .with_primary(Span { file_id, range }, label)
+            .with_phase(DiagnosticPhase::Hir)
     }
 }

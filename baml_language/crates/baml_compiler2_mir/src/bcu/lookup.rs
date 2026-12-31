@@ -89,7 +89,10 @@ pub trait BcuLookup<'db> {
         match self.resolve_func(id) {
             Some(ResolvedFunc::Function(func_ref)) => crate::function_display_name(db, func_ref),
             Some(ResolvedFunc::GlobalInit(global_ref)) => {
-                format!("$init_let.{}", crate::global_display_name(db, global_ref))
+                format!(
+                    "$init_global.{}",
+                    crate::global_display_name(db, global_ref)
+                )
             }
             Some(ResolvedFunc::PackageInit(root)) => format!(
                 "{}.$init",
@@ -137,7 +140,10 @@ pub trait BcuLookup<'db> {
                     crate::function_display_name(db, func_ref)
                 }
                 Some(ResolvedFunc::GlobalInit(global_ref)) => {
-                    format!("$init_let.{}", crate::global_display_name(db, global_ref))
+                    format!(
+                        "$init_global.{}",
+                        crate::global_display_name(db, global_ref)
+                    )
                 }
                 Some(ResolvedFunc::PackageInit(_)) => "$init".to_string(),
                 Some(ResolvedFunc::TagThunk { member, index, .. }) => match member {
@@ -177,7 +183,7 @@ pub trait BcuLookup<'db> {
                     crate::function_display_name(db, func_ref)
                 }
                 Some(ResolvedFunc::GlobalInit(DeclRef::Source(binding))) => {
-                    crate::lower::definition_short_name(db, Definition::Let(binding))
+                    crate::lower::definition_short_name(db, Definition::Global(binding))
                 }
                 Some(ResolvedFunc::GlobalInit(DeclRef::External(ext))) => {
                     ext.head(db).name().to_string()

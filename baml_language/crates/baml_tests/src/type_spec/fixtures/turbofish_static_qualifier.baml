@@ -3,8 +3,8 @@ class TfBox<T> {
     value: T
 }
 function tf_from_json() -> int throws baml.json.ParseError | baml.json.DecodeError {
-    let j = baml.json.parse("{\"value\": 42}")
-    let b: TfBox<int> = TfBox<int>.from_json(j)
+    own j = baml.json.parse("{\"value\": 42}")
+    own b: TfBox<int> = TfBox<int>.from_json(j)
      // ^ user.TfBox<int>
     b.value
 }

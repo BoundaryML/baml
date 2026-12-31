@@ -70,4 +70,4 @@ SourceFile@278..384
             token: Integer "0" @375..376
           r: RBrace "}" @381..382
       r: RBrace "}" @383..384
-error @352..353: unexpected '!'; BAML has no non-null assertion operator — unwrap optionals with '?? <default>' or 'if let x: T = opt { ... }'
+error @352..353: unexpected '!'; BAML has no non-null assertion operator — unwrap optionals with '?? <default>' or 'if own x: T = opt { ... }'

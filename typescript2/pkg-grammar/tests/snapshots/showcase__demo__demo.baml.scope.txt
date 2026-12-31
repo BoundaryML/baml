@@ -23,14 +23,14 @@
 10:32-34     "->"               source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.return-type.baml keyword.operator.arrow.baml
 10:35-43     "Greeting"         source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.return-type.baml meta.type-reference.baml entity.name.type.baml
 10:44-45     "{"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml punctuation.definition.block.begin.baml
-11:9-12      "let"              source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
-11:13-18     "clean"            source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
-11:19-20     "="                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml keyword.operator.assignment.baml
-11:21-25     "name"             source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml variable.other.readwrite.baml
-11:25-26     "."                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml punctuation.accessor.baml
-11:26-30     "trim"             source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml entity.name.function.baml
-11:30-31     "("                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
-11:31-32     ")"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
+11:9-12      "own"              source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+11:13-18     "clean"            source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+11:19-20     "="                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml keyword.operator.assignment.baml
+11:21-25     "name"             source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml variable.other.readwrite.baml
+11:25-26     "."                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml punctuation.accessor.baml
+11:26-30     "trim"             source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml entity.name.function.baml
+11:30-31     "("                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
+11:31-32     ")"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
 11:32-33     ";"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml punctuation.terminator.statement.baml
 12:9-17      "Greeting"         source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.constructor.expression.baml entity.name.type.baml
 12:18-19     "{"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.constructor.expression.baml meta.constructor.body.baml punctuation.definition.constructor.body.begin.baml
@@ -85,20 +85,20 @@
 21:41-43     "->"               source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.return-type.baml keyword.operator.arrow.baml
 21:44-52     "Greeting"         source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.return-type.baml meta.type-reference.baml entity.name.type.baml
 21:53-54     "{"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml punctuation.definition.block.begin.baml
-22:9-12      "let"              source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
-22:13-18     "parts"            source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
-22:18-19     ":"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml punctuation.separator.colon.baml
-22:20-26     "string"           source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml support.type.primitive.baml
-22:26-27     "["                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.destructure.array.baml punctuation.definition.array.begin.baml
-22:27-28     "]"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.destructure.array.baml punctuation.definition.array.end.baml
-22:29-30     "="                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml keyword.operator.assignment.baml
-22:31-32     "["                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.expression.array.baml punctuation.definition.array.begin.baml
-22:32-33     "]"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.expression.array.baml punctuation.definition.array.end.baml
+22:9-12      "own"              source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+22:13-18     "parts"            source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+22:18-19     ":"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml punctuation.separator.colon.baml
+22:20-26     "string"           source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml support.type.primitive.baml
+22:26-27     "["                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.destructure.array.baml punctuation.definition.array.begin.baml
+22:27-28     "]"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.destructure.array.baml punctuation.definition.array.end.baml
+22:29-30     "="                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml keyword.operator.assignment.baml
+22:31-32     "["                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.expression.array.baml punctuation.definition.array.begin.baml
+22:32-33     "]"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.expression.array.baml punctuation.definition.array.end.baml
 22:33-34     ";"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml punctuation.terminator.statement.baml
-23:9-12      "let"              source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
-23:13-14     "i"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
-23:15-16     "="                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml keyword.operator.assignment.baml
-23:17-18     "0"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.let.baml constant.numeric.integer.baml
+23:9-12      "own"              source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+23:13-14     "i"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+23:15-16     "="                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml keyword.operator.assignment.baml
+23:17-18     "0"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml constant.numeric.integer.baml
 23:18-19     ";"                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml punctuation.terminator.statement.baml
 24:9-14      "while"            source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.while.baml keyword.control.loop.while.baml
 24:15-16     "("                source.baml meta.class.baml meta.class.body.baml meta.function.baml meta.block.function.baml meta.statement.while.baml meta.while.condition.baml meta.group.expression.baml punctuation.definition.group.begin.baml
@@ -159,14 +159,14 @@
 32:42-44     "->"               source.baml meta.function.baml meta.return-type.baml keyword.operator.arrow.baml
 32:45-53     "Greeting"         source.baml meta.function.baml meta.return-type.baml meta.type-reference.baml entity.name.type.baml
 32:54-55     "{"                source.baml meta.function.baml meta.block.function.baml punctuation.definition.block.begin.baml
-33:5-8       "let"              source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
-33:9-14      "clean"            source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
-33:15-16     "="                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml keyword.operator.assignment.baml
-33:17-21     "name"             source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml variable.other.readwrite.baml
-33:21-22     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml punctuation.accessor.baml
-33:22-26     "trim"             source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml entity.name.function.baml
-33:26-27     "("                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
-33:27-28     ")"                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
+33:5-8       "own"              source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+33:9-14      "clean"            source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+33:15-16     "="                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml keyword.operator.assignment.baml
+33:17-21     "name"             source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml variable.other.readwrite.baml
+33:21-22     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml punctuation.accessor.baml
+33:22-26     "trim"             source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml entity.name.function.baml
+33:26-27     "("                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
+33:27-28     ")"                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
 33:28-29     ";"                source.baml meta.function.baml meta.block.function.baml punctuation.terminator.statement.baml
 34:5-13      "Greeting"         source.baml meta.function.baml meta.block.function.baml meta.constructor.expression.baml entity.name.type.baml
 34:14-15     "{"                source.baml meta.function.baml meta.block.function.baml meta.constructor.expression.baml meta.constructor.body.baml punctuation.definition.constructor.body.begin.baml
@@ -217,17 +217,17 @@
 46:35-37     "->"               source.baml meta.function.baml meta.return-type.baml keyword.operator.arrow.baml
 46:38-49     "ServerReply"      source.baml meta.function.baml meta.return-type.baml meta.type-reference.baml entity.name.type.baml
 46:50-51     "{"                source.baml meta.function.baml meta.block.function.baml punctuation.definition.block.begin.baml
-47:5-8       "let"              source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
-47:9-12      "res"              source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
-47:13-14     "="                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml keyword.operator.assignment.baml
-47:15-19     "baml"             source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml support.other.namespace.baml
-47:19-20     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml punctuation.accessor.baml
-47:20-24     "http"             source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml variable.other.readwrite.baml
-47:24-25     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml punctuation.accessor.baml
-47:25-30     "fetch"            source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml entity.name.function.baml
-47:30-31     "("                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
-47:31-34     "url"              source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
-47:34-35     ")"                source.baml meta.function.baml meta.block.function.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
+47:5-8       "own"              source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+47:9-12      "res"              source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+47:13-14     "="                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml keyword.operator.assignment.baml
+47:15-19     "baml"             source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml support.other.namespace.baml
+47:19-20     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml punctuation.accessor.baml
+47:20-24     "http"             source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml variable.other.readwrite.baml
+47:24-25     "."                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml punctuation.accessor.baml
+47:25-30     "fetch"            source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml entity.name.function.baml
+47:30-31     "("                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
+47:31-34     "url"              source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml meta.dotted-expression.baml variable.other.readwrite.baml
+47:34-35     ")"                source.baml meta.function.baml meta.block.function.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
 47:35-36     ";"                source.baml meta.function.baml meta.block.function.baml punctuation.terminator.statement.baml
 48:5-7       "if"               source.baml meta.function.baml meta.block.function.baml meta.expression.if.baml keyword.control.conditional.baml
 48:8-9       "("                source.baml meta.function.baml meta.block.function.baml meta.expression.if.baml meta.if.condition.baml meta.group.expression.baml punctuation.definition.group.begin.baml
@@ -301,7 +301,7 @@
 55:49-50     "{"                source.baml meta.function.baml meta.block.function.baml punctuation.definition.block.begin.baml
 56:5-8       "for"              source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml keyword.control.loop.for.baml
 56:9-10      "("                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.for.header.baml punctuation.definition.for-header.begin.baml
-56:10-13     "let"              source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.for.header.baml meta.for.initializer.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+56:10-13     "own"              source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.for.header.baml meta.for.initializer.baml meta.pattern.binding.baml keyword.declaration.binding.baml
 56:14-15     "i"                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.for.header.baml meta.for.initializer.baml meta.pattern.binding.baml variable.other.binding.baml
 56:16-17     "="                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.for.header.baml meta.for.initializer.baml keyword.operator.assignment.baml
 56:18-19     "0"                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.for.header.baml meta.for.initializer.baml constant.numeric.integer.baml
@@ -315,12 +315,12 @@
 56:37-38     "1"                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.for.header.baml constant.numeric.integer.baml
 56:38-39     ")"                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.for.header.baml punctuation.definition.for-header.end.baml
 56:40-41     "{"                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml punctuation.definition.block.begin.baml
-57:9-12      "let"              source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
-57:13-19     "result"           source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.let.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
-57:20-21     "="                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.let.baml keyword.operator.assignment.baml
-57:22-24     "fn"               source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.let.baml meta.function-call.baml entity.name.function.baml
-57:24-25     "("                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
-57:25-26     ")"                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.let.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
+57:9-12      "own"              source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml keyword.declaration.binding.baml
+57:13-19     "result"           source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.binding.baml meta.pattern.statement.baml meta.pattern.binding.baml variable.other.binding.baml
+57:20-21     "="                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.binding.baml keyword.operator.assignment.baml
+57:22-24     "fn"               source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.binding.baml meta.function-call.baml entity.name.function.baml
+57:24-25     "("                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.begin.baml
+57:25-26     ")"                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.binding.baml meta.function-call.baml meta.function-call.arguments.baml punctuation.definition.arguments.end.baml
 57:26-27     ";"                source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml punctuation.terminator.statement.baml
 58:9-15      "return"           source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.return.baml keyword.control.flow.return.baml
 58:16-22     "result"           source.baml meta.function.baml meta.block.function.baml meta.statement.for.baml meta.block.code.baml meta.statement.return.baml meta.dotted-expression.baml variable.other.readwrite.baml

@@ -1,7 +1,7 @@
 function f(x: int) -> int {
-    let a = - --x;
-    let b = ---x;
-    let c = 1 - -2;
-    let d = !!x;
+    own a = - --x;
+    own b = ---x;
+    own c = 1 - -2;
+    own d = !!x;
     a + b + c + d
 }

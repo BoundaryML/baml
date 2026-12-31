@@ -2,7 +2,7 @@
 //
 // Converted from crates/baml_tests/tests/builtins.rs.
 //
-// `bind_method_call`: the Rust test reads a bare local (`let v = arr.length(); v`).
+// `bind_method_call`: the Rust test reads a bare local (`own v = arr.length(); v`).
 // In a test block, a local read compares unequal to a literal (VM bug), so the
 // body is moved into a helper function where locals are not boxed.
 
@@ -22,19 +22,19 @@ class BuiltinsPerson {
 // Helper: binds the method-call result to a local before returning — safe inside
 // a function (locals are not boxed there).
 function builtins_bind_method_call() -> int {
-    let arr = [1, 2, 3];
-    let v = arr.length();
+    own arr = [1, 2, 3];
+    own v = arr.length();
     v
 }
 
 // Helper: string concatenation via locals — locals are boxed in test blocks,
 // causing `CannotApplyBinOp { left: Object(Any), right: Object(String) }`.
 function builtins_float_to_string_concat() -> string {
-    let a = string.from(1.0);
-    let b = string.from(0.0);
-    let c = string.from(-1.0);
-    let d = string.from(3.14);
-    let e = string.from(2);
+    own a = string.from(1.0);
+    own b = string.from(0.0);
+    own c = string.from(-1.0);
+    own d = string.from(3.14);
+    own e = string.from(2);
     a + " " + b + " " + c + " " + d + " " + e
 }
 
@@ -50,8 +50,8 @@ test "bind_method_call" {
 // because both `p` and `person` are locals in a test block (VM bug: boxed as
 // Any), so `string.from(person)` would receive Object(Any).
 function builtins_any_value_to_string() -> string {
-    let p = BuiltinsPoint { x: 10, y: 20 };
-    let person = BuiltinsPerson {
+    own p = BuiltinsPoint { x: 10, y: 20 };
+    own person = BuiltinsPerson {
         name: "Alice",
         age: 25,
         location: p,

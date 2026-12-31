@@ -19,8 +19,8 @@ type Notifier = EmailNotifier | SlackNotifier;
 
 function notify(notifier: Notifier, message: string) -> string {
     match (notifier) {
-        let email: EmailNotifier => email.send(message),
-        let slack: SlackNotifier => slack.send(message),
+        own email: EmailNotifier => email.send(message),
+        own slack: SlackNotifier => slack.send(message),
     }
 }
 // docs:end excerpt-19

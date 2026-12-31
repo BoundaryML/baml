@@ -127,18 +127,18 @@ test "duration_since_is_nonnegative_for_past_instant" {
 // ─── Duration arithmetic ─────────────────────────────────────────────────────
 
 test "duration_add" {
-    let sum = baml.time.Duration.from_seconds(10n) + baml.time.Duration.from_seconds(5n);
+    own sum = baml.time.Duration.from_seconds(10n) + baml.time.Duration.from_seconds(5n);
     assert.equal(sum.to_seconds(), 15n)
 }
 
 test "duration_sub" {
-    let diff = baml.time.Duration.from_seconds(10n) - baml.time.Duration.from_seconds(4n);
+    own diff = baml.time.Duration.from_seconds(10n) - baml.time.Duration.from_seconds(4n);
     assert.equal(diff.to_seconds(), 6n)
 }
 
 // Subtraction is signed: a larger subtrahend yields a negative duration.
 test "duration_sub_goes_negative" {
-    let diff = baml.time.Duration.from_seconds(4n) - baml.time.Duration.from_seconds(10n);
+    own diff = baml.time.Duration.from_seconds(4n) - baml.time.Duration.from_seconds(10n);
     assert.equal(diff.to_seconds(), -6n)
 }
 
@@ -165,26 +165,26 @@ test "duration_div_truncates" {
 // `%` takes a `Duration` on the right, so it answers "what is left over after
 // whole intervals of `other`" — 10s in steps of 3s leaves 1s.
 test "duration_rem" {
-    let rem = baml.time.Duration.from_seconds(10n) % baml.time.Duration.from_seconds(3n);
+    own rem = baml.time.Duration.from_seconds(10n) % baml.time.Duration.from_seconds(3n);
     assert.equal(rem.to_seconds(), 1n)
 }
 
 // The operands need not share a unit; both reduce to nanoseconds first.
 test "duration_rem_across_units" {
-    let rem = baml.time.Duration.from_milliseconds(1500n)
+    own rem = baml.time.Duration.from_milliseconds(1500n)
         % baml.time.Duration.from_seconds(1n);
     assert.equal(rem.to_milliseconds(), 500n)
 }
 
 test "duration_rem_divides_evenly_is_zero" {
-    let rem = baml.time.Duration.from_hours(2n) % baml.time.Duration.from_minutes(30n);
+    own rem = baml.time.Duration.from_hours(2n) % baml.time.Duration.from_minutes(30n);
     assert.equal(rem.to_nanoseconds(), 0n)
 }
 
 // `%` keeps the sign of the left operand, so a negative duration leaves a
 // negative remainder rather than wrapping up to a positive one.
 test "duration_rem_keeps_the_sign_of_the_left_operand" {
-    let rem = -baml.time.Duration.from_seconds(10n) % baml.time.Duration.from_seconds(3n);
+    own rem = -baml.time.Duration.from_seconds(10n) % baml.time.Duration.from_seconds(3n);
     assert.equal(rem.to_seconds(), -1n)
 }
 
@@ -199,13 +199,13 @@ test "duration_negate_is_an_involution" {
 // ─── Instant arithmetic ──────────────────────────────────────────────────────
 
 test "instant_add_duration" {
-    let t = baml.time.Instant.from_timestamp_seconds(1000n)
+    own t = baml.time.Instant.from_timestamp_seconds(1000n)
         + baml.time.Duration.from_seconds(30n);
     assert.equal(t.to_timestamp_seconds(), 1030n)
 }
 
 test "instant_sub_duration" {
-    let t = (
+    own t = (
         baml.time.Instant.from_timestamp_seconds(1000n)
             - baml.time.Duration.from_seconds(30n)
     );
@@ -213,7 +213,7 @@ test "instant_sub_duration" {
 }
 
 test "instant_sub_instant_is_a_duration" {
-    let gap = (
+    own gap = (
         baml.time.Instant.from_timestamp_seconds(1000n)
             - baml.time.Instant.from_timestamp_seconds(400n)
     );
@@ -222,7 +222,7 @@ test "instant_sub_instant_is_a_duration" {
 
 // The gap is signed, so an earlier minuend gives a negative duration.
 test "instant_sub_later_instant_is_negative" {
-    let gap = (
+    own gap = (
         baml.time.Instant.from_timestamp_seconds(400n)
             - baml.time.Instant.from_timestamp_seconds(1000n)
     );
@@ -231,21 +231,21 @@ test "instant_sub_later_instant_is_negative" {
 
 // `(t + d) - t == d` — adding then differencing recovers the duration.
 test "instant_add_then_sub_roundtrips" {
-    let base = baml.time.Instant.from_timestamp_seconds(1700000000n);
-    let step = baml.time.Duration.from_minutes(90n);
+    own base = baml.time.Instant.from_timestamp_seconds(1700000000n);
+    own step = baml.time.Duration.from_minutes(90n);
     assert.equal(((base + step) - base).to_minutes(), 90n)
 }
 
 // ─── PlainDateTime arithmetic ────────────────────────────────────────────────
 
 test "plain_datetime_add_duration" {
-    let t = baml.time.PlainDateTime.from_components(2024, 3, 10, hour = 8)
+    own t = baml.time.PlainDateTime.from_components(2024, 3, 10, hour = 8)
         + baml.time.Duration.from_hours(3n);
     assert.equal(t.hour(), 11)
 }
 
 test "plain_datetime_sub_duration" {
-    let t = (
+    own t = (
         baml.time.PlainDateTime.from_components(2024, 3, 10, hour = 8)
             - baml.time.Duration.from_hours(3n)
     );
@@ -255,14 +255,14 @@ test "plain_datetime_sub_duration" {
 // Unlike `PlainTime`, a `PlainDateTime` carries a date, so crossing midnight
 // rolls the day rather than wrapping.
 test "plain_datetime_add_crosses_into_the_next_day" {
-    let t = baml.time.PlainDateTime.from_components(2024, 3, 10, hour = 23)
+    own t = baml.time.PlainDateTime.from_components(2024, 3, 10, hour = 23)
         + baml.time.Duration.from_hours(2n);
     assert.equal(t.day(), 11);
     assert.equal(t.hour(), 1)
 }
 
 test "plain_datetime_sub_plain_datetime_is_a_duration" {
-    let gap = (
+    own gap = (
         baml.time.PlainDateTime.from_components(2024, 3, 10, hour = 12)
             - baml.time.PlainDateTime.from_components(2024, 3, 10, hour = 9)
     );
@@ -272,38 +272,38 @@ test "plain_datetime_sub_plain_datetime_is_a_duration" {
 // ─── PlainTime arithmetic (wraps at midnight) ────────────────────────────────
 
 test "plain_time_add_duration" {
-    let t = baml.time.PlainTime.from_components(7, minute = 30)
+    own t = baml.time.PlainTime.from_components(7, minute = 30)
         + baml.time.Duration.from_minutes(45n);
     assert.equal(string.from(t), "08:15:00")
 }
 
 // No date to carry into, so 23:00 + 2h is 01:00.
 test "plain_time_add_wraps_past_midnight" {
-    let t = baml.time.PlainTime.from_components(23) + baml.time.Duration.from_hours(2n);
+    own t = baml.time.PlainTime.from_components(23) + baml.time.Duration.from_hours(2n);
     assert.equal(string.from(t), "01:00:00")
 }
 
 // Wrapping is modular, not saturating: a multi-day duration reduces mod 24h.
 test "plain_time_add_reduces_durations_longer_than_a_day" {
-    let t = baml.time.PlainTime.from_components(6)
+    own t = baml.time.PlainTime.from_components(6)
         + baml.time.Duration.from_hours(50n);
     assert.equal(string.from(t), "08:00:00")
 }
 
 test "plain_time_sub_wraps_back_past_midnight" {
-    let t = baml.time.PlainTime.from_components(1) - baml.time.Duration.from_hours(2n);
+    own t = baml.time.PlainTime.from_components(1) - baml.time.Duration.from_hours(2n);
     assert.equal(string.from(t), "23:00:00")
 }
 
 // The `((n % day) + day) % day` wrap must land on 00:00:00, not a negative
 // value: subtracting exactly the current time-of-day is the boundary case.
 test "plain_time_sub_to_exact_midnight" {
-    let t = baml.time.PlainTime.from_components(5) - baml.time.Duration.from_hours(5n);
+    own t = baml.time.PlainTime.from_components(5) - baml.time.Duration.from_hours(5n);
     assert.equal(string.from(t), "00:00:00")
 }
 
 test "plain_time_sub_plain_time_is_a_duration" {
-    let gap = (
+    own gap = (
         baml.time.PlainTime.from_components(9, minute = 30)
             - baml.time.PlainTime.from_components(7)
     );
@@ -313,7 +313,7 @@ test "plain_time_sub_plain_time_is_a_duration" {
 // The difference of two wall-clock times is signed and does NOT wrap — this is
 // the one `PlainTime` operator that can produce a negative result.
 test "plain_time_sub_plain_time_is_signed" {
-    let gap = (
+    own gap = (
         baml.time.PlainTime.from_components(1)
             - baml.time.PlainTime.from_components(23)
     );
@@ -323,13 +323,13 @@ test "plain_time_sub_plain_time_is_signed" {
 // ─── ZonedDateTime arithmetic ────────────────────────────────────────────────
 
 test "zoned_add_duration" {
-    let z = baml.time.ZonedDateTime.from_components("UTC", 2024, 3, 10, hour = 8)
+    own z = baml.time.ZonedDateTime.from_components("UTC", 2024, 3, 10, hour = 8)
         + baml.time.Duration.from_hours(3n);
     assert.equal(z.hour(), 11)
 }
 
 test "zoned_sub_duration" {
-    let z = (
+    own z = (
         baml.time.ZonedDateTime.from_components("UTC", 2024, 3, 10, hour = 8)
             - baml.time.Duration.from_hours(3n)
     );
@@ -338,14 +338,14 @@ test "zoned_sub_duration" {
 
 // Arithmetic moves the absolute instant and leaves the timezone alone.
 test "zoned_arithmetic_preserves_the_timezone" {
-    let base = baml.time.ZonedDateTime.from_components("America/New_York", 2024, 3, 10, hour = 8);
-    let later = base + baml.time.Duration.from_hours(1n);
+    own base = baml.time.ZonedDateTime.from_components("America/New_York", 2024, 3, 10, hour = 8);
+    own later = base + baml.time.Duration.from_hours(1n);
     assert.equal(later.timezone(), "America/New_York");
     assert.equal((later - base).to_hours(), 1n)
 }
 
 test "zoned_sub_zoned_is_a_duration" {
-    let gap = (
+    own gap = (
         baml.time.ZonedDateTime.from_components("UTC", 2024, 3, 10, hour = 12)
             - baml.time.ZonedDateTime.from_components("UTC", 2024, 3, 10, hour = 9)
     );
@@ -355,7 +355,7 @@ test "zoned_sub_zoned_is_a_duration" {
 // The gap is absolute, so two zoned times naming the same instant in different
 // timezones differ by zero.
 test "zoned_sub_across_timezones_measures_absolute_time" {
-    let utc = baml.time.ZonedDateTime.from_components("UTC", 2024, 3, 10, hour = 12);
-    let same = utc.with_timezone("Asia/Tokyo");
+    own utc = baml.time.ZonedDateTime.from_components("UTC", 2024, 3, 10, hour = 12);
+    own same = utc.with_timezone("Asia/Tokyo");
     assert.equal((utc - same).to_nanoseconds(), 0n)
 }

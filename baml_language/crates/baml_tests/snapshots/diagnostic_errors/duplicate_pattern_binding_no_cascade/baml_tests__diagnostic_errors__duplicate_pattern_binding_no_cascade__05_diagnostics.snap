@@ -6,46 +6,46 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × duplicate binding `item` in pattern
    ╭─[main.baml:9:15]
- 8 │         age: let item,
-   ·              ────┬───
-   ·                  ╰── `item` first bound here
- 9 │         name: let item,
-   ·               ────┬───
-   ·                   ╰── `item` bound again here
+ 8 │         age: item,
+   ·              ──┬─
+   ·                ╰── `item` first bound here
+ 9 │         name: item,
+   ·               ──┬─
+   ·                 ╰── `item` bound again here
    ╰────
 
   [hir] E0094
 
   × duplicate binding `item` in pattern
     ╭─[main.baml:17:14]
- 16 │         name: let item,
-    ·               ────┬───
-    ·                   ╰── `item` first bound here
- 17 │         age: let item,
-    ·              ────┬───
-    ·                  ╰── `item` bound again here
+ 16 │         name: item,
+    ·               ──┬─
+    ·                 ╰── `item` first bound here
+ 17 │         age: item,
+    ·              ──┬─
+    ·                ╰── `item` bound again here
     ╰────
 
   [hir] E0094
 
   × duplicate binding `item` in pattern
     ╭─[main.baml:25:15]
- 24 │         age: let item,
-    ·              ────┬───
-    ·                  ╰── `item` first bound here
- 25 │         name: let item,
-    ·               ────┬───
-    ·                   ╰── `item` bound again here
+ 24 │         age: item,
+    ·              ──┬─
+    ·                ╰── `item` first bound here
+ 25 │         name: item,
+    ·               ──┬─
+    ·                 ╰── `item` bound again here
     ╰────
 
   [hir] E0094
 
   × duplicate binding `item` in pattern
     ╭─[main.baml:36:14]
- 35 │         name: let item,
-    ·               ────┬───
-    ·                   ╰── `item` first bound here
- 36 │         age: let item,
-    ·              ────┬───
-    ·                  ╰── `item` bound again here
+ 35 │         name: item,
+    ·               ──┬─
+    ·                 ╰── `item` first bound here
+ 36 │         age: item,
+    ·              ──┬─
+    ·                ╰── `item` bound again here
     ╰────

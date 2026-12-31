@@ -25,7 +25,7 @@ function semaphore_of(capacity: int) -> baml.sync.Semaphore {
 // ─── plans ───────────────────────────────────────────────────────────────────
 
 function spawn_runs_its_body() -> int {
-    let f = spawn "sum" { 41 + 1 };
+    own f = spawn "sum" { 41 + 1 };
     await f
 }
 
@@ -34,9 +34,9 @@ test "a spawn runs its body and settles its future" {
 }
 
 function plan_names() -> string[] {
-    let named = baml.spawn.Plan.new(body = () -> int { 1 }, name = "fetch");
-    let bare = baml.spawn.Plan.new(body = () -> int { 1 });
-    let names = [named.name ?? "<none>", bare.name ?? "<none>"];
+    own named = baml.spawn.Plan.new(body = () -> int { 1 }, name = "fetch");
+    own bare = baml.spawn.Plan.new(body = () -> int { 1 });
+    own names = [named.name ?? "<none>", bare.name ?? "<none>"];
     names
 }
 
@@ -59,11 +59,11 @@ implements<T, E> baml.spawn.Modifier<T, E> for Tag {
 }
 
 function wrappers_nest_last_outermost() -> string[] {
-    let log = Log { entries: [] };
-    let inner = Tag { log: log, name: "inner" };
-    let outer = Tag { log: log, name: "outer" };
-    let f = spawn with inner, outer { log.entries.push("body"); 1 };
-    let _ = await f;
+    own log = Log { entries: [] };
+    own inner = Tag { log: log, name: "inner" };
+    own outer = Tag { log: log, name: "outer" };
+    own f = spawn with inner, outer { log.entries.push("body"); 1 };
+    own _ = await f;
     log.entries
 }
 
@@ -92,9 +92,9 @@ implements<E> baml.spawn.Modifier<int, E> for AddOne {
 
 // `Double, AddOne` → addOne(double(10)) = 21, not 22.
 function chained_wrappers_compose_in_order() -> int {
-    let double = Double {};
-    let add_one = AddOne {};
-    let f = spawn with double, add_one { 10 };
+    own double = Double {};
+    own add_one = AddOne {};
+    own f = spawn with double, add_one { 10 };
     await f
 }
 
@@ -104,8 +104,8 @@ test "chained wrappers compose in application order" {
 
 // A modifier held in a variable applies the same as one written inline.
 function variable_bound_modifier_still_applies() -> int {
-    let double = Double {};
-    let f = spawn with double { 21 };
+    own double = Double {};
+    own f = spawn with double { 21 };
     await f
 }
 
@@ -133,7 +133,7 @@ implements baml.spawn.Modifier<int, never> for Offset {
 }
 
 function bound_method_wrapper() -> int {
-    let offset = Offset { by: 1 };
+    own offset = Offset { by: 1 };
     await spawn with offset { 41 }
 }
 
@@ -144,7 +144,7 @@ test "a modifier may wrap with a bound method" {
 // A generic parameter bounded by `Modifier` proves the operand from its bound,
 // and the bound's pins decide the task's types: here `Output = int`.
 function spawn_through_bound<M extends baml.spawn.Modifier<int, never, Output = int, Error = never, ApplyError = never>>(m: M) -> int {
-    let f = spawn with m { 21 };
+    own f = spawn with m { 21 };
     await f
 }
 
@@ -154,7 +154,7 @@ test "a modifier behind a bounded generic applies" {
 
 // An existential modifier applies through its own interface.
 function spawn_through_existential(m: baml.spawn.Modifier<int, never, Output = int, Error = never, ApplyError = never>) -> int {
-    let f = spawn with m { 21 };
+    own f = spawn with m { 21 };
     await f
 }
 
@@ -171,7 +171,7 @@ implements<T, E> baml.spawn.Modifier<T, E> for Fallback<T> {
     function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, never> throws never {
         plan.wrap((body: () -> T throws E) -> T throws never {
             body() catch (e) {
-                let e => self.value,
+                own e => self.value,
             }
         })
     }
@@ -185,8 +185,8 @@ function flaky(n: int) -> int throws string {
 }
 
 function fallback_erases_the_error_type() -> int {
-    let fallback = Fallback<int> { value: 99 };
-    let f: baml.future.Future<int, never> = spawn with fallback { flaky(1) };
+    own fallback = Fallback<int> { value: 99 };
+    own f: baml.future.Future<int, never> = spawn with fallback { flaky(1) };
     // `Future<int, never>`: awaiting needs no catch.
     await f
 }
@@ -201,15 +201,15 @@ implements<T, E> baml.spawn.Modifier<T, E> for Stringify {
     type Output = string
     function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<string, E> throws never {
         plan.wrap((body: () -> T throws E) -> string throws E {
-            let _ = body();
+            own _ = body();
             "wrapped"
         })
     }
 }
 
 function output_type_changes() -> string {
-    let stringify = Stringify {};
-    let f: baml.future.Future<string, never> = spawn with stringify { 1 };
+    own stringify = Stringify {};
+    own f: baml.future.Future<string, never> = spawn with stringify { 1 };
     await f
 }
 
@@ -219,14 +219,14 @@ test "a modifier may change the output type" {
 
 // The future's runtime type is the last plan's, generic arguments realized.
 function future_type_after(v: bool) -> string {
-    let stringify = Stringify {};
-    let f = spawn with stringify { v };
+    own stringify = Stringify {};
+    own f = spawn with stringify { v };
     reflect.Type.of_value(f).to_string()
 }
 
 function generic_future_type_after<T>(v: T) -> string {
-    let stringify = Stringify {};
-    let f = spawn with stringify { v };
+    own stringify = Stringify {};
+    own f = spawn with stringify { v };
     reflect.Type.of_value(f).to_string()
 }
 
@@ -255,10 +255,10 @@ function logged_semaphore(log: Log) -> baml.sync.Semaphore {
 // A modifier that throws does so at the `spawn`: no task exists, the body never
 // runs, and the operand to its right is never evaluated.
 function apply_error_throws_at_the_spawn() -> string[] {
-    let log = Log { entries: [] };
-    let outcome = {
-        let refuses = Refuses { log: log };
-        let _ = spawn with refuses, logged_semaphore(log) { log.entries.push("body"); 1 };
+    own log = Log { entries: [] };
+    own outcome = {
+        own refuses = Refuses { log: log };
+        own _ = spawn with refuses, logged_semaphore(log) { log.entries.push("body"); 1 };
         "spawned"
     } catch (e) {
         string => e,
@@ -280,8 +280,8 @@ class Retry { attempts: int }
 implements<T, E> baml.spawn.Modifier<T, E> for Retry {
     function apply(self, plan: baml.spawn.Plan<T, E>) -> baml.spawn.Plan<T, E> throws never {
         plan.wrap((body: () -> T throws E) -> T throws E {
-            for (let tries = 1; tries < self.attempts; tries += 1) {
-                let value = body() catch (e) {
+            for (own tries = 1; tries < self.attempts; tries += 1) {
+                own value = body() catch (e) {
                     _ => { continue; },
                 };
                 return value;
@@ -300,9 +300,9 @@ function fails_until(log: Log, successes_after: int) -> int throws string {
 }
 
 function retry_calls_the_body_again() -> string {
-    let log = Log { entries: [] };
-    let retry = Retry { attempts: 3 };
-    let value = await spawn with retry { fails_until(log, 2) };
+    own log = Log { entries: [] };
+    own retry = Retry { attempts: 3 };
+    own value = await spawn with retry { fails_until(log, 2) };
     `${value}:${log.entries.length()}`
 }
 
@@ -311,9 +311,9 @@ test "a wrapper may call the old body more than once" {
 }
 
 function retry_gives_up() -> string {
-    let log = Log { entries: [] };
-    let retry = Retry { attempts: 2 };
-    let outcome = (await spawn with retry { fails_until(log, 5) }) catch (e) {
+    own log = Log { entries: [] };
+    own retry = Retry { attempts: 2 };
+    own outcome = (await spawn with retry { fails_until(log, 5) }) catch (e) {
         string => e,
     };
     `${outcome}:${log.entries.length()}`
@@ -333,9 +333,9 @@ implements baml.spawn.Modifier<int, never> for Skip {
 }
 
 function skipped_body_never_runs() -> string {
-    let log = Log { entries: [] };
-    let skip = Skip {};
-    let value = await spawn with skip { log.entries.push("body"); 1 };
+    own log = Log { entries: [] };
+    own skip = Skip {};
+    own value = await spawn with skip { log.entries.push("body"); 1 };
     `${value}:${log.entries.length()}`
 }
 
@@ -362,10 +362,10 @@ implements<T, E> baml.spawn.Modifier<T, E> for ReadName {
 }
 
 function renamed_plan() -> string[] {
-    let log = Log { entries: [] };
-    let rename = Rename { to: "renamed" };
-    let read = ReadName { log: log };
-    let _ = await spawn "original" with read, rename, read { 1 };
+    own log = Log { entries: [] };
+    own rename = Rename { to: "renamed" };
+    own read = ReadName { log: log };
+    own _ = await spawn "original" with read, rename, read { 1 };
     log.entries
 }
 
@@ -384,7 +384,7 @@ implements baml.spawn.Modifier<int, never> for UseProduce {
 }
 
 function bound_method_body() -> int {
-    let use_produce = UseProduce { offset: Offset { by: 21 } };
+    own use_produce = UseProduce { offset: Offset { by: 21 } };
     await spawn with use_produce { 0 }
 }
 
@@ -416,14 +416,14 @@ implements<T> baml.spawn.Modifier<T, never> for UseBody<T> {
 }
 
 function defaulted_bodies() -> string {
-    let plain = UseBody<int> { body: with_default };
-    let generic = UseBody<string> { body: generic_with_default<int> };
-    let fixed = UseBody<int> { body: Defaults.fixed };
-    let random = UseBody<bool> { body: bool.random };
-    let a = await spawn with plain { 0 };
-    let b = await spawn with generic { "" };
-    let c = await spawn with fixed { 0 };
-    let d = await spawn with random { true };
+    own plain = UseBody<int> { body: with_default };
+    own generic = UseBody<string> { body: generic_with_default<int> };
+    own fixed = UseBody<int> { body: Defaults.fixed };
+    own random = UseBody<bool> { body: bool.random };
+    own a = await spawn with plain { 0 };
+    own b = await spawn with generic { "" };
+    own c = await spawn with fixed { 0 };
+    own d = await spawn with random { true };
     `${a}:${b}:${c}:${d || !d}`
 }
 
@@ -434,7 +434,7 @@ test "a function with defaulted parameters is a task's body" {
 // ─── Semaphore ───────────────────────────────────────────────────────────────
 
 function limit_rejects_zero() -> string {
-    let made = baml.sync.Semaphore.new(0) catch (e) {
+    own made = baml.sync.Semaphore.new(0) catch (e) {
         baml.errors.InvalidArgument => null,
     };
     if (made == null) { "rejected" } else { "accepted" }
@@ -450,13 +450,13 @@ test "a semaphore's capacity must be positive" {
 // slot on its own task, which may not have run yet -- so nothing below reads
 // one there.
 function caps_active_and_queues_the_rest() -> string {
-    let semaphore = semaphore_of(2);
-    let a = spawn with semaphore { sleep_ms(5000n); 1 };
-    let b = spawn with semaphore { sleep_ms(5000n); 1 };
-    let c = spawn with semaphore { sleep_ms(5000n); 1 };
-    let d = spawn with semaphore { sleep_ms(5000n); 1 };
-    let snapshot = `${semaphore.capacity()}:${semaphore.active_count()}:${semaphore.queued_count()}`;
-    let futures = [a, b, c, d];
+    own semaphore = semaphore_of(2);
+    own a = spawn with semaphore { sleep_ms(5000n); 1 };
+    own b = spawn with semaphore { sleep_ms(5000n); 1 };
+    own c = spawn with semaphore { sleep_ms(5000n); 1 };
+    own d = spawn with semaphore { sleep_ms(5000n); 1 };
+    own snapshot = `${semaphore.capacity()}:${semaphore.active_count()}:${semaphore.queued_count()}`;
+    own futures = [a, b, c, d];
     futures.map((f) -> { f.cancel() });
     snapshot
 }
@@ -466,12 +466,12 @@ test "a semaphore admits up to its capacity and queues the rest" {
 }
 
 function queued_tasks_all_complete() -> int {
-    let semaphore = semaphore_of(2);
-    let a = spawn with semaphore { 1 };
-    let b = spawn with semaphore { 1 };
-    let c = spawn with semaphore { 1 };
-    let d = spawn with semaphore { 1 };
-    let e = spawn with semaphore { 1 };
+    own semaphore = semaphore_of(2);
+    own a = spawn with semaphore { 1 };
+    own b = spawn with semaphore { 1 };
+    own c = spawn with semaphore { 1 };
+    own d = spawn with semaphore { 1 };
+    own e = spawn with semaphore { 1 };
     (await a) + (await b) + (await c) + (await d) + (await e)
 }
 
@@ -489,12 +489,12 @@ implements<T, E> baml.spawn.Modifier<T, E> for Pool {
 }
 
 function the_same_limit_twice_is_one_slot() -> string {
-    let semaphore = semaphore_of(2);
-    let pool = Pool { semaphore: semaphore, token: baml.spawn.CancelToken.new() };
-    let f = spawn with semaphore, pool, semaphore { sleep_ms(5000n); 1 };
-    let snapshot = `${semaphore.active_count()}:${semaphore.queued_count()}`;
-    let _ = pool.token.cancel();
-    let outcome = (await f) catch (e) {
+    own semaphore = semaphore_of(2);
+    own pool = Pool { semaphore: semaphore, token: baml.spawn.CancelToken.new() };
+    own f = spawn with semaphore, pool, semaphore { sleep_ms(5000n); 1 };
+    own snapshot = `${semaphore.active_count()}:${semaphore.queued_count()}`;
+    own _ = pool.token.cancel();
+    own outcome = (await f) catch (e) {
         baml.panics.Cancelled => -1,
     };
     `${snapshot}:${outcome}`
@@ -506,13 +506,13 @@ test "a composite modifier applies its parts and a repeated semaphore is one slo
 
 // A task under two semaphores waits for both and holds neither meanwhile.
 function two_limits_are_taken_together() -> string {
-    let a = semaphore_of(1);
-    let b = semaphore_of(1);
-    let hold_a = spawn with a { sleep_ms(60n); 1 };
-    let both = spawn with a, b { 2 };
-    let while_waiting = `${a.active_count()}/${a.queued_count()} ${b.active_count()}/${b.queued_count()}`;
-    let only_b = await spawn with b { 3 };
-    let total = (await hold_a) + (await both) + only_b;
+    own a = semaphore_of(1);
+    own b = semaphore_of(1);
+    own hold_a = spawn with a { sleep_ms(60n); 1 };
+    own both = spawn with a, b { 2 };
+    own while_waiting = `${a.active_count()}/${a.queued_count()} ${b.active_count()}/${b.queued_count()}`;
+    own only_b = await spawn with b { 3 };
+    own total = (await hold_a) + (await both) + only_b;
     `${while_waiting}|${total}`
 }
 
@@ -521,16 +521,16 @@ test "several semaphores are taken together or not at all" {
 }
 
 function cancelled_while_queued_never_runs() -> string {
-    let semaphore = semaphore_of(1);
-    let log = Log { entries: [] };
-    let first = spawn with semaphore { log.entries.push("ran"); sleep_ms(60n); 1 };
-    let queued = spawn with semaphore { log.entries.push("ran"); 1 };
-    let before = semaphore.queued_count();
-    let _ = queued.cancel();
-    let outcome = (await queued) catch (e) {
+    own semaphore = semaphore_of(1);
+    own log = Log { entries: [] };
+    own first = spawn with semaphore { log.entries.push("ran"); sleep_ms(60n); 1 };
+    own queued = spawn with semaphore { log.entries.push("ran"); 1 };
+    own before = semaphore.queued_count();
+    own _ = queued.cancel();
+    own outcome = (await queued) catch (e) {
         baml.panics.Cancelled => -1,
     };
-    let _ = await first;
+    own _ = await first;
     // One body ran: the queued task was cancelled before it was admitted.
     `${before}:${outcome}:${log.entries.length()}`
 }
@@ -544,12 +544,12 @@ test "a task cancelled while queued never runs" {
 // alternates strictly whatever the timing. (Capacity one also keeps the shared
 // log free of racing writes: only one body ever runs at a time.)
 function a_limit_serializes_real_io() -> string {
-    let semaphore = semaphore_of(1);
-    let log = Log { entries: [] };
-    let a = spawn with semaphore { log.entries.push("start"); sleep_ms(30n); log.entries.push("end"); 1 };
-    let b = spawn with semaphore { log.entries.push("start"); sleep_ms(30n); log.entries.push("end"); 1 };
-    let c = spawn with semaphore { log.entries.push("start"); sleep_ms(30n); log.entries.push("end"); 1 };
-    let total = (await a) + (await b) + (await c);
+    own semaphore = semaphore_of(1);
+    own log = Log { entries: [] };
+    own a = spawn with semaphore { log.entries.push("start"); sleep_ms(30n); log.entries.push("end"); 1 };
+    own b = spawn with semaphore { log.entries.push("start"); sleep_ms(30n); log.entries.push("end"); 1 };
+    own c = spawn with semaphore { log.entries.push("start"); sleep_ms(30n); log.entries.push("end"); 1 };
+    own total = (await a) + (await b) + (await c);
     `${total}:${log.entries.join(",")}`
 }
 
@@ -560,11 +560,11 @@ test "a semaphore holds back the work, not just the counts" {
 // ─── Root and CancelToken ────────────────────────────────────────────────────
 
 function linked_token_cancels() -> int {
-    let token = baml.spawn.CancelToken.new();
-    let f = spawn with token { sleep_ms(5000n); 1 };
+    own token = baml.spawn.CancelToken.new();
+    own f = spawn with token { sleep_ms(5000n); 1 };
     sleep_ms(30n);
-    let _ = token.cancel();
-    let outcome = (await f) catch (e) {
+    own _ = token.cancel();
+    own outcome = (await f) catch (e) {
         baml.panics.Cancelled => -1,
     };
     outcome
@@ -577,16 +577,16 @@ test "a token modifier cancels the task when it fires" {
 // Cancelling a token frees the slot its running task held; the task queued
 // behind it under the same token must not take that slot and run.
 function token_cancels_its_queued_task() -> string {
-    let semaphore = semaphore_of(1);
-    let token = baml.spawn.CancelToken.new();
-    let log = Log { entries: [] };
-    let running = spawn with semaphore, token { sleep_ms(5000n); 1 };
-    let queued = spawn with semaphore, token { log.entries.push("ran"); 2 };
-    let _ = token.cancel();
-    let first = (await running) catch (e) {
+    own semaphore = semaphore_of(1);
+    own token = baml.spawn.CancelToken.new();
+    own log = Log { entries: [] };
+    own running = spawn with semaphore, token { sleep_ms(5000n); 1 };
+    own queued = spawn with semaphore, token { log.entries.push("ran"); 2 };
+    own _ = token.cancel();
+    own first = (await running) catch (e) {
         baml.panics.Cancelled => -1,
     };
-    let second = (await queued) catch (e) {
+    own second = (await queued) catch (e) {
         baml.panics.Cancelled => -1,
     };
     `${first}:${second}:${log.entries.length()}`
@@ -603,10 +603,10 @@ test "a token's queued task is cancelled, not admitted" {
 class Spawned { set: bool }
 
 function root_survives_its_spawner() -> string {
-    let log = Log { entries: [] };
-    let children: baml.future.Future<int, baml.errors.Io>[] = [];
-    let spawned = Spawned { set: false };
-    let outer = spawn {
+    own log = Log { entries: [] };
+    own children: baml.future.Future<int, baml.errors.Io>[] = [];
+    own spawned = Spawned { set: false };
+    own outer = spawn {
         children.push(spawn with baml.spawn.Root.new() { sleep_ms(80n); log.entries.push("rooted done"); 1 });
         children.push(spawn { sleep_ms(5000n); log.entries.push("child done"); 1 });
         spawned.set = true;
@@ -616,14 +616,14 @@ function root_survives_its_spawner() -> string {
     while (!spawned.set) {
         sleep_ms(1n);
     }
-    let _ = outer.cancel();
-    let _ = (await outer) catch (e) {
+    own _ = outer.cancel();
+    own _ = (await outer) catch (e) {
         baml.panics.Cancelled => -1,
     };
-    let rooted = (await children[0]) catch (e) {
+    own rooted = (await children[0]) catch (e) {
         baml.panics.Cancelled => -1,
     };
-    let child = (await children[1]) catch (e) {
+    own child = (await children[1]) catch (e) {
         baml.panics.Cancelled => -1,
     };
     `${log.entries.join(",")}:${rooted}:${child}`

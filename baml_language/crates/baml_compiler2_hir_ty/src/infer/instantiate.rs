@@ -225,7 +225,7 @@ impl<'db> InferenceContext<'db> {
         if let Some(name) = self.value_written_as_type_arg(type_ref, &diagnostics, site) {
             self.report_error(
                 site,
-                TirTypeError::ComputedGenericArgumentRequiresLetType { name },
+                TirTypeError::ComputedGenericArgumentRequiresTypeBinding { name },
             );
         } else {
             self.queue_judged_body_type(type_ref, &lowered, diagnostics);
@@ -234,7 +234,7 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// The name of the value a type argument names where it names no type
-    /// (`f<t>()` for a local `t`): that argument needs a `let type`, which
+    /// (`f<t>()` for a local `t`): that argument needs a `type`, which
     /// says more than "unresolved type". A bare name that resolves to no type
     /// has that one finding and no other.
     fn value_written_as_type_arg(

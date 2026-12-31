@@ -3,7 +3,7 @@
 /// Bind a listening socket with `Server.bind`, then call `serve` with a request
 /// handler to start serving:
 /// ```baml
-/// let server = baml.http.Server.bind("127.0.0.1:0");
+/// own server = baml.http.Server.bind("127.0.0.1:0");
 /// spawn { server.serve((req) -> { baml.http.Response.new(200, { }, "hi".to_utf8()) }) };
 /// // server.addr() is the actual bound address, e.g. "127.0.0.1:54321".
 /// ```
@@ -142,12 +142,12 @@ class Server {
 ///         // socket's `Io` errors end the loop here rather than escaping.
 ///         (socket) -> {
 ///             while (true) {
-///                 let frame = socket.next() catch (_) {
+///                 own frame = socket.next() catch (_) {
 ///                     baml.errors.Io => { break; },
 ///                 };
 ///                 match (frame) {
 ///                     baml.ws.CloseEvent => { break; },
-///                     let data: string | uint8array => {
+///                     own data: string | uint8array => {
 ///                         socket.send(data) catch (_) {
 ///                             baml.errors.Io => { break; },
 ///                         };
@@ -179,8 +179,8 @@ function reject_websocket(req: ServerRequest) -> Response throws never {
 /// To force HTTP clients onto HTTPS, run two servers — a plaintext one on the
 /// HTTP port whose handler redirects, and the TLS one on the HTTPS port:
 /// ```baml
-/// let secure = baml.http.Server.bind("0.0.0.0:443");
-/// let upgrade = baml.http.Server.bind("0.0.0.0:80");
+/// own secure = baml.http.Server.bind("0.0.0.0:443");
+/// own upgrade = baml.http.Server.bind("0.0.0.0:80");
 /// spawn { upgrade.serve((req) -> {
 ///     baml.http.Response.new(308, { "Location": "https://" + req.headers.get("host") + req.url }, "".to_utf8())
 /// }) };

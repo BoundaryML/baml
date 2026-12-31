@@ -18,30 +18,30 @@ function build_inventories(
     configs: SourceConfig[],
     tests: DiscoveredTest[],
 ) -> SdkInventory[] {
-    let inventories: SdkInventory[] = [];
-    let represented: map<string, bool> = {};
-    for (let sdk_env in sdk_envs) {
-        let source_directory = sdk_source_directory(sdk_env);
-        let config = source_config_for(configs, source_directory);
-        let inventory_tests: InventoryTest[] = [];
-        let ids: map<string, string> = {};
-        for (let test_case in tests) {
-            let applies = test_case.source_directory == source_directory;
-            if let runtime: string = sdk_runtime(sdk_env) {
+    own inventories: SdkInventory[] = [];
+    own represented: map<string, bool> = {};
+    for (own sdk_env in sdk_envs) {
+        own source_directory = sdk_source_directory(sdk_env);
+        own config = source_config_for(configs, source_directory);
+        own inventory_tests: InventoryTest[] = [];
+        own ids: map<string, string> = {};
+        for (own test_case in tests) {
+            own applies = test_case.source_directory == source_directory;
+            if own runtime: string = sdk_runtime(sdk_env) {
                 applies = applies && array_contains(test_case.runtimes, runtime);
             }
             if (applies) {
-                if let previous: string = ids.get(test_case.sdk_test_id) {
+                if own previous: string = ids.get(test_case.sdk_test_id) {
                     throw baml.errors.InvalidArgument {
                         message: `duplicate ${test_case.sdk_test_id} in ${sdk_env}: ${previous} and ${test_case.source_file}:${test_case.source_line}`,
                     };
                 }
-                let _ = ids.set(
+                own _ = ids.set(
                     test_case.sdk_test_id,
                     `${test_case.source_file}:${test_case.source_line}`,
                 );
                 inventory_tests.push(inventory_test(test_case));
-                let _ = represented.set(
+                own _ = represented.set(
                     `${test_case.source_file}:${test_case.match_start}:${test_case.sdk_test_id}`,
                     true,
                 );
@@ -54,8 +54,8 @@ function build_inventories(
             tests: inventory_tests,
         });
     }
-    for (let test_case in tests) {
-        let key = `${test_case.source_file}:${test_case.match_start}:${test_case.sdk_test_id}`;
+    for (own test_case in tests) {
+        own key = `${test_case.source_file}:${test_case.match_start}:${test_case.sdk_test_id}`;
         if (!represented.has(key)) {
             throw baml.errors.InvalidArgument {
                 message: `discovered test was not assigned to any SDK environment: ${test_case.sdk_test_id} at ${test_case.source_file}:${test_case.source_line}`,
@@ -66,7 +66,7 @@ function build_inventories(
 }
 
 function annotation_for(annotations: AnnotationConfig[], sdk_test_id: string) -> AnnotationConfig? {
-    for (let annotation in annotations) {
+    for (own annotation in annotations) {
         if (annotation.sdk_test_id == sdk_test_id) {
             return annotation;
         }
@@ -80,7 +80,7 @@ function validate_inventory_order(sdk_envs: string[], inventories: SdkInventory[
             message: `inventory count ${inventories.length()} does not match environment count ${sdk_envs.length()}`,
         };
     }
-    let index = 0;
+    own index = 0;
     while (index < sdk_envs.length()) {
         if (inventories[index].sdk_env != sdk_envs[index]) {
             throw baml.errors.InvalidArgument {
@@ -104,28 +104,28 @@ function typescript_required_environments(
     sdk_envs: string[],
     tests: DiscoveredTest[],
 ) -> string[] {
-    let required: map<string, bool> = {};
-    for (let sdk_env in sdk_envs) {
+    own required: map<string, bool> = {};
+    for (own sdk_env in sdk_envs) {
         if (!sdk_env.starts_with("typescript_")) {
-            let _ = required.set(sdk_env, true);
+            own _ = required.set(sdk_env, true);
         }
     }
-    let found_typescript = false;
-    for (let test_case in tests) {
+    own found_typescript = false;
+    for (own test_case in tests) {
         if (test_case.source_directory == "typescript" && test_case.sdk_test_id == sdk_test_id) {
             found_typescript = true;
-            for (let runtime in test_case.runtimes) {
+            for (own runtime in test_case.runtimes) {
                 if (runtime == "node") {
-                    let _ = required.set("typescript_node", true);
+                    own _ = required.set("typescript_node", true);
                 }
             }
         }
     }
     if (!found_typescript) {
-        let _ = required.set("typescript_node", true);
+        own _ = required.set("typescript_node", true);
     }
-    let ordered: string[] = [];
-    for (let sdk_env in sdk_envs) {
+    own ordered: string[] = [];
+    for (own sdk_env in sdk_envs) {
         if (required.has(sdk_env)) {
             ordered.push(sdk_env);
         }
@@ -140,22 +140,22 @@ function build_parity_report_with_tests(
     tests: DiscoveredTest[],
 ) -> ParityReport {
     validate_inventory_order(sdk_envs, inventories);
-    let all_ids: map<string, bool> = {};
-    for (let inventory in inventories) {
-        for (let test_case in inventory.tests) {
-            let _ = all_ids.set(test_case.sdk_test_id, true);
+    own all_ids: map<string, bool> = {};
+    for (own inventory in inventories) {
+        for (own test_case in inventory.tests) {
+            own _ = all_ids.set(test_case.sdk_test_id, true);
         }
     }
-    let sorted_ids = all_ids.keys().collect().sort_by_key((sdk_test_id) -> {
+    own sorted_ids = all_ids.keys().collect().sort_by_key((sdk_test_id) -> {
         sdk_test_id
     });
-    let rows: ParityRow[] = [];
-    let required_gap_count = 0;
-    for (let sdk_test_id in sorted_ids) {
-        let annotation = annotation_for(annotations, sdk_test_id);
-        let required_envs = if let configured: AnnotationConfig = annotation {
-            let present_envs: string[] = [];
-            let index = 0;
+    own rows: ParityRow[] = [];
+    own required_gap_count = 0;
+    for (own sdk_test_id in sorted_ids) {
+        own annotation = annotation_for(annotations, sdk_test_id);
+        own required_envs = if own configured: AnnotationConfig = annotation {
+            own present_envs: string[] = [];
+            own index = 0;
             while (index < sdk_envs.length()) {
                 if (inventory_has(inventories[index], sdk_test_id)) {
                     present_envs.push(sdk_envs[index]);
@@ -166,17 +166,17 @@ function build_parity_report_with_tests(
         } else {
             typescript_required_environments(sdk_test_id, sdk_envs, tests)
         };
-        let reason = if let configured: AnnotationConfig = annotation {
+        own reason = if own configured: AnnotationConfig = annotation {
             configured.reason
         } else {
             ""
         };
-        let cells: ParityCell[] = [];
-        let has_required_gap = false;
-        let index = 0;
+        own cells: ParityCell[] = [];
+        own has_required_gap = false;
+        own index = 0;
         while (index < sdk_envs.length()) {
-            let present = inventory_has(inventories[index], sdk_test_id);
-            let required = array_contains(required_envs, sdk_envs[index]);
+            own present = inventory_has(inventories[index], sdk_test_id);
+            own required = array_contains(required_envs, sdk_envs[index]);
             if (required && !present) {
                 has_required_gap = true;
                 required_gap_count += 1;

@@ -1,14 +1,14 @@
 /// Logs.
 macro   function logged(f:ast.Function)->ast.Item[]{
-let name=f.name.to_string();
-let body=f.body;
+own name=f.name.to_string();
+own body=f.body;
 [f.with_body(quote{
 log.info( $name );   // The name.
 
 $body
 })]
 }
-macro function small(f: ast.Function) -> ast.Item[] { let q = quote { $f }; [f.with_body(quote { 1 })] }
+macro function small(f: ast.Function) -> ast.Item[] { own q = quote { $f }; [f.with_body(quote { 1 })] }
 
 /// Docs.
 #[ logged ]

@@ -10,7 +10,7 @@ class Candidate {
     }
 
     function supports(self, capabilities: Capability[]) -> bool {
-        let reasons = capabilities.filter_map((capability) -> string? {
+        own reasons = capabilities.filter_map((capability) -> string? {
             self.missing_requirement(capability)
         });
         if (reasons) {
@@ -21,7 +21,7 @@ class Candidate {
     }
 
     function missing_requirement(self, capability: Capability) -> string? {
-        let windows = (baml.env.get("OS") ?? "") == "Windows_NT";
+        own windows = (baml.env.get("OS") ?? "") == "Windows_NT";
         match (capability) {
             Capability.Posthog => {
                 if (!(self.posthog ?? false)) {
@@ -101,10 +101,10 @@ class Fixture {
     server: baml.sys.Subprocess,
 
     function start() -> Self {
-        let result = helper(["init"]);
+        own result = helper(["init"]);
         require(result.ok(), result.stderr.to_string());
-        let environment = baml.json.decode<FixtureEnvironment>(result.stdout.to_string());
-        let server = baml.sys.subprocess(
+        own environment = baml.json.decode<FixtureEnvironment>(result.stdout.to_string());
+        own server = baml.sys.subprocess(
             baml.env.get_or_panic("WRAPPER_E2E_PYTHON"),
             args = [baml.env.get_or_panic("WRAPPER_E2E_HELPER"), "serve", environment.root],
             stdin = "ignore",
@@ -115,7 +115,7 @@ class Fixture {
                 throw error
             },
         };
-        let fixture = Fixture {
+        own fixture = Fixture {
             root: environment.root,
             cwd: environment.cwd,
             env: environment.env,
@@ -126,7 +126,7 @@ class Fixture {
         };
         fixture.env["BAML_MANIFEST_BASE_URL"]
             = match ((server.stdout ?? baml.sys.panic("missing server stdout")).lines().next()) {
-                let line: string => line,
+                own line: string => line,
                 baml.iter.Done => {
                     throw baml.errors.InvalidArgument { message: "fixture server did not start" }
                 },
@@ -151,7 +151,7 @@ class Fixture {
     }
 
     function canonicalize(self, path: string) -> string {
-        let result = helper(["canonicalize", self.root, path]);
+        own result = helper(["canonicalize", self.root, path]);
         require(result.ok(), result.stderr.to_string());
         result.stdout.to_string().trim()
     }
@@ -161,14 +161,14 @@ class Fixture {
     }
 
     function tree(self, path: string) -> string[] {
-        let entries: string[] = [];
-        let directories = [path];
-        let index = 0;
+        own entries: string[] = [];
+        own directories = [path];
+        own index = 0;
         while (index < directories.length()) {
-            let directory = directories[index];
+            own directory = directories[index];
             index += 1;
-            for (let entry in baml.fs.read_dir(`${self.root}/${directory}`)) {
-                let child = `${directory}/${entry.name}`;
+            for (own entry in baml.fs.read_dir(`${self.root}/${directory}`)) {
+                own child = `${directory}/${entry.name}`;
                 // Local runtime recordings are written under `$BAML_HOME/btel`
                 // whenever `BOUNDARY_API_KEY=local`; ignore them when asserting
                 // that toolchain commands leave toolchain state untouched.
@@ -179,7 +179,7 @@ class Fixture {
                     directories.push(child);
                     entries.push(`${child}/`);
                 } else {
-                    let file = `${self.root}/${child}`;
+                    own file = `${self.root}/${child}`;
                     entries.push(
                         `${child} ${baml.fs.size(file)} ${baml.fs.metadata(file).modified_ms ?? 0}`,
                     );
@@ -190,7 +190,7 @@ class Fixture {
     }
 
     function os(self, args: string[]) -> null {
-        let result = helper([args[0], self.root].concat(args.slice(1, args.length())));
+        own result = helper([args[0], self.root].concat(args.slice(1, args.length())));
         require(result.ok(), result.stderr.to_string());
         null
     }
@@ -316,25 +316,25 @@ class Fixture {
         stdin: string? = null,
         expected_stderr: string? = null,
     ) -> null {
-        let before = self.calls();
-        let result = self.run(candidate, args, stdin = stdin);
+        own before = self.calls();
+        own result = self.run(candidate, args, stdin = stdin);
         require(result.exit_code == code, `exit ${result.exit_code}: ${result.stderr.to_string()}`);
         require(
             result.stdout.to_string() == (output ?? `${identity}\n`),
             `stdout: ${result.stdout.to_string()}`,
         );
-        if let expected_stderr: string = expected_stderr {
+        if own expected_stderr: string = expected_stderr {
             require(
                 result.stderr.to_string() == expected_stderr,
                 `stderr changed: expected ${baml.json.stringify(expected_stderr)}, got ${baml.json.stringify(result.stderr.to_string())}`,
             );
         }
-        let after = self.calls();
+        own after = self.calls();
         require(
             after.length() == before.length() + 1,
             `expected exactly one new CLI call, got ${baml.json.stringify(after)}`,
         );
-        let call = after[before.length()];
+        own call = after[before.length()];
         require(call.identity == identity, `selected ${call.identity}, expected ${identity}`);
         require(
             baml.json.stringify(call.args) == baml.json.stringify(args),
@@ -360,8 +360,8 @@ class Fixture {
         success: bool = true,
         diagnostic: string = "",
     ) -> baml.sys.ProcessOutput {
-        let before = self.read("invocations.jsonl");
-        let result = self.run(candidate, args);
+        own before = self.read("invocations.jsonl");
+        own result = self.run(candidate, args);
         require(
             result.ok() == success,
             `management exit ${result.exit_code}: ${result.stderr.to_string()}`,
@@ -379,12 +379,12 @@ class Fixture {
     }
 
     function channel_version(self, channel: string) -> string {
-        let document = baml.toml.Table.parse(self.read(root.CHANNEL_STATE_FILE));
+        own document = baml.toml.Table.parse(self.read(root.CHANNEL_STATE_FILE));
         baml.json.path<string>(document.to_json(), `.channels.${channel}.active_version`)
     }
 
     function failed_check(self, c: Candidate, diagnostic: string = "") -> null {
-        let output = self.run(c, ["check"]);
+        own output = self.run(c, ["check"]);
         require(!output.ok(), "expected launch to fail");
         require(
             output.stderr.to_string().includes(diagnostic),
@@ -395,7 +395,7 @@ class Fixture {
     }
 
     function captures(self) -> root.PosthogCapture[] {
-        let lines = self.read("telemetry.jsonl").split("\n");
+        own lines = self.read("telemetry.jsonl").split("\n");
         // The fixture appends while telemetry polling reads. A record is only
         // complete once its terminating newline is visible.
         lines.slice(0, lines.length() - 1)
@@ -408,7 +408,7 @@ class Fixture {
     }
 
     function telemetry_pending(self) -> string[] {
-        let dir = `${self.root}/baml/wrapper-telemetry`;
+        own dir = `${self.root}/baml/wrapper-telemetry`;
         if (!baml.fs.exists(dir)) {
             return [];
         }
@@ -418,7 +418,7 @@ class Fixture {
     }
 
     function await_telemetry(self, count: int, empty: bool = true) -> null {
-        let start = baml.time.Instant.now();
+        own start = baml.time.Instant.now();
         while (start.elapsed().to_milliseconds() < root.TELEMETRY_SETTLE_TIMEOUT.to_milliseconds()) {
             if (self.captures().length() >= count && (!empty || !self.telemetry_pending())) {
                 return null;
@@ -459,8 +459,8 @@ class Fixture {
     }
 
     function check_installed_selection(self, candidate: Candidate, identity: string) -> null {
-        let config = self.read(root.USER_CONFIG_FILE);
-        let project = self.read(root.PROJECT_MANIFEST_FILE);
+        own config = self.read(root.USER_CONFIG_FILE);
+        own project = self.read(root.PROJECT_MANIFEST_FILE);
         self.check(candidate, identity);
         require(
             self.read(root.USER_CONFIG_FILE) == config && self.read(root.PROJECT_MANIFEST_FILE) == project,
@@ -498,7 +498,7 @@ class Fixture {
         self.os(["wrapper", mode, version])
     }
     function manifest_cache(self) -> string {
-        let digest = baml.crypto.Sha256.new();
+        own digest = baml.crypto.Sha256.new();
         digest.update(self.env["BAML_MANIFEST_BASE_URL"].to_utf8());
         `${self.root}/baml/manifest-cache/baml/${digest.finish().to_hex()}`
     }
@@ -509,7 +509,7 @@ class Fixture {
         self.os(["chmod", path, mode])
     }
     function permissions(self, path: string) -> int {
-        let result = helper(["permissions", self.root, path]);
+        own result = helper(["permissions", self.root, path]);
         require(result.ok(), result.stderr.to_string());
         baml.json.decode<int>(result.stdout.to_string().trim())
     }
@@ -602,14 +602,14 @@ function failure_intended(
 ) -> testing.TestRunner {
     (run_once) -> testing.TestReportThunk {
         () -> testing.TestReport {
-            let report = run_once();
+            own report = run_once();
             if (!enabled) {
                 return report;
             }
             // Error reports render quoted message fields; match both literal
             // assertions and their escaped representation without broadening the failure.
-            let escaped = message.replace_all("\\", "\\\\").replace_all("\"", "\\\"");
-            let actual = if (report.runs.length() == 1) {
+            own escaped = message.replace_all("\\", "\\\\").replace_all("\"", "\\\"");
+            own actual = if (report.runs.length() == 1) {
                 report.runs[0].message ?? ""
             } else {
                 ""
@@ -648,8 +648,8 @@ function failure_intended(
 }
 
 function process_environment(values: map<string, string>) -> map<string, string?> {
-    let environment: map<string, string?> = {};
-    for (let key in values.keys()) {
+    own environment: map<string, string?> = {};
+    for (own key in values.keys()) {
         environment[key] = values[key];
     }
     environment

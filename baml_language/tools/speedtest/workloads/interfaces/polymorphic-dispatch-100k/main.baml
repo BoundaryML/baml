@@ -22,8 +22,8 @@ function area_of(s: Shape) -> int {
   return s.area()
 }
 function main() -> int {
-  let acc = 0;
-  for (let i = 0; i < 100000; i += 1) {
+  own acc = 0;
+  for (own i = 0; i < 100000; i += 1) {
     acc += area_of(pick(i));
   };
   return acc;

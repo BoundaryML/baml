@@ -33,15 +33,15 @@ function union_member(s: Status<int> | string) -> int {
     0
 }
 
-function let_annotation() -> int {
-    let s: Status<int> = Status.Active
+function own_annotation() -> int {
+    own s: Status<int> = Status.Active
     0
 }
 
 function pattern(s: Status | int) -> int {
     match (s) {
-        let status: Status<int> => 0,
-        let n: int => n,
+        own status: Status<int> => 0,
+        own n: int => n,
     }
 }
 

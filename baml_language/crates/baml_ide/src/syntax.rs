@@ -129,7 +129,7 @@ pub(crate) fn extract_pat_from_stmt(
         .find_map(|(id, stmt)| (id == stmt_id).then_some(stmt))?;
 
     match stmt {
-        baml_compiler2_ast::Stmt::Let { pattern, .. }
+        baml_compiler2_ast::Stmt::Binding { pattern, .. }
         | baml_compiler2_ast::Stmt::For {
             binding: pattern, ..
         } => Some(*pattern),

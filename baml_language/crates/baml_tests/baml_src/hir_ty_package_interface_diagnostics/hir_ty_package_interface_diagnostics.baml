@@ -36,9 +36,9 @@ function ProjectDiagnostics(
 }
 
 test "bare_type_is_not_a_value_type_annotation" {
-    let diagnostics = ProjectDiagnostics(`function removed(value: type) -> type { value }`, AppPackage());
-    let count = 0;
-    for (let diagnostic in diagnostics) {
+    own diagnostics = ProjectDiagnostics(`function removed(value: type) -> type { value }`, AppPackage());
+    own count = 0;
+    for (own diagnostic in diagnostics) {
         if (
             diagnostic.message.includes("`type` no longer names a runtime type value")
                 && diagnostic.message.includes("write `reflect.Type` instead")
@@ -52,7 +52,7 @@ test "bare_type_is_not_a_value_type_annotation" {
 }
 
 test "mounted_type_validation_is_fail_closed_and_a_namespace_does_not_shadow_a_package" {
-    let app = AppPackage();
+    own app = AppPackage();
     root.compiler.AssertCompiles(
         {
             "app/local.baml": `class Type<T> { value: T }`,
@@ -78,7 +78,7 @@ test "mounted_type_validation_is_fail_closed_and_a_namespace_does_not_shadow_a_p
         packages = { "app": app },
     );
 
-    let diagnostics = ProjectDiagnostics(
+    own diagnostics = ProjectDiagnostics(
         `
             function bad(
                 missing: app.View,
@@ -90,9 +90,9 @@ test "mounted_type_validation_is_fail_closed_and_a_namespace_does_not_shadow_a_p
         `,
         app,
     );
-    let type_argument_count = 0;
-    let names_nope = false;
-    for (let diagnostic in diagnostics) {
+    own type_argument_count = 0;
+    own names_nope = false;
+    for (own diagnostic in diagnostics) {
         if (diagnostic.message.includes("type argument")) {
             type_argument_count += 1;
         }

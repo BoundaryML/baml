@@ -2,10 +2,10 @@ class Input {
   text: string
 }
 
-const GPT4 = openai.ResponsesClient.new(model = "gpt-4");
+global GPT4 = openai.ResponsesClient.new(model = "gpt-4");
 
 function Summarize(input: Input) -> string {
-  let client = GPT4;
+  own client = GPT4;
   run(client, prompt`
     Summarize: ${input.text}
   `)

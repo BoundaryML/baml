@@ -109,7 +109,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
      ╭─[bounded_generic_concreteness.baml:123:33]
- 123 │     let ground: Holds<string> = h;
+ 123 │     own ground: Holds<string> = h;
      ·                                 ┬
      ·                                 ╰── expected `Holds<string>`, found `Holder<Combinable>`
      ╰────
@@ -191,7 +191,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × type argument `"a"` is not concrete; a type parameter bounded by `Combinable` requires a concrete type that implements it (a union, an interface, `unknown` or `never` has no single runtime type
   │ to dispatch on, and a literal type is a subset of its concrete type, not one)
      ╭─[bounded_generic_concreteness.baml:183:12]
- 183 │     let h: LiteralHolder<"a"> = LiteralHolder { value: "a" };
+ 183 │     own h: LiteralHolder<"a"> = LiteralHolder { value: "a" };
      ·            ──────────────────
      ╰────
 
@@ -200,6 +200,6 @@ source: crates/baml_tests/src/generated_tests.rs
   × type argument `"a"` is not concrete; a type parameter bounded by `Combinable` requires a concrete type that implements it (a union, an interface, `unknown` or `never` has no single runtime type
   │ to dispatch on, and a literal type is a subset of its concrete type, not one)
      ╭─[bounded_generic_concreteness.baml:183:33]
- 183 │     let h: LiteralHolder<"a"> = LiteralHolder { value: "a" };
+ 183 │     own h: LiteralHolder<"a"> = LiteralHolder { value: "a" };
      ·                                 ────────────────────────────
      ╰────

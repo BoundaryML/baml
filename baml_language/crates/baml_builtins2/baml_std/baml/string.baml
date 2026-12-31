@@ -387,8 +387,8 @@ class String {
     /// "hi".at(99)     // null
     /// ```
     function at(self, index: int) -> string? throws never {
-        let len = self.length();
-        let i = if (index < 0) { len + index } else { index };
+        own len = self.length();
+        own i = if (index < 0) { len + index } else { index };
         if (i < 0 || i >= len) {
             null
         } else {
@@ -437,9 +437,9 @@ class String {
         if (count <= 0 || self.byte_length() == 0) {
             return "";
         }
-        let result = "";
-        let chunk = self._as_string();
-        let remaining = count;
+        own result = "";
+        own chunk = self._as_string();
+        own remaining = count;
         while (remaining > 0) {
             if (remaining % 2 == 1) {
                 result = result + chunk;

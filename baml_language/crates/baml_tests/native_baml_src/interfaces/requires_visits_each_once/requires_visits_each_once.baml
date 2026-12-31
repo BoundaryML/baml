@@ -91,11 +91,11 @@ interface B40 requires A39, B39 {}
 function keep(x: A40) -> A40 throws never { x }
 
 test "a deep requires lattice reaches its bottom" {
-    let f: unknown = keep;
+    own f: unknown = keep;
     assert.is_true(f is ((x: A40) -> B0 throws never))
 }
 
 test "a deep requires lattice does not reach an unrelated interface" {
-    let f: unknown = keep;
+    own f: unknown = keep;
     assert.is_true(!(f is ((x: A40) -> Other throws never)))
 }

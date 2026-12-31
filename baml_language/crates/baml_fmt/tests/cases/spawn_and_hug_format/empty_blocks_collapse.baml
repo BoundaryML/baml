@@ -2,7 +2,7 @@ function f(p: string?) -> int {
     match (p) {
         null => {
         },
-        let t: string => {
+        own t: string => {
             log(t);
         },
     }

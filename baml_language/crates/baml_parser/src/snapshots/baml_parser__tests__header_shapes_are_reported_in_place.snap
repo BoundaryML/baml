@@ -1,6 +1,6 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"type M = `a${1}b`;\\nfunction f() -> string {\\n  for x in xs { x }\\n  let t = ``;\\n  t\\n}\\nfunction g() -> int { 1 }\\n\")"
+expression: "tree(\"type M = `a${1}b`;\\nfunction f() -> string {\\n  for x in xs { x }\\n  own t = ``;\\n  t\\n}\\nfunction g() -> int { 1 }\\n\")"
 ---
 SourceFile@0..110
   items: TypeAliasDef@0..18
@@ -48,8 +48,8 @@ SourceFile@0..110
             head: Name@60..61
               token: Word "x" @60..61
           r: RBrace "}" @62..63
-      stmts: LetStmt@66..110
-        introducer: Let "let" @66..69
+      stmts: BindingStmt@66..110
+        introducer: Own "own" @66..69
         pattern: BindingPattern@70..71
           name: Name@70..71
             token: Word "t" @70..71
@@ -61,6 +61,6 @@ SourceFile@0..110
       r: <missing @110>
 ---
 InvalidSyntax { message: "a backtick string is not a type; a literal type is a quoted string or a number", range: 9..10 }
-UnexpectedToken { expected: "'let'", found: "identifier", range: 50..51 }
+UnexpectedToken { expected: "'own'", found: "identifier", range: 50..51 }
 InvalidSyntax { message: "Unclosed backtick string (expected ``); use \"\" for an empty string (BEP-049 §8)", range: 74..76 }
 UnexpectedEof { expected: "'}'", range: 110..110 }

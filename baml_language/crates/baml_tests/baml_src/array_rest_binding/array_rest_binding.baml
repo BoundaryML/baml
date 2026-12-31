@@ -1,4 +1,4 @@
-// Runtime semantics of array rest-pattern bindings (B-531): `..let r`
+// Runtime semantics of array rest-pattern bindings (B-531): `..own r`
 // binds a copy of the unmatched middle of the scrutinee, typed `elem[]`.
 //
 // Tests use top-level helper functions (`arb_*`) with `match` / locals because
@@ -10,7 +10,7 @@
 
 function arb_rest_binds_middle_values() -> int {
     match ([1, 2, 3, 4, 5]) {
-        [let a, ..let r, let z] => r[0] * 100 + r[1] * 10 + r[2] + a * 1000 + z * 10000,
+        own [a, ..r, z] => r[0] * 100 + r[1] * 10 + r[2] + a * 1000 + z * 10000,
         _ => -1
     }
 }
@@ -22,7 +22,7 @@ test "rest_binds_middle_values" {
 
 function arb_rest_with_no_suffix_takes_tail() -> int {
     match ([7, 8, 9]) {
-        [let a, ..let r] => r.length() * 10 + r[0] - a,
+        own [a, ..r] => r.length() * 10 + r[0] - a,
         _ => -1
     }
 }
@@ -34,7 +34,7 @@ test "rest_with_no_suffix_takes_tail" {
 
 function arb_rest_is_empty_when_nothing_remains() -> int {
     match ([1]) {
-        [let a, ..let r] => r.length(),
+        own [a, ..r] => r.length(),
         _ => -1
     }
 }
@@ -45,7 +45,7 @@ test "rest_is_empty_when_nothing_remains" {
 
 function arb_rest_is_empty_between_exact_prefix_and_suffix() -> int {
     match ([1, 2]) {
-        [let a, ..let r, let z] => r.length() * 100 + a * 10 + z,
+        own [a, ..r, z] => r.length() * 100 + a * 10 + z,
         _ => -1
     }
 }
@@ -57,7 +57,7 @@ test "rest_is_empty_between_exact_prefix_and_suffix" {
 
 function arb_too_short_array_falls_through_rest_arm() -> int {
     match ([9]) {
-        [let a, ..let r, let z] => 1,
+        own [a, ..r, z] => 1,
         _ => 2
     }
 }
@@ -67,7 +67,7 @@ test "too_short_array_falls_through_rest_arm" {
 }
 
 function arb_rest_only_copies_whole_array() -> int {
-    let [..let all] = [1, 2, 3]
+    own [..all] = [1, 2, 3]
     return all.length() * 100 + all[0] * 10 + all[2]
 }
 
@@ -78,9 +78,9 @@ test "rest_only_copies_whole_array" {
 // ─── the rest binding is a copy, not a view ──────────────────────────────────
 
 function arb_pushing_to_rest_does_not_mutate_source() -> int {
-    let xs = [1, 2, 3];
+    own xs = [1, 2, 3];
     match (xs) {
-        [let a, ..let r] => {
+        own [a, ..r] => {
             r.push(99);
             xs.length() * 10 + r.length()
         },
@@ -94,9 +94,9 @@ test "pushing_to_rest_does_not_mutate_source" {
 }
 
 function arb_pushing_to_source_does_not_mutate_rest() -> int {
-    let xs = [1, 2, 3];
+    own xs = [1, 2, 3];
     match (xs) {
-        [let a, ..let r] => {
+        own [a, ..r] => {
             xs.push(7);
             r.length()
         },
@@ -113,10 +113,10 @@ class ArbCell {
 }
 
 function arb_rest_copy_is_shallow_elements_are_shared() -> int {
-    let c = ArbCell { v: 1 };
-    let xs = [ArbCell { v: 2 }, c];
+    own c = ArbCell { v: 1 };
+    own xs = [ArbCell { v: 2 }, c];
     match (xs) {
-        [let first, ..let r] => {
+        own [first, ..r] => {
             c.v = 5;
             r[0].v
         },
@@ -137,7 +137,7 @@ class ArbNumberBag {
 
 function arb_pick(v: ArbNumberBag | int[][]) -> int {
     match (v) {
-        ArbNumberBag { field } | [[..let field]: int[], .._] => field[0],
+        own ArbNumberBag { field } | [[..field]: int[], .._] => field[0],
         _ => 0
     }
 }
@@ -151,7 +151,7 @@ function arb_array_branch() -> int {
 }
 
 function arb_empty_branch() -> int {
-    let empty: int[][] = []
+    own empty: int[][] = []
     arb_pick(empty)
 }
 
@@ -171,7 +171,7 @@ test "or_arm_rest_binding_falls_through_empty_array" {
 
 function arb_rest_binding_in_nested_element_pattern() -> int {
     match ([[1, 2], [3]]) {
-        [[..let inner], .._] => inner.length() * 10 + inner[1],
+        own [[..inner], .._] => inner.length() * 10 + inner[1],
         _ => -1
     }
 }
@@ -182,26 +182,26 @@ test "rest_binding_in_nested_element_pattern" {
 }
 
 function arb_grab(xs: int[]) -> int {
-    if let [let a, ..let r] = xs {
+    if own [a, ..r] = xs {
         return a * 10 + r.length();
     }
     return -1;
 }
 
-function arb_rest_binding_in_if_let() -> int {
+function arb_rest_binding_in_if_own() -> int {
     arb_grab([4, 5, 6]) * 100 + arb_grab([])
 }
 
-test "rest_binding_in_if_let" {
+test "rest_binding_in_if_own" {
     // grab([4,5,6]) = 42; grab([]) = -1
-    assert.equal(arb_rest_binding_in_if_let(), 4199)
+    assert.equal(arb_rest_binding_in_if_own(), 4199)
 }
 
 function arb_rest_only_binding_in_for_loop() -> int {
-    let empty: int[] = [];
-    let rows = [[1, 2, 3], [4], empty];
-    let total = 0;
-    for (let [..let r] in rows) {
+    own empty: int[] = [];
+    own rows = [[1, 2, 3], [4], empty];
+    own total = 0;
+    for (own [..r] in rows) {
         total += r.length();
     }
     total
@@ -213,7 +213,7 @@ test "rest_only_binding_in_for_loop" {
 
 function arb_tail_len<T>(xs: T[]) -> int {
     match (xs) {
-        [let first, ..let r] => r.length(),
+        own [first, ..r] => r.length(),
         _ => -1
     }
 }
@@ -229,7 +229,7 @@ test "rest_binding_generic_element_type" {
 
 function arb_rest_bind_chain_aliases_same_slice() -> int {
     match ([1, 2, 3]) {
-        [..let r: let s] => {
+        own [..r: own s] => {
             r.push(4);
             r.length() * 10 + s.length()
         }

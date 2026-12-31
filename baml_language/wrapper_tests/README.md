@@ -66,10 +66,10 @@ To add coverage, add a descriptive `test` block to the appropriate `testset`. Ea
 
 ```baml
 testset "toolchain selection" {
-    let candidate = root.harness.Candidate.from_environment();
+    own candidate = root.harness.Candidate.from_environment();
 
     test "project version overrides global default" {
-        let fixture = root.harness.Fixture.start();
+        own fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.project(NEXT_VERSION);
 

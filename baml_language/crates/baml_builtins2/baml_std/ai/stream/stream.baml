@@ -207,12 +207,12 @@ class TurnStream {
         timeout_options: root.LlmTimeoutOptions? = null,
         dispatched: baml.time.Instant? = null,
     ) -> TurnStream {
-        let first_token_timeout = _token_limit(timeout_options?.first_token_timeout);
-        let waited = match (dispatched) {
-            let at: baml.time.Instant => at.elapsed(),
+        own first_token_timeout = _token_limit(timeout_options?.first_token_timeout);
+        own waited = match (dispatched) {
+            own at: baml.time.Instant => at.elapsed(),
             null => baml.time.Duration.from_nanoseconds(0),
         };
-        if let limit: baml.time.Duration = first_token_timeout {
+        if own limit: baml.time.Duration = first_token_timeout {
             if (waited.to_nanoseconds() >= limit.to_nanoseconds()) {
                 sse.close();
                 throw _token_timeout_error(limit, "first_token_timeout");
@@ -326,9 +326,9 @@ class TurnStream {
     }
 
     function _stamp_first_delta(self) -> void {
-        if let call: root.events.ModelCall = self._wire_call {
+        if own call: root.events.ModelCall = self._wire_call {
             if (call.timing.ttft == null) {
-                if let base: baml.time.Instant = self._ttft_from ?? self._call_started {
+                if own base: baml.time.Instant = self._ttft_from ?? self._call_started {
                     call.timing.ttft = base.elapsed();
                 }
             }
@@ -350,28 +350,28 @@ class TurnStream {
     /// carried out of the timed body as a value so it is never mistaken for
     /// the token deadline, then rethrown unchanged.
     function _pull(self, sse: baml.http.SseStream) -> string? {
-        let timeout_type = if (self._content_deltas > 0) {
+        own timeout_type = if (self._content_deltas > 0) {
             "stream_token_timeout"
         } else {
             "first_token_timeout"
         };
-        let active = if (self._content_deltas > 0) {
+        own active = if (self._content_deltas > 0) {
             self._stream_token_timeout
         } else {
             self._first_token_timeout
         };
         match (active) {
             null => sse.next(),
-            let limit: baml.time.Duration => {
-                let remaining = limit.sub(self._token_waited);
+            own limit: baml.time.Duration => {
+                own remaining = limit.sub(self._token_waited);
                 if (remaining.to_nanoseconds() <= 0n) {
                     self._finish();
                     throw _token_timeout_error(limit, timeout_type);
                 }
-                let pull_started = baml.time.Instant.now();
-                let pulled = baml.future.with_timeout(remaining, () -> {
+                own pull_started = baml.time.Instant.now();
+                own pulled = baml.future.with_timeout(remaining, () -> {
                     sse.next() catch (e) {
-                        let transport: baml.errors.Timeout => transport,
+                        own transport: baml.errors.Timeout => transport,
                     }
                 }) catch (e) {
                     baml.errors.Timeout => {
@@ -381,8 +381,8 @@ class TurnStream {
                 };
                 self._token_waited = self._token_waited.add(pull_started.elapsed());
                 match (pulled) {
-                    let transport: baml.errors.Timeout => throw transport,
-                    let batch: string => batch,
+                    own transport: baml.errors.Timeout => throw transport,
+                    own batch: string => batch,
                     null => null,
                 }
             },
@@ -395,13 +395,13 @@ class TurnStream {
         if (!self._capture_sse) {
             return;
         }
-        if let call: root.events.ModelCall = self._wire_call {
-            let none: SseEvent[] = [];
-            let decoded = decode_sse_batch(batch) catch_all (e) {
+        if own call: root.events.ModelCall = self._wire_call {
+            own none: SseEvent[] = [];
+            own decoded = decode_sse_batch(batch) catch_all (e) {
                 _ => none,
             };
-            let records = call.sse_responses ?? [];
-            for (let e in decoded) {
+            own records = call.sse_responses ?? [];
+            for (own e in decoded) {
                 records.push(root.events.SseEventRecord {
                     event: e.event,
                     data: e.data,
@@ -414,17 +414,17 @@ class TurnStream {
 
     function _finish(self) -> void {
         self._done = true;
-        if let sse: baml.http.SseStream = self._sse {
+        if own sse: baml.http.SseStream = self._sse {
             sse.close();
         }
         // A stream nobody finalizes still bills; settle it as it ends.
-        let _ = self._settled_turn();
+        own _ = self._settled_turn();
     }
 
     function _check_terminal(self) -> void {
-        if let provider: string = self._require_terminal {
+        if own provider: string = self._require_terminal {
             if (!self._saw_terminal) {
-                let partial: string? = if (self._text == "") { null } else { self._text };
+                own partial: string? = if (self._text == "") { null } else { self._text };
                 throw root.errors.NetworkFailure {
                     status_code: null,
                     provider: provider,
@@ -450,16 +450,16 @@ class TurnStream {
     /// equivalent of the legacy engine's latest-snapshot watch channel. A
     /// returned batch is never empty.
     function next(self) -> string[] | Done {
-        let ready: string[] = [];
+        own ready: string[] = [];
         while (true) {
             if (self._done) {
                 return Done {};
             }
             while (self._pcursor < self._pending.length()) {
-                let e = self._pending.at(self._pcursor);
+                own e = self._pending.at(self._pcursor);
                 self._pcursor += 1;
                 match (e) {
-                    let d: TextDelta => {
+                    own d: TextDelta => {
                         self._stamp_first_delta();
                         if (d.text != "") {
                             self._saw_content();
@@ -468,23 +468,23 @@ class TurnStream {
                         ready.push(d.text);
                         null
                     },
-                    let seen: ContentSeen => {
+                    own seen: ContentSeen => {
                         self._saw_content();
                         null
                     },
-                    let m: TurnMeta => {
-                        if let s: root.content.StopReason = m.stop_reason {
+                    own m: TurnMeta => {
+                        if own s: root.content.StopReason = m.stop_reason {
                             self._stop_reason = s;
                         }
-                        if let u: root.events.Usage = m.usage {
+                        if own u: root.events.Usage = m.usage {
                             self._usage = _overlay_usage(self._usage, u);
                         }
-                        if let model: string = m.resolved_model {
+                        if own model: string = m.resolved_model {
                             self._resolved_model = model;
                         }
                         null
                     },
-                    let d: TurnDone => {
+                    own d: TurnDone => {
                         self._saw_terminal = true;
                         self._finish();
                         if (ready.length() > 0) {
@@ -498,19 +498,19 @@ class TurnStream {
             if (ready.length() > 0) {
                 return ready;
             }
-            if let source: EventSource = self._event_source {
+            if own source: EventSource = self._event_source {
                 match (source()) {
-                    let events: Event[] => {
+                    own events: Event[] => {
                         // Pulling again at once would spin; see EventSource.
                         if (events.length() == 0) {
                             baml.sys.panic("an EventSource returned an empty batch");
                         }
-                        for (let e in events) {
+                        for (own e in events) {
                             self._pending.push(e);
                         }
                         null
                     },
-                    let done: Done => {
+                    own done: Done => {
                         self._finish();
                         return done;
                     },
@@ -518,19 +518,19 @@ class TurnStream {
                 continue;
             }
             match (self._sse) {
-                let sse: baml.http.SseStream => {
+                own sse: baml.http.SseStream => {
                     match (self._pull(sse)) {
                         null => {
                             self._finish();
                             self._check_terminal();
                             return Done {};
                         },
-                        let batch: string => {
+                        own batch: string => {
                             self._capture_batch(batch);
-                            if let decode: (string) -> Event[]
+                            if own decode: (string) -> Event[]
                                 throws root.errors.InvokeError = self._decode
                             {
-                                for (let e in decode(batch)) {
+                                for (own e in decode(batch)) {
                                     self._pending.push(e);
                                 }
                                 null
@@ -544,7 +544,7 @@ class TurnStream {
                 },
                 null => {
                     match (self._chunks.at(self._cursor)) {
-                        let c: string => {
+                        own c: string => {
                             self._stamp_first_delta();
                             self._cursor += 1;
                             self._text = `${self._text}${c}`;
@@ -570,7 +570,7 @@ class TurnStream {
     function final_turn(self) -> root.ModelTurn {
         while (true) {
             match (self.next()) {
-                let d: Done => {
+                own d: Done => {
                     break;
                 },
                 _ => null,
@@ -585,9 +585,9 @@ class TurnStream {
 
     function _settled_turn(self) -> root.ModelTurn {
         match (self._settled) {
-            let turn: root.ModelTurn => turn,
+            own turn: root.ModelTurn => turn,
             null => {
-                let turn = self._settle();
+                own turn = self._settle();
                 self._settled = turn;
                 turn
             },
@@ -595,15 +595,15 @@ class TurnStream {
     }
 
     function _settle(self) -> root.ModelTurn {
-        let turn = root.ModelTurn {
+        own turn = root.ModelTurn {
             content: [root.content.Text { text: self._text }],
             stop_reason: self._stop_reason ?? root.content.StopReason.Complete,
             calls: [],
             child_turns: self._child_turns,
         };
-        if let call: root.events.ModelCall = self._wire_call {
+        if own call: root.events.ModelCall = self._wire_call {
             if (call.timing.duration == null) {
-                if let started: baml.time.Instant = self._call_started {
+                if own started: baml.time.Instant = self._call_started {
                     call.timing.duration = started.elapsed();
                 }
             }
@@ -616,7 +616,7 @@ class TurnStream {
             );
         }
         if (self._child_turns.length() > 0) {
-            let answered = self._child_turns[self._child_turns.length() - 1];
+            own answered = self._child_turns[self._child_turns.length() - 1];
             turn.resolved_model = answered.resolved_model;
             turn.requested_model = answered.requested_model;
         }
@@ -638,7 +638,7 @@ function _overlay_usage(base: root.events.Usage?, next: root.events.Usage) -> ro
 function _token_limit(limit: baml.time.Duration?) -> baml.time.Duration? {
     match (limit) {
         null => null,
-        let configured: baml.time.Duration => {
+        own configured: baml.time.Duration => {
             if (configured.to_nanoseconds() > 0n) {
                 configured
             } else {
@@ -652,7 +652,7 @@ function _token_timeout_error(
     limit: baml.time.Duration,
     timeout_type: string,
 ) -> baml.errors.Timeout {
-    let waiting_for = if (timeout_type == "first_token_timeout") {
+    own waiting_for = if (timeout_type == "first_token_timeout") {
         "the first content from the model"
     } else {
         "more content from the model"
@@ -693,7 +693,7 @@ class Stream<T> {
         if (self._finished) {
             return Done {};
         }
-        let caller = trace.current_context();
+        own caller = trace.current_context();
         self._span.run(() -> {
             _in_context(() -> { self._next() }, $trace = _context_patch(caller))
         }) catch_all_panics (e, context) {
@@ -714,11 +714,11 @@ class Stream<T> {
                     };
                     return Done {};
                 },
-                let s: string => {
+                own s: string => {
                     self._text = self._text + s;
-                    let parsed: T | sap._NoYield = self._cache
+                    own parsed: T | sap._NoYield = self._cache
                         ._parse_partial(self._text) catch (e) {
-                            let parse: baml.errors.LlmClient => {
+                            own parse: baml.errors.LlmClient => {
                                 throw root.errors.ParseFailed {
                                     provider: self._provider,
                                     raw_output: self._text,
@@ -728,7 +728,7 @@ class Stream<T> {
                         };
                     match (parsed) {
                         sap._NoYield => {},
-                        let p: T => {
+                        own p: T => {
                             return p;
                         },
                     }
@@ -742,7 +742,7 @@ class Stream<T> {
         if (self._result != null) {
             return self._settle();
         }
-        let caller = trace.current_context();
+        own caller = trace.current_context();
         self._span.run(() -> {
             _in_context(
                 () -> {
@@ -751,7 +751,7 @@ class Stream<T> {
                             null => {
                                 self._finished = true;
                             },
-                            let s: string => {
+                            own s: string => {
                                 self._text = self._text + s;
                             },
                         }
@@ -770,15 +770,15 @@ class Stream<T> {
 
     function _settle(self) -> T {
         match (self._result) {
-            let result: _StreamValue<T> => {
+            own result: _StreamValue<T> => {
                 return result.value;
             },
-            let failure: _StreamError => {
+            own failure: _StreamError => {
                 throw failure.error;
             },
             null => {},
         }
-        let value = self._parse_final_value() catch_all_panics (e, context) {
+        own value = self._parse_final_value() catch_all_panics (e, context) {
             _ => {
                 self._fail(e, context);
                 throw e;
@@ -791,7 +791,7 @@ class Stream<T> {
 
     function _parse_final_value(self) -> T {
         self._cache._parse_final(self._text) catch (e) {
-            let parse: baml.errors.LlmClient => {
+            own parse: baml.errors.LlmClient => {
                 throw root.errors.ParseFailed {
                     provider: self._provider,
                     raw_output: self._text,
@@ -835,8 +835,8 @@ function _in_context<T, E>(body: () -> T throws E) -> T throws E {
 }
 
 function _context_patch(caller: trace.Context) -> trace.Options throws never {
-    let metadata: map<string, string | int | float | bool | null> = {};
-    for (let (let key, let entry_value) in caller.metadata.entries()) {
+    own metadata: map<string, string | int | float | bool | null> = {};
+    for (own (key, entry_value) in caller.metadata.entries()) {
         metadata[key] = entry_value;
     }
     trace.context(metadata = metadata, distinct_id = caller.distinct_id)
@@ -857,11 +857,11 @@ function from_spec<T>(
     client: StreamingClient? = null,
     on_event: ((root.events.Event) -> void)? = null,
 ) -> Stream<T> {
-    let selected: StreamingClient = match (client) {
-        let s: StreamingClient => s,
+    own selected: StreamingClient = match (client) {
+        own s: StreamingClient => s,
         null => {
             match (spec.default_client) {
-                let s: StreamingClient => s,
+                own s: StreamingClient => s,
                 _ => {
                     throw root.errors.StreamingUnsupported {
                         requested_model: spec.default_client.requested_model(),
@@ -870,14 +870,14 @@ function from_spec<T>(
             }
         },
     };
-    let inputs: map<string, unknown> = {};
-    let arguments = spec.arguments();
-    for (let (let key, let entry_value) in arguments.entries()) {
+    own inputs: map<string, unknown> = {};
+    own arguments = spec.arguments();
+    for (own (key, entry_value) in arguments.entries()) {
         inputs[key] = entry_value;
     }
     inputs["client"] = selected;
     inputs["on_event"] = on_event;
-    let span = trace._create_span(
+    own span = trace._create_span(
         spec.target(),
         inputs = inputs,
         config = trace._passthrough(),
@@ -888,26 +888,26 @@ function from_spec<T>(
                 message: `streaming does not run the tool loop yet: ${spec.name()} has a non-empty toolbox`,
             };
         }
-        let emit = root.events.guard(on_event);
-        let settled = false;
-        if let cb: (root.events.Event) -> void throws never = emit {
+        own emit = root.events.guard(on_event);
+        own settled = false;
+        if own cb: (root.events.Event) -> void throws never = emit {
             cb(root.events.RunStarted {
                 spec_name: spec.name(),
                 arguments: spec.arguments(),
             });
         }
-        let turns = selected.invoke_stream(root.ModelTurnInput {
+        own turns = selected.invoke_stream(root.ModelTurnInput {
             prompt: spec.prompt_template,
             journal: root.Journal.new(spec),
             toolbox: spec.tools(),
             output_type: spec.output_type(),
         });
-        let provider = turns._wire_call?.resolved_model?.provider ?? "unknown";
+        own provider = turns._wire_call?.resolved_model?.provider ?? "unknown";
         Stream {
             _provider: provider,
             _next_text: () -> {
                 match (turns.next()) {
-                    let d: Done => {
+                    own d: Done => {
                         // Settle: fold the completed turn (this is where the
                         // previously-discarded streamed usage is recovered) and
                         // emit the same events the Agent path emits. The flag
@@ -915,21 +915,21 @@ function from_spec<T>(
                         // (e.g. calls final() mid-callback) must not re-settle.
                         if (!settled) {
                             settled = true;
-                            if let cb: (root.events.Event) -> void throws never = emit {
-                                let turn = turns.final_turn();
+                            if own cb: (root.events.Event) -> void throws never = emit {
+                                own turn = turns.final_turn();
                                 cb(root.events.AssistantMessage {
                                     content: turn.content,
                                     resolved_model: turn.resolved_model,
                                     requested_model: turn.requested_model,
                                 });
-                                for (let call in turn.all_calls()) {
+                                for (own call in turn.all_calls()) {
                                     cb(call);
                                 }
                             }
                         }
                         null
                     },
-                    let batch: string[] => batch.join(""),
+                    own batch: string[] => batch.join(""),
                 } catch_all (e) {
                     _ => throw root.errors.normalize(e),
                 }
@@ -940,7 +940,7 @@ function from_spec<T>(
             _span: span,
             _result: null,
             _cache: sap._new_parse_cache<T>() catch (e) {
-                let err: baml.errors.ParseError => {
+                own err: baml.errors.ParseError => {
                     throw baml.errors.InvalidArgument {
                         message: err.message,
                     };

@@ -52,8 +52,8 @@ function apply_void(f: (int) -> void, x: int) -> int {
 function apply_never(f: (int) -> int throws never, x: int) -> int { f(x) }
 
 function call_many(f: (int) -> int, n: int) -> int {
-  let i = 0;
-  let s = 0;
+  own i = 0;
+  own s = 0;
   while (i < n) {
     s += f(i);
     i += 1;
@@ -62,12 +62,12 @@ function call_many(f: (int) -> int, n: int) -> int {
 }
 
 function call_in_task(f: (int) -> int, x: int) -> int {
-  let fut = spawn { f(x) };
+  own fut = spawn { f(x) };
   await fut
 }
 
 function call_later(f: (int) -> int, ms: int) -> int {
-  let _t = spawn {
+  own _t = spawn {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
     f(ms)
   };
@@ -80,7 +80,7 @@ function nap_then_apply(f: (int) -> int, ms: int) -> int {
 }
 
 function apply_then_nap(f: (int) -> int, ms: int) -> int {
-  let v = f(ms);
+  own v = f(ms);
   baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
   v
 }
@@ -91,8 +91,8 @@ function rethrow(f: (int) -> int, x: int) -> int { f(x) }
 function call_typed(f: (int) -> int throws MyError, x: int) -> int throws MyError { f(x) }
 
 function call_catch(f: (int) -> int throws MyError, x: int) -> string {
-  let r = {
-    let v = f(x);
+  own r = {
+    own v = f(x);
     `ok ${v}`
   } catch (e) {
     MyError => `caught ${e.code}`,
@@ -101,8 +101,8 @@ function call_catch(f: (int) -> int throws MyError, x: int) -> string {
 }
 
 function call_catch_host(f: (int) -> int throws baml.errors.HostCallable, x: int) -> string {
-  let r = {
-    let v = f(x);
+  own r = {
+    own v = f(x);
     `ok ${v}`
   } catch (e) {
     _ => "caught " + e.class_name + ": " + e.message,
@@ -122,8 +122,8 @@ function make_adder(n: int) -> (int) -> int throws never {
 
 function make_greeter(greeting: string) -> (name: string, times: int) -> string throws never {
   (name: string, times: int) -> string {
-    let out = "";
-    for (let i = 0; i < times; i += 1) {
+    own out = "";
+    for (own i = 0; i < times; i += 1) {
       out = out + greeting + " " + name + ";";
     }
     out
@@ -178,9 +178,9 @@ function make_holder(f: (int) -> int throws never) -> (x: int) -> int throws nev
 // A function value that calls a host function returning handles `n` times.
 function make_hasher_maker(f: (int) -> baml.hash.DefaultHasher throws never) -> (n: int) -> int throws never {
   (n: int) -> int {
-    let i = 0;
+    own i = 0;
     while (i < n) {
-      let _h = f(i);
+      own _h = f(i);
       i += 1;
     }
     n
@@ -191,8 +191,8 @@ function make_hasher_maker(f: (int) -> baml.hash.DefaultHasher throws never) -> 
 // (called after `make_hasher_sink` returned: a late callback).
 function make_hasher_sink(f: (h: baml.hash.DefaultHasher) -> int throws never) -> (h: baml.hash.DefaultHasher, n: int) -> int throws never {
   (h: baml.hash.DefaultHasher, n: int) -> int {
-    let i = 0;
-    let total = 0;
+    own i = 0;
+    own total = 0;
     while (i < n) {
       total += f(h);
       i += 1;
@@ -268,12 +268,12 @@ function pick_box(b: ListsBox) -> ListsBox { b }
 function pick_list_items(xs: (string[] | int[])[]) -> (string[] | int[])[] { xs }
 
 function pass_empty_ints(f: (x: string[] | int[]) -> string) -> string {
-  let xs: int[] = [];
+  own xs: int[] = [];
   f(xs)
 }
 
 function pass_empty_int_map(f: (x: map<string, int> | map<string, string>) -> string) -> string {
-  let m: map<string, int> = {};
+  own m: map<string, int> = {};
   f(m)
 }
 
@@ -289,7 +289,7 @@ function collect() -> int {
 }
 
 function fail_unawaited(code: int) -> int {
-  let _f = spawn {
+  own _f = spawn {
     throw MyError { code: code, message: "lost" }
   };
   0
@@ -300,8 +300,8 @@ function nested_divide(f: (int) -> int, x: int) -> int { f(x) }
 // A task the call spawned calls f while the call still runs, then g with
 // f's answer after the call returned.
 function spawn_then_return(f: (int) -> int, g: (int) -> int, x: int, ms: int) -> int {
-  let _t = spawn {
-    let v = f(x);
+  own _t = spawn {
+    own v = f(x);
     g(v)
   };
   baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
@@ -314,7 +314,7 @@ class HashBox {
 
 // A thrown value holding a handle.
 function throw_hasher(text: string) -> int throws HashBox {
-  let h = baml.hash.DefaultHasher.new();
+  own h = baml.hash.DefaultHasher.new();
   h.write(text.to_utf8());
   throw HashBox { h: h }
 }
@@ -349,8 +349,8 @@ function inner_num(which: int) -> int throws int | float {
 
 // The callback's union lists the members in the other order.
 function outer_ab(cb: (int) -> int throws ErrA | ErrB, which: int) -> string {
-  let r = {
-    let v = cb(which);
+  own r = {
+    own v = cb(which);
     `ok ${v}`
   } catch (e) {
     ErrA => `ErrA ${e.a}`,
@@ -361,8 +361,8 @@ function outer_ab(cb: (int) -> int throws ErrA | ErrB, which: int) -> string {
 
 // One member only: the plain form.
 function outer_a(cb: (int) -> int throws ErrA, which: int) -> string {
-  let r = {
-    let v = cb(which);
+  own r = {
+    own v = cb(which);
     `ok ${v}`
   } catch (e) {
     ErrA => `ErrA ${e.a}`,
@@ -372,8 +372,8 @@ function outer_a(cb: (int) -> int throws ErrA, which: int) -> string {
 
 // Another union, lacking ErrB.
 function outer_ac(cb: (int) -> int throws ErrA | ErrC, which: int) -> string {
-  let r = {
-    let v = cb(which);
+  own r = {
+    own v = cb(which);
     `ok ${v}`
   } catch (e) {
     ErrA => `ErrA ${e.a}`,
@@ -383,8 +383,8 @@ function outer_ac(cb: (int) -> int throws ErrA | ErrC, which: int) -> string {
 }
 
 function outer_num(cb: (int) -> int throws float | int, which: int) -> string {
-  let r = {
-    let v = cb(which);
+  own r = {
+    own v = cb(which);
     `ok ${v}`
   } catch (e) {
     float => `float ${e}`,
@@ -395,8 +395,8 @@ function outer_num(cb: (int) -> int throws float | int, which: int) -> string {
 
 // A callback with no declared throws: the error is the caller's effect.
 function outer_any(cb: (int) -> int, which: int) -> string {
-  let r = {
-    let v = cb(which);
+  own r = {
+    own v = cb(which);
     `ok ${v}`
   } catch (e) {
     ErrA => `ErrA ${e.a}`,
@@ -409,8 +409,8 @@ function outer_any(cb: (int) -> int, which: int) -> string {
 
 // A host-error callback: a forwarded BAML throw is outside its throws type.
 function outer_host(cb: (int) -> int throws baml.errors.HostCallable, which: int) -> string {
-  let r = {
-    let v = cb(which);
+  own r = {
+    own v = cb(which);
     `ok ${v}`
   } catch (e) {
     _ => "caught " + e.class_name,
@@ -438,9 +438,9 @@ function json_via(f: (json) -> json, x: json) -> json { f(x) }
 
 function json_kind(value: json) -> string {
   match (value) {
-    let m: map<string, json> => "object",
-    let arr: json[] => "array",
-    let s: string => "string",
+    own m: map<string, json> => "object",
+    own arr: json[] => "array",
+    own s: string => "string",
     _ => "other",
   }
 }
@@ -464,8 +464,8 @@ class GStack<T> {
   }
 
   function map_to<U>(self, f: (T) -> U) -> U[] {
-    let out: U[] = [];
-    for (let x in self.items) { out.push(f(x)); }
+    own out: U[] = [];
+    for (own x in self.items) { out.push(f(x)); }
     out
   }
 }
@@ -485,8 +485,8 @@ function g_swap<A, B>(p: GPair<A, B>) -> GPair<B, A> { GPair<B, A> { first: p.se
 function g_apply<T, U>(f: (T) -> U, x: T) -> U { f(x) }
 
 function g_values<T>(m: map<string, T>) -> T[] {
-  let out: T[] = [];
-  for (let k in m.keys()) { out.push(m[k]); }
+  own out: T[] = [];
+  for (own k in m.keys()) { out.push(m[k]); }
   out
 }
 
@@ -560,7 +560,7 @@ function make_callbacks(k: int, with_describe: bool) -> Callbacks {
 }
 
 function use_callbacks(c: Callbacks, x: int) -> int {
-  let f = c.scale;
+  own f = c.scale;
   f(x)
 }
 

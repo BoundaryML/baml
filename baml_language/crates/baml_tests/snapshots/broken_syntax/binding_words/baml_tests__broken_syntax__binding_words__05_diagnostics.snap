@@ -1,0 +1,66 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [parse] E0010
+
+  × invalid syntax
+   ╭─[main.baml:4:1]
+ 4 │ own WITH_OWN = 13;
+   · ─┬─
+   ·  ╰── a variable outside a function starts with `global`: `global NAME = value;`
+   ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+   ╭─[main.baml:5:1]
+ 5 │ let WITH_LET = 14;
+   · ─┬─
+   ·  ╰── a variable outside a function starts with `global`: `global NAME = value;`
+   ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:14:5]
+ 14 │     let a = 1;
+    ·     ─┬─
+    ·      ╰── write `own` instead of `let`
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:15:5]
+ 15 │     global b = 2;
+    ·     ───┬──
+    ·        ╰── `global` is only allowed outside a function; write `own` here
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:16:5]
+ 16 │     let (c, d) = pair;
+    ·     ─┬─
+    ·      ╰── write `own` instead of `let`
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:17:10]
+ 17 │     for (let i = 0; i < 3; i += 1) {
+    ·          ─┬─
+    ·           ╰── write `own` instead of `let`
+    ╰────
+
+  [parse] E0010
+
+  × invalid syntax
+    ╭─[main.baml:21:9]
+ 21 │         let e: int => b + c + d + e,
+    ·         ─┬─
+    ·          ╰── write `own` instead of `let`
+    ╰────

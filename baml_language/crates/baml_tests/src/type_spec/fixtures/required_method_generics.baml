@@ -17,7 +17,7 @@ class RmA {
 }
 
 function rm_dispatch(p: RmProbe) -> string throws never {
-    let s = p.seen(1);
+    own s = p.seen(1);
      // ^ string
     s
 }

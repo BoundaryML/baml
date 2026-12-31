@@ -26,15 +26,15 @@ class Ints<S extends Source<Item = int>> {
 }
 
 function pins_a_free_member<T extends Source<Item = string>>(x: Box<T>) -> null throws never {
-    let name = x.name();
+    own name = x.name();
      // ^^^^ string
     null
 }
 
 function pins_one_more<T extends Source<Item = int, Err = string>>(x: Ints<T>) -> null throws never {
-    let name = x.name();
+    own name = x.name();
      // ^^^^ string
-    let named: Named = x;
+    own named: Named = x;
      // ^^^^^ user.Named
     null
 }

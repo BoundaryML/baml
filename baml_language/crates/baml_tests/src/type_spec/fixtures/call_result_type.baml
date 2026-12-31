@@ -3,7 +3,7 @@ function add(a: int, b: int) -> int {
 }
 
 function g() -> int {
-    let r = add(1, 2);
+    own r = add(1, 2);
      // ^ int
       //    ^^^^^^^^^ int
     r

@@ -1,6 +1,6 @@
 // These are ordinary BAML calls, not bridge context helpers or trace hooks.
 function internal_context(callback: (int) -> int, value: int) -> int {
-    let result = leaf(
+    own result = leaf(
         callback,
         value,
         $trace = trace.hidden().context(

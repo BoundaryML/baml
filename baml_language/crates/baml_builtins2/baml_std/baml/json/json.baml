@@ -131,7 +131,7 @@ rust "std_json" function parse(s: string) -> json throws ParseError
 ///     age: int,
 /// }
 ///
-/// let user = baml.json.decode<User>(`{"name": "Ada", "age": 36}`);
+/// own user = baml.json.decode<User>(`{"name": "Ada", "age": 36}`);
 /// assert.equal(user.age, 36);
 /// ```
 function decode<T>(s: string, naming: Naming = Naming.Declared) -> T
@@ -182,7 +182,7 @@ function _decode<T>(s: string, aliased: bool) -> T throws ParseError | DecodeErr
 /// # Examples
 ///
 /// ```baml
-/// let doc: json = { "name": "Ada", "tags": ["math"] };
+/// own doc: json = { "name": "Ada", "tags": ["math"] };
 /// assert.equal(baml.json.stringify(doc), `{"name":"Ada","tags":["math"]}`);
 /// assert.equal(baml.json.stringify([1], indent = 2), "[\n  1\n]");
 /// ```
@@ -359,7 +359,7 @@ function _to<T>(j: json, aliased: bool) -> T throws DecodeError {
 /// yourself.
 function field(j: json, key: string) -> json throws never {
     match (j) {
-        let obj: map<string, json> => obj.get(key),
+        own obj: map<string, json> => obj.get(key),
         _ => null,
     }
 }
@@ -383,21 +383,21 @@ function _path(j: json, selector: string) -> json throws PathError {
             selector: selector,
         };
     }
-    let chars = selector.chars();
-    let n = chars.length();
-    let current = j;
-    let i = 0;
+    own chars = selector.chars();
+    own n = chars.length();
+    own current = j;
+    own i = 0;
     while (i < n) {
         if (chars[i] == ".") {
             i += 1;
-            let start = i;
+            own start = i;
             while (i < n && chars[i] != "." && chars[i] != "[") {
                 i += 1;
             }
             if (i > start) {
-                let key = selector.slice(start, i);
+                own key = selector.slice(start, i);
                 current = match (current) {
-                    let obj: map<string, json> => {
+                    own obj: map<string, json> => {
                         if (!obj.has(key)) {
                             throw PathError {
                                 message: `missing field '${key}'`,
@@ -429,13 +429,13 @@ function _path(j: json, selector: string) -> json throws PathError {
                 selector: selector,
             };
         }
-        let first = chars[i];
+        own first = chars[i];
         if (first == "\"" || first == "'") {
             i += 1;
-            let key_parts: string[] = [];
-            let closed = false;
+            own key_parts: string[] = [];
+            own closed = false;
             while (i < n) {
-                let ch = chars[i];
+                own ch = chars[i];
                 if (ch == "\\") {
                     if (i + 1 >= n) {
                         throw PathError {
@@ -461,9 +461,9 @@ function _path(j: json, selector: string) -> json throws PathError {
                 };
             }
             i += 1;
-            let key = key_parts.join("");
+            own key = key_parts.join("");
             current = match (current) {
-                let obj: map<string, json> => {
+                own obj: map<string, json> => {
                     if (!obj.has(key)) {
                         throw PathError {
                             message: `missing field '${key}'`,
@@ -481,7 +481,7 @@ function _path(j: json, selector: string) -> json throws PathError {
             };
             continue;
         }
-        let start = i;
+        own start = i;
         while (i < n && chars[i] != "]") {
             i += 1;
         }
@@ -491,9 +491,9 @@ function _path(j: json, selector: string) -> json throws PathError {
                 selector: selector,
             };
         }
-        let token = selector.slice(start, i);
+        own token = selector.slice(start, i);
         i += 1;
-        let index = int.parse(token) catch (_) {
+        own index = int.parse(token) catch (_) {
             root.errors.ParseError => {
                 throw PathError {
                     message: `bad bracket token '[${token}]'`,
@@ -502,8 +502,8 @@ function _path(j: json, selector: string) -> json throws PathError {
             },
         };
         current = match (current) {
-            let arr: json[] => {
-                let len = arr.length();
+            own arr: json[] => {
+                own len = arr.length();
                 if (index < 0 || index >= len) {
                     throw PathError {
                         message: `index [${index}] out of bounds (length ${len})`,
@@ -549,12 +549,12 @@ function _path(j: json, selector: string) -> json throws PathError {
 /// # Examples
 ///
 /// ```baml
-/// let doc: json = { "users": [{ "name": "Ada", "age": 36 }] };
+/// own doc: json = { "users": [{ "name": "Ada", "age": 36 }] };
 /// assert.equal(baml.json.path<string>(doc, ".users[0].name"), "Ada");
 /// assert.equal(baml.json.path<int>(doc, "[\"users\"][0][\"age\"]"), 36);
 /// ```
 function path<T>(j: json, selector: string) -> T throws PathError {
-    let leaf = _path(j, selector);
+    own leaf = _path(j, selector);
     to<T>(leaf) catch (_) {
         DecodeError => {
             throw PathError {
@@ -593,11 +593,11 @@ function path_or<T>(j: json, selector: string, default: T) -> T throws never {
 /// `required`, as the decoder lets it be missing. Maps use schema-valued
 /// type list where it can, and `anyOf` otherwise. A nullable enum also lists
 /// `null` in its `enum`, and a nullable literal uses `anyOf`, because `enum`
-/// and `const` restrict the value whatever `type` says.
+/// and `global` restrict the value whatever `type` says.
 ///
 /// An `int` carries its range as `minimum` and `maximum`. A `bigint` is a
 /// decimal string (`"-12"`), because a JSON number that large loses precision
-/// in most parsers; a bigint literal is that string as a `const`. A media value
+/// in most parsers; a bigint literal is that string as a `global`. A media value
 /// is the tagged object `{ kind, source, value, mime, name? }`, where `source`
 /// is `"url"` or `"base64"`. A map's key type must be `string`, or string
 /// literals, which become `propertyNames`.

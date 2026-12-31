@@ -6,8 +6,8 @@ class TuThing {
 }
 
 function tu_check(label: string, v: unknown, expected_truthy: bool) -> string throws never {
-    let t = if (v) { true } else { false };
-    let n = !v;
+    own t = if (v) { true } else { false };
+    own n = !v;
     if (t == expected_truthy && n == !expected_truthy) {
         ""
     } else {
@@ -16,9 +16,9 @@ function tu_check(label: string, v: unknown, expected_truthy: bool) -> string th
 }
 
 test "falsy_values_through_unknown" {
-    let empty_arr: int[] = [];
-    let empty_map: map<string, int> = {};
-    let empty_bytes = baml.Uint8Array.zeroes(0);
+    own empty_arr: int[] = [];
+    own empty_map: map<string, int> = {};
+    own empty_bytes = baml.Uint8Array.zeroes(0);
     assert.equal(tu_check("false", false, false), "");
     assert.equal(tu_check("null", null, false), "");
     assert.equal(tu_check("0", 0, false), "");
@@ -32,10 +32,10 @@ test "falsy_values_through_unknown" {
 }
 
 test "truthy_values_through_unknown" {
-    let non_empty_arr: int[] = [1];
-    let non_empty_map: map<string, int> = { "a": 1 };
-    let non_empty_bytes = baml.Uint8Array.zeroes(2);
-    let nan = 0.0 / 0.0;
+    own non_empty_arr: int[] = [1];
+    own non_empty_map: map<string, int> = { "a": 1 };
+    own non_empty_bytes = baml.Uint8Array.zeroes(2);
+    own nan = 0.0 / 0.0;
     assert.equal(tu_check("true", true, true), "");
     assert.equal(tu_check("1", 1, true), "");
     assert.equal(tu_check("1n", 1n, true), "");

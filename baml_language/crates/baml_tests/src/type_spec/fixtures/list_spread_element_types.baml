@@ -38,21 +38,21 @@ type LsNest = LsNest[]
 // No expectation: the literal's element type is the join of what every
 // element and every spread operand contributes.
 function synthesized(xs: int[], names: string[], ys: LsInts, dogs: LsDog[]) -> int throws never {
-    let a = [...xs];
+    own a = [...xs];
      // ^ int[]
-    let b = [0, ...xs, 3];
+    own b = [0, ...xs, 3];
      // ^ int[]
-    let c = [...xs, ...names];
+    own c = [...xs, ...names];
      // ^ (int | string)[]
-    let d = [...ys, 1];
+    own d = [...ys, 1];
      // ^ int[]
-    let e = [...dogs];
+    own e = [...dogs];
      // ^ user.LsDog[]
-    let f = [...dogs, LsCat { tag: "c" }];
+    own f = [...dogs, LsCat { tag: "c" }];
      // ^ (user.LsCat | user.LsDog)[]
-    let g = [...[1, 2], ...[...xs]];
+    own g = [...[1, 2], ...[...xs]];
      // ^ int[]
-    let h = [[...xs], ...[names]];
+    own h = [[...xs], ...[names]];
      // ^ (int[] | string[])[]
     0
 }
@@ -60,11 +60,11 @@ function synthesized(xs: int[], names: string[], ys: LsInts, dogs: LsDog[]) -> i
 // An operand's element type is taken as declared: a literal element type is
 // not widened by the spread itself, and joins as any element of that type.
 function literal_elements(tags: ("a" | "b")[]) -> int throws never {
-    let same = [...tags];
+    own same = [...tags];
      // ^^^^ ("a" | "b")[]
-    let joined = [...tags, "c"];
+    own joined = [...tags, "c"];
      // ^^^^^^ string[]
-    let pinned: ("a" | "b" | "c")[] = [...tags, "c"];
+    own pinned: ("a" | "b" | "c")[] = [...tags, "c"];
      // ^^^^^^ ("a" | "b" | "c")[]
     0
 }
@@ -72,25 +72,25 @@ function literal_elements(tags: ("a" | "b")[]) -> int throws never {
 // With an expectation, the literal IS the expected list type and each
 // operand's element type is checked against the expected element.
 function expected(dogs: LsDog[], xs: int[]) -> int throws never {
-    let animals: LsAnimal[] = [...dogs];
+    own animals: LsAnimal[] = [...dogs];
      // ^^^^^^^ user.LsAnimal[]
-    let fresh = [...dogs];
-    let animals2: LsAnimal[] = [LsCat { tag: "c" }, ...fresh];
+    own fresh = [...dogs];
+    own animals2: LsAnimal[] = [LsCat { tag: "c" }, ...fresh];
      // ^^^^^^^^ user.LsAnimal[]
-    let wide: (int | string)[] = [...xs, "s"];
+    own wide: (int | string)[] = [...xs, "s"];
      // ^^^^ (int | string)[]
-    let optional: int?[] = [...xs, null];
+    own optional: int?[] = [...xs, null];
      // ^^^^^^^^ (int | null)[]
-    let j: baml.json.json = [...xs, null];
+    own j: baml.json.json = [...xs, null];
      // ^ baml.json.json
-    let unknowns: unknown[] = [...xs, ...dogs];
+    own unknowns: unknown[] = [...xs, ...dogs];
      // ^^^^^^^^ unknown[]
     0
 }
 
 // The operand itself is still an invariant list: only a spread copies.
 function operand_stays_invariant(dogs: LsDog[]) -> LsAnimal[] throws never {
-    let aliased: LsAnimal[] = dogs;
+    own aliased: LsAnimal[] = dogs;
     //                        ^^^^ mismatch: expected user.LsAnimal[], got user.LsDog[]
     [...dogs]
 }
@@ -98,9 +98,9 @@ function operand_stays_invariant(dogs: LsDog[]) -> LsAnimal[] throws never {
 // An operand whose elements do not fit the expected element is a mismatch
 // at the operand, between the element types.
 function element_mismatch(names: string[], dogs: LsDog[]) -> int[] throws never {
-    let cats: LsCat[] = [...dogs];
+    own cats: LsCat[] = [...dogs];
     //                      ^^^^ mismatch: expected user.LsCat, got user.LsDog
-    let tags: ("a" | "b")[] = [...names];
+    own tags: ("a" | "b")[] = [...names];
     //                            ^^^^^ mismatch: expected "a" | "b", got string
     [1, ...names]
     //     ^^^^^ mismatch: expected int, got string
@@ -109,18 +109,18 @@ function element_mismatch(names: string[], dogs: LsDog[]) -> int[] throws never 
 // An alias of a list type is a list type; a recursive alias exposes its
 // root (`LsNest` is `LsNest[]`).
 function aliases(ys: LsInts, n: LsNest) -> int throws never {
-    let a = [...ys];
+    own a = [...ys];
      // ^ int[]
-    let b = [...n];
+    own b = [...n];
      // ^ user.LsNest[]
-    let c: LsNest = [...n, []];
+    own c: LsNest = [...n, []];
      // ^ user.LsNest
     0
 }
 
 // A type parameter is an ordinary element type.
 function generic<T>(xs: T[], x: T) -> T[] throws never {
-    let out = [x, ...xs];
+    own out = [x, ...xs];
      // ^^^ T[]
     out
 }
@@ -128,9 +128,9 @@ function generic<T>(xs: T[], x: T) -> T[] throws never {
 // An empty literal operand has a fresh element variable, solved from its
 // siblings or from the expectation like any other open element.
 function open_operands() -> int throws never {
-    let a = [...[], 1];
+    own a = [...[], 1];
      // ^ int[]
-    let b: string[] = [...[]];
+    own b: string[] = [...[]];
      // ^ string[]
     0
 }
@@ -138,11 +138,11 @@ function open_operands() -> int throws never {
 // Flow narrowing gives the operand its list type.
 function narrowed(xs: int[]?) -> int[] throws never {
     if (xs != null) {
-        let a = [...xs];
+        own a = [...xs];
          // ^ int[]
         return a;
     }
-    let b = [...(xs ?? [])];
+    own b = [...(xs ?? [])];
      // ^ int[]
     b
 }
@@ -153,7 +153,7 @@ function fails() -> int[] throws string {
 }
 
 function propagates() -> int[] {
-    let out = [0, ...fails()];
+    own out = [0, ...fails()];
      // ^^^ int[]
     out
 }
@@ -164,7 +164,7 @@ function diverges() -> never throws string {
 
 // `never` has no values: a diverging operand contributes nothing.
 function never_operand() -> int[] throws string {
-    let out = [1, ...diverges()];
+    own out = [1, ...diverges()];
      // ^^^ int[]
     out
 }

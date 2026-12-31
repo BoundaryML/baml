@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
    ╭─[lambda_errors.baml:3:34]
- 3 │     let bad = (x: int) -> string { x * 2 }
+ 3 │     own bad = (x: int) -> string { x * 2 }
    ·                                  ────┬────
    ·                                      ╰── expected `string`, found `int`
    ╰────
@@ -15,7 +15,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × cannot infer type of lambda parameter `x` — add a type annotation or provide context
    ╭─[lambda_errors.baml:9:16]
- 9 │     let bad = (x) -> { x * 2 }
+ 9 │     own bad = (x) -> { x * 2 }
    ·                ─
    ╰────
 
@@ -31,7 +31,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × expected 2 argument(s), got 1
     ╭─[lambda_errors.baml:21:47]
- 21 │     let f: (int, int) -> int[] throws never = (x) -> { [x] }
+ 21 │     own f: (int, int) -> int[] throws never = (x) -> { [x] }
     ·                                               ──────────────
     ╰────
 
@@ -57,7 +57,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: NonExistentType
     ╭─[lambda_errors.baml:33:17]
- 33 │     let f = (x: NonExistentType) -> { 0 }
+ 33 │     own f = (x: NonExistentType) -> { 0 }
     ·                 ───────────────
     ╰────
 
@@ -65,7 +65,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × unresolved type: NonExistentType
     ╭─[lambda_errors.baml:39:25]
- 39 │     let f = (x: int) -> NonExistentType { x }
+ 39 │     own f = (x: int) -> NonExistentType { x }
     ·                         ───────────────
     ╰────
 
@@ -73,7 +73,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[lambda_errors.baml:47:60]
- 47 │     let string_identity: (string) -> string throws never = f
+ 47 │     own string_identity: (string) -> string throws never = f
     ·                                                            ┬
     ·                                                            ╰── expected `(string) -> string throws never`, found `(x: int) -> int throws never`
     ╰────

@@ -148,10 +148,10 @@ pub struct ResolvedPath<'db, T = baml_type::Ty> {
 pub enum PathBase<'db> {
     /// A local binding, a parameter, or a tagged-template body parameter.
     Local,
-    /// A top-level `let` (a global variable or a client): bare `x` in the
+    /// A top-level `global` (a global variable or a client): bare `x` in the
     /// binding's own namespace, `root.ns.x` / `dep.ns.x` elsewhere.
     Global {
-        /// The binding: a source `let`, or an exported row of a package
+        /// The binding: a source `global`, or an exported row of a package
         /// served from its interface.
         binding: crate::extern_loc::GlobalRef<'db>,
         /// How many written segments name the binding (`1` for a bare name).
@@ -177,7 +177,7 @@ impl<'db> PathBase<'db> {
         }
     }
 
-    /// The top-level `let` the base is, if it is one.
+    /// The top-level `global` the base is, if it is one.
     pub fn global(&self) -> Option<crate::extern_loc::GlobalRef<'db>> {
         match self {
             PathBase::Local | PathBase::Variant { .. } => None,
@@ -320,7 +320,7 @@ pub struct CallTypeArgPlan<T = baml_type::Ty> {
     pub emission_ty: T,
 }
 
-/// One lexical `let type T = …` binding: a rigid parameter whose identity is
+/// One lexical `type T = …` binding: a rigid parameter whose identity is
 /// the binding statement, bound in the enclosing frame from `operand` when the
 /// statement runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -383,7 +383,7 @@ pub struct InferenceResult<'db, T = baml_type::Ty> {
     /// CALL expression. MIR's argument emission and `LoadType`
     /// operands read this instead of re-planning.
     pub call_plans: FxHashMap<ExprId, CallPlan<T>>,
-    /// Durable lexical `let type T = …` bindings, keyed by the statement that
+    /// Durable lexical `type T = …` bindings, keyed by the statement that
     /// evaluates and installs them. MIR consumes this identity instead of
     /// rebuilding a synthetic parameter from syntax.
     pub type_bindings: FxHashMap<StmtId, ScopedTypeBinding>,

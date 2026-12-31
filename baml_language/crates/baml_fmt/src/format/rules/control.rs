@@ -2,7 +2,8 @@ use baml_syntax::{
     Token,
     nodes::{
         AnyElse, AnyExpr, AnyMatchScrutinee, AnyPattern, Block, CatchArm, CatchClause, CatchExpr,
-        ElseBranch, IfExpr, IfLetExpr, LambdaExpr, MatchArm, MatchExpr, MatchParen, SpawnExpr,
+        ElseBranch, IfBindingExpr, IfExpr, LambdaExpr, MatchArm, MatchExpr, MatchParen, ScopeExpr,
+        SpawnExpr,
     },
     tree::{AnyNodeId, Id, NodeUnion as _},
 };
@@ -17,14 +18,14 @@ use crate::{
 #[derive(Debug, Clone, Copy)]
 pub(super) enum IfHead {
     If(Id<IfExpr>),
-    IfLet(Id<IfLetExpr>),
+    IfBinding(Id<IfBindingExpr>),
 }
 
 impl IfHead {
     fn node_id(self) -> AnyNodeId {
         match self {
             Self::If(id) => AnyNodeId::of(id),
-            Self::IfLet(id) => AnyNodeId::of(id),
+            Self::IfBinding(id) => AnyNodeId::of(id),
         }
     }
 
@@ -40,7 +41,7 @@ impl IfHead {
                 ]);
                 (header, f.tree.present(node.then_branch), node.else_branch)
             }
-            Self::IfLet(id) => {
+            Self::IfBinding(id) => {
                 let node = f.tree.get(id);
                 let pattern = f.tree.present(node.pattern);
                 let header = d.group(d.concat([
@@ -73,7 +74,7 @@ impl IfHead {
                 let node = f.tree.get(id);
                 (f.tree.present(node.then_branch), node.else_branch)
             }
-            Self::IfLet(id) => {
+            Self::IfBinding(id) => {
                 let node = f.tree.get(id);
                 (f.tree.present(node.then_branch), node.else_branch)
             }
@@ -123,7 +124,7 @@ pub(super) fn if_chain<'a>(f: &Formatter<'a>, head: IfHead, flat: bool) -> Doc<'
                     parts.push(f.with_comments(block, f.block_parts(block, flat)));
                 }
                 AnyElse::If(id) => next = Some(IfHead::If(id)),
-                AnyElse::IfLet(id) => next = Some(IfHead::IfLet(id)),
+                AnyElse::IfBinding(id) => next = Some(IfHead::IfBinding(id)),
                 AnyElse::Bogus(bogus) => f.tree.absent(bogus),
             }
         }
@@ -144,12 +145,16 @@ pub(crate) fn diverges(expr: AnyExpr) -> bool {
     )
 }
 
+/// An expression in statement position — a statement's, or a block's tail:
+/// a block, an `if` chain, a `spawn` or a `scope` is always broken there,
+/// however short, as a `defer` is.
 pub(in crate::format) fn statement<'a>(f: &Formatter<'a>, expr: AnyExpr) -> Doc<'a> {
     match expr {
         AnyExpr::Block(block) => f.expanded_block(block),
         AnyExpr::If(id) => f.with_comments(id, if_chain(f, IfHead::If(id), false)),
-        AnyExpr::IfLet(id) => f.with_comments(id, if_chain(f, IfHead::IfLet(id), false)),
+        AnyExpr::IfBinding(id) => f.with_comments(id, if_chain(f, IfHead::IfBinding(id), false)),
         AnyExpr::Spawn(id) => f.with_comments(id, spawn(f, id).hugged),
+        AnyExpr::Scope(id) => f.with_comments(id, scope(f, id).hugged),
         other => f.alt(other),
     }
 }
@@ -160,9 +165,9 @@ impl FormatNode for IfExpr {
     }
 }
 
-impl FormatNode for IfLetExpr {
+impl FormatNode for IfBindingExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
-        if_chain(f, IfHead::IfLet(id), true)
+        if_chain(f, IfHead::IfBinding(id), true)
     }
 }
 
@@ -446,5 +451,22 @@ pub(super) fn spawn<'a>(f: &Formatter<'a>, id: Id<SpawnExpr>) -> Forms<'a> {
 impl FormatNode for SpawnExpr {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         spawn(f, id).flat
+    }
+}
+
+/// `scope { … }`: laid out as a bare `spawn` is.
+pub(super) fn scope<'a>(f: &Formatter<'a>, id: Id<ScopeExpr>) -> Forms<'a> {
+    let node = f.tree.get(id);
+    let kw = f.docs.concat([f.keyword(node.kw), Doc::SPACE]);
+    let (flat, broken) = f.block_forms(node.body);
+    Forms {
+        flat: f.docs.concat([kw, flat]),
+        hugged: f.docs.concat([kw, broken]),
+    }
+}
+
+impl FormatNode for ScopeExpr {
+    fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
+        scope(f, id).flat
     }
 }

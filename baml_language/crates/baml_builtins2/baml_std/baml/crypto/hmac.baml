@@ -5,7 +5,7 @@
 /// pieces as convenient, then read the 32-byte MAC with `finish`:
 ///
 /// ```
-/// let mac = baml.crypto.HmacSha256.new("secret".to_utf8());
+/// own mac = baml.crypto.HmacSha256.new("secret".to_utf8());
 /// mac.update("hello".to_utf8());
 /// mac.update(" world".to_utf8());
 /// mac.finish().to_hex()
@@ -15,7 +15,7 @@
 /// `HmacSha256.mac(key, data)` computes the MAC directly:
 ///
 /// ```
-/// let tag = baml.crypto.HmacSha256.mac("secret".to_utf8(), "hello world".to_utf8());
+/// own tag = baml.crypto.HmacSha256.mac("secret".to_utf8(), "hello world".to_utf8());
 /// ```
 ///
 /// Any key length is accepted (RFC 2104 hashes keys longer than the 64-byte
@@ -40,7 +40,7 @@ rust "std_crypto" class HmacSha256 {
 
     /// Computes the 32-byte HMAC-SHA-256 tag of `data` under `key` in one shot.
     function mac(key: uint8array, data: uint8array) -> uint8array throws never {
-        let h = HmacSha256.new(key);
+        own h = HmacSha256.new(key);
         h._update(data);
         h._finish()
     }

@@ -38,7 +38,7 @@ function user.fixtures.optional_function_parameters.UseNamedDefaults() -> int  [
   {  } Search(query = "cats", max_results = 5, filter = "recent")
 }
 function user.fixtures.optional_function_parameters.UseOptionalDropping() -> string[]  [expr] {
-  { let narrowed: user.fixtures.optional_function_parameters.NarrowSearcher = SearchDocs } narrowed("cats", filter = "recent")
+  { own narrowed: user.fixtures.optional_function_parameters.NarrowSearcher = SearchDocs } narrowed("cats", filter = "recent")
 }
 function user.fixtures.optional_function_parameters.UseRequiredByName() -> string[]  [expr] {
   {  } SearchDocs(query = "birds")

@@ -53,14 +53,14 @@ pub type InterfaceRef<'db> = DeclRef<InterfaceLoc<'db>, ExternInterfaceLoc<'db>>
 /// name is a spelling device, never an identity — `TYPE_SYSTEM.md`), so the
 /// ref identifies the DECLARATION for enumeration and value reads only.
 pub type AliasRef<'db> = DeclRef<TypeAliasLoc<'db>, ExternTypeAliasLoc<'db>>;
-pub type GlobalRef<'db> = DeclRef<baml_compiler2_hir::loc::LetLoc<'db>, ExternLetLoc<'db>>;
+pub type GlobalRef<'db> = DeclRef<baml_compiler2_hir::loc::GlobalLoc<'db>, ExternGlobalLoc<'db>>;
 pub type ImplRef<'db> = DeclRef<ImplLoc<'db>, ExternImplLoc<'db>>;
 
 pub type DefinitionRef<'db> = DeclRef<Definition<'db>, ExternDefinition<'db>>;
 
 /// A declaration served from a package interface, by the identity of its
-/// row — the External twin of [`Definition`]. A top-level `let` is
-/// not one of these: its identity is an [`ExternLetLoc`].
+/// row — the External twin of [`Definition`]. A top-level `global` is
+/// not one of these: its identity is an [`ExternGlobalLoc`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExternDefinition<'db> {
     Class(ExternClassLoc<'db>),
@@ -141,27 +141,27 @@ pub struct ExternTypeAliasLoc<'db> {
 }
 
 #[salsa::interned(debug)]
-pub struct ExternLetLoc<'db> {
+pub struct ExternGlobalLoc<'db> {
     #[returns(ref)]
     pub head: DeclName,
 }
 
-pub fn mounted_let_named<'db>(
+pub fn mounted_global_named<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     root: SourceRoot,
     namespace: &[Name],
     name: &Name,
-) -> Option<ExternLetLoc<'db>> {
+) -> Option<ExternGlobalLoc<'db>> {
     mounted_interface(db, root)?.lookup_value(namespace, name)?;
-    Some(ExternLetLoc::new(
+    Some(ExternGlobalLoc::new(
         db,
         DeclName::in_root(root, namespace.to_vec(), name.clone()),
     ))
 }
 
-pub fn extern_let_row<'db>(
+pub fn extern_global_row<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    binding: ExternLetLoc<'db>,
+    binding: ExternGlobalLoc<'db>,
 ) -> &'db ExportedValue {
     let head = binding.head(db);
     package_interface(db, head.root())

@@ -29,7 +29,7 @@ implements Shown for Only {
 function needs_shown<T extends Shown>(t: T) -> int throws never { 0 }
 
 function open_union_is_not_ambiguity(flag: bool) -> int throws never {
-    let u = if (flag) { Only { v: 1 } } else { [] };
+    own u = if (flag) { Only { v: 1 } } else { [] };
     needs_shown(u)
 }
 

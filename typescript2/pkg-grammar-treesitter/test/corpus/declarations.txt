@@ -454,8 +454,8 @@ testset with statements, nested testsets, dynamic test names
 ==================
 
 testset "vibes" {
-  let topics = ["happy", "sad"];
-  for (let s in topics) {
+  own topics = ["happy", "sad"];
+  for (own s in topics) {
     testset s {
       test "case" + baml.unstable.string(1) {
         assert.equal(classify(s), s);
@@ -470,17 +470,15 @@ testset "vibes" {
   (testset_declaration
     (string)
     (test_body
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (array_expression
           (string)
           (string)))
       (for_statement
-        (type_pattern
-          (type_path
-            (identifier)))
+        (binding_pattern
+          (identifier))
         (identifier)
         (block
           (testset_declaration
@@ -511,33 +509,28 @@ testset "vibes" {
                         (identifier)))))))))))))
 
 ==================
-top-level let bindings
+globals
 ==================
 
-let x = 1;
+global x = 1;
 
-let y = {
-    let b = 2;
+global y = {
+    own b = 2;
     [1,2,3]
 };
 
 ---
 
 (source_file
-  (let_declaration
-    (type_pattern
-      (type_path
-        (identifier)))
+  (global_declaration
+    (identifier)
     (number))
-  (let_declaration
-    (type_pattern
-      (type_path
-        (identifier)))
+  (global_declaration
+    (identifier)
     (block
-      (let_declaration
-        (type_pattern
-          (type_path
-            (identifier)))
+      (own_declaration
+        (binding_pattern
+          (identifier))
         (number))
       (expression_statement
         (array_expression
@@ -546,20 +539,18 @@ let y = {
           (number))))))
 
 ==================
-client values bound with const
+client values in globals
 ==================
 
-const Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
+global Fast = openai.ResponsesClient.new(model = "gpt-6-luna", api_key = env.OPENAI_API_KEY);
 
-const Smart = anthropic.Client.new(model = "claude-sonnet-5-5");
+global Smart = anthropic.Client.new(model = "claude-sonnet-5-5");
 
 ---
 
 (source_file
-  (let_declaration
-    (type_pattern
-      (type_path
-        (identifier)))
+  (global_declaration
+    (identifier)
     (call_expression
       (member_expression
         (member_expression
@@ -567,7 +558,7 @@ const Smart = anthropic.Client.new(model = "claude-sonnet-5-5");
           (property_identifier))
         (property_identifier))
       (arguments
-        (assignment_expression
+        (named_argument
           (identifier)
           (string))
         (named_argument
@@ -575,10 +566,8 @@ const Smart = anthropic.Client.new(model = "claude-sonnet-5-5");
           (member_expression
             (identifier)
             (property_identifier))))))
-  (let_declaration
-    (type_pattern
-      (type_path
-        (identifier)))
+  (global_declaration
+    (identifier)
     (call_expression
       (member_expression
         (member_expression
@@ -586,7 +575,7 @@ const Smart = anthropic.Client.new(model = "claude-sonnet-5-5");
           (property_identifier))
         (property_identifier))
       (arguments
-        (assignment_expression
+        (named_argument
           (identifier)
           (string))))))
 

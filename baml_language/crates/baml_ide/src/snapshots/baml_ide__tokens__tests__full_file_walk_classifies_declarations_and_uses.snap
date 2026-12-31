@@ -1,6 +1,5 @@
 ---
 source: crates/baml_ide/src/tokens.rs
-assertion_line: 1201
 expression: "render(&db, file, tokens)"
 ---
 comment        "// Greeting demo"
@@ -19,7 +18,7 @@ function       [declaration] "greet"
 parameter      [declaration] "person"
 class          "Person"
 type           [defaultLibrary] "string"
-keyword        "let"
+keyword        "own"
 variable       [declaration] "greeting"
 operator       "="
 string         "\"hi "

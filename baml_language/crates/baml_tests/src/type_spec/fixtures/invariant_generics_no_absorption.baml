@@ -6,7 +6,7 @@ class Pack<T> {
 }
 
 function f(a: Pack<int>, b: Pack<int | string>, c: bool) -> int {
-    let u = if (c) { a } else { b };
+    own u = if (c) { a } else { b };
      // ^ user.Pack<int> | user.Pack<int | string>
     1
 }

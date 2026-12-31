@@ -19,8 +19,9 @@ pub use lang::*;
 pub use language::*;
 pub use source_path::{InvalidSourcePath, SourcePath};
 
-pub const DROP_METHOD: &str = "drop";
-
-pub const DROP_INTERFACE: LangItem = lang_item!(Baml: Drop);
+pub const DROP_INTERFACE: LangItem = LangItem::new(LangPackage::Baml, {
+    const PATH: &[Name] = &[Name::new_static(baml_words::DROP_INTERFACE)];
+    PATH
+});
 
 pub const PANIC_INTERFACE: LangItem = lang_item!(Baml: panics.Panic);

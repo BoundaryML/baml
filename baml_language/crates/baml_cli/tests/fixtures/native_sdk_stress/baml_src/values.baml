@@ -39,9 +39,9 @@ function p_strmap(x: map<string, int>) -> map<string, int> { x }
 // Through `unknown`.
 function kind(x: unknown) -> string {
   match (x) {
-    let i: int => "int",
-    let b: bigint => "bigint",
-    let f: float => "float",
+    own i: int => "int",
+    own b: bigint => "bigint",
+    own f: float => "float",
     _ => "other"
   }
 }
@@ -101,7 +101,7 @@ function c0_list(x: C0[]) -> C0[] { x }
 // deliberate difference: today's back end types the list from its contents).
 function len_unknown(x: unknown) -> int {
   match (x) {
-    let l: unknown[] => l.length(),
+    own l: unknown[] => l.length(),
     _ => -1
   }
 }

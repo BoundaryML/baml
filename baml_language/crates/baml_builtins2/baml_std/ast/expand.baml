@@ -9,11 +9,11 @@ type Splice = string | int | float | bool | Name | Type | Expr | Expr[] | Block 
 function _quote(file: string, hash: string, texts: string[], splices: Splice[]) -> Block
     throws never
 {
-    let out: _Piece[] = [];
-    for (let i = 0; i < texts.length(); i += 1) {
-        let text = texts[i];
+    own out: _Piece[] = [];
+    for (own i = 0; i < texts.length(); i += 1) {
+        own text = texts[i];
         if (i > 0) {
-            let code = _spliced(splices[i - 1], text);
+            own code = _spliced(splices[i - 1], text);
             // `if (a) { b() } (c)` would call what is before the parenthesis.
             if (
                 code.pieces.length() > 0
@@ -25,7 +25,7 @@ function _quote(file: string, hash: string, texts: string[], splices: Splice[]) 
             _append(out, code.pieces);
             // The comma after a list of nothing: `f($args, 1)`.
             if (code.pieces.is_empty()) {
-                let start = _start_of_code(text);
+                own start = _start_of_code(text);
                 if (text.slice(start, start + 1) == ",") {
                     text = text.slice(0, start) + " " + text.slice(start + 1, text.length());
                 }
@@ -45,41 +45,41 @@ function _quote(file: string, hash: string, texts: string[], splices: Splice[]) 
 
 /// (internal) Where the first code in `text` is, after blanks and comments.
 function _start_of_code(text: string) -> int throws never {
-    let at = text.length() - text.trim_start().length();
-    let end: string = match (text.slice(at, at + 2)) {
+    own at = text.length() - text.trim_start().length();
+    own end: string = match (text.slice(at, at + 2)) {
         "//" => "\n",
         "/*" => "*/",
         _ => return at,
     };
-    let inside = at + 2;
-    let length: int = text.slice(inside, text.length()).index_of(end) else {
+    own inside = at + 2;
+    own length: int = text.slice(inside, text.length()).index_of(end) else {
         return text.length();
     };
-    let after = inside + length + end.length();
+    own after = inside + length + end.length();
     after + _start_of_code(text.slice(after, text.length()))
 }
 
 /// (internal) The code that stands where a splice was, before `next`.
 function _spliced(splice: Splice, next: string) -> _Source throws never {
     match (splice) {
-        let text: string => _joined([_string_literal(text)]),
-        let value: bool => _joined([`${value}`]),
-        let number: int | float => {
-            let text = `${number}`
+        own text: string => _joined([_string_literal(text)]),
+        own value: bool => _joined([`${value}`]),
+        own number: int | float => {
+            own text = `${number}`
                 .replace_all("Infinity", "1e999")
                 .replace("NaN", "(0.0 / 0.0)");
             // `-1.abs()` is `-(1.abs())`.
-            let code = _joined([text]);
+            own code = _joined([text]);
             if (text.starts_with("-")) {
                 _in_parens(code)
             } else {
                 code
             }
         },
-        let name: Name => name._source,
-        let type: Type => {
-            let after = next.trim();
-            let continues = ["[", "?", "|"].some((c) -> { after.starts_with(c) });
+        own name: Name => name._source,
+        own type: Type => {
+            own after = next.trim();
+            own continues = ["[", "?", "|"].some((c) -> { after.starts_with(c) });
             if (continues && _is_open(type)) {
                 _in_parens(type._source)
             } else {
@@ -87,11 +87,11 @@ function _spliced(splice: Splice, next: string) -> _Source throws never {
             }
         },
         // An operator next to it applies to all of it.
-        let expr: Expr => _in_parens(expr._source),
+        own expr: Expr => _in_parens(expr._source),
         // The arguments of a call, or the elements of a list.
-        let exprs: Expr[] => _separated(exprs.map((expr) -> { _in_parens(expr._source) }), ", "),
-        let block: Block => _statements(block),
-        let node: Node => if (node.kind == "Block") {
+        own exprs: Expr[] => _separated(exprs.map((expr) -> { _in_parens(expr._source) }), ", "),
+        own block: Block => _statements(block),
+        own node: Node => if (node.kind == "Block") {
             _statements(node.to_block())
         } else if (_parentheses(node, null) == null) {
             _source_of(node)
@@ -103,7 +103,7 @@ function _spliced(splice: Splice, next: string) -> _Source throws never {
 
 /// (internal) Puts `more` at the end of `list`.
 function _append<T>(list: T[], more: T[]) -> void throws never {
-    for (let one in more) {
+    for (own one in more) {
         list.push(one);
     }
 }
@@ -124,11 +124,11 @@ function _cut(piece: _Piece, text: string, offset: int) -> _Piece throws never {
 /// (internal) `block` with a `;` after its `{`. Without one, `{ }` is a map where
 /// an expression stands.
 function _statements(block: Block) -> _Source throws never {
-    let pieces = block._source.pieces;
+    own pieces = block._source.pieces;
     if (pieces.is_empty()) {
         baml.sys.panic("a function without a body has no code to put into a quote");
     }
-    let first = pieces[0];
+    own first = pieces[0];
     _Source {
         pieces: [
             _cut(first, "{", 0),
@@ -164,7 +164,7 @@ class _Err {
 /// (internal) `main` for the `baml` command that started this program. Each answer is
 /// sent when it is there, since the next macro can end this program.
 function _serve(main: (requests: string) -> string throws unknown) -> null throws unknown {
-    for (let request in baml.json.decode<_Request[]>(_reply("ready") ?? "[]")) {
+    for (own request in baml.json.decode<_Request[]>(_reply("ready") ?? "[]")) {
         _reply(`answer ${main(baml.json.stringify([request]))}`);
     }
     _reply("end");
@@ -177,9 +177,9 @@ function _answers(
     requests: string,
     run: (call: int, item: string) -> _Output[] throws unknown,
 ) -> string {
-    let answers = baml.json.decode<_Request[]>(requests).map((request) -> {
+    own answers = baml.json.decode<_Request[]>(requests).map((request) -> {
         {
-            let answer: _Ok | _Err = _Ok {
+            own answer: _Ok | _Err = _Ok {
                 Ok: run(request.call, request.item),
             };
             answer
@@ -205,7 +205,7 @@ function _failed(error: unknown) -> _Err throws never {
 /// (internal) What a run of macros returns when `error` ended all of it.
 function _all_failed(error: unknown) -> string throws never {
     // It ended this program too.
-    if let end: baml.panics.Exit = error {
+    if own end: baml.panics.Exit = error {
         throw end;
     }
     baml.json.stringify(_failed(error)) catch (e) {
@@ -215,7 +215,7 @@ function _all_failed(error: unknown) -> string throws never {
 
 /// (internal) What to say about `error`, which a macro threw.
 function _message(error: unknown) -> string throws never {
-    if let panic: baml.panics.UserPanic = error {
+    if own panic: baml.panics.UserPanic = error {
         return panic.message;
     }
     { `${error}` } catch_all_panics (e) {
@@ -227,15 +227,15 @@ function _message(error: unknown) -> string throws never {
 function _print(items: Item[]) -> _Output[] throws never {
     items.map((item) -> {
         match (item) {
-            let f: Function => _output("Function", _function(f)),
-            let c: Class => _output("Class", _class(c)),
-            let e: Enum => _output("Enum", _enum(e)),
-            let i: Interface => _output("Interface", _interface(i)),
-            let i: Implements => _output("Implements", _implements(i)),
-            let t: TypeAlias => _output("TypeAlias", _type_alias(t)),
-            let l: Let => _output("Let", _let(l)),
-            let t: Test => _output("Test", _test(t)),
-            let a: AssocType => _output("AssocType", _assoc_type(a)),
+            own f: Function => _output("Function", _function(f)),
+            own c: Class => _output("Class", _class(c)),
+            own e: Enum => _output("Enum", _enum(e)),
+            own i: Interface => _output("Interface", _interface(i)),
+            own i: Implements => _output("Implements", _implements(i)),
+            own t: TypeAlias => _output("TypeAlias", _type_alias(t)),
+            own g: Global => _output("Global", _global(g)),
+            own t: Test => _output("Test", _test(t)),
+            own a: AssocType => _output("AssocType", _assoc_type(a)),
         }
     })
 }
@@ -250,7 +250,7 @@ function _output(kind: string, source: _Source) -> _Output throws never {
 
 /// (internal)
 function _function(f: Function) -> _Source throws never {
-    let params = f.params.map((param) -> {
+    own params = f.params.map((param) -> {
         _joined([
             param.name._source,
             _after(": ", param.type?._source),
@@ -258,7 +258,7 @@ function _function(f: Function) -> _Source throws never {
         ])
     });
     // The `throws` of `-> () -> int throws E` is that of the function returned.
-    let returns = if (f.throws != null && _is_open(f.returns)) {
+    own returns = if (f.throws != null && _is_open(f.returns)) {
         _in_parens(f.returns._source)
     } else {
         f.returns._source
@@ -354,14 +354,14 @@ function _type_alias(t: TypeAlias) -> _Source throws never {
 }
 
 /// (internal)
-function _let(l: Let) -> _Source throws never {
+function _global(g: Global) -> _Source throws never {
     _joined([
-        _docs(l.docs),
-        l._head,
-        l.name._source,
-        _after(": ", l.type?._source),
+        _docs(g.docs),
+        g._head,
+        g.name._source,
+        _after(": ", g.type?._source),
         " = ",
-        l.value._source,
+        g.value._source,
         ";",
     ])
 }
@@ -427,17 +427,17 @@ function _field_link(link: FieldLink) -> _Source throws never {
 
 /// (internal)
 function _docs(docs: string?) -> _Source throws never {
-    let lines = docs?.split("\n") ?? [];
+    own lines = docs?.split("\n") ?? [];
     _each(lines, (line) -> { _joined([`\n/// ${line}\n`]) })
 }
 
 /// (internal)
 function _tags(tags: Tag[]) -> _Source throws never {
     _each(tags, (tag) -> {
-        let args = tag.args.map((arg) -> {
+        own args = tag.args.map((arg) -> {
             match (arg.name) {
                 null => arg.value._source,
-                let name: Name => _joined([name._source, " = ", arg.value._source]),
+                own name: Name => _joined([name._source, " = ", arg.value._source]),
             }
         });
         _joined([
@@ -451,8 +451,8 @@ function _tags(tags: Tag[]) -> _Source throws never {
 
 /// (internal)
 function _generics(generics: Generic[]) -> _Source throws never {
-    let params = generics.map((g) -> {
-        let bounds = g.bounds.map((bound) -> { bound._source });
+    own params = generics.map((g) -> {
+        own bounds = g.bounds.map((bound) -> { bound._source });
         _joined([
             g.name._source,
             _listed(" extends ", bounds, separator = " & "),

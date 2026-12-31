@@ -48,8 +48,8 @@ test "float_input" {
 // array_input: sum uses a for-loop accumulator local; moved to a helper so
 // locals are not boxed.
 function sum(arr: int[]) -> int {
-    let total = 0;
-    for (let x in arr) {
+    own total = 0;
+    for (own x in arr) {
         total += x;
     }
     total

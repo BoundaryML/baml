@@ -1,8 +1,8 @@
 function main() -> string throws never {
-    let bad_name = reflect.Class.new("bad name", {}) catch (e) {
+    own bad_name = reflect.Class.new("bad name", {}) catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code
     };
-    let bad_field = reflect.Class.new(
+    own bad_field = reflect.Class.new(
         "BadField",
         {
             "bad field": string.type(),
@@ -10,11 +10,11 @@ function main() -> string throws never {
     ) catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code
     };
-    let name_code = "name did not throw";
+    own name_code = "name did not throw";
     if (bad_name is string) {
         name_code = bad_name
     }
-    let field_code = "field did not throw";
+    own field_code = "field did not throw";
     if (bad_field is string) {
         field_code = bad_field
     }

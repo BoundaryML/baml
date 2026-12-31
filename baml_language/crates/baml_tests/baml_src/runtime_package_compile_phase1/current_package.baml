@@ -3,7 +3,7 @@
 // static package ordinal the instruction carries.
 
 test "current package inside a compiled package is the compiled package" {
-    let pkg = reflect.Package.compile({
+    own pkg = reflect.Package.compile({
         "own.baml": `
             class Own { id: int }
 
@@ -12,13 +12,13 @@ test "current package inside a compiled package is the compiled package" {
             }
 
             function via_closure() -> string {
-                let f = () -> { reflect.Package.current().classes().keys().collect().join("|") };
+                own f = () -> { reflect.Package.current().classes().keys().collect().join("|") };
                 f()
             }
         `,
     });
-    let names = pkg.get_function<() -> string>("root.names");
-    let via_closure = pkg.get_function<() -> string>("root.via_closure");
+    own names = pkg.get_function<() -> string>("root.names");
+    own via_closure = pkg.get_function<() -> string>("root.via_closure");
     assert.equal(names(), "root.Own");
     assert.equal(via_closure(), "root.Own");
     // The static caller's own package is a different one.

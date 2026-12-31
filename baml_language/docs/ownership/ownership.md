@@ -1332,7 +1332,7 @@ own y = make();                   // error: this is a borrow, it can't be kept
 
 If the caller should keep it, return it instead. An `own` parameter works the same way: it is yours, so you can lend it, and it never goes in the clause.
 
-**You want a block to lend.** **Not possible.** `lend` always ends the function, also when you write it inside a block. So nothing makes a block's names wait: they end at its `}`. Declare the value outside the block, or move the block into a function that lends.
+**You want a block to lend.** **Not possible.** `lend` always ends the function, also when you write it inside a block. What you lend from there waits for the caller, like any value of the function. The line after the block never gets it: for that line, the block's names have ended at the `}`. Declare the value outside the block, or move the block into a function that lends.
 
 **You want to use a loan without naming it.** It ends with the call it was passed to.
 
@@ -2364,7 +2364,7 @@ function run_tool(f: SharedFunction, own args: map<string, unknown>) -> void {
 
 The compiler can't deliver these promises alone. This list is what the parts above assume. Today's runtime misses several of them, and we're free to change it.
 
-1. **A scope waits** for all its tasks, also after an error or a cancel. What they borrowed goes away only after that. The scope's own names end before the wait, which is why a task can't borrow them.
+1. **A scope waits** for all its tasks, also after an error or a cancel. What they borrowed goes away only after that. The scope's own names end before the wait, which is why a task can't borrow them. A value that a `lend` hands out of the scope is the exception: it stays until the caller's borrow ends ([section 4.4](#44-cleanup-after-a-loan)).
 2. **Every captured value gets its own storage.** A new `own prices` never reuses the storage of an old one that a task took.
 3. **`await` uses up the future.**
 4. **Waiting pauses the task, never its worker.** Otherwise a program that runs fine on many workers can freeze on one.

@@ -3,9 +3,9 @@ function validate_output_type(return_type: reflect.Type) -> void
 {
     return_type._validate_renderable();
     match (return_type.as_enum()) {
-        let enum_type: reflect.Enum => {
+        own enum_type: reflect.Enum => {
             if (enum_type.values().length() == 0) {
-                let message = "empty enum `"
+                own message = "empty enum `"
                     + return_type.to_string()
                     + "` cannot be rendered as an LLM output schema";
                 throw reflect.errors.CompilationError {

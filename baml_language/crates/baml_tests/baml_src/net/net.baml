@@ -18,8 +18,8 @@
 // Connect succeeds, then close() invalidates the shared handle so a subsequent
 // read() on the same socket fails deterministically ("TcpStream is closed").
 function net_tcp_read_after_close_errors_fn() -> uint8array? {
-    let server = baml.http.Server.bind("127.0.0.1:0");
-    let sock = baml.net.TcpStream.connect(server.addr());
+    own server = baml.http.Server.bind("127.0.0.1:0");
+    own sock = baml.net.TcpStream.connect(server.addr());
     sock.close();
     sock.read(4096)
 }
@@ -34,9 +34,9 @@ test "net_tcp_read_after_close_errors" {
 }
 
 function net_tcp_listener_accept_after_close_errors_fn() -> uint8array? {
-    let listener = baml.net.TcpListener.bind("127.0.0.1:0");
+    own listener = baml.net.TcpListener.bind("127.0.0.1:0");
     listener.close();
-    let sock = listener.accept();
+    own sock = listener.accept();
     sock.read(4096)
 }
 
@@ -50,7 +50,7 @@ test "net_tcp_listener_accept_after_close_errors" {
 }
 
 function net_udp_send_after_close_errors_fn() -> int {
-    let sock = baml.net.UdpSocket.bind("127.0.0.1:0");
+    own sock = baml.net.UdpSocket.bind("127.0.0.1:0");
     sock.close();
     sock.send_to("x".to_utf8(), "127.0.0.1:9")
 }
@@ -69,8 +69,8 @@ test "net_udp_send_after_close_errors" {
 // A bound socket with nobody sending: recv_from(timeout=50ms) must surface as
 // baml.errors.Timeout rather than blocking forever.
 function net_udp_recv_timeout_fires_fn() -> uint8array {
-    let sock = baml.net.UdpSocket.bind("127.0.0.1:0");
-    let dgram = sock.recv_from(timeout = baml.time.Duration.from_milliseconds(50n));
+    own sock = baml.net.UdpSocket.bind("127.0.0.1:0");
+    own dgram = sock.recv_from(timeout = baml.time.Duration.from_milliseconds(50n));
     dgram.data
 }
 

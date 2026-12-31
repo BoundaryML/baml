@@ -52,8 +52,8 @@ function destinations(values: Destination[]) -> string[] throws never {
     values.map((value) -> { value.destination })
 }
 test "adding field mappings retains notification behavior" {
-    let email = EmailNotifier { address: "dev@example.com" };
-    let slack = SlackNotifier { room: "#deploys" };
+    own email = EmailNotifier { address: "dev@example.com" };
+    own slack = SlackNotifier { room: "#deploys" };
     assert.equal(destinations([email, slack]), ["dev@example.com", "#deploys"]);
     assert.equal(notify(email, "Build passed"), "email to dev@example.com: Build passed");
     assert.equal(notify(slack, "Build passed"), "slack to #deploys: Build passed");

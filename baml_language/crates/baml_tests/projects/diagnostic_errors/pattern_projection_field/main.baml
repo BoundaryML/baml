@@ -19,7 +19,7 @@ class Holder<T extends HasOut> {
 // `Holder<IntOut>.v` is an `int`: a `string` binding there never matches.
 function string_binding_on_an_int_field(h: Holder<IntOut>) -> int {
     match (h) {
-        Holder<IntOut> { v: let s: string } => 1,
+        own Holder<IntOut> { v: s: string } => 1,
         _ => 0
     }
 }

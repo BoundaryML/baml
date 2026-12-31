@@ -52,9 +52,9 @@ fn straight_line() {
 fn nested_loops_increment_by_depth() {
     let source = r#"
 function f(xs: int[]) -> int {
-    let total = 0;
-    for (let x in xs) {
-        for (let y in xs) {
+    own total = 0;
+    for (own x in xs) {
+        for (own y in xs) {
             if (x % y == 0) {
                 continue;
             }
@@ -105,7 +105,7 @@ fn boolean_runs() {
 fn lambda_body_is_nested() {
     let source = r#"
 function f() -> int {
-    let g = (x: int) -> int {
+    own g = (x: int) -> int {
         if (x > 0) { 1 } else { 2 }
     };
     g(1)
@@ -131,7 +131,7 @@ fn template_control_flow() {
 function f(xs: string[], flag: bool) -> string {
     `
     ${if (flag)} yes ${else} no ${endif}
-    ${for (let x in xs)} ${x} ${endfor}
+    ${for (own x in xs)} ${x} ${endfor}
     `
 }
 "#;
@@ -180,7 +180,7 @@ function c(x: int) -> int { if (x == 0) { 0 } else { c(x - 1) } }
 fn npath_sequential_branches_multiply() {
     let source = r#"
 function f(a: bool, b: bool) -> int {
-    let x = 0;
+    own x = 0;
     if (a) { x = 1; }
     if (b) { x = 2; }
     x
@@ -201,12 +201,12 @@ fn npath_adds_boolean_operators_to_conditions() {
 fn npath_match_sums_arms_and_loops_add_one() {
     let source = r#"
 function f(n: int, xs: int[]) -> int {
-    let y = match (n) {
+    own y = match (n) {
         1 => 1,
         2 => 2,
         _ => 3,
     };
-    for (let x in xs) {
+    for (own x in xs) {
         y += x;
     }
     y
@@ -218,7 +218,7 @@ function f(n: int, xs: int[]) -> int {
 #[test]
 fn npath_counts_past_u64() {
     let branches = "    if (a) { x = 1; }\n".repeat(65);
-    let source = format!("function f(a: bool) -> int {{\n    let x = 0;\n{branches}    x\n}}\n");
+    let source = format!("function f(a: bool) -> int {{\n    own x = 0;\n{branches}    x\n}}\n");
     assert_eq!(npath(&source), BigUint::from(1u32) << 65);
 }
 
@@ -226,7 +226,7 @@ fn npath_counts_past_u64() {
 fn exits_count_returns_and_throws_outside_lambdas() {
     let source = r#"
 function f(n: int) -> int {
-    let g = (x: int) -> int { return x; };
+    own g = (x: int) -> int { return x; };
     if (n < 0) {
         throw "negative";
     }
@@ -245,7 +245,7 @@ fn line_counts() {
 function f() -> int {
     // comment
 
-    let x = 1; // trailing
+    own x = 1; // trailing
     x
 }
 "#;
@@ -367,7 +367,7 @@ function Plain(x: string) -> string {
 function Branchy(xs: string[], flag: bool) -> string {
     `
         ${if (flag)} yes ${else} no ${endif}
-        ${for (let x in xs)} ${shout(x)} ${endfor}
+        ${for (own x in xs)} ${shout(x)} ${endfor}
     `
 }
 "#;

@@ -32,7 +32,6 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::AwaitAny => baml_rt_await_any as *const (),
         RuntimeFunctionId::Sleep => baml_rt_sleep as *const (),
         RuntimeFunctionId::CollectGarbage => baml_rt_collect_garbage as *const (),
-        RuntimeFunctionId::SyncAtomicWait => baml_rt_sync_atomic_wait as *const (),
         RuntimeFunctionId::SemaphoreWaitPermit => baml_rt_semaphore_wait_permit as *const (),
         RuntimeFunctionId::ChannelWait => baml_rt_channel_wait as *const (),
         RuntimeFunctionId::UnimplementedNativeStdlib => {
@@ -174,6 +173,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::FutureCancel => baml_rt_future_cancel as *const (),
         RuntimeFunctionId::FutureState => baml_rt_future_state as *const (),
         RuntimeFunctionId::FutureId => baml_rt_future_id as *const (),
+        RuntimeFunctionId::FutureFailedUnobserved => baml_rt_future_failed_unobserved as *const (),
 
         RuntimeFunctionId::CancelTokenNew => baml_rt_cancel_token_new as *const (),
         RuntimeFunctionId::CancelTokenAny => baml_rt_cancel_token_any as *const (),
@@ -187,10 +187,6 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::SemaphoreAdmit => baml_rt_semaphore_admit_permit as *const (),
         RuntimeFunctionId::SemaphoreAdmitted => baml_rt_semaphore_admitted as *const (),
         RuntimeFunctionId::PermitRelease => baml_rt_permit_release as *const (),
-
-        RuntimeFunctionId::SyncHeld => baml_rt_sync_held as *const (),
-        RuntimeFunctionId::SyncEnter => baml_rt_sync_enter as *const (),
-        RuntimeFunctionId::SyncExit => baml_rt_sync_exit as *const (),
 
         RuntimeFunctionId::ChannelNew => baml_rt_channel_new as *const (),
         RuntimeFunctionId::ChannelTrySendFast => baml_rt_channel_try_send_fast as *const (),

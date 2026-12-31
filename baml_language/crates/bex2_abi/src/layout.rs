@@ -43,13 +43,11 @@ pub const INSTANCE_TYPE_ARGS_OFFSET: usize = offset_of!(InstanceObject, type_arg
 pub const INSTANCE_FIELDS_OFFSET: usize = offset_of!(InstanceObject, fields);
 pub const INSTANCE_TYPE_TAG_OFFSET: usize = offset_of!(InstanceObject, type_tag);
 pub const INSTANCE_CLASS_OFFSET: usize = offset_of!(InstanceObject, class);
-pub const INSTANCE_IDENTITY_ID_OFFSET: usize = offset_of!(InstanceObject, identity_id);
 
 const _: () = assert!(INSTANCE_TYPE_ARGS_OFFSET == 2);
 const _: () = assert!(INSTANCE_FIELDS_OFFSET == 4);
 const _: () = assert!(INSTANCE_TYPE_TAG_OFFSET == 8);
 const _: () = assert!(INSTANCE_CLASS_OFFSET == 16);
-const _: () = assert!(INSTANCE_IDENTITY_ID_OFFSET == 24);
 const _: () = assert!(INSTANCE_SLOTS_OFFSET == 32);
 
 pub const RUST_INSTANCE_TYPE_ARGS_OFFSET: usize = offset_of!(RustInstanceObject, type_args);

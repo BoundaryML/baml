@@ -53,8 +53,8 @@ function via_bound_tagged<T extends Pairable>(x: T) -> int throws never {
 }
 
 test "a self-less method with one leading Self parameter dispatches on an erased Self" {
-    let p: Pairable = P { v: 40 };
-    let q: Pairable = Q { w: 7 };
+    own p: Pairable = P { v: 40 };
+    own q: Pairable = Q { w: 7 };
     assert.equal(via_interface(p, 2), 42);
     assert.equal(via_interface(q, 6), 42);
     assert.equal(Pairable.pair(P { v: 1 }, 1), 2);
@@ -62,8 +62,8 @@ test "a self-less method with one leading Self parameter dispatches on an erased
 }
 
 test "a self-less method dispatches on its one Self parameter wherever it is declared" {
-    let p: Pairable = P { v: 40 };
-    let q: Pairable = Q { w: 7 };
+    own p: Pairable = P { v: 40 };
+    own q: Pairable = Q { w: 7 };
     assert.equal(via_interface_later(2, p), 42);
     assert.equal(via_interface_later(6, q), 42);
     assert.equal(Pairable.later(1, P { v: 1 }), 2);
@@ -72,8 +72,8 @@ test "a self-less method dispatches on its one Self parameter wherever it is dec
 }
 
 test "method-level type arguments sit below the dispatched Self argument" {
-    let p: Pairable = P { v: 40 };
-    let q: Pairable = Q { w: 8 };
+    own p: Pairable = P { v: 40 };
+    own q: Pairable = Q { w: 8 };
     assert.equal(Pairable.tag(1, p, ["a"]), 42);
     assert.equal(Pairable.tag<int>(5, q, [1, 2]), 42);
     assert.equal(via_bound_tagged(P { v: 39 }), 42);
@@ -81,15 +81,15 @@ test "method-level type arguments sit below the dispatched Self argument" {
 }
 
 test "a default body dispatches Self from a later argument" {
-    let p: Pairable = P { v: 20 };
-    let q: Pairable = Q { w: 11 };
+    own p: Pairable = P { v: 20 };
+    own q: Pairable = Q { w: 11 };
     assert.equal(p.later_twice(), 44);
     assert.equal(q.later_twice(), 44);
 }
 
 test "a call trace rides a virtual call dispatched on a later argument" {
-    let p: Pairable = P { v: 40 };
-    let q: Pairable = Q { w: 7 };
+    own p: Pairable = P { v: 40 };
+    own q: Pairable = Q { w: 7 };
     assert.equal(Pairable.later(2, p, $trace = trace.span()), 42);
     assert.equal(Pairable.later(6, q, $trace = trace.hidden()), 42);
 }
@@ -98,7 +98,7 @@ test "a call trace rides a virtual call dispatched on a later argument" {
 // its parameter modes, so the consumer's checker admits the same dispatch
 // and the VM reads the same declared position through the mount.
 test "a served interface method dispatches on its later Self parameter" {
-    let lib = reflect.Package.compile(
+    own lib = reflect.Package.compile(
         {
             "lib.baml": `
                 interface Pairable {
@@ -126,11 +126,11 @@ test "a served interface method dispatches on its later Self parameter" {
             `,
         },
     );
-    let consumer = reflect.Package.compile(
+    own consumer = reflect.Package.compile(
         {
             "main.baml": `
                 function run(n: int, from_q: bool) -> int throws never {
-                    let a: app.Pairable = if (from_q) { app.make_q(7) } else { app.make_p(40) };
+                    own a: app.Pairable = if (from_q) { app.make_q(7) } else { app.make_p(40) };
                     app.Pairable.later(n, a)
                 }
 
@@ -145,9 +145,9 @@ test "a served interface method dispatches on its later Self parameter" {
         },
         packages = { "app": lib },
     );
-    let run = consumer.get_function<(int, bool) -> int>("root.run");
+    own run = consumer.get_function<(int, bool) -> int>("root.run");
     assert.equal(run(2, false), 42);
     assert.equal(run(6, true), 42);
-    let run_bounded = consumer.get_function<(int) -> int>("root.run_bounded");
+    own run_bounded = consumer.get_function<(int) -> int>("root.run_bounded");
     assert.equal(run_bounded(2), 42);
 }

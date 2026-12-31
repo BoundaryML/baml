@@ -768,7 +768,7 @@ fn parameter_defaults_reach_the_pool() {
     db.file(
         root.join("main.baml").as_path(),
         r#"
-const LIMIT: int = 10
+global LIMIT: int = 10
 
 function default_filter() -> string { "all" }
 

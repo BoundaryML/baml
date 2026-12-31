@@ -100,7 +100,7 @@ function f98(n: int) -> int { f99(n + 1) }
 function f99(n: int) -> int { n }
 
 function main() -> int {
-  let s = 0;
-  for (let i = 0; i < 10000; i += 1) { s += f0(0); };
+  own s = 0;
+  for (own i = 0; i < 10000; i += 1) { s += f0(0); };
   return s;
 }

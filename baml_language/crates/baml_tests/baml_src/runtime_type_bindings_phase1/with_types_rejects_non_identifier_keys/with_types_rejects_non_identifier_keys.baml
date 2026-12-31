@@ -1,7 +1,7 @@
 function main() -> string {
-    let dynamic_t = reflect.Class.new("Dynamic", { "value": string.type() });
-    let base = reflect.Package.compile({ "empty.baml": "" });
-    let result = base.with_types({ "not an identifier": dynamic_t }) catch (e) {
+    own dynamic_t = reflect.Class.new("Dynamic", { "value": string.type() });
+    own base = reflect.Package.compile({ "empty.baml": "" });
+    own result = base.with_types({ "not an identifier": dynamic_t }) catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code
     };
     if (result is string) {

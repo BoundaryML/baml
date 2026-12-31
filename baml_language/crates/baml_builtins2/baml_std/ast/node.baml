@@ -4,12 +4,12 @@
 /// its parts, for `get`, `list` and `with`.
 type Kind =
     // Statements
-    "LetStmt" // introducer, pattern, init, else_branch
+    "BindingStmt" // introducer, pattern, init, else_branch
         | "TypeBindingStmt" // name, bounds, init, else_branch
         | "AssignStmt" // target, op, value
         | "DeferStmt" // body
         | "WhileStmt" // cond, body
-        | "WhileLetStmt" // introducer, pattern, scrutinee, body
+        | "WhileBindingStmt" // introducer, pattern, scrutinee, body
         | "ForStmt" // header, body
         | "ForInHeader" // introducer, pattern, iter
         | "CForHeader" // init, cond, step
@@ -46,7 +46,7 @@ type Kind =
         | "TupleFieldExpr" // base, slot
         | "Block" // stmts, tail
         | "IfExpr" // cond, then_branch, else_branch
-        | "IfLetExpr" // introducer, pattern, scrutinee, then_branch, else_branch
+        | "IfBindingExpr" // introducer, pattern, scrutinee, then_branch, else_branch
         | "MatchExpr" // scrutinee, arms
         | "MatchParen" // expr, type
         | "MatchArm" // pattern, cond, body
@@ -62,6 +62,7 @@ type Kind =
         | "ObjectField" // key, value
         | "SpreadElement" // value
         | "QuoteExpr" // body
+        | "ScopeExpr" // body
         // Templates
         | "BacktickString" // parts
         | "TaggedTemplateExpr" // tag, template
@@ -95,7 +96,7 @@ type Kind =
         | "OptionalType" // inner
         | "ArrayType" // inner
         | "UnionType" // members
-        // An operator, `let` or `const`, the text of a template.
+        // An operator, `own` or `global`, the text of a template.
         | "Token"
         // (internal) Punctuation, blanks and comments.
         | "Text";
@@ -201,7 +202,7 @@ class Node {
 
     /// Every node of a kind in it, but not in nodes of the kinds `skip`.
     function all(self, kind: Kind, skip: Kind[] = []) -> Node[] throws never {
-        let found: Node[] = [];
+        own found: Node[] = [];
         _find(self, kind, skip, found);
         found
     }
@@ -218,8 +219,8 @@ class Node {
 
     /// Whether it calls what is written as `name`: `log.info(a)`, `first<int>(b)`.
     function is_call(self, name: string) -> bool throws never {
-        let callee = self.get("callee");
-        let named = if (callee?.kind == "GenericApplyExpr") {
+        own callee = self.get("callee");
+        own named = if (callee?.kind == "GenericApplyExpr") {
             callee?.get("base")
         } else {
             callee
@@ -229,11 +230,11 @@ class Node {
 
     /// A copy of a call that calls something else. Its type arguments stay.
     function with_callee(self, callee: string | Code) -> Node throws never {
-        let code: Code = match (callee) {
-            let text: string => Expr.new(text),
-            let code: Code => code,
+        own code: Code = match (callee) {
+            own text: string => Expr.new(text),
+            own code: Code => code,
         };
-        let old = self.get("callee");
+        own old = self.get("callee");
         if (old != null && old.kind == "GenericApplyExpr") {
             self.with("callee", old.with("base", code))
         } else {
@@ -248,14 +249,14 @@ class Node {
     /// Panics when the part is not there, like the `else` of an `if` without one:
     /// write the whole of it with a `quote`.
     function with(self, part: Part, code: Code | Code[]) -> Node throws never {
-        let copy = _with_all(self, (n) -> { n.part == part }, part, _codes(code));
+        own copy = _with_all(self, (n) -> { n.part == part }, part, _codes(code));
         if (part != "op") {
             return copy;
         }
         // Another operator does not bind as the old one did, on either side.
-        let sides: Part[] = ["lhs", "rhs", "operand"];
-        for (let side in sides) {
-            if let one: Node = copy.get(side) {
+        own sides: Part[] = ["lhs", "rhs", "operand"];
+        for (own side in sides) {
+            if own one: Node = copy.get(side) {
                 if (_parentheses(one, side) != null) {
                     copy = copy.with(side, Node { ...one, _id: 0 });
                 }
@@ -313,7 +314,7 @@ function _find(n: Node, kind: Kind, skip: Kind[], found: Node[]) -> void throws 
         found.push(n);
     }
     if (!skip.includes(n.kind)) {
-        for (let part in n._parts) {
+        for (own part in n._parts) {
             _find(part, kind, skip, found);
         }
     }
@@ -321,7 +322,7 @@ function _find(n: Node, kind: Kind, skip: Kind[], found: Node[]) -> void throws 
 
 /// (internal)
 function _source_of(n: Node) -> _Source throws never {
-    let out: _Piece[] = [];
+    own out: _Piece[] = [];
     _write(n, out);
     _Source { pieces: out }
 }
@@ -329,7 +330,7 @@ function _source_of(n: Node) -> _Source throws never {
 /// (internal)
 function _write(n: Node, out: _Piece[]) -> void throws never {
     _append(out, n._pieces);
-    for (let part in n._parts) {
+    for (own part in n._parts) {
         _write(part, out);
     }
 }
@@ -391,13 +392,14 @@ function _parentheses(n: Node, part: Part?) -> Kind? throws never {
         | "BreakExpr"
         | "ContinueExpr"
         | "IfExpr"
-        | "IfLetExpr"
+        | "IfBindingExpr"
         | "MatchExpr"
         | "Block"
         | "LambdaExpr"
         | "ObjectLiteral"
         | "MapLiteral"
         | "QuoteExpr"
+        | "ScopeExpr"
         | "OptionalFieldAccessExpr"
         | "OptionalCallExpr"
         | "OptionalIndexExpr" => "ParenExpr",
@@ -411,20 +413,20 @@ function _parentheses(n: Node, part: Part?) -> Kind? throws never {
 /// (internal) `code` as a node that can stand where `old` was.
 function _node_for(code: Code, old: Node) -> Node throws never {
     match (code) {
-        let node: Node => node,
-        let expr: Expr => expr.node(),
-        let type: Type => type.node(),
-        let name: Name => {
-            let head = _head_of(name);
+        own node: Node => node,
+        own expr: Expr => expr.node(),
+        own type: Type => type.node(),
+        own name: Name => {
+            own head = _head_of(name);
             match (old.kind) {
                 "Name" | "DottedName" => head,
                 "PathType" => _made("PathType", null, "", [head]),
                 _ => _made("PathExpr", null, "", [head]),
             }
         },
-        let block: Block => {
-            let node = block.node();
-            let lines = node.lines();
+        own block: Block => {
+            own node = block.node();
+            own lines = node.lines();
             if (old.kind == "Block") {
                 node
             } else if (lines.length() == 1 && lines[0].part == "tail") {
@@ -443,15 +445,15 @@ function _node_for(code: Code, old: Node) -> Node throws never {
 /// (internal) `code` as a list.
 function _codes(code: Code | Code[]) -> Code[] throws never {
     match (code) {
-        let codes: Code[] => codes,
-        let code: Code => [code],
+        own codes: Code[] => codes,
+        own code: Code => [code],
     }
 }
 
 /// (internal) What `code` is where `old` was in a node of the kind `owner`. Only a
 /// line can become several.
 function _placed(code: Code, old: Node, owner: Kind?) -> Node[] throws never {
-    if let same: Node = code {
+    if own same: Node = code {
         if (same._id != 0 && same._id == old._id) {
             return [same];
         }
@@ -459,8 +461,8 @@ function _placed(code: Code, old: Node, owner: Kind?) -> Node[] throws never {
     // A block in place of a block keeps its variables to itself. After a `${`, a
     // `for` is another one.
     if (old.is_line() && old.kind != "Block" && owner != "TemplateInterp") {
-        if let block: Block = code {
-            let lines = block.node().lines().map((n) -> { _fitted(n, old) });
+        if own block: Block = code {
+            own lines = block.node().lines().map((n) -> { _fitted(n, old) });
             // The comments before `old` go before the first.
             return [
                 ...lines.slice(0, 1),
@@ -475,15 +477,15 @@ function _placed(code: Code, old: Node, owner: Kind?) -> Node[] throws never {
 
 /// (internal) `n` with what it needs where `old` was.
 function _fitted(n: Node, old: Node) -> Node throws never {
-    let is_line = old.is_line();
-    let parentheses = _parentheses(n, old.part);
-    let in_parentheses = if (parentheses == null) {
+    own is_line = old.is_line();
+    own parentheses = _parentheses(n, old.part);
+    own in_parentheses = if (parentheses == null) {
         n
     } else {
         _around(parentheses, "(", "inner", n, ")")
     };
-    let is_template = ["Token", "TemplateInterp", "TemplateFor", "TemplateIf"].includes(n.kind);
-    let fitted = if (!is_template && ["parts", "then_parts"].includes(old.part ?? "")) {
+    own is_template = ["Token", "TemplateInterp", "TemplateFor", "TemplateIf"].includes(n.kind);
+    own fitted = if (!is_template && ["parts", "then_parts"].includes(old.part ?? "")) {
         _around("TemplateInterp", "${", "tail", in_parentheses, "}")
     } else if (old.kind == "Name" && n.kind != "Name") {
         baml.sys.panic(
@@ -492,7 +494,7 @@ function _fitted(n: Node, old: Node) -> Node throws never {
     } else if (!is_line && old.kind == "Block") {
         _in_braces(n)
     } else if (old.part == "else_branch") {
-        if (n.kind == "IfExpr" || n.kind == "IfLetExpr") {
+        if (n.kind == "IfExpr" || n.kind == "IfBindingExpr") {
             n
         } else {
             _in_braces(n)
@@ -545,17 +547,17 @@ function _separator(owner: Kind, part: Part?) -> string? throws never {
 /// (internal) `new` where the list `old` was, both with what is between the parts.
 /// The separator and the comments before a part stay with it.
 function _list(owner: Kind, old: Node[], new: Node[]) -> Node[] throws never {
-    let name = old[0].part;
-    let separator = _separator(owner, name);
-    let is_block = old[0].is_line();
+    own name = old[0].part;
+    own separator = _separator(owner, name);
+    own is_block = old[0].is_line();
     if (separator == null && new.length() != 1) {
         baml.sys.panic(
             `the \`${name ?? owner}\` of a \`${owner}\` is one piece of code, not ${new.length()}`,
         );
     }
-    let before: map<int, Node[]> = {};
-    let texts: Node[] = [];
-    for (let n in old) {
+    own before: map<int, Node[]> = {};
+    own texts: Node[] = [];
+    for (own n in old) {
         if (n.kind == "Text") {
             texts.push(n);
         } else {
@@ -565,18 +567,18 @@ function _list(owner: Kind, old: Node[], new: Node[]) -> Node[] throws never {
             texts = [];
         }
     }
-    let between = _made("Text", name, separator ?? "", []);
+    own between = _made("Text", name, separator ?? "", []);
     // The `.` after the head of a path.
-    let is_led = old
+    own is_led = old
         .slice(0, old.find_index((n) -> { n.kind != "Text" }) ?? 0)
         .some((n) -> { n.part != null });
-    let out: Node[] = [];
-    for (let i = 0; i < new.length(); i += 1) {
-        let own = before.get(new[i]._id) ?? [];
+    own out: Node[] = [];
+    for (own i = 0; i < new.length(); i += 1) {
+        own own = before.get(new[i]._id) ?? [];
         if ((i > 0 || is_led) && !own.some((n) -> { n.part != null })) {
             out.push(between);
         }
-        for (let n in own) {
+        for (own n in own) {
             if (i > 0 || is_led || n.part == null) {
                 out.push(n);
             }
@@ -598,26 +600,26 @@ function _list(owner: Kind, old: Node[], new: Node[]) -> Node[] throws never {
 /// (internal) A copy in which `change` says what stands for each part, or `n` itself
 /// when that is null, for no change, for all of them.
 function _with_parts<E>(n: Node, change: (Node) -> Node[]? throws E) -> Node throws E {
-    let changes: Node[]?[] = n._parts.map(change);
+    own changes: Node[]?[] = n._parts.map(change);
     if (!changes.some((new) -> { new != null })) {
         return n;
     }
-    let is_same_list = (a: Node, b: Node) -> bool throws never {
+    own is_same_list = (a: Node, b: Node) -> bool throws never {
         a.part == b.part || a.is_line() && b.is_line()
     };
-    let out: Node[] = [];
-    let i = 0;
+    own out: Node[] = [];
+    own i = 0;
     while (i < n._parts.length()) {
-        let first = n._parts[i];
-        let last = i;
+        own first = n._parts[i];
+        own last = i;
         if (first.part != null) {
             last = n._parts.find_last_index((other) -> { is_same_list(first, other) }) ?? i;
         }
-        let old = n._parts.slice(i, last + 1);
-        let is_new = false;
-        let parts: Node[] = [];
-        for (let one in old) {
-            let new = changes[i];
+        own old = n._parts.slice(i, last + 1);
+        own is_new = false;
+        own parts: Node[] = [];
+        for (own one in old) {
+            own new = changes[i];
             if (new != null) {
                 is_new = true;
                 _append(parts, new);
@@ -643,19 +645,19 @@ function _with_parts<E>(n: Node, change: (Node) -> Node[]? throws E) -> Node thr
 function _with_all(n: Node, is_old: (Node) -> bool throws never, part: Part, codes: Code[]) -> Node
     throws never
 {
-    let first = n._parts.find(is_old)
+    own first = n._parts.find(is_old)
         ?? baml.sys.panic(`\`${n}\` has no \`${part}\`: write all of it with a quote`);
-    let old = n.children().filter(is_old);
-    let ids = codes.map((code) -> {
+    own old = n.children().filter(is_old);
+    own ids = codes.map((code) -> {
         match (code) {
-            let node: Node => node._id,
+            own node: Node => node._id,
             _ => 0,
         }
     });
-    let placed: Node[] = [];
-    for (let i = 0; i < codes.length(); i += 1) {
+    own placed: Node[] = [];
+    for (own i = 0; i < codes.length(); i += 1) {
         // Where it was, or the place of one that is gone, or a new place.
-        let at = old.find((one) -> { one._id != 0 && one._id == ids[i] })
+        own at = old.find((one) -> { one._id != 0 && one._id == ids[i] })
             ?? old.slice(i, i + 1).find((one) -> {
                 !ids.includes(one._id)
             })
@@ -669,7 +671,7 @@ function _with_all(n: Node, is_old: (Node) -> bool throws never, part: Part, cod
         _append(placed, _placed(codes[i], at, n.kind));
     }
     // All of them stand for the first old one.
-    let is_placed = false;
+    own is_placed = false;
     _with_parts(n, (one) -> {
         if (!is_old(one)) {
             null
@@ -686,14 +688,14 @@ function _with_all(n: Node, is_old: (Node) -> bool throws never, part: Part, cod
 function _mapped<E>(n: Node, owner: Kind?, change: (Node) -> Code? throws E, skip: Kind[]) -> Node[]
     throws E
 {
-    let inner = if (skip.includes(n.kind)) {
+    own inner = if (skip.includes(n.kind)) {
         n
     } else {
         _with_parts(n, (part) -> {
             if (part.kind == "Text" || part.kind == "Token") {
                 return null;
             }
-            let parts = _mapped(part, n.kind, change, skip);
+            own parts = _mapped(part, n.kind, change, skip);
             if (parts.length() != 1 || parts[0]._is_changed) {
                 parts
             } else {
@@ -716,7 +718,7 @@ function _mapped<E>(n: Node, owner: Kind?, change: (Node) -> Code? throws E, ski
                 baml.sys.panic(`\`${n}\` cannot be removed: its value is used`)
             }
         },
-        let code: Code => _placed(code, n, owner),
+        own code: Code => _placed(code, n, owner),
     }
 }
 
@@ -726,7 +728,7 @@ function _mapped<E>(n: Node, owner: Kind?, change: (Node) -> Code? throws E, ski
 function _declares(n: Node, name: Name) -> bool throws never {
     match (n.kind) {
         "Name" => _is_name(n, name),
-        // `x: let y` declares `y`.
+        // `x: own y` declares `y`.
         "FieldPattern" => _declares(n.get("pattern") ?? n.children()[0], name),
         "BindingPattern"
         | "Param"
@@ -736,7 +738,7 @@ function _declares(n: Node, name: Name) -> bool throws never {
         | "ArrayPattern"
         | "RestPattern"
         | "DestructurePattern"
-        | "LetStmt"
+        | "BindingStmt"
         | "ForInHeader"
         | "CForHeader"
         | "TemplateForOpen" => n.children().some((part) -> { _declares(part, name) }),
@@ -749,21 +751,21 @@ function _is_name(n: Node?, name: Name) -> bool throws never {
     if (n == null) {
         return false;
     }
-    let source = _source_of(n);
+    own source = _source_of(n);
     source == name._source && source.pieces[0].file == name._source.pieces[0].file
 }
 
 /// (internal)
 function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
-    let fail = () -> never throws never {
+    own fail = () -> never throws never {
         baml.sys.panic(
             `cannot rename \`${from}\` to \`${to}\`: \`${n}\` would mean something else`,
         )
     };
-    let is_path = n.kind == "PathExpr";
+    own is_path = n.kind == "PathExpr";
     // `Order { total }` is `Order { total: total }`.
-    let is_short_field = n.kind == "ObjectField" && n.get("value") == null;
-    let used: Node? = if (is_path) {
+    own is_short_field = n.kind == "ObjectField" && n.get("value") == null;
+    own used: Node? = if (is_path) {
         n.get("head")
     } else if (is_short_field) {
         n.get("key")
@@ -777,7 +779,7 @@ function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
         return if (is_path) {
             n.with("head", to)
         } else {
-            let value = _made("PathExpr", "value", "", [_head_of(to)]);
+            own value = _made("PathExpr", "value", "", [_head_of(to)]);
             Node {
                 ...n,
                 _is_changed: true,
@@ -788,11 +790,11 @@ function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
     if (is_path) {
         return n;
     }
-    let declaring: Part[] = ["pattern", "params", "binding", "trace", "header", "open"];
-    let outside: Part[] = ["init", "scrutinee", "iter", "else_branch", "header", "open"];
-    let is_declared = false;
-    for (let part in n.children()) {
-        let name = part.part ?? "body";
+    own declaring: Part[] = ["pattern", "params", "binding", "trace", "header", "open"];
+    own outside: Part[] = ["init", "scrutinee", "iter", "else_branch", "header", "open"];
+    own is_declared = false;
+    for (own part in n.children()) {
+        own name = part.part ?? "body";
         if (declaring.includes(name)) {
             is_declared = is_declared || _declares(part, from);
             if (_declares(part, to)) {
@@ -800,7 +802,7 @@ function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
             }
         }
     }
-    // How far a variable of `x is let y` goes is not in the tree.
+    // How far a variable of `x is own y` goes is not in the tree.
     if (
         is_declared && n.kind == "IsExpr"
             || n.kind == "QuoteExpr"
@@ -810,9 +812,9 @@ function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
     ) {
         fail();
     }
-    let is_after = false;
+    own is_after = false;
     _with_parts(n, (part) -> {
-        let name = part.part ?? "body";
+        own name = part.part ?? "body";
         if (
             is_after
                 || n.kind == "QuoteExpr"
@@ -822,8 +824,8 @@ function _renamed(n: Node, from: Name, to: Name) -> Node throws never {
             return null;
         }
         // What comes after it is about that variable.
-        is_after = part.kind == "LetStmt" && _declares(part, from);
-        let renamed = _renamed(part, from, to);
+        is_after = part.kind == "BindingStmt" && _declares(part, from);
+        own renamed = _renamed(part, from, to);
         if (renamed._is_changed) {
             [renamed]
         } else {
@@ -864,13 +866,13 @@ rust function _reply(message: string) -> string? throws never
 function _ask(wanted: "a block" | "an expression" | "a type", source: _Source) -> Node
     throws never
 {
-    let pieces = source.pieces;
-    let question = _Question {
+    own pieces = source.pieces;
+    own question = _Question {
         wanted: wanted,
         pieces: pieces,
     };
-    let tree = {
-        let reply: string = _reply(`parse ${baml.json.stringify(question)}`) else {
+    own tree = {
+        own reply: string = _reply(`parse ${baml.json.stringify(question)}`) else {
             baml.sys.panic(
                 "only a macro can look into code, while the compiler runs it",
             )
@@ -879,20 +881,20 @@ function _ask(wanted: "a block" | "an expression" | "a type", source: _Source) -
     } catch (e) {
         _ => baml.sys.panic(`the compiler did not answer: ${e}`),
     };
-    if let error: string = tree.error {
+    if own error: string = tree.error {
         baml.sys.panic(`\`${source.text()}\` is not ${wanted}: ${error}`);
     }
     // Two trees of the same code have the same numbers, which other trees do not
     // have. They are too small to overflow.
-    let state = baml.hash.DefaultHasher.new();
+    own state = baml.hash.DefaultHasher.new();
     wanted.hash(state);
-    for (let piece in pieces) {
+    for (own piece in pieces) {
         `${piece.file}:${piece.at}:${piece.text}`.hash(state);
     }
-    let first = (state.finish() >> 2 & (1 << 61) - 1) + 1;
-    let nodes: Node[] = [];
-    for (let i = 0; i < tree.nodes.length(); i += 3) {
-        let node = Node {
+    own first = (state.finish() >> 2 & (1 << 61) - 1) + 1;
+    own nodes: Node[] = [];
+    for (own i = 0; i < tree.nodes.length(); i += 3) {
+        own node = Node {
             kind: tree.kinds[tree.nodes[i]],
             part: tree.parts[tree.nodes[i + 1]],
             _id: first + nodes.length(),
@@ -905,8 +907,8 @@ function _ask(wanted: "a block" | "an expression" | "a type", source: _Source) -
         }
         nodes.push(node);
     }
-    for (let i = 0; i < tree.texts.length(); i += 1) {
-        let piece = pieces[tree.places[3 * i + 1]];
+    for (own i = 0; i < tree.texts.length(); i += 1) {
+        own piece = pieces[tree.places[3 * i + 1]];
         nodes[tree.places[3 * i]]._pieces.push(_cut(piece, tree.texts[i], tree.places[3 * i + 2]));
     }
     nodes[0]

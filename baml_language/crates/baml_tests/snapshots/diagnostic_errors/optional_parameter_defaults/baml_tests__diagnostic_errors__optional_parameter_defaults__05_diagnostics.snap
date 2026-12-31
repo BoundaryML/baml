@@ -97,7 +97,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × parameter defaults are not supported in lambda parameters
     ╭─[unsupported_contexts.baml:17:21]
- 17 │   let f = (x: int = 1) -> int { x }
+ 17 │   own f = (x: int = 1) -> int { x }
     ·                     ┬
     ·                     ╰── default value is not allowed here
     ╰────
@@ -114,7 +114,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[unsupported_contexts.baml:26:23]
- 26 │   let f: NamedLimit = Filtered
+ 26 │   own f: NamedLimit = Filtered
     ·                       ────┬───
     ·                           ╰── expected `NamedLimit`, found `(query: string, filter?: string | null) -> int throws never`
     ╰────

@@ -112,7 +112,7 @@ function LiveSmokeClaudeCodeImage(picture: image, client: ai.Client? = null, on_
 
 // Codex model ids change too often to pin one here, so this leaves the model
 // to the local Codex configuration.
-const LiveSmokeCodexClient = codex.CodexClient.new();
+global LiveSmokeCodexClient = codex.CodexClient.new();
 
 function LiveSmokeCodexImage_spec(picture: image) -> ai.FunctionSpec<LiveSmokeColor> {
     ai.FunctionSpec<LiveSmokeColor> {
@@ -149,7 +149,7 @@ function live_google_answers() -> bool {
 
 // The one content assertion here: the color is the proof the image arrived.
 function live_claude_code_sees_image() -> bool {
-    let red = baml.media.Image.from_base64(
+    own red = baml.media.Image.from_base64(
         "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mP4z8BAEmIY1TCqYfhqAACQ+f8B8u7oVwAAAABJRU5ErkJggg==",
         "image/png",
     );
@@ -157,7 +157,7 @@ function live_claude_code_sees_image() -> bool {
 }
 
 function live_codex_sees_image() -> bool {
-    let red = baml.media.Image.from_base64(
+    own red = baml.media.Image.from_base64(
         "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mP4z8BAEmIY1TCqYfhqAACQ+f8B8u7oVwAAAABJRU5ErkJggg==",
         "image/png",
     );
@@ -167,7 +167,7 @@ function live_codex_sees_image() -> bool {
 // The Claude Code client authenticates through the local `claude` CLI, not an
 // API key, so its gate is whether that CLI runs.
 function claude_cli_available() -> bool {
-    let out = baml.sys.run("claude", args = ["--version"], capture_output = true) catch_all (e) {
+    own out = baml.sys.run("claude", args = ["--version"], capture_output = true) catch_all (e) {
         _ => {
             return false;
         },
@@ -177,7 +177,7 @@ function claude_cli_available() -> bool {
 
 // Like `claude`, the Codex client authenticates through its local CLI.
 function codex_cli_available() -> bool {
-    let out = baml.sys.run("codex", args = ["--version"], capture_output = true) catch_all (e) {
+    own out = baml.sys.run("codex", args = ["--version"], capture_output = true) catch_all (e) {
         _ => {
             return false;
         },

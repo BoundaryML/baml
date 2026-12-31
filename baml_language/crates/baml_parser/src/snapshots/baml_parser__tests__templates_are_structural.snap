@@ -1,6 +1,6 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"function f(xs: int[]) -> string {\\n  let s = `n=${xs.len()} ${for (let x in xs)}${x},${endfor} ${if xs.len() > 1}many${else if xs.len() == 1}one${else}none${endif} ${if (true) { \\\"y\\\" } else { \\\"n\\\" }} ${ let w = 1; w }`\\n  tag`x${s}`\\n}\\n\")"
+expression: "tree(\"function f(xs: int[]) -> string {\\n  own s = `n=${xs.len()} ${for (own x in xs)}${x},${endfor} ${if xs.len() > 1}many${else if xs.len() == 1}one${else}none${endif} ${if (true) { \\\"y\\\" } else { \\\"n\\\" }} ${ own w = 1; w }`\\n  tag`x${s}`\\n}\\n\")"
 ---
 SourceFile@0..230
   items: FunctionDef@0..230
@@ -28,8 +28,8 @@ SourceFile@0..230
           token: Word "string" @25..31
     body: Block@32..230
       l: LBrace "{" @32..33
-      stmts: LetStmt@36..215
-        introducer: Let "let" @36..39
+      stmts: BindingStmt@36..215
+        introducer: Own "own" @36..39
         pattern: BindingPattern@40..41
           name: Name@40..41
             token: Word "s" @40..41
@@ -58,7 +58,7 @@ SourceFile@0..230
               header: ParenForInHeader@65..78
                 l: LParen "(" @65..66
                 header: ForInHeader@66..77
-                  introducer: Let "let" @66..69
+                  introducer: Own "own" @66..69
                   pattern: BindingPattern@70..71
                     name: Name@70..71
                       token: Word "x" @70..71
@@ -154,8 +154,8 @@ SourceFile@0..230
           parts: TemplateChunk " " @196..197
           parts: TemplateInterp@197..214
             open: DollarLBrace "${" @197..199
-            stmts: LetStmt@200..210
-              introducer: Let "let" @200..203
+            stmts: BindingStmt@200..210
+              introducer: Own "own" @200..203
               pattern: BindingPattern@204..205
                 name: Name@204..205
                   token: Word "w" @204..205

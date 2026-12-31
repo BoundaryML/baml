@@ -45,7 +45,7 @@ class Interrupt {
 // The brain: given the running transcript, decide the next single step.
 // ---------------------------------------------------------------------------
 function decide(transcript: string) -> Step {
-    let client = Brain;
+    own client = Brain;
     run(client, prompt`
         You are bamlcode, a CLI coding agent (think "Claude Code") operating inside the
         user's current working directory. You complete software tasks by taking ONE tool
@@ -88,8 +88,8 @@ function tool_read_file(path: string) -> string {
     if (!baml.fs.exists(path)) {
         return "ERROR: no such file: " + path;
     };
-    let body = baml.fs.read(path);
-    let numbered = with_line_numbers(body);
+    own body = baml.fs.read(path);
+    own numbered = with_line_numbers(body);
     "Contents of " + path + ":\n" + numbered
 }
 
@@ -97,7 +97,7 @@ function tool_write_file(path: string, content: string) -> string {
     if (path.trim().length() == 0) {
         return "ERROR: write_file needs a `path`.";
     };
-    let n = baml.fs.write(path, content);
+    own n = baml.fs.write(path, content);
     "Wrote " + baml.unstable.string(n) + " bytes to " + path + "."
 }
 
@@ -105,17 +105,17 @@ function tool_edit_file(path: string, old_str: string, new_str: string) -> strin
     if (!baml.fs.exists(path)) {
         return "ERROR: no such file: " + path;
     };
-    let original = baml.fs.read(path);
+    own original = baml.fs.read(path);
     if (!original.includes(old_str)) {
         return "ERROR: old_str was not found in " + path + ". Read the file again and copy the exact text.";
     };
-    let updated = original.replace(old_str, new_str);
+    own updated = original.replace(old_str, new_str);
     baml.fs.write(path, updated);
     "Edited " + path + " (replaced 1 occurrence)."
 }
 
 function tool_list_dir(path: string) -> string {
-    let dir = if (path.trim().length() == 0) {
+    own dir = if (path.trim().length() == 0) {
         "."
     } else {
         path
@@ -123,10 +123,10 @@ function tool_list_dir(path: string) -> string {
     if (!baml.fs.exists(dir)) {
         return "ERROR: no such directory: " + dir;
     };
-    let entries = baml.fs.read_dir(dir);
-    let lines: string[] = [];
-    for (let e in entries) {
-        let mark = if (e.is_dir) {
+    own entries = baml.fs.read_dir(dir);
+    own lines: string[] = [];
+    for (own e in entries) {
+        own mark = if (e.is_dir) {
             "/"
         } else {
             ""
@@ -143,11 +143,11 @@ function tool_run_bash(command: string) -> string {
     if (command.trim().length() == 0) {
         return "ERROR: run_bash needs a `command`.";
     };
-    let out = baml.sys.shell(command, null);
-    let stdout = out.stdout.to_string();
-    let stderr = out.stderr.to_string();
-    let header = "exit code: " + baml.unstable.string(out.exit_code);
-    let with_out = if (stdout.trim().length() > 0) {
+    own out = baml.sys.shell(command, null);
+    own stdout = out.stdout.to_string();
+    own stderr = out.stderr.to_string();
+    own header = "exit code: " + baml.unstable.string(out.exit_code);
+    own with_out = if (stdout.trim().length() > 0) {
         header + "\n--- stdout ---\n" + stdout
     } else {
         header
@@ -221,17 +221,17 @@ function describe_call(step: Step) -> string {
 // Streams progress to the terminal and returns the answer + updated transcript.
 // ---------------------------------------------------------------------------
 function run_turn(history: string, user_msg: string) -> Turn {
-    let transcript = history + "\nUSER: " + user_msg + "\n";
-    let steps = 0;
-    let answer = "";
-    let max_steps = 30;
+    own transcript = history + "\nUSER: " + user_msg + "\n";
+    own steps = 0;
+    own answer = "";
+    own max_steps = 30;
 
     while (steps < max_steps) {
         // Pure agent loop. Interruption is handled concurrently by the
         // supervisor that spawns this turn (see run_supervised), which can
         // cancel() the whole task mid-step — no in-loop polling needed.
         steps = steps + 1;
-        let step = decide(transcript);
+        own step = decide(transcript);
 
         if (step.action == "respond") {
             answer = step.message ?? "";
@@ -246,11 +246,11 @@ function run_turn(history: string, user_msg: string) -> Turn {
             };
         };
 
-        let call = describe_call(step);
+        own call = describe_call(step);
         say("  " + dim(step.thought) + "\n");
         say("  " + arrow(call) + "\n");
 
-        let result = execute(step);
+        own result = execute(step);
         say(style_result(clip(result, 1200)) + "\n");
 
         transcript
@@ -279,7 +279,7 @@ function run_turn(history: string, user_msg: string) -> Turn {
 
 // Build the Turn returned when a turn is cancelled, and tell the user.
 function interrupt_turn(transcript: string, steps: int) -> Turn {
-    let note = "⨂ interrupted.";
+    own note = "⨂ interrupted.";
     say("\n" + root.ansi.yellow(note) + "\n");
     Turn {
         answer: note,
@@ -293,7 +293,7 @@ function interrupt_turn(transcript: string, steps: int) -> Turn {
 // Peek at stdin (non-blocking, ~0.1s) for input. Esc + enter cancels the
 // turn; any other line is staged to run after it.
 function poll_interrupt() -> Interrupt {
-    let out = baml.sys.shell("IFS= read -r -t 0.1 __l; rc=$?; printf '%s' \"$__l\"; exit $rc", null);
+    own out = baml.sys.shell("IFS= read -r -t 0.1 __l; rc=$?; printf '%s' \"$__l\"; exit $rc", null);
     if (out.exit_code != 0) {
         return Interrupt { cancel: false, queued: "" };
     };
@@ -304,7 +304,7 @@ function poll_interrupt() -> Interrupt {
 // ESC byte — trim() leaves it intact) cancels the turn; any other text is
 // staged to run after it. A bare empty enter is ignored.
 function classify_interrupt(raw: string) -> Interrupt {
-    let line = raw.trim();
+    own line = raw.trim();
     if (line.includes(root.ansi.esc())) {
         Interrupt { cancel: true, queued: "" }
     } else {
@@ -318,18 +318,18 @@ function classify_interrupt(raw: string) -> Interrupt {
 // even during an in-flight LLM call; any other line queues to run after the
 // turn (returned on Turn.queued) without disturbing it.
 function run_supervised(history: string, msg: string) -> Turn {
-    let fut = spawn {
+    own fut = spawn {
         run_turn(history, msg)
     };
 
-    let cancelled = false;
-    let queued: string[] = [];
-    let watching = true;
+    own cancelled = false;
+    own queued: string[] = [];
+    own watching = true;
     while (watching) {
         if (fut.is_settled()) {
             watching = false;
         } else {
-            let probe = poll_interrupt();
+            own probe = poll_interrupt();
             if (probe.cancel) {
                 fut.cancel();
                 cancelled = true;
@@ -352,7 +352,7 @@ function run_supervised(history: string, msg: string) -> Turn {
         };
     }
 
-    let turn = if (cancelled) {
+    own turn = if (cancelled) {
         interrupt_turn(history, 0)
     } else {
         (await fut) catch (e) {
@@ -386,18 +386,18 @@ function run_supervised(history: string, msg: string) -> Turn {
 // read_line picks each line up as its own turn. No queue file involved.)
 function main() -> string {
     say(banner());
-    let history = "";
-    let queue: string[] = [];
-    let running = true;
+    own history = "";
+    own queue: string[] = [];
+    own running = true;
 
     while (running) {
         say(prompt_label(queue));
-        let line = read_line();
+        own line = read_line();
         if (line.eof) {
             say("\n");
             running = false;
         } else {
-            let msg = line.text.trim();
+            own msg = line.text.trim();
             if (msg == "exit" || msg == "quit" || msg == "/exit") {
                 running = false;
             } else if (msg == "/queue" || msg == "/q") {
@@ -424,9 +424,9 @@ function main() -> string {
                 // Run the typed task now, then drain anything staged with /queue
                 // or typed while it ran. (Press esc + enter mid-turn to cancel;
                 //  any other typed line queues to run after the turn.)
-                let turn = run_supervised(history, msg);
+                own turn = run_supervised(history, msg);
                 history = turn.transcript;
-                for (let q in turn.queued) {
+                for (own q in turn.queued) {
                     queue.push(q);
                 }
                 // If the user cancelled, leave the staged queue for later.
@@ -445,10 +445,10 @@ function main() -> string {
 // Run every queued message in order, threading history through each turn.
 // Lines typed while a queued turn runs join the back of the same batch.
 function run_queue(history: string, queue: string[]) -> string {
-    let h = history;
-    let i = 0;
+    own h = history;
+    own i = 0;
     while (i < queue.length()) {
-        let m = queue[i];
+        own m = queue[i];
         i = i + 1;
         say(
             root.ansi
@@ -462,13 +462,13 @@ function run_queue(history: string, queue: string[]) -> string {
                 )
                 + "\n",
         );
-        let t = run_supervised(h, m);
+        own t = run_supervised(h, m);
         h = t.transcript;
-        for (let q in t.queued) {
+        for (own q in t.queued) {
             queue.push(q);
         }
         if (t.interrupted) {
-            let left = queue.length() - i;
+            own left = queue.length() - i;
             say(
                 root.ansi
                     .yellow(
@@ -487,7 +487,7 @@ function run_queue(history: string, queue: string[]) -> string {
 // One-shot mode for scripting/tests. Returns just the final answer.
 // baml run agent.ask --json-args '{"task": "..."}'
 function ask(task: string) -> string {
-    let turn = run_turn("", task);
+    own turn = run_turn("", task);
     turn.answer
 }
 
@@ -512,9 +512,9 @@ function show_queue(queue: string[]) -> string {
     if (queue.length() == 0) {
         "  (queue empty)\n"
     } else {
-        let lines: string[] = [];
-        let i = 0;
-        for (let m in queue) {
+        own lines: string[] = [];
+        own i = 0;
+        for (own m in queue) {
             i = i + 1;
             lines.push("  " + root.ansi.cyan(baml.unstable.string(i) + ".") + " " + m);
         }
@@ -543,14 +543,14 @@ class Line {
 
 // Read one line from the terminal (inherited stdin). eof=true at end of input.
 function read_line() -> Line {
-    let out = baml.sys.shell("IFS= read -r __l; rc=$?; printf '%s' \"$__l\"; exit $rc", null);
+    own out = baml.sys.shell("IFS= read -r __l; rc=$?; printf '%s' \"$__l\"; exit $rc", null);
     Line { text: out.stdout.to_string(), eof: out.exit_code != 0 }
 }
 
 // Write directly to the controlling terminal so output streams live
 // (baml captures normal stdout, so we bypass it via /dev/tty).
 function say(text: string) -> void {
-    let opts = baml.sys.ProcessOptions { cwd: null, env: null, timeout_ms: null, stdin: text };
+    own opts = baml.sys.ProcessOptions { cwd: null, env: null, timeout_ms: null, stdin: text };
     baml.sys.shell("cat > /dev/tty 2>/dev/null", opts);
 }
 
@@ -600,7 +600,7 @@ function arrow(s: string) -> string {
 
 // Tool result: dim by default, red when it's an error.
 function style_result(result: string) -> string {
-    let body = indent(result);
+    own body = indent(result);
     if (result.starts_with("ERROR")) {
         root.ansi.red(body)
     } else {
@@ -609,19 +609,19 @@ function style_result(result: string) -> string {
 }
 
 function indent(s: string) -> string {
-    let lines = s.lines();
-    let out: string[] = [];
-    for (let l in lines) {
+    own lines = s.lines();
+    own out: string[] = [];
+    for (own l in lines) {
         out.push("    " + l);
     }
     out.join("\n")
 }
 
 function with_line_numbers(body: string) -> string {
-    let lines = body.lines();
-    let out: string[] = [];
-    let i = 0;
-    for (let l in lines) {
+    own lines = body.lines();
+    own out: string[] = [];
+    own i = 0;
+    for (own l in lines) {
         i = i + 1;
         out.push(baml.unstable.string(i) + "\t" + l);
     }

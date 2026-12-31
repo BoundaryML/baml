@@ -21,7 +21,8 @@ contexts:
     - include: function
     - include: testset
     - include: test
-    - include: let-statement
+    - include: global-statement
+    - include: binding-statement
     - include: semicolon
     - include: associated-type
     - include: member-fragment
@@ -41,10 +42,8 @@ contexts:
     - include: pattern
     - include: comma
   array-destructure-pattern:
-    - match: '(?:\b((?:let|const))\b\s*)?(\[)'
-      captures:
-        1: keyword.declaration.binding.baml
-        2: punctuation.definition.array.begin.baml
+    - match: '\['
+      scope: punctuation.definition.array.begin.baml
       push: array-destructure-pattern--body
   array-destructure-rest-operator:
     - match: '\.\.'
@@ -193,7 +192,7 @@ contexts:
       scope: punctuation.section.interpolation.end.baml
       pop: true
     - include: comments
-    - include: backtick-interpolation-let-statement
+    - include: backtick-interpolation-binding-statement
     - include: block-contents
     - include: expression
     - include: semicolon
@@ -202,17 +201,17 @@ contexts:
       captures:
         1: punctuation.section.interpolation.begin.baml
       push: backtick-expression-interpolation--body
-  backtick-for-c-style-let-initializer--body:
+  backtick-for-c-style-binding-initializer--body:
     - meta_scope: meta.for.initializer.baml
     - match: '(?=;)'
       pop: true
     - include: comments
     - include: pattern
-    - include: let-else-clause
+    - include: binding-else-clause
     - include: expression
-  backtick-for-c-style-let-initializer:
-    - match: '(?=(?:let|const)\b)'
-      push: backtick-for-c-style-let-initializer--body
+  backtick-for-c-style-binding-initializer:
+    - match: '(?=(?<![\w$-])own(?![\w$-])(?=\s+(?!(?:as|catch_all_panics)(?![\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|\s+(?:as|catch_all_panics)\s*(?::|in\b|=(?![=>]))|\s*(?:\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\)|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])\s*(?::|in\b|=(?![=>]))|\s+\((?!(?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\))|\s+\[(?!(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])))'
+      push: backtick-for-c-style-binding-initializer--body
   backtick-for-open--body:
     - meta_scope: meta.interpolation.control.for.baml
     - match: '\}'
@@ -234,7 +233,7 @@ contexts:
       scope: punctuation.definition.for-header.end.baml
       pop: true
     - include: comments
-    - include: backtick-for-c-style-let-initializer
+    - include: backtick-for-c-style-binding-initializer
     - include: semicolon
     - include: expression
   backtick-for-parenthesized-c-style-header:
@@ -252,7 +251,7 @@ contexts:
     - include: for-in-keyword
     - include: expression
   backtick-for-parenthesized-in-header:
-    - match: '\G\s*(\()(?=\s*(?:let|const)\b(?:(?![=;]).)*\bin\b)'
+    - match: '\G\s*(\()(?=\s*(?<![\w$-])own(?![\w$-])(?=\s+(?!(?:as|catch_all_panics)(?![\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|\s+(?:as|catch_all_panics)\s*(?::|in\b|=(?![=>]))|\s*(?:\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\)|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])\s*(?::|in\b|=(?![=>]))|\s+\((?!(?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\))|\s+\[(?!(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\]))(?:(?![=;]).)*\bin\b)'
       captures:
         1: punctuation.definition.for-header.begin.baml
       push: backtick-for-parenthesized-in-header--body
@@ -265,7 +264,7 @@ contexts:
     - include: for-in-keyword
     - include: condition-expression
   backtick-for-unparenthesized-header:
-    - match: '\G\s*(?=(?:let|const)\b)'
+    - match: '\G\s*(?=(?<![\w$-])own(?![\w$-])(?=\s+(?!(?:as|catch_all_panics)(?![\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|\s+(?:as|catch_all_panics)\s*(?::|in\b|=(?![=>]))|\s*(?:\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\)|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])\s*(?::|in\b|=(?![=>]))|\s+\((?!(?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\))|\s+\[(?!(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])))'
       push: backtick-for-unparenthesized-header--body
   backtick-if-condition--body:
     - meta_scope: meta.if.condition.baml
@@ -297,26 +296,26 @@ contexts:
     - include: backtick-endfor
     - include: backtick-endif
     - include: backtick-expression-interpolation
-  backtick-interpolation-let-pattern--body:
+  backtick-interpolation-binding-pattern--body:
     - meta_scope: meta.pattern.statement.baml
     - match: '(?=\s*=)'
       pop: true
     - include: comments
     - include: pattern
-  backtick-interpolation-let-pattern:
+  backtick-interpolation-binding-pattern:
     - match: '\G\s*'
-      push: backtick-interpolation-let-pattern--body
-  backtick-interpolation-let-statement--body:
-    - meta_scope: meta.statement.let.baml
+      push: backtick-interpolation-binding-pattern--body
+  backtick-interpolation-binding-statement--body:
+    - meta_scope: meta.statement.binding.baml
     - match: '(?=;|\})'
       pop: true
     - include: comments
-    - include: backtick-interpolation-let-pattern
+    - include: backtick-interpolation-binding-pattern
     - include: assignment-operator
     - include: expression
-  backtick-interpolation-let-statement:
-    - match: '(?=(?:let|const)\b)'
-      push: backtick-interpolation-let-statement--body
+  backtick-interpolation-binding-statement:
+    - match: '(?=(?<![\w$-])own(?![\w$-])(?=\s+(?!(?:as|catch_all_panics)(?![\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|\s+(?:as|catch_all_panics)\s*(?::|in\b|=(?![=>]))|\s*(?:\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\)|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])\s*(?::|in\b|=(?![=>]))|\s+\((?!(?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\))|\s+\[(?!(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])))'
+      push: backtick-interpolation-binding-statement--body
   backtick-string:
     - include: backtick-string-8
     - include: backtick-string-7
@@ -440,7 +439,7 @@ contexts:
         1: punctuation.definition.annotation.baml storage.type.annotation.baml
         2: storage.type.annotation.baml
   bare-binding-pattern:
-    - match: '\b((?:let|const))\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b'
+    - match: '(?<![\w$-])(own)\s+((?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b'
       scope: meta.pattern.binding.baml
       captures:
         1: keyword.declaration.binding.baml
@@ -448,6 +447,38 @@ contexts:
   bigint-literal:
     - match: '\b[0-9]+n'
       scope: constant.numeric.bigint.baml
+  binding-else-clause--body:
+    - meta_scope: meta.statement.binding.else.baml
+    - match: '(?<=\})'
+      pop: true
+    - include: comments
+    - include: code-block
+  binding-else-clause:
+    - match: '\b(else)\b(?=\s*\{)'
+      captures:
+        1: keyword.control.conditional.else.baml
+      push: binding-else-clause--body
+  binding-statement--body:
+    - meta_scope: meta.statement.binding.baml
+    - match: '(?=[;}]|$)'
+      pop: true
+    - include: comments
+    - include: binding-statement-pattern
+    - include: assignment-operator
+    - include: binding-else-clause
+    - include: expression
+  binding-statement:
+    - match: '(?:^\s*|\G\s*|(?<=[{;}])\s*)(?=(?<![\w$-])own(?![\w$-])(?=\s+(?!(?:as|catch_all_panics)(?![\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|\s+(?:as|catch_all_panics)\s*(?::|in\b|=(?![=>]))|\s*(?:\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\)|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])\s*(?::|in\b|=(?![=>]))|\s+\((?!(?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\))|\s+\[(?!(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])))'
+      push: binding-statement--body
+  binding-statement-pattern--body:
+    - meta_scope: meta.pattern.statement.baml
+    - match: '(?=\s*=)'
+      pop: true
+    - include: comments
+    - include: pattern
+  binding-statement-pattern:
+    - match: '\G\s*'
+      push: binding-statement-pattern--body
   block-comment--body:
     - meta_scope: comment.block.baml
     - match: '\*/'
@@ -459,8 +490,8 @@ contexts:
     - include: comments
     - include: testset
     - include: test
-    - include: let-type-statement
-    - include: let-statement
+    - include: type-binding-statement
+    - include: binding-statement
     - include: return-statement
     - include: break-statement
     - include: continue-statement
@@ -473,6 +504,104 @@ contexts:
   boolean-literal:
     - match: '\b(?:true|false)\b'
       scope: constant.language.boolean.baml
+  bound-annotation--body:
+    - match: '(?=[,)\]}])'
+      pop: true
+    - include: comments
+    - include: bound-annotation-type-arguments
+    - include: pattern
+  bound-annotation:
+    - match: ':'
+      scope: punctuation.separator.colon.baml
+      push: bound-annotation--body
+  bound-annotation-type-arguments--body:
+    - meta_scope: meta.type-arguments.baml
+    - match: '>'
+      scope: punctuation.definition.type-arguments.end.baml
+      pop: true
+    - include: comments
+    - include: bound-annotation-type-arguments
+    - include: type-expression
+  bound-annotation-type-arguments:
+    - match: '<'
+      scope: punctuation.definition.type-arguments.begin.baml
+      push: bound-annotation-type-arguments--body
+  bound-array-destructure-pattern--body:
+    - meta_scope: meta.pattern.destructure.array.baml
+    - match: '(\])(?:\s*(:)\s*((?:(?!\s*(?:in\b|if\b|=>|=|[,}\)])).)+))?'
+      captures:
+        1: punctuation.definition.array.end.baml
+        2: punctuation.separator.colon.baml
+      pop: true
+    - include: comments
+    - include: array-destructure-rest-operator
+    - include: bound-pattern
+    - include: comma
+  bound-array-destructure-pattern:
+    - match: '\['
+      scope: punctuation.definition.array.begin.baml
+      push: bound-array-destructure-pattern--body
+  bound-class-destructure-body--body:
+    - meta_scope: meta.pattern.destructure.class.body.baml
+    - match: '\}'
+      scope: punctuation.definition.pattern.destructure.end.baml
+      pop: true
+    - include: comments
+    - include: bound-class-destructure-field
+    - include: comma
+  bound-class-destructure-body:
+    - match: '\{'
+      scope: punctuation.definition.pattern.destructure.begin.baml
+      push: bound-class-destructure-body--body
+  bound-class-destructure-field--body:
+    - meta_scope: meta.pattern.destructure.class.field.baml
+    - match: '(?=,|\})'
+      pop: true
+    - include: comments
+    - include: bound-pattern
+  bound-class-destructure-field:
+    - match: '\b(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b\s*(:)?'
+      captures:
+        1: variable.other.property.baml
+        2: punctuation.separator.colon.baml
+      push: bound-class-destructure-field--body
+  bound-class-destructure-pattern--body:
+    - meta_scope: meta.pattern.destructure.class.baml
+    - match: '(?<=\})'
+      pop: true
+    - include: comments
+    - include: type-expression
+    - include: bound-class-destructure-body
+  bound-class-destructure-pattern:
+    - match: '\b(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*\b\s*(?=(?:<[^{}=;\r\n]*>\s*)?\{))'
+      captures:
+        1: meta.type-reference.baml
+      push: bound-class-destructure-pattern--body
+  bound-name-pattern:
+    - match: '\b(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*(?![\w$-])(?!\s*[.<])'
+      scope: variable.other.binding.baml
+  bound-pattern:
+    - include: bound-annotation
+    - include: comments
+    - include: wildcard-pattern
+    - include: bound-class-destructure-pattern
+    - include: bound-array-destructure-pattern
+    - include: bound-tuple-destructure-pattern
+    - include: type-literal
+    - include: bound-name-pattern
+    - include: type-expression
+  bound-tuple-destructure-pattern--body:
+    - meta_scope: meta.pattern.destructure.tuple.baml
+    - match: '\)'
+      scope: punctuation.definition.group.end.baml
+      pop: true
+    - include: comments
+    - include: bound-pattern
+    - include: comma
+  bound-tuple-destructure-pattern:
+    - match: '\('
+      scope: punctuation.definition.group.begin.baml
+      push: bound-tuple-destructure-pattern--body
   braced-expression--body:
     - meta_scope: meta.expression.braced.baml
     - match: '\}'
@@ -576,7 +705,7 @@ contexts:
       push: catch-expression--body
   class--body:
     - meta_scope: meta.class.baml
-    - match: '(?<=\})|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
+    - match: '(?<=\})|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|global\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|#\[))'
       pop: true
     - include: comments
     - include: class-header
@@ -636,14 +765,13 @@ contexts:
     - include: type-expression
     - include: class-destructure-body
   class-destructure-pattern:
-    - match: '\b(?:((?:let|const))\s+)?(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*)\b\s*(?=(?:<[^{}=;\r\n]*>\s*)?\{)'
+    - match: '\b(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*\b\s*(?=(?:<[^{}=;\r\n]*>\s*)?\{))'
       captures:
-        1: keyword.declaration.binding.baml
-        2: meta.type-reference.baml
+        1: meta.type-reference.baml
       push: class-destructure-pattern--body
   class-header--body:
     - meta_scope: meta.class.header.baml
-    - match: '(?=\{)|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
+    - match: '(?=\{)|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|global\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|#\[))'
       pop: true
     - include: comments
     - include: declaration-type-parameters
@@ -710,8 +838,36 @@ contexts:
       captures:
         1: keyword.operator.expression.is.baml
       push: condition-is-pattern-expression--body
+  condition-own-bound-annotation--body:
+    - match: '(?=\{)|(?=\s*(?:=|&&|\|\||[,;)\]}]|\b(?:if|in)\b|$))'
+      pop: true
+    - include: comments
+    - include: bound-annotation-type-arguments
+    - include: pattern
+  condition-own-bound-annotation:
+    - match: ':'
+      scope: punctuation.separator.colon.baml
+      push: condition-own-bound-annotation--body
+  condition-own-pattern--body:
+    - meta_scope: meta.pattern.binding.baml
+    - match: '(?=\{)|(?=\s*(?:=|&&|\|\||[,;)\]}]|\b(?:if|in)\b|$))'
+      pop: true
+    - include: condition-own-bound-annotation
+    - include: comments
+    - include: wildcard-pattern
+    - include: bound-array-destructure-pattern
+    - include: bound-tuple-destructure-pattern
+    - include: type-literal
+    - include: bound-name-pattern
+    - include: type-expression
+  condition-own-pattern:
+    - match: '(?<![\w$-])(own)(?![\w$-])(?=\s*\(|\s*\[(?!\s*\](?!\s*(?::|in\b|=(?![=>]))))|\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\s*\|(?!\|))'
+      captures:
+        1: keyword.declaration.binding.baml
+      push: condition-own-pattern--body
   condition-pattern:
     - include: comments
+    - include: condition-own-pattern
     - include: wildcard-binding-pattern
     - include: typed-binding-pattern
     - include: array-destructure-pattern
@@ -828,7 +984,7 @@ contexts:
         2: variable.other.readwrite.baml
   enum--body:
     - meta_scope: meta.enum.baml
-    - match: '(?<=\})|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
+    - match: '(?<=\})|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|global\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|#\[))'
       pop: true
     - include: comments
     - include: enum-header
@@ -840,7 +996,7 @@ contexts:
       push: enum--body
   enum-body--body:
     - meta_scope: meta.enum.body.baml
-    - match: '\}|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
+    - match: '\}|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|global\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|#\[))'
       scope: punctuation.definition.block.end.baml
       pop: true
     - include: comments
@@ -855,7 +1011,7 @@ contexts:
       push: enum-body--body
   enum-header--body:
     - meta_scope: meta.enum.header.baml
-    - match: '(?=\{)|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
+    - match: '(?=\{)|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|global\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|#\[))'
       pop: true
     - include: comments
     - include: enum-name
@@ -888,6 +1044,7 @@ contexts:
     - include: if-expression
     - include: match-expression
     - include: quote-expression
+    - include: scope-expression
     - include: spawn-expression
     - include: map-expression
     - include: constructor-expression
@@ -990,17 +1147,17 @@ contexts:
   float-literal:
     - match: '\b[0-9]+(?:\.[0-9]+[eE][+-]?[0-9]+|\.[0-9]+|[eE][+-]?[0-9]+)'
       scope: constant.numeric.float.baml
-  for-c-style-let-initializer--body:
+  for-c-style-binding-initializer--body:
     - meta_scope: meta.for.initializer.baml
     - match: '(?=;)'
       pop: true
     - include: comments
     - include: pattern
-    - include: let-else-clause
+    - include: binding-else-clause
     - include: expression
-  for-c-style-let-initializer:
-    - match: '(?=(?:let|const)\b)'
-      push: for-c-style-let-initializer--body
+  for-c-style-binding-initializer:
+    - match: '(?=(?<![\w$-])own(?![\w$-])(?=\s+(?!(?:as|catch_all_panics)(?![\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|\s+(?:as|catch_all_panics)\s*(?::|in\b|=(?![=>]))|\s*(?:\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\)|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])\s*(?::|in\b|=(?![=>]))|\s+\((?!(?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\))|\s+\[(?!(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])))'
+      push: for-c-style-binding-initializer--body
   for-in-keyword:
     - match: '\bin\b'
       scope: keyword.operator.expression.in.baml
@@ -1011,7 +1168,7 @@ contexts:
     - include: comments
     - include: pattern
   for-in-pattern:
-    - match: '(?=(?:let|const)\b)'
+    - match: '(?=(?<![\w$-])own(?![\w$-])(?=\s+(?!(?:as|catch_all_panics)(?![\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|\s+(?:as|catch_all_panics)\s*(?::|in\b|=(?![=>]))|\s*(?:\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\)|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])\s*(?::|in\b|=(?![=>]))|\s+\((?!(?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\))|\s+\[(?!(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])))'
       push: for-in-pattern--body
   for-parenthesized-c-style-header--body:
     - meta_scope: meta.for.header.baml
@@ -1019,7 +1176,7 @@ contexts:
       scope: punctuation.definition.for-header.end.baml
       pop: true
     - include: comments
-    - include: for-c-style-let-initializer
+    - include: for-c-style-binding-initializer
     - include: semicolon
     - include: expression
   for-parenthesized-c-style-header:
@@ -1037,7 +1194,7 @@ contexts:
     - include: for-in-keyword
     - include: expression
   for-parenthesized-in-header:
-    - match: '\G\s*(\()(?=\s*(?:let|const)\b(?:(?![=;]).)*\bin\b)'
+    - match: '\G\s*(\()(?=\s*(?<![\w$-])own(?![\w$-])(?=\s+(?!(?:as|catch_all_panics)(?![\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|\s+(?:as|catch_all_panics)\s*(?::|in\b|=(?![=>]))|\s*(?:\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\)|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])\s*(?::|in\b|=(?![=>]))|\s+\((?!(?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\))|\s+\[(?!(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\]))(?:(?![=;]).)*\bin\b)'
       captures:
         1: punctuation.definition.for-header.begin.baml
       push: for-parenthesized-in-header--body
@@ -1064,7 +1221,7 @@ contexts:
     - include: for-in-keyword
     - include: condition-expression
   for-unparenthesized-header:
-    - match: '\G\s*(?=(?:let|const)\b)'
+    - match: '\G\s*(?=(?<![\w$-])own(?![\w$-])(?=\s+(?!(?:as|catch_all_panics)(?![\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|\s+(?:as|catch_all_panics)\s*(?::|in\b|=(?![=>]))|\s*(?:\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\)|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])\s*(?::|in\b|=(?![=>]))|\s+\((?!(?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\))|\s+\[(?!(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])))'
       push: for-unparenthesized-header--body
   function--body:
     - meta_scope: meta.function.baml
@@ -1142,6 +1299,30 @@ contexts:
       captures:
         1: keyword.operator.arrow.baml
       push: function-return-type--body
+  global-statement--body:
+    - meta_scope: meta.statement.global.baml
+    - match: '(?=[;}]|$)'
+      pop: true
+    - include: comments
+    - include: global-statement-name
+    - include: assignment-operator
+    - include: expression
+  global-statement:
+    - match: '(?:^\s*|\G\s*|(?<=[{;}])\s*)(?=global\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)'
+      push: global-statement--body
+  global-statement-name--body:
+    - meta_scope: meta.pattern.binding.baml
+    - match: '(?=\s*=|[;}]|$)'
+      pop: true
+    - include: comments
+    - include: type-expression
+  global-statement-name:
+    - match: '\G(global)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b\s*(:)?'
+      captures:
+        1: keyword.declaration.binding.baml
+        2: variable.other.binding.baml
+        3: punctuation.separator.colon.baml
+      push: global-statement-name--body
   guard-expression:
     - include: literal
     - include: array-expression
@@ -1150,6 +1331,7 @@ contexts:
     - include: if-expression
     - include: match-expression
     - include: quote-expression
+    - include: scope-expression
     - include: spawn-expression
     - include: map-expression
     - include: constructor-expression
@@ -1182,6 +1364,15 @@ contexts:
   guard-lambda-expression:
     - match: '(?=\((?:[^()]|\([^()]*\))*\)\s*->)'
       push: guard-lambda-expression--body
+  if-binding-pattern--body:
+    - meta_scope: meta.pattern.if-binding.baml
+    - match: '(?=\s*=)'
+      pop: true
+    - include: comments
+    - include: pattern
+  if-binding-pattern:
+    - match: '\G\s*(?=(?<![\w$-])own(?![\w$-])(?=\s+(?!(?:as|catch_all_panics)(?![\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|\s+(?:as|catch_all_panics)\s*(?::|in\b|=(?![=>]))|\s*(?:\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\)|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])\s*(?::|in\b|=(?![=>]))|\s+\((?!(?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\))|\s+\[(?!(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])))'
+      push: if-binding-pattern--body
   if-condition--body:
     - meta_scope: meta.if.condition.baml
     - match: '(?=\{)'
@@ -1208,7 +1399,7 @@ contexts:
     - match: '(?!\s*else\b)(?:(?<=\})(?=\s*(?:[,);]|$))|(?=,|\)|;|$))'
       pop: true
     - include: comments
-    - include: if-let-pattern
+    - include: if-binding-pattern
     - include: assignment-operator
     - include: if-condition
     - include: code-block
@@ -1218,15 +1409,6 @@ contexts:
       captures:
         1: keyword.control.conditional.baml
       push: if-expression--body
-  if-let-pattern--body:
-    - meta_scope: meta.pattern.if-let.baml
-    - match: '(?=\s*=)'
-      pop: true
-    - include: comments
-    - include: pattern
-  if-let-pattern:
-    - match: '\G\s*(?=(?:let|const)\b)'
-      push: if-let-pattern--body
   implements-block--body:
     - meta_scope: meta.implements.baml
     - match: '(?<=\})'
@@ -1435,69 +1617,6 @@ contexts:
       captures:
         1: keyword.operator.expression.throws.baml
       push: lambda-throws-clause--body
-  let-else-clause--body:
-    - meta_scope: meta.statement.let.else.baml
-    - match: '(?<=\})'
-      pop: true
-    - include: comments
-    - include: code-block
-  let-else-clause:
-    - match: '\b(else)\b(?=\s*\{)'
-      captures:
-        1: keyword.control.conditional.else.baml
-      push: let-else-clause--body
-  let-statement--body:
-    - meta_scope: meta.statement.let.baml
-    - match: '(?=[;}]|$)'
-      pop: true
-    - include: comments
-    - include: let-statement-pattern
-    - include: assignment-operator
-    - include: let-else-clause
-    - include: expression
-  let-statement:
-    - match: '(?:^\s*|\G\s*|(?<=[{;}])\s*)(?=(?:let|const)\b)'
-      push: let-statement--body
-  let-statement-pattern--body:
-    - meta_scope: meta.pattern.statement.baml
-    - match: '(?=\s*=)'
-      pop: true
-    - include: comments
-    - include: pattern
-  let-statement-pattern:
-    - match: '\G\s*'
-      push: let-statement-pattern--body
-  let-type-bound-intersection:
-    - match: '&'
-      scope: keyword.operator.type.baml
-  let-type-bounds--body:
-    - meta_scope: meta.type-parameter.bounds.baml
-    - match: '(?=\s*=)'
-      pop: true
-    - include: comments
-    - include: let-type-bound-intersection
-    - include: type-expression
-  let-type-bounds:
-    - match: '\b(extends)\b'
-      captures:
-        1: keyword.operator.expression.extends.baml
-      push: let-type-bounds--body
-  let-type-statement--body:
-    - meta_scope: meta.statement.let-type.baml
-    - match: '(?=[;}]|$)'
-      pop: true
-    - include: comments
-    - include: let-type-bounds
-    - include: assignment-operator
-    - include: let-else-clause
-    - include: expression
-  let-type-statement:
-    - match: '(?:^\s*|\G\s*|(?<=[{;}])\s*)(let)\s+(type)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b'
-      captures:
-        1: keyword.declaration.binding.baml
-        2: keyword.declaration.type-binding.baml
-        3: entity.name.type.parameter.baml
-      push: let-type-statement--body
   line-comment:
     - match: '//.*$'
       scope: comment.line.double-slash.baml
@@ -1733,6 +1852,34 @@ contexts:
   optional-operator:
     - match: '\?'
       scope: keyword.operator.optional.baml
+  own-bound-annotation--body:
+    - match: '(?=\s*(?:=|&&|\|\||[,;)\]}]|\b(?:if|in)\b|$))'
+      pop: true
+    - include: comments
+    - include: bound-annotation-type-arguments
+    - include: pattern
+  own-bound-annotation:
+    - match: ':'
+      scope: punctuation.separator.colon.baml
+      push: own-bound-annotation--body
+  own-pattern--body:
+    - meta_scope: meta.pattern.binding.baml
+    - match: '(?=\s*(?:=|&&|\|\||[,;)\]}]|\b(?:if|in)\b|$))'
+      pop: true
+    - include: own-bound-annotation
+    - include: comments
+    - include: wildcard-pattern
+    - include: bound-class-destructure-pattern
+    - include: bound-array-destructure-pattern
+    - include: bound-tuple-destructure-pattern
+    - include: type-literal
+    - include: bound-name-pattern
+    - include: type-expression
+  own-pattern:
+    - match: '(?<![\w$-])(own)(?![\w$-])(?=\s*\(|\s*\[(?!\s*\](?!\s*(?::|in\b|=(?![=>]))))|\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*(?:\s*\.\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)*\s*(?:(?:<[^{}=;\r\n]*>\s*)?\{|\|(?!\|)))'
+      captures:
+        1: keyword.declaration.binding.baml
+      push: own-pattern--body
   parameter--body:
     - meta_scope: meta.parameter.baml
     - match: '(?=,|\))'
@@ -1793,6 +1940,7 @@ contexts:
       push: parenthesized-expression--body
   pattern:
     - include: comments
+    - include: own-pattern
     - include: wildcard-binding-pattern
     - include: typed-binding-pattern
     - include: class-destructure-pattern
@@ -1864,6 +2012,17 @@ contexts:
       captures:
         1: keyword.control.flow.return.baml
       push: return-statement--body
+  scope-expression--body:
+    - meta_scope: meta.expression.scope.baml
+    - match: '(?<=\})|(?=,|;|$)'
+      pop: true
+    - include: comments
+    - include: code-block
+  scope-expression:
+    - match: '\b(scope)\b(?=\s*\{(?!\s*\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*\s*:))'
+      captures:
+        1: keyword.operator.expression.scope.baml
+      push: scope-expression--body
   self-expression-root:
     - match: '\bself\b'
       scope: variable.language.self.baml
@@ -2015,10 +2174,8 @@ contexts:
     - include: pattern
     - include: comma
   tuple-destructure-pattern:
-    - match: '(?:\b((?:let|const))\b\s*)?(\()(?![^)"''\x60\r\n]*\bas\b[^)\r\n]*\)\s*\.)(?!(?:[^()]|\([^()]*\))*\)\s*(?:->|[\[?]))'
-      captures:
-        1: keyword.declaration.binding.baml
-        2: punctuation.definition.group.begin.baml
+    - match: '\((?![^)"''\x60\r\n]*\bas\b[^)\r\n]*\)\s*\.)(?!(?:[^()]|\([^()]*\))*\)\s*(?:->|[\[?]))'
+      scope: punctuation.definition.group.begin.baml
       push: tuple-destructure-pattern--body
   tuple-field-access-expression:
     - match: '(?<!\.)(\?\.|\.)\s*([0-9]+)\b'
@@ -2028,7 +2185,7 @@ contexts:
         2: variable.other.property.baml
   type-alias--body:
     - meta_scope: meta.type-alias.baml
-    - match: '(?<=;)|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|#\[))'
+    - match: '(?<=;)|(?=^\s*(?:(?:class|enum|interface|implements|implement|function|testset|test|type)\b|macro\s+function\b|global\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|#\[))'
       pop: true
     - include: comments
     - include: type-expression
@@ -2046,6 +2203,36 @@ contexts:
   type-as-operator:
     - match: '\bas\b'
       scope: keyword.operator.expression.as.baml
+  type-binding-bound-intersection:
+    - match: '&'
+      scope: keyword.operator.type.baml
+  type-binding-bounds--body:
+    - meta_scope: meta.type-parameter.bounds.baml
+    - match: '(?=\s*=)'
+      pop: true
+    - include: comments
+    - include: type-binding-bound-intersection
+    - include: type-expression
+  type-binding-bounds:
+    - match: '\b(extends)\b'
+      captures:
+        1: keyword.operator.expression.extends.baml
+      push: type-binding-bounds--body
+  type-binding-statement--body:
+    - meta_scope: meta.statement.type-binding.baml
+    - match: '(?=[;}]|$)'
+      pop: true
+    - include: comments
+    - include: type-binding-bounds
+    - include: assignment-operator
+    - include: binding-else-clause
+    - include: expression
+  type-binding-statement:
+    - match: '(?:^\s*|\G\s*|(?<=[{;}])\s*)(type)\s+((?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b'
+      captures:
+        1: keyword.declaration.type-binding.baml
+        2: entity.name.type.parameter.baml
+      push: type-binding-statement--body
   type-expression:
     - include: comments
     - include: primitive-type
@@ -2104,7 +2291,7 @@ contexts:
     - match: '\bthrows\b(?!\s*:)'
       scope: keyword.operator.expression.throws.baml
   typed-binding-pattern:
-    - match: '\b((?:let|const))\s+(\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b\s*(:)'
+    - match: '(?<![\w$-])(own)\s+((?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*)\b\s*(:)'
       scope: meta.pattern.binding.baml
       captures:
         1: keyword.declaration.binding.baml
@@ -2137,6 +2324,15 @@ contexts:
     - match: '<'
       scope: punctuation.definition.type-arguments.begin.baml
       push: upcast-type-arguments--body
+  while-binding-pattern--body:
+    - meta_scope: meta.pattern.while-binding.baml
+    - match: '(?=\s*=)'
+      pop: true
+    - include: comments
+    - include: pattern
+  while-binding-pattern:
+    - match: '\G\s*(?=(?<![\w$-])own(?![\w$-])(?=\s+(?!(?:as|catch_all_panics)(?![\w$-]))(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*|\s+(?:as|catch_all_panics)\s*(?::|in\b|=(?![=>]))|\s*(?:\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\)|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])\s*(?::|in\b|=(?![=>]))|\s+\((?!(?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\((?:[^\(\)\r\n]|\([^\(\)\r\n]*\))*\))*\))*\))|\s+\[(?!(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\])*\])*\])))'
+      push: while-binding-pattern--body
   while-condition--body:
     - meta_scope: meta.while.condition.baml
     - match: '(?=\{)'
@@ -2146,21 +2342,12 @@ contexts:
   while-condition:
     - match: '\G\s*'
       push: while-condition--body
-  while-let-pattern--body:
-    - meta_scope: meta.pattern.while-let.baml
-    - match: '(?=\s*=)'
-      pop: true
-    - include: comments
-    - include: pattern
-  while-let-pattern:
-    - match: '\G\s*(?=(?:let|const)\b)'
-      push: while-let-pattern--body
   while-statement--body:
     - meta_scope: meta.statement.while.baml
     - match: '(?<=\})(?=\s*(?:;|$))|(?=;|$)'
       pop: true
     - include: comments
-    - include: while-let-pattern
+    - include: while-binding-pattern
     - include: assignment-operator
     - include: while-condition
     - include: code-block
@@ -2170,7 +2357,7 @@ contexts:
         1: keyword.control.loop.while.baml
       push: while-statement--body
   wildcard-binding-pattern:
-    - match: '\b((?:let|const))\s+(_)\b'
+    - match: '(?<![\w$-])(own)\s+(_)\b'
       scope: meta.pattern.wildcard.baml
       captures:
         1: keyword.declaration.binding.baml

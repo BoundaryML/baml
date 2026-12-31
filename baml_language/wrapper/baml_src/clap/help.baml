@@ -4,7 +4,7 @@ class Usage {
     }
 
     function with(cmd: Command, used: string[], required: string[]) -> string {
-        let named = required
+        own named = required
             .flat_map((id: string) -> string[] {
                 (cmd.find_arg(id)?.require_ids ?? []).concat([id])
             })
@@ -19,17 +19,17 @@ class Usage {
                 },
                 [],
             );
-        let options = named
+        own options = named
             .filter_map(cmd.find_arg)
             .filter((arg: Arg) -> bool { !arg.is_positional() })
             .map((arg: Arg) -> string { arg.to_string() });
-        let positionals = cmd
+        own positionals = cmd
             .positionals()
             .filter((arg: Arg) -> bool { !arg.is_hidden })
             .map((arg: Arg) -> string {
                 arg.positional_usage(named.includes(arg.id))
             });
-        let options_tag = if (used.length() == 0 && Usage.needs_options_tag(cmd)) {
+        own options_tag = if (used.length() == 0 && Usage.needs_options_tag(cmd)) {
             ["[OPTIONS]"]
         } else {
             []
@@ -79,31 +79,31 @@ class Usage {
 class Help {
     function of(cmd: Command) -> string {
         match (cmd.help_override) {
-            let text: string => text,
+            own text: string => text,
             null => Help._generated(cmd),
         }
     }
 
     function _generated(cmd: Command) -> string {
-        let commands = cmd.subcommand_list
+        own commands = cmd.subcommand_list
             .filter((sub: Command) -> bool { !sub.is_hidden })
             .map((sub: Command) -> string[] {
                 [sub.name, sub.about_text ?? ""]
             });
-        let arguments = cmd
+        own arguments = cmd
             .positionals()
             .filter((arg: Arg) -> bool { !arg.is_hidden })
             .map((arg: Arg) -> string[] {
                 [arg.to_string(), arg.help_annotated()]
             });
-        let options = cmd
+        own options = cmd
             .options()
             .filter((arg: Arg) -> bool { !arg.is_hidden })
             .sort_by_key((arg: Arg) -> string { arg.sort_key() });
-        let option_rows = options.map((arg: Arg) -> string[] {
+        own option_rows = options.map((arg: Arg) -> string[] {
             [arg.help_spec(), arg.help_annotated()]
         });
-        let sections = [
+        own sections = [
             cmd.about_text,
             `Usage: ${Usage.of(cmd)}`,
             Help._section("Commands", commands),
@@ -120,7 +120,7 @@ class Help {
         if (!rows) {
             return null;
         }
-        let width = rows.reduce(
+        own width = rows.reduce(
             (widest: int, row: string[]) -> int {
                 if (row[0].length() > widest) {
                     row[0].length()
@@ -130,7 +130,7 @@ class Help {
             },
             0,
         );
-        let lines = rows.map((row: string[]) -> string {
+        own lines = rows.map((row: string[]) -> string {
             `  ${row[0]}${" ".repeat(width - row[0].length())}  ${row[1]}`.trim_end()
         });
         `${title}:\n${lines.join("\n")}`

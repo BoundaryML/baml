@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid syntax
    ╭─[literal_binding_names.baml:5:12]
- 5 │     if let true = b {
+ 5 │     if own true = b {
    ·            ──┬─
    ·              ╰── a value cannot be a binding's name
    ╰────
@@ -15,7 +15,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid syntax
     ╭─[literal_binding_names.baml:12:9]
- 12 │     let null = n else {
+ 12 │     own null = n else {
     ·         ──┬─
     ·           ╰── a value cannot be a binding's name
     ╰────
@@ -24,7 +24,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid syntax
     ╭─[literal_binding_names.baml:19:9]
- 19 │     let false = 1;
+ 19 │     own false = 1;
     ·         ──┬──
     ·           ╰── a value cannot be a binding's name
     ╰────

@@ -33,44 +33,44 @@ pub fn mismatched_types() -> Diagnostic {
 }
 
 /// E0002 — a value name was written where a type argument belongs. A runtime
-/// type enters a type position only through a `let type T = value;` binding;
+/// type enters a type position only through a `type T = value;` binding;
 /// the slot then names `T`.
-pub fn computed_generic_argument_requires_let_type(name: &str) -> Diagnostic {
+pub fn computed_generic_argument_requires_type_binding(name: &str) -> Diagnostic {
     Diagnostic::error(
         DiagnosticId::UnknownType,
         format!(
             "`{name}` is a value, not a type; bind its runtime type first with \
-             `let type T = {name};` and write `T` here"
+             `type T = {name};` and write `T` here"
         ),
     )
 }
 
-/// E0111 — a bounded `let type T extends I = …;` has no `else` block. The
-/// bounds are checked when the statement runs, so like a refutable `let`
+/// E0111 — a bounded `type T extends I = …;` has no `else` block. The
+/// bounds are checked when the statement runs, so like a refutable `own`
 /// pattern it must say what happens on a miss: `else { … }`, which diverges.
-pub fn bounded_let_type_requires_else(name: &str) -> Diagnostic {
+pub fn bounded_type_binding_requires_else(name: &str) -> Diagnostic {
     Diagnostic::error(
-        DiagnosticId::RefutablePatternInLet,
+        DiagnosticId::RefutablePatternInBinding,
         format!(
-            "`let type {name} extends …` checks its bounds when it runs, so it needs an \
+            "`type {name} extends …` checks its bounds when it runs, so it needs an \
              `else` block for a type that misses them"
         ),
     )
 }
 
-/// E0001 — a `let type` operand is a class builder's pending type
+/// E0001 — a `type` operand is a class builder's pending type
 /// (`reflect.class.Builder.type()`). It is not a type until the builder is
 /// built, so binding it could fail at run time; the operand is the built class
 /// instead.
-pub fn let_type_pending_operand() -> Diagnostic {
+pub fn type_binding_pending_operand() -> Diagnostic {
     Diagnostic::error(
         DiagnosticId::TypeMismatch,
-        "`let type` cannot bind a class builder's pending type; call `build()` and bind the \
+        "`type` cannot bind a class builder's pending type; call `build()` and bind the \
          class it returns",
     )
 }
 
-/// E0172 — a value typed by a body-scoped `let type T = …` binding would be
+/// E0172 — a value typed by a body-scoped `type T = …` binding would be
 /// observable outside the block that binds `T`. The binding re-executes on
 /// every pass through its block and may bind `T` to a different type each
 /// time, so a `T`-typed value that outlived the block could break the
@@ -140,19 +140,19 @@ mod tests {
         let cases = [
             (mismatched_types(), "E0001", "mismatched types"),
             (
-                computed_generic_argument_requires_let_type("runtime_t"),
+                computed_generic_argument_requires_type_binding("runtime_t"),
                 "E0002",
-                "`runtime_t` is a value, not a type; bind its runtime type first with `let type T = runtime_t;` and write `T` here",
+                "`runtime_t` is a value, not a type; bind its runtime type first with `type T = runtime_t;` and write `T` here",
             ),
             (
-                bounded_let_type_requires_else("V"),
+                bounded_type_binding_requires_else("V"),
                 "E0111",
-                "`let type V extends …` checks its bounds when it runs, so it needs an `else` block for a type that misses them",
+                "`type V extends …` checks its bounds when it runs, so it needs an `else` block for a type that misses them",
             ),
             (
-                let_type_pending_operand(),
+                type_binding_pending_operand(),
                 "E0001",
-                "`let type` cannot bind a class builder's pending type; call `build()` and bind the class it returns",
+                "`type` cannot bind a class builder's pending type; call `build()` and bind the class it returns",
             ),
             (
                 scoped_type_escapes_block("Out"),

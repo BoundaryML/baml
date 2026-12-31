@@ -16,16 +16,16 @@ class EtBox {
 
 function et_unknown_tuple(v: unknown) -> string {
     match (v) {
-        (let _a: string, let _b: int) => "string,int",
-        (let _a: int, let _b: int) => "int,int",
-        (let _a: float, let _b: bool) => "float,bool",
+        own (_a: string, _b: int) => "string,int",
+        own (_a: int, _b: int) => "int,int",
+        own (_a: float, _b: bool) => "float,bool",
         _ => "other",
     }
 }
 
 function et_literal_then_type(v: unknown) -> string {
     match (v) {
-        (1, let _b: int) => "one",
+        own (1, _b: int) => "one",
         ("x", _) => "x",
         _ => "other",
     }
@@ -33,39 +33,39 @@ function et_literal_then_type(v: unknown) -> string {
 
 function et_generic_tuple<T>(v: T) -> string {
     match (v) {
-        (let _x: int, let _y: int) => "int,int",
-        (let _x: string, _) => "string,_",
+        own (_x: int, _y: int) => "int,int",
+        own (_x: string, _) => "string,_",
         _ => "other",
     }
 }
 
 function et_union_list(v: (int | string | float)[]) -> string {
     match (v) {
-        [let _x: int] => "int",
-        [let _x: string] => "string",
-        [let _x: float, ..] => "float..",
+        own [_x: int] => "int",
+        own [_x: string] => "string",
+        own [_x: float, ..] => "float..",
         _ => "other",
     }
 }
 
 function et_unknown_list(v: unknown) -> string {
     match (v) {
-        [let _x: int, let _y: int] => "int,int",
-        [let _x: string, ..] => "string..",
+        own [_x: int, _y: int] => "int,int",
+        own [_x: string, ..] => "string..",
         _ => "other",
     }
 }
 
 function et_interface_field(v: EtHasValue) -> string {
     match (v) {
-        EtHasValue { v: let _x: int } => "int",
-        EtHasValue { v: let _x: string } => "string",
+        own EtHasValue { v: _x: int } => "int",
+        own EtHasValue { v: _x: string } => "string",
     }
 }
 
 function et_sum(v: unknown) -> int {
     match (v) {
-        (let a: int, let b: int) => a * 10 + b,
+        own (a: int, b: int) => a * 10 + b,
         _ => -1,
     }
 }
@@ -113,7 +113,7 @@ test "interface_field_types_are_tested" {
 }
 
 test "tuple_slots_build_a_class" {
-    let pair = et_spread_slots(("s", 7));
+    own pair = et_spread_slots(("s", 7));
     assert.equal(pair.a, 7);
     assert.equal(pair.b, "s")
 }
@@ -125,29 +125,29 @@ type EtInts = int[];
 
 function et_alias_list(xs: EtInts) -> int {
     match (xs) {
-        [let a: int, ..] => a,
+        own [a: int, ..] => a,
         _ => 0,
     }
 }
 
 function et_nullable_list(xs: int[] | null) -> int {
     match (xs) {
-        [let a: int, ..] => a,
+        own [a: int, ..] => a,
         _ => -1,
     }
 }
 
 function et_class_field(b: EtBox) -> int {
     match (b) {
-        EtBox { v: let n: int } => n,
+        own EtBox { v: n: int } => n,
         _ => 0,
     }
 }
 
 function et_class_union(b: EtBox | EtPair) -> int {
     match (b) {
-        EtBox { v: let n: int } => n,
-        EtPair { a: let a } => 100 + a,
+        own EtBox { v: n: int } => n,
+        own EtPair { a: a } => 100 + a,
         _ => 0,
     }
 }
@@ -160,14 +160,14 @@ function et_risky(n: int) -> int throws EtErr {
     if (n == 0) {
         throw EtErr { code: 5 };
     };
-    let xs = [1];
+    own xs = [1];
     xs[n]
 }
 
 // A panic is not in the declared error type, so a caught value is tested.
 function et_caught(n: int) -> int {
     et_risky(n) catch_all_panics (e) {
-        EtErr { code: let c: int } => c + 1000,
+        own EtErr { code: c: int } => c + 1000,
         _ => -7,
     }
 }
@@ -190,26 +190,26 @@ test "declared_types_leave_the_rest_tested" {
 
 function et_bind_or_next(v: int | string | float) -> string {
     match (v) {
-        let n: int if (n > 10) => "big",
-        let n: int => "int",
-        let s: string => s,
-        let f: float => "float",
+        own n: int if (n > 10) => "big",
+        own n: int => "int",
+        own s: string => s,
+        own f: float => "float",
     }
 }
 
 function et_generic_bind<T>(v: unknown, or: T) -> T {
     match (v) {
-        let x: T => x,
+        own x: T => x,
         _ => or,
     }
 }
 
 function et_loop_binds(vs: (int | string)[]) -> int {
-    let total = 0;
-    for (let v in vs) {
+    own total = 0;
+    for (own v in vs) {
         total += match (v) {
-            let n: int => n,
-            let s: string => s.length() * 100,
+            own n: int => n,
+            own s: string => s.length() * 100,
         };
     }
     total
@@ -217,21 +217,21 @@ function et_loop_binds(vs: (int | string)[]) -> int {
 
 function et_list_bind(v: unknown) -> int {
     match (v) {
-        let xs: int[] => xs.length(),
-        let s: string => s.length() * 100,
-        let t: int | float => -2,
+        own xs: int[] => xs.length(),
+        own s: string => s.length() * 100,
+        own t: int | float => -2,
         _ => -1,
     }
 }
 
 // The bound value is the one tested, whatever the guard does to its source.
 function et_guard_changes_source(b: EtBox) -> int {
-    let clear = () -> bool {
+    own clear = () -> bool {
         b.v = "gone";
         true
     };
     match (b) {
-        EtBox { v: let n: int } if (clear()) => n,
+        own EtBox { v: n: int } if (clear()) => n,
         _ => -1,
     }
 }
@@ -266,15 +266,15 @@ class EtTwo {
 // The last arm follows from both slots at once, so no one slot shows it.
 function et_last_arm(p: (EtOne | EtTwo, EtOne | EtTwo)) -> string {
     match (p) {
-        (let a: EtOne, let b: EtOne) => a.n.to_string() + b.n.to_string(),
-        (let a: EtTwo, _) => a.s,
-        (let a: EtOne, let b: EtTwo) => a.n.to_string() + b.s,
+        own (a: EtOne, b: EtOne) => a.n.to_string() + b.n.to_string(),
+        own (a: EtTwo, _) => a.s,
+        own (a: EtOne, b: EtTwo) => a.n.to_string() + b.s,
     }
 }
 
 test "the_last_arm_binds_both_slots" {
-    let one = EtOne { n: 1 };
-    let two = EtTwo { s: "b" };
+    own one = EtOne { n: 1 };
+    own two = EtTwo { s: "b" };
     assert.equal(et_last_arm((one, one)), "11");
     assert.equal(et_last_arm((two, one)), "b");
     assert.equal(et_last_arm((one, two)), "1b")
@@ -290,16 +290,16 @@ function te_double(n: int) -> int throws never {
 
 function te_tagged(t: ("f", (int) -> int throws never) | ("n", int) | ("s", string)) -> int {
     match (t) {
-        ("f", let f) => f(2),
-        ("n", let n) => n + 1,
-        ("s", let s) => s.length(),
+        own ("f", f) => f(2),
+        own ("n", n) => n + 1,
+        own ("s", s) => s.length(),
     }
 }
 
 function te_tag_last(t: ((int, int), "i") | ((string, string), "s")) -> string {
     match (t) {
-        ((let a, let b), "i") => `${a + b}`,
-        ((let a, let b), "s") => a + b,
+        own ((a, b), "i") => `${a + b}`,
+        own ((a, b), "s") => a + b,
     }
 }
 
@@ -313,20 +313,20 @@ function te_is_tagged(t: ("n", int) | ("s", string)) -> int {
 
 function te_list_of_either(xs: int[] | string[]) -> string {
     match (xs) {
-        [let a: string, let b] => a + b,
-        [let a, .., let b: int] => `${a}-${b}`,
+        own [a: string, b] => a + b,
+        own [a, .., b: int] => `${a}-${b}`,
         _ => "other",
     }
 }
 
 test "a_test_of_one_part_decides_the_others" {
-    let f: ("f", (int) -> int throws never) = ("f", te_double);
-    let n: ("n", int) = ("n", 2);
-    let s: ("s", string) = ("s", "four");
+    own f: ("f", (int) -> int throws never) = ("f", te_double);
+    own n: ("n", int) = ("n", 2);
+    own s: ("s", string) = ("s", "four");
     assert.equal([te_tagged(f), te_tagged(n), te_tagged(s)], [4, 3, 4]);
     assert.equal([te_is_tagged(n), te_is_tagged(s)], [3, 4]);
-    let i: ((int, int), "i") = ((1, 2), "i");
-    let t: ((string, string), "s") = (("a", "b"), "s");
+    own i: ((int, int), "i") = ((1, 2), "i");
+    own t: ((string, string), "s") = (("a", "b"), "s");
     assert.equal([te_tag_last(i), te_tag_last(t)], ["3", "ab"]);
     assert.equal(te_list_of_either(["a", "b"]), "ab");
     assert.equal(te_list_of_either([1, 2, 3]), "1-3");
@@ -335,17 +335,17 @@ test "a_test_of_one_part_decides_the_others" {
 
 function te_rest(xs: (int | string)[] | int[]) -> (int | string)[] {
     match (xs) {
-        [let first: int, ..let rest] => rest,
+        own [first: int, ..rest] => rest,
         _ => [],
     }
 }
 
 test "the_rest_of_a_list_is_a_new_list_of_its_own_type" {
-    let ints: int[] = [1, 2, 3];
-    let rest = te_rest(ints);
+    own ints: int[] = [1, 2, 3];
+    own rest = te_rest(ints);
     rest.push("z");
     assert.equal(rest, [2, 3, "z"]);
-    let held: unknown = rest;
+    own held: unknown = rest;
     assert.is_true(!(held is int[]));
     assert.is_true(held is (int | string)[]);
     assert.equal(ints, [1, 2, 3])
@@ -354,9 +354,9 @@ test "the_rest_of_a_list_is_a_new_list_of_its_own_type" {
 // The two list arms take every list, so the last arm is for a string.
 function te_list_then_type(xs: int[] | string) -> string {
     match (xs) {
-        [let head, ..] => `starts with ${head}`,
+        own [head, ..] => `starts with ${head}`,
         [] => "empty",
-        let s: string => s,
+        own s: string => s,
     }
 }
 
@@ -365,7 +365,7 @@ type TeTree = int | TeTree[]
 function te_any_list_then_rest(t: TeTree) -> string {
     match (t) {
         [..] => "list",
-        let leaf => `leaf ${leaf}`,
+        own leaf => `leaf ${leaf}`,
     }
 }
 
@@ -385,8 +385,8 @@ implement TeNamed for TeDog {
 
 function te_interface_then_type(x: TeDog | int) -> string {
     match (x) {
-        let named: TeNamed => named.name(),
-        let i: int => `int ${i}`,
+        own named: TeNamed => named.name(),
+        own i: int => `int ${i}`,
     }
 }
 

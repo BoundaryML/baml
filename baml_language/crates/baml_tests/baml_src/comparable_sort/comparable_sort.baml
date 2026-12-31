@@ -96,7 +96,7 @@ class Risky {
 // `Safe.E = never`, so `(Safe as HasErr).E = never` and `xs.g()` requires
 // no error handling: the helper declares no `throws` and uses no `catch`.
 function spike_1a_never_main() -> int throws never {
-    let xs: Safe[] = [Safe { value: 7 }]
+    own xs: Safe[] = [Safe { value: 7 }]
     return xs.g()
 }
 
@@ -105,9 +105,9 @@ test "spike_1a_projection_normalizes_to_never_at_concrete_callsite" {
 }
 
 function spike_1a_catch_main() -> string {
-    let xs: Risky[] = [Risky {}]
+    own xs: Risky[] = [Risky {}]
     return {
-        let v = xs.g();
+        own v = xs.g();
         "no throw"
     } catch (e) {
         Kaboom => "caught:" + e.message
@@ -126,9 +126,9 @@ function call_g<U extends HasErr>(us: U[]) -> int throws U.E {
 }
 
 function spike_1a_symbolic_main() -> string {
-    let xs: Risky[] = [Risky {}]
+    own xs: Risky[] = [Risky {}]
     return {
-        let v = call_g(xs);
+        own v = call_g(xs);
         "no throw"
     } catch (e) {
         Kaboom => "caught:" + e.message
@@ -164,7 +164,7 @@ class Person {
 // Direct call syntax on the array receiver — not via an interface-typed
 // variable. Runtime result proves dispatch found the blanket impl.
 function spike_1b_first_name_main() -> string {
-    let xs: Person[] = [Person { name: "Ada" }, Person { name: "Bob" }]
+    own xs: Person[] = [Person { name: "Ada" }, Person { name: "Bob" }]
     return xs.first_name()
 }
 
@@ -185,7 +185,7 @@ implements<T> Countable for T[] {
 }
 
 function spike_1b_count_main() -> int {
-    let xs: int[] = [1, 2, 3]
+    own xs: int[] = [1, 2, 3]
     return xs.count()
 }
 
@@ -240,15 +240,15 @@ class Score {
 }
 
 function phase2_compare_main() -> baml.ops.Ordering throws never {
-    let high = Score { points: 9 }
-    let low = Score { points: 1 }
+    own high = Score { points: 9 }
+    own low = Score { points: 1 }
     return high.cmp(low)
 }
 
 function phase2_compare_explicit_binding_main() -> baml.ops.Ordering throws never {
-    let high = Score { points: 9 }
-    let low = Score { points: 1 }
-    let result = high.cmp(low)
+    own high = Score { points: 9 }
+    own low = Score { points: 1 }
+    own result = high.cmp(low)
     return result
 }
 
@@ -263,8 +263,8 @@ test "phase2_user_class_compare_with_explicit_binding_in_main" {
 // ── Phase 3 runtime: actually execute the blanket `sort` ───────────────────
 
 function phase3_sort_ints_main() -> int throws never {
-    let xs = [3, 1, 2]
-    let s = xs.sort()
+    own xs = [3, 1, 2]
+    own s = xs.sort()
     return s[0] * 100 + s[1] * 10 + s[2]
 }
 
@@ -279,8 +279,8 @@ function three_way<T extends baml.ops.Compare>(a: T, b: T) -> baml.ops.Ordering 
 }
 
 function phase3_generic_compare_primitive_main() -> baml.ops.Ordering throws never {
-    let a: int = 3
-    let b: int = 1
+    own a: int = 3
+    own b: int = 1
     return three_way(a, b)
 }
 
@@ -312,8 +312,8 @@ test "phase3_runtime_generic_compare_on_user_class" {
 }
 
 function phase3_sort_user_class_main() -> int throws never {
-    let xs = [ScorePts { points: 3 }, ScorePts { points: 1 }, ScorePts { points: 2 }]
-    let sorted = xs.sort()
+    own xs = [ScorePts { points: 3 }, ScorePts { points: 1 }, ScorePts { points: 2 }]
+    own sorted = xs.sort()
     return sorted[0].points
 }
 
@@ -328,8 +328,8 @@ function gsort<T extends baml.ops.Compare>(xs: T[]) -> T[] throws never {
 }
 
 function phase3_gsort_ints_main() -> int throws never {
-    let xs = [3, 1, 2]
-    let s = gsort(xs)
+    own xs = [3, 1, 2]
+    own s = gsort(xs)
     return s[0] * 100 + s[1] * 10 + s[2]
 }
 
@@ -341,8 +341,8 @@ test "phase3_runtime_generic_fn_sort_by_compare_ints" {
 // as the stdlib `Sortable.sort` fallback: `a.cmp(b)` on a bounded type variable
 // lowers to a virtual call resolved on the runtime type.
 function phase3_gsort_user_class_main() -> int throws never {
-    let xs = [ScorePts { points: 3 }, ScorePts { points: 1 }, ScorePts { points: 2 }]
-    let s = gsort(xs)
+    own xs = [ScorePts { points: 3 }, ScorePts { points: 1 }, ScorePts { points: 2 }]
+    own s = gsort(xs)
     return s[0].points * 100 + s[1].points * 10 + s[2].points
 }
 
@@ -356,8 +356,8 @@ function do_sort(xs: int[]) -> int[] throws never {
 }
 
 function phase3_param_receiver_main() -> int throws never {
-    let xs = [3, 1, 2]
-    let s = do_sort(xs)
+    own xs = [3, 1, 2]
+    own s = do_sort(xs)
     return s[0] * 100 + s[1] * 10 + s[2]
 }
 
@@ -381,8 +381,8 @@ class Resume {
 }
 
 function phase5_resume_sort_main() -> int throws never {
-    let xs = [Resume { rank: 3 }, Resume { rank: 1 }, Resume { rank: 2 }]
-    let sorted = xs.sort()
+    own xs = [Resume { rank: 3 }, Resume { rank: 1 }, Resume { rank: 2 }]
+    own sorted = xs.sort()
     return sorted[0].rank
 }
 
@@ -403,7 +403,7 @@ function probe<T>(x: T) -> int {
 }
 
 function is_primitive_probe_main() -> int {
-    let a: int = 42
+    own a: int = 42
     return probe(a) * 10 + probe("s")
 }
 
@@ -454,9 +454,9 @@ class RouteItem {
 // in the stand-in, non-empty → the slow branch). Real routing through the
 // native `_is_primitive_array` is pinned by the Phase 4/5 sort tests.
 function element_dispatch_main() -> int throws never {
-    let empty: int[] = []
-    let ints = [3, 1]
-    let items = [RouteItem { rank: 7 }]
+    own empty: int[] = []
+    own ints = [3, 1]
+    own items = [RouteItem { rank: 7 }]
     if (dispatch_f(empty).length() != 0) { return -1 }
     if (dispatch_f(ints).length() != 2) { return -2 }
     return dispatch_f(items)[0].rank
@@ -494,7 +494,7 @@ function check<T extends baml.ops.Compare>(xs: T[], ys: T[]) -> bool throws neve
     xs.sort();
     ys.sort_by((a: T, b: T) -> baml.ops.Ordering throws never { a.cmp(b) });
     if (xs.length() != ys.length()) { return false }
-    let i = 0;
+    own i = 0;
     while (i < xs.length()) {
         if (xs[i].cmp(ys[i]) != baml.ops.Ordering.Equal) { return false }
         i = i + 1;
@@ -504,8 +504,8 @@ function check<T extends baml.ops.Compare>(xs: T[], ys: T[]) -> bool throws neve
 
 function parity_main() -> int throws never {
     if (!check([3, 1, 2, 1, 3], [3, 1, 2, 1, 3])) { return 1 }
-    let f = [2.5, float.nan(), 0.0 - float.inf(), 0.5, float.inf(), 0.0, -0.0, float.nan(), 1.5]
-    let g = [2.5, float.nan(), 0.0 - float.inf(), 0.5, float.inf(), 0.0, -0.0, float.nan(), 1.5]
+    own f = [2.5, float.nan(), 0.0 - float.inf(), 0.5, float.inf(), 0.0, -0.0, float.nan(), 1.5]
+    own g = [2.5, float.nan(), 0.0 - float.inf(), 0.5, float.inf(), 0.0, -0.0, float.nan(), 1.5]
     if (!check(f, g)) { return 2 }
     if (!check(["b", "a", "aa", "b"], ["b", "a", "aa", "b"])) { return 3 }
     if (!check([3n, 1n, 2n, 1n], [3n, 1n, 2n, 1n])) { return 4 }
@@ -522,12 +522,12 @@ test "parity_fast_path_matches_comparator_path" {
 
 // Tests float NaN sorting through the native fast path (infallible, NaN after +inf).
 function float_nan_sort_main() -> bool throws never {
-    let xs = [1.0, float.nan(), 0.5, float.inf()]
+    own xs = [1.0, float.nan(), 0.5, float.inf()]
     xs.sort()
     if (xs.at(0) != 0.5 || xs.at(1) != 1.0 || xs.at(2) != float.inf()) { return false }
     match (xs.at(3)) {
         null => false
-        let f: float => f.is_nan()
+        own f: float => f.is_nan()
     }
 }
 
@@ -556,8 +556,8 @@ implements baml.ops.Compare for OobScore {
 }
 
 function oob_score_sort_main() -> int throws never {
-    let xs = [OobScore { points: 3 }, OobScore { points: 1 }, OobScore { points: 2 }]
-    let s = xs.sort()
+    own xs = [OobScore { points: 3 }, OobScore { points: 1 }, OobScore { points: 2 }]
+    own s = xs.sort()
     return s[0].points * 100 + s[1].points * 10 + s[2].points
 }
 
@@ -583,13 +583,13 @@ class Ranked {
 }
 
 function ranked_sort_main() -> string throws never {
-    let xs = [
+    own xs = [
         Ranked { rank: 2, tag: "a" },
         Ranked { rank: 1, tag: "b" },
         Ranked { rank: 2, tag: "c" },
         Ranked { rank: 1, tag: "d" }
     ]
-    let result = xs.sort()
+    own result = xs.sort()
     if (result != xs) { return "not self" }
     return xs.map((x: Ranked) -> string { x.tag }).join("")
 }

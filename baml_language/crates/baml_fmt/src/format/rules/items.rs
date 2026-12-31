@@ -2,10 +2,10 @@ use baml_syntax::{
     Token,
     nodes::{
         AnyDoc, AnyFunctionBody, AnyType, AssocTypeDecl, AssocTypeDef, ClassDef, DefaultValue,
-        Directive, DocLine, EnumDef, EnumVariant, Field, FunctionDef, GenericParamList,
-        ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink, LetItem, MethodSig, Name,
-        Param, ParamList, RequiresClause, ReturnType, StringLit, TestDef, ThrowsClause,
-        TypeAliasDef, TypeAscription, WithClause,
+        Directive, DocLine, EnumDef, EnumVariant, Field, FunctionDef, GenericParamList, GlobalItem,
+        ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink, MethodSig, Name, Param,
+        ParamList, RequiresClause, ReturnType, StringLit, TestDef, ThrowsClause, TypeAliasDef,
+        TypeAscription, WithClause,
     },
     token::{Token, TokenIdx, TokenSet},
     tree::{AnyNodeId, Id, List, NodeUnion},
@@ -633,7 +633,7 @@ impl FormatNode for WithClause {
     }
 }
 
-impl FormatNode for LetItem {
+impl FormatNode for GlobalItem {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
         let first = f.tree.span(node.stmt).start();

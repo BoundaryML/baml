@@ -15,12 +15,13 @@ use baml_syntax::{
         AnyClassMember, AnyDoc, AnyEnumMember, AnyExpr, AnyFunctionBody, AnyImplMember,
         AnyInterfaceMember, AnyItem, AnyPattern, AnyType, ArgList, AssocTypeDecl, AssocTypeDef,
         Attribute, Block, ClassDef, DirectiveKind, EnumDef, EnumVariant, Field, FileTree,
-        FunctionDef, GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef,
-        InterfaceFieldLink, LetItem, MacroAttribute, MethodSig, TestDef, TypeAliasDef, WithClause,
+        FunctionDef, GenericParamList, GlobalItem, ImplementsBlock, ImplementsFor, InterfaceDef,
+        InterfaceFieldLink, MacroAttribute, MethodSig, TestDef, TypeAliasDef, WithClause,
     },
     token::{TokenIdx, TokenKind},
     tree::{Id, List, Missing},
 };
+use baml_words::SCOPE;
 use text_size::TextRange;
 
 use super::{View, body, types};
@@ -29,12 +30,12 @@ use crate::{
     ast::{
         self, AssociatedTypeBindingDef, AssociatedTypeDef, BuiltinKind, ExprId, FieldDef,
         FunctionBodyDef, FunctionDefaults, FunctionMetadata, FunctionOrigin, GenericParam,
-        ImplOrigin, ImplementsForDef, Item, LetDef, LetOrigin, Pattern, TagAttr, TagExprs,
+        GlobalDef, GlobalOrigin, ImplOrigin, ImplementsForDef, Item, Pattern, TagAttr, TagExprs,
         TraceHookDirective, TypeExpr, TypeExprKind, VariantDef,
     },
     lower_cst::{
         TestRegistration, check_missing_type, synthesize_init_test_function,
-        synthesize_test_file_let,
+        synthesize_test_file_global,
     },
     lower_expr_body::{LoweringContext, ascription_type_expr, strip_string_delimiters},
     lower_type_expr::{check_throws_wildcard, check_wildcard_type},
@@ -96,10 +97,7 @@ pub fn lower_file_with_stdlib(
                 out.extend(items.implements_for(id).map(Item::ImplementsFor));
             }
             AnyItem::TypeAlias(id) => out.extend(items.type_alias(id).map(Item::TypeAlias)),
-            AnyItem::Let(id) => out.extend(items.top_level_let(id).map(Item::Let)),
-            AnyItem::TypeBinding(id) => items.diags.push(LoweringDiagnostic::TopLevelLetType {
-                span: v.range_of(id),
-            }),
+            AnyItem::Global(id) => out.extend(items.global(id).map(Item::Global)),
             AnyItem::Test(id) => registrations.extend(items.test_registration(id)),
             AnyItem::Bogus(_) => {}
         }
@@ -113,14 +111,14 @@ pub fn lower_file_with_stdlib(
             &mut items.diags,
             &mut items.env_var_refs,
         );
-        let test_file = synthesize_test_file_let(
+        let test_file = synthesize_test_file_global(
             &init_fn,
             file_path,
             &mut items.diags,
             &mut items.env_var_refs,
         );
         out.push(Item::Function(init_fn));
-        out.push(Item::Let(test_file));
+        out.push(Item::Global(test_file));
     }
     (out, items.diags, items.env_var_refs)
 }
@@ -170,12 +168,14 @@ impl<'t> Items<'t> {
         self.function(id)
     }
 
-    /// `quote { … }` constructs the type `name` only where it cannot be code.
-    fn warn_type_named_quote(&mut self, name: Id<baml_syntax::nodes::Name>) {
-        if self.v.name(name).as_str() == "quote" {
-            self.diags.push(LoweringDiagnostic::TypeNamedQuote {
-                span: self.v.name_range(name),
-            });
+    /// `quote { … }` and `scope { … }` construct the type `name` only where
+    /// they cannot be blocks of code.
+    fn warn_type_named_like_a_block(&mut self, name: Id<baml_syntax::nodes::Name>) {
+        let span = self.v.name_range(name);
+        match self.v.name(name).as_str() {
+            "quote" => self.diags.push(LoweringDiagnostic::TypeNamedQuote { span }),
+            SCOPE => self.diags.push(LoweringDiagnostic::TypeNamedScope { span }),
+            _ => {}
         }
     }
 
@@ -663,7 +663,7 @@ impl<'t> Items<'t> {
         };
         let generic_params = self.generic_params(class.generics);
         let class_name = v.name(name_id);
-        self.warn_type_named_quote(name_id);
+        self.warn_type_named_like_a_block(name_id);
         let self_type = ast::class_self_type(&class_name, &generic_params, v.name_range(name_id));
         let mut fields = Vec::new();
         let mut methods = Vec::new();
@@ -1079,7 +1079,7 @@ impl<'t> Items<'t> {
             return None;
         };
         let name = v.name(name_id);
-        self.warn_type_named_quote(name_id);
+        self.warn_type_named_like_a_block(name_id);
         let generic_params = self.generic_params(alias.generics);
         let type_expr = match (alias.eq, alias.ty) {
             (_, Ok(ty)) => {
@@ -1098,13 +1098,13 @@ impl<'t> Items<'t> {
         })
     }
 
-    /// A file-scope `let`/`const`: exactly one name, `const NAME = value;`
-    /// or, in source, `const NAME: Type = value;`. Everything a local `let`
-    /// admits beyond that — a destructure, a wildcard, an alias chain, `let …
-    /// else` — is refused, because a global is addressed by its one name from
+    /// A `global`: exactly one name, `global NAME = value;` or
+    /// `global NAME: Type = value;`. Everything a binding in a body admits
+    /// beyond that — a destructure, a wildcard, an alias chain, an `else` —
+    /// is refused, because a global is addressed by its one name from
     /// every body in the package and has no scope a refutable pattern could
     /// fall out of.
-    fn top_level_let(&mut self, id: Id<LetItem>) -> Option<LetDef> {
+    fn global(&mut self, id: Id<GlobalItem>) -> Option<GlobalDef> {
         let v = self.v;
         let item = *v.node(id);
         let stmt = *v.node(item.stmt);
@@ -1115,16 +1115,6 @@ impl<'t> Items<'t> {
         // also held the `NAME: Type` pattern would check that annotation a
         // second time as if a local declared it.
         let mut pattern_ctx = LoweringContext::new();
-        let introducer = v.token_range(stmt.introducer.idx);
-        // A `let` is refused, but the binding still lowers as the global
-        // it was meant to be, so its readers resolve instead of cascading
-        // errors.
-        if v.tree.tokens().kind(stmt.introducer.idx) == TokenKind::Let {
-            self.diags
-                .push(LoweringDiagnostic::TopLevelLetIntroducer { span: introducer });
-        }
-        pattern_ctx.file_scope_introducer = Some(introducer);
-        body::warn_const_introducer(&mut pattern_ctx, v, stmt.introducer);
         let pattern = stmt
             .pattern
             .ok()
@@ -1135,7 +1125,7 @@ impl<'t> Items<'t> {
 
         let Some(Pattern::Bind { name, subpat }) = pattern.map(|pattern| patterns[pattern].clone())
         else {
-            self.diags.push(LoweringDiagnostic::InvalidTopLevelLet {
+            self.diags.push(LoweringDiagnostic::InvalidGlobal {
                 reason: "a global variable binds a single name; destructuring and `_` are only \
                          available inside a body",
                 span,
@@ -1143,8 +1133,8 @@ impl<'t> Items<'t> {
             return None;
         };
         if stmt.else_branch.is_some() {
-            self.diags.push(LoweringDiagnostic::InvalidTopLevelLet {
-                reason: "`const … else` needs a body to leave; a global variable's initializer \
+            self.diags.push(LoweringDiagnostic::InvalidGlobal {
+                reason: "`else` needs a body to leave; a global variable's initializer \
                          must produce its value",
                 span,
             });
@@ -1154,7 +1144,7 @@ impl<'t> Items<'t> {
             None => None,
             Some(sub) => {
                 let Some(mut annotation) = ascription_type_expr(&patterns, sub) else {
-                    self.diags.push(LoweringDiagnostic::InvalidTopLevelLet {
+                    self.diags.push(LoweringDiagnostic::InvalidGlobal {
                         reason: "only a type annotation may follow a global variable's name",
                         span,
                     });
@@ -1183,11 +1173,11 @@ impl<'t> Items<'t> {
         let (body, source_map, ctx_diags, ctx_env_refs) = ctx.finish(initializer);
         self.diags.extend(ctx_diags);
         self.env_var_refs.extend(ctx_env_refs);
-        Some(LetDef {
+        Some(GlobalDef {
             name,
             type_annotation,
             initializer: Some((body, source_map)),
-            origin: LetOrigin::Source,
+            origin: GlobalOrigin::Source,
             docstring: self.docstring(item.docs),
             span,
             name_span,

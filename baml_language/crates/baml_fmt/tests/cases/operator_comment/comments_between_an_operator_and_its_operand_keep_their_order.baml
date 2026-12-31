@@ -1,11 +1,11 @@
 function f(x: int?, a: int, b: int) -> int {
-    let k = x ?? // k1
+    own k = x ?? // k1
         // k2
         0;
-    let l = a + /* a */
+    own l = a + /* a */
         /* b */ /* c */ b;
-    let m = a - // a
+    own m = a - // a
         b;
-    let n = a + /* a */ b;
+    own n = a + /* a */ b;
     k
 }

@@ -63,7 +63,7 @@ function tool_arg_limit(q: string, limit: int = 10) -> string {
 }
 
 function tool_arg_open(n: int, extra: unknown) -> string {
-    let written = baml.json.stringify(extra) catch_all (e) {
+    own written = baml.json.stringify(extra) catch_all (e) {
         _ => "unserializable",
     };
     `${n}|${written.length()}`
@@ -75,14 +75,14 @@ function tool_arg_when(at: baml.time.Instant) -> string {
 
 function tool_arg_when_or_text(at: baml.time.Instant | string) -> string {
     match (at) {
-        let instant: baml.time.Instant => `instant ${instant.to_string()}`,
-        let text: string => `string ${text}`,
+        own instant: baml.time.Instant => `instant ${instant.to_string()}`,
+        own text: string => `string ${text}`,
     }
 }
 
 /// The arguments as a provider hands them over: parsed JSON.
 function tool_arg_from_model(text: string) -> map<string, unknown> {
-    let parsed = baml.json.parse(text) catch (e) {
+    own parsed = baml.json.parse(text) catch (e) {
         _ => baml.sys.panic("the test arguments are JSON"),
     };
     baml.json.to<map<string, unknown>>(parsed) catch (e) {
@@ -93,7 +93,7 @@ function tool_arg_from_model(text: string) -> map<string, unknown> {
 /// What a call of the reflected tool for `handler` returns, or how it fails.
 function tool_arg_call(handler: reflect.AnyFunction, args: map<string, unknown>) -> string {
     ai.tools.tool(handler).call(args) catch_all (e) {
-        let bad: baml.errors.InvalidArgument => `InvalidArgument: ${bad.message}`,
+        own bad: baml.errors.InvalidArgument => `InvalidArgument: ${bad.message}`,
         _ => "another error",
     }
 }
@@ -157,7 +157,7 @@ test "an unknown parameter receives the argument as it arrived" {
 // handler as they are: nothing is written out and read back.
 
 function tool_arg_typed_value() -> string {
-    let gym = ToolArgGym { name: "Typed", gym_type: ToolArgGymType.GARAGE, tags: ["t"], notes: "kept" };
+    own gym = ToolArgGym { name: "Typed", gym_type: ToolArgGymType.GARAGE, tags: ["t"], notes: "kept" };
     tool_arg_call(tool_arg_gym, { "gym": gym })
 }
 
@@ -169,7 +169,7 @@ test "an argument that is already a value of its parameter's type is passed as i
 // whatever its shape.
 
 function tool_arg_lookalike() -> string {
-    let other = ToolArgLookalike { name: "Other", gym_type: ToolArgGymType.GARAGE, tags: [], notes: "" };
+    own other = ToolArgLookalike { name: "Other", gym_type: ToolArgGymType.GARAGE, tags: [], notes: "" };
     tool_arg_call(tool_arg_gym, { "gym": other })
 }
 
@@ -183,9 +183,9 @@ function tool_arg_nodes(nodes: ToolArgNode[]) -> string {
 }
 
 function tool_arg_untyped_list() -> string {
-    let node = ToolArgNode { name: "a", next: null };
+    own node = ToolArgNode { name: "a", next: null };
     node.next = node;
-    let untyped: unknown[] = [node];
+    own untyped: unknown[] = [node];
     tool_arg_call(tool_arg_nodes, { "nodes": untyped })
 }
 
@@ -201,7 +201,7 @@ test "a list that is not JSON and not of the parameter's type is rejected" {
 // Its text goes back to the model, so it is bounded whatever was sent.
 
 function tool_arg_long_message() -> int {
-    let long = "x".repeat(20000);
+    own long = "x".repeat(20000);
     tool_arg_call(tool_arg_kind, { "kind": long }).length()
 }
 
@@ -242,14 +242,14 @@ class ToolArgScriptedClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            let _ = input;
+            own _ = input;
             baml.http.Request { method: "POST", url: "https://example.invalid/tool-arguments", headers: {}, body: "{}" }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {
-            let _ = input;
+            own _ = input;
             self.turns += 1;
-            let content: ai.content.ModelBlock[] = [];
+            own content: ai.content.ModelBlock[] = [];
             if (self.turns == 1) {
                 content.push(
                     ai.content.ToolUse {
@@ -282,14 +282,14 @@ function ToolArgSaveGym(request: string, client: ai.Client? = null, on_event: ((
 }
 
 function tool_arg_agent_run() -> string {
-    let probe = ToolArgProbe { saved: [] };
-    let save_gym = (gym: ToolArgGym) -> string {
+    own probe = ToolArgProbe { saved: [] };
+    own save_gym = (gym: ToolArgGym) -> string {
         probe.saved.push(`${gym.name}:${gym.gym_type.to_string()}`);
         "ok"
     };
-    let spec = ToolArgSaveGym_spec("Save my home gym.");
+    own spec = ToolArgSaveGym_spec("Save my home gym.");
     spec.toolbox = ai.tools.Toolbox.new([ai.tools.tool(save_gym, name = "save_gym", description = "Saves a gym.")]);
-    let reply = ai.Agent.new(client = ToolArgScriptedClient { turns: 0 }).run(spec).value;
+    own reply = ai.Agent.new(client = ToolArgScriptedClient { turns: 0 }).run(spec).value;
     `${reply}|${probe.saved.join(",")}`
 }
 
@@ -301,8 +301,8 @@ test "the agent runs a tool whose parameter is a class" {
 // parsed: it aligns, and has no text to find or repair.
 
 function tool_arg_coerce_gym() -> string {
-    let sent: baml.json.json = { "label": "Home", "gym_type": "garage-gym", "tags": ["barbell"] };
-    let gym = sap.coerce<ToolArgGym>(sent) catch (e) {
+    own sent: baml.json.json = { "label": "Home", "gym_type": "garage-gym", "tags": ["barbell"] };
+    own gym = sap.coerce<ToolArgGym>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -311,8 +311,8 @@ function tool_arg_coerce_gym() -> string {
 }
 
 function tool_arg_coerce_mismatch() -> string {
-    let sent: baml.json.json = { "label": "Home", "gym_type": "nowhere", "tags": [] };
-    let gym = sap.coerce<ToolArgGym>(sent) catch (e) {
+    own sent: baml.json.json = { "label": "Home", "gym_type": "nowhere", "tags": [] };
+    own gym = sap.coerce<ToolArgGym>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -320,11 +320,11 @@ function tool_arg_coerce_mismatch() -> string {
     gym.name
 }
 
-// The type of a coercion can be data: `let type` names it.
+// The type of a coercion can be data: `type` names it.
 function tool_arg_coerce_runtime_type(t: reflect.Type) -> string {
-    let type T = t;
-    let sent: baml.json.json = ["a", "b"];
-    let aligned = sap.coerce<T>(sent) catch (e) {
+    type T = t;
+    own sent: baml.json.json = ["a", "b"];
+    own aligned = sap.coerce<T>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -380,7 +380,7 @@ function tool_arg_build_skips_image() -> string {
         ai.tools.tool(tool_arg_skips_image);
         "built"
     } catch_all (e) {
-        let unsupported: baml.errors.Unsupported => unsupported.message,
+        own unsupported: baml.errors.Unsupported => unsupported.message,
         _ => "another error",
     }
 }
@@ -393,10 +393,10 @@ test "a tool whose argument has no JSON form is rejected when it is built" {
 // not the other does not align, and fails as any other mismatch does.
 
 function tool_arg_coerce_wide_int() -> string {
-    let sent = baml.json.parse("9223372036854775808") catch (e) {
+    own sent = baml.json.parse("9223372036854775808") catch (e) {
         _ => baml.sys.panic("the test value is JSON"),
     };
-    let n = sap.coerce<int>(sent) catch (e) {
+    own n = sap.coerce<int>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -426,21 +426,21 @@ class ToolArgBytes {
 }
 
 function tool_arg_coerce_bytes_or_text() -> string {
-    let sent: baml.json.json = "hello";
-    let aligned = sap.coerce<uint8array | string>(sent) catch (e) {
+    own sent: baml.json.json = "hello";
+    own aligned = sap.coerce<uint8array | string>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
     };
     match (aligned) {
-        let text: string => text,
+        own text: string => text,
         _ => "bytes",
     }
 }
 
 function tool_arg_coerce_maybe_bytes() -> string {
-    let sent: baml.json.json = { "label": "photo", "raw": "AAEC" };
-    let aligned = sap.coerce<ToolArgMaybeBytes>(sent) catch (e) {
+    own sent: baml.json.json = { "label": "photo", "raw": "AAEC" };
+    own aligned = sap.coerce<ToolArgMaybeBytes>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
@@ -449,16 +449,16 @@ function tool_arg_coerce_maybe_bytes() -> string {
 }
 
 function tool_arg_coerce_bytes_or_text_list() -> string {
-    let sent: baml.json.json = ["a", "b"];
-    let aligned = sap.coerce<(uint8array | string)[]>(sent) catch (e) {
+    own sent: baml.json.json = ["a", "b"];
+    own aligned = sap.coerce<(uint8array | string)[]>(sent) catch (e) {
         baml.errors.ParseError => {
             return "ParseError";
         },
     };
-    let texts: string[] = [];
-    for (let item in aligned) {
+    own texts: string[] = [];
+    for (own item in aligned) {
         match (item) {
-            let text: string => texts.push(text),
+            own text: string => texts.push(text),
             _ => texts.push("bytes"),
         }
     }
@@ -491,7 +491,7 @@ test "coerce still throws for a type with no JSON form at all" {
 
 function tool_arg_bytes_or_text(item: uint8array | string) -> string {
     match (item) {
-        let text: string => `text:${text}`,
+        own text: string => `text:${text}`,
         _ => "bytes",
     }
 }
@@ -506,7 +506,7 @@ test "a tool whose parameter has a member with no JSON form reads the rest" {
 // `baml.time.Instant` implements `sap.FromLlmOutput` with a string shape: the
 // tool schema asks for a string, and the model's string becomes an `Instant`.
 function tool_arg_when_schema() -> string {
-    let schema = baml.json.from(ai.tools.tool(tool_arg_when).input_schema);
+    own schema = baml.json.from(ai.tools.tool(tool_arg_when).input_schema);
     baml.json.path<string>(schema, ".properties.at.type")
 }
 

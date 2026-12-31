@@ -12,8 +12,8 @@
 // is_error / is_cancelled are false; cancel() returns false (the future is
 // already terminal, no transition performed).
 function methods_after_successful_settle() -> bool[] {
-    let f = spawn { 42 };
-    let _ = await f;
+    own f = spawn { 42 };
+    own _ = await f;
     [
         f.is_settled(),
         f.is_result(),
@@ -35,10 +35,10 @@ test "methods_after_successful_settle" {
 // shutdown. Capture the Pending state, then cancel it so it settles promptly
 // (a cancelled sleep is interrupted immediately, not run to term).
 function methods_on_pending_future() -> baml.future.State {
-    let f = spawn { baml.sys.sleep(baml.time.Duration.from_milliseconds(5000n)); 42 };
-    let _ = f.is_settled();
-    let observed = f.state();
-    let _ = f.cancel();
+    own f = spawn { baml.sys.sleep(baml.time.Duration.from_milliseconds(5000n)); 42 };
+    own _ = f.is_settled();
+    own observed = f.state();
+    own _ = f.cancel();
     observed
 }
 
@@ -53,13 +53,13 @@ test "methods_on_pending_future" {
 class Running { set: bool }
 
 function methods_after_cancel() -> baml.future.State {
-    let running = Running { set: false };
-    let f = spawn { running.set = true; baml.sys.sleep(baml.time.Duration.from_milliseconds(5000n)); 42 };
+    own running = Running { set: false };
+    own f = spawn { running.set = true; baml.sys.sleep(baml.time.Duration.from_milliseconds(5000n)); 42 };
     while (!running.set) {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(1n));
     }
-    let _ = f.cancel();
-    let _ = (await f) catch (e) { baml.panics.Cancelled => 0 };
+    own _ = f.cancel();
+    own _ = (await f) catch (e) { baml.panics.Cancelled => 0 };
     f.state()
 }
 
@@ -74,8 +74,8 @@ function fail_io() -> int throws baml.errors.Io {
 
 // After awaiting an errored future (catch swallows the throw): state() returns Error.
 function methods_on_errored_future() -> baml.future.State {
-    let f = spawn { fail_io() };
-    let _ = (await f) catch (e) { baml.errors.Io => 0 };
+    own f = spawn { fail_io() };
+    own _ = (await f) catch (e) { baml.errors.Io => 0 };
     f.state()
 }
 

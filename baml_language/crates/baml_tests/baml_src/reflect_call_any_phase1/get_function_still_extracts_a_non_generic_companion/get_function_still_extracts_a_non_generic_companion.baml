@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",
@@ -29,11 +29,11 @@ function Plain_render_prompt(topic: string) -> ai.Prompt {
 }
 
 function main() -> bool {
-    let package = reflect.Package.current();
-    let callable = package.get_function<PromptFn>(
+    own package = reflect.Package.current();
+    own callable = package.get_function<PromptFn>(
         "root.reflect_call_any_phase1.get_function_still_extracts_a_non_generic_companion.Plain_render_prompt",
     );
-    let rendered = callable("hello");
+    own rendered = callable("hello");
     rendered.text().length() > 0
 }
 

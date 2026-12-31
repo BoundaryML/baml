@@ -11,7 +11,7 @@ function combine<A>(f: (x: A, y: A) -> A, seed: A) -> A {
 }
 
 function h() -> int {
-    let r = combine((a, b) -> { a + b }, 1) + 2;
+    own r = combine((a, b) -> { a + b }, 1) + 2;
      // ^ int
     r
 }

@@ -5,29 +5,29 @@
 // `is` pattern bindings are scoped to the pattern test — they must NOT leak
 // into the surrounding scope, so `x` is unresolved afterwards.
 function binding_leak_scope() -> int {
-    let v: int | string = 7
-    let _ = v is let x: int
+    own v: int | string = 7
+    own _ = v is own x: int
     x
 }
 
 // Same property inside an `if` condition: the binding must not leak into the
-// `then` branch the way Rust's `if let` would.
+// `then` branch the way Rust's `if own` would.
 function binding_leak_if() -> int {
-    let v: int | string = 7
-    if (v is let x: int) { x } else { 0 }
+    own v: int | string = 7
+    if (v is own x: int) { x } else { 0 }
 }
 
 // Or-pattern bindings on each side also do not escape the pattern test.
 function or_pattern_leak() -> int {
-    let v: int | string = 7
-    let _ = v is (let x: int) | (let x: string)
+    own v: int | string = 7
+    own _ = v is (own x: int) | (own x: string)
     x
 }
 
 // Unresolved class head in a destructure pattern anchors at the type name.
 class WrapNonGeneric { x: int }
 function unresolved_class_head(v: WrapNonGeneric) -> bool {
-    v is Frobnitz { x }
+    v is own Frobnitz { x }
 }
 
 // Unresolved generic argument in a class pattern anchors at the type name.

@@ -10,12 +10,12 @@
 //!
 //! - Lines: lines holding code, not counting blank or comment-only lines.
 //! - Cyclomatic (`McCabe` 1976, with `&&` / `||` as in Myers 1977): `1 +` one
-//!   per decision point: `if` / `if let` (including each `else if`), `while`,
-//!   `while let`, `for`, each `match` arm past the first, each `match` guard,
+//!   per decision point: `if` / `if own` (including each `else if`), `while`,
+//!   `while own`, `for`, each `match` arm past the first, each `match` guard,
 //!   each `catch` arm, `&&`, `||`, `??`, each optional access (`?.`),
-//!   `let ... else`, and template `if` branches and `for` loops.
+//!   `own ... else`, and template `if` branches and `for` loops.
 //! - Cognitive (Campbell, `SonarSource` 2017): `+1 + nesting` for `if`,
-//!   `if let`, `match`, loops, `catch`, and `let ... else`; `+1` flat for
+//!   `if own`, `match`, loops, `catch`, and `own ... else`; `+1` flat for
 //!   `else` and `else if`; `+1` per run of like boolean operators; `+1` when
 //!   the function is in a recursion cycle. A `match` counts once regardless of
 //!   arm count. Lambda bodies are one nesting level deeper but earn no

@@ -4,9 +4,9 @@ class MedicalDoc {
 }
 
 test "medical_doc" {
-    let result = MedicalDoc { document: `Shadow`, follow_up: null };
-    let output_document = reflect.Class.get_field<string?>(result, "document");
-    let output_follow_up = reflect.Class.get_field<string?>(result, "follow_up");
+    own result = MedicalDoc { document: `Shadow`, follow_up: null };
+    own output_document = reflect.Class.get_field<string?>(result, "document");
+    own output_follow_up = reflect.Class.get_field<string?>(result, "follow_up");
 
     assert.is_true(
         (

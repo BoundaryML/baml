@@ -22,13 +22,13 @@ function invoke_optional(callee: ((first: int, second: int) -> int)?, order: int
 }
 
 test "optional BAML trace call preserves argument evaluation order" {
-    let order: int[] = [];
+    own order: int[] = [];
     assert.equal(invoke_optional(traced_sum, order), 4);
     assert.equal(order, [1, 2, 3]);
 }
 
 test "null optional BAML call skips trace and ordinary arguments" {
-    let order: int[] = [];
+    own order: int[] = [];
     assert.equal(invoke_optional(null, order), null);
     assert.equal(order.length(), 0);
 }

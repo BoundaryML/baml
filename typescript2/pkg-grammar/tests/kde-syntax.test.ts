@@ -287,6 +287,55 @@ describe('BAML KDE syntax definition', () => {
     }
   });
 
+  it('reads `own`, `global` and `type` as keywords only where they bind', () => {
+    // `parseXml` keeps the entities of an attribute as they are written.
+    const rules = find(language, 'RegExpr')
+      .filter((rule) => rule.attributes.attribute === 'Keyword')
+      .map((rule) =>
+        rule.attributes.String.replaceAll('&lt;', '<')
+          .replaceAll('&gt;', '>')
+          .replaceAll('&quot;', '"')
+          .replaceAll('&amp;', '&'),
+      );
+    const isKeyword = (code: string) =>
+      rules.some((rule) => new RegExp(rule).test(code));
+
+    for (const code of [
+      'own x = 1;',
+      'own as = 1;',
+      'own (a, (b, _)) = p;',
+      'own (',
+      'own [a, ..rest]: string[] = xs',
+      'own C { a } = c;',
+      'for (own (a, b) in xs) { }',
+      'own (a, 1) => a,',
+      '(x: (own a)) => a,',
+      'global x = 1;',
+      'type T = t;',
+    ]) {
+      expect(isKeyword(code), code).toBe(true);
+    }
+    for (const code of [
+      'own + 1',
+      'own.x',
+      'own(1)',
+      'own(a, b) == own[0]',
+      'own = 2',
+      'own as T',
+      'own is T',
+      'own => 1,',
+      'own[] => 1,',
+      'own-price',
+      'global = 2',
+      'type.x',
+      'type is T',
+      'const x',
+      'let x',
+    ]) {
+      expect(isKeyword(code), code).toBe(false);
+    }
+  });
+
   it('uses only valid KDE default styles', () => {
     const validStyles = new Set([
       'dsNormal',

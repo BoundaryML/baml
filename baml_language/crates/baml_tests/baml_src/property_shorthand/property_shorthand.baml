@@ -30,7 +30,7 @@ function property_shorthand_class(
     retries: int,
     label: string,
 ) -> PropertyShorthandRequest {
-    let options = { "mode": mode };
+    own options = { "mode": mode };
     PropertyShorthandRequest { options, retries, label }
 }
 
@@ -46,7 +46,7 @@ function property_shorthand_map(count: int, retries: int) -> map<string, int> {
 }
 
 test "map entries use quoted keys" {
-    let result = property_shorthand_map(7, 3);
+    own result = property_shorthand_map(7, 3);
     assert.equal(result.get("count"), 7);
     assert.equal(result.get("retries"), 3)
 }
@@ -56,8 +56,8 @@ function property_shorthand_mixed(
     retries: int,
     label: string,
 ) -> PropertyShorthandEnvelope {
-    let options = { "mode": mode };
-    let request = PropertyShorthandRequest {
+    own options = { "mode": mode };
+    own request = PropertyShorthandRequest {
         options,
         retries: retries + 1,
         label,
@@ -73,8 +73,8 @@ test "shorthand mixes with explicit properties and nests" {
 }
 
 function property_shorthand_multi_nested(value: string) -> PropertyShorthandOuter {
-    let leaf = PropertyShorthandLeaf { value };
-    let middle = PropertyShorthandMiddle { leaf };
+    own leaf = PropertyShorthandLeaf { value };
+    own middle = PropertyShorthandMiddle { leaf };
     PropertyShorthandOuter { middle }
 }
 
@@ -93,10 +93,10 @@ class PropertyShorthandError {
     message: string,
 }
 
-function property_shorthand_if_let(input: string?) -> string {
-    if let name: string = input {
-        let quoted: map<string, string> = { "name": name };
-        let shorthand: map<string, string> = { "name": name };
+function property_shorthand_if_own(input: string?) -> string {
+    if own name: string = input {
+        own quoted: map<string, string> = { "name": name };
+        own shorthand: map<string, string> = { "name": name };
         (quoted.get("name") ?? "") + (shorthand.get("name") ?? "")
     } else {
         ""
@@ -105,8 +105,8 @@ function property_shorthand_if_let(input: string?) -> string {
 
 function property_shorthand_match(input: string?) -> string {
     match (input) {
-        let name: string => {
-            let shorthand: map<string, string> = { "name": name };
+        own name: string => {
+            own shorthand: map<string, string> = { "name": name };
             shorthand.get("name") ?? ""
         },
         null => "",
@@ -114,9 +114,9 @@ function property_shorthand_match(input: string?) -> string {
 }
 
 function property_shorthand_for(names: string[]) -> string {
-    let output = "";
-    for (let name in names) {
-        let shorthand: map<string, string> = { "name": name };
+    own output = "";
+    for (own name in names) {
+        own shorthand: map<string, string> = { "name": name };
         output = output + (shorthand.get("name") ?? "");
     }
     output
@@ -129,36 +129,36 @@ function property_shorthand_throw() -> string throws PropertyShorthandError {
 function property_shorthand_catch() -> string {
     property_shorthand_throw() catch (error) {
         PropertyShorthandError => {
-            let shorthand = { "error": error };
+            own shorthand = { "error": error };
             error.message
         }
     }
 }
 
 function property_shorthand_destructure() -> string {
-    let PropertyShorthandBinder { value } = PropertyShorthandBinder { value: "destructured" };
-    let shorthand: map<string, string> = { "value": value };
+    own PropertyShorthandBinder { value } = PropertyShorthandBinder { value: "destructured" };
+    own shorthand: map<string, string> = { "value": value };
     shorthand.get("value") ?? ""
 }
 
 function property_shorthand_nested_block() -> string {
     {
-        let name = "nested";
-        let shorthand: map<string, string> = { "name": name };
+        own name = "nested";
+        own shorthand: map<string, string> = { "name": name };
         shorthand.get("name") ?? ""
     }
 }
 
-function property_shorthand_class_if_let(input: string?) -> string {
-    if let value: string = input {
+function property_shorthand_class_if_own(input: string?) -> string {
+    if own value: string = input {
         PropertyShorthandBinder { value }.value
     } else {
         ""
     }
 }
 
-test "if let binders work in quoted map entries" {
-    assert.equal(property_shorthand_if_let("if-let"), "if-letif-let")
+test "if own binders work in quoted map entries" {
+    assert.equal(property_shorthand_if_own("if-own"), "if-ownif-own")
 }
 
 test "map values use every lexical binder scope" {
@@ -169,6 +169,6 @@ test "map values use every lexical binder scope" {
     assert.equal(property_shorthand_nested_block(), "nested")
 }
 
-test "class shorthand sees if let binders" {
-    assert.equal(property_shorthand_class_if_let("class"), "class")
+test "class shorthand sees if own binders" {
+    assert.equal(property_shorthand_class_if_own("class"), "class")
 }

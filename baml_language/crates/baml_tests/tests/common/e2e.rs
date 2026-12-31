@@ -69,20 +69,20 @@ pub fn corpus_driver(entry_fn: &str, excludes: &[&str], jobs: u32) -> String {
     format!(
         r#"
 function {entry_fn}() -> string {{
-    let excludes: string[] = [{excludes_literal}];
-    let report = testing.registry().run_filtered([], [], [], excludes, {jobs}, 30000, "off");
-    let summary = "passed=" + report.passed.to_string()
+    own excludes: string[] = [{excludes_literal}];
+    own report = testing.registry().run_filtered([], [], [], excludes, {jobs}, 30000, "off");
+    own summary = "passed=" + report.passed.to_string()
         + " failed=" + report.failed.to_string()
         + " total=" + report.total.to_string();
     if (report.total == 0) {{
         throw ("NO TESTS DISCOVERED: " + summary);
     }}
     if (report.failed > 0) {{
-        let details = "";
-        for (let name in report.failed_names) {{
+        own details = "";
+        for (own name in report.failed_names) {{
             details = details + "\nFAILED: " + name;
         }}
-        for (let msg in report.messages) {{
+        for (own msg in report.messages) {{
             details = details + "\n" + msg;
         }}
         throw (summary + details);
@@ -232,23 +232,23 @@ function erased_lint(u: unknown) -> string throws never {
     u.upcast<lint.Check>().check()[0].text
 }
 function main_test() -> string throws never {
-    let order = orders.Order { id: "o1" };
-    let money = billing.Money { cents: 42 };
-    let custom = orders.CustomOrder { id: "ok" };
-    let inv = orders.Invoice { id: "inv" };
+    own order = orders.Order { id: "o1" };
+    own money = billing.Money { cents: 42 };
+    own custom = orders.CustomOrder { id: "ok" };
+    own inv = orders.Invoice { id: "inv" };
 
-    let r1 = order.upcast<validate.Check>().check()[0].message;
-    let r2 = order.upcast<lint.Check>().check()[0].text;
-    let r3 = money.upcast<validate.Check>().check()[0].message;
-    let r4 = validate.check_all(order)[0].message;
-    let r5 = validate.check_all(money)[0].message;
-    let r6 = orders.CustomOrder.check(custom);
-    let r7 = custom.upcast<validate.Check>().check()[0].message;
-    let r8 = inv.upcast<audit.MyCheck>().check();
-    let r9 = inv.upcast<validate.Check>().check()[0].message;
-    let r10 = erased_validate(order);
-    let r11 = erased_validate(money);
-    let r12 = erased_lint(money);
+    own r1 = order.upcast<validate.Check>().check()[0].message;
+    own r2 = order.upcast<lint.Check>().check()[0].text;
+    own r3 = money.upcast<validate.Check>().check()[0].message;
+    own r4 = validate.check_all(order)[0].message;
+    own r5 = validate.check_all(money)[0].message;
+    own r6 = orders.CustomOrder.check(custom);
+    own r7 = custom.upcast<validate.Check>().check()[0].message;
+    own r8 = inv.upcast<audit.MyCheck>().check();
+    own r9 = inv.upcast<validate.Check>().check()[0].message;
+    own r10 = erased_validate(order);
+    own r11 = erased_validate(money);
+    own r12 = erased_lint(money);
     `${r1}|${r2}|${r3}|${r4}|${r5}|${r6}|${r7}|${r8}|${r9}|${r10}|${r11}|${r12}`
 }
 "#,
@@ -328,10 +328,10 @@ inline function mid_site(tag: string) -> (string, string, reflect.Package) throw
         &source(
             r#"
 function main_test() -> string throws never {
-    let reg = lib_a.regular_origin();
-    let expected_inline_line = __LINE__ + 1;
-    let inl = lib_b.mid_site("HOP");
-    let expected_inl = `HOP|app.baml:${expected_inline_line}|main_test`;
+    own reg = lib_a.regular_origin();
+    own expected_inline_line = __LINE__ + 1;
+    own inl = lib_b.mid_site("HOP");
+    own expected_inl = `HOP|app.baml:${expected_inline_line}|main_test`;
     assert.equal(inl.0, expected_inl);
     assert.equal(inl.1, "app");
     assert.equal(inl.1, __PACKAGE_NAME__);
@@ -394,8 +394,8 @@ inline function mid_tag(tag: string) -> (string, string, reflect.Package) throws
         "app.baml",
         r#"
 function main_test() -> string throws never {
-    let expected_line = __LINE__ + 1;
-    let res = lib_b.mid_tag("TRANSITIVE");
+    own expected_line = __LINE__ + 1;
+    own res = lib_b.mid_tag("TRANSITIVE");
     assert.equal(res.0, `TRANSITIVE@app.baml:${expected_line}#main_test`);
     assert.equal(res.1, "app");
     assert.equal(res.2, reflect.Package.current());

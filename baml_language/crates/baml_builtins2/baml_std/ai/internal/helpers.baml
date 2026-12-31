@@ -14,38 +14,38 @@
 /// parameter scopes its definitions and references, because distinct types
 /// reached by different parameters can have the same display name.
 function _schema_for_signature(handler: reflect.AnyFunction) -> map<string, unknown> {
-    let sig = reflect.signature(handler);
-    let props: map<string, unknown> = {};
-    let required: string[] = [];
-    let definitions: map<string, unknown> = {};
-    for (let a in sig.args) {
-        let prefix = a.name + ".";
-        let accepted = if (a.type == reflect.Type.of<unknown>()) {
+    own sig = reflect.signature(handler);
+    own props: map<string, unknown> = {};
+    own required: string[] = [];
+    own definitions: map<string, unknown> = {};
+    for (own a in sig.args) {
+        own prefix = a.name + ".";
+        own accepted = if (a.type == reflect.Type.of<unknown>()) {
             reflect.Type.of<baml.json.json>()
         } else {
             a.type
         };
-        let lowered = _scope_schema_refs(
+        own lowered = _scope_schema_refs(
             baml.json.schema(accepted, naming = baml.json.Naming.Aliased),
             prefix,
         );
-        let property = baml.json.to<map<string, unknown>>(lowered);
-        let reached = baml.json.path_or<map<string, unknown>>(lowered, ".$defs", {});
-        for (let (let name, let entry_value) in reached.entries()) {
-            let _ = definitions.set(prefix + name, entry_value);
+        own property = baml.json.to<map<string, unknown>>(lowered);
+        own reached = baml.json.path_or<map<string, unknown>>(lowered, ".$defs", {});
+        for (own (name, entry_value) in reached.entries()) {
+            own _ = definitions.set(prefix + name, entry_value);
         }
-        let _ = property.delete("$defs");
-        let _ = props.set(a.name, property);
+        own _ = property.delete("$defs");
+        own _ = props.set(a.name, property);
         required.push(a.name);
     }
-    let schema: map<string, unknown> = {
+    own schema: map<string, unknown> = {
         "type": "object",
         "properties": props,
         "required": required,
         "additionalProperties": false,
     };
     if (definitions.length() > 0) {
-        let _ = schema.set("$defs", definitions);
+        own _ = schema.set("$defs", definitions);
     }
     schema
 }
@@ -55,24 +55,24 @@ function _schema_for_signature(handler: reflect.AnyFunction) -> map<string, unkn
 /// unchanged. Existing reference tokens are already JSON Pointer escaped.
 function _scope_schema_refs(schema: json, prefix: string) -> json {
     match (schema) {
-        let object: map<string, json> => {
-            let scoped: map<string, json> = {};
-            for (let (let key, let value) in object.entries()) {
-                if let reference: string = value {
+        own object: map<string, json> => {
+            own scoped: map<string, json> = {};
+            for (own (key, value) in object.entries()) {
+                if own reference: string = value {
                     if (key == "$ref" && reference.starts_with("#/$defs/")) {
-                        let escaped = prefix.replace_all("~", "~0").replace_all("/", "~1");
-                        let _ =
+                        own escaped = prefix.replace_all("~", "~0").replace_all("/", "~1");
+                        own _ =
                             scoped.set(key, reference.replace("#/$defs/", "#/$defs/" + escaped));
                         continue;
                     }
                 }
-                let _ = scoped.set(key, _scope_schema_refs(value, prefix));
+                own _ = scoped.set(key, _scope_schema_refs(value, prefix));
             }
             scoped
         },
-        let items: json[] => {
-            let scoped: json[] = [];
-            for (let item in items) {
+        own items: json[] => {
+            own scoped: json[] = [];
+            for (own item in items) {
                 scoped.push(_scope_schema_refs(item, prefix));
             }
             scoped
@@ -121,14 +121,14 @@ function assemble_llm_prompt(parts: string[], values: unknown[]) -> root.Prompt 
     // indentation/newline used to format a prompt; that whitespace is not a
     // substantive prelude. Any earlier interpolation is content, even when
     // its eventual string representation is not known here.
-    let first_role = -1;
-    for (let (let i, let value) in values.enumerate()) {
+    own first_role = -1;
+    for (own (i, value) in values.enumerate()) {
         if (value is root.Role) {
             first_role = i;
             break;
         }
     }
-    let needs_system = if (first_role < 0) {
+    own needs_system = if (first_role < 0) {
         true
     } else if (first_role > 0) {
         true
@@ -137,16 +137,16 @@ function assemble_llm_prompt(parts: string[], values: unknown[]) -> root.Prompt 
     };
 
     if (needs_system) {
-        let system = root.Role {
+        own system = root.Role {
             name: "system",
             metadata: { "__baml_synthetic_role": "1" },
         };
-        let llm_parts: string[] = [""];
-        for (let part in parts) {
+        own llm_parts: string[] = [""];
+        for (own part in parts) {
             llm_parts.push(part);
         }
-        let llm_values: unknown[] = [system];
-        for (let value in values) {
+        own llm_values: unknown[] = [system];
+        for (own value in values) {
             llm_values.push(value);
         }
         assemble_prompt(llm_parts, llm_values)
@@ -159,7 +159,7 @@ function assemble_llm_prompt(parts: string[], values: unknown[]) -> root.Prompt 
 /// excludes cache reads and writes: null when it reported no input count.
 function total_input_tokens(uncached: int?, cached: int?, cache_write: int?) -> int? throws never {
     match (uncached) {
-        let n: int => n + (cached ?? 0) + (cache_write ?? 0),
+        own n: int => n + (cached ?? 0) + (cache_write ?? 0),
         null => null,
     }
 }
@@ -171,8 +171,8 @@ function uncached_input_tokens(total: int?, cached: int?, cache_write: int? = nu
     throws never
 {
     match (total) {
-        let t: int => {
-            let rest = t - (cached ?? 0) - (cache_write ?? 0);
+        own t: int => {
+            own rest = t - (cached ?? 0) - (cache_write ?? 0);
             if (rest < 0) {
                 0
             } else {

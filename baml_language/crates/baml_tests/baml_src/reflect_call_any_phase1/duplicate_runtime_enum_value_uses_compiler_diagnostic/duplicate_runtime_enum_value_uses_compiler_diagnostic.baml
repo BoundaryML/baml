@@ -1,5 +1,5 @@
 function main() -> string throws never {
-    let result = reflect.Enum.new("Category", ["RED", "RED"]) catch (e) {
+    own result = reflect.Enum.new("Category", ["RED", "RED"]) catch (e) {
         reflect.errors.CompilationError => e.diagnostics[0].code + "|" + e.diagnostics[0].message
     };
     if (result is string) {
@@ -9,7 +9,7 @@ function main() -> string throws never {
 }
 
 test "duplicate_runtime_enum_value_uses_compiler_diagnostic" {
-    let result = main();
+    own result = main();
     assert.is_true(result.starts_with("E0012|"));
     assert.contains(result, "duplicate variant `Category.RED`")
 }

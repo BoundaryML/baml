@@ -35,18 +35,18 @@ function squares(c: reflect.Package) -> reflect.Package {
 }
 
 function through_the_sibling_interface() -> string {
-    let c = shapes();
-    let consumer = reflect.Package.compile(
+    own c = shapes();
+    own consumer = reflect.Package.compile(
         { "main.baml": `
             function go() -> string throws never {
-                let s: c.Shape = b.square(3);
-                let k: c.Shape = b.circle(2);
+                own s: c.Shape = b.square(3);
+                own k: c.Shape = b.circle(2);
                 s.describe() + ":" + s.area().to_string() + " " + k.describe() + ":" + k.area().to_string()
             }
         ` },
         packages = { "b": squares(c), "c": c },
     );
-    let go = consumer.get_function<() -> string>("root.go");
+    own go = consumer.get_function<() -> string>("root.go");
     go()
 }
 
@@ -54,18 +54,18 @@ function through_the_sibling_interface() -> string {
 /// rows naming its interface have nothing to be judged against and nothing
 /// here can dispatch through them — the mount is served all the same.
 function without_the_third_package() -> int {
-    let consumer = reflect.Package.compile(
+    own consumer = reflect.Package.compile(
         { "main.baml": `
             function go() -> int throws never { b.square(3).side }
         ` },
         packages = { "b": squares(shapes()) },
     );
-    let go = consumer.get_function<() -> int>("root.go");
+    own go = consumer.get_function<() -> int>("root.go");
     go()
 }
 
 function through_a_standard_library_interface() -> string {
-    let app = reflect.Package.compile({ "w.baml": `
+    own app = reflect.Package.compile({ "w.baml": `
         class Widget {
             n: int
             implements baml.ToString {
@@ -74,16 +74,16 @@ function through_a_standard_library_interface() -> string {
         }
         function widget() -> Widget throws never { Widget { n: 1 } }
     ` });
-    let consumer = reflect.Package.compile(
+    own consumer = reflect.Package.compile(
         { "main.baml": `
             function go() -> string throws never {
-                let t: baml.ToString = app.widget();
+                own t: baml.ToString = app.widget();
                 t.to_string()
             }
         ` },
         packages = { "app": app },
     );
-    let go = consumer.get_function<() -> string>("root.go");
+    own go = consumer.get_function<() -> string>("root.go");
     go()
 }
 

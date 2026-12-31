@@ -33,7 +33,7 @@ pub const KINDS: [&str; 7] = [
     "enum",
     "interface",
     "type_alias",
-    "let",
+    "global",
     "implements_for",
 ];
 
@@ -44,7 +44,7 @@ fn kind(item: &Item) -> &'static str {
         Item::Enum(_) => "enum",
         Item::Interface(_) => "interface",
         Item::TypeAlias(_) => "type_alias",
-        Item::Let(_) => "let",
+        Item::Global(_) => "global",
         Item::ImplementsFor(_) => "implements_for",
     }
 }

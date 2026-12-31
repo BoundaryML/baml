@@ -1,8 +1,8 @@
-// Testset with setup code — let bindings should flow into nested tests.
+// Testset with setup code — own bindings should flow into nested tests.
 
 testset "with shared setup" {
-  let base_url = "https://api.example.com"
-  let timeout = 5000
+  own base_url = "https://api.example.com"
+  own timeout = 5000
 
   test "uses setup vars" {
     assert.not_null(base_url)

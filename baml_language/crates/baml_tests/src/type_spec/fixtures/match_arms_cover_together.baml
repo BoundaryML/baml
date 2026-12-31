@@ -15,7 +15,7 @@ type Bits = (bool, Bits?)
 
 function through_an_alias(x: Nums | null) -> int {
     match (x) {
-        let n: Nums => 1,
+        own n: Nums => 1,
 //          ^ user.Nums
         null => 2,
     }
@@ -24,7 +24,7 @@ function through_an_alias(x: Nums | null) -> int {
 function lengths_through_an_alias(x: Nums | null) -> int {
     match (x) {
         [] => 0,
-        [let first, ..] => first,
+        own [first, ..] => first,
 //                         ^^^^^ int
         null => 2,
     }
@@ -32,15 +32,15 @@ function lengths_through_an_alias(x: Nums | null) -> int {
 
 function recursive_tuple(x: Bits) -> bool {
     match (x) {
-        (let bit, null) => bit,
+        own (bit, null) => bit,
 //                         ^^^ bool
-        (let bit, let more: (bool, Bits?)) => bit,
+        own (bit, more: (bool, Bits?)) => bit,
     }
 }
 
 function lists_of_a_union(x: Color[] | Solo[]) -> int {
     match (x) {
-        let colors: Color[] => 1,
+        own colors: Color[] => 1,
 //          ^^^^^^ user.Color[]
         [] => 2,
         [.., Solo.Only] => 3,
@@ -52,14 +52,14 @@ function elements_of_a_union(x: bool[] | float[]) -> int {
         [] => 0,
         [true, ..] => 1,
         [false, ..] => 2,
-        let floats: float[] => 3,
+        own floats: float[] => 3,
 //          ^^^^^^ float[]
     }
 }
 
 function nested_union(x: Opt<int | string>) -> int {
     match (x) {
-        Opt<int | string> { v: let i: int } => i,
+        own Opt<int | string> { v: i: int } => i,
 //                                             ^ int
         Opt<int | string> { v: string } => 1,
         Opt<int | string> { v: null } => 2,
@@ -68,37 +68,37 @@ function nested_union(x: Opt<int | string>) -> int {
 
 function implementors(x: Dog | Cat) -> string {
     match (x) {
-        Named { name } => name,
-//                        ^^^^ string
+        own Named { name } => name,
+//                            ^^^^ string
     }
 }
 
 function bounded<T extends Named>(x: T) -> string {
     match (x) {
         Named { name: "" } => "nobody",
-        Named { name } => name,
-//                        ^^^^ string
+        own Named { name } => name,
+//                            ^^^^ string
     }
 }
 
 function required(x: Pet) -> string {
     match (x) {
-        Named { name } => name,
-//                        ^^^^ string
+        own Named { name } => name,
+//                            ^^^^ string
     }
 }
 
 function field_values(x: Box<bool>) -> int {
     match (x) {
         Box<true | false> { v: true } => 1,
-        Box<bool> { v: let no: false } => 2,
+        own Box<bool> { v: no: false } => 2,
 //                         ^^ false
     }
 }
 
 // Still missing: a list of one `true`.
 function a_case_is_left(x: bool[]) -> int {
-    let r = match (x) { [] => 0, [false, ..] => 1, [true, _, ..] => 2 };
+    own r = match (x) { [] => 0, [false, ..] => 1, [true, _, ..] => 2 };
      // ^ !error
           //^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ non-exhaustive
     r

@@ -36,32 +36,32 @@ function synthesized(
     d: MsDict,
     by_int: map<int, bool>,
 ) -> int throws never {
-    let a = { ...m };
+    own a = { ...m };
      // ^ map<string, int>
-    let b = { ...m, "k": 1 };
+    own b = { ...m, "k": 1 };
      // ^ map<string, int>
-    let c = { ...m, ...names };
+    own c = { ...m, ...names };
      // ^ map<string, int | string>
-    let e = { ...d, "k": "text" };
+    own e = { ...d, "k": "text" };
      // ^ map<string, int | string>
-    let f = { ...by_int, 3: true };
+    own f = { ...by_int, 3: true };
      // ^ map<int, bool>
-    let g = { ...by_int, ...m };
+    own g = { ...by_int, ...m };
      // ^ map<int | string, int | bool>
-    let h = { ...{ ...m }, ...{ "k": 1 } };
+    own h = { ...{ ...m }, ...{ "k": 1 } };
      // ^ map<string, int>
     0
 }
 
 // A literal key type is taken as declared and joins as any key of that type.
 function literal_keys(tags: map<"a" | "b", int>, colors: map<MsColor, int>) -> int throws never {
-    let same = { ...tags };
+    own same = { ...tags };
      // ^^^^ map<"a" | "b", int>
-    let joined = { ...tags, "c": 3 };
+    own joined = { ...tags, "c": 3 };
      // ^^^^^^ map<string, int>
-    let pinned: map<"a" | "b" | "c", int> = { ...tags, "c": 3 };
+    own pinned: map<"a" | "b" | "c", int> = { ...tags, "c": 3 };
      // ^^^^^^ map<"a" | "b" | "c", int>
-    let by_color = { ...colors, MsColor.Green: 2 };
+    own by_color = { ...colors, MsColor.Green: 2 };
      // ^^^^^^^^ map<user.MsColor, int>
     0
 }
@@ -69,20 +69,20 @@ function literal_keys(tags: map<"a" | "b", int>, colors: map<MsColor, int>) -> i
 // With an expectation, the literal IS the expected map type and each
 // operand's key and value types are checked against the expected ones.
 function expected(dogs: map<string, MsDog>, m: map<string, int>) -> int throws never {
-    let animals: map<string, MsAnimal> = { ...dogs };
+    own animals: map<string, MsAnimal> = { ...dogs };
      // ^^^^^^^ map<string, user.MsAnimal>
-    let wide: map<string, int | string> = { ...m, "s": "text" };
+    own wide: map<string, int | string> = { ...m, "s": "text" };
      // ^^^^ map<string, int | string>
-    let j: baml.json.json = { ...m, "nothing": null };
+    own j: baml.json.json = { ...m, "nothing": null };
      // ^ baml.json.json
-    let unknowns: map<string, unknown> = { ...m, ...dogs };
+    own unknowns: map<string, unknown> = { ...m, ...dogs };
      // ^^^^^^^^ map<string, unknown>
     0
 }
 
 // The operand itself is still an invariant map: only a spread copies.
 function operand_stays_invariant(dogs: map<string, MsDog>) -> map<string, MsAnimal> throws never {
-    let aliased: map<string, MsAnimal> = dogs;
+    own aliased: map<string, MsAnimal> = dogs;
     //                                   ^^^^ mismatch: expected map<string, user.MsAnimal>, got map<string, user.MsDog>
     { ...dogs }
 }
@@ -95,9 +95,9 @@ function entry_mismatch(
     by_int: map<int, int>,
     m: map<string, int>,
 ) -> map<string, int> throws never {
-    let keys: map<string, int> = { ...by_int };
+    own keys: map<string, int> = { ...by_int };
     //                                ^^^^^^ mismatch: expected string, got int
-    let tags: map<"a" | "b", int> = { "a": 1, ...m };
+    own tags: map<"a" | "b", int> = { "a": 1, ...m };
     //                                           ^ mismatch: expected "a" | "b", got string
     { "k": 1, ...names }
     //           ^^^^^ mismatch: expected int, got string
@@ -105,9 +105,9 @@ function entry_mismatch(
 
 // An alias of a map type is a map type.
 function aliases(d: MsDict) -> MsDict throws never {
-    let a = { ...d };
+    own a = { ...d };
      // ^ map<string, int>
-    let b: MsDict = { ...d, "k": 1 };
+    own b: MsDict = { ...d, "k": 1 };
      // ^ user.MsDict
     b
 }
@@ -117,7 +117,7 @@ function generic<K, V>(
     a: map<K, V>,
     b: map<K, V>,
 ) -> map<K, V> throws never {
-    let out = { ...a, ...b };
+    own out = { ...a, ...b };
      // ^^^ map<K, V>
     out
 }
@@ -125,11 +125,11 @@ function generic<K, V>(
 // Flow narrowing gives the operand its map type.
 function narrowed(m: map<string, int>?) -> map<string, int> throws never {
     if (m != null) {
-        let a = { ...m };
+        own a = { ...m };
          // ^ map<string, int>
         return a;
     }
-    let b = { ...(m ?? {}) };
+    own b = { ...(m ?? {}) };
      // ^ map<string, int>
     b
 }
@@ -140,7 +140,7 @@ function fails() -> map<string, int> throws string {
 }
 
 function propagates() -> map<string, int> {
-    let out = { "k": 0, ...fails() };
+    own out = { "k": 0, ...fails() };
      // ^^^ map<string, int>
     out
 }

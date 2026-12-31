@@ -13,7 +13,7 @@
 /// # Examples
 ///
 /// ```baml
-/// let token = baml.spawn.CancelToken.new()
+/// own token = baml.spawn.CancelToken.new()
 /// spawn with token {
 ///     baml.sys.sleep(baml.time.Duration.from_seconds(5)); // cancellation triggers here inside `sleep`
 ///     baml.io.println("sleep finished");
@@ -132,7 +132,7 @@ class Plan<T, E> {
         self,
         wrapper: (body: () -> T throws E) -> Output throws Error,
     ) -> Plan<Output, Error> throws never {
-        let body = self.body;
+        own body = self.body;
         Plan<Output, Error> {
             body: () -> Output throws Error { wrapper(body) },
             name: self.name,
@@ -187,6 +187,34 @@ implement<T, E> Modifier<T, E> for CancelToken {
 }
 
 builtin function __spawn<T, E>(plan: Plan<T, E>) -> root.future.Future<T, E> throws never
+
+/// (internal) The end of a `scope` that no error is leaving: waits for each of
+/// its `tasks`, in the order they were spawned, and throws the error of the
+/// first one that failed without anyone having awaited it. A cancelled task
+/// did not fail.
+///
+/// When this throws, an error of a task or this task's own cancellation, tasks
+/// may still be running: the compiler calls [`_scope_abandon`] next.
+function _scope_join(tasks: root.future.Future<unknown, unknown>[]) -> void throws unknown {
+    for (own task in tasks) {
+        own _ = root.future.__await_any([task]);
+        if (task._failed_unobserved()) {
+            own _ = await task;
+        }
+    }
+}
+
+/// (internal) The end of a `scope` that an error is leaving: cancels its
+/// `tasks` and waits for every one of them. The compiler calls it shielded, as
+/// it runs a `defer`, so a cancellation does not cut the wait short.
+function _scope_abandon(tasks: root.future.Future<unknown, unknown>[]) -> void throws never {
+    for (own task in tasks) {
+        own _ = task.cancel();
+    }
+    for (own task in tasks) {
+        own _ = root.future.__await_any([task]);
+    }
+}
 
 /// An opaque, non-numeric identity for a running green thread.
 ///

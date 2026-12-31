@@ -32,16 +32,13 @@
     license="Apache-2.0">
   <highlighting>
 
-    <!-- Item declaration keywords (lexer keyword tokens plus the contextual
-         `const`, which lexes as a Word but introduces bindings like `let`).
-         `class` / `enum` / `interface` / `function` are handled by WordDetect
-         rules in the Normal context so the declared name can be coloured. -->
+    <!-- Item declaration keywords. `class` / `enum` / `interface` / `function`
+         are handled by WordDetect rules in the Normal context so the declared
+         name can be coloured, and `own` / `global` / `type` by RegExpr rules
+         there, since they are names unless they start a binding. -->
     <list name="declarations">
       <item>test</item>
       <item>testset</item>
-      <item>type</item>
-      <item>let</item>
-      <item>const</item>
       <item>extends</item>
       <item>requires</item>
       <item>implements</item>
@@ -122,6 +119,14 @@
         <WordDetect attribute="Keyword" context="TypeDeclName" String="enum"/>
         <WordDetect attribute="Keyword" context="TypeDeclName" String="interface"/>
         <WordDetect attribute="Keyword" context="FunctionDeclName" String="function"/>
+
+        <!-- `own x`, and `own (…)` / `own […]` where a binding can go on after
+             the close. The rules don't know patterns from expressions, so the
+             space before the bracket decides inside another pattern: `own (a)`
+             binds, `own(a)` calls. A close on a later line binds too.
+             `own[] =>` checks a type. -->
+        <RegExpr attribute="Keyword" context="#stay" String="(?&lt;![\w$-])own(?!\s*\[\s*\]\s*=&gt;)(?=\s+(?!as\b)(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))[A-Za-z_$]|\s+as\s*(?::|in\b|=(?![=&gt;]))|\s*(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\])\s*(?::|in\b|if\b|=(?!=))|\s+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\])\s*(?:[,)\]}]|\|(?!\|))|\s+\((?!(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))|\s+\[(?!(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]))"/>
+        <RegExpr attribute="Keyword" context="#stay" String="(?&lt;![\w$-])(?:global|type)(?=\s+(?!(?:class|enum|interface|implement|extends|requires|function|test|testset|if|else|for|while|let|in|break|continue|return|throw|match|catch|catch_all|spawn|await|defer|is)(?![\w$-]))[A-Za-z_$])"/>
 
         <keyword attribute="Keyword" context="#stay" String="declarations"/>
         <keyword attribute="Control Flow" context="#stay" String="controlflow"/>

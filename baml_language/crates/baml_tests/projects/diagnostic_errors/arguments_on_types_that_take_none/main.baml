@@ -39,8 +39,8 @@ function parameter_argument<T>(t: T<int>) -> null { null }
 function parameter_pin<T>(t: T<Item = int>) -> null { null }
 
 function body<T>(t: T) -> null {
-    let c: Color<int> = Color.Red
-    let same: T<int> = t
+    own c: Color<int> = Color.Red
+    own same: T<int> = t
     null
 }
 

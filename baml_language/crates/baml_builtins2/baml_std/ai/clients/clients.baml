@@ -30,9 +30,9 @@ function resolve(
     prefixes: string[],
 ) -> root.Client {
     match (selector) {
-        let shorthand: string => root.internal._from_shorthand(shorthand, providers, prefixes),
-        let named: baml.env.Ref => {
-            if let value: string = named.get() {
+        own shorthand: string => root.internal._from_shorthand(shorthand, providers, prefixes),
+        own named: baml.env.Ref => {
+            if own value: string = named.get() {
                 root.internal._from_shorthand(value, providers, prefixes)
             } else {
                 throw root.errors.InvalidRequest {
@@ -43,7 +43,7 @@ function resolve(
                 };
             }
         },
-        let existing: root.Client => existing,
+        own existing: root.Client => existing,
     }
 }
 
@@ -62,7 +62,7 @@ type Retryable = root.errors.Failure | baml.errors.Timeout;
 /// `Timeout` propagates unchanged.
 function _may_try_again(cause: Retryable) -> bool {
     match (cause) {
-        let failure: root.errors.Failure => failure.retry_safety() == root.errors.RetrySafety.Safe,
+        own failure: root.errors.Failure => failure.retry_safety() == root.errors.RetrySafety.Safe,
         baml.errors.Timeout => true,
     }
 }
@@ -74,11 +74,11 @@ function _may_try_again(cause: Retryable) -> bool {
 /// resending the identical request cannot help.
 function default_retry_judgment(f: root.errors.Failure) -> bool {
     match (f) {
-        let r: root.errors.Refused => false,
-        let i: root.errors.InvalidRequest => i.status_code != null,
-        let p: root.errors.ParseFailed => false,
-        let f: root.errors.FinishReasonError => false,
-        let p: root.errors.ProviderError => _provider_error_retryable(p),
+        own r: root.errors.Refused => false,
+        own i: root.errors.InvalidRequest => i.status_code != null,
+        own p: root.errors.ParseFailed => false,
+        own f: root.errors.FinishReasonError => false,
+        own p: root.errors.ProviderError => _provider_error_retryable(p),
         _ => true,
     }
 }
@@ -86,9 +86,9 @@ function default_retry_judgment(f: root.errors.Failure) -> bool {
 // Provider-reported failures have no reliable HTTP status. Keep the native
 // code/type so policy does not infer retryability from the human message.
 function _provider_error_retryable(error: root.errors.ProviderError) -> bool {
-    let code = ((error.error_code ?? "") + " " + (error.error_type ?? "")).to_lower_case();
-    let native_code = error.error_code ?? "";
-    let kind = error.error_type ?? "";
+    own code = ((error.error_code ?? "") + " " + (error.error_type ?? "")).to_lower_case();
+    own native_code = error.error_code ?? "";
+    own kind = error.error_type ?? "";
     if (error.provider == "aws-bedrock") {
         return kind == "throttlingException"
             || kind == "serviceUnavailableException"
@@ -105,7 +105,7 @@ function _provider_error_retryable(error: root.errors.ProviderError) -> bool {
     if (native_code == "408" || native_code == "429") {
         return true;
     }
-    let status = baml.Int.parse(native_code) catch (e) {
+    own status = baml.Int.parse(native_code) catch (e) {
         baml.errors.ParseError => 0,
     };
     if (status >= 500) {
@@ -145,15 +145,15 @@ class Backoff {
     /// The delay before attempt N (first retry is attempt 1). A
     /// `ai.errors.RateLimited.retry_after_ms` hint overrides the computed value.
     function delay_ms(self, attempt: int, f: Retryable) -> int {
-        let hinted = match (f) {
-            let r: root.errors.RateLimited => r.retry_after_ms,
+        own hinted = match (f) {
+            own r: root.errors.RateLimited => r.retry_after_ms,
             _ => null,
         };
-        if let h: int = hinted {
+        if own h: int = hinted {
             h
         } else {
-            let d = self.initial_ms;
-            let i = 1;
+            own d = self.initial_ms;
+            own i = 1;
             while (i < attempt) {
                 d = d * self.multiplier;
                 i = i + 1;
@@ -170,25 +170,25 @@ class Backoff {
 // Streaming retries use the same safety judgment and backoff as invoke, but a
 // new stream may be opened only before the first text delta is returned.
 function _failed_attempt(member: root.Client, f: Retryable) -> root.ModelTurn {
-    let status: int? = match (f) {
-        let e: root.errors.RateLimited => e.status_code,
-        let e: root.errors.NetworkFailure => e.status_code,
-        let e: root.errors.InvalidRequest => e.status_code,
-        let e: root.errors.InvalidResponse => e.status_code,
-        let e: root.errors.ProviderError => e.status_code,
+    own status: int? = match (f) {
+        own e: root.errors.RateLimited => e.status_code,
+        own e: root.errors.NetworkFailure => e.status_code,
+        own e: root.errors.InvalidRequest => e.status_code,
+        own e: root.errors.InvalidResponse => e.status_code,
+        own e: root.errors.ProviderError => e.status_code,
         _ => null,
     };
-    let raw: string? = match (f) {
-        let e: root.errors.RateLimited => e.raw_body,
-        let e: root.errors.NetworkFailure => e.raw_body,
-        let e: root.errors.InvalidRequest => e.raw_body,
-        let e: root.errors.InvalidResponse => e.raw_body,
-        let e: root.errors.ProviderError => e.raw_body,
-        let e: root.errors.Refused => e.raw_body,
+    own raw: string? = match (f) {
+        own e: root.errors.RateLimited => e.raw_body,
+        own e: root.errors.NetworkFailure => e.raw_body,
+        own e: root.errors.InvalidRequest => e.raw_body,
+        own e: root.errors.InvalidResponse => e.raw_body,
+        own e: root.errors.ProviderError => e.raw_body,
+        own e: root.errors.Refused => e.raw_body,
         _ => null,
     };
-    let calls: root.events.ModelCall[] = [];
-    if let s: int = status {
+    own calls: root.events.ModelCall[] = [];
+    if own s: int = status {
         calls.push(root.events.ModelCall {
             resolved_model: root.events.ModelKey {
                 provider: member.provider(),
@@ -222,7 +222,7 @@ function _failed_attempt(member: root.Client, f: Retryable) -> root.ModelTurn {
 }
 
 function _wrapper_turn(attempts: root.ModelTurn[]) -> root.ModelTurn {
-    let answered = attempts[attempts.length() - 1];
+    own answered = attempts[attempts.length() - 1];
     root.ModelTurn {
         ...answered,
         calls: [],
@@ -283,17 +283,17 @@ class Retry {
         remaining: int,
         attempts: root.ModelTurn[],
     ) -> root.ModelTurn {
-        let attempt = self.max_attempts - remaining + 1;
-        let inner = self.inner;
+        own attempt = self.max_attempts - remaining + 1;
+        own inner = self.inner;
         // The attempt's span ends here, before the backoff and the next
         // attempt, so attempts are siblings.
-        let result: root.ModelTurn | RetryCause = retry_attempt(
+        own result: root.ModelTurn | RetryCause = retry_attempt(
             attempt,
             inner.requested_model(),
             () -> root.ModelTurn { inner.invoke(input) },
             $trace = _attempt_trace(),
         ) catch_all (e) {
-            let cause: Retryable => {
+            own cause: Retryable => {
                 if (remaining > 1 && self._wants_retry(cause)) {
                     RetryCause { cause: cause }
                 } else {
@@ -303,11 +303,11 @@ class Retry {
             _ => throw e,
         };
         match (result) {
-            let turn: root.ModelTurn => {
+            own turn: root.ModelTurn => {
                 attempts.push(turn);
                 _wrapper_turn(attempts)
             },
-            let retry: RetryCause => {
+            own retry: RetryCause => {
                 attempts.push(_failed_attempt(self.inner, retry.cause));
                 baml.sys.sleep(baml.time.Duration.from_milliseconds(
                     self.backoff.delay_ms(attempt, retry.cause),
@@ -319,7 +319,7 @@ class Retry {
 
     function _wants_retry(self, cause: Retryable) -> bool {
         _may_try_again(cause) && match (cause) {
-            let failure: root.errors.Failure => (self.retry_if)(failure),
+            own failure: root.errors.Failure => (self.retry_if)(failure),
             baml.errors.Timeout => true,
         }
     }
@@ -350,12 +350,12 @@ class Retry {
 
     implements root.stream.StreamingClient {
         function invoke_stream(self, input: root.ModelTurnInput) -> root.stream.TurnStream {
-            let remaining = self.max_attempts;
+            own remaining = self.max_attempts;
             // Each open is an attempt span. It ends when the stream is open;
             // the request's network span stays open while the stream is read.
-            let open = () -> root.stream.TurnStream {
+            own open = () -> root.stream.TurnStream {
                 match (self.inner) {
-                    let streaming: root.stream.StreamingClient => {
+                    own streaming: root.stream.StreamingClient => {
                         retry_attempt(
                             self.max_attempts - remaining + 1,
                             self.inner.requested_model(),
@@ -363,18 +363,18 @@ class Retry {
                             $trace = _attempt_trace(),
                         )
                     },
-                    let member: root.Client => {
+                    own member: root.Client => {
                         throw root.errors.StreamingUnsupported {
                             requested_model: member.requested_model(),
                         };
                     },
                 }
             };
-            let retry = (cause: Retryable) -> bool {
+            own retry = (cause: Retryable) -> bool {
                 if (cause is root.errors.StreamingUnsupported) {
                     false
                 } else if (remaining > 1 && self._wants_retry(cause)) {
-                    let attempt = self.max_attempts - remaining + 1;
+                    own attempt = self.max_attempts - remaining + 1;
                     baml.sys.sleep(
                         baml.time.Duration.from_milliseconds(self.backoff.delay_ms(attempt, cause)),
                     );
@@ -384,7 +384,7 @@ class Retry {
                     false
                 }
             };
-            let relay = StreamRelay {
+            own relay = StreamRelay {
                 open: open,
                 retry: retry,
                 member: () -> root.Client { self.inner },
@@ -393,7 +393,7 @@ class Retry {
                 finished: false,
                 child_turns: [],
             };
-            let stream = root.stream.TurnStream.from_event_source(relay.next_event);
+            own stream = root.stream.TurnStream.from_event_source(relay.next_event);
             // one list, two holders: the relay appends, final_turn() reads
             stream._child_turns = relay.child_turns;
             stream
@@ -432,7 +432,7 @@ class RoundRobin {
             if (self.members.length() == 0) {
                 return "round-robin";
             }
-            if let c: root.Client = self.members.at(self.counter % self.members.length()) {
+            if own c: root.Client = self.members.at(self.counter % self.members.length()) {
                 c.requested_model()
             } else {
                 "round-robin"
@@ -444,7 +444,7 @@ class RoundRobin {
             if (self.members.length() == 0) {
                 return "round-robin";
             }
-            if let c: root.Client = self.members.at(self.counter % self.members.length()) {
+            if own c: root.Client = self.members.at(self.counter % self.members.length()) {
                 c.provider()
             } else {
                 "round-robin"
@@ -455,7 +455,7 @@ class RoundRobin {
         /// member rather than mutating the invocation rotation counter.
         function render(self, input: root.ModelTurnInput) -> baml.http.Request {
             match (self.members.at(0)) {
-                let c: root.Client => c.render(input),
+                own c: root.Client => c.render(input),
                 null => {
                     throw root.errors.InvalidRequest {
                         provider: "roundrobin",
@@ -481,10 +481,10 @@ class RoundRobin {
                         raw_body: null,
                     };
                 }
-                let index = self.counter % self.members.length();
+                own index = self.counter % self.members.length();
                 self.counter = self.counter + 1;
                 match (self.members.at(index)) {
-                    let c: root.Client => _wrapper_turn([c.invoke(input)]),
+                    own c: root.Client => _wrapper_turn([c.invoke(input)]),
                     null => {
                         throw root.errors.InvalidRequest {
                             provider: "roundrobin",
@@ -511,13 +511,13 @@ class RoundRobin {
                         raw_body: null,
                     };
                 }
-                let index = self.counter % self.members.length();
+                own index = self.counter % self.members.length();
                 self.counter += 1;
                 match (self.members.at(index)) {
-                    let streaming: root.stream.StreamingClient => {
+                    own streaming: root.stream.StreamingClient => {
                         _relayed(streaming.invoke_stream(input), streaming)
                     },
-                    let member: root.Client => {
+                    own member: root.Client => {
                         throw root.errors.StreamingUnsupported {
                             requested_model: member.requested_model(),
                         };
@@ -551,14 +551,14 @@ class Fallback {
         attempts: root.ModelTurn[],
     ) -> root.ModelTurn {
         match (self.members.at(index)) {
-            let c: root.Client => {
-                let result: root.ModelTurn | RetryCause = fallback_attempt(
+            own c: root.Client => {
+                own result: root.ModelTurn | RetryCause = fallback_attempt(
                     index,
                     c.requested_model(),
                     () -> root.ModelTurn { c.invoke(input) },
                     $trace = _attempt_trace(),
                 ) catch_all (e) {
-                    let cause: Retryable => {
+                    own cause: Retryable => {
                         if (index + 1 < self.members.length() && _may_try_again(cause)) {
                             RetryCause { cause: cause }
                         } else {
@@ -568,11 +568,11 @@ class Fallback {
                     _ => throw e,
                 };
                 match (result) {
-                    let turn: root.ModelTurn => {
+                    own turn: root.ModelTurn => {
                         attempts.push(turn);
                         _wrapper_turn(attempts)
                     },
-                    let retry: RetryCause => {
+                    own retry: RetryCause => {
                         attempts.push(_failed_attempt(c, retry.cause));
                         self._try(input, index + 1, attempts)
                     },
@@ -592,8 +592,8 @@ class Fallback {
     implements root.Client {
         function requested_model(self) -> string {
             // NOTE: `?.method()` on an interface-typed optional trips a VM bug;
-            // if-let is the reliable form.
-            if let c: root.Client = self.members.at(0) {
+            // if own is the reliable form.
+            if own c: root.Client = self.members.at(0) {
                 c.requested_model()
             } else {
                 "fallback"
@@ -601,7 +601,7 @@ class Fallback {
         }
 
         function provider(self) -> string {
-            if let c: root.Client = self.members.at(0) {
+            if own c: root.Client = self.members.at(0) {
                 c.provider()
             } else {
                 "fallback"
@@ -612,7 +612,7 @@ class Fallback {
         /// members because request construction itself must remain pure.
         function render(self, input: root.ModelTurnInput) -> baml.http.Request {
             match (self.members.at(0)) {
-                let c: root.Client => c.render(input),
+                own c: root.Client => c.render(input),
                 null => {
                     throw root.errors.InvalidRequest {
                         provider: "fallback",
@@ -635,11 +635,11 @@ class Fallback {
 
     implements root.stream.StreamingClient {
         function invoke_stream(self, input: root.ModelTurnInput) -> root.stream.TurnStream {
-            let index = 0;
-            let open = () -> root.stream.TurnStream {
+            own index = 0;
+            own open = () -> root.stream.TurnStream {
                 match (self.members.at(index)) {
-                    let streaming: root.stream.StreamingClient => {
-                        let member_id = if let member: root.Client = self.members.at(index) {
+                    own streaming: root.stream.StreamingClient => {
+                        own member_id = if own member: root.Client = self.members.at(index) {
                             member.requested_model()
                         } else {
                             "fallback"
@@ -651,7 +651,7 @@ class Fallback {
                             $trace = _attempt_trace(),
                         )
                     },
-                    let member: root.Client => {
+                    own member: root.Client => {
                         throw root.errors.StreamingUnsupported {
                             requested_model: member.requested_model(),
                         };
@@ -666,7 +666,7 @@ class Fallback {
                     },
                 }
             };
-            let advance = (cause: Retryable) -> bool {
+            own advance = (cause: Retryable) -> bool {
                 if (index + 1 < self.members.length() && _may_try_again(cause)) {
                     index += 1;
                     true
@@ -674,12 +674,12 @@ class Fallback {
                     false
                 }
             };
-            let relay = StreamRelay {
+            own relay = StreamRelay {
                 open: open,
                 retry: advance,
                 member: () -> root.Client {
                     match (self.members.at(index)) {
-                        let member: root.Client => member,
+                        own member: root.Client => member,
                         null => baml.sys.panic("a fallback stream relayed without a member"),
                     }
                 },
@@ -688,7 +688,7 @@ class Fallback {
                 finished: false,
                 child_turns: [],
             };
-            let stream = root.stream.TurnStream.from_event_source(relay.next_event);
+            own stream = root.stream.TurnStream.from_event_source(relay.next_event);
             stream._child_turns = relay.child_turns;
             stream
         }
@@ -696,7 +696,7 @@ class Fallback {
 }
 
 function _relayed(stream: root.stream.TurnStream, member: root.Client) -> root.stream.TurnStream {
-    let relay = StreamRelay {
+    own relay = StreamRelay {
         open: () -> root.stream.TurnStream { stream },
         retry: (cause: Retryable) -> bool { false },
         member: () -> root.Client { member },
@@ -705,7 +705,7 @@ function _relayed(stream: root.stream.TurnStream, member: root.Client) -> root.s
         finished: false,
         child_turns: [],
     };
-    let relayed = root.stream.TurnStream.from_event_source(relay.next_event);
+    own relayed = root.stream.TurnStream.from_event_source(relay.next_event);
     relayed._child_turns = relay.child_turns;
     relayed
 }
@@ -734,15 +734,15 @@ class StreamRelay {
     child_turns: root.ModelTurn[],
 
     function close_current(self) -> void {
-        if let stream: root.stream.TurnStream = self.current {
+        if own stream: root.stream.TurnStream = self.current {
             stream._finish();
         }
     }
 
     function recover(self, error: root.errors.RaisedInClient) -> void {
         match (root.errors.normalize_invoke(error)) {
-            let cause: Retryable => {
-                let failed = (self.member)();
+            own cause: Retryable => {
+                own failed = (self.member)();
                 if (!self.emitted && (self.retry)(cause)) {
                     self.child_turns.push(_failed_attempt(failed, cause));
                     self.close_current();
@@ -752,11 +752,11 @@ class StreamRelay {
                     throw cause;
                 }
             },
-            let unknown_error: baml.errors.UnknownError => {
+            own unknown_error: baml.errors.UnknownError => {
                 self.close_current();
                 throw unknown_error;
             },
-            let compilation: reflect.errors.CompilationError => {
+            own compilation: reflect.errors.CompilationError => {
                 self.close_current();
                 throw compilation;
             },
@@ -768,22 +768,22 @@ class StreamRelay {
             return root.stream.Done {};
         }
         if (self.current == null) {
-            let opened: root.stream.TurnStream | StreamRelayError = (self.open)() catch_all (e) {
+            own opened: root.stream.TurnStream | StreamRelayError = (self.open)() catch_all (e) {
                 _ => StreamRelayError { error: e },
             };
-            if let failed: StreamRelayError = opened {
+            if own failed: StreamRelayError = opened {
                 self.recover(failed.error);
                 return self.next_event();
-            } else if let stream: root.stream.TurnStream = opened {
+            } else if own stream: root.stream.TurnStream = opened {
                 self.current = stream;
             }
         }
-        if let stream: root.stream.TurnStream = self.current {
-            let next: string[] | root.stream.Done | StreamRelayError = stream.next() catch_all (e) {
+        if own stream: root.stream.TurnStream = self.current {
+            own next: string[] | root.stream.Done | StreamRelayError = stream.next() catch_all (e) {
                 _ => StreamRelayError { error: e },
             };
             match (next) {
-                let batch: string[] => {
+                own batch: string[] => {
                     // `TurnStream.next()` never returns an empty batch, and
                     // one would wrongly mark the relay as emitted.
                     if (batch.length() == 0) {
@@ -794,18 +794,18 @@ class StreamRelay {
                         root.stream.TextDelta { text: text }
                     })
                 },
-                let done: root.stream.Done => {
-                    let final: root.ModelTurn | StreamRelayError = stream
+                own done: root.stream.Done => {
+                    own final: root.ModelTurn | StreamRelayError = stream
                         .final_turn() catch_all (e) {
                             _ => StreamRelayError { error: e },
                         };
-                    if let failed: StreamRelayError = final {
+                    if own failed: StreamRelayError = final {
                         self.recover(failed.error);
                         return self.next_event();
-                    } else if let turn: root.ModelTurn = final {
+                    } else if own turn: root.ModelTurn = final {
                         self.finished = true;
                         self.child_turns.push(turn);
-                        let terminal: root.stream.Event[] = [
+                        own terminal: root.stream.Event[] = [
                             root.stream.TurnMeta {
                                 stop_reason: turn.stop_reason,
                                 usage: null,
@@ -816,7 +816,7 @@ class StreamRelay {
                     }
                     done
                 },
-                let failed: StreamRelayError => {
+                own failed: StreamRelayError => {
                     self.recover(failed.error);
                     self.next_event()
                 },

@@ -39,9 +39,9 @@ interface Greeter {
 
 const CONSUMER: &str = r#"
 function use_widget(w: app.Widget, g: app.Greeter) -> int throws never {
-    let n = app.free_fn(1);
-    let s = w.describe();
-    let t = g.greet();
+    own n = app.free_fn(1);
+    own s = w.describe();
+    own t = g.greet();
     n + w.size
 }
 "#;
@@ -102,7 +102,7 @@ class Card {
 
 const MEMBER_CONSUMER: &str = r#"
 function pick(l: app.Labeled) -> string throws never {
-    let status = app.Status.Active;
+    own status = app.Status.Active;
     l.tag()
 }
 "#;
@@ -113,8 +113,8 @@ function build(n: int) -> app.Widget throws never {
 }
 
 function use_all(w: app.Widget, b: app.Box<int>, t: app.Tagged) -> int throws never {
-    let n = app.free_fn(w.size);
-    let s = t.greet();
+    own n = app.free_fn(w.size);
+    own s = t.greet();
     b.get() + n
 }
 "#;

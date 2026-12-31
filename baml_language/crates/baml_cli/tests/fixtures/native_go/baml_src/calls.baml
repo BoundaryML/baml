@@ -28,7 +28,7 @@ function sleep_ms(ms: int) -> int {
 
 // Computes without waiting: a deadline or a cancel cannot stop it.
 function spin(n: int) -> int {
-  let i = 0;
+  own i = 0;
   while (i < n) {
     i += 1;
   }
@@ -77,8 +77,8 @@ function apply_never(f: (int) -> int throws never, x: int) -> int {
 }
 
 function call_many(f: (int) -> int, n: int) -> int {
-  let i = 0;
-  let s = 0;
+  own i = 0;
+  own s = 0;
   while (i < n) {
     s += f(i);
     i += 1;
@@ -88,13 +88,13 @@ function call_many(f: (int) -> int, n: int) -> int {
 
 // The callback runs in a task the call spawned.
 function call_in_task(f: (int) -> int, x: int) -> int {
-  let fut = spawn { f(x) };
+  own fut = spawn { f(x) };
   await fut
 }
 
 // The callback runs after the call has returned.
 function call_later(f: (int) -> int, ms: int) -> int {
-  let _t = spawn {
+  own _t = spawn {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
     f(ms)
   };
@@ -108,8 +108,8 @@ function nap_then_apply(f: (int) -> int, ms: int) -> int {
 
 // BAML code catches what the callback throws (baml_go.Throw of MyError).
 function call_catch(f: (int) -> int throws MyError, x: int) -> string {
-  let r = {
-    let v = f(x);
+  own r = {
+    own v = f(x);
     `ok ${v}`
   } catch (e) {
     MyError => `caught ${e.code}`,
@@ -123,8 +123,8 @@ function call_propagate(f: (int) -> int throws MyError, x: int) -> int throws My
 
 // BAML code catches a Go error as baml.errors.HostCallable.
 function call_catch_host(f: (int) -> int throws baml.errors.HostCallable, x: int) -> string {
-  let r = {
-    let v = f(x);
+  own r = {
+    own v = f(x);
     `ok ${v}`
   } catch (e) {
     _ => "caught " + e.class_name + ": " + e.message,
@@ -152,8 +152,8 @@ function count_wide(xs: (int[] | string[] | bool | float)[]) -> int {
 
 // A callback without a throws clause: a Go panic is catchable.
 function call_open(f: (int) -> int, x: int) -> string {
-  let r = {
-    let v = f(x);
+  own r = {
+    own v = f(x);
     `ok ${v}`
   } catch (e) {
     _ => "caught",
@@ -167,8 +167,8 @@ function make_adder(n: int) -> (x: int) -> int throws never {
 
 function make_greeter(greeting: string) -> (name: string, times: int) -> string throws never {
   (name: string, times: int) -> string {
-    let out = "";
-    for (let i = 0; i < times; i += 1) {
+    own out = "";
+    for (own i = 0; i < times; i += 1) {
       out = out + greeting + " " + name + ";";
     }
     out
@@ -220,15 +220,15 @@ function pick_lists(x: string[] | int[]) -> string[] | int[] {
 
 function list_kind(x: string[] | int[]) -> string {
   match (x) {
-    let s: string[] => "strings",
-    let i: int[] => "ints",
+    own s: string[] => "strings",
+    own i: int[] => "ints",
   }
 }
 
 function map_kind(x: map<string, int> | map<string, string>) -> string {
   match (x) {
-    let i: map<string, int> => "ints",
-    let s: map<string, string> => "strings",
+    own i: map<string, int> => "ints",
+    own s: map<string, string> => "strings",
   }
 }
 
@@ -245,7 +245,7 @@ function host_through(f: (baml.host.Value) -> baml.host.Value, v: baml.host.Valu
 }
 
 function fail_unawaited(code: int) -> int {
-  let _f = spawn {
+  own _f = spawn {
     throw MyError { code: code, message: "lost" }
   };
   0
@@ -254,10 +254,10 @@ function fail_unawaited(code: int) -> int {
 // Allocates enough to make the collector run (and forces a full major GC
 // so promoted old-gen objects and watched futures are swept).
 function churn(n: int) -> int {
-  let i = 0;
-  let total = 0;
+  own i = 0;
+  own total = 0;
   while (i < n) {
-    let xs = [i, i + 1, i + 2];
+    own xs = [i, i + 1, i + 2];
     total += xs.length();
     i += 1;
   }
@@ -291,8 +291,8 @@ function token_fired_later(t: baml.spawn.CancelToken, ms: int) -> bool {
 }
 
 function tokens(n: int) -> baml.spawn.CancelToken[] throws never {
-  let out: baml.spawn.CancelToken[] = [];
-  for (let i = 0; i < n; i += 1) {
+  own out: baml.spawn.CancelToken[] = [];
+  for (own i = 0; i < n; i += 1) {
     out.push(baml.spawn.CancelToken.new());
   }
   out
@@ -328,10 +328,10 @@ function make_token_maker() -> (x: int) -> baml.spawn.CancelToken throws never {
 // A callback result only the member form can name: an empty list under two
 // list members.
 function lists_from_callback(f: (int) -> string[] | int[], x: int) -> int {
-  let r = f(x);
+  own r = f(x);
   match (r) {
-    let s: string[] => s.length(),
-    let i: int[] => i.length(),
+    own s: string[] => s.length(),
+    own i: int[] => i.length(),
   }
 }
 
@@ -339,8 +339,8 @@ function lists_from_callback(f: (int) -> string[] | int[], x: int) -> int {
 function make_lists_reader() -> (xs: string[] | int[]) -> int throws never {
   (xs: string[] | int[]) -> int {
     match (xs) {
-      let s: string[] => s.length() + 100,
-      let i: int[] => i.length() + 200,
+      own s: string[] => s.length() + 100,
+      own i: int[] => i.length() + 200,
     }
   }
 }
@@ -349,20 +349,20 @@ function make_lists_reader() -> (xs: string[] | int[]) -> int throws never {
 // the member form says which member they are.
 function lists_to_callback(f: (xs: string[] | int[]) -> int, which: int) -> int {
   if (which == 0) {
-    let xs: string[] = [];
+    own xs: string[] = [];
     f(xs)
   } else {
-    let xs: int[] = [];
+    own xs: int[] = [];
     f(xs)
   }
 }
 
 function maps_to_callback(f: (m: map<string, int> | map<string, string>) -> int, which: int) -> int {
   if (which == 0) {
-    let m: map<string, int> = {};
+    own m: map<string, int> = {};
     f(m)
   } else {
-    let m: map<string, string> = {};
+    own m: map<string, string> = {};
     f(m)
   }
 }
@@ -370,10 +370,10 @@ function maps_to_callback(f: (m: map<string, int> | map<string, string>) -> int,
 function make_lists_maker() -> (which: int) -> string[] | int[] throws never {
   (which: int) -> string[] | int[] {
     if (which == 0) {
-      let xs: string[] = [];
+      own xs: string[] = [];
       xs
     } else {
-      let xs: int[] = [];
+      own xs: int[] = [];
       xs
     }
   }
@@ -384,10 +384,10 @@ function make_lists_maker() -> (which: int) -> string[] | int[] throws never {
 // A task left running calls f after a nap, reads the token f returns, and
 // reports what it saw.
 function later_token(f: (ms: int) -> baml.spawn.CancelToken, report: (s: string) -> null, ms: int) -> int {
-  let _t = spawn {
+  own _t = spawn {
     baml.sys.sleep(baml.time.Duration.from_milliseconds(ms));
-    let r = {
-      let t = f(ms);
+    own r = {
+      own t = f(ms);
       if (t.is_cancelled()) { "fired" } else { "live" }
     } catch (e) {
       _ => "caught",
@@ -401,7 +401,7 @@ function later_token(f: (ms: int) -> baml.spawn.CancelToken, report: (s: string)
 // spins.
 function spin_wait(n: int) -> int {
   baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
-  let i = 0;
+  own i = 0;
   while (i < n) {
     i += 1;
   }
@@ -410,12 +410,12 @@ function spin_wait(n: int) -> int {
 
 // Computes, then returns handles (it never waits).
 function spin_tokens(n: int, k: int) -> baml.spawn.CancelToken[] throws never {
-  let i = 0;
+  own i = 0;
   while (i < n) {
     i += 1;
   }
-  let out: baml.spawn.CancelToken[] = [];
-  for (let j = 0; j < k; j += 1) {
+  own out: baml.spawn.CancelToken[] = [];
+  for (own j = 0; j < k; j += 1) {
     out.push(baml.spawn.CancelToken.new());
   }
   out
@@ -423,7 +423,7 @@ function spin_tokens(n: int, k: int) -> baml.spawn.CancelToken[] throws never {
 
 // Computes, then returns a function value.
 function spin_adder(n: int, a: int) -> (x: int) -> int throws never {
-  let i = 0;
+  own i = 0;
   while (i < n) {
     i += 1;
   }
@@ -433,8 +433,8 @@ function spin_adder(n: int, a: int) -> (x: int) -> int throws never {
 // A callback that returns a handle n times, then a check made while that
 // callback is still registered (the closure is alive until this call ends).
 function tokens_from_callback(f: (i: int) -> baml.spawn.CancelToken, check: (n: int) -> int, n: int) -> int {
-  let c = 0;
-  for (let i = 0; i < n; i += 1) {
+  own c = 0;
+  for (own i = 0; i < n; i += 1) {
     if (f(i).is_cancelled()) {
       c += 1;
     }
@@ -465,8 +465,8 @@ function fwd_inner(k: int) -> int throws FwdB | FwdA {
 }
 
 function fwd_outer(cb: (k: int) -> int throws FwdA | FwdB, k: int) -> string {
-  let r = {
-    let v = cb(k);
+  own r = {
+    own v = cb(k);
     `ok ${v}`
   } catch (e) {
     FwdA => `FwdA ${e.code}`,
@@ -483,8 +483,8 @@ function fwd_inner_num(k: int) -> int throws int | float {
 }
 
 function fwd_outer_num(cb: (k: int) -> int throws float | int, k: int) -> string {
-  let r = {
-    let v = cb(k);
+  own r = {
+    own v = cb(k);
     `ok ${v}`
   } catch (e) {
     int => `int ${e}`,
@@ -494,8 +494,8 @@ function fwd_outer_num(cb: (k: int) -> int throws float | int, k: int) -> string
 }
 
 function fwd_outer_lacks(cb: (k: int) -> int throws FwdA | FwdC, k: int) -> string {
-  let r = {
-    let v = cb(k);
+  own r = {
+    own v = cb(k);
     `ok ${v}`
   } catch (e) {
     FwdA => `FwdA ${e.code}`,
@@ -505,8 +505,8 @@ function fwd_outer_lacks(cb: (k: int) -> int throws FwdA | FwdC, k: int) -> stri
 }
 
 function fwd_outer_one(cb: (k: int) -> int throws FwdA, k: int) -> string {
-  let r = {
-    let v = cb(k);
+  own r = {
+    own v = cb(k);
     `ok ${v}`
   } catch (e) {
     FwdA => `FwdA ${e.code}`,
@@ -522,8 +522,8 @@ function fwd_inner_c(k: int) -> int throws FwdC {
 }
 
 function fwd_outer_c(cb: (k: int) -> int throws FwdC, k: int) -> string {
-  let r = {
-    let v = cb(k);
+  own r = {
+    own v = cb(k);
     `ok ${v}`
   } catch (e) {
     FwdC => `FwdC ${e.v}`,

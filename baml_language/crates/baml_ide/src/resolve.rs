@@ -80,7 +80,7 @@ pub enum SymbolTarget<'db> {
 /// 1. **Locals.** Checked before name resolution because a declaration's own
 ///    name token is deliberately not visible to `resolve_name_at` until
 ///    after its statement, yet the cursor sits exactly there when a user
-///    asks for references on a `let`.
+///    asks for references on an `own`.
 /// 2. **Scope names** via `resolve_name_at` (items, builtins).
 /// 3. **Members**: field/variant declarations under the cursor, member
 ///    accesses, and constructor-literal keys, confirmed through inference.
@@ -834,7 +834,7 @@ pub(crate) fn enclosing_body_scope(
         .find(|ancestor_id| {
             matches!(
                 index.scopes[ancestor_id.index() as usize].kind,
-                ScopeKind::Function | ScopeKind::Let | ScopeKind::Class | ScopeKind::Enum
+                ScopeKind::Function | ScopeKind::Global | ScopeKind::Class | ScopeKind::Enum
             ) || matches!(
                 index.scopes[ancestor_id.index() as usize].owner,
                 Some(item_data::ScopeOwner::FunctionTags(_))
@@ -852,7 +852,7 @@ pub(crate) fn scope_body_owner<'db>(
     use baml_compiler2_hir::body::BodyOwnerId;
     match index.scopes[owner_scope.index() as usize].owner? {
         item_data::ScopeOwner::Function(function) => Some(BodyOwnerId::Function(function)),
-        item_data::ScopeOwner::Let(binding) => Some(BodyOwnerId::Let(binding)),
+        item_data::ScopeOwner::Global(binding) => Some(BodyOwnerId::Global(binding)),
         item_data::ScopeOwner::FunctionTags(function) => Some(BodyOwnerId::FunctionTags(function)),
         item_data::ScopeOwner::Class(class) => Some(BodyOwnerId::ClassTags(class)),
         item_data::ScopeOwner::Enum(enm) => Some(BodyOwnerId::EnumTags(enm)),
@@ -1432,7 +1432,7 @@ pub(crate) fn path_segment_target<'db>(
             PathBase::Local => SegmentTarget::Unrecorded,
             PathBase::Global { binding, .. } => SegmentTarget::Recorded(match binding {
                 DeclRef::Source(binding) => Some(SymbolTarget::Item(DeclRef::Source(
-                    Definition::Let(*binding),
+                    Definition::Global(*binding),
                 ))),
                 DeclRef::External(_) => None,
             }),
@@ -1629,7 +1629,7 @@ pub fn target_definition<'db>(
                     let index = baml_compiler2_hir::file_semantic_index(db, file);
                     let local = index.local_binding(binding)?;
                     // `LocalBinding::name_range` is the whole pattern (`x: T`,
-                    // and for a `let` the keyword too); a definition is the
+                    // and for an `own` the keyword too); a definition is the
                     // NAME. Synthesized binds have no name token, and nothing
                     // in source can address one, so the pattern span is only
                     // ever reached for spans no cursor lands on.

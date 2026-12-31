@@ -1,21 +1,21 @@
 function main() -> string {
-    let left = reflect.Class.builder("Left");
-    let right = reflect.Class.builder("Right");
-    let left_p = left.type();
-    let right_p = right.type();
-    let lefts_p = left_p.array();
-    let either_p = left_p.union([string.type()]);
-    let pending_starts_null = left_p.resolved() == null;
+    own left = reflect.Class.builder("Left");
+    own right = reflect.Class.builder("Right");
+    own left_p = left.type();
+    own right_p = right.type();
+    own lefts_p = left_p.array();
+    own either_p = left_p.union([string.type()]);
+    own pending_starts_null = left_p.resolved() == null;
 
     left.field("right", right_p.optional());
     right.field("lefts", lefts_p);
     right.field("either", either_p);
 
-    let left_t = left.build();
-    let right_t = right.build();
-    let left_again = left.build();
-    let right_again = right.build();
-    let right_fields = right_t.fields();
+    own left_t = left.build();
+    own right_t = right.build();
+    own left_again = left.build();
+    own right_again = right.build();
+    own right_fields = right_t.fields();
     return pending_starts_null.to_string()
         + "|"
         + (left_t.as_type() == left_again.as_type()).to_string()

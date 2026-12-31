@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × mismatched types
     ╭─[main.baml:22:36]
- 22 │         Holder<IntOut> { v: let s: string } => 1,
+ 22 │         own Holder<IntOut> { v: s: string } => 1,
     ·                                    ───┬──
     ·                                       ╰── expected `int`, found `string`
     ╰────

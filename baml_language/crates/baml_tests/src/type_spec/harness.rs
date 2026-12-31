@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! function f() -> int {
-//!     let x = 1;
+//!     own x = 1;
 //!      // ^ int
 //!     x
 //! //  ^ int
@@ -46,7 +46,7 @@
 //! rendering is disabled; a snapshot is never the only assertion on a fixture.
 //!
 //! Not yet supported (add when a fixture needs it): multi-file fixtures,
-//! `|` continuation lines, `^file` whole-file annotations, top-level `let`
+//! `|` continuation lines, `^file` whole-file annotations, top-level `global`
 //! bodies, and parameter annotations (parameters are not `PatId`-backed).
 
 use std::{collections::BTreeMap, fmt::Write as _};
@@ -613,7 +613,7 @@ fn parse_annotation_line(line: &str) -> Option<(usize, usize, &str)> {
 pub(crate) enum NodeKind {
     Expr,
     Pattern,
-    /// A binding re-keyed to just its introduced name (`x`, not `let x`) --
+    /// A binding re-keyed to just its introduced name (`x`, not `own x`) --
     /// the natural caret target. Excluded from the dump.
     BindingName,
 }
@@ -729,7 +729,7 @@ pub(crate) fn collect_hir_ty_nodes(
     nodes
 }
 
-/// The range of just the introduced identifier. A `let x` / `let x: T` Bind
+/// The range of just the introduced identifier. An `own x` / `own x: T` Bind
 /// pattern's `name_range` currently spans the whole pattern including the
 /// keyword and annotation, so narrow to the first word-boundary occurrence of
 /// the name; ranges that already are the bare name pass through unchanged.
@@ -767,7 +767,7 @@ fn enclosing_owner_scope(
     loop {
         let scope = &index.scopes[fsi.index() as usize];
         match scope.kind {
-            ScopeKind::Function | ScopeKind::Let => return Some(fsi),
+            ScopeKind::Function | ScopeKind::Global => return Some(fsi),
             _ => fsi = scope.parent?,
         }
     }

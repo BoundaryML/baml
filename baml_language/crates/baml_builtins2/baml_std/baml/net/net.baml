@@ -55,9 +55,9 @@ rust "std_net" class TcpStream {
 /// # Examples
 ///
 /// ```baml
-/// let listener = baml.net.TcpListener.bind("127.0.0.1:8080");
+/// own listener = baml.net.TcpListener.bind("127.0.0.1:8080");
 /// while (true) {
-///     let conn: baml.net.TcpStream = listener.accept();
+///     own conn: baml.net.TcpStream = listener.accept();
 ///     spawn {
 ///         connection_handler(conn);
 ///     }

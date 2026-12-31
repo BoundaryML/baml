@@ -3,15 +3,15 @@ use text_size::TextSize;
 use crate::{
     lexer::lex,
     nodes::{
-        AnyDoc, AnyExpr, AnyItem, AnyPattern, Arenas, Arg, ArgList, BindingPattern, CallExpr,
-        FileTree, LetItem, LetStmt, Name, NodeKind, PathExpr, SourceFile,
+        AnyDoc, AnyExpr, AnyItem, AnyPattern, Arenas, Arg, ArgList, BindingPattern, BindingStmt,
+        CallExpr, FileTree, GlobalItem, Name, NodeKind, PathExpr, SourceFile,
     },
     ops::{AssignOp, BinaryOp, PREFIX_BINDING_POWER},
     token::{Token, TokenAtOffset, TokenIdx, TokenKind, TokenSet, Tokens},
     tree::{AnyNodeId, Bogus, Id, Missing, SepItem, TokenRange},
 };
 
-const TEXT: &str = "let x = f(a, b";
+const TEXT: &str = "global x = f(a, b";
 
 fn tokens() -> Tokens {
     let tokens = lex(TEXT);
@@ -92,7 +92,7 @@ fn build() -> FileTree {
         ArgList {
             l: tok(&tokens, 7),
             args,
-            r: Err(Missing::new(TextSize::from(14))),
+            r: Err(Missing::new(TextSize::from(17))),
         },
         span(7, 12),
     );
@@ -104,7 +104,7 @@ fn build() -> FileTree {
         span(6, 12),
     );
     let stmt = a.alloc(
-        LetStmt {
+        BindingStmt {
             introducer: tok(&tokens, 0),
             pattern: Ok(AnyPattern::Binding(pattern)),
             eq: Ok(tok(&tokens, 4)),
@@ -115,38 +115,38 @@ fn build() -> FileTree {
         span(0, 12),
     );
     let docs = a.alloc_list::<AnyDoc>([]);
-    let item = a.alloc(LetItem { docs, stmt }, span(0, 12));
-    let items = a.alloc_list([AnyItem::Let(item)]);
+    let item = a.alloc(GlobalItem { docs, stmt }, span(0, 12));
+    let items = a.alloc_list([AnyItem::Global(item)]);
     let root = a.alloc(SourceFile { items }, span(0, 12));
     FileTree::new(TEXT.into(), tokens, a, root)
 }
 
 #[test]
 fn debug_tree_shows_fields_tokens_and_missing_children() {
-    let expected = r#"SourceFile@0..14
-  items: LetItem@0..14
-    stmt: LetStmt@0..14
-      introducer: Let "let" @0..3
-      pattern: BindingPattern@4..5
-        name: Name@4..5
-          token: Word "x" @4..5
-      eq: Equals "=" @6..7
-      init: CallExpr@8..14
-        callee: PathExpr@8..9
-          head: Name@8..9
-            token: Word "f" @8..9
-        args: ArgList@9..14
-          l: LParen "(" @9..10
-          args: Arg@10..11
-            value: PathExpr@10..11
-              head: Name@10..11
-                token: Word "a" @10..11
-          args: Comma "," @11..12
+    let expected = r#"SourceFile@0..17
+  items: GlobalItem@0..17
+    stmt: BindingStmt@0..17
+      introducer: Global "global" @0..6
+      pattern: BindingPattern@7..8
+        name: Name@7..8
+          token: Word "x" @7..8
+      eq: Equals "=" @9..10
+      init: CallExpr@11..17
+        callee: PathExpr@11..12
+          head: Name@11..12
+            token: Word "f" @11..12
+        args: ArgList@12..17
+          l: LParen "(" @12..13
           args: Arg@13..14
             value: PathExpr@13..14
               head: Name@13..14
-                token: Word "b" @13..14
-          r: <missing @14>
+                token: Word "a" @13..14
+          args: Comma "," @14..15
+          args: Arg@16..17
+            value: PathExpr@16..17
+              head: Name@16..17
+                token: Word "b" @16..17
+          r: <missing @17>
 "#;
     assert_eq!(build().debug_tree(), expected);
 }
@@ -155,8 +155,8 @@ fn debug_tree_shows_fields_tokens_and_missing_children() {
 fn typed_access_and_separated_lists() {
     let tree = build();
     let file = tree.get(tree.root());
-    let [AnyItem::Let(stmt)] = tree.list(file.items) else {
-        panic!("one let item");
+    let [AnyItem::Global(stmt)] = tree.list(file.items) else {
+        panic!("one global");
     };
     let Ok(AnyExpr::Call(call)) = tree.get(tree.get(*stmt).stmt).init else {
         panic!("the initialiser is a call");
@@ -168,7 +168,7 @@ fn typed_access_and_separated_lists() {
         items[0].sep.is_some() && items[1].sep.is_none(),
         "a trailing separator is observable"
     );
-    assert_eq!(args.r, Err(Missing::new(TextSize::from(14))));
+    assert_eq!(args.r, Err(Missing::new(TextSize::from(17))));
 }
 
 #[test]
@@ -194,9 +194,9 @@ fn nodes_and_handles_stay_small() {
     assert_eq!(size_of::<Id<CallExpr>>(), 4);
     assert_eq!(size_of::<AnyExpr>(), 8);
     assert!(
-        size_of::<LetStmt>() <= 48,
-        "LetStmt is {} bytes",
-        size_of::<LetStmt>()
+        size_of::<BindingStmt>() <= 48,
+        "BindingStmt is {} bytes",
+        size_of::<BindingStmt>()
     );
 }
 
@@ -210,7 +210,7 @@ fn bogus_walks_its_tokens() {
     let tree = FileTree::new(TEXT.into(), tokens, a, root);
     assert_eq!(
         tree.debug_tree(),
-        "SourceFile@8..10\n  items: Bogus@8..10\n    tokens: Word \"f\" @8..9\n    tokens: LParen \"(\" @9..10\n"
+        "SourceFile@11..13\n  items: Bogus@11..13\n    tokens: Word \"f\" @11..12\n    tokens: LParen \"(\" @12..13\n"
     );
 }
 
@@ -222,18 +222,18 @@ fn token_navigation() {
         TokenAtOffset::Single(TokenIdx(0))
     );
     assert_eq!(
-        tokens.token_at_offset(TextSize::from(9)),
+        tokens.token_at_offset(TextSize::from(12)),
         TokenAtOffset::Between {
             left: TokenIdx(6),
             right: TokenIdx(7)
         }
     );
     assert_eq!(
-        tokens.token_at_offset(TextSize::from(14)),
+        tokens.token_at_offset(TextSize::from(17)),
         TokenAtOffset::Single(TokenIdx(11))
     );
     assert_eq!(
-        tokens.token_at_offset(TextSize::from(15)),
+        tokens.token_at_offset(TextSize::from(18)),
         TokenAtOffset::None
     );
     assert_eq!(tokens.prev_significant(TokenIdx(11)), Some(TokenIdx(9)));
@@ -273,7 +273,7 @@ fn prefix_operators_bind_above_every_binary_operator() {
 fn token_macro_resolves_spellings_kinds_and_sets() {
     use std::marker::PhantomData;
 
-    use crate::token::{Ident, ctx, kw, lit, punct, sets::LetIntroducer};
+    use crate::token::{Ident, ctx, kw, lit, punct, sets::BindingWord};
 
     fn same<T>(_: PhantomData<T>, _: PhantomData<T>) {}
 
@@ -295,9 +295,10 @@ fn token_macro_resolves_spellings_kinds_and_sets() {
         PhantomData::<Token<ctx::Underscore>>,
     );
     same(PhantomData::<Token![Word]>, PhantomData::<Token<lit::Word>>);
+    same(PhantomData::<Token![Own]>, PhantomData::<Token<ctx::Own>>);
     same(
-        PhantomData::<Token![LetIntroducer]>,
-        PhantomData::<Token<LetIntroducer>>,
+        PhantomData::<Token![BindingWord]>,
+        PhantomData::<Token<BindingWord>>,
     );
     same(PhantomData::<Token![Ident]>, PhantomData::<Token<Ident>>);
 }

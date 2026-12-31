@@ -22,19 +22,20 @@ pub struct ListItem<'a> {
 }
 
 /// Whether a node ends in braces of its own that can break instead of the
-/// construct around it: a block, an `if`, a `match`, a `catch`, a lambda or
-/// a `spawn`. A right-hand side like that stays on the `=` line, and an
+/// construct around it: a block, an `if`, a `match`, a `catch`, a lambda, a
+/// `spawn` or a `scope`. A right-hand side like that stays on the `=` line, and an
 /// operator after one stays on its `}` line.
 pub(super) fn braced(id: AnyNodeId) -> bool {
     matches!(
         id.typed(),
         AnyId::Block(_)
             | AnyId::IfExpr(_)
-            | AnyId::IfLetExpr(_)
+            | AnyId::IfBindingExpr(_)
             | AnyId::MatchExpr(_)
             | AnyId::CatchExpr(_)
             | AnyId::LambdaExpr(_)
             | AnyId::SpawnExpr(_)
+            | AnyId::ScopeExpr(_)
     )
 }
 
@@ -132,7 +133,7 @@ impl<'a> Formatter<'a> {
     /// forced by those lines: a forced group prints in break mode even
     /// inside a layout that was chosen flat (a member chain's, a hugged
     /// lambda's), so that what follows an item on its line — an arm's body
-    /// after its `=>`, a `let`'s initialiser — is measured up to its first
+    /// after its `=>`, an `own`'s initialiser — is measured up to its first
     /// possible line break, as anywhere else, rather than whole and flat.
     pub fn braced_items(
         &self,
@@ -229,8 +230,8 @@ impl<'a> Formatter<'a> {
 
     /// A block's statements and tail, each printed: the tail in statement
     /// position, a diverging one closed with `;`. A stray `;` is no line of
-    /// its own: its comments follow the statement before it (`let a = 1; ;
-    /// // c` keeps `// c` on the `let`'s line), or start the block when
+    /// its own: its comments follow the statement before it (`own a = 1; ;
+    /// // c` keeps `// c` on the `own`'s line), or start the block when
     /// none does.
     fn block_items(&self, id: Id<Block>) -> Vec<(AnyNodeId, Doc<'a>)> {
         let node = self.tree.get(id);
@@ -264,8 +265,8 @@ impl<'a> Formatter<'a> {
     /// One that is sure to break (a lambda with statements in its body), or
     /// ends in a block of its own that can break instead — an `if`,
     /// `match`, `catch`, lambda, `spawn` or block — stays on the same line
-    /// as long as its opening line fits there (`let x = if (c) {` over its
-    /// branches, never `let x =` over a one-line `if`), and moves to a line
+    /// as long as its opening line fits there (`own x = if (c) {` over its
+    /// branches, never `own x =` over a one-line `if`), and moves to a line
     /// of its own only when that line would overflow. With a comment between
     /// the operator and it, a line comment there ends the line, and the
     /// right-hand side follows one level in.
@@ -292,7 +293,7 @@ impl<'a> Formatter<'a> {
         let next_line = d.indent(d.concat([Doc::HARD_LINE, doc]));
         if braced(id) || doc.will_break() {
             // The braces break inside themselves, so the opening line is
-            // what must fit: `let x = Foo {`, the right-hand side laying
+            // what must fit: `own x = Foo {`, the right-hand side laying
             // itself out; when even that line overflows, the right-hand
             // side moves to a line of its own.
             return d.layouts([same_line.broken(), next_line.into()]);

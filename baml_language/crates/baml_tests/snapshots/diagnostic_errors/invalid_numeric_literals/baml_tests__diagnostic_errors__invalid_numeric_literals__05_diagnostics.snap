@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × no valid digits found for number
    ╭─[negative.baml:8:23]
- 8 │   let no_digits_hex = 0x;
+ 8 │   own no_digits_hex = 0x;
    ·                       ─┬
    ·                        ╰── expected at least one digit
    ╰────
@@ -15,7 +15,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × no valid digits found for number
    ╭─[negative.baml:9:25]
- 9 │   let no_digits_octal = 0o;
+ 9 │   own no_digits_octal = 0o;
    ·                         ─┬
    ·                          ╰── expected at least one digit
    ╰────
@@ -24,7 +24,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × no valid digits found for number
     ╭─[negative.baml:10:26]
- 10 │   let no_digits_binary = 0b;
+ 10 │   own no_digits_binary = 0b;
     ·                          ─┬
     ·                           ╰── expected at least one digit
     ╰────
@@ -33,7 +33,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × no valid digits found for number
     ╭─[negative.baml:11:31]
- 11 │   let no_digits_underscores = 0b__;
+ 11 │   own no_digits_underscores = 0b__;
     ·                               ──┬─
     ·                                 ╰── expected at least one digit
     ╰────
@@ -42,7 +42,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid digit for a base 2 literal
     ╭─[negative.baml:14:23]
- 14 │   let bad_binary = 0b123;
+ 14 │   own bad_binary = 0b123;
     ·                       ┬
     ·                       ╰── invalid digit
     ╰────
@@ -51,7 +51,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid digit for a base 2 literal
     ╭─[negative.baml:14:24]
- 14 │   let bad_binary = 0b123;
+ 14 │   own bad_binary = 0b123;
     ·                        ┬
     ·                        ╰── invalid digit
     ╰────
@@ -60,7 +60,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid digit for a base 2 literal
     ╭─[negative.baml:15:39]
- 15 │   let bad_binary_underscores = 0b10_10301;
+ 15 │   own bad_binary_underscores = 0b10_10301;
     ·                                       ┬
     ·                                       ╰── invalid digit
     ╰────
@@ -69,7 +69,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid digit for a base 8 literal
     ╭─[negative.baml:16:22]
- 16 │   let bad_octal = 0o18;
+ 16 │   own bad_octal = 0o18;
     ·                      ┬
     ·                      ╰── invalid digit
     ╰────
@@ -78,7 +78,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid digit for a base 8 literal
     ╭─[negative.baml:17:38]
- 17 │   let bad_octal_underscores = 0o1234_9_5670;
+ 17 │   own bad_octal_underscores = 0o1234_9_5670;
     ·                                      ┬
     ·                                      ╰── invalid digit
     ╰────
@@ -87,7 +87,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid base prefix for number literal; base prefixes are lowercase: `0x1F`
     ╭─[negative.baml:20:19]
- 20 │   let upper_hex = 0X1F;
+ 20 │   own upper_hex = 0X1F;
     ·                   ──┬─
     ·                     ╰── base prefixes (`0x`, `0o`, `0b`) are lowercase
     ╰────
@@ -96,7 +96,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid base prefix for number literal; base prefixes are lowercase: `0b10`
     ╭─[negative.baml:21:22]
- 21 │   let upper_binary = 0B10;
+ 21 │   own upper_binary = 0B10;
     ·                      ──┬─
     ·                        ╰── base prefixes (`0x`, `0o`, `0b`) are lowercase
     ╰────
@@ -105,7 +105,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid base prefix for number literal; base prefixes are lowercase: `0o7`
     ╭─[negative.baml:22:21]
- 22 │   let upper_octal = 0O7;
+ 22 │   own upper_octal = 0O7;
     ·                     ─┬─
     ·                      ╰── base prefixes (`0x`, `0o`, `0b`) are lowercase
     ╰────
@@ -114,7 +114,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × integer literal is too large
     ╭─[negative.baml:25:27]
- 25 │   let too_large_decimal = 9223372036854775808;
+ 25 │   own too_large_decimal = 9223372036854775808;
     ·                           ─────────┬─────────
     ·                                    ╰── does not fit in `int`; use a `bigint` literal (`n` suffix) for arbitrary precision
     ╰────
@@ -123,7 +123,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × integer literal is too large
     ╭─[negative.baml:26:32]
- 26 │   let too_large_decimal_wide = 99999999999999999999;
+ 26 │   own too_large_decimal_wide = 99999999999999999999;
     ·                                ──────────┬─────────
     ·                                          ╰── does not fit in `int`; use a `bigint` literal (`n` suffix) for arbitrary precision
     ╰────
@@ -132,7 +132,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × integer literal is too large
     ╭─[negative.baml:27:23]
- 27 │   let too_large_hex = 0x8000_0000_0000_0000;
+ 27 │   own too_large_hex = 0x8000_0000_0000_0000;
     ·                       ──────────┬──────────
     ·                                 ╰── does not fit in `int`; use a `bigint` literal (`n` suffix) for arbitrary precision
     ╰────
@@ -141,7 +141,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × integer literal is too large
     ╭─[negative.baml:28:26]
- 28 │   let too_large_binary = 0b11111111111111111111111111111111111111111111111111111111111111111;
+ 28 │   own too_large_binary = 0b11111111111111111111111111111111111111111111111111111111111111111;
     ·                          ─────────────────────────────────┬─────────────────────────────────
     ·                                                           ╰── does not fit in `int`; use a `bigint` literal (`n` suffix) for arbitrary precision
     ╰────
@@ -150,7 +150,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × integer literal is too large
     ╭─[negative.baml:29:25]
- 29 │   let too_large_octal = 0o2_000_000_000_000_000_000_000;
+ 29 │   own too_large_octal = 0o2_000_000_000_000_000_000_000;
     ·                         ───────────────┬───────────────
     ·                                        ╰── does not fit in `int`; use a `bigint` literal (`n` suffix) for arbitrary precision
     ╰────
@@ -159,7 +159,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × no valid digits found for number
     ╭─[negative.baml:35:26]
- 35 │   let bigint_no_digits = 0xn;
+ 35 │   own bigint_no_digits = 0xn;
     ·                          ─┬─
     ·                           ╰── expected at least one digit
     ╰────
@@ -168,7 +168,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid digit for a base 2 literal
     ╭─[negative.baml:36:28]
- 36 │   let bigint_bad_digit = 0b2n;
+ 36 │   own bigint_bad_digit = 0b2n;
     ·                            ┬
     ·                            ╰── invalid digit
     ╰────

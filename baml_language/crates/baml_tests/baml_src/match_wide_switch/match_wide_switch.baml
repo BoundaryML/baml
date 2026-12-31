@@ -2,7 +2,7 @@
 // through one table. These matches are wider than a hash is searched for, so
 // their tables hold the keys in order.
 //
-// The class arms are bare type patterns: an arm that binds (`let w: Wide00`)
+// The class arms are bare type patterns: an arm that binds (`own w: Wide00`)
 // tests and binds at once, and takes no switch.
 
 // ============================================================================

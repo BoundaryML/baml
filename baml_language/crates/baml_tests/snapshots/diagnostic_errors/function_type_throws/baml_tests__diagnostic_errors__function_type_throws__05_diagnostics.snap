@@ -34,7 +34,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × mismatched types
     ╭─[negative.baml:30:62]
  30 │ ╭─▶ function fail_returned() -> (value: int) -> int throws never {
- 31 │ │     let local = (value: int) -> int throws string {
+ 31 │ │     own local = (value: int) -> int throws string {
  32 │ │       throw "boom"
  33 │ │     }
  34 │ │     local

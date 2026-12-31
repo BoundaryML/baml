@@ -8,7 +8,7 @@
 //!
 //! Inbound maps/lists from the Rust bridge carry no element-type annotation
 //! on the wire; the engine must re-annotate them with the `baml.json.json`
-//! alias so typed narrowing inside BAML — `match (j) { let m: map<string,
+//! alias so typed narrowing inside BAML — `match (j) { own m: map<string,
 //! json> => ... }`, and therefore `baml.json.path` / `path_or` — treats
 //! them exactly like BAML-born `baml.json.parse` values.
 

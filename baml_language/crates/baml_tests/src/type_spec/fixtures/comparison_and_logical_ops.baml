@@ -1,9 +1,9 @@
 function cmp(a: int, b: int) -> bool {
-    let lt = a < b;
+    own lt = a < b;
      // ^^ bool
-    let eq = a == b;
+    own eq = a == b;
      // ^^ bool
-    let ne = !eq;
+    own ne = !eq;
      // ^^ bool
     lt && ne
  // ^^^^^^^^ bool

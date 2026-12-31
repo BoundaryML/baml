@@ -661,7 +661,7 @@ function mk_v(k: int) -> OAB | int {
 function mk_n(k: int) -> N { N { v: mk_v(k) } }
 function mk_h(k: int) -> H { H { u: N { v: mk_v(k) }, v: mk_v(k) } }
 function mk_hu(k: int) -> unknown { N { v: mk_v(k) } }
-function th_u(k: int) -> int throws unknown { let u: unknown = N { v: mk_v(k) }; throw u }
+function th_u(k: int) -> int throws unknown { own u: unknown = N { v: mk_v(k) }; throw u }
 function th_h(k: int) -> int throws H { throw H { u: N { v: mk_v(k) }, v: mk_v(k) } }
 function th_n(k: int) -> int throws N { throw N { v: mk_v(k) } }
 function mk_list(k: int) -> N[] { [N { v: mk_v(k) }, N { v: mk_v(k) }] }
@@ -1259,7 +1259,7 @@ function read_env(key: string) -> string? {
 }
 
 function fetch_text(url: string) -> string {
-    let resp = baml.http.send(baml.http.Request {
+    own resp = baml.http.send(baml.http.Request {
         method: "POST",
         url: url,
         headers: { "x-from-baml": "yes" },
@@ -1269,7 +1269,7 @@ function fetch_text(url: string) -> string {
 }
 
 function try_fs(path: string) -> string {
-    let f = baml.fs.open(path, "r");
+    own f = baml.fs.open(path, "r");
     f.text()
 }
 "#;

@@ -16,18 +16,18 @@ interface Rc8 {}
 interface RcWide requires Rc1, Rc2, Rc3, Rc4, Rc5, Rc6, Rc7, Rc8 {}
 
 function rc_view(c: RcWide) -> int throws never {
-    let r: RcRoot = c;
+    own r: RcRoot = c;
     r.r()
 }
 
 function rc_bounded<T extends RcWide>(c: T) -> int throws never {
-    let n = c.r();
+    own n = c.r();
      // ^ int
     n
 }
 
 function rc_existential(c: RcWide) -> int throws never {
-    let n = c.r();
+    own n = c.r();
      // ^ int
     n
 }

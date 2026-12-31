@@ -23,7 +23,7 @@ class CgArr<T> {
 }
 
 function use_it(a: CgArr<int>) -> CgIter<int, never> throws never {
-    let it = a.iter();
+    own it = a.iter();
      // ^^ user.CgIter<int, never>
     it
 }

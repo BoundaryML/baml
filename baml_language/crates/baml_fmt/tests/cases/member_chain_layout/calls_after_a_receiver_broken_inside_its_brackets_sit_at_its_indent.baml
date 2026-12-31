@@ -5,10 +5,10 @@ function judge(programs: string[], compiles: bool[], claims: string[], reasoning
 }
 
 function literals() -> int {
-    let joined = [first_element, second_element, third_element, fourth_element, fifth].join(", ").length();
-    let field = Config { first_field: first_value, second_field: second_value }.first_field.length();
-    let result = baml.future.with_timeout(baml.time.Duration.from_milliseconds(c.timeout_ms), () -> {
-        let input = 1;
+    own joined = [first_element, second_element, third_element, fourth_element, fifth].join(", ").length();
+    own field = Config { first_field: first_value, second_field: second_value }.first_field.length();
+    own result = baml.future.with_timeout(baml.time.Duration.from_milliseconds(c.timeout_ms), () -> {
+        own input = 1;
         input
     }) catch (e) {
         baml.errors.Timeout => 0,

@@ -23,7 +23,7 @@ class Adopts {
 /// the default body with `[Self = Adopts]` seeded, so its `Self`-typed frame
 /// references realize instead of trapping.
 function call_adopted_default() -> string throws never {
-    let a = Adopts {};
+    own a = Adopts {};
     a.greet()
 }
 
@@ -45,7 +45,7 @@ implements<T> Tagged for Box<T> {
 /// carries the impl's bindings (`T = int`), which the body observes by
 /// reflection.
 function call_generic_provided() -> string throws never {
-    let b = Box { value: 1 };
+    own b = Box { value: 1 };
     b.tag()
 }
 
@@ -63,7 +63,7 @@ class Pinner {
 /// argument: the carried frame is `[Self, int]`, and the body observes the
 /// interface argument at its slot.
 function call_generic_interface_default() -> string throws never {
-    let c = Pinner {};
+    own c = Pinner {};
     c.describe()
 }
 

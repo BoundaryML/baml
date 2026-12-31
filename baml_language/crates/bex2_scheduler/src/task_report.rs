@@ -16,7 +16,7 @@ use crate::task::SwitchFrame;
 use crate::{
     future::{future_status, value_as_future},
     scheduler::BexScheduler,
-    task::{ActiveWait, BexTask, BexTaskRef},
+    task::{ActiveWait, BexTask},
 };
 
 const MAX_CAPTURE_FRAMES: usize = 64;
@@ -38,9 +38,6 @@ pub struct StuckTask {
 pub enum Waiting {
     Running,
     Starting,
-    /// `atomic` keys, held by these tasks. Empty when the keys it needs are
-    /// free but it is queued behind other waiters.
-    Keys(Vec<NonZeroU64>),
     Slot,
     /// The task that settles the future it awaits; `None` when no task does
     /// (a future from the host, or one already settling).
@@ -49,18 +46,12 @@ pub enum Waiting {
     SysOp(&'static str),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WaitsOn {
-    Key,
-    Await,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct TaskReport {
     pub tasks: Vec<StuckTask>,
-    /// Each cycle once, starting from its lowest task id: `(task, how it
-    /// waits on the next)`, the last link pointing back to the first task.
-    pub deadlocks: Vec<Vec<(NonZeroU64, WaitsOn)>>,
+    /// Each cycle once, starting from its lowest task id: every task awaits the
+    /// next, and the last one awaits the first.
+    pub deadlocks: Vec<Vec<NonZeroU64>>,
 }
 
 impl TaskReport {
@@ -73,7 +64,7 @@ impl TaskReport {
         let mut pending = vec![first];
         while let Some(task) = pending.pop() {
             let waits_on: &[NonZeroU64] = match &task.waiting {
-                Waiting::Keys(ids) | Waiting::AnyTask(ids) => ids,
+                Waiting::AnyTask(ids) => ids,
                 Waiting::Task(Some(id)) => std::slice::from_ref(id),
                 _ => &[],
             };
@@ -101,24 +92,11 @@ impl TaskReport {
             .find(|task| task.settles == Some(future_id))
     }
 
-    fn from_raw_snapshot(raw: RawSnapshot) -> Self {
+    fn from_raw_snapshot(raw: Vec<RawTaskSnapshot>) -> Self {
         let handle_to_id: HashMap<u64, NonZeroU64> =
-            raw.tasks.iter().map(|t| (t.task_handle, t.id)).collect();
-        let ref_to_id: HashMap<BexTaskRef, NonZeroU64> =
-            raw.tasks.iter().map(|t| (t.task_ref, t.id)).collect();
-
-        let mut blocked_by: Vec<(NonZeroU64, NonZeroU64)> = raw
-            .blocked_by
-            .into_iter()
-            .filter_map(|(waiter, holder)| {
-                Some((*ref_to_id.get(&waiter)?, *ref_to_id.get(&holder)?))
-            })
-            .collect();
-        blocked_by.sort_unstable();
-        blocked_by.dedup();
+            raw.iter().map(|t| (t.task_handle, t.id)).collect();
 
         let mut tasks: Vec<StuckTask> = raw
-            .tasks
             .into_iter()
             .map(|task| {
                 let waiting = match task.wait {
@@ -145,13 +123,6 @@ impl TaskReport {
                                 .collect(),
                         ),
                     },
-                    RawWait::AtomicLock => Waiting::Keys(
-                        blocked_by
-                            .iter()
-                            .filter(|(waiter, _)| *waiter == task.id)
-                            .map(|(_, holder)| *holder)
-                            .collect(),
-                    ),
                     RawWait::SemaphorePermit => Waiting::Slot,
                     RawWait::SysOp(path) => Waiting::SysOp(path),
                 };
@@ -178,17 +149,16 @@ impl TaskReport {
     }
 }
 
-/// Each simple cycle of "waits on", once, from its lowest task id. A key wait
-/// or a single await is a link: the task cannot go on until that one task
+/// Each simple cycle of "waits on", once, from its lowest task id. A
+/// single await is a link: the task cannot go on until that one task
 /// does. A semaphore slot or a wait for the first of several futures is not:
 /// any of several tasks could free it.
-fn find_cycles(tasks: &[StuckTask]) -> Vec<Vec<(NonZeroU64, WaitsOn)>> {
-    let links: HashMap<NonZeroU64, Vec<(NonZeroU64, WaitsOn)>> = tasks
+fn find_cycles(tasks: &[StuckTask]) -> Vec<Vec<NonZeroU64>> {
+    let links: HashMap<NonZeroU64, Vec<NonZeroU64>> = tasks
         .iter()
         .map(|task| {
             let next = match &task.waiting {
-                Waiting::Keys(holders) => holders.iter().map(|id| (*id, WaitsOn::Key)).collect(),
-                Waiting::Task(Some(id)) => vec![(*id, WaitsOn::Await)],
+                Waiting::Task(Some(id)) => vec![*id],
                 _ => Vec::new(),
             };
             (task.id, next)
@@ -208,8 +178,8 @@ fn find_cycles(tasks: &[StuckTask]) -> Vec<Vec<(NonZeroU64, WaitsOn)>> {
 /// higher ids, so each cycle is found once, from its lowest id.
 fn cycles_through(
     start: NonZeroU64,
-    links: &HashMap<NonZeroU64, Vec<(NonZeroU64, WaitsOn)>>,
-    cycles: &mut Vec<Vec<(NonZeroU64, WaitsOn)>>,
+    links: &HashMap<NonZeroU64, Vec<NonZeroU64>>,
+    cycles: &mut Vec<Vec<NonZeroU64>>,
 ) {
     #[derive(Clone, Copy)]
     struct Frame {
@@ -220,7 +190,7 @@ fn cycles_through(
     let links_of = |task: NonZeroU64| links.get(&task).map_or(&[][..], Vec::as_slice);
     let mut blocked = HashSet::from([start]);
     let mut unblocks: HashMap<NonZeroU64, HashSet<NonZeroU64>> = HashMap::new();
-    let mut path: Vec<(NonZeroU64, WaitsOn)> = Vec::new();
+    let mut path: Vec<NonZeroU64> = Vec::new();
     let mut stack = vec![Frame {
         task: start,
         next_link: 0,
@@ -228,10 +198,10 @@ fn cycles_through(
     }];
     while let Some(&frame) = stack.last() {
         let top = stack.len() - 1;
-        if let Some(&(next, how)) = links_of(frame.task).get(frame.next_link) {
+        if let Some(&next) = links_of(frame.task).get(frame.next_link) {
             stack[top].next_link += 1;
             if next == start {
-                path.push((frame.task, how));
+                path.push(frame.task);
                 cycles.push(path.clone());
                 path.pop();
                 stack[top].reached_start = true;
@@ -239,7 +209,7 @@ fn cycles_through(
                     return;
                 }
             } else if next > start && blocked.insert(next) {
-                path.push((frame.task, how));
+                path.push(frame.task);
                 stack.push(Frame {
                     task: next,
                     next_link: 0,
@@ -252,7 +222,7 @@ fn cycles_through(
         if frame.reached_start {
             unblock(frame.task, &mut blocked, &mut unblocks);
         } else {
-            for &(next, _) in links_of(frame.task) {
+            for &next in links_of(frame.task) {
                 if next > start {
                     unblocks.entry(next).or_default().insert(frame.task);
                 }
@@ -293,17 +263,13 @@ impl fmt::Display for TaskReport {
             write!(f, "{task}")?;
         }
         for cycle in &self.deadlocks {
-            write!(f, "deadlock: task {}", cycle[0].0)?;
-            for (i, (_, how)) in cycle.iter().enumerate() {
-                let next = cycle.get(i + 1).map_or(cycle[0].0, |(id, _)| *id);
-                let link = match how {
-                    WaitsOn::Key => "waits for a key held by",
-                    WaitsOn::Await => "awaits",
-                };
+            write!(f, "deadlock: task {}", cycle[0])?;
+            for i in 0..cycle.len() {
+                let next = cycle.get(i + 1).unwrap_or(&cycle[0]);
                 if i == 0 {
-                    write!(f, " {link} task {next}")?;
+                    write!(f, " awaits task {next}")?;
                 } else {
-                    write!(f, ", which {link} task {next}")?;
+                    write!(f, ", which awaits task {next}")?;
                 }
             }
             writeln!(f)?;
@@ -340,10 +306,6 @@ impl fmt::Display for Describe<'_> {
         match self.0 {
             Waiting::Running => write!(f, "running"),
             Waiting::Starting => write!(f, "not started yet"),
-            Waiting::Keys(holders) if holders.is_empty() => {
-                write!(f, "waiting behind other tasks queued for its keys")
-            }
-            Waiting::Keys(holders) => write!(f, "waiting for a key held by {}", tasks(holders)),
             Waiting::Slot => write!(f, "waiting for a semaphore slot"),
             Waiting::Task(Some(id)) => write!(f, "awaiting task {id}"),
             Waiting::Task(None) => write!(f, "awaiting a future"),
@@ -359,7 +321,6 @@ enum RawWait {
     Starting,
     SingleFuture(u64),
     AwaitAny(Vec<u64>),
-    AtomicLock,
     SemaphorePermit,
     SysOp(&'static str),
 }
@@ -370,7 +331,6 @@ type RawFrames = Vec<usize>;
 type RawFrames = Vec<u32>;
 
 struct RawTaskSnapshot {
-    task_ref: BexTaskRef,
     task_handle: u64,
     id: NonZeroU64,
     is_root: bool,
@@ -379,11 +339,6 @@ struct RawTaskSnapshot {
     spawn_pc: usize,
     wait: RawWait,
     raw_frames: RawFrames,
-}
-
-struct RawSnapshot {
-    tasks: Vec<RawTaskSnapshot>,
-    blocked_by: Vec<(BexTaskRef, BexTaskRef)>,
 }
 
 /// Initiator worker's own stack anchor captured before taking `&mut worker.0`
@@ -550,7 +505,6 @@ unsafe fn extract_raw_wait(task: &BexTask) -> RawWait {
             }
             RawWait::AwaitAny(handles)
         }
-        ActiveWait::AtomicLock { .. } => RawWait::AtomicLock,
         ActiveWait::SemaphorePermit { .. } => RawWait::SemaphorePermit,
         ActiveWait::Sleep { .. } => RawWait::SysOp("baml.sys._sleep"),
         ActiveWait::ChannelWait { is_send, .. } => RawWait::SysOp(if *is_send {
@@ -567,7 +521,7 @@ unsafe fn extract_raw_wait(task: &BexTask) -> RawWait {
 }
 
 impl BexScheduler {
-    unsafe fn snapshot_tasks_under_stw(&self, initiator: &InitiatorCtx) -> RawSnapshot {
+    unsafe fn snapshot_tasks_under_stw(&self, initiator: &InitiatorCtx) -> Vec<RawTaskSnapshot> {
         let mut tasks = Vec::new();
         // SAFETY: Called under Stop-The-World with all mutators paused.
         unsafe {
@@ -576,7 +530,6 @@ impl BexScheduler {
                 if t.is_finalizer {
                     return;
                 }
-                let task_gen = t.generation(Ordering::Acquire);
                 let task_handle = t.handle();
                 let raw_id = self.current_task_id(task);
                 let id = NonZeroU64::new(raw_id).unwrap_or(NonZeroU64::MIN);
@@ -584,7 +537,6 @@ impl BexScheduler {
                 let wait = extract_raw_wait(t);
                 let raw_frames = collect_task_raw_frames(task, initiator);
                 tasks.push(RawTaskSnapshot {
-                    task_ref: BexTaskRef::new(task, task_gen),
                     task_handle,
                     id,
                     is_root: t.is_root,
@@ -596,11 +548,10 @@ impl BexScheduler {
                 });
             });
         }
-        let blocked_by = self.atomic_locks.blocked_by();
-        RawSnapshot { tasks, blocked_by }
+        tasks
     }
 
-    fn capture_stw_snapshot(&self, worker: &mut OSWorker) -> RawSnapshot {
+    fn capture_stw_snapshot(&self, worker: &mut OSWorker) -> Vec<RawTaskSnapshot> {
         let safepoint = Arc::clone(&worker.runtime().safepoint);
         loop {
             let initiator = InitiatorCtx::from_worker(worker);
@@ -618,11 +569,7 @@ impl BexScheduler {
             return String::new();
         };
         let raw = self.capture_stw_snapshot(worker);
-        if !raw
-            .tasks
-            .iter()
-            .any(|t| t.settles_future_id == Some(target_id))
-        {
+        if !raw.iter().any(|t| t.settles_future_id == Some(target_id)) {
             return String::new();
         }
         let report = TaskReport::from_raw_snapshot(raw);

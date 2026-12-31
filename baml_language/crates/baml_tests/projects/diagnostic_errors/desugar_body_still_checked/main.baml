@@ -3,7 +3,7 @@
 // inside is reported.
 
 function task_body_still_checked() -> int {
-    let baml = 5;
-    let task = spawn { undefined_in_body + baml };
+    own baml = 5;
+    own task = spawn { undefined_in_body + baml };
     0
 }

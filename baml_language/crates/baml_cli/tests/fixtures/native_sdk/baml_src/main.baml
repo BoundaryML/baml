@@ -67,8 +67,8 @@ function with_default(a: int, b: int = 10) -> int {
 }
 
 function counts(words: string[]) -> map<string, int> {
-  let out: map<string, int> = {};
-  for (let w in words) {
+  own out: map<string, int> = {};
+  for (own w in words) {
     out[w] = w.length();
   }
   out
@@ -90,8 +90,8 @@ function echo_lit(x: "red" | "green") -> "red" | "green" {
 // Only computes (never waits): async calls of it must still run off the
 // event loop, and a timeout cannot stop it (it ends the wait, not the work).
 function spin(n: int) -> int {
-  let total = 0;
-  for (let i = 0; i < n; i += 1) {
+  own total = 0;
+  for (own i = 0; i < n; i += 1) {
     total += 1;
   }
   total
@@ -171,10 +171,10 @@ function throw_opt_union(k: int) -> int throws (int | string)? | bool {
 
 function throw_empty_list(k: int) -> int throws int[] | string[] {
   if (k == 0) {
-    let xs: int[] = [];
+    own xs: int[] = [];
     throw xs
   }
-  let ys: string[] = [];
+  own ys: string[] = [];
   throw ys
 }
 

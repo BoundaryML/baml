@@ -4,10 +4,10 @@ test "hash compiler resolves nested variables from later annotations" {
             class Box<T> { values: T[] }
             function accept<T extends baml.ops.Equals>(value: T) -> void throws never {}
             function run(state: baml.hash.Hasher) -> void throws never {
-                let value = Box { values: [] };
+                own value = Box { values: [] };
                 value.hash(state);
                 accept(value);
-                let typed: Box<int> = value;
+                own typed: Box<int> = value;
             }
         `,
     })
@@ -23,7 +23,7 @@ test "hash compiler retries nested variables constrained by later obligations" {
             function accept<T extends baml.ops.Equals>(value: T) -> void throws never {}
             function constrain<T, E extends Evidence<T>>(value: Box<T>, evidence: E) -> void throws never {}
             function run(state: baml.hash.Hasher) -> void throws never {
-                let value = Box { values: [] };
+                own value = Box { values: [] };
                 accept(value);
                 value.hash(state);
                 constrain(value, IntEvidence {});
@@ -37,21 +37,21 @@ test "hash compiler accepts unknown nested variables after inference" {
         "main.baml": `
             class Box<T> { values: T[] }
             function run(state: baml.hash.Hasher) -> void throws never {
-                let value = Box { values: [] };
+                own value = Box { values: [] };
                 value.hash(state);
-                let typed: Box<unknown> = value;
+                own typed: Box<unknown> = value;
             }
         `,
     })
 }
 
 test "hash compiler unresolved nested variables retain inference diagnostics" {
-    let files = {
+    own files = {
         "main.baml": `
             class Box<T> { values: T[] }
             function accept<T extends baml.ops.Equals>(value: T) -> void throws never {}
             function run(state: baml.hash.Hasher) -> void throws never {
-                let value = Box { values: [] };
+                own value = Box { values: [] };
                 accept(value);
                 value.hash(state);
             }
@@ -73,9 +73,9 @@ test "hash compiler preserves explicit member precedence during inference" {
                 function hash(self) -> int throws never { 42 }
             }
             function run() -> int throws never {
-                let value = Box { values: [] };
-                let result: int = value.hash();
-                let typed: Box<int> = value;
+                own value = Box { values: [] };
+                own result: int = value.hash();
+                own typed: Box<int> = value;
                 result
             }
         `,
@@ -94,10 +94,10 @@ test "hash compiler explicit Equals overrides structural defaults during inferen
             }
             function accept<T extends baml.ops.Equals>(value: T) -> void throws never {}
             function run(state: baml.hash.Hasher) -> void throws never {
-                let value = Box { values: [] };
+                own value = Box { values: [] };
                 value.hash(state);
                 accept(value);
-                let typed: Box<unknown> = value;
+                own typed: Box<unknown> = value;
             }
         `,
     })

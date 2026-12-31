@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -32,12 +32,12 @@ function Classify_render_prompt<T>(input: string) -> ai.Prompt {
 }
 
 function main() -> string {
-    let left: reflect.Type = reflect.Enum.new("Category", ["RED", "BLUE"]).as_type();
-    let right: reflect.Type = reflect.Enum.new("Category", ["RED", "BLUE"]).as_type();
-    let type Left = left;
-    let type Right = right;
-    let left_prompt = Classify_render_prompt<Left>("sample").text();
-    let right_prompt = Classify_render_prompt<Right>("sample").text();
+    own left: reflect.Type = reflect.Enum.new("Category", ["RED", "BLUE"]).as_type();
+    own right: reflect.Type = reflect.Enum.new("Category", ["RED", "BLUE"]).as_type();
+    type Left = left;
+    type Right = right;
+    own left_prompt = Classify_render_prompt<Left>("sample").text();
+    own right_prompt = Classify_render_prompt<Right>("sample").text();
     return (left != right).to_string()
         + "|"
         + (left_prompt == right_prompt).to_string();

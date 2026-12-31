@@ -41,18 +41,18 @@ class _ParseCache<T> {
     _model: _ParseModel,
 
     function _parse_final(self, json: string) -> T throws baml.errors.LlmClient {
-        let parsed = _parse_text_with_model(self._model, json, true) catch (e) {
+        own parsed = _parse_text_with_model(self._model, json, true) catch (e) {
             baml.errors.LlmClient => {
                 throw e;
             },
         };
         match (parsed) {
-            let _: _NoYield => {
+            own _: _NoYield => {
                 throw baml.errors.LlmClient {
                     message: "SAP parse returned no value when complete",
                 };
             },
-            let v: T => v,
+            own v: T => v,
             _ => {
                 baml.sys.panic(
                     `internal SAP error: final parse produced a value not matching ${self._model.target.to_string()}`,
@@ -62,14 +62,14 @@ class _ParseCache<T> {
     }
 
     function _parse_partial(self, json: string) -> T | _NoYield throws baml.errors.LlmClient {
-        let parsed = _parse_text_with_model(self._model, json, false) catch (e) {
+        own parsed = _parse_text_with_model(self._model, json, false) catch (e) {
             baml.errors.LlmClient => {
                 throw e;
             },
         };
         match (parsed) {
-            let ny: _NoYield => ny,
-            let v: T => v,
+            own ny: _NoYield => ny,
+            own v: T => v,
             _ => {
                 baml.sys.panic(
                     `internal SAP error: partial parse produced a value not matching ${self._model.target.to_string()}`,
@@ -98,7 +98,7 @@ class _Rejected {
 }
 
 function _new_parse_cache<T>() -> _ParseCache<T> throws baml.errors.ParseError {
-    let model = _build_model(reflect.Type.of<T>());
+    own model = _build_model(reflect.Type.of<T>());
     _ParseCache<T> { _model: model }
 }
 
@@ -107,7 +107,7 @@ function _new_parse_cache<T>() -> _ParseCache<T> throws baml.errors.ParseError {
 /// still read as another one: for `baml.time.Instant | string`, the string
 /// `"2026-01-01T00:00:00Z"` reads as an `Instant`.
 function _reads_shapes<T>() -> bool throws never {
-    let model = _build_model(reflect.Type.of<T>()) catch (_) {
+    own model = _build_model(reflect.Type.of<T>()) catch (_) {
         baml.errors.ParseError => {
             return false;
         },
@@ -132,9 +132,9 @@ function _reads_shapes<T>() -> bool throws never {
 ///   no JSON form or no values, such as `uint8array`, `never`, or a class
 ///   that requires one.
 function parse<T>(text: string) -> T throws baml.errors.ParseError {
-    let cache = _new_parse_cache<T>();
+    own cache = _new_parse_cache<T>();
     cache._parse_final(text) catch (_) {
-        baml.errors.LlmClient { message } => {
+        own baml.errors.LlmClient { message } => {
             throw baml.errors.ParseError { message: message };
         },
     }
@@ -145,7 +145,7 @@ function parse<T>(text: string) -> T throws baml.errors.ParseError {
 ///
 /// It is generally recommended to use `sap.parse` instead.
 function parse_type(t: reflect.Type, text: string) -> unknown throws baml.errors.ParseError {
-    let type T = t;
+    type T = t;
     parse<T>(text)
 }
 
@@ -173,11 +173,11 @@ function parse_type(t: reflect.Type, text: string) -> unknown throws baml.errors
 ///   `never` or a function, a type that requires one of those, and a class
 ///   with a `@skip` field whose type has no value to fill in.
 function coerce<T>(value: baml.json.json) -> T throws baml.errors.ParseError {
-    let model = _build_model(reflect.Type.of<T>());
-    let tree = _json_to_jsonish(value);
-    let parsed = _coerce_with_model(model, tree);
+    own model = _build_model(reflect.Type.of<T>());
+    own tree = _json_to_jsonish(value);
+    own parsed = _coerce_with_model(model, tree);
     match (parsed) {
-        let v: T => v,
+        own v: T => v,
         _ => {
             baml.sys.panic(
                 `internal SAP error: coerce produced a value not matching ${model.target.to_string()}`,
@@ -190,14 +190,14 @@ class _IdGen {
     next: int,
 
     function alloc(self) -> int throws never {
-        let id = self.next;
+        own id = self.next;
         self.next += 1;
         id
     }
 }
 
 function _json_to_jsonish(root_val: baml.json.json) -> _JsonishValue throws baml.errors.ParseError {
-    let gen = _IdGen { next: 0 };
+    own gen = _IdGen { next: 0 };
     _json_to_jsonish_rec(root_val, root_val, "", 0, gen)
 }
 
@@ -210,9 +210,9 @@ function _json_to_jsonish_rec(
 ) -> _JsonishValue throws baml.errors.ParseError {
     if (depth > 256) {
         // Check for a cycle via `baml.json.stringify`, which reports the exact cycle path.
-        let _ = baml.json.stringify(root_val) catch (e) {
+        own _ = baml.json.stringify(root_val) catch (e) {
             baml.json.SerializationError => {
-                let msg = if (
+                own msg = if (
                     e.message == "value contains itself, so it has no JSON form"
                         || e.message.includes("cyclic")
                 ) {
@@ -220,7 +220,7 @@ function _json_to_jsonish_rec(
                 } else {
                     e.message
                 };
-                let loc = if (e.path.is_empty()) {
+                own loc = if (e.path.is_empty()) {
                     ""
                 } else {
                     `, at \`${e.path}\``
@@ -245,7 +245,7 @@ function _json_to_jsonish_rec(
             keys: [],
             items: [],
         },
-        let b: bool => _JsonishValue {
+        own b: bool => _JsonishValue {
             id: gen.alloc(),
             kind: _JsonishKind.Bool,
             complete: true,
@@ -255,7 +255,7 @@ function _json_to_jsonish_rec(
             keys: [],
             items: [],
         },
-        let i: int => _JsonishValue {
+        own i: int => _JsonishValue {
             id: gen.alloc(),
             kind: _JsonishKind.Number,
             complete: true,
@@ -265,7 +265,7 @@ function _json_to_jsonish_rec(
             keys: [],
             items: [],
         },
-        let bi: bigint => _JsonishValue {
+        own bi: bigint => _JsonishValue {
             id: gen.alloc(),
             kind: _JsonishKind.Number,
             complete: true,
@@ -275,16 +275,16 @@ function _json_to_jsonish_rec(
             keys: [],
             items: [],
         },
-        let f: float => {
+        own f: float => {
             if (!f.is_finite()) {
-                let label = if (f.is_nan()) {
+                own label = if (f.is_nan()) {
                     "NaN"
                 } else if (f > 0.0) {
                     "inf"
                 } else {
                     "-inf"
                 };
-                let loc = if (path.is_empty()) {
+                own loc = if (path.is_empty()) {
                     ""
                 } else {
                     `, at \`${path}\``
@@ -293,8 +293,8 @@ function _json_to_jsonish_rec(
                     message: `schema-aligned parsing cannot read this value: ${label} has no JSON form: a JSON number is finite${loc}`,
                 };
             }
-            let s = f.to_string();
-            let num_text = if (!s.includes(".") && !s.includes("e") && !s.includes("E")) {
+            own s = f.to_string();
+            own num_text = if (!s.includes(".") && !s.includes("e") && !s.includes("E")) {
                 s + ".0"
             } else {
                 s
@@ -310,7 +310,7 @@ function _json_to_jsonish_rec(
                 items: [],
             }
         },
-        let s: string => _JsonishValue {
+        own s: string => _JsonishValue {
             id: gen.alloc(),
             kind: _JsonishKind.String,
             complete: true,
@@ -320,9 +320,9 @@ function _json_to_jsonish_rec(
             keys: [],
             items: [],
         },
-        let arr: baml.json.json[] => {
-            let items: _JsonishValue[] = [];
-            let i = 0;
+        own arr: baml.json.json[] => {
+            own items: _JsonishValue[] = [];
+            own i = 0;
             while (i < arr.length()) {
                 items.push(
                     _json_to_jsonish_rec(root_val, arr[i], `${path}[${i}]`, depth + 1, gen),
@@ -340,11 +340,11 @@ function _json_to_jsonish_rec(
                 items: items,
             }
         },
-        let obj: map<string, baml.json.json> => {
-            let keys: string[] = [];
-            let items: _JsonishValue[] = [];
-            for (let (let k, let v) in obj.entries()) {
-                let escaped = baml.json.stringify(k) catch (_) {
+        own obj: map<string, baml.json.json> => {
+            own keys: string[] = [];
+            own items: _JsonishValue[] = [];
+            for (own (k, v) in obj.entries()) {
+                own escaped = baml.json.stringify(k) catch (_) {
                     _ => `"${k}"`,
                 };
                 keys.push(k);

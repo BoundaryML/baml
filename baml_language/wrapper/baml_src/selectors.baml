@@ -16,9 +16,9 @@ class ManagedVersion {
     value: string,
 
     function new(value: string) -> Self throws InvalidToolchainVersion {
-        let number = "(0|[1-9][0-9]*)";
-        let identifier = "(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)";
-        let pattern = `^${number}\\.${number}\\.${number}(-${identifier}(\\.${identifier})*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$`;
+        own number = "(0|[1-9][0-9]*)";
+        own identifier = "(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)";
+        own pattern = `^${number}\\.${number}\\.${number}(-${identifier}(\\.${identifier})*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$`;
         if (
             !(baml.regex.new(pattern) catch (error) {
                 baml.regex.Error => baml.sys.panic(`invalid built-in SemVer pattern: ${error}`),
@@ -27,7 +27,7 @@ class ManagedVersion {
         ) {
             throw InvalidToolchainVersion { value: value };
         }
-        let core = value.split("-")[0].split("+")[0];
+        own core = value.split("-")[0].split("+")[0];
         if (
             !core.split(".").every((component) -> bool {
                 component.length() <= SEMVER_COMPONENT_MAX_DIGITS
@@ -42,36 +42,36 @@ class ManagedVersion {
     }
 
     function is_newer_than(self, other: ManagedVersion) -> bool {
-        let left = self.value.split("+")[0];
-        let right = other.value.split("+")[0];
-        let left_core = left.split("-")[0];
-        let right_core = right.split("-")[0];
-        let a = left_core.split(".");
-        let b = right_core.split(".");
-        let index = 0;
+        own left = self.value.split("+")[0];
+        own right = other.value.split("+")[0];
+        own left_core = left.split("-")[0];
+        own right_core = right.split("-")[0];
+        own a = left_core.split(".");
+        own b = right_core.split(".");
+        own index = 0;
         while (index < 3) {
-            let x = bigint.parse(a[index]);
-            let y = bigint.parse(b[index]);
+            own x = bigint.parse(a[index]);
+            own y = bigint.parse(b[index]);
             if (x != y) {
                 return x > y;
             }
             index += 1;
         }
-        let left_pre = left.slice(left_core.length(), left.length());
-        let right_pre = right.slice(right_core.length(), right.length());
+        own left_pre = left.slice(left_core.length(), left.length());
+        own right_pre = right.slice(right_core.length(), right.length());
         if (left_pre == "" || right_pre == "") {
             return left_pre == "" && right_pre != "";
         }
-        let a = left_pre.slice(1, left_pre.length()).split(".");
-        let b = right_pre.slice(1, right_pre.length()).split(".");
-        let index = 0;
+        own a = left_pre.slice(1, left_pre.length()).split(".");
+        own b = right_pre.slice(1, right_pre.length()).split(".");
+        own index = 0;
         while (index < a.length() && index < b.length()) {
-            let x = a[index];
-            let y = b[index];
+            own x = a[index];
+            own y = b[index];
             if (x != y) {
-                let number = baml.regex.new("^[0-9]+$");
-                let x_numeric = number.has_match(x);
-                let y_numeric = number.has_match(y);
+                own number = baml.regex.new("^[0-9]+$");
+                own x_numeric = number.has_match(x);
+                own y_numeric = number.has_match(y);
                 if (x_numeric && y_numeric) {
                     return bigint.parse(x) > bigint.parse(y);
                 }
@@ -92,9 +92,9 @@ class ManagedVersion {
     }
 }
 
-const SEMVER_COMPONENT_MAX = 18446744073709551615n;
-const SEMVER_COMPONENT_MAX_DIGITS = 20;
-const CHANNEL_NAMES: ChannelName[] = ["canary", "nightly"];
+global SEMVER_COMPONENT_MAX = 18446744073709551615n;
+global SEMVER_COMPONENT_MAX_DIGITS = 20;
+global CHANNEL_NAMES: ChannelName[] = ["canary", "nightly"];
 
 interface ToolchainSelector requires baml.ToString {
     function kind(self) -> ToolchainKind throws never;
@@ -161,7 +161,7 @@ class ChannelSelector {
         }
 
         function ensure_installed(self, source: string, telemetry: WrapperTelemetry?) -> string {
-            let concrete = ChannelState.new().recorded(self.value)
+            own concrete = ChannelState.new().recorded(self.value)
                 ?? ReleaseStore.new()
                     .install(self.value, true, false, false, telemetry = telemetry);
             if (!installation_present(concrete)) {
@@ -197,12 +197,12 @@ class ChannelSelector {
     }
 
     function warn_if_outdated_impl(self) -> bool {
-        let current = ChannelState.new().recorded(self.value);
-        let path = `${ReleaseStore.new().cache}/${self.value}.json`;
+        own current = ChannelState.new().recorded(self.value);
+        own path = `${ReleaseStore.new().cache}/${self.value}.json`;
         if (current == null || !baml.fs.exists(path)) {
             return false;
         }
-        let cached = baml.json.decode<ToolchainManifest>(baml.fs.read(path));
+        own cached = baml.json.decode<ToolchainManifest>(baml.fs.read(path));
         version(cached.version);
         if (cached.channel == self.value && cached.version != current) {
             baml.io.eprintln(
@@ -255,5 +255,5 @@ class PathSelector {
     }
 }
 
-const CHANNEL_REFRESH_INTERVAL = baml.time.Duration.from_hours(24);
-const PASSIVE_REFRESH_TIMEOUT_SECONDS = 5;
+global CHANNEL_REFRESH_INTERVAL = baml.time.Duration.from_hours(24);
+global PASSIVE_REFRESH_TIMEOUT_SECONDS = 5;

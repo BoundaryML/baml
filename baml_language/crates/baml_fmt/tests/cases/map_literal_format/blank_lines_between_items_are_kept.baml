@@ -1,5 +1,5 @@
 function f() -> int {
-    let o = Point {
+    own o = Point {
         a: 1,
 
         b: 2,

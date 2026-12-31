@@ -24,6 +24,6 @@ function test_nested_generic_chain(box: Box<Box<User>>) -> string {
 
 // Generic in lambda capture: lambda captures a Box<User> and accesses value.name
 function test_generic_capture(box: Box<User>) -> string {
-  let get_name = () -> string { box.value.name }
+  own get_name = () -> string { box.value.name }
   get_name()
 }

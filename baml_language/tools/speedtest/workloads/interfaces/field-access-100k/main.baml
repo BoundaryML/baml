@@ -28,8 +28,8 @@ function name_len(n: Named) -> int {
   return n.name.length()
 }
 function main() -> int {
-  let acc = 0;
-  for (let i = 0; i < 100000; i += 1) {
+  own acc = 0;
+  for (own i = 0; i < 100000; i += 1) {
     acc += name_len(pick(i));
   };
   return acc

@@ -6,10 +6,10 @@ class Item {
 }
 
 function setup() -> Item[] {
-  let items: Item[] = [];
-  let i = 0;
+  own items: Item[] = [];
+  own i = 0;
   while (i < 500000) {
-    let parent: Item | null = null;
+    own parent: Item | null = null;
     if (i > 0) { parent = items[(i - 1) / 2]; }
     items.push(Item { id: i, value: (i * 7 + 12345) % 1000, next: parent, tags: [i % 3] });
     i += 1;
@@ -18,21 +18,21 @@ function setup() -> Item[] {
 }
 
 function run(items: Item[]) -> string {
-  let n = items.length();
-  let checksum = 0;
-  let state = 12345;
-  let k = 0;
+  own n = items.length();
+  own checksum = 0;
+  own state = 12345;
+  own k = 0;
   while (k < 65536) {
     state = state * 48271 % 2147483647;
-    let x = state % n;
-    let old = items[x];
-    let fresh = Item { id: old.id, value: old.value, next: old.next, tags: [old.id % 3] };
+    own x = state % n;
+    own old = items[x];
+    own fresh = Item { id: old.id, value: old.value, next: old.next, tags: [old.id % 3] };
     items[x] = fresh;
-    let temp = Item { id: k, value: x, next: fresh, tags: [k, x] };
-    let cursor: Item | null = temp;
-    let hops = 0;
+    own temp = Item { id: k, value: x, next: fresh, tags: [k, x] };
+    own cursor: Item | null = temp;
+    own hops = 0;
     while (cursor != null && hops < 4) {
-      let item: Item = cursor;
+      own item: Item = cursor;
       checksum = (checksum + item.value * (hops + 1)) % 1000000007;
       cursor = item.next;
       hops += 1;

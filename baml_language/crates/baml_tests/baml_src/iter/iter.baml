@@ -9,7 +9,7 @@ class IterShadow {
 }
 
 function iter_collect() -> int[] {
-  let it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([5, 6, 7]);
+  own it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([5, 6, 7]);
   it.collect()
 }
 
@@ -18,7 +18,7 @@ test "iter_collect" {
 }
 
 function iter_reduce() -> int {
-  let it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2, 3, 4]);
+  own it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2, 3, 4]);
   it.reduce((a: int, x: int) -> int { a + x }, 0)
 }
 
@@ -27,7 +27,7 @@ test "iter_reduce" {
 }
 
 function iter_count() -> int {
-  let it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([9, 9, 9]);
+  own it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([9, 9, 9]);
   it.count()
 }
 
@@ -36,9 +36,9 @@ test "iter_count" {
 }
 
 function iter_some_every_find() -> bool {
-  let some_large = baml.iter.ArrayIterator.new([1, 2, 3]).some((x: int) -> bool { x > 2 });
-  let every_small = baml.iter.ArrayIterator.new([1, 2, 3]).every((x: int) -> bool { x < 4 });
-  let found = baml.iter.ArrayIterator.new([1, 2, 3, 4]).find((x: int) -> bool { x % 2 == 0 });
+  own some_large = baml.iter.ArrayIterator.new([1, 2, 3]).some((x: int) -> bool { x > 2 });
+  own every_small = baml.iter.ArrayIterator.new([1, 2, 3]).every((x: int) -> bool { x < 4 });
+  own found = baml.iter.ArrayIterator.new([1, 2, 3, 4]).find((x: int) -> bool { x % 2 == 0 });
   some_large && every_small && found == 2
 }
 
@@ -55,8 +55,8 @@ test "iter_range" {
 }
 
 function iter_for_in_range() -> int[] {
-  let out: int[] = [];
-  for (let x in baml.iter.Range.new(1, 4)) {
+  own out: int[] = [];
+  for (own x in baml.iter.Range.new(1, 4)) {
     out.push(x);
   }
   out
@@ -67,8 +67,8 @@ test "iter_for_in_range" {
 }
 
 function iter_for_in_array_iterator() -> int[] {
-  let out: int[] = [];
-  for (let x in baml.iter.ArrayIterator.new([2, 4, 6])) {
+  own out: int[] = [];
+  for (own x in baml.iter.ArrayIterator.new([2, 4, 6])) {
     out.push(x);
   }
   out
@@ -79,8 +79,8 @@ test "iter_for_in_array_iterator" {
 }
 
 function iter_for_in_array_literal() -> int[] {
-  let out: int[] = [];
-  for (let x in [10, 12]) {
+  own out: int[] = [];
+  for (own x in [10, 12]) {
     out.push(x);
   }
   out
@@ -91,8 +91,8 @@ test "iter_for_in_array_literal" {
 }
 
 function iter_for_in_array_of_classes() -> int {
-  let total = 0;
-  for (let x in [IterLoopBox { value: 3 }, IterLoopBox { value: 8 }]) {
+  own total = 0;
+  for (own x in [IterLoopBox { value: 3 }, IterLoopBox { value: 8 }]) {
     total += x.value;
   }
   total
@@ -103,12 +103,12 @@ test "iter_for_in_array_of_classes" {
 }
 
 function iter_for_in_array_of_unions() -> int {
-  let xs: (int | string)[] = [1, "two", 3];
-  let total = 0;
-  for (let x in xs) {
+  own xs: (int | string)[] = [1, "two", 3];
+  own total = 0;
+  for (own x in xs) {
     match (x) {
-      let n: int => { total += n; },
-      let s: string => {
+      own n: int => { total += n; },
+      own s: string => {
         if (s == "two") {
           total += 20;
         }
@@ -123,7 +123,7 @@ test "iter_for_in_array_of_unions" {
 }
 
 function iter_array_for_each() -> int[] {
-  let out: int[] = [];
+  own out: int[] = [];
   [3, 6, 9].for_each((x: int) -> void {
     out.push(x);
   });
@@ -135,9 +135,9 @@ test "iter_array_for_each" {
 }
 
 function iter_array_first_native_methods() -> bool {
-  let mapped = [1, 2, 3].map((x: int) -> int { x * 2 });
-  let flat_mapped = [1, 2].flat_map((x: int) -> int[] { [x, x + 10] });
-  let reduced = [1, 2, 3, 4].reduce((acc: int, x: int) -> int { acc + x }, 0);
+  own mapped = [1, 2, 3].map((x: int) -> int { x * 2 });
+  own flat_mapped = [1, 2].flat_map((x: int) -> int[] { [x, x + 10] });
+  own reduced = [1, 2, 3, 4].reduce((acc: int, x: int) -> int { acc + x }, 0);
 
   mapped == [2, 4, 6] &&
     flat_mapped == [1, 11, 2, 12] &&
@@ -161,16 +161,16 @@ test "iter_array_eager_filter_map_without_collect" {
 }
 
 function iter_array_iter_lazy_over_source_details() -> int[] {
-  let xs = [1, 2];
-  let seen = 0;
-  let it = xs.iter().filter((x: int) -> bool {
+  own xs = [1, 2];
+  own seen = 0;
+  own it = xs.iter().filter((x: int) -> bool {
     seen += 1;
     x % 2 == 1
   });
   xs.push(3);
-  let out = it.collect();
-  let details = [seen, out.length()];
-  for (let x in out) {
+  own out = it.collect();
+  own details = [seen, out.length()];
+  for (own x in out) {
     details.push(x);
   }
   details
@@ -181,9 +181,9 @@ test "iter_array_iter_lazy_over_source" {
 }
 
 function iter_for_loop_sees_push_during_iteration() -> int[] {
-  let xs = [1, 2];
-  let visited: int[] = [];
-  for (let x in xs) {
+  own xs = [1, 2];
+  own visited: int[] = [];
+  for (own x in xs) {
     visited.push(x);
     if (x == 1) {
       xs.push(3);
@@ -197,9 +197,9 @@ test "iter_for_loop_sees_push_during_iteration" {
 }
 
 function iter_for_loop_pop_during_iteration() -> int[] {
-  let xs = [1, 2, 3, 4];
-  let visited: int[] = [];
-  for (let x in xs) {
+  own xs = [1, 2, 3, 4];
+  own visited: int[] = [];
+  for (own x in xs) {
     visited.push(x);
     xs.pop();
   }
@@ -225,17 +225,17 @@ test "iter_array_eager_filter_map" {
 }
 
 function iter_array_nullable_elements_details() -> int[] {
-  let xs: int?[] = [1, null, 3];
-  let visited = 0;
-  let nulls = 0;
-  let sum = 0;
-  for (let x in xs) {
+  own xs: int?[] = [1, null, 3];
+  own visited = 0;
+  own nulls = 0;
+  own sum = 0;
+  for (own x in xs) {
     visited += 1;
     match (x) {
       null => {
         nulls += 1;
       },
-      let v: int => {
+      own v: int => {
         sum += v;
       },
     }
@@ -260,25 +260,25 @@ test "iter_array_lazy_filter_map_collect" {
 }
 
 function iter_array_first_adapter_defaults() -> bool {
-  let mapped = baml.iter.ArrayIterator.new([1, 2, 3, 4]).filter((x: int) -> bool {
+  own mapped = baml.iter.ArrayIterator.new([1, 2, 3, 4]).filter((x: int) -> bool {
     x % 2 == 0
   }).map((x: int) -> int {
     x * 10
   }).collect();
 
-  let flattened = baml.iter.ArrayIterator.new([1, 2, 3]).filter((x: int) -> bool {
+  own flattened = baml.iter.ArrayIterator.new([1, 2, 3]).filter((x: int) -> bool {
     x < 3
   }).flat_map((x: int) -> baml.iter.Iterable<Item = int, Error = never> {
     [x, x + 10]
   }).collect();
 
-  let reduced = baml.iter.ArrayIterator.new([1, 2, 3, 4]).filter((x: int) -> bool {
+  own reduced = baml.iter.ArrayIterator.new([1, 2, 3, 4]).filter((x: int) -> bool {
     x >= 2
   }).reduce((acc: int, x: int) -> int {
     acc + x
   }, 0);
 
-  let visited: int[] = [];
+  own visited: int[] = [];
   baml.iter.ArrayIterator.new([1, 2, 3]).filter((x: int) -> bool {
     x != 2
   }).for_each((x: int) -> void {
@@ -296,7 +296,7 @@ test "iter_array_first_adapter_defaults" {
 }
 
 function iter_array_collect_count() -> bool {
-  let xs = [4, 5, 6];
+  own xs = [4, 5, 6];
   xs.iter().collect() == [4, 5, 6] && xs.iter().count() == 3
 }
 
@@ -337,19 +337,19 @@ test "iter_array_chain_fluent" {
 }
 
 function iter_array_peekable_fluent() -> int[] {
-  let p = [8, 9].iter().peekable();
-  let out: int[] = [];
+  own p = [8, 9].iter().peekable();
+  own out: int[] = [];
   match (p.peek()) {
     baml.iter.Done => {},
-    let x: int => out.push(x),
+    own x: int => out.push(x),
   }
   match (p.next()) {
     baml.iter.Done => {},
-    let x: int => out.push(x),
+    own x: int => out.push(x),
   }
   match (p.next()) {
     baml.iter.Done => {},
-    let x: int => out.push(x),
+    own x: int => out.push(x),
   }
   out
 }
@@ -371,7 +371,7 @@ test "iter_array_as_iterable_param" {
 }
 
 function iter_shadowed_param_method(source: baml.iter.Iterable<Item = int, Error = never>) -> string {
-  let source = IterShadow {};
+  own source = IterShadow {};
   source.iter()
 }
 
@@ -380,9 +380,9 @@ test "iter_shadowed_param_method" {
 }
 
 function iter_shadowed_param_for_in(source: baml.iter.Iterable<Item = int, Error = never>) -> string[] {
-  let source = ["a", "b"];
-  let out: string[] = [];
-  for (let x in source) {
+  own source = ["a", "b"];
+  own out: string[] = [];
+  for (own x in source) {
     out.push(x);
   }
   out
@@ -393,8 +393,8 @@ test "iter_shadowed_param_for_in" {
 }
 
 function iter_for_in_repeat() -> int[] {
-  let out: int[] = [];
-  for (let x in baml.iter.Repeat<int> { value: 7, count: 2 }) {
+  own out: int[] = [];
+  for (own x in baml.iter.Repeat<int> { value: 7, count: 2 }) {
     out.push(x);
   }
   out
@@ -405,8 +405,8 @@ test "iter_for_in_repeat" {
 }
 
 function iter_chain() -> int[] {
-  let a: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2]);
-  let b: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([3, 4]);
+  own a: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2]);
+  own b: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([3, 4]);
   a.chain(b).collect()
 }
 
@@ -423,7 +423,7 @@ test "iter_repeat" {
 }
 
 function iter_map() -> int[] {
-  let it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2, 3]);
+  own it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2, 3]);
   it.map((x: int) -> int { x * 2 }).collect()
 }
 
@@ -440,8 +440,8 @@ test "iter_map_implicit_source" {
 }
 
 function iter_explicit_map_coerces_to_iterator() -> int[] {
-  let it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2, 3]);
-  let mapped: baml.iter.Iterator<Item = int, Error = never> = baml.iter.Map<int, int, never, never> {
+  own it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2, 3]);
+  own mapped: baml.iter.Iterator<Item = int, Error = never> = baml.iter.Map<int, int, never, never> {
     source: it,
     func: (x: int) -> int { x * 3 },
   };
@@ -453,7 +453,7 @@ test "iter_explicit_map_coerces_to_iterator" {
 }
 
 function iter_filter() -> int[] {
-  let it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2, 3, 4]);
+  own it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2, 3, 4]);
   it.filter((x: int) -> bool { x % 2 == 0 }).collect()
 }
 
@@ -470,7 +470,7 @@ test "iter_filter_implicit_source" {
 }
 
 function iter_filter_map() -> int[] {
-  let it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2, 3, 4]);
+  own it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2, 3, 4]);
   it.filter_map((x: int) -> int? {
     if (x % 2 == 0) {
       x * 10
@@ -499,7 +499,7 @@ test "iter_filter_map_implicit_source" {
 }
 
 function iter_flat_map() -> int[] {
-  let it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2]);
+  own it: baml.iter.Iterator<Item = int, Error = never> = baml.iter.ArrayIterator.new([1, 2]);
   it.flat_map((x: int) -> baml.iter.Iterable<Item = int, Error = never> {
     baml.iter.ArrayIterator.new([x, x + 10])
   }).collect()
@@ -523,11 +523,11 @@ function iter_flatten() -> int[] {
   // `flatten`'s element type parameter (`I extends Iterable<…>`) must be a
   // concrete implementor, so the elements are typed `ArrayIterator<int>` rather
   // than the abstract `Iterable<…>` existential.
-  let xs: baml.iter.ArrayIterator<int>[] = [
+  own xs: baml.iter.ArrayIterator<int>[] = [
     baml.iter.ArrayIterator.new([1, 2]),
     baml.iter.ArrayIterator.new([3, 4]),
   ];
-  let outer: baml.iter.Iterator<Item = baml.iter.ArrayIterator<int>, Error = never> = baml.iter.ArrayIterator.new(xs);
+  own outer: baml.iter.Iterator<Item = baml.iter.ArrayIterator<int>, Error = never> = baml.iter.ArrayIterator.new(xs);
   baml.iter.flatten(outer).collect()
 }
 
@@ -536,23 +536,23 @@ test "iter_flatten" {
 }
 
 function iter_peekable() -> int[] {
-  let p = baml.iter.ArrayIterator.new([4, 5]).peekable();
-  let out: int[] = [];
+  own p = baml.iter.ArrayIterator.new([4, 5]).peekable();
+  own out: int[] = [];
   match (p.peek()) {
     baml.iter.Done => {},
-    let x: int => out.push(x),
+    own x: int => out.push(x),
   }
   match (p.next()) {
     baml.iter.Done => {},
-    let x: int => out.push(x),
+    own x: int => out.push(x),
   }
   match (p.next()) {
     baml.iter.Done => {},
-    let x: int => out.push(x),
+    own x: int => out.push(x),
   }
   match (p.peek()) {
     baml.iter.Done => out.push(99),
-    let x: int => out.push(x),
+    own x: int => out.push(x),
   }
   out
 }
@@ -741,7 +741,7 @@ class FlakyIterator {
       if (self.pos >= self.values.length()) {
         return baml.iter.Done {  };
       }
-      let item = self.values[self.pos];
+      own item = self.values[self.pos];
       self.pos += 1;
       return item;
     }
@@ -780,7 +780,7 @@ class ResumableIterator {
       if (self.pos >= self.values.length()) {
         return baml.iter.Done {  };
       }
-      let item = self.values[self.pos];
+      own item = self.values[self.pos];
       self.pos += 1;
       return item;
     }
@@ -790,11 +790,11 @@ class ResumableIterator {
 // take(3) over a source that throws after the first item. Retrying must still
 // deliver three items — the failed pull must not have spent a slot.
 function iter_take_quota_survives_source_error() -> int[] {
-  let t = FlakyIterator.new([1, 2, 3, 4, 5], 1).take(3);
-  let out: int[] = [];
+  own t = FlakyIterator.new([1, 2, 3, 4, 5], 1).take(3);
+  own out: int[] = [];
   match (t.next()) {
     baml.iter.Done => {},
-    let x: int => out.push(x),
+    own x: int => out.push(x),
   }
   {
     t.next();
@@ -805,7 +805,7 @@ function iter_take_quota_survives_source_error() -> int[] {
   while (true) {
     match (t.next()) {
       baml.iter.Done => { break; },
-      let x: int => out.push(x),
+      own x: int => out.push(x),
     }
   }
   out
@@ -818,8 +818,8 @@ test "iter_take_quota_survives_source_error" {
 // skip(3) over a source that throws during the skipping phase. The failed pull
 // must not count as a skipped element.
 function iter_skip_quota_survives_source_error() -> int[] {
-  let s = FlakyIterator.new([1, 2, 3, 4, 5], 1).skip(3);
-  let out: int[] = [];
+  own s = FlakyIterator.new([1, 2, 3, 4, 5], 1).skip(3);
+  own out: int[] = [];
   {
     s.next();
     null
@@ -829,7 +829,7 @@ function iter_skip_quota_survives_source_error() -> int[] {
   while (true) {
     match (s.next()) {
       baml.iter.Done => { break; },
-      let x: int => out.push(x),
+      own x: int => out.push(x),
     }
   }
   out
@@ -842,12 +842,12 @@ test "iter_skip_quota_survives_source_error" {
 // Once the source reports Done, take() must stay Done rather than pulling
 // again. -1 marks a Done result.
 function iter_take_stays_done_after_source_done() -> int[] {
-  let t = ResumableIterator.new([1, 2, 3, 4, 5], 1).take(3);
-  let out: int[] = [];
-  for (let i in baml.iter.Range.new(0, 3)) {
+  own t = ResumableIterator.new([1, 2, 3, 4, 5], 1).take(3);
+  own out: int[] = [];
+  for (own i in baml.iter.Range.new(0, 3)) {
     match (t.next()) {
       baml.iter.Done => out.push(-1),
-      let x: int => out.push(x),
+      own x: int => out.push(x),
     }
   }
   out
@@ -859,12 +859,12 @@ test "iter_take_stays_done_after_source_done" {
 
 // skip() must not re-enter its skipping phase after the source reported Done.
 function iter_skip_does_not_respend_quota_after_done() -> int[] {
-  let s = ResumableIterator.new([1, 2, 3, 4, 5], 1).skip(3);
-  let out: int[] = [];
-  for (let i in baml.iter.Range.new(0, 2)) {
+  own s = ResumableIterator.new([1, 2, 3, 4, 5], 1).skip(3);
+  own out: int[] = [];
+  for (own i in baml.iter.Range.new(0, 2)) {
     match (s.next()) {
       baml.iter.Done => out.push(-1),
-      let x: int => out.push(x),
+      own x: int => out.push(x),
     }
   }
   out
@@ -893,8 +893,8 @@ class IterProjectedItem {
 }
 
 function iter_for_in_projected_item() -> int throws never {
-  let total = 0;
-  for (let x in IterProjectedItem {}) {
+  own total = 0;
+  for (own x in IterProjectedItem {}) {
     total = total + x;
   }
   total

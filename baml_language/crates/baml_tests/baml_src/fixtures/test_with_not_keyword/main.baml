@@ -12,7 +12,7 @@ function make_foo() -> Foo {
 
 // "with" as a variable name should work.
 function use_with_as_var() -> int {
-  let with = 42
+  own with = 42
   with
 }
 
@@ -22,6 +22,6 @@ class HasWith {
 }
 
 test "with as field" {
-  let h = HasWith { with: 1 }
+  own h = HasWith { with: 1 }
   assert.equal(h.with, 1)
 }

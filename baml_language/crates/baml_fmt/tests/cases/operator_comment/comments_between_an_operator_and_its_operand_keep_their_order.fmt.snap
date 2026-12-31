@@ -2,17 +2,17 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 function f(x: int?, a: int, b: int) -> int {
-    let k = x
+    own k = x
         // k1
         // k2
         ?? 0;
-    let l = a
+    own l = a
         /* a */
         /* b */ /* c */
         + b;
-    let m = a
+    own m = a
         - // a
             b;
-    let n = a + /* a */ b;
+    own n = a + /* a */ b;
     k
 }

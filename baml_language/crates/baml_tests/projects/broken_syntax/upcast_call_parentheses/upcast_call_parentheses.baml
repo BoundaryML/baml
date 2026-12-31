@@ -105,7 +105,7 @@ function with_a_named_argument(p: Person) -> string {
 
 // The accepted spelling.
 function accepted_spelling(p: Person, b: IntBox) -> string {
-    let view: Named = p.upcast<Named>();
+    own view: Named = p.upcast<Named>();
     view.label() + p.upcast<Titled>().label() + self_key(b)
 }
 
@@ -153,7 +153,7 @@ class Shadow {
 }
 
 function view_wins(s: Shadow) -> string {
-    let viewed: Titled = s.upcast<Titled>();
-    let called: int = s.upcast(1);
+    own viewed: Titled = s.upcast<Titled>();
+    own called: int = s.upcast(1);
     viewed.label()
 }

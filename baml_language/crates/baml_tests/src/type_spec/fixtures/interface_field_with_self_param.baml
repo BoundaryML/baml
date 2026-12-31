@@ -5,7 +5,7 @@ interface IfField {
 }
 
 function if_call(x: IfField) -> int throws never {
-    let r = (x.cb)(1, 2);
+    own r = (x.cb)(1, 2);
      // ^ int
     r
 }

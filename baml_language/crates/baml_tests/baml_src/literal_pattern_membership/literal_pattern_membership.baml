@@ -33,7 +33,7 @@ test "is_rejects_other_int" { assert.equal(via_is(2), false) }
 function via_guarded_match(x: int | float) -> bool {
     match (x) {
         1 if true => true
-        let _ => false
+        own _ => false
     }
 }
 
@@ -46,7 +46,7 @@ function via_sparse_match(x: int | float) -> int {
     match (x) {
         1 => 1
         2 => 2
-        let _ => 0
+        own _ => 0
     }
 }
 
@@ -65,7 +65,7 @@ function via_jump_table(x: int | float) -> int {
         2 => 2
         3 => 3
         4 => 4
-        let _ => 0
+        own _ => 0
     }
 }
 
@@ -97,7 +97,7 @@ function string_pattern(x: string) -> int {
     match (x) {
         "go" => 1
         "stop" => 2
-        let _ => 0
+        own _ => 0
     }
 }
 

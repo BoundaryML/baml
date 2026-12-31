@@ -6,8 +6,8 @@
 // docs:endmeta
 // docs:start all
 function main() -> string {
-    let tool = "";
-    let argument = "";
+    own tool = "";
+    own argument = "";
     [tool, argument] = ["search", "baml"];
     `${tool}(${argument})`
 }

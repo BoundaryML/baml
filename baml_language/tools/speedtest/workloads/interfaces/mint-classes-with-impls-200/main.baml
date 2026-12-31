@@ -53,18 +53,18 @@ class Order {
 
 function shout_of(value: unknown) -> string {
   match (value) {
-    let labeled: Labeled => labeled.shout(),
+    own labeled: Labeled => labeled.shout(),
     _ => "",
   }
 }
 
 function setup() -> string[] {
-  let cities = ["Lisbon", "Oslo", "Lima", "Kyoto"];
-  let statuses = ["Pending", "Shipped", "Delivered"];
-  let orders: string[] = [];
-  for (let i = 0; i < 8; i += 1) {
-    let items: string[] = [];
-    for (let k = 0; k < 1 + i % 3; k += 1) {
+  own cities = ["Lisbon", "Oslo", "Lima", "Kyoto"];
+  own statuses = ["Pending", "Shipped", "Delivered"];
+  own orders: string[] = [];
+  for (own i = 0; i < 8; i += 1) {
+    own items: string[] = [];
+    for (own k = 0; k < 1 + i % 3; k += 1) {
       items.push("{\"sku\":\"S" + (i * 10 + k).to_string() + "\",\"qty\":" + (1 + k).to_string()
         + ",\"price\":{\"cents\":" + (199 + i * 37 + k).to_string() + "}}");
     }
@@ -76,19 +76,19 @@ function setup() -> string[] {
 }
 
 function run(orders: string[]) -> int {
-  let total = 0;
-  for (let i = 0; i < 200; i += 1) {
-    let minted = reflect.Class.new(
+  own total = 0;
+  for (own i = 0; i < 200; i += 1) {
+    own minted = reflect.Class.new(
       "Row" + i.to_string(),
       { "label": string.type() },
       implementations = [reflect.Interface.implementation<Labeled>().field("label")],
     );
-    let type Row = minted;
-    let row: Row = baml.json.to<Row>({ "label": "r" + i.to_string() });
+    type Row = minted;
+    own row: Row = baml.json.to<Row>({ "label": "r" + i.to_string() });
     total += shout_of(row).length();
-    let order = baml.json.decode<Order>(orders[i % 8]);
+    own order = baml.json.decode<Order>(orders[i % 8]);
     if (order.status == Status.Shipped) { total += 1; }
-    for (let item in order.items) {
+    for (own item in order.items) {
       total += `${item.qty} x ${item.sku} @ ${item.price}`.length();
     }
     total += `${order.customer.name} in ${order.customer.address.city}`.length() + order.id;

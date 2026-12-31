@@ -32,7 +32,7 @@ class ClaudeCodeClient {
         mcp_servers: map<string, json>? = null,
         capture_wire: bool = true,
     ) -> ClaudeCodeClient {
-        let servers: map<string, json> = {};
+        own servers: map<string, json> = {};
         ClaudeCodeClient {
             executable: executable,
             model: model,

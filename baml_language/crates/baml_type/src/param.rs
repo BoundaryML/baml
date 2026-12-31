@@ -53,7 +53,7 @@ pub struct RuntimeGenericLayout {
     params: Vec<ParamTy>,
 }
 
-/// The index bit that marks a block-scoped `let type T = …` parameter. Declared
+/// The index bit that marks a block-scoped `type T = …` parameter. Declared
 /// generic parameters are De Bruijn positions in a frame and never reach it;
 /// a scoped parameter's identity is its binding statement's index in the
 /// body, and this bit keeps the two spaces disjoint.

@@ -4,7 +4,7 @@
 /// as convenient, then read the 32-byte digest with `finish`:
 ///
 /// ```
-/// let h = baml.crypto.Sha256.new();
+/// own h = baml.crypto.Sha256.new();
 /// h.update("hello".to_utf8());
 /// h.update(" world".to_utf8());
 /// h.finish().to_hex()  // b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9

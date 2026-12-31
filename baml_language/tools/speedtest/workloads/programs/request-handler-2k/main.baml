@@ -17,7 +17,7 @@ function fail(status: int, message: string) -> Response {
 
 function create_account(service: Service, input: CreateAccount) -> Response {
   service.next_id += 1;
-  let id = "acc" + service.next_id.to_string();
+  own id = "acc" + service.next_id.to_string();
   service.accounts[id] = Account { id: id, owner: input.owner, balance: input.balance, tags: input.tags };
   Response { status: 201, body: baml.json.stringify(Created { id: id, balance: input.balance }) }
 }
@@ -43,8 +43,8 @@ function move_funds(source: Account, target: Account, amount: int) -> Response {
 }
 
 function transfer(service: Service, input: Transfer) -> Response {
-  let source = service.accounts.get(input.source);
-  let target = service.accounts.get(input.target);
+  own source = service.accounts.get(input.source);
+  own target = service.accounts.get(input.target);
   if (source == null) {
     fail(404, "no such account")
   } else if (target == null) {
@@ -55,18 +55,18 @@ function transfer(service: Service, input: Transfer) -> Response {
 }
 
 function handle(service: Service, raw: string) -> Response {
-  let lines = raw.split("\n");
-  let head = lines[0].split(" ");
+  own lines = raw.split("\n");
+  own head = lines[0].split(" ");
   if (head.length() != 2) { return fail(400, "bad request line"); }
-  let method = head[0];
-  let target = head[1].split("?");
-  let segments = target[0].split("/");
-  let resource = segments[1];
+  own method = head[0];
+  own target = head[1].split("?");
+  own segments = target[0].split("/");
+  own resource = segments[1];
   if (resource == "accounts" && method == "POST" && segments.length() == 2 && lines.length() == 2) {
-    let input: CreateAccount? = baml.json.decode<CreateAccount>(lines[1]) catch (_) { let _ => null };
+    own input: CreateAccount? = baml.json.decode<CreateAccount>(lines[1]) catch (_) { own _ => null };
     if (input == null) { fail(400, "invalid body") } else { create_account(service, input) }
   } else if (resource == "accounts" && method == "GET" && segments.length() == 3) {
-    let account = service.accounts.get(segments[2]);
+    own account = service.accounts.get(segments[2]);
     if (account == null) {
       fail(404, "no such account")
     } else {
@@ -75,7 +75,7 @@ function handle(service: Service, raw: string) -> Response {
   } else if (resource == "accounts") {
     fail(405, "method not allowed")
   } else if (resource == "transfer" && method == "POST" && lines.length() == 2) {
-    let input: Transfer? = baml.json.decode<Transfer>(lines[1]) catch (_) { let _ => null };
+    own input: Transfer? = baml.json.decode<Transfer>(lines[1]) catch (_) { own _ => null };
     if (input == null) { fail(400, "invalid body") } else { transfer(service, input) }
   } else {
     fail(404, "no such route")
@@ -92,31 +92,31 @@ function draw(rng: Rng, n: int) -> int {
 }
 
 function setup() -> string[] {
-  let rng = Rng { seed: 29 };
-  let owners = ["ada", "grace", "linus", "barbara", "ken", "margaret", "dennis", "frances"];
-  let requests: string[] = [];
-  let made = 0;
-  for (let i = 0; i < 2000; i += 1) {
-    let kind = draw(rng, 10);
+  own rng = Rng { seed: 29 };
+  own owners = ["ada", "grace", "linus", "barbara", "ken", "margaret", "dennis", "frances"];
+  own requests: string[] = [];
+  own made = 0;
+  for (own i = 0; i < 2000; i += 1) {
+    own kind = draw(rng, 10);
     if (kind < 4) {
-      let owner = owners[draw(rng, 8)];
-      let balance = draw(rng, 5000);
-      let first = draw(rng, 5);
-      let second = draw(rng, 5);
+      own owner = owners[draw(rng, 8)];
+      own balance = draw(rng, 5000);
+      own first = draw(rng, 5);
+      own second = draw(rng, 5);
       requests.push("POST /accounts\n{\"owner\": \"" + owner + "\", \"balance\": " + balance.to_string() + ", \"tags\": [\"t" + first.to_string() + "\", \"t" + second.to_string() + "\"]}");
       made += 1;
     } else if (kind < 7) {
-      let id = 1 + draw(rng, made + 3);
-      let line = "GET /accounts/acc" + id.to_string();
+      own id = 1 + draw(rng, made + 3);
+      own line = "GET /accounts/acc" + id.to_string();
       if (draw(rng, 2) == 1) { line = line + "?fields=balance"; }
       requests.push(line);
     } else if (kind < 9) {
-      let source = 1 + draw(rng, made + 1);
-      let target = 1 + draw(rng, made + 1);
-      let amount = draw(rng, 3000);
+      own source = 1 + draw(rng, made + 1);
+      own target = 1 + draw(rng, made + 1);
+      own amount = draw(rng, 3000);
       requests.push("POST /transfer\n{\"source\": \"acc" + source.to_string() + "\", \"target\": \"acc" + target.to_string() + "\", \"amount\": " + amount.to_string() + "}");
     } else {
-      let bad = draw(rng, 4);
+      own bad = draw(rng, 4);
       if (bad == 0) {
         requests.push("POST /accounts\n{\"owner\": \"x\"");
       } else if (bad == 1) {
@@ -132,14 +132,14 @@ function setup() -> string[] {
 }
 
 function run(requests: string[]) -> int {
-  let service = Service { accounts: {}, next_id: 0 };
-  let check = 0;
-  for (let raw in requests) {
-    let response = handle(service, raw);
+  own service = Service { accounts: {}, next_id: 0 };
+  own check = 0;
+  for (own raw in requests) {
+    own response = handle(service, raw);
     check = (check * 31 + response.status + response.body.length()) % 1000000007;
   }
-  let total = 0;
-  for (let account in service.accounts.values()) { total += account.balance; }
+  own total = 0;
+  for (own account in service.accounts.values()) { total += account.balance; }
   (check + total + service.next_id) % 1000000007
 }
 

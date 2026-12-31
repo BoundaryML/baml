@@ -28,7 +28,7 @@ function risky(own: bool, o: Other) -> string throws A | Other {
 function interface_fact(o: Other) -> string throws Other {
     risky(false, o) catch (e) {
         Tag => {
-            let t = e;
+            own t = e;
              // ^ user.Tag
             t.label()
         }
@@ -43,7 +43,7 @@ function callback_effect(cb: () -> string, own: bool) -> string {
         cb()
     } catch (e) {
         Tag => {
-            let t = e;
+            own t = e;
              // ^ user.Tag
             t.label()
         }

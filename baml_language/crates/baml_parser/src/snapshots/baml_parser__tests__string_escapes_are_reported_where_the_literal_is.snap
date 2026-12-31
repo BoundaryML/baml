@@ -1,6 +1,6 @@
 ---
 source: crates/baml_parser/src/tests.rs
-expression: "tree(\"function f(x: \\\"a\\\\d\\\") -> int {\\n  let s = \\\"\\\\d\\\";\\n  let b = b\\\"\\\\u{41}\\u{e9}\\\";\\n  let t = `a\\\\q${x}b\\\\z`;\\n  let r = r\\\"\\\\d\\\";\\n  match (x) { \\\"\\\\d\\\" => 1, _ => 2 }\\n}\\nclass C { @alias(\\\"\\\\d\\\") x: string }\\n\")"
+expression: "tree(\"function f(x: \\\"a\\\\d\\\") -> int {\\n  own s = \\\"\\\\d\\\";\\n  own b = b\\\"\\\\u{41}\\u{e9}\\\";\\n  own t = `a\\\\q${x}b\\\\z`;\\n  own r = r\\\"\\\\d\\\";\\n  match (x) { \\\"\\\\d\\\" => 1, _ => 2 }\\n}\\nclass C { @alias(\\\"\\\\d\\\") x: string }\\n\")"
 ---
 SourceFile@0..180
   items: FunctionDef@0..145
@@ -24,8 +24,8 @@ SourceFile@0..180
           token: Word "int" @24..27
     body: Block@28..145
       l: LBrace "{" @28..29
-      stmts: LetStmt@32..45
-        introducer: Let "let" @32..35
+      stmts: BindingStmt@32..45
+        introducer: Own "own" @32..35
         pattern: BindingPattern@36..37
           name: Name@36..37
             token: Word "s" @36..37
@@ -33,8 +33,8 @@ SourceFile@0..180
         init: StringLit@40..44
           token: String "\"\\d\"" @40..44
         semi: Semicolon ";" @44..45
-      stmts: LetStmt@48..68
-        introducer: Let "let" @48..51
+      stmts: BindingStmt@48..68
+        introducer: Own "own" @48..51
         pattern: BindingPattern@52..53
           name: Name@52..53
             token: Word "b" @52..53
@@ -42,8 +42,8 @@ SourceFile@0..180
         init: StringLit@56..67
           token: ByteString "b\"\\u{41}é\"" @56..67
         semi: Semicolon ";" @67..68
-      stmts: LetStmt@71..92
-        introducer: Let "let" @71..74
+      stmts: BindingStmt@71..92
+        introducer: Own "own" @71..74
         pattern: BindingPattern@75..76
           name: Name@75..76
             token: Word "t" @75..76
@@ -60,8 +60,8 @@ SourceFile@0..180
           parts: TemplateChunk "b\\z" @87..90
           close: BacktickEnd "`" @90..91
         semi: Semicolon ";" @91..92
-      stmts: LetStmt@95..109
-        introducer: Let "let" @95..98
+      stmts: BindingStmt@95..109
+        introducer: Own "own" @95..98
         pattern: BindingPattern@99..100
           name: Name@99..100
             token: Word "r" @99..100

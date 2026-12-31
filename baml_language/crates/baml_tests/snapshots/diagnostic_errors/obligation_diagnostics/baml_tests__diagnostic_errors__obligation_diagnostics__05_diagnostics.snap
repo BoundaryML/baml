@@ -7,7 +7,7 @@ source: crates/baml_tests/src/generated_tests.rs
   × type annotations needed
   │ full type: `!error[]`
     ╭─[obligation_diagnostics.baml:32:48]
- 32 │     let u = if (flag) { Only { v: 1 } } else { [] };
+ 32 │     own u = if (flag) { Only { v: 1 } } else { [] };
     ·                                                ──
     ╰────
 

@@ -6,7 +6,7 @@ enum Metric {
     Exits,
 }
 
-const ALL_METRICS: Metric[] = [Metric.Cognitive, Metric.Cyclomatic, Metric.NPath, Metric.Nesting, Metric.Exits];
+global ALL_METRICS: Metric[] = [Metric.Cognitive, Metric.Cyclomatic, Metric.NPath, Metric.Nesting, Metric.Exits];
 
 function metric_word(metric: Metric) -> string {
     match (metric) {
@@ -66,7 +66,7 @@ class Report {
     files: FileReport[],
 
     function parse(text: string) -> Self throws baml.json.ParseError | baml.json.DecodeError {
-        let report = baml.json.decode<Report>(text);
+        own report = baml.json.decode<Report>(text);
         Report {
             functions: report.functions.map((f) -> {
                 FunctionReport { ...f, file: f.file.replace_all("\\", "/") }
@@ -78,16 +78,16 @@ class Report {
     }
 
     function functions_by_key(self) -> map<FunctionKey, FunctionReport> {
-        let by_key: map<FunctionKey, FunctionReport> = {};
-        for (let f in self.functions) {
+        own by_key: map<FunctionKey, FunctionReport> = {};
+        for (own f in self.functions) {
             by_key.get_or_insert(f.key(), f);
         }
         by_key
     }
 
     function summary(self) -> Summary {
-        let sums: map<Metric, bigint> = {};
-        for (let m in ALL_METRICS) {
+        own sums: map<Metric, bigint> = {};
+        for (own m in ALL_METRICS) {
             sums.set(
                 m,
                 self.functions.reduce(

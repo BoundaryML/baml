@@ -1,6 +1,6 @@
 ---
 source: crates/baml_tests/src/compiler2_tir/phase7.rs
-expression: "render_labeled_cases(&[(\"early_return_null_check_narrows_rest_of_block\",\nr#\"function f(x: int?) -> int {\n  if (x == null) {\n    return 0;\n  }\n  return x;\n}\"#,),\n(\"early_return_ne_null_check_narrows_rest_of_block\",\nr#\"function f(x: int?) -> int? {\n  if (x != null) {\n    return x;\n  }\n  return x;\n}\"#,),\n(\"snapshot_narrowing_patterns\",\nr#\"function f(a: int?, b: string?) -> int {\n  if (a == null) {\n    return 0;\n  }\n  if (b == null) {\n    return a;\n  }\n  let result = a;\n  return result;\n}\"#,),\n(\"early_return_string_null_check\",\nr#\"function f(s: string?) -> string {\n  if (s == null) {\n    return \"\";\n  }\n  return s;\n}\"#,),])"
+expression: "render_labeled_cases(&[(\"early_return_null_check_narrows_rest_of_block\",\nr#\"function f(x: int?) -> int {\n  if (x == null) {\n    return 0;\n  }\n  return x;\n}\"#,),\n(\"early_return_ne_null_check_narrows_rest_of_block\",\nr#\"function f(x: int?) -> int? {\n  if (x != null) {\n    return x;\n  }\n  return x;\n}\"#,),\n(\"snapshot_narrowing_patterns\",\nr#\"function f(a: int?, b: string?) -> int {\n  if (a == null) {\n    return 0;\n  }\n  if (b == null) {\n    return a;\n  }\n  own result = a;\n  return result;\n}\"#,),\n(\"early_return_string_null_check\",\nr#\"function f(s: string?) -> string {\n  if (s == null) {\n    return \"\";\n  }\n  return s;\n}\"#,),])"
 ---
 === early_return_null_check_narrows_rest_of_block ===
 function user.f(x: int | null) -> int throws never {
@@ -39,7 +39,7 @@ function user.f(a: int | null, b: string | null) -> int throws never {
       { : never
         return a : int
       }
-    let result = a : int
+    own result = a : int
     return result : int
   }
 }

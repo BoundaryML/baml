@@ -2,24 +2,24 @@
 // and lower correctly through TIR and MIR.
 
 function parse_and_roundtrip(s: string) -> string {
-  let j: json = baml.json.parse(s)
+  own j: json = baml.json.parse(s)
   baml.json.stringify(j)
 }
 
 function parse_and_roundtrip_pretty(s: string) -> string {
-  let j: json = baml.json.parse(s)
+  own j: json = baml.json.parse(s)
   baml.json.stringify_pretty(j)
 }
 
 function match_parsed(s: string) -> string {
-  let j: json = baml.json.parse(s)
+  own j: json = baml.json.parse(s)
   match (j) {
-    let arr: json[] => baml.json.stringify(arr)
-    let m: map<string, json> => baml.json.stringify(m)
-    let n: int => "int"
-    let f: float => "float"
-    let b: bool => "bool"
-    let st: string => st
+    own arr: json[] => baml.json.stringify(arr)
+    own m: map<string, json> => baml.json.stringify(m)
+    own n: int => "int"
+    own f: float => "float"
+    own b: bool => "bool"
+    own st: string => st
     null => "null"
   }
 }

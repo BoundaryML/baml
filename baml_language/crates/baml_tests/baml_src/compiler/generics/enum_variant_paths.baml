@@ -22,9 +22,9 @@ implement Steers for Turn {
     function straight() -> Turn throws never { Turn.Right }
 }
 
-const Left = 1;
+global Left = 1;
 
-const TURNED = Turn.Right.degrees();
+global TURNED = Turn.Right.degrees();
 
 class HasLeft {
     Left: string
@@ -49,8 +49,8 @@ test "a method can be called on a variant, with or without parentheses" {
 }
 
 test "a method of a variant is a function value" {
-    let path = Turn.Right.degrees;
-    let parenthesized = (Turn.Left).degrees;
+    own path = Turn.Right.degrees;
+    own parenthesized = (Turn.Left).degrees;
     assert.equal([path(), parenthesized()], [90, -90]);
 }
 
@@ -67,8 +67,8 @@ test "a path through the enum itself names the type" {
 }
 
 test "a variant's members are its value's, not its type's" {
-    let message = (body: string) -> string {
-        let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    own message = (body: string) -> string {
+        own diags = root.compiler.CompileDiagnostics({ "main.baml": `
             interface Made { function make() -> Self throws never }
             enum Side { Left, Right }
             implement Made for Side { function make() -> Side throws never { Side.Right } }
@@ -100,14 +100,14 @@ implement Named for Arrow {
 test "a variant comes before a method of the same name" {
     assert.equal(Arrow.Up.name(), "the variant");
     assert.equal((Arrow.Up).name(), "the variant");
-    let up = Arrow.Up;
+    own up = Arrow.Up;
     assert.equal(up, Arrow.Up);
     assert.equal(Arrow.Down.Up(), "the method");
 }
 
 test "a method cannot be assigned to" {
-    for (let target in ["Side.Left.turn", "(Side.Left).turn", "side.turn", "holder.side.turn"]) {
-        let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+    for (own target in ["Side.Left.turn", "(Side.Left).turn", "side.turn", "holder.side.turn"]) {
+        own diags = root.compiler.CompileDiagnostics({ "main.baml": `
             interface Turns { function turn(self) -> int throws never }
             enum Side { Left, Right }
             implement Turns for Side { function turn(self) -> int throws never { 1 } }
@@ -125,7 +125,7 @@ test "a variant or a constant named default is a value inside an implements bloc
     // Inside an `implements` block the bare word `default` calls the
     // interface's default method on `self`. A qualified path that ends in a
     // variant or a constant of that name is that value.
-    let package = reflect.Package.compile(
+    own package = reflect.Package.compile(
         {
             "main.baml": `
                 interface Same {
@@ -136,13 +136,13 @@ test "a variant or a constant named default is a value inside an implements bloc
                 implement Same for E { function tag(self) -> string throws never { "E" } }
                 class D { n: int }
                 implement Same for D { function tag(self) -> string throws never { "D" } }
-                const default = D { n: 2 };
+                global default = D { n: 2 };
                 class C { n: int }
                 implement Same for C {
                     function tag(self) -> string throws never {
-                        let direct = E.default.same();
-                        let rooted = root.E.default.same();
-                        let constant = root.default.same();
+                        own direct = E.default.same();
+                        own rooted = root.E.default.same();
+                        own constant = root.default.same();
                         [direct.tag(), rooted.tag(), constant.tag(), constant.n.to_string(), default.same().n.to_string()].join(",")
                     }
                 }
@@ -156,6 +156,6 @@ test "a variant or a constant named default is a value inside an implements bloc
             `,
         },
     );
-    let main = package.get_function<() -> string>("root.main");
+    own main = package.get_function<() -> string>("root.main");
     assert.equal(main(), "E,E,D,2,7;ED");
 }

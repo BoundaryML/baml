@@ -128,7 +128,7 @@ class MockRequest {
 Example request-shape assertions:
 
 ```baml
-let sent = mock.last_request();
+own sent = mock.last_request();
 assert.equal(baml.json.path<string>(sent.json(), ".model"), "claude-haiku-4-5");
 assert.equal(sent.header("x-api-key"), "test-key");
 assert.equal(baml.json.path_or<int>(sent.json(), ".max_tokens", 0), 8192);
@@ -191,20 +191,20 @@ Each frame includes valid big-endian lengths and IEEE CRC32 prelude/message chec
 
 ## 3. Driving a Real Client Against a Mock
 
-Because the mock port is ephemeral and only known at runtime (and `baml.env` has no `set`), a module-level `const` client evaluated at init time cannot point at it. Construct the client inside the mock callback and pass it to `ai.Agent` or `ai.stream.from_spec` along with an `ai.FunctionSpec`:
+Because the mock port is ephemeral and only known at runtime (and `baml.env` has no `set`), a client in a `global` evaluated at init time cannot point at it. Construct the client inside the mock callback and pass it to `ai.Agent` or `ai.stream.from_spec` along with an `ai.FunctionSpec`:
 
 ```baml
 // Non-streaming
-let cl = openai.ResponsesClient.new(
+own cl = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = mock.base_url(),
 );
-let result = ai.Agent.new(client = cl).run(MockEcho_spec("Say pong."));
+own result = ai.Agent.new(client = cl).run(MockEcho_spec("Say pong."));
 // result.value, result.journal, result.usage
 
 // Streaming (write the output type parameter T explicitly on from_spec<T>)
-let stream = ai.stream.from_spec<string>(MockEcho_spec("Say pong."), client = cl);
+own stream = ai.stream.from_spec<string>(MockEcho_spec("Say pong."), client = cl);
 stream.final()
 ```
 

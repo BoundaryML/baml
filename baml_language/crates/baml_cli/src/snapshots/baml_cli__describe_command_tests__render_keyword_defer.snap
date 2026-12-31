@@ -6,7 +6,7 @@ defer — Schedules a block to run when the enclosing block exits, in LIFO order
 
 Syntax:
   function process(path: string) -> string {
-    let handle = FileHandle { path: path }
+    own handle = FileHandle { path: path }
     defer {
       handle.drop()
     }

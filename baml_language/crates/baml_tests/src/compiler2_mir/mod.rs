@@ -134,7 +134,7 @@ fn map_operations_lower_to_yielding_calls() {
         "test.baml",
         r#"
 function maps(value: int, optional: map<string, int>?) -> int {
-  let values = {"first": value, "second": value + 1};
+  own values = {"first": value, "second": value + 1};
   values["first"] = value + 2;
   values["second"] += values["first"];
   optional?.["first"] = value;
@@ -183,7 +183,7 @@ fn an_or_pattern_arm_is_emitted_once() {
 function fail() -> int throws int | string { throw 1 }
 function matched(p: (int, int)) -> string {
     match (p) {
-        (1, let n) | (let n, 1) | (let n, 2) if n > 4321 => "match arm",
+        own (1, n) | (n, 1) | (n, 2) if n > 4321 => "match arm",
         _ => "",
     }
 }
@@ -405,7 +405,7 @@ fn a_next_result_goes_straight_into_a_place_the_program_declares_unknown() {
 function tail(it: baml.iter.Iterator<Item = unknown>) -> unknown { it.next() }
 function returned(it: baml.iter.Iterator<Item = unknown>) -> unknown { return it.next(); }
 function bound(it: baml.iter.Iterator<Item = unknown>) -> bool {
-  let x = it.next();
+  own x = it.next();
   x == null
 }
 function widened(it: baml.iter.Iterator<Item = int>) -> unknown { it.next() }
@@ -434,13 +434,13 @@ fn a_loop_over_a_union_of_collections_throws_what_its_members_throw() {
         r#"
 type Rows = int[] | map<string, int>
 function count(xs: int[] | string[]) -> int throws never {
-  let n = 0;
-  for (let x in xs) { n = n + 1; }
+  own n = 0;
+  for (own x in xs) { n = n + 1; }
   n
 }
 function aliased(rows: Rows) -> int throws never {
-  let n = 0;
-  for (let row in rows) { n = n + 1; }
+  own n = 0;
+  for (own row in rows) { n = n + 1; }
   n
 }
 "#,
@@ -454,7 +454,7 @@ fn a_value_call_of_a_never_returning_function_continues_nowhere() {
         r#"
 function boom() -> never throws string { throw "x" }
 function through_a_value() -> int throws string {
-  let f: () -> int throws string = boom;
+  own f: () -> int throws string = boom;
   f()
 }
 "#,
@@ -473,7 +473,7 @@ fn a_function_taking_never_is_never_entered() {
         r#"
 function probe(x: never) -> int { x }
 function through_a_lambda(x: never) -> int {
-  let f = (y: never) -> int { y };
+  own f = (y: never) -> int { y };
   f(x)
 }
 "#,
@@ -512,9 +512,9 @@ fn a_replaced_generic_field_bound_to_unknown_is_the_programs_unknown() {
         r#"
 class Box<T> { value: T }
 function reassigned(x: unknown, y: unknown, c: bool) -> unknown[] {
-  let b: Box<unknown> = Box { value: x };
+  own b: Box<unknown> = Box { value: x };
   if (c) { b = Box { value: y }; }
-  let out: unknown[] = [];
+  own out: unknown[] = [];
   out.push(b.value);
   out.push(b.value);
   out
@@ -532,8 +532,8 @@ fn a_replaced_generic_field_only_constructed_is_the_programs_unknown() {
         r#"
 class Box<T> { value: T }
 function either(x: unknown, y: unknown, c: bool) -> unknown[] {
-  let b = if (c) { Box { value: x } } else { Box { value: y } };
-  let out: unknown[] = [];
+  own b = if (c) { Box { value: x } } else { Box { value: y } };
+  own out: unknown[] = [];
   out.push(b.value);
   out.push(b.value);
   out
@@ -551,7 +551,7 @@ fn an_inlined_spread_does_not_narrow_its_operand() {
     let output = optimized_mir_of(
         r#"
 function spread(xs: int[]) -> (int | null)[] {
-  let out: (int | null)[] = [...xs, null];
+  own out: (int | null)[] = [...xs, null];
   out
 }
 "#,
@@ -569,7 +569,7 @@ fn a_type_argument_that_admits_unknown_is_inlined_as_unknown() {
         r#"
 class Count { n: int }
 function same<T>(x: T, again: bool) -> T {
-  let kept = x;
+  own kept = x;
   if (again) { kept = x; }
   kept
 }
@@ -634,7 +634,7 @@ fn structural_defaults_call_native_helpers_directly() {
     let output = optimized_mir_of(
         r#"
 function roundtrip(value: int) -> bool {
-  let decoded = int.from_json(value.to_json());
+  own decoded = int.from_json(value.to_json());
   value.to_string();
   value == decoded
 }
@@ -681,7 +681,7 @@ fn structural_defaults_are_direct_for_nominal_receivers() {
 class Record { value: int }
 enum Choice { A B }
 function roundtrip(value: Record) -> bool {
-  let decoded = Record.from_json(value.to_json());
+  own decoded = Record.from_json(value.to_json());
   value.to_string();
   value.hash(baml.hash.DefaultHasher.new());
   value == decoded
@@ -820,7 +820,7 @@ fn mounted_spawn_kind_is_trusted_only_for_precompiled_packages() {
         BuiltinKind::Spawn,
         r#"
 function main() -> int {
-  let start = dependency.untrusted_spawn
+  own start = dependency.untrusted_spawn
   start(1)
 }
 "#,
@@ -862,8 +862,8 @@ function main() -> reflect.Type {
         BuiltinKind::Intrinsic,
         r#"
 function main() -> reflect.Type {
-  let write = dependency.forged_log
-  let type_of = dependency.forged_type_of<string>
+  own write = dependency.forged_log
+  own type_of = dependency.forged_type_of<string>
   write("not compiler-owned")
   type_of()
 }
@@ -891,7 +891,7 @@ class Warn { value: string implements HasValue {} }
 class Err { message: string }
 
 function f(result: Ok | Warn | Err) -> string {
-    if let value: Ok | Warn = result {
+    if own value: Ok | Warn = result {
         value.value
     } else {
         result.message
@@ -988,7 +988,7 @@ fn optional_dropping_function_value() {
         }
 
         function main() -> int {
-          let f: (x: int, b?: int) -> int throws never = combine;
+          own f: (x: int, b?: int) -> int throws never = combine;
           f(1, b = 5)
         }
         "#,
@@ -1005,7 +1005,7 @@ fn generic_class_destructure_field_projection_uses_instantiated_type() {
         }
 
         function f(boxed: Box<int>) -> int {
-            let Box<int> { value } = boxed;
+            own Box<int> { value } = boxed;
             return value;
         }
         "#,
@@ -1029,8 +1029,8 @@ fn json_container_arms_test_only_the_runtime_tag() {
         r#"
         function size(value: json) -> int {
             match (value) {
-                let object: map<string, json> => object.length(),
-                let items: json[] => items.length(),
+                own object: map<string, json> => object.length(),
+                own items: json[] => items.length(),
                 _ => 0,
             }
         }
@@ -1055,7 +1055,7 @@ fn element_specific_list_arms_stay_structural() {
         r#"
         function ints(value: unknown) -> int {
             match (value) {
-                let xs: int[] => xs.length(),
+                own xs: int[] => xs.length(),
                 _ => 0,
             }
         }
@@ -1083,7 +1083,7 @@ fn match_or_mixed_array_class_binding_uses_branch_local_rest_type() {
 
         function f(v: NumberBag | int[][]) -> int {
             match (v) {
-                NumberBag { field } | [[..let field]: int[], .._] => field[0],
+                own NumberBag { field } | [[..field]: int[], .._] => field[0],
                 _ => 0
             }
         }
@@ -1106,7 +1106,7 @@ fn source_param_interface_dispatch_respects_shadowed_local_binding() {
         }
 
         function f(source: baml.iter.Iterable<Item = int, Error = never>) -> string {
-            let source = Shadow {};
+            own source = Shadow {};
             source.iter()
         }
         "#,
@@ -1157,9 +1157,9 @@ fn runtime_type_plan_operations_are_explicit() {
 function accept<T>(value: T) -> T { value }
 
 function f(t: reflect.Type, value: unknown) -> bool {
-    let type T = t;
+    type T = t;
     match (value) {
-        let x: T => accept<T>(x) is T,
+        own x: T => accept<T>(x) is T,
         _ => false,
     }
 }
@@ -1168,7 +1168,7 @@ function f(t: reflect.Type, value: unknown) -> bool {
     mir_snapshot!("runtime_type_plan_operations_are_explicit", output);
 }
 
-/// A `let type` binding stores its operand in the binding's slot, and every
+/// A `type` binding stores its operand in the binding's slot, and every
 /// later mention of the name reads that slot, including nested under a
 /// constructor (`Bound?`). Each `extends` bound is then checked against the
 /// type now in the slot, in written order, by `satisfies_bound`: the bound
@@ -1185,13 +1185,13 @@ interface Tagged { tag: string }
 function erase<T>() -> string { "ok" }
 
 function checked(t: reflect.Type) -> bool {
-    let type Bound extends Named & Tagged = t else { return false };
-    let annotated: Bound? = null;
+    type Bound extends Named & Tagged = t else { return false };
+    own annotated: Bound? = null;
     erase<Bound>() == "ok" && annotated == null
 }
 
 function guarded(t: reflect.Type) -> bool {
-    let type Bound extends Named = t else { return false };
+    type Bound extends Named = t else { return false };
     erase<Bound>() == "ok"
 }
 "#,
@@ -1224,9 +1224,9 @@ fn mounted_loc_free_runtime_call_target_is_explicit() {
         "test.baml",
         r#"
 function f(t: reflect.Type, value: unknown) -> unknown {
-    let type T = t;
+    type T = t;
     match (value) {
-        let x: T => app.accept<T>(x),
+        own x: T => app.accept<T>(x),
         _ => null,
     }
 }
@@ -1245,7 +1245,7 @@ fn array_rest_binding_with_suffix_slices_middle() {
         r#"
         function f(xs: int[]) -> int {
             match (xs) {
-                [let a, ..let r, let z] => r.length() + a + z,
+                own [a, ..r, z] => r.length() + a + z,
                 _ => 0
             }
         }
@@ -1260,7 +1260,7 @@ fn array_rest_binding_no_suffix_slices_to_len() {
         r#"
         function f(xs: int[]) -> int {
             match (xs) {
-                [let a, ..let r] => r.length() + a,
+                own [a, ..r] => r.length() + a,
                 _ => 0
             }
         }
@@ -1275,7 +1275,7 @@ fn array_rest_wildcard_skips_slice_projection() {
         r#"
         function f(xs: int[]) -> int {
             match (xs) {
-                [let a, .._] => a,
+                own [a, .._] => a,
                 _ => 0
             }
         }

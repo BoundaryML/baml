@@ -12,14 +12,14 @@ function bad_fast() -> int throws string {
 }
 
 function helper(fs: baml.future.Future<int, string>[]) -> string throws string {
-    let r = await baml.future.all(fs);
+    own r = await baml.future.all(fs);
     "no-throw"
 }
 
 function main() -> string {
-    let fs = [spawn { bad_slow() }, spawn { bad_fast() }];
+    own fs = [spawn { bad_slow() }, spawn { bad_fast() }];
     helper(fs) catch (e) {
-        let s: string => s
+        own s: string => s
     }
 }
 

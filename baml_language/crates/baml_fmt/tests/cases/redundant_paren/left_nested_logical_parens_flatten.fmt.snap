@@ -2,7 +2,7 @@
 source: crates/baml_fmt/tests/cases.rs
 ---
 test "doc" {
-    let output_document: string? = "doc";
+    own output_document: string? = "doc";
     assert.is_true(
         (output_document != null)
             && (output_document ?? "").includes("Shadow")

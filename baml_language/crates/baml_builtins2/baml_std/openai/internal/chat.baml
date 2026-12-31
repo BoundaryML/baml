@@ -37,11 +37,11 @@ function _azure_reject(detail: string) -> ai.errors.InvalidRequest {
 ///
 /// `chat-latest` is a moving alias that points at an old model today.
 function _rejects_cache_breakpoint(model: string) -> bool throws never {
-    let name = model;
+    own name = model;
     if (name.starts_with("ft:")) {
         name = name.split(":").at(1) ?? name;
     }
-    let families = [
+    own families = [
         "gpt-3.5-turbo",
         "gpt-4",
         "gpt-4o",
@@ -59,8 +59,8 @@ function _rejects_cache_breakpoint(model: string) -> bool throws never {
         "chatgpt-4o",
         "chat-latest",
     ];
-    for (let family in families) {
-        for (let id in [family, `openai.${family}`]) {
+    for (own family in families) {
+        for (own id in [family, `openai.${family}`]) {
             if (name == id || name.starts_with(`${id}-`)) {
                 return true;
             }
@@ -148,7 +148,7 @@ class ChatCompat {
         cache_breakpoints: bool = false,
         default_cache_args: baml.json.json = null,
     ) -> ChatCompat {
-        let empty: map<string, string> = {};
+        own empty: map<string, string> = {};
         ChatCompat {
             provider: provider,
             base_url: base_url,
@@ -271,15 +271,15 @@ class ChatExtraPart {
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json {
-            let base = baml.json.from(self.part);
+            own base = baml.json.from(self.part);
             match (base) {
-                let object: map<string, baml.json.json> => {
-                    let out: map<string, baml.json.json> = {};
-                    for (let (let key, let entry_value) in object.entries()) {
-                        let _ = out.set(key, entry_value);
+                own object: map<string, baml.json.json> => {
+                    own out: map<string, baml.json.json> = {};
+                    for (own (key, entry_value) in object.entries()) {
+                        own _ = out.set(key, entry_value);
                     }
                     if (self.extra.length() > 0) {
-                        let _ = out.set(_chat_directives_key(), baml.json.from(self.extra));
+                        own _ = out.set(_chat_directives_key(), baml.json.from(self.extra));
                     }
                     out
                 },
@@ -309,10 +309,10 @@ class ChatToolCall {
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json {
-            let out: map<string, baml.json.json> = {};
-            let _ = out.set("id", self.id);
-            let _ = out.set("type", self.type);
-            let _ = out.set("function", baml.json.from(self.fn));
+            own out: map<string, baml.json.json> = {};
+            own _ = out.set("id", self.id);
+            own _ = out.set("type", self.type);
+            own _ = out.set("function", baml.json.from(self.fn));
             out
         }
     }
@@ -337,9 +337,9 @@ class ChatTool {
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json {
-            let out: map<string, baml.json.json> = {};
-            let _ = out.set("type", self.type);
-            let _ = out.set("function", baml.json.from(self.fn));
+            own out: map<string, baml.json.json> = {};
+            own _ = out.set("type", self.type);
+            own _ = out.set("function", baml.json.from(self.fn));
             out
         }
     }
@@ -475,7 +475,7 @@ function _chat_provider_error(
         provider: provider,
         message: error.message ?? "the provider reported a failure",
         error_type: error.type,
-        error_code: if let code: string | int = error.code {
+        error_code: if own code: string | int = error.code {
             code.to_string()
         } else {
             null
@@ -499,14 +499,14 @@ class ChatPromptMessage {
 }
 
 function _chat_media_url(resolved: ai.wire.ResolvedMedia) -> string {
-    if let url: string = resolved.url {
+    if own url: string = resolved.url {
         return url;
     }
     `data:${resolved.mime_type};base64,${resolved.base64 ?? ""}`
 }
 
 function _chat_audio_format(mime_type: string) -> string {
-    let subtype = if (mime_type.starts_with("audio/")) {
+    own subtype = if (mime_type.starts_with("audio/")) {
         mime_type.slice(6, mime_type.length())
     } else {
         mime_type
@@ -519,7 +519,7 @@ function _chat_audio_format(mime_type: string) -> string {
 }
 
 function _chat_audio_output_mime(request_body: baml.json.json?) -> string {
-    let format = baml.json.path_or<string>(request_body, ".audio.format", "wav");
+    own format = baml.json.path_or<string>(request_body, ".audio.format", "wav");
     match (format) {
         "mp3" => "audio/mpeg",
         "pcm16" => "audio/pcm",
@@ -534,8 +534,8 @@ function _chat_media_part(
 ) -> ChatContentPart {
     match (ai.internal.modality(media)) {
         "image" => {
-            let image = media;
-            let resolved = if (preview) {
+            own image = media;
+            own resolved = if (preview) {
                 ai.wire.resolve_media_preview(image)
             } else {
                 ai.wire.resolve_media(image, compat.inline_image_urls)
@@ -554,8 +554,8 @@ function _chat_media_part(
             }
         },
         "audio" => {
-            let audio = media;
-            let resolved = if (preview) {
+            own audio = media;
+            own resolved = if (preview) {
                 ai.wire.resolve_media_preview(audio)
             } else {
                 ai.wire.resolve_media(audio, true)
@@ -575,15 +575,15 @@ function _chat_media_part(
             }
         },
         "pdf" => {
-            let pdf = media;
-            let filename = _file_name(pdf.name() ?? pdf.url());
+            own pdf = media;
+            own filename = _file_name(pdf.name() ?? pdf.url());
             if (!compat.inline_pdf_urls) {
-                let passthrough = if (preview) {
+                own passthrough = if (preview) {
                     ai.wire.resolve_media_preview(pdf)
                 } else {
                     ai.wire.resolve_media(pdf, false)
                 };
-                if let url: string = passthrough.url {
+                if own url: string = passthrough.url {
                     return ChatFilePart {
                         type: "file",
                         file: ChatFileData {
@@ -595,7 +595,7 @@ function _chat_media_part(
                     };
                 }
             }
-            let resolved = if (preview) {
+            own resolved = if (preview) {
                 ai.wire.resolve_media_preview(pdf)
             } else {
                 ai.wire.resolve_media(pdf, true)
@@ -606,8 +606,8 @@ function _chat_media_part(
                     detail: "chat PDF input requires downloaded bytes during request preview",
                 };
             }
-            let data = match (resolved.base64) {
-                let inline: string => inline,
+            own data = match (resolved.base64) {
+                own inline: string => inline,
                 null => {
                     throw _reject(
                         compat.provider,
@@ -626,7 +626,7 @@ function _chat_media_part(
             }
         },
         _ => {
-            let video = media;
+            own video = media;
             throw _reject(
                 compat.provider,
                 "OpenAI Chat Completions has no video input part; extract frames as images, or use the Realtime API",
@@ -652,11 +652,11 @@ function _chat_lower_block(
     preview: bool = false,
 ) -> ChatContentPart {
     match (block) {
-        let text: ai.content.Text => ChatTextPart {
+        own text: ai.content.Text => ChatTextPart {
             type: "text",
             text: text.text,
         },
-        let media: ai.content.Media => _chat_media_part(media.media, compat, preview = preview),
+        own media: ai.content.Media => _chat_media_part(media.media, compat, preview = preview),
     }
 }
 
@@ -665,8 +665,8 @@ function _chat_lower_blocks(
     compat: ChatCompat,
     preview: bool = false,
 ) -> ChatContentPart[] {
-    let parts: ChatContentPart[] = [];
-    for (let block in blocks) {
+    own parts: ChatContentPart[] = [];
+    for (own block in blocks) {
         parts.push(_chat_lower_block(block, compat, preview = preview));
     }
     parts
@@ -684,11 +684,11 @@ function _chat_apply_cache_delimiter(
     if (delimiter.args == null) {
         return;
     }
-    if let last: ChatContentPart = parts.pop() {
-        let extra: map<string, baml.json.json> = {};
-        let _ = extra.set("prompt_cache_breakpoint", delimiter.args);
-        let inner = match (last) {
-            let marked: ChatExtraPart => marked.part,
+    if own last: ChatContentPart = parts.pop() {
+        own extra: map<string, baml.json.json> = {};
+        own _ = extra.set("prompt_cache_breakpoint", delimiter.args);
+        own inner = match (last) {
+            own marked: ChatExtraPart => marked.part,
             _ => last,
         };
         parts.push(ChatExtraPart {
@@ -706,23 +706,23 @@ function _chat_prompt_parts(
     if (!compat.cache_breakpoints) {
         return _chat_lower_blocks(ai.wire.prompt_blocks(message), compat, preview = preview);
     }
-    let parts: ChatContentPart[] = [];
+    own parts: ChatContentPart[] = [];
     for (
-        let part in ai.wire.prompt_parts(message, default_cache_args = compat.default_cache_args)
+        own part in ai.wire.prompt_parts(message, default_cache_args = compat.default_cache_args)
     ) {
         match (part) {
-            let text: string => {
+            own text: string => {
                 parts.push(ChatTextPart {
                     type: "text",
                     text: text,
                 });
                 null
             },
-            let delimiter: ai.CacheDelimiter => {
+            own delimiter: ai.CacheDelimiter => {
                 _chat_apply_cache_delimiter(parts, delimiter);
                 null
             },
-            let media: ai.MediaPart => {
+            own media: ai.MediaPart => {
                 parts.push(_chat_media_part(media, compat, preview = preview));
                 null
             },
@@ -735,10 +735,10 @@ function _chat_prompt_parts(
 /// `ChatExtraPart` never qualifies even when it wraps text: collapsing to a bare
 /// string would drop the cache breakpoint it carries.
 function _chat_all_text(parts: ChatContentPart[]) -> bool {
-    let all = true;
-    for (let part in parts) {
+    own all = true;
+    for (own part in parts) {
         match (part) {
-            let text: ChatTextPart => null,
+            own text: ChatTextPart => null,
             _ => {
                 all = false;
                 null
@@ -750,10 +750,10 @@ function _chat_all_text(parts: ChatContentPart[]) -> bool {
 
 function _chat_content(parts: ChatContentPart[], collapse: bool) -> ChatMessageContent {
     if (collapse && _chat_all_text(parts)) {
-        let text = "";
-        for (let part in parts) {
+        own text = "";
+        for (own part in parts) {
             match (part) {
-                let t: ChatTextPart => {
+                own t: ChatTextPart => {
                     text = `${text}${t.text}`;
                     null
                 },
@@ -770,9 +770,9 @@ function chat_lower_prompt(
     compat: ChatCompat,
     preview: bool = false,
 ) -> ChatMessage[] {
-    let lowered: ChatPromptMessage[] = [];
-    for (let message in prompt.messages()) {
-        let role = match (message.role) {
+    own lowered: ChatPromptMessage[] = [];
+    for (own message in prompt.messages()) {
+        own role = match (message.role) {
             "" => compat.default_role,
             "tool" => "user",
             _ => message.role,
@@ -780,11 +780,11 @@ function chat_lower_prompt(
         // Breakpoints are placed BEFORE the adjacent-same-role merge, so one
         // stays on the part it was written after even when this message is
         // folded into the previous one.
-        let parts = _chat_prompt_parts(message, compat, preview = preview);
-        let merged = false;
-        if let last: ChatPromptMessage = lowered.at(lowered.length() - 1) {
+        own parts = _chat_prompt_parts(message, compat, preview = preview);
+        own merged = false;
+        if own last: ChatPromptMessage = lowered.at(lowered.length() - 1) {
             if (last.role == role) {
-                for (let part in parts) {
+                for (own part in parts) {
                     last.parts.push(part);
                 }
                 merged = true;
@@ -797,8 +797,8 @@ function chat_lower_prompt(
             });
         }
     }
-    let out: ChatMessage[] = [];
-    for (let message in lowered) {
+    own out: ChatMessage[] = [];
+    for (own message in lowered) {
         out.push(ChatMessage {
             role: message.role,
             content: _chat_content(message.parts, compat.collapse_text_content),
@@ -814,11 +814,11 @@ function chat_lower_journal(
     compat: ChatCompat,
     preview: bool = false,
 ) -> ChatMessage[] {
-    let out: ChatMessage[] = [];
-    for (let event in j.entries()) {
+    own out: ChatMessage[] = [];
+    for (own event in j.entries()) {
         match (event) {
-            let user: ai.events.UserMessage => {
-                let parts = _chat_lower_blocks(user.content, compat, preview = preview);
+            own user: ai.events.UserMessage => {
+                own parts = _chat_lower_blocks(user.content, compat, preview = preview);
                 out.push(ChatMessage {
                     role: "user",
                     content: _chat_content(parts, true),
@@ -827,16 +827,16 @@ function chat_lower_journal(
                 });
                 null
             },
-            let assistant: ai.events.AssistantMessage => {
-                let parts: ChatContentPart[] = [];
-                let calls: ChatToolCall[] = [];
-                for (let block in assistant.content) {
+            own assistant: ai.events.AssistantMessage => {
+                own parts: ChatContentPart[] = [];
+                own calls: ChatToolCall[] = [];
+                for (own block in assistant.content) {
                     match (block) {
-                        let content: ai.content.Block => {
+                        own content: ai.content.Block => {
                             parts.push(_chat_lower_block(content, compat, preview = preview));
                             null
                         },
-                        let use: ai.content.ToolUse => {
+                        own use: ai.content.ToolUse => {
                             calls.push(ChatToolCall {
                                 id: use.id,
                                 type: "function",
@@ -847,15 +847,15 @@ function chat_lower_journal(
                             });
                             null
                         },
-                        let r: ai.content.Reasoning => null,
+                        own r: ai.content.Reasoning => null,
                     };
                 }
-                let content: ChatMessageContent? = if (parts.length() == 0) {
+                own content: ChatMessageContent? = if (parts.length() == 0) {
                     null
                 } else {
                     _chat_content(parts, true)
                 };
-                let tool_calls: ChatToolCall[]? = if (calls.length() == 0) { null } else { calls };
+                own tool_calls: ChatToolCall[]? = if (calls.length() == 0) { null } else { calls };
                 if (content != null || tool_calls != null) {
                     out.push(ChatMessage {
                         role: "assistant",
@@ -866,7 +866,7 @@ function chat_lower_journal(
                 }
                 null
             },
-            let completed: ai.events.ToolCompleted => {
+            own completed: ai.events.ToolCompleted => {
                 out.push(ChatMessage {
                     role: "tool",
                     content: _chat_content(
@@ -878,8 +878,8 @@ function chat_lower_journal(
                 });
                 null
             },
-            let failed: ai.events.ToolFailed => {
-                let err: map<string, string> = { "error": failed.message };
+            own failed: ai.events.ToolFailed => {
+                own err: map<string, string> = { "error": failed.message };
                 out.push(ChatMessage {
                     role: "tool",
                     content: baml.json.stringify(err),
@@ -914,17 +914,17 @@ function _chat_is_opaque_key(key: string) -> bool {
 /// on the wire exactly as written and the caller's passthrough still wins last.
 function _chat_apply_directives(j: baml.json.json) -> baml.json.json {
     match (j) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let entry_value) in object.entries()) {
+        own object: map<string, baml.json.json> => {
+            own out: map<string, baml.json.json> = {};
+            for (own (key, entry_value) in object.entries()) {
                 if (key != _chat_directives_key()) {
-                    let _ = out.set(key, _chat_apply_directives(entry_value));
+                    own _ = out.set(key, _chat_apply_directives(entry_value));
                 }
             }
             match (object.get(_chat_directives_key())) {
-                let directives: map<string, baml.json.json> => {
-                    for (let (let key, let entry_value) in directives.entries()) {
-                        let _ = out.set(key, entry_value);
+                own directives: map<string, baml.json.json> => {
+                    for (own (key, entry_value) in directives.entries()) {
+                        own _ = out.set(key, entry_value);
                     }
                     null
                 },
@@ -932,7 +932,7 @@ function _chat_apply_directives(j: baml.json.json) -> baml.json.json {
             };
             out
         },
-        let items: baml.json.json[] => { items.map((item) -> { _chat_apply_directives(item) }) },
+        own items: baml.json.json[] => { items.map((item) -> { _chat_apply_directives(item) }) },
         _ => j,
     }
 }
@@ -944,17 +944,17 @@ function _chat_apply_directives(j: baml.json.json) -> baml.json.json {
 /// `_chat_is_opaque_key` subtrees are copied verbatim (the aws/google rule).
 function _chat_prune_nulls(j: baml.json.json) -> baml.json.json {
     match (j) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let value) in object.entries()) {
+        own object: map<string, baml.json.json> => {
+            own out: map<string, baml.json.json> = {};
+            for (own (key, value) in object.entries()) {
                 match (value) {
                     null => null,
                     _ => {
                         if (_chat_is_opaque_key(key)) {
-                            let _ = out.set(key, value);
+                            own _ = out.set(key, value);
                             null
                         } else {
-                            let _ = out.set(key, _chat_prune_nulls(value));
+                            own _ = out.set(key, _chat_prune_nulls(value));
                             null
                         }
                     },
@@ -962,7 +962,7 @@ function _chat_prune_nulls(j: baml.json.json) -> baml.json.json {
             }
             out
         },
-        let items: baml.json.json[] => { items.map((item) -> { _chat_prune_nulls(item) }) },
+        own items: baml.json.json[] => { items.map((item) -> { _chat_prune_nulls(item) }) },
         _ => j,
     }
 }
@@ -972,20 +972,20 @@ function _chat_prune_nulls(j: baml.json.json) -> baml.json.json {
 /// this key" is the question, not "what did they say".
 function _chat_body_mentions(overrides: baml.json.json?, key: string) -> bool {
     match (overrides) {
-        let object: map<string, baml.json.json> => object.has(key),
+        own object: map<string, baml.json.json> => object.has(key),
         _ => false,
     }
 }
 
 function _chat_percent_encode(value: string) -> string {
-    let unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~";
-    let out = "";
-    for (let character in value.chars()) {
+    own unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~";
+    own out = "";
+    for (own character in value.chars()) {
         if (unreserved.includes(character)) {
             out = `${out}${character}`;
         } else {
-            let hex = character.to_utf8().to_hex().to_upper_case();
-            let i = 0;
+            own hex = character.to_utf8().to_hex().to_upper_case();
+            own i = 0;
             while (i < hex.length()) {
                 out = `${out}%${hex.slice(i, i + 2)}`;
                 i += 2;
@@ -996,21 +996,21 @@ function _chat_percent_encode(value: string) -> string {
 }
 
 function _chat_url(compat: ChatCompat, params: ChatParams) -> string {
-    let query: map<string, string> = {};
-    for (let (let key, let entry_value) in compat.compat_query.entries()) {
-        let _ = query.set(key, entry_value);
+    own query: map<string, string> = {};
+    for (own (key, entry_value) in compat.compat_query.entries()) {
+        own _ = query.set(key, entry_value);
     }
-    if let user_query: map<string, string> = params.query_params {
-        for (let (let key, let entry_value) in user_query.entries()) {
-            let _ = query.set(key, entry_value);
+    if own user_query: map<string, string> = params.query_params {
+        for (own (key, entry_value) in user_query.entries()) {
+            own _ = query.set(key, entry_value);
         }
     }
-    let url = `${compat.base_url}${compat.path}`;
+    own url = `${compat.base_url}${compat.path}`;
     if (query.length() == 0) {
         return url;
     }
-    let pairs: string[] = [];
-    for (let (let key, let entry_value) in query.entries()) {
+    own pairs: string[] = [];
+    for (own (key, entry_value) in query.entries()) {
         pairs.push(
             `${_chat_percent_encode(key)}=${_chat_percent_encode(entry_value)}`,
         );
@@ -1025,28 +1025,28 @@ function _chat_headers(
     params: ChatParams,
     preview: bool = false,
 ) -> map<string, string> {
-    let headers: map<string, string> = { "content-type": "application/json" };
-    if let user_headers: map<string, string> = params.headers {
-        for (let (let name, let entry_value) in user_headers.entries()) {
-            let _ = headers.set(name.to_lower_case(), entry_value);
+    own headers: map<string, string> = { "content-type": "application/json" };
+    if own user_headers: map<string, string> = params.headers {
+        for (own (name, entry_value) in user_headers.entries()) {
+            own _ = headers.set(name.to_lower_case(), entry_value);
         }
     }
     if (!preview) {
-        let key = params.api_key;
+        own key = params.api_key;
         if (key == null && compat.api_key_required) {
             throw _reject(
                 compat.provider,
                 `${compat.provider} needs an API key: pass api_key, or set ${compat.api_key_env ?? "the provider's environment variable"}`,
             );
         }
-        if let credential: string = key {
+        if own credential: string = key {
             match (compat.auth) {
                 ChatAuth.Bearer => {
-                    let _ = headers.set("authorization", `Bearer ${credential}`);
+                    own _ = headers.set("authorization", `Bearer ${credential}`);
                     null
                 },
                 ChatAuth.ApiKeyHeader => {
-                    let _ = headers.set("api-key", credential);
+                    own _ = headers.set("api-key", credential);
                     null
                 },
                 ChatAuth.NoAuth => null,
@@ -1060,8 +1060,8 @@ function _chat_tools(toolbox: ai.tools.Toolbox) -> ChatTool[]? {
     if (toolbox.is_empty()) {
         return null;
     }
-    let tools: ChatTool[] = [];
-    for (let tool in toolbox.list()) {
+    own tools: ChatTool[] = [];
+    for (own tool in toolbox.list()) {
         tools.push(ChatTool {
             type: "function",
             fn: ChatToolFunction {
@@ -1082,22 +1082,22 @@ function chat_build_request(
     stream: bool,
     preview: bool = false,
 ) -> ChatRequest {
-    let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
-    let messages = chat_lower_prompt(prompt, compat, preview = preview);
-    let journal = ai.wire.degrade_tool_media(
+    own prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
+    own messages = chat_lower_prompt(prompt, compat, preview = preview);
+    own journal = ai.wire.degrade_tool_media(
         ai.wire.sanitize_for_client(input.journal, compat.provider, params.model),
         [],
     );
-    for (let message in chat_lower_journal(journal, compat, preview = preview)) {
+    for (own message in chat_lower_journal(journal, compat, preview = preview)) {
         messages.push(message);
     }
 
-    let max_tokens: int? = if (compat.max_tokens_key == "max_completion_tokens") {
+    own max_tokens: int? = if (compat.max_tokens_key == "max_completion_tokens") {
         null
     } else {
         params.max_tokens
     };
-    let max_completion_tokens: int? = if (compat.max_tokens_key == "max_completion_tokens") {
+    own max_completion_tokens: int? = if (compat.max_tokens_key == "max_completion_tokens") {
         params.max_completion_tokens ?? params.max_tokens
     } else {
         params.max_completion_tokens
@@ -1108,7 +1108,7 @@ function chat_build_request(
             && !_chat_body_mentions(params.request_body, "max_tokens")
             && !_chat_body_mentions(params.request_body, "max_completion_tokens")
     ) {
-        if let floor: int = compat.default_max_tokens {
+        if own floor: int = compat.default_max_tokens {
             if (compat.max_tokens_key == "max_completion_tokens") {
                 max_completion_tokens = floor;
             } else {
@@ -1117,10 +1117,10 @@ function chat_build_request(
         }
     }
 
-    let tools = _chat_tools(input.toolbox);
-    let tool_choice: string? = if (tools == null) { null } else { "auto" };
-    let stream_flag: bool? = if (stream) { true } else { null };
-    let stream_options: ChatStreamOptions? = if (stream && compat.send_stream_options) {
+    own tools = _chat_tools(input.toolbox);
+    own tool_choice: string? = if (tools == null) { null } else { "auto" };
+    own stream_flag: bool? = if (stream) { true } else { null };
+    own stream_options: ChatStreamOptions? = if (stream && compat.send_stream_options) {
         ChatStreamOptions {
             include_usage: true,
         }
@@ -1142,7 +1142,7 @@ function chat_build_request(
         stream: stream_flag,
         stream_options: stream_options,
         response_format: match (structured) {
-            let plan: StructuredOutput => {
+            own plan: StructuredOutput => {
                 ChatResponseFormat {
                     type: "json_schema",
                     json_schema: ChatJsonSchema {
@@ -1170,7 +1170,7 @@ function chat_structured_output(
 }
 
 function chat_render_body(compat: ChatCompat, params: ChatParams, request: ChatRequest) -> string {
-    let body = _chat_apply_directives(_chat_prune_nulls(baml.json.from(request)));
+    own body = _chat_apply_directives(_chat_prune_nulls(baml.json.from(request)));
     baml.json.stringify(ai.wire.merge_request_body(body, params.request_body))
 }
 
@@ -1181,7 +1181,7 @@ function chat_render(
     structured: StructuredOutput?,
     stream: bool,
 ) -> baml.http.Request {
-    let request = chat_build_request(compat, params, input, structured, stream, preview = false);
+    own request = chat_build_request(compat, params, input, structured, stream, preview = false);
     baml.http.Request {
         method: "POST",
         url: _chat_url(compat, params),
@@ -1195,7 +1195,7 @@ function chat_preview(
     params: ChatParams,
     input: ai.ModelTurnInput,
 ) -> baml.http.Request {
-    let request = chat_build_request(
+    own request = chat_build_request(
         compat,
         params,
         input,
@@ -1222,7 +1222,7 @@ function chat_stop_reason(reason: string) -> ai.content.StopReason {
 
 function _chat_media_block(url: string) -> ai.content.Media {
     if (url.starts_with("data:")) {
-        if let separator: int = url.index_of(";base64,") {
+        if own separator: int = url.index_of(";base64,") {
             return ai.content.Media.new(value = baml.media.Image.from_base64(
                 url.slice(separator + 8, url.length()),
                 url.slice(5, separator),
@@ -1251,10 +1251,10 @@ function _chat_push_tool_uses(
     calls: CcToolCall[],
     provider: string,
 ) -> void {
-    for (let call in calls) {
-        let empty: map<string, unknown> = {};
-        let args = match (call.fn?.arguments) {
-            let raw: string => {
+    for (own call in calls) {
+        own empty: map<string, unknown> = {};
+        own args = match (call.fn?.arguments) {
+            own raw: string => {
                 if (raw.trim() == "") {
                     empty
                 } else {
@@ -1277,12 +1277,12 @@ function chat_parse(
     raw: string,
     audio_mime: string = "audio/wav",
 ) -> ai.ModelTurn {
-    if let reported: CcError = response.error {
+    if own reported: CcError = response.error {
         throw _chat_provider_error(reported, provider, raw);
     }
-    let choices: CcChoice[] = response.choices ?? [];
-    let choice: CcChoice = match (choices.at(0)) {
-        let first: CcChoice => first,
+    own choices: CcChoice[] = response.choices ?? [];
+    own choice: CcChoice = match (choices.at(0)) {
+        own first: CcChoice => first,
         null => {
             throw ai.errors.InvalidResponse {
                 provider: provider,
@@ -1292,8 +1292,8 @@ function chat_parse(
             };
         },
     };
-    let message: CcMessage = match (choice.message) {
-        let m: CcMessage => m,
+    own message: CcMessage = match (choice.message) {
+        own m: CcMessage => m,
         null => {
             throw ai.errors.InvalidResponse {
                 provider: provider,
@@ -1304,27 +1304,27 @@ function chat_parse(
         },
     };
 
-    let content: ai.content.ModelBlock[] = [];
-    if let reasoning: string = message.reasoning_content {
+    own content: ai.content.ModelBlock[] = [];
+    if own reasoning: string = message.reasoning_content {
         if (reasoning != "") {
             content.push(ai.content.Reasoning { summary: reasoning });
         }
     }
     match (message.content) {
-        let text: string => {
+        own text: string => {
             content.push(ai.content.Text { text: text });
             null
         },
-        let parts: CcContentPart[] => {
-            for (let part in parts) {
-                let kind = part.type ?? "";
+        own parts: CcContentPart[] => {
+            for (own part in parts) {
+                own kind = part.type ?? "";
                 if (kind == "image_url") {
-                    if let url: string = part.image_url?.url {
+                    if own url: string = part.image_url?.url {
                         content.push(_chat_media_block(url));
                     }
                     null
                 } else {
-                    if let text: string = part.text {
+                    if own text: string = part.text {
                         content.push(ai.content.Text { text: text });
                     }
                     null
@@ -1334,19 +1334,19 @@ function chat_parse(
         },
         null => null,
     };
-    let images: CcMessageImage[] = message.images ?? [];
-    for (let image in images) {
-        if let url: string = image.image_url?.url ?? image.url {
+    own images: CcMessageImage[] = message.images ?? [];
+    for (own image in images) {
+        if own url: string = image.image_url?.url ?? image.url {
             content.push(_chat_media_block(url));
         }
     }
-    if let audio: CcMessageAudio = message.audio {
-        if let transcript: string = audio.transcript {
+    if own audio: CcMessageAudio = message.audio {
+        if own transcript: string = audio.transcript {
             if (transcript != "") {
                 content.push(ai.content.Text { text: transcript });
             }
         }
-        if let data: string = audio.data {
+        if own data: string = audio.data {
             if (data != "") {
                 content.push(ai.content.Media.new(
                     value = baml.media.Audio.from_base64(data, audio_mime),
@@ -1355,19 +1355,19 @@ function chat_parse(
             }
         }
     }
-    let calls: CcToolCall[] = message.tool_calls ?? [];
+    own calls: CcToolCall[] = message.tool_calls ?? [];
     _chat_push_tool_uses(content, calls, provider);
-    if let refusal: string = message.refusal {
+    if own refusal: string = message.refusal {
         content.push(ai.content.Text { text: refusal });
     }
 
-    let stop = if (calls.length() > 0) {
+    own stop = if (calls.length() > 0) {
         ai.content.StopReason.ToolUse
     } else if (message.refusal != null) {
         ai.content.StopReason.Refused
     } else {
         match (choice.finish_reason) {
-            let reason: string => chat_stop_reason(reason),
+            own reason: string => chat_stop_reason(reason),
             null => ai.content.StopReason.Complete,
         }
     };
@@ -1382,7 +1382,7 @@ function chat_parse(
 
 function chat_usage(usage: CcUsage?) -> ai.events.Usage? {
     match (usage) {
-        let u: CcUsage => {
+        own u: CcUsage => {
             ai.events.Usage {
                 input_tokens: u.prompt_tokens,
                 output_tokens: u.completion_tokens,
@@ -1413,14 +1413,14 @@ function _chat_send(
     capture_wire: bool = true,
     audio_mime: string = "audio/wav",
 ) -> ai.ModelTurn {
-    let started = baml.time.Instant.now();
-    let response = baml.http.send(request) catch_all (e) {
-        let timeout: baml.errors.Timeout => throw timeout,
-        let io: baml.errors.Io => throw ai.wire.transport_failure(provider, io),
+    own started = baml.time.Instant.now();
+    own response = baml.http.send(request) catch_all (e) {
+        own timeout: baml.errors.Timeout => throw timeout,
+        own io: baml.errors.Io => throw ai.wire.transport_failure(provider, io),
         _ => throw e,
     };
-    let text = response.text() catch_all (e) {
-        let timeout: baml.errors.Timeout => throw timeout,
+    own text = response.text() catch_all (e) {
+        own timeout: baml.errors.Timeout => throw timeout,
         _ => {
             throw ai.errors.NetworkFailure {
                 status_code: null,
@@ -1438,8 +1438,8 @@ function _chat_send(
             headers = response.headers,
         );
     }
-    let decoded = baml.json.to<CcResponse>(baml.json.parse(text)) catch_all (e) {
-        let parse => {
+    own decoded = baml.json.to<CcResponse>(baml.json.parse(text)) catch_all (e) {
+        own parse => {
             throw ai.errors.InvalidResponse {
                 provider: provider,
                 message: parse.to_string(),
@@ -1448,8 +1448,8 @@ function _chat_send(
             };
         },
     };
-    let turn = chat_parse(decoded, provider, text, audio_mime = audio_mime);
-    let call = ai.events.ModelCall {
+    own turn = chat_parse(decoded, provider, text, audio_mime = audio_mime);
+    own call = ai.events.ModelCall {
         resolved_model: ai.events.ModelKey {
             provider: provider,
             model: requested_model,
@@ -1493,10 +1493,10 @@ function chat_invoke(
     capture_wire: bool = true,
     timeout_options: ai.LlmTimeoutOptions? = null,
 ) -> ai.ModelTurn {
-    let limits = timeout_options ?? ai.LlmTimeoutOptions._resolve(null);
-    let structured = chat_structured_output(compat, params, input);
-    let request = limits._apply(chat_render(compat, params, input, structured, false));
-    let turn = _chat_send(
+    own limits = timeout_options ?? ai.LlmTimeoutOptions._resolve(null);
+    own structured = chat_structured_output(compat, params, input);
+    own request = limits._apply(chat_render(compat, params, input, structured, false));
+    own turn = _chat_send(
         request,
         compat.provider,
         params.model,
@@ -1504,7 +1504,7 @@ function chat_invoke(
         audio_mime = _chat_audio_output_mime(params.request_body),
     );
     match (structured) {
-        let plan: StructuredOutput => with_structured_output(turn, plan, compat.provider),
+        own plan: StructuredOutput => with_structured_output(turn, plan, compat.provider),
         null => turn,
     }
 }
@@ -1553,12 +1553,12 @@ class ChatStreamDecoder {
     }
 
     function _absorb_call(self, delta: CcToolCall, position: int) -> void {
-        let index = delta.index ?? position;
-        let existing: ChatToolCallBuffer? = self.calls.find((call) -> { call.index == index });
-        let buffer = match (existing) {
-            let found: ChatToolCallBuffer => found,
+        own index = delta.index ?? position;
+        own existing: ChatToolCallBuffer? = self.calls.find((call) -> { call.index == index });
+        own buffer = match (existing) {
+            own found: ChatToolCallBuffer => found,
             null => {
-                let fresh = ChatToolCallBuffer {
+                own fresh = ChatToolCallBuffer {
                     index: index,
                     id: "",
                     name: "",
@@ -1568,25 +1568,25 @@ class ChatStreamDecoder {
                 fresh
             },
         };
-        if let id: string = delta.id {
+        if own id: string = delta.id {
             buffer.id = id;
         }
-        if let name: string = delta.fn?.name {
+        if own name: string = delta.fn?.name {
             buffer.name = `${buffer.name}${name}`;
         }
-        if let fragment: string = delta.fn?.arguments {
+        if own fragment: string = delta.fn?.arguments {
             buffer.arguments = `${buffer.arguments}${fragment}`;
         }
     }
 
     function decode(self, batch: string) -> ai.stream.Event[] {
-        let out: ai.stream.Event[] = [];
-        for (let raw in ai.stream.decode_sse_batch(batch)) {
-            if let data: string = raw.data {
+        own out: ai.stream.Event[] = [];
+        for (own raw in ai.stream.decode_sse_batch(batch)) {
+            if own data: string = raw.data {
                 if (data.trim() == "[DONE]") {
                     out.push(ai.stream.TurnDone {});
                 } else {
-                    let parsed: CcStreamChunk? = baml.json.to<CcStreamChunk>(
+                    own parsed: CcStreamChunk? = baml.json.to<CcStreamChunk>(
                         baml.json.parse(data),
                     ) catch_all (e) {
                         _ => null,
@@ -1604,25 +1604,25 @@ class ChatStreamDecoder {
                             status_code: null,
                         };
                     }
-                    if let chunk: CcStreamChunk = parsed {
-                        if let reported: CcError = chunk.error {
+                    if own chunk: CcStreamChunk = parsed {
+                        if own reported: CcError = chunk.error {
                             throw _chat_provider_error(reported, self.provider, data);
                         }
-                        let choices: CcStreamChoice[] = chunk.choices ?? [];
-                        if let choice: CcStreamChoice = choices.at(0) {
-                            if let text: string = choice.delta?.content {
+                        own choices: CcStreamChoice[] = chunk.choices ?? [];
+                        if own choice: CcStreamChoice = choices.at(0) {
+                            if own text: string = choice.delta?.content {
                                 if (text != "") {
                                     out.push(ai.stream.TextDelta { text: text });
                                 }
                             }
-                            if let refusal: string = choice.delta?.refusal {
+                            if own refusal: string = choice.delta?.refusal {
                                 if (refusal != "") {
                                     out.push(ai.stream.TextDelta { text: refusal });
                                 }
                             }
-                            let deltas: CcToolCall[] = choice.delta?.tool_calls ?? [];
-                            let other_content = (choice.delta?.reasoning_content ?? "") != "";
-                            for (let (let position, let call) in deltas.enumerate()) {
+                            own deltas: CcToolCall[] = choice.delta?.tool_calls ?? [];
+                            own other_content = (choice.delta?.reasoning_content ?? "") != "";
+                            for (own (position, call) in deltas.enumerate()) {
                                 if ((call.fn?.arguments ?? "") != "") {
                                     other_content = true;
                                 }
@@ -1631,7 +1631,7 @@ class ChatStreamDecoder {
                             if (other_content) {
                                 out.push(ai.stream.ContentSeen {});
                             }
-                            if let reason: string = choice.finish_reason {
+                            if own reason: string = choice.finish_reason {
                                 out.push(ai.stream.TurnMeta {
                                     stop_reason: chat_stop_reason(reason),
                                     usage: null,
@@ -1639,7 +1639,7 @@ class ChatStreamDecoder {
                                 });
                             }
                         }
-                        if let usage: CcUsage = chunk.usage {
+                        if own usage: CcUsage = chunk.usage {
                             out.push(ai.stream.TurnMeta {
                                 stop_reason: null,
                                 usage: chat_usage(usage),
@@ -1654,10 +1654,10 @@ class ChatStreamDecoder {
     }
 
     function tool_uses(self) -> ai.content.ToolUse[] {
-        let out: ai.content.ToolUse[] = [];
-        for (let buffer in self.calls) {
-            let empty: map<string, unknown> = {};
-            let args = if (buffer.arguments.trim() == "") {
+        own out: ai.content.ToolUse[] = [];
+        for (own buffer in self.calls) {
+            own empty: map<string, unknown> = {};
+            own args = if (buffer.arguments.trim() == "") {
                 empty
             } else {
                 _chat_tool_args(buffer.arguments, self.provider)
@@ -1680,10 +1680,10 @@ function _chat_stream_open_failure(
         | baml.panics.Cancelled,
 ) -> never {
     match (error) {
-        let timeout: baml.errors.Timeout => throw timeout,
-        let cancelled: baml.panics.Cancelled => throw cancelled,
-        let io: baml.errors.Io => throw ai.wire.sse_failure(provider, io),
-        let invalid: baml.errors.InvalidArgument => throw invalid,
+        own timeout: baml.errors.Timeout => throw timeout,
+        own cancelled: baml.panics.Cancelled => throw cancelled,
+        own io: baml.errors.Io => throw ai.wire.sse_failure(provider, io),
+        own invalid: baml.errors.InvalidArgument => throw invalid,
     }
 }
 
@@ -1700,11 +1700,11 @@ function chat_invoke_stream(
             "structured outputs do not stream yet; call the function without streaming, or use a client without structured_output",
         );
     }
-    let limits = timeout_options ?? ai.LlmTimeoutOptions._resolve(null);
-    let request = limits._apply(chat_render(compat, params, input, null, true));
-    let decoder = ChatStreamDecoder.new(provider = compat.provider);
-    let started = baml.time.Instant.now();
-    let sse = baml.http.send_sse(request) catch_all (e) {
+    own limits = timeout_options ?? ai.LlmTimeoutOptions._resolve(null);
+    own request = limits._apply(chat_render(compat, params, input, null, true));
+    own decoder = ChatStreamDecoder.new(provider = compat.provider);
+    own started = baml.time.Instant.now();
+    own sse = baml.http.send_sse(request) catch_all (e) {
         _ => _chat_stream_open_failure(compat.provider, e),
     };
     // Chat completions has an explicit terminator — the literal `data: [DONE]`
@@ -1712,7 +1712,7 @@ function chat_invoke_stream(
     // the stream throw `ai.errors.NetworkFailure` there instead of reporting the
     // partial text as a completed turn, which is what silently fed truncated
     // answers to `require_done` / `Retry`.
-    let stream = ai.stream.TurnStream.from_sse(
+    own stream = ai.stream.TurnStream.from_sse(
         sse,
         (batch) -> {
             decoder.decode(batch) catch_all (e) {
@@ -1723,7 +1723,7 @@ function chat_invoke_stream(
         timeout_options = limits,
         dispatched = started,
     );
-    let call = ai.events.ModelCall {
+    own call = ai.events.ModelCall {
         resolved_model: ai.events.ModelKey {
             provider: compat.provider,
             model: params.model,

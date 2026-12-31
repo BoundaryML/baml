@@ -1,7 +1,7 @@
 //! Macros in code that is compiled while the program runs. The code has macros of
 //! its own, and uses those of this package.
 
-const LOG: string[] = [];
+global LOG: string[] = [];
 
 function note(name: string) -> void {
     LOG.push(name);
@@ -18,8 +18,8 @@ function _shout(text: string) -> string {
 }
 
 macro function logged(f: ast.Function) -> ast.Item[] {
-    let label = _shout(f.name.to_string());
-    let body = f.body;
+    own label = _shout(f.name.to_string());
+    own body = f.body;
     [
         f.with_body(quote {
             note($label);
@@ -29,12 +29,12 @@ macro function logged(f: ast.Function) -> ast.Item[] {
 }
 
 macro function entry(f: ast.Function, size: int = 2) -> ast.Item[] {
-    let name = f.name.to_string();
-    let returns = ast.Type.of(quote {
-        let _: Entry = null;
+    own name = f.name.to_string();
+    own returns = ast.Type.of(quote {
+        own _: Entry = null;
     });
-    let body = quote {
-        let size = $size;
+    own body = quote {
+        own size = $size;
         Entry { name: $name, size }
     };
     [f, ast.Function.new(`${name}_entry`, [], returns, body)]
@@ -42,11 +42,11 @@ macro function entry(f: ast.Function, size: int = 2) -> ast.Item[] {
 
 /// Runs `main` of a package with this source, which has this package as `host`.
 function run(source: string, packages: map<string, reflect.Package> = {}) -> string throws unknown {
-    let package = reflect.Package.compile({ "main.baml": source }, packages = {
+    own package = reflect.Package.compile({ "main.baml": source }, packages = {
         "host": reflect.Package.current(),
         ...packages,
     });
-    let main = package.get_function<() -> string throws unknown>("root.main");
+    own main = package.get_function<() -> string throws unknown>("root.main");
     main()
 }
 
@@ -56,9 +56,9 @@ function errors(source: string) -> string[] throws unknown {
         run(source);
         []
     } catch (e) {
-        let error: reflect.errors.CompilationError => error.diagnostics.map((one) -> {
-            let span = one.span;
-            let at = if (span == null) {
+        own error: reflect.errors.CompilationError => error.diagnostics.map((one) -> {
+            own span = one.span;
+            own at = if (span == null) {
                 ""
             } else {
                 source.slice(span.start, span.end)
@@ -69,15 +69,15 @@ function errors(source: string) -> string[] throws unknown {
 }
 
 test "code with its own macros" {
-    let source = `
+    own source = `
         macro function between(f: ast.Function, before: string, after: string) -> ast.Item[] {
-            let body = f.body;
+            own body = f.body;
             [f.with_body(quote { $before + $body + $after })]
         }
 
         macro function twice(f: ast.Function) -> ast.Item[] {
-            let body = f.body;
-            [f.with_body(quote { let one = $body; one + one })]
+            own body = f.body;
+            [f.with_body(quote { own one = $body; one + one })]
         }
 
         macro function renames(f: ast.Function) -> ast.Item[] {
@@ -92,7 +92,7 @@ test "code with its own macros" {
         #[between("<", ">")]
         #[twice]
         function main() -> string {
-            let one = old(old("a"));
+            own one = old(old("a"));
             one
         }
     `;
@@ -100,14 +100,14 @@ test "code with its own macros" {
 }
 
 test "what a macro makes can have a macro on it" {
-    let source = `
+    own source = `
         macro function also_as(f: ast.Function, name: string) -> ast.Item[] {
             [f, f.with_name(name)]
         }
 
         macro function names_itself(f: ast.Function) -> ast.Item[] {
-            let name = f.name.to_string();
-            let body = f.body;
+            own name = f.name.to_string();
+            own body = f.body;
             [f.with_body(quote { $name + ":" + $body })]
         }
 
@@ -121,7 +121,7 @@ test "what a macro makes can have a macro on it" {
 }
 
 test "macros of a package that the code is given" {
-    let source = `
+    own source = `
         // What the quotes of the host name is something else here.
         class Entry { other: bool }
 
@@ -135,7 +135,7 @@ test "macros of a package that the code is given" {
         function sub(a: int, mark: int) -> int { a - mark }
 
         function main() -> string {
-            let made = add_entry();
+            own made = add_entry();
             \`\${add(1, 2)} \${sub(9, 4)} \${made.name} \${made.size}\`
         }
     `;
@@ -144,12 +144,12 @@ test "macros of a package that the code is given" {
 }
 
 test "macros of a package that was compiled the same way" {
-    let middle = reflect.Package.compile(
+    own middle = reflect.Package.compile(
         { "main.baml": `
             function star(text: string) -> string { "*" + text + "*" }
 
             macro function starred(f: ast.Function) -> ast.Item[] {
-                let body = f.body;
+                own body = f.body;
                 [f.with_body(quote { base.note("star"); star($body) })]
             }
 
@@ -159,7 +159,7 @@ test "macros of a package that was compiled the same way" {
         ` },
         packages = { "base": reflect.Package.current() },
     );
-    let source = `
+    own source = `
         #[middle.starred]
         function main() -> string { middle.own() }
     `;
@@ -171,7 +171,7 @@ test "macros of a package that was compiled the same way" {
 }
 
 test "errors are where the macro is used" {
-    let own = `
+    own own = `
         macro function no(f: ast.Function) -> ast.Item[] { throw "no" }
 
         #[no]
@@ -198,7 +198,7 @@ test "errors are where the macro is used" {
 }
 
 test "an error in the code of a macro is where the macro is used" {
-    let own = `
+    own own = `
         macro function broken(f: ast.Function) -> ast.Item[] {
             [f.with_body(quote { missing() })]
         }
@@ -212,12 +212,12 @@ test "an error in the code of a macro is where the macro is used" {
 }
 
 test "macros keep nothing for the next ones" {
-    let source = `
-        const SEEN: string[] = [];
+    own source = `
+        global SEEN: string[] = [];
         macro function counts(f: ast.Function) -> ast.Item[] {
             SEEN.push("x");
-            let seen = SEEN.length();
-            let body = f.body;
+            own seen = SEEN.length();
+            own body = f.body;
             [f.with_body(quote { $body + $seen.to_string() })]
         }
         #[counts]
@@ -229,13 +229,13 @@ test "macros keep nothing for the next ones" {
 
 test "a compiled package gives its macros, but not as functions" {
     // It can have any name, also that of a parameter of the program that runs macros.
-    let item = reflect.Package.compile({ "main.baml": `
+    own item = reflect.Package.compile({ "main.baml": `
         macro function same(f: ast.Function) -> ast.Item[] { [f] }
         #[same]
         function one() -> int { 1 }
     ` });
     assert.equal(item.functions().keys().collect(), ["root.one"]);
-    let source = `
+    own source = `
         #[item.same]
         function main() -> string { "ok" }
     `;
@@ -243,7 +243,7 @@ test "a compiled package gives its macros, but not as functions" {
 }
 
 test "a macro that fails in an odd way stops only itself" {
-    let found = errors(`
+    own found = errors(`
         class Odd {
             n: int,
             implements baml.ToString {
@@ -252,9 +252,9 @@ test "a macro that fails in an odd way stops only itself" {
         }
         macro function odd(f: ast.Function) -> ast.Item[] { throw Odd { n: 1 } }
         macro function cancels(f: ast.Function) -> ast.Item[] {
-            let task = spawn { baml.sys.sleep(baml.time.Duration.from_seconds(5)); 1 };
+            own task = spawn { baml.sys.sleep(baml.time.Duration.from_seconds(5)); 1 };
             task.cancel();
-            let _ = await task;
+            own _ = await task;
             [f]
         }
         macro function same(f: ast.Function) -> ast.Item[] { [f] }
@@ -269,17 +269,17 @@ test "a macro that fails in an odd way stops only itself" {
 }
 
 test "many are compiled at once" {
-    let source = (n: int) -> string throws never { `
+    own source = (n: int) -> string throws never { `
         macro function plus(f: ast.Function, n: int) -> ast.Item[] {
-            let body = f.body;
+            own body = f.body;
             [f.with_body(quote { $n + $body })]
         }
         #[plus(${n})]
         function add() -> int { 1 }
         function main() -> string { add().to_string() }
     ` };
-    let first = spawn { run(source(1)) };
-    let second = spawn { run(source(2)) };
+    own first = spawn { run(source(1)) };
+    own second = spawn { run(source(2)) };
     assert.equal(await first, "2");
     assert.equal(await second, "3");
 }

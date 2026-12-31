@@ -29,10 +29,10 @@ function f(o: O, p: P, xs: int[], x: int) -> int {
         _ => 1,
     }
     for ( /* c */
-    let i in xs) {
+    own i in xs) {
         i;
     }
-    let q = P { ... /* c */
+    own q = P { ... /* c */
     p, x: 9 };
     t. /* c */
     0;

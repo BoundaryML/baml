@@ -3,9 +3,9 @@
 function Step() -> string { "v1" }
 
 function main() -> null {
-    let last = "";
+    own last = "";
     while (!baml.fs.exists("stop")) {
-        let now = Step();
+        own now = Step();
         if (now != last) {
             log.info(now);
             last = now;

@@ -171,14 +171,14 @@ mod tests {
 
     #[test]
     fn a_type_binding_operand_participates_in_default_forward_references() {
-        assert_eq!(forward_references("{ let type T = later; 1 }"), ["later"]);
+        assert_eq!(forward_references("{ type T = later; 1 }"), ["later"]);
     }
 
     #[test]
     fn a_local_shadows_a_later_parameter_from_its_declaration_on() {
-        assert!(forward_references("{ let later = 2; later }").is_empty());
+        assert!(forward_references("{ own later = 2; later }").is_empty());
         assert_eq!(
-            forward_references("{ let later = later; later }"),
+            forward_references("{ own later = later; later }"),
             ["later"]
         );
     }
@@ -186,33 +186,33 @@ mod tests {
     #[test]
     fn a_lambda_body_refers_to_a_later_parameter_unless_its_own_shadows_it() {
         assert_eq!(
-            forward_references("{ let g = () -> int { later }; g() }"),
+            forward_references("{ own g = () -> int { later }; g() }"),
             ["later"]
         );
-        assert!(forward_references("{ let g = (later: int) -> int { later }; g(1) }").is_empty());
+        assert!(forward_references("{ own g = (later: int) -> int { later }; g(1) }").is_empty());
     }
 
     #[test]
     fn a_lambda_parameter_default_participates_in_default_forward_references() {
         assert_eq!(
-            forward_references("{ let g = (x: int = later) -> int { x }; g() }"),
+            forward_references("{ own g = (x: int = later) -> int { x }; g() }"),
             ["later"]
         );
         assert!(
-            forward_references("{ let g = (later: int, x: int = later) -> int { x }; g(1) }")
+            forward_references("{ own g = (later: int, x: int = later) -> int { x }; g(1) }")
                 .is_empty()
         );
     }
 
     #[test]
     fn a_template_local_shadows_a_later_parameter() {
-        assert!(forward_references("`${ let later = 1; }${later}`").is_empty());
+        assert!(forward_references("`${ own later = 1; }${later}`").is_empty());
     }
 
     #[test]
     fn the_step_of_a_template_for_participates_in_default_forward_references() {
         assert_eq!(
-            forward_references("`${for (let i = 0; i < 6; i += later)}${i}${endfor}`"),
+            forward_references("`${for (own i = 0; i < 6; i += later)}${i}${endfor}`"),
             ["later"]
         );
     }
@@ -227,9 +227,9 @@ mod tests {
     fn a_default_cannot_reference_its_own_parameter() {
         assert_eq!(forward_references("a"), ["a"]);
         assert_eq!(
-            forward_references("{ let read = () -> int { a }; read() }"),
+            forward_references("{ own read = () -> int { a }; read() }"),
             ["a"]
         );
-        assert!(forward_references("{ let a = 1; a }").is_empty());
+        assert!(forward_references("{ own a = 1; a }").is_empty());
     }
 }

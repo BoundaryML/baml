@@ -27,14 +27,14 @@ function patterns(x: string) -> int {
 }
 
 function expressions(x: string) -> string {
-  let s = "bad\d";
-  let b = b"\u{41}é\x80";
-  let t = `one\q${x}two\z${for (let y in [x])}in\xZZ ${y}${endfor}${"\d"}`;
-  let r = r"\d";
-  let o = { "ke\y": 1 };
+  own s = "bad\d";
+  own b = b"\u{41}é\x80";
+  own t = `one\q${x}two\z${for (own y in [x])}in\xZZ ${y}${endfor}${"\d"}`;
+  own r = r"\d";
+  own o = { "ke\y": 1 };
   s
 }
 
 test "na\me" {
-  let _unused = 1;
+  own _unused = 1;
 }

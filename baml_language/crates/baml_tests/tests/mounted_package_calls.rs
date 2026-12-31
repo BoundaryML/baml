@@ -32,8 +32,8 @@ builtin function intrinsic_type<T>() -> reflect.Type throws never
         "main.baml",
         r#"
 function main() -> int throws never {
-    let reference = app.native_value
-    let intrinsic = app.intrinsic_type<int>()
+    own reference = app.native_value
+    own intrinsic = app.intrinsic_type<int>()
     app.native_value()
 }
 "#,

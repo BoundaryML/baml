@@ -19,7 +19,7 @@ class SisScore {
 
     implements baml.ops.Compare {
         function cmp(self, other: Self) -> baml.ops.Ordering throws never {
-            let p = other.points;
+            own p = other.points;
              // ^ int
             self.points.cmp(p)
         }
@@ -30,7 +30,7 @@ class SisPair {
     left: int
 
     function twin(self, mate: Self) -> Self throws never {
-        let m = mate.left;
+        own m = mate.left;
          // ^ int
         self
     }

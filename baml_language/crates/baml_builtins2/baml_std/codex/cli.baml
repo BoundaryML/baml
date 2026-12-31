@@ -42,7 +42,7 @@ class CodexClient {
         user_config: bool = false,
         capture_wire: bool = true,
     ) -> CodexClient {
-        let servers: map<string, json> = {};
+        own servers: map<string, json> = {};
         CodexClient {
             executable: executable,
             model: model,

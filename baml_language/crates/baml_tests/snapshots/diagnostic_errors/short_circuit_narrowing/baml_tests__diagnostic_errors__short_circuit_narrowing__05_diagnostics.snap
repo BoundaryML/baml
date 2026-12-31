@@ -22,7 +22,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `A | B` has no member `a`: its members implement no common interface that declares `a`
     ╭─[short_circuit_narrowing.baml:37:24]
- 37 │     let ok = x is A && x.a == 1;
+ 37 │     own ok = x is A && x.a == 1;
     ·                        ───
     ╰────
 

@@ -6,6 +6,6 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × generic class destructure `Box { ... }` must specify type arguments
     ╭─[main.baml:11:9]
- 11 │     let Box { value } = boxed;
+ 11 │     own Box { value } = boxed;
     ·         ─────────────
     ╰────

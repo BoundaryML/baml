@@ -1,4 +1,4 @@
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -24,16 +24,16 @@ function Render_render_prompt<T>() -> ai.Prompt {
 }
 
 function main() -> string {
-    let left = reflect.Class.new(
+    own left = reflect.Class.new(
         "SameName",
         { "first": int.type(), "second": string.type() },
     );
-    let right = reflect.Class.new(
+    own right = reflect.Class.new(
         "SameName",
         { "second": string.type(), "first": int.type() },
     );
-    let type Left = left;
-    let type Right = right;
+    type Left = left;
+    type Right = right;
     return Render_render_prompt<Left>().text()
         + "\n<RIGHT>\n"
         + Render_render_prompt<Right>().text()
@@ -42,11 +42,11 @@ function main() -> string {
 }
 
 test "same_fields_in_different_orders_render_independently" {
-    let result = main();
-    let parts = result.split("\n<RIGHT>\n");
-    let left = parts[0];
-    let rest = parts[1].split("\n<UNEQUAL>");
-    let right = rest[0];
+    own result = main();
+    own parts = result.split("\n<RIGHT>\n");
+    own left = parts[0];
+    own rest = parts[1].split("\n<UNEQUAL>");
+    own right = rest[0];
     assert.is_true((left.index_of("first") ?? 999999) < (left.index_of("second") ?? -1));
     assert.is_true((right.index_of("second") ?? 999999) < (right.index_of("first") ?? -1));
     assert.equal(rest[1], "true")

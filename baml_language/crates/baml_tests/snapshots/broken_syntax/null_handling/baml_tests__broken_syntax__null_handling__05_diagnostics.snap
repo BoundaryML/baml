@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `Profile | null` has no member `name`: its members implement no common interface that declares `name`
     ╭─[null_handling.baml:50:14]
- 50 │     let a4 = user?.profile.name;
+ 50 │     own a4 = user?.profile.name;
     ·              ──────────────────
     ╰────
 
@@ -14,7 +14,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `Profile | null` has no member `address`: its members implement no common interface that declares `address`
     ╭─[null_handling.baml:53:14]
- 53 │     let a5 = user?.profile.address.street;
+ 53 │     own a5 = user?.profile.address.street;
     ·              ─────────────────────
     ╰────
 
@@ -22,7 +22,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `Address | null` has no member `street`: its members implement no common interface that declares `street`
     ╭─[null_handling.baml:57:14]
- 57 │     let a6 = user?.profile?.address.street;
+ 57 │     own a6 = user?.profile?.address.street;
     ·              ─────────────────────────────
     ╰────
 
@@ -30,7 +30,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `Profile | null` has no member `name`: its members implement no common interface that declares `name`
     ╭─[null_handling.baml:60:14]
- 60 │     let a7 = (user?.profile).name;
+ 60 │     own a7 = (user?.profile).name;
     ·              ────────────────────
     ╰────
 
@@ -38,7 +38,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × did you mean `nonNullUser.id`? `nonNullUser?.id` is unnecessary, because `nonNullUser` cannot be null
     ╭─[null_handling.baml:69:15]
- 69 │     let a10 = nonNullUser?.id;
+ 69 │     own a10 = nonNullUser?.id;
     ·               ───────────────
     ╰────
 
@@ -54,7 +54,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid syntax
     ╭─[null_handling.baml:90:16]
- 90 │     let a11 = (user?.profile?.name = "new_name");
+ 90 │     own a11 = (user?.profile?.name = "new_name");
     ·                ────────────────┬───────────────
     ·                                ╰── assignment is not allowed in expression position; assignment is a statement
     ╰────
@@ -63,7 +63,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid syntax
      ╭─[null_handling.baml:157:16]
- 157 │     let b13 = (items?.[0] = 77);
+ 157 │     own b13 = (items?.[0] = 77);
      ·                ───────┬───────
      ·                       ╰── assignment is not allowed in expression position; assignment is a statement
      ╰────
@@ -72,7 +72,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × did you mean `callback(42)`? `callback?.(42)` is unnecessary, because `callback` cannot be null
      ╭─[null_handling.baml:168:14]
- 168 │     let c1 = callback?.(42);
+ 168 │     own c1 = callback?.(42);
      ·              ──────────────
      ╰────
 
@@ -80,7 +80,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × did you mean `callback(42)`? `callback?.(42)` is unnecessary, because `callback` cannot be null
      ╭─[null_handling.baml:171:14]
- 171 │     let c2 = callback?.(42).length;
+ 171 │     own c2 = callback?.(42).length;
      ·              ──────────────
      ╰────
 
@@ -88,7 +88,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `string | null` has no member `length`: its members implement no common interface that declares `length`
      ╭─[null_handling.baml:171:14]
- 171 │     let c2 = callback?.(42).length;
+ 171 │     own c2 = callback?.(42).length;
      ·              ─────────────────────
      ╰────
 
@@ -96,7 +96,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × type `string | null` has no member `length`: its members implement no common interface that declares `length`
      ╭─[null_handling.baml:177:14]
- 177 │     let c3 = (callback?.(42)).length;
+ 177 │     own c3 = (callback?.(42)).length;
      ·              ───────────────────────
      ╰────
 
@@ -104,7 +104,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × did you mean `callback(42)`? `callback?.(42)` is unnecessary, because `callback` cannot be null
      ╭─[null_handling.baml:177:15]
- 177 │     let c3 = (callback?.(42)).length;
+ 177 │     own c3 = (callback?.(42)).length;
      ·               ──────────────
      ╰────
 
@@ -112,7 +112,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × `string` is not a function and cannot be called
      ╭─[null_handling.baml:180:14]
- 180 │     let c4 = name?.(42);
+ 180 │     own c4 = name?.(42);
      ·              ────
      ╰────
 
@@ -120,7 +120,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × did you mean `nonNullCb(42)`? `nonNullCb?.(42)` is unnecessary, because `nonNullCb` cannot be null
      ╭─[null_handling.baml:183:14]
- 183 │     let c5 = nonNullCb?.(42);
+ 183 │     own c5 = nonNullCb?.(42);
      ·              ───────────────
      ╰────
 
@@ -136,7 +136,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × did you mean `node?.labels?.["first"].children`? `node?.labels?.["first"]?.children` is unnecessary, because `node?.labels?.["first"]` cannot be null
      ╭─[null_handling.baml:274:14]
- 274 │     let e6 = node?.labels?.["first"]?.children?.[0].value;
+ 274 │     own e6 = node?.labels?.["first"]?.children?.[0].value;
      ·              ─────────────────────────────────
      ╰────
 
@@ -152,7 +152,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × invalid syntax
      ╭─[null_handling.baml:297:15]
- 297 │     let e4 = (node?.next?.value = 42);
+ 297 │     own e4 = (node?.next?.value = 42);
      ·               ───────────┬──────────
      ·                          ╰── assignment is not allowed in expression position; assignment is a statement
      ╰────

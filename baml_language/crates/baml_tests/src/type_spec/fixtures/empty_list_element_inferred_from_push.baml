@@ -5,7 +5,7 @@
 // (Push-DRIVEN resolution, with no return type to help, is the pending
 // `empty_list_element_from_push_only` fixture - it needs method calls.)
 function f() -> int[] {
-    let xs = [];
+    own xs = [];
     xs.push(1);
     xs
  // ^^ int[]

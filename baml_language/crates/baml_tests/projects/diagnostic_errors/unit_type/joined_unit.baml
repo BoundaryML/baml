@@ -19,17 +19,17 @@ function length_of<T>(xs: T[]) -> int { xs.length() }
 // --- branches and arms ---
 
 function if_else_join(c: bool) -> int {
-  let x = if (c) { "big" } else { side(); };
+  own x = if (c) { "big" } else { side(); };
   1
 }
 
-function if_let_join(v: int?) -> int {
-  let x = if let n: int = v { n } else { side(); };
+function if_own_join(v: int?) -> int {
+  own x = if own n: int = v { n } else { side(); };
   1
 }
 
 function match_join(n: int) -> int {
-  let x = match (n) {
+  own x = match (n) {
     1 => "one",
     _ => { side(); },
   };
@@ -37,7 +37,7 @@ function match_join(n: int) -> int {
 }
 
 function catch_join() -> int {
-  let x = fails() catch (e) {
+  own x = fails() catch (e) {
     _ => { side(); },
   };
   1
@@ -45,43 +45,43 @@ function catch_join() -> int {
 
 // Every implicit unit in the join is reported, however deep it sits.
 function nested_join(a: bool, b: bool) -> int {
-  let x = if (a) { 1 } else { if (b) { side(); } else { side(); } };
+  own x = if (a) { 1 } else { if (b) { side(); } else { side(); } };
   1
 }
 
 function lone_if_join(a: bool, b: bool) -> int {
-  let x = if (a) { 1 } else { if (b) { side(); } };
+  own x = if (a) { 1 } else { if (b) { side(); } };
   1
 }
 
 // --- literals ---
 
 function array_join() -> int {
-  let xs = ["a", { side(); }];
+  own xs = ["a", { side(); }];
   1
 }
 
 function map_join() -> int {
-  let m = { "a": 1, "b": { side(); } };
+  own m = { "a": 1, "b": { side(); } };
   1
 }
 
 // --- a lambda's returns ---
 
 function lambda_return_join() -> int {
-  let f = (c: bool) -> { if (c) { return; } 5 };
+  own f = (c: bool) -> { if (c) { return; } 5 };
   1
 }
 
 function lambda_tail_join() -> int {
-  let f = (c: bool) -> { if (c) { return 5; } side(); };
+  own f = (c: bool) -> { if (c) { return 5; } side(); };
   1
 }
 
 // --- `??` ---
 
 function coalesce_join(v: int?) -> int {
-  let x = v ?? { side(); };
+  own x = v ?? { side(); };
   1
 }
 
@@ -91,12 +91,12 @@ function coalesce_join(v: int?) -> int {
 // so that the first cannot fix it for the second: the variable's solution
 // judges the implicit unit all the same.
 function inferred_return_join() -> int {
-  let ys = [1, 2].map((x) -> { if (yes()) { x } else { side(); } });
+  own ys = [1, 2].map((x) -> { if (yes()) { x } else { side(); } });
   1
 }
 
 function inferred_argument_join() -> int {
-  let x = pick(1, { side(); });
+  own x = pick(1, { side(); });
   1
 }
 
@@ -104,7 +104,7 @@ function inferred_argument_join() -> int {
 // uninferable and the expectation renders as `!error`: the block is refused
 // either way.
 function unsolved_callback_return() -> int {
-  let ys = [1, 2].filter_map((x) -> { side(); });
+  own ys = [1, 2].filter_map((x) -> { side(); });
   1
 }
 
@@ -113,16 +113,16 @@ function unsolved_element() -> int {
 }
 
 function conflicting_callback_returns() -> int {
-  let x = pick(() -> { 1 }, () -> { side(); });
+  own x = pick(() -> { 1 }, () -> { side(); });
   1
 }
 
 // --- still fine: nothing but unit values join ---
 
 function unit_joins(c: bool) -> null {
-  let a = if (c) { null } else { side(); };
-  let b = if (c) { side(); } else { side(); };
-  let f = (early: bool) -> { if (early) { return; } side(); };
-  let xs = [{ side(); }, { side(); }];
+  own a = if (c) { null } else { side(); };
+  own b = if (c) { side(); } else { side(); };
+  own f = (early: bool) -> { if (early) { return; } side(); };
+  own xs = [{ side(); }, { side(); }];
   a
 }

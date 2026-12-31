@@ -6,7 +6,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × companion class `baml.Int` cannot be constructed; it only carries the methods of `int`, whose values come from literals
    ╭─[main.baml:6:11]
- 6 │   let i = baml.Int {};
+ 6 │   own i = baml.Int {};
    ·           ───────────
    ╰────
 
@@ -14,7 +14,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × companion class `baml.Float` cannot be constructed; it only carries the methods of `float`, whose values come from literals
    ╭─[main.baml:7:11]
- 7 │   let f = baml.Float {};
+ 7 │   own f = baml.Float {};
    ·           ─────────────
    ╰────
 
@@ -22,7 +22,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × companion class `baml.Bigint` cannot be constructed; it only carries the methods of `bigint`, whose values come from literals
    ╭─[main.baml:8:11]
- 8 │   let b = baml.Bigint {};
+ 8 │   own b = baml.Bigint {};
    ·           ──────────────
    ╰────
 
@@ -30,7 +30,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × companion class `baml.String` cannot be constructed; it only carries the methods of `string`, whose values come from literals
    ╭─[main.baml:9:11]
- 9 │   let s = baml.String {};
+ 9 │   own s = baml.String {};
    ·           ──────────────
    ╰────
 
@@ -38,7 +38,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × companion class `baml.Bool` cannot be constructed; it is only the companion of `bool`, whose values come from literals
     ╭─[main.baml:10:11]
- 10 │   let t = baml.Bool {};
+ 10 │   own t = baml.Bool {};
     ·           ────────────
     ╰────
 
@@ -46,7 +46,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × companion class `baml.Null` cannot be constructed; it is only the companion of `null`, whose values come from the `null` literal
     ╭─[main.baml:11:11]
- 11 │   let n = baml.Null {};
+ 11 │   own n = baml.Null {};
     ·           ────────────
     ╰────
 
@@ -54,7 +54,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × companion class `baml.Uint8Array` cannot be constructed; it only carries the methods of `uint8array`, whose values come from byte-string literals
     ╭─[main.baml:12:11]
- 12 │   let u = baml.Uint8Array {};
+ 12 │   own u = baml.Uint8Array {};
     ·           ──────────────────
     ╰────
 
@@ -62,7 +62,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × companion class `baml.Map` cannot be constructed; it only carries the methods of `map`, whose values come from map literals
     ╭─[main.baml:20:11]
- 20 │   let m = baml.Map {};
+ 20 │   own m = baml.Map {};
     ·           ───────────
     ╰────
 
@@ -70,7 +70,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × companion class `baml.Array` cannot be constructed; it only carries the methods of `array`, whose values come from array literals
     ╭─[main.baml:21:11]
- 21 │   let a = baml.Array {};
+ 21 │   own a = baml.Array {};
     ·           ─────────────
     ╰────
 
@@ -78,6 +78,6 @@ source: crates/baml_tests/src/generated_tests.rs
 
   × companion class `reflect.Type` cannot be constructed; it only carries the methods of `reflect.Type`, whose values come from `reflect.Type.of<T>()` and reflection
     ╭─[main.baml:26:11]
- 26 │   let t = reflect.Type {};
+ 26 │   own t = reflect.Type {};
     ·           ───────────────
     ╰────

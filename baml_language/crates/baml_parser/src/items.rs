@@ -5,28 +5,28 @@ use baml_syntax::{
         AnyItem, AnyType, ArgList, AssocBound, AssocDefault, AssocTypeDecl, AssocTypeDef,
         Attribute, BoundArm, ClassDef, DefaultValue, Directive, DirectiveKind, DocLine, DottedName,
         EnumDef, EnumVariant, Field, FunctionDef, GenericParam, GenericParamBounds,
-        GenericParamList, ImplementsBlock, ImplementsFor, InterfaceDef, InterfaceFieldLink,
-        LetItem, MacroAttribute, MethodSig, Name, Param, ParamList, PathSegment, RequiresClause,
-        ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef, TypeAscription,
-        TypeBindingStmt,
+        GenericParamList, GlobalItem, ImplementsBlock, ImplementsFor, InterfaceDef,
+        InterfaceFieldLink, MacroAttribute, MethodSig, Name, Param, ParamList, PathSegment,
+        RequiresClause, ReturnType, SourceFile, StringLit, TestDef, ThrowsClause, TypeAliasDef,
+        TypeAscription,
     },
     token::{
         Ident, KindSet, TokenIdx, TokenKind, TokenSet, ctx, doc, kw, punct,
         sets::{
-            FunctionModifier, ImplementsKw, LetIntroducer, MemberSep, NameToken, StringToken,
-            TestKw,
+            BindingWord, FunctionModifier, ImplementsKw, MemberSep, NameToken, StringToken, TestKw,
         },
     },
     tree::{AnyNodeId, Bogus, Id, List, Missing, TokenRange},
 };
+use baml_words::GLOBAL;
 
 use crate::{
     cursor::{Cursor, Mark},
     error::ParseError,
     expr::{EXPR_NAME, Restrictions, at_expression_start, expr, with_clause},
-    lookahead::{at_binding_intro, at_implements_head},
+    lookahead::{at_binding, at_implements_head},
     parser::{Parse, Parser},
-    stmts::{Semi, at_let_type, block, body_block, let_stmt},
+    stmts::{Semi, binding_stmt, block, body_block},
     types::{MEMBER_NAME, any_type, eat_throws, is_at_type_start, reject_unmatched_greater},
 };
 
@@ -91,7 +91,8 @@ fn at_item_start(cur: Cursor<'_>) -> bool {
         || at_macro_attribute(cur)
         || at_macro_function(cur)
         || (cur.at(TokenKind::At) && cur.has_newline_ahead())
-        || cur.at_in::<LetIntroducer>()
+        || at_binding(cur)
+        || cur.at(TokenKind::Global)
         || at_inline_function(cur)
         || at_function_modifier(cur)
         || at_rust_class(cur)
@@ -1810,21 +1811,15 @@ fn unattributed_item(p: &mut Parser<'_, '_>, docs: Vec<DocPart>) -> AnyItem {
         return AnyItem::Test(test_def(p, docs, kw, TestPosition::Item));
     } else if let Some(kw) = p.cur.eat::<ctx::Type>() {
         return AnyItem::TypeAlias(TypeAliasDef::parse(p, (docs, kw)));
-    } else if !at_let_type(p.cur)
-        && at_binding_intro(p.cur)
-        && let Some(introducer) = p.cur.eat_in::<LetIntroducer>()
+    } else if (at_binding(p.cur) || p.cur.at(TokenKind::Global))
+        && let Some(introducer) = global_word(p)
     {
-        return AnyItem::Let(let_item(p, docs, introducer));
+        return AnyItem::Global(global_item(p, docs, introducer));
     }
     if let Some(bogus) = reject_docs(p, &docs) {
         return AnyItem::Bogus(bogus);
     }
-    if at_let_type(p.cur)
-        && let Some(let_kw) = p.cur.eat::<kw::Let>()
-        && let Some(type_kw) = p.cur.eat::<ctx::Type>()
-    {
-        AnyItem::TypeBinding(TypeBindingStmt::parse(p, (let_kw, type_kw)))
-    } else if let Some(bogus) = try_recover_invalid_block(p) {
+    if let Some(bogus) = try_recover_invalid_block(p) {
         AnyItem::Bogus(bogus)
     } else if let Some(bogus) = try_recover_invalid_assignment_item(p) {
         AnyItem::Bogus(bogus)
@@ -1869,17 +1864,28 @@ fn class_body_ends(cur: Cursor<'_>) -> bool {
         && !cur.at(TokenKind::Implement)
 }
 
-fn let_item(
+/// Takes the word that starts a binding outside a function, and reports it if
+/// it isn't `global`.
+fn global_word(p: &mut Parser<'_, '_>) -> Option<Token![BindingWord]> {
+    if !p.cur.at(TokenKind::Global) {
+        p.error_here(format!(
+            "a variable outside a function starts with `{GLOBAL}`: `{GLOBAL} NAME = value;`"
+        ));
+    }
+    p.cur.eat_in::<BindingWord>()
+}
+
+fn global_item(
     p: &mut Parser<'_, '_>,
     docs: Vec<DocPart>,
-    introducer: Token![LetIntroducer],
-) -> Id<LetItem> {
+    introducer: Token![BindingWord],
+) -> Id<GlobalItem> {
     let mark = prefixed_mark(&docs, introducer);
     let docs = alloc_docs(p, docs, DocOwner::Other);
     let docs = p.out.alloc_list(docs);
-    let stmt = let_stmt(p, introducer, Semi::Own);
+    let stmt = binding_stmt(p, introducer, Semi::Own);
     reject_trailing_attributes(p);
-    p.alloc(mark, LetItem { docs, stmt })
+    p.alloc(mark, GlobalItem { docs, stmt })
 }
 
 fn diagnose_unclosed_block_comments(p: &mut Parser<'_, '_>) {

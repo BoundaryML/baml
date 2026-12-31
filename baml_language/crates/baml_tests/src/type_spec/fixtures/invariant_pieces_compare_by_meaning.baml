@@ -36,7 +36,7 @@ function element<T>(b: Box<T[] | int>) -> T | null throws never {
 }
 
 function result<T>(b: Box<(x: int) -> T throws never>) -> T throws never {
-    let f = b.v;
+    own f = b.v;
     f(1)
 }
 
@@ -48,17 +48,17 @@ function check(
     list_last: Box<int | string[]>,
     renamed: Box<(y: int) -> string throws never>,
 ) -> null throws never {
-    let a = second_by_order(by_order);
+    own a = second_by_order(by_order);
      // ^ bool
-    let b = second_by_alias(by_alias);
+    own b = second_by_alias(by_alias);
      // ^ bool
-    let c = second_by_unfolding(by_unfolding);
+    own c = second_by_unfolding(by_unfolding);
      // ^ bool
-    let d = nullable(null_first, 0);
+    own d = nullable(null_first, 0);
      // ^ int
-    let e = element(list_last);
+    own e = element(list_last);
      // ^ string | null
-    let f = result(renamed);
+    own f = result(renamed);
      // ^ string
     null
 }

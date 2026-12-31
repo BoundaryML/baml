@@ -24,14 +24,14 @@ class DeliveryReceipt {
 
 
 function conversion_examples() -> string[] {
-    let raw = RawDeliveryReceipt { route: "email", status: "queued" };
-    let custom = DeliveryReceipt { route: "email", status: "queued" };
+    own raw = RawDeliveryReceipt { route: "email", status: "queued" };
+    own custom = DeliveryReceipt { route: "email", status: "queued" };
     [raw.to_string(), custom.to_string(), raw.to_json().to_string(), custom.to_json().to_string()]
 }
 
 // docs:start excerpt-39
 function receipt_representations() -> string[] {
-    let receipt = DeliveryReceipt { route: "email", status: "queued" };
+    own receipt = DeliveryReceipt { route: "email", status: "queued" };
     [receipt.to_string(), receipt.to_json().to_string()]
 }
 // docs:end excerpt-39
@@ -116,7 +116,7 @@ function notify_all(notifiers: Notifier[], message: string) -> string[] throws n
 }
 
 function interface_collection_example() -> string[] throws never {
-    let notifiers: Notifier[] = [
+    own notifiers: Notifier[] = [
         EmailNotifier { address: "dev@example.com" },
         SlackNotifier { room: "#deploys" },
         WebhookNotifier { url: "https://example.com/hooks/deploy" },
@@ -140,10 +140,10 @@ function erase_notifier_type(notifier: Notifier) -> Notifier {
 
 // docs:start excerpt-30
 function type_examples() -> string[] throws never {
-    let email = EmailNotifier { address: "dev@example.com" };
+    own email = EmailNotifier { address: "dev@example.com" };
 
-    let erased: Notifier = erase_notifier_type(email);
-    let preserved: EmailNotifier = preserve_notifier_type(email);
+    own erased: Notifier = erase_notifier_type(email);
+    own preserved: EmailNotifier = preserve_notifier_type(email);
 
     [erased.send("Build passed"), preserved.address]
 }
@@ -151,12 +151,12 @@ function type_examples() -> string[] throws never {
 
 
 function interface_value_examples() -> string[] throws never {
-    let email = EmailNotifier { address: "dev@example.com" };
-    let slack = SlackNotifier { room: "#deploys" };
-    let webhook = WebhookNotifier { url: "https://example.com/hooks/deploy" };
-    let notifiers: Notifier[] = [email, slack, webhook];
-    let preserved: EmailNotifier = preserve_notifier_type(email);
-    let erased: Notifier = erase_notifier_type(webhook);
+    own email = EmailNotifier { address: "dev@example.com" };
+    own slack = SlackNotifier { room: "#deploys" };
+    own webhook = WebhookNotifier { url: "https://example.com/hooks/deploy" };
+    own notifiers: Notifier[] = [email, slack, webhook];
+    own preserved: EmailNotifier = preserve_notifier_type(email);
+    own erased: Notifier = erase_notifier_type(webhook);
     [
         notify_all(notifiers, "Build passed").join(" | "),
         preserved.address,
@@ -176,7 +176,7 @@ implements ReceiptStatus for DeliveryReceipt {
 }
 
 function label_receipt() -> string throws never {
-    let receipt = DeliveryReceipt { route: "email", status: "queued" };
+    own receipt = DeliveryReceipt { route: "email", status: "queued" };
     receipt.status_label()
 }
 
@@ -201,7 +201,7 @@ class DeliveryPriority {
 }
 
 function sorted_priorities() -> string[] throws never {
-    let priorities = [DeliveryPriority { rank: 2, name: "normal" }, DeliveryPriority { rank: 1, name: "urgent" }];
+    own priorities = [DeliveryPriority { rank: 2, name: "normal" }, DeliveryPriority { rank: 1, name: "urgent" }];
     priorities.sort_by((left, right) -> { left.compare(right).cmp(0) }).map((priority) -> {
         priority.name
     })

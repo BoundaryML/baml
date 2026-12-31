@@ -2,7 +2,7 @@
 source: crates/baml_tests/src/generated_tests.rs
 ---
 === main.baml ===
-SourceFile@234..884
+SourceFile@234..885
   items: FunctionDef@234..298
     kw: Function "function" @234..242
     name: Name@243..247
@@ -136,77 +136,77 @@ SourceFile@234..884
             token: Word "never" @655..660
       semi: Semicolon ";" @660..661
     r: RBrace "}" @662..663
-  items: LetItem@665..703
+  items: GlobalItem@665..704
     docs: Bogus@665..685
       tokens: DocComment "/// baml:$trace=hook" @665..685
-    stmt: LetStmt@686..703
-      introducer: Const "const" @686..691
-      pattern: BindingPattern@692..698
-        name: Name@692..698
-          token: Word "global" @692..698
-      eq: Equals "=" @699..700
-      init: LiteralExpr@701..702
-        token: Integer "1" @701..702
-      semi: Semicolon ";" @702..703
-  items: FunctionDef@705..776
-    docs: Directive@705..725
-      token: DocComment "/// baml:$trace=hook" @705..725
-    docs: Bogus@726..746
-      tokens: DocComment "/// baml:$trace=hook" @726..746
-    kw: Function "function" @747..755
-    name: Name@756..761
-      token: Word "twice" @756..761
-    params: ParamList@761..763
-      l: LParen "(" @761..762
-      r: RParen ")" @762..763
-    ret: ReturnType@764..770
-      arrow: Arrow "->" @764..766
-      ty: PathType@767..770
-        head: Name@767..770
-          token: Word "int" @767..770
-    body: Block@771..776
-      l: LBrace "{" @771..772
-      tail: LiteralExpr@773..774
-        token: Integer "1" @773..774
-      r: RBrace "}" @775..776
-  items: FunctionDef@778..833
-    docs: Bogus@778..799
-      tokens: DocComment "/// baml:$trace=bad()" @778..799
-    kw: Function "function" @800..808
-    name: Name@809..818
-      token: Word "malformed" @809..818
-    params: ParamList@818..820
-      l: LParen "(" @818..819
-      r: RParen ")" @819..820
-    ret: ReturnType@821..827
-      arrow: Arrow "->" @821..823
-      ty: PathType@824..827
-        head: Name@824..827
-          token: Word "int" @824..827
-    body: Block@828..833
-      l: LBrace "{" @828..829
-      tail: LiteralExpr@830..831
-        token: Integer "1" @830..831
-      r: RBrace "}" @832..833
-  items: FunctionDef@835..884
-    docs: Directive@835..855
-      token: DocComment "/// baml:$trace=hook" @835..855
-    kw: Function "function" @856..864
-    name: Name@865..869
-      token: Word "fine" @865..869
-    params: ParamList@869..871
-      l: LParen "(" @869..870
-      r: RParen ")" @870..871
-    ret: ReturnType@872..878
-      arrow: Arrow "->" @872..874
-      ty: PathType@875..878
-        head: Name@875..878
-          token: Word "int" @875..878
-    body: Block@879..884
-      l: LBrace "{" @879..880
-      tail: LiteralExpr@881..882
-        token: Integer "1" @881..882
-      r: RBrace "}" @883..884
+    stmt: BindingStmt@686..704
+      introducer: Global "global" @686..692
+      pattern: BindingPattern@693..699
+        name: Name@693..699
+          token: Global "global" @693..699
+      eq: Equals "=" @700..701
+      init: LiteralExpr@702..703
+        token: Integer "1" @702..703
+      semi: Semicolon ";" @703..704
+  items: FunctionDef@706..777
+    docs: Directive@706..726
+      token: DocComment "/// baml:$trace=hook" @706..726
+    docs: Bogus@727..747
+      tokens: DocComment "/// baml:$trace=hook" @727..747
+    kw: Function "function" @748..756
+    name: Name@757..762
+      token: Word "twice" @757..762
+    params: ParamList@762..764
+      l: LParen "(" @762..763
+      r: RParen ")" @763..764
+    ret: ReturnType@765..771
+      arrow: Arrow "->" @765..767
+      ty: PathType@768..771
+        head: Name@768..771
+          token: Word "int" @768..771
+    body: Block@772..777
+      l: LBrace "{" @772..773
+      tail: LiteralExpr@774..775
+        token: Integer "1" @774..775
+      r: RBrace "}" @776..777
+  items: FunctionDef@779..834
+    docs: Bogus@779..800
+      tokens: DocComment "/// baml:$trace=bad()" @779..800
+    kw: Function "function" @801..809
+    name: Name@810..819
+      token: Word "malformed" @810..819
+    params: ParamList@819..821
+      l: LParen "(" @819..820
+      r: RParen ")" @820..821
+    ret: ReturnType@822..828
+      arrow: Arrow "->" @822..824
+      ty: PathType@825..828
+        head: Name@825..828
+          token: Word "int" @825..828
+    body: Block@829..834
+      l: LBrace "{" @829..830
+      tail: LiteralExpr@831..832
+        token: Integer "1" @831..832
+      r: RBrace "}" @833..834
+  items: FunctionDef@836..885
+    docs: Directive@836..856
+      token: DocComment "/// baml:$trace=hook" @836..856
+    kw: Function "function" @857..865
+    name: Name@866..870
+      token: Word "fine" @866..870
+    params: ParamList@870..872
+      l: LParen "(" @870..871
+      r: RParen ")" @871..872
+    ret: ReturnType@873..879
+      arrow: Arrow "->" @873..875
+      ty: PathType@876..879
+        head: Name@876..879
+          token: Word "int" @876..879
+    body: Block@880..885
+      l: LBrace "{" @880..881
+      tail: LiteralExpr@882..883
+        token: Integer "1" @882..883
+      r: RBrace "}" @884..885
 error @300..320: Trace hooks can only be attached to function definitions.
 help: Place `/// baml:$trace=...` immediately before a function definition.
 error @336..356: Trace hooks can only be attached to function definitions.
@@ -222,8 +222,8 @@ error @598..618: Trace hooks can only be attached to function definitions.
 help: Place `/// baml:$trace=...` immediately before a function definition.
 error @665..685: Trace hooks can only be attached to function definitions.
 help: Place `/// baml:$trace=...` immediately before a function definition.
-error @726..746: Function `twice` declares more than one trace hook.
+error @727..747: Function `twice` declares more than one trace hook.
 help: Keep one `/// baml:$trace=...` directive.
-error @778..799: Invalid trace hook directive on function `malformed`.
+error @779..800: Invalid trace hook directive on function `malformed`.
 Expected `/// baml:$trace=hook_name` with a function reference.
 help: Use a function name without call parentheses, for example `/// baml:$trace=trace.empty_span`.

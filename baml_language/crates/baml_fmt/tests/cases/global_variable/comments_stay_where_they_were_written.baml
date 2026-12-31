@@ -1,4 +1,4 @@
 /// The limit.
-const LIMIT = 3; // inline
+global LIMIT = 3; // inline
 // about NEXT
-const NEXT = LIMIT + 1;
+global NEXT = LIMIT + 1;

@@ -18,78 +18,78 @@ function default_log(
 }
 
 test "log_builtins_as_first_class_values" {
-    let info_fn = (data: unknown) -> void { log.info(data) };
+    own info_fn = (data: unknown) -> void { log.info(data) };
     info_fn("bound");
-    let info_named_fn = (data: unknown, event_name: string?) -> void {
+    own info_named_fn = (data: unknown, event_name: string?) -> void {
         log.info(data, event_name = event_name)
     };
     info_named_fn("named", "evt");
     info_named_fn("kw", "kw_evt");
 
-    let debug_fn = (data: unknown) -> void { log.debug(data) };
+    own debug_fn = (data: unknown) -> void { log.debug(data) };
     debug_fn("dbg");
 
-    let warn_fn = (data: unknown) -> void { log.warn(data) };
+    own warn_fn = (data: unknown) -> void { log.warn(data) };
     warn_fn("wrn");
 
-    let err_fn = (data: unknown) -> void { log.error(data) };
+    own err_fn = (data: unknown) -> void { log.error(data) };
     err_fn("err");
 
     apply_log((data: unknown) -> void { log.info(data) });
-    let r = returned_log();
+    own r = returned_log();
     r("returned");
     default_log();
 
-    let g = () -> void {
-        let l = (data: unknown) -> void { log.debug(data) };
+    own g = () -> void {
+        own l = (data: unknown) -> void { log.debug(data) };
         l("inside_lambda");
     };
     g();
 
-    let maybe_log: ((unknown) -> void throws never)? = (data: unknown) -> void { log.info(data) };
+    own maybe_log: ((unknown) -> void throws never)? = (data: unknown) -> void { log.info(data) };
     maybe_log?.("optional_call");
     assert.is_true(true)
 }
 
 test "reflect_package_current_as_first_class_value" {
-    let current = () -> reflect.Package { reflect.Package.current() };
+    own current = () -> reflect.Package { reflect.Package.current() };
     assert.equal(current(), reflect.Package.current())
 }
 
 test "reflect_type_of_as_first_class_value" {
-    let int_type = reflect.Type.of<int>;
-    let str_type = reflect.Type.of<string>;
+    own int_type = reflect.Type.of<int>;
+    own str_type = reflect.Type.of<string>;
     assert.equal(int_type(), reflect.Type.of<int>());
     assert.equal(str_type(), reflect.Type.of<string>());
     assert.is_true(int_type() != str_type())
 }
 
 test "spawn_as_first_class_value" {
-    let launch = baml.spawn.__spawn<int, never>;
-    let fut = launch(baml.spawn.Plan.new(body = () -> int { 42 }));
+    own launch = baml.spawn.__spawn<int, never>;
+    own fut = launch(baml.spawn.Plan.new(body = () -> int { 42 }));
     assert.equal(await fut, 42)
 }
 
 test "await_any_as_first_class_value" {
-    let first = baml.future.__await_any<int, never>;
-    let f1 = spawn { 10 };
-    let f2 = spawn { 20 };
-    let idx = first([f1, f2]);
+    own first = baml.future.__await_any<int, never>;
+    own f1 = spawn { 10 };
+    own f2 = spawn { 20 };
+    own idx = first([f1, f2]);
     assert.is_true(idx == 0 || idx == 1);
-    let _ = await f1;
-    let _ = await f2;
+    own _ = await f1;
+    own _ = await f2;
 }
 
 // A function written in Rust is called through one that the linker makes. Its
 // `int`, `bool` and `float` arguments and results are passed unboxed.
 test "rust_functions_with_scalars_as_first_class_values" {
-    let get = reflect.Tuple.get_element;
+    own get = reflect.Tuple.get_element;
     assert.equal([0, 1].map((index: int) -> unknown { get((1.5, "a"), index) }), [1.5, "a"]);
 
-    let has_match = baml.regex.new("^[0-9]+$").has_match;
+    own has_match = baml.regex.new("^[0-9]+$").has_match;
     assert.equal(["12", "a1"].map(has_match), [true, false]);
 
-    let failed = get((1, 2), 7) catch (e) {
+    own failed = get((1, 2), 7) catch (e) {
         reflect.errors.InvalidArgument => "out of range"
     };
     assert.equal(failed, "out of range")

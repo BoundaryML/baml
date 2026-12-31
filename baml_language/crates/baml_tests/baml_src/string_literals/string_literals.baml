@@ -66,11 +66,11 @@ test "replace_all accepts backslash arguments" {
 }
 
 test "invalid quoted strings still produce compiler errors" {
-    let backslash_eof = `function f() -> string { "hello` + "\\";
-    let escaped_quote_eof = `function f() -> string { "hello` + "\\" + `"}`;
-    let unterminated = root.compiler.CompileDiagnostics({ "unterminated.baml": `function f() -> string { "hello }` });
-    let trailing_backslash = root.compiler.CompileDiagnostics({ "backslash_eof.baml": backslash_eof });
-    let escaped_quote = root.compiler.CompileDiagnostics({ "escaped_quote.baml": escaped_quote_eof });
+    own backslash_eof = `function f() -> string { "hello` + "\\";
+    own escaped_quote_eof = `function f() -> string { "hello` + "\\" + `"}`;
+    own unterminated = root.compiler.CompileDiagnostics({ "unterminated.baml": `function f() -> string { "hello }` });
+    own trailing_backslash = root.compiler.CompileDiagnostics({ "backslash_eof.baml": backslash_eof });
+    own escaped_quote = root.compiler.CompileDiagnostics({ "escaped_quote.baml": escaped_quote_eof });
     if (unterminated.length() == 0) {
         baml.sys.panic("unterminated quoted string compiled successfully")
     }
@@ -217,7 +217,7 @@ test "unknown escapes are compile errors that suggest a literal backslash" {
             message: "unknown escape sequence \"\\d\" - did you mean \"\\\\d\" (escaped backslash) or r\"\\d\" (raw string)?: unknown escape",
         },
     );
-    for (let escape in ["\\v", "\\a", "\\e", "\\101", "\\q"]) {
+    for (own escape in ["\\v", "\\a", "\\e", "\\101", "\\q"]) {
         root.compiler.AssertHasCode({ "main.baml": `function f() -> string { "${escape}" }` }, "E0109");
         root.compiler.AssertHasCode({ "main.baml": `function f() -> string { \`${escape}\` }` }, "E0109")
     }
@@ -276,6 +276,6 @@ test "raw strings work as regex patterns" {
 
 test "r followed by a space is not a raw string prefix" {
     root.compiler.AssertCompiles(
-        { "main.baml": `function f() -> string { let r = "x"; r + "\\\\d" }` },
+        { "main.baml": `function f() -> string { own r = "x"; r + "\\\\d" }` },
     )
 }

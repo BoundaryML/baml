@@ -102,11 +102,11 @@ class Future<T, E> {
     /// # Examples
     ///
     /// ```baml
-    /// let work = spawn { transfer(alice, bob, 10) };
+    /// own work = spawn { transfer(alice, bob, 10) };
     /// root.sys.sleep(root.time.Duration.from_seconds(5));
-    /// if let trace: root.errors.StackTrace = work.stack_trace() {
+    /// if own trace: root.errors.StackTrace = work.stack_trace() {
     ///     root.io.println("still running:\n" + trace.to_string());
-    ///     let _ = work.cancel();
+    ///     own _ = work.cancel();
     /// }
     /// ```
     function stack_trace(self) -> root.errors.StackTrace? throws never {
@@ -118,6 +118,18 @@ class Future<T, E> {
         `
             bb0: {
                 _0 = heap.future_id(copy _1);
+                return;
+            }
+        `
+    }
+
+    /// (internal) `true` if the future settled with an error that no `await`
+    /// has thrown yet.
+    //baml:trust_me_bro
+    function _failed_unobserved(self) -> bool throws never {
+        `
+            bb0: {
+                _0 = heap.future_failed_unobserved(copy _1);
                 return;
             }
         `
@@ -178,29 +190,29 @@ function all_settled<T, E>(
     never,
 > {
     spawn {
-        let outcomes: (root.future.Success<T> | root.future.Failure<E> | root.future.Panicked)[] =
+        own outcomes: (root.future.Success<T> | root.future.Failure<E> | root.future.Panicked)[] =
             [];
-        for (let f in futures) {
+        for (own f in futures) {
             // Wait for `f` to settle. Only the collector's own cancellation
             // ends this wait early, and it propagates, stopping the collection.
-            let _ = root.future.__await_any([f]);
+            own _ = root.future.__await_any([f]);
             // `f` has settled, so awaiting it only reads its outcome: a panic
             // caught here, `Cancelled` included, is the input's.
-            let value = (await f) catch_all_panics (e, context) {
-                let panic: root.panics.Panic => {
+            own value = (await f) catch_all_panics (e, context) {
+                own panic: root.panics.Panic => {
                     outcomes.push(root.future.Panicked {
                         panic: panic,
                         context: context,
                     });
                     continue;
                 },
-                let error => {
-                    let failure: root.future.Failure<E> = root.future.Failure { error: error };
+                own error => {
+                    own failure: root.future.Failure<E> = root.future.Failure { error: error };
                     outcomes.push(failure);
                     continue;
                 },
             };
-            let success: root.future.Success<T> = root.future.Success { value: value };
+            own success: root.future.Success<T> = root.future.Success { value: value };
             outcomes.push(success);
         }
         outcomes
@@ -219,7 +231,7 @@ function all<T, E>(futures: root.future.Future<T, E>[]) -> root.future.Future<T[
             // `(await f)` is parenthesized so `catch` binds to the await (not to the
             // un-awaited future `f`, which never throws).
             (await f) catch (e) {
-                let e => {
+                own e => {
                     futures.map((g) -> { g.cancel() });
                     // Drain inputs that ALREADY failed (settlement can outrun the
                     // in-order awaits): their errors are parked fire-and-forget and
@@ -228,12 +240,12 @@ function all<T, E>(futures: root.future.Future<T, E>[]) -> root.future.Future<T[
                     // (ErrorPending), and awaiting it consumes the parked error. The
                     // drained values are discarded — `all` reports the FIRST failure
                     // in input order, which is `e`.
-                    let j = 0;
+                    own j = 0;
                     while (j < futures.length()) {
-                        let g = futures[j];
+                        own g = futures[j];
                         if (g.is_error()) {
                             (await g) catch (drained) {
-                                let drained => null,
+                                own drained => null,
                             };
                         }
                         j = j + 1;
@@ -269,7 +281,7 @@ function __await_any<T, E>(futures: root.future.Future<T, E>[]) -> int throws ne
 /// SUCCESS. Racing an empty array never settles (matching JS).
 function race<T, E>(futures: root.future.Future<T, E>[]) -> root.future.Future<T, E> {
     spawn {
-        let i = root.future.__await_any(futures);
+        own i = root.future.__await_any(futures);
         futures.map((f) -> { f.cancel() });
         await futures[i]
     }
@@ -283,18 +295,18 @@ function any<T, Err>(
     futures: root.future.Future<T, Err>[],
 ) -> root.future.Future<T, root.future.AllFailed<Err>> {
     spawn {
-        let winners: T[] = [];
-        let remaining = futures;
+        own winners: T[] = [];
+        own remaining = futures;
         while (remaining.length() > 0) {
-            let i = root.future.__await_any(remaining);
-            let f = remaining[i];
+            own i = root.future.__await_any(remaining);
+            own f = remaining[i];
             if (f.is_result()) {
                 // `f` succeeded; record its value and stop. The catch is unreachable
                 // and only there to keep the throws type `AllFailed<Err>` (not `Err`).
                 winners.push(
                     (await f) catch (e) {
-                        let e => {
-                            let failure: root.future.AllFailed<Err> =
+                        own e => {
+                            own failure: root.future.AllFailed<Err> =
                                 root.future.AllFailed { errors: [e] };
                             throw failure;
                         },
@@ -308,7 +320,7 @@ function any<T, Err>(
                 // the spawner; the value itself is re-read in INPUT order below —
                 // a settled Error future rethrows on every await.
                 (await f) catch (e) {
-                    let e => null,
+                    own e => null,
                 };
             }
             remaining = remaining.slice(0, i).concat(
@@ -316,13 +328,13 @@ function any<T, Err>(
             );
         }
         if (winners.length() == 0) {
-            let errors: Err[] = [];
-            let j = 0;
+            own errors: Err[] = [];
+            own j = 0;
             while (j < futures.length()) {
-                let g = futures[j];
+                own g = futures[j];
                 if (g.is_error()) {
                     (await g) catch (e) {
-                        let e => {
+                        own e => {
                             errors.push(e);
                             null
                         },
@@ -330,12 +342,12 @@ function any<T, Err>(
                 }
                 j = j + 1;
             }
-            // The typed let drives bidirectional checking: a BARE generic literal
+            // The typed own drives bidirectional checking: a BARE generic literal
             // records no class type args (TIR does not infer literal type args from
             // fields), but checking it against the annotation records
             // `AllFailed<Err>`, which MIR threads to the runtime instance — typed
-            // arms like `let e: AllFailed<string>` compare them.
-            let failure: root.future.AllFailed<Err> = root.future.AllFailed { errors: errors };
+            // arms like `own e: AllFailed<string>` compare them.
+            own failure: root.future.AllFailed<Err> = root.future.AllFailed { errors: errors };
             throw failure;
         }
         futures.map((g) -> { g.cancel() });
@@ -358,16 +370,16 @@ function any<T, Err>(
 function with_timeout<T, E>(limit: root.time.Duration, body: () -> T throws E) -> T
     throws E | root.errors.Timeout
 {
-    let token = root.spawn.CancelToken.new();
-    let work = spawn with token { body() };
-    let deadline = spawn {
+    own token = root.spawn.CancelToken.new();
+    own work = spawn with token { body() };
+    own deadline = spawn {
         root.sys.sleep(limit);
         token.cancel()
     };
     defer { deadline.cancel() }
     // Wait for `work` to settle. Only the caller's own cancellation ends this
     // wait early, and it propagates as itself, never as a timeout.
-    let _ = root.future.__await_any([work]);
+    own _ = root.future.__await_any([work]);
     (await work) catch (e) {
         root.panics.Cancelled => {
             if (!token.is_cancelled()) {

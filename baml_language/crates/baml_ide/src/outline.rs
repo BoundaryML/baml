@@ -23,13 +23,13 @@
 //! declaration span.
 
 use baml_base::SourceFile;
-use baml_compiler2_ast::LetOrigin;
+use baml_compiler2_ast::GlobalOrigin;
 use baml_compiler2_hir::{
     contributions::{Definition, DefinitionKind},
     file_symbol_contributions,
     item_data::{
         class_data, class_impls, class_source_map, enum_data, enum_source_map, function_data,
-        function_source_map, impl_block_data, interface_source_map, let_data, let_source_map,
+        function_source_map, global_data, global_source_map, impl_block_data, interface_source_map,
         type_alias_source_map,
     },
     loc::{ClassLoc, EnumLoc},
@@ -56,7 +56,7 @@ pub fn file_outline(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Ou
             Definition::Class(class_loc) => class_children(db, class_loc),
             Definition::Enum(enum_loc) => enum_children(db, enum_loc),
             Definition::Interface(_) | Definition::TypeAlias(_) => Vec::new(),
-            Definition::Function(_) | Definition::Let(_) => Vec::new(),
+            Definition::Function(_) | Definition::Global(_) => Vec::new(),
         };
 
         items.push(OutlineItem {
@@ -70,9 +70,9 @@ pub fn file_outline(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Ou
 
     for (name, contrib) in &contribs.values {
         let is_internal = match contrib.definition {
-            Definition::Let(loc) => matches!(
-                let_data(db, loc).origin,
-                LetOrigin::TestFile | LetOrigin::TestList
+            Definition::Global(loc) => matches!(
+                global_data(db, loc).origin,
+                GlobalOrigin::TestFile | GlobalOrigin::TestList
             ),
             definition => definition.is_language_internal(db),
         };
@@ -102,7 +102,7 @@ fn definition_full_span<'db>(
         Definition::Interface(loc) => interface_source_map(db, loc).span,
         Definition::TypeAlias(loc) => type_alias_source_map(db, loc).span,
         Definition::Function(loc) => function_source_map(db, loc).span,
-        Definition::Let(loc) => let_source_map(db, loc).span,
+        Definition::Global(loc) => global_source_map(db, loc).span,
     }
 }
 

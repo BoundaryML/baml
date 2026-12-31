@@ -135,19 +135,19 @@ interface TypeView {
 /// native, so a class of the caller's own that implements `TypeView` runs
 /// its own `as_type()`, and the native only ever receives `type` values.
 function _as_types(types: root.TypeView[]) -> root.Type[] throws never {
-    let out: root.Type[] = [];
+    own out: root.Type[] = [];
     // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
-    for (let i = 0; i < types.length(); i += 1) {
+    for (own i = 0; i < types.length(); i += 1) {
         out.push(types[i].as_type());
     }
     out
 }
 
 function _as_type_map(fields: map<string, root.TypeView>) -> map<string, root.Type> throws never {
-    let rows: map<string, root.Type> = {};
+    own rows: map<string, root.Type> = {};
     // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
-    for (let i = 0; i < fields.length(); i += 1) {
-        let pair: (string, root.TypeView) = fields._entry_at(i) else {
+    for (own i = 0; i < fields.length(); i += 1) {
+        own pair: (string, root.TypeView) = fields._entry_at(i) else {
             continue;
         };
         rows[pair.0] = pair.1.as_type();
@@ -187,7 +187,7 @@ interface AnyFunction {
 
 /// A read-only reflected view implemented automatically by class values.
 ///
-/// Narrow an opaque value with `let value: reflect.AnyClass = opaque else { ... }`
+/// Narrow an opaque value with `own value: reflect.AnyClass = opaque else { ... }`
 /// before using this surface. Ordinary class instances implement it, including
 /// runtime-minted classes. Of the sealed reflection-kind views, only
 /// `reflect.Class` implements it.
@@ -214,7 +214,7 @@ interface AnyClass {
             };
         }
         root.Class.get_field<T>(self, name) catch (e) {
-            root.errors.CompilationError { message } => {
+            own root.errors.CompilationError { message } => {
                 throw root.errors.TypeMismatch { message: message };
             },
         }
@@ -244,7 +244,7 @@ interface AnyClass {
     /// - `reflect.errors.NotFound` if this value's class declares no field
     ///   called `name`.
     function get_field(self, name: string) -> root.class.Field throws root.errors.NotFound {
-        let field: root.class.Field = self.find_field(name) else {
+        own field: root.class.Field = self.find_field(name) else {
             // NOTE: `_to_string_impl()`, not `to_string()`; see `name`.
             throw root.errors.NotFound {
                 message: "no field named "
@@ -259,18 +259,18 @@ interface AnyClass {
     /// A value-bound handle to the field called `name`, or `null` if this
     /// value's class declares no such field.
     function find_field(self, name: string) -> root.class.Field? throws never {
-        let class_type: root.Class = root.Type.of_value(self).as_class() else {
+        own class_type: root.Class = root.Type.of_value(self).as_class() else {
             return null;
         };
-        // NOTE: an index loop, not `for (let field in ...)`. `reflect` must not
+        // NOTE: an index loop, not `for (own field in ...)`. `reflect` must not
         // depend on `baml`, and code generation looks up the list's `Iterable`
         // implementation (declared in `baml`) only in the packages this one
         // depends on: a `for ... in` over a list type-checks here but fails to
         // compile. Methods on the list itself (`length`, indexing) need no
         // dependency.
-        let class_fields = class_type.fields();
-        for (let i = 0; i < class_fields.length(); i += 1) {
-            let field = class_fields[i];
+        own class_fields = class_type.fields();
+        for (own i = 0; i < class_fields.length(); i += 1) {
+            own field = class_fields[i];
             if (field.name == name) {
                 return root.class.Field {
                     name: field.name,
@@ -287,13 +287,13 @@ interface AnyClass {
     /// Whether this value's runtime class declares a field called `name`.
     /// `false` when the runtime type is not a class.
     function has_field(self, name: string) -> bool throws never {
-        let class_type: root.Class = root.Type.of_value(self).as_class() else {
+        own class_type: root.Class = root.Type.of_value(self).as_class() else {
             return false;
         };
         // NOTE: an index loop, not `for ... in`; see `get_field`.
-        let class_fields = class_type.fields();
-        for (let i = 0; i < class_fields.length(); i += 1) {
-            let field = class_fields[i];
+        own class_fields = class_type.fields();
+        for (own i = 0; i < class_fields.length(); i += 1) {
+            own field = class_fields[i];
             if (field.name == name) {
                 return true;
             }
@@ -303,14 +303,14 @@ interface AnyClass {
 
     /// Reflected fields bound to this value for `Field.value<T>()`.
     function list_fields(self) -> root.class.Field[] throws never {
-        let class_type: root.Class = root.Type.of_value(self).as_class() else {
+        own class_type: root.Class = root.Type.of_value(self).as_class() else {
             return [];
         };
-        let fields: root.class.Field[] = [];
+        own fields: root.class.Field[] = [];
         // NOTE: an index loop, not `for ... in`; see `get_field`.
-        let class_fields = class_type.fields();
-        for (let i = 0; i < class_fields.length(); i += 1) {
-            let field = class_fields[i];
+        own class_fields = class_type.fields();
+        for (own i = 0; i < class_fields.length(); i += 1) {
+            own field = class_fields[i];
             fields.push(root.class.Field {
                 name: field.name,
                 type: field.type,
@@ -339,7 +339,7 @@ interface AnyClass {
     /// This class declaration's `///` documentation comment, or `null` if
     /// none was written (or when the runtime type is not a class).
     function docstring(self) -> string? throws never {
-        let class_type: root.Class = root.Type.of_value(self).as_class() else {
+        own class_type: root.Class = root.Type.of_value(self).as_class() else {
             return null;
         };
         class_type.docstring()
@@ -347,7 +347,7 @@ interface AnyClass {
 
     /// True iff this value's class carries a tag of class `T`. Allocates nothing.
     function has_tag<T extends root.ClassTag>(self) -> bool throws never {
-        let class_type: root.Class = root.Type.of_value(self).as_class() else {
+        own class_type: root.Class = root.Type.of_value(self).as_class() else {
             return false;
         };
         class_type.has_tag<T>()
@@ -355,7 +355,7 @@ interface AnyClass {
 
     /// Returns a fresh instance of tag `T` attached to this value's class, or `null`.
     function tag<T extends root.ClassTag>(self) -> T? throws never {
-        let class_type: root.Class = root.Type.of_value(self).as_class() else {
+        own class_type: root.Class = root.Type.of_value(self).as_class() else {
             return null;
         };
         class_type.tag<T>()
@@ -363,7 +363,7 @@ interface AnyClass {
 
     /// Returns fresh instances of all tags attached to this value's class, in declaration order.
     function tags(self) -> root.ClassTag[] throws never {
-        let class_type: root.Class = root.Type.of_value(self).as_class() else {
+        own class_type: root.Class = root.Type.of_value(self).as_class() else {
             return [];
         };
         class_type.tags()
@@ -408,7 +408,7 @@ class Signature {
 
     /// Returns a fresh instance of tag `T` attached to the function, or `null`.
     function tag<T extends FunctionTag>(self) -> T? throws never {
-        let build = self._tag_builder<T>();
+        own build = self._tag_builder<T>();
         if (build == null) {
             return null;
         }
@@ -418,9 +418,9 @@ class Signature {
     /// Returns fresh instances of all tags attached to the function, in
     /// declaration order. Empty for a lambda or a host callable.
     function tags(self) -> FunctionTag[] throws never {
-        let builders = self._tag_builders();
-        let out: FunctionTag[] = [];
-        for (let i = 0; i < builders.length(); i += 1) {
+        own builders = self._tag_builders();
+        own out: FunctionTag[] = [];
+        for (own i = 0; i < builders.length(); i += 1) {
             out.push(builders[i]());
         }
         out
@@ -493,18 +493,18 @@ class Package {
         throws unknown
     {
         // The macros take time, and someone else can change these meanwhile.
-        let files = { ...files };
-        let packages = { ...packages };
-        let answers: map<string, string> = {};
+        own files = { ...files };
+        own packages = { ...packages };
+        own answers: map<string, string> = {};
         while (true) {
             // The compiler keeps nothing between two calls. It gets as far as the
             // next run of macros that `answers` does not have.
-            let artifact = Package._compile(files, packages, answers);
-            let step: string[] = Package._macro_step(artifact) else {
+            own artifact = Package._compile(files, packages, answers);
+            own step: string[] = Package._macro_step(artifact) else {
                 return Package._finish(artifact, packages);
             };
-            let answer = {
-                let main = Package._finish(artifact, packages)
+            own answer = {
+                own main = Package._finish(artifact, packages)
                     .get_function<(string) -> string throws unknown>("root._baml_macro_main");
                 main(step[1])
             } catch_all_panics (e) {
@@ -545,7 +545,7 @@ class Package {
     function get_class(self, name: string) -> root.Class | root.GenericClass
         throws root.errors.NotFound
     {
-        let found: root.Class | root.GenericClass = self.find_class(name) else {
+        own found: root.Class | root.GenericClass = self.find_class(name) else {
             throw root.errors.NotFound {
                 message: "no class named " + name + " in this package",
             };
@@ -567,7 +567,7 @@ class Package {
     /// - `reflect.errors.NotFound` if the package exports no enum called
     ///   `name`.
     function get_enum(self, name: string) -> root.Enum throws root.errors.NotFound {
-        let found: root.Enum = self.find_enum(name) else {
+        own found: root.Enum = self.find_enum(name) else {
             throw root.errors.NotFound {
                 message: "no enum named " + name + " in this package",
             };
@@ -590,7 +590,7 @@ class Package {
     function get_interface(self, name: string) -> root.Interface | root.GenericInterface
         throws root.errors.NotFound
     {
-        let found: root.Interface | root.GenericInterface = self.find_interface(name) else {
+        own found: root.Interface | root.GenericInterface = self.find_interface(name) else {
             throw root.errors.NotFound {
                 message: "no interface named " + name + " in this package",
             };
@@ -614,10 +614,10 @@ class Package {
     function with_types(self, types: map<string, root.TypeView>) -> Package
         throws root.errors.CompilationError
     {
-        let mounted: map<string, root.Type> = {};
+        own mounted: map<string, root.Type> = {};
         // NOTE: an index loop, not `for ... in`; see `AnyClass.get_field`.
-        for (let i = 0; i < types.length(); i += 1) {
-            let pair: (string, root.TypeView) = types._entry_at(i) else {
+        for (own i = 0; i < types.length(); i += 1) {
+            own pair: (string, root.TypeView) = types._entry_at(i) else {
                 continue;
             };
             mounted[pair.0] = pair.1.as_type();
@@ -649,7 +649,7 @@ class Package {
                     message: "no function named " + name + " in this package",
                 };
             },
-            let fn_val => fn_val,
+            own fn_val => fn_val,
         }
     }
 
@@ -714,12 +714,12 @@ class Package {
         // whichever namespace its first test file is. The loop calls `next`
         // itself: `reflect` cannot depend on `baml`, which declares the
         // `Iterable` implementations a `for` loop goes through.
-        let globals = self.globals();
-        let names = globals.keys();
+        own globals = self.globals();
+        own names = globals.keys();
         while (true) {
-            if let name: string = names.next() {
+            if own name: string = names.next() {
                 if (name.ends_with(".$tests")) {
-                    if let sources: _TestSource[] = globals[name] {
+                    if own sources: _TestSource[] = globals[name] {
                         if (sources.length() > 0) {
                             return sources[0].package_tests(self);
                         }
@@ -747,7 +747,7 @@ rust function _render_cause(value: unknown) -> string throws never
 /// Returns the runtime signature of `f`.
 ///
 /// Usage:
-///   let sig = reflect.signature(f)
+///   own sig = reflect.signature(f)
 ///   sig.returns.to_string()
 //rust:allow_object_writes
 rust function signature(f: AnyFunction) -> Signature throws never

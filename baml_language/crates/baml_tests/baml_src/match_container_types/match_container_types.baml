@@ -41,7 +41,7 @@ test "match_container_string_list" {
 // ─── 2. list element discrimination via `is` ──────────────────────────────────
 
 function int_list_is_int_array_fn() -> bool {
-    let x: int[] | string[] = [1, 2, 3];
+    own x: int[] | string[] = [1, 2, 3];
     x is int[]
 }
 
@@ -50,7 +50,7 @@ test "is_int_list_is_int_array" {
 }
 
 function string_list_is_int_array_fn() -> bool {
-    let x: int[] | string[] = ["a", "b"];
+    own x: int[] | string[] = ["a", "b"];
     x is int[]
 }
 
@@ -62,13 +62,13 @@ test "is_string_list_is_not_int_array" {
 
 function classify_map(x: map<string, int> | map<string, string>) -> string {
     match (x) {
-        let a: map<string, int> => "int values",
-        let b: map<string, string> => "string values",
+        own a: map<string, int> => "int values",
+        own b: map<string, string> => "string values",
     }
 }
 
 function classify_int_map_fn() -> string {
-    let m: map<string, int> = { "k": 1 };
+    own m: map<string, int> = { "k": 1 };
     classify_map(m)
 }
 
@@ -77,7 +77,7 @@ test "match_container_int_map" {
 }
 
 function classify_string_map_fn() -> string {
-    let m: map<string, string> = { "k": "v" };
+    own m: map<string, string> = { "k": "v" };
     classify_map(m)
 }
 
@@ -96,11 +96,11 @@ test "match_container_string_map" {
 
 function classify_switch(x: int[] | string[] | int | string | bool) -> string {
     match (x) {
-        let a: int[] => "ints",
-        let b: string[] => "strings",
-        let n: int => "int",
-        let s: string => "string",
-        let f: bool => "bool",
+        own a: int[] => "ints",
+        own b: string[] => "strings",
+        own n: int => "int",
+        own s: string => "string",
+        own f: bool => "bool",
     }
 }
 
@@ -138,8 +138,8 @@ test "match_switch_prims_still_dispatch" {
 
 function classify_union_element(u: (int | string)[] | int[]) -> string {
     match (u) {
-        let i: int[] => "ints",
-        let m: (int | string)[] => "mixed",
+        own i: int[] => "ints",
+        own m: (int | string)[] => "mixed",
     }
 }
 
@@ -150,13 +150,13 @@ function classify_union_element(u: (int | string)[] | int[]) -> string {
 // original `int[]`).
 function classify_union_element_mixed_first(u: (int | string)[] | int[]) -> string {
     match (u) {
-        let m: (int | string)[] => "mixed",
-        let i: int[] => "ints",
+        own m: (int | string)[] => "mixed",
+        own i: int[] => "ints",
     }
 }
 
 function int_list_vs_union_element_arm_fn() -> string {
-    let a: int[] = [1, 2];
+    own a: int[] = [1, 2];
     classify_union_element(a)
 }
 
@@ -165,7 +165,7 @@ test "match_invariance_int_list_not_member_of_union_element_arm" {
 }
 
 function union_element_constructed_matches_fn() -> string {
-    let v: (int | string)[] = [1, 2];
+    own v: (int | string)[] = [1, 2];
     classify_union_element(v)
 }
 
@@ -174,7 +174,7 @@ test "match_invariance_union_element_constructed_list_matches" {
 }
 
 function mixed_first_int_list_fn() -> string {
-    let a: int[] = [1, 2];
+    own a: int[] = [1, 2];
     classify_union_element_mixed_first(a)
 }
 
@@ -183,7 +183,7 @@ test "match_invariance_mixed_first_arm_does_not_capture_int_list" {
 }
 
 function mixed_first_union_list_fn() -> string {
-    let v: (int | string)[] = [1, 2];
+    own v: (int | string)[] = [1, 2];
     classify_union_element_mixed_first(v)
 }
 
@@ -199,7 +199,7 @@ test "match_invariance_mixed_first_arm_captures_union_list" {
 // literal adopts the ascribed element type) IS a member.
 
 function int_list_is_not_unknown_list_fn() -> bool {
-    let a: int[] = [1, 2];
+    own a: int[] = [1, 2];
     // Widen to `unknown` (the top type — sound under any variance) before
     // testing. Tested directly on the `int[]`-typed local, TIR's covariant
     // container narrowing — a defect under removal; containers are never
@@ -207,7 +207,7 @@ function int_list_is_not_unknown_list_fn() -> bool {
     // want to pin into a tautology. `unknown ∩ unknown[]` keeps the written
     // pattern, and stays correct once narrowing is invariant (at which point
     // the direct form works too).
-    let u: unknown = a;
+    own u: unknown = a;
     u is unknown[]
 }
 
@@ -216,7 +216,7 @@ test "is_int_list_is_not_unknown_list" {
 }
 
 function unknown_list_is_unknown_list_fn() -> bool {
-    let v: unknown[] = [1, 2];
+    own v: unknown[] = [1, 2];
     v is unknown[]
 }
 
@@ -233,13 +233,13 @@ test "is_unknown_constructed_list_is_unknown_list" {
 // user-written top type.)
 function classify_unknown_vs_int(u: unknown[] | int[]) -> string {
     match (u) {
-        let a: unknown[] => "unknowns",
-        let i: int[] => "ints",
+        own a: unknown[] => "unknowns",
+        own i: int[] => "ints",
     }
 }
 
 function unknown_arm_rejects_int_list_fn() -> string {
-    let a: int[] = [1, 2];
+    own a: int[] = [1, 2];
     classify_unknown_vs_int(a)
 }
 
@@ -248,7 +248,7 @@ test "match_unknown_list_arm_rejects_int_list" {
 }
 
 function unknown_arm_captures_unknown_list_fn() -> string {
-    let v: unknown[] = [1, 2];
+    own v: unknown[] = [1, 2];
     classify_unknown_vs_int(v)
 }
 
@@ -264,9 +264,9 @@ test "match_unknown_list_arm_captures_unknown_list" {
 
 function lambda_in_list_arm(x: int[] | int) -> bool[] {
     match (x) {
-        let n: int => [],
-        let xs: int[] => {
-            let are_ints = (
+        own n: int => [],
+        own xs: int[] => {
+            own are_ints = (
                 a: int[] | string[],
                 b: int[] | string[],
                 c: int[] | string[],

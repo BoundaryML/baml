@@ -6,9 +6,9 @@ use crate::{
     LoweringDiagnostic,
     ast::{
         ArrayExprElement, AstSourceMap, BinaryOp, CallArg, CatchArm, CatchArmId, Expr, ExprBody,
-        ExprId, FunctionDefaults, LambdaDef, LambdaKind, LetOrigin, Literal, LoopOrigin, MatchArm,
-        MatchArmId, ObjectExprField, ObjectExprMember, Param, PatId, Pattern, Stmt, StmtId,
-        TemplateIfBranch, TemplateSegment, TypeAnnotId, TypeExpr, TypeExprKind,
+        ExprId, FunctionDefaults, LambdaDef, LambdaKind, Literal, LoopOrigin, MatchArm, MatchArmId,
+        ObjectExprField, ObjectExprMember, Param, PatId, Pattern, Stmt, StmtId, TemplateIfBranch,
+        TemplateSegment, TypeAnnotId, TypeExpr, TypeExprKind,
     },
 };
 
@@ -168,6 +168,9 @@ pub(crate) struct LoweringContext {
     /// calls using this variable name. This supports dynamic test generation inside
     /// `for`/`if` blocks inside a testset body.
     pub(crate) testset_collector_var: Option<Name>,
+    /// The spawns seen so far in the `scope` block being lowered; `None`
+    /// outside one, and in code that is a function of its own.
+    pub(crate) scope_spawns: Option<Vec<ExprId>>,
     pub(crate) diags: Vec<LoweringDiagnostic>,
     pub(crate) env_var_refs: Vec<EnvVarRef>,
     /// Expressions that contain unwrapped `?.` operators and need an `OptionalChain` wrapper.
@@ -179,20 +182,15 @@ pub(crate) struct LoweringContext {
     /// generated nodes are distinguishable from the user-written ones they wrap
     /// — see [`AstSourceMap::synthetic_exprs`]. Consumed by inlay hints.
     pub(crate) synthesizing: bool,
-    /// A file-scope binding's introducer keyword, which its caller checks
-    /// itself: a global requires `const`. The body-level `const` warning
-    /// skips this one token; a nested introducer, such as an alias chain's,
-    /// still gets it.
-    pub(crate) file_scope_introducer: Option<TextRange>,
     pub(crate) tag_values: Vec<ExprId>,
 }
 
 /// The elaborated form of a single `${…}` interpolation in an untagged
 /// backtick template (see [`LoweringContext::elaborate_default_interp`]):
-/// either a *value* to concatenate, or — for a side-effect-only `${ let … }` —
+/// either a *value* to concatenate, or — for a side-effect-only `${ own … }` —
 /// the raw statements it runs (which yield ""). Returning the statements lets
-/// the caller splice them into one enclosing concat scope so a `let` in one
-/// segment is visible to later segments (BEP-049 §4 cross-site `let`).
+/// the caller splice them into one enclosing concat scope so an `own` in one
+/// segment is visible to later segments (BEP-049 §4 cross-site `own`).
 enum InterpPart {
     Value(ExprId),
     Stmts(Vec<StmtId>),
@@ -209,18 +207,22 @@ impl LoweringContext {
             type_annotations: Arena::new(),
             source_map: AstSourceMap::new(),
             testset_collector_var: None,
+            scope_spawns: None,
             diags: Vec::new(),
             env_var_refs: Vec::new(),
             needs_chain_wrap: std::collections::HashSet::new(),
             synthesizing: false,
-            file_scope_introducer: None,
             tag_values: Vec::new(),
         }
     }
 
-    pub(crate) fn warn_const_introducer(&mut self, span: TextRange) {
-        self.diags
-            .push(LoweringDiagnostic::ConstBindingIntroducer { span });
+    /// Lower code that is a function of its own with `lower`: a `spawn` in it
+    /// belongs to no `scope` around it.
+    pub(crate) fn outside_scope<R>(&mut self, lower: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = self.scope_spawns.take();
+        let result = lower(self);
+        self.scope_spawns = saved;
+        result
     }
 
     pub(crate) fn alloc_expr(&mut self, expr: Expr, range: TextRange) -> ExprId {
@@ -449,9 +451,9 @@ impl LoweringContext {
             });
         }
 
-        // Hoisting path: build `{ let acc = ""; <…>; acc }` where each value
+        // Hoisting path: build `{ own acc = ""; <…>; acc }` where each value
         // part appends `acc = acc + part` and each side-effect-only segment
-        // splices its statements in directly, so a `let` it binds stays visible
+        // splices its statements in directly, so an `own` it binds stays visible
         // to every later segment. The accumulator name leads with a space so it
         // is unparseable as a user identifier and can never collide; name
         // resolution is plain string equality, so the synthesized references
@@ -466,16 +468,15 @@ impl LoweringContext {
             span,
         );
         let empty_init = self.alloc_expr(Expr::Literal(Literal::String(String::new())), span);
-        let acc_let = self.alloc_stmt(
-            Stmt::Let {
+        let acc_binding = self.alloc_stmt(
+            Stmt::Binding {
                 pattern: acc_pat,
                 initializer: Some(empty_init),
-                origin: LetOrigin::Source,
                 else_branch: None,
             },
             span,
         );
-        let mut block_stmts: Vec<StmtId> = vec![acc_let];
+        let mut block_stmts: Vec<StmtId> = vec![acc_binding];
         for part in parts {
             match part {
                 InterpPart::Value(value) => {
@@ -563,13 +564,13 @@ impl LoweringContext {
         let mut stmts = stmts.to_vec();
         if let Some(t) = tail {
             let prev_synth = std::mem::replace(&mut self.synthesizing, true);
-            stmts.push(self.unit_let(t, span));
+            stmts.push(self.unit_binding(t, span));
             self.synthesizing = prev_synth;
         }
         Some(stmts)
     }
 
-    fn unit_let(&mut self, value: ExprId, span: TextRange) -> StmtId {
+    fn unit_binding(&mut self, value: ExprId, span: TextRange) -> StmtId {
         let null = self.alloc_pattern(Pattern::Type(TypeExprKind::Null.at(span)), span);
         let pattern = self.alloc_pattern(
             Pattern::Bind {
@@ -579,10 +580,9 @@ impl LoweringContext {
             span,
         );
         self.alloc_stmt(
-            Stmt::Let {
+            Stmt::Binding {
                 pattern,
                 initializer: Some(value),
-                origin: LetOrigin::Source,
                 else_branch: None,
             },
             span,
@@ -591,18 +591,18 @@ impl LoweringContext {
 
     /// Is `expr` a syntactically unit-valued expression when it sits in a
     /// block's tail position? Only the implicit-unit forms qualify: an
-    /// `if`/`if let` with no `else` branch (which evaluates to `null`), an
+    /// `if`/`if own` with no `else` branch (which evaluates to `null`), an
     /// `else if` chain that ends in one, or a nested block whose own tail is
-    /// unit. `while`/`for`/assignment/`let`/`return`/`throw`/`break`/
+    /// unit. `while`/`for`/assignment/`own`/`return`/`throw`/`break`/
     /// `continue` are lowered as `Stmt`s (never a `tail_expr`), so they're
     /// already covered by the no-tail case and need not appear here.
     fn is_unit_tail(&self, expr: ExprId) -> bool {
         match &self.exprs[expr] {
-            Expr::If { else_branch, .. } | Expr::IfLet { else_branch, .. } => else_branch
+            Expr::If { else_branch, .. } | Expr::IfBinding { else_branch, .. } => else_branch
                 .is_none_or(|else_branch| {
                     matches!(
                         self.exprs[else_branch],
-                        Expr::If { .. } | Expr::IfLet { .. }
+                        Expr::If { .. } | Expr::IfBinding { .. }
                     ) && self.is_unit_tail(else_branch)
                 }),
             Expr::Block { tail_expr, .. } => {
@@ -682,7 +682,7 @@ impl LoweringContext {
     }
 
     /// Elaborate a `${for (p in c)}…${endfor}` to an accumulator block:
-    /// `{ let acc = ""; for (p in c) { acc = acc + <body>; } acc }`.
+    /// `{ own acc = ""; for (p in c) { acc = acc + <body>; } acc }`.
     fn elaborate_default_for(
         &mut self,
         binding: PatId,
@@ -696,7 +696,7 @@ impl LoweringContext {
         // a user identifier, so it can never collide with a user binding; name
         // resolution is plain string equality, so the synthesized references
         // below still resolve to it. References sit at an empty range after the
-        // template so they land inside the let binding's visibility window.
+        // template so they land inside the binding's visibility window.
         let after_span = TextRange::empty(span.end());
         let acc_name = Name::new(" __m3_for");
         let acc_pat = self.alloc_pattern(
@@ -707,11 +707,10 @@ impl LoweringContext {
             span,
         );
         let empty_init = self.alloc_expr(Expr::Literal(Literal::String(String::new())), span);
-        let let_stmt = self.alloc_stmt(
-            Stmt::Let {
+        let binding_stmt = self.alloc_stmt(
+            Stmt::Binding {
                 pattern: acc_pat,
                 initializer: Some(empty_init),
-                origin: LetOrigin::Source,
                 else_branch: None,
             },
             span,
@@ -758,7 +757,7 @@ impl LoweringContext {
         let acc_tail = self.alloc_expr(Expr::Path(baml_base::Path::bare(acc_name)), after_span);
         self.alloc_expr(
             Expr::Block {
-                stmts: vec![let_stmt, for_stmt],
+                stmts: vec![binding_stmt, for_stmt],
                 tail_expr: Some(acc_tail),
             },
             span,
@@ -785,11 +784,10 @@ impl LoweringContext {
             span,
         );
         let empty_init = self.alloc_expr(Expr::Literal(Literal::String(String::new())), span);
-        let acc_let = self.alloc_stmt(
-            Stmt::Let {
+        let acc_binding = self.alloc_stmt(
+            Stmt::Binding {
                 pattern: acc_pat,
                 initializer: Some(empty_init),
-                origin: LetOrigin::Source,
                 else_branch: None,
             },
             span,
@@ -837,7 +835,7 @@ impl LoweringContext {
         let acc_tail = self.alloc_expr(Expr::Path(baml_base::Path::bare(acc_name)), after_span);
         self.alloc_expr(
             Expr::Block {
-                stmts: vec![acc_let, init, while_stmt],
+                stmts: vec![acc_binding, init, while_stmt],
                 tail_expr: Some(acc_tail),
             },
             span,
@@ -879,8 +877,8 @@ impl LoweringContext {
         let cur = Name::new(" __tt_cur");
 
         let mut stmts: Vec<StmtId> = Vec::new();
-        stmts.push(self.tt_let_typed_empty_list(&parts, TypeExprKind::String.at(span), span));
-        stmts.push(self.tt_let_typed_empty_list(&values, TypeExprKind::Unknown.at(span), span));
+        stmts.push(self.tt_typed_empty_list(&parts, TypeExprKind::String.at(span), span));
+        stmts.push(self.tt_typed_empty_list(&values, TypeExprKind::Unknown.at(span), span));
         let at = TextRange::empty(span.start());
         let cur_init = self.alloc_expr(Expr::Literal(Literal::String(String::new())), at);
         let cur_pat = self.alloc_pattern(
@@ -891,10 +889,9 @@ impl LoweringContext {
             at,
         );
         stmts.push(self.alloc_stmt(
-            Stmt::Let {
+            Stmt::Binding {
                 pattern: cur_pat,
                 initializer: Some(cur_init),
-                origin: LetOrigin::Source,
                 else_branch: None,
             },
             at,
@@ -1072,9 +1069,9 @@ impl LoweringContext {
         }
     }
 
-    fn tt_let_typed_empty_list(&mut self, name: &Name, elem: TypeExpr, span: TextRange) -> StmtId {
+    fn tt_typed_empty_list(&mut self, name: &Name, elem: TypeExpr, span: TextRange) -> StmtId {
         // Anchor the binding at the template start so its visibility window
-        // (`visible_from == let.span.end`) begins at `span.start`, letting the
+        // (from the binding's end) begins at `span.start`, letting the
         // start-anchored accumulator references (see `tt_path`) resolve to it.
         let at = TextRange::empty(span.start());
         let list_ty = TypeExprKind::List {
@@ -1096,10 +1093,9 @@ impl LoweringContext {
             at,
         );
         self.alloc_stmt(
-            Stmt::Let {
+            Stmt::Binding {
                 pattern: pat,
                 initializer: Some(empty),
-                origin: LetOrigin::Source,
                 else_branch: None,
             },
             at,
@@ -1109,7 +1105,7 @@ impl LoweringContext {
     /// A `Path` reference to a synthetic accumulator local. Anchored at an
     /// empty range at the *start* of the template — inside the closure's
     /// `ScopeKind::Lambda` range `[span.start, span.end)` (so it resolves) and
-    /// `>=` each accumulator `let`'s visibility (also anchored at the start).
+    /// `>=` each accumulator `own`'s visibility (also anchored at the start).
     /// `span.end` would be the exclusive scope boundary → out of scope.
     fn tt_path(&mut self, name: &Name, span: TextRange) -> ExprId {
         let at = TextRange::empty(span.start());

@@ -64,22 +64,22 @@ class OaImagesResponse {
 /// null-free base).
 function _oai_images_drop_nulls(value: baml.json.json) -> baml.json.json {
     match (value) {
-        let object: map<string, baml.json.json> => {
-            let out: map<string, baml.json.json> = {};
-            for (let (let key, let entry) in object.entries()) {
+        own object: map<string, baml.json.json> => {
+            own out: map<string, baml.json.json> = {};
+            for (own (key, entry) in object.entries()) {
                 match (entry) {
                     null => null,
                     _ => {
-                        let _ = out.set(key, _oai_images_drop_nulls(entry));
+                        own _ = out.set(key, _oai_images_drop_nulls(entry));
                         null
                     },
                 };
             }
             out
         },
-        let items: baml.json.json[] => {
-            let out: baml.json.json[] = [];
-            for (let item in items) {
+        own items: baml.json.json[] => {
+            own out: baml.json.json[] = [];
+            for (own item in items) {
                 out.push(_oai_images_drop_nulls(item));
             }
             out
@@ -89,7 +89,7 @@ function _oai_images_drop_nulls(value: baml.json.json) -> baml.json.json {
 }
 
 function _oai_images_media_rejected(kind: string) -> ai.errors.InvalidRequest {
-    let detail = `Images API only supports text prompts; found ${kind} input`;
+    own detail = `Images API only supports text prompts; found ${kind} input`;
     ai.errors.InvalidRequest {
         provider: "openai-images",
         status_code: null,
@@ -99,16 +99,16 @@ function _oai_images_media_rejected(kind: string) -> ai.errors.InvalidRequest {
 }
 
 function _oai_images_collect(blocks: ai.content.Block[], parts: string[]) -> void {
-    for (let block in blocks) {
+    for (own block in blocks) {
         match (block) {
-            let text: ai.content.Text => {
-                let trimmed = text.text.trim();
+            own text: ai.content.Text => {
+                own trimmed = text.text.trim();
                 if (trimmed != "") {
                     parts.push(trimmed);
                 }
                 null
             },
-            let media: ai.content.Media => {
+            own media: ai.content.Media => {
                 throw _oai_images_media_rejected(media.kind());
             },
         };
@@ -116,16 +116,16 @@ function _oai_images_collect(blocks: ai.content.Block[], parts: string[]) -> voi
 }
 
 function _oai_images_prompt_text(prompt: ai.Prompt, journal: ai.Journal) -> string {
-    let parts: string[] = [];
-    for (let message in prompt.messages()) {
+    own parts: string[] = [];
+    for (own message in prompt.messages()) {
         _oai_images_collect(ai.wire.prompt_blocks(message), parts);
     }
-    for (let event in journal.entries()) {
-        if let user: ai.events.UserMessage = event {
+    for (own event in journal.entries()) {
+        if own user: ai.events.UserMessage = event {
             _oai_images_collect(user.content, parts);
         }
     }
-    let joined = parts.join("\n\n");
+    own joined = parts.join("\n\n");
     if (joined == "") {
         throw ai.errors.InvalidRequest {
             provider: "openai-images",
@@ -138,7 +138,7 @@ function _oai_images_prompt_text(prompt: ai.Prompt, journal: ai.Journal) -> stri
 }
 
 function _oai_images_response_format(model: string, explicit: string?) -> string? {
-    if let chosen: string = explicit {
+    if own chosen: string = explicit {
         return chosen;
     }
     if (model.starts_with("gpt-image")) {
@@ -155,7 +155,7 @@ function _oai_images_trim_slash(url: string) -> string {
 }
 
 function _oai_images_escape_query(raw: string) -> string {
-    let escaped = raw
+    own escaped = raw
         .replace_all("%", "%25")
         .replace_all(" ", "%20")
         .replace_all("&", "%26")
@@ -166,9 +166,9 @@ function _oai_images_escape_query(raw: string) -> string {
 }
 
 function _oai_images_with_query(url: string, params: map<string, string>?) -> string {
-    let pairs: string[] = [];
-    if let configured: map<string, string> = params {
-        for (let (let key, let entry_value) in configured.entries()) {
+    own pairs: string[] = [];
+    if own configured: map<string, string> = params {
+        for (own (key, entry_value) in configured.entries()) {
             pairs.push(
                 `${_oai_images_escape_query(key)}=${_oai_images_escape_query(entry_value)}`,
             );
@@ -177,7 +177,7 @@ function _oai_images_with_query(url: string, params: map<string, string>?) -> st
     if (pairs.length() == 0) {
         return url;
     }
-    let separator = if (url.includes("?")) { "&" } else { "?" };
+    own separator = if (url.includes("?")) { "&" } else { "?" };
     `${url}${separator}${pairs.join("&")}`
 }
 
@@ -185,14 +185,14 @@ function _oai_images_with_query(url: string, params: map<string, string>?) -> st
 /// stores them), then auth for a live request. A preview leaves user-supplied
 /// auth intact without resolving or exposing the configured credential.
 function _oai_images_headers(c: root.ImageClient, preview: bool = false) -> map<string, string> {
-    let headers: map<string, string> = { "content-type": "application/json" };
-    if let extra: map<string, string> = c.headers {
-        for (let (let name, let entry_value) in extra.entries()) {
-            let _ = headers.set(name.to_lower_case(), entry_value);
+    own headers: map<string, string> = { "content-type": "application/json" };
+    if own extra: map<string, string> = c.headers {
+        for (own (name, entry_value) in extra.entries()) {
+            own _ = headers.set(name.to_lower_case(), entry_value);
         }
     }
     if (!preview) {
-        let _ = headers.set("authorization", `Bearer ${c.resolved_api_key()}`);
+        own _ = headers.set("authorization", `Bearer ${c.resolved_api_key()}`);
     }
     headers
 }
@@ -210,15 +210,15 @@ function images_render(
             raw_body: null,
         };
     }
-    let journal = ai.wire.sanitize_for_client(input.journal, "openai-images", c.model);
+    own journal = ai.wire.sanitize_for_client(input.journal, "openai-images", c.model);
     // The schema block an ordinary client injects is noise for an image
     // endpoint (`Return an image output.` is the only shape it can produce),
     // so the rendered prompt carries the authored text alone.
-    let text = _oai_images_prompt_text(
+    own text = _oai_images_prompt_text(
         (input.prompt)(ai.internal.build_output_format(input.output_type)),
         journal,
     );
-    let request = OaImagesRequest {
+    own request = OaImagesRequest {
         model: c.model,
         prompt: text,
         n: c.n,
@@ -232,9 +232,9 @@ function images_render(
         user: c.user,
         response_format: _oai_images_response_format(c.model, c.response_format),
     };
-    let base = _oai_images_drop_nulls(baml.json.from(request));
-    let merged = ai.wire.merge_request_body(base, c.request_body);
-    let url = _oai_images_with_query(
+    own base = _oai_images_drop_nulls(baml.json.from(request));
+    own merged = ai.wire.merge_request_body(base, c.request_body);
+    own url = _oai_images_with_query(
         `${_oai_images_trim_slash(c.resolved_base_url() ?? "https://api.openai.com/v1")}/images/generations`,
         c.query_params,
     );
@@ -247,7 +247,7 @@ function images_render(
 }
 
 function _oai_images_mime(format: string?) -> string {
-    let normalized = (format ?? "png").to_lower_case();
+    own normalized = (format ?? "png").to_lower_case();
     match (normalized) {
         "jpeg" | "jpg" => "image/jpeg",
         "webp" => "image/webp",
@@ -257,8 +257,8 @@ function _oai_images_mime(format: string?) -> string {
 }
 
 function _oai_images_fetch_inline(location: string, fallback_mime: string) -> image {
-    let response = baml.http.fetch(location) catch_all (e) {
-        let timeout: baml.errors.Timeout => throw timeout,
+    own response = baml.http.fetch(location) catch_all (e) {
+        own timeout: baml.errors.Timeout => throw timeout,
         _ => {
             throw ai.errors.NetworkFailure {
                 status_code: null,
@@ -280,11 +280,11 @@ function _oai_images_fetch_inline(location: string, fallback_mime: string) -> im
             raw_body: null,
         };
     }
-    let reported = (response.headers.get("content-type") ?? "")
+    own reported = (response.headers.get("content-type") ?? "")
         .split(";")
         .at(0)
         ?? "";
-    let mime = if (reported.trim() == "") {
+    own mime = if (reported.trim() == "") {
         fallback_mime
     } else {
         reported.trim()
@@ -293,13 +293,13 @@ function _oai_images_fetch_inline(location: string, fallback_mime: string) -> im
 }
 
 function _oai_images_block(datum: OaImageDatum, mime: string) -> ai.content.Media? {
-    if let encoded: string = datum.b64_json {
+    if own encoded: string = datum.b64_json {
         return ai.content.Media.new(
             value = baml.media.Image.from_base64(encoded, mime),
             revised_prompt = datum.revised_prompt,
         );
     }
-    if let location: string = datum.url {
+    if own location: string = datum.url {
         return ai.content.Media.new(
             value = _oai_images_fetch_inline(location, mime),
             revised_prompt = datum.revised_prompt,
@@ -309,11 +309,11 @@ function _oai_images_block(datum: OaImageDatum, mime: string) -> ai.content.Medi
 }
 
 function images_parse(c: root.ImageClient, resp: OaImagesResponse) -> ai.ModelTurn {
-    let mime = _oai_images_mime(resp.output_format ?? c.output_format);
-    let data: OaImageDatum[] = resp.data ?? [];
-    let content: ai.content.ModelBlock[] = [];
-    for (let datum in data) {
-        if let block: ai.content.Media = _oai_images_block(datum, mime) {
+    own mime = _oai_images_mime(resp.output_format ?? c.output_format);
+    own data: OaImageDatum[] = resp.data ?? [];
+    own content: ai.content.ModelBlock[] = [];
+    for (own datum in data) {
+        if own block: ai.content.Media = _oai_images_block(datum, mime) {
             content.push(block);
         }
     }
@@ -334,7 +334,7 @@ function images_parse(c: root.ImageClient, resp: OaImagesResponse) -> ai.ModelTu
 }
 
 function images_usage(resp: OaImagesResponse) -> ai.events.Usage? {
-    if let reported: OaImagesUsage = resp.usage {
+    if own reported: OaImagesUsage = resp.usage {
         ai.events.Usage {
             input_tokens: reported.input_tokens,
             output_tokens: reported.output_tokens,
@@ -347,8 +347,8 @@ function images_usage(resp: OaImagesResponse) -> ai.events.Usage? {
 }
 
 function images_invoke(c: root.ImageClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
-    let req = ai.LlmTimeoutOptions._resolve(c.timeout)._apply(images_render(c, input));
-    let sent = ai.wire.send_as_with_wire<OaImagesResponse>(
+    own req = ai.LlmTimeoutOptions._resolve(c.timeout)._apply(images_render(c, input));
+    own sent = ai.wire.send_as_with_wire<OaImagesResponse>(
         req,
         ai.events.ModelKey {
             provider: c.provider(),

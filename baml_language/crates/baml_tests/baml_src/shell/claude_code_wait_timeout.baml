@@ -18,7 +18,7 @@ function CcTimeoutProbeSpec(client: ai.Client? = null, on_event: ((ai.events.Eve
 }
 
 function cc_timeout_probe_input() -> ai.ModelTurnInput {
-    let spec = CcTimeoutProbeSpec_spec();
+    own spec = CcTimeoutProbeSpec_spec();
     ai.ModelTurnInput {
         prompt: spec.prompt_template,
         journal: ai.Journal.new(spec),
@@ -35,20 +35,20 @@ function cc_timeout_probe_script() -> string {
 
 // "ok", or the first property of the thrown timeout that was wrong.
 function cc_process_wait_timeout_outcome() -> string {
-    let dir = baml.fs.make_temp_dir("baml-claude-code-timeout-");
+    own dir = baml.fs.make_temp_dir("baml-claude-code-timeout-");
     defer { baml.fs.remove_dir_all(dir) }
-    let executable = baml.path.join([dir, "claude-code-timeout-probe.sh"]);
+    own executable = baml.path.join([dir, "claude-code-timeout-probe.sh"]);
     baml.fs.write(executable, cc_timeout_probe_script());
     baml.fs.chmod(executable, 0o700);
-    let cl = claude_code.ClaudeCodeClient.new(
+    own cl = claude_code.ClaudeCodeClient.new(
         model = "offline-timeout-probe",
         executable = executable,
         // Leaves room for process startup and result parsing under load; the
         // wait after the result is what must time out.
         timeout_ms = 5000,
     );
-    let _ = cl.invoke(cc_timeout_probe_input()) catch_all (e) {
-        let timeout: baml.errors.Timeout => {
+    own _ = cl.invoke(cc_timeout_probe_input()) catch_all (e) {
+        own timeout: baml.errors.Timeout => {
             if (!timeout.message.includes("timed out after 5000ms")) {
                 return `message: ${timeout.message}`;
             }

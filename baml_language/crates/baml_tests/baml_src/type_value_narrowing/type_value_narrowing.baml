@@ -1,4 +1,4 @@
-// Runtime narrowing of the `type` metatype — `is`, `if let`, and `match`,
+// Runtime narrowing of the `type` metatype — `is`, `if own`, and `match`,
 // standalone, inside unions, optionals, and containers.
 //
 // Regression coverage for the emitter bug where the `type` leaf had no arm in
@@ -17,7 +17,7 @@
 // ── Group A: `is reflect.Type` on a bare `type` value ─────────────────────────────────
 
 function type_is_type() -> string {
-    let v = int.type()
+    own v = int.type()
     `${v is reflect.Type}|${v is int}|${v is string}`
 }
 
@@ -27,9 +27,9 @@ test "type_is_type_positive_and_negatives" {
 
 // A non-`type` value is not a `type`.
 function non_type_is_not_type() -> string {
-    let i = 7
-    let s = "int"
-    let xs = [1, 2]
+    own i = 7
+    own s = "int"
+    own xs = [1, 2]
     `${i is reflect.Type}|${s is reflect.Type}|${xs is reflect.Type}`
 }
 
@@ -39,9 +39,9 @@ test "non_type_values_are_not_type" {
 
 // A `type` value stays a `type` whichever type it reflects.
 function type_of_various_is_type() -> string {
-    let a = string.type()
-    let b = reflect.Type.of<int[]>()
-    let c = reflect.Type.of<map<string, int>>()
+    own a = string.type()
+    own b = reflect.Type.of<int[]>()
+    own c = reflect.Type.of<map<string, int>>()
     `${a is reflect.Type}|${b is reflect.Type}|${c is reflect.Type}`
 }
 
@@ -52,7 +52,7 @@ test "type_of_any_argument_is_type" {
 // ── Group B: `reflect.Type | int` union, both directions ──────────────────────────────
 
 function union_holding_type_is() -> string {
-    let v: reflect.Type | int = int.type()
+    own v: reflect.Type | int = int.type()
     `${v is reflect.Type}|${v is int}`
 }
 
@@ -61,7 +61,7 @@ test "union_holding_type_narrows_to_type" {
 }
 
 function union_holding_int_is() -> string {
-    let v: reflect.Type | int = 42
+    own v: reflect.Type | int = 42
     `${v is reflect.Type}|${v is int}`
 }
 
@@ -69,38 +69,38 @@ test "union_holding_int_narrows_to_int" {
     assert.equal(union_holding_int_is(), "false|true")
 }
 
-// `if let` over the union, both inhabitants.
-function union_if_let_type() -> string {
-    let v: reflect.Type | int = bool.type()
-    if let t: reflect.Type = v {
+// `if own` over the union, both inhabitants.
+function union_if_own_type() -> string {
+    own v: reflect.Type | int = bool.type()
+    if own t: reflect.Type = v {
         `type:${t.to_string()}`
     } else {
         "not-a-type"
     }
 }
 
-test "union_if_let_binds_type_arm" {
-    assert.equal(union_if_let_type(), "type:bool")
+test "union_if_own_binds_type_arm" {
+    assert.equal(union_if_own_type(), "type:bool")
 }
 
-function union_if_let_int() -> string {
-    let v: reflect.Type | int = 9
-    if let t: reflect.Type = v {
+function union_if_own_int() -> string {
+    own v: reflect.Type | int = 9
+    if own t: reflect.Type = v {
         `type:${t.to_string()}`
     } else {
         "not-a-type"
     }
 }
 
-test "union_if_let_skips_type_arm_for_int" {
-    assert.equal(union_if_let_int(), "not-a-type")
+test "union_if_own_skips_type_arm_for_int" {
+    assert.equal(union_if_own_int(), "not-a-type")
 }
 
 // `match` over the union — `type` arm first.
 function union_match_type_first(v: reflect.Type | int) -> string {
     match (v) {
-        let t: reflect.Type => `type:${t.to_string()}`,
-        let i: int => `int:${i}`,
+        own t: reflect.Type => `type:${t.to_string()}`,
+        own i: int => `int:${i}`,
     }
 }
 
@@ -116,8 +116,8 @@ test "union_match_int_arm_fires_for_int" {
 // final arm, so its test is elided; the `int` arm carries the refutable test.
 function union_match_int_first(v: reflect.Type | int) -> string {
     match (v) {
-        let i: int => `int:${i}`,
-        let t: reflect.Type => `type:${t.to_string()}`,
+        own i: int => `int:${i}`,
+        own t: reflect.Type => `type:${t.to_string()}`,
     }
 }
 
@@ -132,9 +132,9 @@ test "reversed_match_int_arm_fires_for_int" {
 // A three-member union: `type` must not be swallowed by a sibling leaf.
 function union_three_way(v: reflect.Type | int | string) -> string {
     match (v) {
-        let t: reflect.Type => `type:${t.to_string()}`,
-        let s: string => `string:${s}`,
-        let i: int => `int:${i}`,
+        own t: reflect.Type => `type:${t.to_string()}`,
+        own s: string => `string:${s}`,
+        own i: int => `int:${i}`,
     }
 }
 
@@ -153,9 +153,9 @@ test "three_way_union_dispatches_int" {
 // ── Group C: `reflect.Type?` optionals ────────────────────────────────────────────────
 
 function optional_type_present() -> string {
-    let v: reflect.Type? = float.type()
-    let is_t = v is reflect.Type
-    if let t: reflect.Type = v {
+    own v: reflect.Type? = float.type()
+    own is_t = v is reflect.Type
+    if own t: reflect.Type = v {
         `${is_t}|${t.to_string()}`
     } else {
         `${is_t}|none`
@@ -167,9 +167,9 @@ test "optional_type_present_narrows" {
 }
 
 function optional_type_absent() -> string {
-    let v: reflect.Type? = null
-    let is_t = v is reflect.Type
-    if let t: reflect.Type = v {
+    own v: reflect.Type? = null
+    own is_t = v is reflect.Type
+    if own t: reflect.Type = v {
         `${is_t}|${t.to_string()}`
     } else {
         `${is_t}|none`
@@ -183,13 +183,13 @@ test "optional_type_absent_does_not_narrow" {
 // ── Group D: `(reflect.Type | string)[]` iteration ────────────────────────────────────
 
 function classify_mixed_list() -> string {
-    let items: (reflect.Type | string)[] = [
+    own items: (reflect.Type | string)[] = [
         int.type(),
         "plain",
         reflect.Type.of<bool[]>(),
     ]
-    let out: string[] = []
-    for (let item in items) {
+    own out: string[] = []
+    for (own item in items) {
         if (item is reflect.Type) {
             out.push("T")
         } else {
@@ -204,16 +204,16 @@ test "mixed_list_classifies_each_element" {
 }
 
 function render_mixed_list() -> string {
-    let items: (reflect.Type | string)[] = [
+    own items: (reflect.Type | string)[] = [
         int.type(),
         "plain",
         reflect.Type.of<bool[]>(),
     ]
-    let out: string[] = []
-    for (let item in items) {
+    own out: string[] = []
+    for (own item in items) {
         match (item) {
-            let t: reflect.Type => out.push(t.to_string()),
-            let s: string => out.push(s),
+            own t: reflect.Type => out.push(t.to_string()),
+            own s: string => out.push(s),
         }
     }
     out.join(",")
@@ -226,9 +226,9 @@ test "mixed_list_match_renders_each_element" {
 // ── Group E: `reflect.Type.of` equality is unaffected ─────────────────────────
 
 function type_equality() -> string {
-    let a = int.type()
-    let b = int.type()
-    let c = string.type()
+    own a = int.type()
+    own b = int.type()
+    own c = string.type()
     `${a == b}|${a == c}|${a != c}`
 }
 
@@ -237,8 +237,8 @@ test "type_values_compare_structurally" {
 }
 
 function type_to_string_after_narrowing() -> string {
-    let v: reflect.Type | int = reflect.Type.of<map<string, int>>()
-    if let t: reflect.Type = v {
+    own v: reflect.Type | int = reflect.Type.of<map<string, int>>()
+    if own t: reflect.Type = v {
         t.to_string()
     } else {
         "unreachable"

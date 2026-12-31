@@ -1,7 +1,7 @@
 //! `#[derive(TokenTable)]` on the token enum.
 //!
 //! The enum's variants carry Logos's own `#[token("…")]`/`#[regex("…")]`
-//! attributes (which `#[derive(Logos)]` consumes) plus two of ours:
+//! attributes (which `#[derive(Logos)]` consumes) plus our own:
 //!
 //! - `#[group(trivia | keyword | contextual | punct | literal | invalid)]`,
 //!   required — which classification predicate the kind belongs to
@@ -14,8 +14,13 @@
 //! - `#[spelling = "…"]` — the fixed spelling of a keyword/punctuation kind
 //!   that has no Logos pattern because the lexer's driver produces it (`${`
 //!   exists only inside template text). Exclusive with `#[token]`/`#[regex]`.
+//! - `#[word(baml_words::OWN)]` — a contextual keyword spelled by a constant.
+//!   Logos needs a literal, so the kind has no pattern: the lexer's driver
+//!   turns a `Word` with that text into it. Code refers to it by kind name,
+//!   `Token![Own]`, never by its text. Exclusive with the attributes above
+//!   other than `#[group(contextual)]`.
 //!
-//! From one definition it emits `ALL`, the six `is_*` predicates,
+//! From one definition it emits `ALL`, the six `is_*` predicates, `of_word()`,
 //! `describe()`, a marker type per kind in `trivia::`/`kw::`/`ctx::`/
 //! `punct::`/`lit::`/`invalid::` (for `Token<K>`), and the `Token!`/`TokenKind!` macros
 //! that resolve a spelling to its type or kind.
@@ -23,8 +28,8 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    Attribute, Data, DeriveInput, Expr, Fields, Ident, Lit, Meta, Token, punctuated::Punctuated,
-    spanned::Spanned as _,
+    Attribute, Data, DeriveInput, Expr, Fields, Ident, Lit, Meta, Path, Token,
+    punctuated::Punctuated, spanned::Spanned as _,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,8 +89,11 @@ impl Group {
 struct Variant {
     ident: Ident,
     group: Group,
-    describe: String,
+    /// The value of `describe()`.
+    describe: TokenStream,
     spelling: Option<String>,
+    /// The constant that spells the kind.
+    word: Option<Path>,
 }
 
 fn token_spelling(attr: &Attribute) -> syn::Result<String> {
@@ -130,6 +138,7 @@ fn parse_variant(variant: &syn::Variant) -> syn::Result<Variant> {
     let mut group = None;
     let mut describe = None;
     let mut spelling = None;
+    let mut word = None;
     let mut tokens = Vec::new();
     let mut has_regex = false;
     for attr in &variant.attrs {
@@ -140,6 +149,8 @@ fn parse_variant(variant: &syn::Variant) -> syn::Result<Variant> {
             describe = Some(name_value_str(attr)?);
         } else if attr.path().is_ident("spelling") {
             spelling = Some(name_value_str(attr)?);
+        } else if attr.path().is_ident("word") {
+            word = Some(attr.parse_args::<Path>()?);
         } else if attr.path().is_ident("token") {
             tokens.push(token_spelling(attr)?);
         } else if attr.path().is_ident("regex") {
@@ -148,7 +159,20 @@ fn parse_variant(variant: &syn::Variant) -> syn::Result<Variant> {
     }
     let group = group
         .ok_or_else(|| syn::Error::new(variant.span(), "every token kind needs `#[group(…)]`"))?;
-    let (describe, spelling) = if group.is_fixed() {
+    let (describe, spelling) = if let Some(word) = &word {
+        if group != Group::Contextual
+            || describe.is_some()
+            || spelling.is_some()
+            || !tokens.is_empty()
+            || has_regex
+        {
+            return Err(syn::Error::new(
+                variant.span(),
+                "a `#[word(…)]` is a contextual keyword with no other spelling, pattern or description",
+            ));
+        }
+        (quote! { #word }, None)
+    } else if group.is_fixed() {
         if describe.is_some() {
             return Err(syn::Error::new(
                 variant.span(),
@@ -166,7 +190,7 @@ fn parse_variant(variant: &syn::Variant) -> syn::Result<Variant> {
                 ));
             }
         };
-        (spelling.clone(), Some(spelling))
+        (quote! { #spelling }, Some(spelling))
     } else {
         if spelling.is_some() {
             return Err(syn::Error::new(
@@ -180,13 +204,14 @@ fn parse_variant(variant: &syn::Variant) -> syn::Result<Variant> {
                 "a trivia, literal or invalid kind needs `#[describe = \"…\"]`",
             )
         })?;
-        (describe, None)
+        (quote! { #describe }, None)
     };
     Ok(Variant {
         ident: variant.ident.clone(),
         group,
         describe,
         spelling,
+        word,
     })
 }
 
@@ -230,6 +255,12 @@ pub(crate) fn token_table(input: &DeriveInput) -> syn::Result<TokenStream> {
         let text = &v.describe;
         quote! { Self::#ident => #text, }
     });
+
+    let (word_kinds, words): (Vec<&Ident>, Vec<&Path>) = variants
+        .iter()
+        .filter_map(|v| Some((&v.ident, v.word.as_ref()?)))
+        .unzip();
+    let contextual = Group::Contextual.module();
 
     let modules = [
         Group::Trivia,
@@ -288,6 +319,17 @@ pub(crate) fn token_table(input: &DeriveInput) -> syn::Result<TokenStream> {
             #is_literal
             #is_invalid
 
+            /// The kinds spelled by a constant (`#[word(…)]`).
+            pub const WORDS: &'static [#name] = &[#(Self::#word_kinds,)*];
+
+            /// The kind that a constant spells `text`, if there is one.
+            pub(crate) fn of_word(text: &str) -> Option<Self> {
+                match text {
+                    #(#words => Some(Self::#word_kinds),)*
+                    _ => None,
+                }
+            }
+
             pub const fn describe(self) -> &'static str {
                 match self { #(#describe_arms)* }
             }
@@ -295,13 +337,19 @@ pub(crate) fn token_table(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         #(#modules)*
 
+        /// The marker types of the kinds spelled by a constant.
+        pub mod word {
+            pub use super::#contextual::{#(#word_kinds),*};
+        }
+
         /// The type of a token field, by spelling or by name, like `syn::Token!`:
         ///
         /// - `Token!["{"]`, `Token!["function"]`, `Token!["map"]` — a fixed
         ///   token (punctuation, keyword or contextual keyword), by its spelling;
         /// - `Token![Word]`, `Token![TemplateChunk]` — a token whose text varies,
         ///   by kind name;
-        /// - `Token![LetIntroducer]`, `Token![Ident]` — one of a set of kinds.
+        /// - `Token![Own]` — a keyword spelled by a constant, by kind name;
+        /// - `Token![BindingWord]`, `Token![Ident]` — one of a set of kinds.
         #[macro_export]
         macro_rules! Token {
             #(#token_arms)*

@@ -17,17 +17,17 @@ function msv_maker(view: reflect.Package) -> reflect.Package throws unknown {
 }
 
 test "a view mounted under a second alias is still the one its user compiled against" {
-    let view = msv_view(reflect.Type.of<MsvLeft>());
-    let consumer = reflect.Package.compile(
-        { "c.baml": `function run() -> string { let item: right.Item = p.make(); item.text }` },
+    own view = msv_view(reflect.Type.of<MsvLeft>());
+    own consumer = reflect.Package.compile(
+        { "c.baml": `function run() -> string { own item: right.Item = p.make(); item.text }` },
         packages = { "p": msv_maker(view), "right": view },
     );
     assert.equal(consumer.get_function<() -> string>("root.run")(), "made")
 }
 
 test "another package under the view's old alias does not displace it" {
-    let maker = msv_maker(msv_view(reflect.Type.of<MsvLeft>()));
-    let consumer = reflect.Package.compile(
+    own maker = msv_maker(msv_view(reflect.Type.of<MsvLeft>()));
+    own consumer = reflect.Package.compile(
         { "c.baml": `function run() -> string { p.make().text }` },
         packages = { "left": msv_view(reflect.Type.of<MsvOther>()), "p": maker },
     );

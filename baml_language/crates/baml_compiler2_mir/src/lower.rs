@@ -24,10 +24,10 @@ use crate::{
     builder::MirBuilder,
     inference_provider::{MethodCallee, PathBase, Receiver},
     ir::{
-        AggregateKind, BasicBlock, BinOp, BlockId, Constant, IndexKind, IntrinsicOp, Landing,
-        Local, LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind, MirInternalError, Operand,
-        OperandKind, Place, Rvalue, SiteToken, Statement, StatementKind, SwitchKey, SyntheticKind,
-        Terminator, TypeTest,
+        AggregateKind, BasicBlock, BinOp, BlockId, Constant, InPlaceMutAllocHeapOp, IndexKind,
+        InlineHeapOp, IntrinsicOp, Landing, Local, LocalDecl, MirFunction, MirFunctionBody,
+        MirFunctionKind, MirInternalError, Operand, OperandKind, Place, Rvalue, SiteToken,
+        Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TypeTest,
     },
     optimize::{self, contract},
 };
@@ -94,6 +94,28 @@ struct LoopContext {
 struct ArmedDefer {
     body: AstExprId,
     unwind: Option<BlockId>,
+}
+
+/// A `scope` whose block is being lowered.
+#[derive(Clone, Copy)]
+struct OpenScope {
+    /// The `Expr::Scope`.
+    expr: AstExprId,
+    /// The list of the futures of the tasks started in it so far.
+    tasks: Local,
+    /// Where the block unwinds to: it cancels the tasks, waits for them and
+    /// throws the error on.
+    pad: BlockId,
+}
+
+/// What a non-throwing exit runs on its way out of a block.
+#[derive(Clone, Copy)]
+enum Cleanup {
+    /// The body of a `defer`.
+    Defer(ArmedDefer),
+    /// The wait for the tasks of a `scope`. It comes after the `defer`s of
+    /// the scope's block, which are armed later.
+    Scope(OpenScope),
 }
 
 use baml_type::{Ty as Tir2Ty, normalize::TypeContext};
@@ -539,7 +561,7 @@ pub(crate) fn ty_to_pattern_template_from_resolved_ty(ty: &RuntimeTy) -> Option<
 
 struct MatchScrutinee {
     /// The local the match evaluated its scrutinee into, then each snapshot a
-    /// narrowing arm (`let x: T`) copies it into and tests in its place.
+    /// narrowing arm (`own x: T`) copies it into and tests in its place.
     locals: Vec<Local>,
     ty: RuntimeTy,
 }
@@ -756,7 +778,7 @@ pub fn global_display_name<'db>(
     global: baml_compiler2_hir_ty::extern_loc::GlobalRef<'db>,
 ) -> String {
     match global {
-        DeclRef::Source(binding) => definition_display_name(db, Definition::Let(binding)),
+        DeclRef::Source(binding) => definition_display_name(db, Definition::Global(binding)),
         DeclRef::External(binding) => head_display_name(db, binding.head(db)),
     }
 }
@@ -770,8 +792,8 @@ pub fn global_display_name<'db>(
 /// (`<lambda(owner, i)>`) names its owner by it, so the two cannot drift.
 pub(crate) fn definition_short_name<'db>(db: &'db dyn crate::Db, def: Definition<'db>) -> String {
     use baml_compiler2_hir::item_data::{
-        MethodOwner, class_data, enum_data, function_data, interface_data, let_data, method_owner,
-        type_alias_data,
+        MethodOwner, class_data, enum_data, function_data, global_data, interface_data,
+        method_owner, type_alias_data,
     };
 
     let name: &Name = match def {
@@ -780,7 +802,7 @@ pub(crate) fn definition_short_name<'db>(db: &'db dyn crate::Db, def: Definition
         Definition::Enum(loc) => &enum_data(db, loc).name,
         Definition::Interface(loc) => &interface_data(db, loc).name,
         Definition::TypeAlias(loc) => &type_alias_data(db, loc).name,
-        Definition::Let(loc) => &let_data(db, loc).name,
+        Definition::Global(loc) => &global_data(db, loc).name,
     };
 
     let Definition::Function(func_loc) = def else {
@@ -1125,9 +1147,9 @@ use baml_compiler2_ast::{
     UnaryOp as AstUnaryOp,
 };
 use baml_compiler2_hir::{
-    body::{BodyOwnerId, FunctionBody, let_body},
+    body::{BodyOwnerId, FunctionBody, global_body},
     file_semantic_index,
-    loc::{FunctionLoc, LetLoc},
+    loc::{FunctionLoc, GlobalLoc},
     package::{is_precompiled_stdlib, lang_roots},
     resolve::{ResolvedName, resolve_name_at_in_scope},
     scope::{FileScopeId, ScopeKind},
@@ -1290,12 +1312,13 @@ struct BodyState {
     current_scope: FileScopeId,
     /// Metadata namespace for the expression arena currently being lowered.
     current_metadata_scope: MetadataScope,
-    /// Stack of armed `defer` bodies (BEP-042), parallel to lexical scopes.
-    /// Pushed by `lower_scoped_block` as each `defer` statement is reached;
+    /// Stack of armed `defer` bodies (BEP-042) and open `scope`s, parallel to
+    /// lexical scopes. Pushed by `lower_scoped_block` as each `defer`
+    /// statement is reached, and by `lower_scope_expr`;
     /// replayed (LIFO, re-lowered inline) at every non-throwing scope exit by
     /// `replay_defers_to_depth`. Swapped at lambda boundaries so a lambda body
     /// never replays the parent's defers.
-    defer_stack: Vec<ArmedDefer>,
+    defer_stack: Vec<Cleanup>,
     /// Stack of definitely-initialized locals in the current lexical scopes
     /// whose type may hold a `baml.Drop` finalizer. Emitted via
     /// `IntrinsicOp::KeepAlive` on every scope exit so GC stack maps keep the
@@ -1440,7 +1463,7 @@ struct LoweringContext<'a, 'db> {
     source_map: Option<&'db AstSourceMap>,
     file: baml_base::SourceFile,
     func_loc: Option<FunctionLoc<'db>>,
-    let_loc: Option<LetLoc<'db>>,
+    global_loc: Option<GlobalLoc<'db>>,
     scope_func_name: Option<Name>,
     /// True when lowering an `inline function` (including its default parameter
     /// expressions and nested lambdas): site tokens (`__FILE__`, ...) emit
@@ -1850,11 +1873,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// A `for let` over a collection typed `never`: only the collection
+    /// A `for own` over a collection typed `never`: only the collection
     /// runs, and the checker types the loop and the code after it as dead.
     /// The collection need not end its block with a terminator (a call typed
     /// `never` returns to a successor), so the block ends with an
-    /// unreachable, as `let … else` does. The body is still lowered, in a
+    /// unreachable, as `own … else` does. The body is still lowered, in a
     /// dead block, so every binding it declares gets its local (the tripwire
     /// in [`Self::verify_bindings_recorded`]), as the code after a `return`
     /// is; the statements after the loop follow in another dead block.
@@ -1899,7 +1922,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     /// Declares a local for every binding `pat_id` introduces without
     /// matching the pattern: for a pattern in dead code whose scrutinee
-    /// never exists (a `for let` over `never`). HIR registered each binding
+    /// never exists (a `for own` over `never`). HIR registered each binding
     /// against the root pattern and [`Self::verify_bindings_recorded`]
     /// expects a local for each, while a projection (a class field, a tuple
     /// slot) would need a value's type that `never` does not have.
@@ -1944,7 +1967,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     /// The context that lowers `owner`'s body, `body`: a function's, a
-    /// top-level `let`'s initializer, or the arguments of a declaration's
+    /// top-level `global`'s initializer, or the arguments of a declaration's
     /// tags.
     fn new(
         db: &'db dyn crate::Db,
@@ -1970,7 +1993,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // The function whose parameters and frame the body reads. The tags on
         // a function are written outside it, and read neither.
         let mut func_loc = None;
-        let mut let_loc = None;
+        let mut global_loc = None;
         let name = match owner {
             BodyOwnerId::Function(function) => {
                 func_loc = Some(function);
@@ -1996,9 +2019,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     .is_none();
                 &data.name
             }
-            BodyOwnerId::Let(binding) => {
-                let_loc = Some(binding);
-                &item_data::let_data(db, binding).name
+            BodyOwnerId::Global(binding) => {
+                global_loc = Some(binding);
+                &item_data::global_data(db, binding).name
             }
             BodyOwnerId::ClassTags(class) => &item_data::class_data(db, class).name,
             BodyOwnerId::EnumTags(enm) => &item_data::enum_data(db, enm).name,
@@ -2042,7 +2065,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             source_map: baml_compiler2_hir::body::body_source_map(db, owner),
             file,
             func_loc,
-            let_loc,
+            global_loc,
             scope_func_name: Some(name.clone()),
             is_inline_lowering,
             resolved_aliases: &pkg_data.resolved_aliases,
@@ -2159,7 +2182,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn captured_locals_of_statement(&self, stmt: AstStmtId) -> Vec<Local> {
-        let AstStmt::Let { pattern, .. } = self.body.stmts[stmt] else {
+        let AstStmt::Binding { pattern, .. } = self.body.stmts[stmt] else {
             return Vec::new();
         };
         self.body.patterns[pattern]
@@ -2188,8 +2211,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// thereby hands each iteration's closures their own cell). Emit the
     /// initializing store after this, never before.
     ///
-    /// The site is the construct HIR registered the binding under — a `let`,
-    /// `for`, or `while let` statement, a match/if-let/catch-arm pattern, or a
+    /// The site is the construct HIR registered the binding under — an `own`,
+    /// `for`, or `while own` statement, a match/if own/catch-arm pattern, or a
     /// catch clause's own bindings — and it is part of the binding's identity,
     /// so a lookup under the wrong site finds nothing.
     fn declare_binding(
@@ -2546,7 +2569,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     /// Re-lower the `defer` bodies armed at `[defer_depth..]` of
-    /// `defer_stack`, in reverse declaration order (LIFO) — BEP-042.
+    /// `defer_stack`, in reverse declaration order (LIFO) — BEP-042 — and
+    /// wait for the tasks of each `scope` opened there.
     ///
     /// Each body is re-lowered INLINE (block-duplication) into a throwaway
     /// temp so it reads the live enclosing locals at THIS exit point, per the
@@ -2562,19 +2586,29 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// enclosing `catch` — never its own pad, nor those of the defers armed
     /// after it, which have already run here. So a throw out of a replayed
     /// body runs the remaining (earlier-armed) defers once each, through
-    /// their pads, and never re-runs the body itself.
+    /// their pads, and never re-runs the body itself. The wait of a `scope`
+    /// unwinds to the scope's own pad instead: an error in it, a task's or the
+    /// waiting task's own cancellation, has still to cancel the tasks left.
     fn replay_defers_to_depth(&mut self, defer_depth: usize) -> Lowered<()> {
-        let defers: Vec<ArmedDefer> = self.state.defer_stack[defer_depth..].to_vec();
-        if defers.is_empty() {
+        let cleanups: Vec<Cleanup> = self.state.defer_stack[defer_depth..].to_vec();
+        if cleanups.is_empty() {
             return Ok(());
         }
         let exit_unwind = self.builder.unwind();
-        for armed in defers.into_iter().rev() {
+        for cleanup in cleanups.into_iter().rev() {
             if self.builder.is_current_terminated() {
                 break;
             }
-            self.builder.transition_unwind(armed.unwind);
-            self.lower_shielded_defer_body(armed.body)?;
+            match cleanup {
+                Cleanup::Defer(armed) => {
+                    self.builder.transition_unwind(armed.unwind);
+                    self.lower_shielded_defer_body(armed.body)?;
+                }
+                Cleanup::Scope(scope) => {
+                    self.builder.transition_unwind(Some(scope.pad));
+                    self.call_scope_function("_scope_join", scope.tasks);
+                }
+            }
         }
         self.builder.transition_unwind(exit_unwind);
         Ok(())
@@ -2598,6 +2632,125 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let result = f(self);
         self.builder.leave_shield(shield);
         result
+    }
+
+    /// Call `baml.spawn.<name>` with the list of a scope's tasks.
+    fn call_scope_function(&mut self, name: &str, tasks: Local) {
+        let ignored = Place::local(self.temp(RuntimeTy::Null));
+        let function = self.lang_function(baml_base::LangPackage::Baml, &["spawn"], name);
+        let callee = Operand::Constant(Constant::Function(self.interner.intern_func(function)));
+        let resume = self.builder.create_block();
+        self.builder.call(
+            callee,
+            vec![Operand::Copy(Place::Local(tasks))],
+            ignored,
+            resume,
+        );
+        self.builder.set_current_block(resume);
+    }
+
+    /// `scope { … }`: `body`, then the wait for the tasks it started.
+    ///
+    /// ```text
+    /// tasks = []
+    /// body                      // each spawn: `f = spawn plan; tasks.push(f)`
+    /// baml.spawn._scope_join(tasks)      // also before a jump out of the body
+    ///
+    /// pad (an error in either of the two above):
+    ///   shielded { baml.spawn._scope_abandon(tasks) }
+    ///   rethrow
+    /// ```
+    ///
+    /// The push is one infallible operation in the block the launch resumes
+    /// in, so nothing can leave the scope between the two with a task the
+    /// list does not have.
+    fn lower_scope_expr(
+        &mut self,
+        expr_id: AstExprId,
+        body: AstExprId,
+        spawns: &[AstExprId],
+        dest: Place,
+    ) -> Lowered<()> {
+        if spawns.is_empty() {
+            return self.lower_expr(body, dest);
+        }
+        let future_ty =
+            RuntimeTy::Future(Box::new(RuntimeTy::Unknown), Box::new(RuntimeTy::Unknown));
+        let template = self.ty_to_template(&Tir2Ty::from(&future_ty), &[]);
+        let template = self.intern_template(&template);
+        let tasks = self.temp(RuntimeTy::List(Box::new(future_ty)));
+        self.builder
+            .assign(Place::local(tasks), Rvalue::Array(template, Vec::new()));
+
+        let outer_unwind = self.builder.unwind();
+        let error = self.declare_local(None, RuntimeTy::Unknown);
+        let context_ty = self.error_context_ty();
+        let context = self.declare_local(None, context_ty);
+        let pad = self.builder.create_handler_block(Landing {
+            error_local: error,
+            context_local: context,
+        });
+        self.builder.transition_unwind(Some(pad));
+        let depth = self.state.defer_stack.len();
+        self.state.defer_stack.push(Cleanup::Scope(OpenScope {
+            expr: expr_id,
+            tasks,
+            pad,
+        }));
+
+        // The value goes to `dest` only once the wait is over: a task's error
+        // must leave what `dest` held.
+        let body_ty = self.expr_ty(body)?;
+        let value = self.checked_temp(body_ty.clone());
+        self.lower_expr(body, Place::local(value))?;
+        if !self.builder.is_current_terminated() {
+            self.replay_defers_to_depth(depth)?;
+        }
+        self.state.defer_stack.truncate(depth);
+        self.builder.transition_unwind(outer_unwind);
+        if !self.builder.is_current_terminated() && !matches!(body_ty, RuntimeTy::Never) {
+            self.assign_value(dest, Operand::Copy(Place::local(value)), &body_ty);
+        }
+
+        let saved_temps = std::mem::take(&mut self.state.temp_keep_alives);
+        let out_of_line = self.builder.begin_out_of_line(pad, outer_unwind, Some(pad));
+        self.shielded(|this| this.call_scope_function("_scope_abandon", tasks));
+        self.builder
+            .rethrow(Operand::Copy(Place::Local(error)), context);
+        self.builder.end_out_of_line(out_of_line);
+        self.state.temp_keep_alives = saved_temps;
+        Ok(())
+    }
+
+    /// Put the future a `spawn` just wrote into `future` on the list of the
+    /// `scope` it belongs to, if it belongs to one.
+    fn register_scope_task(&mut self, spawn: AstExprId, future: &Place) {
+        let tasks = self
+            .state
+            .defer_stack
+            .iter()
+            .rev()
+            .find_map(|cleanup| match cleanup {
+                Cleanup::Scope(scope) => match &self.body.exprs[scope.expr] {
+                    AstExpr::Scope { spawns, .. } if spawns.contains(&spawn) => Some(scope.tasks),
+                    _ => None,
+                },
+                Cleanup::Defer(_) => None,
+            });
+        let Some(tasks) = tasks else {
+            return;
+        };
+        let length = self.temp(RuntimeTy::Int);
+        self.builder.assign(
+            Place::local(length),
+            Rvalue::Heap {
+                op: InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush),
+                args: vec![
+                    Operand::Copy(Place::Local(tasks)),
+                    Operand::Copy(future.clone()),
+                ],
+            },
+        );
     }
 
     /// Every binding HIR registered in the scopes this body lowers has a
@@ -2929,7 +3082,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     // The dispatched road derives `Self` from the value of
                     // argument `self_arg`, so it needs only the interface VIEW
                     // (the static frame prefix); the method's own type args
-                    // — scoped `let type T = …` slots included — are lowered by
+                    // — scoped `type T = …` slots included — are lowered by
                     // the virtual-call machinery itself.
                     let Some(plan) = self.tir_call_plan(expr_id).cloned() else {
                         return Err(self.internal_error(
@@ -3138,7 +3291,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// syntax can make the prefix runtime — turbofish binds the method's
     /// OWN generics only), and the method's own type arguments as
     /// templates, read in the running frame — written static args and
-    /// scoped runtime slots (`m<T>(…)` under `let type T = t`) alike, so
+    /// scoped runtime slots (`m<T>(…)` under `type T = t`) alike, so
     /// neither shape can fall off this road.
     fn interface_item_slots(
         &self,
@@ -3421,7 +3574,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// args as TIR resolved them (the call plan keyed at the expression), or,
     /// for `Box { … }`, the class type TIR inferred for it. Never re-lowered
     /// from syntax (TIR binds each `T` at its lexical position so `defer`
-    /// bodies replayed under shadowing `let type` bindings keep their
+    /// bodies replayed under shadowing `type` bindings keep their
     /// original `ParamTy`).
     fn object_class_type_arg_templates(&mut self, expr_id: AstExprId) -> Lowered<Vec<TyTemplate>> {
         if let Some(plan) = self.tir_call_plan(expr_id).cloned()
@@ -3927,9 +4080,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    fn lower_let_body_inner(&mut self) -> Lowered<MirFunctionBody> {
+    fn lower_global_body_inner(&mut self) -> Lowered<MirFunctionBody> {
         let value_ty = self
-            .let_loc
+            .global_loc
             .and_then(|binding| global_runtime_type(self.db, binding));
         let ret_ty = match (value_ty, self.body.root_expr) {
             (Some(value), _) => value,
@@ -4636,7 +4789,7 @@ impl LoweringContext<'_, '_> {
                         unwind: self.builder.unwind(),
                     };
                     self.builder.transition_unwind(Some(pad));
-                    self.state.defer_stack.push(armed);
+                    self.state.defer_stack.push(Cleanup::Defer(armed));
                     defer_pads.push((pad, armed, self.state.keep_alive_stack.len()));
                 }
                 None => {
@@ -4984,13 +5137,13 @@ impl LoweringContext<'_, '_> {
                 self.lower_if(expr_id, condition, then_branch, else_branch, dest)?;
             }
 
-            AstExpr::IfLet {
+            AstExpr::IfBinding {
                 pattern,
                 scrutinee,
                 then_branch,
                 else_branch,
             } => {
-                self.lower_if_let(expr_id, pattern, scrutinee, then_branch, else_branch, dest)?;
+                self.lower_if_binding(expr_id, pattern, scrutinee, then_branch, else_branch, dest)?;
             }
 
             AstExpr::Binary {
@@ -5144,6 +5297,10 @@ impl LoweringContext<'_, '_> {
 
             AstExpr::Block { stmts, tail_expr } => {
                 self.lower_scoped_block(expr_id, &stmts, tail_expr, dest)?;
+            }
+
+            AstExpr::Scope { body, spawns } => {
+                self.lower_scope_expr(expr_id, body, &spawns, dest)?;
             }
 
             AstExpr::Match {
@@ -5654,7 +5811,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 self.builder.assign(dest, value);
                 return Ok(());
             }
-            Definition::Let(binding) => {
+            Definition::Global(binding) => {
                 let global_id = self.interner.intern_global(DeclRef::Source(binding));
                 Constant::GlobalItem(global_id)
             }
@@ -6944,6 +7101,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 self.call_result_place(dest, |this| this.expr_ty(expr_id))?;
             self.builder.spawn(plan_operand, call_dest.clone(), target);
             self.builder.set_current_block(target);
+            self.register_scope_task(expr_id, &call_dest);
             self.store_call_result_in_new_block(call_dest, projection);
             return Ok(());
         }
@@ -7349,7 +7507,7 @@ impl<'db> LoweringContext<'_, 'db> {
         }
         let Some(else_expr) = else_branch else {
             return Err(self.internal_error(
-                "a bounded `let type` reached lowering without the `else` block TIR requires",
+                "a bounded `type` reached lowering without the `else` block TIR requires",
                 binding.operand,
             ));
         };
@@ -7406,7 +7564,7 @@ impl<'db> LoweringContext<'_, 'db> {
             DeclName::of_lang_item(self.lang(), baml_base::lang_item!(Reflect: TypeView))
                 .ok_or_else(|| {
                     self.internal_error(
-                        "`let type` takes a `reflect.TypeView`, but the `reflect` language \
+                        "`type` takes a `reflect.TypeView`, but the `reflect` language \
                          package is not installed",
                         operand,
                     )
@@ -8197,7 +8355,7 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    fn lower_if_let(
+    fn lower_if_binding(
         &mut self,
         _expr_id: AstExprId,
         pattern: AstPatId,
@@ -8715,7 +8873,7 @@ impl<'db> LoweringContext<'_, 'db> {
                             _ => {}
                         }
                         // Each arm tests and binds the key as a `match` arm
-                        // `let k: <member>` does: a snapshot narrowed in place.
+                        // `own k: <member>` does: a snapshot narrowed in place.
                         // The last arm is tested too, and its failure is
                         // unreachable (every key member widens to one of the
                         // instantiations): an untested last arm reads the key
@@ -9419,7 +9577,7 @@ impl<'db> LoweringContext<'_, 'db> {
     /// mirrors the call form; the VM resolves the receiver's impl at bind time and
     /// produces a `BoundMethod` carrying the impl's realized frame.
     ///
-    /// The method's own generics the reference infers (`let f: (int) -> int
+    /// The method's own generics the reference infers (`own f: (int) -> int
     /// = x.pick`) append to that frame exactly as the written `x.pick<int>`
     /// does.
     fn assign_virtual_bound_method(
@@ -9849,7 +10007,7 @@ impl LoweringContext<'_, '_> {
                 self.emit_scoped_type_binding(&binding, else_branch)?;
             }
 
-            AstStmt::Let {
+            AstStmt::Binding {
                 pattern,
                 initializer,
                 else_branch: Some(else_expr),
@@ -9890,7 +10048,7 @@ impl LoweringContext<'_, '_> {
                 self.push_keep_alive_for_pattern(pattern, DefinitionSite::Statement(stmt_id));
             }
 
-            AstStmt::Let {
+            AstStmt::Binding {
                 pattern,
                 initializer,
                 ..
@@ -9909,7 +10067,7 @@ impl LoweringContext<'_, '_> {
                 self.push_keep_alive_for_pattern(pattern, DefinitionSite::Statement(stmt_id));
             }
 
-            AstStmt::Let {
+            AstStmt::Binding {
                 pattern,
                 initializer,
                 ..
@@ -9968,7 +10126,7 @@ impl LoweringContext<'_, '_> {
 
                 // A C-style header binding is per-iteration: the closures one
                 // iteration makes keep that iteration's value while the step
-                // advances the next one's (JS/Go). The header `let` ran once,
+                // advances the next one's (JS/Go). The header `own` ran once,
                 // before the loop; each captured binding it declared is
                 // re-celled, carrying its value, at the top of the step — the
                 // `continue` target too, so a skipped tail still gets its own
@@ -10022,7 +10180,7 @@ impl LoweringContext<'_, '_> {
                 self.builder.set_current_block(bb_exit);
             }
 
-            AstStmt::WhileLet {
+            AstStmt::WhileBinding {
                 pattern,
                 scrutinee,
                 body,
@@ -10622,8 +10780,8 @@ impl LoweringContext<'_, '_> {
                         }
                     }
                 }
-                // A binding that tests its value (`let n: int`,
-                // `let f: Foo { code: 404 }`) tests and binds in one step,
+                // A binding that tests its value (`own n: int`,
+                // `own f: Foo { code: 404 }`) tests and binds in one step,
                 // which a switch cannot.
                 AstPattern::Bind { .. } => return Ok(false),
                 _ => {
@@ -10984,7 +11142,7 @@ impl LoweringContext<'_, '_> {
     /// exception: a value whose concrete type the VM cannot reconstruct
     /// (`value_concrete_ty` is `None` — a compile-time definition object) fails every
     /// structural test, including one whose realized binding IS that value's
-    /// static type. A non-final `let v: T` arm can therefore wrongly reject
+    /// static type. A non-final `own v: T` arm can therefore wrongly reject
     /// such a value, so an exhaustive match containing one cannot safely skip
     /// its final arm's test (see `lower_match_chain`'s backstop).
     ///
@@ -11620,7 +11778,7 @@ impl LoweringContext<'_, '_> {
     }
 
     /// The run-time test that a value is of type `pat_tir_ty`, as a `match`
-    /// arm `let v: T`, an `is T` test, a class pattern and a list pattern
+    /// arm `own v: T`, an `is T` test, a class pattern and a list pattern
     /// test it. A type carrying the enclosing function's type variables is
     /// tested whole against [`arm_test_template`], which reads each variable
     /// in the frame (a silent arm miss otherwise: a variable carried by name
@@ -11659,7 +11817,7 @@ impl LoweringContext<'_, '_> {
         tested
     }
 
-    /// For `let x: T` over `scrutinee`: `T` and the test for it, when that
+    /// For `own x: T` over `scrutinee`: `T` and the test for it, when that
     /// one test decides the pattern and `T` is a subtype of what `scrutinee`
     /// is declared. `None` for a `T` tested in steps (a union, member by
     /// member), by a tag alone, or not at all.
@@ -11823,7 +11981,7 @@ impl LoweringContext<'_, '_> {
 
         match &pat {
             AstPattern::Wildcard | AstPattern::Bind { .. } => {
-                // A wildcard takes what reaches it. A bare `let e` (no
+                // A wildcard takes what reaches it. A bare `own e` (no
                 // annotation — annotated binds carry the annotation as a
                 // subpattern and recursed above) is likewise
                 // IRREFUTABLE: arm dispatch is sequential, so the bind takes
@@ -11831,7 +11989,7 @@ impl LoweringContext<'_, '_> {
                 // bookkeeping, not a runtime dispatch condition. Emitting a
                 // type test here is at best a tautology and at worst a
                 // miscompile: a rigid generic (e.g. the `E` of a combinator's
-                // `catch (e) { let e => … }`) is carried by name in
+                // `catch (e) { own e => … }`) is carried by name in
                 // `convert_tir_ty_for_runtime`'s output, which a test cannot
                 // resolve against the frame, so the catch arm could silently
                 // rethrow. (Panic fall-through for catch arms is handled
@@ -12117,7 +12275,7 @@ impl LoweringContext<'_, '_> {
     }
 
     /// Whether `pat_id` takes every value and has nothing to test: `_`,
-    /// `let x`, or a chain of bindings that ends in one of them. Unlike
+    /// `own x`, or a chain of bindings that ends in one of them. Unlike
     /// [`Self::is_irrefutable_catch_all`], no or-pattern: in a catch,
     /// `Panic | _` still tests its named alternative, because the wildcard
     /// lets panics pass.
@@ -12138,7 +12296,7 @@ impl LoweringContext<'_, '_> {
         site: DefinitionSite,
     ) -> Lowered<()> {
         // Pass the root pat_id through recursion: HIR registers bindings
-        // keyed by the OUTER pattern PatId (the let-stmt's pattern, the
+        // keyed by the OUTER pattern PatId (the statement's pattern, the
         // match-arm's pattern, etc.), never by the inner Bind. To wire up
         // closure capture lookups correctly, we register the local against
         // that root.
@@ -12567,7 +12725,7 @@ impl LoweringContext<'_, '_> {
         // that what it throws does not already cover: an arm's binding is a
         // narrowing of the landing only when the landing's declared type
         // includes the arm's, and the checker lets an arm name types the
-        // base cannot throw (`let s: string` over a base that throws only
+        // base cannot throw (`own s: string` over a base that throws only
         // `int`). The thrown type covers an arm when either is the other's
         // subtype or some member of the thrown union is the arm's subtype.
         // An added type may name values that never arrive (or can, through
@@ -12862,8 +13020,11 @@ fn is_union_of_list_types(ty: &Tir2Ty) -> bool {
 /// verifier's `initializer-type` rule compares against. `null` for a global
 /// without an initializer; `None` when the checker recorded no type, an
 /// internal error.
-pub fn global_runtime_type<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) -> Option<RuntimeTy> {
-    if let_body(db, binding).is_none() {
+pub fn global_runtime_type<'db>(
+    db: &'db dyn crate::Db,
+    binding: GlobalLoc<'db>,
+) -> Option<RuntimeTy> {
+    if global_body(db, binding).is_none() {
         return Some(RuntimeTy::Null);
     }
     let value = baml_compiler2_hir_ty::globals::global_value_type(db, binding)?;
@@ -12883,10 +13044,10 @@ pub(crate) fn lower_global_initializer_direct<'db>(
     db: &'db dyn crate::Db,
     interner: &mut ModuleInterner<'db>,
     func_id: FuncId,
-    binding: LetLoc<'db>,
+    binding: GlobalLoc<'db>,
     opt: crate::OptLevel,
 ) -> Result<MirFunction, MirInternalError> {
-    let (body, lambdas) = lower_let_body_impl(db, interner, func_id, binding, opt)?;
+    let (body, lambdas) = lower_global_body_impl(db, interner, func_id, binding, opt)?;
     let function = MirFunction {
         lambdas,
         ..crate::builder::bare_function(
@@ -12940,7 +13101,7 @@ pub(crate) fn lower_package_init_direct<'db>(
             return Err(MirInternalError {
                 message: format!(
                     "the checker recorded no type for global `{}`",
-                    definition_display_name(db, Definition::Let(binding))
+                    definition_display_name(db, Definition::Global(binding))
                 ),
                 span: None,
             });
@@ -13090,14 +13251,14 @@ fn with_bare_value_bases<'a>(
     body
 }
 
-fn lower_let_body_impl<'db>(
+fn lower_global_body_impl<'db>(
     db: &'db dyn crate::Db,
     interner: &mut ModuleInterner<'db>,
     func_id: FuncId,
-    let_loc: LetLoc<'db>,
+    global_loc: GlobalLoc<'db>,
     opt: crate::OptLevel,
 ) -> Result<(MirFunctionBody, Vec<MirFunction>), MirInternalError> {
-    let Some(expr_body) = let_body(db, let_loc) else {
+    let Some(expr_body) = global_body(db, global_loc) else {
         let mut block = BasicBlock::new(BlockId(0));
         block.statements.push(Statement {
             kind: StatementKind::Assign {
@@ -13121,17 +13282,17 @@ fn lower_let_body_impl<'db>(
         };
         return Ok((body, Vec::new()));
     };
-    let tables = crate::inference_provider::InferenceTables::for_let(db, let_loc)?;
+    let tables = crate::inference_provider::InferenceTables::for_global(db, global_loc)?;
     let mut ctx = LoweringContext::new(
         db,
         interner,
         func_id,
-        BodyOwnerId::Let(let_loc),
+        BodyOwnerId::Global(global_loc),
         tables,
         expr_body,
         opt,
     );
-    let mir_body = ctx.lower_let_body_inner()?;
+    let mir_body = ctx.lower_global_body_inner()?;
     let lambdas = std::mem::take(&mut ctx.state.pending_lambdas);
     Ok((mir_body, lambdas))
 }

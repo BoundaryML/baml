@@ -141,7 +141,7 @@ Use a loop in the prompt to put each label immediately before its image:
 
 <BamlProject id="vision" file="baml_src/main.baml" regions={["image-list-loop"]} />
 
-- `${for (let item in photos)}` repeats the prompt content through `${endfor}` for each item.
+- `${for (own item in photos)}` repeats the prompt content through `${endfor}` for each item.
 - `${item.label}` inserts the label as text; `${item.photo}` inserts image content.
 - Use this form to control the text and spacing around each image. Interpolating `${photos}` directly uses BAML's default formatting for the array and its objects.
 

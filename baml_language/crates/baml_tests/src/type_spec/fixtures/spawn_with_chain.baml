@@ -11,22 +11,22 @@ function swc_work() -> int throws never {
 }
 
 function chained() -> int throws never {
-    let g = baml.sync.Semaphore.new(2) catch (e) {
+    own g = baml.sync.Semaphore.new(2) catch (e) {
         baml.errors.InvalidArgument => baml.sys.panic("two is positive"),
     };
-    let t = spawn with g { swc_work() };
+    own t = spawn with g { swc_work() };
      // ^ baml.future.Future<int, never>
     await t
 }
 
 function with_cancel(tok: baml.spawn.CancelToken) -> int throws never {
-    let t = spawn with tok, baml.spawn.Root.new() { swc_work() };
+    own t = spawn with tok, baml.spawn.Root.new() { swc_work() };
      // ^ baml.future.Future<int, never>
     await t
 }
 
 function by_name() -> baml.spawn.Plan<int, never> throws never {
-    let p = baml.spawn.Plan.new(name = "labeled", body = () -> int { swc_work() });
+    own p = baml.spawn.Plan.new(name = "labeled", body = () -> int { swc_work() });
      // ^ baml.spawn.Plan<int, never>
     p
 }

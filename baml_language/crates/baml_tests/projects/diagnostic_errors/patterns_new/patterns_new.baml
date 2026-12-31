@@ -7,28 +7,28 @@
 // Single binding name differs across branches.
 function or_different_names_two(v: int) -> int {
     match (v) {
-        (let x) | (let y) => 1
+        (own x) | (own y) => 1
     }
 }
 
 // Three branches, all different names.
 function or_different_names_three(v: int) -> int {
     match (v) {
-        let x | let y | let z => 1
+        own x | y | z => 1
     }
 }
 
 // One branch binds a name, the other does not.
 function or_one_binds_one_doesnt(v: int) -> int {
     match (v) {
-        (let x) | _ => 1
+        (own x) | _ => 1
     }
 }
 
 // Binding name + sibling branch with a different binding name in a chain.
 function or_mixed_names_in_chain(v: int | string) -> int {
     match (v) {
-        (let x: int) | (let y: string) => 1
+        (own x: int) | (own y: string) => 1
     }
 }
 
@@ -38,7 +38,7 @@ function or_mixed_names_in_chain(v: int | string) -> int {
 
 function or_same_name_distinct_narrows(v: int | string) -> int {
     match (v) {
-        (let x: int) | (let x: string) => 1
+        (own x: int) | (own x: string) => 1
     }
 }
 
@@ -50,7 +50,7 @@ function or_same_name_distinct_narrows(v: int | string) -> int {
 // catches the mismatch when both names share the chain's effective type.
 function or_multiple_binds_diff_narrows(v: int | string) -> int {
     match (v) {
-        (let a: let b: int) | (let a: let b: string) => 1
+        (own a: own b: int) | (own a: own b: string) => 1
     }
 }
 
@@ -63,21 +63,21 @@ class Team {
 }
 
 // Empty array patterns can fail when the input is non-empty.
-function refutable_let_empty_array(xs: int[]) -> int {
-    let [] = xs;
+function refutable_own_empty_array(xs: int[]) -> int {
+    own [] = xs;
     1
 }
 
 // Prefix patterns can fail when the input is too short.
-function refutable_let_array_prefix(xs: int[]) -> int {
-    let [let first, ..] = xs;
+function refutable_own_array_prefix(xs: int[]) -> int {
+    own [first, ..] = xs;
     first
 }
 
 // For-loop bindings are irrefutable contexts too.
 function refutable_for_array_prefix(rows: int[][]) -> int {
-    let total = 0;
-    for (let [let first, ..] in rows) {
+    own total = 0;
+    for (own [first, ..] in rows) {
         total += first
     };
     total
@@ -85,21 +85,21 @@ function refutable_for_array_prefix(rows: int[][]) -> int {
 
 // Refutability propagates through class fields.
 function refutable_for_class_field_array_prefix(teams: Team[]) -> int {
-    let total = 0;
-    for (let Team { scores: [let first, ..] } in teams) {
+    own total = 0;
+    for (own Team { scores: [first, ..] } in teams) {
         total += first
     };
     total
 }
 
 // ============================================================================
-// while-let irrefutability: a `while let` whose pattern covers every value of
+// while-own irrefutability: a `while own` whose pattern covers every value of
 // the scrutinee never exits via pattern failure (an unconditional infinite
 // loop), so it warns — suggest a plain `while`/`loop`.
 // ============================================================================
 
-function irrefutable_while_let(n: int) -> int {
-    while let x: int = n {
+function irrefutable_while_own(n: int) -> int {
+    while own x: int = n {
         break;
     }
     1

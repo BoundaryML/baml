@@ -4,5 +4,5 @@ class User {
 }
 
 function is_user(u: User) -> bool {
-    u is User { name, age }
+    u is own User { name, age }
 }

@@ -9,7 +9,7 @@ function ident<T>(x: T) -> T throws never {
 }
 
 function main() -> string throws never {
-    let f: reflect.AnyFunction<Returns = string, Throws = never> = ident;
+    own f: reflect.AnyFunction<Returns = string, Throws = never> = ident;
     reflect.call_any(f, { "x": "value" }) catch (e) {
         _ => "unexpected error",
     }

@@ -21,18 +21,18 @@ function wait_until_set(flag: Flag) -> void {
 // test body runs, so the measured window covers only the engine run. `slow`
 // is torn down explicitly so B-650's end-of-run wait doesn't stall 60s.
 function cancel_unblocks_await_on_non_descendant_fn() -> bool {
-    let started = baml.time.Instant.now();
-    let slow = spawn { baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n)); 42 };
-    let running = Flag { set: false };
-    let waiter = spawn { running.set = true; await slow };
+    own started = baml.time.Instant.now();
+    own slow = spawn { baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n)); 42 };
+    own running = Flag { set: false };
+    own waiter = spawn { running.set = true; await slow };
     wait_until_set(running);
-    let _ = waiter.cancel();
+    own _ = waiter.cancel();
     // waiter's BexThread is parked in the engine's await on `slow`. cancel()
     // fires waiter's cancel token; awaiting waiter must observe Cancelled now,
     // not after `slow` settles.
-    let got = (await waiter) catch (e) { baml.panics.Cancelled => 0 };
-    let elapsed = started.elapsed();
-    let _ = slow.cancel();
+    own got = (await waiter) catch (e) { baml.panics.Cancelled => 0 };
+    own elapsed = started.elapsed();
+    own _ = slow.cancel();
     got == 0 && elapsed.to_milliseconds() < 5000n
 }
 
@@ -40,12 +40,12 @@ test "cancel_unblocks_await_on_non_descendant" {
     assert.is_true(cancel_unblocks_await_on_non_descendant_fn())
 }
 
-// BEP-034 Phase G: `let f = spawn { sleep(60s); 42 }; f.cancel(); await f
+// BEP-034 Phase G: `own f = spawn { sleep(60s); 42 }; f.cancel(); await f
 // catch (Cancelled) { 0 }` → 0. Confirms the full round-trip from user-side
 // cancel → await throws Cancelled → user catches.
 function cancel_from_handle_then_await_catches_cancelled() -> int {
-    let f = spawn { baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n)); 42 };
-    let _ = f.cancel();
+    own f = spawn { baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n)); 42 };
+    own _ = f.cancel();
     (await f) catch (e) { baml.panics.Cancelled => 0 }
 }
 
@@ -65,12 +65,12 @@ test "cancel_from_handle_then_await_catches_cancelled" {
 // B-650's end-of-run wait does not stall on the now-cancelled, cancel-aware
 // sleep.)
 function cancel_after_gc_relocation_still_settles() -> int {
-    let f = spawn { baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n)); 42 };
+    own f = spawn { baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n)); 42 };
 
     // Every collection moves every survivor, the still-pending future included.
     baml.sys.collect_garbage();
 
-    let _ = f.cancel();
+    own _ = f.cancel();
     (await f) catch (e) { baml.panics.Cancelled => 0 }
 }
 
@@ -87,14 +87,14 @@ test "cancel_after_gc_relocation_still_settles" {
 // not cancel the awaited future), so `slow`'s 60s sleep would keep the process
 // alive at shutdown. Tear it down explicitly after capturing `waiter`'s state.
 function cancelled_child_future_state_is_cancelled() -> baml.future.State {
-    let slow = spawn { baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n)); 42 };
-    let running = Flag { set: false };
-    let waiter = spawn { running.set = true; await slow };
+    own slow = spawn { baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n)); 42 };
+    own running = Flag { set: false };
+    own waiter = spawn { running.set = true; await slow };
     wait_until_set(running);
-    let _ = waiter.cancel();
-    let _ = (await waiter) catch (e) { baml.panics.Cancelled => 0 };
-    let observed = waiter.state();
-    let _ = slow.cancel();
+    own _ = waiter.cancel();
+    own _ = (await waiter) catch (e) { baml.panics.Cancelled => 0 };
+    own observed = waiter.state();
+    own _ = slow.cancel();
     observed
 }
 

@@ -12,12 +12,12 @@
 // ─── Known answers (RFC 8452 Appendix C) ────────────────────────────────────
 
 test "aes256_matches_rfc8452_vector" {
-    let cipher = baml.crypto.Aes256GcmSiv.new(
+    own cipher = baml.crypto.Aes256GcmSiv.new(
         baml.Uint8Array.from_hex(
             "0100000000000000000000000000000000000000000000000000000000000000",
         ),
     );
-    let sealed = cipher.encrypt(
+    own sealed = cipher.encrypt(
         baml.Uint8Array.from_hex("030000000000000000000000"),
         baml.Uint8Array.from_hex("0200000000000000"),
         baml.Uint8Array.from_hex("01"),
@@ -26,10 +26,10 @@ test "aes256_matches_rfc8452_vector" {
 }
 
 test "aes128_matches_rfc8452_vector" {
-    let cipher = baml.crypto.Aes128GcmSiv.new(
+    own cipher = baml.crypto.Aes128GcmSiv.new(
         baml.Uint8Array.from_hex("01000000000000000000000000000000"),
     );
-    let sealed = cipher.encrypt(
+    own sealed = cipher.encrypt(
         baml.Uint8Array.from_hex("030000000000000000000000"),
         baml.Uint8Array.from_hex("0200000000000000"),
         baml.Uint8Array.from_hex("01"),
@@ -40,12 +40,12 @@ test "aes128_matches_rfc8452_vector" {
 test "aes256_decrypts_rfc8452_vector" {
     // The reverse direction: a ciphertext this implementation never produced
     // still opens to the standard's plaintext.
-    let cipher = baml.crypto.Aes256GcmSiv.new(
+    own cipher = baml.crypto.Aes256GcmSiv.new(
         baml.Uint8Array.from_hex(
             "0100000000000000000000000000000000000000000000000000000000000000",
         ),
     );
-    let opened = cipher.decrypt(
+    own opened = cipher.decrypt(
         baml.Uint8Array.from_hex("030000000000000000000000"),
         baml.Uint8Array.from_hex("1de22967237a813291213f267e3b452f02d01ae33e4ec854"),
         baml.Uint8Array.from_hex("01"),
@@ -70,8 +70,8 @@ test "aes256_round_trips_through_the_aead_interface" {
     // Key and nonce from the real system CSPRNG, and both directions reached
     // through an `Aead`-typed parameter so the `VirtualCall` resolves the impl
     // on the runtime class.
-    let rng = baml.random.SystemRandom.get().upcast<baml.random.Rng>();
-    let cipher = baml.crypto.Aes256GcmSiv.new(baml.crypto.Aes256GcmSiv.random_key(rng));
+    own rng = baml.random.SystemRandom.get().upcast<baml.random.Rng>();
+    own cipher = baml.crypto.Aes256GcmSiv.new(baml.crypto.Aes256GcmSiv.random_key(rng));
     assert.is_true(
         seal_and_open(
             cipher.upcast<baml.crypto.Aead>(),
@@ -85,10 +85,10 @@ test "aes256_round_trips_through_the_aead_interface" {
 test "aes256_round_trips_empty_plaintext_and_aad" {
     // Nothing to encrypt still produces a bare 16-byte tag, which opens back to
     // empty.
-    let cipher = baml.crypto.Aes256GcmSiv.new(baml.Uint8Array.zeroes(32));
-    let nonce = baml.Uint8Array.zeroes(12);
-    let empty = baml.Uint8Array.zeroes(0);
-    let sealed = cipher.encrypt(nonce, empty, empty);
+    own cipher = baml.crypto.Aes256GcmSiv.new(baml.Uint8Array.zeroes(32));
+    own nonce = baml.Uint8Array.zeroes(12);
+    own empty = baml.Uint8Array.zeroes(0);
+    own sealed = cipher.encrypt(nonce, empty, empty);
     assert.equal(sealed.length(), 16);
     assert.equal(cipher.decrypt(nonce, sealed, empty).length(), 0)
 }
@@ -96,11 +96,11 @@ test "aes256_round_trips_empty_plaintext_and_aad" {
 test "aes128_ciphertext_is_plaintext_plus_a_tag" {
     // The tag is a fixed 16-byte overhead, and `aad` is authenticated but not
     // encrypted, so it must not change the ciphertext's length.
-    let cipher = baml.crypto.Aes128GcmSiv.new(baml.Uint8Array.zeroes(16));
-    let nonce = baml.Uint8Array.zeroes(12);
-    let message = b"sixteen bytes!!!";
-    let no_aad = cipher.encrypt(nonce, message, baml.Uint8Array.zeroes(0));
-    let long_aad = cipher.encrypt(nonce, message, baml.Uint8Array.zeroes(4096));
+    own cipher = baml.crypto.Aes128GcmSiv.new(baml.Uint8Array.zeroes(16));
+    own nonce = baml.Uint8Array.zeroes(12);
+    own message = b"sixteen bytes!!!";
+    own no_aad = cipher.encrypt(nonce, message, baml.Uint8Array.zeroes(0));
+    own long_aad = cipher.encrypt(nonce, message, baml.Uint8Array.zeroes(4096));
     assert.equal(no_aad.length(), message.length() + 16);
     assert.equal(long_aad.length(), no_aad.length())
 }
@@ -111,10 +111,10 @@ test "aes256_repeated_nonce_leaks_only_equality" {
     // The SIV property: a repeated `(key, nonce)` pair reveals only whether two
     // messages were identical. Identical inputs give identical ciphertexts; a
     // changed plaintext or a changed aad does not.
-    let cipher = baml.crypto.Aes256GcmSiv.new(baml.Uint8Array.zeroes(32));
-    let nonce = baml.Uint8Array.zeroes(12);
-    let aad = b"ctx";
-    let sealed = cipher.encrypt(nonce, b"same message", aad);
+    own cipher = baml.crypto.Aes256GcmSiv.new(baml.Uint8Array.zeroes(32));
+    own nonce = baml.Uint8Array.zeroes(12);
+    own aad = b"ctx";
+    own sealed = cipher.encrypt(nonce, b"same message", aad);
     assert.equal(cipher.encrypt(nonce, b"same message", aad), sealed);
     assert.is_true(cipher.encrypt(nonce, b"different!!!", aad) != sealed);
     assert.is_true(cipher.encrypt(nonce, b"same message", b"other-ctx") != sealed)
@@ -123,9 +123,9 @@ test "aes256_repeated_nonce_leaks_only_equality" {
 // ─── Rejected ciphertexts ───────────────────────────────────────────────────
 
 test "aes256_wrong_aad_is_rejected" {
-    let cipher = baml.crypto.Aes256GcmSiv.new(baml.Uint8Array.zeroes(32));
-    let nonce = baml.Uint8Array.zeroes(12);
-    let sealed = cipher.encrypt(nonce, b"secret", b"envelope-v1");
+    own cipher = baml.crypto.Aes256GcmSiv.new(baml.Uint8Array.zeroes(32));
+    own nonce = baml.Uint8Array.zeroes(12);
+    own sealed = cipher.encrypt(nonce, b"secret", b"envelope-v1");
     {
         cipher.decrypt(nonce, sealed, b"envelope-v2");
         baml.sys.panic("expected decrypt under the wrong aad to throw DecryptionFailure")
@@ -140,12 +140,12 @@ test "aes256_wrong_aad_is_rejected" {
 test "aes256_tampered_ciphertext_is_rejected" {
     // Flipping one bit of the ciphertext body must fail authentication rather
     // than yield a corrupted plaintext.
-    let cipher = baml.crypto.Aes256GcmSiv.new(baml.Uint8Array.zeroes(32));
-    let nonce = baml.Uint8Array.zeroes(12);
-    let empty = baml.Uint8Array.zeroes(0);
-    let bytes = cipher.encrypt(nonce, b"secret", empty).to_array();
+    own cipher = baml.crypto.Aes256GcmSiv.new(baml.Uint8Array.zeroes(32));
+    own nonce = baml.Uint8Array.zeroes(12);
+    own empty = baml.Uint8Array.zeroes(0);
+    own bytes = cipher.encrypt(nonce, b"secret", empty).to_array();
     bytes[0] = bytes[0] ^ 1;
-    let tampered = baml.Uint8Array.from_array(bytes);
+    own tampered = baml.Uint8Array.from_array(bytes);
     {
         cipher.decrypt(nonce, tampered, empty);
         baml.sys.panic("expected a tampered ciphertext to throw DecryptionFailure")
@@ -158,7 +158,7 @@ test "aes256_ciphertext_too_short_to_hold_a_tag_is_named" {
     // A buffer too short to contain a tag is a `DecryptionFailure`, since it is
     // ciphertext rather than a malformed call. Its reason names the length,
     // which the caller already chose, instead of the opaque tag-mismatch text.
-    let cipher = baml.crypto.Aes256GcmSiv.new(baml.Uint8Array.zeroes(32));
+    own cipher = baml.crypto.Aes256GcmSiv.new(baml.Uint8Array.zeroes(32));
     {
         cipher.decrypt(
             baml.Uint8Array.zeroes(12),
@@ -207,7 +207,7 @@ test "aes256_wrong_nonce_length_is_invalid_argument" {
     // A malformed call, not a rejected ciphertext, so it is `InvalidArgument`
     // even on the decrypt side, where a `DecryptionFailure` would wrongly
     // suggest the data was at fault.
-    let cipher = baml.crypto.Aes256GcmSiv.new(baml.Uint8Array.zeroes(32));
+    own cipher = baml.crypto.Aes256GcmSiv.new(baml.Uint8Array.zeroes(32));
     {
         cipher.decrypt(
             baml.Uint8Array.zeroes(16),
@@ -226,7 +226,7 @@ test "aes256_wrong_nonce_length_is_invalid_argument" {
 // ─── Key generation ─────────────────────────────────────────────────────────
 
 test "random_key_draws_the_algorithms_key_length" {
-    let rng = baml.random.SystemRandom.get().upcast<baml.random.Rng>();
+    own rng = baml.random.SystemRandom.get().upcast<baml.random.Rng>();
     assert.equal(baml.crypto.Aes256GcmSiv.random_key(rng).length(), 32);
     assert.equal(baml.crypto.Aes128GcmSiv.random_key(rng).length(), 16)
 }
@@ -234,9 +234,9 @@ test "random_key_draws_the_algorithms_key_length" {
 test "random_key_feeds_new_directly" {
     // `GenerateKey` returns raw bytes so they can be stored or transported. The
     // contract is that the same algorithm's `new` accepts them as they are.
-    let rng = baml.random.ChaCha20.new().upcast<baml.random.Rng>();
-    let cipher = baml.crypto.Aes128GcmSiv.new(baml.crypto.Aes128GcmSiv.random_key(rng));
-    let nonce = rng.random(12);
+    own rng = baml.random.ChaCha20.new().upcast<baml.random.Rng>();
+    own cipher = baml.crypto.Aes128GcmSiv.new(baml.crypto.Aes128GcmSiv.random_key(rng));
+    own nonce = rng.random(12);
     assert.equal(
         cipher.decrypt(nonce, cipher.encrypt(nonce, b"round trip", b""), b""),
         b"round trip",

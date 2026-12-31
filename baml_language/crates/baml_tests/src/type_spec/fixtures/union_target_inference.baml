@@ -15,19 +15,19 @@ function fmu_pick<R>(value: R | null, fallback: R) -> R throws never {
 }
 
 function fmu_direct() -> int throws never {
-    let r = fmu_pick(7, 0);
+    own r = fmu_pick(7, 0);
      // ^ int
     r
 }
 
 function fmu_null_side() -> string throws never {
-    let s = fmu_pick(null, "x");
+    own s = fmu_pick(null, "x");
      // ^ string
     s
 }
 
 function fmu_chain() -> int[] throws never {
-    let kept = baml.iter.ArrayIterator.new([1, 2, 3, 4]).filter_map((x: int) -> int | null {
+    own kept = baml.iter.ArrayIterator.new([1, 2, 3, 4]).filter_map((x: int) -> int | null {
      // ^^^^ int[]
         if (x % 2 == 0) { x * 10 } else { null }
     }).collect();

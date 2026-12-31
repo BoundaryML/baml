@@ -390,7 +390,7 @@ impl InferenceContext<'_> {
         !ty.has_infer() && !ty.has_error() && self.cached_equivalent(&ty, &Ty::null())
     }
 
-    /// The branches of an `if` / `if let`, after its condition, each under
+    /// The branches of an `if` / `if own`, after its condition, each under
     /// what the condition proves on its side.
     pub(super) fn infer_if_branches(
         &mut self,
@@ -441,7 +441,7 @@ impl InferenceContext<'_> {
         )
     }
 
-    /// The type of an `if` / `if let` with no `else`, given its branch.
+    /// The type of an `if` / `if own` with no `else`, given its branch.
     /// Where the `if` is observed it is an implicit unit, so its branch must
     /// be unit too. A branch that produces a value anyway is the author
     /// reading the `if` as one: that is the mistake reported, and the `if`
@@ -566,7 +566,33 @@ impl InferenceContext<'_> {
             self.carry_units(expr, units);
             ty
         };
+        // Before the block's `type`s close: a task's error may name one.
+        if self
+            .open_scopes
+            .last()
+            .is_some_and(|(block, _)| *block == expr)
+        {
+            self.throw_task_errors();
+        }
         self.finish_scoped_type_bindings(body, type_scope, expr, tail_expr, ty, expected)
+    }
+
+    /// The end of the innermost open `scope`: it can throw what each of its
+    /// tasks can. Whether every such error was already caught at an `await`
+    /// is not something the types say, so all of them count.
+    fn throw_task_errors(&mut self) {
+        let Some((_, spawns)) = self.open_scopes.last().cloned() else {
+            return;
+        };
+        for spawn in spawns {
+            let Some(future) = self.result.type_of_expr.get(&spawn).cloned() else {
+                continue;
+            };
+            let future = self.resolve_future(&future);
+            if let InferTy::Future(_, error) = future.kind() {
+                self.record_throw(spawn, error);
+            }
+        }
     }
 
     /// `base.upcast<I>()`: the value viewed through a WRITTEN interface. The
@@ -915,6 +941,18 @@ impl InferenceContext<'_> {
             Expr::Block { stmts, tail_expr } => {
                 self.infer_block(body, expr, stmts, *tail_expr, expected)
             }
+            // The value of the block, through which the units travel too.
+            Expr::Scope {
+                body: block,
+                spawns,
+            } => {
+                self.open_scopes.push((*block, spawns.clone()));
+                let ty = self.infer_expr(body, *block, expected);
+                self.open_scopes.pop();
+                let units = self.take_units(*block);
+                self.carry_units(expr, units);
+                ty
+            }
             Expr::If {
                 condition,
                 then_branch,
@@ -923,9 +961,9 @@ impl InferenceContext<'_> {
                 let (_, facts) = self.check_condition(body, *condition);
                 self.infer_if_branches(body, expr, *then_branch, *else_branch, expected, &facts)
             }
-            // `if let PAT = scrut`: the branches follow the `If` arm under
+            // `if own PAT = scrut`: the branches follow the `If` arm under
             // what the match proves.
-            Expr::IfLet {
+            Expr::IfBinding {
                 pattern,
                 scrutinee,
                 then_branch,
@@ -942,7 +980,7 @@ impl InferenceContext<'_> {
             }
             Expr::Upcast { base, .. } => self.infer_upcast(body, expr, *base),
             Expr::GenericApply { base, .. } => {
-                // Value-position turbofish (`let f = identity<int>`): resolves
+                // Value-position turbofish (`own f = identity<int>`): resolves
                 // as a call's callee does, reading the type args written at
                 // THIS expression, minus the call. A resolved METHOD binds its
                 // receiver like any instance-accessed method value.

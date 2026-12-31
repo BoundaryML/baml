@@ -4,7 +4,7 @@
 // was true (`&&`) or false (`||`). So `x is A && x.a == 1` reads `x.a` on an
 // `A`, and `s == null || s.length() == 0` reads the length of a string.
 //
-// The rule narrows a bare local binding (a `let` or a parameter) that no
+// The rule narrows a bare local binding (an `own` or a parameter) that no
 // closure captures. Such a binding belongs to this call: no other task and no
 // alias can change it between the test and the read. A captured binding, a
 // field path and an index path are not narrowed. The compile errors for them
@@ -48,32 +48,32 @@ function scn_ran(probe: ScnProbe, name: string, value: bool) -> bool {
 // --- The operators short-circuit: the narrowing is sound only for that. ---
 
 function scn_and_skips_the_right_side() -> string {
-    let probe = ScnProbe { ran: [] };
-    let result = scn_ran(probe, "left", false) && scn_ran(probe, "right", true);
+    own probe = ScnProbe { ran: [] };
+    own result = scn_ran(probe, "left", false) && scn_ran(probe, "right", true);
     `${result}:${probe.ran.join(",")}`
 }
 
 function scn_or_skips_the_right_side() -> string {
-    let probe = ScnProbe { ran: [] };
-    let result = scn_ran(probe, "left", true) || scn_ran(probe, "right", false);
+    own probe = ScnProbe { ran: [] };
+    own result = scn_ran(probe, "left", true) || scn_ran(probe, "right", false);
     `${result}:${probe.ran.join(",")}`
 }
 
 function scn_and_runs_the_right_side() -> string {
-    let probe = ScnProbe { ran: [] };
-    let result = scn_ran(probe, "left", true) && scn_ran(probe, "right", true);
+    own probe = ScnProbe { ran: [] };
+    own result = scn_ran(probe, "left", true) && scn_ran(probe, "right", true);
     `${result}:${probe.ran.join(",")}`
 }
 
 function scn_or_runs_the_right_side() -> string {
-    let probe = ScnProbe { ran: [] };
-    let result = scn_ran(probe, "left", false) || scn_ran(probe, "right", false);
+    own probe = ScnProbe { ran: [] };
+    own result = scn_ran(probe, "left", false) || scn_ran(probe, "right", false);
     `${result}:${probe.ran.join(",")}`
 }
 
 function scn_chain_stops_at_the_first_decision() -> string {
-    let probe = ScnProbe { ran: [] };
-    let result = scn_ran(probe, "a", true) && scn_ran(probe, "b", false) && scn_ran(probe, "c", true)
+    own probe = ScnProbe { ran: [] };
+    own result = scn_ran(probe, "a", true) && scn_ran(probe, "b", false) && scn_ran(probe, "c", true)
         || scn_ran(probe, "d", true)
         || scn_ran(probe, "e", true);
     `${result}:${probe.ran.join(",")}`
@@ -152,8 +152,8 @@ function scn_early_exit(x: ScnA | ScnB | null) -> int {
 
 // --- An `&&` that is not a condition. ---
 
-function scn_let_value(x: ScnA | ScnB) -> bool {
-    let ok = x is ScnA && x.a == 1;
+function scn_own_value(x: ScnA | ScnB) -> bool {
+    own ok = x is ScnA && x.a == 1;
     ok
 }
 
@@ -170,7 +170,7 @@ function scn_argument(x: ScnA | ScnB) -> string {
 }
 
 function scn_local(n: int) -> bool {
-    let x = if (n > 0) {
+    own x = if (n > 0) {
         scn_a(n)
     } else {
         scn_b("bee")
@@ -181,7 +181,7 @@ function scn_local(n: int) -> bool {
 // --- Loops, guards. ---
 
 function scn_while(x: ScnA | ScnB, limit: int) -> int {
-    let count = 0;
+    own count = 0;
     while (x is ScnA && x.a > count && count < limit) {
         count += 1;
     }
@@ -190,8 +190,8 @@ function scn_while(x: ScnA | ScnB, limit: int) -> int {
 
 // The loop assigns the binding: each turn tests the new value first.
 function scn_while_reassigns(n: int) -> int {
-    let x = scn_a(n);
-    let turns = 0;
+    own x = scn_a(n);
+    own turns = 0;
     while (x is ScnA && x.a > 0) {
         turns += 1;
         x = if (x.a > 1) {
@@ -205,7 +205,7 @@ function scn_while_reassigns(n: int) -> int {
 
 function scn_guard(x: ScnA | ScnB, y: ScnA | ScnB) -> int {
     match (y) {
-        let other: ScnA if x is ScnA && x.a == other.a => 1,
+        own other: ScnA if x is ScnA && x.a == other.a => 1,
         _ => 0,
     }
 }
@@ -215,12 +215,12 @@ function scn_guard(x: ScnA | ScnB, y: ScnA | ScnB) -> int {
 // Inside the right side the binding has the assigned type from the assignment
 // on. After the operator nothing is known about it: the test must be repeated.
 function scn_assign_inside_the_right_side(x: ScnA | ScnB) -> string {
-    let was_one = x is ScnA && {
-        let before = x.a;
+    own was_one = x is ScnA && {
+        own before = x.a;
         x = ScnB { b: "replaced" };
         before == 1 && x.b == "replaced"
     };
-    let now = if (x is ScnB) {
+    own now = if (x is ScnB) {
         x.b
     } else {
         "an A"
@@ -233,7 +233,7 @@ function scn_assign_inside_the_right_side(x: ScnA | ScnB) -> string {
 // `v is T` tests the realized type at run time. On the right side `v` is a
 // `T`, so it can go into a `T[]`, which holds its element type.
 function scn_collect<T>(v: unknown, items: T[]) -> int {
-    let added = v is T && {
+    own added = v is T && {
         items.push(v);
         true
     };
@@ -245,7 +245,7 @@ function scn_collect<T>(v: unknown, items: T[]) -> int {
 }
 
 function scn_collect_int(v: unknown) -> int {
-    let items: int[] = [5];
+    own items: int[] = [5];
     scn_collect<int>(v, items)
 }
 
@@ -261,14 +261,14 @@ function scn_defer_assigns_later(x: ScnA | ScnB) -> bool {
 // --- What does not narrow: the value is still correct. ---
 
 // A field path is read again on the right, so it is not narrowed. Bind the
-// field first, or use `if let` or `match`.
+// field first, or use `if own` or `match`.
 function scn_field_bound_first(holder: ScnHolder) -> bool {
-    let v = holder.v;
+    own v = holder.v;
     v is ScnA && v.a == 1
 }
 
-function scn_field_if_let(holder: ScnHolder) -> bool {
-    if let a: ScnA = holder.v {
+function scn_field_if_own(holder: ScnHolder) -> bool {
+    if own a: ScnA = holder.v {
         a.a == 1
     } else {
         false
@@ -277,7 +277,7 @@ function scn_field_if_let(holder: ScnHolder) -> bool {
 
 function scn_field_match(holder: ScnHolder) -> bool {
     match (holder.v) {
-        let a: ScnA => a.a == 1,
+        own a: ScnA => a.a == 1,
         _ => false,
     }
 }
@@ -286,10 +286,10 @@ function scn_field_match(holder: ScnHolder) -> bool {
 
 // A list keeps its declared element type at run time.
 function scn_list_keeps_its_element_type() -> string {
-    let mixed: (int | string)[] = [1, 2];
-    let seen: unknown = mixed;
-    let ints: int[] = [1, 2];
-    let seen_ints: unknown = ints;
+    own mixed: (int | string)[] = [1, 2];
+    own seen: unknown = mixed;
+    own ints: int[] = [1, 2];
+    own seen_ints: unknown = ints;
     `${seen is int[]}:${seen_ints is int[]}`
 }
 
@@ -298,8 +298,8 @@ function scn_list_keeps_its_element_type() -> string {
 function scn_class_pattern(value: ScnBox | ScnA) -> string {
     if (value is ScnBox { v: int }) {
         match (value.v) {
-            let n: int => `int ${n}`,
-            let text: string => `string ${text}`,
+            own n: int => `int ${n}`,
+            own text: string => `string ${text}`,
         }
     } else {
         "no match"
@@ -376,8 +376,8 @@ test "an early exit on || keeps the facts of the whole condition" {
 }
 
 test "an && that is not a condition narrows its right side" {
-    assert.equal(scn_let_value(scn_a(1)), true);
-    assert.equal(scn_let_value(scn_b("bee")), false);
+    assert.equal(scn_own_value(scn_a(1)), true);
+    assert.equal(scn_own_value(scn_b("bee")), false);
     assert.equal(scn_argument(scn_a(1)), "yes");
     assert.equal(scn_argument(scn_a(2)), "no");
     assert.equal(scn_local(3), true);
@@ -412,10 +412,10 @@ test "a defer that assigns the binding later does not stop the narrowing" {
     assert.equal(scn_defer_assigns_later(scn_b("bee")), false);
 }
 
-test "a field is narrowed through a binding, if let or match" {
+test "a field is narrowed through a binding, if own or match" {
     assert.equal(scn_field_bound_first(ScnHolder { v: ScnA { a: 1 } }), true);
     assert.equal(scn_field_bound_first(ScnHolder { v: ScnB { b: "bee" } }), false);
-    assert.equal(scn_field_if_let(ScnHolder { v: ScnA { a: 1 } }), true);
+    assert.equal(scn_field_if_own(ScnHolder { v: ScnA { a: 1 } }), true);
     assert.equal(scn_field_match(ScnHolder { v: ScnB { b: "bee" } }), false);
 }
 

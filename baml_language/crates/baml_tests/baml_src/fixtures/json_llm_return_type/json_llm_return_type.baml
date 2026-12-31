@@ -2,7 +2,7 @@
 // The rendered prompt must contain "Respond with valid JSON." when
 // the template includes `${ctx.output_format()}`.
 
-const TestClient = openai.ResponsesClient.new(
+global TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
 );

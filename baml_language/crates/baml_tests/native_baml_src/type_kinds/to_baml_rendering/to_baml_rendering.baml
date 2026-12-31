@@ -23,13 +23,13 @@ test "to_baml substitutes a generic class's type argument" {
 }
 
 test "to_baml leaves out skipped fields" {
-    let source = reflect.Type.of<User>().to_baml();
+    own source = reflect.Type.of<User>().to_baml();
     assert.contains(source, "name: string")
     assert.is_true(!source.includes("secret"))
 }
 
 test "to_baml leaves out skipped enum values" {
-    let source = reflect.Type.of<Status>().to_baml();
+    own source = reflect.Type.of<Status>().to_baml();
     assert.contains(source, "Active")
     assert.is_true(!source.includes("Hidden"))
 }

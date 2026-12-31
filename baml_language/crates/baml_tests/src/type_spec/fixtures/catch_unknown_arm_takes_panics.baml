@@ -11,10 +11,10 @@ function risky(n: int) -> string throws string {
 }
 
 function partial(n: int) -> int throws never {
-    let r = risky(n) catch (e) {
+    own r = risky(n) catch (e) {
      // ^ int | string
         unknown => {
-            let c = e;
+            own c = e;
              // ^ string | baml.panics.Panic
             0
         }
@@ -23,9 +23,9 @@ function partial(n: int) -> int throws never {
 }
 
 function every_panic(n: int) -> int throws never {
-    let r = risky(n) catch_all_panics (e) {
+    own r = risky(n) catch_all_panics (e) {
      // ^ int | string
-        let x: unknown => 0
+        own x: unknown => 0
     };
     0
 }
@@ -37,8 +37,8 @@ function lists() -> int throws int[] {
 
 function list_pattern() -> int throws int[] {
     lists() catch (e) {
-        [let x, ..] => {
-            let y = x;
+        own [x, ..] => {
+            own y = x;
              // ^ int
             y
         }

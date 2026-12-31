@@ -13,7 +13,7 @@ use baml_syntax::{
     tree::{AnyNodeId, Id, NodeUnion as _, SepItem},
 };
 
-use super::control::{IfHead, if_chain, lambda, spawn};
+use super::control::{IfHead, if_chain, lambda, scope, spawn};
 use crate::{
     comments::{CommentKind, SourceComment, docs},
     format::{
@@ -877,6 +877,13 @@ fn arg_forms<'a>(f: &Formatter<'a>, arg: Id<Arg>, sole: bool) -> ArgForms<'a> {
                 Some(f.with_comments(id, forms.hugged)),
             )
         }
+        AnyExpr::Scope(id) => {
+            let forms = scope(f, id);
+            (
+                f.with_comments(id, forms.flat),
+                Some(f.with_comments(id, forms.hugged)),
+            )
+        }
         AnyExpr::Array(id) => {
             let parts = array_parts(f, id);
             (
@@ -912,9 +919,9 @@ fn arg_forms<'a>(f: &Formatter<'a>, arg: Id<Arg>, sole: bool) -> ArgForms<'a> {
             f.with_comments(id, if_chain(f, IfHead::If(id), true)),
             Some(f.with_comments(id, if_chain(f, IfHead::If(id), false))),
         ),
-        AnyExpr::IfLet(id) => (
-            f.with_comments(id, if_chain(f, IfHead::IfLet(id), true)),
-            Some(f.with_comments(id, if_chain(f, IfHead::IfLet(id), false))),
+        AnyExpr::IfBinding(id) => (
+            f.with_comments(id, if_chain(f, IfHead::IfBinding(id), true)),
+            Some(f.with_comments(id, if_chain(f, IfHead::IfBinding(id), false))),
         ),
         AnyExpr::Block(id) => {
             let (flat, broken) = f.block_forms(id);
