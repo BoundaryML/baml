@@ -5,8 +5,8 @@
 //! - `CancelToken` DAG propagation
 //! - `SemaphoreCoordinator` single & multi-semaphore atomic admission
 //! - GC-relocation-invariant `AtomicLockTable` identity IDs
-//! - `AArch64` naked `enter_task`, `baml_rt_yield`, `baml_rt_sleep`, `baml_rt_io_wait`,
-//!   `wake_task_from_io`, and `TelemetryHooks`
+//! - `AArch64` naked `enter_task`, `baml_rt_yield`, `baml_rt_sleep`, native async
+//!   operations woken from other threads, and `TelemetryHooks`
 
 // These exercise the native stack-switching scheduler.
 #![cfg(not(stackless))]
@@ -23,7 +23,7 @@ use std::{
     time::Duration,
 };
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-use std::{sync::atomic::AtomicI64, time::Instant};
+use std::{future::poll_fn, sync::atomic::AtomicI64, task::Poll, time::Instant};
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
@@ -51,9 +51,12 @@ use bex2_scheduler::{
     baml_rt_channel_is_closed, baml_rt_channel_last_status, baml_rt_channel_len,
     baml_rt_channel_wait, baml_rt_future_cancel, baml_rt_semaphore_admit, baml_rt_semaphore_new,
     baml_rt_semaphore_wait_permit, baml_rt_task_id_hash, baml_rt_task_id_to_string,
-    monotonic_now_ns, semaphore_permit, task_await_future, task_io_wait, task_sleep_ns,
-    task_spawn_simple, task_yield, wake_task_from_io,
+    monotonic_now_ns, semaphore_permit, task_await_future, task_sleep_ns, task_spawn_simple,
+    task_yield,
 };
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+mod common;
 
 struct TestClassBox {
     ptr: NonNull<u8>,
@@ -431,7 +434,7 @@ fn atomic_lock_identity_survives_moving_cheney_gc() {
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
-fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
+fn root_task_yield_sleep_async_op_and_telemetry_hooks() {
     static TELEM_SPAWN: AtomicUsize = AtomicUsize::new(0);
     static TELEM_PARK: AtomicUsize = AtomicUsize::new(0);
     static TELEM_RESUME: AtomicUsize = AtomicUsize::new(0);
@@ -453,7 +456,7 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
     // Trampoline running on the 8 MiB root BexTaskStack that exercises:
     // 1. `baml_rt_yield`
     // 2. `baml_rt_sleep(10ms)`
-    // 3. `baml_rt_io_wait` woken from an external OS thread via `wake_task_from_io`
+    // 3. A native async operation woken from an external OS thread
     // 4. Explicit GC triggering `on_gc_complete`
     static IO_RESULT: AtomicI64 = AtomicI64::new(0);
 
@@ -475,28 +478,25 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
             t0.elapsed()
         );
 
-        // 3. Exercise Phase 3 `task_io_wait` + `wake_task_from_io` from a background thread!
-        let w = unsafe { &mut *worker };
-        let task_ptr = w.ext.current_task.cast::<BexTask>();
-        let task_gen = unsafe { (*task_ptr).generation(Ordering::Acquire) };
-        let rt_ptr = Arc::as_ptr(w.runtime()) as usize;
-        let task_addr = task_ptr as usize;
-        unsafe { (*task_ptr).io_notified.store(false, Ordering::Release) };
-
-        let waker_thread = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(10));
-            IO_RESULT.store(42, Ordering::Release);
-            unsafe {
-                wake_task_from_io(
-                    rt_ptr as *const Runtime,
-                    task_addr as *mut BexTask,
-                    task_gen,
-                );
+        // 3. Await an operation that a background thread completes.
+        let mut started = false;
+        let operation = poll_fn(move |cx| {
+            if !std::mem::replace(&mut started, true) {
+                let waker = cx.waker().clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(10));
+                    IO_RESULT.store(42, Ordering::Release);
+                    waker.wake();
+                });
+            }
+            match IO_RESULT.load(Ordering::Acquire) {
+                0 => Poll::Pending,
+                result => Poll::Ready(result),
             }
         });
-        worker = unsafe { task_io_wait(worker, 0xDEAD, 0) };
-        waker_thread.join().unwrap();
-        assert_eq!(IO_RESULT.load(Ordering::Acquire), 42);
+        let (live, io_result) = unsafe { common::await_rust_future(worker, operation) };
+        worker = live;
+        assert_eq!(io_result.as_int(), Some(42));
 
         // 4. Trigger GC while on root BexTaskStack (using live post-migration worker).
         unsafe { (&mut *worker).collect(0) };
@@ -889,65 +889,51 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
     sched.detach();
 }
 
+/// Every wait of an operation races the wake that ends it, so a wake lost
+/// between `TASK_PARKING` and `io_notified` hangs the test.
 #[test]
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-fn io_wait_dekker_stress_never_loses_wakeup() {
-    use std::sync::atomic::AtomicUsize;
-
+fn async_op_dekker_stress_never_loses_wakeup() {
     const ITERS: usize = 2_000;
-    static COMPLETED: AtomicUsize = AtomicUsize::new(0);
-    static GO: AtomicUsize = AtomicUsize::new(0);
-    static DONE: AtomicBool = AtomicBool::new(false);
+    /// The wait that has begun, and the last one whose wake is under way.
+    static WAITING: AtomicUsize = AtomicUsize::new(0);
+    static WOKEN: AtomicUsize = AtomicUsize::new(0);
 
     unsafe extern "C" fn root_body(
-        mut worker: *mut OSWorker,
+        worker: *mut OSWorker,
         _args: *const Value,
         _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
-        let w = unsafe { &mut *worker };
-        let task_ptr = w.ext.current_task.cast::<BexTask>();
-        let task_gen = unsafe { (*task_ptr).generation(Ordering::Acquire) };
-        let rt_ptr = Arc::as_ptr(w.runtime()) as usize;
-        let task_addr = task_ptr as usize;
-
-        // Dedicated OS waker thread tightly racing `wake_task_from_io` against `task_io_wait`
-        // (exercises the ARM64 Dekker store/load race between `TASK_PARKING` and `io_notified`).
-        let waker = thread::spawn(move || {
-            let mut last_seen = 0usize;
-            while !DONE.load(Ordering::Acquire) {
-                let cur = GO.load(Ordering::Acquire);
-                if cur > last_seen {
-                    last_seen = cur;
-                    unsafe {
-                        wake_task_from_io(
-                            rt_ptr as *const Runtime,
-                            task_addr as *mut BexTask,
-                            task_gen,
-                        );
+        let mut wait = 0;
+        let operation = poll_fn(move |cx| {
+            if wait == 0 {
+                let waker = cx.waker().clone();
+                thread::spawn(move || {
+                    for next in 1..=ITERS {
+                        while WAITING.load(Ordering::Acquire) < next {
+                            std::hint::spin_loop();
+                        }
+                        WOKEN.store(next, Ordering::Release);
+                        waker.wake_by_ref();
                     }
-                } else {
-                    std::hint::spin_loop();
-                }
+                });
             }
+            // A wake can arrive after the poll that saw it in `WOKEN`, and
+            // then causes a poll that has to wait again.
+            if WOKEN.load(Ordering::Acquire) == wait {
+                if wait == ITERS {
+                    return Poll::Ready(i64::try_from(wait).unwrap());
+                }
+                wait += 1;
+                WAITING.store(wait, Ordering::Release);
+            }
+            Poll::Pending
         });
-
-        for iter in 1..=ITERS {
-            unsafe { (*task_ptr).io_notified.store(false, Ordering::SeqCst) };
-            GO.store(iter, Ordering::Release);
-            worker = unsafe { task_io_wait(worker, 0, 0) };
-            COMPLETED.fetch_add(1, Ordering::Relaxed);
-        }
-
-        DONE.store(true, Ordering::Release);
-        waker.join().unwrap();
-        unsafe { *out = Value::int(i64::try_from(ITERS).unwrap()) };
+        let (worker, waits) = unsafe { common::await_rust_future(worker, operation) };
+        unsafe { *out = waits };
         worker
     }
-
-    COMPLETED.store(0, Ordering::SeqCst);
-    GO.store(0, Ordering::SeqCst);
-    DONE.store(false, Ordering::SeqCst);
 
     let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
     let mut worker = OSWorker::new(Arc::clone(&rt));
@@ -955,7 +941,6 @@ fn io_wait_dekker_stress_never_loses_wakeup() {
     let res = unsafe { sched.run_rust_root_task(&mut worker, root_body, ptr::null(), 0) };
     assert!(!worker.has_exception());
     assert_eq!(res.as_int(), Some(i64::try_from(ITERS).unwrap()));
-    assert_eq!(COMPLETED.load(Ordering::Acquire), ITERS);
     sched.detach();
 }
 

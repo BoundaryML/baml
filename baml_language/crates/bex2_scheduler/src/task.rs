@@ -84,7 +84,6 @@ pub const PARK_OP_COMPLETE: u32 = 1;
 pub const PARK_OP_AWAIT_SLOW: u32 = 4;
 pub const PARK_OP_AWAIT_ANY: u32 = 5;
 pub const PARK_OP_SLEEP: u32 = 6;
-pub const PARK_OP_IO_WAIT: u32 = 7;
 pub const PARK_OP_YIELD: u32 = 8;
 pub const PARK_OP_ATOMIC_WAIT: u32 = 9;
 pub const PARK_OP_SEMAPHORE_WAIT: u32 = 10;
@@ -1032,10 +1031,6 @@ pub enum ActiveWait {
     Sleep {
         deadline_ns: u64,
         timer: Option<TimerHandle>,
-        shielded: bool,
-    },
-    /// Waiting on a legacy BEP-092 async future (`baml_rt_io_wait`).
-    IoWait {
         shielded: bool,
     },
     /// Waiting on a stack-safe BEP-092 async future polled on `OSWorker.scheduler_sp`

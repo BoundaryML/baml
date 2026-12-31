@@ -597,9 +597,7 @@ unsafe fn extract_raw_wait(task: &BexTask) -> RawWait {
         } else {
             "baml.sync.Channel.recv"
         }),
-        ActiveWait::IoWait { .. } | ActiveWait::AsyncOp { .. } | ActiveWait::NetWait { .. } => {
-            RawWait::SysOp("baml.io")
-        }
+        ActiveWait::AsyncOp { .. } | ActiveWait::NetWait { .. } => RawWait::SysOp("baml.io"),
         ActiveWait::FinalizerEpoch { .. } => RawWait::SysOp("baml.sys.collect_garbage"),
         ActiveWait::FinalizerQueue => RawWait::SysOp("baml.sys.finalizer"),
     }

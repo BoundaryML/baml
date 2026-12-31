@@ -78,7 +78,7 @@ pub use pkg_init::{
     ASYNC_START_PENDING, ASYNC_START_READY, ASYNC_START_THREW, RustAsyncStartFn,
     RustAsyncStartOutcome, alloc_rust_async_closure, alloc_rust_async_closure_with_params,
     alloc_rust_task_closure, baml_rt_program_init_once, baml_rt_rust_async_closure_trampoline,
-    baml_rt_rust_closure_trampoline, call_program_init_in_task, task_await_future, task_io_wait,
+    baml_rt_rust_closure_trampoline, call_program_init_in_task, task_await_future,
     task_program_init_once, task_sleep_ns, task_spawn_simple, task_yield,
 };
 pub use pkg_init::{PackageInitState, PackageInitTable, RustTaskTrampolineFn};
@@ -96,8 +96,7 @@ pub use scheduler::{
     baml_rt_spawn_native_future_on_gate, current_scheduler, extract_delay_nanos,
     extract_permit_hold, extract_rust_handle_arc, extract_rust_handle_ref, get_or_init_io_poller,
     monotonic_now_ns, register_external_pump, register_native_async_ops, register_net_wait_ops,
-    set_diagnostic_writer, wake_task_from_io, with_active_os_worker,
-    with_worker_in_native_if_running,
+    set_diagnostic_writer, with_active_os_worker, with_worker_in_native_if_running,
 };
 #[cfg(stackless)]
 pub use scheduler::{DriverStatus, RootTaskId, RootTaskOutcome};
@@ -111,14 +110,13 @@ pub use stack::{
 #[cfg(stackless)]
 pub use stackless::{
     StacklessConfig, baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow,
-    baml_rt_channel_wait, baml_rt_collect_garbage, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_sync_atomic_wait, baml_rt_yield,
-    call_on_thread_stack,
+    baml_rt_channel_wait, baml_rt_collect_garbage, baml_rt_net_wait, baml_rt_semaphore_wait_permit,
+    baml_rt_sleep, baml_rt_sync_atomic_wait, baml_rt_yield, call_on_thread_stack,
 };
 #[cfg(not(stackless))]
 pub use switch::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
-    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
+    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_net_wait,
     baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_sync_atomic_wait,
     baml_rt_task_boot_trampoline, baml_rt_yield, call_on_thread_stack, enter_task,
     return_to_scheduler,
@@ -136,11 +134,11 @@ pub use task::{
     NET_WAIT_CLOSED, NET_WAIT_READY, NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask,
     PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
     PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
-    PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
-    PARK_OP_YIELD, RUN_ITEM_TAG_NATIVE_FUTURE, RootCall, RootCallEnd, RunItem, SWITCH_FRAME_SIZE,
-    SwitchFrame, TASK_DEAD, TASK_FREE, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE,
-    TASK_RUNNING, TASKS_PER_SLAB, pack_state_gen, pack_task_handle, set_task_embedder_data,
-    task_embedder_data, unpack_state_gen, unpack_task_handle,
+    PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD,
+    RUN_ITEM_TAG_NATIVE_FUTURE, RootCall, RootCallEnd, RunItem, SWITCH_FRAME_SIZE, SwitchFrame,
+    TASK_DEAD, TASK_FREE, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING,
+    TASKS_PER_SLAB, pack_state_gen, pack_task_handle, set_task_embedder_data, task_embedder_data,
+    unpack_state_gen, unpack_task_handle,
 };
 pub use task_report::{StuckTask, TaskReport, Waiting, WaitsOn};
 #[cfg(stackless)]

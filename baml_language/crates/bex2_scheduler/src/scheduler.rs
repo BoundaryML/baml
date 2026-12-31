@@ -52,10 +52,9 @@ use crate::{
         NET_WAIT_READY, NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask,
         PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
         PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
-        PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
-        PARK_OP_YIELD, RootCall, RootCallEnd, RunItem, TASK_DEAD, TASK_NOTIFIED, TASK_PARKED,
-        TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, catch_unwind_swallow, pack_state_gen,
-        unpack_task_handle,
+        PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD,
+        RootCall, RootCallEnd, RunItem, TASK_DEAD, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING,
+        TASK_RUNNABLE, TASK_RUNNING, catch_unwind_swallow, pack_state_gen, unpack_task_handle,
     },
 };
 
@@ -715,7 +714,7 @@ impl SchedulerWakeGate {
                 if (*task).generation(Ordering::Acquire) != expected_gen {
                     return;
                 }
-                // SeqCst pairs with `handle_async_await` / `handle_io_wait` SeqCst check after TASK_PARKING.
+                // SeqCst pairs with the check in `drive_async_op` after TASK_PARKING.
                 (*task).io_notified.store(true, Ordering::SeqCst);
             }
             sched.wake_task(task, expected_gen);
@@ -3193,32 +3192,6 @@ impl BexScheduler {
                     self.resolve_active_wait(slot, worker, task)
                 }
             }
-            ActiveWait::IoWait { shielded } => {
-                let shielded = shielded && !abandoned;
-                if abandoned || (!shielded && t.is_cancelled()) {
-                    Self::set_task_cancelled_exception(worker, task);
-                    return WaitResolution::Resume;
-                }
-                if t.io_notified.load(Ordering::SeqCst) {
-                    // SAFETY: `task` has a valid `SwitchFrame`.
-                    unsafe { t.set_switch_frame_result(Value::NULL) };
-                    return WaitResolution::Resume;
-                }
-                t.set_state(TASK_PARKING, Ordering::SeqCst);
-                t.active_wait = ActiveWait::IoWait { shielded };
-                if t.io_notified.load(Ordering::SeqCst)
-                    || abandoned
-                    || (!shielded && t.is_cancelled())
-                {
-                    t.set_state(TASK_RUNNABLE, Ordering::Release);
-                    return self.resolve_active_wait(slot, worker, task);
-                }
-                if self.commit_park(task) {
-                    WaitResolution::ReParked
-                } else {
-                    self.resolve_active_wait(slot, worker, task)
-                }
-            }
             ActiveWait::AsyncOp { op_ptr, shielded } => {
                 let shielded = shielded && !abandoned;
                 // Re-poll directly on `OSWorker.scheduler_sp` (8 MiB OS stack!) without
@@ -3481,7 +3454,6 @@ impl BexScheduler {
             PARK_OP_AWAIT_SLOW => self.handle_await_slow(slot, worker, task),
             PARK_OP_AWAIT_ANY => self.handle_await_any(slot, worker, task),
             PARK_OP_SLEEP => self.handle_sleep(slot, worker, task),
-            PARK_OP_IO_WAIT => self.handle_io_wait(slot, worker, task),
             PARK_OP_ASYNC_AWAIT => self.handle_async_await(slot, worker, task),
             PARK_OP_NET_WAIT => self.handle_net_wait(slot, worker, task),
             PARK_OP_YIELD => {
@@ -4128,41 +4100,6 @@ impl BexScheduler {
             };
         }
 
-        if self.commit_park(task) {
-            StepNext::YieldToScheduler
-        } else {
-            match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
-                }
-            }
-        }
-    }
-
-    fn handle_io_wait(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-    ) -> StepNext {
-        // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let shielded = t.park_extra != 0 || t.shielded_depth > 0;
-        t.set_state(TASK_PARKING, Ordering::SeqCst);
-
-        if !shielded && t.is_cancelled() {
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            Self::set_task_cancelled_exception(worker, task);
-            return StepNext::ContinueSameTask;
-        }
-        if t.io_notified.load(Ordering::SeqCst) {
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            unsafe { t.set_switch_frame_result(Value::NULL) };
-            return StepNext::ContinueSameTask;
-        }
-
-        t.active_wait = ActiveWait::IoWait { shielded };
         if self.commit_park(task) {
             StepNext::YieldToScheduler
         } else {
@@ -5294,22 +5231,6 @@ pub fn extract_delay_nanos(val: Value) -> u64 {
         };
     }
     0
-}
-
-/// Async I/O wakeup hook invoked when a BEP-092 async future makes progress.
-///
-/// # Safety
-/// `runtime` must be a valid [`Runtime`] pointer, and `task` must be a non-moving
-/// `*mut BexTask` from that runtime's [`BexScheduler`].
-pub unsafe fn wake_task_from_io(runtime: *const Runtime, task: *mut BexTask, expected_gen: u32) {
-    if runtime.is_null() || task.is_null() {
-        return;
-    }
-    let sched_ptr = unsafe { (*runtime).scheduler.load(Ordering::Acquire) };
-    if !sched_ptr.is_null() {
-        let sched = unsafe { &*sched_ptr.cast::<BexScheduler>() };
-        unsafe { sched.wake_gate.wake_task_from_io(task, expected_gen) };
-    }
 }
 
 /// Extracts `ThinPtr<TypeObject>` if `val` is a `TypeObject` heap value.

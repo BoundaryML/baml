@@ -310,7 +310,7 @@ mod aarch64_bridges {
     use bex2_heap_types::Value;
 
     use super::{baml_rt_program_init_once, root_init_and_run_rust};
-    use crate::switch::{baml_rt_await_slow, baml_rt_io_wait, baml_rt_sleep, baml_rt_yield};
+    use crate::switch::{baml_rt_await_slow, baml_rt_sleep, baml_rt_yield};
 
     /// Pure-assembly `TrampolineFn` tail-calling a `ProgramInitFn(worker)` passed
     /// in `args` (`x1`) with **ZERO** Rust frames on `BexTaskStack`.
@@ -509,42 +509,6 @@ mod aarch64_bridges {
         );
     }
 
-    /// Invokes `baml_rt_io_wait(op_ptr, shielded_flag)` with `x21 = worker` and
-    /// sentinel `AnchorSegment`, returning the post-migration `*mut OSWorker`.
-    #[unsafe(naked)]
-    pub(super) unsafe extern "C" fn bridge_io_wait(
-        _worker: *mut OSWorker,
-        _op_ptr: usize,
-        _shielded_flag: usize,
-    ) -> *mut OSWorker {
-        naked_asm!(
-            "sub sp, sp, #80",
-            "stp x29, x30, [sp, #0]",
-            "stp x19, x21, [sp, #16]",
-            "mov x29, sp",
-            "mov x21, x0",
-            "ldr x9, [x21, #{ANCHOR_HEAD_OFF}]",
-            "str x9, [sp, #32]",
-            "str x29, [sp, #40]",
-            "stp xzr, xzr, [sp, #48]",
-            "str xzr, [sp, #64]",
-            "add x9, sp, #32",
-            "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
-            "mov x0, x1",
-            "mov x1, x2",
-            "bl {io_wait_fn}",
-            "ldr x9, [sp, #32]",
-            "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
-            "mov x0, x21",
-            "ldp x19, x21, [sp, #16]",
-            "ldp x29, x30, [sp, #0]",
-            "add sp, sp, #80",
-            "ret",
-            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
-            io_wait_fn = sym baml_rt_io_wait,
-        );
-    }
-
     /// Calls a `ProgramInitFn(worker)` with `x21 = worker` (so compiled
     /// `baml_program_init` preserves migrated `x21`) and returns the post-call `x21`.
     #[unsafe(naked)]
@@ -580,7 +544,7 @@ mod x86_64_sysv_bridges {
     use bex2_heap_types::Value;
 
     use super::{baml_rt_program_init_once, root_init_and_run_rust};
-    use crate::switch::{baml_rt_await_slow, baml_rt_io_wait, baml_rt_sleep, baml_rt_yield};
+    use crate::switch::{baml_rt_await_slow, baml_rt_sleep, baml_rt_yield};
 
     /// Pure-assembly `TrampolineFn` tail-calling a `ProgramInitFn(worker)` passed
     /// in `args` (`rsi`) with **ZERO** Rust frames on `BexTaskStack`.
@@ -787,44 +751,6 @@ mod x86_64_sysv_bridges {
         );
     }
 
-    /// Invokes `baml_rt_io_wait(op_ptr, shielded_flag)` with `r15 = worker` and
-    /// sentinel `AnchorSegment`, returning the post-migration `*mut OSWorker`.
-    #[unsafe(naked)]
-    pub(super) unsafe extern "C" fn bridge_io_wait(
-        _worker: *mut OSWorker,
-        _op_ptr: usize,
-        _shielded_flag: usize,
-    ) -> *mut OSWorker {
-        naked_asm!(
-            "push rbp",
-            "mov rbp, rsp",
-            "push rbx",
-            "push r15",
-            "sub rsp, 48",
-            "mov r15, rdi",
-            "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
-            "mov [rsp + 0], r10",
-            "mov [rsp + 8], rbp",
-            "mov qword ptr [rsp + 16], 0",
-            "mov qword ptr [rsp + 24], 0",
-            "mov qword ptr [rsp + 32], 0",
-            "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
-            "mov rdi, rsi",
-            "mov rsi, rdx",
-            "call {io_wait_fn}",
-            "mov r10, [rsp + 0]",
-            "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
-            "mov rax, r15",
-            "add rsp, 48",
-            "pop r15",
-            "pop rbx",
-            "pop rbp",
-            "ret",
-            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
-            io_wait_fn = sym baml_rt_io_wait,
-        );
-    }
-
     /// Calls a `ProgramInitFn(worker)` with `r15 = worker` (so compiled
     /// `baml_program_init` preserves migrated `r15`) and returns the post-call `r15`.
     #[unsafe(naked)]
@@ -999,30 +925,6 @@ pub unsafe fn task_yield(worker: *mut OSWorker) -> *mut OSWorker {
     }
     #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
     {
-        worker
-    }
-}
-
-/// Parks the active [`BexTask`] on an IO wait (`baml_rt_io_wait`) and returns
-/// the live (possibly migrated) `*mut OSWorker`.
-pub unsafe fn task_io_wait(
-    worker: *mut OSWorker,
-    op_ptr: usize,
-    shielded_flag: usize,
-) -> *mut OSWorker {
-    #[cfg(target_arch = "aarch64")]
-    {
-        // SAFETY: Invokes naked aarch64 io_wait bridge with sentinel `AnchorSegment`.
-        unsafe { aarch64_bridges::bridge_io_wait(worker, op_ptr, shielded_flag) }
-    }
-    #[cfg(all(target_arch = "x86_64", not(windows)))]
-    {
-        // SAFETY: Invokes naked x86_64 SysV io_wait bridge with sentinel `AnchorSegment`.
-        unsafe { x86_64_sysv_bridges::bridge_io_wait(worker, op_ptr, shielded_flag) }
-    }
-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-    {
-        let _ = (op_ptr, shielded_flag);
         worker
     }
 }

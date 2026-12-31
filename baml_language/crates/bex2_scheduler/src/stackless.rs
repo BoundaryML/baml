@@ -39,8 +39,8 @@ use crate::{
     scheduler::BexScheduler,
     task::{
         BexTask, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
-        PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_IO_WAIT, PARK_OP_NET_WAIT,
-        PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD,
+        PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_NET_WAIT, PARK_OP_SEMAPHORE_WAIT,
+        PARK_OP_SLEEP, PARK_OP_YIELD,
     },
 };
 
@@ -414,12 +414,6 @@ pub unsafe extern "C" fn baml_rt_collect_garbage(shielded: usize) {
 pub unsafe extern "C" fn baml_rt_async_await(op_ptr: usize, shielded: usize) -> ValueParts {
     unsafe { park(PARK_OP_ASYNC_AWAIT, Value::NULL, op_ptr, shielded) };
     DUMMY
-}
-
-/// `baml_rt_io_wait(op, shielded)`.
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_io_wait(op_ptr: usize, shielded: usize) {
-    unsafe { park(PARK_OP_IO_WAIT, Value::NULL, op_ptr, shielded) };
 }
 
 /// `baml_rt_net_wait(poll_desc, mode, deadline_ns, shielded) -> status`. The
