@@ -23,8 +23,9 @@ use bex2_heap_types::{
 };
 use bex2_scheduler::{
     BexTask, IoPollerOps, NativeAsyncOps, Scheduler, SchedulerWakeGate, future_mark_observed,
-    future_status, get_or_init_io_poller, io_poller_state, register_io_poller_raw,
-    register_native_async_ops,
+    future_status, get_or_init_io_poller, io_poller_state,
+    os_thread::{self, OsThreadHandle},
+    register_io_poller_raw, register_native_async_ops,
 };
 
 use crate::static_materialize::{
@@ -2121,6 +2122,23 @@ pub unsafe extern "C" fn baml_rt_unimplemented_native_stdlib(
     unsafe { write_out(out, Value::NULL) };
 }
 
+// `baml_native_rt` keeps its own single-threaded state on wasm32 and imports only
+// `to_raw`, `matches`, and `type_object` there, so stackless builds leave out the rest.
+
+/// Borrows the `OsThreadHandle` behind a raw handle, or `None` if it is null.
+///
+/// # Safety
+/// A non-null `handle` must come from `Arc::<OsThreadHandle>::into_raw` and stay live for `'a`.
+unsafe fn os_thread_ref<'a>(handle: *const c_void) -> Option<&'a OsThreadHandle> {
+    unsafe { handle.cast::<OsThreadHandle>().as_ref() }
+}
+
+#[cfg(not(stackless))]
+fn os_thread_into_raw(handle: Option<Arc<OsThreadHandle>>) -> *const c_void {
+    handle.map_or(ptr::null(), |h| Arc::into_raw(h).cast())
+}
+
+#[cfg(not(stackless))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_spawn(
     name_ptr: *const u8,
@@ -2134,132 +2152,116 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_spawn(
         std::str::from_utf8(bytes).ok()
     };
     let stack = (stack_size > 0).then_some(stack_size);
-    match bex2_scheduler::os_thread::spawn_os_thread(name, stack) {
-        Ok(handle) => Arc::into_raw(handle).cast::<c_void>(),
-        Err(_) => ptr::null(),
-    }
+    os_thread_into_raw(os_thread::spawn_os_thread(name, stack).ok())
 }
 
+#[cfg(not(stackless))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_main() -> *const c_void {
-    match bex2_scheduler::os_thread::main_thread() {
-        Some(handle) => Arc::into_raw(handle).cast::<c_void>(),
-        None => ptr::null(),
-    }
+    os_thread_into_raw(os_thread::main_thread())
 }
 
+#[cfg(not(stackless))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_clone(handle: *const c_void) -> *const c_void {
-    if handle.is_null() {
-        return ptr::null();
+    if !handle.is_null() {
+        // SAFETY: Caller holds a live `Arc<OsThreadHandle>` ref.
+        unsafe { Arc::increment_strong_count(handle.cast::<OsThreadHandle>()) };
     }
-    let ptr = handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>();
-    // SAFETY: Caller holds a live `Arc<OsThreadHandle>` ref.
-    unsafe { Arc::increment_strong_count(ptr) };
     handle
 }
 
+#[cfg(not(stackless))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_drop(handle: *const c_void) {
-    if handle.is_null() {
-        return;
+    if !handle.is_null() {
+        // SAFETY: Caller transfers one owned `Arc<OsThreadHandle>` ref.
+        unsafe { Arc::decrement_strong_count(handle.cast::<OsThreadHandle>()) };
     }
-    let ptr = handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>();
-    // SAFETY: Caller transfers one owned `Arc<OsThreadHandle>` ref.
-    drop(unsafe { Arc::from_raw(ptr) });
 }
 
+#[cfg(not(stackless))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_is_current(handle: *const c_void) -> u8 {
-    if handle.is_null() {
-        return 0;
-    }
     // SAFETY: Caller holds a live ref.
-    let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
-    u8::from(h.is_current())
+    u8::from(unsafe { os_thread_ref(handle) }.is_some_and(OsThreadHandle::is_current))
 }
 
 /// Posts a callback onto `handle`'s FIFO mailbox. Returns `1` if enqueued (ownership
-/// of `data` transferred), or `0` if the thread has stopped (caller retains `data`).
+/// of `data` transferred), or `0` if the thread is shutting down (caller retains `data`).
+#[cfg(not(stackless))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_post(
     handle: *const c_void,
-    run_fn: bex2_scheduler::os_thread::OsThreadCallbackFn,
-    drop_fn: bex2_scheduler::os_thread::OsThreadDropFn,
+    run_fn: os_thread::OsThreadCallbackFn,
+    drop_fn: os_thread::OsThreadDropFn,
     data: *mut c_void,
 ) -> u8 {
-    if handle.is_null() {
-        return 0;
-    }
     // SAFETY: Caller holds a live ref and transfers valid `run_fn`/`drop_fn`/`data` ownership.
-    let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
-    u8::from(unsafe { h.inner().post_callback(run_fn, drop_fn, data) })
+    let posted = unsafe { os_thread_ref(handle) }
+        .is_some_and(|h| unsafe { h.post_callback(run_fn, drop_fn, data) });
+    u8::from(posted)
 }
 
 /// Atomically claims the active event-loop slot on `handle`.
 /// Returns `0` (`Ok`), `1` (`AlreadyInLoop`), or `2` (`ShutDown`).
+#[cfg(not(stackless))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_claim_loop(handle: *const c_void) -> u8 {
-    if handle.is_null() {
-        return bex2_scheduler::os_thread::CLAIM_LOOP_SHUT_DOWN;
-    }
     // SAFETY: Caller holds a live ref.
-    let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
-    h.inner().claim_loop()
+    unsafe { os_thread_ref(handle) }
+        .map_or(os_thread::CLAIM_LOOP_SHUT_DOWN, OsThreadHandle::claim_loop)
 }
 
+/// Installs the active event loop wake target on `handle`. Returns `1` if the loop is now
+/// active, or `0` (with `data` dropped) if shutdown was requested before entry or the loop
+/// could not be woken.
+#[cfg(not(stackless))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_set_active_loop_wake(
     handle: *const c_void,
-    wake_fn: Option<bex2_scheduler::os_thread::OsThreadCallbackFn>,
-    drop_fn: Option<bex2_scheduler::os_thread::OsThreadDropFn>,
+    wake_fn: Option<os_thread::OsThreadCallbackFn>,
+    drop_fn: Option<os_thread::OsThreadDropFn>,
     data: *mut c_void,
 ) -> u8 {
-    if handle.is_null() {
-        if let Some(df) = drop_fn {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                df(data);
-            }));
-        }
-        return 0;
-    }
     // SAFETY: Caller holds a live ref and transfers valid `wake_fn`/`drop_fn`/`data` ownership.
-    let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
-    u8::from(unsafe { h.inner().set_active_loop_wake(wake_fn, drop_fn, data) })
+    if let Some(h) = unsafe { os_thread_ref(handle) } {
+        return u8::from(unsafe { h.set_active_loop_wake(wake_fn, drop_fn, data) });
+    }
+    if let Some(drop_fn) = drop_fn {
+        unsafe { drop_fn(data) };
+    }
+    0
 }
 
+#[cfg(not(stackless))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_finish_loop(handle: *const c_void) {
-    if handle.is_null() {
-        return;
-    }
     // SAFETY: Caller holds a live ref.
-    let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
-    h.inner().finish_loop();
+    if let Some(h) = unsafe { os_thread_ref(handle) } {
+        h.finish_loop();
+    }
 }
 
+#[cfg(not(stackless))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_drain(handle: *const c_void) {
-    if handle.is_null() {
-        return;
-    }
     // SAFETY: Caller holds a live ref.
-    let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
-    h.inner().drain_pending();
+    if let Some(h) = unsafe { os_thread_ref(handle) } {
+        h.drain_pending();
+    }
 }
 
+#[cfg(not(stackless))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_from_raw(val: *const Value) -> *const c_void {
     if val.is_null() {
         return ptr::null();
     }
-    let v = unsafe { *val };
-    match bex2_scheduler::extract_rust_handle_arc::<bex2_scheduler::os_thread::OsThreadHandle>(v) {
-        Some(arc) => Arc::into_raw(arc).cast::<c_void>(),
-        None => ptr::null(),
-    }
+    os_thread_into_raw(bex2_scheduler::extract_rust_handle_arc(unsafe { *val }))
 }
 
+/// A null `handle` (what `wasm32` callers pass) means the main thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_to_raw(
     worker: *mut OSWorker,
@@ -2267,40 +2269,28 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_to_raw(
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
-    let arc = if !handle.is_null() {
-        let ptr = handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>();
+    let arc = match unsafe { os_thread_ref(handle) } {
         // SAFETY: Caller holds a live `Arc<OsThreadHandle>` ref; increment so we clone without consuming.
-        unsafe {
-            Arc::increment_strong_count(ptr);
-            Some(Arc::from_raw(ptr))
-        }
-    } else {
-        bex2_scheduler::os_thread::main_thread()
-            .or_else(|| bex2_scheduler::os_thread::spawn_os_thread(None, None).ok())
+        Some(h) => unsafe {
+            Arc::increment_strong_count(h);
+            Some(Arc::from_raw(h))
+        },
+        None => os_thread::main_thread(),
     };
-    let val = match arc {
-        Some(arc) => {
-            let cls = Some(
-                w.runtime()
-                    .resolve_or_synth_well_known(WellKnownClass::OsThread),
-            );
-            w.alloc_rust_arc(cls, arc)
-        }
-        None => Value::NULL,
-    };
+    let val = arc.map_or(Value::NULL, |arc| {
+        let cls = w
+            .runtime()
+            .resolve_or_synth_well_known(WellKnownClass::OsThread);
+        w.alloc_rust_arc(Some(cls), arc)
+    });
     unsafe { write_out(out, val) };
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_os_thread_matches(val: *const Value) -> u8 {
-    if val.is_null() {
-        return 0;
-    }
-    let v = unsafe { *val };
-    u8::from(
-        bex2_scheduler::extract_rust_handle_arc::<bex2_scheduler::os_thread::OsThreadHandle>(v)
-            .is_some(),
-    )
+    let handle = unsafe { val.as_ref() }
+        .and_then(|&v| bex2_scheduler::extract_rust_handle_arc::<OsThreadHandle>(v));
+    u8::from(handle.is_some())
 }
 
 #[unsafe(no_mangle)]
