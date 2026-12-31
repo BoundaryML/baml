@@ -106,12 +106,11 @@ impl fmt::Display for WireDecodeError {
 
 impl std::error::Error for WireDecodeError {}
 
-/// Compute the recursive `RealizedTy` nesting depth of `ty`.
-///
-/// Leaf variants (`Int`, `Literal`, `Enum`, `EnumVariant`, `TypeAlias`, etc.)
-/// have depth `1`; each recursive wrapper (`List`, `Map`, `Class`, `Interface`,
-/// `Union`, `Tuple`, `Function`, `Future`) adds `1` above its deepest child.
-pub fn wire_nesting_depth(ty: &RealizedTy<WireHead>) -> usize {
+fn push_children<'a>(
+    ty: &'a RealizedTy<WireHead>,
+    child_depth: usize,
+    stack: &mut Vec<(&'a RealizedTy<WireHead>, usize)>,
+) {
     match ty {
         RealizedTy::Int
         | RealizedTy::Bigint
@@ -128,54 +127,76 @@ pub fn wire_nesting_depth(ty: &RealizedTy<WireHead>) -> usize {
         | RealizedTy::PromptAst
         | RealizedTy::TypeAlias(_)
         | RealizedTy::Unknown
-        | RealizedTy::Never => 1,
-        RealizedTy::List(elem) => 1 + wire_nesting_depth(elem),
-        RealizedTy::Class(_, args) => 1 + args.iter().map(wire_nesting_depth).max().unwrap_or(0),
+        | RealizedTy::Never => {}
+        RealizedTy::List(elem) => stack.push((elem, child_depth)),
+        RealizedTy::Class(_, args) | RealizedTy::Union(args) | RealizedTy::Tuple(args) => {
+            for arg in args {
+                stack.push((arg, child_depth));
+            }
+        }
         RealizedTy::Interface(_, generics, assoc) => {
-            let gen_depth = generics.iter().map(wire_nesting_depth).max().unwrap_or(0);
-            let assoc_depth = assoc
-                .iter()
-                .map(|(_, t)| wire_nesting_depth(t))
-                .max()
-                .unwrap_or(0);
-            1 + gen_depth.max(assoc_depth)
+            for g in generics {
+                stack.push((g, child_depth));
+            }
+            for (_, t) in assoc {
+                stack.push((t, child_depth));
+            }
         }
         RealizedTy::Map { key, value } => {
-            1 + wire_nesting_depth(key).max(wire_nesting_depth(value))
-        }
-        RealizedTy::Union(members) => 1 + members.iter().map(wire_nesting_depth).max().unwrap_or(0),
-        RealizedTy::Tuple(elements) => {
-            1 + elements.iter().map(wire_nesting_depth).max().unwrap_or(0)
+            stack.push((key, child_depth));
+            stack.push((value, child_depth));
         }
         RealizedTy::Future(value, throws) => {
-            1 + wire_nesting_depth(value).max(wire_nesting_depth(throws))
+            stack.push((value, child_depth));
+            stack.push((throws, child_depth));
         }
         RealizedTy::Function {
             params,
             ret,
             throws,
         } => {
-            let rt = wire_nesting_depth(ret).max(wire_nesting_depth(throws));
-            let pm = params
-                .iter()
-                .map(|p| wire_nesting_depth(&p.ty))
-                .max()
-                .unwrap_or(0);
-            1 + rt.max(pm)
+            for p in params {
+                stack.push((&p.ty, child_depth));
+            }
+            stack.push((ret, child_depth));
+            stack.push((throws, child_depth));
         }
     }
+}
+
+/// Compute the recursive `RealizedTy` nesting depth of `ty` iteratively (stack-safe).
+///
+/// Leaf variants (`Int`, `Literal`, `Enum`, `EnumVariant`, `TypeAlias`, etc.)
+/// have depth `1`; each recursive wrapper (`List`, `Map`, `Class`, `Interface`,
+/// `Union`, `Tuple`, `Function`, `Future`) adds `1` above its deepest child.
+pub fn wire_nesting_depth(ty: &RealizedTy<WireHead>) -> usize {
+    let mut max_depth = 0;
+    let mut stack = vec![(ty, 1usize)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > max_depth {
+            max_depth = depth;
+        }
+        push_children(node, depth + 1, &mut stack);
+    }
+    max_depth
+}
+
+/// Bounded iterative check rejecting trees deeper than `limit` during descent.
+fn check_wire_depth(ty: &RealizedTy<WireHead>, limit: usize) -> Result<(), WireEncodeError> {
+    let mut stack = vec![(ty, 1usize)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > limit {
+            return Err(WireEncodeError::DepthLimitExceeded { depth, limit });
+        }
+        push_children(node, depth + 1, &mut stack);
+    }
+    Ok(())
 }
 
 /// Encode a [`RealizedTy<WireHead>`] into Borsh wire bytes, rejecting types
 /// whose nesting depth exceeds [`MAX_WIRE_DEPTH`].
 pub fn try_encode_realized_ty(ty: &RealizedTy<WireHead>) -> Result<Vec<u8>, WireEncodeError> {
-    let depth = wire_nesting_depth(ty);
-    if depth > MAX_WIRE_DEPTH {
-        return Err(WireEncodeError::DepthLimitExceeded {
-            depth,
-            limit: MAX_WIRE_DEPTH,
-        });
-    }
+    check_wire_depth(ty, MAX_WIRE_DEPTH)?;
     borsh::to_vec(ty).map_err(|e| WireEncodeError::Borsh(e.to_string()))
 }
 
@@ -992,6 +1013,24 @@ mod tests {
                 limit: MAX_WIRE_DEPTH,
             })
         );
+
+        // Extremely deep in-memory List chain is rejected iteratively without stack overflow.
+        let mut very_deep = RealizedTy::Int;
+        for _ in 0..20_000 {
+            very_deep = RealizedTy::List(Box::new(very_deep));
+        }
+        assert_eq!(wire_nesting_depth(&very_deep), 20_001);
+        assert_eq!(
+            try_encode_realized_ty(&very_deep),
+            Err(WireEncodeError::DepthLimitExceeded {
+                depth: MAX_WIRE_DEPTH + 1,
+                limit: MAX_WIRE_DEPTH,
+            })
+        );
+        // Tear down iteratively so recursive Drop does not overflow the test stack.
+        while let RealizedTy::List(inner) = very_deep {
+            very_deep = *inner;
+        }
     }
 
     #[test]
