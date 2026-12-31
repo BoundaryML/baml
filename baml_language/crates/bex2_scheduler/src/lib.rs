@@ -416,7 +416,7 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
     let guard = PermitDropGuard {
         ticket: sched
             .admissions
-            .request(vec![Need::Slot(sem)], task.ptr, task.generation),
+            .request([Need::Slot(sem)], task.ptr, task.generation),
         admissions: Arc::clone(&sched.admissions),
         wake_gate: sched.wake_gate(),
     };

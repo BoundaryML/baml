@@ -226,6 +226,7 @@ serde_json = { version = "1.0.113" }
 # package-renamed so `use serde_yaml::` imports stay unchanged.
 serde_yaml = { package = "yaml_serde", version = "0.10" }
 sqlparser = "0.62.0"
+smallvec = { version = "1.15" }
 smol_str = { version = "0.3", features = [ "serde", "borsh" ] }
 socket2 = { version = "0.6" }
 strsim = { version = "0.11.1" }

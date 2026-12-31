@@ -23,6 +23,7 @@ use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, InstanceObject, ObjectLayout, ThinPtr, TraceRustPayload,
     Value, atomic_load_u128_relaxed,
 };
+use smallvec::SmallVec;
 
 use crate::{
     scheduler::{SchedulerWakeGate, monotonic_now_ns},
@@ -651,10 +652,10 @@ pub enum Need {
 
 impl Need {
     /// One slot of each of `semaphores`, however often it is listed.
-    pub fn slots(mut semaphores: Vec<Arc<SemaphoreInner>>) -> Vec<Self> {
+    pub fn slots(mut semaphores: Vec<Arc<SemaphoreInner>>) -> impl Iterator<Item = Self> {
         semaphores.sort_unstable_by_key(Arc::as_ptr);
         semaphores.dedup_by(|a, b| Arc::ptr_eq(a, b));
-        semaphores.into_iter().map(Self::Slot).collect()
+        semaphores.into_iter().map(Self::Slot)
     }
 
     /// Distinct for every semaphore and key in use: an address, or an odd number.
@@ -666,6 +667,9 @@ impl Need {
     }
 }
 
+/// Nearly every ticket has one need, which then takes no allocation of its own.
+type Needs = SmallVec<[Need; 1]>;
+
 const TICKET_WAITING: u8 = 0;
 const TICKET_GRANTED: u8 = 1;
 const TICKET_RELEASED: u8 = 2;
@@ -673,7 +677,7 @@ const TICKET_WITHDRAWN: u8 = 3;
 
 /// A request for everything in `needs` at once. Holds none of it while it waits.
 pub struct Ticket {
-    needs: Vec<Need>,
+    needs: Needs,
     /// Woken when the ticket is granted.
     task: BexTaskRef,
     arrival: u64,
@@ -737,7 +741,7 @@ impl Admissions {
         true
     }
 
-    fn ticket(&mut self, needs: Vec<Need>, task: BexTaskRef, state: u8) -> Arc<Ticket> {
+    fn ticket(&mut self, needs: Needs, task: BexTaskRef, state: u8) -> Arc<Ticket> {
         self.arrivals += 1;
         Arc::new(Ticket {
             needs,
@@ -747,7 +751,7 @@ impl Admissions {
         })
     }
 
-    fn enqueue(&mut self, needs: Vec<Need>, task: BexTaskRef) -> Arc<Ticket> {
+    fn enqueue(&mut self, needs: Needs, task: BexTaskRef) -> Arc<Ticket> {
         let ticket = self.ticket(needs, task, TICKET_WAITING);
         for need in &ticket.needs {
             if let Need::Slot(semaphore) = need {
@@ -825,7 +829,13 @@ pub struct AdmissionTable(Mutex<Admissions>);
 impl AdmissionTable {
     /// Asks for all of `needs` for a task. If the ticket is not granted yet, the
     /// task is woken when it is.
-    pub fn request(&self, needs: Vec<Need>, task: *mut BexTask, task_gen: u32) -> Arc<Ticket> {
+    pub fn request(
+        &self,
+        needs: impl IntoIterator<Item = Need>,
+        task: *mut BexTask,
+        task_gen: u32,
+    ) -> Arc<Ticket> {
+        let needs = needs.into_iter().collect::<Needs>();
         let task = BexTaskRef::new(task, task_gen);
         let mut table = self.0.lock().unwrap();
         if table.try_take(&needs, task) {
@@ -860,7 +870,7 @@ impl AdmissionTable {
             }
             _ => true,
         });
-        let needs: Vec<Need> = keys.into_iter().map(Need::Key).collect();
+        let needs: Needs = keys.into_iter().map(Need::Key).collect();
         (!table.try_take(&needs, owner)).then(|| table.enqueue(needs, owner))
     }
 
