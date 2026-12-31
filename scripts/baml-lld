@@ -425,8 +425,8 @@ def smoke(root: Path, target: str) -> None:
             run([*compile_command, "--target", link_target, "-o", str(obj), str(source)])
             if link_target.startswith("wasm32") and obj.read_bytes()[:4] != b"BC\xc0\xde":
                 raise SystemExit("error: rustc did not emit bitcode for the wasm32 LTO link")
-            output = f"/out:{linked}" if "windows" in link_target else f"-o{linked}"
-            run([lld, *arguments, output, str(obj)])
+            output = [f"/out:{linked}"] if "windows" in link_target else ["-o", str(linked)]
+            run([lld, *arguments, *output, str(obj)])
             if link_target.split("-")[0] == target.split("-")[0] and link_target.split("-")[2] == target.split("-")[2]:
                 # This host can load what was just linked.
                 if ctypes.CDLL(str(linked)).baml_lld_smoke(0) != 42:
