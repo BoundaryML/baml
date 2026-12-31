@@ -4,6 +4,7 @@ mod common;
 #[cfg_attr(windows, allow(dead_code))]
 mod json_args_cases;
 #[path = "common/native.rs"]
+#[expect(dead_code, reason = "the native SDK tests need more of it")]
 mod native;
 
 use std::{

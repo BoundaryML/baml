@@ -2,16 +2,18 @@
 #![allow(clippy::missing_panics_doc)]
 
 mod common;
+#[path = "common/native.rs"]
+#[expect(dead_code, reason = "pack_native_e2e needs more of it")]
+mod native;
 
 use std::{
-    collections::hash_map::DefaultHasher,
-    fs::{self, File, OpenOptions, TryLockError},
-    hash::{Hash, Hasher},
-    path::{Component, Path, PathBuf},
+    fs,
+    path::{Path, PathBuf},
     process::Command,
-    sync::OnceLock,
     time::{Duration, Instant},
 };
+
+use native::ensure_shared_library_archives;
 
 const BAML_TOML: &str = r#"[package]
 name = "native_run"
@@ -72,150 +74,6 @@ fn write_project(dir: &Path, source: &str) {
     fs::write(dir.join("baml_src/main.baml"), source).unwrap();
 }
 
-fn acquire_build_lock(path: &Path) -> File {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("create lock directory");
-    }
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .unwrap_or_else(|err| panic!("open build lock {}: {err}", path.display()));
-    let deadline = Instant::now() + Duration::from_mins(15);
-    loop {
-        match file.try_lock() {
-            Ok(()) => return file,
-            Err(TryLockError::WouldBlock) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "timed out waiting for the build lock at {}",
-                    path.display()
-                );
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(TryLockError::Error(err)) => {
-                panic!("lock {}: {err}", path.display());
-            }
-        }
-    }
-}
-
-struct StaticLibraries {
-    boundary: PathBuf,
-    std_dir: PathBuf,
-}
-
-const STD_CRATES: &[&str] = &[
-    "std_core",
-    "std_env",
-    "std_io",
-    "std_sys",
-    "std_process",
-    "std_fs",
-    "std_net",
-    "std_http",
-    "std_ws",
-    "std_json",
-    "std_time",
-    "std_random",
-    "std_regex",
-    "std_crypto",
-    "std_csv",
-    "std_toml",
-    "std_yaml",
-    "std_glob",
-    "std_archive",
-    "std_sap",
-];
-
-fn ensure_static_libraries() -> &'static StaticLibraries {
-    static BUILT: OnceLock<StaticLibraries> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        if let (Ok(boundary), Ok(std_dir)) = (
-            std::env::var("BAML_BOUNDARY_LIB"),
-            std::env::var("BAML_NATIVE_STD_LIB_DIR"),
-        ) {
-            return StaticLibraries {
-                boundary: PathBuf::from(boundary),
-                std_dir: PathBuf::from(std_dir),
-            };
-        }
-        let bin_dir = common::baml_cli().parent().unwrap().to_path_buf();
-        let tmpdir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-        let target_root = tmpdir.parent().unwrap().canonicalize().unwrap();
-        let rel: Vec<String> = bin_dir
-            .canonicalize()
-            .unwrap()
-            .strip_prefix(&target_root)
-            .map(|rel| {
-                rel.components()
-                    .filter_map(|c| match c {
-                        Component::Normal(s) => s.to_str().map(str::to_string),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let (triple, profile) = match rel.as_slice() {
-            [profile] => (None, profile.clone()),
-            [triple, profile] => (Some(triple.clone()), profile.clone()),
-            _ => (None, "debug".to_string()),
-        };
-        let mut hasher = DefaultHasher::new();
-        bin_dir.hash(&mut hasher);
-        let _lock = acquire_build_lock(
-            &tmpdir.join(format!("baml-runtime-lib-{:016x}.lock", hasher.finish())),
-        );
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-        let build = |args: &[&str]| {
-            let mut cmd = Command::new(&cargo);
-            cmd.arg("build").args(args);
-            if let Some(t) = &triple {
-                cmd.args(["--target", t]);
-            }
-            match profile.as_str() {
-                "debug" => {}
-                "release" => {
-                    cmd.arg("--release");
-                }
-                other => {
-                    cmd.args(["--profile", other]);
-                }
-            }
-            assert!(
-                cmd.status().unwrap().success(),
-                "cargo build {args:?} failed"
-            );
-        };
-        let prebuilt = std::env::var("BAML_RUNTIME_LIB_PREBUILT").is_ok_and(|v| v == "1");
-        let all_std_present = STD_CRATES
-            .iter()
-            .all(|c| bin_dir.join(format!("lib{c}.a")).is_file());
-        if !(prebuilt && all_std_present) {
-            let mut std_args = Vec::new();
-            for c in STD_CRATES {
-                std_args.extend(["-p", c]);
-            }
-            build(&std_args);
-        }
-        let bin_boundary = bin_dir.join("libbex2_boundary.a");
-        if !(prebuilt && bin_boundary.is_file()) {
-            build(&["-p", "bex2_boundary", "--features", "library"]);
-        }
-        let aside = bin_dir.join("native-sdk-run");
-        fs::create_dir_all(&aside).unwrap();
-        let boundary = aside.join("libbex2_boundary.a");
-        let tmp_boundary = aside.join(format!("libbex2_boundary.{}.a.tmp", std::process::id()));
-        fs::copy(&bin_boundary, &tmp_boundary).unwrap();
-        fs::rename(&tmp_boundary, &boundary).unwrap();
-        StaticLibraries {
-            boundary,
-            std_dir: bin_dir,
-        }
-    })
-}
-
 fn generate(dir: &Path, source: &str) -> String {
     write_project(dir, source);
     let out = baml(&[
@@ -244,7 +102,7 @@ fn pack(dir: &Path, source: &str) -> PathBuf {
 }
 
 fn pack_exporting(dir: &Path, source: &str, packages: Option<&str>) -> PathBuf {
-    let libs = ensure_static_libraries();
+    let libs = ensure_shared_library_archives();
     write_project(dir, source);
     let ext = if cfg!(target_os = "macos") {
         "dylib"
@@ -1365,7 +1223,7 @@ fn main() {
 }
 "#;
 
-    let libs = ensure_static_libraries();
+    let libs = ensure_shared_library_archives();
     let dir = scratch("self_contained");
     write_project(&dir, SOURCE);
     let out = baml_with(
@@ -1396,7 +1254,7 @@ fn main() {
 
 #[test]
 fn two_different_generated_rust_sdks_are_fully_isolated() {
-    let libs = ensure_static_libraries();
+    let libs = ensure_shared_library_archives();
     let dir = scratch("two_rust_sdks");
     let _ = fs::remove_dir_all(&dir);
 
