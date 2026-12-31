@@ -1953,6 +1953,44 @@ function entry_token() -> string {
 }
 
 #[test]
+fn run_recipes_run_scripts_and_log_at_the_level_asked_for() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
+    std::fs::write(
+        tmp.path().join("baml.toml"),
+        "[package]\nname = \"scripts\"\n\n[scripts]\nhello = \"--function greet -- --name Ada\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("baml_src/main.baml"),
+        r#"
+function greet(name: string) -> string {
+  log.info("an info line");
+  log.error("an error line");
+  "hi " + name
+}
+"#,
+    )
+    .unwrap();
+    for recipe in ["node-wasm", "cloudflare-workers"] {
+        let output = baml_cli_cmd()
+            .args(["run", "--recipe", recipe, "--log", "error", "hello"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{recipe}: {stderr}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.trim(), "hi Ada", "{recipe}");
+        assert!(stderr.contains("an error line"), "{recipe}: {stderr}");
+        assert!(!stderr.contains("an info line"), "{recipe}: {stderr}");
+    }
+}
+
+#[test]
 fn build_cloudflare_workers_recipe_bundle_and_preserve_edits_e2e() {
     if !wasm_e2e_ready() {
         return;

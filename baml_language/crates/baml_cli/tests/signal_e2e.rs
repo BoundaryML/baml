@@ -110,15 +110,23 @@ function main() -> void {
     baml.sys.run("/bin/sh", args = ["-c", "echo $PPID > pid && mv pid ready"]);
     baml.sys.sleep(baml.time.Duration.from_seconds(600));
 }
+
+test "sleeps" {
+    main()
+}
 "#;
 
-/// Starts `baml run` on [`SLEEP`], and returns it with the program's process ID.
-fn start_sleeping(dir: &Path, prepare: impl FnOnce(&mut Command)) -> (Child, libc::pid_t) {
+/// Starts `command` on [`SLEEP`], and returns it with the program's process ID.
+fn start_sleeping(
+    dir: &Path,
+    command: &str,
+    prepare: impl FnOnce(&mut Command),
+) -> (Child, libc::pid_t) {
     common::write_project(dir, SLEEP);
     let ready = dir.join("ready");
     std::fs::remove_file(&ready).ok();
     let mut cmd = Command::new(common::baml_cli());
-    cmd.args(["run", "main"])
+    cmd.arg(command)
         .current_dir(dir)
         .env("TMPDIR", dir)
         .env("BAML_HOME", common::shared_baml_home())
@@ -134,29 +142,38 @@ fn start_sleeping(dir: &Path, prepare: impl FnOnce(&mut Command)) -> (Child, lib
     (child, program.trim().parse().unwrap())
 }
 
-/// Only `baml run` gets the signal, as from a supervisor or `timeout`.
-#[test]
-fn run_signal_stops_the_program_and_leaves_nothing_behind() {
+/// Only the command gets the signal, as from a supervisor or `timeout`.
+fn assert_signal_stops_the_program(command: &str) {
     let tmp = tempfile::tempdir().unwrap();
     for signal in SIGNALS {
-        let (mut child, program) = start_sleeping(tmp.path(), |_| {});
+        let (mut child, program) = start_sleeping(tmp.path(), command, |_| {});
         send(&child, signal);
         assert_eq!(wait_with_timeout(&mut child).signal(), Some(signal));
         assert!(!alive(program), "the program outlived signal {signal}");
         let left: Vec<_> = std::fs::read_dir(tmp.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.starts_with("baml-run-"))
+            .filter(|name| name.starts_with("baml-"))
             .collect();
         assert!(left.is_empty(), "left behind: {left:?}");
     }
+}
+
+#[test]
+fn run_signal_stops_the_program_and_leaves_nothing_behind() {
+    assert_signal_stops_the_program("run");
+}
+
+#[test]
+fn test_signal_stops_the_program_and_leaves_nothing_behind() {
+    assert_signal_stops_the_program("test");
 }
 
 /// As under `nohup`.
 #[test]
 fn run_keeps_ignoring_an_inherited_ignored_signal() {
     let tmp = tempfile::tempdir().unwrap();
-    let (mut child, program) = start_sleeping(tmp.path(), |cmd| {
+    let (mut child, program) = start_sleeping(tmp.path(), "run", |cmd| {
         // SAFETY: `signal` is async-signal-safe, as `pre_exec` requires.
         #[allow(unsafe_code)]
         unsafe {

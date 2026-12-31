@@ -1276,3 +1276,68 @@ fn generate_add_chooses_a_free_folder() {
     let (code, _, stderr) = run(dir, "", &["bridge", "build"]);
     assert_eq!(code, 0, "{stderr}");
 }
+
+/// A workspace of the packages `a`, `b` and so on, each with its manifest's end and
+/// its code.
+#[cfg(not(windows))]
+fn packages(sources: &[(&str, &str)]) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "baml.workspace.toml", "");
+    for (name, (manifest, code)) in ('a'..).zip(sources) {
+        let manifest = format!("[package]\nname = \"{name}\"\n{manifest}");
+        write(tmp.path(), &format!("packages/{name}/baml.toml"), &manifest);
+        write(
+            tmp.path(),
+            &format!("packages/{name}/baml_src/main.baml"),
+            code,
+        );
+    }
+    tmp
+}
+
+/// Tests that end the program take only the results of their own package.
+#[cfg(not(windows))]
+#[test]
+fn a_crash_in_one_package_keeps_the_results_of_the_others() {
+    let ok = "test \"ok\" {\n    assert.is_true(true)\n}\n";
+    let reserved = "test \"bad::name\" {\n    assert.is_true(true)\n}\n";
+    let tmp = packages(&[("", ok), ("", reserved), ("", ok)]);
+    let (code, stdout, stderr) = run(tmp.path(), "", &["test"]);
+    assert_eq!(code, 1, "{stdout}\n{stderr}");
+    assert!(stdout.contains("PASS a root::ok"), "{stdout}");
+    assert!(stdout.contains("PASS c root::ok"), "{stdout}");
+    assert!(stderr.contains("bad::name"), "{stderr}");
+    assert!(stderr.contains("2 passed, 1 failed, 3 total"), "{stderr}");
+
+    let (_, stdout, stderr) = run(tmp.path(), "", &["test", "--fail-fast"]);
+    assert!(stdout.contains("PASS a root::ok"), "{stdout}");
+    assert!(!stdout.contains("PASS c root::ok"), "{stdout}");
+    assert!(stderr.contains("skipped count unavailable"), "{stderr}");
+}
+
+/// A quote in a template string doesn't hide that a package asks for the root of
+/// the program, which is itself only in a program of its own.
+#[cfg(not(windows))]
+#[test]
+fn a_package_that_asks_for_the_root_package_is_it() {
+    let asks = "function is_root() -> bool {\n    let quote = `\"`;\n    \
+                reflect.Package.root() == reflect.Package.current()\n}\n\n\
+                test \"root\" {\n    assert.is_true(is_root())\n}\n";
+    let ok = "test \"ok\" {\n    assert.is_true(true)\n}\n";
+    let tmp = packages(&[("", asks), ("", ok)]);
+    let (code, stdout, stderr) = run(tmp.path(), "", &["test"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn each_package_logs_at_its_own_level() {
+    let quiet =
+        "\n[test]\ndefault = \"quiet\"\n\n[test.profiles.quiet]\nargs = [\"--log\", \"off\"]\n";
+    let log = |text: &str| format!("test \"logs\" {{\n    log.info(\"{text}\")\n}}\n");
+    let tmp = packages(&[(quiet, &log("from-a")), ("", &log("from-b"))]);
+    let (code, stdout, stderr) = run(tmp.path(), "", &["test"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(!stderr.contains("from-a"), "{stderr}");
+    assert!(stderr.contains("from-b"), "{stderr}");
+}

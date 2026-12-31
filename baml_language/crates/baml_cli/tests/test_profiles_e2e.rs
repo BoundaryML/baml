@@ -433,3 +433,27 @@ test "registration" {
         "{combined}"
     );
 }
+
+#[test]
+fn a_profile_sets_the_test_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path());
+    std::fs::write(
+        tmp.path().join("baml.toml"),
+        "[package]\nname = \"profile_e2e\"\n\n[test.profiles.quick]\n\
+         args = [\"--test-timeout\", \"200ms\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("baml_src/orders/tests.baml"),
+        "test \"slow\" {\n  baml.sys.sleep(baml.time.Duration.from_milliseconds(1500))\n}\n",
+    )
+    .unwrap();
+    let output = run(tmp.path(), &["test", "--profile", "quick"]);
+    assert!(!output.status.success(), "{}", stdout(&output));
+    let output = run(
+        tmp.path(),
+        &["test", "--profile", "quick", "--test-timeout", "1m"],
+    );
+    assert!(output.status.success(), "{}", stdout(&output));
+}

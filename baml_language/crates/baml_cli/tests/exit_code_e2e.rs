@@ -2711,6 +2711,34 @@ fn run_expr_without_baml_toml_picks_up_baml_src_context() {
     );
 }
 
+/// A name means the same in `-e` as in the project's code, also where the project
+/// has an item called like a package of the standard library.
+#[test]
+fn run_expr_resolves_names_like_the_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(
+        tmp.path(),
+        "class log {\n  x: int\n\n  function info(s: string) -> string {\n    \"project \" + s\n  }\n}\n",
+    );
+    let args = ["run", "-e", "log.info(\"x\")", "--project-dir", "."];
+    let output = run_baml_cli(&common::baml_cli(), tmp.path(), &args);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(stdout.trim(), "project x", "{stderr}");
+}
+
+#[test]
+fn run_expr_passes_arguments_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let args = ["run", "-e", "baml.sys.argv()", "--", "x", "--y"];
+    let output = run_baml_cli(&common::baml_cli(), tmp.path(), &args);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stdout.trim().ends_with(",\"x\",\"--y\"]"), "{stdout}");
+}
+
 /// `--file` supplies hermetic standalone context to `-e`, just as
 /// `--project` supplies project context.
 #[test]
