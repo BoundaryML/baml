@@ -13,6 +13,7 @@
 use std::{fmt, ops::Index};
 
 use baml_base::{Literal, Name, Path};
+use baml_type::NullSpelling;
 use la_arena::{Arena, Idx};
 use text_size::TextRange;
 
@@ -40,7 +41,8 @@ pub enum TypeRefKind {
     Float,
     String,
     Bool,
-    Null,
+    /// `null`, `()` or `void`.
+    Null(NullSpelling),
     Never,
     Uint8Array,
     Optional {
@@ -210,7 +212,7 @@ impl fmt::Display for TypeRefDisplay<'_> {
             TypeRefKind::Float => f.write_str("float"),
             TypeRefKind::String => f.write_str("string"),
             TypeRefKind::Bool => f.write_str("bool"),
-            TypeRefKind::Null => f.write_str("null"),
+            TypeRefKind::Null(_) => f.write_str("null"),
             TypeRefKind::Never => f.write_str("never"),
             TypeRefKind::Uint8Array => f.write_str("uint8array"),
             TypeRefKind::Optional { inner } => {
@@ -342,7 +344,7 @@ impl TypeRefBuilder {
             TypeExprKind::Float => TypeRefKind::Float,
             TypeExprKind::String => TypeRefKind::String,
             TypeExprKind::Bool => TypeRefKind::Bool,
-            TypeExprKind::Null => TypeRefKind::Null,
+            TypeExprKind::Null(spelling) => TypeRefKind::Null(*spelling),
             TypeExprKind::Never => TypeRefKind::Never,
             TypeExprKind::Uint8Array => TypeRefKind::Uint8Array,
             TypeExprKind::Optional { inner, .. } => TypeRefKind::Optional {
@@ -532,7 +534,7 @@ mod tests {
             TypeExprKind::Union {
                 variants: vec![
                     prim(TypeExprKind::Int),
-                    func(vec![], prim(TypeExprKind::Null), None),
+                    func(vec![], prim(TypeExprKind::Null(NullSpelling::Null)), None),
                 ],
             }
             .at(sp),
@@ -552,7 +554,11 @@ mod tests {
                 prim(TypeExprKind::Bool),
                 Some(Box::new(path("MyError"))),
             ),
-            func(vec![], func(vec![], prim(TypeExprKind::Null), None), None),
+            func(
+                vec![],
+                func(vec![], prim(TypeExprKind::Null(NullSpelling::Null)), None),
+                None,
+            ),
             TypeExprKind::AssociatedTypeProjection {
                 base: Box::new(path("T")),
                 interface: None,

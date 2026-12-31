@@ -44,8 +44,7 @@ impl InferenceContext<'_> {
             // `<T as IntoIterator>::Item`): `lower_to_runtime` dispatches it
             // per receiver. An open collection is not judged here.
             let collection = self.table.resolve_completely(collection);
-            if !collection.has_infer() && !self.cached_subtype(&collection, &iterable.existential())
-            {
+            if !collection.has_infer() && !self.cached_subtype(&collection, &iterable.to_ty()) {
                 return Ty::error();
             }
         }
@@ -86,13 +85,14 @@ impl InferenceContext<'_> {
         if !matches!(ty.kind(), InferTy::Union(..)) {
             return ty.map_children(|child| self.canonicalize_unions(child));
         }
-        if let Some(canonical) = self.canonical_unions.borrow().get(ty) {
+        let key = SpelledTy::from(ty.clone());
+        if let Some(canonical) = self.canonical_unions.borrow().get(&key) {
             return canonical.clone();
         }
         let canonical = self.canonicalize_union(ty);
         self.canonical_unions
             .borrow_mut()
-            .insert(ty.clone(), canonical.clone());
+            .insert(key, canonical.clone());
         canonical
     }
 
@@ -108,9 +108,10 @@ impl InferenceContext<'_> {
             let members: Vec<Ty> = members.into_iter().map(ClosedTy::into_ty).collect();
             syntactic_union(&members)
         } else {
-            let joined = canonical_union_interned(&members, &self.facts);
+            let joined = super::join_as_written(&members, &self.facts);
             let InferTy::Union(members) = joined.kind() else {
-                return joined;
+                return ClosedTy::try_from(joined)
+                    .unwrap_or_else(|_| unreachable!("a join of closed members is closed"));
             };
             let (mut ordered, nulls): (Vec<Ty>, Vec<Ty>) = members
                 .iter()
@@ -119,7 +120,7 @@ impl InferenceContext<'_> {
             ordered.extend(nulls);
             Ty::intern(InferTy::Union(ordered.into()))
         };
-        ClosedTy::try_from(canonical)
+        ClosedTy::try_from(canonical.spelled_like(ty))
             .unwrap_or_else(|_| unreachable!("a union of closed members is closed"))
     }
 

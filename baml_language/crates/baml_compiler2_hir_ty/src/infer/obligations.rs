@@ -718,7 +718,7 @@ impl<'db> InferenceContext<'db> {
         // have determined had it held is a cascade of this report, not a
         // "cannot infer" of its own.
         self.taint_goal_vars(&subject, interface);
-        let interface = interface.existential();
+        let interface = interface.to_ty();
         let already = self.journals.pending_diags.iter().any(|pending| {
             matches!(
                 pending,
@@ -783,7 +783,7 @@ impl<'db> InferenceContext<'db> {
                     self.report(super::PendingDiag::AmbiguousImplementation {
                         expr: at,
                         value: ty,
-                        interface: interface.existential(),
+                        interface: interface.to_ty(),
                         required_for,
                     });
                 }
@@ -1068,7 +1068,7 @@ impl<'db> InferenceContext<'db> {
         // algebra's projection-subtype rule (`associated_type_bound`), or
         // against that bound at its own base, which the algebra does not see.
         if matches!(ty.kind(), InferTy::AssociatedTypeProjection { .. }) {
-            return self.sub(ty, &interface.existential())
+            return self.sub(ty, &interface.to_ty())
                 || crate::impls::meets_bound(&self.facts, ty, interface) == Ok(true);
         }
         let rigid = crate::impls::RigidBounds::Judge(&self.facts);

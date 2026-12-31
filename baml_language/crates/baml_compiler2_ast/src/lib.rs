@@ -8,6 +8,7 @@ pub mod traverse;
 
 pub use ast::*;
 pub use baml_base::escape::unescape_string_literal;
+pub use baml_type::NullSpelling;
 pub use lower_cst::{
     SHORTHAND_PROVIDERS, init_test_key_from_path, is_init_test_function, synthesize_test_list_let,
     test_file_global_name, test_site_key,
@@ -149,7 +150,7 @@ mod tests {
         (Float) => { TypeExprKind::Float.at(text_size::TextRange::default()) };
         (String) => { TypeExprKind::String.at(text_size::TextRange::default()) };
         (Bool) => { TypeExprKind::Bool.at(text_size::TextRange::default()) };
-        (Null) => { TypeExprKind::Null.at(text_size::TextRange::default()) };
+        (Null) => { TypeExprKind::Null($crate::NullSpelling::Null).at(text_size::TextRange::default()) };
         (Never) => { TypeExprKind::Never.at(text_size::TextRange::default()) };
 
         (Path($name:expr)) => {

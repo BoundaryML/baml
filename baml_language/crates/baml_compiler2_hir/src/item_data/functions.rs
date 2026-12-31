@@ -298,7 +298,7 @@ fn open_callback_root(
         TypeRefKind::Union { variants } => {
             let mut non_null = variants
                 .iter_mut()
-                .filter(|variant| !matches!(type_refs.store[**variant].kind, TypeRefKind::Null));
+                .filter(|variant| !matches!(type_refs.store[**variant].kind, TypeRefKind::Null(_)));
             let (Some(callback), None) = (non_null.next(), non_null.next()) else {
                 return None;
             };

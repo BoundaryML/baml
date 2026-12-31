@@ -64,7 +64,7 @@ source: crates/baml_tests/src/generated_tests.rs
    ╭─[default_order.baml:4:81]
  4 │ function BadReadsWriteOfEarlierDefault(x: int?, b: int = { x = 5; 1 }, c: int = x) -> int {
    ·                                                                                 ┬
-   ·                                                                                 ╰── expected `int`, found `int | null`
+   ·                                                                                 ╰── expected `int`, found `int?`
    ╰────
 
   [type] E0001
@@ -73,7 +73,7 @@ source: crates/baml_tests/src/generated_tests.rs
    ╭─[default_order.baml:8:107]
  8 │ function BadReadsTestOfEarlierDefault(x: int?, b: int = { if (x == null) { throw "null"; }; 1 }, c: int = x) -> int {
    ·                                                                                                           ┬
-   ·                                                                                                           ╰── expected `int`, found `int | null`
+   ·                                                                                                           ╰── expected `int`, found `int?`
    ╰────
 
   [type] E0001
@@ -116,5 +116,5 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[unsupported_contexts.baml:26:23]
  26 │   let f: NamedLimit = Filtered
     ·                       ────┬───
-    ·                           ╰── expected `NamedLimit`, found `(query: string, filter?: string | null) -> int throws never`
+    ·                           ╰── expected `NamedLimit`, found `(query: string, filter?: string?) -> int throws never`
     ╰────

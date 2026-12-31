@@ -1,3 +1,17 @@
+//! Hash-consed types: `==` is a pointer compare.
+//!
+//! An [`InferTy::InferVar`] always carries an [`InferVar`]. A written `_` is
+//! one too, numbered by the lowering that read it until inference replaces it
+//! with a variable of its table.
+//!
+//! Sugar (Clang's `QualType`, Swift's sugared types): a node may record how
+//! source spelled it ([`Spelling`]), directly or in a child. Such a node links
+//! its CANONICAL node, the same type with no spelling anywhere, and every
+//! comparison - `==`, `Hash`, `Ord` - reads through that link. So `()`, `void`
+//! and `null` are one type to everything that relates types, and
+//! [`Ty::kind`] still hands out children as they were written. Only a
+//! renderer reads a spelling.
+
 use std::{
     cmp::Ordering,
     collections::HashSet,
@@ -5,7 +19,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use crate::{DefaultCompilerHead, Freshness, FunctionParamMode, Literal, Name};
+use crate::{DefaultCompilerHead, Freshness, FunctionParamMode, Literal, Name, NullSpelling};
 
 bitflags::bitflags! {
     /// Facts about a type computed once at intern time; the union of each
@@ -21,12 +35,15 @@ bitflags::bitflags! {
         /// not canonicalized yet, so consumers that relate or dispatch on
         /// structure re-canonicalize a ground tree before deciding.
         const HAS_UNION = 1 << 5;
+        /// Contains a node with a recorded [`Spelling`], so the canonical node
+        /// is a different one.
+        const HAS_SPELLING = 1 << 6;
     }
 }
 
-/// An inference-table variable index. Only ever allocated by the hir_ty
-/// inference table and carried by [`InferTy::InferVar`] (the syntactic `_`
-/// hole is unrepresentable interned: it lives in [`crate::LoweringTy`]).
+/// A variable index, carried by [`InferTy::InferVar`]. The hir_ty inference
+/// table allocates them; type lowering numbers each written `_` with one of its
+/// own, which inference replaces before anything else reads the type.
 ///
 /// Deliberately a bare index: the representation carries variable IDENTITY,
 /// the inference table carries variable KIND. Distinctions like effect vars
@@ -49,12 +66,85 @@ impl InferVar {
     }
 }
 
+/// How source spelled a type that has more than one spelling. Never part of a
+/// type's identity: see [`Ty::spelled`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Spelling {
+    /// `()` or `void`, for `null`. Never [`NullSpelling::Null`], which is how
+    /// the canonical node reads already.
+    Null(NullSpelling),
+    /// `T?`, for `T | null`.
+    Optional,
+}
+
 pub struct Ty(Arc<TyData>);
 
-#[derive(PartialEq, Eq, Hash)]
 struct TyData {
+    /// The hash of `kind`, computed once: every pool operation needs it. Stays
+    /// valid because a node keeps the nodes it hashed by address alive.
+    hash: u64,
     flags: TypeFlags,
     kind: InferTy,
+    /// How this node itself was spelled.
+    spelling: Option<Spelling>,
+    /// This type with no spelling anywhere in it; `None` when this node is
+    /// already that.
+    canonical: Option<Ty>,
+}
+
+impl TyData {
+    fn new(kind: InferTy, spelling: Option<Spelling>) -> TyData {
+        let mut flags = compute_flags(&kind);
+        flags.set(
+            TypeFlags::HAS_SPELLING,
+            spelling.is_some() || flags.contains(TypeFlags::HAS_SPELLING),
+        );
+        let canonical = flags
+            .contains(TypeFlags::HAS_SPELLING)
+            .then(|| Ty::intern(kind.map_children(Ty::canonical)));
+        let mut hasher = rustc_hash::FxHasher::default();
+        kind.hash(&mut hasher);
+        TyData {
+            hash: hasher.finish(),
+            flags,
+            kind,
+            spelling,
+            canonical,
+        }
+    }
+}
+
+/// The pool's notion of sameness, finer than [`Ty`]'s: two spellings of one
+/// type are two entries.
+impl PartialEq for TyData {
+    fn eq(&self, other: &TyData) -> bool {
+        // Kinds compare children canonically, so equal kinds have the same
+        // shape and their children pair up in order.
+        self.hash == other.hash
+            && self.spelling == other.spelling
+            && self.kind == other.kind
+            && match (&self.canonical, &other.canonical) {
+                (None, None) => true,
+                (Some(_), Some(_)) => {
+                    let mut children = Vec::new();
+                    for_each_child(&self.kind, |child| children.push(Arc::as_ptr(&child.0)));
+                    let mut children = children.into_iter();
+                    let mut same = true;
+                    for_each_child(&other.kind, |child| {
+                        same &= children.next() == Some(Arc::as_ptr(&child.0));
+                    });
+                    same
+                }
+                _ => false,
+            }
+    }
+}
+impl Eq for TyData {}
+
+impl Hash for TyData {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
 }
 
 impl Ty {
@@ -68,7 +158,7 @@ impl Ty {
             ($kind:ident) => {{
                 static VALUE: OnceLock<Ty> = OnceLock::new();
                 VALUE
-                    .get_or_init(|| Ty::intern_in_pool(InferTy::$kind))
+                    .get_or_init(|| Ty::intern_data(TyData::new(InferTy::$kind, None)))
                     .clone()
             }};
         }
@@ -86,15 +176,91 @@ impl Ty {
             InferTy::Unknown => primitive!(Unknown),
             InferTy::Never => primitive!(Never),
             InferTy::Error => primitive!(Error),
-            kind => Self::intern_in_pool(kind),
+            kind => Ty::intern_data(TyData::new(kind, None)),
         }
     }
 
-    fn intern_in_pool(kind: InferTy) -> Ty {
-        let data = TyData {
-            flags: compute_flags(&kind),
-            kind,
+    /// This type, recorded as spelled `spelling`: equal to `self`, and
+    /// different only to a renderer.
+    pub fn spelled(&self, spelling: Spelling) -> Ty {
+        debug_assert!(
+            match spelling {
+                Spelling::Null(null) => {
+                    null != NullSpelling::Null && matches!(self.kind(), InferTy::Null)
+                }
+                Spelling::Optional => self.optional_members().is_some(),
+            },
+            "{spelling:?} does not write {self:?}"
+        );
+        Ty::intern_data(TyData::new(self.kind().clone(), Some(spelling)))
+    }
+
+    /// Rebuilds the node with each child mapped through `f`: the one way to
+    /// rewrite a type in place, because it keeps the node's own spelling.
+    /// `T?` with `T` replaced is still an optional. Interning a mapped
+    /// [`kind`](Self::kind) instead would forget that.
+    pub fn map_children(&self, f: impl FnMut(&Ty) -> Ty) -> Ty {
+        // `null` has no children, however it is spelled.
+        if matches!(self.kind(), InferTy::Null) {
+            return self.clone();
+        }
+        Ty::intern(self.kind().map_children(f)).spelled_like(self)
+    }
+
+    /// This node, rebuilt from `original`, with `original`'s own spelling
+    /// where that can still write it.
+    pub fn spelled_like(self, original: &Ty) -> Ty {
+        match original.spelling() {
+            Some(Spelling::Optional) if self.optional_members().is_some() => {
+                self.spelled(Spelling::Optional)
+            }
+            _ => self,
+        }
+    }
+
+    /// How source spelled this node, when it used a spelling other than the
+    /// canonical one.
+    pub fn spelling(&self) -> Option<Spelling> {
+        self.0.spelling
+    }
+
+    /// This type with no spelling recorded anywhere in it.
+    pub fn canonical(&self) -> Ty {
+        self.0.canonical.as_ref().unwrap_or(self).clone()
+    }
+
+    /// Whether this node or a descendant records a spelling.
+    pub fn is_sugared(&self) -> bool {
+        self.0.flags.contains(TypeFlags::HAS_SPELLING)
+    }
+
+    /// The unit type as `spelling` writes it. Kept alive for the process, like
+    /// the primitives [`Ty::intern`] keeps.
+    pub fn null_spelled(spelling: NullSpelling) -> Ty {
+        static UNIT: OnceLock<Ty> = OnceLock::new();
+        static VOID: OnceLock<Ty> = OnceLock::new();
+        let handle = match spelling {
+            NullSpelling::Null => return Ty::null(),
+            NullSpelling::Unit => &UNIT,
+            NullSpelling::Void => &VOID,
         };
+        handle
+            .get_or_init(|| Ty::null().spelled(Spelling::Null(spelling)))
+            .clone()
+    }
+
+    /// The canonical node's address: the type's identity.
+    fn identity(&self) -> *const TyData {
+        Arc::as_ptr(&self.0.canonical.as_ref().unwrap_or(self).0)
+    }
+
+    /// Whether the two are the same type spelled the same way throughout.
+    /// `==` answers whether they are the same type.
+    pub fn same_spelling(&self, other: &Ty) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn intern_data(data: TyData) -> Ty {
         let mut pool = pool(&data).lock().expect("ty intern pool poisoned");
         if let Some(existing) = pool.get(&data) {
             return Ty(Arc::clone(existing));
@@ -156,18 +322,74 @@ impl Drop for Ty {
     }
 }
 
-/// Pointer equality; sound because the pool guarantees structurally equal
-/// kinds share one allocation.
+// -- Rendering ----------------------------------------------------------------
+
+impl Ty {
+    /// The type as it was spelled: a sugared node by its [`Spelling`], any
+    /// other by its structure, through the arms the plain tree renders with
+    /// (`render_structure!`). A type with no sugar in it renders exactly as its
+    /// plain form does.
+    pub fn render_with(&self, s: &dyn crate::TyRenderStrategy) -> String {
+        match self.spelling() {
+            Some(Spelling::Null(null)) => return null.to_string(),
+            Some(Spelling::Optional) => {
+                if let Some(members) = self.optional_members() {
+                    let inner = match members {
+                        [only] => only.clone(),
+                        several => Ty::union(several.iter().cloned()),
+                    };
+                    let base = inner.render_with(s);
+                    return format!("{}?", crate::parens_if(inner.needs_postfix_parens(), base));
+                }
+            }
+            None => {}
+        }
+        crate::render_structure!(self.kind(), InferTy, s, {
+            InferTy::FreshEnumVariant(qn, v) => format!("{}.{v}", s.qtn(qn)),
+            InferTy::InferVar { .. } => "_".to_string(),
+        })
+    }
+
+    /// The members of `T`, when this is a `T | null` that `T?` can write: the
+    /// `null` comes last, after something.
+    fn optional_members(&self) -> Option<&[Ty]> {
+        let InferTy::Union(members) = self.kind() else {
+            return None;
+        };
+        match &**members {
+            [rest @ .., null] if !rest.is_empty() && matches!(null.kind(), InferTy::Null) => {
+                Some(rest)
+            }
+            _ => None,
+        }
+    }
+
+    /// `T?` is itself a postfix, so only a union written with `|` needs them.
+    fn needs_postfix_parens(&self) -> bool {
+        self.is_function()
+            || (matches!(self.kind(), InferTy::Union(..)) && self.spelling().is_none())
+    }
+
+    fn is_function(&self) -> bool {
+        matches!(self.kind(), InferTy::Function { .. })
+    }
+}
+
+/// Canonical pointer equality; sound because the pool guarantees structurally
+/// equal canonical kinds share one allocation.
 impl PartialEq for Ty {
     fn eq(&self, other: &Ty) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        // Same handle first: it needs no load.
+        Arc::ptr_eq(&self.0, &other.0) || self.identity() == other.identity()
     }
 }
 impl Eq for Ty {}
 
+/// Canonical pointer hash, consistent with `Eq` (and with structural identity,
+/// by the pool invariant).
 impl Hash for Ty {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        Arc::as_ptr(&self.0).hash(state);
+        self.identity().hash(state);
     }
 }
 
@@ -175,7 +397,7 @@ impl Hash for Ty {
 /// canonical union sorting needs stability). Fast path on pointer identity.
 impl Ord for Ty {
     fn cmp(&self, other: &Ty) -> Ordering {
-        if Arc::ptr_eq(&self.0, &other.0) {
+        if self == other {
             return Ordering::Equal;
         }
         self.kind().cmp(other.kind())
@@ -197,14 +419,15 @@ impl std::fmt::Debug for Ty {
 /// canonical, so hashing a kind visits only this node and its child pointers.
 /// This preserves global pointer identity without forcing unrelated compiler
 /// workers through one lock. Eviction uses the same selection as insertion.
-fn pool(data: &TyData) -> &'static Mutex<HashSet<Arc<TyData>>> {
+fn pool(data: &TyData) -> &'static Shard {
     const SHARDS: usize = 64;
-    static POOL: OnceLock<[Mutex<HashSet<Arc<TyData>>>; SHARDS]> = OnceLock::new();
-    let shards = POOL.get_or_init(|| std::array::from_fn(|_| Mutex::new(HashSet::new())));
-    let mut hasher = rustc_hash::FxHasher::default();
-    data.hash(&mut hasher);
-    &shards[hasher.finish() as usize % SHARDS]
+    static POOL: OnceLock<[Shard; SHARDS]> = OnceLock::new();
+    let shards = POOL.get_or_init(|| std::array::from_fn(|_| Shard::default()));
+    &shards[data.hash as usize % SHARDS]
 }
+
+/// Hashes the stored hash and nothing else (see [`TyData::hash`]).
+type Shard = Mutex<HashSet<Arc<TyData>, rustc_hash::FxBuildHasher>>;
 
 pub use crate::{InferFunctionParamTy, InferInterface, InferTy};
 
@@ -260,7 +483,7 @@ impl InferInterface {
         )
     }
 
-    pub fn existential(&self) -> Ty {
+    pub fn to_ty(&self) -> Ty {
         Ty::intern(InferTy::Interface(
             self.name.clone(),
             self.generics.clone(),
@@ -718,6 +941,73 @@ impl ClosedInterface {
     }
 }
 
+/// A type together with how it was spelled: equal only to the same type spelled
+/// the same way, where a [`Ty`] would compare equal to every spelling.
+#[derive(Clone)]
+pub struct Spelled<T>(T);
+
+/// What a query result holds when it is going to be SHOWN, so an edit that
+/// changes only a spelling is a change to it and the old one does not stay on
+/// screen.
+pub type SpelledTy = Spelled<ClosedTy>;
+
+impl<T: TyVocabulary> Spelled<T> {
+    pub fn as_ty(&self) -> &Ty {
+        self.0.as_ty()
+    }
+
+    /// [`Ty::render_with`]: the type as it was spelled.
+    pub fn render_with(&self, s: &dyn crate::TyRenderStrategy) -> String {
+        self.as_ty().render_with(s)
+    }
+}
+
+impl SpelledTy {
+    /// `ty`, which has no inference variable left.
+    ///
+    /// # Panics
+    /// If it does.
+    pub fn closed(ty: &Ty) -> SpelledTy {
+        Spelled(ClosedTy::try_from(ty).expect("a declared type has no inference variable"))
+    }
+
+    pub fn to_plain(&self) -> crate::Ty {
+        self.0.to_plain()
+    }
+}
+
+impl<T: TyVocabulary> PartialEq for Spelled<T> {
+    fn eq(&self, other: &Spelled<T>) -> bool {
+        self.as_ty().same_spelling(other.as_ty())
+    }
+}
+impl<T: TyVocabulary> Eq for Spelled<T> {}
+
+impl<T: TyVocabulary> Hash for Spelled<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.as_ty().0).hash(state);
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Spelled<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl<T: TyVocabulary> From<T> for Spelled<T> {
+    fn from(ty: T) -> Spelled<T> {
+        Spelled(ty)
+    }
+}
+
+/// A plain type records no spelling, so this is the canonical one.
+impl From<&crate::Ty> for SpelledTy {
+    fn from(ty: &crate::Ty) -> SpelledTy {
+        Spelled(ClosedTy::from_plain(ty))
+    }
+}
+
 impl PartialEq<Ty> for ClosedTy {
     fn eq(&self, other: &Ty) -> bool {
         &self.0 == other
@@ -779,11 +1069,11 @@ impl ClosedTy {
     /// node's head is this node's head, which the closed invariant says
     /// is not a variable.
     pub fn map_children(&self, mut f: impl FnMut(&ClosedTy) -> ClosedTy) -> ClosedTy {
-        ClosedTy::closed_by_construction(Ty::intern(
-            self.0.kind().map_children(|child| {
+        ClosedTy::closed_by_construction(
+            self.0.map_children(|child| {
                 f(&ClosedTy::closed_by_construction(child.clone())).into_ty()
             }),
-        ))
+        )
     }
 }
 
@@ -824,8 +1114,8 @@ impl TyVocabulary for Ty {
         self
     }
 
-    fn map_children(&self, mut f: impl FnMut(&Ty) -> Ty) -> Ty {
-        Ty::intern(self.kind().map_children(|child| f(child)))
+    fn map_children(&self, f: impl FnMut(&Ty) -> Ty) -> Ty {
+        Ty::map_children(self, f)
     }
 }
 
@@ -1056,6 +1346,71 @@ mod tests {
         assert!(ClosedTy::try_from(&Ty::list(Ty::int())).is_ok());
     }
 
+    fn hash_of(ty: &Ty) -> u64 {
+        let mut hasher = rustc_hash::FxHasher::default();
+        ty.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn a_spelling_is_not_part_of_a_types_identity() {
+        let null = Ty::null();
+        for spelled in [NullSpelling::Unit, NullSpelling::Void].map(Ty::null_spelled) {
+            assert_eq!(spelled, null);
+            assert_eq!(hash_of(&spelled), hash_of(&null));
+            assert_eq!(spelled.cmp(&null), Ordering::Equal);
+            assert!(!spelled.same_spelling(&null));
+            assert!(spelled.canonical().same_spelling(&null));
+            assert_eq!(spelled.kind(), null.kind());
+        }
+    }
+
+    #[test]
+    fn a_container_keeps_its_childrens_spellings_and_its_own_identity() {
+        let unit = Ty::null_spelled(NullSpelling::Unit);
+        let void = Ty::null_spelled(NullSpelling::Void);
+        let units = Ty::list(unit.clone());
+        assert_eq!(units, Ty::list(Ty::null()));
+        assert_eq!(hash_of(&units), hash_of(&Ty::list(Ty::null())));
+        assert_eq!(units, Ty::list(void.clone()));
+        assert!(!units.same_spelling(&Ty::list(void)));
+        assert!(units.same_spelling(&Ty::list(unit)));
+        assert!(!units.canonical().is_sugared());
+        let InferTy::List(element) = units.kind() else {
+            panic!("a list");
+        };
+        assert_eq!(element.spelling(), Some(Spelling::Null(NullSpelling::Unit)));
+    }
+
+    #[test]
+    fn rebuilding_a_node_keeps_its_spelling() {
+        let optional = Ty::union([Ty::int(), Ty::null()]).spelled(Spelling::Optional);
+        assert!(optional.map_children(Ty::clone).same_spelling(&optional));
+        let replaced = optional.map_children(|child| match child.kind() {
+            InferTy::Int => Ty::string(),
+            _ => child.clone(),
+        });
+        assert_eq!(replaced, Ty::union([Ty::string(), Ty::null()]));
+        assert_eq!(replaced.spelling(), Some(Spelling::Optional));
+        // No longer something `T?` can write.
+        let not_optional = optional.map_children(|_| Ty::int());
+        assert_eq!(not_optional.spelling(), None);
+        let void = Ty::null_spelled(NullSpelling::Void);
+        assert!(void.map_children(Ty::clone).same_spelling(&void));
+    }
+
+    #[test]
+    fn an_optional_is_the_union_it_abbreviates() {
+        let union = Ty::union([Ty::int(), Ty::null()]);
+        let optional = union.spelled(Spelling::Optional);
+        assert_eq!(optional, union);
+        assert_eq!(optional.kind(), union.kind());
+        // Respelling replaces the outer spelling and keeps the children's.
+        let inner = Ty::union([Ty::int(), Ty::null_spelled(NullSpelling::Void)]);
+        assert_eq!(inner.spelled(Spelling::Optional), union);
+        assert!(!inner.spelled(Spelling::Optional).same_spelling(&optional));
+    }
+
     #[test]
     fn optional_flattens_union_and_is_idempotent() {
         let optional = Ty::optional(Ty::union([Ty::int(), Ty::string()]));
@@ -1147,10 +1502,7 @@ mod tests {
     /// pool is global and shared with concurrently running tests, so tests
     /// probe unique keys instead of asserting pool sizes.
     fn pool_contains(kind: &InferTy) -> bool {
-        let data = TyData {
-            flags: compute_flags(kind),
-            kind: kind.clone(),
-        };
+        let data = TyData::new(kind.clone(), None);
         pool(&data).lock().unwrap().contains(&data)
     }
 

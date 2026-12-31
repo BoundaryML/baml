@@ -816,7 +816,7 @@ impl<'db> InferenceContext<'db> {
             {
                 continue;
             }
-            let got = self.materialize_ty(actual);
+            let got = self.materialize_spelled(actual);
             // A value where only the unit type is admitted reports at the
             // expression that produces it, with its remedy.
             if let Some(&(tail, context)) = self.unit_positions.get(&expr)
@@ -826,6 +826,7 @@ impl<'db> InferenceContext<'db> {
                     tail,
                     TirTypeError::UnitExpected {
                         context,
+                        expected: self.materialize_spelled(expected),
                         found: got,
                     },
                 ));
@@ -837,13 +838,13 @@ impl<'db> InferenceContext<'db> {
             let error = if let Some(&container) = self.spread_sites.get(&expr) {
                 TirTypeError::SpreadTypeMismatch {
                     container,
-                    expected: self.materialize_ty(expected),
+                    expected: self.materialize_spelled(expected),
                     got,
                 }
             } else {
                 self.interface_failure(actual, expected).unwrap_or_else(|| {
                     TirTypeError::TypeMismatch {
-                        expected: self.materialize_ty(expected),
+                        expected: self.materialize_spelled(expected),
                         got,
                     }
                 })
@@ -1370,14 +1371,21 @@ impl<'db> InferenceContext<'db> {
                 expected,
                 found,
             } => {
-                let expected = self.plain_finalized(&expected);
-                let got = self.plain_finalized(&found);
+                let expected = self.finalize_ty(&expected);
+                let got = self.finalize_ty(&found);
                 // A hole in the pattern's type, `[..let r: (_)[]]`, was
-                // filled with what the pattern has to take.
-                if expected == got {
+                // filled with what the pattern has to take. Compared plain: a
+                // fresh enum variant prints as the variant.
+                if expected.to_plain() == got.to_plain() {
                     return None;
                 }
-                TirDiagnostic::error(pat, TirTypeError::TypeMismatch { expected, got })
+                TirDiagnostic::error(
+                    pat,
+                    TirTypeError::TypeMismatch {
+                        expected: expected.into(),
+                        got: got.into(),
+                    },
+                )
             }
             PendingDiag::TupleTypeTestNeverMatches {
                 pat,
@@ -1538,7 +1546,7 @@ impl<'db> InferenceContext<'db> {
         let vp = self.viewpoint();
         let mut notes: Vec<RelatedNote<'db>> = Vec::new();
         for goal in required_for.iter().rev() {
-            let interface = self.with_unsolved_pins_elided(&goal.interface.existential());
+            let interface = self.with_unsolved_pins_elided(&goal.interface.to_ty());
             let message = format!(
                 "required for `{}` to implement `{}`",
                 self.plain_finalized(&goal.subject).render_with(&vp),
@@ -1624,7 +1632,7 @@ impl<'db> InferenceContext<'db> {
     /// `Ty` is hash-consed, so a type that reaches the same child twice
     /// (`Pair<P, P>` holds ONE node under two handles) is a DAG whose tree
     /// unfolding is exponentially larger. `map_children` walks the tree, so
-    /// the descent is memoized per call on the interned handle: the DAG is
+    /// the descent is memoized per call on the interned handle, spelling and all: the DAG is
     /// visited once per node instead of once per path. The memo is local to
     /// one call because the walk RESOLVES as it goes, and the table may solve
     /// a variable between calls.
@@ -1633,25 +1641,22 @@ impl<'db> InferenceContext<'db> {
         self.deduped_unions_memo(ty, &mut memo)
     }
 
-    fn deduped_unions_memo(&mut self, ty: &Ty, memo: &mut FxHashMap<Ty, Ty>) -> Ty {
-        if let Some(cached) = memo.get(ty) {
+    fn deduped_unions_memo(&mut self, ty: &Ty, memo: &mut FxHashMap<Spelled<Ty>, Ty>) -> Ty {
+        let key = Spelled::from(ty.clone());
+        if let Some(cached) = memo.get(&key) {
             return cached.clone();
         }
         let resolved = self.table.resolve_completely(ty);
         let deduped = if resolved.has_union() {
-            let rebuilt = Ty::intern(
-                resolved
-                    .kind()
-                    .map_children(|child| self.deduped_unions_memo(child, memo)),
-            );
+            let rebuilt = resolved.map_children(|child| self.deduped_unions_memo(child, memo));
             match rebuilt.kind() {
-                InferTy::Union(members) => syntactic_union(members),
+                InferTy::Union(members) => syntactic_union(members).spelled_like(&rebuilt),
                 _ => rebuilt,
             }
         } else {
             resolved
         };
-        memo.insert(ty.clone(), deduped.clone());
+        memo.insert(key, deduped.clone());
         deduped
     }
 

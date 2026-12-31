@@ -153,7 +153,7 @@ impl InferenceContext<'_> {
                 .lang_decl(baml_base::LangPackage::Baml, &["ops"], "Compare")
                 .is_some_and(|compare| {
                     let compare = InferInterface::new(compare, Box::new([]), Box::new([]));
-                    self.cached_subtype(&lhs_base, &compare.existential())
+                    self.cached_subtype(&lhs_base, &compare.to_ty())
                 });
         (!comparable).then(|| TirTypeError::OrderingRequiresCompare {
             op,

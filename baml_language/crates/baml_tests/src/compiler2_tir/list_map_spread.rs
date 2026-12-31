@@ -337,7 +337,7 @@ function f() -> P {
     let a: int? = null;
     P { ...g(a), x: { a = 5; 1 } }
 }"#,
-        "expected `int`, found `int | null`",
+        "expected `int`, found `int?`",
     );
 }
 

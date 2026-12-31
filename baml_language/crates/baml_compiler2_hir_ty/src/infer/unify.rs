@@ -527,10 +527,7 @@ impl InferenceTable {
         if !ty.has_infer() || matches!(ty.kind(), InferTy::InferVar { .. }) {
             return ty;
         }
-        Ty::intern(
-            ty.kind()
-                .map_children(|child| self.resolve_completely(child)),
-        )
+        ty.map_children(|child| self.resolve_completely(child))
     }
 
     pub fn unify(&mut self, left: &Ty, right: &Ty) -> Result<(), UnifyError> {

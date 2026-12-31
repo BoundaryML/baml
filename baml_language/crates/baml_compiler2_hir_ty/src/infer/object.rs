@@ -38,12 +38,7 @@ impl<'db> InferenceContext<'db> {
         self.register_class_bounds(class, &instantiation, object);
 
         let field_types = class_fields(db, class);
-        let declared = |name: &Name| {
-            field_types
-                .iter()
-                .find(|(field, _)| field == name)
-                .map(|(_, ty)| Ty::from_plain(ty))
-        };
+        let declared = |name: &Name| crate::layout::class_field_as_written(db, class, name);
         let hints = self.constructor_arg_hints(expected, &class_name, &instantiation);
         // A spread source must BE the constructed class at the same
         // arguments (fields are invariant slots): checking against the

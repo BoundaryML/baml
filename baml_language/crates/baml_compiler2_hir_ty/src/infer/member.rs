@@ -66,9 +66,9 @@ impl<'db> InferenceContext<'db> {
             return None;
         };
         let class = layout::class_ref_of(self.db, name)?;
-        let field_ty = layout::class_field_ty(self.db, class, member)?;
+        let field_ty = layout::class_field_as_written(self.db, class, member)?;
         Some((
-            substitute_params(&Ty::from_plain(&field_ty), args),
+            substitute_params(&field_ty, args),
             MemberResolution::Field {
                 class,
                 field: member.clone(),

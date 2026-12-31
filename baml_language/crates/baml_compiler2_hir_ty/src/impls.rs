@@ -74,7 +74,7 @@ pub fn interned_ty(ty: &baml_type::Ty) -> Ty {
 /// "undecidable" (`None`; the callers' Opaque/Poisoned/no-views
 /// dispositions), never a laundered verdict.
 pub fn try_interned_ty(ty: &baml_type::Ty) -> Option<Ty> {
-    (!ty.as_lowering_ty().contains_error()).then(|| Ty::from_plain(ty))
+    (!ty.contains_error()).then(|| Ty::from_plain(ty))
 }
 
 /// Whether a lowered for-target is a valid implementor — the E0138 rule, and
@@ -1147,7 +1147,7 @@ fn index_source_impl<'db>(
         TypeRefKind::Float => Some(ImplForHead::Float),
         TypeRefKind::String => Some(ImplForHead::String),
         TypeRefKind::Bool => Some(ImplForHead::Bool),
-        TypeRefKind::Null => Some(ImplForHead::Null),
+        TypeRefKind::Null(_) => Some(ImplForHead::Null),
         TypeRefKind::Uint8Array => Some(ImplForHead::Uint8Array),
         TypeRefKind::Type => Some(ImplForHead::Type),
         TypeRefKind::List { .. } => Some(ImplForHead::List),
@@ -1771,12 +1771,12 @@ fn unfold_pair_against(
     }
     active.push(pair);
     let mut pattern_children = pattern_children.iter();
-    let unfolded = Ty::intern(target.kind().map_children(|child| {
+    let unfolded = target.map_children(|child| {
         let pattern = pattern_children
             .next()
             .unwrap_or_else(|| unreachable!("the target was counted to the pattern's arity"));
         unfold_pair_against(pattern, child, aliases, active)
-    }));
+    });
     active.pop();
     unfolded
 }
@@ -1987,7 +1987,7 @@ pub(crate) fn first_failing_bound(
                 if actual.has_infer() {
                     return None;
                 }
-                let written = ClosedTy::try_from(&bound.existential()).ok()?;
+                let written = ClosedTy::try_from(&bound.to_ty()).ok()?;
                 // An existential is a value of its own interface and still
                 // meets no bound; naming the bound would not explain that.
                 if meets_bound(scope, actual, &bound) != Ok(true)

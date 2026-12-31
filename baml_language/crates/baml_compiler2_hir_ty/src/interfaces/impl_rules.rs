@@ -694,7 +694,7 @@ pub fn validate_impl_signatures<'db>(
     );
     if block.origin == baml_compiler2_ast::ImplOrigin::OutOfBody {
         diags.extend(
-            super::type_generic_bound_errors(db, &scope, for_ty.as_lowering_ty())
+            super::type_generic_bound_errors(db, &scope, &crate::impls::interned_ty(for_ty))
                 .into_iter()
                 .map(|error| (error, ImplDiagnosticLocation::ForTarget)),
         );

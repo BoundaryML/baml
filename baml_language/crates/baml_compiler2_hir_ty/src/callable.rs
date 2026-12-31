@@ -12,7 +12,10 @@ use baml_compiler2_hir::{
     loc::{DeclRef, FunctionLoc},
     package::{is_served_from_interface, lang_roots, package_items},
 };
-use baml_type::{DeclName, FunctionParamMode, FunctionParamTy, ParamTy};
+use baml_type::{
+    DeclName, FunctionParamMode, FunctionParamTy, ParamTy,
+    interned::{InferFunctionParamTy, InferTy, Ty},
+};
 
 use crate::{
     extern_loc::{
@@ -85,7 +88,7 @@ pub(crate) fn settle_throws(
     const MAX_NODES: u64 = 1 << 14;
     if matches!(last, baml_type::Ty::Unknown)
         || cycle.iteration() >= MAX_ITERATIONS
-        || crate::alias::node_count(throws.as_lowering_ty()) > MAX_NODES
+        || crate::alias::node_count(&throws) > MAX_NODES
     {
         return baml_type::Ty::Unknown;
     }
@@ -113,7 +116,7 @@ pub fn callable_throws<'db>(
         return CallableThrows(function_signature(db, function).throws.clone());
     }
     CallableThrows(match declared_throws(db, function) {
-        DeclaredThrows::Closed(declared) => declared.clone(),
+        DeclaredThrows::Closed(declared) => declared.to_plain(),
         // The body run's finalize unions any named members with the
         // inferred set.
         DeclaredThrows::Partial { .. } | DeclaredThrows::Omitted => {
@@ -347,29 +350,45 @@ pub fn callable_ty<'db>(
     }
 }
 
-pub fn instantiate_callable_signature<'db>(
+/// The callable as a value of function type over its own frame's variables:
+/// parameters, return type, and effective throws, as its source spelled them.
+pub(crate) fn callable_type_as_written<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     callable: FunctionRef<'db>,
-    instantiation: &[baml_type::interned::Ty],
-) -> baml_type::interned::Ty {
-    use baml_type::interned::{InferFunctionParamTy, InferTy, Ty};
-    let signature = callable_signature(db, callable);
-    let substitute =
-        |ty: &baml_type::Ty| crate::lower::substitute_params(&Ty::from_plain(ty), instantiation);
-    let params: Box<[InferFunctionParamTy]> = signature
+) -> Ty {
+    // An exported row keeps types, not how its source spelled them.
+    let DeclRef::Source(function) = callable else {
+        return Ty::from_plain(&callable_ty(db, callable));
+    };
+    let written = crate::lower::written_signature(db, function);
+    let params = callable_signature(db, callable)
         .params
         .iter()
-        .map(|param| InferFunctionParamTy {
+        .zip(&written.params)
+        .map(|(param, ty)| InferFunctionParamTy {
             name: param.name.clone(),
-            ty: substitute(&param.ty),
+            ty: ty.as_ty().clone(),
             mode: param.mode,
         })
         .collect();
     Ty::intern(InferTy::Function {
         params,
-        ret: substitute(&signature.return_type),
-        throws: substitute(callable_throws_of(db, callable)),
+        ret: written.ret.as_ty().clone(),
+        throws: match crate::lower::closed_throws(db, function) {
+            Some(declared) => declared.as_ty().clone(),
+            None => Ty::from_plain(callable_throws_of(db, callable)),
+        },
     })
+}
+
+/// The callable as a value of function type at `instantiation`, one type per
+/// frame slot.
+pub fn instantiate_callable_signature<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    callable: FunctionRef<'db>,
+    instantiation: &[Ty],
+) -> Ty {
+    crate::lower::substitute_params(&callable_type_as_written(db, callable), instantiation)
 }
 
 /// Where an erased `Self` (an interface-existential or a union) is

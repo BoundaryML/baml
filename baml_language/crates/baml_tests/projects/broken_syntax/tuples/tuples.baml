@@ -1,19 +1,3 @@
-function empty_tuple_value() -> int {
-    let e = ();
-    0
-}
-
-function empty_tuple_type(x: ()) -> int {
-    0
-}
-
-function empty_tuple_pattern(x: int) -> int {
-    match (x) {
-        () => 1,
-        _ => 0,
-    }
-}
-
 function labeled_elements(p: (x: int, y: string)) -> int {
     0
 }

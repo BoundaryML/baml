@@ -91,6 +91,18 @@ fn global_type_needs_itself<'db>(
     None
 }
 
+/// [`global_value_type`] for inference to read, an annotation as the source
+/// spells it.
+pub(crate) fn global_value_type_as_written(
+    db: &dyn baml_compiler2_hir::Db,
+    binding: LetLoc<'_>,
+) -> Option<baml_type::interned::Ty> {
+    match crate::lower::let_type_as_written(db, binding) {
+        Some(declared) => Some(declared.as_ty().clone()),
+        None => global_value_type(db, binding).map(|ty| baml_type::interned::Ty::from_plain(&ty)),
+    }
+}
+
 /// One same-package declaration a body refers to that can matter to
 /// initialization order, at the first expression (arena order) that does.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]

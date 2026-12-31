@@ -52,7 +52,7 @@ source: crates/baml_tests/src/generated_tests.rs
      ╭─[narrowing_values.baml:102:22]
  102 │         let d: int = n;
      ·                      ┬
-     ·                      ╰── expected `int`, found `int | null`
+     ·                      ╰── expected `int`, found `int?`
      ╰────
 
   [type] E0001
@@ -88,7 +88,7 @@ source: crates/baml_tests/src/generated_tests.rs
  133 │ │       }
  134 │ │       n
  135 │ ├─▶ }
-     · ╰──── expected `int`, found `int | null`
+     · ╰──── expected `int`, found `int?`
      ╰────
 
   [type] E0001

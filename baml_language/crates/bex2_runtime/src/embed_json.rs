@@ -1259,6 +1259,13 @@ unsafe fn encode_value_json_depth(
     }
 }
 
+// ============================================================================
+// Lean direct Display formatter (`Value` -> plain text, zero `Ty::fmt`)
+// ============================================================================
+
+/// Formats a live BAML [`Value`] for plain-text display / uncaught error
+/// rendering without pulling `ops::format_value_depth`, `Ty::fmt`,
+/// or `num_bigint`.
 const DISPLAY_MAX_NODES: usize = 4_096;
 const DISPLAY_MAX_BYTES: usize = 256 * 1024;
 

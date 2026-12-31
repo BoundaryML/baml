@@ -22,8 +22,8 @@ use baml_compiler2_hir::{
     package::lang_roots,
 };
 use baml_type::{
-    DeclName, FunctionParamTy, LoweringTy, Ty,
-    interned::{InferInterface, Ty as InternedTy},
+    DeclName, FunctionParamTy, Ty,
+    interned::{InferInterface, InferTy, Ty as InternedTy},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use text_size::TextRange;
@@ -419,13 +419,16 @@ fn resolve_tag_class(
         return Err(Box::new(TirTypeError::UnknownTag { path }));
     }
     Err(Box::new(
-        match ctx.lower_type_path(ctx.path_head(&tag.path), &tag.path) {
-            LoweringTy::Class(class, _) if class_is_generic(db, &class) => {
-                TirTypeError::TagGenericClassNotAllowed { tag: class }
+        match ctx
+            .lower_type_path(ctx.path_head(&tag.path), &tag.path)
+            .kind()
+        {
+            InferTy::Class(class, _) if class_is_generic(db, class) => {
+                TirTypeError::TagGenericClassNotAllowed { tag: class.clone() }
             }
-            LoweringTy::Class(class, _) => return Ok(class),
+            InferTy::Class(class, _) => return Ok(class.clone()),
             // The type `unknown` is one of the types that are no class.
-            LoweringTy::Error | LoweringTy::Unknown if path != "unknown" => {
+            InferTy::Error | InferTy::Unknown if path != "unknown" => {
                 TirTypeError::UnknownTag { path }
             }
             _ => TirTypeError::TagNotAClass { path },
@@ -635,7 +638,7 @@ impl<'db> ConstCheck<'db> {
         let member = inference.member_resolutions.get(&expr_id);
         // Everything that gets past this match is constant when its parts are.
         match &body.exprs[expr_id] {
-            Expr::Null | Expr::Literal(_) | Expr::ByteStringLiteral(_) | Expr::Missing => {
+            Expr::Null(_) | Expr::Literal(_) | Expr::ByteStringLiteral(_) | Expr::Missing => {
                 return true;
             }
             Expr::Template {

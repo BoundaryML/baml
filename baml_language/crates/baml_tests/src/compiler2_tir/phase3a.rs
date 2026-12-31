@@ -1623,7 +1623,7 @@ fn void_function_return_value_error() {
       { : never
         return 42 : 42
       }
-      !! 30..32: expected `null`, found `42`
+      !! 30..32: expected `void`, found `42`
     }
     ");
 }

@@ -504,6 +504,8 @@ def _desc_of_pytype(st, t):
     if origin in (dict, _ty.Dict):
         return {"kind": "map", "key": _desc_of_pytype(st, args[0]), "value": _desc_of_pytype(st, args[1])}
     if origin in (tuple, _ty.Tuple):
+        if not args and t is not _ty.Tuple:
+            return {"kind": "null"}  # `tuple[()]`: the unit type
         return {"kind": "tuple", "items": [_desc_of_pytype(st, a) for a in args]}
     if origin is _ty.Union or (hasattr(__import__("types"), "UnionType") and isinstance(t, __import__("types").UnionType)):
         members = [a for a in args if a is not type(None)]
@@ -552,9 +554,20 @@ def _field_attr_names(cls):
     return {(info.alias or py_name): py_name for py_name, info in mf.items()}
 
 
+def _is_unit(v):
+    """Whether `v` is BAML's unit value, which Python writes `None` or `()`."""
+    return v is None or (type(v) is tuple and not v)
+
+
+def _is_absent(of, v):
+    """Whether `v` is the null of a `T?`, `of` describing `T`. `()` is the empty
+    list where `T` is a list, and the library's to judge where `T` is a union."""
+    return v is None or (_is_unit(v) and of.get("kind") not in ("list", "union"))
+
+
 def _desc_of_value(st, v):
-    if v is None:
-        return {"kind": "null"}
+    """The type a host value has, as a `describe` type (for inference), or
+    None when the value says nothing (an empty container)."""
     if isinstance(v, bool):
         return {"kind": "bool"}
     if isinstance(v, int) and not isinstance(v, enum.Enum):
@@ -568,6 +581,8 @@ def _desc_of_value(st, v):
     if isinstance(v, list):
         el = _join([t for t in (_desc_of_value(st, x) for x in v) if t is not None])
         return None if el is None else {"kind": "list", "of": el}
+    if _is_unit(v):
+        return {"kind": "null"}
     if isinstance(v, tuple):
         items = [_desc_of_value(st, x) for x in v]
         return None if any(i is None for i in items) else {"kind": "tuple", "items": items}
@@ -605,7 +620,7 @@ def _infer(st, tmpl, v, obs, invariant):
             obs[i].append((t, invariant))
         return
     if k == "optional":
-        if v is None:
+        if _is_absent(tmpl["of"], v):
             inner = tmpl["of"]
             members = inner.get("members", [inner]) if inner.get("kind") == "union" else [inner]
             for m in members:
@@ -618,7 +633,8 @@ def _infer(st, tmpl, v, obs, invariant):
         return
     if k == "list" and isinstance(v, (list, tuple)):
         el = _desc_of_value(st, v)
-        if el is not None and tmpl["of"].get("kind") == "erased":
+        # A tuple under `T[]` has a type per slot, not one element type.
+        if el is not None and "of" in el and tmpl["of"].get("kind") == "erased":
             _record(tmpl["of"], el["of"], obs, True)
         else:
             for x in v:
@@ -880,7 +896,7 @@ def _build_enc(st, t):
         return enc
     if k in ("null", "never"):
         def enc(x, w):
-            if x is not None: raise ArgError(f"expected None, got {x!r}")
+            if not _is_unit(x): raise ArgError(f"expected None, got {x!r}")
         return enc
     if k == "literal":
         lit = t.get("value")
@@ -900,9 +916,10 @@ def _build_enc(st, t):
         return enc
     if k == "optional":
         inner = _enc_of(st, t["of"])
+        of = t["of"]
 
         def enc(x, w):
-            if x is None:
+            if _is_absent(of, x):
                 w.append(0)
             else:
                 w.append(1)
@@ -3319,7 +3336,7 @@ class _State:
                 v = as_int(v)
             e_bigint(v, w)
         elif k in ("null", "never"):
-            if v is not None:
+            if not _is_unit(v):
                 bad_value("None", v)
         elif k == "literal" and t.get("bigint"):
             if type(v) is not int or str(v) != t["value"]:
@@ -3330,7 +3347,7 @@ class _State:
             if type(v) is not type(want) or v != want:
                 raise ArgError(f"expected {want!r}, got {v!r}")
         elif k == "optional":
-            if v is None:
+            if _is_absent(t["of"], v):
                 w.append(0)
             else:
                 w.append(1)

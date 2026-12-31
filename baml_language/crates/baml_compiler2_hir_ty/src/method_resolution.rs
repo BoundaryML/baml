@@ -26,7 +26,7 @@ use rustc_hash::FxHashMap;
 use crate::{
     callable::{
         SelfDispatch, callable_display_name, callable_self_dispatch, callable_signature,
-        callable_takes_self, callable_throws_of, instantiate_callable_signature,
+        callable_takes_self, instantiate_callable_signature,
     },
     diagnostics::SelfCallPosition,
     extern_loc::{
@@ -730,7 +730,7 @@ fn virtual_member<'db>(
     frame: Vec<Ty>,
     arms: Option<Vec<Ty>>,
 ) -> InterfaceMember<'db> {
-    let view = realized.existential();
+    let view = realized.to_ty();
     let (method, resolution) = match item {
         InterfaceItem::Field(index) => (
             None,
@@ -957,17 +957,23 @@ pub(crate) fn instantiate_member_signature<'db>(
     let Some(arms) = arms else {
         return instantiate_callable_signature(db, callable, instantiation);
     };
-    let signature = callable_signature(db, callable);
-    let outward = |declared: &baml_type::Ty| {
-        let per_arm = instantiate_per_arm(facts, &Ty::from_plain(declared), instantiation, arms);
+    let written = crate::callable::callable_type_as_written(db, callable);
+    let InferTy::Function {
+        params,
+        ret,
+        throws,
+    } = written.kind()
+    else {
+        unreachable!("a callable's type is a function type")
+    };
+    let outward = |declared: &Ty| {
+        let per_arm = instantiate_per_arm(facts, declared, instantiation, arms);
         agreed(facts, &per_arm).unwrap_or_else(|| crate::infer::union_of_tys(facts, &per_arm))
     };
-    let inward = |declared: &baml_type::Ty| {
-        instantiate_per_arm(facts, &Ty::from_plain(declared), instantiation, &arms[..1]).remove(0)
-    };
+    let inward =
+        |declared: &Ty| instantiate_per_arm(facts, declared, instantiation, &arms[..1]).remove(0);
     Ty::intern(InferTy::Function {
-        params: signature
-            .params
+        params: params
             .iter()
             .map(|param| baml_type::interned::InferFunctionParamTy {
                 name: param.name.clone(),
@@ -975,8 +981,8 @@ pub(crate) fn instantiate_member_signature<'db>(
                 mode: param.mode,
             })
             .collect(),
-        ret: outward(&signature.return_type),
-        throws: outward(callable_throws_of(db, callable)),
+        ret: outward(ret),
+        throws: outward(throws),
     })
 }
 

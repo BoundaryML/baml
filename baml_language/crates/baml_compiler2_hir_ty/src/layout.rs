@@ -240,6 +240,24 @@ pub fn class_field_ty<'db>(
         .map(|(_, ty)| ty.clone())
 }
 
+/// [`class_field_ty`] for inference to read, as its source spells it. An
+/// exported row keeps types, not spellings.
+pub(crate) fn class_field_as_written<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    class: ClassRef<'db>,
+    field: &Name,
+) -> Option<baml_type::interned::Ty> {
+    match class {
+        DeclRef::Source(class) => crate::lower::class_fields_as_written(db, class)
+            .iter()
+            .find(|(name, _)| name == field)
+            .map(|(_, ty)| ty.as_ty().clone()),
+        DeclRef::External(_) => {
+            class_field_ty(db, class, field).map(|ty| baml_type::interned::Ty::from_plain(&ty))
+        }
+    }
+}
+
 pub fn class_generic_params<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassRef<'db>,
@@ -488,7 +506,7 @@ pub fn collect_panic_members(
             continue;
         }
         if (in_alias && from_aliases == MAX_ALIAS_PANICS)
-            || crate::alias::node_count(ty.as_lowering_ty()) > MAX_PANIC_WITNESS_NODES
+            || crate::alias::node_count(&ty) > MAX_PANIC_WITNESS_NODES
         {
             truncated = true;
             continue;

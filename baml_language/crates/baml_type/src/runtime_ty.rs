@@ -66,12 +66,13 @@ impl<N: Clone> RuntimeTy<N> {
     }
 
     /// True if this is the unit type — a type whose only value is `null`,
-    /// spelled `null` or `void`. A unit-returning function carries no
+    /// spelled `()`, `null` or `void`. A unit-returning function carries no
     /// information in its result, which is what a consumer that elides the
     /// result (a CLI's stdout) keys on. A type that merely *admits* the unit
     /// value (`int?`) is not unit; one that admits nothing else is, however it
-    /// is spelled (`null | null`, `never | null`). Tuples are distinct values,
-    /// including the empty tuple and tuples containing only `null`.
+    /// is spelled (`null | null`, `never | null`). A tuple containing only
+    /// `null` is a distinct value; the tuple of nothing is unit itself and is
+    /// never built as a tuple ([`crate::RealizedTy::tuple`]).
     ///
     /// Decided structurally, which is exact for a runtime type: non-recursive
     /// aliases are already expanded, and a recursive alias always reaches a
@@ -479,7 +480,6 @@ fn ty_has_cycle<N: Head>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::LoweringTy;
 
     #[test]
     fn is_unit_admits_exactly_the_unit_value() {
@@ -491,12 +491,11 @@ mod tests {
         for ty in unit {
             assert!(ty.is_unit(), "{ty:?}");
         }
-        let not_unit: [RuntimeTy; 8] = [
+        let not_unit: [RuntimeTy; 7] = [
             RuntimeTy::Never,
             RuntimeTy::Union(Box::new([RuntimeTy::Int, RuntimeTy::Null])),
             RuntimeTy::Union(Box::new([RuntimeTy::Never, RuntimeTy::Never])),
             RuntimeTy::Unknown,
-            RuntimeTy::Tuple(Box::new([])),
             RuntimeTy::Tuple(Box::new([RuntimeTy::Null])),
             RuntimeTy::Tuple(Box::new([RuntimeTy::Null, RuntimeTy::Null])),
             RuntimeTy::Union(Box::new([
@@ -596,15 +595,6 @@ mod tests {
     }
 
     #[test]
-    fn nested_infer_in_list_blocks_conversion() {
-        let ty: LoweringTy<TypeName> = LoweringTy::List(Box::new(LoweringTy::Infer));
-        assert_eq!(
-            RuntimeTy::try_from(&ty),
-            Err(NotRuntimeTy { variant: "Infer" })
-        );
-    }
-
-    #[test]
     fn nested_error_in_map_value_blocks_conversion() {
         let ty: Ty<TypeName> = Ty::Map {
             key: Box::new(Ty::String),
@@ -622,19 +612,6 @@ mod tests {
         assert_eq!(
             RuntimeTy::try_from(&ty),
             Err(NotRuntimeTy { variant: "Error" })
-        );
-    }
-
-    #[test]
-    fn nested_infer_in_function_ret_blocks_conversion() {
-        let ty: LoweringTy<TypeName> = LoweringTy::Function {
-            params: Box::new([]),
-            ret: Box::new(LoweringTy::Infer),
-            throws: Box::new(LoweringTy::Never),
-        };
-        assert_eq!(
-            RuntimeTy::try_from(&ty),
-            Err(NotRuntimeTy { variant: "Infer" })
         );
     }
 }

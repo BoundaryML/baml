@@ -112,7 +112,7 @@ fn checked_declaration<'db>(
     let lower = lower_ctx_for_file(db, function.file(db))
         .with_frame(function_generic_frame(db, function))
         .with_bounds(owner_declared_bounds(db, owner))
-        .with_self_ty(crate::lower::owner_self_ty(db, function));
+        .with_self_ty(crate::lower::owner_self_ty(db, function).as_ref());
     // The compiler names `trace.Options` and `trace.Settings` by identity —
     // the `trace` package's own declarations under a `PathHead::Lang` head,
     // which nothing the target's scope calls `trace` shadows. Without the
@@ -241,7 +241,7 @@ fn checked_declaration<'db>(
     context.result.type_of_expr.insert(call, result);
     let result = context.finish(Some(&body));
     // An input the hook does not accept, with the declarations that disagree.
-    let input_mismatch = |index: usize, expected: &baml_type::Ty, got: &baml_type::Ty| {
+    let input_mismatch = |index: usize, expected: &dyn Spell, got: &dyn Spell| {
         let expected = expected.spell(&viewpoint);
         let hook_param = hook_params
             .and_then(|params| params.get(index)?.name.as_ref())

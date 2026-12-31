@@ -22,11 +22,15 @@ type Files = Vec<(String, String)>;
 /// Refused programs whose diagnostics do differ, by project and code. Both
 /// provenances report the error, in other words. An entry that no longer
 /// differs, or that only one of them still reports, fails the test.
-const KNOWN: [(&str, &str); 2] = [
+const KNOWN: [(&str, &str); 4] = [
     // An overlap with a served implementation names it in the message, there
     // being no source to point to.
     ("cleanup_interface_blanket_impl", "E0132"),
     ("panic_interface_blanket_impl", "E0132"),
+    // An interface keeps types, not how the source spelled them, so a `T?`
+    // parameter of the standard library reads `T | null` when served.
+    ("test_expr_wrong_runner", "E0001"),
+    ("test_with_runner_ambiguity", "E0001"),
 ];
 
 /// Every `.baml` file under `dir`, by its path from there.

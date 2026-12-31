@@ -67,6 +67,13 @@ function tuple_has_declared_type(t: (int | string, bool)) -> bool throws never {
 function unknown_tuple_has_item_types(v: unknown) -> bool throws never {
     reflect.Type.of_value(v) == reflect.Type.of<(int, string)>()
 }
+// Each member could take `[null, 1]`; the first is its natural type.
+function which_nullable(x: (int?)[] | (int | string | null)[]) -> string throws never {
+    match (x) {
+        let _: (int?)[] => "ints",
+        let _: (int | string | null)[] => "mixed",
+    }
+}
 function echo_union(x: int | string | Person) -> int | string | Person throws never { x }
 function pick(flag: bool) -> int | string throws never {
     if (flag) { 1 } else { "one" }

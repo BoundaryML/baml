@@ -903,7 +903,7 @@ impl InferenceContext<'_> {
                     Ty::intern(InferTy::Int)
                 }
             },
-            Expr::Null => Ty::null(),
+            Expr::Null(spelling) => Ty::null_spelled(*spelling),
             // No literal type per byte-string: `b"..."` is a `uint8array`.
             Expr::ByteStringLiteral(_) => Ty::intern(InferTy::Uint8Array),
             Expr::Path(segments) => self.resolve_value_path(body, expr, segments, expected),

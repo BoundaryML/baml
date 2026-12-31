@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use baml_base::{Name, Path};
+use baml_type::NullSpelling;
 use la_arena::{Arena, Idx};
 use text_size::TextRange;
 
@@ -57,7 +58,8 @@ pub enum TypeExprKind {
     Float,
     String,
     Bool,
-    Null,
+    /// `null`, `()` or `void`.
+    Null(NullSpelling),
     Never,
     Uint8Array,
     Optional {
@@ -207,7 +209,7 @@ impl TypeExprKind {
             | TypeExprKind::Float
             | TypeExprKind::String
             | TypeExprKind::Bool
-            | TypeExprKind::Null
+            | TypeExprKind::Null(_)
             | TypeExprKind::Uint8Array
             | TypeExprKind::Never
             | TypeExprKind::Literal { .. }
@@ -296,7 +298,7 @@ impl std::fmt::Display for TypeExprKind {
             TypeExprKind::Float => write!(f, "float"),
             TypeExprKind::String => write!(f, "string"),
             TypeExprKind::Bool => write!(f, "bool"),
-            TypeExprKind::Null => write!(f, "null"),
+            TypeExprKind::Null(_) => write!(f, "null"),
             TypeExprKind::Never => write!(f, "never"),
             TypeExprKind::Uint8Array => write!(f, "uint8array"),
             TypeExprKind::Optional { inner, .. } => {
@@ -553,7 +555,7 @@ impl ExprBody {
             }
             Expr::Literal(lit) => lit.to_string(),
             Expr::SiteToken(tok) => tok.as_str().to_string(),
-            Expr::Null => "null".to_string(),
+            Expr::Null(_) => "null".to_string(),
             _ => "...".to_string(),
         }
     }
@@ -917,7 +919,8 @@ pub enum Expr {
     Literal(Literal),
     SiteToken(SiteToken),
     ByteStringLiteral(Vec<u8>),
-    Null,
+    /// `null` or `()`: one value, two spellings.
+    Null(NullSpelling),
     Path(Path),
     GenericApply {
         base: ExprId,

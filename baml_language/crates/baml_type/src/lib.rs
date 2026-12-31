@@ -489,83 +489,23 @@ impl<N: Clone + PartialEq> Ty<N> {
     }
 }
 
-impl<N: Clone> LoweringTy<N> {
-    pub fn int() -> Self {
-        LoweringTy::Int
-    }
-
-    pub fn float() -> Self {
-        LoweringTy::Float
-    }
-
-    pub fn string() -> Self {
-        LoweringTy::String
-    }
-
-    pub fn bool() -> Self {
-        LoweringTy::Bool
-    }
-
-    pub fn null() -> Self {
-        LoweringTy::Null
-    }
-
-    pub fn never() -> Self {
-        LoweringTy::Never
-    }
-
-    pub fn error() -> Self {
-        LoweringTy::Error
-    }
-
-    pub fn infer() -> Self {
-        LoweringTy::Infer
-    }
-
-    pub fn list(inner: LoweringTy<N>) -> Self {
-        LoweringTy::List(Box::new(inner))
-    }
-
-    pub fn union(members: impl IntoIterator<Item = LoweringTy<N>>) -> Self {
-        LoweringTy::Union(members.into_iter().collect())
-    }
-
-    pub fn optional(inner: LoweringTy<N>) -> Self {
-        match inner {
-            LoweringTy::Union(members) => {
-                if members.iter().any(LoweringTy::is_null) {
-                    LoweringTy::Union(members)
-                } else {
-                    let mut members = members.into_vec();
-                    members.push(LoweringTy::null());
-                    LoweringTy::Union(members.into())
-                }
-            }
-            n @ LoweringTy::Null => n,
-            other => LoweringTy::Union(Box::new([other, LoweringTy::null()])),
-        }
-    }
-
-    pub fn is_null(&self) -> bool {
-        matches!(self, LoweringTy::Null)
-    }
-
-    pub fn any_node(&self, pred: &mut impl FnMut(&LoweringTy<N>) -> bool) -> bool {
+impl<N: Clone> Ty<N> {
+    pub fn any_node(&self, pred: &mut impl FnMut(&Ty<N>) -> bool) -> bool {
         if pred(self) {
             return true;
         }
         match self {
-            LoweringTy::List(inner) => inner.any_node(pred),
-            LoweringTy::Map { key, value, .. } => key.any_node(pred) || value.any_node(pred),
-            LoweringTy::Union(members) | LoweringTy::Tuple(members) => {
+            Ty::List(inner) => inner.any_node(pred),
+            Ty::Map { key, value, .. } => key.any_node(pred) || value.any_node(pred),
+            Ty::Union(members) | Ty::Tuple(members) => {
                 members.iter().any(|member| member.any_node(pred))
             }
-            LoweringTy::Class(_, args) => args.iter().any(|arg| arg.any_node(pred)),
-            LoweringTy::Interface(_, args, pins) => {
+            Ty::Class(_, args) => args.iter().any(|arg| arg.any_node(pred)),
+            Ty::Interface(_, args, pins) => {
                 args.iter().any(|arg| arg.any_node(pred))
                     || pins.iter().any(|(_, ty)| ty.any_node(pred))
             }
-            LoweringTy::Function {
+            Ty::Function {
                 params,
                 ret,
                 throws,
@@ -575,8 +515,8 @@ impl<N: Clone> LoweringTy<N> {
                     || ret.any_node(pred)
                     || throws.any_node(pred)
             }
-            LoweringTy::Future(value, error) => value.any_node(pred) || error.any_node(pred),
-            LoweringTy::AssociatedTypeProjection {
+            Ty::Future(value, error) => value.any_node(pred) || error.any_node(pred),
+            Ty::AssociatedTypeProjection {
                 base, interface, ..
             } => {
                 base.any_node(pred)
@@ -586,48 +526,43 @@ impl<N: Clone> LoweringTy<N> {
                         .iter()
                         .any(|(_, ty)| ty.any_node(pred))
             }
-            LoweringTy::Int
-            | LoweringTy::Bigint
-            | LoweringTy::Float
-            | LoweringTy::String
-            | LoweringTy::Bool
-            | LoweringTy::Null
-            | LoweringTy::Uint8Array
-            | LoweringTy::Literal(..)
-            | LoweringTy::Enum(..)
-            | LoweringTy::EnumVariant(..)
-            | LoweringTy::Type
-            | LoweringTy::Resource
-            | LoweringTy::PromptAst
-            | LoweringTy::TypeAlias(..)
-            | LoweringTy::TypeVar(..)
-            | LoweringTy::Unknown
-            | LoweringTy::Never
-            | LoweringTy::Error
-            | LoweringTy::Infer => false,
+            Ty::Int
+            | Ty::Bigint
+            | Ty::Float
+            | Ty::String
+            | Ty::Bool
+            | Ty::Null
+            | Ty::Uint8Array
+            | Ty::Literal(..)
+            | Ty::Enum(..)
+            | Ty::EnumVariant(..)
+            | Ty::Type
+            | Ty::Resource
+            | Ty::PromptAst
+            | Ty::TypeAlias(..)
+            | Ty::TypeVar(..)
+            | Ty::Unknown
+            | Ty::Never
+            | Ty::Error => false,
         }
     }
 
-    pub fn contains_hole(&self) -> bool {
-        self.any_node(&mut |node| matches!(node, LoweringTy::Infer))
-    }
-
     pub fn contains_error(&self) -> bool {
-        self.any_node(&mut |node| matches!(node, LoweringTy::Error))
+        self.any_node(&mut |node| matches!(node, Ty::Error))
     }
 }
 
-impl<N: Clone> LoweringTy<N> {
+impl<N: Clone> Ty<N> {
     fn needs_postfix_parens(&self) -> bool {
-        matches!(self, LoweringTy::Union(..) | LoweringTy::Function { .. })
+        matches!(self, Ty::Union(..) | Ty::Function { .. })
     }
 
-    fn needs_function_result_parens(&self) -> bool {
-        matches!(self, LoweringTy::Function { .. })
+    fn is_function(&self) -> bool {
+        matches!(self, Ty::Function { .. })
     }
 }
 
-impl<N: Clone + HeadDisplay> LoweringTy<N> {
+impl<N: Clone + HeadDisplay> Ty<N> {
     fn fmt_as_postfix_base(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.needs_postfix_parens() {
             write!(f, "({self})")
@@ -637,12 +572,39 @@ impl<N: Clone + HeadDisplay> LoweringTy<N> {
     }
 
     fn fmt_as_function_result(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.needs_function_result_parens() {
+        if self.is_function() {
             write!(f, "({self})")
         } else {
             write!(f, "{self}")
         }
     }
+}
+
+/// How source writes the unit type or its value. The three are one type; the
+/// spelling is kept for messages only ([`interned::Spelling`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum NullSpelling {
+    #[default]
+    Null,
+    /// `()`
+    Unit,
+    /// `void`; a type only.
+    Void,
+}
+
+impl fmt::Display for NullSpelling {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            NullSpelling::Null => "null",
+            NullSpelling::Unit => "()",
+            NullSpelling::Void => "void",
+        })
+    }
+}
+
+/// `s`, parenthesized where its position needs it.
+fn parens_if(wrap: bool, s: String) -> String {
+    if wrap { format!("({s})") } else { s }
 }
 
 pub fn render_tuple(elements: &[String]) -> String {
@@ -718,45 +680,30 @@ impl Ty<TypeName> {
     }
 }
 
-impl<N: Clone> LoweringTy<N> {
-    fn render_as_postfix_base(&self, s: &dyn TyRenderStrategy<N>) -> String {
-        let inner = self.render_with(s);
-        if self.needs_postfix_parens() {
-            format!("({inner})")
-        } else {
-            inner
-        }
-    }
-
-    fn render_as_function_result(&self, s: &dyn TyRenderStrategy<N>) -> String {
-        let inner = self.render_with(s);
-        if self.needs_function_result_parens() {
-            format!("({inner})")
-        } else {
-            inner
-        }
-    }
-
-    pub fn render_with(&self, s: &dyn TyRenderStrategy<N>) -> String {
-        match self {
-            LoweringTy::Class(qn, type_args) => {
-                let mut out = s.qtn(qn);
+/// The one structural renderer's body, over a tree whose children render
+/// themselves. The plain tree and the interned one (whose nodes may carry a
+/// spelling) expand the same arms, so a type's structure is described once.
+macro_rules! render_structure {
+    ($kind:expr, $tree:ident, $s:ident, { $($extra:tt)* }) => {
+        match $kind {
+            $tree::Class(qn, type_args) => {
+                let mut out = $s.qtn(qn);
                 if !type_args.is_empty() {
-                    let args: Vec<_> = type_args.iter().map(|a| a.render_with(s)).collect();
+                    let args: Vec<_> = type_args.iter().map(|a| a.render_with($s)).collect();
                     out.push('<');
                     out.push_str(&args.join(", "));
                     out.push('>');
                 }
                 out
             }
-            LoweringTy::Interface(qn, type_args, associated_bindings) => {
-                let mut out = s.qtn(qn);
+            $tree::Interface(qn, type_args, associated_bindings) => {
+                let mut out = $s.qtn(qn);
                 if !type_args.is_empty() || !associated_bindings.is_empty() {
-                    let mut args: Vec<_> = type_args.iter().map(|a| a.render_with(s)).collect();
+                    let mut args: Vec<_> = type_args.iter().map(|a| a.render_with($s)).collect();
                     args.extend(
                         associated_bindings
                             .iter()
-                            .map(|(name, ty)| format!("{name} = {}", ty.render_with(s))),
+                            .map(|(name, ty)| format!("{name} = {}", ty.render_with($s))),
                     );
                     out.push('<');
                     out.push_str(&args.join(", "));
@@ -764,43 +711,39 @@ impl<N: Clone> LoweringTy<N> {
                 }
                 out
             }
-            LoweringTy::Enum(qn) | LoweringTy::TypeAlias(qn) => s.qtn(qn),
-            LoweringTy::EnumVariant(qn, v) => format!("{}.{v}", s.qtn(qn)),
-            LoweringTy::Int => PrimitiveType::Int.to_string(),
-            LoweringTy::Bigint => PrimitiveType::Bigint.to_string(),
-            LoweringTy::Float => PrimitiveType::Float.to_string(),
-            LoweringTy::String => PrimitiveType::String.to_string(),
-            LoweringTy::Bool => PrimitiveType::Bool.to_string(),
-            LoweringTy::Null => PrimitiveType::Null.to_string(),
-            LoweringTy::Uint8Array => PrimitiveType::Uint8Array.to_string(),
-            LoweringTy::List(inner) => format!("{}[]", inner.render_as_postfix_base(s)),
-            LoweringTy::Map {
+            $tree::Enum(qn) | $tree::TypeAlias(qn) => $s.qtn(qn),
+            $tree::EnumVariant(qn, v) => format!("{}.{v}", $s.qtn(qn)),
+            $tree::Int => $crate::PrimitiveType::Int.to_string(),
+            $tree::Bigint => $crate::PrimitiveType::Bigint.to_string(),
+            $tree::Float => $crate::PrimitiveType::Float.to_string(),
+            $tree::String => $crate::PrimitiveType::String.to_string(),
+            $tree::Bool => $crate::PrimitiveType::Bool.to_string(),
+            $tree::Null => $crate::PrimitiveType::Null.to_string(),
+            $tree::Uint8Array => $crate::PrimitiveType::Uint8Array.to_string(),
+            $tree::List(inner) => {
+                let element = inner.render_with($s);
+                format!("{}[]", $crate::parens_if(inner.needs_postfix_parens(), element))
+            }
+            $tree::Map {
                 key: k, value: v, ..
-            } => format!("map<{}, {}>", k.render_with(s), v.render_with(s)),
-            LoweringTy::Union(members) => {
-                // `?` is sugar that exists only in source/lowering; after that a
-                // nullable type is a plain union and renders as `T | null`.
+            } => format!("map<{}, {}>", k.render_with($s), v.render_with($s)),
+            $tree::Union(members) => {
+                // A nullable type is a union and renders as `T | null`; `T?` is a
+                // spelling, which the interned tree renders before it gets here.
                 // Function members are parenthesized so a nullable callback reads
                 // as `((..) -> ..) | null`, not a function with `throws .. | null`.
                 members
                     .iter()
-                    .map(|m| {
-                        let rendered = m.render_with(s);
-                        if matches!(m, LoweringTy::Function { .. }) {
-                            format!("({rendered})")
-                        } else {
-                            rendered
-                        }
-                    })
+                    .map(|m| $crate::parens_if(m.is_function(), m.render_with($s)))
                     .collect::<Vec<_>>()
                     .join(" | ")
             }
-            LoweringTy::Tuple(elements) => {
-                let parts: Vec<_> = elements.iter().map(|e| e.render_with(s)).collect();
-                render_tuple(&parts)
+            $tree::Tuple(elements) => {
+                let parts: Vec<_> = elements.iter().map(|e| e.render_with($s)).collect();
+                $crate::render_tuple(&parts)
             }
-            LoweringTy::Literal(lit, _freshness) => lit.to_string(),
-            LoweringTy::Function {
+            $tree::Literal(lit, _freshness) => lit.to_string(),
+            $tree::Function {
                 params,
                 ret,
                 throws,
@@ -809,10 +752,10 @@ impl<N: Clone> LoweringTy<N> {
                 let ps: Vec<String> = params
                     .iter()
                     .map(|param| {
-                        let ty = param.ty.render_with(s);
+                        let ty = param.ty.render_with($s);
                         match (&param.name, param.mode) {
-                            (Some(name), FunctionParamMode::Optional) => format!("{name}?: {ty}"),
-                            (Some(name), FunctionParamMode::Required) => format!("{name}: {ty}"),
+                            (Some(name), $crate::FunctionParamMode::Optional) => format!("{name}?: {ty}"),
+                            (Some(name), $crate::FunctionParamMode::Required) => format!("{name}: {ty}"),
                             (None, _) => ty,
                         }
                     })
@@ -820,12 +763,12 @@ impl<N: Clone> LoweringTy<N> {
                 format!(
                     "({}) -> {} throws {}",
                     ps.join(", "),
-                    ret.render_as_function_result(s),
-                    throws.render_with(s),
+                    $crate::parens_if(ret.is_function(), ret.render_with($s)),
+                    throws.render_with($s),
                 )
             }
-            LoweringTy::TypeVar(param) => s.type_var(param.name()),
-            LoweringTy::AssociatedTypeProjection {
+            $tree::TypeVar(param) => $s.type_var(param.name()),
+            $tree::AssociatedTypeProjection {
                 base,
                 interface,
                 member,
@@ -833,43 +776,42 @@ impl<N: Clone> LoweringTy<N> {
             } => {
                 format!(
                     "({} as {}).{}",
-                    base.render_with(s),
-                    interface.to_ty().render_with(s),
+                    base.render_with($s),
+                    interface.to_ty().render_with($s),
                     member
                 )
             }
-            LoweringTy::Never => "never".to_string(),
-            LoweringTy::Unknown => "unknown".to_string(),
+            $tree::Never => "never".to_string(),
+            $tree::Unknown => "unknown".to_string(),
 
-            LoweringTy::Type => "reflect.Type".to_string(),
+            $tree::Type => "reflect.Type".to_string(),
             // Opaque leaf types render as their fixed qualified names; these
             // strings feed canonical dumps and must stay byte-identical.
-            LoweringTy::Resource => "ai.Resource".to_string(),
-            LoweringTy::PromptAst => "ai.Prompt".to_string(),
-            LoweringTy::Error => "!error".to_string(),
-            LoweringTy::Infer => "_".to_string(),
+            $tree::Resource => "ai.Resource".to_string(),
+            $tree::PromptAst => "ai.Prompt".to_string(),
+            $tree::Error => "!error".to_string(),
+            $($extra)*
             // Like the opaque leaves above: the WRITABLE spelling. Bare
             // `Future` resolves nowhere — the class lives in `baml.future`.
-            LoweringTy::Future(value, error) => {
+            $tree::Future(value, error) => {
                 format!(
                     "baml.future.Future<{}, {}>",
-                    value.render_with(s),
-                    error.render_with(s)
+                    value.render_with($s),
+                    error.render_with($s)
                 )
             }
         }
-    }
+    };
 }
+pub(crate) use render_structure;
 
 impl<N: Clone> Ty<N> {
+    /// The single structural renderer. Walks the type, delegating every
+    /// package-, type-var-, and presentation-policy decision to `s`. All type
+    /// rendering — canonical dumps, user-facing diagnostics, LSP hover —
+    /// funnels through here so the structure is described in exactly one place.
     pub fn render_with(&self, s: &dyn TyRenderStrategy<N>) -> String {
-        self.as_lowering_ty().render_with(s)
-    }
-}
-
-impl<N: Clone + HeadDisplay> fmt::Display for Ty<N> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self.as_lowering_ty(), f)
+        render_structure!(self, Ty, s, {})
     }
 }
 
@@ -924,24 +866,24 @@ impl<N: Clone> Interface<N> {
 // The fix is to converge `Display` onto `render_user_facing` (or delete it and
 // force an explicit renderer at every site); until then, diagnostics must call
 // `render_user_facing()` rather than interpolate.
-impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
+impl<N: Clone + HeadDisplay> fmt::Display for Ty<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LoweringTy::Int => write!(f, "int"),
-            LoweringTy::Float => write!(f, "float"),
-            LoweringTy::String => write!(f, "string"),
-            LoweringTy::Bool => write!(f, "bool"),
-            LoweringTy::Null => write!(f, "null"),
-            LoweringTy::Uint8Array => write!(f, "uint8array"),
-            LoweringTy::Literal(lit, _) => match lit {
+            Ty::Int => write!(f, "int"),
+            Ty::Float => write!(f, "float"),
+            Ty::String => write!(f, "string"),
+            Ty::Bool => write!(f, "bool"),
+            Ty::Null => write!(f, "null"),
+            Ty::Uint8Array => write!(f, "uint8array"),
+            Ty::Literal(lit, _) => match lit {
                 Literal::Int(i) => write!(f, "{i}"),
                 Literal::Bigint(n) => write!(f, "{n}n"),
                 Literal::Float(s) => write!(f, "{s}"),
                 Literal::String(s) => write!(f, "{s:?}"),
                 Literal::Bool(b) => write!(f, "{b}"),
             },
-            LoweringTy::Bigint => write!(f, "bigint"),
-            LoweringTy::Class(tn, args) => {
+            Ty::Bigint => write!(f, "bigint"),
+            Ty::Class(tn, args) => {
                 write!(f, "{}", tn.head_display_name())?;
                 if !args.is_empty() {
                     write!(f, "<")?;
@@ -955,7 +897,7 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
                 }
                 Ok(())
             }
-            LoweringTy::Interface(tn, args, associated_bindings) => {
+            Ty::Interface(tn, args, associated_bindings) => {
                 write!(f, "{}", tn.head_display_name())?;
                 if !args.is_empty() || !associated_bindings.is_empty() {
                     write!(f, "<")?;
@@ -978,26 +920,26 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
                 }
                 Ok(())
             }
-            LoweringTy::Enum(tn) => write!(f, "{}", tn.head_display_name()),
-            LoweringTy::EnumVariant(tn, variant) => {
+            Ty::Enum(tn) => write!(f, "{}", tn.head_display_name()),
+            Ty::EnumVariant(tn, variant) => {
                 write!(f, "{}.{variant}", tn.head_display_name())
             }
-            LoweringTy::TypeAlias(tn) => write!(f, "{}", tn.head_display_name()),
-            LoweringTy::List(inner) => {
+            Ty::TypeAlias(tn) => write!(f, "{}", tn.head_display_name()),
+            Ty::List(inner) => {
                 inner.fmt_as_postfix_base(f)?;
                 write!(f, "[]")
             }
-            LoweringTy::Map { key, value, .. } => write!(f, "map<{key}, {value}>"),
-            LoweringTy::Tuple(elements) => {
+            Ty::Map { key, value, .. } => write!(f, "map<{key}, {value}>"),
+            Ty::Tuple(elements) => {
                 let parts: Vec<_> = elements.iter().map(ToString::to_string).collect();
                 write!(f, "{}", render_tuple(&parts))
             }
-            LoweringTy::Union(types) => {
+            Ty::Union(types) => {
                 let parts: Vec<std::string::String> = types
                     .iter()
                     .map(|ty| {
                         let rendered = ty.to_string();
-                        if matches!(ty, LoweringTy::Function { .. }) {
+                        if matches!(ty, Ty::Function { .. }) {
                             format!("({rendered})")
                         } else {
                             rendered
@@ -1006,7 +948,7 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
                     .collect();
                 write!(f, "{}", parts.join(" | "))
             }
-            LoweringTy::Function {
+            Ty::Function {
                 params,
                 ret,
                 throws,
@@ -1018,26 +960,25 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
                 ret.fmt_as_function_result(f)?;
                 write!(f, " throws {throws}")
             }
-            LoweringTy::Unknown => write!(f, "unknown"),
-            LoweringTy::Future(value, error) => {
+            Ty::Unknown => write!(f, "unknown"),
+            Ty::Future(value, error) => {
                 // The writable spelling — lowercase `future<…>` resolves
                 // nowhere, and a diagnostic must not teach it.
                 write!(f, "baml.future.Future<{value}, {error}>")
             }
-            LoweringTy::TypeVar(name) => write!(f, "{name}"),
-            LoweringTy::AssociatedTypeProjection {
+            Ty::TypeVar(name) => write!(f, "{name}"),
+            Ty::AssociatedTypeProjection {
                 base,
                 interface,
                 member,
                 ..
             } => write!(f, "({base} as {}).{member}", interface.to_ty()),
-            LoweringTy::Never => write!(f, "never"),
-            LoweringTy::Error => write!(f, "<error>"),
-            LoweringTy::Infer => write!(f, "_"),
+            Ty::Never => write!(f, "never"),
+            Ty::Error => write!(f, "<error>"),
 
-            LoweringTy::Type => write!(f, "reflect.Type"),
-            LoweringTy::Resource => write!(f, "ai.Resource"),
-            LoweringTy::PromptAst => write!(f, "ai.Prompt"),
+            Ty::Type => write!(f, "reflect.Type"),
+            Ty::Resource => write!(f, "ai.Resource"),
+            Ty::PromptAst => write!(f, "ai.Prompt"),
         }
     }
 }

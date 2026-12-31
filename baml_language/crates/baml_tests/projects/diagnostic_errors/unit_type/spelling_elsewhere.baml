@@ -1,0 +1,3 @@
+function elsewhere(x: ()) -> () {
+    x
+}

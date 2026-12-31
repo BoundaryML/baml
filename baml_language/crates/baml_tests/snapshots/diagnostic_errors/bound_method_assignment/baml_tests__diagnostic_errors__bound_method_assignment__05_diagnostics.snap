@@ -8,7 +8,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[main.baml:22:11]
  22 │     h.f = g.wrong_argument;
     ·           ────────┬───────
-    ·                   ╰── expected `((int) -> int throws never) | null`, found `(x: string) -> int throws never`
+    ·                   ╰── expected `((int) -> int throws never)?`, found `(x: string) -> int throws never`
     ╰────
 
   [type] E0001
@@ -26,7 +26,7 @@ source: crates/baml_tests/src/generated_tests.rs
     ╭─[main.baml:34:11]
  34 │     h.f = g.throwing;
     ·           ─────┬────
-    ·                ╰── expected `((int) -> int throws never) | null`, found `(x: int) -> int throws string`
+    ·                ╰── expected `((int) -> int throws never)?`, found `(x: int) -> int throws string`
     ╰────
 
   [type] E0001

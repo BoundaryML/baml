@@ -14,7 +14,7 @@ use baml_compiler2_hir::{
     contributions::Definition,
     loc::FunctionLoc,
 };
-use baml_type::{DeclName, Ty};
+use baml_type::{DeclName, Ty, interned::SpelledTy};
 use text_size::TextRange;
 
 use crate::render::{Spell, Viewpoint};
@@ -136,20 +136,23 @@ pub enum UnitContext {
 }
 
 impl UnitContext {
-    pub fn around_found(self) -> (&'static str, &'static str) {
+    /// The message, as the text before the expected type, between the two types
+    /// and after the found one.
+    pub fn around_types(self) -> [&'static str; 3] {
+        const IF: &str = "an `if` without `else` evaluates to ";
+        const BRANCH: &str = ", so its branch cannot produce ";
         match self {
-            Self::Block => (
-                "expected `null`, found ",
+            Self::Block => [
+                "expected ",
+                ", found ",
                 "; end this with `;` to discard the value",
-            ),
-            Self::IfWithoutElse => (
-                "an `if` without `else` evaluates to `null`, so its branch cannot produce ",
+            ],
+            Self::IfWithoutElse => [
+                IF,
+                BRANCH,
                 "; add an `else` branch, or end this with `;` to discard the value",
-            ),
-            Self::UsedIfWithoutElse => (
-                "an `if` without `else` evaluates to `null`, so its branch cannot produce ",
-                "; add an `else` branch",
-            ),
+            ],
+            Self::UsedIfWithoutElse => [IF, BRANCH, "; add an `else` branch"],
         }
     }
 }
@@ -315,8 +318,8 @@ pub enum TirTypeError {
         message: String,
     },
     TypeMismatch {
-        expected: Ty,
-        got: Ty,
+        expected: SpelledTy,
+        got: SpelledTy,
     },
     ListPatternNeverMatches {
         scrutinee: Ty,
@@ -409,7 +412,9 @@ pub enum TirTypeError {
     },
     UnitExpected {
         context: UnitContext,
-        found: Ty,
+        /// The unit type, as the context spelled it.
+        expected: SpelledTy,
+        found: SpelledTy,
     },
     NotCallable {
         ty: Ty,
@@ -424,8 +429,8 @@ pub enum TirTypeError {
     },
     SpreadTypeMismatch {
         container: SpreadContainer,
-        expected: Ty,
-        got: Ty,
+        expected: SpelledTy,
+        got: SpelledTy,
     },
     NotIndexable {
         ty: Ty,
@@ -1194,10 +1199,16 @@ impl TirTypeError {
             Self::DeadCode { unreachable_count } => format!(
                 "unreachable code: {unreachable_count} statement(s) after diverging statement"
             ),
-            Self::UnitExpected { context, found } => {
-                let (before, after) = context.around_found();
+            Self::UnitExpected {
+                context,
+                expected,
+                found,
+            } => {
+                let [before, between, after] = context.around_types();
                 return DiagnosticText::new()
                     .text(before)
+                    .type_expr(t(expected))
+                    .text(between)
                     .type_expr(t(found))
                     .text(after);
             }

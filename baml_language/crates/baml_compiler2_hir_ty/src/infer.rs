@@ -60,7 +60,7 @@ use baml_compiler2_hir::{
 pub(crate) use baml_type::SCOPED_PARAM_BIT;
 use baml_type::{
     Freshness, Literal, Name,
-    interned::{ClosedTy, InferInterface, InferTy, Ty, TyVocabulary as _},
+    interned::{ClosedTy, InferInterface, InferTy, Spelled, SpelledTy, Ty, TyVocabulary as _},
     normalize::canonical_union_interned,
 };
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
@@ -93,9 +93,7 @@ use crate::{
     },
     facts::Facts,
     infer::unify::InferenceTable,
-    lower::{
-        LowerCtx, function_generic_frame, function_signature, lower_ctx_for_file, substitute_params,
-    },
+    lower::{LowerCtx, function_generic_frame, lower_ctx_for_file, substitute_params},
     package_interface::ResolvedValue,
     render::Spell,
 };
@@ -163,13 +161,41 @@ struct WrittenQualifier {
     associated_types: Vec<(baml_type::Name, Ty)>,
 }
 
+/// The canonical union of `members`. The algebra works on canonical types: a
+/// member that survives it reads as it was written.
+fn join_as_written(members: &[ClosedTy], facts: &crate::facts::Facts<'_>) -> Ty {
+    let joined = canonical_union_interned(members, facts).into_ty();
+    if !members.iter().any(|member| member.as_ty().is_sugared()) {
+        return joined;
+    }
+    let as_written = |kept: &Ty| {
+        let member = members.iter().map(ClosedTy::as_ty).find(|m| *m == kept);
+        member.or_else(|| {
+            let nested = members.iter().filter_map(|m| match m.as_ty().kind() {
+                InferTy::Union(nested) => Some(nested.iter()),
+                _ => None,
+            });
+            nested.flatten().find(|m| *m == kept)
+        })
+    };
+    match (as_written(&joined), joined.kind()) {
+        (Some(member), _) => member.clone(),
+        (None, InferTy::Union(kept)) => Ty::intern(InferTy::Union(
+            kept.iter()
+                .map(|kept| as_written(kept).unwrap_or(kept).clone())
+                .collect(),
+        )),
+        (None, _) => joined,
+    }
+}
+
 pub(crate) fn union_of_tys(facts: &crate::facts::Facts<'_>, members: &[Ty]) -> Ty {
     let closed: Result<Vec<_>, _> = members
         .iter()
         .map(baml_type::interned::ClosedTy::try_from)
         .collect();
     match closed {
-        Ok(closed) => canonical_union_interned(&closed, facts).into_ty(),
+        Ok(closed) => join_as_written(&closed, facts),
         Err(baml_type::interned::OpenTy) => syntactic_union(members),
     }
 }
@@ -631,32 +657,35 @@ fn infer_body_impl<'db>(
     let mut param_tys = Vec::new();
     // A function's body and its parameter defaults share one environment.
     if let Some(function) = environment_function(owner) {
-        param_tys = function_signature(db, function)
+        param_tys = crate::lower::written_signature(db, function)
             .params
             .iter()
-            .map(|param| crate::impls::interned_ty(&param.ty))
+            .map(|ty| ty.as_ty().clone())
             .collect();
         let frame = function_generic_frame(db, function);
         lower = lower
             .with_frame(frame)
             .with_bounds(owner_declared_bounds(db, owner))
-            .with_self_ty(body_self_ty(db, function))
+            .with_self_ty(body_self_ty(db, function).as_ref())
             .with_impl_target(crate::lower::owner_impl_target(db, function));
     }
     let (return_ty, clause) = match owner {
         BodyOwnerId::Function(function) => (
-            Some(crate::impls::interned_ty(
-                &function_signature(db, function).ret,
-            )),
+            Some(
+                crate::lower::written_signature(db, function)
+                    .ret
+                    .as_ty()
+                    .clone(),
+            ),
             // The owner checks its throw sites against the WRITTEN clause (a
             // partial clause opens the contract), never the caller-facing
             // surface, which for a partial clause is derived FROM those sites.
             owner_throws_clause(db, function),
         ),
         BodyOwnerId::Let(binding) => (
-            crate::lower::let_declared_type(db, binding)
+            crate::lower::let_type_as_written(db, binding)
                 .as_ref()
-                .map(crate::impls::interned_ty),
+                .map(|ty| ty.as_ty().clone()),
             ThrowsClause::Inferred,
         ),
         BodyOwnerId::ParameterDefaults(function) => (None, owner_throws_clause(db, function)),
@@ -729,7 +758,7 @@ fn owner_throws_clause<'db>(
 ) -> ThrowsClause {
     match crate::lower::declared_throws(db, function) {
         crate::lower::DeclaredThrows::Closed(declared) => {
-            ThrowsClause::Closed(Ty::from_plain(declared))
+            ThrowsClause::Closed(declared.as_ty().clone())
         }
         crate::lower::DeclaredThrows::Partial { named } => ThrowsClause::Open {
             named: Ty::from_plain(named),
@@ -967,7 +996,7 @@ struct InferenceContext<'db> {
     canonical_cache: baml_type::normalize::InternedCanonicalCache,
     /// The union nodes [`Self::canonicalize_unions`] has rebuilt in this
     /// body, whose facts never change.
-    canonical_unions: std::cell::RefCell<FxHashMap<ClosedTy, ClosedTy>>,
+    canonical_unions: std::cell::RefCell<FxHashMap<SpelledTy, ClosedTy>>,
     /// The verdicts [`Self::cached_subtype`] has reached in this body.
     subtype_verdicts: std::cell::RefCell<FxHashMap<(ClosedTy, ClosedTy), bool>>,
     /// The constructs around the current point that hold reports quiet,
@@ -1153,7 +1182,7 @@ fn replace_infer_vars(ty: &Ty, fill: &impl Fn(baml_type::interned::InferVar) -> 
     match ty.kind() {
         InferTy::InferVar { var } => fill(*var),
         _ if !ty.has_infer() => ty.clone(),
-        kind => Ty::intern(kind.map_children(|child| replace_infer_vars(child, fill))),
+        _ => ty.map_children(|child| replace_infer_vars(child, fill)),
     }
 }
 
@@ -1506,22 +1535,28 @@ fn bind_receiver(fn_ty: Ty) -> Ty {
 }
 
 impl<'db> InferenceContext<'db> {
-    /// The plain form of a type finalize has already closed. Every recorded
-    /// type should have been: one that arrives open is asserted against, and
-    /// finalized here so the conversion stays total. A type that may still be
-    /// open mid-inference must not come through here, where finalizing would
-    /// erase a variable that could still be solved.
+    /// A type finalize has already closed. Every recorded type should have
+    /// been: one that arrives open is asserted against, and finalized here so
+    /// the conversion stays total. A type that may still be open mid-inference
+    /// must not come through here, where finalizing would erase a variable
+    /// that could still be solved.
+    fn materialize_closed(&mut self, ty: &Ty) -> ClosedTy {
+        ClosedTy::try_from(ty).unwrap_or_else(|_| {
+            debug_assert!(
+                false,
+                "a type reached the plain boundary without passing finalize"
+            );
+            self.finalize_ty(ty)
+        })
+    }
+
     fn materialize_ty(&mut self, ty: &Ty) -> baml_type::Ty {
-        match ClosedTy::try_from(ty) {
-            Ok(closed) => closed.to_plain(),
-            Err(_) => {
-                debug_assert!(
-                    false,
-                    "a type reached the plain boundary without passing finalize"
-                );
-                self.plain_finalized(ty)
-            }
-        }
+        self.materialize_closed(ty).to_plain()
+    }
+
+    /// For a payload that prints the type as it was spelled.
+    fn materialize_spelled(&mut self, ty: &Ty) -> SpelledTy {
+        self.materialize_closed(ty).into()
     }
 
     /// The finalized working result as the public plain one, the last step of
@@ -1600,7 +1635,7 @@ fn initializer_binding_name(body: &ExprBody, initializer: ExprId) -> Option<baml
 fn diagnostic_example_ty(ty: &Ty) -> Ty {
     match ty.kind() {
         InferTy::Error => Ty::int(),
-        kind => Ty::intern(kind.map_children(diagnostic_example_ty)),
+        _ => ty.map_children(diagnostic_example_ty),
     }
 }
 
@@ -1640,7 +1675,7 @@ fn is_cleanup_method_resolution<'db, T>(
 /// error that was. `Error` therefore keeps its meaning - "a hard error was
 /// reported, do not cascade" - and a program without diagnostics never
 /// carries one past this point.
-fn erase_infer(ty: &Ty) -> ClosedTy {
+pub(crate) fn erase_infer(ty: &Ty) -> ClosedTy {
     close_with(ty, &Ty::error())
 }
 
@@ -1756,6 +1791,28 @@ mod generic_alias_regression_tests {
             .iter()
             .map(|d| d.error.clone())
             .collect()
+    }
+
+    /// Two spellings of one type are one key to a map keyed by type, and the
+    /// first one's result must not answer for the second.
+    #[test]
+    fn deduplicating_unions_keeps_each_childs_spelling() {
+        use baml_type::NullSpelling;
+        let (db, root) = crate::test_heads::make_test_db("function f() -> int { 1 }");
+        let func = crate::lower::test_find_function(&db, root, "f");
+        let owner = BodyOwnerId::Function(func);
+        let lower = crate::lower::lower_ctx_for_file(&db, func.file(&db));
+        let mut ctx =
+            InferenceContext::new(&db, owner, lower, Vec::new(), None, ThrowsClause::Inferred);
+        let pair = |first: Ty, spelling| Ty::tuple([first, Ty::null_spelled(spelling)]);
+        let both = |first: Ty| {
+            Ty::tuple([
+                pair(first.clone(), NullSpelling::Unit),
+                pair(first, NullSpelling::Void),
+            ])
+        };
+        let deduped = ctx.deduped_unions(&both(Ty::union([Ty::int(), Ty::int()])));
+        assert!(deduped.same_spelling(&both(Ty::int())), "{deduped:?}");
     }
 
     #[test]
@@ -1908,13 +1965,14 @@ function ok_free() -> int { take_type<ComparableList<Good>>() }
 ";
         let has_comparable_mismatch = |errors: &[crate::diagnostics::TirTypeError]| {
             errors.iter().any(|e| {
+                let crate::diagnostics::TirTypeError::TypeMismatch { expected, got } = e else {
+                    return false;
+                };
                 matches!(
-                    e,
-                    crate::diagnostics::TirTypeError::TypeMismatch {
-                        expected: baml_type::Ty::Interface(iface, ..),
-                        got: baml_type::Ty::Class(cls, ..),
-                    } if iface.name().as_str() == "Comparable"
-                        && cls.name().as_str() == "NotComparable"
+                    (expected.to_plain(), got.to_plain()),
+                    (baml_type::Ty::Interface(iface, ..), baml_type::Ty::Class(cls, ..))
+                        if iface.name().as_str() == "Comparable"
+                            && cls.name().as_str() == "NotComparable"
                 )
             })
         };

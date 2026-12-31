@@ -19,7 +19,7 @@ test "nullable array index is rejected before runtime" {
                 arr[idx]
             }
         ` },
-        "mismatched types: expected `int`, found `int | null`",
+        "mismatched types: expected `int`, found `int?`",
     )
 }
 

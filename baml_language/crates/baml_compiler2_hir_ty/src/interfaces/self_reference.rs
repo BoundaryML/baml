@@ -213,7 +213,7 @@ fn collect_self_projections(store: &TypeRefStore, ty: TypeRefId, found: &mut Vec
         | TypeRefKind::Float
         | TypeRefKind::String
         | TypeRefKind::Bool
-        | TypeRefKind::Null
+        | TypeRefKind::Null(_)
         | TypeRefKind::Never
         | TypeRefKind::Uint8Array
         | TypeRefKind::Literal { .. }

@@ -309,7 +309,7 @@ impl<'db> InferenceContext<'db> {
     fn commit_written_type(
         &mut self,
         type_ref: BodyTypeRefId,
-        (lowered, diagnostics): (baml_type::LoweringTy, Vec<crate::lower::LoweringDiag>),
+        (lowered, diagnostics): (Ty, Vec<crate::lower::LoweringDiag>),
         anchor: ExprId,
     ) -> Ty {
         self.queue_judged_body_type(type_ref, &lowered, diagnostics);
@@ -414,7 +414,7 @@ impl<'db> InferenceContext<'db> {
             instantiation[1..].into(),
             Box::new([]),
         )
-        .existential();
+        .to_ty();
         instantiation.extend(self.own_instantiation(
             own,
             own_params,
@@ -455,11 +455,12 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// [`Self::item_projection_value`] at the interface `member` was
-    /// determined to come from for the `Self` type `qself`.
+    /// determined to come from for the `Self` type `qself`, its arguments
+    /// spelled as `generics`.
     fn determined_item_value(
         &mut self,
         qself: Ty,
-        interface: &baml_type::Interface,
+        (interface, generics): (&baml_type::DeclName, Vec<Ty>),
         member: &baml_type::Name,
         own: OwnArgs,
         anchor: ExprId,
@@ -467,10 +468,10 @@ impl<'db> InferenceContext<'db> {
     ) -> Option<Ty> {
         let written = WrittenQualifier {
             qself: Some(qself),
-            generics: interface.generics.iter().map(Ty::from_plain).collect(),
+            generics,
             associated_types: Vec::new(),
         };
-        let interface = crate::layout::interface_ref_of(self.db, &interface.name)?;
+        let interface = crate::layout::interface_ref_of(self.db, interface)?;
         self.item_projection_value(interface, &written, member, own, anchor, record_at)
     }
 
@@ -516,13 +517,13 @@ impl<'db> InferenceContext<'db> {
         // The interface-view gate is a STRUCTURE demand, as it is for
         // `.upcast<I>()`: an alias naming an interface answers as the interface.
         let interface = self.expand_alias_ty(&interface);
-        if !matches!(interface.kind(), InferTy::Interface(..)) {
+        let InferTy::Interface(_, written_args, _) = interface.kind() else {
             self.report(PendingDiag::QualifierNotInterface {
                 expr,
                 target: interface,
             });
             return Ty::error();
-        }
+        };
         let qself = self.structurally_resolve(&qself);
         // Determination runs the impl matcher and the canonical algebra,
         // neither of which admits an unresolved inference variable. Both
@@ -564,7 +565,8 @@ impl<'db> InferenceContext<'db> {
         );
         let value = match determination {
             Determination::Determined(realized) => {
-                self.determined_item_value(qself, &realized, member, own, expr, expr)
+                let head = (&realized.name, written_args.to_vec());
+                self.determined_item_value(qself, head, member, own, expr, expr)
             }
             Determination::SubjectDoesNotImplementQualifier { .. } => {
                 if !self.suppressed(Suppress::MemberProbe) {
@@ -813,7 +815,9 @@ impl<'db> InferenceContext<'db> {
         );
         match determination {
             Determination::Determined(realized) => {
-                self.determined_item_value(qself, &realized, member, own, anchor, record_at)
+                let generics = realized.generics.iter().map(Ty::from_plain).collect();
+                let head = (&realized.name, generics);
+                self.determined_item_value(qself, head, member, own, anchor, record_at)
             }
             Determination::Ambiguous(candidates) => {
                 if !self.suppressed(Suppress::MemberProbe) {
@@ -864,12 +868,11 @@ impl<'db> InferenceContext<'db> {
         if segments.len() < 2 {
             return None;
         }
-        let baml_type::LoweringTy::EnumVariant(name, variant) =
-            self.lower_scoped_type_path(head, segments)
-        else {
+        let named = self.lower_scoped_type_path(head, segments);
+        let InferTy::EnumVariant(name, variant) = named.kind() else {
             return None;
         };
-        Some((crate::layout::enum_ref_of(self.db, &name)?, variant))
+        Some((crate::layout::enum_ref_of(self.db, name)?, variant.clone()))
     }
 
     /// The type of one variant's value as a path writes it: fresh, so it
@@ -994,9 +997,7 @@ impl<'db> InferenceContext<'db> {
 
     /// The type a static path's prefix names.
     fn static_path_ty(&self, head: PathHead, prefix: &[baml_type::Name]) -> Ty {
-        crate::impls::interned_ty(&crate::lower::reject_holes(
-            &self.lower_scoped_type_path(head, prefix),
-        ))
+        erase_infer(&self.lower_scoped_type_path(head, prefix)).into_ty()
     }
 
     /// The parameters, bounds and body of `def` if it is a type alias,
@@ -1079,7 +1080,7 @@ impl<'db> InferenceContext<'db> {
             .collect();
         let probe_args = lowered
             .iter()
-            .map(|(lowered, _)| crate::impls::interned_ty(&crate::lower::reject_holes(lowered)))
+            .map(|(lowered, _)| erase_infer(lowered).into_ty())
             .chain(std::iter::repeat_with(Ty::error))
             .take(arity)
             .collect();
@@ -1167,11 +1168,11 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// The type a read of global `binding` has; `None` for one that has none
-    /// ([`crate::globals::global_value_type`]).
+    /// ([`crate::globals::global_value_type_as_written`]).
     pub(super) fn global_value_ty(&self, binding: crate::extern_loc::GlobalRef<'db>) -> Option<Ty> {
         match binding {
             DeclRef::Source(binding) => {
-                crate::globals::global_value_type(self.db, binding).map(|ty| Ty::from_plain(&ty))
+                crate::globals::global_value_type_as_written(self.db, binding)
             }
             DeclRef::External(binding) => Some(Ty::from_plain(
                 &crate::extern_loc::extern_let_row(self.db, binding).ty,

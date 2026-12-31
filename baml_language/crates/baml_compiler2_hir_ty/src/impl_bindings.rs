@@ -329,7 +329,7 @@ impl<'db> Follower<'_, 'db> {
             return self.follow_projection(projection, &base, &interface, member);
         }
         let mut failure = None;
-        let mapped = ty.kind().map_children(|child| {
+        let mapped = ty.map_children(|child| {
             if failure.is_some() {
                 return child.clone();
             }
@@ -340,7 +340,7 @@ impl<'db> Follower<'_, 'db> {
         });
         match failure {
             Some(failure) => Err(failure),
-            None => Ok(Ty::intern(mapped)),
+            None => Ok(mapped),
         }
     }
 

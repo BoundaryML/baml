@@ -1652,6 +1652,41 @@ mod tests {
         );
     }
 
+    /// `void` and `()` are one type, so nothing semantic changes here. The
+    /// message still has to follow the edit, at the declaration and at a call.
+    #[test]
+    fn an_edit_to_a_types_spelling_alone_updates_the_message() {
+        use salsa::Setter as _;
+
+        let source = |unit: &str| {
+            format!(
+                "function f(x: {unit}) -> {unit} {{ return 1; }}\n\
+                 function g() -> int {{ f(2); f(null) }}"
+            )
+        };
+        let messages = |db: &ProjectDatabase, file| {
+            let diagnostics = check_file(db, file);
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.message_with_primary_label().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let expected = |unit: &str| {
+            vec![
+                format!("mismatched types: expected `{unit}`, found `1`"),
+                format!("mismatched types: expected `{unit}`, found `2`"),
+                format!("mismatched types: expected `int`, found `{unit}`"),
+            ]
+        };
+
+        let (mut db, file) = single_file(&source("void"));
+        assert_eq!(messages(&db, file), expected("void"));
+        file.set_text(&mut db).to(source("()"));
+        assert_eq!(messages(&db, file), expected("()"));
+        file.set_text(&mut db).to(source("null"));
+        assert_eq!(messages(&db, file), expected("null"));
+    }
+
     #[test]
     fn ambiguous_function_union_reaches_compiler_diagnostics_at_the_pipe() {
         let source = "type Callback = (int) -> string | (image) -> bool";
@@ -1705,8 +1740,8 @@ mod tests {
     fn dummy_rendered(severity: DiagnosticSeverity) -> RenderedTirDiagnostic {
         RenderedTirDiagnostic {
             error: baml_compiler2_hir_ty::diagnostics::TirTypeError::TypeMismatch {
-                expected: baml_type::Ty::Never,
-                got: baml_type::Ty::Never,
+                expected: (&baml_type::Ty::Never).into(),
+                got: (&baml_type::Ty::Never).into(),
             },
             range: TextRange::new(TextSize::from(0u32), TextSize::from(5u32)),
             severity,

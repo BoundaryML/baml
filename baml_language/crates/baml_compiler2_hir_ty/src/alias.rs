@@ -611,7 +611,7 @@ impl<'a, 'db> Mentions<'a, 'db> {
             | TypeRefKind::Float
             | TypeRefKind::String
             | TypeRefKind::Bool
-            | TypeRefKind::Null
+            | TypeRefKind::Null(_)
             | TypeRefKind::Never
             | TypeRefKind::Uint8Array
             | TypeRefKind::Literal { .. }
@@ -779,9 +779,9 @@ impl AliasTemplate {
     pub fn instantiated_size(&self, arg_sizes: &[u64]) -> u64 {
         debug_assert_eq!(self.params.len(), arg_sizes.len());
         let mut size: u64 = 0;
-        let _ = self.body.as_lowering_ty().any_node(&mut |node| {
+        let _ = self.body.any_node(&mut |node| {
             let node_size = match node {
-                baml_type::LoweringTy::TypeVar(param) => self
+                baml_type::Ty::TypeVar(param) => self
                     .params
                     .iter()
                     .position(|p| p == param)
@@ -822,7 +822,7 @@ pub fn alias_template(
 pub const MAX_ALIAS_EXPANSION_NODES: u64 = 1 << 16;
 
 /// The number of nodes in `ty`.
-pub fn node_count(ty: &baml_type::LoweringTy) -> u64 {
+pub fn node_count(ty: &baml_type::Ty) -> u64 {
     let mut size: u64 = 0;
     let _ = ty.any_node(&mut |_| {
         size = size.saturating_add(1);

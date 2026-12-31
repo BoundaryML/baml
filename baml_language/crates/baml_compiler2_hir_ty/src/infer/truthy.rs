@@ -131,7 +131,7 @@ impl<'db> InferenceContext<'db> {
         if resolved.has_infer() {
             self.pending_truthy_conditions.push(condition);
         } else {
-            let is_literal = matches!(body.exprs[operand], Expr::Literal(_) | Expr::Null);
+            let is_literal = matches!(body.exprs[operand], Expr::Literal(_) | Expr::Null(_));
             if self.decide_condition(&condition, resolved, is_literal) {
                 self.result.truthy_conditions.insert(operand);
             }

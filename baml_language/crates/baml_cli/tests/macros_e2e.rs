@@ -750,7 +750,7 @@ function empty() -> OrderPatch {
     let folder = project(wrong);
     let mut editor = Editor::open(folder.path());
     editor.set_text(wrong);
-    editor.shows(&["12: mismatched types: expected `int | null`, found `\"none\"`"]);
+    editor.shows(&["12: mismatched types: expected `int?`, found `\"none\"`"]);
     editor.set_text(&wrong.replace("\"none\"", "null"));
     editor.shows(&[]);
     editor.set_text(&wrong.replace("#[patch]", "#[match_all]"));

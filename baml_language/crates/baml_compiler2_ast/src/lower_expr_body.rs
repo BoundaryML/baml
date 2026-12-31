@@ -1,4 +1,5 @@
 use baml_base::Name;
+use baml_type::NullSpelling;
 use la_arena::Arena;
 use text_size::TextRange;
 
@@ -117,7 +118,7 @@ fn synthesize_shorthand_providers(ctx: &mut LoweringContext, span: TextRange) ->
         ));
     }
     let wildcard = ctx.alloc_pattern(Pattern::Wildcard, span);
-    let null = ctx.alloc_expr(Expr::Null, span);
+    let null = ctx.alloc_expr(Expr::Null(NullSpelling::Null), span);
     arms.push(ctx.alloc_match_arm(
         MatchArm {
             pattern: wildcard,
@@ -570,7 +571,10 @@ impl LoweringContext {
     }
 
     fn unit_let(&mut self, value: ExprId, span: TextRange) -> StmtId {
-        let null = self.alloc_pattern(Pattern::Type(TypeExprKind::Null.at(span)), span);
+        let null = self.alloc_pattern(
+            Pattern::Type(TypeExprKind::Null(NullSpelling::Null).at(span)),
+            span,
+        );
         let pattern = self.alloc_pattern(
             Pattern::Bind {
                 name: Name::new(" __unit"),
