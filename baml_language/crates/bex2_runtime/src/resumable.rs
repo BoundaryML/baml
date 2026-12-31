@@ -36,13 +36,12 @@ use std::{
 use baml_type::RealizedTy;
 use bex2_abi::{
     HookStepOut, OSWorker, RtPanic, VirtualFrameArgs, WellKnownClass, array_storage_data_ptr,
-    instance_slots_ptr, rust_instance_to_value, tuple_data_ptr, value_as_raw_ptr, value_from_parts,
-    value_layout, value_raw_payload,
+    rust_instance_to_value, value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload,
 };
 use bex2_heap_types::{
     AbiSlot, ArrayObject, CellObject, ClassObject, EnumObject, InstanceObject, InterfaceObject,
     MapObject, ObjectLayout, RustInstanceData, RustInstanceObject, RustPayloadVTable, ThinPtr,
-    TupleObject, TypeHead, TypeObject, Value, usize_from_u64,
+    TypeHead, TypeObject, Value, usize_from_u64,
 };
 
 use crate::{
@@ -79,7 +78,7 @@ use crate::{
         snapshot_array_len_and_storage, snapshot_map_entries_rooted, splitmix64, unlock_container,
         unwrap_cells, value_eq_depth_fast, value_eq_fast, write_default_hasher_via_class,
     },
-    value_walk::{HookLookup, Roots, WorkerRoots, array_element},
+    value_walk::{HookLookup, Items, Roots, WorkerRoots, array_element},
 };
 
 pub(crate) const MAX_MAP_HOOK_RETRIES: u32 = 64;
@@ -572,29 +571,18 @@ impl HookExceptionFormatter {
 }
 
 enum HashFrame {
-    Tuple {
-        r_tup: usize,
+    Items {
+        r_val: usize,
+        items: Items,
         idx: usize,
+        /// How many there were when the walk got here.
         len: usize,
-        acc: u64,
-    },
-    InstanceFields {
-        r_inst: usize,
-        type_args: usize,
-        field_count: usize,
-        idx: usize,
         acc: u64,
     },
     AfterCustomHook {
         r_hasher: usize,
     },
     Cell,
-    Array {
-        r_arr: usize,
-        idx: usize,
-        len: usize,
-        acc: u64,
-    },
     Map {
         entries: Vec<(usize, usize)>,
         idx: usize,
@@ -620,6 +608,18 @@ impl HashDriver {
             pending_r_val: Some(r_val),
             pending_res: None,
         }
+    }
+
+    fn push_items(&mut self, r_val: usize, val: Value, acc: impl FnOnce(u64) -> u64) {
+        let items = unsafe { Items::of(val) }.expect("an array, a tuple or an instance");
+        let (len, _) = unsafe { items.at(val, 0) };
+        self.frames.push(HashFrame::Items {
+            r_val,
+            items,
+            idx: 0,
+            len,
+            acc: acc(len as u64),
+        });
     }
 
     fn step(
@@ -651,9 +651,7 @@ impl HashDriver {
                     return DriverStep::Done(Ok(h_u32));
                 };
                 match top {
-                    HashFrame::Tuple { acc, .. }
-                    | HashFrame::InstanceFields { acc, .. }
-                    | HashFrame::Array { acc, .. } => {
+                    HashFrame::Items { acc, .. } => {
                         *acc = splitmix64(acc.rotate_left(13) ^ u64::from(h_u32));
                     }
                     HashFrame::Cell => {
@@ -715,20 +713,6 @@ impl HashDriver {
                         self.frames.push(HashFrame::Cell);
                         self.pending_r_val = Some(r_inner);
                     }
-                    Some(ObjectLayout::Tuple) => {
-                        let raw = value_as_raw_ptr(val);
-                        let tup = unsafe {
-                            ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                        };
-                        let len = unsafe { *tup.as_ref().len() } as usize;
-                        self.active.push(r_val);
-                        self.frames.push(HashFrame::Tuple {
-                            r_tup: r_val,
-                            idx: 0,
-                            len,
-                            acc: 0x243f_6a88_85a3_08d3u64 ^ (len as u64),
-                        });
-                    }
                     Some(ObjectLayout::Instance) => {
                         let raw = value_as_raw_ptr(val);
                         let inst = unsafe {
@@ -767,16 +751,8 @@ impl HashDriver {
                             self.active.pop();
                             return DriverStep::Done(Ok(1));
                         }
-                        let type_tag = cls_ref.type_tag().raw();
-                        let type_args = usize::from(*cls_ref.type_args());
-                        let field_count = usize::from(*cls_ref.field_count());
-                        self.frames.push(HashFrame::InstanceFields {
-                            r_inst: r_val,
-                            type_args,
-                            field_count,
-                            idx: 0,
-                            acc: 0x3b9a_ca00_1f83_d9abu64 ^ type_tag,
-                        });
+                        let acc = 0x3b9a_ca00_1f83_d9abu64 ^ cls_ref.type_tag().raw();
+                        self.push_items(r_val, val, |_| acc);
                     }
                     Some(ObjectLayout::RustInstance) => {
                         let raw = value_as_raw_ptr(val);
@@ -851,15 +827,12 @@ impl HashDriver {
                         unreachable!("hash_value_depth_fast handles non-hooked EnumVariant");
                     }
                     Some(ObjectLayout::Array) => {
-                        let cur_arr = value_as_raw_ptr(val).cast::<ArrayObject>();
-                        let (len, _) = unsafe { snapshot_array_len_and_storage(cur_arr) };
                         self.active.push(r_val);
-                        self.frames.push(HashFrame::Array {
-                            r_arr: r_val,
-                            idx: 0,
-                            len,
-                            acc: 0x6a09_e667_f3bc_c908u64 ^ (len as u64),
-                        });
+                        self.push_items(r_val, val, |len| 0x6a09_e667_f3bc_c908u64 ^ len);
+                    }
+                    Some(ObjectLayout::Tuple) => {
+                        self.active.push(r_val);
+                        self.push_items(r_val, val, |len| 0x243f_6a88_85a3_08d3u64 ^ len);
                     }
                     Some(ObjectLayout::Map) => {
                         self.active.push(r_val);
@@ -882,67 +855,22 @@ impl HashDriver {
                 return DriverStep::Done(Ok(1));
             };
             match top {
-                HashFrame::Tuple {
-                    r_tup,
+                HashFrame::Items {
+                    r_val,
+                    items,
                     idx,
                     len,
                     acc,
                 } => {
-                    if *idx >= *len {
+                    let (_, item) = unsafe { items.at(pool.get(w, *r_val), *idx) };
+                    if let Some(item) = item.filter(|_| *idx < *len) {
+                        *idx += 1;
+                        self.pending_r_val = Some(pool.push(w, item));
+                    } else {
                         let out = fold_hash_u32(*acc);
                         self.frames.pop();
                         self.active.pop();
                         self.pending_res = Some(Ok(out));
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let cur_raw = value_as_raw_ptr(pool.get(w, *r_tup));
-                        let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
-                        self.pending_r_val = Some(pool.push(w, elem));
-                    }
-                }
-                HashFrame::InstanceFields {
-                    r_inst,
-                    type_args,
-                    field_count,
-                    idx,
-                    acc,
-                } => {
-                    if *idx >= *field_count {
-                        let out = fold_hash_u32(*acc);
-                        self.frames.pop();
-                        self.active.pop();
-                        self.pending_res = Some(Ok(out));
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
-                        let fv = unsafe {
-                            (*instance_slots_ptr(cur_raw).add(*type_args + i)).get_relaxed()
-                        };
-                        self.pending_r_val = Some(pool.push(w, fv));
-                    }
-                }
-                HashFrame::Array {
-                    r_arr,
-                    idx,
-                    len,
-                    acc,
-                } => {
-                    let cur_arr = value_as_raw_ptr(pool.get(w, *r_arr)).cast::<ArrayObject>();
-                    let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-                    if *idx >= *len || *idx >= cur_len {
-                        let out = fold_hash_u32(*acc);
-                        self.frames.pop();
-                        self.active.pop();
-                        self.pending_res = Some(Ok(out));
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let data =
-                            unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                        let elem = unsafe { (*data.add(i)).get_relaxed() };
-                        self.pending_r_val = Some(pool.push(w, elem));
                     }
                 }
                 HashFrame::Map {
@@ -1118,23 +1046,11 @@ enum MapEntryStage {
 }
 
 enum EqFrame {
-    Instance {
+    Items {
         r_l: usize,
         r_r: usize,
-        type_args: usize,
-        field_count: usize,
+        items: Items,
         idx: usize,
-    },
-    Array {
-        r_l: usize,
-        r_r: usize,
-        idx: usize,
-    },
-    Tuple {
-        r_l: usize,
-        r_r: usize,
-        idx: usize,
-        len: usize,
     },
     Map {
         entries: Vec<(usize, usize, u32)>,
@@ -1153,10 +1069,7 @@ enum EqFrame {
 impl EqFrame {
     #[inline]
     const fn tracks_active(&self) -> bool {
-        matches!(
-            self,
-            Self::Instance { .. } | Self::Array { .. } | Self::Tuple { .. } | Self::Map { .. }
-        )
+        matches!(self, Self::Items { .. } | Self::Map { .. })
     }
 }
 
@@ -1198,6 +1111,16 @@ impl EqDriver {
     fn push_active(&mut self, r_l: usize, r_r: usize) {
         self.active.push((r_l, r_r));
         self.active_flags.push((false, false));
+    }
+
+    fn push_items(&mut self, r_l: usize, r_r: usize, vl: Value) {
+        self.push_active(r_l, r_r);
+        self.frames.push(EqFrame::Items {
+            r_l,
+            r_r,
+            items: unsafe { Items::of(vl) }.expect("an array, a tuple or an instance"),
+            idx: 0,
+        });
     }
 
     #[inline]
@@ -1465,14 +1388,7 @@ impl EqDriver {
                             self.frames.push(EqFrame::AfterEqHook);
                             return DriverStep::Call(call);
                         }
-                        self.push_active(r_l, r_r);
-                        self.frames.push(EqFrame::Instance {
-                            r_l,
-                            r_r,
-                            type_args: usize::from(*cls_ref.type_args()),
-                            field_count: usize::from(*cls_ref.field_count()),
-                            idx: 0,
-                        });
+                        self.push_items(r_l, r_r, vl);
                     }
                     Some(ObjectLayout::RustInstance) => {
                         let ia = unsafe {
@@ -1522,24 +1438,8 @@ impl EqDriver {
                         }
                         self.pending_res = Some(unsafe { (*a).index == (*b).index });
                     }
-                    Some(ObjectLayout::Array) => {
-                        self.push_active(r_l, r_r);
-                        self.frames.push(EqFrame::Array { r_l, r_r, idx: 0 });
-                    }
-                    Some(ObjectLayout::Tuple) => {
-                        let ta = unsafe {
-                            ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(
-                                value_as_raw_ptr(vl).cast(),
-                            ))
-                        };
-                        let len = unsafe { *ta.as_ref().len() } as usize;
-                        self.push_active(r_l, r_r);
-                        self.frames.push(EqFrame::Tuple {
-                            r_l,
-                            r_r,
-                            idx: 0,
-                            len,
-                        });
+                    Some(ObjectLayout::Array | ObjectLayout::Tuple) => {
+                        self.push_items(r_l, r_r, vl);
                     }
                     Some(ObjectLayout::Map) => {
                         let entries = pool.push_map_entries_with_hashes_snapshot(w, vl);
@@ -1570,64 +1470,22 @@ impl EqDriver {
                 return DriverStep::Done(true);
             };
             match top {
-                EqFrame::Instance {
+                EqFrame::Items {
                     r_l,
                     r_r,
-                    type_args,
-                    field_count,
+                    items,
                     idx,
                 } => {
-                    if *idx >= *field_count {
-                        self.finish_container_frame_equal(w, pool);
-                        self.pending_res = Some(true);
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let cur_l = value_as_raw_ptr(pool.get(w, *r_l));
-                        let cur_r = value_as_raw_ptr(pool.get(w, *r_r));
-                        let vl = unsafe {
-                            (*instance_slots_ptr(cur_l).add(*type_args + i)).get_relaxed()
-                        };
-                        let vr = unsafe {
-                            (*instance_slots_ptr(cur_r).add(*type_args + i)).get_relaxed()
-                        };
-                        self.pending_pair = Some(pool.push_pair(w, vl, vr));
-                    }
-                }
-                EqFrame::Array { r_l, r_r, idx } => {
-                    let cur_l = value_as_raw_ptr(pool.get(w, *r_l)).cast::<ArrayObject>();
-                    let cur_r = value_as_raw_ptr(pool.get(w, *r_r)).cast::<ArrayObject>();
-                    let (len_l, stl) = unsafe { snapshot_array_len_and_storage(cur_l) };
-                    let (len_r, str_) = unsafe { snapshot_array_len_and_storage(cur_r) };
+                    let (len_l, vl) = unsafe { items.at(pool.get(w, *r_l), *idx) };
+                    let (len_r, vr) = unsafe { items.at(pool.get(w, *r_r), *idx) };
                     if len_l != len_r {
                         self.pending_res = Some(false);
-                    } else if *idx >= len_l {
+                    } else if let (Some(vl), Some(vr)) = (vl, vr) {
+                        *idx += 1;
+                        self.pending_pair = Some(pool.push_pair(w, vl, vr));
+                    } else {
                         self.finish_container_frame_equal(w, pool);
                         self.pending_res = Some(true);
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let dl =
-                            unsafe { array_storage_data_ptr(stl.addr().as_ptr().cast::<u8>()) };
-                        let dr =
-                            unsafe { array_storage_data_ptr(str_.addr().as_ptr().cast::<u8>()) };
-                        let vl = unsafe { (*dl.add(i)).get_relaxed() };
-                        let vr = unsafe { (*dr.add(i)).get_relaxed() };
-                        self.pending_pair = Some(pool.push_pair(w, vl, vr));
-                    }
-                }
-                EqFrame::Tuple { r_l, r_r, idx, len } => {
-                    if *idx >= *len {
-                        self.finish_container_frame_equal(w, pool);
-                        self.pending_res = Some(true);
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let cur_l = value_as_raw_ptr(pool.get(w, *r_l));
-                        let cur_r = value_as_raw_ptr(pool.get(w, *r_r));
-                        let vl = unsafe { (*tuple_data_ptr(cur_l).add(i)).value };
-                        let vr = unsafe { (*tuple_data_ptr(cur_r).add(i)).value };
-                        self.pending_pair = Some(pool.push_pair(w, vl, vr));
                     }
                 }
                 EqFrame::Map { .. } => {
@@ -2307,24 +2165,11 @@ impl MapOpDriver {
     }
 }
 
-enum CompareFrame {
-    Tuple {
-        r_l: usize,
-        r_r: usize,
-        idx: usize,
-    },
-    Array {
-        r_l: usize,
-        r_r: usize,
-        idx: usize,
-    },
-    Instance {
-        r_l: usize,
-        r_r: usize,
-        type_args: usize,
-        field_count: usize,
-        idx: usize,
-    },
+struct CompareFrame {
+    r_l: usize,
+    r_r: usize,
+    items: Items,
+    idx: usize,
 }
 
 struct CompareDriver {
@@ -2403,38 +2248,13 @@ impl CompareDriver {
                 }
 
                 self.active.push((ul, ur));
-                match unsafe { value_layout(pool.get(w, ul)) } {
-                    Some(ObjectLayout::Tuple) => {
-                        self.frames.push(CompareFrame::Tuple {
-                            r_l: ul,
-                            r_r: ur,
-                            idx: 0,
-                        });
-                    }
-                    Some(ObjectLayout::Array) => {
-                        self.frames.push(CompareFrame::Array {
-                            r_l: ul,
-                            r_r: ur,
-                            idx: 0,
-                        });
-                    }
-                    Some(ObjectLayout::Instance) => {
-                        let ia = unsafe {
-                            ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
-                                value_as_raw_ptr(pool.get(w, ul)).cast(),
-                            ))
-                        };
-                        let ca_ref = unsafe { ia.as_ref().class().as_ref() };
-                        self.frames.push(CompareFrame::Instance {
-                            r_l: ul,
-                            r_r: ur,
-                            type_args: usize::from(*ca_ref.type_args()),
-                            field_count: usize::from(*ca_ref.field_count()),
-                            idx: 0,
-                        });
-                    }
-                    _ => unreachable!("compare_structural_depth_fast handles all other layouts"),
-                }
+                self.frames.push(CompareFrame {
+                    r_l: ul,
+                    r_r: ur,
+                    items: unsafe { Items::of(pool.get(w, ul)) }
+                        .expect("compare_structural_depth_fast handles all other layouts"),
+                    idx: 0,
+                });
                 continue;
             }
 
@@ -2445,91 +2265,18 @@ impl CompareDriver {
                     StdOrdering::Equal,
                 ));
             };
-            match top {
-                CompareFrame::Tuple { r_l, r_r, idx } => {
-                    let cur_l = value_as_raw_ptr(pool.get(w, *r_l));
-                    let cur_r = value_as_raw_ptr(pool.get(w, *r_r));
-                    let ta = unsafe {
-                        ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(cur_l.cast()))
-                    };
-                    let tb = unsafe {
-                        ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(cur_r.cast()))
-                    };
-                    let len_a = unsafe { *ta.as_ref().len() } as usize;
-                    let len_b = unsafe { *tb.as_ref().len() } as usize;
-                    if *idx >= len_a.min(len_b) {
-                        self.frames.pop();
-                        self.active.pop();
-                        let ord = len_a.cmp(&len_b);
-                        if ord != StdOrdering::Equal {
-                            return DriverStep::Done(ordering_to_baml_value(
-                                w,
-                                self.ordering_enum,
-                                ord,
-                            ));
-                        }
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let ea = unsafe { (*tuple_data_ptr(cur_l).add(i)).value };
-                        let eb = unsafe { (*tuple_data_ptr(cur_r).add(i)).value };
-                        let (rl, rr) = pool.push_pair(w, ea, eb);
-                        self.pending = Some((rl, rr, true));
-                    }
-                }
-                CompareFrame::Array { r_l, r_r, idx } => {
-                    let cur_l = value_as_raw_ptr(pool.get(w, *r_l)).cast::<ArrayObject>();
-                    let cur_r = value_as_raw_ptr(pool.get(w, *r_r)).cast::<ArrayObject>();
-                    let (len_a, sta) = unsafe { snapshot_array_len_and_storage(cur_l) };
-                    let (len_b, stb) = unsafe { snapshot_array_len_and_storage(cur_r) };
-                    if *idx >= len_a.min(len_b) {
-                        self.frames.pop();
-                        self.active.pop();
-                        let ord = len_a.cmp(&len_b);
-                        if ord != StdOrdering::Equal {
-                            return DriverStep::Done(ordering_to_baml_value(
-                                w,
-                                self.ordering_enum,
-                                ord,
-                            ));
-                        }
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let da =
-                            unsafe { array_storage_data_ptr(sta.addr().as_ptr().cast::<u8>()) };
-                        let db =
-                            unsafe { array_storage_data_ptr(stb.addr().as_ptr().cast::<u8>()) };
-                        let ea = unsafe { (*da.add(i)).get_relaxed() };
-                        let eb = unsafe { (*db.add(i)).get_relaxed() };
-                        let (rl, rr) = pool.push_pair(w, ea, eb);
-                        self.pending = Some((rl, rr, true));
-                    }
-                }
-                CompareFrame::Instance {
-                    r_l,
-                    r_r,
-                    type_args,
-                    field_count,
-                    idx,
-                } => {
-                    if *idx >= *field_count {
-                        self.frames.pop();
-                        self.active.pop();
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let cur_l = value_as_raw_ptr(pool.get(w, *r_l));
-                        let cur_r = value_as_raw_ptr(pool.get(w, *r_r));
-                        let fl = unsafe {
-                            (*instance_slots_ptr(cur_l).add(*type_args + i)).get_relaxed()
-                        };
-                        let fr = unsafe {
-                            (*instance_slots_ptr(cur_r).add(*type_args + i)).get_relaxed()
-                        };
-                        let (rl, rr) = pool.push_pair(w, fl, fr);
-                        self.pending = Some((rl, rr, true));
-                    }
+            let (len_l, vl) = unsafe { top.items.at(pool.get(w, top.r_l), top.idx) };
+            let (len_r, vr) = unsafe { top.items.at(pool.get(w, top.r_r), top.idx) };
+            if let (Some(vl), Some(vr)) = (vl, vr) {
+                top.idx += 1;
+                let (r_l, r_r) = pool.push_pair(w, vl, vr);
+                self.pending = Some((r_l, r_r, true));
+            } else {
+                self.frames.pop();
+                self.active.pop();
+                let ord = len_l.cmp(&len_r);
+                if ord != StdOrdering::Equal {
+                    return DriverStep::Done(ordering_to_baml_value(w, self.ordering_enum, ord));
                 }
             }
         }
@@ -2538,20 +2285,11 @@ impl CompareDriver {
 
 enum HashStructFrame {
     PopActive,
-    Array {
-        r_arr: usize,
+    Items {
+        r_val: usize,
+        items: Items,
         idx: usize,
-        len: usize,
-    },
-    Instance {
-        r_inst: usize,
-        type_args: usize,
-        field_count: usize,
-        idx: usize,
-    },
-    Tuple {
-        r_tup: usize,
-        idx: usize,
+        /// How many there were when the walk got here.
         len: usize,
     },
     Map {
@@ -2722,17 +2460,33 @@ impl HashStructuralDriver {
                 }
 
                 let val = pool.get(w, r_val);
-                match layout {
-                    Some(ObjectLayout::Array) => {
-                        let cur_arr = value_as_raw_ptr(val).cast::<ArrayObject>();
-                        let (len, _) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-                        push_framed_hash_bytes(&mut self.buf, 7, &(len as u64).to_le_bytes());
-                        self.frames.push(HashStructFrame::Array {
-                            r_arr: r_val,
-                            idx: 0,
-                            len,
-                        });
+                if let Some(items) = unsafe { Items::of(val) } {
+                    let (len, _) = unsafe { items.at(val, 0) };
+                    let len_bytes = (len as u64).to_le_bytes();
+                    match items {
+                        Items::Array => push_framed_hash_bytes(&mut self.buf, 7, &len_bytes),
+                        Items::Tuple => push_framed_hash_bytes(&mut self.buf, 11, &len_bytes),
+                        Items::Fields { .. } => {
+                            let inst = unsafe {
+                                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
+                                    value_as_raw_ptr(val).cast(),
+                                ))
+                            };
+                            let cls_ref = unsafe { inst.as_ref().class().as_ref() };
+                            let type_tag = cls_ref.type_tag().raw().cast_signed();
+                            push_framed_hash_bytes(&mut self.buf, 9, &type_tag.to_le_bytes());
+                            self.buf.extend_from_slice(&len_bytes);
+                        }
                     }
+                    self.frames.push(HashStructFrame::Items {
+                        r_val,
+                        items,
+                        idx: 0,
+                        len,
+                    });
+                    continue;
+                }
+                match layout {
                     Some(ObjectLayout::Map) => {
                         let entries = pool.push_map_entries_snapshot(w, val);
                         let saved_buf = std::mem::take(&mut self.buf);
@@ -2745,38 +2499,6 @@ impl HashStructuralDriver {
                             saved_r_state,
                             saved_buf,
                             cur_r_entry_hasher: 0,
-                        });
-                    }
-                    Some(ObjectLayout::Instance) => {
-                        let raw = value_as_raw_ptr(val);
-                        let inst = unsafe {
-                            ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                        };
-                        let cls_ref = unsafe { inst.as_ref().class().as_ref() };
-                        let type_tag = cls_ref.type_tag().raw().cast_signed();
-                        let type_args = usize::from(*cls_ref.type_args());
-                        let field_count = usize::from(*cls_ref.field_count());
-                        push_framed_hash_bytes(&mut self.buf, 9, &type_tag.to_le_bytes());
-                        self.buf
-                            .extend_from_slice(&(field_count as u64).to_le_bytes());
-                        self.frames.push(HashStructFrame::Instance {
-                            r_inst: r_val,
-                            type_args,
-                            field_count,
-                            idx: 0,
-                        });
-                    }
-                    Some(ObjectLayout::Tuple) => {
-                        let raw = value_as_raw_ptr(val);
-                        let tup = unsafe {
-                            ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                        };
-                        let len = unsafe { *tup.as_ref().len() } as usize;
-                        push_framed_hash_bytes(&mut self.buf, 11, &(len as u64).to_le_bytes());
-                        self.frames.push(HashStructFrame::Tuple {
-                            r_tup: r_val,
-                            idx: 0,
-                            len,
                         });
                     }
                     _ => unreachable!("hash_structural_depth_fast handles all other layouts"),
@@ -2796,47 +2518,18 @@ impl HashStructuralDriver {
                     self.frames.pop();
                     self.active.pop();
                 }
-                HashStructFrame::Array { r_arr, idx, len } => {
-                    let cur_arr = value_as_raw_ptr(pool.get(w, *r_arr)).cast::<ArrayObject>();
-                    let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-                    if *idx >= *len || *idx >= cur_len {
-                        self.frames.pop();
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let data =
-                            unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                        let elem = unsafe { (*data.add(i)).get_relaxed() };
-                        self.pending = Some((pool.push(w, elem), true));
-                    }
-                }
-                HashStructFrame::Instance {
-                    r_inst,
-                    type_args,
-                    field_count,
+                HashStructFrame::Items {
+                    r_val,
+                    items,
                     idx,
+                    len,
                 } => {
-                    if *idx >= *field_count {
-                        self.frames.pop();
-                    } else {
-                        let i = *idx;
+                    let (_, item) = unsafe { items.at(pool.get(w, *r_val), *idx) };
+                    if let Some(item) = item.filter(|_| *idx < *len) {
                         *idx += 1;
-                        let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
-                        let fv = unsafe {
-                            (*instance_slots_ptr(cur_raw).add(*type_args + i)).get_relaxed()
-                        };
-                        self.pending = Some((pool.push(w, fv), true));
-                    }
-                }
-                HashStructFrame::Tuple { r_tup, idx, len } => {
-                    if *idx >= *len {
-                        self.frames.pop();
+                        self.pending = Some((pool.push(w, item), true));
                     } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let cur_raw = value_as_raw_ptr(pool.get(w, *r_tup));
-                        let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
-                        self.pending = Some((pool.push(w, elem), true));
+                        self.frames.pop();
                     }
                 }
                 HashStructFrame::Map {
