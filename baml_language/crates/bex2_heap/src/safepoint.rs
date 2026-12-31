@@ -1969,14 +1969,10 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         let mut entries_word = entries.addr().as_ptr() as usize;
         unsafe { self.push_external_word_root(&raw mut entries_word) };
 
-        let (mut index_word, mask) = if cap > 8 {
-            let slot_count = (cap * 2).next_power_of_two();
-            let idx = self.alloc_map_index(slot_count);
-            #[allow(clippy::cast_possible_truncation)]
-            let mask = (slot_count - 1) as u32;
-            (idx.addr().as_ptr() as usize, mask)
+        let mut index_word = if cap > 8 {
+            self.alloc_map_index(cap * 2).addr().as_ptr() as usize
         } else {
-            (0usize, 0u32)
+            0
         };
         if index_word != 0 {
             unsafe { self.push_external_word_root(&raw mut index_word) };
@@ -1994,7 +1990,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         unsafe {
             let mut map = MapObject::new(key_ty, val_ty, entries);
             map.index = index;
-            map.mask = mask;
             raw.cast::<MapObject>().write(map);
             thin_from_raw::<MapObject>(raw)
         }

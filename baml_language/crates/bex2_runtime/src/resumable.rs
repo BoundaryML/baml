@@ -63,20 +63,19 @@ use crate::{
     native_stack::with_json_parse_stack,
     ops::{
         Children, DispatchBinaryFast, FastHashErr, HASH_MEMO_AFTER, HashAcc, HashWalk, HookKind,
-        MAX_RECURSION_DEPTH, NeedsResumable, array_join_fast, array_push, array_truncate, child_at,
-        compare_structural_depth_fast, compare_structural_fast, dispatch_binary_op_fast,
+        MAX_RECURSION_DEPTH, MapProbe, NeedsResumable, array_join_fast, array_push, array_truncate,
+        child_at, compare_structural_depth_fast, compare_structural_fast, dispatch_binary_op_fast,
         eq_json_key, find_equals_hash_method_idx, finish_default_hasher_via_class, fold_hash_u32,
         format_stack_trace_value, hash_json_key, hash_structural_depth_fast, hash_structural_fast,
         hash_value_depth_fast, hash_value_fast, instance_class_ref, is_default_hasher,
         lock_container_rooted, lookup_class_hook, lookup_custom_enum_hook, lookup_structural_iface,
-        map_capacity_locked, map_clear, map_collect_locked_candidates,
-        map_collect_seqlock_candidates_rooted, map_finish_get_or_insert_locked,
-        map_finish_remove_locked, map_finish_set_locked, map_get_fast, map_get_or_insert_fast,
-        map_get_or_null_fast, map_has_fast, map_init_empty_locked, map_lookup_seqlock_fast,
-        map_probe_locked, map_rehash_locked, map_remove_fast, map_set_decoded, map_set_fast,
-        map_set_member_fast, new_default_hasher_via_class, ordering_from_baml_value,
-        ordering_to_baml_value, push_children_header, push_framed_hash_bytes, read_inst_slot,
-        read_str, resolve_custom_interface_method, resolve_virtual_trampoline,
+        map_clear, map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
+        map_finish_remove_locked, map_finish_upsert_locked, map_get_fast, map_get_or_insert_fast,
+        map_get_or_null_fast, map_has_fast, map_lookup_seqlock_fast, map_probe_locked,
+        map_rehash_locked, map_remove_fast, map_set_decoded, map_set_fast, map_set_member_fast,
+        new_default_hasher_via_class, ordering_from_baml_value, ordering_to_baml_value,
+        push_children_header, push_framed_hash_bytes, read_inst_slot, read_str,
+        resolve_custom_interface_method, resolve_virtual_trampoline,
         snapshot_array_len_and_storage, snapshot_map_entries_rooted, splitmix64, unlock_container,
         unwrap_cells, value_eq_fast, value_eq_shallow, write_default_hasher_via_class,
     },
@@ -1683,20 +1682,11 @@ struct MapOpDriver {
     kind: MapOpKind,
     r_map: usize,
     r_key: usize,
-    /// What to write, or what `Remove` gives for a missing key.
     r_val: usize,
     phase: MapOpPhase,
 }
 
 impl MapOpDriver {
-    /// What the operation gives when the map does not have the key.
-    fn missing(&self, w: &OSWorker, pool: &RootPool) -> Value {
-        match self.kind {
-            MapOpKind::Remove => pool.get(w, self.r_val),
-            kind => kind.absent(),
-        }
-    }
-
     fn new(kind: MapOpKind, r_map: usize, r_key: usize, r_val: usize) -> Self {
         Self {
             kind,
@@ -1777,21 +1767,10 @@ impl MapOpDriver {
                             let v_map = pool.get(w, self.r_map);
                             let tr_map = w.push_root(v_map);
                             let obj = unsafe { lock_container_rooted::<MapObject>(w, tr_map) };
-                            let cap = unsafe { map_capacity_locked(obj) };
-                            if cap == 0 {
-                                if self.kind.removes() {
-                                    unsafe { unlock_container(obj) };
-                                    w.pop_roots_to(tmark);
-                                    return DriverStep::Done(self.missing(w, pool));
-                                }
-                                unsafe { map_init_empty_locked(w, tr_map, obj) };
-                                w.pop_roots_to(tmark);
-                                continue;
-                            }
                             if self.kind.removes() && unsafe { (*obj).len } == 0 {
                                 unsafe { unlock_container(obj) };
                                 w.pop_roots_to(tmark);
-                                return DriverStep::Done(self.missing(w, pool));
+                                return DriverStep::Done(self.kind.absent());
                             }
                             let cur_key = pool.get(w, self.r_key);
                             if let Ok(probe_res) =
@@ -2054,58 +2033,30 @@ impl MapOpDriver {
         tr_map: usize,
         obj: *mut MapObject,
         hash: u32,
-        probe_res: Result<(usize, Option<usize>), Option<usize>>,
+        probe: MapProbe,
     ) -> Option<Value> {
-        let cur_key = pool.get(w, self.r_key);
-        let res = match self.kind {
-            MapOpKind::SetReturningPrev => {
-                let cur_val = pool.get(w, self.r_val);
-                unsafe { map_finish_set_locked(w, obj, cur_key, cur_val, hash, probe_res) }
-            }
-            MapOpKind::Remove => {
-                let missing = probe_res.is_err();
-                let removed = unsafe { map_finish_remove_locked(w, obj, probe_res) };
-                return Some(if missing {
-                    self.missing(w, pool)
-                } else {
-                    removed
-                });
-            }
-            MapOpKind::RemoveMember => {
-                let existed = probe_res.is_ok();
-                unsafe { map_finish_remove_locked(w, obj, probe_res) };
-                return Some(Value::boolean(existed));
-            }
-            MapOpKind::AddMember => {
-                let existed = Value::boolean(probe_res.is_ok());
-                unsafe {
-                    map_finish_get_or_insert_locked(w, obj, cur_key, Value::NULL, hash, probe_res)
-                }
-                .map(|_| existed)
-            }
-            MapOpKind::RemoveOpt => {
-                let found = probe_res.is_ok();
-                let old = unsafe { map_finish_remove_locked(w, obj, probe_res) };
-                return Some(if found { old } else { self.kind.absent() });
-            }
-            MapOpKind::GetOrInsert => {
-                let cur_def = pool.get(w, self.r_val);
-                unsafe {
-                    map_finish_get_or_insert_locked(w, obj, cur_key, cur_def, hash, probe_res)
-                }
-            }
-            _ => unreachable!(),
+        if self.kind.removes() {
+            let removed = unsafe { map_finish_remove_locked(w, obj, probe) };
+            return Some(match self.kind {
+                MapOpKind::RemoveMember => Value::boolean(removed.is_some()),
+                _ => removed.unwrap_or(self.kind.absent()),
+            });
+        }
+        let is_add = matches!(self.kind, MapOpKind::AddMember);
+        let keep_existing = is_add || matches!(self.kind, MapOpKind::GetOrInsert);
+        let key = pool.get(w, self.r_key);
+        let val = if is_add {
+            Value::NULL
+        } else {
+            pool.get(w, self.r_val)
         };
-        match res {
-            Ok(v) => Some(v),
-            Err(Some(next_cap)) => {
-                if !unsafe { map_rehash_locked(w, tr_map, obj, next_cap) } {
-                    Some(self.kind.absent())
-                } else {
-                    None
-                }
+        match unsafe { map_finish_upsert_locked(w, obj, key, val, hash, probe, keep_existing) } {
+            Ok((_, existed)) if is_add => Some(Value::boolean(existed)),
+            Ok((v, _)) => Some(v),
+            Err(next_cap) => {
+                let grown = unsafe { map_rehash_locked(w, tr_map, obj, next_cap) };
+                (!grown).then(|| self.kind.absent())
             }
-            Err(None) => Some(self.kind.absent()),
         }
     }
 }

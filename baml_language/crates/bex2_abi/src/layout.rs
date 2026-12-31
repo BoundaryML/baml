@@ -151,7 +151,6 @@ pub const MAP_LEN_OFFSET: usize = offset_of!(MapObject, len);
 pub const MAP_USED_OFFSET: usize = offset_of!(MapObject, used);
 pub const MAP_ENTRIES_OFFSET: usize = offset_of!(MapObject, entries);
 pub const MAP_INDEX_OFFSET: usize = offset_of!(MapObject, index);
-pub const MAP_MASK_OFFSET: usize = offset_of!(MapObject, mask);
 pub const MAP_EPOCH_OFFSET: usize = offset_of!(MapObject, epoch);
 pub const MAP_SIZE: usize = size_of::<MapObject>();
 
@@ -161,8 +160,7 @@ const _: () = assert!(MAP_LEN_OFFSET == 24);
 const _: () = assert!(MAP_USED_OFFSET == 28);
 const _: () = assert!(MAP_ENTRIES_OFFSET == 32);
 const _: () = assert!(MAP_INDEX_OFFSET == 40);
-const _: () = assert!(MAP_MASK_OFFSET == 48);
-const _: () = assert!(MAP_EPOCH_OFFSET == 52);
+const _: () = assert!(MAP_EPOCH_OFFSET == 48);
 const _: () = assert!(MAP_SIZE == 64);
 
 pub const MAP_RECORD_KEY_OFFSET: usize = offset_of!(MapRecord, key);

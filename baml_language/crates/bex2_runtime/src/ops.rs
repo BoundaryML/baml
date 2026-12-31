@@ -10,8 +10,10 @@
 
 use std::{
     collections::HashMap,
+    convert::Infallible,
     ffi::c_void,
     hash::{DefaultHasher, Hasher},
+    ops::ControlFlow,
     ptr::{self, NonNull},
     sync::{
         Mutex, PoisonError,
@@ -34,7 +36,7 @@ use bex2_heap_types::{
     AbiPtr, ArenaOption, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject,
     BytesObject, CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject,
     FutureObject, HostClosureObject, ImplRuleObject, InstanceObject, InterfaceObject,
-    MapEntriesObject, MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout,
+    MapEntriesObject, MapIndexObject, MapObject, MapRecord, MapSnapshotEntry, Object, ObjectLayout,
     RealizedFunctionObject, Ref, RustInstanceObject, SharedStr, SharedValue, SmallStringObject,
     StringObject, StringSliceObject, ThinArc, ThinPtr, TupleObject, TupleSlot, TypeHead,
     TypeObject, Value, atomic_load_u128_relaxed, try_lock_object, unlock_object, usize_from_u64,
@@ -284,32 +286,46 @@ fn debug_assert_not_contended() {
     );
 }
 
-/// Acquires `ObjectHeaderFlags::LOCKED` on the rooted container at `root_idx`
-/// using TTAS backoff, polling safepoints under contention (reloading the
-/// possibly GC-relocated root address on each retry).
+/// Tries once to take `ObjectHeaderFlags::LOCKED` on `obj`.
+#[inline]
+unsafe fn try_lock_container<T>(obj: *mut T) -> bool {
+    if !unsafe { try_lock_object(obj.cast()) } {
+        return false;
+    }
+    // Pairs with the fence in `MapObject::try_read`: a reader that saw a store
+    // made under the lock also sees the lock.
+    fence(Ordering::SeqCst);
+    true
+}
+
+/// Waits before another try at a container a writer holds. Polls the
+/// safepoint, so every heap pointer must be read again from its root.
+#[inline]
+fn container_backoff(worker: &mut OSWorker, spins: &mut u32) {
+    debug_assert_not_contended();
+    *spins += 1;
+    if *spins < 16 {
+        std::hint::spin_loop();
+    } else {
+        worker.poll_safepoint();
+        std::thread::yield_now();
+        *spins = 0;
+    }
+}
+
+/// Acquires `ObjectHeaderFlags::LOCKED` on the rooted container at `root_idx`,
+/// polling safepoints under contention.
 ///
 /// INVARIANT: Never allocate, trigger GC, or invoke BAML callbacks while holding the lock.
 #[inline]
 pub(crate) unsafe fn lock_container_rooted<T>(worker: &mut OSWorker, root_idx: usize) -> *mut T {
     let mut spins: u32 = 0;
     loop {
-        let obj = value_as_raw_ptr(worker.get_root(root_idx));
-        if unsafe { try_lock_object(obj) } {
-            // Order the `LOCKED` store strictly before all subsequent writer
-            // mutations on weakly-ordered architectures (e.g. ARM64) so seqlock
-            // readers never observe mutated fields while reading `LOCKED == 0`.
-            fence(Ordering::SeqCst);
-            return obj.cast::<T>();
+        let obj = value_as_raw_ptr(worker.get_root(root_idx)).cast::<T>();
+        if unsafe { try_lock_container(obj) } {
+            return obj;
         }
-        debug_assert_not_contended();
-        spins = spins.wrapping_add(1);
-        if spins < 16 {
-            std::hint::spin_loop();
-        } else {
-            worker.poll_safepoint();
-            std::thread::yield_now();
-            spins = 0;
-        }
+        container_backoff(worker, &mut spins);
     }
 }
 
@@ -336,11 +352,9 @@ fn with_rooted<R>(
 /// writer: nothing can collect from when this returns until the unlock.
 #[inline]
 unsafe fn lock_container<T>(w: &mut OSWorker, vals: &mut [Value]) -> *mut T {
-    let obj = value_as_raw_ptr(vals[0]);
-    if unsafe { try_lock_object(obj) } {
-        // As in `lock_container_rooted`.
-        fence(Ordering::SeqCst);
-        return obj.cast::<T>();
+    let obj = value_as_raw_ptr(vals[0]).cast::<T>();
+    if unsafe { try_lock_container(obj) } {
+        return obj;
     }
     with_rooted(w, vals, |w, root| unsafe {
         lock_container_rooted::<T>(w, root)
@@ -1954,189 +1968,256 @@ pub unsafe fn array_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
 // Map operations (Epoch Seqlock Reads + Lock-Serialized Writes)
 // ============================================================================
 
-/// Probes a **locked** `MapObject` for `key` with precomputed non-zero `hash`.
+/// Where a map has a key: its record, and the index slot that names the record
+/// (`None` for a map without an index).
+pub(crate) type MapPos = (usize, Option<usize>);
+
+/// What a probe of a locked map found: the key's place, or the index slot
+/// where the key would go.
+pub(crate) type MapProbe = Result<MapPos, Option<usize>>;
+
+/// The backing of a map, and the only code that knows how to search it.
 ///
-/// - When `index` is `None` (small map `<= 8`), scans `hashes[0..used]` linearly and
-///   returns `Ok(Ok((entry_index, None)))` if found, or `Ok(Err(None))` if absent.
-/// - When `index` is `Some`, probes `MapIndexObject::slots` and returns
-///   `Ok(Ok((entry_index, Some(bucket_index))))` if found, or `Ok(Err(Some(first_insert_bucket)))`.
-/// - Returns `Err(NeedsResumable)` if key equality requires a custom `Equals` hook,
-///   a nested `Map` comparison, or recursion deeper than [`MAX_RECURSION_DEPTH`].
-#[allow(clippy::type_complexity)]
+/// Entries and index are published together in one 16-byte store, and every
+/// index slot names a record of the entries it was published with. So a probe
+/// stays in bounds and ends even while a writer is active; what it found then
+/// is only worth something if [`MapObject::try_read`] accepts it.
+struct MapTable {
+    records: *const MapRecord,
+    hashes: *const AtomicU32,
+    cap: usize,
+    /// How many records were used, deleted ones included.
+    used: usize,
+    /// The slots and their count less one.
+    index: Option<(*const AtomicU64, usize)>,
+}
+
+impl MapTable {
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    unsafe fn new(
+        entries: ThinPtr<MapEntriesObject>,
+        index: Option<ThinPtr<MapIndexObject>>,
+        used: u32,
+    ) -> Self {
+        let raw = entries.addr().as_ptr().cast::<u8>();
+        unsafe {
+            let cap = *entries.as_ref().capacity() as usize;
+            Self {
+                records: map_entries_records_ptr(raw),
+                hashes: map_entries_hashes_ptr_raw(raw, cap).cast(),
+                cap,
+                // `used` may be of a larger table that was just replaced.
+                used: (used as usize).min(cap),
+                index: index.map(|index| {
+                    let slot_count = *index.as_ref().slot_count() as usize;
+                    // At most `used <= cap` slots are ever taken, so an empty
+                    // one always ends a probe and the index never fills up.
+                    debug_assert!(slot_count.is_power_of_two() && slot_count >= cap * 2);
+                    let slots = map_index_slots_ptr(index.addr().as_ptr().cast());
+                    (slots.cast_const().cast(), slot_count - 1)
+                }),
+            }
+        }
+    }
+
+    /// The table of a map the caller has locked.
+    #[inline]
+    unsafe fn locked(map: *const MapObject) -> Self {
+        unsafe { Self::new((*map).entries, (*map).index, (*map).used) }
+    }
+
+    /// The table of a map that a writer may be changing.
+    #[inline]
+    unsafe fn snapshot(map: *const MapObject) -> Self {
+        if cfg!(target_family = "wasm") {
+            // One thread: spare the 16-byte load, which is not one instruction there.
+            return unsafe { Self::locked(map) };
+        }
+        unsafe {
+            let (entries, index) = snapshot_map_backing(map);
+            Self::new(entries, index, load_map_count(&raw const (*map).used))
+        }
+    }
+
+    #[inline]
+    unsafe fn hash(&self, record: usize) -> &AtomicU32 {
+        unsafe { &*self.hashes.add(record) }
+    }
+
+    #[inline]
+    unsafe fn record(&self, record: usize) -> &MapRecord {
+        unsafe { &*self.records.add(record) }
+    }
+
+    /// Visits every record whose key has `hash`, until `visit` breaks. If it
+    /// never does, gives the index slot where a new key with `hash` goes.
+    #[inline]
+    unsafe fn probe<B>(
+        &self,
+        hash: u32,
+        mut visit: impl FnMut(MapPos, &MapRecord) -> ControlFlow<B>,
+    ) -> ControlFlow<B, Option<usize>> {
+        let Some((slots, mask)) = self.index else {
+            for record in 0..self.used {
+                if unsafe { self.hash(record) }.load(Ordering::Acquire) == hash {
+                    visit((record, None), unsafe { self.record(record) })?;
+                }
+            }
+            return ControlFlow::Continue(None);
+        };
+        let mut bucket = (hash as usize) & mask;
+        let mut free = None;
+        loop {
+            match unsafe { &*slots.add(bucket) }.load(Ordering::Acquire) {
+                MAP_SLOT_EMPTY => return ControlFlow::Continue(Some(free.unwrap_or(bucket))),
+                MAP_SLOT_TOMBSTONE => free = free.or(Some(bucket)),
+                slot => {
+                    let (slot_hash, record) = unpack_map_slot(slot);
+                    if slot_hash == hash {
+                        visit((record, Some(bucket)), unsafe { self.record(record) })?;
+                    }
+                }
+            }
+            bucket = (bucket + 1) & mask;
+        }
+    }
+
+    /// Probes for the key `is_key` accepts, and gives what `found` makes of it.
+    #[inline]
+    unsafe fn find<T>(
+        &self,
+        hash: u32,
+        mut is_key: impl FnMut(Value) -> Result<bool, NeedsResumable>,
+        found: impl Fn(MapPos, &MapRecord) -> T,
+    ) -> Result<Result<T, Option<usize>>, NeedsResumable> {
+        let probe = unsafe {
+            self.probe(hash, |pos, rec| match is_key(rec.key.get_relaxed()) {
+                Ok(false) => ControlFlow::Continue(()),
+                Ok(true) => ControlFlow::Break(Ok(found(pos, rec))),
+                Err(err) => ControlFlow::Break(Err(err)),
+            })
+        };
+        match probe {
+            ControlFlow::Break(hit) => hit.map(Ok),
+            ControlFlow::Continue(bucket) => Ok(Err(bucket)),
+        }
+    }
+
+    /// Fills the unused `record`, and names it in index slot `bucket`.
+    #[inline]
+    unsafe fn fill(
+        &self,
+        w: &OSWorker,
+        record: usize,
+        (key, val, hash): MapSnapshotEntry,
+        bucket: Option<usize>,
+    ) {
+        unsafe {
+            let rec = self.record(record);
+            w.heap().store_slot(w.no_gc(), &rec.key, key);
+            w.heap().store_slot(w.no_gc(), &rec.value, val);
+            self.hash(record).store(hash, Ordering::Release);
+            if let (Some((slots, _)), Some(bucket)) = (self.index, bucket) {
+                #[allow(clippy::cast_possible_truncation)]
+                let slot = pack_map_slot(hash, record as u32);
+                (*slots.add(bucket)).store(slot, Ordering::Release);
+            }
+        }
+    }
+
+    /// Gives the value of `record` in the locked `map`, and puts `val` in its
+    /// place unless `keep_existing`. Unlocks `map`.
+    #[inline]
+    unsafe fn replace_locked(
+        &self,
+        w: &OSWorker,
+        map: *mut MapObject,
+        record: usize,
+        val: Value,
+        keep_existing: bool,
+    ) -> Value {
+        unsafe {
+            let value = &self.record(record).value;
+            let existing = value.get_relaxed();
+            if keep_existing {
+                unlock_container(map);
+            } else {
+                w.heap().store_slot(w.no_gc(), value, val);
+                unlock_map_bump_version(map);
+            }
+            existing
+        }
+    }
+
+    /// Adds `entry`, whose key the locked `map` does not have, and unlocks
+    /// `map`. If the records are full, does neither, and gives the capacity
+    /// for [`map_rehash_locked`]. Inserts are about a tenth slower if this is a call.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    unsafe fn append_locked(
+        &self,
+        w: &OSWorker,
+        map: *mut MapObject,
+        entry: MapSnapshotEntry,
+        bucket: Option<usize>,
+    ) -> Result<(), usize> {
+        unsafe {
+            let (used, len) = ((*map).used, (*map).len);
+            if self.used >= self.cap {
+                return Err(map_capacity_for(self.cap, len as usize));
+            }
+            self.fill(w, self.used, entry, bucket);
+            store_map_counts(map, used + 1, len + 1);
+            unlock_map_bump_version(map);
+        }
+        Ok(())
+    }
+}
+
+#[inline]
+unsafe fn load_map_count(count: *const u32) -> u32 {
+    unsafe { &*count.cast::<AtomicU32>() }.load(Ordering::Relaxed)
+}
+
+/// Stores the counts of a locked map.
+#[inline]
+unsafe fn store_map_counts(map: *mut MapObject, used: u32, len: u32) {
+    unsafe {
+        (&*(&raw const (*map).used).cast::<AtomicU32>()).store(used, Ordering::Release);
+        (&*(&raw const (*map).len).cast::<AtomicU32>()).store(len, Ordering::Release);
+    }
+}
+
+/// Reads the rooted map without a lock, again and again until no writer
+/// changed it meanwhile. `read` must not allocate.
+#[inline]
+unsafe fn read_map_rooted<R>(
+    w: &mut OSWorker,
+    r_map: usize,
+    mut read: impl FnMut(&OSWorker, *const MapObject) -> R,
+) -> R {
+    let mut spins = 0;
+    loop {
+        let map = value_as_raw_ptr(w.get_root(r_map)).cast::<MapObject>();
+        if let Some(out) = unsafe { MapObject::try_read(map, || read(w, map)) } {
+            return out;
+        }
+        container_backoff(w, &mut spins);
+    }
+}
+
+/// Probes a **locked** map for `key`. Returns `Err(NeedsResumable)` if key
+/// equality requires a custom `Equals` hook, a nested `Map` comparison, or
+/// recursion deeper than [`MAX_RECURSION_DEPTH`].
 pub(crate) unsafe fn map_probe_locked(
     w: &OSWorker,
     map: *mut MapObject,
     key: Value,
     hash: u32,
-) -> Result<Result<(usize, Option<usize>), Option<usize>>, NeedsResumable> {
-    let entries_ptr = unsafe { (*map).entries };
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    #[allow(clippy::cast_possible_truncation)]
-    let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-    let records = unsafe { map_entries_records_ptr(entries_raw) };
-    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
-
-    let Some(index_ptr) = (unsafe { (*map).index }) else {
-        // Small map linear scan over `0..used`.
-        let used = (unsafe { (*map).used } as usize).min(cap);
-        for i in 0..used {
-            let entry_hash =
-                unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Relaxed) };
-            if entry_hash == hash {
-                let rec = unsafe { &*records.add(i) };
-                if unsafe { value_eq_fast(w, rec.key.get_relaxed(), key) }? {
-                    return Ok(Ok((i, None)));
-                }
-            }
-        }
-        return Ok(Err(None));
-    };
-
-    let index_raw = index_ptr.addr().as_ptr().cast::<u8>();
-    #[allow(clippy::cast_possible_truncation)]
-    let slot_count = unsafe { *index_ptr.as_ref().slot_count() } as usize;
-    debug_assert!(slot_count >= 2 && slot_count.is_power_of_two());
-    let mask = slot_count - 1;
-    let slots = unsafe { map_index_slots_ptr(index_raw) };
-
-    let mut bucket = (hash as usize) & mask;
-    let mut first_tombstone: Option<usize> = None;
-
-    loop {
-        let slot = unsafe { (&*slots.add(bucket).cast::<AtomicU64>()).load(Ordering::Relaxed) };
-        if slot == MAP_SLOT_EMPTY {
-            return Ok(Err(Some(first_tombstone.unwrap_or(bucket))));
-        }
-        if slot == MAP_SLOT_TOMBSTONE {
-            if first_tombstone.is_none() {
-                first_tombstone = Some(bucket);
-            }
-        } else {
-            let (slot_hash, entry_idx) = unpack_map_slot(slot);
-            if slot_hash == hash {
-                let entry_hash = unsafe {
-                    (&*hashes.add(entry_idx).cast::<AtomicU32>()).load(Ordering::Relaxed)
-                };
-                if entry_hash == hash {
-                    let rec = unsafe { &*records.add(entry_idx) };
-                    if unsafe { value_eq_fast(w, rec.key.get_relaxed(), key) }? {
-                        return Ok(Ok((entry_idx, Some(bucket))));
-                    }
-                }
-            }
-        }
-        bucket = (bucket + 1) & mask;
-    }
-}
-
-/// Optimistic lock-free probe outcome inside a seqlock reader window.
-enum MapProbeOutcome {
-    Found(Value),
-    NotFound,
-    Retry,
-    NeedsResumable,
-}
-
-/// Speculative single probe attempt under an epoch seqlock read snapshot.
-///
-/// All loads are atomic relaxed and bounds/invariant-checked because a concurrent
-/// writer may be mutating the map; the caller validates `(flags & LOCKED) == 0`
-/// and `epoch1 == epoch2` after a fence before trusting the result.
-unsafe fn map_probe_seqlock_attempt(
-    map: *const MapObject,
-    hash: u32,
-    mut is_key: impl FnMut(Value) -> Result<bool, NeedsResumable>,
-) -> MapProbeOutcome {
-    let len = unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) };
-    let used = unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
-        as usize;
-    // Atomically snapshot `(entries, index)` together via 128-bit load + Acquire fence.
-    let (entries_ptr, index_opt) = unsafe { snapshot_map_backing(map) };
-
-    if len == 0 {
-        return MapProbeOutcome::NotFound;
-    }
-
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    #[allow(clippy::cast_possible_truncation)]
-    let entries_cap = unsafe {
-        (&*entries_raw
-            .add(bex2_abi::MAP_ENTRIES_CAPACITY_OFFSET)
-            .cast::<AtomicU64>())
-            .load(Ordering::Relaxed) as usize
-    };
-    if entries_cap == 0 {
-        return MapProbeOutcome::Retry;
-    }
-
-    let records = unsafe { map_entries_records_ptr(entries_raw) };
-    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, entries_cap) };
-
-    // Small-map linear scan (`index == None`).
-    let Some(index_ptr) = index_opt else {
-        let limit = used.min(entries_cap);
-        for i in 0..limit {
-            let entry_hash =
-                unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Acquire) };
-            if entry_hash == hash {
-                let rec = unsafe { &*records.add(i) };
-                let entry_key = rec.key.get_relaxed();
-                match is_key(entry_key) {
-                    Ok(true) => return MapProbeOutcome::Found(rec.value.get_relaxed()),
-                    Ok(false) => {}
-                    Err(NeedsResumable) => return MapProbeOutcome::NeedsResumable,
-                }
-            }
-        }
-        return MapProbeOutcome::NotFound;
-    };
-
-    // Indexed open-addressed probing (`index == Some`).
-    let index_raw = index_ptr.addr().as_ptr().cast::<u8>();
-    #[allow(clippy::cast_possible_truncation)]
-    let slot_count = unsafe {
-        (&*index_raw
-            .add(bex2_abi::MAP_INDEX_SLOT_COUNT_OFFSET)
-            .cast::<AtomicU64>())
-            .load(Ordering::Relaxed) as usize
-    };
-    if slot_count < 2 || !slot_count.is_power_of_two() {
-        return MapProbeOutcome::Retry;
-    }
-
-    let mask = slot_count - 1;
-    let slots = unsafe { map_index_slots_ptr(index_raw) };
-
-    let mut bucket = (hash as usize) & mask;
-    for _ in 0..slot_count {
-        let slot = unsafe { (&*slots.add(bucket).cast::<AtomicU64>()).load(Ordering::Acquire) };
-        if slot == MAP_SLOT_EMPTY {
-            return MapProbeOutcome::NotFound;
-        }
-        if slot != MAP_SLOT_TOMBSTONE {
-            let (slot_hash, entry_idx) = unpack_map_slot(slot);
-            if slot_hash == hash {
-                if entry_idx >= entries_cap {
-                    return MapProbeOutcome::Retry;
-                }
-                let entry_hash = unsafe {
-                    (&*hashes.add(entry_idx).cast::<AtomicU32>()).load(Ordering::Relaxed)
-                };
-                if entry_hash == hash {
-                    let rec = unsafe { &*records.add(entry_idx) };
-                    let entry_key = rec.key.get_relaxed();
-                    match is_key(entry_key) {
-                        Ok(true) => return MapProbeOutcome::Found(rec.value.get_relaxed()),
-                        Ok(false) => {}
-                        Err(NeedsResumable) => return MapProbeOutcome::NeedsResumable,
-                    }
-                }
-            }
-        }
-        bucket = (bucket + 1) & mask;
-    }
-
-    MapProbeOutcome::Retry
+) -> Result<MapProbe, NeedsResumable> {
+    let is_key = |entry| unsafe { value_eq_fast(w, entry, key) };
+    unsafe { MapTable::locked(map).find(hash, is_key, |pos, _| pos) }
 }
 
 /// Looks up a string key without the worker: no rooting, no allocation, and it
@@ -2146,24 +2227,25 @@ pub(crate) unsafe fn map_get_str(map: *mut MapObject, key: &str) -> Option<Value
     const LOCK_FREE_TRIES: usize = 16;
 
     let hash = fnv1a_32(key.as_bytes());
-    let is_key = |entry: Value| Ok(unsafe { bex2_heap::read_string_str(entry) } == Some(key));
+    let read = || {
+        let is_key = |entry| Ok(unsafe { bex2_heap::read_string_str(entry) } == Some(key));
+        unsafe { MapTable::snapshot(map).find(hash, is_key, |_, rec| rec.value.get_relaxed()) }
+            .unwrap_or_else(|NeedsResumable| unreachable!("string keys compare in place"))
+            .ok()
+    };
     for _ in 0..LOCK_FREE_TRIES {
-        if let Some(Ok(found)) = unsafe { map_lookup_seqlock_once(map, hash, is_key) } {
+        if let Some(found) = unsafe { MapObject::try_read(map, read) } {
             return found;
         }
         std::hint::spin_loop();
     }
     // Waiting is safe: the holder of the lock never allocates or collects.
-    while !unsafe { try_lock_object(map.cast()) } {
+    while !unsafe { try_lock_container(map) } {
         std::thread::yield_now();
     }
-    let outcome = unsafe { map_probe_seqlock_attempt(map, hash, is_key) };
+    let found = read();
     unsafe { unlock_container(map) };
-    match outcome {
-        MapProbeOutcome::Found(val) => Some(val),
-        MapProbeOutcome::NotFound => None,
-        _ => unreachable!("a locked map is consistent, and string keys compare in place"),
-    }
+    found
 }
 
 /// Returns `(candidates, first_insert_bucket, saved_epoch)`.
@@ -2172,145 +2254,16 @@ pub(crate) unsafe fn map_collect_locked_candidates(
     obj: *mut MapObject,
     hash: u32,
 ) -> (Vec<(usize, Option<usize>, Value)>, Option<usize>, u32) {
-    let entries_ptr = unsafe { (*obj).entries };
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    #[allow(clippy::cast_possible_truncation)]
-    let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-    let records = unsafe { map_entries_records_ptr(entries_raw) };
-    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
-
-    let mut candidates: Vec<(usize, Option<usize>, Value)> = Vec::new();
-    let first_insert_bucket = match unsafe { (*obj).index } {
-        None => {
-            let used = (unsafe { (*obj).used } as usize).min(cap);
-            for i in 0..used {
-                let entry_hash =
-                    unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Relaxed) };
-                if entry_hash == hash {
-                    let rec = unsafe { &*records.add(i) };
-                    candidates.push((i, None, rec.key.get_relaxed()));
-                }
-            }
-            None
-        }
-        Some(index_ptr) => {
-            let index_raw = index_ptr.addr().as_ptr().cast::<u8>();
-            #[allow(clippy::cast_possible_truncation)]
-            let slot_count = unsafe { *index_ptr.as_ref().slot_count() } as usize;
-            debug_assert!(slot_count >= 2 && slot_count.is_power_of_two());
-            let mask = slot_count - 1;
-            let slots = unsafe { map_index_slots_ptr(index_raw) };
-            let mut bucket = (hash as usize) & mask;
-            let mut first_tombstone: Option<usize> = None;
-            loop {
-                let slot =
-                    unsafe { (&*slots.add(bucket).cast::<AtomicU64>()).load(Ordering::Relaxed) };
-                if slot == MAP_SLOT_EMPTY {
-                    break Some(first_tombstone.unwrap_or(bucket));
-                }
-                if slot == MAP_SLOT_TOMBSTONE {
-                    if first_tombstone.is_none() {
-                        first_tombstone = Some(bucket);
-                    }
-                } else {
-                    let (slot_hash, entry_idx) = unpack_map_slot(slot);
-                    if slot_hash == hash {
-                        let entry_hash = unsafe {
-                            (&*hashes.add(entry_idx).cast::<AtomicU32>()).load(Ordering::Relaxed)
-                        };
-                        if entry_hash == hash {
-                            let rec = unsafe { &*records.add(entry_idx) };
-                            candidates.push((entry_idx, Some(bucket), rec.key.get_relaxed()));
-                        }
-                    }
-                }
-                bucket = (bucket + 1) & mask;
-            }
-        }
-    };
-    let saved_epoch = unsafe { (*obj).epoch.load(Ordering::Relaxed) };
-    (candidates, first_insert_bucket, saved_epoch)
-}
-
-/// Speculatively collects hash-matching `(entry_idx, entry_key, entry_val)` candidates inside a
-/// seqlock reader window for keys with custom `baml.ops.Equals` hooks.
-unsafe fn map_collect_seqlock_candidates(
-    map: *const MapObject,
-    hash: u32,
-    out: &mut Vec<(usize, Value, Value)>,
-) -> Option<()> {
-    out.clear();
-    let len = unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) };
-    let used = unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
-        as usize;
-    let (entries_ptr, index_opt) = unsafe { snapshot_map_backing(map) };
-    if len == 0 {
-        return Some(());
+    let mut candidates = Vec::new();
+    unsafe {
+        let ControlFlow::Continue(bucket) =
+            MapTable::locked(obj).probe::<Infallible>(hash, |(entry, bucket), rec| {
+                candidates.push((entry, bucket, rec.key.get_relaxed()));
+                ControlFlow::Continue(())
+            });
+        let epoch = (*obj).epoch.load(Ordering::Relaxed);
+        (candidates, bucket, epoch)
     }
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    #[allow(clippy::cast_possible_truncation)]
-    let entries_cap = unsafe {
-        (&*entries_raw
-            .add(bex2_abi::MAP_ENTRIES_CAPACITY_OFFSET)
-            .cast::<AtomicU64>())
-            .load(Ordering::Relaxed) as usize
-    };
-    if entries_cap == 0 {
-        return None;
-    }
-    let records = unsafe { map_entries_records_ptr(entries_raw) };
-    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, entries_cap) };
-
-    let Some(index_ptr) = index_opt else {
-        let limit = used.min(entries_cap);
-        for i in 0..limit {
-            let entry_hash =
-                unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Acquire) };
-            if entry_hash == hash {
-                let rec = unsafe { &*records.add(i) };
-                out.push((i, rec.key.get_relaxed(), rec.value.get_relaxed()));
-            }
-        }
-        return Some(());
-    };
-
-    let index_raw = index_ptr.addr().as_ptr().cast::<u8>();
-    #[allow(clippy::cast_possible_truncation)]
-    let slot_count = unsafe {
-        (&*index_raw
-            .add(bex2_abi::MAP_INDEX_SLOT_COUNT_OFFSET)
-            .cast::<AtomicU64>())
-            .load(Ordering::Relaxed) as usize
-    };
-    if slot_count < 2 || !slot_count.is_power_of_two() {
-        return None;
-    }
-    let mask = slot_count - 1;
-    let slots = unsafe { map_index_slots_ptr(index_raw) };
-    let mut bucket = (hash as usize) & mask;
-    for _ in 0..slot_count {
-        let slot = unsafe { (&*slots.add(bucket).cast::<AtomicU64>()).load(Ordering::Acquire) };
-        if slot == MAP_SLOT_EMPTY {
-            return Some(());
-        }
-        if slot != MAP_SLOT_TOMBSTONE {
-            let (slot_hash, entry_idx) = unpack_map_slot(slot);
-            if slot_hash == hash {
-                if entry_idx >= entries_cap {
-                    return None;
-                }
-                let entry_hash = unsafe {
-                    (&*hashes.add(entry_idx).cast::<AtomicU32>()).load(Ordering::Relaxed)
-                };
-                if entry_hash == hash {
-                    let rec = unsafe { &*records.add(entry_idx) };
-                    out.push((entry_idx, rec.key.get_relaxed(), rec.value.get_relaxed()));
-                }
-            }
-        }
-        bucket = (bucket + 1) & mask;
-    }
-    None
 }
 
 /// The live entries of `map`, without letting the collector run. Waiting is
@@ -2329,23 +2282,10 @@ unsafe fn snapshot_map_entries(map: *const MapObject) -> Vec<(Value, Value, u32)
 pub(crate) unsafe fn snapshot_map_entries_rooted(
     w: &mut OSWorker,
     r_map: usize,
-) -> Vec<(Value, Value, u32)> {
+) -> Vec<MapSnapshotEntry> {
     let mut out = Vec::new();
-    let mut spins: u32 = 0;
-    loop {
-        let map = value_as_raw_ptr(w.get_root(r_map)).cast::<MapObject>();
-        if unsafe { MapObject::try_snapshot(map, &mut out) } {
-            return out;
-        }
-        spins = spins.wrapping_add(1);
-        if spins < 16 {
-            std::hint::spin_loop();
-        } else {
-            w.poll_safepoint();
-            std::thread::yield_now();
-            spins = 0;
-        }
-    }
+    unsafe { read_map_rooted(w, r_map, |_, map| MapObject::copy_entries(map, &mut out)) };
+    out
 }
 
 /// Collects a consistent seqlock snapshot of hash-matching `(entry_idx, key, val)` candidates
@@ -2356,38 +2296,16 @@ pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
     r_map: usize,
     hash: u32,
 ) -> (Vec<(usize, Value, Value)>, u32) {
-    let mut candidates: Vec<(usize, Value, Value)> = Vec::new();
-    let mut spins: u32 = 0;
-    loop {
-        let map_ptr = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
-        let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
-        let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
-        if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
-            spins = spins.wrapping_add(1);
-            if spins < 16 {
-                std::hint::spin_loop();
-            } else {
-                worker.poll_safepoint();
-                std::thread::yield_now();
-                spins = 0;
-            }
-            continue;
-        }
-        let collected = unsafe { map_collect_seqlock_candidates(map_ptr, hash, &mut candidates) };
-        fence(Ordering::SeqCst);
-        let f2 = flags_atom.load(Ordering::Acquire);
-        let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
-        if collected.is_some() && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
-            return (candidates, e1);
-        }
-        spins = spins.wrapping_add(1);
-        if spins < 16 {
-            std::hint::spin_loop();
-        } else {
-            worker.poll_safepoint();
-            std::thread::yield_now();
-            spins = 0;
-        }
+    unsafe {
+        read_map_rooted(worker, r_map, |_, map| {
+            let mut candidates = Vec::new();
+            let ControlFlow::Continue(_) =
+                MapTable::snapshot(map).probe::<Infallible>(hash, |(entry, _), rec| {
+                    candidates.push((entry, rec.key.get_relaxed(), rec.value.get_relaxed()));
+                    ControlFlow::Continue(())
+                });
+            (candidates, (*map).epoch.load(Ordering::Relaxed))
+        })
     }
 }
 
@@ -2397,23 +2315,12 @@ unsafe fn map_lookup_seqlock_once(
     hash: u32,
     is_key: impl FnMut(Value) -> Result<bool, NeedsResumable>,
 ) -> Option<Result<Option<Value>, NeedsResumable>> {
-    let flags = unsafe { AtomicU8::from_ptr(map.cast_mut().cast::<u8>().add(1)) };
-    let is_locked = || flags.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits() != 0;
-    let before = unsafe { (*map).epoch.load(Ordering::Acquire) };
-    if is_locked() {
-        return None;
-    }
-    let outcome = unsafe { map_probe_seqlock_attempt(map, hash, is_key) };
-    // Speculative reads must complete before the lock and epoch are checked.
-    fence(Ordering::SeqCst);
-    if is_locked() || unsafe { (*map).epoch.load(Ordering::Relaxed) } != before {
-        return None;
-    }
-    match outcome {
-        MapProbeOutcome::Found(val) => Some(Ok(Some(val))),
-        MapProbeOutcome::NotFound => Some(Ok(None)),
-        MapProbeOutcome::NeedsResumable => Some(Err(NeedsResumable)),
-        MapProbeOutcome::Retry => None,
+    unsafe {
+        MapObject::try_read(map, || {
+            MapTable::snapshot(map)
+                .find(hash, is_key, |_, rec| rec.value.get_relaxed())
+                .map(Result::ok)
+        })
     }
 }
 
@@ -2426,23 +2333,14 @@ pub(crate) unsafe fn map_lookup_seqlock_fast(
     r_key: usize,
     hash: u32,
 ) -> Result<Option<Value>, NeedsResumable> {
-    let mut spins: u32 = 0;
-    loop {
-        let map = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
-        let key = worker.get_root(r_key);
-        let is_key = |entry| unsafe { value_eq_fast(worker, entry, key) };
-        if let Some(found) = unsafe { map_lookup_seqlock_once(map, hash, is_key) } {
-            return found;
-        }
-        spins = spins.wrapping_add(1);
-        if spins < 16 {
-            std::hint::spin_loop();
-        } else {
-            worker.poll_safepoint();
-            std::thread::yield_now();
-            spins = 0;
-        }
-    }
+    let found = unsafe {
+        read_map_rooted(worker, r_map, |w, map| {
+            let key = w.get_root(r_key);
+            let is_key = |entry| value_eq_fast(w, entry, key);
+            MapTable::snapshot(map).find(hash, is_key, |_, rec| rec.value.get_relaxed())
+        })
+    };
+    found.map(Result::ok)
 }
 
 /// Returns the number of live entries in a `MapObject` (lock-free `Acquire` load).
@@ -2455,52 +2353,99 @@ pub unsafe fn map_len(map: Value) -> i64 {
     i64::from(len)
 }
 
+/// Roots `map` and `key`, hashes the key, and gives the roots and the hash to
+/// `op`. A key without a hash is a panic, and the result then `on_panic`.
+#[inline]
+unsafe fn with_map_key<R>(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+    on_panic: R,
+    op: impl FnOnce(&mut OSWorker, usize, usize, u32) -> Result<R, NeedsResumable>,
+) -> Result<R, NeedsResumable> {
+    let mark = w.root_mark();
+    let r_map = w.push_root(map);
+    let r_key = w.push_root(key);
+    let res = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
+        Ok(hash) => op(w, r_map, r_key, hash),
+        Err(FastHashErr::NeedsResumable) => Err(NeedsResumable),
+        Err(FastHashErr::Unhashable(err)) => {
+            if !w.has_exception() {
+                w.throw_panic(RtPanic::UserPanic(&err));
+            }
+            Ok(on_panic)
+        }
+    };
+    w.pop_roots_to(mark);
+    res
+}
+
+/// Looks up `key`: `None` if `map` does not have it or is not a map. Bails with
+/// [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
+unsafe fn map_get_entry_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+) -> Result<Option<Value>, NeedsResumable> {
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        return Ok(None);
+    }
+    unsafe {
+        with_map_key(w, map, key, None, |w, r_map, r_key, hash| {
+            map_lookup_seqlock_fast(w, r_map, r_key, hash)
+        })
+    }
+}
+
 /// Fast-path `map_has`; bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
 pub(crate) unsafe fn map_has_fast(
     w: &mut OSWorker,
     map: Value,
     key: Value,
 ) -> Result<bool, NeedsResumable> {
-    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        return Ok(false);
-    }
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-    let r_key = w.push_root(key);
-    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
-        Ok(h) => h,
-        Err(FastHashErr::NeedsResumable) => {
-            w.pop_roots_to(mark);
-            return Err(NeedsResumable);
-        }
-        Err(FastHashErr::Unhashable(err)) => {
-            w.pop_roots_to(mark);
-            if !w.has_exception() {
-                w.throw_panic(RtPanic::UserPanic(&err));
-            }
-            return Ok(false);
-        }
-    };
-    let found = unsafe { map_lookup_seqlock_fast(w, r_map, r_key, hash) };
-    w.pop_roots_to(mark);
-    found.map(|opt| opt.is_some())
+    unsafe { map_get_entry_fast(w, map, key) }.map(|found| found.is_some())
 }
 
-/// `map_remove` for a key that the fast path cannot compare: `None` if `map`
-/// does not have it. Panics in BAML for a key with its own `Hash` or `Equals`.
-#[cold]
-pub(crate) fn map_remove_if_present(w: &mut OSWorker, map: Value, key: Value) -> Option<Value> {
-    let kind = crate::resumable::MapOpKind::Remove;
-    let mark = w.root_mark();
-    let (r_map, r_key) = (w.push_root(map), w.push_root(key));
-    // No map has a new object as a value, so it tells a missing key from null.
-    let missing = w.alloc_array_val(0, w.sentinels().unknown_type);
-    let r_missing = w.push_root(missing);
-    let (map, key) = (w.get_root(r_map), w.get_root(r_key));
-    let removed = run_sync_map_op(w, kind, map, key, missing, |_, _, _, _| Err(NeedsResumable));
-    let is_missing = removed.to_words() == w.get_root(r_missing).to_words();
-    w.pop_roots_to(mark);
-    (!is_missing && !w.has_exception()).then_some(removed)
+/// [`run_sync_map_op`] for an operation that tells a missing key from null.
+#[inline]
+fn run_sync_map_opt(
+    w: &mut OSWorker,
+    kind: crate::resumable::MapOpKind,
+    map: Value,
+    key: Value,
+    fast: impl FnOnce(&mut OSWorker, Value, Value) -> Result<Option<Value>, NeedsResumable>,
+) -> Option<Value> {
+    let found = run_sync_map_op(w, kind, map, key, Value::NULL, |w, map, key, _| {
+        Ok(fast(w, map, key)?.unwrap_or(Value::OMITTED))
+    });
+    (!found.is_omitted()).then_some(found)
+}
+
+/// Runs `op` on `map` and gives the message of the panic it raises, if any.
+/// Does not run `op` if `map` is not a map or an exception is pending already.
+fn catch_map_panic<R>(
+    w: &mut OSWorker,
+    map: Value,
+    op: impl FnOnce(&mut OSWorker) -> R,
+) -> Result<R, String> {
+    if w.has_exception() {
+        return Err("cannot run map operation while an exception is pending".to_string());
+    }
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        return Err("expected map".to_string());
+    }
+    let out = op(w);
+    match w.take_exception() {
+        None => Ok(out),
+        Some((panic, _)) => Err(unsafe { panic_message(&panic) }
+            .unwrap_or("map operation failed")
+            .to_string()),
+    }
+}
+
+/// The message of a panic: the first field of every panic that has one.
+pub(crate) unsafe fn panic_message(panic: &Value) -> Option<&str> {
+    unsafe { read_str(bex2_abi::read_instance_field(*panic, 0)?) }
 }
 
 /// Executes a synchronous map operation: runs `fast`, falling back to `MapOpDriver`
@@ -2586,29 +2531,7 @@ pub(crate) unsafe fn map_get_or_null_fast(
     map: Value,
     key: Value,
 ) -> Result<Value, NeedsResumable> {
-    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        return Ok(Value::NULL);
-    }
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-    let r_key = w.push_root(key);
-    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
-        Ok(h) => h,
-        Err(FastHashErr::NeedsResumable) => {
-            w.pop_roots_to(mark);
-            return Err(NeedsResumable);
-        }
-        Err(FastHashErr::Unhashable(err)) => {
-            w.pop_roots_to(mark);
-            if !w.has_exception() {
-                w.throw_panic(RtPanic::UserPanic(&err));
-            }
-            return Ok(Value::NULL);
-        }
-    };
-    let res = unsafe { map_lookup_seqlock_fast(w, r_map, r_key, hash) };
-    w.pop_roots_to(mark);
-    res.map(|opt| opt.unwrap_or(Value::NULL))
+    unsafe { map_get_entry_fast(w, map, key) }.map(|found| found.unwrap_or(Value::NULL))
 }
 
 /// Looks up `key` in `map`, returning `Value::NULL` if absent (non-hooked sync path).
@@ -2634,39 +2557,16 @@ pub(crate) unsafe fn map_get_fast(
         w.throw_panic(RtPanic::UserPanic("TypeError: expected map"));
         return Ok(Value::NULL);
     }
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-    let r_key = w.push_root(key);
-    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
-        Ok(h) => h,
-        Err(FastHashErr::NeedsResumable) => {
-            w.pop_roots_to(mark);
-            return Err(NeedsResumable);
-        }
-        Err(FastHashErr::Unhashable(err)) => {
-            w.pop_roots_to(mark);
-            if !w.has_exception() {
-                w.throw_panic(RtPanic::UserPanic(&err));
+    unsafe {
+        with_map_key(w, map, key, Value::NULL, |w, r_map, r_key, hash| {
+            if let Some(found) = map_lookup_seqlock_fast(w, r_map, r_key, hash)? {
+                return Ok(found);
             }
-            return Ok(Value::NULL);
-        }
-    };
-    match unsafe { map_lookup_seqlock_fast(w, r_map, r_key, hash) } {
-        Ok(Some(found)) => {
-            w.pop_roots_to(mark);
-            return Ok(found);
-        }
-        Ok(None) => {}
-        Err(NeedsResumable) => {
-            w.pop_roots_to(mark);
-            return Err(NeedsResumable);
-        }
+            let k_str = format_value_fast(w, w.get_root(r_key), false)?;
+            w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
+            Ok(Value::NULL)
+        })
     }
-    let cur_key = w.get_root(r_key);
-    w.pop_roots_to(mark);
-    let k_str = unsafe { format_value_fast(w, cur_key, false) }?;
-    w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
-    Ok(Value::NULL)
 }
 
 /// Looks up `key` in `map` via seqlock; throws an exception if absent, unhashable,
@@ -2682,109 +2582,43 @@ pub unsafe fn map_get(w: &mut OSWorker, map: Value, key: Value) -> Value {
     )
 }
 
-/// Copies live entries from locked `map` into freshly pre-allocated `(new_entries, new_index)`
-/// and installs them on `map` atomically (while caller holds `LOCKED`).
-unsafe fn map_install_rehashed_locked(
+/// Allocates an empty backing for `cap` records and roots its entries and its
+/// index, if it is large enough to have one.
+fn alloc_map_backing_rooted(w: &mut OSWorker, cap: usize) -> (usize, Option<usize>) {
+    let entries = w.alloc_map_entries(cap);
+    let r_entries =
+        w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, entries.cast::<Object>()) });
+    let r_index = (cap > SMALL_MAP_MAX_CAP).then(|| {
+        let index = w.alloc_map_index(cap * 2);
+        w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, index.cast::<Object>()) })
+    });
+    (r_entries, r_index)
+}
+
+/// Fills a new backing with `live`, whose keys are distinct, makes it the
+/// backing of the locked `map`, and unlocks `map`.
+unsafe fn map_install_locked(
     w: &OSWorker,
     map: *mut MapObject,
-    new_entries: ThinPtr<MapEntriesObject>,
-    new_index: Option<ThinPtr<MapIndexObject>>,
-    new_cap: usize,
+    (r_entries, r_index): (usize, Option<usize>),
+    live: impl Iterator<Item = MapSnapshotEntry>,
 ) {
-    let no_gc = w.no_gc();
     unsafe {
-        let old_entries = (*map).entries;
-        let old_used = (*map).used as usize;
-        let dst_raw = new_entries.addr().as_ptr().cast::<u8>();
-        let dst_records = map_entries_records_ptr(dst_raw);
-        let dst_hashes = map_entries_hashes_ptr_raw(dst_raw, new_cap);
-
-        let (dst_slots_opt, mask_usize) = match new_index {
-            Some(idx_ptr) => {
-                let idx_raw = idx_ptr.addr().as_ptr().cast::<u8>();
-                #[allow(clippy::cast_possible_truncation)]
-                let slot_count = *idx_ptr.as_ref().slot_count() as usize;
-                (Some(map_index_slots_ptr(idx_raw)), slot_count - 1)
-            }
-            None => (None, 0),
-        };
-
-        let mut new_used = 0usize;
-        #[allow(clippy::cast_possible_truncation)]
-        let old_cap = *old_entries.as_ref().capacity() as usize;
-        if old_cap > 0 {
-            let old_raw = old_entries.addr().as_ptr().cast::<u8>();
-            let limit = old_used.min(old_cap);
-            let src_records = map_entries_records_ptr(old_raw);
-            let src_hashes = map_entries_hashes_ptr_raw(old_raw, old_cap);
-            for i in 0..limit {
-                let h = *src_hashes.add(i);
-                if h == 0 {
-                    continue;
-                }
-                let src_rec = &*src_records.add(i);
-                let key = src_rec.key.get_relaxed();
-                let val = src_rec.value.get_relaxed();
-                let dst_rec = &*dst_records.add(new_used);
-                w.heap().store_slot(no_gc, &dst_rec.key, key);
-                w.heap().store_slot(no_gc, &dst_rec.value, val);
-                *dst_hashes.add(new_used) = h;
-
-                if let Some(dst_slots) = dst_slots_opt {
-                    let mut b = (h as usize) & mask_usize;
-                    while *dst_slots.add(b) != MAP_SLOT_EMPTY {
-                        b = (b + 1) & mask_usize;
-                    }
-                    let rec_u32 = u32::try_from(new_used).expect("map entry count exceeds u32");
-                    *dst_slots.add(b) = pack_map_slot(h, rec_u32);
-                }
-                new_used += 1;
-            }
+        let addr = |root| NonNull::new_unchecked(value_as_raw_ptr(w.get_root(root)).cast::<()>());
+        let entries = ThinPtr::<MapEntriesObject>::from_addr(addr(r_entries));
+        let index = r_index.map(|root| ThinPtr::<MapIndexObject>::from_addr(addr(root)));
+        let table = MapTable::new(entries, index, 0);
+        let mut used = 0;
+        for entry in live {
+            let ControlFlow::Continue(bucket) =
+                table.probe::<Infallible>(entry.2, |_, _| ControlFlow::Continue(()));
+            table.fill(w, used as usize, entry, bucket);
+            used += 1;
         }
-
-        // Publish `(new_entries, new_index)` atomically in ONE 128-bit publication-safe store.
-        publish_map_backing(w, map, new_entries, new_index);
-        #[allow(clippy::cast_possible_truncation)]
-        let mask_u32 = mask_usize as u32;
-        let used_u32 = u32::try_from(new_used).expect("map entry count fits in u32");
-        (&*(&raw const (*map).mask).cast::<AtomicU32>()).store(mask_u32, Ordering::Release);
-        (&*(&raw const (*map).used).cast::<AtomicU32>()).store(used_u32, Ordering::Release);
-        (&*(&raw const (*map).len).cast::<AtomicU32>()).store(used_u32, Ordering::Release);
+        publish_map_backing(w, map, entries, index);
+        store_map_counts(map, used, used);
+        unlock_map_bump_version(map);
     }
-}
-
-/// Returns the backing entries capacity of a locked `MapObject`.
-#[inline]
-pub(crate) unsafe fn map_capacity_locked(obj: *const MapObject) -> usize {
-    #[allow(clippy::cast_possible_truncation)]
-    {
-        unsafe { *(*obj).entries.as_ref().capacity() as usize }
-    }
-}
-
-/// Unlocks empty `obj`, allocates initial `cap = 4` backing outside the lock,
-/// re-locks `r_map`, and installs it if still empty.
-pub(crate) unsafe fn map_init_empty_locked(w: &mut OSWorker, r_map: usize, obj: *mut MapObject) {
-    unsafe { unlock_container(obj) };
-    let init_cap = 4usize;
-    let new_entries = w.alloc_map_entries(init_cap);
-    let r_entries =
-        w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_entries.cast::<Object>()) });
-
-    let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-    if unsafe { *(*obj).entries.as_ref().capacity() } == 0 {
-        let ne_raw = value_as_raw_ptr(w.get_root(r_entries));
-        let ne = unsafe {
-            ThinPtr::<MapEntriesObject>::from_addr(NonNull::new_unchecked(ne_raw.cast()))
-        };
-        unsafe {
-            map_install_rehashed_locked(w, obj, ne, None, init_cap);
-            unlock_map_bump_version(obj);
-        }
-    } else {
-        unsafe { unlock_container(obj) };
-    }
-    w.pop_roots_to(r_entries);
 }
 
 /// Unlocks `obj`, pre-allocates rehashed backing for `next_cap`, re-locks `r_map`,
@@ -2804,120 +2638,18 @@ pub(crate) unsafe fn map_rehash_locked(
         return false;
     }
 
-    let new_entries = w.alloc_map_entries(next_cap);
-    let r_entries =
-        w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_entries.cast::<Object>()) });
-    let r_index = if next_cap > SMALL_MAP_MAX_CAP {
-        let new_index = w.alloc_map_index((next_cap * 2).next_power_of_two());
-        Some(w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_index.cast::<Object>()) }))
-    } else {
-        None
-    };
-
+    let backing = alloc_map_backing_rooted(w, next_cap);
     let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-    let cur_used = unsafe { (*obj).used } as usize;
-    let cur_live = unsafe { (*obj).len } as usize;
-    #[allow(clippy::cast_possible_truncation)]
-    let cur_cap = unsafe { *(*obj).entries.as_ref().capacity() } as usize;
-    #[allow(clippy::cast_possible_truncation)]
-    let still_needs_rehash = match unsafe { (*obj).index } {
-        Some(idx_ptr) => {
-            let sc = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
-            cur_used >= cur_cap || (cur_used + 1) * 10 > sc * 7
-        }
-        None => cur_used >= cur_cap,
-    };
-
-    if still_needs_rehash && cur_live < next_cap {
-        let ne_raw = value_as_raw_ptr(w.get_root(r_entries));
-        let ne = unsafe {
-            ThinPtr::<MapEntriesObject>::from_addr(NonNull::new_unchecked(ne_raw.cast()))
-        };
-        let ni = r_index.map(|ri| {
-            let ni_raw = value_as_raw_ptr(w.get_root(ri));
-            unsafe { ThinPtr::<MapIndexObject>::from_addr(NonNull::new_unchecked(ni_raw.cast())) }
-        });
-        unsafe {
-            map_install_rehashed_locked(w, obj, ne, ni, next_cap);
-            unlock_map_bump_version(obj);
-        }
-    } else {
-        unsafe { unlock_container(obj) };
-    }
-    w.pop_roots_to(r_entries);
-    true
-}
-
-/// The capacity that a full map with room for `cap` entries, of which `live`
-/// were not deleted, is rebuilt with. The rebuild copies no more entries than it
-/// leaves free, so an insert costs `O(1)` amortized. Only a large and mostly
-/// empty map shrinks, as a smaller one is rebuilt more often.
-fn map_capacity_for(cap: usize, live: usize) -> usize {
-    if live.saturating_mul(2) >= cap {
-        cap.saturating_mul(2).max(4)
-    } else if cap > 1024 && live <= cap / 8 {
-        (live * 2).max(8).next_power_of_two()
-    } else {
-        cap
-    }
-}
-
-/// Inserts a new `(key, val, hash)` entry into locked `obj` at `bucket_opt`.
-/// Always unlocks `obj`. Returns `Ok(())` on success, `Err(Some(next_cap))` when a
-/// rehash is required first, or `Err(None)` on capacity overflow panic.
-pub(crate) unsafe fn map_insert_new_locked(
-    w: &mut OSWorker,
-    obj: *mut MapObject,
-    cur_key: Value,
-    cur_val: Value,
-    hash: u32,
-    bucket_opt: Option<usize>,
-) -> Result<(), Option<usize>> {
-    let entries_ptr = unsafe { (*obj).entries };
-    #[allow(clippy::cast_possible_truncation)]
-    let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-    let used = unsafe { (*obj).used } as usize;
-    let live = unsafe { (*obj).len } as usize;
-    let index_opt = unsafe { (*obj).index };
-    #[allow(clippy::cast_possible_truncation)]
-    let needs_rehash = match index_opt {
-        Some(idx_ptr) => {
-            let slot_count = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
-            used >= cap || (used + 1) * 10 > slot_count * 7
-        }
-        None => used >= cap,
-    };
-    if needs_rehash {
-        return Err(Some(map_capacity_for(cap, live)));
-    }
-
-    let Ok(used_u32) = u32::try_from(used) else {
-        unsafe { unlock_container(obj) };
-        w.throw_panic(RtPanic::AllocFailure(
-            "MapCapacityExceeded: map entry index exceeds u32",
-        ));
-        return Err(None);
-    };
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    let no_gc = w.no_gc();
     unsafe {
-        let rec = &*map_entries_records_ptr(entries_raw).add(used);
-        let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
-        w.heap().store_slot(no_gc, &rec.key, cur_key);
-        w.heap().store_slot(no_gc, &rec.value, cur_val);
-        (&*hashes.add(used).cast::<AtomicU32>()).store(hash, Ordering::Release);
-        if let (Some(idx_ptr), Some(bucket)) = (index_opt, bucket_opt) {
-            fence(Ordering::Release);
-            let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
-            (&*slots.add(bucket).cast::<AtomicU64>())
-                .store(pack_map_slot(hash, used_u32), Ordering::Release);
+        let is_full = u64::from((*obj).used) >= *(*obj).entries.as_ref().capacity();
+        if is_full && ((*obj).len as usize) < next_cap {
+            map_install_locked(w, obj, backing, MapObject::entries(obj));
+        } else {
+            unlock_container(obj);
         }
-        (&*(&raw const (*obj).used).cast::<AtomicU32>()).store(used_u32 + 1, Ordering::Release);
-        #[allow(clippy::cast_possible_truncation)]
-        (&*(&raw const (*obj).len).cast::<AtomicU32>()).store((live + 1) as u32, Ordering::Release);
-        unlock_map_bump_version(obj);
     }
-    Ok(())
+    w.pop_roots_to(backing.0);
+    true
 }
 
 /// Whether BAML code decides the hash of the enum variant `val`.
@@ -2952,9 +2684,6 @@ pub(crate) fn hash_json_key(val: Value) -> u32 {
         return fold_hash_u32(splitmix64(canonical));
     }
     match unsafe { value_layout(val) } {
-        Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice) => unsafe {
-            string_hash_u32(val)
-        },
         Some(ObjectLayout::EnumVariant) => {
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
             let disc = u64::from(unsafe { (*ev).index });
@@ -2980,7 +2709,7 @@ pub(crate) fn hash_json_key(val: Value) -> u32 {
             }
             fold_hash_u32(acc)
         }
-        _ => 1,
+        _ => hash_prim_key(val),
     }
 }
 
@@ -3011,230 +2740,131 @@ pub(crate) unsafe fn map_set_decoded(
     let r_k = w.push_root(key);
     let r_v = w.push_root(val);
     let hash = hash_json_key(key);
-    let mut replaced = false;
-    loop {
-        let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-        let cur_k = w.get_root(r_k);
-        let cur_v = w.get_root(r_v);
-        let entries_ptr = unsafe { (*obj).entries };
-        let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-        #[allow(clippy::cast_possible_truncation)]
-        let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-        let used = unsafe { (*obj).used } as usize;
-        let records = unsafe { map_entries_records_ptr(entries_raw) };
-        let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
-
-        let probe_res = if let Some(idx_ptr) = unsafe { (*obj).index } {
-            let mask = unsafe { (*obj).mask } as usize;
-            let slots = unsafe { map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>()) };
-            let mut bucket = (hash as usize) & mask;
-            let mut first_tombstone = None;
-            let mut found = None;
-            loop {
-                let slot =
-                    unsafe { (&*slots.add(bucket).cast::<AtomicU64>()).load(Ordering::Acquire) };
-                if slot == 0 {
-                    break;
-                }
-                if slot == MAP_SLOT_TOMBSTONE {
-                    if first_tombstone.is_none() {
-                        first_tombstone = Some(bucket);
-                    }
-                } else if (slot & 0xFFFF_FFFF) == u64::from(hash) {
-                    #[allow(clippy::cast_possible_truncation)]
-                    let rec_idx = ((slot >> 32) - 1) as usize;
-                    let rec_key = unsafe { (*records.add(rec_idx)).key.get_relaxed() };
-                    if eq_json_key(rec_key, cur_k) {
-                        found = Some((rec_idx, Some(bucket)));
-                        break;
-                    }
-                }
-                bucket = (bucket + 1) & mask;
-            }
-            match found {
-                Some(hit) => Ok(hit),
-                None => Err(Some(first_tombstone.unwrap_or(bucket))),
-            }
-        } else {
-            let mut found = None;
-            for i in 0..used {
-                let h = unsafe { *hashes.add(i) };
-                if h == hash {
-                    let rec_key = unsafe { (*records.add(i)).key.get_relaxed() };
-                    if eq_json_key(rec_key, cur_k) {
-                        found = Some((i, None));
-                        break;
-                    }
-                }
-            }
-            match found {
-                Some(hit) => Ok(hit),
-                None => Err(None),
-            }
-        };
-
-        match unsafe { map_finish_set_locked(w, obj, cur_k, cur_v, hash, probe_res) } {
-            Ok(_) => {
-                replaced = probe_res.is_ok();
-                break;
-            }
-            Err(Some(next_cap)) => {
-                if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
-                    break;
-                }
-            }
-            Err(None) => {
-                unsafe { unlock_container(obj) };
-                break;
-            }
-        }
-    }
+    let is_key = |_: &OSWorker, a, b| Ok(eq_json_key(a, b));
+    let upserted = unsafe { map_upsert_rooted(w, r_map, r_k, r_v, hash, false, is_key) };
     w.pop_roots_to(mark);
-    replaced
+    upserted.is_ok_and(|(_, existed)| existed)
 }
 
-/// Applies a `set` (`NB-34`: returning the previous `Value` or `Value::NULL`) on locked `obj`.
-/// Returns `Ok(prev)`, `Err(Some(next_cap))` when caller should call `map_rehash_locked` and
-/// retry, or `Err(None)` on panic. Always unlocks `obj` on `Ok` or `Err(None)` (caller passes
-/// `obj` directly to `map_rehash_locked` on `Err(Some(next_cap))`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn map_finish_set_locked(
-    w: &mut OSWorker,
-    obj: *mut MapObject,
-    cur_key: Value,
-    cur_val: Value,
-    hash: u32,
-    probe_res: Result<(usize, Option<usize>), Option<usize>>,
-) -> Result<Value, Option<usize>> {
-    match probe_res {
-        Ok((existing_idx, _bucket)) => {
-            let entries_raw = unsafe { (*obj).entries }.addr().as_ptr().cast::<u8>();
-            let prev = unsafe {
-                let rec = &*map_entries_records_ptr(entries_raw).add(existing_idx);
-                let old = rec.value.get_relaxed();
-                w.heap().store_slot(w.no_gc(), &rec.value, cur_val);
-                unlock_map_bump_version(obj);
-                old
-            };
-            Ok(prev)
-        }
-        Err(bucket_opt) => {
-            unsafe { map_insert_new_locked(w, obj, cur_key, cur_val, hash, bucket_opt)? };
-            Ok(Value::NULL)
-        }
+/// The capacity that a full map with room for `cap` entries, of which `live`
+/// were not deleted, is rebuilt with. The rebuild copies no more entries than it
+/// leaves free, so an insert costs `O(1)` amortized. Only a large and mostly
+/// empty map shrinks, as a smaller one is rebuilt more often.
+fn map_capacity_for(cap: usize, live: usize) -> usize {
+    if live.saturating_mul(2) >= cap {
+        cap.saturating_mul(2).max(4)
+    } else if cap > 1024 && live <= cap / 8 {
+        (live * 2).max(8).next_power_of_two()
+    } else {
+        cap
     }
 }
 
-/// Applies a `remove` on locked `obj` and unlocks `obj`, returning removed `Value` or `Value::NULL`.
-pub(crate) unsafe fn map_finish_remove_locked(
+/// Writes `(key, val)` to locked `obj` at the place `probe` found for the key.
+///
+/// - `Ok(_)`: done, and `obj` is unlocked. For a key the map had, gives its
+///   value, which `keep_existing` leaves in place (`get_or_insert`) and which
+///   is replaced otherwise (`NB-34`). For a new key, gives `val` or null. Also
+///   gives whether the map had the key.
+/// - `Err(next_cap)`: nothing was written because the entries are full, and
+///   `obj` is still locked, as [`map_rehash_locked`] wants it.
+#[inline]
+pub(crate) unsafe fn map_finish_upsert_locked(
     w: &OSWorker,
     obj: *mut MapObject,
-    probe_res: Result<(usize, Option<usize>), Option<usize>>,
-) -> Value {
-    match probe_res {
-        Ok((entry_idx, bucket_opt)) => unsafe {
-            let entries_ptr = (*obj).entries;
-            let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-            #[allow(clippy::cast_possible_truncation)]
-            let cap = *entries_ptr.as_ref().capacity() as usize;
-            let rec = &*map_entries_records_ptr(entries_raw).add(entry_idx);
-            let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
-            let old_val = rec.value.get_relaxed();
-            (&*hashes.add(entry_idx).cast::<AtomicU32>()).store(0, Ordering::Release);
-            let no_gc = w.no_gc();
-            w.heap()
-                .store_immediate(no_gc, &rec.key, ImmediateValue::NULL);
-            w.heap()
-                .store_immediate(no_gc, &rec.value, ImmediateValue::NULL);
-            if let (Some(idx_ptr), Some(bucket)) = ((*obj).index, bucket_opt) {
-                let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
-                (&*slots.add(bucket).cast::<AtomicU64>())
-                    .store(MAP_SLOT_TOMBSTONE, Ordering::Release);
-            }
-            let new_len = (*obj).len.saturating_sub(1);
-            (&*(&raw const (*obj).len).cast::<AtomicU32>()).store(new_len, Ordering::Release);
-            unlock_map_bump_version(obj);
-            old_val
-        },
-        Err(_) => {
-            unsafe { unlock_container(obj) };
-            Value::NULL
-        }
-    }
-}
-
-/// Applies `get_or_insert` on locked `obj`. Same unlock contract as [`map_finish_set_locked`].
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn map_finish_get_or_insert_locked(
-    w: &mut OSWorker,
-    obj: *mut MapObject,
-    cur_key: Value,
-    cur_default: Value,
+    key: Value,
+    val: Value,
     hash: u32,
-    probe_res: Result<(usize, Option<usize>), Option<usize>>,
-) -> Result<Value, Option<usize>> {
-    match probe_res {
-        Ok((existing_idx, _bucket)) => {
-            let entries_raw = unsafe { (*obj).entries }.addr().as_ptr().cast::<u8>();
-            let existing = unsafe {
-                let rec = &*map_entries_records_ptr(entries_raw).add(existing_idx);
-                let v = rec.value.get_relaxed();
-                unlock_container(obj);
-                v
-            };
-            Ok(existing)
-        }
-        Err(bucket_opt) => {
-            unsafe { map_insert_new_locked(w, obj, cur_key, cur_default, hash, bucket_opt)? };
-            Ok(cur_default)
+    probe: MapProbe,
+    keep_existing: bool,
+) -> Result<(Value, bool), usize> {
+    unsafe {
+        let table = MapTable::locked(obj);
+        match probe {
+            Ok((record, _)) => {
+                let existing = table.replace_locked(w, obj, record, val, keep_existing);
+                Ok((existing, true))
+            }
+            Err(bucket) => {
+                table.append_locked(w, obj, (key, val, hash), bucket)?;
+                Ok((if keep_existing { val } else { Value::NULL }, false))
+            }
         }
     }
 }
 
-/// Inserts a known-unique `(key, val)` with precomputed non-zero `hash` into `r_map`
-/// without invoking any BAML hooks (used by `deep_copy` for `MapObject`).
-unsafe fn map_insert_unique_with_hash(
+/// Writes a rooted `(key, val)` to the rooted map, growing it as needed. The
+/// result is that of [`map_finish_upsert_locked`], or null with a panic thrown.
+#[inline]
+unsafe fn map_upsert_rooted(
     w: &mut OSWorker,
     r_map: usize,
     r_key: usize,
     r_val: usize,
     hash: u32,
-) {
+    keep_existing: bool,
+    is_key: impl Fn(&OSWorker, Value, Value) -> Result<bool, NeedsResumable>,
+) -> Result<(Value, bool), NeedsResumable> {
     loop {
         let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-        #[allow(clippy::cast_possible_truncation)]
-        let cap = unsafe { *(*obj).entries.as_ref().capacity() } as usize;
-        if cap == 0 {
-            unsafe { map_init_empty_locked(w, r_map, obj) };
-            continue;
-        }
-        let bucket_opt = unsafe { (*obj).index }.map(|idx_ptr| {
-            let idx_raw = idx_ptr.addr().as_ptr().cast::<u8>();
-            #[allow(clippy::cast_possible_truncation)]
-            let slot_count = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
-            let mask = slot_count - 1;
-            let slots = unsafe { map_index_slots_ptr(idx_raw) };
-            let mut b = (hash as usize) & mask;
-            while unsafe { *slots.add(b) } != MAP_SLOT_EMPTY {
-                b = (b + 1) & mask;
+        let (key, val) = (w.get_root(r_key), w.get_root(r_val));
+        let table = unsafe { MapTable::locked(obj) };
+        let probe = unsafe { table.find(hash, |entry| is_key(w, entry, key), |pos, _| pos) };
+        let probe = match probe {
+            Ok(probe) => probe,
+            Err(NeedsResumable) => {
+                unsafe { unlock_container(obj) };
+                return Err(NeedsResumable);
             }
-            b
-        });
-        let cur_k = w.get_root(r_key);
-        let cur_v = w.get_root(r_val);
-        match unsafe { map_insert_new_locked(w, obj, cur_k, cur_v, hash, bucket_opt) } {
-            Ok(()) | Err(None) => return,
-            Err(Some(next_cap)) => {
+        };
+        let bucket = match probe {
+            Ok((record, _)) => {
+                let existing = unsafe { table.replace_locked(w, obj, record, val, keep_existing) };
+                return Ok((existing, true));
+            }
+            Err(bucket) => bucket,
+        };
+        match unsafe { table.append_locked(w, obj, (key, val, hash), bucket) } {
+            Ok(()) => return Ok((if keep_existing { val } else { Value::NULL }, false)),
+            Err(next_cap) => {
                 if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
-                    return;
+                    return Ok((Value::NULL, false));
                 }
             }
         }
     }
 }
 
+/// Removes what `probe` found from locked `obj`, and unlocks `obj`. Returns the
+/// removed value, if there was one.
+pub(crate) unsafe fn map_finish_remove_locked(
+    w: &OSWorker,
+    obj: *mut MapObject,
+    probe: MapProbe,
+) -> Option<Value> {
+    let Ok((entry, bucket)) = probe else {
+        unsafe { unlock_container(obj) };
+        return None;
+    };
+    unsafe {
+        let table = MapTable::locked(obj);
+        let rec = table.record(entry);
+        let old_val = rec.value.get_relaxed();
+        table.hash(entry).store(0, Ordering::Release);
+        for slot in [&rec.key, &rec.value] {
+            w.heap()
+                .store_immediate(w.no_gc(), slot, ImmediateValue::NULL);
+        }
+        if let (Some((slots, _)), Some(bucket)) = (table.index, bucket) {
+            (*slots.add(bucket)).store(MAP_SLOT_TOMBSTONE, Ordering::Release);
+        }
+        store_map_counts(obj, (*obj).used, (*obj).len - 1);
+        unlock_map_bump_version(obj);
+        Some(old_val)
+    }
+}
+
 /// Fast-path `map_set` returning the previous `Value` (or `Value::NULL`, `NB-34`).
-/// Bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
 pub(crate) unsafe fn map_set_fast(
     w: &mut OSWorker,
     map: Value,
@@ -3245,60 +2875,34 @@ pub(crate) unsafe fn map_set_fast(
         w.throw_panic(RtPanic::UserPanic("TypeError: expected map for set"));
         return Ok(Value::NULL);
     }
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-    let r_key = w.push_root(key);
-    let r_val = w.push_root(val);
+    unsafe { map_upsert_fast(w, map, key, val, false) }.map(|(prev, _)| prev)
+}
 
-    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
-        Ok(h) => h,
-        Err(FastHashErr::NeedsResumable) => {
-            w.pop_roots_to(mark);
-            return Err(NeedsResumable);
-        }
-        Err(FastHashErr::Unhashable(err)) => {
-            w.pop_roots_to(mark);
-            if !w.has_exception() {
-                w.throw_panic(RtPanic::UserPanic(&err));
-            }
-            return Ok(Value::NULL);
-        }
+/// [`map_upsert_rooted`] for a key without custom hooks.
+#[inline]
+unsafe fn map_upsert_fast(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+    val: Value,
+    keep_existing: bool,
+) -> Result<(Value, bool), NeedsResumable> {
+    let mark = w.root_mark();
+    let r_val = w.push_root(val);
+    let is_key = |w: &OSWorker, entry, key| unsafe { value_eq_fast(w, entry, key) };
+    let res = unsafe {
+        with_map_key(
+            w,
+            map,
+            key,
+            (Value::NULL, false),
+            |w, r_map, r_key, hash| {
+                map_upsert_rooted(w, r_map, r_key, r_val, hash, keep_existing, is_key)
+            },
+        )
     };
-    loop {
-        let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-        #[allow(clippy::cast_possible_truncation)]
-        let cap = unsafe { *(*obj).entries.as_ref().capacity() } as usize;
-        if cap == 0 {
-            unsafe { map_init_empty_locked(w, r_map, obj) };
-            continue;
-        }
-        let cur_key = w.get_root(r_key);
-        let probe_res = match unsafe { map_probe_locked(w, obj, cur_key, hash) } {
-            Ok(res) => res,
-            Err(NeedsResumable) => {
-                unsafe { unlock_container(obj) };
-                w.pop_roots_to(mark);
-                return Err(NeedsResumable);
-            }
-        };
-        let cur_val = w.get_root(r_val);
-        match unsafe { map_finish_set_locked(w, obj, cur_key, cur_val, hash, probe_res) } {
-            Ok(prev) => {
-                w.pop_roots_to(mark);
-                return Ok(prev);
-            }
-            Err(Some(next_cap)) => {
-                if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
-                    w.pop_roots_to(mark);
-                    return Ok(Value::NULL);
-                }
-            }
-            Err(None) => {
-                w.pop_roots_to(mark);
-                return Ok(Value::NULL);
-            }
-        }
-    }
+    w.pop_roots_to(mark);
+    res
 }
 
 /// Inserts or updates `(key, val)` in `map` while preserving insertion order (non-hooked sync path).
@@ -3329,7 +2933,7 @@ pub(crate) unsafe fn map_remove_fast(
 }
 
 /// [`map_remove_fast`], but `None` if `key` is absent.
-unsafe fn map_remove_entry_fast(
+pub(crate) unsafe fn map_remove_entry_fast(
     w: &mut OSWorker,
     map: Value,
     key: Value,
@@ -3338,166 +2942,49 @@ unsafe fn map_remove_entry_fast(
         w.throw_panic(RtPanic::UserPanic("TypeError: expected map for remove"));
         return Ok(None);
     }
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-    let r_key = w.push_root(key);
-    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
-        Ok(h) => h,
-        Err(FastHashErr::NeedsResumable) => {
-            w.pop_roots_to(mark);
-            return Err(NeedsResumable);
-        }
-        Err(FastHashErr::Unhashable(err)) => {
-            w.pop_roots_to(mark);
-            if !w.has_exception() {
-                w.throw_panic(RtPanic::UserPanic(&err));
+    unsafe {
+        with_map_key(w, map, key, None, |w, r_map, r_key, hash| {
+            let obj = lock_container_rooted::<MapObject>(w, r_map);
+            match map_probe_locked(w, obj, w.get_root(r_key), hash) {
+                Ok(probe) => Ok(map_finish_remove_locked(w, obj, probe)),
+                Err(NeedsResumable) => {
+                    unlock_container(obj);
+                    Err(NeedsResumable)
+                }
             }
-            return Ok(None);
-        }
-    };
-
-    let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-    let entries_ptr = unsafe { (*obj).entries };
-    let removed = if unsafe { (*obj).len } == 0 || unsafe { *entries_ptr.as_ref().capacity() } == 0
-    {
-        unsafe { unlock_container(obj) };
-        None
-    } else {
-        let probe_res = match unsafe { map_probe_locked(w, obj, w.get_root(r_key), hash) } {
-            Ok(res) => res,
-            Err(NeedsResumable) => {
-                unsafe { unlock_container(obj) };
-                w.pop_roots_to(mark);
-                return Err(NeedsResumable);
-            }
-        };
-        let existed = probe_res.is_ok();
-        let removed = unsafe { map_finish_remove_locked(w, obj, probe_res) };
-        existed.then_some(removed)
-    };
-    w.pop_roots_to(mark);
-    Ok(removed)
+        })
+    }
 }
 
-/// Fallback for `map_get_opt` / `map_try_remove` when hashing or equality needs
-/// the resumable driver (e.g. distinct hook-free nested maps/arrays/DAGs).
-fn run_sync_map_opt_fallback(
-    w: &mut OSWorker,
-    kind: crate::resumable::MapOpKind,
-    map: Value,
-    key: Value,
-) -> Result<Option<Value>, String> {
-    if w.has_exception() {
-        return Err("cannot run map operation while an exception is pending".to_string());
-    }
-    match crate::resumable::map_op_sync_fallback(w, kind, map, key, Value::NULL) {
-        Ok(v) => {
-            if let Some((exc, _ctx)) = w.take_exception() {
-                let msg = unsafe { format_value_to_string(w, exc) }
-                    .unwrap_or_else(|| "map operation failed".to_string());
-                return Err(msg);
-            }
-            Ok((!v.is_omitted()).then_some(v))
-        }
-        Err(_) => Err("map key requires custom Hash/Equals hook".to_string()),
-    }
+/// Removes `key` from `map`: `None` if `map` does not have it. Panics in BAML
+/// for a key with its own `Hash` or `Equals`.
+pub(crate) unsafe fn map_remove_opt(w: &mut OSWorker, map: Value, key: Value) -> Option<Value> {
+    let kind = crate::resumable::MapOpKind::RemoveOpt;
+    let fast = |w: &mut OSWorker, m, k| unsafe { map_remove_entry_fast(w, m, k) };
+    run_sync_map_opt(w, kind, map, key, fast)
 }
 
 /// Atomic map lookup distinguishing absent (`Ok(None)`) from present `null`
-/// (`Ok(Some(Value::NULL))`). Falls back to the sync map driver for hook-free
-/// structural keys (e.g. distinct nested maps/arrays), and returns `Err` if the
+/// (`Ok(Some(Value::NULL))`). Returns `Err` if `map` is not a map, or if the
 /// key is unhashable or requires custom `Hash`/`Equals` hooks.
 pub unsafe fn map_get_opt(
     w: &mut OSWorker,
     map: Value,
     key: Value,
 ) -> Result<Option<Value>, String> {
-    if w.has_exception() {
-        return Err("cannot run map operation while an exception is pending".to_string());
-    }
-    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        return Err("expected map".to_string());
-    }
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-    let r_key = w.push_root(key);
-    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
-        Ok(h) => h,
-        Err(FastHashErr::NeedsResumable) => {
-            let m = w.get_root(r_map);
-            let k = w.get_root(r_key);
-            w.pop_roots_to(mark);
-            return run_sync_map_opt_fallback(w, crate::resumable::MapOpKind::GetOpt, m, k);
-        }
-        Err(FastHashErr::Unhashable(err)) => {
-            w.pop_roots_to(mark);
-            return Err(err);
-        }
-    };
-    let res = unsafe { map_lookup_seqlock_fast(w, r_map, r_key, hash) };
-    let (m, k) = (w.get_root(r_map), w.get_root(r_key));
-    w.pop_roots_to(mark);
-    match res {
-        Ok(found) => Ok(found),
-        Err(NeedsResumable) => {
-            run_sync_map_opt_fallback(w, crate::resumable::MapOpKind::GetOpt, m, k)
-        }
-    }
+    let kind = crate::resumable::MapOpKind::GetOpt;
+    let fast = |w: &mut OSWorker, m, k| unsafe { map_get_entry_fast(w, m, k) };
+    catch_map_panic(w, map, |w| run_sync_map_opt(w, kind, map, key, fast))
 }
 
 /// Atomic single-lock map removal distinguishing absent (`Ok(None)`) from
-/// present `null` (`Ok(Some(Value::NULL))`). Falls back to the sync map driver
-/// for hook-free structural keys (e.g. distinct nested maps/arrays).
+/// present `null` (`Ok(Some(Value::NULL))`). Fails as [`map_get_opt`] does.
 pub unsafe fn map_try_remove(
     w: &mut OSWorker,
     map: Value,
     key: Value,
 ) -> Result<Option<Value>, String> {
-    if w.has_exception() {
-        return Err("cannot run map operation while an exception is pending".to_string());
-    }
-    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        return Err("expected map".to_string());
-    }
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-    let r_key = w.push_root(key);
-    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
-        Ok(h) => h,
-        Err(FastHashErr::NeedsResumable) => {
-            let m = w.get_root(r_map);
-            let k = w.get_root(r_key);
-            w.pop_roots_to(mark);
-            return run_sync_map_opt_fallback(w, crate::resumable::MapOpKind::RemoveOpt, m, k);
-        }
-        Err(FastHashErr::Unhashable(err)) => {
-            w.pop_roots_to(mark);
-            return Err(err);
-        }
-    };
-    let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-    let entries_ptr = unsafe { (*obj).entries };
-    let removed = if unsafe { (*obj).len } == 0 || unsafe { *entries_ptr.as_ref().capacity() } == 0
-    {
-        unsafe { unlock_container(obj) };
-        None
-    } else {
-        let probe_res = match unsafe { map_probe_locked(w, obj, w.get_root(r_key), hash) } {
-            Ok(res) => res,
-            Err(NeedsResumable) => {
-                unsafe { unlock_container(obj) };
-                let m = w.get_root(r_map);
-                let k = w.get_root(r_key);
-                w.pop_roots_to(mark);
-                return run_sync_map_opt_fallback(w, crate::resumable::MapOpKind::RemoveOpt, m, k);
-            }
-        };
-        let found = probe_res.is_ok();
-        let old_val = unsafe { map_finish_remove_locked(w, obj, probe_res) };
-        found.then_some(old_val)
-    };
-    w.pop_roots_to(mark);
-    Ok(removed)
+    catch_map_panic(w, map, |w| unsafe { map_remove_opt(w, map, key) })
 }
 
 /// Removes `key` from `map`, returning the removed value or `Value::NULL` if absent (non-hooked sync path).
@@ -3518,75 +3005,23 @@ pub unsafe fn map_remove(w: &mut OSWorker, map: Value, key: Value) -> Value {
 /// snapshot under a brief lock critical section (retrying if the map grew
 /// concurrently between pre-allocation and lock acquisition).
 pub unsafe fn map_keys(w: &mut OSWorker, map: Value) -> Value {
-    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        let unk_ty = w.sentinels().unknown_type;
-        return w.alloc_array_val(0, unk_ty);
-    }
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-
-    loop {
-        let obj = value_as_raw_ptr(w.get_root(r_map)).cast::<MapObject>();
-        let len = unsafe { (&*(&raw const (*obj).len).cast::<AtomicU32>()).load(Ordering::Acquire) }
-            as usize;
-        let key_ty = unsafe { (*obj).key_ty };
-
-        let out = w.alloc_array_val(len, key_ty);
-        let r_out = w.push_root(out);
-
-        let cur_map = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-        let cur_len = unsafe { (*cur_map).len } as usize;
-        let dst_arr = value_as_raw_ptr(w.get_root(r_out)).cast::<ArrayObject>();
-        let dst_st = unsafe { (*dst_arr).ptr };
-        #[allow(clippy::cast_possible_truncation)]
-        let dst_cap = unsafe { *dst_st.as_ref().capacity() } as usize;
-
-        if cur_len > dst_cap {
-            unsafe { unlock_container(cur_map) };
-            w.pop_roots_to(r_out);
-            continue;
-        }
-
-        unsafe {
-            let entries_ptr = (*cur_map).entries;
-            #[allow(clippy::cast_possible_truncation)]
-            let cap = *entries_ptr.as_ref().capacity() as usize;
-            if cur_len > 0 && cap > 0 {
-                let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-                let limit = ((*cur_map).used as usize).min(cap);
-                let records = map_entries_records_ptr(entries_raw);
-                let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
-                let dst = array_storage_data_ptr(dst_st.addr().as_ptr().cast::<u8>());
-                let no_gc = w.no_gc();
-                let mut written = 0usize;
-                for i in 0..limit {
-                    if written >= dst_cap {
-                        break;
-                    }
-                    if *hashes.add(i) != 0 {
-                        let rec = &*records.add(i);
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(written), rec.key.get_relaxed());
-                        written += 1;
-                    }
-                }
-                publish_array_len_and_storage(w, dst_arr, written, dst_st);
-            }
-            unlock_container(cur_map);
-        }
-
-        let res = w.get_root(r_out);
-        w.pop_roots_to(mark);
-        return res;
-    }
+    unsafe { map_column(w, map, |map| (*map).key_ty, |(key, _, _)| key) }
 }
 
 /// Returns an `ArrayObject` containing all live values in insertion order.
-///
+pub unsafe fn map_values(w: &mut OSWorker, map: Value) -> Value {
+    unsafe { map_column(w, map, |map| (*map).value_ty, |(_, value, _)| value) }
+}
+
 /// Pre-allocates the output array outside the lock, then takes a consistent
 /// snapshot under a brief lock critical section (retrying if the map grew
 /// concurrently between pre-allocation and lock acquisition).
-pub unsafe fn map_values(w: &mut OSWorker, map: Value) -> Value {
+unsafe fn map_column(
+    w: &mut OSWorker,
+    map: Value,
+    ty: impl Fn(*const MapObject) -> ThinPtr<TypeObject>,
+    column: impl Fn(MapSnapshotEntry) -> Value,
+) -> Value {
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         let unk_ty = w.sentinels().unknown_type;
         return w.alloc_array_val(0, unk_ty);
@@ -3596,57 +3031,31 @@ pub unsafe fn map_values(w: &mut OSWorker, map: Value) -> Value {
 
     loop {
         let obj = value_as_raw_ptr(w.get_root(r_map)).cast::<MapObject>();
-        let len = unsafe { (&*(&raw const (*obj).len).cast::<AtomicU32>()).load(Ordering::Acquire) }
-            as usize;
-        let val_ty = unsafe { (*obj).value_ty };
-
-        let out = w.alloc_array_val(len, val_ty);
+        let len = unsafe { load_map_count(&raw const (*obj).len) } as usize;
+        let out = w.alloc_array_val(len, ty(obj));
         let r_out = w.push_root(out);
 
-        let cur_map = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-        let cur_len = unsafe { (*cur_map).len } as usize;
-        let dst_arr = value_as_raw_ptr(w.get_root(r_out)).cast::<ArrayObject>();
-        let dst_st = unsafe { (*dst_arr).ptr };
-        #[allow(clippy::cast_possible_truncation)]
-        let dst_cap = unsafe { *dst_st.as_ref().capacity() } as usize;
-
-        if cur_len > dst_cap {
-            unsafe { unlock_container(cur_map) };
-            w.pop_roots_to(r_out);
-            continue;
-        }
-
+        let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
+        let out = w.get_root(r_out);
+        let arr = value_as_raw_ptr(out).cast::<ArrayObject>();
         unsafe {
-            let entries_ptr = (*cur_map).entries;
-            #[allow(clippy::cast_possible_truncation)]
-            let cap = *entries_ptr.as_ref().capacity() as usize;
-            if cur_len > 0 && cap > 0 {
-                let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-                let limit = ((*cur_map).used as usize).min(cap);
-                let records = map_entries_records_ptr(entries_raw);
-                let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
-                let dst = array_storage_data_ptr(dst_st.addr().as_ptr().cast::<u8>());
-                let no_gc = w.no_gc();
-                let mut written = 0usize;
-                for i in 0..limit {
-                    if written >= dst_cap {
-                        break;
-                    }
-                    if *hashes.add(i) != 0 {
-                        let rec = &*records.add(i);
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(written), rec.value.get_relaxed());
-                        written += 1;
-                    }
+            let storage = (*arr).ptr;
+            if u64::from((*obj).len) <= *storage.as_ref().capacity() {
+                let dst = array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>());
+                let mut written = 0;
+                for entry in MapObject::entries(obj) {
+                    w.heap()
+                        .store_slot(w.no_gc(), &*dst.add(written), column(entry));
+                    written += 1;
                 }
-                publish_array_len_and_storage(w, dst_arr, written, dst_st);
+                publish_array_len_and_storage(w, arr, written, storage);
+                unlock_container(obj);
+                w.pop_roots_to(mark);
+                return out;
             }
-            unlock_container(cur_map);
+            unlock_container(obj);
         }
-
-        let res = w.get_root(r_out);
-        w.pop_roots_to(mark);
-        return res;
+        w.pop_roots_to(r_out);
     }
 }
 
@@ -6253,9 +5662,7 @@ pub unsafe fn map_clear(w: &mut OSWorker, map: Value) {
     let obj = unsafe { lock_container::<MapObject>(w, &mut [map]) };
     unsafe {
         publish_map_backing(w, obj, empty_entries, None);
-        (&*(&raw const (*obj).mask).cast::<AtomicU32>()).store(0, Ordering::Release);
-        (&*(&raw const (*obj).used).cast::<AtomicU32>()).store(0, Ordering::Release);
-        (&*(&raw const (*obj).len).cast::<AtomicU32>()).store(0, Ordering::Release);
+        store_map_counts(obj, 0, 0);
         unlock_map_bump_version(obj);
     }
 }
@@ -6306,77 +5713,12 @@ pub unsafe fn map_entries(w: &mut OSWorker, map: Value) -> Value {
     entries
 }
 
-enum MapEntryAtOutcome {
-    Found(Value, Value, ThinPtr<TypeObject>, ThinPtr<TypeObject>),
-    OutOfBounds,
-    Retry,
-}
-
-unsafe fn map_entry_at_seqlock_attempt(map: *const MapObject, target: usize) -> MapEntryAtOutcome {
-    let len =
-        unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) } as usize;
-    let used = unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
-        as usize;
-    let (entries_ptr, _) = unsafe { snapshot_map_backing(map) };
-    if target >= len {
-        return MapEntryAtOutcome::OutOfBounds;
-    }
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    #[allow(clippy::cast_possible_truncation)]
-    let cap = unsafe {
-        (&*entries_raw
-            .add(bex2_abi::MAP_ENTRIES_CAPACITY_OFFSET)
-            .cast::<AtomicU64>())
-            .load(Ordering::Relaxed) as usize
-    };
-    if cap == 0 || used > cap || target >= used {
-        return MapEntryAtOutcome::Retry;
-    }
-    let records = unsafe { map_entries_records_ptr(entries_raw) };
-    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
-    let key_ty = unsafe { (*map).key_ty };
-    let val_ty = unsafe { (*map).value_ty };
-
-    // O(1) fast path: no tombstones (`used == len`) -> live entry `target` is at slot `target`.
-    if used == len {
-        let h = unsafe { (&*hashes.add(target).cast::<AtomicU32>()).load(Ordering::Acquire) };
-        if h == 0 {
-            return MapEntryAtOutcome::Retry;
-        }
-        let rec = unsafe { &*records.add(target) };
-        return MapEntryAtOutcome::Found(
-            rec.key.get_relaxed(),
-            rec.value.get_relaxed(),
-            key_ty,
-            val_ty,
-        );
-    }
-
-    let mut seen = 0usize;
-    for i in 0..used {
-        let h = unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Acquire) };
-        if h != 0 {
-            if seen == target {
-                let rec = unsafe { &*records.add(i) };
-                return MapEntryAtOutcome::Found(
-                    rec.key.get_relaxed(),
-                    rec.value.get_relaxed(),
-                    key_ty,
-                    val_ty,
-                );
-            }
-            seen += 1;
-        }
-    }
-    MapEntryAtOutcome::Retry
-}
-
 /// Returns the `index`-th live `(key, value)` pair as a typed 2-tuple (`(K, V)`),
 /// or `Value::NULL` if `index` is negative or past the end.
 ///
 /// Lock-free seqlock with an O(1) direct-index fast path when `used == len` (`NB-126`, `NB-41`).
 pub unsafe fn map_entry_at(w: &mut OSWorker, map: Value, index: i64) -> Value {
-    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) || index < 0 {
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         return Value::NULL;
     }
     let Ok(target) = usize::try_from(index) else {
@@ -6384,46 +5726,23 @@ pub unsafe fn map_entry_at(w: &mut OSWorker, map: Value, index: i64) -> Value {
     };
     let mark = w.root_mark();
     let r_map = w.push_root(map);
-    let mut spins: u32 = 0;
-
-    let res = loop {
-        let map_ptr = value_as_raw_ptr(w.get_root(r_map)).cast::<MapObject>();
-        let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
-        let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
-        if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
-            spins = spins.wrapping_add(1);
-            if spins < 16 {
-                std::hint::spin_loop();
+    let found = unsafe {
+        read_map_rooted(w, r_map, |_, map| {
+            let table = MapTable::snapshot(map);
+            let mut records = 0..table.used;
+            let record = if load_map_count(&raw const (*map).len) as usize == table.used {
+                // No deleted records, so the entry is the record of that number.
+                records.nth(target)?
             } else {
-                w.poll_safepoint();
-                std::thread::yield_now();
-                spins = 0;
-            }
-            continue;
-        }
-        let attempt = unsafe { map_entry_at_seqlock_attempt(map_ptr, target) };
-        fence(Ordering::SeqCst);
-        let f2 = flags_atom.load(Ordering::Acquire);
-        let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
-        if (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
-            match attempt {
-                MapEntryAtOutcome::Found(k, v, key_ty, val_ty) => {
-                    break w.alloc_tuple_val(&[(key_ty, k), (val_ty, v)]);
-                }
-                MapEntryAtOutcome::OutOfBounds => break Value::NULL,
-                MapEntryAtOutcome::Retry => {}
-            }
-        }
-        spins = spins.wrapping_add(1);
-        if spins < 16 {
-            std::hint::spin_loop();
-        } else {
-            w.poll_safepoint();
-            std::thread::yield_now();
-            spins = 0;
-        }
+                let is_live = |&i: &usize| table.hash(i).load(Ordering::Acquire) != 0;
+                records.filter(is_live).nth(target)?
+            };
+            let rec = table.record(record);
+            let (key, val) = (rec.key.get_relaxed(), rec.value.get_relaxed());
+            Some([((*map).key_ty, key), ((*map).value_ty, val)])
+        })
     };
-
+    let res = found.map_or(Value::NULL, |pair| w.alloc_tuple_val(&pair));
     w.pop_roots_to(mark);
     res
 }
@@ -6451,63 +5770,7 @@ unsafe fn map_find_or_insert_fast(
         ));
         return Ok((Value::NULL, false));
     }
-    let mark = w.root_mark();
-    let r_map = w.push_root(map);
-    let r_key = w.push_root(key);
-    let r_default = w.push_root(default);
-
-    let hash = match unsafe { hash_value_fast(w, w.get_root(r_key)) } {
-        Ok(h) => h,
-        Err(FastHashErr::NeedsResumable) => {
-            w.pop_roots_to(mark);
-            return Err(NeedsResumable);
-        }
-        Err(FastHashErr::Unhashable(err)) => {
-            w.pop_roots_to(mark);
-            if !w.has_exception() {
-                w.throw_panic(RtPanic::UserPanic(&err));
-            }
-            return Ok((Value::NULL, false));
-        }
-    };
-    loop {
-        let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-        #[allow(clippy::cast_possible_truncation)]
-        let cap = unsafe { *(*obj).entries.as_ref().capacity() } as usize;
-        if cap == 0 {
-            unsafe { map_init_empty_locked(w, r_map, obj) };
-            continue;
-        }
-        let cur_key = w.get_root(r_key);
-        let probe_res = match unsafe { map_probe_locked(w, obj, cur_key, hash) } {
-            Ok(res) => res,
-            Err(NeedsResumable) => {
-                unsafe { unlock_container(obj) };
-                w.pop_roots_to(mark);
-                return Err(NeedsResumable);
-            }
-        };
-        let existed = probe_res.is_ok();
-        let cur_default = w.get_root(r_default);
-        match unsafe {
-            map_finish_get_or_insert_locked(w, obj, cur_key, cur_default, hash, probe_res)
-        } {
-            Ok(val) => {
-                w.pop_roots_to(mark);
-                return Ok((val, existed));
-            }
-            Err(Some(next_cap)) => {
-                if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
-                    w.pop_roots_to(mark);
-                    return Ok((Value::NULL, false));
-                }
-            }
-            Err(None) => {
-                w.pop_roots_to(mark);
-                return Ok((Value::NULL, false));
-            }
-        }
-    }
+    unsafe { map_upsert_fast(w, map, key, default, true) }
 }
 
 /// Makes `key` a key of `map` with value `null`, or removes it if `present` is false.
@@ -6983,7 +6246,9 @@ unsafe fn deep_copy_drain(w: &mut OSWorker, state: &mut DeepCopyState) {
                 if *has_pending {
                     *has_pending = false;
                     let h = *pending_hash;
-                    unsafe { map_insert_unique_with_hash(w, r_dst, r_pk, r_pv, h) };
+                    // The keys of `r_src` are distinct, and so are their copies.
+                    let is_key = |_: &OSWorker, _, _| Ok(false);
+                    let _ = unsafe { map_upsert_rooted(w, r_dst, r_pk, r_pv, h, false, is_key) };
                     w.set_root(r_pk, Value::NULL);
                     w.set_root(r_pv, Value::NULL);
                     continue;
@@ -7214,67 +6479,13 @@ unsafe fn deep_copy_rehash_map(
         return true;
     }
 
-    let len = rooted.len();
-    let cap = len.max(1);
-    let new_entries = w.alloc_map_entries(cap);
-    let r_entries =
-        w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_entries.cast::<Object>()) });
-    let r_index = if cap > SMALL_MAP_MAX_CAP {
-        let new_index = w.alloc_map_index((cap * 2).next_power_of_two());
-        Some(w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_index.cast::<Object>()) }))
-    } else {
-        None
-    };
-
-    let map = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-    let ne_raw = value_as_raw_ptr(w.get_root(r_entries));
-    let ne =
-        unsafe { ThinPtr::<MapEntriesObject>::from_addr(NonNull::new_unchecked(ne_raw.cast())) };
-    let ni = r_index.map(|ri| {
-        let ni_raw = value_as_raw_ptr(w.get_root(ri));
-        unsafe { ThinPtr::<MapIndexObject>::from_addr(NonNull::new_unchecked(ni_raw.cast())) }
-    });
-
-    let no_gc = w.no_gc();
+    let backing = alloc_map_backing_rooted(w, rooted.len());
     unsafe {
-        let dst_raw = ne.addr().as_ptr().cast::<u8>();
-        let dst_records = map_entries_records_ptr(dst_raw);
-        let dst_hashes = map_entries_hashes_ptr_raw(dst_raw, cap);
-        let (dst_slots_opt, mask_usize) = match ni {
-            Some(idx_ptr) => {
-                let idx_raw = idx_ptr.addr().as_ptr().cast::<u8>();
-                #[allow(clippy::cast_possible_truncation)]
-                let slot_count = *idx_ptr.as_ref().slot_count() as usize;
-                (Some(map_index_slots_ptr(idx_raw)), slot_count - 1)
-            }
-            None => (None, 0),
-        };
-
-        for (idx, &(r_k, r_v, h)) in rooted.iter().enumerate() {
-            let k = w.get_root(r_k);
-            let v = w.get_root(r_v);
-            let dst_rec = &*dst_records.add(idx);
-            w.heap().store_slot(no_gc, &dst_rec.key, k);
-            w.heap().store_slot(no_gc, &dst_rec.value, v);
-            *dst_hashes.add(idx) = h;
-            if let Some(dst_slots) = dst_slots_opt {
-                let mut b = (h as usize) & mask_usize;
-                while *dst_slots.add(b) != MAP_SLOT_EMPTY {
-                    b = (b + 1) & mask_usize;
-                }
-                let rec_u32 = u32::try_from(idx).expect("map entry count exceeds u32");
-                *dst_slots.add(b) = pack_map_slot(h, rec_u32);
-            }
-        }
-
-        publish_map_backing(w, map, ne, ni);
-        #[allow(clippy::cast_possible_truncation)]
-        let mask_u32 = mask_usize as u32;
-        let len_u32 = u32::try_from(len).expect("map entry count fits in u32");
-        (&*(&raw const (*map).mask).cast::<AtomicU32>()).store(mask_u32, Ordering::Release);
-        (&*(&raw const (*map).used).cast::<AtomicU32>()).store(len_u32, Ordering::Release);
-        (&*(&raw const (*map).len).cast::<AtomicU32>()).store(len_u32, Ordering::Release);
-        unlock_container(map);
+        let map = lock_container_rooted::<MapObject>(w, r_map);
+        let live = rooted
+            .iter()
+            .map(|&(r_k, r_v, h)| (w.get_root(r_k), w.get_root(r_v), h));
+        map_install_locked(w, map, backing, live);
     }
     w.pop_roots_to(mark);
     true
@@ -7392,384 +6603,49 @@ fn eq_prim_key(a: Value, b: Value) -> bool {
     false
 }
 
-enum PrimProbe {
-    Found(Value),
-    NotFound,
-    Retry,
-}
-
-/// Zero-cost concurrency primitives for primitive-key map fast paths:
-/// - On `wasm32` (single-threaded): plain loads/stores and a no-op write guard.
-/// - On native (multi-threaded): `Acquire`/`Release` atomics, seqlock validation,
-///   and an RAII [`MapWriteGuard`] that unlocks on drop if the fast path bails.
-#[cfg(target_family = "wasm")]
-mod map_sync {
-    use std::sync::atomic::Ordering;
-
-    use bex2_abi::{OSWorker, value_as_raw_ptr};
-    use bex2_heap_types::{MapEntriesObject, MapIndexObject, MapObject, ThinPtr, Value};
-
-    use super::{PrimLookupOutcome, PrimProbe, map_probe_prim_once};
-
-    #[inline]
-    pub(super) unsafe fn snapshot_header(
-        map_ptr: *mut MapObject,
-    ) -> (
-        ThinPtr<MapEntriesObject>,
-        Option<ThinPtr<MapIndexObject>>,
-        usize,
-        usize,
-    ) {
-        let ep = unsafe { (*map_ptr).entries };
-        #[allow(clippy::cast_possible_truncation)]
-        let cap = unsafe { *ep.as_ref().capacity() } as usize;
-        (
-            ep,
-            unsafe { (*map_ptr).index },
-            unsafe { (*map_ptr).used } as usize,
-            cap,
-        )
-    }
-
-    #[inline]
-    pub(super) unsafe fn snapshot_index_bounds(
-        map_ptr: *mut MapObject,
-        idx_ptr: ThinPtr<MapIndexObject>,
-    ) -> (usize, usize) {
-        #[allow(clippy::cast_possible_truncation)]
-        let sc = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
-        (unsafe { (*map_ptr).mask } as usize, sc)
-    }
-
-    #[inline]
-    pub(super) unsafe fn load_slot(ptr: *const u64) -> u64 {
-        unsafe { *ptr }
-    }
-
-    #[inline]
-    pub(super) unsafe fn load_hash(ptr: *const u32) -> u32 {
-        unsafe { *ptr }
-    }
-
-    #[inline]
-    pub(super) unsafe fn store_hash(ptr: *mut u32, hash: u32) {
-        unsafe { *ptr = hash };
-    }
-
-    #[inline]
-    pub(super) unsafe fn publish_slot(ptr: *mut u64, slot: u64) {
-        unsafe { *ptr = slot };
-    }
-
-    #[inline]
-    pub(super) unsafe fn store_used_and_len(obj: *mut MapObject, used: u32, len: u32) {
-        unsafe {
-            (*obj).used = used;
-            (*obj).len = len;
-        }
-    }
-
-    #[inline]
-    pub(super) unsafe fn lookup_prim(
-        _worker: &mut OSWorker,
-        map: Value,
-        key: Value,
-        hash: u32,
-    ) -> PrimLookupOutcome {
-        let map_ptr = value_as_raw_ptr(map).cast::<MapObject>();
-        match unsafe { map_probe_prim_once(map_ptr, key, hash) } {
-            PrimProbe::Found(v) => PrimLookupOutcome::Found(v),
-            PrimProbe::NotFound | PrimProbe::Retry => PrimLookupOutcome::Missing(key),
-        }
-    }
-
-    pub(super) struct MapWriteGuard {
-        obj: *mut MapObject,
-    }
-
-    impl MapWriteGuard {
-        #[inline]
-        #[allow(clippy::unnecessary_wraps)]
-        pub(super) unsafe fn try_lock(raw: *mut u8) -> Option<Self> {
-            Some(Self {
-                obj: raw.cast::<MapObject>(),
-            })
-        }
-
-        #[inline]
-        pub(super) fn obj(&self) -> *mut MapObject {
-            self.obj
-        }
-
-        #[inline]
-        pub(super) fn commit(self) {
-            unsafe {
-                (*self.obj).epoch.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    }
-}
-
-#[cfg(not(target_family = "wasm"))]
-mod map_sync {
-    use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
-
-    use bex2_abi::{OSWorker, value_as_raw_ptr};
-    use bex2_heap_types::{
-        MapEntriesObject, MapIndexObject, MapObject, ObjectHeaderFlags, ThinPtr, Value,
-    };
-
-    use super::{
-        PrimLookupOutcome, PrimProbe, map_probe_prim_once, snapshot_map_backing, try_lock_object,
-        unlock_container, unlock_map_bump_version,
-    };
-
-    #[inline]
-    pub(super) unsafe fn snapshot_header(
-        map_ptr: *mut MapObject,
-    ) -> (
-        ThinPtr<MapEntriesObject>,
-        Option<ThinPtr<MapIndexObject>>,
-        usize,
-        usize,
-    ) {
-        let u =
-            unsafe { (&*(&raw const (*map_ptr).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
-                as usize;
-        let (ep, idx_opt) = unsafe { snapshot_map_backing(map_ptr) };
-        let ep_raw = ep.addr().as_ptr().cast::<u8>();
-        #[allow(clippy::cast_possible_truncation)]
-        let cap = unsafe {
-            (&*ep_raw
-                .add(bex2_abi::MAP_ENTRIES_CAPACITY_OFFSET)
-                .cast::<AtomicU64>())
-                .load(Ordering::Relaxed) as usize
-        };
-        (ep, idx_opt, u, cap)
-    }
-
-    #[inline]
-    pub(super) unsafe fn snapshot_index_bounds(
-        map_ptr: *mut MapObject,
-        idx_ptr: ThinPtr<MapIndexObject>,
-    ) -> (usize, usize) {
-        let m =
-            unsafe { (&*(&raw const (*map_ptr).mask).cast::<AtomicU32>()).load(Ordering::Relaxed) }
-                as usize;
-        let idx_raw = idx_ptr.addr().as_ptr().cast::<u8>();
-        #[allow(clippy::cast_possible_truncation)]
-        let sc = unsafe {
-            (&*idx_raw
-                .add(bex2_abi::MAP_INDEX_SLOT_COUNT_OFFSET)
-                .cast::<AtomicU64>())
-                .load(Ordering::Relaxed) as usize
-        };
-        (m, sc)
-    }
-
-    #[inline]
-    pub(super) unsafe fn load_slot(ptr: *const u64) -> u64 {
-        unsafe { (&*ptr.cast::<AtomicU64>()).load(Ordering::Acquire) }
-    }
-
-    #[inline]
-    pub(super) unsafe fn load_hash(ptr: *const u32) -> u32 {
-        unsafe { (&*ptr.cast::<AtomicU32>()).load(Ordering::Acquire) }
-    }
-
-    #[inline]
-    pub(super) unsafe fn store_hash(ptr: *mut u32, hash: u32) {
-        unsafe { (&*ptr.cast::<AtomicU32>()).store(hash, Ordering::Release) };
-    }
-
-    #[inline]
-    pub(super) unsafe fn publish_slot(ptr: *mut u64, slot: u64) {
-        fence(Ordering::Release);
-        unsafe { (&*ptr.cast::<AtomicU64>()).store(slot, Ordering::Release) };
-    }
-
-    #[inline]
-    pub(super) unsafe fn store_used_and_len(obj: *mut MapObject, used: u32, len: u32) {
-        unsafe {
-            (&*(&raw const (*obj).used).cast::<AtomicU32>()).store(used, Ordering::Release);
-            (&*(&raw const (*obj).len).cast::<AtomicU32>()).store(len, Ordering::Release);
-        }
-    }
-
-    #[inline]
-    pub(super) unsafe fn lookup_prim(
-        worker: &mut OSWorker,
-        map: Value,
-        key: Value,
-        hash: u32,
-    ) -> PrimLookupOutcome {
-        let map_ptr = value_as_raw_ptr(map).cast::<MapObject>();
-        let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
-        let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
-        if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) == 0 {
-            let attempt = unsafe { map_probe_prim_once(map_ptr, key, hash) };
-            fence(Ordering::SeqCst);
-            let f2 = flags_atom.load(Ordering::Acquire);
-            let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
-            if (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
-                match attempt {
-                    PrimProbe::Found(v) => return PrimLookupOutcome::Found(v),
-                    PrimProbe::NotFound => return PrimLookupOutcome::Missing(key),
-                    PrimProbe::Retry => {}
-                }
-            }
-        }
-        // Contended slow path: root across safepoint backoff.
-        let mark = worker.root_mark();
-        let r_map = worker.push_root(map);
-        let r_key = worker.push_root(key);
-        let mut spins: u32 = 0;
-        loop {
-            let mp = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
-            let fa = unsafe { AtomicU8::from_ptr(mp.cast::<u8>().add(1)) };
-            let e1 = unsafe { (*mp).epoch.load(Ordering::Acquire) };
-            if (fa.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) == 0 {
-                let k = worker.get_root(r_key);
-                let attempt = unsafe { map_probe_prim_once(mp, k, hash) };
-                fence(Ordering::SeqCst);
-                let f2 = fa.load(Ordering::Acquire);
-                let e2 = unsafe { (*mp).epoch.load(Ordering::Relaxed) };
-                if (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
-                    match attempt {
-                        PrimProbe::Found(v) => {
-                            worker.pop_roots_to(mark);
-                            return PrimLookupOutcome::Found(v);
-                        }
-                        PrimProbe::NotFound => {
-                            let relocated_key = worker.get_root(r_key);
-                            worker.pop_roots_to(mark);
-                            return PrimLookupOutcome::Missing(relocated_key);
-                        }
-                        PrimProbe::Retry => {}
-                    }
-                }
-            }
-            spins = spins.wrapping_add(1);
-            if spins < 16 {
-                std::hint::spin_loop();
-            } else {
-                worker.poll_safepoint();
-                std::thread::yield_now();
-                spins = 0;
-            }
-        }
-    }
-
-    pub(super) struct MapWriteGuard {
-        obj: *mut MapObject,
-    }
-
-    impl MapWriteGuard {
-        #[inline]
-        pub(super) unsafe fn try_lock(raw: *mut u8) -> Option<Self> {
-            if unsafe { try_lock_object(raw) } {
-                fence(Ordering::SeqCst);
-                Some(Self {
-                    obj: raw.cast::<MapObject>(),
-                })
-            } else {
-                None
-            }
-        }
-
-        #[inline]
-        pub(super) fn obj(&self) -> *mut MapObject {
-            self.obj
-        }
-
-        #[inline]
-        pub(super) fn commit(self) {
-            unsafe { unlock_map_bump_version(self.obj) };
-            std::mem::forget(self);
-        }
-    }
-
-    impl Drop for MapWriteGuard {
-        #[inline]
-        fn drop(&mut self) {
-            unsafe { unlock_container(self.obj) };
-        }
-    }
-}
-
-/// Single probe of `map_ptr` for a primitive key.
-#[inline]
-unsafe fn map_probe_prim_once(map_ptr: *mut MapObject, key: Value, hash: u32) -> PrimProbe {
-    let (entries_ptr, index_opt, used, cap) = unsafe { map_sync::snapshot_header(map_ptr) };
-    if cap == 0 {
-        return PrimProbe::NotFound;
-    }
-    if used > cap {
-        return PrimProbe::Retry;
-    }
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    let records = unsafe { map_entries_records_ptr(entries_raw) };
-
-    if let Some(idx_ptr) = index_opt {
-        let (mask, slot_count) = unsafe { map_sync::snapshot_index_bounds(map_ptr, idx_ptr) };
-        if mask.checked_add(1) != Some(slot_count) || (slot_count & mask) != 0 {
-            return PrimProbe::Retry;
-        }
-        let slots = unsafe { map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>()) };
-        let mut bucket = (hash as usize) & mask;
-        for _ in 0..slot_count {
-            let slot = unsafe { map_sync::load_slot(slots.add(bucket)) };
-            if slot == 0 {
-                return PrimProbe::NotFound;
-            }
-            if slot != MAP_SLOT_TOMBSTONE && (slot & 0xFFFF_FFFF) == u64::from(hash) {
-                #[allow(clippy::cast_possible_truncation)]
-                let rec_idx = ((slot >> 32) - 1) as usize;
-                if rec_idx >= cap {
-                    return PrimProbe::Retry;
-                }
-                let rec = unsafe { &*records.add(rec_idx) };
-                if eq_prim_key(rec.key.get_relaxed(), key) {
-                    return PrimProbe::Found(rec.value.get_relaxed());
-                }
-            }
-            bucket = (bucket + 1) & mask;
-        }
-        return PrimProbe::Retry;
-    }
-
-    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
-    for i in 0..used {
-        let h = unsafe { map_sync::load_hash(hashes.add(i)) };
-        if h == hash {
-            let rec = unsafe { &*records.add(i) };
-            if eq_prim_key(rec.key.get_relaxed(), key) {
-                return PrimProbe::Found(rec.value.get_relaxed());
-            }
-        }
-    }
-    PrimProbe::NotFound
-}
-
-/// Result of a primitive-key map lookup.
-///
-/// On a miss, `Missing` carries the post-GC key value so callers that format
-/// `MapKeyNotFound` never dereference a stale pre-safepoint nursery address
-/// after a contended lookup.
-enum PrimLookupOutcome {
-    Found(Value),
-    Missing(Value),
-}
-
 /// Lock-free lookup of a primitive key in `map` (zero root pushes on uncontended reads).
+///
+/// A miss gives `key` back, as it is after any collection a contended lookup
+/// waited for, so callers that format `MapKeyNotFound` never see a stale address.
 #[inline]
 unsafe fn map_lookup_prim(
-    worker: &mut OSWorker,
+    w: &mut OSWorker,
     map: Value,
     key: Value,
     hash: u32,
-) -> PrimLookupOutcome {
-    unsafe { map_sync::lookup_prim(worker, map, key, hash) }
+) -> Result<Value, Value> {
+    let obj = value_as_raw_ptr(map).cast::<MapObject>();
+    let read = || unsafe {
+        let is_key = |entry| Ok(eq_prim_key(entry, key));
+        MapTable::snapshot(obj).find(hash, is_key, |_, rec| rec.value.get_relaxed())
+    };
+    match unsafe { MapObject::try_read(obj, read) } {
+        Some(found) => found.ok().and_then(Result::ok).ok_or(key),
+        None => unsafe { map_lookup_contended(w, map, key, hash) },
+    }
+}
+
+/// [`map_lookup_prim`] while a writer is active: roots across safepoint backoff.
+#[cold]
+unsafe fn map_lookup_contended(
+    w: &mut OSWorker,
+    map: Value,
+    key: Value,
+    hash: u32,
+) -> Result<Value, Value> {
+    let mark = w.root_mark();
+    let r_map = w.push_root(map);
+    let r_key = w.push_root(key);
+    let found = unsafe {
+        read_map_rooted(w, r_map, |w, map| {
+            let key = w.get_root(r_key);
+            let is_key = |entry| Ok(eq_prim_key(entry, key));
+            MapTable::snapshot(map).find(hash, is_key, |_, rec| rec.value.get_relaxed())
+        })
+    };
+    let found = found.ok().and_then(Result::ok).ok_or(w.get_root(r_key));
+    w.pop_roots_to(mark);
+    found
 }
 
 /// Fast non-resumable `Map.has` for statically-known primitive keys (`string`, `int`, `bool`).
@@ -7788,10 +6664,7 @@ pub unsafe extern "C" fn baml_rt_map_has_prim(
     }
     let key = value_from_parts(key_hdr, key_pay);
     let hash = hash_prim_key(key);
-    i64::from(matches!(
-        unsafe { map_lookup_prim(w, map, key, hash) },
-        PrimLookupOutcome::Found(_)
-    ))
+    i64::from(unsafe { map_lookup_prim(w, map, key, hash) }.is_ok())
 }
 
 /// Fast non-resumable `map[key]` for statically-known primitive keys (`string`, `int`, `bool`).
@@ -7814,11 +6687,11 @@ pub unsafe extern "C" fn baml_rt_map_get_prim(
     let key = value_from_parts(key_hdr, key_pay);
     let hash = hash_prim_key(key);
     let missing_key = match unsafe { map_lookup_prim(w, map, key, hash) } {
-        PrimLookupOutcome::Found(found) => {
+        Ok(found) => {
             unsafe { write_out(out, found) };
             return;
         }
-        PrimLookupOutcome::Missing(relocated_key) => relocated_key,
+        Err(relocated_key) => relocated_key,
     };
     // Cold miss path: keep the post-GC key rooted through error formatting.
     let mark = w.root_mark();
@@ -7828,109 +6701,6 @@ pub unsafe extern "C" fn baml_rt_map_get_prim(
     w.pop_roots_to(mark);
     w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
     unsafe { write_out(out, Value::NULL) };
-}
-
-/// Attempts an allocation-free in-place update or capacity-available insert on a
-/// locked (or single-threaded wasm) `MapObject`.
-///
-/// Consumes `guard`: commits and unlocks on `Some(prev)`, or automatically
-/// unlocks via `Drop` on `None` when empty-init or rehash is needed.
-#[inline]
-unsafe fn map_set_prim_locked_no_alloc(
-    w: &mut OSWorker,
-    guard: map_sync::MapWriteGuard,
-    key: Value,
-    val: Value,
-    hash: u32,
-) -> Option<Value> {
-    let obj = guard.obj();
-    let entries_ptr = unsafe { (*obj).entries };
-    #[allow(clippy::cast_possible_truncation)]
-    let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-    if cap == 0 {
-        return None;
-    }
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    let used = unsafe { (*obj).used } as usize;
-    let records = unsafe { map_entries_records_ptr(entries_raw) };
-    let index_opt = unsafe { (*obj).index };
-
-    let bucket_opt = if let Some(idx_ptr) = index_opt {
-        let mask = unsafe { (*obj).mask } as usize;
-        let slots = unsafe { map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>()) };
-        let mut bucket = (hash as usize) & mask;
-        let mut first_tombstone = None;
-        loop {
-            let slot = unsafe { map_sync::load_slot(slots.add(bucket)) };
-            if slot == 0 {
-                break;
-            }
-            if slot == MAP_SLOT_TOMBSTONE {
-                if first_tombstone.is_none() {
-                    first_tombstone = Some(bucket);
-                }
-            } else if (slot & 0xFFFF_FFFF) == u64::from(hash) {
-                #[allow(clippy::cast_possible_truncation)]
-                let rec_idx = ((slot >> 32) - 1) as usize;
-                let rec = unsafe { &*records.add(rec_idx) };
-                if eq_prim_key(rec.key.get_relaxed(), key) {
-                    let prev = rec.value.get_relaxed();
-                    w.heap().store_slot(w.no_gc(), &rec.value, val);
-                    guard.commit();
-                    return Some(prev);
-                }
-            }
-            bucket = (bucket + 1) & mask;
-        }
-        Some(first_tombstone.unwrap_or(bucket))
-    } else {
-        let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
-        for i in 0..used {
-            if unsafe { *hashes.add(i) } == hash {
-                let rec = unsafe { &*records.add(i) };
-                if eq_prim_key(rec.key.get_relaxed(), key) {
-                    let prev = rec.value.get_relaxed();
-                    w.heap().store_slot(w.no_gc(), &rec.value, val);
-                    guard.commit();
-                    return Some(prev);
-                }
-            }
-        }
-        None
-    };
-
-    // Miss: insert in place if capacity & load factor allow (zero GC allocation).
-    let live = unsafe { (*obj).len } as usize;
-    #[allow(clippy::cast_possible_truncation)]
-    let needs_rehash = match index_opt {
-        Some(idx_ptr) => {
-            let slot_count = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
-            used >= cap || (used + 1) * 10 > slot_count * 7
-        }
-        None => used >= cap,
-    };
-    if needs_rehash {
-        return None;
-    }
-    let Ok(used_u32) = u32::try_from(used) else {
-        return None;
-    };
-    let no_gc = w.no_gc();
-    unsafe {
-        let rec = &*records.add(used);
-        let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
-        w.heap().store_slot(no_gc, &rec.key, key);
-        w.heap().store_slot(no_gc, &rec.value, val);
-        map_sync::store_hash(hashes.add(used), hash);
-        if let (Some(idx_ptr), Some(bucket)) = (index_opt, bucket_opt) {
-            let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
-            map_sync::publish_slot(slots.add(bucket), pack_map_slot(hash, used_u32));
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        map_sync::store_used_and_len(obj, used_u32 + 1, (live + 1) as u32);
-    }
-    guard.commit();
-    Some(Value::NULL)
 }
 
 /// Fast non-resumable `map[key] = val` for statically-known primitive keys (`string`, `int`, `bool`).
@@ -7956,15 +6726,41 @@ pub unsafe extern "C" fn baml_rt_map_set_prim(
     let val = value_from_parts(val_hdr, val_pay);
     let hash = hash_prim_key(key);
 
-    // Uncontended, allocation-free fast path (zero root pushes; guard unlocks on bail).
-    if let Some(guard) = unsafe { map_sync::MapWriteGuard::try_lock(value_as_raw_ptr(map)) }
-        && let Some(prev) = unsafe { map_set_prim_locked_no_alloc(w, guard, key, val, hash) }
-    {
-        unsafe { write_out(out, prev) };
-        return;
+    // Uncontended, allocation-free fast path (zero root pushes).
+    let obj = value_as_raw_ptr(map).cast::<MapObject>();
+    let mut vals = [map, key, val];
+    if unsafe { try_lock_container(obj) } {
+        let is_key = |entry| Ok(eq_prim_key(entry, key));
+        let table = unsafe { MapTable::locked(obj) };
+        let probe = unsafe { table.find(hash, is_key, |pos, _| pos) }
+            .unwrap_or_else(|NeedsResumable| unreachable!("primitive keys compare in place"));
+        let bucket = match probe {
+            Ok((record, _)) => {
+                let prev = unsafe { table.replace_locked(w, obj, record, val, false) };
+                unsafe { write_out(out, prev) };
+                return;
+            }
+            Err(bucket) => bucket,
+        };
+        match unsafe { table.append_locked(w, obj, (key, val, hash), bucket) } {
+            Ok(()) => {
+                unsafe { write_out(out, Value::NULL) };
+                return;
+            }
+            Err(next_cap) => {
+                let grown = with_rooted(w, &mut vals, |w, r_map| unsafe {
+                    map_rehash_locked(w, r_map, obj, next_cap)
+                });
+                if !grown {
+                    unsafe { write_out(out, Value::NULL) };
+                    return;
+                }
+            }
+        }
     }
 
-    // Cold path: empty init, rehash, or lock contention (roots across GC).
+    // Cold path: after a rehash, or lock contention (roots across GC).
+    let [map, key, val] = vals;
     let prev = unsafe { map_set_fast(w, map, key, val) }.unwrap_or(Value::NULL);
     unsafe { write_out(out, prev) };
 }
@@ -8012,7 +6808,7 @@ pub unsafe extern "C" fn baml_rt_deep_copy(
     unsafe { write_out(out, res) };
 }
 
-/// Atomically test-and-sets [`ObjectHeaderFlags::CLEANED_UP`] on `obj` and
+/// Atomically test-and-sets [`CLEANED_UP`](bex2_heap_types::ObjectHeaderFlags::CLEANED_UP) on `obj` and
 /// returns `1` iff this call transitioned the flag from unset to set (BEP-042 /
 /// BEP-093 run-once `baml.Cleanup` finalizer guard).
 #[unsafe(no_mangle)]

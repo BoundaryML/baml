@@ -18,7 +18,7 @@ use bex2_abi::{
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
     AbiMutPtr, AbiPtr, ArrayObject, BytesObject, ClassObject, EnumObject, FUTURE_CANCELLED,
-    FUTURE_READY, FutureObject, MapObject, Object, ObjectHeader, ObjectLayout, RustInstanceData,
+    FUTURE_READY, FutureObject, Object, ObjectHeader, ObjectLayout, RustInstanceData,
     RustPayloadVTable, StartedCall, ThinArc, ThinPtr, TypeHead, TypeObject, Value,
 };
 use bex2_scheduler::{
@@ -743,33 +743,9 @@ pub unsafe extern "C" fn baml_native_rt_map_remove(
     } else {
         unsafe { *key }
     };
-    let mark = w.root_mark();
-    let r_key = w.push_root(k);
-    let hash = match unsafe { crate::ops::hash_value_fast(w, w.get_root(r_key)) } {
-        Ok(hash) => Some(hash),
-        Err(crate::ops::FastHashErr::NeedsResumable) => None,
-        Err(crate::ops::FastHashErr::Unhashable(message)) => {
-            w.pop_roots_to(mark);
-            crate::reflect::throw_user_panic(w, &message);
-            return 0;
-        }
+    let Some(removed) = (unsafe { crate::ops::map_remove_opt(w, map, k) }) else {
+        return 0;
     };
-    let removed = hash.and_then(|hash| unsafe {
-        let obj = crate::ops::lock_container_rooted::<MapObject>(w, map_slot);
-        let Ok(probe) = crate::ops::map_probe_locked(w, obj, w.get_root(r_key), hash) else {
-            crate::ops::unlock_container(obj);
-            return None;
-        };
-        let was_present = probe.is_ok();
-        let removed = crate::ops::map_finish_remove_locked(w, obj, probe);
-        Some(was_present.then_some(removed))
-    });
-    let removed = removed.unwrap_or_else(|| {
-        let (map, key) = (w.get_root(map_slot), w.get_root(r_key));
-        crate::ops::map_remove_if_present(w, map, key)
-    });
-    w.pop_roots_to(mark);
-    let Some(removed) = removed else { return 0 };
     unsafe { write_out(out, removed) };
     1
 }
@@ -1576,9 +1552,7 @@ pub unsafe extern "C" fn baml_native_rt_take_panic(
     let Some((panic, _)) = (unsafe { (*worker).take_exception() }) else {
         return 0;
     };
-    // The message is the first field of every panic that has one.
-    let message = unsafe { bex2_abi::read_instance_field(panic, 0) };
-    let message = message.and_then(|message| unsafe { crate::ops::read_str(message) });
+    let message = unsafe { crate::ops::panic_message(&panic) };
     let message = message.unwrap_or("the runtime refused the value");
     unsafe { write_fn(user_data, message.as_ptr(), message.len()) };
     1
