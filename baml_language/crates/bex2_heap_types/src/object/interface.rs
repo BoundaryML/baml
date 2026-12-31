@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use baml_type::TyTemplate;
 
@@ -155,7 +155,9 @@ pub struct MethodImpl {
 #[repr(C, align(16))]
 pub struct ImplRuleTableObject {
     pub(crate) header: ObjectHeader,
-    pub len: NonZeroU32,
+    /// Grows in place while there is room after the rules, so it is stored
+    /// with `Release` after the rules and loaded with `Acquire`.
+    pub len: AtomicU32,
     pub rules: [ThinPtr<ImplRuleObject>],
 }
 
@@ -163,7 +165,7 @@ pub struct ImplRuleTableObject {
 #[expect(unsafe_code)]
 unsafe impl ObjectTail for ImplRuleTableObject {
     unsafe fn tail_len(prefix: &Self) -> u64 {
-        u64::from(prefix.len.get())
+        u64::from(prefix.len.load(Ordering::Acquire))
     }
 }
 

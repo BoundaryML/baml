@@ -1456,3 +1456,54 @@ fn staged_graft_is_hidden_until_published_and_keeps_lexical_lookup() {
         vec![(ok.package_id, ok.packages[0])]
     );
 }
+
+#[test]
+fn repeated_loads_extend_the_rule_table_of_a_host_interface_in_place() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const LOADS: usize = 200;
+    let mut host = setup_host();
+    let app_mount = vec![("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() })];
+    let describe = host.host_describe_iface;
+    let w = &mut *host.worker;
+    let scion = build_dyn_a_scion();
+    let rules = || {
+        let table = unsafe { describe.as_ref() }.dynamic_rules().load();
+        table.map(|table| (table, unsafe { table.as_ref() }.rules()))
+    };
+
+    let mut tables = Vec::new();
+    let mut newest = Vec::new();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                let mut seen = 0;
+                while !done.load(Ordering::Acquire) {
+                    let Some((_, rules)) = rules() else { continue };
+                    assert!(seen <= rules.len(), "a rule disappeared");
+                    seen = rules.len();
+                    for rule in rules {
+                        assert_eq!(unsafe { rule.as_ref() }.interface, describe);
+                    }
+                }
+            });
+        }
+        for load in 1..=LOADS {
+            unsafe { graft_scion(w, &scion, &app_mount, false, None) }.expect("grafts");
+            let (table, rules) = rules().expect("the load added a rule");
+            assert_eq!(rules.len(), load);
+            newest.push(rules[load - 1]);
+            assert_eq!(rules, newest, "rules stay in load order");
+            if tables.last() != Some(&table) {
+                tables.push(table);
+            }
+        }
+        done.store(true, Ordering::Release);
+    });
+    assert!(
+        tables.len() <= 9,
+        "{LOADS} loads made {} rule tables",
+        tables.len()
+    );
+}

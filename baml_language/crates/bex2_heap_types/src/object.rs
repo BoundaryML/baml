@@ -563,8 +563,8 @@ mod tests {
     use std::{
         alloc::{Layout, alloc_zeroed, dealloc},
         mem,
-        num::NonZeroU32,
         ptr::{self, NonNull},
+        sync::atomic::AtomicU32,
     };
 
     use baml_type::TyTemplate;
@@ -950,7 +950,7 @@ mod tests {
 
         let (room, table) = room_for!(ImplRuleTableObject, 3);
         set!(table.header = header(ObjectLayout::ImplRuleTable));
-        set!(table.len = NonZeroU32::new(3).unwrap());
+        set!(table.len = AtomicU32::new(3));
         set_tail!(table.rules: ThinPtr<ImplRuleObject> = [nowhere(), nowhere(), nowhere()]);
         let read = unsafe { room.object().cast::<ImplRuleTableObject>().as_ref() };
         assert_eq!(read.rules().len(), 3);

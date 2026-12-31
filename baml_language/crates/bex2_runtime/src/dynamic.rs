@@ -21,10 +21,10 @@ use std::{
 };
 
 use baml_type::{Name, TyTemplate, TyTemplateInterface};
-use bex2_heap::impl_rule_table_alloc_size;
+use bex2_heap::{IMPL_RULE_TABLE_RULES_OFFSET, impl_rule_table_alloc_size};
 use bex2_heap_types::{
     ImplRuleObject, ImplRuleTableObject, InterfaceObject, MapEntry, ObjectLayout, PackageArena,
-    PackageObject, ThinPtr, TombstoneObject, TypeHead, TypeTag, write_header,
+    PackageObject, ThinPtr, TypeHead, TypeTag, write_header,
 };
 
 use crate::static_materialize::{ClassHooks, MaterializedProgram};
@@ -66,12 +66,61 @@ struct Inner {
     interface_requires: HashMap<usize, Box<[TyTemplateInterface<TypeHead>]>>,
     /// Rule tables installed as `dynamic_rules`: address and byte size. A
     /// replaced table stays, because a reader on another thread may hold it.
-    rule_tables: Vec<(NonNull<u8>, usize)>,
+    rule_tables: HashMap<NonNull<u8>, usize>,
     /// Every registered scion, in package id order, which is also type index
     /// order.
     scions: Vec<ScionEntry>,
     /// The published packages, in load order.
     loaded: Vec<(u32, ThinPtr<PackageObject>)>,
+}
+
+impl Inner {
+    /// Appends `rules` to the dynamic rules of `iface`, in place while its
+    /// table has room. Readers on other threads take no lock: they see the
+    /// rules up to the length they loaded, or a replaced table, which stays.
+    fn append_rules(&mut self, iface: ThinPtr<InterfaceObject>, rules: &[ThinPtr<ImplRuleObject>]) {
+        let slot = unsafe { iface.as_ref() }.dynamic_rules();
+        let old = slot.load();
+        let present = old.map_or(&[][..], |table| unsafe { table.as_ref() }.rules());
+        let len = present.len() + rules.len();
+        let count = u32::try_from(len).expect("rule count fits");
+        if let Some(table) = old
+            && impl_rule_table_alloc_size(len) <= self.rule_tables[&table.addr().cast()]
+        {
+            unsafe {
+                rule_slots(table)
+                    .add(present.len())
+                    .copy_from_nonoverlapping(rules.as_ptr(), rules.len());
+                table.as_ref().len().store(count, Ordering::Release);
+            }
+            return;
+        }
+
+        let size = impl_rule_table_alloc_size(len.next_power_of_two());
+        let layout = rule_table_layout(size);
+        // SAFETY: the layout has a non-zero size.
+        let raw = NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })
+            .unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
+        // SAFETY: the allocation has room for `len` rules, and a zeroed length.
+        let table = unsafe {
+            write_header(raw.as_ptr(), ObjectLayout::ImplRuleTable);
+            let table = ThinPtr::<ImplRuleTableObject>::from_addr(raw.cast());
+            let slots = rule_slots(table);
+            slots.copy_from_nonoverlapping(present.as_ptr(), present.len());
+            slots
+                .add(present.len())
+                .copy_from_nonoverlapping(rules.as_ptr(), rules.len());
+            table.as_ref().len().store(count, Ordering::Release);
+            table
+        };
+        slot.replace(old, table)
+            .expect("the registry lock admits one writer");
+        self.rule_tables.insert(raw, size);
+    }
+}
+
+fn rule_table_layout(size: usize) -> std::alloc::Layout {
+    std::alloc::Layout::from_size_align(size, 16).expect("rule table layout")
 }
 
 #[derive(Default)]
@@ -224,27 +273,11 @@ impl Registry {
             if rules.is_empty() || data.contains(&address(*iface)) {
                 continue;
             }
-            let slot = unsafe { iface.as_ref() }.dynamic_rules();
-            let old = slot.load();
-            let mut all = old.map_or_else(Vec::new, |t| unsafe { t.as_ref() }.rules().to_vec());
-            all.extend(rules.iter().map(|rule| unsafe {
-                ThinPtr::<ImplRuleObject>::from_addr(NonNull::from(rule).cast())
-            }));
-            let (table, raw, size) = alloc_rule_table(&all);
-            slot.replace(old, table)
-                .expect("the registry lock admits one writer");
-            // With one thread nobody can hold the replaced table.
-            #[cfg(stackless)]
-            if let Some(old) = old
-                && let Some(at) = inner
-                    .rule_tables
-                    .iter()
-                    .position(|t| t.0 == old.addr().cast())
-            {
-                let old = inner.rule_tables.swap_remove(at);
-                unsafe { free_rule_table(old) };
-            }
-            inner.rule_tables.push((raw, size));
+            let rules: Vec<_> = rules
+                .iter()
+                .map(|rule| unsafe { ThinPtr::from_addr(NonNull::from(rule).cast()) })
+                .collect();
+            inner.append_rules(*iface, &rules);
             self.virtual_cache_epoch.fetch_add(1, Ordering::Release);
         }
         inner.interface_assoc_names.extend(assoc_names);
@@ -296,8 +329,8 @@ impl Registry {
             unsafe { PackageArena::release(entry.arena) };
             drop(entry.resources);
         }
-        for table in inner.rule_tables.drain(..) {
-            unsafe { free_rule_table(table) };
+        for (table, size) in inner.rule_tables.drain() {
+            unsafe { std::alloc::dealloc(table.as_ptr(), rule_table_layout(size)) };
         }
     }
 }
@@ -330,32 +363,15 @@ const unsafe fn boxed<'a, T>(slice: &[T]) -> &'a [T] {
     unsafe { std::slice::from_raw_parts(slice.as_ptr(), slice.len()) }
 }
 
-unsafe fn free_rule_table((raw, size): (NonNull<u8>, usize)) {
-    let layout = std::alloc::Layout::from_size_align(size, 16).expect("rule table layout");
-    unsafe { std::alloc::dealloc(raw.as_ptr(), layout) };
-}
-
-fn alloc_rule_table(
-    rules: &[ThinPtr<ImplRuleObject>],
-) -> (ThinPtr<ImplRuleTableObject>, NonNull<u8>, usize) {
-    let size = impl_rule_table_alloc_size(rules.len());
-    let layout = std::alloc::Layout::from_size_align(size, 16).expect("rule table layout");
-    // SAFETY: the layout has a non-zero size.
-    let raw = NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })
-        .unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
-    let len = std::num::NonZeroU32::new(u32::try_from(rules.len()).expect("rule count fits"))
-        .expect("an appended rule table is not empty");
-    #[allow(clippy::ptr_as_ptr)]
-    let prefix = std::ptr::slice_from_raw_parts_mut(raw.as_ptr().cast::<TombstoneObject>(), 0)
-        as *mut ImplRuleTableObject;
+/// The slots after the header of `table`.
+fn rule_slots(table: ThinPtr<ImplRuleTableObject>) -> *mut ThinPtr<ImplRuleObject> {
+    // SAFETY: the slots are in the table's allocation.
     unsafe {
-        write_header(raw.as_ptr(), ObjectLayout::ImplRuleTable);
-        (&raw mut (*prefix).len).write(len);
-        let first = (&raw mut (*prefix).rules).cast::<ThinPtr<ImplRuleObject>>();
-        for (i, rule) in rules.iter().enumerate() {
-            first.add(i).write(*rule);
-        }
+        table
+            .addr()
+            .as_ptr()
+            .cast::<u8>()
+            .add(IMPL_RULE_TABLE_RULES_OFFSET)
+            .cast()
     }
-    let table = unsafe { ThinPtr::from_addr(raw.cast()) };
-    (table, raw, size)
 }
