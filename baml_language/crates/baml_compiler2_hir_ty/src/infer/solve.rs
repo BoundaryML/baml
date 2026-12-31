@@ -577,19 +577,6 @@ impl InferenceContext<'_> {
         names
     }
 
-    /// The failing bound of an ALMOST-matching blanket impl for an
-    /// interface expectation - `None` when no impl's implementor shape
-    /// matches the value, or every matching impl's bounds hold (the
-    /// mismatch then has some other cause). Diagnostic refinement only;
-    /// never consulted on a passing check.
-    pub(super) fn first_failing_blanket_bound(
-        &self,
-        actual: &Ty,
-        expected: &Ty,
-    ) -> Option<baml_type::Ty> {
-        crate::impls::first_failing_bound(&self.facts, actual, &InferInterface::of_ty(expected)?)
-    }
-
     /// The pattern-reachability oracle over this scope: can `pat` and
     /// `member` share a value under some realization of the in-scope rigid
     /// params? `Yes`/`Unknown` = possible, `No` = provably dead. Trust a

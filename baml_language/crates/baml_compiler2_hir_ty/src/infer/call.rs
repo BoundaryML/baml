@@ -134,9 +134,6 @@ impl InferenceContext<'_> {
     }
 
     pub(super) fn validate_runtime_type_operand(&mut self, body: &ExprBody, operand: ExprId) {
-        if !self.validated_runtime_operands.insert(operand) {
-            return;
-        }
         let got = self.infer_expr(body, operand, &Expectation::None);
         // A diagnosed operand stays quiet. Nothing else is exempt: an
         // `unknown` must be narrowed to a type with `match` or `is` before it
@@ -479,8 +476,8 @@ impl InferenceContext<'_> {
         {
             return Some((self.interface_member_callee(found, callee, call), true));
         }
-        let template_param = self.template_param_heads(head, segments);
-        if names_item && !template_param {
+        let template_param = self.template_param_head_ty(head, segments);
+        if names_item && template_param.is_none() {
             // A type parameter or scoped `type` binding at the head shadows
             // every item, as in Rust: the path names no package's function,
             // so the head is read as a plain name below.
@@ -513,9 +510,8 @@ impl InferenceContext<'_> {
         let (member, receiver_path) = qualified?;
         let (base, base_ty) = if local {
             (PathBase::Local, self.infer_path(callee))
-        } else if template_param {
-            let ty = self.template_param_ty(&segments[0]);
-            (PathBase::Local, ty.unwrap_or_else(Ty::error))
+        } else if let Some(ty) = template_param {
+            (PathBase::Local, ty)
         } else {
             // A global whose type depends on itself is still recorded: the
             // reference is an edge the initialization-order analysis must see.

@@ -11,7 +11,6 @@ use super::{
 };
 use crate::{
     layout,
-    lower::TypePosition,
     method_resolution::{
         InterfaceMember, MemberLookup, instantiate_member_signature, lookup_member,
         member_on_interface,
@@ -302,11 +301,7 @@ impl<'db> InferenceContext<'db> {
         let own_offset = owner.len();
         let mut instantiation = owner;
         if let Some(call) = call {
-            let position = if self.is_reflect_package_function_lookup(method) {
-                TypePosition::ExtractionContract
-            } else {
-                TypePosition::Existential
-            };
+            let position = self.type_arg_position(method);
             let name = callable_display_name(self.db, method);
             instantiation.extend(self.instantiation_args_at_offset(
                 call,

@@ -548,9 +548,7 @@ impl InferenceContext<'_> {
             for var in self.table.unsolved_vars_deeper_than(outer_universe) {
                 let bounds = self.table.var_bounds(var);
                 let decides_a_closing_param = bounds
-                    .lowers
                     .iter()
-                    .chain(bounds.uppers.iter())
                     .any(|bound| self.frame_scoped_param(&bound.ty, checkpoint).is_some());
                 if decides_a_closing_param && self.try_solve_bounded_var(var, &bounds) {
                     progressed = true;
@@ -564,26 +562,16 @@ impl InferenceContext<'_> {
             self.table.demote_to(var, outer_universe);
         }
         for (var, bounds) in self.table.unsolved_bounded_vars() {
-            let escaped = bounds
-                .lowers
-                .iter()
-                .chain(bounds.uppers.iter())
-                .find_map(|bound| {
-                    self.table
-                        .escaping_scoped_param(var, &bound.ty)
-                        .map(|param| (param, bound.clone()))
-                });
+            let escaped = bounds.iter().find_map(|bound| {
+                self.table
+                    .escaping_scoped_param(var, &bound.ty)
+                    .map(|param| (param, bound))
+            });
             let Some((param, bound)) = escaped else {
                 continue;
             };
             let value = self.table.resolve_completely(&bound.ty);
-            self.report_scoped_type_escape(
-                bound.anchor.unwrap_or(at),
-                &param,
-                &value,
-                ScopedTypeEscapeKind::Inferred,
-            );
-            self.refuse_with_error_fill(var);
+            self.refuse_scoped_escape(var, param, &value, Some(bound.anchor.unwrap_or(at)));
         }
         self.table.close_scopes_to(outer_universe);
     }
