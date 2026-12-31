@@ -38,6 +38,8 @@ An archive carries only its own target's `lib/<target>/`. Building for another r
 | any → `*-linux-gnu` | `rust-lld` from rustup (or `ld.lld` on `PATH`), or `BAML_CC` | supply a target glibc sysroot via `BAML_SYSROOT` (or an external cross-linker via `BAML_CC`); for zero-setup Linux cross-builds, target `*-unknown-linux-musl` |
 | any → `*-windows-msvc` | none bundled | set `BAML_CC` to an MSVC-compatible linker |
 
+Host builds on Linux go through `cc`. If rustup has the Rust version above, `cc` links with its `rust-lld`, which is faster, and with its own linker if that fails or if `BAML_CC` or `CC` is set.
+
 `baml-lld` is not shipped: `rust-lld` needs LLVM's ~100 MB shared library, and rustup already provides it.
 
 ## Release verification

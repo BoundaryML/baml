@@ -2054,6 +2054,22 @@ fn run_linker_cmd(mut cmd: Command, label: String) -> Result<(String, Output)> {
     Ok((label, output))
 }
 
+/// Where rustup keeps the `ld.lld` of the Rust version that `rust` functions are
+/// built with, if that is installed. Asking `rustc` would take about as long as
+/// this linker saves.
+fn rustup_lld_dir(host_triple: &str) -> Option<PathBuf> {
+    let rustup = non_empty_os_var("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(std::env::home_dir()?.join(".rustup")))?;
+    let dir = rustup
+        .join("toolchains")
+        .join(format!("{}-{host_triple}", crate::rust::RUST_VERSION))
+        .join("lib/rustlib")
+        .join(host_triple)
+        .join("bin/gcc-ld");
+    dir.join("ld.lld").is_file().then_some(dir)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn invoke_linker(
     target_triple: &str,
@@ -2170,60 +2186,75 @@ fn invoke_linker(
         };
 
         if use_cc_driver {
-            let (mut cmd, label) = cc_driver_command(linker_override);
-            if output_kind == NativeOutputKind::SharedLibrary {
-                cmd.arg("-shared")
-                    .arg("-Xlinker")
-                    .arg("-soname")
-                    .arg("-Xlinker")
-                    .arg(soname);
-            }
-            if let Some((exports, _)) = &version_script_path {
-                for sym in *exports {
-                    cmd.arg(format!("-Wl,--require-defined={sym}"));
+            let link_with = |lld: Option<&Path>| {
+                let (mut cmd, label) = cc_driver_command(linker_override);
+                if let Some(dir) = lld {
+                    cmd.arg("-B").arg(dir).arg("-fuse-ld=lld");
                 }
-            }
-            cmd.arg(&safe_obj).args(&safe_extra_objects);
-            if !safe_extra_archives.is_empty() || !safe_std_libs.is_empty() {
-                cmd.arg("-Wl,--start-group")
-                    .args(&safe_extra_archives)
-                    .args(&safe_std_libs)
-                    .arg(&safe_runtime)
-                    .arg("-Wl,--end-group");
-            } else {
-                cmd.arg(&safe_runtime);
-            }
-            for dir in &extras.lib_dirs {
-                cmd.arg("-L").arg(dir);
-            }
-            // Rust has its own `libunwind.a` for musl, which `cc` does not find.
-            // What is in it also comes with `cc`.
-            let system_libs = if is_linux_musl(target_triple) {
-                filter_musl_static_libs(&extras.native_static_libs)
-            } else {
-                extras.native_static_libs.clone()
+                if output_kind == NativeOutputKind::SharedLibrary {
+                    cmd.arg("-shared")
+                        .arg("-Xlinker")
+                        .arg("-soname")
+                        .arg("-Xlinker")
+                        .arg(soname);
+                }
+                if let Some((exports, _)) = &version_script_path {
+                    for sym in *exports {
+                        cmd.arg(format!("-Wl,--require-defined={sym}"));
+                    }
+                }
+                cmd.arg(&safe_obj).args(&safe_extra_objects);
+                if !safe_extra_archives.is_empty() || !safe_std_libs.is_empty() {
+                    cmd.arg("-Wl,--start-group")
+                        .args(&safe_extra_archives)
+                        .args(&safe_std_libs)
+                        .arg(&safe_runtime)
+                        .arg("-Wl,--end-group");
+                } else {
+                    cmd.arg(&safe_runtime);
+                }
+                for dir in &extras.lib_dirs {
+                    cmd.arg("-L").arg(dir);
+                }
+                // Rust has its own `libunwind.a` for musl, which `cc` does not find.
+                // What is in it also comes with `cc`.
+                let system_libs = if is_linux_musl(target_triple) {
+                    filter_musl_static_libs(&extras.native_static_libs)
+                } else {
+                    extras.native_static_libs.clone()
+                };
+                cmd.args(system_libs).arg("-o").arg(&safe_out);
+                match &symbols {
+                    LinkSymbols::Strip => {
+                        cmd.args(["-Wl,--gc-sections", "-Wl,--strip-debug"]);
+                    }
+                    LinkSymbols::Export => {
+                        cmd.arg("-rdynamic");
+                    }
+                    LinkSymbols::ExportOnly(_) => {
+                        if let Some((_, script)) = &version_script_path {
+                            cmd.args(["-Xlinker", "--version-script", "-Xlinker"])
+                                .arg(script);
+                        }
+                        cmd.arg("-Wl,--gc-sections");
+                        if release_mode {
+                            cmd.arg("-Wl,--strip-debug");
+                        }
+                    }
+                }
+                cmd.args(["-lm", "-lpthread", "-ldl"]);
+                run_linker_cmd(cmd, label)
             };
-            cmd.args(system_libs).arg("-o").arg(&safe_out);
-            match symbols {
-                LinkSymbols::Strip => {
-                    cmd.args(["-Wl,--gc-sections", "-Wl,--strip-debug"]);
-                }
-                LinkSymbols::Export => {
-                    cmd.arg("-rdynamic");
-                }
-                LinkSymbols::ExportOnly(_) => {
-                    if let Some((_, script)) = &version_script_path {
-                        cmd.args(["-Xlinker", "--version-script", "-Xlinker"])
-                            .arg(script);
-                    }
-                    cmd.arg("-Wl,--gc-sections");
-                    if release_mode {
-                        cmd.arg("-Wl,--strip-debug");
-                    }
-                }
+            // It is faster than the linker `cc` uses by itself. An old `cc` may
+            // not know the flag, and errors should name the usual linker.
+            if linker_override.is_none()
+                && let Some(lld) = rustup_lld_dir(host_triple)
+                && let Ok(linked) = link_with(Some(&lld))
+                && linked.1.status.success()
+            {
+                return Ok(linked);
             }
-            cmd.args(["-lm", "-lpthread", "-ldl"]);
-            run_linker_cmd(cmd, label)
+            link_with(None)
         } else {
             // Pure `baml-lld` (`rust-lld`) ELF linking: zero `gcc`, zero `zig`.
             let lld_path = resolve_baml_lld()?;
