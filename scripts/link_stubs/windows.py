@@ -39,41 +39,81 @@ MACHINES = {
 
 # Symbols the compiled BAML module defines, and one the linker defines.
 MODULE_PREFIX = "__baml_"
+MODULE_SYMBOLS = {
+    "baml_boundary_manifest",
+    "baml_boundary_manifest_len",
+    "baml_export_table",
+    "baml_global_count",
+    "baml_program_init",
+    "baml_stack_maps",
+    "baml_unwind_table",
+    "main",
+}
 LINKER_SYMBOLS = {"__ImageBase"}
 
+# Everything our archives' own objects import, also where an archive happens to carry
+# its own import library for it: which ones do varies from build to build.
 DLL_EXPORTS: Dict[str, str] = {
-    "advapi32": "SystemFunction036",
+    "advapi32": """
+        CryptAcquireContextW CryptDestroyKey CryptImportKey CryptReleaseContext
+        SystemFunction036
+    """,
     "api-ms-win-core-synch-l1-2-0": "WaitOnAddress WakeByAddressAll WakeByAddressSingle",
     "bcrypt": "BCryptGenRandom",
     "bcryptprimitives": "ProcessPrng",
-    "kernel32": """
-        AddVectoredExceptionHandler CancelIo CompareStringOrdinal CopyFileExW CreateDirectoryW
-        CreateEventW CreateFileW CreateHardLinkW CreateMutexA CreatePipe CreateProcessW
-        CreateSymbolicLinkW CreateThread CreateWaitableTimerExW DeleteFileW
-        DeleteProcThreadAttributeList DeviceIoControl DuplicateHandle ExitProcess FindClose
-        FindFirstFileExW FindNextFileW FlsAlloc FlsFree FlsSetValue FlushFileBuffers
-        FlushInstructionCache FormatMessageA FormatMessageW FreeEnvironmentStringsW
-        GetCommandLineW GetConsoleMode GetConsoleOutputCP GetCurrentDirectoryW GetCurrentProcess
-        GetCurrentProcessId GetCurrentThread GetCurrentThreadId GetEnvironmentStringsW
-        GetEnvironmentVariableW GetExitCodeProcess GetFileAttributesW GetFileInformationByHandle
-        GetFileInformationByHandleEx GetFileSizeEx GetFileType GetFinalPathNameByHandleW
-        GetFullPathNameW GetLogicalDrives GetModuleFileNameW GetModuleHandleExW GetModuleHandleW
-        GetOverlappedResult GetProcessHeap GetProcessId GetStdHandle GetSystemDirectoryW
-        GetSystemInfo GetSystemTimePreciseAsFileTime GetTempPathW GetWindowsDirectoryW HeapAlloc
-        HeapFree HeapReAlloc InitializeProcThreadAttributeList IsProcessorFeaturePresent
-        IsThreadAFiber LoadLibraryA LoadLibraryW LockFileEx MoveFileExW MultiByteToWideChar
-        QueryDosDeviceW QueryPerformanceCounter QueryPerformanceFrequency ReadConsoleW ReadFile
-        ReadFileEx ReleaseMutex RemoveDirectoryW RtlCaptureContext RtlLookupFunctionEntry
-        RtlVirtualUnwind SetCurrentDirectoryW SetEnvironmentVariableW SetFileAttributesW
-        SetFileInformationByHandle SetFilePointerEx SetFileTime SetHandleInformation
-        SetLastError SetStdHandle SetThreadStackGuarantee SetWaitableTimer SleepEx
-        SwitchToThread TerminateProcess UnlockFile UpdateProcThreadAttribute VirtualAlloc
-        VirtualFree VirtualProtect WaitForMultipleObjects WaitForSingleObject
-        WaitForSingleObjectEx WideCharToMultiByte WriteConsoleW WriteFileEx lstrlenW
+    "crypt32": """
+        CertAddCertificateContextToStore CertAddEncodedCTLToStore
+        CertAddEncodedCertificateToStore CertCloseStore
+        CertCreateCTLEntryFromCertificateContextProperties CertCreateCertificateContext
+        CertDeleteCertificateFromStore CertDuplicateCertificateChain
+        CertDuplicateCertificateContext CertDuplicateStore CertEnumCertificatesInStore
+        CertFreeCTLContext CertFreeCertificateChain CertFreeCertificateContext
+        CertGetCertificateContextProperty CertGetEnhancedKeyUsage CertOpenStore
+        CertSetCertificateContextProperty CertVerifyTimeValidity
+        CryptAcquireCertificatePrivateKey CryptBinaryToStringA CryptDecodeObjectEx
+        CryptEncodeObjectEx CryptHashCertificate CryptMsgEncodeAndSignCTL CryptStringToBinaryA
+        PFXExportCertStore PFXImportCertStore
     """,
+    "kernel32": """
+        AcquireSRWLockExclusive AcquireSRWLockShared AddVectoredExceptionHandler CancelIo
+        CancelIoEx CloseHandle CompareStringOrdinal ConnectNamedPipe CopyFileExW
+        CreateDirectoryW CreateEventW CreateFileW CreateHardLinkW CreateIoCompletionPort
+        CreateMutexA CreatePipe CreateProcessW CreateSymbolicLinkW CreateThread
+        CreateWaitableTimerExW DeleteFileW DeleteProcThreadAttributeList DeviceIoControl
+        DisconnectNamedPipe DuplicateHandle ExitProcess FindClose FindFirstFileExW FindNextFileW
+        FlsAlloc FlsFree FlsSetValue FlushFileBuffers FlushInstructionCache FormatMessageA
+        FormatMessageW FreeEnvironmentStringsW GetCommandLineW GetComputerNameExW GetConsoleMode
+        GetConsoleOutputCP GetConsoleScreenBufferInfo GetCurrentDirectoryW GetCurrentProcess
+        GetCurrentProcessId GetCurrentThread GetCurrentThreadId GetDynamicTimeZoneInformation
+        GetEnvironmentStringsW GetEnvironmentVariableW GetExitCodeProcess GetFileAttributesW
+        GetFileInformationByHandle GetFileInformationByHandleEx GetFileSizeEx GetFileType
+        GetFinalPathNameByHandleW GetFullPathNameW GetLastError GetLogicalDrives
+        GetModuleFileNameW GetModuleHandleA GetModuleHandleExW GetModuleHandleW GetNamedPipeInfo
+        GetOverlappedResult GetProcAddress GetProcessHeap GetProcessId
+        GetQueuedCompletionStatusEx GetStdHandle GetSystemDirectoryW GetSystemInfo
+        GetSystemTimePreciseAsFileTime GetTempPathW GetWindowsDirectoryW HeapAlloc HeapFree
+        HeapReAlloc InitOnceExecuteOnce InitializeProcThreadAttributeList InitializeSRWLock
+        IsProcessorFeaturePresent IsThreadAFiber LoadLibraryA LoadLibraryW LocalFree LockFileEx
+        MoveFileExW MultiByteToWideChar PostQueuedCompletionStatus QueryDosDeviceW
+        QueryPerformanceCounter QueryPerformanceFrequency ReOpenFile ReadConsoleW ReadFile
+        ReadFileEx ReleaseMutex ReleaseSRWLockExclusive ReleaseSRWLockShared RemoveDirectoryW
+        RtlCaptureContext RtlLookupFunctionEntry RtlVirtualUnwind SetConsoleMode
+        SetConsoleTextAttribute SetCurrentDirectoryW SetEnvironmentVariableW SetFileAttributesW
+        SetFileCompletionNotificationModes SetFileInformationByHandle SetFilePointerEx
+        SetFileTime SetHandleInformation SetLastError SetStdHandle SetThreadStackGuarantee
+        SetWaitableTimer Sleep SleepEx SwitchToThread TerminateProcess TlsAlloc TlsGetValue
+        TlsSetValue TryAcquireSRWLockShared UnlockFile UpdateProcThreadAttribute VirtualAlloc
+        VirtualFree VirtualProtect WaitForMultipleObjects WaitForSingleObject
+        WaitForSingleObjectEx WideCharToMultiByte WriteConsoleW WriteFile WriteFileEx lstrlenW
+    """,
+    "ncrypt": "NCryptFreeObject",
     "ntdll": """
-        NtCreateFile NtCreateNamedPipeFile NtOpenFile NtReadFile NtSetInformationFile
-        NtWriteFile RtlNtStatusToDosError
+        NtCancelIoFileEx NtCreateFile NtCreateNamedPipeFile NtDeviceIoControlFile NtOpenFile
+        NtReadFile NtSetInformationFile NtWriteFile RtlNtStatusToDosError
+    """,
+    "secur32": """
+        AcquireCredentialsHandleA DeleteSecurityContext FreeContextBuffer FreeCredentialsHandle
+        InitializeSecurityContextW QueryContextAttributesW
     """,
     "ucrtbase": """
         _CxxThrowException __CxxFrameHandler3 __acrt_iob_func __p___argc __p___argv
@@ -90,9 +130,10 @@ DLL_EXPORTS: Dict[str, str] = {
     """,
     "userenv": "GetUserProfileDirectoryW",
     "ws2_32": """
-        GetHostNameW WSADuplicateSocketW WSAGetLastError WSARecv WSASend WSASocketW WSAStartup
-        accept bind closesocket connect freeaddrinfo getaddrinfo getpeername getsockname
-        getsockopt ioctlsocket listen recv recvfrom select send sendto setsockopt shutdown
+        GetHostNameW WSADuplicateSocketW WSAGetLastError WSAIoctl WSAPoll WSARecv WSARecvFrom
+        WSASend WSASendMsg WSASendTo WSASocketW WSAStartup accept bind closesocket connect
+        freeaddrinfo getaddrinfo getpeername getsockname getsockopt ioctlsocket listen recv
+        recvfrom select send sendto setsockopt shutdown socket
     """,
 }
 
@@ -180,7 +221,7 @@ def place(needed_by: Dict[str, Set[str]], crt_defined: Set[str]) -> Dict[str, Li
     imports: Dict[str, Set[str]] = {}
     unplaced = []
     for symbol, users in sorted(needed_by.items()):
-        if symbol in crt_defined or symbol in LINKER_SYMBOLS or symbol.startswith(MODULE_PREFIX):
+        if symbol in crt_defined | LINKER_SYMBOLS | MODULE_SYMBOLS or symbol.startswith(MODULE_PREFIX):
             continue
         name = symbol[len("__imp_") :] if symbol.startswith("__imp_") else symbol
         dll = DLL_OF.get(name)
@@ -259,8 +300,7 @@ def stage(target: str, lib_dir: Path, out_dir: Path) -> None:
         # Every program links the runtime, but only some of the other archives. So an
         # archive may rely on the runtime's symbols, never on another archive's.
         runtime_defined, runtime_needed = link_symbols(archive_members(runtime.read_bytes()), machine)
-        # `main` is the compiled BAML module's.
-        for name, needed in [(CRT_LIB, crt_needed - {"main"}), (RUNTIME_LIB, runtime_needed)]:
+        for name, needed in [(CRT_LIB, crt_needed), (RUNTIME_LIB, runtime_needed)]:
             for symbol in needed:
                 needed_by.setdefault(symbol, set()).add(name)
         for archive in sorted(lib_dir.glob("*.lib")):

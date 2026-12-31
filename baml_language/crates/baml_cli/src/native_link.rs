@@ -2218,8 +2218,10 @@ fn build_lld_linux_args(
         args.extend([OsString::from("-soname"), soname.to_os_string()]);
     }
     if let Some((exports, version_script)) = export_only {
+        // LLVM's linker has no `--require-defined`, but reports a symbol of the
+        // version script that nothing defines.
         for sym in exports {
-            args.push(OsString::from(format!("--require-defined={sym}")));
+            args.push(OsString::from(format!("--undefined={sym}")));
         }
         let mut vs = OsString::from("--version-script=");
         vs.push(version_script.as_os_str());
@@ -2256,8 +2258,10 @@ fn build_lld_linux_args(
         } else if let Some(libc_a) = find_sysroot_file(&search_dirs, "libc.a") {
             args.push(libc_a.into_os_string());
         }
-        if let Some(unwind) = find_sysroot_file(&search_dirs, "libunwind.a") {
-            args.push(unwind.into_os_string());
+        for name in ["libunwind.a", "libbaml_crt.a"] {
+            if let Some(library) = find_sysroot_file(&search_dirs, name) {
+                args.push(library.into_os_string());
+            }
         }
         args.push(OsString::from("--end-group"));
     } else {

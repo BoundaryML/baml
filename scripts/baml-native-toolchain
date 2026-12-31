@@ -681,6 +681,12 @@ def stage_musl_sysroot(target: str, dest: Path) -> None:
     if not (source / "libc.a").is_file():
         raise SystemExit(f"{source} has no libc.a; run `rustup target add {target}`")
     shutil.copytree(source, dest / "sysroot", dirs_exist_ok=True)
+    if target.startswith("aarch64-"):
+        # Rust leaves `__clear_cache` to gcc's library, which we do not ship.
+        gnu = link_stubs("aarch64-unknown-linux-gnu")
+        machine = gnu.ARCHES["aarch64-unknown-linux-gnu"].machine
+        shims = {"shims.o": gnu.assemble("shims.rs", target)}
+        (dest / "sysroot" / "libbaml_crt.a").write_bytes(gnu.write_archive(shims, machine))
 
 
 def check(root: Path, target: str) -> None:

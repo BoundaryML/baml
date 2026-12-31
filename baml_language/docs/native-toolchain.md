@@ -23,6 +23,7 @@ Each `baml-language-<version>-<target>` release archive (for the targets in `rel
 | `lib/<target>/sysroot/` (Linux musl targets) | self-contained musl CRT objects, `libc.a`, LLVM `compiler-rt` `crtbegin`/`crtend`, and `libunwind.a` (MIT + Apache-2.0 with LLVM-exception) for zero-setup static Linux cross-linking |
 | `rust/` | standalone Rust SDK: `baml_native_rt` and its internal dependency closure, plus `rust-toolchain.toml` |
 | `assets/baml-vscode.vsix` | bundled VS Code extension package for `baml ide install` |
+| `licenses/baml-lld.txt` | licenses of the code in `baml-lld` |
 | `VERSION`, `LICENSE` | canonical release version (used by `baml-cli` to verify the installed toolchain root before lazily downloading additional target libraries) and license file |
 
 `baml-cli` discovers these beside its own executable (or via `BAML_TOOLCHAIN_DIR` / `$BAML_HOME/toolchains/<version>/`), so an installed toolchain needs no environment variables. Generated Cargo crates under `.baml/rust/` reference the SDK by absolute path; `baml-cli` writes `.baml/.gitignore` (`*`) and `Cargo.lock` records no path-dependency paths, so nothing machine-specific is committed.
@@ -89,8 +90,9 @@ Passing `--verify-wasm` (or supplying a `baml-language-<version>-wasm32-unknown-
 | `x86_64-pc-windows-msvc` | runs, best-effort (`continue-on-error`) |
 | `aarch64-apple-darwin` → `x86_64-unknown-linux-musl` & `aarch64-unknown-linux-musl` cross-build (`pure_baml`, `stdlib_cross` with `baml.fs`+`baml.http`, `pkg_regex`), executed on Linux x86_64 and arm64 | runs, best-effort |
 | `x86_64-unknown-linux-gnu` → `x86_64-unknown-linux-musl` & `aarch64-unknown-linux-musl` cross-build, executed on Linux x86_64 and arm64 | runs, best-effort |
+| macOS arm64, Linux x86_64 and Windows x86_64 hosts with no compiler, linker or SDK → each macOS, linux-gnu and windows-msvc target (18 pairs), run on the target | runs, best-effort |
 | `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` (native host) | not run natively (exercised as cross-build targets above; archives pass the layout check) |
-| `aarch64-pc-windows-msvc` | not run: no native verification job; archive still passes the layout check |
+| `aarch64-pc-windows-msvc` (native host) | not run as a build host; programs built for it run on a `windows-11-arm` runner |
 
 To verify a published release directly against the public manifest instead of local archives:
 

@@ -103,6 +103,20 @@ class MacosStubTests(unittest.TestCase):
         for name in ("_baml_rt_alloc", "___baml_class_4_File", "___dso_handle", "_common"):
             self.assertNotIn(name, self.stub("System"))
 
+    def test_accepts_the_archive_for_shared_libraries(self):
+        program = ["_baml_boundary_manifest", "_baml_export_table", "_baml_program_init"]
+        self.write_archive("libbex2_runtime.a", [("_malloc", UNDEFINED, 0)])
+        self.write_archive("libbex2_boundary.a", [(name, UNDEFINED, 0) for name in [*program, "_pipe"]])
+        self.stage()
+        self.assertIn("- '_pipe'", self.stub("System"))
+        for name in program:
+            self.assertNotIn(name, self.stub("System"))
+
+    def test_fails_on_a_runtime_function_that_no_archive_defines(self):
+        self.write_archive("libbex2_boundary.a", [("_baml_rt_alloc", UNDEFINED, 0)])
+        with self.assertRaisesRegex(SystemExit, "_baml_rt_alloc"):
+            self.stage()
+
     def test_ignores_local_and_debug_symbols(self):
         self.write_archive("libbex2_runtime.a", [("ltmp0", LOCAL, 0), ("_debug_only", DEBUG, 0)])
         self.stage()

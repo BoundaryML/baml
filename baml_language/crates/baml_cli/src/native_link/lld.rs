@@ -565,6 +565,20 @@ mod tests {
     }
 
     #[test]
+    fn elf_shared_library_arguments() {
+        let shared = args(LINUX, NativeOutputKind::SharedLibrary, "baml-lld").join(" ");
+        assert!(shared.starts_with("-flavor gnu "), "{shared}");
+        assert!(
+            shared.contains("--undefined=baml_lib_init --version-script=exports"),
+            "{shared}"
+        );
+        assert_eq!(
+            Link::exports_file(LINUX, &["a", "b"]),
+            "{ global: a; b; local: *; };\n"
+        );
+    }
+
+    #[test]
     fn coff_arguments() {
         let dir = tempfile::tempdir().unwrap();
         for file in ["kernel32.lib", "baml_crt.lib", "PROVENANCE.txt"] {
