@@ -2325,15 +2325,6 @@ impl BexScheduler {
         let wait = std::mem::replace(&mut t.active_wait, ActiveWait::None);
         match wait {
             ActiveWait::None => WaitResolution::Resume,
-            ActiveWait::AwaitAny { nodes, shielded } => {
-                // The nodes stay visible to the GC while they are linked.
-                t.active_wait = ActiveWait::AwaitAny { nodes, shielded };
-                if self.park_on_first_future(worker, task) {
-                    WaitResolution::ReParked
-                } else {
-                    WaitResolution::Resume
-                }
-            }
             ActiveWait::AsyncOp { op_ptr, shielded } => {
                 let shielded = shielded && !abandoned;
                 // Re-poll directly on `OSWorker.scheduler_sp` (8 MiB OS stack!) without
@@ -2471,6 +2462,16 @@ impl BexScheduler {
                     }
                 }
             }
+            // Cancellation comes first, so that `all_settled` and `with_timeout` never
+            // mistake it for an input's outcome or a deadline.
+            ActiveWait::AwaitAny { .. } => {
+                let winner = t.await_winner.load(Ordering::SeqCst);
+                if interrupted {
+                    Some(WaitEnd::Cancelled)
+                } else {
+                    (winner >= 0).then(|| WaitEnd::Value(Value::int(winner)))
+                }
+            }
             ActiveWait::Sleep { deadline_ns, timer } => {
                 if interrupted {
                     Some(WaitEnd::Cancelled)
@@ -2502,6 +2503,14 @@ impl BexScheduler {
         let t = unsafe { &mut *task };
         match std::mem::take(&mut t.active_wait) {
             ActiveWait::SingleFuture => t.await_node.future = Value::NULL,
+            ActiveWait::AwaitAny { mut nodes } => {
+                for node in &mut nodes {
+                    let fut = value_as_raw_ptr(node.future).cast::<FutureObject>();
+                    // SAFETY: `fut` is valid: no safepoint was reached since the GC
+                    // last updated `node`.
+                    unsafe { future_unlink_waiter(fut, node) };
+                }
+            }
             ActiveWait::Sleep {
                 timer: Some(timer), ..
             } => {
@@ -2608,7 +2617,7 @@ impl BexScheduler {
                 return StepNext::YieldToScheduler;
             }
             PARK_OP_AWAIT_SLOW => Self::start_await(worker, task),
-            PARK_OP_AWAIT_ANY => return self.handle_await_any(worker, task),
+            PARK_OP_AWAIT_ANY => Ok(Self::start_await_any(t)),
             PARK_OP_SLEEP => Ok(Self::start_sleep(t)),
             PARK_OP_ASYNC_AWAIT => return self.handle_async_await(slot, worker, task),
             PARK_OP_YIELD => {
@@ -2965,22 +2974,9 @@ impl BexScheduler {
         }
     }
 
-    fn handle_await_any(&self, worker: &mut OSWorker, task: *mut BexTask) -> StepNext {
-        // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let shielded = t.park_arg != 0 || t.shielded_depth > 0;
-        let futures_val = t.park_val0;
-
-        // An already-settled input does not skip the cancellation checkpoint:
-        // `all_settled` and `with_timeout` rely on `__await_any` delivering the
-        // caller's own cancellation over any settled input.
-        if !shielded && t.is_cancelled() {
-            t.park_val0 = Value::NULL;
-            Self::set_task_cancelled_exception(worker, task);
-            return StepNext::ContinueSameTask;
-        }
-
-        t.await_winner.store(-1, Ordering::Relaxed);
+    fn start_await_any(t: &mut BexTask) -> ActiveWait {
+        let task = ptr::from_mut(t);
+        let futures_val = std::mem::take(&mut t.park_val0);
         let generation = t.generation(Ordering::Acquire);
         let mut nodes = Vec::new();
         // When several inputs have already settled (their tasks all ran before
@@ -3012,17 +3008,15 @@ impl BexScheduler {
                 }
             }
         }
-        t.park_val0 = Value::NULL;
-        if let Some((_, index)) = first_settled {
-            // SAFETY: `task` has a valid `SwitchFrame`.
-            unsafe { t.set_switch_frame_result(Value::int(index)) };
-            return StepNext::ContinueSameTask;
+        let winner = first_settled.map_or(-1, |(_, index)| index);
+        t.await_winner.store(winner, Ordering::SeqCst);
+        if winner >= 0 {
+            nodes.clear();
         }
-
         for node in &mut nodes {
             let fut = value_as_raw_ptr(node.future).cast::<FutureObject>();
             // SAFETY: `fut` is valid, and `nodes` does not grow or move its
-            // elements again before `park_on_first_future` unlinks them.
+            // elements again before `end_wait` unlinks them.
             if !unsafe { future_link_waiter(fut, node) } {
                 // It settled since the scan. Another one may have done so first.
                 if let WaiterTarget::Task {
@@ -3040,53 +3034,7 @@ impl BexScheduler {
                 break;
             }
         }
-        t.active_wait = ActiveWait::AwaitAny { nodes, shielded };
-        if self.park_on_first_future(worker, task) {
-            StepNext::YieldToScheduler
-        } else {
-            StepNext::ContinueSameTask
-        }
-    }
-
-    /// Parks `task` until one of the futures in its `AwaitAny` wait settles, and
-    /// returns `true`. If the task is cancelled, delivers that instead. Failing
-    /// that, if a future has settled, delivers its index.
-    ///
-    /// The caller's own cancellation comes first, so that `all_settled` and
-    /// `with_timeout` never mistake it for an input's outcome or a deadline.
-    fn park_on_first_future(&self, worker: &mut OSWorker, task: *mut BexTask) -> bool {
-        // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let shielded = matches!(t.active_wait, ActiveWait::AwaitAny { shielded: true, .. });
-        let winner = loop {
-            t.set_state(TASK_PARKING, Ordering::SeqCst);
-            if self.is_root_abandoned(task) || (!shielded && t.is_cancelled()) {
-                break None;
-            }
-            let winner = t.await_winner.load(Ordering::SeqCst);
-            if winner >= 0 {
-                break Some(winner);
-            }
-            if self.commit_park(task) {
-                return true;
-            }
-        };
-        t.set_state(TASK_RUNNABLE, Ordering::Release);
-        if let ActiveWait::AwaitAny { mut nodes, .. } = std::mem::take(&mut t.active_wait) {
-            for node in &mut nodes {
-                let fut = value_as_raw_ptr(node.future).cast::<FutureObject>();
-                // SAFETY: `fut` is valid: no safepoint was reached since the GC
-                // last updated `node`.
-                unsafe { future_unlink_waiter(fut, node) };
-            }
-        }
-        if let Some(index) = winner {
-            // SAFETY: `task` has a valid `SwitchFrame`.
-            unsafe { t.set_switch_frame_result(Value::int(index)) };
-        } else {
-            Self::set_task_cancelled_exception(worker, task);
-        }
-        false
+        ActiveWait::AwaitAny { nodes }
     }
 
     fn start_sleep(t: &mut BexTask) -> ActiveWait {
