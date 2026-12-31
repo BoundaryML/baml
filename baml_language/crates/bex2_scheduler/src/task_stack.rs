@@ -3,9 +3,8 @@
 //! In the stackless model a task stack holds only compiled frames in plain
 //! memory (see `WASM_BACKEND.md`, "Linear-memory frames"): no machine stack
 //! pointer ever points into it, so it needs no guard pages, no `mmap`, and no
-//! switch frame. Each stack is one 16-byte-aligned allocation from the global
-//! allocator, acquired lazily when a task first runs and pooled for reuse when
-//! the task completes.
+//! switch frame. A task gets its stack when it first runs and gives it back
+//! when it completes.
 //!
 //! Frames hold no addresses of other frames, so a suspended task's stack can be
 //! moved. Tasks start with [`INITIAL_STACK_USABLE`] bytes and the driver moves
@@ -15,15 +14,9 @@
 //! This module replaces `stack.rs` under `cfg(stackless)` and offers the subset
 //! of its API the scheduler uses, under the same names.
 
-#[cfg(not(target_family = "wasm"))]
-use std::alloc::{alloc, dealloc};
 use std::{
-    alloc::Layout,
     io,
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use crate::stack_size::{DEFAULT_TASK_STACK_USABLE, MAIN_STACK_USABLE};
@@ -35,17 +28,15 @@ pub const MIN_TASK_STACK_USABLE: usize = 16 * 1024;
 
 pub const TASK_STACK_ALIGN: usize = 16;
 
-pub const LOCAL_STACK_CACHE_CAP: usize = 32;
-
-pub const MAX_POOLED_STACKS: usize = 64;
+/// Workers keep no stacks for themselves: there is one free list for all.
+pub const LOCAL_STACK_CACHE_CAP: usize = 0;
 
 /// The size given to [`set_task_stack_size`], or 0.
 static TASK_STACK_SIZE: AtomicUsize = AtomicUsize::new(0);
 
-/// Sets the size of task stacks, which then do not grow. The size is rounded up to a multiple
-/// of 16 and to at least [`MIN_TASK_STACK_USABLE`], and applies to root tasks
-/// too; `None` restores the default sizes. Stacks already pooled keep their size
-/// and are freed instead of reused once released.
+/// Sets the size of task stacks handed out from now on, for root tasks too. They then do not
+/// grow. The size is rounded up to a multiple of 16 and to at least
+/// [`MIN_TASK_STACK_USABLE`]. `None` restores the default sizes.
 pub fn set_task_stack_size(bytes: Option<usize>) {
     let size = bytes.map_or(0, |bytes| {
         bytes
@@ -82,25 +73,16 @@ pub struct BexTaskStack {
     usable_size: usize,
 }
 
-// SAFETY: the stack is plain memory exclusively owned by one task or the pool.
+// SAFETY: the stack is plain memory exclusively owned by one task.
 unsafe impl Send for BexTaskStack {}
 // SAFETY: as above; shared references expose only addresses.
 unsafe impl Sync for BexTaskStack {}
 
 impl BexTaskStack {
-    fn layout(usable_bytes: usize) -> io::Result<Layout> {
-        Layout::from_size_align(usable_bytes, TASK_STACK_ALIGN)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
-    }
-
+    /// Takes a stack of `usable_bytes` (a positive multiple of 16).
     pub fn try_allocate(usable_bytes: usize) -> io::Result<Self> {
         debug_assert!(usable_bytes > 0 && usable_bytes.is_multiple_of(TASK_STACK_ALIGN));
-        let layout = Self::layout(usable_bytes)?;
-        #[cfg(target_family = "wasm")]
-        let base = wasm_stacks::take(layout.size());
-        #[cfg(not(target_family = "wasm"))]
-        // SAFETY: `layout` has a non-zero size.
-        let base = unsafe { alloc(layout) };
+        let base = memory::take(usable_bytes);
         if base.is_null() {
             return Err(io::Error::new(
                 io::ErrorKind::OutOfMemory,
@@ -113,6 +95,7 @@ impl BexTaskStack {
         })
     }
 
+    /// Allocates a stack, panicking if there is no memory for it.
     pub fn allocate(usable_bytes: usize) -> Self {
         Self::try_allocate(usable_bytes).expect("failed allocating task stack")
     }
@@ -140,44 +123,63 @@ impl BexTaskStack {
 
 impl Drop for BexTaskStack {
     fn drop(&mut self) {
-        #[cfg(target_family = "wasm")]
-        wasm_stacks::give_back(self.base, self.usable_size);
-        #[cfg(not(target_family = "wasm"))]
-        if let Ok(layout) = Self::layout(self.usable_size) {
-            // SAFETY: `base` was allocated with this layout in `try_allocate`.
-            unsafe { dealloc(self.base, layout) };
+        memory::give_back(self.base, self.usable_size);
+    }
+}
+
+/// Memory for task stacks on native targets, which run this model only in tests:
+/// the Rust allocator.
+#[cfg(not(target_family = "wasm"))]
+mod memory {
+    use std::{
+        alloc::{Layout, alloc, dealloc},
+        ptr,
+    };
+
+    use super::TASK_STACK_ALIGN;
+
+    /// A stack of `size` bytes, or null.
+    pub(super) fn take(size: usize) -> *mut u8 {
+        Layout::from_size_align(size, TASK_STACK_ALIGN).map_or(ptr::null_mut(), |layout| {
+            // SAFETY: stacks have a non-zero size.
+            unsafe { alloc(layout) }
+        })
+    }
+
+    /// Frees a stack from [`take`].
+    pub(super) fn give_back(base: *mut u8, size: usize) {
+        if let Ok(layout) = Layout::from_size_align(size, TASK_STACK_ALIGN) {
+            // SAFETY: `take` allocated it with this layout.
+            unsafe { dealloc(base, layout) };
         }
     }
 }
 
-/// Task stacks on wasm, taken directly from `memory.grow` in chunks of
-/// several stacks and kept on per-size free lists.
+/// Memory for task stacks on wasm, taken directly from `memory.grow` in chunks of
+/// two stacks (grown ones one at a time) and kept on a free list per size.
 ///
 /// Through the Rust allocator (dlmalloc), every 256 KiB stack is a separate
 /// `memory.grow` and a new allocator segment: allocating and freeing
 /// thousands of stacks took time quadratic in their number, and once the
 /// stacks had used up the 4 GiB address space, the next small Rust
 /// allocation anywhere in the runtime aborted the module. Here stacks stop
-/// being created [`RESERVE_PAGES`] before the end of the address space, so
+/// being created `RESERVE_PAGES` before the end of the address space, so
 /// that running out of stacks is the clean `failed to allocate task stack`
 /// error and the rest of the runtime can still allocate.
 #[cfg(target_family = "wasm")]
-mod wasm_stacks {
-    use std::sync::Mutex;
+mod memory {
+    use std::{collections::BTreeMap, sync::Mutex};
 
     use bex2_heap::va_arena::WASM_PAGE_SIZE;
 
     use super::INITIAL_STACK_USABLE;
 
-    /// Initial stacks obtained per `memory.grow` (2 × 256 KiB = 512 KiB per chunk instead of
-    /// 4 MiB). Grown stacks are obtained one at a time.
-    const STACKS_PER_CHUNK: usize = 2;
-
     const RESERVE_PAGES: usize = 1024;
 
     const MAX_PAGES: usize = 65_536;
 
-    static FREE: Mutex<Vec<(usize, Vec<usize>)>> = Mutex::new(Vec::new());
+    /// Addresses of free stacks by size.
+    static FREE: Mutex<BTreeMap<usize, Vec<usize>>> = Mutex::new(BTreeMap::new());
 
     fn grow(pages: usize) -> Option<usize> {
         if core::arch::wasm32::memory_size(0).saturating_add(pages) > MAX_PAGES - RESERVE_PAGES {
@@ -191,96 +193,54 @@ mod wasm_stacks {
     }
 
     pub(super) fn take(size: usize) -> *mut u8 {
-        let mut free = FREE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let idx = match free.iter().position(|(s, _)| *s == size) {
-            Some(i) => i,
-            None => {
-                free.push((size, Vec::new()));
-                free.len() - 1
-            }
-        };
-        let list = &mut free[idx].1;
+        let mut free = FREE.lock().unwrap();
+        let list = free.entry(size).or_default();
         if let Some(addr) = list.pop() {
             return addr as *mut u8;
         }
         // Grown memory is page aligned, so every stack in a chunk is 16-byte
         // aligned.
-        let chunk = if size > INITIAL_STACK_USABLE {
-            1
-        } else {
-            STACKS_PER_CHUNK
-        };
-        for count in [chunk, 1] {
-            let Some(bytes) = size.checked_mul(count) else {
-                continue;
-            };
-            let pages = bytes.div_ceil(WASM_PAGE_SIZE);
-            if let Some(start) = grow(pages) {
-                list.extend((1..count).rev().map(|i| start + i * size));
-                return start as *mut u8;
-            }
+        let chunk = |count: usize| grow(size.checked_mul(count)?.div_ceil(WASM_PAGE_SIZE));
+        if size <= INITIAL_STACK_USABLE
+            && let Some(start) = chunk(2)
+        {
+            list.push(start + size);
+            return start as *mut u8;
         }
-        std::ptr::null_mut()
+        chunk(1).map_or(std::ptr::null_mut(), |start| start as *mut u8)
     }
 
     pub(super) fn give_back(base: *mut u8, size: usize) {
-        let mut free = FREE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match free.iter_mut().find(|(s, _)| *s == size) {
-            Some((_, list)) => list.push(base as usize),
-            None => free.push((size, vec![base as usize])),
-        }
+        let mut free = FREE.lock().unwrap();
+        free.entry(size).or_default().push(base as usize);
     }
 }
 
-pub struct TaskStackPool {
-    free: Mutex<Vec<BexTaskStack>>,
-}
+/// Stands in for the pool of the native model. A stack that is dropped is already
+/// free for reuse, so this holds none.
+pub struct BexStackArenaPool;
 
-impl TaskStackPool {
+impl BexStackArenaPool {
+    /// The arguments are those of the native pool. The stack size is read from
+    /// [`task_stack_usable_bytes`] whenever a stack is taken.
     pub fn new(_standard_usable: usize, _max_workers: usize) -> Self {
-        Self {
-            free: Mutex::new(Vec::new()),
-        }
+        Self
     }
 
-    fn fresh() -> io::Result<BexTaskStack> {
+    /// Takes a stack of the current size.
+    #[allow(clippy::unused_self)]
+    pub fn try_acquire_task_stack(&self) -> io::Result<BexTaskStack> {
         BexTaskStack::try_allocate(task_stack_usable_bytes())
     }
 
-    pub fn try_acquire_task_stack(&self) -> io::Result<BexTaskStack> {
-        let size = task_stack_usable_bytes();
-        let mut free = self
-            .free
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while let Some(stack) = free.pop() {
-            if stack.usable_size == size {
-                return Ok(stack);
-            }
-        }
-        drop(free);
-        Self::fresh()
-    }
-
+    /// As [`Self::try_acquire_task_stack`], panicking on failure.
     pub fn acquire_task_stack(&self) -> BexTaskStack {
         self.try_acquire_task_stack()
             .expect("failed acquiring task stack")
     }
 
-    pub fn try_acquire_for_worker(
-        &self,
-        local: &mut Vec<BexTaskStack>,
-    ) -> io::Result<BexTaskStack> {
-        let size = task_stack_usable_bytes();
-        while let Some(stack) = local.pop() {
-            if stack.usable_size == size {
-                return Ok(stack);
-            }
-        }
+    /// As [`Self::try_acquire_task_stack`].
+    pub fn try_acquire_for_worker(&self, _: &mut Vec<BexTaskStack>) -> io::Result<BexTaskStack> {
         self.try_acquire_task_stack()
     }
 
@@ -288,52 +248,18 @@ impl TaskStackPool {
         self.acquire_task_stack()
     }
 
+    /// Frees `stack` for reuse.
+    #[allow(clippy::unused_self)]
     pub fn release(&self, stack: BexTaskStack) {
-        if stack.usable_size != task_stack_usable_bytes() {
-            return;
-        }
-        let mut free = self
-            .free
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if free.len() < MAX_POOLED_STACKS {
-            free.push(stack);
-        }
+        drop(stack);
     }
 
-    pub fn release_for_worker(&self, local: &mut Vec<BexTaskStack>, stack: BexTaskStack) {
-        if stack.usable_size != task_stack_usable_bytes() {
-            return;
-        }
-        if local.len() < LOCAL_STACK_CACHE_CAP {
-            local.push(stack);
-        } else {
-            self.release(stack);
-        }
+    /// As [`Self::release`].
+    pub fn release_for_worker(&self, _: &mut Vec<BexTaskStack>, stack: BexTaskStack) {
+        self.release(stack);
     }
 
-    pub fn spill_worker_cache(&self, local: &mut Vec<BexTaskStack>, count: usize) {
-        for _ in 0..count {
-            let Some(stack) = local.pop() else {
-                break;
-            };
-            self.release(stack);
-        }
-    }
-
-    pub fn pooled_count(&self) -> usize {
-        self.free
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
-    }
+    /// Does nothing, because workers keep no stacks.
+    #[allow(clippy::unused_self)]
+    pub fn spill_worker_cache(&self, _: &mut Vec<BexTaskStack>, _: usize) {}
 }
-
-impl Default for TaskStackPool {
-    fn default() -> Self {
-        Self::new(task_stack_usable_bytes(), 1)
-    }
-}
-
-pub type BexStackArenaPool = TaskStackPool;
-pub type StackPool = TaskStackPool;
