@@ -104,6 +104,7 @@ class PlaceSymbols(unittest.TestCase):
             "__chkstk": {"a.lib"},
             "__ImageBase": {"a.lib"},
             "__baml_class_4_baml": {"a.lib"},
+            "baml_program_init": {"bex2_boundary.lib"},
         }
         self.assertEqual(
             windows.place(needed, {"__chkstk"}), {"kernel32": ["ReadFile"], "ucrtbase": ["memcpy"]}
