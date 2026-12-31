@@ -134,18 +134,26 @@ function parseJsonPreservingBigInts(src) {
   return JSON.parse(out);
 }
 
-/** Whether this host writes header values as UTF-8 itself, as Cloudflare Workers do against the standard. */
-const headersAreUtf8 = (() => {
-  try {
-    return new Headers({ x: "\u2713" }).has("x");
-  } catch {
-    return false;
+let headersAreUtf8;
+
+/**
+ * Whether this host writes header values as UTF-8 itself, as Cloudflare Workers do against the standard.
+ * Found out at the first use: Node loads its whole HTTP client for `Headers`.
+ */
+function hostHeadersAreUtf8() {
+  if (headersAreUtf8 === undefined) {
+    try {
+      headersAreUtf8 = new Headers({ x: "\u2713" }).has("x");
+    } catch {
+      headersAreUtf8 = false;
+    }
   }
-})();
+  return headersAreUtf8;
+}
 
 /** The UTF-8 bytes of `text` as the characters of the same numbers, which is how a host takes a header value. */
 function byteString(text) {
-  if (headersAreUtf8 || !/[^\0-\x7f]/.test(text)) return text;
+  if (!/[^\0-\x7f]/.test(text) || hostHeadersAreUtf8()) return text;
   return Array.from(encoder.encode(text), (b) => String.fromCharCode(b)).join("");
 }
 
@@ -1051,7 +1059,12 @@ export class BamlRuntime {
     let instance;
     if (resolved instanceof WebAssembly.Module) {
       instance = await WebAssembly.instantiate(resolved, imports);
-    } else if (typeof Response !== "undefined" && resolved instanceof Response) {
+    } else if (
+      // Buffers first: Node loads its whole HTTP client at the first `Response`.
+      !isBufferSource(resolved) &&
+      typeof Response !== "undefined" &&
+      resolved instanceof Response
+    ) {
       if (typeof WebAssembly.instantiateStreaming === "function") {
         try {
           ({ instance } = await WebAssembly.instantiateStreaming(resolved.clone(), imports));
@@ -1091,7 +1104,11 @@ export class BamlRuntime {
   #stderrSink;
   #fetch;
   #ownFetch;
-  #WebSocket;
+  #webSocketOption;
+  /** Read at the first use: Node loads its whole HTTP client for the global. */
+  get #WebSocket() {
+    return this.#webSocketOption ?? globalThis.WebSocket;
+  }
   #wsHeaders;
   #fs;
   #compiler;
@@ -1156,7 +1173,7 @@ export class BamlRuntime {
       : makeDefaultSink(2);
     this.#ownFetch = options.fetch != null;
     this.#fetch = options.fetch ?? globalThis.fetch?.bind(globalThis);
-    this.#WebSocket = options.WebSocket ?? globalThis.WebSocket;
+    this.#webSocketOption = options.WebSocket;
     this.#wsHeaders = isNode || options.WebSocket !== undefined;
     this.#fs = options.fs ?? null;
     if (isWasmModule(options.compiler)) {

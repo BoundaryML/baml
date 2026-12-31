@@ -364,6 +364,160 @@ if (isMainThread) {{
     );
 }
 
+/// The loader reads the host's time zone, `WebSocket`, `Response` and `Headers` only for a
+/// program that uses them, and still finds them then. In Node, each of them
+/// loads a large part of the standard library at its first use.
+#[test]
+fn wasm_loader_reads_host_globals_at_first_use() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("app.baml");
+    std::fs::write(
+        &src,
+        r#"
+function greet(name: string) -> string {
+  return `hello ${name}`;
+}
+
+function zone() -> string {
+  return baml.time.system_timezone();
+}
+
+function echo(url: string) -> string {
+  let ws = baml.ws.connect(url, {});
+  ws.send("ping");
+  let frame = ws.next();
+  ws.close(1000, "");
+  return match (frame) {
+    let text: string => text,
+    _ => "not text",
+  };
+}
+
+function get(url: string) -> string {
+  return baml.http.fetch(url).text();
+}
+"#,
+    )
+    .expect("write app.baml");
+    let out_base = tmp.path().join("app");
+    let build = baml_cli_cmd()
+        .args(["build", "--wasm", "--file", src.to_str().unwrap()])
+        .args(["-f", "greet", "-f", "zone", "-f", "echo", "-f", "get"])
+        .args(["-o", out_base.to_str().unwrap()])
+        .output()
+        .expect("build app");
+    assert!(
+        build.status.success(),
+        "build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let harness = tmp.path().join("harness.mjs");
+    std::fs::write(
+        &harness,
+        r#"
+import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as http from "node:http";
+
+const reads = { WebSocket: 0, Response: 0, Headers: 0, zone: 0 };
+class EchoSocket extends EventTarget {
+  readyState = 0;
+  constructor(url) {
+    super();
+    assert.equal(url, "ws://echo.test/");
+    setTimeout(() => {
+      this.readyState = 1;
+      this.dispatchEvent(new Event("open"));
+    }, 0);
+  }
+  send(data) {
+    const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+    setTimeout(() => {
+      this.dispatchEvent(Object.assign(new Event("message"), { data: `echo ${text}` }));
+    }, 0);
+  }
+  close(code = 1000, reason = "") {
+    this.readyState = 2;
+    setTimeout(() => {
+      this.readyState = 3;
+      this.dispatchEvent(Object.assign(new Event("close"), { code, reason, wasClean: true }));
+    }, 0);
+  }
+}
+const HostResponse = globalThis.Response;
+const HostHeaders = globalThis.Headers;
+const HostFormat = Intl.DateTimeFormat;
+Object.defineProperty(globalThis, "WebSocket", {
+  configurable: true,
+  get() { reads.WebSocket++; return EchoSocket; },
+});
+Object.defineProperty(globalThis, "Response", {
+  configurable: true,
+  get() { reads.Response++; return HostResponse; },
+});
+Object.defineProperty(globalThis, "Headers", {
+  configurable: true,
+  get() { reads.Headers++; return HostHeaders; },
+});
+Intl.DateTimeFormat = function () {
+  reads.zone++;
+  return { resolvedOptions: () => ({ timeZone: "Asia/Kolkata" }) };
+};
+
+const mod = await import("./app.mjs");
+const bytes = await fs.readFile(new URL("./app.wasm", import.meta.url));
+
+const rt = await mod.BamlRuntime.instantiate(bytes);
+assert.equal(await rt.call("greet", { name: "a" }), "hello a");
+assert.deepEqual(reads, { WebSocket: 0, Response: 0, Headers: 0, zone: 0 });
+
+assert.equal(await rt.call("zone", {}), "Asia/Kolkata");
+assert.ok(reads.zone > 0);
+
+assert.equal(await rt.call("echo", { url: "ws://echo.test/" }), "echo ping");
+assert.ok(reads.WebSocket > 0);
+
+const server = http.createServer((_req, res) => res.end("body"));
+await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
+const url = `http://127.0.0.1:${server.address().port}/`;
+assert.equal(await rt.call("get", { url }), "body");
+server.close();
+server.closeAllConnections();
+rt.close();
+
+// A caller's WebSocket is used without a look at the global.
+const before = reads.WebSocket;
+const own = await mod.BamlRuntime.instantiate(bytes, { WebSocket: EchoSocket });
+assert.equal(await own.call("echo", { url: "ws://echo.test/" }), "echo ping");
+assert.equal(reads.WebSocket, before);
+own.close();
+
+// A `Response` is still a source.
+Intl.DateTimeFormat = HostFormat;
+const fromResponse = await mod.BamlRuntime.instantiate(
+  new HostResponse(bytes, { headers: { "content-type": "application/wasm" } }),
+);
+assert.equal(await fromResponse.call("greet", { name: "b" }), "hello b");
+fromResponse.close();
+"#,
+    )
+    .expect("write harness");
+    let out = Command::new("node")
+        .arg(&harness)
+        .output()
+        .expect("run harness");
+    assert!(
+        out.status.success(),
+        "harness failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn stress_wide_frame_recursion_300_strings_and_gc_stress() {
     if !wasm_e2e_ready() {
