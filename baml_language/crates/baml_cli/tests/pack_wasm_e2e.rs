@@ -149,6 +149,23 @@ function write_and_read(path: string, content: string) -> string {
     );
     assert_eq!(std::fs::read_to_string(&real_file).unwrap(), "via-node-fs");
 
+    // The packed program reads the same settings as `baml run --wasm`.
+    let big_file = tmp.path().join("big.txt");
+    std::fs::write(&big_file, "x".repeat(12 << 20)).unwrap();
+    let read_big = |max_heap: &str| {
+        Command::new("node")
+            .arg(&mjs_path)
+            .args(["read_note", "--path"])
+            .arg(&big_file)
+            .env("BAML_WASM_MAX_HEAP", max_heap)
+            .output()
+            .expect("node sidecar cli with a heap limit")
+            .status
+            .success()
+    };
+    assert!(read_big(&(256 << 20).to_string()));
+    assert!(!read_big(&(4 << 20).to_string()));
+
     // 3. Test direct ESM `instantiate()`:
     //    - `programInfo()`
     //    - Default browser mode without `fs` -> raises `HostUnavailable`
