@@ -15,7 +15,7 @@ The rules in `../ownership.md` hold up in a model of the language. There is no c
 | Every program of up to 3 statements, from 110 kinds built around classes with a `drop`, with `x.drop()` among them | 1,835,130 tried and 146,790 accepted. None went wrong when run. |
 | Every program of up to 3 statements, from 92 kinds built around `AnyFunction`, its three kinds and `match` | 927,080 tried and 211,707 accepted. None went wrong when run. With programs of up to 2 statements, some do go wrong without the check at run time, or if `match` ignores the kind. |
 | `binding_lifetime`, asked after 211,707 accepted programs | It always said what the checker then allowed. |
-| 695 programs with a known answer, in `t.py`, `tdefer.py`, `tnew.py`, `tflow.py`, `treflect.py`, `torder.py` and `schedules/tests.py` | All accepted or rejected as expected, with cleanup in the right order. |
+| 699 programs with a known answer, in `t.py`, `tdefer.py`, `tnew.py`, `tflow.py`, `treflect.py`, `torder.py` and `schedules/tests.py` | All accepted or rejected as expected, with cleanup in the right order. |
 | Every snippet rewritten in Rust | All 161 compile once the error lines are taken out or fixed. Rust rejects 85 of the 98 error lines for the same reason. In 10 this design is stricter, and 3 have no Rust equivalent. |
 | Five machine-checked proofs, in Lean | See below. |
 
