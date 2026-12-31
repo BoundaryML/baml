@@ -22,10 +22,6 @@ OPTIONAL_SOURCES = {"go": "main.go"}
 REQUIRED = ("name", "description", "expect")
 
 
-def workloads_dir():
-    return ROOT / "workloads"
-
-
 def load_workload(path):
     path = Path(path)
     meta_path = path / "bench.toml"
@@ -44,9 +40,8 @@ def load_workload(path):
     category = path.parent.name
     return {
         "id": f"{category}/{path.name}",
-        # `category::name` is the stable identity: divan bench names and
-        # saved baselines are derived from it, so renaming a workload breaks
-        # its history.
+        # `category::name` is the stable identity: saved baselines are derived
+        # from it, so renaming a workload breaks its history.
         "name": f"{category}::{meta['name']}",
         "category": category,
         "description": meta["description"],
@@ -61,8 +56,8 @@ def load_workload(path):
     }
 
 
-def load_workloads(directory=None):
-    wdir = Path(directory) if directory else workloads_dir()
+def load_workloads():
+    wdir = ROOT / "workloads"
     if not wdir.is_dir():
         sys.exit(f"workloads directory not found: {wdir}")
     workloads = []

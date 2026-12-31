@@ -12,18 +12,6 @@ def fmt_ms(seconds):
         return f"{ms * 1000:.2f}µs"
 
 
-def fmt_ms_sd(med, sd):
-    if med is None:
-        return "FAIL"
-    if sd is None or sd <= 0 or med <= 0:
-        return fmt_ms(med)
-    rel = (sd / med) * 100
-    if rel >= 10:
-        return f"{fmt_ms(med)} ±{rel:.0f}%"
-    else:
-        return f"{fmt_ms(med)} ±{rel:.1f}%"
-
-
 def fmt_ratio(a, b):
     if b == 0:
         return "—"
@@ -34,36 +22,6 @@ def fmt_ratio(a, b):
         return f"{r:.1f}x"
     else:
         return f"{r:.2f}x"
-
-
-def fmt_delta_pct(old, new):
-    if old is None or new is None or old <= 0:
-        return "—"
-    pct = ((new - old) / old) * 100
-    return f"{pct:+.1f}%"
-
-
-GREEN = "\033[32m"
-RED = "\033[31m"
-DIM = "\033[2m"
-BOLD = "\033[1m"
-RESET = "\033[0m"
-
-
-def color_delta(pct_str, significant):
-    if pct_str == "—":
-        return pct_str
-    try:
-        val = float(pct_str.rstrip('%'))
-    except ValueError:
-        return pct_str
-    if not significant:
-        return f"{DIM}{pct_str}{RESET}"
-    if val < 0:
-        return f"{GREEN}{pct_str}{RESET}"
-    elif val > 0:
-        return f"{RED}{pct_str}{RESET}"
-    return pct_str
 
 
 def sig_marker(curr_med, curr_sd, base_med, base_sd):
