@@ -4341,342 +4341,13 @@ pub(crate) fn sentinel_type_ptr_for_realized(
     }
 }
 
-/// Attempts to bind EVERY `TyTemplate::TypeArgRef(slot)` in `pat` directly from
-/// existing `ThinPtr<TypeObject>`s already stored on `receiver` (or permanent
-/// primitive sentinels), performing ZERO `RealizedTy` clones and ZERO allocations.
-///
-/// Returns `true` when all bound slots in `pat` were directly resolved; returns
-/// `false` for nested compound patterns (e.g. `Box<A[]>`) that require canonical
-/// substitution through `RuntimeTypeContext`.
-unsafe fn bind_direct_type_objs_from_receiver(
-    sentinels: &bex2_heap::Sentinels,
-    receiver: Value,
-    pat: &TyTemplate<TypeHead>,
-    out: &mut [Option<Value>],
-) -> bool {
-    use crate::reflect::type_context::max_slot_in_template;
-    match pat {
-        TyTemplate::TypeArgRef(slot) => {
-            let idx = *slot as usize;
-            let Some(tv) = (unsafe { sentinel_type_val_for_value(sentinels, receiver) }) else {
-                return false;
-            };
-            if idx < out.len() && out[idx].is_none() {
-                out[idx] = Some(tv);
-            }
-            true
-        }
-        TyTemplate::List(inner) => {
-            if unsafe { value_layout(receiver) } != Some(ObjectLayout::Array) {
-                return max_slot_in_template(inner) == 0;
-            }
-            match inner.as_ref() {
-                TyTemplate::TypeArgRef(slot) => {
-                    let idx = *slot as usize;
-                    if idx < out.len() && out[idx].is_none() {
-                        let arr = value_as_raw_ptr(receiver).cast::<ArrayObject>();
-                        out[idx] = Some(unsafe { type_obj_val((*arr).ty) });
-                    }
-                    true
-                }
-                other => max_slot_in_template(other) == 0,
-            }
-        }
-        TyTemplate::Map { key, value } => {
-            if unsafe { value_layout(receiver) } != Some(ObjectLayout::Map) {
-                return max_slot_in_template(key) == 0 && max_slot_in_template(value) == 0;
-            }
-            let map = value_as_raw_ptr(receiver).cast::<MapObject>();
-            let key_ok = match key.as_ref() {
-                TyTemplate::TypeArgRef(slot) => {
-                    let idx = *slot as usize;
-                    if idx < out.len() && out[idx].is_none() {
-                        out[idx] = Some(unsafe { type_obj_val((*map).key_ty) });
-                    }
-                    true
-                }
-                other => max_slot_in_template(other) == 0,
-            };
-            if !key_ok {
-                return false;
-            }
-            match value.as_ref() {
-                TyTemplate::TypeArgRef(slot) => {
-                    let idx = *slot as usize;
-                    if idx < out.len() && out[idx].is_none() {
-                        out[idx] = Some(unsafe { type_obj_val((*map).value_ty) });
-                    }
-                    true
-                }
-                other => max_slot_in_template(other) == 0,
-            }
-        }
-        TyTemplate::Class(ph, pargs) => match unsafe { value_layout(receiver) } {
-            Some(ObjectLayout::Instance) => {
-                let raw = value_as_raw_ptr(receiver);
-                let inst = unsafe {
-                    ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                };
-                let inst_ref = unsafe { inst.as_ref() };
-                let cls = *inst_ref.class();
-                let target_cls = unsafe { ph.declaration().cast::<ClassObject>() };
-                if cls != target_cls
-                    && !(ph.type_tag().raw() != 0 && *inst_ref.type_tag() == ph.type_tag())
-                {
-                    return pargs.iter().all(|p| max_slot_in_template(p) == 0);
-                }
-                let ta_count = usize::from(*inst_ref.type_args());
-                let slots = unsafe { instance_slots_ptr(raw) };
-                for (i, p) in pargs.iter().enumerate() {
-                    match p {
-                        TyTemplate::TypeArgRef(slot) => {
-                            if i >= ta_count {
-                                return false;
-                            }
-                            let tv = unsafe { (*slots.add(i)).get_relaxed() };
-                            if unsafe { value_layout(tv) } != Some(ObjectLayout::Type) {
-                                return false;
-                            }
-                            let idx = *slot as usize;
-                            if idx < out.len() && out[idx].is_none() {
-                                out[idx] = Some(tv);
-                            }
-                        }
-                        other => {
-                            if max_slot_in_template(other) != 0 {
-                                return false;
-                            }
-                        }
-                    }
-                }
-                true
-            }
-            Some(ObjectLayout::RustInstance) => {
-                let raw = value_as_raw_ptr(receiver);
-                let ri = unsafe {
-                    ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                };
-                let ri_ref = unsafe { ri.as_ref() };
-                let cls = *ri_ref.class();
-                let target_cls = unsafe { ph.declaration().cast::<ClassObject>() };
-                if cls != target_cls
-                    && !(ph.type_tag().raw() != 0 && *ri_ref.type_tag() == ph.type_tag())
-                {
-                    return pargs.iter().all(|p| max_slot_in_template(p) == 0);
-                }
-                let slots = ri_ref.slots();
-                for (i, p) in pargs.iter().enumerate() {
-                    match p {
-                        TyTemplate::TypeArgRef(slot) => {
-                            let Some(&tp) = slots.get(i) else {
-                                return false;
-                            };
-                            let idx = *slot as usize;
-                            if idx < out.len() && out[idx].is_none() {
-                                out[idx] = Some(unsafe { type_obj_val(tp) });
-                            }
-                        }
-                        other => {
-                            if max_slot_in_template(other) != 0 {
-                                return false;
-                            }
-                        }
-                    }
-                }
-                true
-            }
-            _ => pargs.iter().all(|p| max_slot_in_template(p) == 0),
-        },
-        TyTemplate::Tuple(pelems) => {
-            if unsafe { value_layout(receiver) } != Some(ObjectLayout::Tuple) {
-                return pelems.iter().all(|p| max_slot_in_template(p) == 0);
-            }
-            let raw = value_as_raw_ptr(receiver);
-            let tup =
-                unsafe { ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
-            let len = unsafe { *tup.as_ref().len() } as usize;
-            if len != pelems.len() {
-                return pelems.iter().all(|p| max_slot_in_template(p) == 0);
-            }
-            let slots = unsafe { tuple_data_ptr(raw) };
-            for (i, p) in pelems.iter().enumerate() {
-                match p {
-                    TyTemplate::TypeArgRef(slot) => {
-                        let idx = *slot as usize;
-                        if idx < out.len() && out[idx].is_none() {
-                            out[idx] = Some(unsafe { type_obj_val((*slots.add(i)).ty) });
-                        }
-                    }
-                    other => {
-                        if max_slot_in_template(other) != 0 {
-                            return false;
-                        }
-                    }
-                }
-            }
-            true
-        }
-        other => max_slot_in_template(other) == 0,
-    }
-}
-
-/// Writes `frame` to `out_type_args`. Like the other frame fills, it only reports the count
-/// when that is more than `type_arg_cap`.
-unsafe fn write_realized_frame_type_args(
-    w: &mut OSWorker,
-    frame: &[RealizedTy<TypeHead>],
-    out_type_args: *mut Value,
-    type_arg_cap: usize,
-    out_n_frame: *mut usize,
-) {
-    let n_frame = frame.len();
-    if n_frame > type_arg_cap {
-        unsafe { write_out(out_n_frame, n_frame) };
-        return;
-    }
-    if n_frame == 0 || out_type_args.is_null() {
-        return;
-    }
-    let root_mark = w.root_mark();
-    for ty in frame.iter().take(n_frame) {
-        let tv = if let Some(sp) = sentinel_type_ptr_for_realized(w.sentinels(), ty) {
-            unsafe { type_obj_val(sp) }
-        } else {
-            let ptr = w.alloc_type(None, ty.clone());
-            unsafe { type_obj_val(ptr) }
-        };
-        w.push_root(tv);
-    }
-    for i in 0..n_frame {
-        let tv = w.get_root(root_mark + i);
-        unsafe { *out_type_args.add(i) = tv };
-    }
-    w.pop_roots_to(root_mark);
-    unsafe { write_out(out_n_frame, n_frame) };
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe fn fill_default_method_frame_args(
-    w: &mut OSWorker,
-    receiver: Value,
-    self_ty: RealizedTy<TypeHead>,
-    iface_type_args: *const Value,
-    effective_iface_args: usize,
-    out_type_args: *mut Value,
-    type_arg_cap: usize,
-    out_n_frame: *mut usize,
-) {
-    let n_frame = 1 + effective_iface_args;
-    if n_frame > type_arg_cap {
-        unsafe { write_out(out_n_frame, n_frame) };
-        return;
-    }
-    if out_type_args.is_null() {
-        return;
-    }
-    let sentinel_val =
-        unsafe { sentinel_type_val_for_value(w.sentinels(), receiver) }.or_else(|| {
-            sentinel_type_ptr_for_realized(w.sentinels(), &self_ty)
-                .map(|sp| unsafe { type_obj_val(sp) })
-        });
-    if let Some(self_ty_val) = sentinel_val {
-        unsafe { *out_type_args = self_ty_val };
-        for i in 1..n_frame {
-            unsafe { *out_type_args.add(i) = *iface_type_args.add(i - 1) };
-        }
-        unsafe { write_out(out_n_frame, n_frame) };
-        return;
-    }
-    let root_mark = w.root_mark();
-    for i in 0..effective_iface_args {
-        w.push_root(unsafe { *iface_type_args.add(i) });
-    }
-    let ptr = w.alloc_type(None, self_ty);
-    unsafe { *out_type_args = type_obj_val(ptr) };
-    for i in 1..n_frame {
-        unsafe { *out_type_args.add(i) = w.get_root(root_mark + (i - 1)) };
-    }
-    w.pop_roots_to(root_mark);
-    unsafe { write_out(out_n_frame, n_frame) };
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe fn try_fill_direct_impl_frame_args(
-    sentinels: &bex2_heap::Sentinels,
-    receiver: Value,
-    rule: &ImplRuleObject,
-    frame_tmpls: &[TyTemplate<TypeHead>],
-    iface_type_args: *const Value,
-    effective_iface_args: usize,
-    out_type_args: *mut Value,
-    type_arg_cap: usize,
-    out_n_frame: *mut usize,
-) -> bool {
-    use crate::reflect::type_context::max_slot_in_template;
-    let n_frame = frame_tmpls.len();
-    if n_frame > type_arg_cap {
-        unsafe { write_out(out_n_frame, n_frame) };
-        return true;
-    }
-    if n_frame == 0 || out_type_args.is_null() {
-        return true;
-    }
-    let mut max_needed = 0usize;
-    for tmpl in frame_tmpls {
-        let TyTemplate::TypeArgRef(slot) = tmpl else {
-            return false;
-        };
-        max_needed = max_needed.max((*slot as usize) + 1);
-    }
-    let mut stack_direct = [None::<Value>; 16];
-    let mut heap_direct: Vec<Option<Value>>;
-    let direct: &mut [Option<Value>] = if max_needed <= stack_direct.len() {
-        &mut stack_direct[..max_needed]
-    } else {
-        heap_direct = vec![None; max_needed];
-        &mut heap_direct[..]
-    };
-
-    if !unsafe {
-        bind_direct_type_objs_from_receiver(sentinels, receiver, &rule.for_ty_pattern, direct)
-    } {
-        return false;
-    }
-    let rule_iface_args = unsafe { rule.interface_args.as_slice_unchecked() };
-    for (i, pat) in rule_iface_args.iter().enumerate() {
-        if i >= effective_iface_args {
-            break;
-        }
-        if let TyTemplate::TypeArgRef(slot) = pat {
-            let idx = *slot as usize;
-            if idx < direct.len() && direct[idx].is_none() {
-                direct[idx] = Some(unsafe { *iface_type_args.add(i) });
-            }
-        } else if max_slot_in_template(pat) > 0 {
-            return false;
-        }
-    }
-    for (i, tmpl) in frame_tmpls.iter().enumerate() {
-        let TyTemplate::TypeArgRef(slot) = tmpl else {
-            return false;
-        };
-        let Some(tv) = direct.get(*slot as usize).copied().flatten() else {
-            return false;
-        };
-        unsafe { *out_type_args.add(i) = tv };
-    }
-    unsafe { write_out(out_n_frame, n_frame) };
-    true
-}
-
 /// Resolves the [`bex2_abi::TrampolineFn`] pointer AND unified leading `frame_type_args`
 /// for an interface virtual call without invoking it, keeping zero Rust frames
 /// on `BexTaskStack` when the target method suspends or migrates across `OSWorker`s.
 ///
 /// Resolves impl rules and complex `m.frame` substitutions (including generic
 /// bounds and `AssociatedTypeProjection`) through the single canonical
-/// `crate::reflect::type_context::RuntimeTypeContext`, while preserving a
-/// zero-allocation fast path for simple `TypeArgRef` frames and default methods.
+/// `crate::reflect::type_context::RuntimeTypeContext`.
 ///
 /// Returns null (with `w.has_exception() == true`) if no implementation exists.
 ///
@@ -4963,7 +4634,6 @@ unsafe fn resolve_virtual_uncached(
         )));
         return ptr::null();
     };
-    let idx = method_idx as usize;
     let iface_ref = unsafe { iface_ptr.as_ref() };
     let effective_iface_args = if iface_type_args.is_null() {
         0
@@ -4978,111 +4648,27 @@ unsafe fn resolve_virtual_uncached(
 
     let self_ty = crate::reflect::value_concrete_ty(w, receiver).unwrap_or(RealizedTy::Unknown);
     let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-    let iface_head = unsafe { TypeHead::new(*iface_ref.type_tag(), iface_ptr.cast::<Object>()) };
-
-    if let Some((rule, bindings)) = ctx.resolve_implements_rule(&self_ty, iface_head, &iface_args) {
-        let rule_methods = unsafe { rule.methods.as_slice_unchecked() };
-        if let Some(ArenaOption::Some(m)) = rule_methods.get(idx) {
-            let fn_ptr = unsafe { m.function.as_ref().entry.as_ptr().as_ptr().cast_const() };
-            let frame_tmpls = unsafe { m.frame.as_slice_unchecked() };
-            if !unsafe {
-                try_fill_direct_impl_frame_args(
-                    w.sentinels(),
-                    receiver,
-                    rule,
-                    frame_tmpls,
-                    iface_type_args,
-                    effective_iface_args,
-                    out_type_args,
-                    type_arg_cap,
-                    out_n_frame,
-                )
-            } {
-                let mut realized_frame = Vec::with_capacity(frame_tmpls.len());
-                for tmpl in frame_tmpls {
-                    let Ok(realized) = tmpl.substitute(&bindings, &ctx) else {
-                        let iface_name: &str = iface_ref.name();
-                        w.throw_panic(RtPanic::UserPanic(&format!(
-                            "VirtualCallError: failed to realize frame type args for `{iface_name}` method #{method_idx}"
-                        )));
-                        return ptr::null();
-                    };
-                    realized_frame.push(realized);
-                }
-                unsafe {
-                    write_realized_frame_type_args(
-                        w,
-                        &realized_frame,
-                        out_type_args,
-                        type_arg_cap,
-                        out_n_frame,
-                    );
-                }
-            }
-            return fn_ptr.cast::<c_void>();
+    let Some((function, frame)) =
+        ctx.resolve_virtual_method(&self_ty, iface_ptr, &iface_args, method_idx)
+    else {
+        let iface_name: &str = iface_ref.name();
+        w.throw_panic(RtPanic::UserPanic(&format!(
+            "VirtualCallError: no implementation of `{iface_name}` method #{method_idx}"
+        )));
+        return ptr::null();
+    };
+    let n_frame = frame.len();
+    if n_frame > type_arg_cap {
+        // Only counted, before anything is allocated: the caller makes room.
+        unsafe { write_out(out_n_frame, n_frame) };
+    } else if !out_type_args.is_null() {
+        for (i, ty) in frame.into_iter().enumerate() {
+            unsafe { *out_type_args.add(i) = type_obj_val(w.alloc_type(None, ty)) };
         }
-        if let Some(default_fn) = iface_ref.methods().get(idx).and_then(|m| m.default_fn) {
-            let fn_ptr = unsafe { default_fn.as_ref().entry.as_ptr().as_ptr().cast_const() };
-            unsafe {
-                fill_default_method_frame_args(
-                    w,
-                    receiver,
-                    self_ty,
-                    iface_type_args,
-                    effective_iface_args,
-                    out_type_args,
-                    type_arg_cap,
-                    out_n_frame,
-                );
-            }
-            return fn_ptr.cast::<c_void>();
-        }
-    } else if *iface_ref.has_default_impl() != 0
-        && effective_iface_args == 0
-        && let Some(default_fn) = unsafe { iface_ref.default_impl_methods().as_slice_unchecked() }
-            .get(idx)
-            .copied()
-            .flatten()
-    {
-        let fn_ptr = unsafe { default_fn.as_ref().entry.as_ptr().as_ptr().cast_const() };
-        unsafe {
-            fill_default_method_frame_args(
-                w,
-                receiver,
-                self_ty,
-                iface_type_args,
-                effective_iface_args,
-                out_type_args,
-                type_arg_cap,
-                out_n_frame,
-            );
-        }
-        return fn_ptr.cast::<c_void>();
-    } else if *iface_ref.is_tuple_compare() != 0
-        && ctx.type_implements(&self_ty, iface_head, &iface_args, &[])
-        && let Some(default_fn) = iface_ref.methods().get(idx).and_then(|m| m.default_fn)
-    {
-        let fn_ptr = unsafe { default_fn.as_ref().entry.as_ptr().as_ptr().cast_const() };
-        unsafe {
-            fill_default_method_frame_args(
-                w,
-                receiver,
-                self_ty,
-                iface_type_args,
-                effective_iface_args,
-                out_type_args,
-                type_arg_cap,
-                out_n_frame,
-            );
-        }
-        return fn_ptr.cast::<c_void>();
+        unsafe { write_out(out_n_frame, n_frame) };
     }
-
-    let iface_name: &str = iface_ref.name();
-    w.throw_panic(RtPanic::UserPanic(&format!(
-        "VirtualCallError: no implementation of `{iface_name}` method #{method_idx}"
-    )));
-    ptr::null()
+    let entry = unsafe { function.as_ref().entry.as_ptr().as_ptr().cast_const() };
+    entry.cast::<c_void>()
 }
 
 unsafe fn resolve_virtual_field_slot(
