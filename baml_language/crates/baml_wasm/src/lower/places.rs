@@ -13,11 +13,10 @@ use baml_native_plan::{
 use bex2_abi::{
     ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_CAPACITY_OFFSET, ARRAY_STORAGE_DATA_OFFSET,
     CELL_SIZE, CELL_VALUE_OFFSET, CLOSURE_CAPTURES_OFFSET, INSTANCE_CLASS_OFFSET,
-    INSTANCE_IDENTITY_ID_OFFSET, INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET,
-    INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, OBJECT_HEADER_LAYOUT_OFFSET,
-    OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET, TAG_OBJ_CELL,
-    TUPLE_DATA_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, VALUE_SIZE, WORD_SIZE,
-    instance_alloc_size,
+    INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
+    LARGE_OBJECT_THRESHOLD, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
+    OS_WORKER_ALLOCATION_LIMIT_OFFSET, TAG_OBJ_CELL, TUPLE_DATA_OFFSET, TUPLE_SLOT_SIZE,
+    TUPLE_SLOT_VALUE_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size,
 };
 use bex2_heap_types::{ObjectLayout, TAG_TRUNC_CLASS, TruncatedTypeTag};
 use wasm_encoder::Instruction as I;
@@ -666,9 +665,6 @@ impl<'a> FnCx<'_, 'a> {
                     self.get(cp);
                     self.i(I::I64ExtendI32U);
                     self.i(I::I64Store(mem(u32_of(INSTANCE_CLASS_OFFSET), 3)));
-                    self.get(raw);
-                    self.i64c(0);
-                    self.i(I::I64Store(mem(u32_of(INSTANCE_IDENTITY_ID_OFFSET), 3)));
                     for (i, s) in slots.iter().enumerate() {
                         self.store_val_plain(
                             raw,
@@ -694,9 +690,6 @@ impl<'a> FnCx<'_, 'a> {
                     self.get(cp);
                     self.i(I::I64ExtendI32U);
                     self.i(I::I64Store(mem(u32_of(INSTANCE_CLASS_OFFSET), 3)));
-                    self.get(raw);
-                    self.i64c(0);
-                    self.i(I::I64Store(mem(u32_of(INSTANCE_IDENTITY_ID_OFFSET), 3)));
                     for (i, s) in slots.iter().enumerate() {
                         self.store_val_plain(
                             raw,

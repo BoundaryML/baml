@@ -1,135 +1,5 @@
-//! Synchronization between tasks: `atomic` to guard an object's own state,
-//! `Semaphore` to cap how many holders run at once.
-
-/// Runs `fn` while holding `key`, and returns what it returns.
-///
-/// Only one task at a time runs an `atomic` block on a given key; others
-/// calling `atomic` with the same key wait their turn, in the order they
-/// arrived. Blocks on different keys never wait for each other. A task already
-/// inside an `atomic` block on a key (one nested in another, however many calls
-/// apart) enters again without waiting, and the key is released when the
-/// outermost block exits. A spawned task is a different task: it does not share
-/// its spawner's hold.
-///
-/// Only other `atomic` blocks on the same key are excluded; code that reads or
-/// writes the object outside such a block is not protected. Objects reachable
-/// from `key` are not locked with it.
-///
-/// A key is a class instance, compared by identity: every reference to one
-/// object is the same key, and two objects with equal fields are different
-/// keys. A value that passes through a host SDK comes back as a copy, which is
-/// a new object and so a new key.
-///
-/// A list holds every instance in it together. The block waits, holding none
-/// of them, until it can take all of them at once, so blocks naming the same
-/// objects in different orders take turns instead of deadlocking. Instances
-/// the task already holds are re-entered at once and stay held while it waits
-/// for the rest. The list is copied on entry: changing it inside `fn` does not
-/// change what is held.
-///
-/// `fn` runs once, in the calling task. The key is released however `fn` exits:
-/// returning, throwing, panicking or being cancelled. Writes `fn` made before
-/// exiting are kept, not rolled back. Waiting for the key is a cancellation
-/// checkpoint; taking a free key, or re-entering a held one, is not. The key
-/// stays held while `fn` awaits or does I/O.
-///
-/// # Parameters
-///
-/// - `key`: the object to hold, or a list of objects to hold together.
-///   A typed list like `Account[]` passes as
-///   `accounts.map((a) -> reflect.AnyClass { a })`.
-/// - `fn`: what to run while holding it.
-///
-/// # Returns
-///
-/// What `fn` returns.
-///
-/// # Throws
-///
-/// Whatever `fn` throws, after releasing the key.
-///
-/// # Examples
-///
-/// ```baml
-/// class Account {
-///     balance: int,
-///
-///     function deposit(self, amount: int) -> void {
-///         baml.sync.atomic(self, () -> void {
-///             self.balance += amount;
-///         })
-///     }
-/// }
-///
-/// // Two transfers in opposite directions take turns.
-/// function transfer(from: Account, to: Account, amount: int) -> bool {
-///     baml.sync.atomic([from, to], () -> bool {
-///         if (from.balance < amount) {
-///             return false;
-///         }
-///         from.deposit(-amount);   // this task holds `from`: enters at once
-///         to.deposit(amount);
-///         true
-///     })
-/// }
-/// ```
-function atomic<R, E>(key: reflect.AnyClass | reflect.AnyClass[], fn: () -> R throws E) -> R
-    throws E
-{
-    let held = _held(key);
-    let ticket = _enter(held);
-    // Armed before the wait, so a wait that ends in cancellation still runs
-    // it; `_exit` releases only keys this task holds.
-    defer { _exit(held) }
-    if (ticket != null) {
-        _wait(ticket);
-    }
-    fn()
-}
-
-//baml:trust_me_bro
-function _held<K>(key: K) -> K throws never {
-    `
-        bb0: {
-            _0 = heap.sync_held(copy _1);
-            return;
-        }
-    `
-}
-
-//baml:trust_me_bro
-function _enter(key: reflect.AnyClass | reflect.AnyClass[]) -> Ticket? throws never {
-    `
-        bb0: {
-            _0 = heap.sync_enter(copy _1);
-            return;
-        }
-    `
-}
-
-//baml:trust_me_bro(suspend)
-function _wait(ticket: Ticket) -> null throws never {
-    `
-        bb0: {
-            _0 = do_not_use_heap_call sync_wait(copy _1) -> [bb1];
-        }
-        bb1: {
-            return;
-        }
-    `
-}
-
-rust "baml_runtime" class Ticket {}
-
-//baml:trust_me_bro
-function _exit(key: reflect.AnyClass | reflect.AnyClass[]) -> void throws never {
-    `
-        bb0: {
-            _0 = heap.sync_exit(copy _1);
-            return;
-        }
-    `
-}
+//! Synchronization between tasks: `Semaphore` to cap how many holders run at
+//! once, `Channel` to pass values between them.
 
 /// A pool of `capacity` slots: at most that many holders run at once.
 ///
@@ -287,6 +157,14 @@ implement<T, E> root.spawn.Modifier<T, E> for Semaphore {
             ...plan,
             semaphores: plan.semaphores.concat([self]),
         }
+    }
+}
+
+/// (internal) A semaphore of one slot, used as a lock. It does not re-enter:
+/// a holder that takes it again waits forever. `Mutex` will replace it.
+function _lock() -> Semaphore throws never {
+    Semaphore.new(1) catch (_) {
+        root.errors.InvalidArgument => root.sys.panic("the capacity is positive"),
     }
 }
 

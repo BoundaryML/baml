@@ -1444,8 +1444,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Allocates an [`InstanceObject`] for `class` with `type_args` and `fields`
     /// (all rooted across allocation).
     ///
-    /// Copies `type_tag` from `class`, initializes `identity_id = 0`, and
-    /// registers the instance in `heap.drop_hook_instances` when `class.drop_hook.is_some()`.
+    /// Copies `type_tag` from `class`, and registers the instance in
+    /// `heap.drop_hook_instances` when `class.drop_hook.is_some()`.
     ///
     /// # Panics
     /// Panics if `type_args.len() != class.type_args` or `fields.len() != class.field_count`.
@@ -1501,7 +1501,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             (&raw mut (*prefix).fields).write(expected_fields);
             (&raw mut (*prefix).type_tag).write(type_tag);
             (&raw mut (*prefix).class).write(class);
-            (&raw mut (*prefix).identity_id).write(AtomicU32::new(0));
             let inst = thin_from_raw::<InstanceObject>(raw);
             let mut inst_mut = inst.as_mut();
             let dst = inst_mut.slots_mut();
@@ -1555,7 +1554,6 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             (&raw mut (*prefix).fields).write(field_count);
             (&raw mut (*prefix).type_tag).write(type_tag);
             (&raw mut (*prefix).class).write(class);
-            (&raw mut (*prefix).identity_id).write(AtomicU32::new(0));
             let inst = thin_from_raw::<InstanceObject>(raw);
             let mut inst_mut = inst.as_mut();
             for slot in inst_mut.slots_mut() {
