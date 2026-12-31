@@ -180,6 +180,8 @@ pub(crate) struct DecodeExtras {
     pub(crate) tagged_member: fn(&OSWorker, &JsonNode, &[Ty], bool) -> Option<TaggedMember>,
     /// The members no JSON can hold, by index, each with a sentence saying so.
     pub(crate) impossible_members: fn(&OSWorker, &[Ty], bool) -> ImpossibleMembers,
+    /// Whether BAML code decides the hash of a map key.
+    pub(crate) has_custom_hash: fn(&OSWorker, Value) -> bool,
     /// What a field JSON leaves out holds, if its type has an empty value.
     pub(crate) empty_value: fn(&mut OSWorker, &Ty) -> Option<Value>,
 }
@@ -609,6 +611,23 @@ fn decode_key(w: &mut OSWorker, key: &str, ty: &Ty, aliased: bool) -> Result<Val
     .map_err(|e| e.map_or_else(String::new, |e| e.message))
 }
 
+/// The key of a `map<ty, _>` that the JSON object key `key` spells. Refuses a
+/// key that hashes itself: [`map_set_decoded`] cannot call the hook, and no
+/// lookup would find the key without it.
+fn decode_map_key(
+    w: &mut OSWorker,
+    key: &str,
+    ty: &Ty,
+    aliased: bool,
+    extras: Option<&DecodeExtras>,
+) -> Result<Value, String> {
+    let value = decode_key(w, key, ty, aliased)?;
+    if extras.is_some_and(|extras| (extras.has_custom_hash)(w, value)) {
+        return Err("a map key with its own `baml.ops.Equals` cannot be read from JSON".to_owned());
+    }
+    Ok(value)
+}
+
 // ============================================================================
 // Containers
 // ============================================================================
@@ -978,7 +997,7 @@ impl<'n> Decoder<'n> {
         let map = new_map(w, entries.len(), key, value);
         let root = w.push_root(map);
         for (name, item) in entries {
-            let decoded = match decode_key(w, name, key, self.aliased) {
+            let decoded = match decode_map_key(w, name, key, self.aliased, self.extras) {
                 Ok(decoded) => decoded,
                 Err(message) => {
                     self.path.push(Step::Key(name));
@@ -1521,7 +1540,8 @@ impl TextDecoder<'_> {
                 let mut first = true;
                 while let Some(name) = self.scan.next_key(first).ok()? {
                     first = false;
-                    let name = decode_key(w, &name, key, self.aliased).ok()?;
+                    let name =
+                        decode_map_key(w, &name, key, self.aliased, Some(self.extras)).ok()?;
                     let r_key = w.push_root(name);
                     let decoded = self.value(w, value, 0)?;
                     // SAFETY: `root` holds the map.

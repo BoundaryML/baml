@@ -480,8 +480,8 @@ pub fn compile_object_reachable(
 
 /// Returns `true` when the program requires the full resumable host-boundary
 /// JSON/Display codec (custom `FromJson`/`ToJson` hooks, non-`baml.errors`
-/// `ToString` hooks, `@json.flatten`/`@json.fallback` fields, or dynamic
-/// compilation). Built-in `baml.errors.*` `ToString` hooks (such as
+/// `ToString` hooks, enums with their own `Equals`, `@json.flatten`/
+/// `@json.fallback` fields, or dynamic compilation). Built-in `baml.errors.*` `ToString` hooks (such as
 /// `baml.errors.Context`) are invoked directly by the lean error renderer and
 /// do not require the full resumable codec.
 fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
@@ -543,7 +543,13 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
                         return true;
                     }
                 }
-                baml_native_plan::reach::BuiltinHookInterface::Equals => {}
+                // Such an enum cannot be a map key in JSON, which the full
+                // codec checks.
+                baml_native_plan::reach::BuiltinHookInterface::Equals => {
+                    if matches!(rule.for_ty_pattern, baml_bcu::mir::TyTemplate::Enum(_)) {
+                        return true;
+                    }
+                }
             }
         }
     }

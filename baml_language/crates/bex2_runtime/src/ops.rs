@@ -704,11 +704,7 @@ pub(crate) unsafe fn hash_value_depth_fast(
             Ok(fold_hash_u32(acc))
         }
         ObjectLayout::EnumVariant => {
-            if let Some((iface, method_idx)) = lookup_structural_iface(w, HookKind::Hash)
-                && unsafe {
-                    resolve_custom_interface_method(w, val, Some(iface), method_idx).is_some()
-                }
-            {
+            if has_custom_hash(w, val) {
                 return Err(FastHashErr::NeedsResumable);
             }
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
@@ -2935,6 +2931,14 @@ pub(crate) unsafe fn map_insert_new_locked(
         unlock_map_bump_version(obj);
     }
     Ok(())
+}
+
+/// Whether BAML code decides the hash of the enum variant `val`.
+pub(crate) fn has_custom_hash(w: &OSWorker, val: Value) -> bool {
+    lookup_structural_iface(w, HookKind::Hash).is_some_and(|(iface, method)| {
+        // SAFETY: `val` is live, and so are interface declarations.
+        unsafe { resolve_custom_interface_method(w, val, Some(iface), method).is_some() }
+    })
 }
 
 /// The hash [`hash_value_fast`] gives a key that JSON can spell.

@@ -109,7 +109,7 @@ batches! {
     /// Programs that link the full codec by themselves: they have custom JSON
     /// hooks, or use library types that do, such as those of `baml.fs`.
     host: WASM_FULL {
-        archives, deadlocks, files, hooks_everywhere, json_hooks, network, process_io, type_values,
+        archives, deadlocks, enum_keys, files, hooks_everywhere, json_hooks, network, process_io, type_values,
         unix_paths, zones_and_clocks,
     }
 

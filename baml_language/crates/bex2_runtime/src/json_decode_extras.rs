@@ -2,7 +2,7 @@
 //! programs need, and what links type algebra or calls BAML code.
 //!
 //! Native code always has them. A wasm32 program has them if `baml_wasm` found
-//! an override, `@json.flatten`, `@json.fallback` or runtime compilation in it.
+//! an override, an enum with its own `Equals`, `@json.flatten`, `@json.fallback` or runtime compilation in it.
 
 use baml_type::{
     HeadDisplay, Literal, RealizedTy, RuntimeTy,
@@ -11,9 +11,9 @@ use baml_type::{
     },
     json_tags::{TagTree, Untagged, tag_tree},
 };
-use bex2_abi::{OSWorker, enum_variant_to_value};
+use bex2_abi::{OSWorker, enum_variant_to_value, value_layout};
 use bex2_heap_types::{
-    ClassKind, ClassObject, EnumObject, ThinPtr, TypeAliasObject, TypeHead, Value,
+    ClassKind, ClassObject, EnumObject, ObjectLayout, ThinPtr, TypeAliasObject, TypeHead, Value,
 };
 
 use crate::{
@@ -23,7 +23,8 @@ use crate::{
         literal_matches, literal_value, member_fit, new_instance, new_map, new_tuple, store_slot,
     },
     ops::{
-        is_concrete_media_class, resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
+        has_custom_hash, is_concrete_media_class, resolve_custom_enum_from_json_hook,
+        resolve_custom_from_json_hook,
     },
     reflect::type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
     resumable::{defer_override, place_deferred, replace_deferred},
@@ -37,6 +38,11 @@ pub(crate) static DECODE_EXTRAS: DecodeExtras = DecodeExtras {
     replaced: replace_deferred,
     tagged_member,
     impossible_members,
+    has_custom_hash: |w, key| {
+        // SAFETY: `key` is live.
+        let layout = unsafe { value_layout(key) };
+        layout == Some(ObjectLayout::EnumVariant) && has_custom_hash(w, key)
+    },
     empty_value: |w, ty| empty_value(w, ty, &mut Vec::new()),
 };
 

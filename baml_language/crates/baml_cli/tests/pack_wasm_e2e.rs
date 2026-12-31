@@ -4443,6 +4443,40 @@ try {{
     );
 }
 
+/// An enum with its own `Equals` is all that makes this program link the check
+/// for it. `parity_e2e` runs more such calls, in a build that always has it.
+#[test]
+fn enum_map_key_with_its_own_equals_is_refused_wasm_e2e() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("app.baml");
+    std::fs::write(
+        &src,
+        r#"
+enum Shade { Light, Dark }
+implements baml.ops.Equals for Shade {
+    function eq(self, other: Self) -> bool { true }
+    function hash(self, state: baml.hash.Hasher) -> void { baml.ops.Equals.hash("same", state) }
+}
+function dark(m: map<Shade, int>) -> int { m[Shade.Dark] }
+"#,
+    )
+    .expect("write app.baml");
+    let out = baml_cli_cmd()
+        .args(["run", "--wasm", "--file"])
+        .arg(&src)
+        .args(["dark", "--", "--m", r#"{"Dark":2}"#])
+        .output()
+        .expect("run baml run --wasm");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.contains("its own `baml.ops.Equals`"),
+        "{stderr}"
+    );
+}
+
 /// What a wasm program gets from its host: the environment, stdin, the clock's
 /// zone and the facts in `baml.sys`. `parity_e2e` compares ordinary calls with
 /// native; this covers what its table cannot express.
