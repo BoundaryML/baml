@@ -2,7 +2,7 @@
 
 import clsx from 'clsx';
 import type React from 'react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 type FileData = {
   code: string;
@@ -160,6 +160,7 @@ export const VSCodeMock: React.FC<VSCodeMockProps> = ({
               )}
             >
               {lines.map((_, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: renders sequential 1-based line numbers
                 <div key={`line-${i + 1}`}>{i + 1}</div>
               ))}
             </div>

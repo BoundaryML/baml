@@ -1,14 +1,14 @@
 /* eslint-disable @typescript-eslint/require-await */
 /* eslint-disable @typescript-eslint/no-floating-promises */
 'use server';
-import path from 'path';
+import path from 'node:path';
 import {
   type ExecutionError,
   type OutputMessage,
   Sandbox,
 } from '@e2b/code-interpreter';
 import { createStreamableValue } from 'ai/rsc';
-import { type ICodeBlock } from '@/lib/mdx/baml-block/baml-project-panel/types';
+import type { ICodeBlock } from '@/lib/mdx/baml-block/baml-project-panel/types';
 
 export interface OutputLine {
   error: boolean;
@@ -31,11 +31,11 @@ export const runCode = async (
       const sandbox = await Sandbox.create(
         code.language === 'typescript' ? TS_TEMPLATE : PY_TEMPLATE,
         {
-          timeoutMs: 5_000,
           envs: {
             BAML_LOG: 'info',
             BOUNDARY_PROXY_URL: 'https://fiddle-proxy.fly.dev',
           },
+          timeoutMs: 5_000,
         },
       );
 
@@ -58,18 +58,18 @@ export const runCode = async (
         await sandbox.files.write('/home/user/main.ts', code.code);
         const res = await sandbox.commands.run('tsx main.ts', {
           cwd: '/home/user',
-          onStdout: (output: string) => {
-            console.log('outputttt', output);
-            stream.update({
-              error: false,
-              line: output,
-              timestamp: Date.now() * 1000,
-            });
-          },
           onStderr: (output: string) => {
             console.log('stderrrrrr', output);
             stream.update({
               error: true,
+              line: output,
+              timestamp: Date.now() * 1000,
+            });
+          },
+          onStdout: (output: string) => {
+            console.log('outputttt', output);
+            stream.update({
+              error: false,
               line: output,
               timestamp: Date.now() * 1000,
             });
@@ -79,14 +79,14 @@ export const runCode = async (
       } else {
         console.log('running python code');
         const res = await sandbox.runCode(code.code, {
-          // language: code.language.replace("py", "python"),
-
-          onStdout: (output: OutputMessage) => {
-            console.log('output', output);
+          onError: (error: ExecutionError) => {
+            console.log('error', error);
             stream.update({
-              error: output.error,
-              line: output.line,
-              timestamp: output.timestamp,
+              error: true,
+              line: error.value,
+              // note the traceback has more info but it seems it leaks env vars right now
+              // error.traceback
+              timestamp: Date.now() * 1000,
             });
           },
           onStderr: (output: OutputMessage) => {
@@ -97,14 +97,14 @@ export const runCode = async (
               timestamp: output.timestamp,
             });
           },
-          onError: (error: ExecutionError) => {
-            console.log('error', error);
+          // language: code.language.replace("py", "python"),
+
+          onStdout: (output: OutputMessage) => {
+            console.log('output', output);
             stream.update({
-              error: true,
-              line: error.value,
-              // note the traceback has more info but it seems it leaks env vars right now
-              // error.traceback
-              timestamp: Date.now() * 1000,
+              error: output.error,
+              line: output.line,
+              timestamp: output.timestamp,
             });
           },
         });

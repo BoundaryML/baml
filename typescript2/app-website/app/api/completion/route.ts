@@ -14,7 +14,7 @@ export async function POST(req: NextRequest) {
   console.log('truncatedPrefix', truncatedPrefix);
   console.log('suffix', suffix);
 
-  let text;
+  let text: string;
   if (language === 'py' || language === 'python') {
     text = await b.CompletionPython(prefix ?? '', suffix ?? '', language);
   } else if (language === 'ts' || language === 'typescript') {
@@ -52,8 +52,8 @@ export async function POST(req: NextRequest) {
       distinctId: 'anonymous',
       event: 'api_completion_requested',
       properties: {
-        language,
         has_result: result2.trim().length > 0,
+        language,
       },
     });
     await posthog.shutdown();

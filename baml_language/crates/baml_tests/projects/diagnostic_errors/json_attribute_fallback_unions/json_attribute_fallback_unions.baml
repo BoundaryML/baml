@@ -23,7 +23,7 @@ class HolderWithUnknown { value: Known | unknown | Other }
 class TypeParamBox<T> { value: T | Other }
 
 // Every spelling of a union is checked: parameter, return, type argument,
-// list inside an optional, list inside a union, and map value inside an alias.
+// list inside an optional or a union, tuple, and map value inside an alias.
 class PlainSpelled { name: string }
 class SpellingBox<T> { v: T }
 function UnionInParameter(p: Known | Other | PlainSpelled) -> int { 1 }
@@ -31,6 +31,7 @@ function UnionInReturn() -> Known | Other | PlainSpelled { throw 1 }
 class UnionInTypeArgument { b: SpellingBox<Other | PlainSpelled> }
 class UnionInOptionalList { b: (Other | PlainSpelled)[]? }
 class UnionInListBesideString { b: (Other | PlainSpelled)[] | string }
+class UnionInTuple { b: (Other | PlainSpelled, int) }
 type UnionInMapValue = map<string, (Other | PlainSpelled)[]> | null
 
 // Two members whose only literal field holds the same value cannot be told apart.

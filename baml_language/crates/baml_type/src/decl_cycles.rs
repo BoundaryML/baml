@@ -1,14 +1,6 @@
-//! Type-alias recursion detection and declaration cycle diagnostics.
-//!
-//! Subtyping and equivalence live in the canonical algebra
-//! ([`crate::normalize`], driven by a a [`crate::normalize::TypeContext`] context); this
-//! module holds the two things that are *not* part of that relation:
-//!
-//! - recursive-alias detection (now `ResolvedAliases::from_aliases` in
-//!   `baml_type`): which type aliases are self-referential, so
-//!   runtime lowering ([`crate::ResolvedAliases`]) knows which to keep opaque
-//!   rather than expand.
-//! - [`find_invalid_alias_cycles`] / [`find_invalid_class_cycles`]: the
+//! Declaration cycles: the type aliases that name no type
+//! ([`find_invalid_alias_cycles`]) and the classes no value could inhabit
+//! ([`find_invalid_class_cycles`]), over the cycles of any graph ([`cycles`]).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -19,26 +11,10 @@ use baml_base::Name;
 
 use crate::{DeclName, Ty};
 
-// ═══════════════════════════════════════════════════════════════════════════
-// RECURSIVE ALIAS DETECTION
-// ═══════════════════════════════════════════════════════════════════════════
-
-// ═══════════════════════════════════════════════════════════════════════════
-// INVALID CYCLE DETECTION (Tarjan's SCC + structural edges)
-// ═══════════════════════════════════════════════════════════════════════════
-//
-// Mirrors the approach in `baml_compiler_tir/src/cycles.rs`:
-// 2. Find SCCs via Tarjan's algorithm (deterministic ordering).
-
-///
-///
-/// Returns a set of qualified type names that should receive cycle diagnostics.
+/// Every alias on a cycle where some alias stands for no finite type.
 pub fn find_invalid_alias_cycles(aliases: &HashMap<DeclName, Ty>) -> HashSet<DeclName> {
     let graph = build_alias_graph(aliases);
-
-    // 2. Find SCCs via Tarjan's (deterministic, only real cycles)
-    let sccs = Tarjan::components(&graph);
-
+    let sccs = cycles(&graph);
     let productive = productive_aliases(aliases);
 
     let mut invalid = HashSet::new();
@@ -57,8 +33,8 @@ fn build_alias_graph(aliases: &HashMap<DeclName, Ty>) -> HashMap<DeclName, HashS
     aliases
         .iter()
         .map(|(alias_name, ty)| {
-            let (mut deps, guarded) = extract_type_alias_deps(ty, aliases);
-            deps.extend(guarded);
+            let mut deps = HashSet::new();
+            collect_alias_deps(ty, aliases, &mut deps);
             (alias_name.clone(), deps)
         })
         .collect()
@@ -89,87 +65,14 @@ fn productive_aliases(aliases: &HashMap<DeclName, Ty>) -> HashSet<DeclName> {
     }
 }
 
-/// Extract type alias dependencies from a resolved type.
-///
-fn extract_type_alias_deps(
-    ty: &Ty,
-    aliases: &HashMap<DeclName, Ty>,
-) -> (HashSet<DeclName>, HashSet<DeclName>) {
-    fn visit(
-        ty: &Ty,
-        aliases: &HashMap<DeclName, Ty>,
-        unguarded: &mut HashSet<DeclName>,
-        guarded: &mut HashSet<DeclName>,
-        in_guard: bool,
-    ) {
-        match ty {
-            Ty::TypeAlias(qn) if aliases.contains_key(qn) => {
-                if in_guard {
-                    guarded.insert(qn.clone());
-                } else {
-                    unguarded.insert(qn.clone());
-                }
-            }
-            Ty::List(inner) => {
-                visit(inner, aliases, unguarded, guarded, true);
-            }
-            Ty::Map { key, value, .. } => {
-                visit(key, aliases, unguarded, guarded, true);
-                visit(value, aliases, unguarded, guarded, true);
-            }
-            Ty::Union(members) => {
-                for m in members {
-                    visit(m, aliases, unguarded, guarded, in_guard);
-                }
-            }
-            Ty::Tuple(elements) => {
-                for e in elements {
-                    visit(e, aliases, unguarded, guarded, true);
-                }
-            }
-            Ty::Class(_, type_args) => {
-                // Nominal type_args are pass-through for cycle classification.
-                // so their generic arguments inherit the surrounding context.
-                for t in type_args {
-                    visit(t, aliases, unguarded, guarded, in_guard);
-                }
-            }
-            Ty::Interface(_, type_args, associated_bindings) => {
-                for t in type_args {
-                    visit(t, aliases, unguarded, guarded, in_guard);
-                }
-                for (_, ty) in associated_bindings {
-                    visit(ty, aliases, unguarded, guarded, in_guard);
-                }
-            }
-            Ty::AssociatedTypeProjection {
-                base, interface, ..
-            } => {
-                visit(base, aliases, unguarded, guarded, in_guard);
-                for ty in interface.tys() {
-                    visit(ty, aliases, unguarded, guarded, in_guard);
-                }
-            }
-            Ty::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                for param in params {
-                    visit(&param.ty, aliases, unguarded, guarded, in_guard);
-                }
-                visit(ret, aliases, unguarded, guarded, in_guard);
-                visit(throws, aliases, unguarded, guarded, in_guard);
-            }
-            _ => {}
-        }
+/// Adds each of `aliases` that `ty` names anywhere to `deps`.
+fn collect_alias_deps(ty: &Ty, aliases: &HashMap<DeclName, Ty>, deps: &mut HashSet<DeclName>) {
+    if let Ty::TypeAlias(name) = ty
+        && aliases.contains_key(name)
+    {
+        deps.insert(name.clone());
     }
-
-    let mut unguarded = HashSet::new();
-    let mut guarded = HashSet::new();
-    visit(ty, aliases, &mut unguarded, &mut guarded, false);
-    (unguarded, guarded)
+    ty.visit_children(&mut |child| collect_alias_deps(child, aliases, deps));
 }
 
 /// The cycles of `graph`: every group of nodes that all reach one another,
@@ -177,13 +80,48 @@ fn extract_type_alias_deps(
 /// The order of the groups and of the nodes in each is deterministic. Every
 /// edge must lead to a node of the graph.
 pub fn cycles<N: Clone + Eq + Hash + Ord>(graph: &HashMap<N, HashSet<N>>) -> Vec<Vec<N>> {
-    Tarjan::components(graph)
+    let mut tarjan = Tarjan {
+        graph,
+        index: 0,
+        stack: Vec::new(),
+        state: graph
+            .keys()
+            .map(|node| {
+                (
+                    node.clone(),
+                    NodeState {
+                        index: UNVISITED,
+                        low_link: UNVISITED,
+                        on_stack: false,
+                    },
+                )
+            })
+            .collect(),
+        components: Vec::new(),
+    };
+
+    // Sort nodes for deterministic traversal order.
+    let mut nodes: Vec<_> = graph.keys().cloned().collect();
+    nodes.sort();
+
+    for node in &nodes {
+        if tarjan.state[node].index == UNVISITED {
+            tarjan.strong_connect(node);
+        }
+    }
+
+    // Sort components by first element for deterministic output.
+    tarjan.components.sort_by(|a, b| a[0].cmp(&b[0]));
+
+    tarjan.components
 }
 
 // ── Tarjan's SCC ─────────────────────────────────────────────────────────────
 //
-// Adapted from `baml_compiler_tir/src/cycles.rs` — deterministic ordering
-// via sorted traversal, component reversal, and rotation to minimum element.
+// Deterministic ordering via sorted traversal, component reversal, and
+// rotation to minimum element.
+
+const UNVISITED: usize = usize::MAX;
 
 /// State of each node for Tarjan's algorithm.
 #[derive(Clone, Copy)]
@@ -205,46 +143,7 @@ struct Tarjan<'g, N> {
     components: Vec<Vec<N>>,
 }
 
-impl<'g, N: Clone + Eq + Hash + Ord> Tarjan<'g, N> {
-    const UNVISITED: usize = usize::MAX;
-
-    fn components(graph: &'g HashMap<N, HashSet<N>>) -> Vec<Vec<N>> {
-        let mut tarjan = Self {
-            graph,
-            index: 0,
-            stack: Vec::new(),
-            state: graph
-                .keys()
-                .map(|node| {
-                    (
-                        node.clone(),
-                        NodeState {
-                            index: Self::UNVISITED,
-                            low_link: Self::UNVISITED,
-                            on_stack: false,
-                        },
-                    )
-                })
-                .collect(),
-            components: Vec::new(),
-        };
-
-        // Sort nodes for deterministic traversal order.
-        let mut nodes: Vec<_> = graph.keys().cloned().collect();
-        nodes.sort();
-
-        for node in &nodes {
-            if tarjan.state[node].index == Self::UNVISITED {
-                tarjan.strong_connect(node);
-            }
-        }
-
-        // Sort components by first element for deterministic output.
-        tarjan.components.sort_by(|a, b| a[0].cmp(&b[0]));
-
-        tarjan.components
-    }
-
+impl<N: Clone + Eq + Hash + Ord> Tarjan<'_, N> {
     fn strong_connect(&mut self, node_id: &N) {
         let mut node = NodeState {
             index: self.index,
@@ -261,7 +160,7 @@ impl<'g, N: Clone + Eq + Hash + Ord> Tarjan<'g, N> {
 
         for successor_id in successors {
             let mut successor = self.state[successor_id];
-            if successor.index == Self::UNVISITED {
+            if successor.index == UNVISITED {
                 self.strong_connect(successor_id);
                 successor = self.state[successor_id];
                 node.low_link = std::cmp::min(node.low_link, successor.low_link);
@@ -354,7 +253,7 @@ pub fn find_invalid_class_cycles(
     type_aliases: &HashMap<DeclName, Ty>,
 ) -> Vec<ClassCycleInfo> {
     let graph = build_class_graph(class_fields, type_aliases);
-    let sccs = Tarjan::components(&graph);
+    let sccs = cycles(&graph);
 
     sccs.into_iter()
         .map(|scc| ClassCycleInfo { members: scc })
@@ -383,7 +282,7 @@ fn build_class_graph(
     for (class_name, fields) in class_fields {
         let mut deps = HashSet::new();
         for (_field_name, field_ty) in fields {
-            walk.collect(field_ty, &mut deps, false, false);
+            walk.collect(field_ty, &mut deps);
         }
         graph.insert(class_name.clone(), deps);
     }
@@ -412,23 +311,12 @@ struct RequiredDeps<'a> {
 
 impl RequiredDeps<'_> {
     /// Add the classes `ty` requires to `deps`.
-    fn collect(
-        &mut self,
-        ty: &Ty,
-        deps: &mut HashSet<DeclName>,
-        optional: bool,
-        in_list_or_map: bool,
-    ) {
+    fn collect(&mut self, ty: &Ty, deps: &mut HashSet<DeclName>) {
         match ty {
-            // Only add if the field is truly required.
-            Ty::Class(qn, _)
-                if !optional && !in_list_or_map && self.class_fields.contains_key(qn) =>
-            {
+            Ty::Class(qn, _) if self.class_fields.contains_key(qn) => {
                 deps.insert(qn.clone());
             }
-            Ty::Class(_, _) => {}
-            // Resolve through type aliases (only if still required context).
-            Ty::TypeAlias(qn) if !optional && !in_list_or_map => {
+            Ty::TypeAlias(qn) => {
                 if let Some(known) = self.alias_deps.get(qn) {
                     deps.extend(known.iter().cloned());
                 } else if self.visiting.contains(qn) {
@@ -437,7 +325,7 @@ impl RequiredDeps<'_> {
                     let cut_before = self.cut;
                     let mut own = HashSet::new();
                     self.visiting.insert(qn.clone());
-                    self.collect(alias_ty, &mut own, optional, in_list_or_map);
+                    self.collect(alias_ty, &mut own);
                     self.visiting.remove(qn);
                     deps.extend(own.iter().cloned());
                     if self.cut == cut_before {
@@ -445,26 +333,15 @@ impl RequiredDeps<'_> {
                     }
                 }
             }
-            Ty::TypeAlias(_) => {}
-            // `T?` lowers to `Union([T, Null])`, so optionals are handled by the
-            // `Ty::Union` arm below, which already yields no hard dependency
-            // (Null breaks it).
-            Ty::List(inner) => {
-                // List breaks the hard dependency (can be empty)
-                self.collect(inner, deps, optional, true);
-            }
-            Ty::Map { key, value, .. } => {
-                // Map breaks the hard dependency (can be empty)
-                self.collect(key, deps, optional, true);
-                self.collect(value, deps, optional, true);
-            }
+            // `T?` lowers to `Union([T, Null])`, so optionals are handled here
+            // too: Null yields no dependency, which breaks the hard one.
             Ty::Union(members) => {
                 // Union: only a hard dependency if ALL variants lead to the same class.
                 // If any variant provides an alternative (e.g. string), the cycle is broken.
                 let mut variant_deps_list = Vec::new();
                 for member in members {
                     let mut variant_deps = HashSet::new();
-                    self.collect(member, &mut variant_deps, optional, in_list_or_map);
+                    self.collect(member, &mut variant_deps);
                     variant_deps_list.push(variant_deps);
                 }
                 // Only add if ALL variants produce the same single dep
@@ -477,9 +354,10 @@ impl RequiredDeps<'_> {
             }
             Ty::Tuple(elements) => {
                 for element in elements {
-                    self.collect(element, deps, optional, in_list_or_map);
+                    self.collect(element, deps);
                 }
             }
+            // A list or map can be empty, so it requires nothing.
             _ => {}
         }
     }

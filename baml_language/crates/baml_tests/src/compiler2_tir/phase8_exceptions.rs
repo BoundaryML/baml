@@ -2,7 +2,8 @@
 
 // Native exceptions, lambdas, and defer suites cover successful panic
 // field access, inferred throwing lambdas, and throwing defer bodies.
-use super::support::tir_of;
+use super::support::{make_db, tir_of};
+use crate::engine::TestDbExt;
 
 #[test]
 fn chained_catches_render_each_handlers_typed_body() {
@@ -1205,4 +1206,153 @@ fn interface_default_method_throws_oversized_witness_omits_unbound_template_para
             "must not leak unbound template parameter `T` from failed substitution, got: {line}"
         );
     }
+}
+
+/// A recursive generic alias is refused where it is declared, and inferring
+/// through it ends: unfolding one instantiation against another never would.
+#[test]
+fn inference_does_not_unfold_a_recursive_generic_alias() {
+    let output = tir_of(
+        r#"class Box<T> { v: T }
+type Tree<T> = T | Tree<T>[]
+type Callback<T> = () -> Callback<T> | T throws never
+
+function leaf<T>(b: Box<Tree<T>>) -> T throws never { leaf(b) }
+function of_tree(b: Box<Tree<int>>) -> int throws never { leaf(b) }
+
+function last<T>(f: Callback<T>) -> T throws never { last(f) }
+function of_callback(f: Callback<int>) -> int throws never { last(f) }"#,
+    );
+    let errors: Vec<&str> = output.lines().filter(|line| line.contains("!!")).collect();
+    assert_eq!(errors.len(), 2, "got:\n{output}");
+    assert!(
+        errors
+            .iter()
+            .all(|line| line.contains("recursive type alias cycle")),
+        "got:\n{output}"
+    );
+}
+
+/// A template refuses a value that may be null, however its type is spelled.
+#[test]
+fn untagged_template_refuses_an_alias_of_a_nullable_type() {
+    let output = tir_of(
+        r#"type MaybeName = string?
+
+function direct(name: string?) -> string { `hello ${name}` }
+
+function aliased(name: MaybeName) -> string { `hello ${name}` }
+
+function plain(name: string) -> string { `hello ${name}` }"#,
+    );
+    let refused: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("it may be null"))
+        .collect();
+    assert_eq!(refused.len(), 2, "got:\n{output}");
+    assert!(refused[0].contains("`string | null`"), "got:\n{output}");
+    assert!(refused[1].contains("`MaybeName`"), "got:\n{output}");
+}
+
+/// A declared error is thrown when something narrower is: a variant of a
+/// declared enum, a function the declared function type admits, an implementor
+/// of a declared interface named through an alias.
+#[test]
+fn throwing_a_narrower_type_covers_the_declared_one() {
+    let output = tir_of(
+        r#"enum Color { Red Blue }
+interface Failure {}
+class Oops { implements Failure {} }
+type Errors = Oops | string
+
+function variant() -> int throws Color { throw Color.Red }
+
+function make() -> int throws never { 1 }
+function wider_function() -> int throws (() -> int | string throws never) { throw make }
+
+function through_alias(e: Errors) -> int throws Failure | string { throw e }
+
+function other_function() -> int throws (() -> bool throws never) | string { throw "s" }"#,
+    );
+    let warnings: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("extraneous throws declaration:"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "got:\n{output}");
+    assert!(
+        warnings[0].contains("() -> bool throws never"),
+        "got:\n{output}"
+    );
+}
+
+/// An error that may or may not be of the arm's type reaches the arm.
+#[test]
+fn catch_arm_for_an_undecided_fact_is_reachable() {
+    let output = tir_of(
+        r#"interface Tag {}
+interface Other {}
+
+function risky(o: Other) -> int throws Other { throw o }
+function another_interface(o: Other) -> int throws Other {
+  risky(o) catch (e) { Tag => 0 }
+}
+function callback(cb: () -> int) -> int {
+  cb() catch (e) { string => 0 }
+}"#,
+    );
+    assert!(!output.contains("unreachable arm"), "got:\n{output}");
+}
+
+/// A parameter default runs in the callee, so what it throws is part of what
+/// the function throws: judged by a closed clause, and inferred without one.
+#[test]
+fn a_parameter_default_throws_from_its_function() {
+    let throws = |declaration: &str, caller: &str| -> Vec<String> {
+        let mut db = make_db();
+        db.file(
+            "test.baml",
+            &format!(
+                "class Boom {{ m: string }}\n\
+                 function bad() -> int throws Boom {{ throw Boom {{ m: \"x\" }} }}\n\
+                 {declaration}\n\
+                 function caller() -> int throws never {{ {caller} }}\n"
+            ),
+        );
+        baml_db::collect_compiler2_diagnostics(&db)
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect()
+    };
+    let may_throw = |thrown: &str| {
+        vec![format!(
+            "declared throws is `never`, but this function may also throw `{thrown}`"
+        )]
+    };
+
+    for refused in [
+        "function f(a: int = bad()) -> int throws never { a }",
+        "class C { function f(self, a: int = bad()) -> int throws never { a } }",
+    ] {
+        assert_eq!(throws(refused, "0"), may_throw("Boom"), "{refused}");
+    }
+    for allowed in [
+        "function f(a: int = bad()) -> int throws Boom { a }",
+        "function f(a: int = bad() catch (e) { _ => 0 }) -> int throws never { a }",
+    ] {
+        assert_eq!(throws(allowed, "0"), [] as [String; 0], "{allowed}");
+    }
+
+    // The caller sees what an open clause infers.
+    let inferred = "function f(a: int = bad()) -> int { a }";
+    assert_eq!(throws(inferred, "f()"), may_throw("Boom"));
+    let partial = "function f(a: int = bad()) -> int throws string | _ { a }";
+    assert_eq!(throws(partial, "f()"), may_throw("string | Boom"));
+    let generic = "function f<E>(g: () -> int throws E, a: int = g()) -> int throws E { a }";
+    assert_eq!(
+        throws(generic, "f(() -> int throws never { 1 })"),
+        [] as [String; 0]
+    );
+    // A default that calls its own function settles.
+    let recursive = "function f(a: int = f(a = 1)) -> int { if (a > 1) { throw \"big\" } a }";
+    assert_eq!(throws(recursive, "f()"), may_throw("string"));
 }

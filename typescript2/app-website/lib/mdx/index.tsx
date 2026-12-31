@@ -4,7 +4,7 @@ import NextImage from 'next/image';
 import { PostDrawing } from '@/app/(home)/blog/_lib/art';
 import NewsletterForm from '@/components/newsletter-form';
 import { AnimatedSvg } from './animated-svg';
-import BamlBlock from './baml-block/BamlBlockClient';
+import BamlBlock from './baml-block/baml-block-client';
 import { BarChart } from './bar-chart';
 import { CodeBlocks } from './code-blocks';
 import { ComparisonTable } from './comparison-table';

@@ -17,11 +17,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use baml_base::Name;
 use baml_compiler2_hir::{
-    loc::InterfaceLoc,
+    loc::{DeclRef, InterfaceLoc},
     type_ref::{TypeRefId, TypeRefKind, TypeRefStore},
 };
 
-use super::{interface_closure_locs, resolve_ref_to_interface};
+use crate::{extern_loc::InterfaceRef, layout};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CyclicSelfReferences {
@@ -38,16 +38,9 @@ pub fn cyclic_self_references<'db>(
     interface: InterfaceLoc<'db>,
 ) -> CyclicSelfReferences {
     let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-    let package = baml_compiler2_hir::file_package::file_package(db, interface.file(db));
-    let package_items = baml_compiler2_hir::package::package_items(db, package.root);
     let resolve = |target: TypeRefId| {
-        resolve_ref_to_interface(
-            db,
-            &data.type_refs,
-            target,
-            package_items,
-            &package.namespace_path,
-        )
+        let head = layout::written_interface_head(db, interface.file(db), &data.type_refs, target)?;
+        layout::interface_ref_of(db, &head)
     };
     let declared = |name: &Name| {
         data.associated_types
@@ -64,7 +57,7 @@ pub fn cyclic_self_references<'db>(
                 .into_iter()
                 .filter(|used| match used.interface {
                     None => declared(&used.member),
-                    Some(through) => resolve(through) == Some(interface),
+                    Some(through) => resolve(through) == Some(DeclRef::Source(interface)),
                 })
                 .map(|used| used.member)
                 .collect();
@@ -79,12 +72,15 @@ pub fn cyclic_self_references<'db>(
 
     // Finding the interface that declares `Self.X` lowers each `requires`
     // target that leads to a declaration of `X`, all its bindings included
-    // ([`super::interface_closure_locs_with_args_and_assoc`]). So the cycles
-    // are cycles of targets.
-    let closures: Vec<Vec<InterfaceLoc<'db>>> = data
+    // ([`layout::interface_required`]). So the cycles are cycles of targets.
+    let closures: Vec<Vec<InterfaceRef<'db>>> = data
         .requires
         .iter()
-        .map(|&target| resolve(target).map_or_else(Vec::new, |loc| interface_closure_locs(db, loc)))
+        .map(|&target| {
+            resolve(target).map_or_else(Vec::new, |required| {
+                layout::interface_requires_closure(db, required)
+            })
+        })
         .collect();
     let mut uses: Vec<(usize, Name, HashSet<usize>)> = Vec::new();
     for (index, &target) in data.requires.iter().enumerate() {
@@ -102,14 +98,9 @@ pub fn cyclic_self_references<'db>(
                 if through.is_none() && declared(&used.member) {
                     continue;
                 }
-                let leads_to = |loc: &InterfaceLoc<'db>| match through {
-                    Some(through) => through == Some(*loc),
-                    None => super::interface_declares_member_at(
-                        db,
-                        *loc,
-                        &used.member,
-                        super::MemberNamespace::Type,
-                    ),
+                let leads_to = |required: &InterfaceRef<'db>| match through {
+                    Some(through) => through == Some(*required),
+                    None => layout::interface_has_assoc(db, *required, &used.member),
                 };
                 targets.extend(
                     closures

@@ -91,8 +91,17 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:29:23]
- 29 │     function required<root>(self, value: root) -> int throws never
+    ╭─[main.baml:28:11]
+ 28 │ type Many<root> = root[]
+    ·           ──┬─
+    ·             ╰── `root` is this package
+    ╰────
+
+  [hir] E0176
+
+  × `root` is the path to this package and cannot name a binding, an item, or a type parameter
+    ╭─[main.baml:31:23]
+ 31 │     function required<root>(self, value: root) -> int throws never
     ·                       ──┬─
     ·                         ╰── `root` is this package
     ╰────
@@ -100,8 +109,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:30:35]
- 30 │     function required_param(self, root: int) -> int throws never
+    ╭─[main.baml:32:35]
+ 32 │     function required_param(self, root: int) -> int throws never
     ·                                   ──┬─
     ·                                     ╰── `root` is this package
     ╰────
@@ -109,8 +118,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:35:21]
- 35 │     function method<root>(self, value: root) -> root {
+    ╭─[main.baml:37:21]
+ 37 │     function method<root>(self, value: root) -> root {
     ·                     ──┬─
     ·                       ╰── `root` is this package
     ╰────
@@ -118,8 +127,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:40:12]
- 40 │ implements<root> Bound<root> for Holder<root> {
+    ╭─[main.baml:42:12]
+ 42 │ implements<root> Bound<root> for Holder<root> {
     ·            ──┬─
     ·              ╰── `root` is this package
     ╰────
@@ -127,8 +136,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:46:20]
- 46 │ function parameter(root: string) -> string {
+    ╭─[main.baml:48:20]
+ 48 │ function parameter(root: string) -> string {
     ·                    ──┬─
     ·                      ╰── `root` is this package
     ╰────
@@ -136,8 +145,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:51:9]
- 51 │     let root = 1
+    ╭─[main.baml:53:9]
+ 53 │     let root = 1
     ·         ──┬─
     ·           ╰── `root` is this package
     ╰────
@@ -145,8 +154,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:56:14]
- 56 │     let f = (root: int) => { root }
+    ╭─[main.baml:58:14]
+ 58 │     let f = (root: int) => { root }
     ·              ──┬─
     ·                ╰── `root` is this package
     ╰────
@@ -154,8 +163,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:61:14]
- 61 │     for (let root in items) {
+    ╭─[main.baml:63:14]
+ 63 │     for (let root in items) {
     ·              ──┬─
     ·                ╰── `root` is this package
     ╰────
@@ -163,8 +172,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:70:14]
- 70 │     } catch (root) {
+    ╭─[main.baml:72:14]
+ 72 │     } catch (root) {
     ·              ──┬─
     ·                ╰── `root` is this package
     ╰────
@@ -172,8 +181,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:77:9]
- 77 │         let root: int => root,
+    ╭─[main.baml:79:9]
+ 79 │         let root: int => root,
     ·         ──────┬──────
     ·               ╰── `root` is this package
     ╰────
@@ -181,8 +190,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:83:30]
- 83 │     let Holder<int> { value: let root } = holder
+    ╭─[main.baml:85:30]
+ 85 │     let Holder<int> { value: let root } = holder
     ·                              ────┬───
     ·                                  ╰── `root` is this package
     ╰────
@@ -190,8 +199,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:89:10]
- 89 │         [let root, ..] => root,
+    ╭─[main.baml:91:10]
+ 91 │         [let root, ..] => root,
     ·          ────┬───
     ·              ╰── `root` is this package
     ╰────
@@ -199,8 +208,8 @@ source: crates/baml_tests/src/generated_tests.rs
   [hir] E0176
 
   × `root` is the path to this package and cannot name a binding, an item, or a type parameter
-    ╭─[main.baml:95:14]
- 95 │     let type root = reflect.Type.of<int>();
+    ╭─[main.baml:97:14]
+ 97 │     let type root = reflect.Type.of<int>();
     ·              ──┬─
     ·                ╰── `root` is this package
     ╰────

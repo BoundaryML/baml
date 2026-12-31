@@ -4,9 +4,9 @@ import { useAtomCallback } from 'jotai/utils';
 import { useCallback } from 'react';
 import { ctxAtom, runtimeAtom, wasmAtom } from '../../../atoms';
 import {
+  areTestsRunningAtom,
   type DoneTestStatusType,
   type TestState,
-  areTestsRunningAtom,
   testCaseAtom,
 } from '../../atoms';
 import { findMediaFile } from '../media-utils';
@@ -23,10 +23,10 @@ export const useRunTests = (maxBatchSize = 5) => {
         tests.forEach((test) => {
           set(testHistoryAtom, (prev) => [
             {
-              timestamp: Date.now(),
               functionName: test.functionName,
-              testName: test.testName,
               response: { status: 'running' },
+              testName: test.testName,
+              timestamp: Date.now(),
             },
             ...prev,
           ]);
@@ -49,10 +49,10 @@ export const useRunTests = (maxBatchSize = 5) => {
             const newHistory = [...prev];
             newHistory[testIndex] = {
               ...newHistory[testIndex],
-              response: update,
-              timestamp: Date.now(),
               functionName: test.functionName,
+              response: update,
               testName: test.testName,
+              timestamp: Date.now(),
             };
             return newHistory;
           });
@@ -66,8 +66,8 @@ export const useRunTests = (maxBatchSize = 5) => {
           const testCase = get(testCaseAtom(test));
           if (!rt || !ctx || !testCase || !wasm) {
             setState(test, {
-              status: 'error',
               message: 'Missing required dependencies',
+              status: 'error',
             });
             return;
           }
@@ -80,7 +80,7 @@ export const useRunTests = (maxBatchSize = 5) => {
               rt,
               testCase.tc.name,
               (partial: WasmFunctionResponse) => {
-                setState(test, { status: 'running', response: partial });
+                setState(test, { response: partial, status: 'running' });
               },
               findMediaFile,
               { BOUNDARY_PROXY_URL: 'https://fiddle-proxy.fly.dev' },
@@ -99,15 +99,15 @@ export const useRunTests = (maxBatchSize = 5) => {
             } as const;
 
             setState(test, {
-              status: 'done',
+              latency_ms: endTime - startTime,
               response: result,
               response_status: responseStatusMap[response_status] || 'error',
-              latency_ms: endTime - startTime,
+              status: 'done',
             });
           } catch (e) {
             setState(test, {
-              status: 'error',
               message: e instanceof Error ? e.message : 'Unknown error',
+              status: 'error',
             });
           }
         };

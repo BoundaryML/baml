@@ -28,7 +28,7 @@ pub(crate) fn complete(
     offset: TextSize,
     out: &mut Completions<'_>,
 ) {
-    complete_names(db, file, offset, out, |_| true);
+    complete_names(db, names_in_scope_at(db, file, offset), out);
 
     for keyword in EXPRESSION_KEYWORDS {
         out.add_keyword(keyword);
@@ -50,21 +50,18 @@ pub(crate) fn complete(
     }
 }
 
-pub(crate) fn complete_names<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    offset: TextSize,
+/// Offer each of `names` that completion does not hide.
+pub(super) fn complete_names(
+    db: &dyn baml_compiler2_hir::Db,
+    names: Vec<ScopeName<'_>>,
     out: &mut Completions<'_>,
-    mut keep: impl FnMut(&ScopeName<'db>) -> bool,
 ) {
-    for entry in names_in_scope_at(db, file, offset) {
+    for entry in names {
         if let ScopeNameKind::Item(def) = &entry.kind
             && !symbols::offered_in_completion(db, &entry.name, *def)
         {
             continue;
         }
-        if keep(&entry) {
-            out.add_scope_name(&entry);
-        }
+        out.add_scope_name(&entry);
     }
 }

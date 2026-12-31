@@ -378,6 +378,7 @@ function Images({ step }: { step: number }) {
                     <span
                       className="relative transition-opacity duration-500"
                       data-shot={i}
+                      // biome-ignore lint/suspicious/noArrayIndexKey: call sequence is a fixed static animation list
                       key={`${call}-${pic}`}
                       style={{ opacity: on ? 1 : 0.2 }}
                     >

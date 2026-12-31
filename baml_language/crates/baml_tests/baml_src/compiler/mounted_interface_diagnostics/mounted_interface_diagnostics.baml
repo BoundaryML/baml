@@ -286,3 +286,21 @@ test "mounted rows drive the ordinary checks of the code that uses them" {
         packages = packages,
     )
 }
+
+test "a static of a served class taken as a value has its bounds checked" {
+    let diagnostics = root.compiler.CompileDiagnostics(
+        {
+            "main.baml": `
+                class NoCompare { value: int }
+                function key(x: int) -> NoCompare throws never { NoCompare { value: x } }
+                function f() -> int[] throws never {
+                    let sort: (int[], (int) -> NoCompare throws never) -> int[] throws never =
+                        baml.Array.sort_by_key;
+                    sort([2, 1], key)
+                }
+            `,
+        },
+    );
+    assert.equal(diagnostics.length(), 1);
+    assert.is_true(diagnostics[0].message.includes("NoCompare"))
+}

@@ -1022,8 +1022,7 @@ impl Scope<'_, '_, '_> {
 }
 
 /// Hard node-count ceiling when materializing a [`cg::Ty`] through generic
-/// alias expansion. Matches `MAX_PLAIN_TY_NODES` in `baml_compiler2_hir_ty`
-/// to prevent exponential doubling chains from exhausting memory.
+/// alias expansion, so that exponential doubling chains cannot exhaust memory.
 const MAX_ALIAS_EXPANSION_NODES: usize = 16_384;
 
 fn ty_node_count(ty: &cg::Ty) -> usize {

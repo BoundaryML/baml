@@ -1102,25 +1102,6 @@ fn generic_type_parameter_info_at(
             continue;
         }
         let data = item_data::interface_data(db, *iface_loc);
-        for (method_idx, method) in data.required_methods.iter().enumerate() {
-            let Some(method_source_map) = source_map.required_method_spans.get(method_idx) else {
-                continue;
-            };
-            if !range_contains(method_source_map.span, offset) {
-                continue;
-            }
-            if let Some(declared) = method
-                .generic_params
-                .iter()
-                .find(|param| &param.name == name)
-            {
-                candidates.push((
-                    method_source_map.span.len(),
-                    format!("method {}.{}", data.name.as_str(), method.name.as_str()),
-                    render::render_generic_bounds(declared, &data.type_refs),
-                ));
-            }
-        }
         if let Some(declared) = data.generic_params.iter().find(|param| &param.name == name) {
             candidates.push((
                 source_map.span.len(),
@@ -2133,7 +2114,6 @@ pub(crate) fn type_impls<'db>(
     definition: Definition<'db>,
 ) -> Vec<TypeImpl<'db>> {
     use baml_compiler2_hir::loc::DeclRef;
-    use baml_compiler2_hir_ty::impls::ResolvedImplFacts;
 
     let Some(self_ty) = baml_compiler2_hir_ty::lower::declaration_self_ty(db, definition) else {
         return Vec::new();
@@ -2153,20 +2133,19 @@ pub(crate) fn type_impls<'db>(
                 &resolved.facts.for_ty_pattern,
             );
             let label = type_impl_label(reader, &self_ty, &resolved);
-            let associated_types = resolved
-                .facts
-                .associated_types(db)
-                .iter()
-                .map(|(name, ty)| {
-                    (
-                        name.as_str().to_string(),
-                        reader.display_addressable_ty(&ty.to_plain()),
-                    )
-                })
-                .collect();
-            let (block, field_links, methods) = match &resolved.facts {
-                ResolvedImplFacts::Source { block, facts } => {
-                    let methods = facts
+            let associated_types =
+                baml_compiler2_hir_ty::impls::associated_types(db, resolved.block)
+                    .iter()
+                    .map(|(name, ty)| {
+                        (
+                            name.as_str().to_string(),
+                            reader.display_addressable_ty(&ty.to_plain()),
+                        )
+                    })
+                    .collect();
+            let (block, field_links, methods) = match resolved.block {
+                DeclRef::Source(block) => {
+                    let methods = item_data::impl_block_data(db, block)
                         .methods
                         .iter()
                         .copied()
@@ -2177,11 +2156,9 @@ pub(crate) fn type_impls<'db>(
                         })
                         .map(DeclRef::Source)
                         .collect();
-                    (Some(*block), impl_field_links(db, *block), methods)
+                    (Some(block), impl_field_links(db, block), methods)
                 }
-                ResolvedImplFacts::External { block, .. } => {
-                    (None, Vec::new(), exported_bodies(db, *block))
-                }
+                DeclRef::External(block) => (None, Vec::new(), exported_bodies(db, block)),
             };
             TypeImpl {
                 display,

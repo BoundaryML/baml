@@ -105,9 +105,9 @@
 
   body {
     position: relative;
-    background: var(--background);
-    color: var(--foreground);
     font-synthesis-weight: none;
+    color: var(--foreground);
+    background: var(--background);
     text-rendering: optimizeLegibility;
   }
 
@@ -1255,24 +1255,24 @@ body:has([data-slot="docs"]) footer {
   border-inline-start: 3px solid var(--perspective-note-color);
 }
 :is(
-    .perspective-note,
-    .perspective-section,
-    .perspective-key-item
-  )[data-kind="added"] {
+  .perspective-note,
+  .perspective-section,
+  .perspective-key-item
+)[data-kind="added"] {
   --perspective-note-color: #23724e;
 }
 :is(
-    .perspective-note,
-    .perspective-section,
-    .perspective-key-item
-  )[data-kind="removed"] {
+  .perspective-note,
+  .perspective-section,
+  .perspective-key-item
+)[data-kind="removed"] {
   --perspective-note-color: #b84457;
 }
 :is(
-    .perspective-note,
-    .perspective-section,
-    .perspective-key-item
-  )[data-kind="modified"] {
+  .perspective-note,
+  .perspective-section,
+  .perspective-key-item
+)[data-kind="modified"] {
   --perspective-note-color: #956008;
 }
 .dark
@@ -1332,7 +1332,11 @@ body:has([data-slot="docs"]) footer {
   font-weight: 600;
   line-height: 1.25rem;
   color: var(--perspective-note-color);
-  background: color-mix(in oklab, var(--perspective-note-color) 9%, transparent);
+  background: color-mix(
+    in oklab,
+    var(--perspective-note-color) 9%,
+    transparent
+  );
   border-radius: 0.25rem;
 }
 .perspective-note-summary {

@@ -1,5 +1,5 @@
-const fs = require('fs');
-const path = require('path');
+const fs = require('node:fs');
+const path = require('node:path');
 
 function directoryNameToTitle(dirName) {
   // Strip numeric prefix and first dash, then convert remaining dashes to spaces
@@ -36,8 +36,8 @@ function generateLessonsJson() {
 
     const lesson = {
       id: lessonId,
-      title: directoryNameToTitle(lessonId),
       pages: [],
+      title: directoryNameToTitle(lessonId),
     };
 
     // Add lesson overview if it exists
@@ -75,10 +75,10 @@ function generateLessonsJson() {
 
         const page = {
           ...pageConfig,
-          id: pageId,
-          title: directoryNameToTitle(pageId),
           content: pageContent,
           fileContents: {},
+          id: pageId,
+          title: directoryNameToTitle(pageId),
         };
 
         // Read all files in the page directory
