@@ -902,7 +902,7 @@ What a `defer` may touch after a `lend` is in [section 4.4](#44-cleanup-after-a-
 
 ### 3.15 A class with a `drop`
 
-**The idea.** A class can clean up after itself, such as writing out a log. Its `drop` runs once, when the object ends. This is today's `baml.Cleanup`, renamed.
+**The idea.** A class can clean up after itself, such as writing out a log. Its `drop` runs once, when the object ends. It replaces `baml.Cleanup`, which today runs when the garbage collector finds the object, not when its owner ends.
 
 **Simplest form.**
 
@@ -1004,7 +1004,7 @@ borrow y = Wrapper { first: [], second: [] };  // ok: it owns everything in it
 `look` promised only to look at `a`, and the `drop` would have emptied it. So every field of a class with a `drop` must be owned when you build it, under `borrow` and `borrow mut` alike. All of these count as borrowing:
 
 - naming a value that doesn't copy silently
-- a `mut` field, even of an `int`
+- naming an `int` for a `mut` field, which lends the `int` instead of copying it
 - something a function lent you ([section 4](#4-loans))
 - a closure that borrows ([section 6](#6-closures))
 - a spread that borrows
@@ -2193,7 +2193,7 @@ function run_tool(f: SharedFunction, own args: map<string, unknown>) -> void {
 
 ### 10.3 Reflection
 
-**You want to read a field by its name.** Reflection follows the same rules as the code it stands in for. `value.get<T>("name")` lends the field, so it is a borrow of `value`. A `Field` is plain information and doesn't point back at an object: write `value.get<T>(field.name)`.
+**You want to read a field by its name.** Reflection follows the same rules as the code it stands in for. `value.get<T>("name")` lends the field. Its signature is `get<T>(self, name: string) -> T lends { self }`: all of `value` stays borrowed, because the field is only known while running. A `Field` is plain information and doesn't point back at an object: write `value.get<T>(field.name)`.
 
 **You want to read a `global` by its name.** `get_global` lends a look.
 
