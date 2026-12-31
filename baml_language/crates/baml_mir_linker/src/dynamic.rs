@@ -38,8 +38,6 @@ pub enum DynamicPackageOrigin {
     Transitive { parent: PackageIdx, edge: String },
 }
 
-/// One source-less mounted dependency package (stdlib or user/dynamic) handed
-/// to [`link_dynamic`].
 #[derive(Clone, Debug)]
 pub struct MountedPackageInput<'a> {
     pub display_name: Name,
@@ -55,9 +53,6 @@ pub struct LinkedDynamicProgram {
     pub program: LinkedMirProgram,
 }
 
-/// Links a single newly compiled package (`root_meta`, `root_bcu`) against
-/// source-less mounted dependencies (`mounted`), synthesizing lightweight stub
-/// [`BcuModule`]s directly from each dependency's [`BcuMeta`].
 pub fn link_dynamic(
     mounted: &[MountedPackageInput<'_>],
     root_name: Name,
@@ -77,7 +72,6 @@ pub fn link_dynamic(
             kind: pkg.kind,
             edges: pkg.edges.clone(),
             symbol_suffix: None,
-            // Not used: a stub never names a Rust symbol.
             rust_digest: stub.meta_digest,
             meta: pkg.meta,
             meta_digest: Some(stub.meta_digest),
@@ -115,7 +109,6 @@ fn stub_bcu_from_meta(meta: &BcuMeta, kind: PackageKind) -> BcuModule {
     let mut funcs = SymbolTable::new();
     let mut local_type_index: FxHashMap<(Vec<Name>, Name), TypeDefId> = FxHashMap::default();
 
-    // 1. Pre-populate all local nominal type definitions in deterministic `meta.rows.types` order.
     let mut iface_default_work: Vec<IfaceDefaultWork<'_>> = Vec::new();
 
     for (ns, items) in &meta.rows.types {
@@ -257,7 +250,6 @@ fn stub_bcu_from_meta(meta: &BcuMeta, kind: PackageKind) -> BcuModule {
         }
     }
 
-    // 2. Globals (`meta.rows.values`).
     for (ns, items) in &meta.rows.values {
         for (name, _val) in items {
             globals.push_local(LocalGlobal {

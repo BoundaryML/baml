@@ -90,7 +90,6 @@ jobs:
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         if: inputs.run-compiler-tests
         run: cargo fetch
@@ -115,16 +114,6 @@ jobs:
         run: ./crates/baml_cli/tests/build-runtime-lib.sh
         working-directory: baml_language
 
-      # This job owns glibc coverage of non-VM `baml_tests` (compiler snapshots
-      # + Cranelift/BCU/compiler integration suites) and non-VM `baml_cli` tests,
-      # executed in parallel in a single nextest invocation with `INSTA_UPDATE=no`.
-      # Skips the ~68 legacy VM integration binaries in `baml_tests`, legacy
-      # VM/pack-host CLI tests (`baml_corpus`, `pack_e2e`, `embedded_telemetry_e2e`,
-      # `boundary_telemetry_e2e`, `telemetry_recording_e2e`,
-      # `wrapper_command_context_e2e`), WASM suites
-      # (`wasm_e2e`, `pack_wasm_e2e`, `wasm_differential_e2e`, which run in
-      # `wasm-backend-e2e`), and live native SDK E2E suites (`native_sdk_e2e`,
-      # `native_go_e2e`, `native_sdk_run`, which run in `native-sdk-e2e`).
       - name: "Run compiler, CLI, and snapshot tests"
         if: inputs.run-compiler-tests
         env:

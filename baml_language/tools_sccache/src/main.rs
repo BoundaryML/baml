@@ -30,8 +30,6 @@ fn main() {
         }
     }
 
-    // argv[1..] is `<path-to-rustc> <args...>`; forward it verbatim to sccache.
-    // Use *_os to preserve non-UTF-8 paths/arguments.
     let args = std::env::args_os().skip(1);
 
     match Command::new("sccache").args(args).status() {

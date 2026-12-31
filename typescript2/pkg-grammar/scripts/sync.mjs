@@ -21,7 +21,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, '..');
 const extRoot = resolve(pkgRoot, '../app-vscode-ext');
 
-// canonical path (relative to pkg-grammar) -> mirror path (relative to app-vscode-ext)
 const MIRRORED = [
   ['baml.tmLanguage.json', 'syntaxes/baml.tmLanguage.json'],
   ['language-configuration.json', 'language-configuration.json'],
@@ -38,9 +37,7 @@ for (const [name, mirrorRel] of MIRRORED) {
     let mirror = null;
     try {
       mirror = readFileSync(mirrorPath, 'utf8');
-    } catch {
-      // missing mirror counts as drift
-    }
+    } catch {}
     if (mirror !== canonical) {
       drifted = true;
       console.error(

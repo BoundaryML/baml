@@ -1,5 +1,3 @@
-// End-to-end tests for termination signals.
-//
 // SIGINT, SIGTERM and SIGHUP sent to `baml run` stop the program too, and
 // `baml run` then dies by the same signal.
 //
@@ -69,8 +67,6 @@ fn send(child: &Child, signal: i32) {
     assert_eq!(rc, 0, "kill({pid}, {signal}) failed");
 }
 
-/// Start `cmd` in `dir`, signal it once it is serving, and check that the
-/// `defer` ran and the process died by that signal.
 fn assert_signal_runs_defer(mut cmd: Command, dir: &Path, signal: i32) {
     let ready = dir.join("ready");
     let cleanup = dir.join("cleanup");
@@ -234,9 +230,6 @@ fn pack_signal_cancels_main_and_runs_defer() {
     }
 }
 
-/// Two tasks that each hold the key the other wants. Each takes its first
-/// key and waits until the other has its own before asking for the next, so
-/// the deadlock forms every time; `ready` appears once it has.
 const DEADLOCK: &str = r#"
 class Log {
     entries: string[],
@@ -272,8 +265,6 @@ function main() -> void {
 }
 "#;
 
-/// The first signal prints where every task is and names the deadlock before
-/// it cancels the root call; the process then dies by the signal.
 #[test]
 #[ignore = "the native runtime does not cancel `main` on a signal yet"]
 fn first_signal_reports_where_each_task_is() {
@@ -313,8 +304,6 @@ fn first_signal_reports_where_each_task_is() {
     }
 }
 
-/// A second signal while the root call is still unwinding ends the process
-/// at once instead of waiting for a slow `defer`.
 #[test]
 #[ignore = "the native runtime does not cancel `main` on a signal yet"]
 fn second_signal_terminates_during_slow_defer() {
@@ -352,8 +341,6 @@ function main() -> never {
     assert_eq!(status.signal(), Some(libc::SIGINT), "got {status}");
 }
 
-/// A signal the process started with ignored (as under `nohup`) stays
-/// ignored; other signals still cancel the root call.
 #[test]
 #[ignore = "the native runtime does not cancel `main` on a signal yet"]
 fn inherited_ignored_signal_stays_ignored() {

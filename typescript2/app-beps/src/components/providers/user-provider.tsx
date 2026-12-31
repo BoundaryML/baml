@@ -6,7 +6,6 @@ import { Id } from "../../../convex/_generated/dataModel";
 interface User {
   _id: Id<"users">;
   name: string;
-  // Includes both new roles and legacy roles (for backwards compatibility)
   role: "bdfl" | "team" | "unset" | "admin" | "shepherd" | "member";
   avatarUrl?: string;
   boundaryEmail?: string;
@@ -34,7 +33,6 @@ export function UserProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    // Where the user ID was kept before the server said who is signed in.
     localStorage.removeItem("bep-user-id");
     fetch("/api/beps/session")
       .then(async (response) => {
@@ -46,7 +44,6 @@ export function UserProvider({ children }: { children: ReactNode }) {
       .finally(() => setIsLoading(false));
   }, []);
 
-  // Check if user has management permissions (BDFL or Team, including legacy roles)
   const hasManagementPermissions = user ? (
     user.role === "bdfl" || user.role === "team" ||
     user.role === "admin" || user.role === "shepherd"

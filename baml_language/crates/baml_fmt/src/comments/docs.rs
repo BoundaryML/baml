@@ -16,7 +16,6 @@ use baml_syntax::nodes::FileTree;
 use super::{CommentKind, Gap, SourceComment};
 use crate::ir::{Doc, Docs};
 
-/// What the token that comments [dangle](dangling) after is to them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum After {
     /// An opening bracket: the comments are the first thing inside it, so a
@@ -91,8 +90,6 @@ pub fn trailing<'a>(d: Docs<'a>, tree: &'a FileTree, comments: &[SourceComment])
     d.concat(docs)
 }
 
-/// The source from the start of `first` to the end of `last`, two comments
-/// on one line: the run as written, blanks between included.
 fn run_text(tree: &FileTree, first: SourceComment, last: SourceComment) -> &str {
     let tokens = tree.tokens();
     let start = tokens.range(first.token).start();
@@ -210,7 +207,6 @@ pub fn closing<'a>(d: Docs<'a>, tree: &'a FileTree, comments: &[SourceComment]) 
     }))
 }
 
-/// What separates a leading comment from what follows it.
 fn after(gap: Gap) -> Doc<'static> {
     match gap {
         Gap::Inline => Doc::SPACE,

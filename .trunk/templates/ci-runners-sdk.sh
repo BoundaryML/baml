@@ -2,7 +2,6 @@
 # Runs the job's own commands for each sdk leg. A leg that fails makes a smaller warm tree,
 # not a failed bake: its name goes to the log and to /cache/trunk-template-skipped.
 set -euo pipefail
-# The template env sets MISE_DATA_DIR.
 : "${MISE_DATA_DIR:?the template env must set MISE_DATA_DIR}"
 
 SRC=/home/runner/work/baml/baml
@@ -16,7 +15,6 @@ export BAML_GIT_SHA
 
 : >/cache/trunk-template-skipped
 
-# sdk_leg <sdk> [mise tool...]
 sdk_leg() {
 	local sdk=$1
 	shift

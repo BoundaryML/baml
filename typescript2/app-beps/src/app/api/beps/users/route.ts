@@ -5,7 +5,6 @@ import { currentBepUser, json, refused } from "@/lib/beps-session";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** Everyone, with emails and roles, for the user management page. Team and BDFL only. */
 export async function GET() {
   const user = await currentBepUser();
   if (!user.ok) return refused(user);

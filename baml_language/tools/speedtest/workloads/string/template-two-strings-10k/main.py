@@ -1,5 +1,3 @@
-# A backtick template whose holes are strings: `${a}/${b}`, 10,000 times.
-# The same string as `a + "/" + b`.
 def main():
     names = ["apple", "pear", "plum", "fig", "kiwi"]
     families = ["FR", "VG", "DY"]

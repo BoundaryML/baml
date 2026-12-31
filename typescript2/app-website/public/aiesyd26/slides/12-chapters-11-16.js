@@ -1,11 +1,6 @@
-// Workshop chapters 11 to 15 (section "repair"), chapter 16, the summary, and the Q&A slide ("qa").
-// Every prompt, command and transcript here is from page/workshop.src.html (sections 11 to 16).
-// Own pieces, scoped under .c3: a transcript replay (.c3-rp) and a sequence diagram (.c3-seq),
-// both scrolling up as steps add messages (onStep: scroll).
 (() => {
   const g = (a) => `<a href="#${a}">#${a}</a>`;
 
-  // ---- shared styles
   const css = `<style>
     .c3 .c3-rp{position:absolute;background:var(--panel);border-radius:20px;overflow:hidden;display:flex;flex-direction:column}
     .c3 .c3-bar{flex:none;display:flex;align-items:center;gap:14px;padding:16px 26px;border-bottom:1.6px solid var(--rule);background:var(--bg);font:400 20px/1 var(--sans);color:var(--muted)}
@@ -59,7 +54,6 @@
     .c3 .c3-seq .bd span{background:var(--panel);padding:6px 4px}
   </style>`;
 
-  // scroll each .c3-vp so the last message shown on step k is in view
   const scroll = (el, k) => el.querySelectorAll(".c3-vp").forEach((vp) => {
     const tr = vp.firstElementChild;
     let bottom = 0;
@@ -71,7 +65,6 @@
     tr.style.transform = `translateY(${-Math.max(0, bottom + pad - vp.clientHeight)}px)`;
   });
 
-  // ---- a transcript, like the guide's .transcript, at slide scale. Items: { t, at, ... }
   const attrs = (m) => [m.at !== undefined ? `data-at="${m.at}"` : "", m.until !== undefined ? `data-until="${m.until}"` : "",
     m.on ? `data-on="${m.on}"` : "", m.delay ? `style="transition-delay:${m.delay}ms"` : ""].join(" ");
   const item = (m) => {
@@ -87,11 +80,10 @@
       <div class="c3-vp"><div class="c3-track">${items.map(item).join("")}</div></div>
     </div>`;
 
-  // ---- a sequence diagram, like the guide's .seq. rows: [a, b, kind, label, step] or ["band", label, step]
   const seq = ({ lanes, rows, top = 262, height = 770, rowH = 58, id }) => {
     const W = 1640, n = lanes.length;
     const X = (i) => Math.round((i + 0.5) * (W / n));
-    const Y = (i) => 36 + i * rowH + 38; // the arrow's y, in the track
+    const Y = (i) => 36 + i * rowH + 38;
     const trackH = 24 + rows.length * rowH + 40;
     let svg = "", lbl = "";
     rows.forEach((r, i) => {
@@ -136,9 +128,6 @@
 
   const code = (name, opts = {}) => Deck.code(name, { size: 19, ...opts });
 
-  // =====================================================================================
-  // Chapter 11: Repair a broken tool
-  // =====================================================================================
   const P11a = 'Save a tool named send_email(to: string, subject: string, body: string) that sends an email through our mail API: POST http://127.0.0.1:4321/mail/send with JSON {"to", "subject", "body"}. Then email team@example.com the current top story on Hacker News.';
   const P11b = "Email team@example.com the current top story on Hacker News.";
 
@@ -232,9 +221,6 @@
     `That's rung 3: it keeps its code and edits it. Questions? Guide checkpoint: ${g("how-repair")}.`,
   ]);
 
-  // =====================================================================================
-  // Chapter 12: Human approvals
-  // =====================================================================================
   const P12 = "Email team@example.com the current top story on Hacker News.";
   Deck.chapter(12, [
     `It can fix its own email tool now. Which means it can send email on its own, with nobody looking. Guide: ${g("approvals")}.`,
@@ -366,9 +352,6 @@
     `This is a guardrail we keep strict: the model can't edit the approvals list. One caution from the guide: reading the source misses a tool name built at run time and called with reflect.call_any, so for real users, enforce approvals where the tool runs too. Questions? (${g("approvals-how")})`,
   ]);
 
-  // =====================================================================================
-  // Chapter 13: Keep keys secret
-  // =====================================================================================
   const P13a = 'Can we add a tool to search the Exa API? Then search it for "BAML agent workshop" and give me the top 3.';
   const P13b = 'Search Exa for "BAML language" and give me the top result.';
   Deck.chapter(13, [`Let's give the agent a web search, with Exa. Exa needs an API key. Guide: ${g("secrets")}.`]);
@@ -455,9 +438,6 @@
     `Is it safe? Safer, not safe. The model's code still runs in our process, so code that wanted to could read .data/secrets.json. Same pretend sandbox as section 2.5. Questions? (${g("secrets-how")})`,
   ]);
 
-  // =====================================================================================
-  // Chapter 14: Remember how you like it
-  // =====================================================================================
   const P14a = "From now on, please talk to me concisely. No fluff.";
   const P14b = "Compare pikachu and charizard";
   Deck.chapter(14, [`Sometimes you want the agent to remember something about you. Guide: ${g("memory")}.`]);
@@ -479,7 +459,6 @@
         { at: 3, path: "update_memory: model loop memory+ | the whole file, rewritten" },
       ] })}`,
   });
-  // the memory picture: one chat at a time on the left, MEMORY.md on the right
   const chats = [
     { n: 1, at: 1, until: 1, items: [
       { t: "user", html: P14a },
@@ -571,9 +550,6 @@
     `Anything in MEMORY.md goes into every prompt, so keep it short. Rung 3 again: it edits its own context. Questions? (${g("memory-how")})`,
   ]);
 
-  // =====================================================================================
-  // Chapter 15: Track users
-  // =====================================================================================
   Deck.chapter(15, [`Last chapter. The dashboard counts chats, turns and code runs. Guide: ${g("users")}.`]);
   Deck.problem(15, "Forty turns. One person, or forty?", [
     "The dashboard can't tell people apart. Forty turns could be one person stuck in a loop, or forty people who each asked once. We can't see who gets something out of it, how far people get, or who comes back.",
@@ -663,9 +639,6 @@
     `One note: the context goes to Boundary Cloud with every span. Use an opaque id, not an email address, and keep secrets and personal data out of tags. Questions? (${g("users-query")})`,
   ]);
 
-  // =====================================================================================
-  // Chapter 16: Summary, and the close
-  // =====================================================================================
   Deck.chapter(16, [`That's all fifteen steps. Let's look at what we built. Guide: ${g("summary")}.`]);
   const strict = { approvals: "wait", secrets: "wait", cloud: "wait", users: "wait" };
   Deck.add({
@@ -728,7 +701,6 @@
       </div>`,
   });
 
-  // ---- Q&A: styled like the opening slide, with the sign-up QR
   Deck.add({
     id: "qa",
     section: "qa",

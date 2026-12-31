@@ -51,18 +51,14 @@ impl<N: Clone> Default for TyTemplateOrigins<N> {
 }
 
 impl<N: Clone + PartialEq> TyTemplateOrigins<N> {
-    /// No enclosing generic classes contribute symbolic origins at the root.
     pub fn root() -> Self {
         Self::default()
     }
 
-    /// An origin-free value at the given ancestry depth.
     pub fn opaque(depth: usize) -> Self {
         Self(vec![None; depth])
     }
 
-    /// Compose a class field template through every enclosing class transform,
-    /// then add the field's template relative to its immediate class.
     pub fn through_field(&self, class_name: &N, class_arity: usize, field: &TyTemplate<N>) -> Self {
         let mut origins = self
             .0
@@ -76,8 +72,6 @@ impl<N: Clone + PartialEq> TyTemplateOrigins<N> {
         Self(origins)
     }
 
-    /// Whether the class realization at `ancestry_index` contains a growing
-    /// dependency cycle among that class's generic parameter slots.
     pub fn class_transform_expands(
         &self,
         ancestry_index: usize,
@@ -91,7 +85,6 @@ impl<N: Clone + PartialEq> TyTemplateOrigins<N> {
             .is_some_and(|type_args| transform_has_expanding_cycle(type_args, class_arity))
     }
 
-    /// Project these origins through a list element.
     pub fn list_element(&self) -> Self {
         self.project(|origin| match origin {
             TyTemplate::List(element) => Some(element.as_ref().clone()),
@@ -99,7 +92,6 @@ impl<N: Clone + PartialEq> TyTemplateOrigins<N> {
         })
     }
 
-    /// Project these origins through a map key.
     pub fn map_key(&self) -> Self {
         self.project(|origin| match origin {
             TyTemplate::Map { key, .. } => Some(key.as_ref().clone()),
@@ -107,7 +99,6 @@ impl<N: Clone + PartialEq> TyTemplateOrigins<N> {
         })
     }
 
-    /// Project these origins through a map value.
     pub fn map_value(&self) -> Self {
         self.project(|origin| match origin {
             TyTemplate::Map { value, .. } => Some(value.as_ref().clone()),
@@ -115,7 +106,6 @@ impl<N: Clone + PartialEq> TyTemplateOrigins<N> {
         })
     }
 
-    /// Project these origins through one union member.
     pub fn union_member(&self, index: usize) -> Self {
         self.project(|origin| match origin {
             TyTemplate::Union(members) => members.get(index).cloned(),
@@ -179,14 +169,12 @@ fn walk_template<N: Clone>(
 }
 
 /// Read-only pre-order traversal: the immutable sibling of [`walk_template`].
-/// `visitor` sees every node, parents before children.
 fn visit_template<N: Clone>(template: &TyTemplate<N>, visitor: &mut impl FnMut(&TyTemplate<N>)) {
     visitor(template);
     template.for_each_child(&mut |child| visit_template(child, visitor));
 }
 
-/// The two versions of one list of where a template's children are, which
-/// cannot disagree this way.
+/// Where the children of a template are, for shared and mutable borrows.
 macro_rules! for_each_child {
     ($template:expr, $child:expr, $iter:ident, $($borrow:tt)+) => {{
         let mut child = $child;
@@ -305,41 +293,16 @@ fn transform_has_expanding_cycle<N: Clone>(type_args: &[TyTemplate<N>], arity: u
     })
 }
 
-/// Why a [`TyTemplate::substitute`] failed to fully realize a template against a
-/// frame's realized type arguments.
-///
-/// Substitution at runtime must produce a fully realized [`RealizedTy`] — every
-/// frame reference filled, every projection reduced — or fail loudly. It never
-/// erases an unresolved position to `unknown` (which would silently break the
-/// value's compile-time type contract). Each variant is a broken invariant the VM
-/// surfaces as an internal error, not a user-facing type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubstituteError {
-    /// An associated-type projection `(base as I).member` over a *realized* base
-    /// could not be reduced to a concrete type — no impl binding was found. The
-    /// compiler proves the impl exists for any realized base, so this is a broken
-    /// invariant at runtime rather than a legitimate outcome.
     UnreducibleProjection {
-        /// The associated-type member that failed to reduce.
         member: Name,
     },
-    /// A projection reduced, but to a type that still contained a non-realized
-    /// position (named by `variant`). A realized base should reduce to a realized
-    /// witness, so this too is a broken invariant.
     ProjectionNotRealized {
-        /// The associated-type member whose reduction was not realized.
         member: Name,
-        /// The offending non-realized variant encountered in the reduced type.
         variant: &'static str,
     },
-    /// A projection-reduction chain exceeded the fuel budget — a cyclic or
-    /// pathologically deep associated-type binding whose reduction re-enters
-    /// itself (`type X = (_ as I).Y` reducing back through `X`). The compiler is
-    /// expected to reject such cycles at declaration, so hitting this runtime
-    /// backstop is a broken invariant rather than a legitimate outcome; it stops
-    /// the recursion instead of overflowing the stack.
     ProjectionFuelExhausted {
-        /// The associated-type member whose reduction chain did not terminate.
         member: Name,
     },
     /// A `TypeArgRef(index)` referenced a slot the frame does not supply. It is
@@ -351,9 +314,7 @@ pub enum SubstituteError {
     /// frame-layout bug, checked in every build profile. (A later revision may
     /// drop the check in release and perform the access unchecked.)
     TypeArgRefOutOfRange {
-        /// The out-of-range De Bruijn index.
         index: u32,
-        /// The width of the frame the template was substituted against.
         frame_len: usize,
     },
 }
@@ -386,18 +347,10 @@ impl fmt::Display for SubstituteError {
 impl std::error::Error for SubstituteError {}
 
 impl<N: Clone> TyTemplate<N> {
-    // --- Ergonomic constructors ---
-    //
-    // Head-generic: a constructor only *places* a head, it never reads one, so
-    // pinning these to the compiler's head would leave the runtime hand-rolling
-    // the same variants.
-
-    /// `T[]` (list) with default attributes.
     pub fn list(inner: Self) -> Self {
         TyTemplate::List(Box::new(inner))
     }
 
-    /// `map<K, V>` with default attributes.
     pub fn map(key: Self, value: Self) -> Self {
         TyTemplate::Map {
             key: Box::new(key),
@@ -405,34 +358,25 @@ impl<N: Clone> TyTemplate<N> {
         }
     }
 
-    /// `A | B | ...` (union) with default attributes.
     pub fn union(members: impl IntoIterator<Item = Self>) -> Self {
         TyTemplate::Union(members.into_iter().collect())
     }
 
-    /// `Class<A1, A2, ...>` (generic class instantiation) with default attributes.
     pub fn class(head: N, args: Box<[Self]>) -> Self {
         TyTemplate::Class(head, args)
     }
 
-    /// `Interface<A1, Assoc = A2, ...>` with default attributes.
     pub fn interface(head: N, args: Box<[Self]>, associated_bindings: Box<[(Name, Self)]>) -> Self {
         TyTemplate::Interface(head, args, associated_bindings)
     }
 }
 
 impl std::fmt::Display for TyTemplateInterface {
-    /// Renders as the existential template it denotes, so an interface constraint
-    /// and the type it lifts to print identically in diagnostics and MIR dumps.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.to_template())
     }
 }
 
-/// Substitution is head-agnostic: it replaces frame references with realized
-/// arguments and reduces projections through `ctx`, neither of which inspects a
-/// nominal head. The runtime therefore realizes its `TyTemplate<TypeHead>`s with
-/// the very same code the compiler uses on name-headed ones.
 impl<N: crate::Head> TyTemplate<N> {
     /// Runtime type arguments are always realized (a generic call binds each
     /// parameter to a concrete type), so a template that occurs at a
@@ -471,14 +415,6 @@ impl<N: crate::Head> TyTemplate<N> {
         fuel: u32,
     ) -> Result<RealizedTy<N>, SubstituteError> {
         match self {
-            // ── Template-only leaf ────────────────────────────────────────────
-            // A frame reference materializes to its bound type argument. The
-            // frame always supplies every slot the template can reference: the
-            // compiler seeds generic frames at full declared width, with an
-            // unconstrained parameter seeded as an explicit `unknown` (so
-            // `reflect.Type.of<T>()` under an unknown-typed call still reflects
-            // the honest top type through a real slot). An out-of-range index is
-            // therefore a frame-layout bug — reported, never silently realized.
             Self::TypeArgRef(n) => match type_args.get(*n as usize) {
                 Some(arg) => Ok(arg.clone()),
                 None => Err(SubstituteError::TypeArgRefOutOfRange {
@@ -487,7 +423,6 @@ impl<N: crate::Head> TyTemplate<N> {
                 }),
             },
 
-            // ── Composites: recurse, propagating failures ─────────────────────
             Self::List(inner) => Ok(RealizedTy::List(Box::new(
                 inner.substitute_with_fuel(type_args, ctx, fuel)?,
             ))),
@@ -547,10 +482,6 @@ impl<N: crate::Head> TyTemplate<N> {
                 Box::new(value.substitute_with_fuel(type_args, ctx, fuel)?),
                 Box::new(error.substitute_with_fuel(type_args, ctx, fuel)?),
             )),
-            // Realize the base, then reduce the projection to the impl's binding.
-            // The qualifier is always known and the base is realized here, so a
-            // realized-base projection reduces to exactly one concrete witness;
-            // anything else is a broken invariant, never a symbolic leaf.
             Self::AssociatedTypeProjection {
                 base,
                 interface,
@@ -559,10 +490,6 @@ impl<N: crate::Head> TyTemplate<N> {
             } => {
                 let base = base.substitute_with_fuel(type_args, ctx, fuel)?;
                 let interface = interface.substitute(type_args, ctx, fuel)?;
-                // Spend one unit on *this* reduction before consulting `ctx.project`,
-                // which realizes the impl binding by re-entering `substitute` and can
-                // reach another projection. A cyclic binding would otherwise recurse
-                // forever; the backstop mirrors the canonical algebra's `from_ty`.
                 let Some(fuel) = fuel.checked_sub(1) else {
                     return Err(SubstituteError::ProjectionFuelExhausted {
                         member: member.clone(),
@@ -583,30 +510,13 @@ impl<N: crate::Head> TyTemplate<N> {
                 }
             }
 
-            // ── Realized leaf ─────────────────────────────────────────────────
-            // No template refs and no nested type positions: it narrows to a
-            // `RealizedTy` directly. A composite variant is handled above, so a
-            // narrowing failure here would be a missing arm — surfaced loudly.
             other => Ok(RealizedTy::try_from(other.clone())
                 .unwrap_or_else(|e| unreachable!("realized-leaf template narrowing failed: {e}"))),
         }
     }
 }
 
-/// Symbolic substitution needs no more of a head than cloning it, so it sits at
-/// the same bound as [`TyTemplate::substitute_symbolic`] rather than the
-/// stronger one reduction requires.
 impl<N: Clone> TyTemplateInterface<N> {
-    /// The interface *existential* template ([`TyTemplate::Interface`]) denoted by
-    /// this constraint, with default attributes — the template-level counterpart of
-    /// [`Interface::to_ty`].
-    ///
-    /// Needed only at boundaries that carry a *type* rather than a constraint (the
-    /// bytecode constant pool a `LoadType` reads from). Prefer holding the
-    /// constraint itself wherever an interface is meant: a `TyTemplate` slot admits
-    /// non-interface types, which an interface position can never legitimately hold.
-    ///
-    /// Head-generic: the head is placed, never read.
     pub fn to_template(&self) -> TyTemplate<N> {
         TyTemplate::interface(
             self.name.clone(),
@@ -615,11 +525,6 @@ impl<N: Clone> TyTemplateInterface<N> {
         )
     }
 
-    /// Compile-time counterpart to [`Self::substitute`] (see
-    /// [`TyTemplate::substitute_symbolic`]): resolve frame refs but leave
-    /// unresolved positions symbolic, producing a `RuntimeInterface`.
-    ///
-    /// Head-generic for the same reason: heads are cloned through, never read.
     pub(crate) fn substitute_symbolic(&self, type_args: &[RuntimeTy<N>]) -> RuntimeInterface<N> {
         RuntimeInterface::new(
             self.name.clone(),
@@ -635,13 +540,7 @@ impl<N: Clone> TyTemplateInterface<N> {
     }
 }
 
-/// Head-agnostic for the same reason as [`TyTemplate::substitute`].
 impl<N: crate::Head> TyTemplateInterface<N> {
-    /// Substitute frame type args through the interface's generic and
-    /// associated-binding positions, producing the realized [`Interface`]
-    /// constraint used to reduce the enclosing projection (see
-    /// [`TyTemplate::substitute`]). Each realized position widens into `Ty` for the
-    /// [`Interface`] the projection query consumes.
     fn substitute<C: TypeContext<N>>(
         &self,
         type_args: &[RealizedTy<N>],
@@ -669,11 +568,6 @@ impl<N: crate::Head> TyTemplateInterface<N> {
 
 impl<N: Clone + crate::HeadDisplay> fmt::Display for TyTemplate<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Render through `Ty`'s `Display` so every shared construct (list-postfix
-        // parenthesization, `future<…>` casing, function `throws` handling, …)
-        // stays byte-identical to the canonical type renderer — no per-variant
-        // drift. Only the template-only leaf needs a placeholder: a frame ref
-        // shows as `#n` (a `TypeVar` named `#n`).
         fmt::Display::fmt(&self.to_display_ty(), f)
     }
 }
@@ -757,19 +651,12 @@ impl<N: Clone> TyTemplate<N> {
                 interface: Box::new(interface.substitute_symbolic(type_args)),
                 member: member.clone(),
             },
-            // A realized leaf narrows to `RealizedTy` then widens to `RuntimeTy`.
             other => RealizedTy::<N>::try_from(other.clone())
                 .unwrap_or_else(|e| unreachable!("realized-leaf template narrowing failed: {e}"))
                 .into(),
         }
     }
 
-    /// Returns `true` when the template contains no template-only leaf
-    /// (`TypeArgRef` or an unresolved projection) at any depth — i.e. it is a
-    /// fully realized type that narrows to a [`RealizedTy`].
-    ///
-    /// Narrowing is a family conversion and never inspects a head, so this
-    /// answers the same at either head.
     pub fn is_fully_concrete(&self) -> bool {
         <&RealizedTy<N>>::try_from(self).is_ok()
     }
@@ -784,10 +671,6 @@ impl<N: Clone> TyTemplate<N> {
         for_each_child!(self, |child: &mut Self| f(child), iter_mut, &mut);
     }
 
-    /// Returns `true` when the template contains an associated-type
-    /// projection at any depth. A projection is the one node whose
-    /// [`Self::substitute`] consults the type context; without one, the
-    /// result is a function of the frame's type arguments alone.
     pub fn has_projection(&self) -> bool {
         let mut found = false;
         visit_template(self, &mut |template| {
@@ -796,12 +679,6 @@ impl<N: Clone> TyTemplate<N> {
         found
     }
 
-    /// Calls `f` with the frame slot of every [`TyTemplate::TypeArgRef`] leaf,
-    /// in traversal order. A slot referenced more than once is reported once
-    /// per reference.
-    ///
-    /// These are exactly the frame type-arg slots evaluating the template reads,
-    /// which is what a pass that moves or repeats an evaluation has to respect.
     pub fn for_each_type_arg_ref(&self, f: &mut impl FnMut(u32)) {
         visit_template(self, &mut |template| {
             if let TyTemplate::TypeArgRef(index) = template {
@@ -810,10 +687,6 @@ impl<N: Clone> TyTemplate<N> {
         });
     }
 
-    /// Replaces every [`TyTemplate::TypeArgRef`] leaf with the template `f`
-    /// gives for its frame slot: the template as it reads in a frame whose
-    /// slots hold those types. What `f` returns is placed as it is, not
-    /// rewritten again.
     pub fn replace_type_arg_refs(&mut self, f: &mut impl FnMut(u32) -> TyTemplate<N>) {
         walk_template(self, false, &mut |template, _| {
             if let TyTemplate::TypeArgRef(index) = template {
@@ -825,9 +698,6 @@ impl<N: Clone> TyTemplate<N> {
         });
     }
 
-    /// A lossy [`Ty`] view for rendering only: frame refs become
-    /// `TypeVar("#n")`. Every other node maps structurally, so
-    /// [`fmt::Display`] can delegate to `Ty`'s renderer.
     pub fn to_display_ty(&self) -> crate::Ty<N> {
         use crate::Ty;
         match self {
@@ -887,7 +757,6 @@ impl<N: Clone> TyTemplate<N> {
                 }),
                 member: member.clone(),
             },
-            // A realized leaf widens into `Ty` by the generated conversion.
             other => Ty::from(RealizedTy::try_from(other.clone()).unwrap_or_else(|e| {
                 unreachable!("realized-leaf template widening for display failed: {e}")
             })),
@@ -900,13 +769,8 @@ mod tests {
     use super::*;
     use crate::{Interface, QualifiedTypeName, RuntimeTy};
 
-    /// A context-free [`TypeContext`]: these substitution tests exercise frame-ref
-    /// resolution and realization, not projection reduction, so every query fails
-    /// safe (no aliases, memberships, bounds, or reducible projections).
     struct NoCtx;
     impl TypeContext<TypeName> for NoCtx {
-        /// A name-based context represents a declaration by its own name, so this
-        /// is the identity — no resolution step, and never `None`.
         fn well_known(&self, head: crate::normalize::WellKnownHead) -> Option<TypeName> {
             Some(<TypeName as crate::normalize::SpelledHead>::well_known(
                 head,
@@ -946,13 +810,10 @@ mod tests {
         }
     }
 
-    /// Build a `RealizedTy<TypeName>` frame argument from a `RuntimeTy<TypeName>` constructor.
     fn r(ty: RuntimeTy<TypeName>) -> RealizedTy<TypeName> {
         RealizedTy::try_from(ty).expect("test arg is realized")
     }
 
-    /// Materialize against a frame, upcasting the realized result to `RuntimeTy<TypeName>`
-    /// so it can be compared with `RuntimeTy<TypeName>`'s ergonomic constructors.
     fn sub(tmpl: &TyTemplate<TypeName>, args: &[RealizedTy<TypeName>]) -> RuntimeTy<TypeName> {
         RuntimeTy::from(
             tmpl.substitute(args, &NoCtx)
@@ -998,10 +859,6 @@ mod tests {
         assert!(interface_origins.class_transform_expands(0, &chain, 1));
     }
 
-    /// A union builds no new value shape: a type argument that lands only in
-    /// unions (`Opt<T?>`, `U<(T | int) | string>`) reaches finitely many
-    /// instantiations once each union is spelled flat, so it does not expand;
-    /// one below a constructor inside the union (`X<T | T[]>`) still grows.
     #[test]
     fn generic_render_origins_let_union_only_recursion_close() {
         let null = || TyTemplate::from(RealizedTy::<TypeName>::null());
@@ -1032,13 +889,6 @@ mod tests {
         ]))));
     }
 
-    /// [`visit_template`] and [`walk_template`] are separate traversals - one
-    /// immutable and total, one mutable and prunable - and only a doc comment
-    /// claims they agree about where children live. A slot walk that missed an
-    /// arm would silently under-report the frame slots a template reads, which
-    /// is what emit's virtualization leans on, so the claim is enforced: both
-    /// must reach the same nodes of a template carrying every child-bearing
-    /// variant.
     #[test]
     fn both_template_traversals_reach_the_same_children() {
         let name = TypeName::local(crate::Name::new("Holder"));
@@ -1097,7 +947,6 @@ mod tests {
             "the two traversals disagree about a template's children"
         );
 
-        // And the slot walk built on the immutable one sees every leaf.
         let mut slots = Vec::new();
         every_shape.for_each_type_arg_ref(&mut |slot| slots.push(slot));
         slots.sort_unstable();
@@ -1120,7 +969,6 @@ mod tests {
 
     #[test]
     fn array_of_type_arg_ref() {
-        // list<#0> with type_args=[int] → int[]
         let tmpl = TyTemplate::list(TyTemplate::TypeArgRef(0));
         assert_eq!(
             sub(&tmpl, &[r(RuntimeTy::int())]),
@@ -1131,7 +979,6 @@ mod tests {
 
     #[test]
     fn optional_of_type_arg_ref() {
-        // (#0 | null) with type_args=[string] → string?
         let tmpl = TyTemplate::union([
             TyTemplate::TypeArgRef(0),
             TyTemplate::from(RealizedTy::null()),
@@ -1145,11 +992,6 @@ mod tests {
 
     #[test]
     fn out_of_range_type_arg_ref_is_an_error() {
-        // A template's indices only reference the surrounding frame — the
-        // compiler seeds generic frames at full declared width (an
-        // unconstrained param is an explicit `unknown` slot, never omitted) —
-        // so an out-of-range ref is a frame-layout bug, reported in every
-        // build profile rather than silently realized as `unknown`.
         let tmpl = TyTemplate::TypeArgRef(0);
         assert_eq!(
             tmpl.substitute(&[], &NoCtx),
@@ -1160,7 +1002,6 @@ mod tests {
         );
     }
 
-    /// `(#0 as Cyclic).member` — a projection whose base is a realized frame ref.
     fn cyclic_projection(member: crate::Name) -> TyTemplate<TypeName> {
         TyTemplate::AssociatedTypeProjection {
             base: Box::new(TyTemplate::TypeArgRef(0)),
@@ -1173,13 +1014,8 @@ mod tests {
         }
     }
 
-    /// A context whose every projection reduces by realizing *the same* projection
-    /// again — a cyclic associated-type binding. Without the fuel backstop this
-    /// recurses forever; with it, the chain exhausts its budget and fails.
     struct CyclicCtx;
     impl TypeContext<TypeName> for CyclicCtx {
-        /// A name-based context represents a declaration by its own name, so this
-        /// is the identity — no resolution step, and never `None`.
         fn well_known(&self, head: crate::normalize::WellKnownHead) -> Option<TypeName> {
             Some(<TypeName as crate::normalize::SpelledHead>::well_known(
                 head,
@@ -1215,9 +1051,6 @@ mod tests {
             member: &Name,
             fuel: u32,
         ) -> ProjectionStep<TypeName> {
-            // The binding for `member` is the same projection, so realizing it
-            // re-enters `project`. The threaded `fuel` bounds the cycle; an
-            // exhausted budget surfaces as a substitution error (→ `Opaque`).
             match cyclic_projection(member.clone()).substitute_with_fuel(
                 &[RealizedTy::unknown()],
                 self,
@@ -1231,7 +1064,6 @@ mod tests {
 
     #[test]
     fn projection_fuel_guard_fires_at_zero() {
-        // With no remaining budget a projection cannot even attempt its reduction.
         let proj = cyclic_projection(crate::Name::new("Item"));
         assert_eq!(
             proj.substitute_with_fuel(&[RealizedTy::unknown()], &CyclicCtx, 0),
@@ -1243,9 +1075,6 @@ mod tests {
 
     #[test]
     fn cyclic_projection_terminates_instead_of_overflowing() {
-        // A cyclic associated-type binding would realize to itself forever without
-        // the backstop; with it, the chain exhausts its fuel and fails rather than
-        // overflowing the stack.
         let proj = cyclic_projection(crate::Name::new("Item"));
         assert!(
             proj.substitute_with_fuel(&[RealizedTy::unknown()], &CyclicCtx, 16)

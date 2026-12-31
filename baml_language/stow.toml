@@ -1,39 +1,6 @@
-# Stow Configuration
-# ==================
-#
-# Stow validates crate naming conventions and dependency rules in the workspace.
-# Install: cargo install --path crates/tools_stow
-# Usage:   cargo stow --check    (validate)
-#          cargo stow --fix      (auto-fix sorting issues)
-#
-# Namespaces ([[namespaces]]):
-#   name                 - Crate prefix (e.g., "baml" for baml_* crates)
-#   approved_prefixes    - Valid sub-prefixes (e.g., "compiler" allows baml_compiler_*)
-#   approved_suffixes    - Full tails accepted verbatim (e.g., "python_pydantic2"
-#                          allows sdkgen_python_pydantic2; validated as a unit)
-#   test_crate_exceptions - Test crates exempt from "must have prefix crate" rule
-#   dependency_rules     - Rules that only apply to crates in this namespace
-#
-# Dependency Rules ([[dependency_rules]] or [[namespaces.dependency_rules]]):
-#   pattern              - Simple glob: "foo*", "*bar", or exact match
-#   pattern.select       - Glob pattern to match
-#   pattern.exclude      - List of patterns to exclude from the match
-#   allowed_prefixes     - Crate prefixes allowed to use this dependency
-#   allowed_crates       - Specific crates/patterns allowed (e.g., "*_cli")
-#   regular_deps_only    - If true, rule only applies to [dependencies], not dev/build
-#   reason               - Error message shown when rule is violated
-#
-# Auto-allowed naming suffixes: _types, _test, _tests (no prefix needed)
-# Auto-allowed dependency access: _test/_tests crates
-# Ignore crates by name pattern (glob)
-# ignore_crates = ["sdk_test_*"]
-#
-# ===========================================================================
-
 # Ignore crates that don't follow the namespace convention
 # - sdk_test_*: SDK test crates
 ignore_crates = ["sdk_test_*"]
-# Global dependency rules (apply to ALL crate namespaces)
 [[dependency_rules]]
 pattern = "anyhow"
 allowed_crates = [
@@ -51,20 +18,14 @@ allowed_crates = [
 regular_deps_only = true
 reason = "Use thiserror for proper error types in library crates."
 
-# Only the test harness imports these helpers as a regular dependency. Other
-# consumers share the embedded stdlib through dev-dependencies.
 [[dependency_rules]]
 pattern = "baml_test_support"
 allowed_crates = ["baml_tests"]
 regular_deps_only = true
 reason = "Precompiled stdlib test helpers belong in dev-dependencies."
 
-# baml namespace configuration
 [[namespaces]]
 name = "baml"
-# `fmt` is the formatter, `baml_fmt`.
-# `syntax` is the typed syntax tree (`baml_syntax`, `baml_syntax_macros`) and
-# `parser` the lexer+parser that builds it; both are foundational, like `baml_type`.
 approved_prefixes = ["compiler", "builtins", "builtins2", "compiler2", "type", "query", "fmt", "syntax", "parser", "native", "rust", "wasm"]
 # The type provider crate: `hir_ty` is one name (rust-analyzer's crate of
 # the same shape), not a prefix + word.
@@ -72,7 +33,6 @@ approved_suffixes = ["artifact", "bcu", "compiler2_hir_ty", "cranelift", "mir_li
 test_crate_exceptions = ["baml_tests"]
 name_exceptions = { "bridge_native" = "baml_native" }
 
-# baml-specific dependency rules
 [[namespaces.dependency_rules]]
 pattern = "baml_compiler*"
 allowed_prefixes = ["compiler", "compiler2"]
@@ -193,8 +153,6 @@ pattern = "baml_query_*"
 allowed_crates = ["baml_cli", "baml_query_btel"]
 reason = "baml_cranelift must not depend on baml_query_*."
 
-# `baml_cranelift` may consume pure wire crates `baml_base`, `baml_type`,
-# `baml_bcu`, and `baml_mir_linker`.
 [[namespaces.dependency_rules]]
 pattern = "baml_base"
 allowed_prefixes = ["compiler", "compiler2", "builtins2", "type", "parser"]
@@ -219,17 +177,14 @@ allowed_crates = ["baml_cli", "baml_cranelift", "baml_db", "baml_native_compiler
 reason = "Unlisted crates must not depend on baml_mir_linker."
 
 
-# tools namespace configuration
 [[namespaces]]
 name = "tools"
 # Allow tools_stow folder to have package name "cargo-stow" for cargo subcommand convention
 name_exceptions = { "tools_stow" = "cargo-stow" }
 
-# bex namespace configuration (shared string/ringbuffer primitives)
 [[namespaces]]
 name = "bex"
 
-# bex2 multi-worker AOT runtime namespace configuration
 [[namespaces]]
 name = "bex2"
 # Approved crates: bex2_heap_types, bex2_heap_types_macros, bex2_heap, bex2_abi, bex2_scheduler, bex2_runtime, bex2_netpoll, bex2_blocking, bex2_async_io, bex2_tokio_compat, bex2_telemetry, bex2_wasm
@@ -267,7 +222,6 @@ pattern = "salsa"
 allowed_crates = []
 reason = "bex2_* must never depend on salsa."
 
-# BEP-092 per-capability native standard library crates
 [[namespaces]]
 name = "std"
 approved_suffixes = [
@@ -337,27 +291,20 @@ pattern.exclude = ["baml_native_rt"]
 allowed_crates = []
 reason = "std_* crates may only depend on baml_native_rt from the baml_* namespace."
 
-# Btel telemetry pipeline crates. The producer starts with `btel_types`;
-# transport, processing, and publication crates will join this family later.
 [[namespaces]]
 name = "btel"
 
-# Boundary Cloud Service API contracts and clients.
 [[namespaces]]
 name = "bcs"
 
-# lsp namespace configuration
 [[namespaces]]
 name = "baml_lsp"
 
-# sys namespace configuration
 [[namespaces]]
 name = "sys"
 
 [[namespaces]]
 name = "sdkgen"
-# Each SDK generator has a meaningful language-specific tail that is validated
-# as a unit rather than by sub-prefix.
 approved_suffixes = ["python_pydantic2", "typescript_shared"]
 
 [[namespaces]]

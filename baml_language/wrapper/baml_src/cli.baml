@@ -1,7 +1,3 @@
-// The wrapper's command line. The wrapper owns `toolchain`, `self` and `self-update`;
-// every other command belongs to the selected toolchain's CLI and is
-// forwarded with its tokens untouched.
-
 const PROJECT_DIR = "project-dir";
 
 const OUTPUT_FORMAT = "output-format";
@@ -66,7 +62,6 @@ enum OutputFormat {
     Json,
 }
 
-// The commands the wrapper runs itself.
 const WRAPPER_COMMANDS = ["toolchain", "self", "self-update"];
 
 class WrapperCli {
@@ -213,8 +208,6 @@ class WrapperCli {
         }
     }
 
-    // Help for one of the wrapper's own commands, as `baml help
-    // <command>...` asks for it: the same as `<command>... --help`.
     function help_for(names: string[]) -> string throws root.clap.Error {
         let shown = WrapperCli.command().try_get_matches_from(
             names.concat(["--help"]),
@@ -232,8 +225,6 @@ class WrapperCli {
         }
     }
 
-    // The canonical name telemetry records for an invocation. A command
-    // line that fails to parse is named after the command that rejected it.
     function command_name(args: string[]) -> string {
         let parsed = WrapperCli.command().try_get_matches_from(args) catch (error) {
             root.clap.Error => error,
@@ -255,7 +246,6 @@ class WrapperCli {
         }
     }
 
-    // `baml help <wrapper command>...` is named after that command.
     function _help_name(names: string[]) -> string {
         if (WRAPPER_COMMANDS.includes(names.at(0) ?? "")) {
             WrapperCli.command_name(names)

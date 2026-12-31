@@ -1,18 +1,3 @@
-// Pure-BAML Google Cloud OAuth2 / Application Default Credentials (ADC)
-// authentication and credential-file diagnostics.
-//
-// Implements:
-//   - `ai.internal._gcp_access_token`
-//   - `ai.internal._describe_unreadable_credential_file`
-//   - `ai.internal._gcp_project_id`
-//   - `ai.internal._gcp_quota_project_id`
-//
-// Runs identically across native, Wasm, and VM runtimes using
-// `baml.crypto.RsaSha256` for RS256 JWT signing and `baml.sync.atomic` for
-// concurrent-safe per-engine token caching.
-
-// ─── Constants & token cache ─────────────────────────────────────────────────
-
 const _GCP_CLOUD_PLATFORM_SCOPE: string = "https://www.googleapis.com/auth/cloud-platform";
 const _GCP_DEFAULT_TOKEN_URI: string = "https://oauth2.googleapis.com/token";
 const _GCP_DEFAULT_STS_TOKEN_URL: string = "https://sts.googleapis.com/v1/token";
@@ -21,10 +6,8 @@ const _GCP_METADATA_TOKEN_URL: string =
 const _GCP_METADATA_PROJECT_URL: string =
     "http://metadata.google.internal/computeMetadata/v1/project/project-id";
 
-/// Re-mint when a cached token is within this window of its expiry (3m45s).
 const _GCP_REFRESH_THRESHOLD_SECS: bigint = 225n;
 
-/// The longest provider-supplied text an error carries.
 const _GCP_MAX_ERROR_TEXT: int = 300;
 
 class _GcpToken {
@@ -50,8 +33,6 @@ class _GcpParsedDocument {
     text: string,
     doc: map<string, baml.json.json>,
 }
-
-// ─── PathSetting classification (secret-safe diagnostics) ────────────────────
 
 class _GcpPathEmpty {}
 
@@ -135,9 +116,6 @@ function _gcp_parse_credential_document(text: string) -> _GcpParsedDocument? thr
     }
 }
 
-/// Whether an error may quote `value` as a path: one to a `.json` file, with
-/// nothing in it that a misplaced document or token has and a path does not.
-/// The check errs toward hiding.
 function _gcp_is_plain_path(value: string) -> bool throws never {
     if (value.byte_length() > 512) {
         return false;
@@ -271,8 +249,6 @@ function _gcp_document(credentials_json: string) -> _GcpParsedDocument
     }
 }
 
-// ─── Small helpers (time, cache, encoding, IO, JSON, timestamps) ─────────────
-
 function _gcp_now_unix() -> bigint throws never {
     let secs = baml.time.Instant.now().to_timestamp_seconds();
     if (secs < 0n) {
@@ -336,8 +312,6 @@ function _gcp_hex_digit(n: int) -> string throws never {
     digits.slice(n, n + 1)
 }
 
-/// UTF-8 percent-encoding matching `percent_encoding::NON_ALPHANUMERIC`
-/// (encodes every byte outside ASCII `0-9`, `A-Z`, `a-z` as uppercase `%XX`).
 function _gcp_percent_encode(s: string) -> string throws never {
     let bytes = s.to_utf8();
     let len = bytes.length();
@@ -437,7 +411,6 @@ function _gcp_redact_error_urls(msg: string) -> string throws never {
             }
             i += 1;
         }
-        // Preserve a single outer closing `)` when the URL itself was wrapped in `(...)`.
         if (wrapped_in_parens && url_end > 0 && chars[url_end - 1] == ")") {
             url_end -= 1;
         }
@@ -696,8 +669,6 @@ function _gcp_bounded_text(text: string) -> string throws never {
     parts.join("")
 }
 
-/// Redacts any submitted secret values (raw or percent-encoded) from a provider
-/// error text before it can reach an exception message.
 function _gcp_redact_secrets(text: string, secrets: string[]) -> string throws never {
     let out = text;
     for (let secret in secrets) {
@@ -771,8 +742,6 @@ function _gcp_parse_nonneg_int(s: string) -> int? throws never {
     }
 }
 
-/// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
-/// `days_from_civil`).
 function _gcp_days_from_civil(year: int, month: int, day: int) -> int throws never {
     let y = if (month <= 2) { year - 1 } else { year };
     let era = (if (y >= 0) { y } else { y - 399 }) / 400;
@@ -782,8 +751,6 @@ function _gcp_days_from_civil(year: int, month: int, day: int) -> int throws nev
     era * 146097 + doe - 719468
 }
 
-/// Parse an RFC 3339 UTC timestamp (`2026-07-09T12:34:56Z`, optionally with
-/// fractional seconds) to unix seconds. Only the `Z` offset is supported.
 function _gcp_rfc3339_to_unix(s: string) -> bigint? throws never {
     if (!s.ends_with("Z")) {
         return null;
@@ -858,8 +825,6 @@ function _gcp_rfc3339_to_unix(s: string) -> bigint? throws never {
     (0n + days) * 86400n + (0n + hour) * 3600n + (0n + minute) * 60n + (0n + second)
 }
 
-// ─── Token endpoint helpers ──────────────────────────────────────────────────
-
 function _gcp_parse_token_response(body: string) -> _GcpToken throws baml.errors.AccessError {
     let obj = _gcp_parse_json_object(body, "token response");
     let access_token = match (obj.get("access_token")) {
@@ -904,8 +869,6 @@ function _gcp_post_token_form(
     _gcp_parse_token_response(resp.body)
 }
 
-// ─── Flows: service account (RS256 JWT-bearer) ───────────────────────────────
-
 function _gcp_mint_service_account(doc: map<string, baml.json.json>, scope: string) -> _GcpToken
     throws baml.errors.Io | baml.errors.AccessError
 {
@@ -944,8 +907,6 @@ function _gcp_mint_service_account(doc: map<string, baml.json.json>, scope: stri
     _gcp_post_token_form(token_uri, _gcp_empty_headers(), body, [jwt, private_key])
 }
 
-// ─── Flows: authorized user (OAuth2 refresh-token grant) ─────────────────────
-
 function _gcp_mint_authorized_user(doc: map<string, baml.json.json>) -> _GcpToken
     throws baml.errors.Io | baml.errors.AccessError
 {
@@ -960,8 +921,6 @@ function _gcp_mint_authorized_user(doc: map<string, baml.json.json>) -> _GcpToke
         refresh_token,
     ])
 }
-
-// ─── Flows: external account (workload identity federation) ──────────────────
 
 function _gcp_fetch_subject_token(source: map<string, baml.json.json>) -> string
     throws baml.errors.Io | baml.errors.AccessError
@@ -1097,8 +1056,6 @@ function _gcp_mint_external_account(doc: map<string, baml.json.json>, scope: str
     }
 }
 
-// ─── Flows: external account authorized user ─────────────────────────────────
-
 function _gcp_mint_external_account_authorized_user(doc: map<string, baml.json.json>) -> _GcpToken
     throws baml.errors.Io | baml.errors.AccessError
 {
@@ -1117,8 +1074,6 @@ function _gcp_mint_external_account_authorized_user(doc: map<string, baml.json.j
         basic,
     ])
 }
-
-// ─── Flows: impersonated service account ─────────────────────────────────────
 
 function _gcp_impersonate(
     url: string,
@@ -1222,8 +1177,6 @@ function _gcp_mint_impersonated(doc: map<string, baml.json.json>, scope: string)
     )
 }
 
-// ─── Flows: GCE metadata server ──────────────────────────────────────────────
-
 function _gcp_mint_metadata(scope: string) -> _GcpToken
     throws baml.errors.Io | baml.errors.AccessError
 {
@@ -1256,8 +1209,6 @@ function _gcp_metadata_project_id() -> string? throws never {
     }
 }
 
-// ─── Credential-type dispatch ────────────────────────────────────────────────
-
 function _gcp_mint_from_credentials_json(json_str: string, scope: string) -> _GcpToken
     throws baml.errors.Io | baml.errors.AccessError
 {
@@ -1278,7 +1229,6 @@ function _gcp_mint_from_credentials_json(json_str: string, scope: string) -> _Gc
                 message: "Google Cloud: GDCH service-account credentials are not supported",
             };
         } else {
-            // The field is the document's own text: it is not quoted.
             throw baml.errors.AccessError {
                 message: "Google Cloud: unsupported ADC credential type (supported: service_account, authorized_user, external_account, external_account_authorized_user, impersonated_service_account)",
             };
@@ -1302,8 +1252,6 @@ function _gcp_token_from_credentials_json(json_str: string, scope: string) -> st
     _gcp_store_token(key, token);
     token.access_token
 }
-
-// ─── Discovery: ADC paths, gcloud config, project & quota project ────────────
 
 function _gcp_gcloud_config_dir() -> string? throws never {
     if let dir: string = _gcp_env("CLOUDSDK_CONFIG") {
@@ -1430,8 +1378,6 @@ function _gcp_quota_project_id_from_json(json_str: string) -> string? throws nev
     _gcp_opt_str_field(obj, "quota_project_id")
 }
 
-// ─── Public-to-package entry points (`ai.internal._gcp_*`) ───────────────────
-
 /// (internal) Mints a Google Cloud OAuth2 access token for `scope`, returning the bare
 /// token (the caller builds the `Bearer` header).
 ///
@@ -1454,17 +1400,14 @@ function _gcp_access_token(credentials_json: string?, scope: string) -> string
             _gcp_token_from_credentials_json(parsed.text, scope)
         },
         null => {
-            // 1. GOOGLE_APPLICATION_CREDENTIALS file path (set-but-unreadable is a hard error).
             if let contents: string = _gcp_gac_contents() {
                 return _gcp_token_from_credentials_json(contents, scope);
             }
-            // 2. Well-known ADC config file.
             if let path: string = _gcp_adc_config_path() {
                 if let contents: string = _gcp_read_file(path) {
                     return _gcp_token_from_credentials_json(contents, scope);
                 }
             }
-            // 3. GCE metadata server.
             let key = _gcp_metadata_cache_key(scope);
             if let cached: string = _gcp_cached_token(key) {
                 return cached;
@@ -1538,16 +1481,6 @@ function _gcp_project_id(credentials_json: string?) -> string? throws baml.error
     _gcp_metadata_project_id()
 }
 
-/// (internal) Resolves the quota/billing project for the
-/// `x-goog-user-project` header, matching google-auth's `Credentials.apply`:
-/// `GOOGLE_CLOUD_QUOTA_PROJECT` always wins, then the credential document's
-/// `quota_project_id`.
-///
-/// Discovery is best-effort and never fails.
-///
-/// # Returns
-///
-/// The quota project id, or `null` when it is not discoverable.
 function _gcp_quota_project_id(credentials_json: string?) -> string? throws never {
     if let val: string = _gcp_env("GOOGLE_CLOUD_QUOTA_PROJECT") {
         return val.trim();

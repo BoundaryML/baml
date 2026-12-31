@@ -20,13 +20,11 @@ use crate::{ConversionBuffer, proto};
 struct ActiveUnwind {
     thread: TelemetryId,
     raise: TelemetryId,
-    /// Waiting for the raise-frame marker to name a promoted raise frame.
     awaiting_raise_frame: bool,
     completions: u32,
     first_late: Option<TelemetryId>,
 }
 
-/// The start fields both raise records share.
 struct RaiseStart {
     raise_id: TelemetryId,
     raised_at: ClockInstant,
@@ -37,9 +35,6 @@ struct RaiseStart {
     frame_count: u32,
 }
 
-/// Evidence the VM emits just before a raise's fixed-size record, on the
-/// same thread: a non-fresh origin, and rarely an explicit stack or an
-/// inherited trace.
 struct PendingRaise {
     thread: TelemetryId,
     raise: TelemetryId,
@@ -49,8 +44,6 @@ struct PendingRaise {
     inherited_count: u32,
 }
 
-/// At most one unwind and one pending raise per telemetry thread; usually
-/// empty.
 #[derive(Default)]
 pub(crate) struct ActiveUnwinds {
     active: Vec<ActiveUnwind>,
@@ -107,7 +100,6 @@ impl PendingRaise {
 }
 
 impl ConversionBuffer {
-    /// Append one `ErrorBatch` field; repeated fields may interleave.
     fn push_error(&mut self, tag: u32, message: &impl prost::Message) {
         let before = self.pending.errors.len();
         prost::encoding::message::encode(tag, message, &mut self.pending.errors);
@@ -158,8 +150,6 @@ impl ConversionBuffer {
     }
 
     pub(crate) fn error_raise_stack(&mut self, thread: TelemetryId, stack: &RaiseStack) {
-        // A call path's functions were defined with it; an explicit stack
-        // names functions of its own.
         for function in stack.frames.iter().filter_map(|frame| frame.function) {
             self.define_function(function);
         }
@@ -185,7 +175,6 @@ impl ConversionBuffer {
         pending.inherited_count = stack.inherited_count;
     }
 
-    /// `ErrorRaised`, or the start of `ErrorRaisedAndEnded`.
     pub(crate) fn error_raised(
         &mut self,
         thread: TelemetryId,
@@ -249,9 +238,7 @@ impl ConversionBuffer {
             frame_count,
         } = raise;
         let pending = self.unwinds.take_pending(thread, raise_id);
-        // A previous raise on this thread without an end keeps no claim.
         self.unwinds.clear_thread(thread);
-        // A call path published its callee, the raise function, with it.
         if call_path == CallPathId::ROOT
             && let Some(function) = function
         {
@@ -487,13 +474,13 @@ mod tests {
         let raise_frame = proto::ErrorLinkRole::RaiseFrame as i32;
         let records = [
             (a, raise(ra, false, Some(calls[0]))),
-            (b, failed(calls[1], b, false)), // another thread, no raise yet
+            (b, failed(calls[1], b, false)),
             (a, failed(calls[0], a, false)),
             (b, raise(rb, false, None)),
-            (a, failed(calls[2], a, false)), // interleaved: still thread a's
+            (a, failed(calls[2], a, false)),
             (b, failed(calls[3], b, false)),
             (a, end(ra)),
-            (a, failed(calls[4], a, false)), // after its end: unlinked
+            (a, failed(calls[4], a, false)),
             (b, end(rb)),
         ];
         for (thread, record) in &records {
@@ -525,7 +512,6 @@ mod tests {
         let calls: Vec<TelemetryId> = (0..3).map(|_| allocate_telemetry_id()).collect();
         builder.span_reference(thread, &raise(first, false, None));
         builder.span_reference(thread, &failed(calls[0], thread, false));
-        // The second raise begins without the first ever ending.
         builder.span_reference(thread, &raise(second, false, None));
         builder.span_reference(thread, &failed(calls[1], thread, false));
         let clock = btel_clock::ClockRuntime::new(btel_clock::ClockMode::Monotonic).start_run();
@@ -566,7 +552,6 @@ mod tests {
             allocate_telemetry_id(),
             allocate_telemetry_id(),
         ];
-        // The raise frame is promoted when it completes: the marker names it.
         builder.span_reference(thread, &raise(promoted, true, None));
         builder.span_reference(thread, &failed(late, thread, true));
         builder.span_reference(
@@ -575,7 +560,6 @@ mod tests {
         );
         builder.span_reference(thread, &failed(outer, thread, false));
         builder.span_reference(thread, &end(promoted));
-        // Not promoted: the next completion is an ancestor, never the frame.
         builder.span_reference(thread, &raise(plain, true, None));
         builder.span_reference(
             thread,
@@ -656,8 +640,6 @@ mod tests {
                 inherited_count: 3,
             }))
         };
-        // Evidence of a raise whose record never arrived is replaced; another
-        // thread's evidence never attaches here.
         builder.span_reference(
             a,
             &SpanRecord::ErrorRaiseOrigin {
@@ -712,7 +694,6 @@ mod tests {
                 unwound_frames: 1,
             },
         );
-        // The unwind is over: a later completion on the thread is not linked.
         builder.span_reference(thread, &failed(allocate_telemetry_id(), thread, false));
         let file = file(&mut builder);
         assert!(links(&file).is_empty());

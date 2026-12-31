@@ -1,5 +1,3 @@
-//! Core types used throughout the compiler.
-
 use std::{borrow::Cow, fmt};
 
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -55,10 +53,6 @@ pub mod borsh_bigint {
 pub struct FileId(u32);
 
 impl FileId {
-    /// Create a `FileId` for a real source file.
-    ///
-    /// # Panics
-    /// Panics if `id` uses the top 4 bits (reserved for tags).
     pub fn new(id: u32) -> Self {
         assert!(
             id & 0xF000_0000 == 0,
@@ -67,9 +61,6 @@ impl FileId {
         FileId(id)
     }
 
-    /// Sentinel value for fake/default spans. Not a real file.
-    ///
-    /// Bypasses the `new()` assert — the sentinel uses tag `0xF`.
     pub fn sentinel() -> FileId {
         FileId(u32::MAX)
     }
@@ -85,7 +76,6 @@ impl fmt::Display for FileId {
     }
 }
 
-/// A span in source code, tracking both file and position
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Span {
     pub file_id: FileId,
@@ -127,9 +117,6 @@ impl BorshDeserialize for Span {
 }
 
 impl Default for Span {
-    /// Creates a sentinel span that doesn't refer to any real file.
-    ///
-    /// Uses `u32::MAX` as the file ID to avoid conflicts with real files.
     fn default() -> Self {
         Self::fake()
     }
@@ -140,9 +127,6 @@ impl Span {
         Span { file_id, range }
     }
 
-    /// Create a fake span for testing or when no real span is available.
-    ///
-    /// Uses a sentinel `FileId` (`u32::MAX`) that's unlikely to conflict with real files.
     pub fn fake() -> Self {
         Span {
             file_id: FileId::sentinel(),
@@ -151,7 +135,6 @@ impl Span {
     }
 }
 
-/// An interned string - used for identifiers, keywords, etc.
 pub type Name = SmolStr;
 
 /// Who wrote a path, which decides how its first segment is read.
@@ -168,29 +151,12 @@ pub type Name = SmolStr;
 /// itself knows nothing of which packages those are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PathOrigin {
-    /// Source wrote it; its first segment is a name of the surrounding scope.
     Written,
-    /// The compiler wrote it: its first segment is a language package's fixed
-    /// name, read by identity, or an item of the writer's own namespace —
-    /// never a name of the surrounding scope.
     Compiler,
 }
 
-/// A dotted path as the AST carries it — a value path (`x`, `user.name`,
-/// `Status.Active`), a type path (`baml.http.Request`), a constructor's type
-/// (`root.http.Response { .. }`) — with who wrote it ([`PathOrigin`]).
-///
-/// Stored as segments so consumers (TIR resolution, MIR field-order lookup)
-/// read them directly, rather than re-splitting a dotted `Name`; it derefs to
-/// the segment slice. A bare name is one segment — `is_qualified` is the
-/// structural `len() > 1` check, not a substring scan.
-///
-/// `Display` joins with `.` for diagnostics and for places that key off the
-/// dotted form (the bytecode emitter's class registry, debug snapshots).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Path {
-    /// Borrowed for a path the compiler writes (a constant, see
-    /// [`compiler_path!`](crate::compiler_path)); owned for one source wrote.
     segments: Cow<'static, [Name]>,
     origin: PathOrigin,
 }
@@ -204,7 +170,6 @@ impl std::ops::Deref for Path {
 }
 
 impl Path {
-    /// A path source wrote.
     pub fn new(segments: Vec<Name>) -> Self {
         debug_assert!(!segments.is_empty(), "Path must have at least one segment");
         Self {
@@ -213,15 +178,10 @@ impl Path {
         }
     }
 
-    /// A bare name source wrote.
     pub fn bare(name: Name) -> Self {
         Self::new(vec![name])
     }
 
-    /// A path the compiler writes into a language package: its first segment
-    /// is that package, by identity. Spelled once as a constant —
-    /// [`compiler_path!`](crate::compiler_path) builds the segments from
-    /// identifiers — so the lowering never parses its own text.
     pub const fn compiler(segments: &'static [Name]) -> Self {
         assert!(
             segments.len() > 1,
@@ -233,9 +193,6 @@ impl Path {
         }
     }
 
-    /// A path the compiler writes to an item of the writer's own namespace
-    /// (`Owner.Method`): its first segment is that item, whatever the
-    /// surrounding scope binds.
     pub fn compiler_item(segments: Vec<Name>) -> Self {
         debug_assert!(
             !segments.is_empty(),
@@ -259,15 +216,11 @@ impl Path {
         self.segments.len() > 1
     }
 
-    /// The unqualified leaf (e.g., `Response` for `root.http.Response`).
     pub fn leaf(&self) -> &Name {
         self.segments.last().expect("Path is non-empty")
     }
 }
 
-/// A dotted path as a constant slice of names: `static_path!(baml.json.json)`
-/// is `&[Name; 3]` with `'static` names. The segments are identifiers, so a
-/// misspelling is a compile error, never a string parse.
 #[macro_export]
 macro_rules! static_path {
     ($($segment:ident).+) => {{
@@ -276,9 +229,6 @@ macro_rules! static_path {
     }};
 }
 
-/// A path the compiler writes into a language package, as a constant:
-/// `compiler_path!(ai.Prompt)` is the [`Path`] of `ai.Prompt` with
-/// [`PathOrigin::Compiler`].
 #[macro_export]
 macro_rules! compiler_path {
     ($package:ident $(. $segment:ident)+) => {{
@@ -304,9 +254,6 @@ impl fmt::Display for Path {
     }
 }
 
-/// A media type: one kind of media, or `Generic` for any of them
-/// (`image | audio | video | pdf`). A media value always has a
-/// [`ConcreteMediaKind`].
 #[derive(
     Debug, Clone, PartialEq, Eq, Hash, Copy, PartialOrd, Ord, BorshSerialize, BorshDeserialize,
 )]
@@ -315,16 +262,12 @@ pub enum MediaKind {
     Audio,
     Video,
     Pdf,
-    /// Any media: `image | audio | video | pdf`.
     Generic,
 }
 
 impl MediaKind {
-    /// How a host spells the `baml.media.Media` interface every wrapper class
-    /// implements: the type a value of any kind fits.
     pub const INTERFACE_NAME: &'static str = "baml.media.Media";
 
-    /// The one kind this type names, or `None` for `Generic`.
     pub const fn concrete(self) -> Option<ConcreteMediaKind> {
         match self {
             MediaKind::Image => Some(ConcreteMediaKind::Image),
@@ -345,7 +288,6 @@ impl fmt::Display for MediaKind {
     }
 }
 
-/// The kind of a media value: exactly one of the media types.
 #[derive(
     Debug, Clone, PartialEq, Eq, Hash, Copy, PartialOrd, Ord, BorshSerialize, BorshDeserialize,
 )]
@@ -357,11 +299,8 @@ pub enum ConcreteMediaKind {
 }
 
 impl ConcreteMediaKind {
-    /// Every kind, in declaration order.
     pub const ALL: [Self; 4] = [Self::Image, Self::Audio, Self::Video, Self::Pdf];
 
-    /// Tag value used in the BEP-038 `{ kind, source, value, mime }` JSON
-    /// shape.
     pub const fn tag_str(self) -> &'static str {
         match self {
             ConcreteMediaKind::Image => "image",
@@ -371,8 +310,6 @@ impl ConcreteMediaKind {
         }
     }
 
-    /// The stdlib wrapper class (`baml.media.*`) that carries this media kind
-    /// as a nominal value, by identity. What the runtime reaches the class by.
     pub const fn wrapper_class(self) -> crate::LangItem {
         match self {
             ConcreteMediaKind::Image => crate::lang_item!(Baml: media.Image),

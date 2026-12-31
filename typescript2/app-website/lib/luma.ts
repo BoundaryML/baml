@@ -2,9 +2,6 @@ import { env } from './env';
 
 const LUMA_API_BASE = 'https://public-api.luma.com';
 
-// Events are pulled straight from the Luma calendar; we treat an event as an
-// EAP onboarding session when its name contains any of these tokens
-// (case-insensitive). Luma names them "BAML Early Access", older ones "EAP".
 const EAP_NAME_MATCHES = ['early access', 'eap', 'onboarding'];
 
 export interface LumaEvent {
@@ -18,13 +15,10 @@ export interface LumaEvent {
   timezone: string;
   url: string;
   cover_url?: string;
-  // 'enabled' once the event is full and Luma opens a waitlist.
   waitlist_status?: 'enabled' | 'disabled';
   registration_open?: boolean;
 }
 
-// One of the event's registration questions, used to render our own signup
-// form. `id` is what Luma expects back in registration_answers.
 export interface RegistrationQuestion {
   id: string;
   label: string;
@@ -75,7 +69,6 @@ async function lumaFetch(
       ...(revalidate === false
         ? { cache: 'no-store' as const }
         : { next: { revalidate } }),
-      // Hard timeout so a stalled connection can't hang a build/render.
       signal: AbortSignal.timeout(8000),
     });
 
@@ -101,8 +94,6 @@ function isEapEvent(event: LumaEvent): boolean {
   return EAP_NAME_MATCHES.some((token) => name.includes(token));
 }
 
-// The calendar list includes registration questions and availability for
-// managed events. Only return fields the public signup form needs.
 export async function getEapEvents(): Promise<EapEvent[]> {
   const hourMs = 3_600_000;
   // Luma's "after" filter uses the start time. Include recent starts so
@@ -116,7 +107,6 @@ export async function getEapEvents(): Promise<EapEvent[]> {
   });
   const sessions: EapEvent[] = [];
   while (true) {
-    // The banner and picker should reflect rescheduled sessions quickly.
     const response = await lumaFetch(`/v1/calendars/events/list?${params}`, 60);
     if (!response) break;
     const data = (await response.json()) as LumaListResponse;
@@ -211,9 +201,6 @@ export interface RegisterResult {
   ok: boolean;
 }
 
-// Register (and auto-approve) a guest for an event via Luma, so people never
-// leave our site. Luma still sends the confirmation email + Zoom link + calendar
-// invite (send_email defaults to true). Server-only: uses the secret API key.
 export async function registerForEvent(params: {
   answers: RegistrationAnswer[];
   email: string;
@@ -274,7 +261,6 @@ export async function registerForEvent(params: {
   }
 }
 
-// Most recent event on the calendar. Kept for the dormant homepage hero plumbing.
 export async function getNextEvent(): Promise<LumaEvent | null> {
   const params = new URLSearchParams({
     sort_column: 'start_at',

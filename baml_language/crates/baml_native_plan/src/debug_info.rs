@@ -1,6 +1,3 @@
-//! Shared compile-time builder for source-location and inline-scope debug tables
-//! consumed by `bex2_abi::OSWorker::build_error_context` on both Cranelift and WASM.
-
 use baml_bcu::{
     BcuSpan,
     mir::{InlineCallee, InlineScope, InlineScopeId, SyntheticKind},
@@ -11,8 +8,6 @@ use rustc_hash::FxHashMap;
 
 use crate::reach::{CompiledFuncSpec, format_func_display_name, func_display_name_includes_pkg};
 
-/// Formats a dotted package-qualified BAML function display name matching VM
-/// `StackFrame::function_name` (e.g. `user.unknown_error.ue_origin`).
 pub fn format_dotted_fn_name(
     pkg_name: &str,
     display_name: &str,
@@ -48,8 +43,6 @@ fn format_inline_callee_name(program: &LinkedMirProgram, callee: &InlineCallee) 
     }
 }
 
-/// Converts a [`BcuSpan`] into a 1-based line number using `program.files`'s
-/// line-start table (matching `baml_compiler2_emit`'s `span_to_line`).
 pub fn span_to_line(program: &LinkedMirProgram, span: BcuSpan) -> u32 {
     let Some(file) = program.files.get(span.file.as_usize()) else {
         return 0;
@@ -70,7 +63,6 @@ pub fn span_to_line(program: &LinkedMirProgram, span: BcuSpan) -> u32 {
     u32::try_from(line).unwrap_or(u32::MAX)
 }
 
-/// Deduplicated builder for [`NativeDebugInfo`] and [`WasmDebugInfo`] tables.
 #[derive(Default)]
 pub struct DebugTableBuilder {
     strings: Vec<String>,
@@ -112,8 +104,6 @@ impl DebugTableBuilder {
         idx
     }
 
-    /// Interns the outermost-first frame chain for one site inside `spec`
-    /// (expanding `inline` through `inline_scopes`, mirroring VM `inline_stack`).
     pub fn intern_site_chain(
         &mut self,
         program: &LinkedMirProgram,

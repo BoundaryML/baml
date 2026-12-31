@@ -36,7 +36,6 @@ class ResponsesClient {
     // to connect. Browser/Wasm does not enforce the transport limits.
     timeout: baml.time.Duration | ai.LlmTimeoutOptions | null,
 
-    // --- typed request parameters (omitted from the body when null) --------
     temperature: float?,
     top_p: float?,
     max_output_tokens: int?,
@@ -54,7 +53,6 @@ class ResponsesClient {
     // default is `true`, which silently persists every response.
     store: bool,
 
-    // --- passthrough -------------------------------------------------------
     /// Deep-merged over the serialized typed request as the last step before
     /// the body is stringified. A `null` value DELETES that key, so
     /// `{"store": null}` drops the `store: false` this client sends.

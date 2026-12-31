@@ -13,15 +13,11 @@ import (
 	"time"
 )
 
-// SysopPolicy selects how a native sysop capability executes.
 type SysopPolicy uint8
 
 const (
-	// SysopPolicyNative executes the capability natively inside the BAML library.
 	SysopPolicyNative SysopPolicy = 0
-	// SysopPolicyHost delegates the capability to the Go host via EVENT_SYSOP.
 	SysopPolicyHost SysopPolicy = 1
-	// SysopPolicyDenied disables the capability; calls fail with an I/O error.
 	SysopPolicyDenied SysopPolicy = 2
 )
 
@@ -51,21 +47,14 @@ const (
 	sysopStatusTimeout = 3
 )
 
-// SysopsConfig overrides runtime sysop capabilities for a loaded Library.
 type SysopsConfig struct {
-	// Policy overrides per capability (default: SysopPolicyNative).
 	Policy map[SysopKind]SysopPolicy
 	// Env provides a static environment map read directly in Rust (~20 ns,
 	// zero FFI hops). Automatically sets SysopEnv to SysopPolicyHost unless
 	// explicitly set to SysopPolicyDenied in Policy.
 	Env map[string]string
-	// EnvFunc dynamically handles baml.env.get lookups when Env is nil.
 	EnvFunc func(key string) (string, bool)
-	// HTTP overrides baml.http.* requests using any Go http.RoundTripper
-	// (such as http.DefaultTransport, an otelhttp transport, or a mock).
 	HTTP http.RoundTripper
-	// RawHandler optionally handles other host-delegated sysops (filesystem,
-	// websocket) using the raw wire protocol.
 	RawHandler func(kind SysopKind, verb uint32, opID uint32, data []byte, complete func(opID uint32, status uint32, data []byte))
 }
 
@@ -140,7 +129,7 @@ func (l *Library) onSysopEvent(opID uint32, tag uint64, data []byte) {
 	switch kind {
 	case SysopHTTP:
 		switch verb {
-		case 2: // http_abort
+		case 2:
 			rt.mu.Lock()
 			cancel, ok := rt.cancels[opID]
 			delete(rt.cancels, opID)
@@ -148,8 +137,8 @@ func (l *Library) onSysopEvent(opID uint32, tag uint64, data []byte) {
 			if ok && cancel != nil {
 				cancel()
 			}
-		case 1: // http_pull (streamed directly into HostOp queue)
-		case 0: // http_start
+		case 1:
+		case 0:
 			if rt.cfg.HTTP == nil {
 				l.api.sysopComplete(opID, sysopStatusError, []byte("no Go HTTP RoundTripper configured"))
 				return

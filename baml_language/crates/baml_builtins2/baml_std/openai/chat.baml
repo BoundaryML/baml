@@ -29,7 +29,6 @@ class ChatClient {
     // Extra URL query parameters, percent-encoded.
     query_params: map<string, string>?,
 
-    // First-class sampling parameters. Each is sent only when non-null.
     temperature: float?,
     max_tokens: int?,
     // The replacement for max_tokens on reasoning models (o-series, gpt-5).

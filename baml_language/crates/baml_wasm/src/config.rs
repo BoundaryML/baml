@@ -1,7 +1,6 @@
 //! Inputs that depend on the target runtime or link mode: worker layout and
 //! import names.
 
-/// A `(module, name)` import name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ImportName {
     pub module: String,
@@ -17,7 +16,6 @@ impl ImportName {
     }
 }
 
-/// How compiled code obtains the `OSWorker` address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkerAddr {
     /// Relocatable `.o` mode: an undefined data symbol resolved by `wasm-ld`
@@ -39,12 +37,9 @@ pub struct WorkerLayout {
     pub resume_value: u32,
 }
 
-/// Mask of the status word's exception byte.
 pub const STATUS_EXCEPTION_MASK: i32 = 0x00FF;
-/// Mask of the status word's suspending byte.
 pub const STATUS_SUSPEND_MASK: i32 = 0xFF00;
 
-/// Everything the emitter needs to know about the runtime it targets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct RuntimeConfig {
@@ -72,7 +67,6 @@ impl RuntimeConfig {
         }
     }
 
-    /// Default configuration for Option A relocatable `.o` output linked by `wasm-ld`.
     pub fn for_object(layout: WorkerLayout) -> Self {
         Self {
             memory_import: ImportName::new("env", "memory"),

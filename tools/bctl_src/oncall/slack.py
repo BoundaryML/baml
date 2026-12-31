@@ -1,4 +1,3 @@
-"""Thin wrapper around slack_sdk for oncall posting."""
 
 from __future__ import annotations
 
@@ -28,7 +27,6 @@ def post(
     *,
     blocks: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Post a message and return its Slack timestamp for threaded replies."""
     response = wc.chat_postMessage(
         channel=channel,
         text=text,

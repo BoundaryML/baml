@@ -1,5 +1,3 @@
-//! Context uses ordinary map snapshots and the existing CAS hash/codec.
-
 use baml_type::RecordedTy;
 use btel_types::context::{Context, ContextValue};
 
@@ -12,8 +10,6 @@ pub fn capture(context: &Context, pool: &SnapshotPool) -> Option<Snapshot> {
     capture_with_builder(context, pool.try_acquire()?, &mut Shaper::default())
 }
 
-/// As [`capture`], into `builder`, shaped with the capturing thread's
-/// `shaper`.
 pub fn capture_with_builder(
     context: &Context,
     mut builder: Builder,
@@ -161,7 +157,6 @@ mod tests {
     #[test]
     fn admission_failure_does_not_change_context() {
         let context = context();
-        // A budget of one byte admits one capture at a time.
         let pool = SnapshotPool::new(1, Limits::default());
         let held = capture(&context, &pool).unwrap();
         assert!(capture(&context, &pool).is_none());
@@ -201,7 +196,6 @@ mod tests {
         });
         assert!(capture(&context(), &pool).is_some());
         let long = "x".repeat(17);
-        // As a metadata value, as a metadata key, and as the identity.
         for patch in [
             ContextPatch {
                 metadata: [("text".into(), Some(ContextValue::String(long.clone())))].into(),

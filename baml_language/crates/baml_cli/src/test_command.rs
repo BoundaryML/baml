@@ -201,9 +201,7 @@ pub struct TestArgs {
 /// When `--fail-fast` stops starting tests.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum FailFast {
-    // Start nothing new after the first failure.
     Immediate,
-    // Run every test.
     Off,
 }
 
@@ -240,8 +238,6 @@ impl TestOptLevel {
 /// How to run the tests of one package.
 #[derive(Clone, Debug)]
 struct TestInvocation {
-    /// The package the tests are in, to name it in messages; `None` outside a
-    /// workspace.
     package: Option<String>,
     /// The options of its profile and of the command line together.
     args: TestArgs,
@@ -272,23 +268,18 @@ fn validate_selectors<'a>(selectors: impl Iterator<Item = &'a String>) -> Result
     Ok(())
 }
 
-/// The selected tests and, unless `--list`, how they went.
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct TestReport {
     pub tests: Vec<TestResult>,
-    /// Absent for `--list`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<TestSummary>,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TestResult {
-    /// The package the test is in; absent outside a workspace.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
-    /// The canonical ID, valid as an `--include` or `--exclude` selector.
     pub id: String,
-    /// Absent for `--list`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<TestStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -299,34 +290,27 @@ pub(crate) struct TestResult {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TestStatus {
     Pass,
-    /// Failed, but its testset runner still passed the suite.
     Tolerated,
     Fail,
-    /// Never started: `--fail-fast` stopped the run, or a `FailFast` runner
-    /// abandoned its testset.
     Skipped,
 }
 
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct TestSummary {
-    /// The aggregate verdict of the testset runners.
     pub outcome: String,
     pub passed: usize,
     pub failed: usize,
     pub tolerated: usize,
-    /// Selected tests that never started; not counted in `total`.
     pub skipped: usize,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub skipped_unknown: bool,
     pub total: usize,
     pub messages: Vec<String>,
-    /// Whether the run counts as failed, also when no test did.
     #[serde(skip)]
     command_failed: bool,
 }
 
 impl TestSummary {
-    /// For a package whose tests could not be started.
     fn could_not_run(package: &str) -> Self {
         Self {
             outcome: "fail".to_owned(),
@@ -340,7 +324,6 @@ impl TestSummary {
         self.total == 0 && self.skipped == 0 && !self.skipped_unknown
     }
 
-    /// Count `other`, the summary of another package, in this one.
     fn merge(&mut self, other: Self) {
         self.passed += other.passed;
         self.failed += other.failed;
@@ -357,7 +340,6 @@ impl TestSummary {
 }
 
 impl TestReport {
-    /// Add the results of another package.
     fn merge(&mut self, other: Self) {
         self.tests.extend(other.tests);
         match (&mut self.summary, other.summary) {
@@ -408,7 +390,6 @@ impl Report for TestReport {
         Ok(())
     }
 
-    /// One object per test, then a terminal `{"summary": ...}` frame.
     fn jsonl(&self) -> Vec<serde_json::Value> {
         let mut lines: Vec<serde_json::Value> = self
             .tests
@@ -514,7 +495,6 @@ impl TestArgs {
         let mut invocations = Vec::new();
         for package in &packages {
             let mut args = self.clone();
-            // A package without the profile uses its own default.
             if several
                 && let Some(name) = &args.profile
                 && !package.manifest.test.profiles.contains_key(name)
@@ -536,7 +516,6 @@ impl TestArgs {
         for package in &packages {
             match resolve_package(package, Loading::Strict, &mut sources) {
                 Ok(resolved) => loaded.push(Some(resolved)),
-                // The other packages still have results to give.
                 Err(error) if several => {
                     crate::reporter::print_anyhow_error(&error);
                     loaded.push(None);
@@ -646,7 +625,6 @@ impl TestArgs {
                 }
                 report.merge(part);
                 if failed && tests_of.is_immediate() {
-                    // How many tests the packages after this one have is unknown.
                     if let Some(summary) = &mut report.summary
                         && next < tests.len()
                     {
@@ -1207,7 +1185,6 @@ fn read_results(frame: &str, invocation: &TestInvocation) -> Result<Results> {
     let mut summary = TestSummary::default();
     let failed = consume_flat_report(read(frame)?, &mut report, &mut summary);
     summary.command_failed = failed;
-    // Tests that were selected but all skipped still report as skipped.
     let exit = match failed && !summary.nothing_selected() {
         true => ExitCode::Failure,
         false => ExitCode::Success,
@@ -1235,11 +1212,6 @@ fn runner_crash(reason: String) -> Results {
 }
 
 fn resolved_max_concurrency(max_concurrency: Option<u32>) -> i64 {
-    // Cap concurrently RUNNING test bodies, by default at twice the core
-    // count. The runner admits a leaf only when a slot is free, so a
-    // five-thousand-test corpus holds ~2N live VM threads instead of five
-    // thousand, which keeps per-thread GC costs bounded and keeps wall-clock
-    // timing assertions meaningful under full-corpus load.
     max_concurrency.map_or_else(
         || {
             i64::try_from(
@@ -1258,7 +1230,6 @@ fn resolved_test_timeout_ms(timeout: crate::optional_duration::OptionalDuration)
     })
 }
 
-/// The closing line of a run.
 fn print_summary(summary: &TestSummary, reporter: &Reporter) {
     let &TestSummary {
         passed,
@@ -1296,8 +1267,6 @@ fn print_summary(summary: &TestSummary, reporter: &Reporter) {
         line
     };
     if command_failed {
-        // `reporter.finish` styles success — print as an error so the
-        // bold-red `Error:` carries the visual weight of "tests failed".
         crate::reporter::print_error(format_args!("test failures: {line}"));
     } else {
         reporter.finish("Finished", line);
@@ -1325,8 +1294,6 @@ fn consume_flat_report(
     summary.total += flat.total;
     summary.outcome = flat.outcome;
 
-    // Durations come from the parallel `*_ms` arrays; a missing or negative
-    // entry (fallback-correlated identities, expansion sentinels) has none.
     let mut record = |names: Vec<String>, ms: &[i64], status| {
         report
             .tests
@@ -1346,11 +1313,6 @@ fn consume_flat_report(
     record(flat.failed_names, &flat.failed_ms, TestStatus::Fail);
     record(flat.skipped_names, &[], TestStatus::Skipped);
 
-    // An empty selection aggregates to a vacuous `pass` over zero tests; the
-    // caller's "no tests selected" guard speaks for it. A zero-test report
-    // with a non-pass outcome is still a real failure.
-    // A tolerated failure keeps its message in the report; only a failed
-    // aggregate also prints them.
     let aggregate_passed = summary.outcome == "pass";
     if !aggregate_passed {
         for message in &flat.messages {
@@ -1368,15 +1330,6 @@ fn pluralize(n: usize, singular: &str, plural: &str) -> String {
         plural.to_string()
     }
 }
-
-// ---------------------------------------------------------------------------
-// Flat report parsing
-//
-// `FlatTestReport` (baml_std/testing/types.baml) is intentionally shallow:
-// primitive fields only, already aggregated (including the tolerated-failure
-// split), so the driver reads it directly instead of walking a nested,
-// union-wrapped `TestReport | TestSetReport` tree.
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct FlatReport {
@@ -1678,7 +1631,6 @@ args = ["--color", "never", "--log", "warn"]
         assert_eq!((summary.passed, summary.failed, summary.total), (1, 1, 2));
         assert_eq!(summary.messages, ["line1\n\"quoted\"\tline2"]);
 
-        // Missing framing reports a crash/failure (never an empty green report).
         for crashed in ["panicked before report\n", "MARK{\"outcome\":\"pa"] {
             assert!(read_frames(crashed.as_bytes(), "MARK").unwrap().is_empty());
         }
@@ -1743,7 +1695,6 @@ args = ["--color", "never", "--log", "warn"]
         assert!(source_mentions_reflection_api(
             "let r = testing . registry();"
         ));
-        // `//` inside a quoted or raw string literal must not swallow the rest of the line.
         assert!(source_mentions_reflection_api(
             "let url = \"https://example.test\"; let p = reflect.Package.root();"
         ));

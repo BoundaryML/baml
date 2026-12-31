@@ -1,7 +1,3 @@
-// Act 3: up the autonomy ladder. Rung 3 (our ARC agents, Prime Agent), rung 4 (Freehand), and a
-// model-strength slider. Real values from the ARC kernel agent's recordings (~/aie-sydney-demos/4-arc-agent),
-// the tr87 run (~/aie-sydney-demos/5-arc3-agent), primeintellect.ai/blog/prime-agent and
-// microsoft.github.io/FreeHand.
 (() => {
   const PRIME = "https://www.primeintellect.ai/blog/prime-agent";
   const FREEHAND = "https://microsoft.github.io/FreeHand/";
@@ -41,7 +37,6 @@
     "Code mode works, and search and describe fix the prompt size. Now let's keep climbing the ladder: Rung 3 and Rung 4.",
   ]);
 
-  // ================================================================ problem with rung 2
   Deck.add({
     id: "rung-2-gap",
     section: "talk",
@@ -52,7 +47,6 @@
     html: `<div class="kicker">The limit of Rung 2</div><h2>Rung 2 solves the task, then throws the code away</h2>`,
   });
 
-  // ================================================================ rung 3
   Deck.add({
     id: "rung-3",
     section: "talk",
@@ -66,8 +60,6 @@
       ${Deck.ladder({ cur: 3, done: [1, 2], style: "left:140px;top:300px;width:1100px" })}`,
   });
 
-  // ================================================================ the kernel loop
-  // Puzzle 6cdd2623 in run arc-20261202T052641: cell 1 gets example 3 wrong, cell 2 solves it.
   Deck.add({
     id: "kernel-loop",
     section: "talk",
@@ -117,8 +109,6 @@
       <div class="res" data-at="3">examples <span class="tick ok">✓</span><span class="tick ok">✓</span><span class="tick ok">✓</span> · hidden test <span class="tick ok">✓</span></div>`,
   });
 
-  // ================================================================ the check, on the real grids
-  // 6cdd2623's training pairs (tasks/6cdd2623.json) and what cell 1's solve returned on example 3 (recording).
   const ARC = ["#000000", "#0074d9", "#ff4136", "#2ecc40", "#ffdc00", "#aaaaaa", "#f012be", "#ff851b", "#7fdbff", "#870c25"];
   const T6 = [
     ["0000022000030000020000|2000002000000200000000|0000005205205000002000|0000550000000020000020|5002020000000020000000|0002000200200000002050|0020000005500500000250|0000000000000200002000|3005502500000000000023|0000000002025050002000|0020000050030000050500",
@@ -178,8 +168,6 @@
       <div class="solved" data-at="3">hidden test <span class="tick ok" style="font-size:40px">✓</span><span class="chip">solved in 2 cells</span></div>`,
   });
 
-  // ================================================================ the library
-  // Run arc-20261202T060302 (five evaluation puzzles, fresh kernel): .agent/cells.json and .agent/library/.
   const LIB = [
     ["981571dc", ["fill_by_symmetry"]],
     ["0607ce86", ["dense_flags", "run_offsets", "majority_colour", "denoise_tile_lattice"]],
@@ -218,8 +206,6 @@
         </div>`).join("")}`,
   });
 
-  // ================================================================ one lesson
-  // e41c6fd3 in run arc-20261202T060302: cell 1 failed to compile; Distill (haiku) wrote this lesson.
   Deck.add({
     id: "kernel-lesson",
     section: "talk",
@@ -246,7 +232,6 @@
         <code>\${...}</code> interpolation.”</div>`,
   });
 
-  // ================================================================ the scores
   Deck.add({
     id: "kernel-scores",
     section: "talk",
@@ -277,9 +262,7 @@
       <div class="foot">pooled runs, scripted rehearsals included</div>`,
   });
 
-  // ================================================================ ARC-AGI-3: tr87
-  // assets/a4-tr87-frames.png: the 127 frames of run arc3-tr87-alone-1, 64x64 each, stacked. Frame k is after action k+1.
-  const LEVEL_AT = [21, 64, 103, 126]; // the action that completed each level
+  const LEVEL_AT = [21, 64, 103, 126];
   const sprite = (k, size, extra = "") =>
     `<div class="fr" style="width:${size}px;height:${size}px;background-size:${size}px auto;background-position:0 ${-k * size}px;${extra}"></div>`;
   const frameCss = `<style>.a4 .fr{background-image:url(assets/a4-tr87-frames.png);background-repeat:no-repeat;image-rendering:pixelated;border-radius:10px;
@@ -393,7 +376,6 @@ bar 64</pre></div>
     },
   });
 
-  // the ARC-AGI-3 loop, with quotes from our tr87 runs (plain player's notes, kernel player's turns)
   const LOOP = [
     ["act", "“pressing 1 once to learn what it does”"],
     ["observe", "“ACTION1 cycles the selected 7-glyph (confirmed)”"],
@@ -439,7 +421,6 @@ bar 64</pre></div>
       }).join("")}`,
   });
 
-  // ================================================================ Prime Agent
   Deck.add({
     id: "prime-harness",
     section: "talk",
@@ -519,7 +500,6 @@ bar 64</pre></div>
       ${prime()}`,
   });
 
-  // the Continual Harness: four parts, each with the same CRUD surface
   const H4 = [
     ["prompt", "create_prompt_note(…)"],
     ["sub-agents", "create_subagent(…)"],
@@ -660,9 +640,6 @@ bar 64</pre></div>
       ${prime()}`,
   });
 
-  // ================================================================ agents write the workflows
-  // Left: one workflow you wrote, every task goes through it. Right: the agent writes one per task.
-  // The mini graphs stand for the programs from the kernel-library run (fill_by_symmetry, …).
   const MINI = {
     chain: [[[30, 38], [105, 38], [180, 38]], [[0, 1], [1, 2]]],
     branch: [[[30, 38], [105, 18], [105, 58], [180, 38]], [[0, 1], [0, 2], [1, 3], [2, 3]]],
@@ -678,7 +655,7 @@ bar 64</pre></div>
     const n = pts.map(([x, y]) => `<rect x="${x - 13}" y="${y - 9}" width="26" height="18" rx="5"/>`).join("");
     return `<svg class="mini ${cls}" viewBox="0 0 230 76">${e}${l}${n}</svg>`;
   };
-  const ROWS = [430, 530, 630, 730]; // row centres
+  const ROWS = [430, 530, 630, 730];
   const TASKS = ["puzzle 1", "puzzle 2", "puzzle 3", "new game"];
   const SHAPES = ["chain", "branch", "loop", "fork"];
   const MORE = [[830, "puzzle 4", "merge", 0.5], [920, "…", "long", 0.22]];
@@ -744,7 +721,6 @@ bar 64</pre></div>
         <div class="card more" style="top:${y}px;transition-delay:${0.2 + i * 0.3}s;filter:opacity(${o})" data-at="3">${mini(s, "l")}</div>`).join("")}`,
   });
 
-  // ================================================================ rung 4: Freehand
   Deck.add({
     id: "rung-4",
     section: "talk",
@@ -925,8 +901,7 @@ bar 64</pre></div>
       ${freehand()}`,
   });
 
-  // ================================================================ the slider: better models, more agent
-  const LEVELS = [0.04, 0.27, 0.5, 0.73, 0.96]; // knob position for each best rung
+  const LEVELS = [0.04, 0.27, 0.5, 0.73, 0.96];
   Deck.add({
     id: "more-agent",
     section: "talk",

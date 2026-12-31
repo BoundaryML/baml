@@ -256,7 +256,6 @@ function main() -> int {
     );
 }
 
-/// A `for` loop passes the array to `iter`, whose iterator holds it.
 #[test]
 fn iterated_array_is_shared() {
     assert_locality(

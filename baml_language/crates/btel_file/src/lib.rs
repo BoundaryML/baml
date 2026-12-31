@@ -32,7 +32,6 @@ mod cas;
 mod publisher;
 pub use publisher::LocalPublisher;
 
-/// Terminal delivery errors retain the path and operating-system explanation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LocalDeliveryError(pub String);
 impl fmt::Display for LocalDeliveryError {
@@ -42,7 +41,6 @@ impl fmt::Display for LocalDeliveryError {
 }
 impl std::error::Error for LocalDeliveryError {}
 
-/// A recording's directory beneath the recordings root: its ID in lowercase hex.
 pub fn recording_directory(root: &Path, id: RecordingId) -> PathBuf {
     root.join(id.to_string())
 }
@@ -67,7 +65,6 @@ impl LocalDeliveryHandle {
     pub fn send(&self, file: SealedFile) -> Result<(), LocalDeliveryError> {
         self.enqueue(Command::File(file))
     }
-    /// Move a frozen snapshot to the same bounded writer queue as recording files.
     pub fn send_snapshot(
         &self,
         snapshot: btel_snapshot::Snapshot,
@@ -120,8 +117,6 @@ impl LocalDelivery {
         )
     }
 
-    /// Explicit shared CAS location. A recording owns its sequence directory;
-    /// CAS blobs are shared across every recording using this project/home root.
     pub fn create_with_cas(
         root: &Path,
         cas_root: &Path,
@@ -230,8 +225,6 @@ impl LocalDelivery {
         })
     }
 
-    /// Test-only writer substitution. Uses the real bounded queue, worker,
-    /// shutdown and failure notification; only the storage operation is injected.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn with_test_writer(
@@ -246,14 +239,11 @@ impl LocalDelivery {
     pub fn directory(&self) -> &Path {
         &self.directory
     }
-    /// Move the sole delivery endpoint to the publisher. Cannot fan out or
-    /// obtain a second endpoint for this recording.
     pub fn take_handle(&mut self) -> LocalDeliveryHandle {
         self.delivery
             .take()
             .expect("recording already has its sole handle")
     }
-    /// None while running. Disk errors are observable even without another file.
     pub fn result(&self) -> Option<Result<(), LocalDeliveryError>> {
         self.result.get().cloned()
     }
@@ -265,7 +255,6 @@ impl LocalDelivery {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(handle) = worker.take() {
-            // Queued files precede the sentinel; a full queue also waits here.
             let _ = self.sender.send(Command::Finish);
             if handle.join().is_err() {
                 let _ = self.result.set(Err(LocalDeliveryError(
@@ -299,8 +288,6 @@ fn write_file(
     let sequence = file.sequence().get();
     let destination = directory.join(btel_core::recording::file_name(sequence));
     let temporary = directory.join(btel_core::recording::partial_file_name(sequence));
-    // The fresh recording directory has one writer enforcing unique sequences,
-    // so completed destinations cannot collide within this recording.
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)

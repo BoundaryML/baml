@@ -1,7 +1,3 @@
-//! Item declarations and typed tags: what opens a declaration where the
-//! cursor stands, and which visible tag classes apply at an `@`
-//! position.
-
 use std::collections::HashSet;
 
 use baml_base::{AttributePosition, Name, SourceFile};
@@ -14,10 +10,6 @@ use baml_type::DeclName;
 use super::{completions::Completions, context::ItemContainer};
 use crate::symbols;
 
-/// Declarations the grammar accepts at the top of a file, each with the
-/// snippet that writes its skeleton (tab stops per the LSP snippet grammar;
-/// the accumulator's plain-text downgrade collapses them for clients
-/// without snippet support).
 const TOP_LEVEL: &[(&str, &str)] = &[
     ("class", "class ${1:Name} {\n\t$0\n}"),
     ("enum", "enum ${1:Name} {\n\t$0\n}"),
@@ -33,9 +25,6 @@ const TOP_LEVEL: &[(&str, &str)] = &[
     ("testset", "testset \"${1:name}\" {\n\t$0\n}"),
 ];
 
-/// Declarations the grammar accepts inside a `class` body (fields are the
-/// reader's own names; nothing to offer for those). The `self` receiver is
-/// a deletable placeholder: statics simply remove it.
 const CLASS_BODY: &[(&str, &str)] = &[
     ("function", "function ${1:name}(${2:self}) -> $3 {\n\t$0\n}"),
     ("implements", "implements ${1:Interface} {\n\t$0\n}"),
@@ -53,7 +42,6 @@ const INTERFACE_BODY: &[(&str, &str)] = &[
     ("type", "type ${1:Name}"),
 ];
 
-/// Declarations the grammar accepts inside an `implement … for` body.
 const IMPL_BODY: &[(&str, &str)] = &[
     ("function", "function ${1:name}(${2:self}) -> $3 {\n\t$0\n}"),
     ("type", "type ${1:Name} = $0"),
@@ -97,8 +85,6 @@ fn format_qualified(prefix: &str, ns: &[Name], name: &Name) -> String {
     parts.join(".")
 }
 
-/// Complete every visible tag class (both user-defined and stdlib/dependency)
-/// that implements the `reflect.<Pos>Tag` interface of one of `positions`.
 pub(crate) fn complete_attributes(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -111,7 +97,6 @@ pub(crate) fn complete_attributes(
     }
 }
 
-/// Complete the tag classes for `tag_pos` whose names are not `seen` yet.
 fn complete_tags(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -121,8 +106,6 @@ fn complete_tags(
 ) {
     let pkg_info = file_package(db, file);
 
-    // 1. Current package: offer bare names for the file's own namespace and
-    //    `root.<ns>.<Name>` for other namespaces in the same package.
     let own_items = package_items(db, pkg_info.root);
     for (ns_path, ns_items) in &own_items.namespaces {
         for (name, def) in &ns_items.types {
@@ -146,8 +129,6 @@ fn complete_tags(
         }
     }
 
-    // 2. Visible dependency packages (including stdlib packages like `sap`,
-    //    `baml`, `trace` and user/mounted dependency packages).
     for dep in pkg_info.root.dependencies(db) {
         let dep_items = package_items(db, dep.root);
         for (ns_path, ns_items) in &dep_items.namespaces {

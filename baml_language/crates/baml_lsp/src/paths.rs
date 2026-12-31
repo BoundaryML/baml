@@ -30,12 +30,6 @@ use crate::{
 
 pub const STDLIB_SCHEME: &str = "baml-stdlib";
 
-/// One physical identity for a filesystem path.
-///
-/// Lexically drops `.` and resolves `..`, then canonicalizes the longest
-/// existing ancestor and re-appends the missing tail verbatim. A path with no
-/// existing ancestor is returned lexically normalized. Relative paths are
-/// normalized lexically only.
 pub fn canonical_physical_path(path: &Path) -> PathBuf {
     // The database's own rule (`baml_db::canonicalize_lossy`), so a path
     // derived here equals the key the database stores it under byte for
@@ -43,15 +37,10 @@ pub fn canonical_physical_path(path: &Path) -> PathBuf {
     baml_db::canonicalize_lossy(path)
 }
 
-/// The physical identity of a folder an editor names. Unlike a document's
-/// path, it does not depend on the packages known so far, so the folder is
-/// the same one whenever it is named.
 pub fn canonical_folder_path(uri: &Url) -> Option<PathBuf> {
     url_to_file_path(uri).map(|path| canonical_physical_path(&path))
 }
 
-/// The database path for a document URI: physical identity, then the stdlib
-/// mapping. Stdlib document URIs retain their virtual database identity.
 pub fn canonical_document_path(roots: &RootsView, uri: &Url) -> Result<PathBuf, LspError> {
     if uri.scheme() == STDLIB_SCHEME {
         let invalid = || LspError::InvalidPath {
@@ -81,8 +70,6 @@ pub fn canonical_document_path(roots: &RootsView, uri: &Url) -> Result<PathBuf, 
     Ok(roots.to_db_path(&location))
 }
 
-/// The URI a client can open for a database path.
-/// Stdlib sources always use read-only virtual documents.
 pub fn uri_for_db_path(_roots: &RootsView, db_path: &Path) -> Option<Url> {
     if let Ok(rest) = db_path.strip_prefix(BUILTIN_PREFIX) {
         let mut uri = Url::parse("baml-stdlib:/").ok()?;
@@ -118,7 +105,6 @@ mod tests {
 
     #[test]
     fn lexical_normalization_matches_the_database_rule() {
-        // Non-existing inputs take the lexical branch of the shared rule.
         assert_eq!(
             canonical_physical_path(Path::new("/nonexistent-A7/x/./b/../c")),
             PathBuf::from("/nonexistent-A7/x/c"),

@@ -5,7 +5,6 @@
 //! The macros add the `unsafe` impls, which are the same for every type.
 //! `$symbol` is the static that holds the runtime's object.
 
-/// What every class needs, next to its marker type `Instance`.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __std_class {
@@ -55,7 +54,6 @@ macro_rules! __std_new_object {
     }};
 }
 
-/// The body of a class's `alloc`: a new object, as a root of `$gc`.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __std_alloc {
@@ -67,8 +65,6 @@ macro_rules! __std_alloc {
     }};
 }
 
-/// `instance` (shared handle), `instance_cloneable` (`baml.deep_copy`-forking
-/// handle) and `instance_eq`, which make a BAML object of a `rust class`.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __std_rust_class {
@@ -104,7 +100,6 @@ macro_rules! __std_rust_class {
     };
 }
 
-/// What the `Owned` struct of a class needs besides its conversions.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __std_value {
@@ -131,7 +126,6 @@ macro_rules! __std_value {
     };
 }
 
-/// The `Owned` struct of a class whose fields all convert by themselves.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __std_owned {
@@ -167,7 +161,6 @@ macro_rules! __std_owned {
     };
 }
 
-/// What enums need to also be used as they are in async functions.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __std_async_value {
@@ -199,8 +192,6 @@ macro_rules! __std_async_value {
     };
 }
 
-/// A BAML enum. The Rust enum has the same variants in the same order, and
-/// `$display` is its name in BAML.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __std_enum {
@@ -243,7 +234,6 @@ macro_rules! __std_enum {
     };
 }
 
-/// An enum for a union of string literals.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __std_literals {
@@ -295,7 +285,6 @@ macro_rules! __std_literals {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __std_throws {
-    // Only a task that works with BAML objects also needs the operation.
     (async $enum:ty, $is_panic:literal, [$($variant:ident),* $(,)?] $(, $panic:ident)?) => {
         unsafe impl $crate::__glue::__AsyncIntoThrownRawVal for $enum {
             unsafe fn async_into_thrown_raw(
@@ -337,8 +326,6 @@ macro_rules! __std_throws {
     };
 }
 
-/// The enum with the errors of a function that throws several classes: `From`
-/// for what each variant holds, so that `?` works, and [`__std_throws!`].
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __std_errors {
@@ -369,8 +356,6 @@ macro_rules! __std_errors {
     };
 }
 
-/// `OwnedThrow`, `GcThrow` and `AsyncGcThrow`: an error of one type, or a panic.
-/// `?` works on both.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __std_throw_enum {

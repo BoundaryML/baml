@@ -161,7 +161,6 @@ class Type {
         }
     }
 
-    /// (internal) Internal shared-render-boundary guard for BEP-066 R-1 and R-3.
     //rust:allow_object_writes
     rust function _validate_renderable(self) -> void throws root.errors.CompilationError
 
@@ -201,8 +200,6 @@ class Type {
         other.as_type()._implements(self)
     }
 
-    /// (internal) Internal native backing `implements` and `implemented_by`;
-    /// both sides are `type` values.
     //rust:allow_object_writes
     rust function _implements(self, other: root.Type) -> bool throws never
 
@@ -219,8 +216,6 @@ class Type {
         self._associated_type(iface.as_type(), name)
     }
 
-    /// (internal) Internal native backing `associated_type`; both types are
-    /// `type` values.
     //rust:allow_object_writes
     rust function _associated_type(self, iface: root.Type, name: string) -> root.Type? throws never
 }

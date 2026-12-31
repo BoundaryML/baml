@@ -1,6 +1,3 @@
-//! `std_common_bindings`: the types of the standard library, and the errors and
-//! panics of its functions.
-
 use std::collections::BTreeSet;
 
 use proc_macro2::{Ident, TokenStream};
@@ -43,7 +40,6 @@ const RUNTIME_REEXPORTS: &[&str] = &[
     "ValueKind",
 ];
 
-/// The names of `baml_native_rt` that no type of the standard library has.
 fn runtime_reexports(plan: &Plan) -> impl Iterator<Item = Ident> {
     let taken: BTreeSet<&str> = plan
         .types
@@ -214,8 +210,6 @@ fn owned_struct(symbol: &Ident, fields: &[(String, StdTy)]) -> TokenStream {
     }
 }
 
-/// `__std_owned!`, for a class with a field that `baml_native_rt` cannot
-/// convert by itself.
 fn written_out_impls(symbol: &Ident, fields: &[(String, StdTy)], names: &[Ident]) -> TokenStream {
     let ctx = quote! { ctx };
     let read = fields.iter().enumerate().map(|(index, (_, ty))| {

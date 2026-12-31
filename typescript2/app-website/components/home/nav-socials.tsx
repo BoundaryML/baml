@@ -3,14 +3,8 @@
 import { useState } from 'react';
 import { LINKS } from './ui';
 
-// The community marks on the bar: GitHub, Discord and YouTube. One count shows at a time, GitHub's
-// stars by default; pointing at (or tabbing to) Discord or YouTube swaps in its members or
-// subscribers, and the mark takes its brand color. Below sm there's no room for counts, so only the
-// marks show and YouTube drops out; below 360px Discord and GitHub go too (the footer links both).
-
 type Key = 'github' | 'discord' | 'youtube';
 
-// The marks are Simple Icons'.
 const MARKS: {
   className: string;
   color: string;
@@ -76,14 +70,11 @@ export function Socials({ counts }: { counts: Record<Key, string> }) {
               aria-hidden="true"
               className="size-5 transition-colors duration-200"
               fill="currentColor"
-              // GitHub's mark is already white, so it lights up by brightening; the others take
-              // their brand color, but only while pointed at.
               style={{ color: on && m.key !== 'github' ? m.color : undefined }}
               viewBox="0 0 24 24"
             >
               <path d={m.path} />
             </svg>
-            {/* The count opens out beside its mark and folds away when another takes over. */}
             <span
               className="hidden sm:grid transition-[grid-template-columns,opacity] duration-300"
               style={{

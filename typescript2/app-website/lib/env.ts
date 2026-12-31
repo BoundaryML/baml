@@ -3,10 +3,6 @@ import { vercel } from '@t3-oss/env-nextjs/presets-zod';
 import { z } from 'zod';
 
 export const env = createEnv({
-  /**
-   * Specify your client-side environment variables schema here.
-   * For them to be exposed to the client, prefix them with `NEXT_PUBLIC_`.
-   */
   client: {
     NEXT_PUBLIC_APP_ENV: z
       .enum(['development', 'production', 'test'])
@@ -17,9 +13,6 @@ export const env = createEnv({
 
   extends: [vercel()],
 
-  /**
-   * Destructure all variables from `process.env` to make sure they aren't tree-shaken away.
-   */
   runtimeEnv: {
     LUMA_API_KEY: process.env.LUMA_API_KEY,
     NEXT_PUBLIC_APP_ENV: process.env.NEXT_PUBLIC_APP_ENV,

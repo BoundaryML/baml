@@ -1,5 +1,3 @@
-//! Keeps the generated Rust crates of BAML packages up to date.
-
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -36,26 +34,17 @@ pub(crate) enum Written {
     Updated,
 }
 
-/// A package whose Rust crates are on disk.
 #[derive(Debug, Clone)]
 pub(crate) struct RustPackage {
-    /// As in `baml.toml`.
     pub(crate) name: String,
-    /// The folder with its `baml.toml`.
     pub(crate) dir: PathBuf,
-    /// The top of its workspace, or `dir`.
     pub(crate) home: PathBuf,
-    /// The `name` in its `Cargo.toml`.
     pub(crate) crate_name: String,
-    /// What tells it from another package with the same name. Only a package
-    /// that is not a part of the project has it.
     pub(super) suffix: Option<String>,
-    /// The files of the user that baml created or updated just now.
     pub(crate) written: Vec<(Written, PathBuf)>,
 }
 
 impl RustPackage {
-    /// The folder of the crate that connects it to compiled BAML.
     pub(super) fn connectors(&self) -> PathBuf {
         RustDirs::of(&self.home).generated().join(suffixed(
             &connectors_crate_name(&self.name),
@@ -64,12 +53,10 @@ impl RustPackage {
     }
 }
 
-/// The top of the workspace that the package at `root` is in, or its folder.
 pub(crate) fn home_of(db: &ProjectDatabase, root: SourceRoot) -> Home {
     Home::new(real_path(&baml_db::home_of(db, root)))
 }
 
-/// Whether the package at `root` is a part of the project at `home`.
 fn is_ours(db: &ProjectDatabase, root: SourceRoot, home: &Home) -> bool {
     home_of(db, root).dir == home.dir
 }
@@ -78,8 +65,6 @@ fn dir_of(db: &ProjectDatabase, root: SourceRoot) -> Result<PathBuf> {
     Ok(real_path(&std::path::absolute(db.root_directory(root))?))
 }
 
-/// [`sync`] for the packages at `roots`, the packages of the project at `home`
-/// that they use, and the others that their Rust uses.
 pub(crate) fn sync_all(
     db: &ProjectDatabase,
     roots: &[SourceRoot],
@@ -102,7 +87,6 @@ pub(crate) fn sync_all(
     for root in ours {
         packages.extend(sync(db, root, home)?);
     }
-    // What nothing here needs may be unfinished.
     let mut needed: Vec<SourceRoot> = outside
         .iter()
         .copied()
@@ -130,15 +114,11 @@ pub(crate) fn sync_all(
     Ok(packages)
 }
 
-/// Writes the Rust crates of the package at `root`, and the files it needs to
-/// start with. `None` if it has no Rust. If it is not a part of the project at
-/// `home`, nothing is written into its own folder.
 pub(crate) fn sync(
     db: &ProjectDatabase,
     root: SourceRoot,
     home: &Home,
 ) -> Result<Option<RustPackage>> {
-    // Most packages have no Rust, and for those this has to cost nothing.
     let may_have_rust = root
         .files(db)
         .iter()
@@ -156,7 +136,6 @@ pub(crate) fn sync(
     // The user's `Cargo.toml` refers to the generated crate, so that has to
     // stay after the last Rust function is gone.
     let is_ours = is_ours(db, root, home);
-    // A package with only a Rust library is needed if another one uses it.
     if !bcu.has_rust() && !has_manifest {
         return Ok(None);
     }
@@ -214,7 +193,6 @@ pub(crate) fn sync(
     Ok(Some(package))
 }
 
-/// [`sync`] for a package that has Rust and is not a part of the project.
 fn sync_outside(
     db: &ProjectDatabase,
     root: SourceRoot,
@@ -264,11 +242,7 @@ fn sync_outside(
     Ok(package)
 }
 
-/// Keeps other baml processes from changing the files of this home until the
-/// result is dropped. They would undo each other's changes to the root
-/// `Cargo.toml`.
 pub(super) fn lock(home: &Path) -> Result<fs::File> {
-    // Covers every folder that baml writes to or deletes from.
     let dirs = RustDirs::of(home);
     resolve_inside(home, &dirs.generated())?;
     let folder = dirs.rust();
@@ -313,7 +287,6 @@ pub(super) fn complete(project: &Home) -> Result<HomeManifest> {
         let placeholder = placeholder_crate(name, &resolve_rust_sdk()?, has_versions);
         for (path, text) in &placeholder.files {
             let path = resolve_inside(home, &krate.join(path))?;
-            // The path to baml's own crate changes when baml is updated.
             let is_old = path.ends_with(CARGO_TOML)
                 && fs::read_to_string(&path).is_ok_and(|old| old.starts_with(&start));
             if is_old {
@@ -323,8 +296,6 @@ pub(super) fn complete(project: &Home) -> Result<HomeManifest> {
             }
         }
     }
-    // A package that was renamed or removed leaves its crates behind. Anything
-    // that baml did not write stays.
     let outside = project.outside().iter().map(OutsidePackage::types_crate);
     let used: Vec<String> = manifest.generated.iter().cloned().chain(outside).collect();
     for path in entries_in(&folder)? {
@@ -352,7 +323,6 @@ fn write_crate(home: &Path, krate: &GeneratedCrate) -> Result<()> {
     Ok(())
 }
 
-/// Never replaces a file that another baml process writes at the same time.
 fn write_if_missing(path: &Path, text: &str) -> Result<()> {
     let folder = path.parent().expect("a file is in a folder");
     let attempt = || -> std::io::Result<()> {
@@ -378,7 +348,6 @@ fn entries_in(folder: &Path) -> Result<Vec<PathBuf>> {
     Ok(entries.iter().map(fs::DirEntry::path).collect())
 }
 
-/// The Rust files of the package except its `lib.rs`, as `baml fmt` finds them.
 fn rust_files(source_dir: &Path) -> Vec<PathBuf> {
     discover_rust_files(source_dir)
         .into_iter()

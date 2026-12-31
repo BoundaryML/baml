@@ -1,7 +1,3 @@
-//! The layouts rules share: a declaration's docs, a braced body of members,
-//! a delimited list, a separator. Every width decision in them is a group;
-//! the rules add none of their own.
-
 use baml_syntax::{
     Token,
     nodes::{AnyDoc, AnyId, AnyStmt, Block},
@@ -18,14 +14,10 @@ use crate::{
     ir::{Doc, Docs, GroupId},
 };
 
-/// One item of a bracketed list, its document built by the caller.
 #[derive(Debug, Clone, Copy)]
 pub struct ListItem<'a> {
     pub doc: Doc<'a>,
-    /// The separator written after it, if any, whose comments are kept.
     pub comma: Option<TokenIdx>,
-    /// Whether the source left a blank line before it: kept, one at most,
-    /// and the list then breaks — as between the statements of a block.
     pub blank_before: bool,
 }
 
@@ -57,8 +49,6 @@ pub(super) fn multi_line_before_last<'a>(docs: &[Doc<'a>]) -> Doc<'a> {
     }
 }
 
-/// `doc` within `max_width` columns when there is a limit (see
-/// [`Docs::limited`]), as it is without one.
 fn within<'a>(d: Docs<'a>, doc: Doc<'a>, max_width: Option<u32>) -> Doc<'a> {
     match max_width {
         Some(max_width) => d.limited(doc, max_width),
@@ -66,7 +56,6 @@ fn within<'a>(d: Docs<'a>, doc: Doc<'a>, max_width: Option<u32>) -> Doc<'a> {
     }
 }
 
-/// [`multi_line_before_last`] over list items.
 fn multi_line_item_before_last<'a>(items: &[ListItem<'a>]) -> Doc<'a> {
     match items.split_last() {
         Some((_, init)) if init.iter().any(|item| item.doc.spans_lines()) => Doc::EXPAND_PARENT,
@@ -75,9 +64,6 @@ fn multi_line_item_before_last<'a>(items: &[ListItem<'a>]) -> Doc<'a> {
 }
 
 impl<'a> Formatter<'a> {
-    /// The line break before `node` when it starts a line of its own: a
-    /// blank line if the source had one before it (its leading comments
-    /// included), else just the break.
     pub fn line_before(&self, node: AnyNodeId) -> Doc<'a> {
         if self
             .comments
@@ -90,8 +76,6 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// [`Self::line_before`] for a line that starts with the node's own
-    /// `token`.
     pub fn line_before_token(&self, token: TokenIdx) -> Doc<'a> {
         if gap_before(self.tree.tokens(), token).has_blank_line() {
             Doc::EMPTY_LINE
@@ -100,11 +84,6 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// A declaration's `///` lines, directives and attributes, each on a line of
-    /// its own before it, with the blank lines between them kept (one at
-    /// most) and the one after the last kept likewise; `first` is the
-    /// declaration's first token after them. Nothing for a declaration with
-    /// no docs.
     pub fn docs(&self, docs: List<AnyDoc>, first: TokenIdx) -> Doc<'a> {
         let docs = self.tree.list(docs);
         let d = self.docs;
@@ -117,9 +96,6 @@ impl<'a> Formatter<'a> {
         }))
     }
 
-    /// `{ … }` around `members`, one per line, indented, with the blank
-    /// lines between them kept (one at most) and none at the edges; `{}`
-    /// when there are no members and no comments inside.
     pub fn body(
         &self,
         node: AnyNodeId,
@@ -131,14 +107,6 @@ impl<'a> Formatter<'a> {
         self.braced(node, l, &items, r, false)
     }
 
-    /// `{ … }` around `items`, each printed by [`Formatter::any`]: one per
-    /// line, indented, with the blank lines between them kept (one at most)
-    /// and none at the edges; `{}` when there are no items and no comments
-    /// inside. With `flat`, a single item may stay on the braces' line when
-    /// it fits (`{ x }`). The comments after `{` are printed inside the
-    /// indentation, with the items. A comment that ended the line before `{`
-    /// still does: the brace then starts the next line, as it did in the
-    /// source.
     pub fn braced(
         &self,
         node: AnyNodeId,
@@ -214,16 +182,10 @@ impl<'a> Formatter<'a> {
         if flat { doc } else { d.group(doc) }
     }
 
-    /// A block in statement position — a body, a loop's, an `else`'s —
-    /// always broken, its leading and trailing comments around it.
     pub fn expanded_block(&self, id: Id<Block>) -> Doc<'a> {
         self.with_comments(id, self.block(id, false))
     }
 
-    /// A block in both of its layouts, its comments around each — on one
-    /// line when it is only a tail and fits, and broken — built from one
-    /// printing of its statements, for a lambda whose body is laid out both
-    /// ways by the call it is an argument of.
     pub fn block_forms(&self, id: Id<Block>) -> (Doc<'a>, Doc<'a>) {
         let node = self.tree.get(id);
         let items = self.block_items(id);
@@ -249,17 +211,11 @@ impl<'a> Formatter<'a> {
         self.tree.list(node.stmts).is_empty() && node.tail.is_some_and(|tail| !diverges(tail))
     }
 
-    /// The braces and contents of a block: its statements and tail one per
-    /// line (a stray `;` prints nothing, so its line is not there), the tail
-    /// in statement position (an `if` there breaks, as in rustfmt, and a
-    /// diverging tail is closed with `;`). With `flat`, a block that is only
-    /// a tail may stay on one line.
     pub fn block(&self, id: Id<Block>, flat: bool) -> Doc<'a> {
         let doc = self.block_parts(id, flat);
         if flat { self.docs.group(doc) } else { doc }
     }
 
-    /// [`Self::block`] without its group (see [`Self::braced_items`]).
     pub fn block_parts(&self, id: Id<Block>, flat: bool) -> Doc<'a> {
         let node = self.tree.get(id);
         self.braced_items(
@@ -322,9 +278,6 @@ impl<'a> Formatter<'a> {
         self.assigned_doc(op, id, self.any(id))
     }
 
-    /// [`Self::assigned`] over the right-hand side's document `doc`, already
-    /// printed by [`Self::any`], for a caller that lays the same document
-    /// out another way too.
     pub fn assigned_doc(
         &self,
         op: impl IntoIterator<Item = TokenIdx>,
@@ -368,12 +321,6 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// Whether a comment that ends a line sits between the operator tokens
-    /// `op` and the node `id` after them — a line comment, a block comment
-    /// that ended its line, or one on a line of its own, dangling after one
-    /// of the tokens or leading the node — so that the node starts a new
-    /// line. A block comment inside the line changes nothing about the
-    /// layout: `let z = /* c */ match (x) {`.
     pub fn comments_between(&self, op: impl IntoIterator<Item = TokenIdx>, id: AnyNodeId) -> bool {
         let ends_line = |comment: &SourceComment| {
             comment.kind == CommentKind::Line
@@ -399,11 +346,6 @@ impl<'a> Formatter<'a> {
         header.map_or(flat, |group| self.docs.if_group_breaks(group, broken, flat))
     }
 
-    /// `( … )` around a separated list: all on one line, or one item per
-    /// line with a trailing comma. A written trailing comma is kept only
-    /// when the list breaks; its comments stay either way. With a
-    /// `max_width`, the items stay on one line only when they are no wider
-    /// than that (see [`Heuristics`](super::Heuristics)).
     pub fn delimited<L: TokenSet, R: TokenSet, T: Copy>(
         &self,
         l: Token<L>,
@@ -479,8 +421,6 @@ impl<'a> Formatter<'a> {
         self.delimited_items(l.idx, &items, r, max_width)
     }
 
-    /// [`Self::delimited_parts`] over items already printed. Empty brackets
-    /// print as written, unless a comment is inside, which goes inside them.
     pub fn delimited_items<R: TokenSet>(
         &self,
         l: TokenIdx,
@@ -522,14 +462,6 @@ impl<'a> Formatter<'a> {
         ])
     }
 
-    /// `l … r` around items that each carry their own optional comma (an
-    /// array's elements, a map's entries, an object's or destructure's
-    /// fields): all on one line when they are no wider than `max_width`
-    /// (see [`Heuristics`](super::Heuristics)), or one per line with a
-    /// trailing comma; the commas are canonical. With `padded`, a space
-    /// inside each bracket when flat (`{ a, b }`); without, none (`[a, b]`).
-    /// Empty brackets print as `l` and `r` alone, unless a comment is
-    /// inside.
     pub fn list_parts(
         &self,
         node: AnyNodeId,
@@ -602,8 +534,6 @@ impl<'a> Formatter<'a> {
         ])
     }
 
-    /// A [`ListItem`] for `node`, printed by [`Self::any`], with its blank
-    /// line before it if the source left one.
     pub fn list_item(&self, node: AnyNodeId, comma: Option<TokenIdx>, first: bool) -> ListItem<'a> {
         ListItem {
             doc: self.any(node),
@@ -665,7 +595,6 @@ impl<'a> Formatter<'a> {
         self.separator_at(written.map(|token| token.idx), text)
     }
 
-    /// [`Self::separator`] by token index.
     pub fn separator_at(&self, written: Option<TokenIdx>, text: &'a str) -> Doc<'a> {
         let d = self.docs;
         match written {

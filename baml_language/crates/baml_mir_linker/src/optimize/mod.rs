@@ -55,8 +55,6 @@ use crate::{
     types::{LinkedMirProgram, PackageIdx, PackageKind},
 };
 
-/// Safety cap on fixpoint iterations per function body so optimization always
-/// terminates cleanly even on adversarial inputs.
 const MAX_FIXPOINT_ITERS: usize = 32;
 
 /// Optimize `program` in place according to `opt`.
@@ -101,9 +99,6 @@ pub fn optimize_with_active(
         return;
     }
 
-    // Precompute read-only program metadata and `ImplIndex` once before
-    // split-borrowing `program.funcs` mutably across devirt, inlining, and
-    // parallel O1/O2 passes.
     let func_layouts = program
         .funcs
         .iter()
@@ -139,8 +134,6 @@ pub fn optimize_with_active(
             well_known,
         };
         let inlined = inline::inline_funcs(packages, &types, funcs, hotswap, active_funcs);
-        // Second devirtualization pass only revisits functions where inlining
-        // actually spliced a callee body and could have exposed concrete receivers.
         if inlined.iter().any(|&changed| changed) {
             devirtualize::devirtualize_funcs(&impl_index, funcs, Some(&inlined));
         }
@@ -174,10 +167,6 @@ pub fn optimize_with_active(
     }
 }
 
-/// Release MIR bytecode bodies (`blocks`, `locals`, `captures`, `inline_scopes`,
-/// and `lambdas`) of every non-init bytecode function whose index `fi` has
-/// `active_funcs[fi] == false`, keeping `FuncId` indices, signatures, and call
-/// layouts intact. Returns the number of function bodies pruned.
 pub fn prune_inactive_function_bodies(
     program: &mut LinkedMirProgram,
     active_funcs: &[bool],
@@ -201,8 +190,6 @@ pub fn prune_inactive_function_bodies(
     pruned
 }
 
-/// Whether a value of linked `RuntimeTy` may be (or transitively hold) an
-/// instance of a class with a `baml.Cleanup` finalizer.
 fn linked_ty_may_contain_cleanup(
     type_defs: &[(PackageIdx, LocalTypeDef)],
     ty: &baml_bcu::mir::RuntimeTy,
@@ -357,14 +344,12 @@ fn body_size(body: &MirFunctionBody) -> (usize, usize, usize, usize) {
     )
 }
 
-/// The whole-program facts the O2-only passes read.
 struct O2Env<'a> {
     types: scalar_replace::LinkedTypeEnv<'a>,
     escape: &'a crate::escape::ProgramEscape,
     type_defs: &'a [(PackageIdx, LocalTypeDef)],
 }
 
-/// Optimize `func` and its lambdas at O1, or at O2 when `o2` is given.
 fn optimize_function(
     type_defs: &[(PackageIdx, LocalTypeDef)],
     o2: Option<&O2Env<'_>>,
@@ -449,17 +434,10 @@ fn optimize_body(
     reorder_blocks_rpo(body);
 }
 
-// ============================================================================
-// Shared pure MIR walkers & rewriters
-// ============================================================================
-
-/// The clobber model of `body`: a read through an index projection in any
-/// operand can trap.
 pub(crate) fn clobber_model(body: &MirFunctionBody) -> ClobberModel {
     ClobberModel::for_body(body).with_index_traps(IndexTraps::AnyOperand)
 }
 
-/// Return the explicit unwind target block of `term`, if any.
 pub(crate) const fn terminator_unwind(term: &Terminator) -> Option<BlockId> {
     match term {
         Terminator::Call { unwind, .. }
@@ -479,13 +457,6 @@ pub(crate) const fn terminator_unwind(term: &Terminator) -> Option<BlockId> {
     }
 }
 
-// ============================================================================
-// Operand substitution helpers (used by copy propagation and constant folding)
-// ============================================================================
-
-/// Normalize a union of `RuntimeTy` members: flatten nested unions, drop
-/// `Never`, collapse to `Unknown` if any member is `Unknown`, sort canonically,
-/// and deduplicate.
 pub(crate) fn normalize_runtime_union(members: Vec<RuntimeTy>) -> RuntimeTy {
     fn push_flat(ty: RuntimeTy, out: &mut Vec<RuntimeTy>, has_unknown: &mut bool) {
         match ty {
@@ -517,7 +488,6 @@ pub(crate) fn normalize_runtime_union(members: Vec<RuntimeTy>) -> RuntimeTy {
     }
 }
 
-/// Recursively canonicalize every union inside `ty`.
 pub(crate) fn canonicalize_runtime_ty(ty: &RuntimeTy) -> RuntimeTy {
     match ty.map_children(&mut canonicalize_runtime_ty) {
         RuntimeTy::Union(members) => normalize_runtime_union(members.into_vec()),

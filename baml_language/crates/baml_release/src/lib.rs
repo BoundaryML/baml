@@ -48,8 +48,6 @@ pub const SUPPORTED_RELEASE_TARGETS: &[&str] = &[
     "aarch64-pc-windows-msvc",
 ];
 
-/// Non-host compilation targets whose runtime and stdlib archives are published
-/// under `ToolchainManifest.target_libs` and fetched on demand.
 pub const SUPPORTED_TARGET_LIB_TRIPLES: &[&str] = &["wasm32-unknown-unknown"];
 
 #[derive(Debug, Clone)]
@@ -113,10 +111,6 @@ impl Fetcher {
         }
     }
 
-    /// Resolve the toolchain archive for `spec` through the release manifest
-    /// (`$BAML_MANIFEST_BASE_URL/version/<version>.json`), the same source the
-    /// wrapper installs toolchains from. That archive also carries the pack
-    /// host binary.
     pub fn from_toolchain_manifest(spec: ReleaseSpec) -> Result<Self, FetchError> {
         let url = format!("{}/version/{}.json", manifest_base_url(), spec.version);
         let bytes = download_bytes(&url).map_err(|err| match err {
@@ -182,11 +176,6 @@ impl Fetcher {
         Ok(archive)
     }
 
-    /// Pull every regular file under `prefix` (a relative directory such as
-    /// `lib/x86_64-unknown-linux-musl`) out of the release archive. Used by
-    /// `--native --target <T>` to fetch the target's runtime and stdlib
-    /// archives. Paths are returned relative to `prefix`; any entry that
-    /// would escape it is rejected.
     pub fn fetch_dir(&self, prefix: &str) -> Result<Vec<(PathBuf, Vec<u8>)>, FetchError> {
         let url = self.artifact_url();
         let archive = self.download_and_verify()?;
@@ -235,9 +224,6 @@ pub fn validate_release_target_triple(target: &str) -> Result<&str> {
     }
 }
 
-/// Validate a target triple eligible for on-demand `lib/<target>/` download
-/// (either a host release target or a target-only library triple such as
-/// `wasm32-unknown-unknown`).
 pub fn validate_target_lib_triple(target: &str) -> Result<&str> {
     if SUPPORTED_RELEASE_TARGETS.contains(&target) || SUPPORTED_TARGET_LIB_TRIPLES.contains(&target)
     {
@@ -284,7 +270,6 @@ fn compare_sha256(archive_url: &str, expected: &str, got: &str) -> Result<(), Fe
     Ok(())
 }
 
-/// Accept secure downloads and explicit loopback HTTP development servers.
 pub fn validate_download_url(value: &str) -> Result<()> {
     let url = reqwest::Url::parse(value)?;
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "::1"));
@@ -307,7 +292,6 @@ fn validate_redirect_url(next: &reqwest::Url, previous: &[reqwest::Url]) -> Resu
     Ok(())
 }
 
-/// Validate every release redirect and preserve HTTPS transport.
 pub fn release_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() > 10 {
@@ -391,9 +375,6 @@ fn download_bytes(url: &str) -> Result<Vec<u8>, FetchError> {
     }
 }
 
-/// Extract every regular file below `prefix` from a toolchain archive, keyed by
-/// its path relative to `prefix`. Errors with `BinaryNotInArchive` when the
-/// archive holds nothing below `prefix`.
 pub fn extract_dir_from_archive(
     archive_bytes: &[u8],
     url: &str,

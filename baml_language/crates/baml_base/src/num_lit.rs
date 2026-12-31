@@ -19,26 +19,20 @@
 
 use num_bigint::BigInt;
 
-/// Validation failure for an integer or bigint literal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntLitError {
-    /// Base prefix written uppercase (`0X1F`); `fixed` is the lowercase spelling.
-    UppercaseBasePrefix { fixed: String },
-    /// Prefix with no digits after it (`0x`, `0b__`).
+    UppercaseBasePrefix {
+        fixed: String,
+    },
     NoDigits,
-    /// Digits invalid for the base (`0b12`); byte offset and char of each
-    /// offending digit within the token text.
     InvalidDigits {
         base: u32,
         positions: Vec<(usize, char)>,
     },
-    /// Magnitude exceeds the supported integer or bigint limit.
     TooLarge,
 }
 
 impl IntLitError {
-    /// Human-readable message for the error, matching rustc's wording where
-    /// it has an equivalent.
     pub fn message(&self) -> String {
         match self {
             IntLitError::UppercaseBasePrefix { fixed } => {
@@ -55,7 +49,6 @@ impl IntLitError {
     }
 }
 
-/// Determine the base and the byte offset where digits start.
 fn base_and_digits_start(text: &str) -> (u32, usize) {
     let b = text.as_bytes();
     if b.len() >= 2 && b[0] == b'0' {
@@ -70,8 +63,6 @@ fn base_and_digits_start(text: &str) -> (u32, usize) {
     }
 }
 
-/// Validate token text and return `(base, digits)` where `digits` is the
-/// text after any base prefix, still containing underscores.
 fn validate(text: &str) -> Result<(u32, &str), IntLitError> {
     let (base, start) = base_and_digits_start(text);
     if start == 2 && text.as_bytes()[1].is_ascii_uppercase() {
@@ -94,10 +85,6 @@ fn validate(text: &str) -> Result<(u32, &str), IntLitError> {
     Ok((base, digits))
 }
 
-/// Parse an `INTEGER_LITERAL` token's text (`42`, `1_000`, `0xFF`, `0o755`,
-/// `0b1010`) into its non-negative value. Signs are handled by callers.
-///
-/// The value is bounded by `i64::MAX`, the largest `int`.
 pub fn parse_int_literal(text: &str) -> Result<i64, IntLitError> {
     i64::try_from(parse_int_literal_magnitude(text)?).map_err(|_| IntLitError::TooLarge)
 }
@@ -114,7 +101,6 @@ pub fn parse_negated_int_literal(text: &str) -> Result<i64, IntLitError> {
     }
 }
 
-/// The unsigned value of an `INTEGER_LITERAL` token's text.
 fn parse_int_literal_magnitude(text: &str) -> Result<u64, IntLitError> {
     let (base, digits) = validate(text)?;
     let cleaned: String = digits.chars().filter(|c| *c != '_').collect();
@@ -167,8 +153,6 @@ fn parse_bigint_literal_bounded(text: &str, max_bits: Option<u64>) -> Result<Big
     }
 }
 
-/// Normalize a `FLOAT_LITERAL` token's text by stripping underscore
-/// separators, so downstream `f64` parsing (which rejects `_`) always works.
 pub fn normalize_float_literal(text: &str) -> String {
     if text.contains('_') {
         text.chars().filter(|c| *c != '_').collect()

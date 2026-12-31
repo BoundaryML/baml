@@ -8,8 +8,6 @@ import (
 	baml_go "github.com/boundaryml/baml-go"
 )
 
-// A `json` value refuses NaN and infinities with today's Go back end's
-// message, at any depth; finite values are written as Any writes them.
 func TestJSONRefusesNonFiniteFloats(t *testing.T) {
 	cases := []struct {
 		v    any
@@ -67,7 +65,6 @@ func TestJSONPreservesNilCollectionsAsNull(t *testing.T) {
 }
 
 func TestCycleAndDeepDAGStopImmediately(t *testing.T) {
-	// Branching slice cycle: x[0] = x; x[1] = x.
 	x := make([]any, 2)
 	x[0] = x
 	x[1] = x

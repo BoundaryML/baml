@@ -57,7 +57,6 @@ def _cli_env():
 
 
 def build_baml(cli, workload, stage):
-    """Pack main.baml plus the driver into one executable. Returns a build record."""
     project = stage / workload["id"].replace("/", "__")
     src = project / "baml_src"
     src.mkdir(parents=True)
@@ -81,7 +80,6 @@ def build_baml(cli, workload, stage):
 
 
 def build_go(workload, stage):
-    """Build main.go plus the Go driver into one executable. Returns a build record."""
     if "go" not in workload["files"]:
         return {"status": "missing", "error": "no main.go"}
     project = stage / "go" / workload["id"].replace("/", "__")
@@ -115,7 +113,6 @@ def _dir_bytes(path):
 
 
 class Cell:
-    """One (workload, row): its verification outcome and trials."""
 
     def __init__(self, workload, row):
         self.workload, self.row = workload, row
@@ -216,7 +213,6 @@ def cmd_run(args):
         sys.exit(f"no workloads match {args.filter}")
 
     row_list = rowmod.resolve(args.rows.split(",") if args.rows else None, telemetry=args.telemetry or args.kpi)
-    # A run of reference rows only packs nothing, so it needs no baml-cli.
     want_baml = any(r.is_baml for r in row_list)
     if want_baml and not cli.is_file():
         sys.exit(f"no baml-cli at {cli}; build it with `cargo build --release -p baml_cli` or pass --build")

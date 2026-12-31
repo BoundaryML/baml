@@ -1,7 +1,3 @@
-// Codex CLI internals: how one turn's prompt reaches the process.
-
-/// (internal) One CLI run's prompt: the text the CLI reads on stdin, and the
-/// image files it attaches with --image.
 class PromptInput {
     text: string,
     images: string[],
@@ -59,8 +55,6 @@ function _write_image(media: ai.MediaPart, dir: string, n: int) -> string {
     path
 }
 
-/// (internal) The file extension for the four image media types OpenAI's
-/// models accept, or null for any other.
 function _image_extension(mime: string) -> string? {
     match (mime) {
         "image/jpeg" => "jpg",

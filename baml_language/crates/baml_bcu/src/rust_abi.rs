@@ -29,7 +29,6 @@ impl ScalarAbi {
     }
 }
 
-/// The `extern "C"` shape of a `rust function`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RustCallAbi {
     /// `fn(i64 | f64 | bool, ...) -> i64 | f64 | bool | ()`, for a function that

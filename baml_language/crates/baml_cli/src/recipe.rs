@@ -1,11 +1,3 @@
-//! Deployment and runtime recipes for `baml build --recipe`,
-//! `baml run --recipe`, and `baml test --recipe`.
-//!
-//! A recipe couples a compilation target (for example WebAssembly) with a
-//! platform-specific entrypoint and host adapter so BAML programs can be built,
-//! run, and tested directly in environments such as Cloudflare Workers or
-//! Node.js WebAssembly.
-
 #![allow(clippy::print_stderr)]
 
 use std::{
@@ -90,7 +82,6 @@ impl FromStr for Recipe {
     }
 }
 
-/// Outcome of building a recipe bundle.
 pub(crate) struct RecipeBuildOutcome {
     pub(crate) entrypoint: PathBuf,
     pub(crate) wasm_path: PathBuf,
@@ -148,7 +139,6 @@ pub(crate) fn recipe_targets(
     Ok((roots, has_command_line.then_some(entry)))
 }
 
-/// Sanitize a package or project name into a Cloudflare Worker / filename stem.
 fn sanitize_worker_stem(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -166,16 +156,6 @@ fn sanitize_worker_stem(raw: &str) -> String {
     }
 }
 
-/// Build the `cloudflare-workers` recipe into `dest_dir`.
-///
-/// Always updates atomically:
-/// - `<stem>.wasm` — compiled WebAssembly module
-/// - `index.mjs` — pure Workers ESM runtime with static `import wasmModule from "./<stem>.wasm"`
-/// - `index.d.mts` — TypeScript declarations for exported BAML functions and `instantiate`
-///
-/// Created only when absent (preserving user customizations across rebuilds):
-/// - `worker.mjs` — Cloudflare Workers `export default { async fetch(request, env, ctx) { ... } }`
-/// - `wrangler.jsonc` — Wrangler config with `CompiledWasm` module rule
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_cloudflare_workers_recipe(
     program: &Program<'_>,
@@ -262,9 +242,6 @@ pub(crate) fn build_cloudflare_workers_recipe(
     })
 }
 
-/// Classifies a BAML parameter type into a compact query-string coercion kind
-/// for `index.mjs`. Returns `None` when the parameter should remain a verbatim
-/// string (e.g. `string`, enums, or unions containing `string`).
 fn query_param_kind(ty: &TyTemplate) -> Option<String> {
     match ty {
         TyTemplate::String
@@ -345,8 +322,6 @@ fn collect_query_param_schemas(
     schemas
 }
 
-/// Renders the pure Cloudflare Workers ESM module (`index.mjs`) with zero
-/// `node:*` imports and static `import wasmModule from "./<stem>.wasm"`.
 fn render_workers_index_mjs(
     wasm_filename: &str,
     exported_names: &[String],
@@ -674,10 +649,6 @@ fn render_starter_wrangler_jsonc(worker_name: &str) -> String {
     )
 }
 
-/// Compiles a temporary Cloudflare Workers recipe bundle (`Dev` profile) and
-/// writes the V8 isolate harness script (`_run_worker_isolate.mjs`) that
-/// executes the program's function with `args` inside a Workers-shaped
-/// isolate (no `node:*`, no `fs`/`net`/`process`, no dynamic `WebAssembly.compile`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_temp_cloudflare_workers_runner(
     prefix: &str,
@@ -1190,7 +1161,6 @@ mod tests {
             query_param_kind(&TyTemplate::List(Box::new(TyTemplate::Int))).as_deref(),
             Some("list:int")
         );
-        // Container nullability (`int[]?`) is encoded separately from element nullability (`int?[]`).
         assert_eq!(
             query_param_kind(&TyTemplate::List(Box::new(TyTemplate::Union(Box::new([
                 TyTemplate::Int,
@@ -1226,7 +1196,6 @@ mod tests {
             .as_deref(),
             Some("bool?")
         );
-        // Optional strings stay strings so `"123"` / `"null"` are never mangled.
         assert_eq!(
             query_param_kind(&TyTemplate::Union(Box::new([
                 TyTemplate::String,

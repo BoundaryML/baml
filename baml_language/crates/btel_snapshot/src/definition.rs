@@ -62,22 +62,13 @@ use btel_types::{Definition, DefinitionBlob};
 
 use crate::describe::{self, Placed, Placement};
 
-/// A head in a field type, as the runtime hands a group over, borrowed from
-/// the declarations it names.
 #[derive(Clone, Debug)]
 pub enum Head<'a> {
-    /// Another member of the group, by its position among the members
-    /// handed over.
     Member(u32),
-    /// A class or enum of a group made before, and its name.
     Defined(DeclarationName, &'a Definition),
-    /// A head with no recorded definition: an interface or a type alias.
     Named(DeclarationName),
 }
 
-/// Description, alias, docstring and other attributes, as declared. `S` is
-/// how its text is held: owned once decoded, borrowed from the declaration
-/// while the runtime hands a group over. Either encodes the same.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meta<S = String> {
     pub description: Option<S>,
@@ -86,14 +77,11 @@ pub struct Meta<S = String> {
     pub attributes: Vec<(S, S)>,
 }
 
-/// A class's definition. `T` is how its field types are held, `S` its text
-/// (see [`Meta`]) and `N` its name.
 #[derive(Clone, Debug)]
 pub struct Class<T, S = String, N = DeclarationName> {
     pub name: N,
     pub type_params: u32,
     pub meta: Meta<S>,
-    /// `@stream.done`.
     pub stream_done: bool,
     pub fields: Vec<Field<T, S>>,
 }
@@ -105,9 +93,7 @@ pub struct Field<T, S = String> {
     pub ty: T,
     pub meta: Meta<S>,
     pub skip: bool,
-    /// `@stream.done`.
     pub stream_done: bool,
-    /// `@stream.must_exist`.
     pub must_exist: bool,
 }
 
@@ -160,10 +146,8 @@ impl<T: PartialEq> PartialEq for Declaration<T> {
     }
 }
 
-/// A group member as the runtime hands it over.
 pub type Member<'a, S, N> = Declaration<RecordedTemplate<Head<'a>>, S, N>;
 
-/// What a group's content starts out holding: room for a small one.
 const CONTENT_CAPACITY: usize = 256;
 
 /// Make the blob of one group: `members` reach each other through their
@@ -175,7 +159,6 @@ where
     N: Borrow<DeclarationName>,
 {
     assert!(!members.is_empty(), "a group has a member");
-    // One member starts its group, at position 0: nothing to choose.
     if let [member] = members {
         return vec![single(member)];
     }
@@ -197,7 +180,6 @@ where
         .min()
         .unwrap_or_else(|| unreachable!("a member"));
     let mut best: Option<Encoding> = None;
-    // The placements of every start that makes the best encoding so far.
     let mut tied: Vec<Vec<u32>> = Vec::new();
     for start in (0..members.len()).filter(|&at| digests[at] == least) {
         let (order, positions) = first_reference(members, start);
@@ -247,8 +229,6 @@ where
         .collect()
 }
 
-/// [`group`] of one member: a declaration that names no declaration naming
-/// it back, so that a reference to a member is to itself, at position 0.
 pub fn single<S, N>(member: &Member<'_, S, N>) -> Definition
 where
     S: AsRef<str>,
@@ -264,8 +244,6 @@ where
     }
 }
 
-/// The blob of a group whose content is `content` and which names
-/// `children`.
 fn seal(content: &[u8], children: Vec<Arc<DefinitionBlob>>) -> Arc<DefinitionBlob> {
     let ids = || {
         children
@@ -296,17 +274,12 @@ fn seal(content: &[u8], children: Vec<Arc<DefinitionBlob>>) -> Arc<DefinitionBlo
     ))
 }
 
-/// A group's content from one starting member: the groups it names, and
-/// each member's place.
 struct Encoding {
     content: Vec<u8>,
     children: Vec<Arc<DefinitionBlob>>,
     positions: Vec<u32>,
 }
 
-/// Members in first-reference order from `start`, and each member's place
-/// in it. A member nothing reaches, which a group never has, comes after
-/// the rest, in the order given.
 fn first_reference<S, N>(members: &[Member<'_, S, N>], start: usize) -> (Vec<usize>, Vec<u32>) {
     let unplaced = u32::MAX;
     let mut positions = vec![unplaced; members.len()];
@@ -339,8 +312,6 @@ fn first_reference<S, N>(members: &[Member<'_, S, N>], start: usize) -> (Vec<usi
     (order, positions)
 }
 
-/// One member's encoding. Groups named for the first time are added to
-/// `children`.
 fn encode<S, N>(
     member: &Member<'_, S, N>,
     placement: Placement<'_>,

@@ -1,15 +1,7 @@
-// Internal response-header readers behind `ai.errors.classify_http`. Nothing
-// here is part of the public ai surface.
-
-/// (internal) One header by name, tolerating the two casings a response map can carry:
-/// the HTTP layer lowercases response header names, but a hand-built map (a
-/// mock, a re-wrapped error) may keep the wire's canonical casing.
 function _header(headers: map<string, string>, lower: string, canonical: string) -> string? {
     headers.get(lower) ?? headers.get(canonical)
 }
 
-/// (internal) A non-negative integer header value, or null when it is absent, blank, or
-/// not an integer (`Retry-After` may also be an HTTP-date, which is not parsed).
 function _int_header(headers: map<string, string>, lower: string, canonical: string) -> int? {
     if let raw: string = _header(headers, lower, canonical) {
         let parsed: int? = baml.Int.parse(raw.trim()) catch (e) {

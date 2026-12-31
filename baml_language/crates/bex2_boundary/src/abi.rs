@@ -44,7 +44,6 @@ pub use crate::library::{
     EVENT_FINISHED as BAML_LIB_EVENT_FINISHED, EVENT_HOST_CALL as BAML_LIB_EVENT_HOST_CALL,
 };
 
-/// `baml_lib_config`.
 #[repr(C)]
 pub struct BamlLibConfig {
     /// `sizeof(baml_lib_config)`, for future extension.
@@ -59,11 +58,9 @@ pub struct BamlLibConfig {
     pub sysop_policy_mask: u64,
     /// Optional UTF-8 JSON object `{"KEY": "VALUE"}` for fast Rust-side env overrides.
     pub env_overrides: *const u8,
-    /// Byte length of `env_overrides` (0 = none).
     pub env_overrides_len: usize,
 }
 
-/// `baml_lib_result`.
 #[repr(C)]
 pub struct BamlLibResult {
     pub call: u64,
@@ -88,7 +85,6 @@ impl BamlLibResult {
     };
 }
 
-/// `baml_lib_event`.
 #[repr(C)]
 pub struct BamlLibEvent {
     pub call: u64,
@@ -116,7 +112,6 @@ unsafe extern "C" {
 static LIB: AtomicPtr<Library> = AtomicPtr::new(ptr::null_mut());
 /// Threads between loading `LIB` and counting their reference (`lib_arc`).
 static ENTERING: AtomicUsize = AtomicUsize::new(0);
-/// Serializes `init` and `shutdown`.
 static LIFECYCLE: Mutex<()> = Mutex::new(());
 
 /// A counted reference to the library, taken by every C function, so it is
@@ -411,7 +406,6 @@ pub unsafe extern "C" fn baml_lib_call_sync(
         unsafe { *result = BamlLibResult::ZERO };
     }
     guard(BAML_LIB_ERR_INTERNAL, || {
-        // Counted: shutdown may run while this thread computes or waits.
         let Some(lib) = lib_arc() else {
             return BAML_LIB_ERR_NOT_INITIALIZED;
         };
@@ -540,7 +534,6 @@ pub unsafe extern "C" fn baml_lib_reply_sync(
         unsafe { *result = BamlLibResult::ZERO };
     }
     guard(BAML_LIB_ERR_INTERNAL, || {
-        // Counted, as in `call_sync`: this thread keeps waiting for that call.
         let Some(lib) = lib_arc() else {
             return BAML_LIB_ERR_NOT_INITIALIZED;
         };

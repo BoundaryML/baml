@@ -1,10 +1,3 @@
-//! Direct streaming JSON deserialization (`serde_json::Deserializer` → BAML GC
-//! objects) and zero-intermediate-tree `baml.json.to<T>` decoding.
-//!
-//! Keeps `serde_json`'s battle-tested RFC 8259 scanner while eliminating the
-//! intermediate `serde_json::Value` (`IndexMap`) and `JsonNode` trees on the
-//! fast path for both native and WebAssembly builds.
-
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -37,12 +30,7 @@ use crate::{
     },
 };
 
-/// Internal map key token emitted by `serde_json` when `arbitrary_precision` is enabled.
 const SERDE_JSON_NUMBER_TOKEN: &str = "$serde_json::private::Number";
-
-// ============================================================================
-// Shared zero-copy key / number seeds for `serde_json::Deserializer`
-// ============================================================================
 
 /// Classifies a map key from `serde_json::Deserializer` without allocating for
 /// unescaped keys.
@@ -95,17 +83,11 @@ impl<'de> Visitor<'de> for KeyClassSeed {
     }
 }
 
-/// Result of reading the first value when the first key matched
-/// [`SERDE_JSON_NUMBER_TOKEN`]: distinguishes a genuine `serde_json`
-/// `NumberDeserializer` (`visit_string`) from an ordinary JSON object entry.
 enum FirstTokenOrValue<V> {
     NumberToken(String),
     ObjectValue(V),
 }
 
-/// Strictly accepts ONLY a genuine `serde_json::number::NumberDeserializer`
-/// value (`visit_string`), rejecting ordinary JSON object properties like
-/// `{"$serde_json::private::Number":"01"}`.
 struct StrictNumberTokenSeed;
 
 impl<'de> DeserializeSeed<'de> for StrictNumberTokenSeed {
@@ -176,7 +158,6 @@ impl<'de> Visitor<'de> for StrictNumberTokenSeed {
     }
 }
 
-/// Validates RFC 8259 JSON number grammar (`-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`).
 fn is_valid_rfc8259_number(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     let mut i = 0;
@@ -261,8 +242,6 @@ enum ParsedNumber {
     Float(f64),
 }
 
-/// Scans valid JSON text for the first floating-point number token whose value
-/// overflows `f64` and formats its 1-based `(line, column)` matching `bex_vm`.
 struct OverflowCursor {
     locations: Vec<(usize, usize)>,
     next: usize,
@@ -353,10 +332,6 @@ fn classify_number_str(raw: &str) -> Result<ParsedNumber, String> {
         _ => Err("number out of range".to_owned()),
     }
 }
-
-// ============================================================================
-// 1. Streaming `serde_json::Deserializer` → `JsonNode` (skips `serde_json::Value`)
-// ============================================================================
 
 struct NumberTokenOrJsonNodeSeed<'a> {
     num_err: &'a mut Option<String>,
@@ -835,8 +810,6 @@ impl<'de> Visitor<'de> for JsonNodeSeed<'_> {
             Vec::with_capacity(map.size_hint().unwrap_or(0).max(4));
         entries.push((first_key, first_val));
 
-        // Preserve first-key insertion order on duplicate keys (matches `serde_json` `preserve_order`).
-        // Switch to a hash index once an object grows past 16 entries so large objects stay O(n).
         let mut index: Option<HashMap<String, usize>> = None;
         while let Some(k) = map.next_key_seed(BorrowedStrSeed)? {
             let v = map.next_value_seed(JsonNodeSeed {
@@ -868,8 +841,6 @@ impl<'de> Visitor<'de> for JsonNodeSeed<'_> {
     }
 }
 
-/// Parses a JSON string directly into a [`JsonNode`] via `serde_json::Deserializer`,
-/// skipping the intermediate `serde_json::Value` (`IndexMap`) allocation.
 pub(crate) fn parse_json_str_to_node(raw: &str) -> Result<JsonNode, String> {
     let mut de = serde_json::Deserializer::from_str(raw);
     let mut num_err = None;
@@ -884,9 +855,6 @@ pub(crate) fn parse_json_str_to_node(raw: &str) -> Result<JsonNode, String> {
         }
         Err(e) => {
             if num_err.is_some() {
-                // Retry once with deferred number validation so duplicate keys
-                // (e.g. `{"x":1e400,"x":0}`) resolve last-value-wins before
-                // reporting conversion errors on surviving values.
                 let mut de2 = serde_json::Deserializer::from_str(raw);
                 let mut overflows = OverflowCursor::scan(raw);
                 let deferred = (DeferredNodeSeed {
@@ -902,13 +870,7 @@ pub(crate) fn parse_json_str_to_node(raw: &str) -> Result<JsonNode, String> {
     }
 }
 
-// ============================================================================
-// 2. Direct streaming `serde_json::Deserializer` → typed BAML GC objects
-// ============================================================================
-
-/// Outcome of attempting direct streaming decode from raw JSON text.
 pub(crate) enum DirectParseErr {
-    /// Syntax error or float overflow before any schema bailout.
     Parse(String),
     /// Hit a type or mismatch better handled by the full `JsonNode` / resumable path.
     ///
@@ -1218,7 +1180,6 @@ impl<'de> Visitor<'de> for ValidateJsonValueSeed<'_> {
     }
 }
 
-/// Streams a `serde_json::Deserializer` directly into dynamic BAML `json` GC values.
 struct StreamDynamicJsonSeed<'a> {
     w: &'a mut OSWorker,
     json_ty: ThinPtr<TypeObject>,
@@ -1433,7 +1394,6 @@ impl<'de> Visitor<'de> for StreamDynamicJsonSeed<'_> {
     }
 }
 
-/// Resolved target kind for direct streaming deserialization.
 enum DirectTarget<'a> {
     DynamicJson,
     Null,
@@ -2189,14 +2149,6 @@ impl<'de> Visitor<'de> for MapVisitor<'_, '_> {
     }
 }
 
-/// Lookup index from effective JSON key to field index for a class.
-///
-/// Uses a zero-allocation linear scan for small classes (`<= 16` fields) and a
-/// `HashMap` for wider classes so objects with many extra keys stay $O(1)$ per
-/// key instead of $O(\text{keys} \times \text{fields})$. Returns `None` if two
-/// non-skipped fields resolve to the same effective JSON key (e.g. a
-/// `@json.flatten` field colliding with `@json.rename`), signaling the caller
-/// to fall back to the base runtime decoder.
 enum ClassFieldIndex<'a> {
     Small {
         fields: &'a [ClassField],
@@ -2282,8 +2234,6 @@ impl<'de> Visitor<'de> for ClassVisitor<'_> {
             return Err(de::Error::custom("fallback on duplicate class JSON key"));
         };
 
-        // Peek first key before allocating so a JSON number token (or object
-        // whose first key is the internal number sentinel) falls back cleanly.
         let first_key = match map.next_key_seed(KeyClassSeed)? {
             Some(KeyClass::MaybeNumberToken) => {
                 *self.side_err = Some(StreamSideErr::Fallback);
@@ -2365,7 +2315,6 @@ impl<'de> Visitor<'de> for ClassVisitor<'_> {
             }
         }
 
-        // Fill `@skip` and unseen optional fields; bail to fallback on missing required fields.
         for (i, field) in fields.iter().enumerate() {
             let was_seen = if fields.len() <= 64 {
                 (seen_mask & (1u64 << i)) != 0
@@ -2406,9 +2355,6 @@ impl<'de> Visitor<'de> for ClassVisitor<'_> {
     }
 }
 
-/// Streams a JSON text string directly into typed BAML GC objects via
-/// `serde_json::Deserializer`, avoiding intermediate `serde_json::Value` and
-/// `JsonNode` trees.
 pub(crate) unsafe fn parse_json_str_direct(
     w: &mut OSWorker,
     raw: &str,
@@ -2434,9 +2380,6 @@ pub(crate) unsafe fn parse_json_str_direct(
         Err(e) => match side_err {
             Some(StreamSideErr::Fallback) => Err(DirectParseErr::Fallback),
             None => {
-                // `serde_json` syntax errors are `ErrorCategory::Syntax | Eof | Io`;
-                // `ErrorCategory::Data` is a type mismatch from `deserialize_seq`/`map`/etc.,
-                // which must fall back so the full parser validates syntax before DecodeError.
                 if matches!(e.classify(), serde_json::error::Category::Data) {
                     Err(DirectParseErr::Fallback)
                 } else {
@@ -2447,21 +2390,12 @@ pub(crate) unsafe fn parse_json_str_direct(
     }
 }
 
-// ============================================================================
-// 3. Direct `baml.json.to<T>` decoding from BAML `json` `Value` (no `JsonNode`)
-// ============================================================================
-
-/// Outcome of direct `baml.json.to<T>` decoding without an intermediate `JsonNode`.
 pub(crate) enum DirectToOutcome {
     Ok(Value),
-    /// Fatal cycle error discovered with exact typed path (e.g. `.data["next"]`).
     Fatal(DecodeErr),
-    /// Fall back to `JsonNode::from_baml_json` + `start_json_parse_from_node_owned`.
     Fallback,
 }
 
-/// Fast-path typed decode directly from a BAML `json` [`Value`] without cloning
-/// into an intermediate Rust `JsonNode` tree.
 pub(crate) unsafe fn decode_baml_val_direct(
     w: &mut OSWorker,
     val: Value,
@@ -2472,9 +2406,6 @@ pub(crate) unsafe fn decode_baml_val_direct(
     unsafe { decode_baml_val_depth(w, val, ty, &[], 0, opts, &mut active) }
 }
 
-/// Iteratively checks `val` for cycles (with zero GC allocations, O(1) active-set
-/// lookup, and NO nesting depth limit) and then clones it into a fresh BAML `json`
-/// value, preserving `NaN`/`±Infinity` floats.
 unsafe fn copy_baml_json_val(
     w: &mut OSWorker,
     val: Value,
@@ -2522,7 +2453,6 @@ unsafe fn copy_baml_json_val(
         err
     }
 
-    // Pass 1: GC-rooted iterative cycle & validity check (handles 100k+ depth).
     let check_mark = w.root_mark();
     let r_root_val = w.push_root(val);
     let mut active = crate::json::RootedActiveSet::new(w, outer_active);
@@ -2536,7 +2466,6 @@ unsafe fn copy_baml_json_val(
                 || v.as_int().is_some()
                 || v.as_float().is_some()
             {
-                // Primitive leaf — valid.
             } else {
                 match unsafe { value_layout(v) } {
                     Some(
@@ -2654,7 +2583,6 @@ unsafe fn copy_baml_json_val(
     w.pop_roots_to(check_mark);
     check_res?;
 
-    // Pass 2: Iterative deep clone into fresh `json[]` / `map<string, json>` containers.
     let json_ty = dynamic_json_elem_type(w);
     let str_ty = w.sentinels().string_type;
     let mark = w.root_mark();
@@ -3245,9 +3173,6 @@ unsafe fn decode_baml_val_depth(
     }
 }
 
-/// Validates that an ignored BAML `json` subtree contains no reference cycles,
-/// exceeds no recursion limit, and uses only valid JSON value layouts (matching
-/// `JsonNode::from_baml_json`), without allocating any BAML GC objects.
 unsafe fn validate_baml_json_acyclic(
     w: &mut OSWorker,
     val: Value,

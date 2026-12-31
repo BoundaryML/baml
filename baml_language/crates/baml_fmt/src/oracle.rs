@@ -38,20 +38,17 @@ use crate::{
     format::{diverges, ends_optional_chain},
 };
 
-/// How a formatted output fails the oracle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Violation {
-    /// The output does not parse.
     ParseErrors(Vec<ParseError>),
-    /// The output's comments differ from the input's: those of the input
-    /// the output lacks, and those of the output the input lacks.
     Comments {
         missing: Vec<String>,
         added: Vec<String>,
     },
-    /// The output's tree differs from the input's, or a container's comments
-    /// do: the first differing entry of each shape.
-    Shape { expected: String, found: String },
+    Shape {
+        expected: String,
+        found: String,
+    },
 }
 
 impl fmt::Display for Violation {
@@ -65,8 +62,6 @@ impl fmt::Display for Violation {
                 a_few(added)
             ),
             Self::Shape { expected, found } => {
-                // A container's entry lists every comment inside it: the
-                // message shows the two entries around where they differ.
                 let at = expected
                     .bytes()
                     .zip(found.bytes())
@@ -85,7 +80,6 @@ impl fmt::Display for Violation {
 
 impl std::error::Error for Violation {}
 
-/// Up to three of `texts`, each cut short, and how many more there are.
 fn a_few(texts: &[String]) -> String {
     const SHOWN: usize = 3;
     const WIDTH: usize = 60;
@@ -103,7 +97,6 @@ fn a_few(texts: &[String]) -> String {
     }
 }
 
-/// `text` around byte offset `at`, quoted, with what is left out marked.
 fn excerpt(text: &str, at: usize) -> String {
     const BEFORE: usize = 60;
     const AFTER: usize = 160;
@@ -120,7 +113,6 @@ fn excerpt(text: &str, at: usize) -> String {
     format!("{head}{:?}{tail}", &text[start..end])
 }
 
-/// Check `output`, the formatted text of `input`.
 pub fn check(input: &FileTree, output: &str) -> Result<(), Violation> {
     let parsed = baml_parser::parse(output);
     if !parsed.errors.is_empty() {
@@ -151,9 +143,6 @@ pub fn check(input: &FileTree, output: &str) -> Result<(), Violation> {
     }
 }
 
-/// The text of every comment token of `tree`, sorted, with the trailing
-/// blanks the printer drops. Comments the rules print as written count the same as the ones the
-/// comment layer places.
 fn comment_texts(tree: &FileTree) -> Vec<String> {
     let tokens = tree.tokens();
     let mut texts: Vec<String> = tokens
@@ -165,8 +154,6 @@ fn comment_texts(tree: &FileTree) -> Vec<String> {
     texts
 }
 
-/// The elements of the sorted multiset `from` not in the sorted multiset
-/// `minus`, each counted as often as it is in `from` beyond `minus`.
 fn multiset_difference(from: &[String], minus: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut minus = minus.iter().peekable();
@@ -192,12 +179,9 @@ fn multiset_difference(from: &[String], minus: &[String]) -> Vec<String> {
 fn shape(tree: &FileTree) -> Vec<String> {
     struct Parts<'t> {
         tree: &'t FileTree,
-        /// The node whose parts these are.
         parent: AnyNodeId,
         out: String,
         children: Vec<AnyNodeId>,
-        /// Nodes read through (parentheses the rules drop, a stray `;`, a
-        /// member spine's inner accesses): their comments still count.
         skipped: Vec<AnyNodeId>,
     }
     impl Visitor for Parts<'_> {
@@ -233,7 +217,6 @@ fn shape(tree: &FileTree) -> Vec<String> {
         fn token(&mut self, field: &'static str, token: TokenIdx) {
             let kind = self.tree.tokens().kind(token);
             let text = match (field, self.tree.token_text(token)) {
-                // Optional punctuation the rules add or replace.
                 ("sep" | "semi" | "comma", _) => return,
                 ("arrow", "=>") => "->",
                 ("kw", "implement") => "implements",
@@ -245,7 +228,6 @@ fn shape(tree: &FileTree) -> Vec<String> {
                 {
                     return;
                 }
-                // The rules drop a doc or directive line's trailing blanks.
                 (_, text)
                     if matches!(kind, TokenKind::DocComment | TokenKind::DirectiveComment) =>
                 {
@@ -310,7 +292,6 @@ fn shape(tree: &FileTree) -> Vec<String> {
         }
     };
     let root = tree.root_id();
-    // Each node with the container it is in: the nearest container above it.
     let mut stack: Vec<(AnyNodeId, AnyNodeId)> = vec![(root, root)];
     while let Some((id, scope)) = stack.pop() {
         line_of.insert(id, lines.len());
@@ -325,11 +306,7 @@ fn shape(tree: &FileTree) -> Vec<String> {
         };
         let child_scope = |_child: AnyNodeId| if holds_scopes(id) { id } else { scope };
         if let Some(spine) = member_spine(tree, id) {
-            // `(xs).join()` reparses as the path `xs.join()`: a member access
-            // on a path or on another member access is one spine, whatever
-            // nodes spell it.
             lines.push(spine.text);
-            // The head was noted above with every popped node.
             for inner in spine.nodes.into_iter().filter(|&inner| inner != id) {
                 note(scope, inner, &mut scope_comments);
             }
@@ -337,15 +314,11 @@ fn shape(tree: &FileTree) -> Vec<String> {
             continue;
         }
         tree.arenas().walk_node(id, &mut parts);
-        // Nodes read through are children of this one: they are in the
-        // container its children are in.
         for skipped in parts.skipped {
             note(child_scope(skipped), skipped, &mut scope_comments);
         }
         let children = parts.children;
         if let AnyId::BacktickString(template) = id.typed() {
-            // The text with every non-text part held out, dedented: what
-            // the literal means, whatever its layout.
             let joined: String = tree
                 .list(tree.get(template).parts)
                 .iter()
@@ -369,7 +342,6 @@ fn shape(tree: &FileTree) -> Vec<String> {
         );
     }
     for (scope, mut texts) in scope_comments {
-        // Source order.
         texts.sort_by_key(|&(token, _)| token);
         let line = &mut lines[line_of[&scope]];
         for (_, text) in texts {
@@ -380,9 +352,6 @@ fn shape(tree: &FileTree) -> Vec<String> {
     lines
 }
 
-/// Whether `field` of `parent` is the receiver of a member access, index,
-/// upcast, or tagged template: where parentheses that end an
-/// optional chain stay.
 fn receiver_field(parent: AnyNodeId, field: &str) -> bool {
     match parent.typed() {
         AnyId::FieldAccessExpr(_)
@@ -396,8 +365,6 @@ fn receiver_field(parent: AnyNodeId, field: &str) -> bool {
     }
 }
 
-/// How a child is named in its parent's entry: a path and a member access
-/// are both a `Member` spine (see [`member_spine`]).
 fn kind_label(tree: &FileTree, id: AnyNodeId) -> &'static str {
     match id.typed() {
         AnyId::PathExpr(_) | AnyId::FieldAccessExpr(_) => "Member",
@@ -405,13 +372,9 @@ fn kind_label(tree: &FileTree, id: AnyNodeId) -> &'static str {
     }
 }
 
-/// A member-access spine `base.a.b`, as one entry: the names it accesses,
-/// and the base they are accessed on when that is not a plain name.
 struct Spine {
     text: String,
     base: Option<AnyNodeId>,
-    /// The access nodes merged into the entry, the names included: their
-    /// comments count in the container's.
     nodes: Vec<AnyNodeId>,
 }
 

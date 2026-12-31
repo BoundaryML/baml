@@ -74,7 +74,6 @@ impl Command for IdeInstallArgs {
         install.arg("--install-extension").arg(&vsix);
         let failed_to_run = || format!("failed to run {}", editor.to_string_lossy());
         let status = if crate::reporter::quiet() {
-            // The editor's progress is status output; keep it only to explain a failure.
             let output = install.output().with_context(failed_to_run)?;
             if !output.status.success() {
                 let mut stderr = io::stderr().lock();
@@ -146,9 +145,6 @@ fn missing_ide_cli_error(ide: &str, cli: &str, os: HostOs) -> anyhow::Error {
     )
 }
 
-/// OS-specific wording for the manual-install guidance: the example
-/// downloads directory and the Command Palette chord. A parameter of
-/// [`manual_install_help`] so tests can cover every variant.
 #[derive(Clone, Copy, Debug)]
 enum HostOs {
     MacOs,
@@ -157,8 +153,6 @@ enum HostOs {
 }
 
 impl HostOs {
-    /// The OS this binary was built for. Toolchains are per-platform, so
-    /// compile-time selection matches the machine the user is running on.
     const CURRENT: Self = if cfg!(target_os = "macos") {
         Self::MacOs
     } else if cfg!(windows) {
@@ -167,8 +161,6 @@ impl HostOs {
         Self::Linux
     };
 
-    /// A directory that exists on (or is at least meaningful to) every
-    /// desktop install of this OS.
     fn example_dir(self) -> &'static str {
         match self {
             Self::Windows => r"%USERPROFILE%\Downloads",
@@ -252,10 +244,6 @@ mod tests {
         assert_eq!(parsed.args.dir, Some(PathBuf::from("out")));
     }
 
-    /// Pin the missing-CLI error verbatim so any wording change is a
-    /// deliberate one. Windows exercises the OS-specific pieces (example
-    /// directory and Command Palette chord) that differ from the Unix
-    /// defaults.
     #[test]
     fn missing_ide_cli_error_suggests_manual_install() {
         let msg = missing_ide_cli_error("VS Code", "code", HostOs::Windows).to_string();

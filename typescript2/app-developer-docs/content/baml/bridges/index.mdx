@@ -9,12 +9,35 @@ breadcrumbs:
 
 ## The bridge contract
 
-Generate an SDK when your application needs to call BAML functions. The SDK maps BAML types to host-language types and uses a runtime package to execute the calls.
+Generate an SDK when your application needs to call BAML functions from a host language. Each bridge generates typed host-language bindings (mapping BAML types and functions to native types and calls) and compiles your BAML project into a native shared library that executes the calls.
+
+Bridges are declared in `baml.toml` as `[bridge.<name>]` tables:
+
+```sh
+baml bridge add --language typescript/node
+baml bridge build
+```
+
+- `baml bridge add` appends a `[bridge.<name>]` entry to `baml.toml` with the target's default `naming_convention` (`"preserve-case"` for TypeScript, `"language"` for Python, Go, and Rust).
+- `baml bridge build` reads every configured bridge, emits the generated SDK into `destination` (`.` by default, inside `baml_sdk/` unless `package_name` is set), and compiles the native shared library alongside it. Pass `--sdk-only` to generate SDK source files without compiling the shared library.
+- You can also run an ad-hoc build without editing `baml.toml` using `baml bridge build --language <language> --destination <path>`.
+- Rebuild bridges whenever your BAML source changes.
+
+Run `baml describe bridge` for `baml.toml` bridge configuration details, including `naming_convention`, `package_name`, and Go's required `sdk_import_path`.
 
 ## Host languages
 
-Start with the TypeScript guide below. For other bridges and recipes available in your installed toolchain, run `baml bridge add --help`.
+The CLI supports generating SDKs for these bridge targets:
+
+- **TypeScript**: `typescript/node` (aliases `typescript`, `ts`)
+- **Python**: `python/pydantic` (aliases `python`, `python/pydantic2`), `python/pydantic/v1`
+- **Go**: `go` (requires `--sdk-import-path`)
+- **Rust**: `rust`
+
+Run `baml bridge add --help` to see the languages and flags supported by your installed toolchain. For WebAssembly deployment recipes such as `cloudflare-workers` or `node-wasm`, use `baml build --recipe` (see `baml build --help`).
+
+Start with the TypeScript guide below:
 
 <div className="docs-card-grid">
-  <DocsCard description="Type mappings, generated client calls, streaming, errors, and TypeScript-specific gotchas." href="/baml/bridges/typescript" title="TypeScript" />
+  <DocsCard description="Generate a Node.js SDK, call functions asynchronously or synchronously, and check type mappings, streaming limitations, and gotchas." href="/baml/bridges/typescript" title="TypeScript" />
 </div>

@@ -23,11 +23,9 @@ rust "std_fs" class File {
         self.upcast<root.io.Read>().bytes()
     }
 
-    /// (internal) The Rust implementation of `read`.
     //rust:async
     rust function _read(self, limit: int) -> uint8array? throws root.errors.Io
 
-    /// (internal) The Rust implementation of `bytes`.
     //rust:async
     rust function _bytes(self) -> uint8array throws root.errors.Io
 
@@ -66,11 +64,9 @@ rust "std_fs" class File {
     rust function seek_from(self, whence: "start" | "current" | "end", offset: int) -> int
         throws root.errors.Io | root.errors.InvalidArgument
 
-    /// (internal) The Rust implementation of `write_some`.
     //rust:async
     rust function _write_some(self, data: uint8array) -> int throws root.errors.Io
 
-    /// (internal) The Rust implementation of `flush`.
     //rust:async
     rust function _flush(self) -> void throws root.errors.Io
 

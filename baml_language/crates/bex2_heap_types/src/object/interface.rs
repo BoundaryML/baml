@@ -17,11 +17,8 @@ use crate::{
 #[repr(C, align(16))]
 pub struct InterfaceObject {
     pub(crate) header: ObjectHeader,
-    /// TODO: do we need bounds in the runtime object?
     pub type_args: u16,
-    /// TODO: do we need types/names in the runtime object?
     pub field_count: u16,
-    /// TODO: do we need bounds/defaults in the runtime object?
     pub associated_types: u16,
 
     pub type_tag: TypeTag,
@@ -37,8 +34,6 @@ pub struct InterfaceObject {
     /// Non-zero only on `baml.ops.Compare`, which has conditional tuple ordering.
     /// Fits in the padding after `method_count` (0 bytes added).
     pub is_tuple_compare: u8,
-    /// Non-zero when this interface owns a universal `default implements<T> I for T`
-    /// fallback (BEP-104). Fits in the padding next to `is_tuple_compare`.
     pub has_default_impl: u8,
     /// Per-method fallback function table for `default implements<T> I for T`
     /// (length `method_count` when `has_default_impl != 0`, empty otherwise).
@@ -61,12 +56,10 @@ unsafe impl ObjectTail for InterfaceObject {
 #[repr(C)]
 pub struct InterfaceMethod {
     pub name: SharedStr,
-    /// The default body. `None` if an implementor must provide the method.
     pub default_fn: Option<ThinPtr<RawFunctionObject>>,
 }
 const _: () = assert!(::core::mem::size_of::<InterfaceMethod>() == 16);
 
-/// An associated type's position in the declaration of its interface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct AssocIndex(u32);
@@ -110,14 +103,9 @@ pub struct ImplRuleObject {
     /// The package that declares the rule, which need not be that of the
     /// interface.
     pub owner: ThinPtr<PackageObject>,
-    /// What implements the interface, over the type parameters of the rule:
-    /// `Wrap<T>`, `T[]`, `Foo`.
     pub for_ty_pattern: TyTemplate<TypeHead>,
-    /// Per type parameter of the rule, the interfaces its argument must
-    /// implement.
     pub generic_param_bounds: ArenaList<ArenaList<InterfaceBound>>,
     pub interface_args: ArenaList<TyTemplate<TypeHead>>,
-    /// What `Self.Item` reduces through.
     pub interface_assoc: ArenaList<AssocBinding<TyTemplate<TypeHead>>>,
     /// Indexed by the method index of the interface. `None` adopts the
     /// `default_fn` of the interface.
@@ -179,7 +167,6 @@ unsafe impl ObjectTail for ImplRuleTableObject {
     }
 }
 
-/// An associated type pinned to a type.
 #[derive(crate::Bake)]
 #[repr(C)]
 pub struct AssocBinding<T> {
@@ -187,7 +174,6 @@ pub struct AssocBinding<T> {
     pub ty: T,
 }
 
-/// An interface at given arguments, with the associated types it pins.
 #[derive(crate::Bake)]
 #[repr(C)]
 pub struct InterfaceBound<T = TyTemplate<TypeHead>> {

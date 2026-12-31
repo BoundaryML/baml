@@ -20,10 +20,6 @@ use crate::mir::{
     memory::{self, Resources},
 };
 
-// ============================================================================
-// Available values
-// ============================================================================
-
 /// The redundancy passes, then the loop passes over what they left.
 ///
 /// Runs once, on a body the cleanup passes have finished with. Rotation has
@@ -51,7 +47,6 @@ pub fn optimize(
     super::loops::rotate_loops(body, arity);
 }
 
-/// An operand of a reusable computation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Value {
     Place(Place),
@@ -68,19 +63,14 @@ enum Value {
 /// the first evaluation did not trap, neither does the second.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Expression {
-    /// A typed instruction, which names its operation.
     Binary(BinOp, OperandKind, Value, Value),
     Unary(UnaryOp, Value),
     Convert(OperandKind, OperandKind, Value),
-    /// `is_type(_, null)`.
     IsNull(Value),
-    /// A read through a field or index projection.
     Read(Place),
     Len(Place),
 }
 
-/// Instructions the VM runs to evaluate a place: one load per local, one more
-/// per projection.
 fn place_cost(place: &Place) -> usize {
     match place {
         Place::Local(_) | Place::Capture(_) | Place::Deref(_) => 1,
@@ -105,7 +95,6 @@ impl Value {
 }
 
 impl Expression {
-    /// Instructions the VM runs to evaluate this where it is used.
     fn cost(&self) -> usize {
         match self {
             Self::Binary(_, _, left, right) => left.cost() + right.cost() + 1,
@@ -140,7 +129,6 @@ impl Expression {
     }
 }
 
-/// The expressions of a body, numbered, with what each reads.
 #[derive(Default)]
 struct Expressions {
     ids: FxHashMap<Expression, usize>,
@@ -161,12 +149,8 @@ impl Expressions {
     }
 }
 
-/// What a program point knows about the values in locals.
 #[derive(Clone, Default, PartialEq)]
 struct Available {
-    /// Expressions whose value a local holds: the local was assigned the
-    /// expression on every path here, and nothing the expression reads, nor
-    /// the local, has been written since.
     values: FxHashMap<usize, Local>,
     /// Locals holding the same value as an earlier one: a copy of it, or a
     /// recomputation of what it holds. Lowering reads a named local through a
@@ -207,8 +191,6 @@ impl Available {
             Operand::Constant(Constant::Bool(b)) => Value::Bool(*b),
             Operand::Constant(Constant::Null) => Value::Null,
             Operand::Constant(Constant::String(s)) => Value::String(s.clone()),
-            // A move consumes its source, and the other constants are
-            // references this pass has no reason to compare.
             Operand::Move(_) | Operand::Constant(_) => return None,
         })
     }
@@ -239,7 +221,6 @@ impl Available {
         }
     }
 
-    /// Forget everything a write invalidates.
     fn kill(&mut self, expressions: &Expressions, mut written: Resources) {
         written.order = false;
         if written.is_empty() {
@@ -253,7 +234,6 @@ impl Available {
         });
     }
 
-    /// Keep only what `other` agrees on; whether anything was dropped.
     fn meet(&mut self, other: &Self) -> bool {
         let before = (self.values.len(), self.same_as.len());
         self.values
@@ -264,17 +244,13 @@ impl Available {
     }
 }
 
-/// What [`walk_block`] reports about an assignment.
 enum Event {
-    /// The value is one `holder` already has.
     Reuse {
         statement: usize,
         expression: usize,
         holder: Local,
-        /// Whether `holder` took the value earlier in this same block.
         same_block: bool,
     },
-    /// The destination becomes the holder of the value.
     Hold {
         statement: usize,
         expression: usize,
@@ -282,7 +258,6 @@ enum Event {
     },
 }
 
-/// Walk one block from its entry state to its exit state.
 fn walk_block(
     body: &MirFunctionBody,
     model: memory::ClobberModel,
@@ -294,7 +269,6 @@ fn walk_block(
     let block = &body.blocks[block.0];
     let mut held_here: Vec<usize> = Vec::new();
     for (statement, assignment) in block.statements.iter().enumerate() {
-        // What the assignment computes, judged before its own write lands.
         let (expression, copied) = match &assignment.kind {
             StatementKind::Assign { value, .. } => (
                 available
@@ -318,8 +292,6 @@ fn walk_block(
             continue;
         };
         if let Some((expression, holder)) = held
-            // An assignment back into the holder has nothing to copy from
-            // but itself.
             && *destination != Place::Local(holder)
         {
             report(Event::Reuse {
@@ -336,8 +308,6 @@ fn walk_block(
             !body.locals[local.0].is_captured,
             "bare store to captured {local}"
         );
-        // The destination now holds what the holder or the copied local
-        // holds, unless this assignment is the one that overwrote it.
         let same = held.map(|(_, holder)| holder).or(copied);
         if let Some(source) = same
             && source != *local
@@ -401,7 +371,6 @@ fn available_on_entry(
             let entry = if is_root(block) {
                 Some(Available::default())
             } else {
-                // A predecessor not reached yet constrains nothing so far.
                 let mut reached = predecessors[block]
                     .iter()
                     .filter_map(|&pred| exits[pred].as_ref());
@@ -446,9 +415,6 @@ fn available_on_entry(
     None
 }
 
-/// Whether the value `holder` takes at `statement` is consumed straight off
-/// the stack: it is the first operand of the next evaluation the block emits.
-/// The emitter then keeps it in a slot with one store-and-keep instruction.
 fn feeds_next_evaluation(block: &crate::mir::BasicBlock, statement: usize, holder: Local) -> bool {
     let reads_holder = |operand: &Operand| {
         matches!(
@@ -459,8 +425,6 @@ fn feeds_next_evaluation(block: &crate::mir::BasicBlock, statement: usize, holde
     };
     for next in &block.statements[statement + 1..] {
         return match &next.kind {
-            // A copy of another local emits nothing where it stands: its one
-            // reader loads the source.
             StatementKind::Assign {
                 destination: Place::Local(_),
                 value: Rvalue::Use(Operand::Copy(Place::Local(source))),
@@ -494,15 +458,9 @@ fn feeds_next_evaluation(block: &crate::mir::BasicBlock, statement: usize, holde
     }
 }
 
-/// Weights are in half instructions, so a reuse the holder's block does not
-/// guarantee can count for half of one that it does.
 const SAME_BLOCK_WEIGHT: usize = 2;
 const OTHER_BLOCK_WEIGHT: usize = 1;
-/// What keeping the holder in a slot costs, in the same unit, when its value
-/// is consumed straight off the stack: one store-and-keep.
 const HOLDER_ON_STACK_COST: usize = 2;
-/// And otherwise: a store, a load at its own use, and the load pairing that
-/// load breaks up.
 const HOLDER_IN_SLOT_COST: usize = 6;
 
 /// Replace a computation with a copy of the local that already holds its
@@ -517,12 +475,8 @@ const HOLDER_IN_SLOT_COST: usize = 6;
 /// become visible, so seeing the first value again is an outcome the program
 /// already allowed.
 fn reuse_available_values(body: &mut MirFunctionBody, model: memory::ClobberModel) {
-    /// The reuse sites of one (expression, holder) pair.
     struct Group {
-        /// `(block, statement, weight)` of each reuse.
         sites: Vec<(usize, usize, usize)>,
-        /// Whether every assignment that makes the local the holder is
-        /// consumed straight off the stack.
         holder_on_stack: bool,
     }
 
@@ -531,7 +485,6 @@ fn reuse_available_values(body: &mut MirFunctionBody, model: memory::ClobberMode
         return;
     };
 
-    // Insertion order keeps the rewrite deterministic.
     let mut groups: IndexMap<(usize, Local), Group> = IndexMap::new();
     let mut holds: Vec<(usize, usize, usize, Local)> = Vec::new();
     for (block, entry) in entries.into_iter().enumerate() {
@@ -579,8 +532,6 @@ fn reuse_available_values(body: &mut MirFunctionBody, model: memory::ClobberMode
         }
     }
 
-    // A copy keeps its type: an evaluation into a local of another type
-    // than the holder's is left as it is.
     let reuse = |body: &mut MirFunctionBody, block: usize, statement: usize, holder: Local| {
         let holder_ty = body.locals[holder.0].ty.clone();
         if let StatementKind::Assign {
@@ -594,9 +545,6 @@ fn reuse_available_values(body: &mut MirFunctionBody, model: memory::ClobberMode
     };
     let mut declined = Vec::new();
     for ((expression, holder), group) in groups {
-        // Each reuse turns an evaluation into one load. Against that, the
-        // holder now has to live in a slot. A reuse in a later block may sit
-        // on a path the program rarely takes, so it counts for half.
         let saved: usize = group
             .sites
             .iter()
@@ -641,12 +589,6 @@ fn reuse_available_values(body: &mut MirFunctionBody, model: memory::ClobberMode
     }
 }
 
-// ============================================================================
-// Branches
-// ============================================================================
-
-/// `_t = !c; branch _t -> [a, b]` becomes `branch c -> [b, a]` when the
-/// negation is the block's last statement and feeds nothing else.
 fn fold_negated_branches(body: &mut MirFunctionBody, arity: usize) {
     let defs = super::count_local_defs(body);
     let uses = super::count_local_uses(body);
@@ -670,8 +612,6 @@ fn fold_negated_branches(body: &mut MirFunctionBody, arity: usize) {
         else {
             continue;
         };
-        // `!` of a bool is the only negation a branch on the operand itself
-        // decides the same way.
         if negated.0 <= arity
             || destination != negated
             || defs[negated.0] != 1
@@ -691,12 +631,6 @@ fn fold_negated_branches(body: &mut MirFunctionBody, arity: usize) {
     }
 }
 
-// ============================================================================
-// Returns
-// ============================================================================
-
-/// A `goto` to a block that only returns becomes the `return` itself, saving
-/// the jump. The return block stays for the predecessors that fall into it.
 fn thread_returns(body: &mut MirFunctionBody) {
     for index in 0..body.blocks.len() {
         let Some(Terminator::Goto { target }) = body.blocks[index].terminator else {
@@ -704,9 +638,6 @@ fn thread_returns(body: &mut MirFunctionBody) {
         };
         let block = &body.blocks[index];
         let returning = &body.blocks[target.0];
-        // A handler is entered by the VM, never by falling out of a `goto`;
-        // the handler and shield tables are per block, so both blocks must
-        // already agree on them.
         if !returning.statements.is_empty()
             || !matches!(returning.terminator, Some(Terminator::Return))
             || returning.landing.is_some()
@@ -778,7 +709,6 @@ mod tests {
         Rvalue::Use(Operand::Constant(Constant::Int(value)))
     }
 
-    /// `_left / _right`: a computation that can trap.
     fn divide(left: usize, right: usize) -> Rvalue {
         Rvalue::BinaryOp {
             op: BinOp::Div,
@@ -788,7 +718,6 @@ mod tests {
         }
     }
 
-    /// `_base.0.1`: a heap read two projections deep.
     fn nested_field(base: usize) -> Place {
         Place::Field {
             base: Box::new(Place::Field {
@@ -885,9 +814,7 @@ mod tests {
                     set(3, divide(1, 2)),
                     set(9, int(0)),
                     set(4, divide(3, 2)),
-                    // Not worth a slot for `_3` on its own.
                     set(5, divide(1, 2)),
-                    // Both read `_4` instead, which leaves `_5` unread.
                     set(6, divide(5, 2)),
                     set(7, divide(5, 2)),
                 ],
@@ -898,7 +825,6 @@ mod tests {
         reuse(&mut body);
         assert!(copies(&body, 0, 4, 4));
         assert!(copies(&body, 0, 5, 4));
-        // A division kept only to be discarded would still have to run.
         assert!(copies(&body, 0, 3, 3));
     }
 
@@ -919,8 +845,6 @@ mod tests {
             7,
         );
         reuse(&mut body);
-        // `_2` changed, so the division after the write is a new value, and
-        // may trap where the first did not.
         assert!(computes(&body, 0, 2));
         assert!(copies(&body, 0, 3, 4));
         assert!(copies(&body, 0, 4, 4));
@@ -970,12 +894,9 @@ mod tests {
             12,
         );
         reuse(&mut body);
-        // The callee, or a task that ran while it did, may have stored to the
-        // field: the first read after the call is a real read.
         assert!(computes(&body, 1, 0));
         assert!(copies(&body, 1, 1, 5));
         assert!(copies(&body, 1, 2, 5));
-        // Locals are this frame's own; the call cannot have changed them.
         assert!(copies(&body, 1, 3, 4));
         assert!(copies(&body, 1, 4, 4));
         assert!(copies(&body, 1, 5, 4));
@@ -1020,8 +941,6 @@ mod tests {
             7,
         );
         reuse(&mut body);
-        // The second trip divides by the new `_2`: the header's first
-        // division is not the one bb0 ran.
         assert!(computes(&body, 1, 0));
         assert!(copies(&body, 1, 1, 4));
         assert!(copies(&body, 1, 2, 4));
@@ -1029,7 +948,6 @@ mod tests {
 
     #[test]
     fn a_heap_read_is_not_carried_around_a_loop() {
-        // bb0 reads the field, the header bb1 reads it again on every trip.
         let reads = || (3..9).map(|local| set(local, read(1))).collect::<Vec<_>>();
         let mut body = body(
             vec![
@@ -1049,8 +967,6 @@ mod tests {
             10,
         );
         reuse(&mut body);
-        // A later trip has to see a write another task made meanwhile, so the
-        // header reads once per trip and reuses that.
         assert!(computes(&body, 1, 0));
         assert!(copies(&body, 1, 1, 3));
     }
@@ -1080,7 +996,6 @@ mod tests {
                 7,
             );
             reuse(&mut body);
-            // `_2` may be the object `_1.0` names.
             assert_eq!(computes(&body, 0, 2), blocked, "store to .{stored_field}");
             let holder = if blocked { 4 } else { 3 };
             assert!(copies(&body, 0, 3, holder));
@@ -1116,7 +1031,6 @@ mod tests {
             7,
         );
         reuse(&mut body);
-        // Through bb2 the division has not run yet: its trap belongs here.
         assert!(computes(&body, 3, 0));
         assert!(copies(&body, 3, 1, 4));
         assert!(copies(&body, 3, 2, 4));
@@ -1144,8 +1058,6 @@ mod tests {
             9,
         );
         reuse(&mut body);
-        // The handler is entered when the protected division traps, before
-        // `_3` is written.
         assert!(computes(&body, 1, 0));
     }
 

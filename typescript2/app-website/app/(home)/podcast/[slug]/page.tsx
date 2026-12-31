@@ -22,30 +22,22 @@ import { fetchPodcastEpisodes } from '../podcast-data';
 export const dynamic = 'force-static';
 export const dynamicParams = false;
 
-/** The slug of every episode, so each episode page is built ahead of time. */
 export async function generateStaticParams(): Promise<{ slug: string }[]> {
   const episodes = await fetchPodcastEpisodes();
   return episodes.map((ep) => ({ slug: ep.slug }));
 }
 
-/**
- * Fetches an episode's README from GitHub as Markdown, with HTML images
- * converted, the episode title and YouTube links removed, and blank lines
- * collapsed. Returns an empty string if it can't be fetched.
- */
 async function fetchReadmeFromGitHub(
   codeUrl: string,
   episodeTitle: string,
 ): Promise<string> {
   try {
-    // Convert GitHub tree URL to raw README URL
     const rawUrl = `${codeUrl
       .replace('github.com', 'raw.githubusercontent.com')
       .replace('/tree/', '/')}/README.md`;
 
     const response = await fetch(rawUrl, { signal: AbortSignal.timeout(8000) });
     if (!response.ok) {
-      // Try README.md with different casing
       const altUrl = `${codeUrl
         .replace('github.com', 'raw.githubusercontent.com')
         .replace('/tree/', '/')}/readme.md`;
@@ -61,40 +53,32 @@ async function fetchReadmeFromGitHub(
 
     const content = await response.text();
 
-    // Convert HTML img tags to markdown image syntax
     let processedContent = content.replace(
       /<img[^>]+src="([^"]+)"[^>]*>/g,
       (match, src) => {
-        // Extract alt text if available
         const altMatch = match.match(/alt="([^"]*)"/);
         const alt = altMatch ? altMatch[1] : 'image';
         return `![${alt}](${src})`;
       },
     );
 
-    // Clean up duplicate titles (remove markdown headers that match the episode title)
     const titleRegex = new RegExp(
       `^#+\\s*${episodeTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`,
       'gm',
     );
     processedContent = processedContent.replace(titleRegex, '');
 
-    // Remove YouTube video links and thumbnails
     processedContent = processedContent.replace(
       /\[!\[.*?\]\(https:\/\/img\.youtube\.com\/vi\/[^)]+\)\]\(https:\/\/www\.youtube\.com\/watch\?v=[^)]+\)/g,
       '',
     );
 
-    // Remove standalone YouTube links
     processedContent = processedContent.replace(
       /\[Video\]\(https:\/\/www\.youtube\.com\/watch\?v=[^)]+\)\s*\([^)]*\)/g,
       '',
     );
 
-    // Clean up extra whitespace and empty lines
-    processedContent = processedContent
-      .replace(/\n\s*\n\s*\n/g, '\n\n') // Remove multiple empty lines
-      .trim();
+    processedContent = processedContent.replace(/\n\s*\n\s*\n/g, '\n\n').trim();
 
     return processedContent;
   } catch (error) {
@@ -103,11 +87,6 @@ async function fetchReadmeFromGitHub(
   }
 }
 
-/**
- * The episode page's title, description, Open Graph, and Twitter card
- * metadata. Next 15: `params` is a Promise, so it must be awaited before
- * access.
- */
 export async function generateMetadata({
   params,
 }: {
@@ -138,7 +117,6 @@ export async function generateMetadata({
   const cardTitle = `ai that works: ${episode.title}`;
   const fullDescription = `${episode.episodeNumber}: ${episode.description}`;
 
-  // On-brand link-preview card (matches every other page).
   const ogImage = ogImagePath({
     description: episode.description,
     title: episode.title,
@@ -196,10 +174,6 @@ export async function generateMetadata({
   };
 }
 
-/**
- * An episode page: the video, the description, the README when the episode
- * has code, its topics, and a carousel of other episodes.
- */
 export default async function EpisodePage({
   params,
 }: {

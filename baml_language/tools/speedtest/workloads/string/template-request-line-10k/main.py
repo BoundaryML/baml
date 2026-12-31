@@ -1,5 +1,3 @@
-# The request line an HTTP client builds, as one backtick template with
-# string and int holes, 10,000 times.
 def main():
     names = ["apple", "pear", "plum", "fig", "kiwi"]
     families = ["FR", "VG", "DY"]
