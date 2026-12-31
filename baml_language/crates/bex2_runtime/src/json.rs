@@ -33,7 +33,7 @@ use crate::{
     native_stack::{on_thread_stack, stack_is_low},
     ops::{
         HookKind, MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num,
-        has_custom_structural_hook, instance_class_ref, map_set, read_str,
+        has_custom_structural_hook, instance_class_ref, lookup_custom_enum_hook, map_set, read_str,
         resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
         sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
         snapshot_map_entries_rooted, substitute_template_ty, unwrap_cells,
@@ -3533,6 +3533,12 @@ pub(crate) unsafe fn value_to_json_node_with_active_fast(
                         ));
                     }
                     ObjectLayout::EnumVariant => {
+                        if !cur_opts.skip_top_custom_hook
+                            && unsafe { lookup_custom_enum_hook(worker, v, HookKind::ToJson) }
+                                .is_some()
+                        {
+                            break Err(FastSerializeErr::NeedsResumable);
+                        }
                         let ev = unsafe { &*value_as_raw_ptr(v).cast::<EnumVariantObject>() };
                         if cur_opts.aliased && ev.attrs.skip {
                             break Err(unwind_encode_path(

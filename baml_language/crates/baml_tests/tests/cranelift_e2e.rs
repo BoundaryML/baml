@@ -4952,3 +4952,38 @@ function main_test(which: string) -> string {
         }
     }
 }
+
+/// `ToString` and `ToJson` of an enum apply inside containers, as for a class.
+#[test]
+fn e2e_enum_to_string_and_to_json_inside_containers() {
+    let source = r#"
+enum Color { Red Blue }
+implements baml.ToString for Color {
+    function to_string(self) -> string throws never { if (self is Color.Red) { "R!" } else { "B!" } }
+}
+implements baml.ToJson for Color {
+    function to_json(self) -> baml.json.json throws baml.json.SerializationError {
+        { "color": self.to_string() }
+    }
+}
+enum Plain { X Y }
+class Car { color: Color, plain: Plain, }
+
+function main_test() -> string {
+    let car = Car { color: Color.Blue, plain: Plain.X };
+    let text = `${Color.Red} ${[Color.Red, Color.Blue]} ${car} ${[Color.Red].join(",")}`;
+    let json = baml.json.stringify([car]) + baml.json.stringify(Color.Red.to_json());
+    text + " " + json + baml.json.stringify(baml.json.from(Color.Red))
+}
+"#;
+    let expected = concat!(
+        "R! [R!, B!] Car { color: B!, plain: X } R! ",
+        r#"[{"color":{"color":"B!"},"plain":"X"}]{"color":"R!"}{"color":"R!"}"#
+    );
+    for envs in [&[][..], &[("BAML_GC_STRESS", "1")]] {
+        assert_eq!(
+            compile_and_run_single(source, "main_test", &[], envs, O2),
+            expected
+        );
+    }
+}

@@ -155,6 +155,19 @@ pub(crate) unsafe fn resolve_custom_from_json_hook(
     Some((rule_fn.cast::<c_void>(), realized_frame))
 }
 
+/// Returns the structural interface and method of `kind` if the enum of variant
+/// `val` implements them itself rather than inheriting the structural default.
+#[inline]
+pub(crate) unsafe fn lookup_custom_enum_hook(
+    w: &OSWorker,
+    val: Value,
+    kind: HookKind,
+) -> Option<(ThinPtr<InterfaceObject>, usize)> {
+    let (iface, method_idx) = lookup_structural_iface(w, kind)?;
+    unsafe { resolve_custom_interface_method(w, val, Some(iface), method_idx) }?;
+    Some((iface, method_idx))
+}
+
 /// Resolves a custom `baml.FromJson.from_json` hook for an enum declaration,
 /// returning `None` when the enum only inherits the structural default.
 pub(crate) unsafe fn resolve_custom_enum_from_json_hook(
@@ -656,11 +669,7 @@ pub(crate) unsafe fn hash_value_depth_fast(
             Ok(fold_hash_u32(acc))
         }
         ObjectLayout::EnumVariant => {
-            if let Some((iface, method_idx)) = lookup_structural_iface(w, HookKind::Hash)
-                && unsafe {
-                    resolve_custom_interface_method(w, val, Some(iface), method_idx).is_some()
-                }
-            {
+            if unsafe { lookup_custom_enum_hook(w, val, HookKind::Hash) }.is_some() {
                 return Err(FastHashErr::NeedsResumable);
             }
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
@@ -1371,6 +1380,12 @@ impl<const HOOKS: bool> Formatter<'_, HOOKS> {
                 }
             }
             ObjectLayout::EnumVariant => {
+                if HOOKS
+                    && !skip_top_hook
+                    && unsafe { lookup_custom_enum_hook(self.w, val, HookKind::ToString) }.is_some()
+                {
+                    return Err(NeedsResumable);
+                }
                 let name = unsafe { &(*raw.cast::<EnumVariantObject>()).name };
                 self.out.push_str(name);
             }
@@ -4044,12 +4059,7 @@ unsafe fn value_eq_core(
             if unsafe { (*a).owner != (*b).owner } {
                 return Ok(false);
             }
-            if let Some((iface, method_idx)) = lookup_structural_iface(mode.worker(), HookKind::Eq)
-                && unsafe {
-                    resolve_custom_interface_method(mode.worker(), lhs, Some(iface), method_idx)
-                        .is_some()
-                }
-            {
+            if unsafe { lookup_custom_enum_hook(mode.worker(), lhs, HookKind::Eq) }.is_some() {
                 return Err(NeedsResumable);
             }
             Ok(unsafe { (*a).index == (*b).index })

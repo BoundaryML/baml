@@ -61,15 +61,15 @@ use crate::{
         format_stack_trace_value, format_value_fast, format_value_into, hash_structural_depth_fast,
         hash_structural_fast, hash_value_depth_fast, hash_value_fast, instance_class_ref,
         is_concrete_media_class, is_default_hasher, lock_container_rooted, lookup_class_hook,
-        lookup_structural_iface, map_capacity_locked, map_collect_locked_candidates,
-        map_collect_seqlock_candidates_rooted, map_entry_value_if_key_unchanged,
-        map_finish_get_or_insert_locked, map_finish_remove_locked, map_finish_set_locked,
-        map_get_fast, map_get_or_insert_fast, map_get_or_null_fast, map_has_fast,
-        map_init_empty_locked, map_lookup_seqlock_fast, map_probe_locked, map_rehash_locked,
-        map_remove_fast, map_set, map_set_fast, new_default_hasher_via_class,
-        ordering_from_baml_value, ordering_to_baml_value, push_framed_hash_bytes, read_inst_slot,
-        read_str, resolve_custom_enum_from_json_hook, resolve_custom_from_json_hook,
-        resolve_custom_interface_method, resolve_virtual_trampoline,
+        lookup_custom_enum_hook, lookup_structural_iface, map_capacity_locked,
+        map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
+        map_entry_value_if_key_unchanged, map_finish_get_or_insert_locked,
+        map_finish_remove_locked, map_finish_set_locked, map_get_fast, map_get_or_insert_fast,
+        map_get_or_null_fast, map_has_fast, map_init_empty_locked, map_lookup_seqlock_fast,
+        map_probe_locked, map_rehash_locked, map_remove_fast, map_set, map_set_fast,
+        new_default_hasher_via_class, ordering_from_baml_value, ordering_to_baml_value,
+        push_framed_hash_bytes, read_inst_slot, read_str, resolve_custom_enum_from_json_hook,
+        resolve_custom_from_json_hook, resolve_custom_interface_method, resolve_virtual_trampoline,
         sentinel_type_ptr_for_realized, snapshot_array_len_and_storage,
         snapshot_map_entries_rooted, splitmix64, unlock_container, unwrap_cells,
         value_eq_depth_fast, value_eq_fast, write_default_hasher_via_class,
@@ -416,6 +416,20 @@ unsafe fn resolve_virtual_hook_call(
         type_args_root,
         type_arg_count: n_frame,
     })
+}
+
+/// Resolves a call of the custom `kind` method of the enum of variant `r_recv`,
+/// or `None` if the enum has the structural default.
+unsafe fn resolve_enum_hook_call(
+    w: &mut OSWorker,
+    pool: &RootPool,
+    r_recv: usize,
+    kind: HookKind,
+    r_arg1: Option<usize>,
+) -> Option<HookCall> {
+    let (iface, method_idx) = unsafe { lookup_custom_enum_hook(w, pool.get(w, r_recv), kind) }?;
+    let method_idx = u32::try_from(method_idx).expect("method index fits u32");
+    unsafe { resolve_virtual_hook_call(w, pool, r_recv, Some(iface), method_idx, r_arg1) }
 }
 
 /// Resolves a structural hook call (`ToString`, `ToJson`, `Eq`, `Hash`) on an
@@ -795,26 +809,18 @@ impl HashDriver {
                         unreachable!("hash_value_depth_fast handles non-hooked RustInstance");
                     }
                     Some(ObjectLayout::EnumVariant) => {
-                        if let Some((iface, method_idx)) =
-                            lookup_structural_iface(w, HookKind::Hash)
-                            && unsafe {
-                                resolve_custom_interface_method(w, val, Some(iface), method_idx)
-                                    .is_some()
-                            }
-                        {
+                        if unsafe { lookup_custom_enum_hook(w, val, HookKind::Hash) }.is_some() {
                             let hasher = unsafe { new_default_hasher_via_class(w) };
                             if w.has_exception() || hasher.is_null() {
                                 return DriverStep::Done(Ok(1));
                             }
                             let r_hasher = pool.push(w, hasher);
                             if let Some(call) = unsafe {
-                                resolve_virtual_hook_call(
+                                resolve_enum_hook_call(
                                     w,
                                     pool,
                                     r_val,
-                                    Some(iface),
-                                    u32::try_from(method_idx)
-                                        .expect("Equals.hash method index fits u32"),
+                                    HookKind::Hash,
                                     Some(r_hasher),
                                 )
                             } {
@@ -1150,6 +1156,16 @@ impl FormatDriver {
                         }
                         self.buf.push_str(cls_ref.name());
                         self.active.pop();
+                    }
+                    Some(ObjectLayout::EnumVariant) => {
+                        let call = unsafe {
+                            resolve_enum_hook_call(w, pool, r_val, HookKind::ToString, None)
+                        };
+                        self.active.push(r_val);
+                        self.frames.push(FormatFrame::AfterToStringHook);
+                        return DriverStep::Call(
+                            call.expect("format_value_into handles non-hooked EnumVariant"),
+                        );
                     }
                     _ => unreachable!("format_value_into handles all non-container layouts"),
                 }
@@ -1773,18 +1789,8 @@ impl EqDriver {
                             self.pending_res = Some(false);
                             continue;
                         }
-                        if let Some((iface, method_idx)) = lookup_structural_iface(w, HookKind::Eq)
-                            && let Some(call) = unsafe {
-                                resolve_virtual_hook_call(
-                                    w,
-                                    pool,
-                                    r_l,
-                                    Some(iface),
-                                    u32::try_from(method_idx)
-                                        .expect("Equals.eq method index fits u32"),
-                                    Some(r_r),
-                                )
-                            }
+                        if let Some(call) =
+                            unsafe { resolve_enum_hook_call(w, pool, r_l, HookKind::Eq, Some(r_r)) }
                         {
                             self.frames.push(EqFrame::AfterEqHook);
                             return DriverStep::Call(call);
@@ -4337,6 +4343,14 @@ impl JsonEncodeDriver {
                     "unserializable",
                     format!("cannot serialize native class `{cname}` to JSON"),
                 )));
+            }
+            Some(ObjectLayout::EnumVariant) => {
+                let call =
+                    unsafe { resolve_enum_hook_call(w, pool, task.r_val, HookKind::ToJson, None) };
+                self.frames.push(EncodeFrame::AfterToJsonHook);
+                return Some(
+                    call.expect("value_to_json_node_depth_fast handles non-hooked EnumVariant"),
+                );
             }
             _ => unreachable!("value_to_json_node_depth_fast handles all other layouts"),
         }
