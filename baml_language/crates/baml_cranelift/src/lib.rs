@@ -93,6 +93,7 @@ pub fn compile_reachable(
     codegen::compile_program(program, roots, reach, pack, target, *options)
 }
 
+/// GC stack maps) ready to be grafted by `bex2_runtime::graft`.
 pub fn compile_dynamic_scion(
     plan: &DynamicPackagePlan<'_>,
     surface_bytes: Vec<u8>,

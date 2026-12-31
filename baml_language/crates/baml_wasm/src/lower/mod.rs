@@ -200,7 +200,7 @@ pub fn compile_object(
 }
 
 /// Compiles a single dynamically loaded package into a relocatable [`Scion`]
-/// (`ArenaImage` + `ScionCode::Wasm`) ready for `bex2_runtime::graft::graft_scion`.
+/// (`ArenaImage` + `ScionCode::Wasm`) ready for `bex2_runtime::graft`.
 ///
 /// Only functions declared in `plan.root_package()` are lowered; all references
 /// to mounted packages (user packages, dynamic packages, and built-in stdlib

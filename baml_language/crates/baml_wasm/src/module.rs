@@ -685,7 +685,7 @@ impl ModuleBuilder {
     /// - Imports 4 immutable `i32` globals (`env.__baml_{ro,data,table,site}_base`).
     /// - Active element segment at `ConstExpr::global_get(table_base_global)`.
     /// - Site table stores `local_slot + 1` for each suspendable resume thunk
-    ///   (`0` = non-suspendable), patched by `WasmScionHost::reserve_code`.
+    ///   (`0` = non-suspendable), patched when the runtime reserves the code.
     #[allow(clippy::too_many_lines)]
     pub fn finish_scion(
         mut self,

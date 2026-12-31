@@ -6,7 +6,7 @@
 //! origin ([`DynamicPackageOrigin`]), this module:
 //!
 //! 1. Builds the exact [`ImageDependency`] chain (`Direct` / `Transitive` /
-//!    `Language`) so `bex2_runtime::graft::graft_scion` resolves every mounted
+//!    `Language`) so `bex2_runtime::graft` resolves every mounted
 //!    package by live `PackageObject::dependencies` pointer identity.
 //! 2. Resolves any foreign `TypeDefId`, `(TypeDefId, variant_idx)`, `FuncId`, or
 //!    `GlobalId` into a [`HostSymbol::DependencyItem`].

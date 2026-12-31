@@ -97,23 +97,6 @@ pub enum GraftError {
     WasmInstantiate(String),
 }
 
-pub trait WasmScionHost {
-    fn reserve_code(
-        &mut self,
-        table_len: u32,
-        site_table: &[u8],
-    ) -> Result<(u32, u32, Box<dyn Any + Send + Sync>), String>;
-
-    fn instantiate(
-        &mut self,
-        wasm_bytes: &[u8],
-        ro_base: u32,
-        data_base: u32,
-        table_base: u32,
-        site_base: u32,
-    ) -> Result<(), String>;
-}
-
 #[derive(Debug)]
 pub struct GraftedScion {
     pub package_id: u32,
@@ -141,7 +124,6 @@ pub struct PreparedScion {
     interface_requires: HashMap<usize, Box<[TyTemplateInterface<TypeHead>]>>,
     diagnostics: Box<[CompileDiagnostic]>,
     pub ro_base: u64,
-    pub text_base: u64,
     pub data_base: u64,
     pub wasm_table_base: u32,
     pub wasm_site_base: u32,
@@ -161,21 +143,6 @@ impl Drop for PreparedScion {
         }
         self.wasm_resource = None;
     }
-}
-
-pub fn forward_wasm_instantiate(
-    loader: &mut dyn WasmScionHost,
-    wasm_bytes: &[u8],
-    ro_base: u64,
-    data_base: u64,
-    table_base: u32,
-    site_base: u32,
-) -> Result<(), GraftError> {
-    let ro_base = u32::try_from(ro_base).map_err(|_| GraftError::InvalidExtents)?;
-    let data_base = u32::try_from(data_base).map_err(|_| GraftError::InvalidExtents)?;
-    loader
-        .instantiate(wasm_bytes, ro_base, data_base, table_base, site_base)
-        .map_err(GraftError::WasmInstantiate)
 }
 
 pub type WasmReserveFn<'a> =
@@ -237,9 +204,7 @@ pub unsafe fn prepare_scion(
                 ));
             }
             if reserve_wasm.is_none() {
-                return Err(GraftError::UnsupportedCode(
-                    "WASM scion requires a WasmScionHost loader",
-                ));
+                return Err(GraftError::UnsupportedCode("WASM scion requires a loader"));
             }
         }
     }
@@ -263,8 +228,7 @@ pub unsafe fn prepare_scion(
             site_table,
             ..
         } => {
-            let reserve =
-                reserve_wasm.ok_or(GraftError::UnsupportedCode("missing WasmScionHost"))?;
+            let reserve = reserve_wasm.ok_or(GraftError::UnsupportedCode("missing WASM loader"))?;
             let (tb, sb, res) =
                 reserve(*table_len, site_table).map_err(GraftError::WasmInstantiate)?;
             (tb, sb, Some(res))
@@ -604,7 +568,6 @@ pub unsafe fn prepare_scion(
         interface_requires,
         diagnostics,
         ro_base: bases.read_only,
-        text_base: bases.text,
         data_base: bases.data,
         wasm_table_base,
         wasm_site_base,
@@ -718,64 +681,6 @@ pub unsafe fn commit_prepared_scion(
         global_base: prepared.global_base,
         init_entry: prepared.init_entry,
     })
-}
-
-/// Synchronously grafts `scion` into `worker`'s live runtime and heap.
-///
-/// When `staged` is `true`, the new package is hidden from `loaded_packages()`
-/// until the caller calls `program.dynamic_packages().publish_package(package_id, pkg)`
-/// (which it does not do if `$init` fails).
-///
-/// # Safety
-/// Combines the safety requirements of [`prepare_scion`] and
-/// [`commit_prepared_scion`]: `worker` must be a live [`OSWorker`] in
-/// `SAFEPOINT_RUNNING` attached to its [`Runtime`], every `direct_mounts`
-/// pointer must belong to that runtime, and every [`OSWorker`] sharing
-/// `worker.runtime()` must be registered on `worker.runtime().safepoint`
-/// without concurrently mutating `WorkerRuntimeHeader` while parked in
-/// `IN_NATIVE`/`IDLE` (non-`OSWorker` mutators on the coordinator are safely
-/// skipped during global-buffer refresh).
-pub unsafe fn graft_scion(
-    worker: &mut OSWorker,
-    scion: &Scion,
-    direct_mounts: &[(String, ThinPtr<Object>)],
-    staged: bool,
-    mut wasm_host: Option<&mut dyn WasmScionHost>,
-) -> Result<GraftedScion, GraftError> {
-    let has_wasm_host = wasm_host.is_some();
-    let mut reserve_cb = |table_len: u32, site_table: &[u8]| {
-        wasm_host
-            .as_deref_mut()
-            .expect("checked wasm_host present")
-            .reserve_code(table_len, site_table)
-    };
-    let prepared = unsafe {
-        prepare_scion(
-            worker,
-            scion,
-            direct_mounts,
-            if has_wasm_host {
-                Some(&mut reserve_cb)
-            } else {
-                None
-            },
-        )?
-    };
-    if let ScionCode::Wasm { wasm_bytes, .. } = &scion.code {
-        let loader = wasm_host.ok_or(GraftError::UnsupportedCode("missing WasmScionHost"))?;
-        if let Err(err) = forward_wasm_instantiate(
-            loader,
-            wasm_bytes,
-            prepared.ro_base,
-            prepared.data_base,
-            prepared.wasm_table_base,
-            prepared.wasm_site_base,
-        ) {
-            drop(prepared);
-            return Err(err);
-        }
-    }
-    unsafe { commit_prepared_scion(worker, prepared, staged) }
 }
 
 struct SectionBases {

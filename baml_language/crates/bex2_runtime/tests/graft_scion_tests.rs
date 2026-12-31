@@ -1,12 +1,8 @@
+//! End-to-end integration tests for [`bex2_runtime::graft`].
+
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
-use std::{
-    any::Any,
-    convert::Infallible,
-    ffi::c_void,
-    ptr,
-    sync::{Arc, Mutex},
-};
+use std::{any::Any, convert::Infallible, ffi::c_void, ptr};
 
 use baml_type::TyTemplate;
 use bex2_abi::{
@@ -28,13 +24,23 @@ use bex2_heap_types::{
     ThinPtr, TypeDesc, TypeObject, Value,
 };
 use bex2_runtime::{
-    graft::{
-        GraftError, WasmScionHost, commit_prepared_scion, forward_wasm_instantiate, graft_scion,
-        prepare_scion,
-    },
+    graft::{GraftError, GraftedScion, commit_prepared_scion, prepare_scion},
     ops::resolve_interface_rule,
     static_materialize::{MaterializedProgram, materialize_static_metadata},
 };
+
+/// Prepares and commits a native scion.
+unsafe fn graft_scion(
+    worker: &mut OSWorker,
+    scion: &Scion,
+    direct_mounts: &[(String, ThinPtr<Object>)],
+    staged: bool,
+) -> Result<GraftedScion, GraftError> {
+    unsafe {
+        let prepared = prepare_scion(worker, scion, direct_mounts, None)?;
+        commit_prepared_scion(worker, prepared, staged)
+    }
+}
 
 unsafe extern "C" fn dummy_host_fn(
     _worker: *mut c_void,
@@ -657,7 +663,7 @@ fn graft_scion_resolves_cross_namespace_diamond_transitive() {
         ("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() }),
     ];
 
-    let grafted = unsafe { graft_scion(&mut host.worker, &decoded, &direct_mounts, true, None) }
+    let grafted = unsafe { graft_scion(&mut host.worker, &decoded, &direct_mounts, true) }
         .expect("graft_scion succeeds");
     assert_eq!(grafted.packages.len(), 1);
     let dyn_pkg = grafted.packages[0];
@@ -756,83 +762,7 @@ fn graft_scion_refuses_a_rule_that_breaks_the_orphan_rule() {
         ("mid".to_owned(), unsafe { host.mid_pkg.cast::<Object>() }),
         ("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() }),
     ];
-    let _ = unsafe { graft_scion(&mut host.worker, &scion, &mounts, true, None) };
-}
-
-type WasmCallLog = Arc<Mutex<Vec<(u32, u32, u32, u32, Vec<u8>)>>>;
-
-struct MockWasmHost {
-    recorded: WasmCallLog,
-}
-
-impl WasmScionHost for MockWasmHost {
-    fn reserve_code(
-        &mut self,
-        table_len: u32,
-        _site_table: &[u8],
-    ) -> Result<(u32, u32, Box<dyn Any + Send + Sync>), String> {
-        assert_eq!(table_len, 7);
-        Ok((500, 900, Box::new(())))
-    }
-
-    fn instantiate(
-        &mut self,
-        wasm_bytes: &[u8],
-        ro_base: u32,
-        data_base: u32,
-        table_base: u32,
-        site_base: u32,
-    ) -> Result<(), String> {
-        self.recorded.lock().unwrap().push((
-            ro_base,
-            data_base,
-            table_base,
-            site_base,
-            wasm_bytes.to_vec(),
-        ));
-        Ok(())
-    }
-}
-
-#[test]
-fn graft_scion_wasm_forwards_all_four_bases() {
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let mut wasm_host = MockWasmHost {
-        recorded: recorded.clone(),
-    };
-    let wasm = b"\0asm\x01\0\0\0";
-    forward_wasm_instantiate(&mut wasm_host, wasm, 0x0010_0000, 0x0020_0000, 500, 900)
-        .expect("representable 32-bit bases must forward cleanly");
-    let calls = recorded.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0, 0x0010_0000, "ro_base");
-    assert_eq!(calls[0].1, 0x0020_0000, "data_base");
-    assert_eq!(calls[0].2, 500, "table_base");
-    assert_eq!(calls[0].3, 900, "site_base");
-    assert_eq!(calls[0].4, wasm);
-}
-
-#[test]
-fn graft_scion_wasm_rejects_u32_overflow_bases() {
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let mut wasm_host = MockWasmHost {
-        recorded: recorded.clone(),
-    };
-    let wasm = b"\0asm\x01\0\0\0";
-    let overflow = u64::from(u32::MAX) + 1;
-
-    let err_ro = forward_wasm_instantiate(&mut wasm_host, wasm, overflow, 0x0020_0000, 500, 900)
-        .unwrap_err();
-    assert!(matches!(err_ro, GraftError::InvalidExtents));
-
-    let err_data = forward_wasm_instantiate(&mut wasm_host, wasm, 0x0010_0000, overflow, 500, 900)
-        .unwrap_err();
-    assert!(matches!(err_data, GraftError::InvalidExtents));
-
-    assert!(
-        recorded.lock().unwrap().is_empty(),
-        "overflowing bases must never invoke instantiate"
-    );
+    let _ = unsafe { graft_scion(&mut host.worker, &scion, &mounts, true) };
 }
 
 #[test]
@@ -916,7 +846,7 @@ fn graft_scion_rejects_mismatched_runtime_abi() {
     abi_bytes[0] ^= 0xff;
     scion.runtime_abi = borsh::from_slice(&abi_bytes).unwrap();
 
-    let err = unsafe { graft_scion(&mut host.worker, &scion, &[], false, None) }.unwrap_err();
+    let err = unsafe { graft_scion(&mut host.worker, &scion, &[], false) }.unwrap_err();
     assert!(matches!(err, GraftError::RuntimeAbiMismatch { .. }));
 }
 
@@ -1268,8 +1198,8 @@ fn grafted_declarations_are_new_and_dispatch_crosses_the_host_boundary() {
     let initial_globals = w.runtime().globals_raw_parts().1;
     let host_types = prog.types().len();
 
-    let grafted = unsafe { graft_scion(w, &build_dyn_a_scion(), &app_mount, false, None) }
-        .expect("dyn_a grafts");
+    let grafted =
+        unsafe { graft_scion(w, &build_dyn_a_scion(), &app_mount, false) }.expect("dyn_a grafts");
     let pkg = grafted.packages[0];
 
     let [(name, new_a)] = class_entries(pkg).try_into().expect("one class");
@@ -1335,7 +1265,6 @@ fn independent_grafts_do_not_collide_and_a_third_mounts_one() {
             &build_thing_scion("dyn_b", "app", false),
             &app_mount,
             false,
-            None,
         )
     }
     .expect("b grafts");
@@ -1345,7 +1274,6 @@ fn independent_grafts_do_not_collide_and_a_third_mounts_one() {
             &build_thing_scion("dyn_c", "app", false),
             &app_mount,
             false,
-            None,
         )
     }
     .expect("c grafts");
@@ -1371,16 +1299,8 @@ fn independent_grafts_do_not_collide_and_a_third_mounts_one() {
     );
 
     let b_mount = vec![("b".to_owned(), unsafe { pkg_b.cast::<Object>() })];
-    let d = unsafe {
-        graft_scion(
-            w,
-            &build_thing_scion("dyn_d", "b", true),
-            &b_mount,
-            false,
-            None,
-        )
-    }
-    .expect("d grafts");
+    let d = unsafe { graft_scion(w, &build_thing_scion("dyn_d", "b", true), &b_mount, false) }
+        .expect("d grafts");
     let data = unsafe { d.arena.as_ref() }
         .sections()
         .data
@@ -1405,11 +1325,11 @@ fn graft_scion_rejects_a_dependency_that_is_not_mounted() {
     let w = &mut *host.worker;
     let scion = build_thing_scion("dyn_b", "app", false);
 
-    let err = unsafe { graft_scion(w, &scion, &[], false, None) }.unwrap_err();
+    let err = unsafe { graft_scion(w, &scion, &[], false) }.unwrap_err();
     assert!(matches!(err, GraftError::MissingDirectMount { edge } if edge == "app"));
     assert!(program(w).dynamic_packages().loaded_packages().is_empty());
 
-    unsafe { graft_scion(w, &scion, &app_mount, false, None) }
+    unsafe { graft_scion(w, &scion, &app_mount, false) }
         .expect("the same scion grafts once its dependency is mounted");
 }
 
@@ -1427,7 +1347,6 @@ fn staged_graft_is_hidden_until_published_and_keeps_lexical_lookup() {
             &build_thing_scion("dyn_failed", "app", false),
             &app_mount,
             true,
-            None,
         )
     }
     .expect("staged graft");
@@ -1444,7 +1363,6 @@ fn staged_graft_is_hidden_until_published_and_keeps_lexical_lookup() {
             &build_thing_scion("dyn_ok", "app", false),
             &app_mount,
             true,
-            None,
         )
     }
     .expect("second staged graft");
@@ -1490,7 +1408,7 @@ fn repeated_loads_extend_the_rule_table_of_a_host_interface_in_place() {
             });
         }
         for load in 1..=LOADS {
-            unsafe { graft_scion(w, &scion, &app_mount, false, None) }.expect("grafts");
+            unsafe { graft_scion(w, &scion, &app_mount, false) }.expect("grafts");
             let (table, rules) = rules().expect("the load added a rule");
             assert_eq!(rules.len(), load);
             newest.push(rules[load - 1]);
