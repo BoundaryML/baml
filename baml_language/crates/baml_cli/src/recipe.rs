@@ -1088,25 +1088,37 @@ fn without_null(ty: &TyTemplate) -> &TyTemplate {
     }
 }
 
+/// Whether `value` is how JSON writes a value of the scalar type `ty`.
+fn is_json_of(value: &serde_json::Value, ty: &TyTemplate) -> bool {
+    match ty {
+        TyTemplate::Null => value.is_null(),
+        TyTemplate::Bool => value.is_boolean(),
+        TyTemplate::Int => value.is_i64(),
+        TyTemplate::Float => value.is_number(),
+        TyTemplate::String
+        | TyTemplate::Enum(_)
+        | TyTemplate::Literal(baml_db::Literal::String(_), _) => value.is_string(),
+        _ => false,
+    }
+}
+
 fn coerce_cli_value(raw: &str, ty: &TyTemplate) -> Result<serde_json::Value> {
-    if raw == "null"
-        && let TyTemplate::Union(members) = ty
-        && members.iter().any(|ty| matches!(ty, TyTemplate::Null))
+    // Other runs first try the text as JSON, except for a plain scalar.
+    let json_types = match ty {
+        TyTemplate::Union(members) => &members[..],
+        TyTemplate::Enum(_) | TyTemplate::Literal(..) => std::slice::from_ref(ty),
+        _ => &[],
+    };
+    if let Ok(value) = serde_json::from_str(raw)
+        && json_types.iter().any(|ty| is_json_of(&value, ty))
     {
-        return Ok(serde_json::Value::Null);
+        return Ok(value);
     }
     match without_null(ty) {
         TyTemplate::String
         | TyTemplate::Enum(_)
         | TyTemplate::Literal(baml_db::Literal::String(_), _) => {
-            // Other runs also accept JSON, except for a plain `string`.
-            let quoted = match ty {
-                TyTemplate::String => None,
-                _ => serde_json::from_str(raw).ok(),
-            };
-            Ok(serde_json::Value::String(
-                quoted.unwrap_or_else(|| raw.to_string()),
-            ))
+            Ok(serde_json::Value::String(raw.to_string()))
         }
         TyTemplate::Int => {
             let n: i64 = raw
@@ -1176,6 +1188,14 @@ mod tests {
         assert_eq!(
             parse(&["--user_name", r#""Ada""#]).unwrap(),
             serde_json::json!({ "user_name": "Ada" })
+        );
+        assert_eq!(
+            parse(&["--user_name", " Ada ", "--count", " 4 "]).unwrap(),
+            serde_json::json!({ "user_name": " Ada ", "count": 4 })
+        );
+        assert_eq!(
+            parse(&["--user_name", " null "]).unwrap(),
+            serde_json::json!({ "user_name": null })
         );
         for (args, message) in [
             (&["--nme", "x"][..], "unknown argument `--nme`"),
