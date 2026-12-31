@@ -30,7 +30,7 @@ use crate::{
     park::TimerHandle,
     scheduler::SchedulerWakeGate,
     sync::{CancelNode, ChannelWaiter, Ticket},
-    sync_primitives::{AtomicU32, WakeFlag},
+    sync_primitives::{AtomicPtr as LinkPtr, AtomicU32, WakeFlag},
 };
 
 pub const TASK_FREE: u32 = 0;
@@ -202,6 +202,21 @@ impl RunItem {
             None
         }
     }
+
+    /// The link to the item below this one in the intake of [`crate::GlobalQueue`].
+    ///
+    /// # Safety
+    /// The caller must own the item, which keeps the task alive.
+    #[inline]
+    pub(crate) unsafe fn next_queued<'a>(self) -> &'a LinkPtr<u8> {
+        // SAFETY: the item points to a live task of the kind that its tag says.
+        unsafe {
+            match self.as_native_future() {
+                Some(future) => &(*future).next_queued,
+                None => &(*self.0.cast::<BexTask>()).next_queued,
+            }
+        }
+    }
 }
 
 /// In a queue, or woken while running and about to be queued again.
@@ -280,6 +295,7 @@ impl NativeFutureState {
 /// as a raw pointer in a [`RunItem`] or a [`RawWaker`].
 #[repr(C, align(64))]
 pub struct NativeFutureTask {
+    next_queued: LinkPtr<u8>,
     state: NativeFutureState,
     wake_gate: Arc<SchedulerWakeGate>,
     /// `None` once done. Accessed only by whoever set `NF_RUNNING`.
@@ -367,6 +383,7 @@ impl NativeFutureTask {
         F: Future<Output = ()> + Send + 'static,
     {
         let this = Arc::new(Self {
+            next_queued: LinkPtr::default(),
             state: NativeFutureState::scheduled(),
             wake_gate,
             future: UnsafeCell::new(Some(Box::pin(fut))),
@@ -757,7 +774,9 @@ macro_rules! bex_task {
         }
 
         impl BexTask {
-            fn new_free(slab_index: u32) -> Self {
+            /// For [`BexTaskSlab`], and for models that need a task without one.
+            #[doc(hidden)]
+            pub fn new_free(slab_index: u32) -> Self {
                 Self {
                     $($field: Default::default(),)*
                     state_and_gen: AtomicU64::new(pack_state_gen(TASK_FREE, 1)),
@@ -863,6 +882,8 @@ bex_task! {
     /// Caller return PC (native stackful) or global site ID (stackless) at the
     /// `spawn` site, resolved lazily to a function name when `spawn_name` is `None`.
     pub spawn_pc: usize,
+    /// The item below this one in the intake of [`crate::GlobalQueue`].
+    pub next_queued: LinkPtr<u8>,
 }
 
 // SAFETY: A `BexTask` is migrated across `OSWorker` threads via Release/Acquire
