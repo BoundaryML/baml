@@ -181,9 +181,7 @@ pub fn symbol_at(
     }
 
     match resolve_name_at(db, file, offset, &name) {
-        ResolvedName::Item(def) | ResolvedName::Builtin(def) => {
-            Some(SymbolTarget::Item(DeclRef::Source(def)))
-        }
+        ResolvedName::Item(def) => Some(SymbolTarget::Item(DeclRef::Source(def))),
         // A local that `local_at` did not find has no recoverable binding
         // identity; member resolution cannot apply to a scope name either.
         ResolvedName::Local { .. } => None,
@@ -205,9 +203,7 @@ fn qualified_item_at<'db>(
         return None;
     }
     match baml_compiler2_hir::resolve::resolve_path_at(db, file, offset, &chain) {
-        ResolvedName::Item(def) | ResolvedName::Builtin(def) => {
-            Some(SymbolTarget::Item(DeclRef::Source(def)))
-        }
+        ResolvedName::Item(def) => Some(SymbolTarget::Item(DeclRef::Source(def))),
         ResolvedName::Local { .. } => None,
         // A source package's items resolve above; a SERVED package's are rows.
         ResolvedName::Unknown => served_item_at(db, file, &chain),
@@ -390,9 +386,7 @@ fn member_position_at(
                         offset,
                         &segments[..=idx],
                     ) {
-                        ResolvedName::Item(def) | ResolvedName::Builtin(def) => {
-                            Some(SymbolTarget::Item(DeclRef::Source(def)))
-                        }
+                        ResolvedName::Item(def) => Some(SymbolTarget::Item(DeclRef::Source(def))),
                         ResolvedName::Local { .. } => None,
                         ResolvedName::Unknown => served_item_at(db, file, &segments[..=idx]),
                     }

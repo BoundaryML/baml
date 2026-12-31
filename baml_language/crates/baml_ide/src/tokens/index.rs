@@ -206,7 +206,7 @@ fn index_function(
                 // it matches the WORD token the walker emits.
                 let root_span = TextRange::at(seg_span.start(), TextSize::of(segments[0].as_str()));
                 let resolved_root = resolve_name_at(db, file, root_span.start(), &segments[0]);
-                match classify::classify_resolved(&resolved_root) {
+                match classify::classify_resolved(db, file, &resolved_root) {
                     Some(class) => record(index, root_span, class),
                     // A primitive type as a path root (`string.from(...)`) — the
                     // same `defaultLibrary` Type as in type position.
@@ -319,7 +319,7 @@ fn index_path_tail(
         // 4. Package/type-rooted: resolve the prefix so a namespace prefix stays
         //    a namespace while a type segment is classified as one.
         let resolved = resolve_path_at(db, file, span.start(), &segments[0..=k]);
-        match classify::classify_resolved(&resolved) {
+        match classify::classify_resolved(db, file, &resolved) {
             Some(class) => record(index, span, class),
             // A namespace ONLY if the prefix actually resolves as one — never
             // guessed, so a typo'd segment stays neutral instead of bogus-namespace.

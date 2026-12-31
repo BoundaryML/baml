@@ -29,8 +29,6 @@
 //! - `ResolvedName::Local { definition_site: Statement(stmt_id) }` — builds
 //!   `TypeInfo::LocalVar` with the binding type from `infer_scope_types`.
 //!
-//! - `ResolvedName::Builtin(def)` — same as the matching `Item` case above.
-//!
 //! - `ResolvedName::Unknown` or cursor not on a WORD token — returns `None`.
 
 use baml_base::{Name, SourceFile, SourceRoot};

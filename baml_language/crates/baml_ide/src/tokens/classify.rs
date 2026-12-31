@@ -6,6 +6,7 @@
 //! way as its definition; the caller adds `ModifierSet::DECLARATION` at
 //! definition sites.
 
+use baml_base::SourceFile;
 use baml_compiler2_hir::{
     contributions::{Definition, DefinitionKind},
     resolve::ResolvedName,
@@ -60,11 +61,15 @@ pub(super) fn token_type_for_kind(kind: DefinitionKind) -> SemanticTokenType {
     }
 }
 
-/// Classify a resolved bare name / path root.
+/// Classify a name or path written in `file`, by what it resolved to. An item
+/// of another package is flagged `defaultLibrary`, as [`namespace_class`]
+/// flags its namespaces.
 ///
 /// Returns `None` for unresolved names so the walker can fall back to a neutral
 /// classification rather than guessing.
 pub(super) fn classify_resolved(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
     resolved: &ResolvedName<'_>,
 ) -> Option<(SemanticTokenType, ModifierSet)> {
     match resolved {
@@ -83,16 +88,18 @@ pub(super) fn classify_resolved(
             };
             Some((token_type, ModifierSet::empty()))
         }
-        // A global variable (or client) is a binding that cannot be
-        // reassigned: a `readonly` variable, like a constant.
-        ResolvedName::Item(def @ Definition::Let(_)) => {
-            Some((token_type_for_definition(*def), ModifierSet::READONLY))
+        ResolvedName::Item(def) => {
+            let modifiers = if def.file(db).source_root(db) != file.source_root(db) {
+                ModifierSet::DEFAULT_LIBRARY
+            } else if matches!(def, Definition::Let(_)) {
+                // A global variable (or client) is a binding that cannot be
+                // reassigned: a `readonly` variable, like a constant.
+                ModifierSet::READONLY
+            } else {
+                ModifierSet::empty()
+            };
+            Some((token_type_for_definition(*def), modifiers))
         }
-        ResolvedName::Item(def) => Some((token_type_for_definition(*def), ModifierSet::empty())),
-        ResolvedName::Builtin(def) => Some((
-            token_type_for_definition(*def),
-            ModifierSet::DEFAULT_LIBRARY,
-        )),
         ResolvedName::Unknown => None,
     }
 }

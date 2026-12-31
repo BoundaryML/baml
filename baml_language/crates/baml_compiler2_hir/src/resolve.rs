@@ -25,11 +25,10 @@ pub enum ResolvedName<'db> {
         name: Name,
         definition_site: DefinitionSite,
     },
-    /// A top-level item from the file's own `package_items`.
+    /// A top-level item: of the file's own namespace when the name is bare,
+    /// of any package it reaches when written qualified (`baml.iter.Range`,
+    /// `root.X`).
     Item(Definition<'db>),
-    /// An item written qualified: a dependency's (`baml.iter.Range`), or
-    /// `root.X`.
-    Builtin(Definition<'db>),
     /// Could not resolve.
     Unknown,
 }
@@ -37,7 +36,7 @@ pub enum ResolvedName<'db> {
 impl<'db> ResolvedName<'db> {
     fn definition(self) -> Option<Definition<'db>> {
         match self {
-            Self::Item(def) | Self::Builtin(def) => Some(def),
+            Self::Item(def) => Some(def),
             Self::Local { .. } | Self::Unknown => None,
         }
     }
@@ -239,7 +238,7 @@ pub fn resolve_path_at<'db>(
         let (item, namespace) = rest.split_last()?;
         declared(items.namespaces.get(namespace)?, item)
     };
-    qualified().map_or(ResolvedName::Unknown, ResolvedName::Builtin)
+    qualified().map_or(ResolvedName::Unknown, ResolvedName::Item)
 }
 
 /// Resolve a path *prefix* that names a namespace - a package (`baml`,

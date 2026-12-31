@@ -7512,9 +7512,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             ResolvedName::Item(def) => {
                 self.lower_item_ref(expr_id, def, dest)?;
             }
-            ResolvedName::Builtin(def) => {
-                self.lower_item_ref(expr_id, def, dest)?;
-            }
             ResolvedName::Local { .. } | ResolvedName::Unknown => {
                 // A name the checker typed that is no item and no local is a
                 // package path intermediate (`baml` in `baml.HttpMethod.Get`).
@@ -9816,7 +9813,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 self.scope_func_name.as_ref(),
             );
             match resolved {
-                ResolvedName::Builtin(Definition::Function(fl)) => Some(fl),
                 ResolvedName::Item(Definition::Function(fl)) => Some(fl),
                 _ => None,
             }
@@ -10834,8 +10830,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 &segments[0],
                 self.scope_func_name.as_ref(),
             ) {
-                ResolvedName::Item(Definition::Function(func))
-                | ResolvedName::Builtin(Definition::Function(func)) => {
+                ResolvedName::Item(Definition::Function(func)) => {
                     return Some(DeclRef::Source(func));
                 }
                 _ => {}
