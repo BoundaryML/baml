@@ -2197,7 +2197,8 @@ fn build_lld_linux_args(
         }
         args.extend(["--dynamic-linker", linux_dynamic_linker(target_triple)?].map(OsString::from));
     }
-    args.push(OsString::from("--gc-sections"));
+    // Packaging and crash tools look for it, and compiler drivers ask for it too.
+    args.extend(["--gc-sections", "--build-id=sha1"].map(OsString::from));
     if release_mode {
         args.push(OsString::from("--strip-debug"));
     }
@@ -3183,6 +3184,7 @@ mod tests {
         assert!(strs.windows(2).any(|w| w == ["-m", "elf_x86_64"]));
         assert!(strs.contains(&"--static".to_string()));
         assert!(strs.contains(&"--gc-sections".to_string()));
+        assert!(strs.contains(&"--build-id=sha1".to_string()));
         assert!(strs.contains(&"--strip-debug".to_string()));
         assert!(strs.windows(2).any(|w| w == ["-z", "noexecstack"]));
         assert!(!strs.contains(&"-lc".to_string()));
