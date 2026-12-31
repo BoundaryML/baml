@@ -1,6 +1,6 @@
 use baml_library::{
     Any, Array, Baml, BamlStr, Handle, Json, JsonRef, Map, Ref, Str, Type, impls, root,
-    root::objects::{Key, Mode, Odd, Team, User},
+    root::objects::{Key, Mode, Odd, Size, Team, User},
 };
 
 use crate::Package;
@@ -166,6 +166,26 @@ impl impls::root::objects::Namespace for Package {
         count: i64,
     ) {
         baml.get_mut(&counts).insert(mode, count);
+    }
+
+    fn count_sizes(sizes: Ref<'_, Array<Size>>) -> Vec<(Size, i64)> {
+        let (small, large): (Vec<_>, Vec<_>) = sizes.iter().partition(|s| *s == Size::Small);
+        vec![
+            (Size::Small, small.len() as i64),
+            (Size::Large, large.len() as i64),
+        ]
+    }
+
+    fn move_size<'s>(
+        baml: &mut Baml<'s>,
+        counts: Handle<'s, Map<Size, i64>>,
+        from: Size,
+        to: Size,
+    ) -> Option<i64> {
+        let mut counts = baml.get_mut(&counts);
+        let count = counts.remove(from)?;
+        counts.insert(to, count);
+        Some(count)
     }
 
     fn make_users<'s>(baml: &mut Baml<'s>, count: i64) -> Handle<'s, Array<User>> {

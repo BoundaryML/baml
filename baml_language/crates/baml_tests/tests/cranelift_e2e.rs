@@ -5025,3 +5025,38 @@ function main_test() -> string {
         );
     }
 }
+
+/// Interface implementations of an enum take effect when nothing in the program
+/// calls the interface itself.
+#[test]
+fn e2e_enum_impls_apply_without_an_interface_call() {
+    let equals = r#"
+enum Mode { A B }
+implements baml.ops.Equals for Mode {
+    function eq(self, other: Self) -> bool throws never { true }
+    function hash(self, state: baml.hash.Hasher) -> void throws never { }
+}
+function main_test() -> string {
+    let m: map<Mode, int> = { Mode.A: 1 };
+    m.set(Mode.B, 2);
+    `${Mode.A == Mode.B} ${[Mode.A] == [Mode.B]} ${m.length()}`
+}
+"#;
+    let from_json = r#"
+enum Shade { Light Dark }
+implements baml.FromJson for Shade {
+    function from_json(j: baml.json.json) -> Self throws never { Shade.Dark }
+}
+class Paint { shade: Shade }
+function main_test() -> string {
+    let text = baml.json.decode<Paint>(`{"shade":"Light"}`);
+    `${text} ${baml.json.to<Paint>({ "shade": "Light" })}`
+}
+"#;
+    let run = |source| compile_and_run_single(source, "main_test", &[], &[], O2);
+    assert_eq!(run(equals), "true true 1");
+    assert_eq!(
+        run(from_json),
+        "Paint { shade: Dark } Paint { shade: Dark }"
+    );
+}

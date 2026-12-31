@@ -109,6 +109,14 @@ function same<T extends baml.ops.Equals>(a: T, b: T) -> bool {
 //rust:allow_object_writes
 rust function set_mode(counts: map<Mode, int>, mode: Mode, count: int) -> null
 
+// Unlike `Mode`, has no `Equals` of its own.
+enum Size { Small Large }
+
+rust function count_sizes(sizes: Size[]) -> map<Size, int>
+
+//rust:allow_object_writes
+rust function move_size(counts: map<Size, int>, from: Size, to: Size) -> int?
+
 //rust:allow_object_writes
 rust function make_users(count: int) -> User[]
 
@@ -284,5 +292,21 @@ testset "panics" {
         };
         assert.is_true(message.includes("int"));
         assert.equal(replace([1, 2], 3), 3)
+    }
+}
+
+testset "maps whose key is a plain enum" {
+    test "returned" {
+        let counts = count_sizes([Size.Large, Size.Small, Size.Large]);
+        assert.equal(counts[Size.Large], 2);
+        assert.equal(counts[Size.Small], 1);
+        assert.equal(counts.length(), 2)
+    }
+    test "changed" {
+        let counts: map<Size, int> = { Size.Small: 5 };
+        assert.equal(move_size(counts, Size.Small, Size.Large), 5);
+        assert.equal(counts[Size.Large], 5);
+        assert.equal(counts.length(), 1);
+        assert.equal(move_size(counts, Size.Small, Size.Large), null)
     }
 }
