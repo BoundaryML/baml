@@ -25,8 +25,16 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
     ("baml_go/types.go", include_str!("../../baml_go/types.go")),
     // baml_go/bamllib
     (
+        "baml_go/bamllib/bridge3.go",
+        include_str!("../../baml_go/bamllib/bridge3.go"),
+    ),
+    (
         "baml_go/bamllib/canonical.go",
         include_str!("../../baml_go/bamllib/canonical.go"),
+    ),
+    (
+        "baml_go/bamllib/handles.go",
+        include_str!("../../baml_go/bamllib/handles.go"),
     ),
     (
         "baml_go/bamllib/capi.go",
@@ -91,6 +99,10 @@ const RUNTIME_FILES: &[(&str, &str)] = &[
     (
         "baml_go/bamllib/program.go",
         include_str!("../../baml_go/bamllib/program.go"),
+    ),
+    (
+        "baml_go/bamllib/realized_ty.go",
+        include_str!("../../baml_go/bamllib/realized_ty.go"),
     ),
     (
         "baml_go/bamllib/sysops.go",
@@ -215,6 +227,11 @@ mod tests {
             emitted
                 .iter()
                 .any(|(p, _)| p == &PathBuf::from("baml_go/bamllib/program.go"))
+        );
+        assert!(
+            emitted
+                .iter()
+                .any(|(p, _)| p == &PathBuf::from("baml_go/bamllib/realized_ty.go"))
         );
         for (path, content) in &emitted {
             assert!(

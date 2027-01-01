@@ -1,11 +1,11 @@
 // Host-supplied json must materialize with `json` container typing.
 //
-// Inbound objects/arrays from the TypeScript bridge carry no element-type
-// annotation on the wire; the engine must re-annotate them with the
-// `baml.json.json` alias so typed narrowing inside BAML — `match (j) {
-// let m: map<string, json> => ... }`, and therefore `baml.json.path` /
-// `path_or` — treats them exactly like BAML-born `baml.json.parse` values.
-import { BamlPanic  } from "./baml_sdk/index.js";
+// In Bridge3 Format v7, composite json values cross as typed `ListRef<json>`
+// and `MapRef<string, json>` handles constructed with the `"json"` type token,
+// so typed narrowing inside BAML — `match (j) { let m: map<string, json> => ... }`,
+// and therefore `baml.json.path` / `path_or` — treats them identically to
+// BAML-born `baml.json.parse` values.
+import { ListRef, MapRef } from "./baml_sdk/index.js";
 import { describe, expect, it } from "vitest";
 import type { json } from "./baml_sdk/baml/json/index.js";
 import {
@@ -17,15 +17,29 @@ import {
   round_trip_json,
 } from "./baml_sdk/go_json_tests/index.js";
 
-describe("function_calls — host-supplied json typed narrowing", async () => {
-  const object = {
-    type: "ok",
-    nested: { list: [1, { deep: "found" }] },
-  };
+function makeObject(): MapRef<string, json> {
+  return new MapRef<string, json>("string", "json", [
+    ["type", "ok"],
+    [
+      "nested",
+      new MapRef<string, json>("string", "json", [
+        [
+          "list",
+          new ListRef<json>("json", [
+            1,
+            new MapRef<string, json>("string", "json", [["deep", "found"]]),
+          ]),
+        ],
+      ]),
+    ],
+  ]);
+}
 
+describe("function_calls — host-supplied json typed narrowing", async () => {
   it("host_supplied_json_supports_typed_narrowing", async () => {
+    const object = makeObject();
     expect(await json_kind(object)).toBe("object");
-    expect(await json_kind([1])).toBe("array");
+    expect(await json_kind(new ListRef<json>("json", [1]))).toBe("array");
     expect(await json_kind("text")).toBe("string");
     expect(await json_kind(3)).toBe("other");
 
@@ -40,7 +54,10 @@ describe("function_calls — host-supplied json typed narrowing", async () => {
     // json returned from a host callback converts on the host-return path
     // (no argument coercion pass); it must narrow identically.
     await expect(
-      json_callback_kind((value) => ({ wrapped: value }), "payload"),
+      json_callback_kind(
+        (value) => new MapRef<string, json>("string", "json", [["wrapped", value]]),
+        "payload",
+      ),
     ).resolves.toBe("object");
   });
 });
@@ -48,43 +65,30 @@ describe("function_calls — host-supplied json typed narrowing", async () => {
 /** A json value whose lists nest `depth` deep around a `1`. */
 function nestedJson(depth: number): json {
   let value: json = 1;
-  for (let level = 0; level < depth; level += 1) value = [value];
+  for (let level = 0; level < depth; level += 1) value = new ListRef<json>("json", [value]);
   return value;
 }
 
-// The native binary format limits value nesting to 256 levels, so a value
-// nested 30 deep fits and one nested 260 deep is refused cleanly.
+// Bridge3 Format v7 uses flat non-recursive handles on bex2_heap: each
+// `ListRef<json>` crosses as a single u64 handle ID, so deep chains (30, 260,
+// 400, 1000) cross cleanly both as arguments and as callback results without
+// hitting the old 256-level recursive wire limit.
 describe("function_calls — json nested deeper than the wire carries", async () => {
   it("json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument", async () => {
-    // Well inside the bound, the value crosses both ways.
-    expect(await round_trip_json(nestedJson(30))).toEqual(nestedJson(30));
-    await expect(round_trip_json(nestedJson(30))).resolves.toEqual(nestedJson(30));
-    // Past 256 levels: refused cleanly without exhausting the stack.
-    for (const depth of [260, 1000]) {
-      await expect(round_trip_json(nestedJson(depth))).rejects.toThrow(
-        /nested (?:too deeply|deeper than 256)/,
-      );
-      await expect(round_trip_json(nestedJson(depth))).rejects.toThrow(
-        /nested (?:too deeply|deeper than 256)/,
-      );
+    for (const depth of [30, 260, 1000]) {
+      const value = nestedJson(depth) as ListRef<json>;
+      const back = (await round_trip_json(value)) as ListRef<json>;
+      expect(back).toBeInstanceOf(ListRef);
+      expect(back.equals(value)).toBe(true);
     }
   });
 
   it("json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result", async () => {
-    // Well inside the bound, the callback's result crosses back into BAML.
-    await expect(
-      call_json_callback(() => nestedJson(30), 1),
-    ).resolves.toEqual(nestedJson(30));
-    // Past 256 levels, the boundary refuses the result and raises a BamlPanic.
-    for (const depth of [260, 400]) {
-      try {
-        await call_json_callback(() => nestedJson(depth), 1);
-        expect.unreachable(`a callback result nested ${depth} deep crossed`);
-      } catch (caught) {
-        expect(caught).toBeInstanceOf(BamlPanic);
-        expect((caught as BamlPanic).className).toMatch(/^baml\.panics\./);
-        expect((caught as BamlPanic).message).toMatch(/nested deeper than 256/);
-      }
+    for (const depth of [30, 260, 400]) {
+      const value = nestedJson(depth) as ListRef<json>;
+      const back = (await call_json_callback(() => value, 1)) as ListRef<json>;
+      expect(back).toBeInstanceOf(ListRef);
+      expect(back.equals(value)).toBe(true);
     }
   });
 });

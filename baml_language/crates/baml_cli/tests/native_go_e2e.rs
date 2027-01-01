@@ -544,7 +544,13 @@ func TestTwoGoSDKsAreFullyIsolated(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			got, err := sdk_alpha.Describe(ctx, sdk_alpha.Tag{Label: "hi", Count: int64(i)})
+			tagA, err := sdk_alpha.NewTag(ctx, "hi", int64(i))
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer tagA.Close()
+			got, err := sdk_alpha.Describe(ctx, tagA)
 			if err != nil {
 				errs <- err
 				return
@@ -568,7 +574,13 @@ func TestTwoGoSDKsAreFullyIsolated(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			got, err := sdk_beta.Describe(ctx, sdk_beta.Tag{Code: int64(i), Active: true})
+			tagB, err := sdk_beta.NewTag(ctx, int64(i), true)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer tagB.Close()
+			got, err := sdk_beta.Describe(ctx, tagB)
 			if err != nil {
 				errs <- err
 				return

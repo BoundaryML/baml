@@ -657,6 +657,7 @@ dependencies = [
 name = "baml_native"
 version = "0.28.0"
 dependencies = [
+ "baml_type",
  "indexmap",
  "libc",
  "libloading",
@@ -900,6 +901,7 @@ dependencies = [
  "baml_type_macros",
  "bitflags 2.11.1",
  "borsh",
+ "num-bigint",
  "rustc-hash",
  "salsa",
 ]
@@ -4499,8 +4501,10 @@ dependencies = [
  "askama",
  "baml_base",
  "baml_sdkgen_types",
+ "baml_type",
  "indexmap",
  "pretty_assertions",
+ "serde_json",
 ]
 
 [[package]]
@@ -4523,6 +4527,10 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_base",
  "baml_sdkgen_types",
+ "baml_type",
+ "num-bigint",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

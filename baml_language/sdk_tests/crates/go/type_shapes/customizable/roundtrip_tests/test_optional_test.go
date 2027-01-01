@@ -21,16 +21,16 @@ func Test_round_trip_optional_int(t *testing.T) {
 func Test_round_trip_optional_union(t *testing.T) {
 	ctx := context.Background()
 	integer := baml_sdk.NewIntOrStringFromInt(3)
-	if got, err := baml_sdk.OptionalRoundTripOptionalUnion(ctx, &integer); err != nil || got == nil {
+	if got, err := baml_sdk.OptionalRoundTripOptionalUnion(ctx, integer); err != nil || got == nil {
 		t.Fatalf("integer = %#v, %v", got, err)
-	} else if value, ok := got.AsInt(); !ok || value != 3 {
-		t.Fatalf("integer arm = %v, %v", value, ok)
+	} else if arm, ok := got.(baml_sdk.IntOrStringInt); !ok || arm.Value != 3 {
+		t.Fatalf("integer arm = %#v, %v", arm, ok)
 	}
 	text := baml_sdk.NewIntOrStringFromString("s")
-	if got, err := baml_sdk.OptionalRoundTripOptionalUnion(ctx, &text); err != nil || got == nil {
+	if got, err := baml_sdk.OptionalRoundTripOptionalUnion(ctx, text); err != nil || got == nil {
 		t.Fatalf("string = %#v, %v", got, err)
-	} else if value, ok := got.AsString(); !ok || value != "s" {
-		t.Fatalf("string arm = %q, %v", value, ok)
+	} else if arm, ok := got.(baml_sdk.IntOrStringString); !ok || arm.Value != "s" {
+		t.Fatalf("string arm = %#v, %v", arm, ok)
 	}
 	if got, err := baml_sdk.OptionalRoundTripOptionalUnion(ctx, nil); err != nil || got != nil {
 		t.Fatalf("null = %#v, %v", got, err)
@@ -39,8 +39,12 @@ func Test_round_trip_optional_union(t *testing.T) {
 
 func Test_round_trip_optional_resume(t *testing.T) {
 	ctx := context.Background()
-	resume := baml_sdk.OptionalResume{Name: "ada"}
-	if got, err := baml_sdk.OptionalRoundTripOptionalResume(ctx, &resume); err != nil || got == nil || *got != resume {
+	resume, err := baml_sdk.NewOptionalResume(ctx, "ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resume.Close()
+	if got, err := baml_sdk.OptionalRoundTripOptionalResume(ctx, resume); err != nil || got != resume {
 		t.Fatalf("present resume = %#v, %v", got, err)
 	}
 	if got, err := baml_sdk.OptionalRoundTripOptionalResume(ctx, nil); err != nil || got != nil {
@@ -49,26 +53,46 @@ func Test_round_trip_optional_resume(t *testing.T) {
 }
 
 func Test_round_trip_required_resume(t *testing.T) {
-	want := baml_sdk.OptionalResume{Name: "grace"}
-	got, err := baml_sdk.OptionalRoundTripResume(context.Background(), want)
+	ctx := context.Background()
+	want, err := baml_sdk.NewOptionalResume(ctx, "grace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Close()
+	got, err := baml_sdk.OptionalRoundTripResume(ctx, want)
 	if err != nil || got != want {
 		t.Fatalf("got %#v, %v", got, err)
 	}
 }
 
 func Test_round_trip_optional_container(t *testing.T) {
-	resume := baml_sdk.OptionalResume{Name: "x"}
-	union := baml_sdk.NewIntOrStringFromString("y")
-	want := baml_sdk.OptionalOptionalContainer{
-		OptionalInt:   nil,
-		OptionalClass: &resume,
-		OptionalUnion: &union,
+	ctx := context.Background()
+	resume, err := baml_sdk.NewOptionalResume(ctx, "x")
+	if err != nil {
+		t.Fatal(err)
 	}
-	got, err := baml_sdk.OptionalRoundTripOptionalContainer(context.Background(), want)
-	if err != nil || got.OptionalInt != nil || got.OptionalClass == nil || *got.OptionalClass != resume || got.OptionalUnion == nil {
+	defer resume.Close()
+	union := baml_sdk.NewIntOrStringFromString("y")
+	want, err := baml_sdk.NewOptionalOptionalContainer(ctx, nil, resume, union)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Close()
+	got, err := baml_sdk.OptionalRoundTripOptionalContainer(ctx, want)
+	if err != nil || got != want {
 		t.Fatalf("got %#v, %v", got, err)
 	}
-	if value, ok := got.OptionalUnion.AsString(); !ok || value != "y" {
-		t.Fatalf("union arm = %q, %v", value, ok)
+	if optInt, err := got.OptionalInt(ctx); err != nil || optInt != nil {
+		t.Fatalf("OptionalInt = %#v, %v", optInt, err)
+	}
+	if optClass, err := got.OptionalClass(ctx); err != nil || optClass != resume {
+		t.Fatalf("OptionalClass = %#v, %v", optClass, err)
+	}
+	optUnion, err := got.OptionalUnion(ctx)
+	if err != nil || optUnion == nil {
+		t.Fatalf("OptionalUnion = %#v, %v", optUnion, err)
+	}
+	if arm, ok := optUnion.(baml_sdk.IntOrStringString); !ok || arm.Value != "y" {
+		t.Fatalf("union arm = %#v, %v", arm, ok)
 	}
 }

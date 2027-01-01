@@ -30,6 +30,10 @@ const RUNTIME_MODULES: &[(&str, &str)] = &[
         include_str!("../../bridge_native/src/function.rs"),
     ),
     (
+        "src/baml_bridge/handles.rs",
+        include_str!("../../bridge_native/src/handles.rs"),
+    ),
+    (
         "src/baml_bridge/host.rs",
         include_str!("../../bridge_native/src/host.rs"),
     ),
@@ -40,6 +44,10 @@ const RUNTIME_MODULES: &[(&str, &str)] = &[
     (
         "src/baml_bridge/library.rs",
         include_str!("../../bridge_native/src/library.rs"),
+    ),
+    (
+        "src/baml_bridge/realized_ty.rs",
+        include_str!("../../bridge_native/src/realized_ty.rs"),
     ),
     (
         "src/baml_bridge/sysops.rs",

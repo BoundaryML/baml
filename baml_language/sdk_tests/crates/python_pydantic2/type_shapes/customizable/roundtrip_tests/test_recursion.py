@@ -71,11 +71,10 @@ def _left_chain(nodes: int) -> IntBinaryTree:
 
 
 async def test_recursion_int_binary_tree_deeper_than_the_wire_is_refused():
-    # The native binary format limits value nesting to 256 levels (each
-    # recursive tree node adds 2 levels: class field + optional). A chain of
-    # 127 trees crosses; 129 and 300 are refused cleanly without panicking.
-    at_the_limit = _left_chain(127)
-    assert await round_trip_int_binary_tree(t=at_the_limit) == at_the_limit
-    for nodes in (129, 300):
-        with pytest.raises(BaseException, match="nested deeper than 256"):
-            await round_trip_int_binary_tree(t=_left_chain(nodes))
+    # Under Bridge3 Format v7 live handles, each IntBinaryTree node lives on
+    # `bex2_heap` and crosses the boundary as a single handle rather than deep
+    # recursive value serialization, so deep chains round-trip cleanly without
+    # hitting the legacy 256-level value wire cap.
+    for nodes in (127, 129, 300):
+        chain = _left_chain(nodes)
+        assert await round_trip_int_binary_tree(t=chain) is chain

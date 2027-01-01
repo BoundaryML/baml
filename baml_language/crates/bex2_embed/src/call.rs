@@ -125,6 +125,7 @@ impl Engine {
     /// remain valid for the lifetime of the returned [`Engine`].
     #[allow(clippy::needless_pass_by_value)]
     pub unsafe fn start(tables: ProgramTables, workers: usize) -> Result<Arc<Self>, String> {
+        bex2_runtime::reflect::register_scheduler_future_ty_hook();
         tables.sysops.apply();
         let stack_maps = if tables.stack_maps.is_null() {
             StackMaps::default()

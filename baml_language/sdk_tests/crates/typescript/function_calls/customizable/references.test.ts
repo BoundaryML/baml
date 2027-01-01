@@ -41,10 +41,10 @@ describe("function_calls — references", async () => {
     expect(await maybe_hasher(true)).toBeInstanceOf(DefaultHasher);
     expect(await maybe_hasher(false)).toBeNull();
     const twice = await hasher_twice(hasher);
-    expect(twice).toHaveLength(2);
-    expect(twice[0]).toBe(hasher);
-    expect(twice[1]).toBe(hasher);
-    expect((await hasher_under("key", hasher))["key"]).toBe(hasher);
+    expect(twice.length).toBe(2);
+    expect(twice.get(0)).toBe(hasher);
+    expect(twice.get(1)).toBe(hasher);
+    expect((await hasher_under("key", hasher)).get("key")).toBe(hasher);
   });
 
   it("references_a_field_holds_the_instance", async () => {
@@ -56,7 +56,9 @@ describe("function_calls — references", async () => {
 
   it("references_a_union_selects_the_instance_arm", async () => {
     expect(await hasher_or_marker(true)).toBeInstanceOf(DefaultHasher);
-    expect(await hasher_or_marker(false)).toEqual(new HasherMarker({ tag: "marker" }));
+    const marker = await hasher_or_marker(false);
+    expect(marker).toBeInstanceOf(HasherMarker);
+    expect((marker as HasherMarker).tag).toBe("marker");
     expect(await describe_hasher_or_marker(await make_hasher())).toBe("hasher");
     expect(await describe_hasher_or_marker(new HasherMarker({ tag: "marker" }))).toBe("marker");
   });

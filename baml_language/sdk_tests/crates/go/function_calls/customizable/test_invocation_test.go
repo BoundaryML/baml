@@ -1,11 +1,12 @@
 package sdk_test
 
 import (
-	baml_sdk "baml.local/sdk/baml_sdk"
-	"baml.local/sdk/baml_sdk/baml"
 	"context"
 	"testing"
 	"time"
+
+	baml_sdk "baml.local/sdk/baml_sdk"
+	"baml.local/sdk/baml_sdk/baml"
 )
 
 func Test_invocation_options(t *testing.T) {
@@ -15,12 +16,17 @@ func Test_invocation_options(t *testing.T) {
 		seven := int64(7)
 		for index, options := range [][]baml_sdk.CallOption{nil, {baml_sdk.WithOptionalArgsProbeOpt1(&seven)}, {controls}, {baml_sdk.WithOptionalArgsProbeOpt1(&seven), controls}} {
 			got, err := baml_sdk.OptionalArgsProbe(ctx, 1, options...)
+			if err != nil {
+				t.Fatalf("form %d: %v", index, err)
+			}
+			sl, err := got.Slice(ctx, 0, 3)
+			got.Release()
 			want := int64(5)
 			if index%2 == 1 {
 				want = 7
 			}
-			if err != nil || len(got) != 3 || *got[0] != 1 || *got[1] != want || *got[2] != 99 {
-				t.Fatalf("form %d: %v %v", index, got, err)
+			if err != nil || len(sl) != 3 || *sl[0] != 1 || *sl[1] != want || *sl[2] != 99 {
+				t.Fatalf("form %d: %v %v", index, sl, err)
 			}
 		}
 	})
@@ -34,8 +40,13 @@ func Test_invocation_options(t *testing.T) {
 	})
 	t.Run("omitted_argument_is_not_null", func(t *testing.T) {
 		got, err := baml_sdk.OptionalArgsProbe(ctx, 1, baml_sdk.WithOptionalArgsProbeOpt1(nil), baml_sdk.WithOptions(baml_sdk.BamlOptions{}))
-		if err != nil || got[1] != nil {
-			t.Fatalf("null optional: %v %v", got, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer got.Close()
+		v1, err := got.Get(ctx, 1)
+		if err != nil || v1 != nil {
+			t.Fatalf("null optional: %v %v", v1, err)
 		}
 	})
 	t.Run("invalid_timeout_rejected", func(t *testing.T) {
@@ -64,9 +75,15 @@ func Test_invocation_surfaces(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer value.Close()
 		got, err := value.Probe(ctx, 2, controls)
-		if err != nil || len(got) != 3 || *got[0] != 8 || *got[1] != 2 || *got[2] != 5 {
-			t.Fatalf("method: %v %v", got, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer got.Close()
+		sl, err := got.Slice(ctx, 0, 3)
+		if err != nil || len(sl) != 3 || *sl[0] != 8 || *sl[1] != 2 || *sl[2] != 5 {
+			t.Fatalf("method: %v %v", sl, err)
 		}
 	})
 	t.Run("returned_callable_accepts_controls", func(t *testing.T) {
@@ -74,8 +91,8 @@ func Test_invocation_surfaces(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := add.Call(ctx, 4, controls); got != 7 {
-			t.Fatalf("returned callable: %d", got)
+		if got, err := add(ctx, 4, controls); err != nil || got != 7 {
+			t.Fatalf("returned callable: %d, %v", got, err)
 		}
 	})
 }
@@ -96,8 +113,6 @@ func Test_invocation_lifecycle(t *testing.T) {
 			t.Fatalf("pre-cancel: calls=%d err=%v", calls, err)
 		}
 	})
-	// The engine takes the token's clone for each call; the token Go holds
-	// stays live and controls the next call too.
 	t.Run("a_token_outlives_the_calls_it_controls", func(t *testing.T) {
 		token, err := baml.SpawnCancelTokenNew(ctx)
 		if err != nil {
@@ -126,7 +141,12 @@ func Test_invocation_lifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			sources := []baml.SpawnCancelToken{a, b}
-			combined, err := baml.SpawnCancelTokenAny(ctx, sources)
+			sourcesRef, err := baml_sdk.NewListRef[baml.SpawnCancelToken](ctx, a, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sourcesRef.Close()
+			combined, err := baml.SpawnCancelTokenAny(ctx, sourcesRef)
 			if err != nil {
 				t.Fatal(err)
 			}

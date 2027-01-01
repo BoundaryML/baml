@@ -15,14 +15,16 @@ use std::{
 pub use backend::StackfulInitOutcome;
 use backend::{BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes};
 use bex2_abi::{
-    FUTURE_PENDING, OSWorker, RtPanic, Runtime, WellKnownClass, array_storage_data_ptr,
-    instance_slots_ptr, lookup_class_cleanup, value_as_raw_ptr, value_layout,
+    FUTURE_PENDING, OSWorker, RtPanic, Runtime, TAG_OBJ_TYPE, WellKnownClass,
+    array_storage_data_ptr, instance_slots_ptr, lookup_class_cleanup, value_as_raw_ptr,
+    value_layout,
 };
 use bex2_heap::{OnGcCompleteHook, RootVisitor, StackMaps, instance_to_value};
 use bex2_heap_types::{
     ArrayObject, BigIntObject, BoundMethodObject, ClosureObject, FUTURE_CANCELLED, FUTURE_ERROR,
-    FUTURE_READY, FutureObject, InstanceObject, Object, ObjectHeaderFlags, ObjectLayout,
-    RawFunctionObject, RealizedFunctionObject, RustInstanceObject, ThinPtr, Value,
+    FUTURE_READY, FutureObject, HostClosureObject, InstanceObject, Object, ObjectHeaderFlags,
+    ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceObject, ThinPtr,
+    TypeObject, Value,
 };
 
 use crate::{
@@ -236,6 +238,22 @@ static GLOBAL_IO_POLLER_INIT_LOCK: Mutex<()> = Mutex::new(());
 
 static GLOBAL_NET_WAIT_OPS: AtomicPtr<NetWaitOps> = AtomicPtr::new(ptr::null_mut());
 static GLOBAL_NATIVE_ASYNC_OPS: AtomicPtr<NativeAsyncOps> = AtomicPtr::new(ptr::null_mut());
+
+/// Runtime hook resolving a BAML callable `Value` into a `TypeObject` holding
+/// `RealizedTy::Future(ret, throws)`. Registered by `bex2_runtime` so every
+/// spawned closure or call populates `FutureObject.ty` even when the caller did
+/// not pass an explicit `TypeObject`.
+pub type CallableFutureTyFn =
+    fn(worker: &mut OSWorker, callable: Value) -> Option<ThinPtr<TypeObject>>;
+
+static GLOBAL_CALLABLE_FUTURE_TY_FN: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
+
+/// Registers the process-wide [`CallableFutureTyFn`] used to synthesize
+/// `FutureObject.ty` from a spawned callable when no explicit `TypeObject` was
+/// provided.
+pub fn register_callable_future_ty_fn(f: CallableFutureTyFn) {
+    GLOBAL_CALLABLE_FUTURE_TY_FN.store(f as *mut (), Ordering::Release);
+}
 
 /// Drops a pending `NativeAsyncOp` created by an inline-rejected async closure
 /// (`PARK_FLAG_INLINE_PARKED`) so its boxed `OpState` is not leaked.
@@ -2088,9 +2106,17 @@ impl BexScheduler {
     ) -> Value {
         let mark = worker.root_mark();
         let r_entry = worker.push_root(entry_val);
+        let effective_ty_val = if extract_type_ptr(future_ty_val).is_some() {
+            future_ty_val
+        } else {
+            synthesize_future_ty_from_callable(worker, worker.get_root(r_entry))
+                .map_or(Value::NULL, |ptr| unsafe {
+                    Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>())
+                })
+        };
         // SAFETY: Forwarded from this function's contract.
         let future = unsafe {
-            self.spawn_child(worker, future_ty_val, |worker, child| {
+            self.spawn_child(worker, effective_ty_val, |worker, child| {
                 child.entry = worker.get_root(r_entry);
             })
         };
@@ -2202,6 +2228,18 @@ impl BexScheduler {
         args: &[Value],
         type_args: &[Value],
     ) -> Value {
+        // SAFETY: Forwarded from this function's contract.
+        unsafe { self.spawn_call_typed(worker, entry, args, type_args, Value::NULL) }
+    }
+
+    pub unsafe fn spawn_call_typed(
+        &self,
+        worker: &mut OSWorker,
+        entry: *const u8,
+        args: &[Value],
+        type_args: &[Value],
+        future_ty_val: Value,
+    ) -> Value {
         let mark = worker.root_mark();
         for &arg in args.iter().chain(type_args) {
             worker.push_root(arg);
@@ -2209,7 +2247,7 @@ impl BexScheduler {
         let (argc, ntypeargs) = (args.len(), type_args.len());
         // SAFETY: Forwarded from this function's contract.
         let future = unsafe {
-            self.spawn_child(worker, Value::NULL, |worker, child| {
+            self.spawn_child(worker, future_ty_val, |worker, child| {
                 child.boot_args = (0..argc).map(|i| worker.get_root(mark + i)).collect();
                 child.boot_type_args = (argc..argc + ntypeargs)
                     .map(|i| worker.get_root(mark + i))
@@ -2395,7 +2433,7 @@ impl BexScheduler {
             && unsafe { (*parent).shielded_depth == 0 && (*parent).is_cancelled() };
         let token_already_cancelled = cancel_tokens.iter().any(|tok| tok.is_cancelled());
         if parent_already_cancelled || token_already_cancelled {
-            let fut_ty = synthesize_future_ty_from_plan(worker, worker.get_root(r_plan));
+            let fut_ty = resolve_plan_future_ty(worker, r_plan, body_slot);
             worker.pop_roots_to(mark);
             let future_val = worker.alloc_future_val_typed(0, fut_ty);
             return self.finish_pre_cancelled_future(slot, future_val);
@@ -2443,7 +2481,7 @@ impl BexScheduler {
             self.wake_task(w, g);
         }
 
-        let fut_ty = synthesize_future_ty_from_plan(worker, worker.get_root(r_plan));
+        let fut_ty = resolve_plan_future_ty(worker, r_plan, body_slot);
         let future_val = worker.alloc_future_val_typed(child_handle, fut_ty);
         let live_plan = worker.get_root(r_plan);
         worker.pop_roots_to(mark);
@@ -5143,7 +5181,7 @@ fn extract_type_ptr(val: Value) -> Option<ThinPtr<bex2_heap_types::TypeObject>> 
 fn synthesize_future_ty_from_plan(
     worker: &mut OSWorker,
     plan_val: Value,
-) -> Option<ThinPtr<bex2_heap_types::TypeObject>> {
+) -> Option<ThinPtr<TypeObject>> {
     if unsafe { value_layout(plan_val) } != Some(ObjectLayout::Instance) {
         return None;
     }
@@ -5158,6 +5196,57 @@ fn synthesize_future_ty_from_plan(
     let ok_ty = extract_type_ptr(unsafe { (*slots.add(0)).get_relaxed() })?;
     let err_ty = extract_type_ptr(unsafe { (*slots.add(1)).get_relaxed() })?;
     Some(worker.alloc_future_ty_from_parts(ok_ty, err_ty))
+}
+
+/// Resolves a `TypeObject(RealizedTy::Future(ret, throws))` from a callable
+/// `Value`, preferring the `bex2_runtime` hook when registered and falling back
+/// to direct `HostClosureObject` metadata otherwise.
+fn synthesize_future_ty_from_callable(
+    worker: &mut OSWorker,
+    callable: Value,
+) -> Option<ThinPtr<TypeObject>> {
+    let mark = worker.root_mark();
+    let r_callable = worker.push_root(callable);
+    let raw_fn = GLOBAL_CALLABLE_FUTURE_TY_FN.load(Ordering::Acquire);
+    if !raw_fn.is_null() {
+        // SAFETY: Stored by `register_callable_future_ty_fn` with exact `CallableFutureTyFn` type.
+        let hook: CallableFutureTyFn = unsafe { std::mem::transmute(raw_fn) };
+        if let Some(ty) = hook(worker, worker.get_root(r_callable)) {
+            worker.pop_roots_to(mark);
+            return Some(ty);
+        }
+    }
+    let callable = worker.get_root(r_callable);
+    worker.pop_roots_to(mark);
+    if unsafe { value_layout(callable) } == Some(ObjectLayout::HostClosure) {
+        let raw = value_as_raw_ptr(callable);
+        let hc =
+            unsafe { ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+        let hc_ref = unsafe { hc.as_ref() };
+        let ok_ty = *hc_ref.return_ty();
+        let err_ty = *hc_ref.throws_ty();
+        return Some(worker.alloc_future_ty_from_parts(ok_ty, err_ty));
+    }
+    None
+}
+
+/// Resolves `Future<T, E>` for a `Plan` rooted at `r_plan`, preferring `Plan`'s
+/// type-argument slots and falling back to `Plan.body`'s callable signature.
+fn resolve_plan_future_ty(
+    worker: &mut OSWorker,
+    r_plan: usize,
+    body_slot: usize,
+) -> Option<ThinPtr<TypeObject>> {
+    let plan_val = worker.get_root(r_plan);
+    if let Some(ty) = synthesize_future_ty_from_plan(worker, plan_val) {
+        return Some(ty);
+    }
+    if unsafe { value_layout(plan_val) } != Some(ObjectLayout::Instance) {
+        return None;
+    }
+    let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(plan_val)) };
+    let body_val = unsafe { (*slots.add(body_slot)).get_relaxed() };
+    synthesize_future_ty_from_callable(worker, body_val)
 }
 
 #[cfg(test)]

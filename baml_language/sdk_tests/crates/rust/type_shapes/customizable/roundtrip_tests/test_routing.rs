@@ -15,36 +15,36 @@ use baml_sdk::{Foo, make_foo, round_trip_foo};
 
 #[tokio::test]
 async fn test_routing_make_foo() {
-    assert_eq!(make_foo(3).await.unwrap().v, 3);
+    assert_eq!(make_foo(3).await.unwrap().v().unwrap(), 3);
 }
 
 #[tokio::test]
 async fn test_routing_round_trip_foo() {
-    let f = Foo { v: 10 };
+    let f = Foo::new(10).unwrap();
     assert_eq!(round_trip_foo(f.clone()).await.unwrap(), f);
 }
 
 #[tokio::test]
 async fn test_routing_round_trip_thing_from_ab() {
-    let t = Thing { v: 1 };
+    let t = Thing::new(1).unwrap();
     assert_eq!(round_trip_thing_from_ab(t.clone()).await.unwrap(), t);
 }
 
 #[tokio::test]
 async fn test_routing_round_trip_root_foo_from_ab() {
-    let f = Foo { v: 2 };
+    let f = Foo::new(2).unwrap();
     assert_eq!(round_trip_root_foo_from_ab(f.clone()).await.unwrap(), f);
 }
 
 #[tokio::test]
 async fn test_routing_round_trip_deep_thing_from_a() {
-    let t = Thing { v: 4 };
+    let t = Thing::new(4).unwrap();
     assert_eq!(round_trip_deep_thing_from_a(t.clone()).await.unwrap(), t);
 }
 
 #[tokio::test]
 async fn test_routing_round_trip_deep_thing_from_lorem() {
-    let t = Thing { v: 5 };
+    let t = Thing::new(5).unwrap();
     assert_eq!(
         round_trip_deep_thing_from_lorem(t.clone()).await.unwrap(),
         t
@@ -53,25 +53,19 @@ async fn test_routing_round_trip_deep_thing_from_lorem() {
 
 #[tokio::test]
 async fn test_routing_round_trip_resume() {
-    let r = Resume {
-        name: "ada".to_string(),
-        email: None,
-    };
+    let r = Resume::new("ada", None).unwrap();
     assert_eq!(round_trip_resume(r.clone()).await.unwrap(), r);
 }
 
 #[tokio::test]
 async fn test_routing_round_trip_root_foo() {
-    let f = Foo { v: 6 };
+    let f = Foo::new(6).unwrap();
     assert_eq!(round_trip_root_foo(f.clone()).await.unwrap(), f);
 }
 
 #[tokio::test]
 async fn test_routing_round_trip_lorem_resume_from_ipsum() {
-    let r = Resume {
-        name: "grace".to_string(),
-        email: Some("g@x.com".to_string()),
-    };
+    let r = Resume::new("grace", Some("g@x.com")).unwrap();
     assert_eq!(
         round_trip_lorem_resume_from_ipsum(r.clone()).await.unwrap(),
         r

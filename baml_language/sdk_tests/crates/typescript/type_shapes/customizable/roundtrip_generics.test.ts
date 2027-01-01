@@ -1,6 +1,6 @@
 // Roundtrip coverage for baml_sdk/generics — ported from test_generics.py.
-// (Concretely-instantiated generic class round trips; TS generics are erased.)
-import "./baml_sdk/index.js";
+// (Concretely-instantiated generic class round trips with explicit `$types`.)
+import { ListRef } from "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import {
   Wrapper,
@@ -18,42 +18,55 @@ import {
 } from "./baml_sdk/generics/index.js";
 
 describe("roundtrip generics", async () => {
-  // The four tests below pass a *generic* class instance directly as a function
-  // argument. The TS encoder now emits a generic instance as a FQN-tagged
-  // `class_value` carrying the value-level class type-args channel (`class_ty`),
-  // built from each generic class's static `$generic` param list and optional
-  // `$types` field — so the engine decodes it to an `Instance` instead of a
-  // bare map and accepts it into the generic class slot. (No `$types` is passed
-  // here, so each arg lowers to the unknown/top type, which is a compatible
-  // wildcard against the declared concrete args.)
   it("generics_round_trip_wrapper_int", async () => {
-    const w = new Wrapper({ value: 5 });
-    expect(await round_trip_wrapper_int(w)).toEqual(w);
+    const w = new Wrapper<number>({ value: 5, $types: { T: "int" } });
+    expect(await round_trip_wrapper_int(w)).toBe(w);
   });
   it("generics_round_trip_generic_linked_list_int", async () => {
-    const ll = new GenericLinkedList({ value: 1, next: new GenericLinkedList({ value: 2, next: null }) });
-    expect(await round_trip_generic_linked_list_int(ll)).toEqual(ll);
+    const ll = new GenericLinkedList<number>({
+      value: 1,
+      next: new GenericLinkedList<number>({ value: 2, next: null, $types: { T: "int" } }),
+      $types: { T: "int" },
+    });
+    expect(await round_trip_generic_linked_list_int(ll)).toBe(ll);
   });
   it("generics_round_trip_generic_binary_tree_int", async () => {
-    const t = new GenericBinaryTree({ value: 1, left: null, right: null });
-    expect(await round_trip_generic_binary_tree_int(t)).toEqual(t);
+    const t = new GenericBinaryTree<number>({ value: 1, left: null, right: null, $types: { T: "int" } });
+    expect(await round_trip_generic_binary_tree_int(t)).toBe(t);
   });
   it("generics_round_trip_box_int", async () => {
-    const b = new Box({ value: 3, wrapped: new Wrapper({ value: 4 }) });
-    expect(await round_trip_box_int(b)).toEqual(b);
+    const b = new Box<number>({
+      value: 3,
+      wrapped: new Wrapper<number>({ value: 4, $types: { T: "int" } }),
+      $types: { T: "int" },
+    });
+    expect(await round_trip_box_int(b)).toBe(b);
   });
   it("generics_round_trip_nested_generics", async () => {
     const n = new NestedGenerics({
-      ww: new Wrapper({ value: new Wrapper({ value: 1 }) }),
-      wl: new Wrapper({ value: [1, 2] }),
-      wr: new Wrapper({ value: new GenericLinkedList({ value: 9, next: null }) }),
+      ww: new Wrapper<Wrapper<number>>({
+        value: new Wrapper<number>({ value: 1, $types: { T: "int" } }),
+        $types: { T: { class: Wrapper, args: ["int"] } },
+      }),
+      wl: new Wrapper<ListRef<number>>({
+        value: new ListRef<number>("int", [1, 2]),
+        $types: { T: { list: "int" } },
+      }),
+      wr: new Wrapper<GenericLinkedList<number>>({
+        value: new GenericLinkedList<number>({ value: 9, next: null, $types: { T: "int" } }),
+        $types: { T: { class: GenericLinkedList, args: ["int"] } },
+      }),
     });
-    expect(await round_trip_nested_generics(n)).toEqual(n);
+    expect(await round_trip_nested_generics(n)).toBe(n);
   });
   it("generics_round_trip_differing_instantiation", async () => {
     const d = new DifferingInstantiation({
-      list: new GenericLinkedList({ value: new Wrapper({ value: 1 }), next: null }),
+      list: new GenericLinkedList<Wrapper<number>>({
+        value: new Wrapper<number>({ value: 1, $types: { T: "int" } }),
+        next: null,
+        $types: { T: { class: Wrapper, args: ["int"] } },
+      }),
     });
-    expect(await round_trip_differing_instantiation(d)).toEqual(d);
+    expect(await round_trip_differing_instantiation(d)).toBe(d);
   });
 });
