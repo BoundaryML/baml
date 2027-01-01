@@ -10,6 +10,10 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use baml_cranelift::NativeObject;
 
+mod lld;
+
+use lld::Linker;
+
 const RUNTIME_LIB_ENV: &str = "BAML_RUNTIME_LIB";
 pub(crate) const BOUNDARY_LIB_ENV: &str = "BAML_BOUNDARY_LIB";
 const NATIVE_COMPILER_LIB_ENV: &str = "BAML_NATIVE_COMPILER_LIB";
@@ -95,7 +99,7 @@ pub(crate) struct ToolchainEnv {
 impl ToolchainEnv {
     pub(crate) fn from_process() -> Self {
         let exe_dir = std::env::current_exe().ok().and_then(|exe| {
-            let resolved = fs::canonicalize(&exe).unwrap_or(exe);
+            let resolved = dunce::canonicalize(&exe).unwrap_or(exe);
             resolved.parent().map(Path::to_path_buf)
         });
         Self {
@@ -491,7 +495,7 @@ pub fn link_wasm_artifact(
     export_runtime_for_dynamic: bool,
     dynamic_std_exports: &[String],
 ) -> Result<()> {
-    let lld = resolve_baml_lld()?;
+    let lld = resolve_wasm_lld()?;
     let tmp = tempfile::Builder::new()
         .prefix("baml-wasm-link-")
         .tempdir()
@@ -1099,13 +1103,49 @@ fn validate_static_lib_file(
     )
 }
 
-pub(crate) fn resolve_baml_lld() -> Result<PathBuf> {
+/// The linker for WebAssembly. Rust's own build of it is over twice as fast at
+/// optimizing our archives as `baml-lld`, with the same output, so it is used when
+/// the Rust that made them is installed. An older one cannot read them.
+pub(crate) fn resolve_wasm_lld() -> Result<PathBuf> {
     let env_val = non_empty_os_var(BAML_LLD_ENV);
     let mut env = ToolchainEnv::from_process();
     if env_val.is_none() {
+        let pinned = run_rustc_print_sysroot(OsStr::new("rustc"), Some(crate::rust::RUST_VERSION));
+        if let Some(lld) = pinned.map(|sysroot| rustup_lld(&sysroot, &env.host_triple))
+            && lld.is_file()
+        {
+            return Ok(lld);
+        }
         env = env.with_pinned_rustc_sysroot();
     }
     resolve_baml_lld_in(&env, env_val.as_deref())
+}
+
+fn rustup_lld(sysroot: &Path, host_triple: &str) -> PathBuf {
+    sysroot
+        .join("lib")
+        .join("rustlib")
+        .join(host_triple)
+        .join("bin")
+        .join(format!("rust-lld{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// The linker for Cargo, which tells how to call it by its name, so it cannot be
+/// the toolchain's own `baml-lld`.
+pub(crate) fn resolve_rust_lld() -> Result<PathBuf> {
+    let env_val = non_empty_os_var(BAML_LLD_ENV);
+    let env = rust_lld_env(ToolchainEnv::from_process());
+    resolve_baml_lld_in(&env, env_val.as_deref())
+}
+
+/// `env` without the places where a BAML toolchain keeps its `baml-lld`.
+fn rust_lld_env(env: ToolchainEnv) -> ToolchainEnv {
+    let env = env.with_pinned_rustc_sysroot();
+    ToolchainEnv {
+        rustc_sysroot: env.rustc_sysroot,
+        host_triple: env.host_triple,
+        ..ToolchainEnv::default()
+    }
 }
 
 fn resolve_baml_lld_in(env: &ToolchainEnv, env_val: Option<&OsStr>) -> Result<PathBuf> {
@@ -1163,12 +1203,7 @@ fn resolve_baml_lld_in(env: &ToolchainEnv, env_val: Option<&OsStr>) -> Result<Pa
     }
 
     if let Some(sysroot) = &env.rustc_sysroot {
-        let host_candidate = sysroot
-            .join("lib")
-            .join("rustlib")
-            .join(&env.host_triple)
-            .join("bin")
-            .join(&rust_lld_name);
+        let host_candidate = rustup_lld(sysroot, &env.host_triple);
         if host_candidate.is_file() {
             return Ok(host_candidate);
         }
@@ -1354,24 +1389,6 @@ pub(crate) fn find_executable_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-pub(crate) fn resolve_sysroot(
-    target_triple: &str,
-    runtime_lib: &Path,
-    ignore_env: bool,
-) -> Result<PathBuf> {
-    let env_val = target_os_var(BAML_SYSROOT_ENV, ignore_env);
-    let mut env = ToolchainEnv::from_process();
-    if env_val.is_none() && is_linux_musl(target_triple) {
-        env = env.with_rustc_sysroot();
-    }
-    resolve_sysroot_in(
-        &env,
-        env_val.as_deref(),
-        runtime_lib.parent(),
-        target_triple,
-    )
-}
-
 fn dir_looks_like_flat_sysroot(dir: &Path) -> bool {
     ["crt1.o", "Scrt1.o", "libc.a", "libc.so"]
         .iter()
@@ -1490,17 +1507,30 @@ pub fn link_native_artifact(
     release_mode: bool,
     symbols: LinkSymbols,
 ) -> Result<()> {
-    let host = host_target_triple();
-    let is_host = target_triple == host;
     let baml_cc = target_os_var(BAML_CC_ENV, extras.ignore_env);
-    let linker_override = if is_linux(target_triple) && !is_host {
-        // When cross-linking Linux targets from a non-Linux host (e.g. macOS),
-        // do not let a host `CC=clang` hijack pure `baml-lld` cross-linking.
-        baml_cc.clone()
-    } else {
-        resolve_linker_override(target_triple, extras.ignore_env)
-    };
-    validate_linker_target(target_triple, &host, linker_override.is_some())?;
+    let baml_lld = non_empty_os_var(BAML_LLD_ENV);
+    let baml_sysroot = target_os_var(BAML_SYSROOT_ENV, extras.ignore_env);
+    let has_user_rust = !extras.archives.is_empty();
+    let linker = lld::Choice {
+        env: ToolchainEnv::from_process(),
+        baml_cc: baml_cc.as_deref(),
+        baml_lld: baml_lld.as_deref(),
+        baml_sysroot: baml_sysroot.as_deref(),
+        has_user_rust,
+        runtime_lib,
+        std_libs,
+        target: target_triple,
+        output_kind,
+    }
+    .linker()?;
+    let linker_override = resolve_linker_override(target_triple, extras.ignore_env);
+    if linker == Linker::System {
+        validate_linker_target(
+            target_triple,
+            &host_target_triple(),
+            linker_override.is_some(),
+        )?;
+    }
 
     let output_dir = match output_path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => {
@@ -1548,12 +1578,11 @@ pub fn link_native_artifact(
         .unwrap_or_else(|| OsString::from(staged_name));
 
     let (linker_label, output) = invoke_linker(
+        &linker,
         target_triple,
-        &host,
         output_kind,
         release_mode,
         &soname,
-        baml_cc.as_deref(),
         linker_override.as_deref(),
         staging.path(),
         &obj_path,
@@ -1582,6 +1611,18 @@ pub fn link_native_artifact(
                 "\n`{}` does not define the `baml_lib_*` functions: build it with \
                  `cargo build -p bex2_boundary --features library`",
                 runtime_lib.display()
+            ));
+        }
+        if baml_sysroot.is_none()
+            && matches!(linker, Linker::Lld { .. })
+            && !is_linux_musl(target_triple)
+            && stderr.contains("undefined symbol")
+        {
+            detail.push_str(&format!(
+                "\nThe libraries that BAML ships for `{target_triple}` only have what its own \
+                 archives use. For Rust code or other archives that need more, set \
+                 `{BAML_SYSROOT_ENV}` to a sysroot of the target, or `{BAML_CC_ENV}` to a \
+                 linker for it."
             ));
         }
         anyhow::bail!(
@@ -2169,7 +2210,8 @@ fn build_lld_linux_args(
         }
         args.extend(["--dynamic-linker", linux_dynamic_linker(target_triple)?].map(OsString::from));
     }
-    args.push(OsString::from("--gc-sections"));
+    // Packaging and crash tools look for it, and compiler drivers ask for it too.
+    args.extend(["--gc-sections", "--build-id=sha1"].map(OsString::from));
     if release_mode {
         args.push(OsString::from("--strip-debug"));
     }
@@ -2191,8 +2233,10 @@ fn build_lld_linux_args(
         args.extend([OsString::from("-soname"), soname.to_os_string()]);
     }
     if let Some((exports, version_script)) = export_only {
+        // LLVM's linker has no `--require-defined`, but reports a symbol of the
+        // version script that nothing defines.
         for sym in exports {
-            args.push(OsString::from(format!("--require-defined={sym}")));
+            args.push(OsString::from(format!("--undefined={sym}")));
         }
         let mut vs = OsString::from("--version-script=");
         vs.push(version_script.as_os_str());
@@ -2229,8 +2273,10 @@ fn build_lld_linux_args(
         } else if let Some(libc_a) = find_sysroot_file(&search_dirs, "libc.a") {
             args.push(libc_a.into_os_string());
         }
-        if let Some(unwind) = find_sysroot_file(&search_dirs, "libunwind.a") {
-            args.push(unwind.into_os_string());
+        for name in ["libunwind.a", "libbaml_crt.a"] {
+            if let Some(library) = find_sysroot_file(&search_dirs, name) {
+                args.push(library.into_os_string());
+            }
         }
         args.push(OsString::from("--end-group"));
     } else {
@@ -2264,12 +2310,11 @@ fn run_linker_cmd(mut cmd: Command, label: String) -> Result<(String, Output)> {
 
 #[allow(clippy::too_many_arguments)]
 fn invoke_linker(
+    linker: &Linker,
     target_triple: &str,
-    host_triple: &str,
     output_kind: NativeOutputKind,
     release_mode: bool,
     soname: &OsStr,
-    baml_cc: Option<&OsStr>,
     linker_override: Option<&OsStr>,
     staging_dir: &Path,
     obj_path: &Path,
@@ -2298,6 +2343,39 @@ fn invoke_linker(
         .map(|p| safe_linker_path(p, is_msvc))
         .collect();
     let safe_out = safe_linker_path(staged_out, is_msvc);
+
+    if let Linker::Lld { lld, sysroot } = linker {
+        let exports_path = staging_dir.join("exports");
+        let exports = if let LinkSymbols::ExportOnly(exports) = symbols {
+            fs::write(
+                &exports_path,
+                lld::Link::exports_file(target_triple, exports),
+            )?;
+            Some((exports, exports_path.as_path()))
+        } else {
+            None
+        };
+        let args = lld::Link {
+            target: target_triple,
+            output_kind,
+            sysroot,
+            soname,
+            object: &safe_obj,
+            extra_objects: &safe_extra_objects,
+            extra_archives: &safe_extra_archives,
+            std_libs: &safe_std_libs,
+            runtime_lib: &safe_runtime,
+            extras,
+            release_mode,
+            exports,
+            output: &safe_out,
+        }
+        .args(lld)?;
+        let mut cmd = Command::new(lld);
+        prepend_rust_lld_dll_dir(&mut cmd, lld);
+        cmd.args(args);
+        return run_linker_cmd(cmd, lld.display().to_string());
+    }
 
     if is_apple_darwin(target_triple) {
         let (mut cmd, label) = cc_driver_command(linker_override);
@@ -2355,16 +2433,6 @@ fn invoke_linker(
         }
         run_linker_cmd(cmd, label)
     } else if is_linux(target_triple) {
-        let is_host = target_triple == host_triple;
-        let explicit_lld = non_empty_os_var(BAML_LLD_ENV).is_some();
-
-        let use_cc_driver = baml_cc.is_some()
-            || (is_host && output_kind == NativeOutputKind::Executable && !explicit_lld)
-            || (is_host
-                && output_kind == NativeOutputKind::SharedLibrary
-                && !explicit_lld
-                && resolve_sysroot(target_triple, runtime_lib, extras.ignore_env).is_err());
-
         let version_script_path = if let LinkSymbols::ExportOnly(exports) = symbols {
             let script = staging_dir.join("exports.map");
             let globals: String = exports.iter().map(|s| format!("{s}; ")).collect();
@@ -2374,89 +2442,60 @@ fn invoke_linker(
             None
         };
 
-        if use_cc_driver {
-            let (mut cmd, label) = cc_driver_command(linker_override);
-            if output_kind == NativeOutputKind::SharedLibrary {
-                cmd.arg("-shared")
-                    .arg("-Xlinker")
-                    .arg("-soname")
-                    .arg("-Xlinker")
-                    .arg(soname);
-            }
-            if let Some((exports, _)) = &version_script_path {
-                for sym in *exports {
-                    cmd.arg(format!("-Wl,--require-defined={sym}"));
-                }
-            }
-            cmd.arg(&safe_obj).args(&safe_extra_objects);
-            if !safe_extra_archives.is_empty() || !safe_std_libs.is_empty() {
-                cmd.arg("-Wl,--start-group")
-                    .args(&safe_extra_archives)
-                    .args(&safe_std_libs)
-                    .arg(&safe_runtime)
-                    .arg("-Wl,--end-group");
-            } else {
-                cmd.arg(&safe_runtime);
-            }
-            for dir in &extras.lib_dirs {
-                cmd.arg("-L").arg(dir);
-            }
-            // Rust has its own `libunwind.a` for musl, which `cc` does not find.
-            // What is in it also comes with `cc`.
-            let system_libs = if is_linux_musl(target_triple) {
-                filter_musl_static_libs(&extras.native_static_libs)
-            } else {
-                extras.native_static_libs.clone()
-            };
-            cmd.args(system_libs).arg("-o").arg(&safe_out);
-            match symbols {
-                LinkSymbols::Strip => {
-                    cmd.args(["-Wl,--gc-sections", "-Wl,--strip-debug"]);
-                }
-                LinkSymbols::Export => {
-                    cmd.arg("-rdynamic");
-                }
-                LinkSymbols::ExportOnly(_) => {
-                    if let Some((_, script)) = &version_script_path {
-                        cmd.args(["-Xlinker", "--version-script", "-Xlinker"])
-                            .arg(script);
-                    }
-                    cmd.arg("-Wl,--gc-sections");
-                    if release_mode {
-                        cmd.arg("-Wl,--strip-debug");
-                    }
-                }
-            }
-            cmd.args(["-lm", "-lpthread", "-ldl"]);
-            run_linker_cmd(cmd, label)
-        } else {
-            let lld_path = resolve_baml_lld()?;
-            let sysroot = resolve_sysroot(target_triple, runtime_lib, extras.ignore_env)?;
-            let export_only = version_script_path
-                .as_ref()
-                .map(|(exports, path)| (*exports, path.as_path()));
-            let args = build_lld_linux_args(
-                &lld_path,
-                target_triple,
-                output_kind,
-                &sysroot,
-                soname,
-                &safe_obj,
-                &safe_extra_objects,
-                &safe_extra_archives,
-                &safe_std_libs,
-                &safe_runtime,
-                extras,
-                &safe_out,
-                release_mode,
-                export_only,
-            )?;
-            let label = format!("{} -flavor gnu", lld_path.display());
-            let mut cmd = Command::new(&lld_path);
-            prepend_rust_lld_dll_dir(&mut cmd, &lld_path);
-            cmd.args(args);
-            run_linker_cmd(cmd, label)
+        let (mut cmd, label) = cc_driver_command(linker_override);
+        if output_kind == NativeOutputKind::SharedLibrary {
+            cmd.arg("-shared")
+                .arg("-Xlinker")
+                .arg("-soname")
+                .arg("-Xlinker")
+                .arg(soname);
         }
+        if let Some((exports, _)) = &version_script_path {
+            for sym in *exports {
+                cmd.arg(format!("-Wl,--require-defined={sym}"));
+            }
+        }
+        cmd.arg(&safe_obj).args(&safe_extra_objects);
+        if !safe_extra_archives.is_empty() || !safe_std_libs.is_empty() {
+            cmd.arg("-Wl,--start-group")
+                .args(&safe_extra_archives)
+                .args(&safe_std_libs)
+                .arg(&safe_runtime)
+                .arg("-Wl,--end-group");
+        } else {
+            cmd.arg(&safe_runtime);
+        }
+        for dir in &extras.lib_dirs {
+            cmd.arg("-L").arg(dir);
+        }
+        // Rust has its own `libunwind.a` for musl, which `cc` does not find.
+        // What is in it also comes with `cc`.
+        let system_libs = if is_linux_musl(target_triple) {
+            filter_musl_static_libs(&extras.native_static_libs)
+        } else {
+            extras.native_static_libs.clone()
+        };
+        cmd.args(system_libs).arg("-o").arg(&safe_out);
+        match symbols {
+            LinkSymbols::Strip => {
+                cmd.args(["-Wl,--gc-sections", "-Wl,--strip-debug"]);
+            }
+            LinkSymbols::Export => {
+                cmd.arg("-rdynamic");
+            }
+            LinkSymbols::ExportOnly(_) => {
+                if let Some((_, script)) = &version_script_path {
+                    cmd.args(["-Xlinker", "--version-script", "-Xlinker"])
+                        .arg(script);
+                }
+                cmd.arg("-Wl,--gc-sections");
+                if release_mode {
+                    cmd.arg("-Wl,--strip-debug");
+                }
+            }
+        }
+        cmd.args(["-lm", "-lpthread", "-ldl"]);
+        run_linker_cmd(cmd, label)
     } else if is_msvc {
         let mut out_arg = OsString::from("/OUT:");
         out_arg.push(safe_out.as_os_str());
@@ -3158,6 +3197,7 @@ mod tests {
         assert!(strs.windows(2).any(|w| w == ["-m", "elf_x86_64"]));
         assert!(strs.contains(&"--static".to_string()));
         assert!(strs.contains(&"--gc-sections".to_string()));
+        assert!(strs.contains(&"--build-id=sha1".to_string()));
         assert!(strs.contains(&"--strip-debug".to_string()));
         assert!(strs.windows(2).any(|w| w == ["-z", "noexecstack"]));
         assert!(!strs.contains(&"-lc".to_string()));

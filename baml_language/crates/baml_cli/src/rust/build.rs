@@ -584,7 +584,7 @@ fn set_linker(command: &mut Command, triple: &str) {
     let name = format!("{}_LINKER", cargo_target_env_prefix(triple));
     if native_link::non_empty_os_var(&name).is_none()
         && native_link::is_linux(triple)
-        && let Ok(lld) = native_link::resolve_baml_lld()
+        && let Ok(lld) = native_link::resolve_rust_lld()
     {
         command.env(name, lld);
     }

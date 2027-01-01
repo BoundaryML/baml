@@ -141,7 +141,6 @@ jobs:
           cp "$vsix" staging/assets/baml-vscode.vsix
           cp -R native-staging/lib staging/lib
           cp -R native-staging/rust staging/rust
-          "$BAML_PY" scripts/baml-native-toolchain check staging --target "$TARGET"
           if test -f "staging/bin/baml$suffix"; then
             exit 1
           fi
@@ -149,6 +148,7 @@ jobs:
           lld="$("$BAML_PY" scripts/baml-lld name --target "$TARGET" | tr -d '\r')"
           tar -xzf "baml-lld/$lld/baml-lld.tar.gz" -C staging
           "$BAML_PY" scripts/baml-lld check staging --target "$TARGET"
+          "$BAML_PY" scripts/baml-native-toolchain check staging --target "$TARGET"
           cp LICENSE staging/LICENSE
           echo "$VERSION" > staging/VERSION
           if [[ "$TARGET" == *windows-msvc ]]; then
