@@ -1,12 +1,12 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ffi::c_void,
     future::Future,
     pin::Pin,
     ptr::{self, NonNull},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, Weak,
+        Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak,
         atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
     },
     task::{Context, Poll},
@@ -32,6 +32,8 @@ use bex2_heap_types::{
 use crate::stackless::on_thread_stack;
 #[cfg(not(stackless))]
 use crate::switch::on_thread_stack;
+#[cfg(baml_loom)]
+use crate::sync_primitives::fence;
 use crate::{
     future::{
         FutureCallbackFn, WaiterNode, WaiterTarget, future_link_waiter, future_mark_observed,
@@ -44,6 +46,7 @@ use crate::{
         AdmissionTable, CancelNode, CancelTokenInner, ChannelInner, ChannelRequest, ChannelStatus,
         Need, PermitDropGuard, Ticket, WakeList, array_elements, snapshot_array_len_and_storage,
     },
+    sync_primitives::AtomicU64 as TaskState,
     task::{
         ActiveWait, BexTask, BexTaskRef, BexTaskSlab, BootSlots, LOCAL_TASK_CACHE_CAP,
         NativeFutureHandle, NativeFutureTask, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT,
@@ -51,7 +54,7 @@ use crate::{
         PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT,
         PARK_OP_SLEEP, PARK_OP_YIELD, RootCall, RootCallEnd, RunItem, TASK_DEAD, TASK_NOTIFIED,
         TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, catch_unwind_swallow,
-        pack_state_gen, unpack_task_handle,
+        pack_state_gen, unpack_state_gen, unpack_task_handle,
     },
 };
 
@@ -719,58 +722,70 @@ impl SchedulerWakeGate {
     }
 }
 
-/// The right to run a [`BexTask`], held by one worker at a time and handed over
-/// in the order workers asked for it: a task that yields goes behind those
-/// already waiting, instead of taking the permit straight back.
+/// Lets one [`BexTask`] run at a time, in the order they ask: a task that yields
+/// goes behind those already waiting, instead of going on at once.
 #[derive(Default)]
-struct TaskPermit {
-    tickets: Mutex<Tickets>,
-    released: Condvar,
-}
+struct TaskPermit(Mutex<Turns>);
 
 #[derive(Default)]
-struct Tickets {
-    next: u64,
-    serving: u64,
+struct Turns {
+    current: Turn,
+    /// Runnable tasks that are in no run queue.
+    waiting: VecDeque<RunItem>,
 }
 
-struct TaskPermitGuard<'a>(&'a TaskPermit);
+#[derive(Default, PartialEq)]
+enum Turn {
+    #[default]
+    Free,
+    Running,
+    /// For this task, which is in a run queue.
+    Next(RunItem),
+}
 
 impl TaskPermit {
-    fn tickets(&self) -> MutexGuard<'_, Tickets> {
-        self.tickets.lock().unwrap_or_else(PoisonError::into_inner)
+    fn turns(&self) -> MutexGuard<'_, Turns> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for the permit, as native code so a collection need not wait for
-    /// `worker`.
-    fn acquire(&self, worker: &mut OSWorker) -> TaskPermitGuard<'_> {
-        let mut tickets = self.tickets();
-        let ticket = tickets.next;
-        tickets.next += 1;
-        let free = tickets.serving == ticket;
-        drop(tickets);
-        if !free {
-            worker.in_native(|| {
-                drop(
-                    self.released
-                        .wait_while(self.tickets(), |tickets| tickets.serving != ticket)
-                        .unwrap_or_else(PoisonError::into_inner),
-                );
-            });
+    /// Whether `task` can run now. If not, it waits here until [`Self::pass_on`]
+    /// returns it.
+    #[inline(never)]
+    fn take(&self, task: RunItem) -> bool {
+        let mut turns = self.turns();
+        let can_run = turns.current == Turn::Free || turns.current == Turn::Next(task);
+        if can_run {
+            turns.current = Turn::Running;
+        } else {
+            turns.waiting.push_back(task);
         }
-        TaskPermitGuard(self)
+        can_run
     }
 
-    fn has_waiters(&self) -> bool {
-        let tickets = self.tickets();
-        tickets.next - tickets.serving > 1
+    /// Whether the next turn is kept for `task`.
+    #[cfg(not(stackless))]
+    fn is_kept_for(&self, task: RunItem) -> bool {
+        self.turns().current == Turn::Next(task)
+    }
+
+    /// Ends the current turn. Returns the task whose turn is next, to be queued.
+    fn pass_on(&self) -> Option<RunItem> {
+        let mut turns = self.turns();
+        let next = turns.waiting.pop_front();
+        turns.current = next.map_or(Turn::Free, Turn::Next);
+        next
     }
 }
 
-impl Drop for TaskPermitGuard<'_> {
+/// The turn of a running task ([`BexScheduler::one_task_at_a_time`]).
+struct TaskTurnGuard<'a>(&'a BexScheduler, &'a TaskPermit);
+
+impl Drop for TaskTurnGuard<'_> {
+    #[inline(never)]
     fn drop(&mut self) {
-        self.0.tickets().serving += 1;
-        self.0.released.notify_all();
+        if let Some(next) = self.1.pass_on() {
+            self.0.wake_run_item(next);
+        }
     }
 }
 
@@ -787,8 +802,8 @@ pub struct BexScheduler {
     max_workers: usize,
     migrate_stress: bool,
     workers: Vec<WorkerSlot>,
-    /// Held while a worker runs a [`BexTask`], when at most one may run at a
-    /// time ([`Self::one_task_at_a_time`]).
+    /// Set when at most one [`BexTask`] may run at a time
+    /// ([`Self::one_task_at_a_time`]).
     task_permit: Option<TaskPermit>,
 
     timers: Timers,
@@ -936,13 +951,12 @@ impl BexScheduler {
         Self::build(runtime, max_workers, Some(TaskPermit::default()))
     }
 
-    /// Whether a worker holds a task it may not run until another worker's task
-    /// gives up its turn ([`Self::one_task_at_a_time`]). Such a task is in no
-    /// run queue.
+    /// Whether a task may not run until another one gives up its turn
+    /// ([`Self::one_task_at_a_time`]). Such a task is in no run queue.
     pub fn has_task_waiting_for_turn(&self) -> bool {
         self.task_permit
             .as_ref()
-            .is_some_and(TaskPermit::has_waiters)
+            .is_some_and(|permit| !permit.turns().waiting.is_empty())
     }
 
     fn build(
@@ -1438,6 +1452,7 @@ impl BexScheduler {
         if self.shutdown.load(Ordering::SeqCst)
             || self.runtime.scheduler.load(Ordering::Acquire).is_null()
         {
+            self.give_up_turn(RunItem::from_bex_task(task));
             return;
         }
 
@@ -1487,42 +1502,11 @@ impl BexScheduler {
         }
     }
 
-    /// Atomically transitions `(task, expected_gen)` from `TASK_PARKED -> TASK_RUNNABLE`
-    /// (returning `true`, meaning caller must enqueue `task`) or `TASK_PARKING -> TASK_NOTIFIED`
-    /// (returning `false`, meaning parking worker will self-resume).
+    /// See [`wake_waiting`].
     #[inline]
     pub(crate) fn try_claim_parked_task(task: *mut BexTask, expected_gen: u32) -> bool {
-        if task.is_null() {
-            return false;
-        }
         // SAFETY: `task` is a non-moving slab entry valid for scheduler lifetime.
-        let t = unsafe { &*task };
-        let parked = pack_state_gen(TASK_PARKED, expected_gen);
-        let runnable = pack_state_gen(TASK_RUNNABLE, expected_gen);
-        let parking = pack_state_gen(TASK_PARKING, expected_gen);
-        let notified = pack_state_gen(TASK_NOTIFIED, expected_gen);
-        loop {
-            // SeqCst load + CAS forms a full ARM64 Dekker barrier (`STLR`/`LDAR`)
-            // with the parking worker's `TASK_PARKING` SeqCst store.
-            let cur = t.state_and_gen.load(Ordering::SeqCst);
-            if cur == parked {
-                if t.state_and_gen
-                    .compare_exchange_weak(parked, runnable, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok()
-                {
-                    return true;
-                }
-            } else if cur == parking {
-                if t.state_and_gen
-                    .compare_exchange_weak(parking, notified, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok()
-                {
-                    return false;
-                }
-            } else {
-                return false;
-            }
-        }
+        !task.is_null() && wake_waiting(unsafe { &(*task).state_and_gen }, expected_gen)
     }
 
     pub(crate) fn wake_task(&self, task: *mut BexTask, expected_gen: u32) {
@@ -1551,6 +1535,7 @@ impl BexScheduler {
             // don't hang forever if the scheduler itself is still running.
             self.cancel_task(unsafe { (*task).handle() });
             if self.shutdown.load(Ordering::Acquire) {
+                self.give_up_turn(item);
                 return;
             }
         }
@@ -1558,6 +1543,16 @@ impl BexScheduler {
             self.enqueue_run_item(slot, item);
         } else {
             self.push_global(item);
+        }
+    }
+
+    /// Lets the next task run if it was the turn of `item`, which never will.
+    #[cfg(not(stackless))]
+    fn give_up_turn(&self, item: RunItem) {
+        if let Some(permit) = &self.task_permit
+            && permit.is_kept_for(item)
+        {
+            drop(TaskTurnGuard(self, permit));
         }
     }
 
@@ -1595,9 +1590,7 @@ impl BexScheduler {
                 unsafe { CancelNode::cancel_subtree(node, task_gen, &mut to_wake) };
             }
         }
-        for (task, task_gen) in to_wake {
-            self.wake_task(task, task_gen);
-        }
+        self.wake_tasks(to_wake);
         transitioned
     }
 
@@ -1745,9 +1738,7 @@ impl BexScheduler {
         let mut wakes = Vec::new();
         let cancelled =
             unsafe { CancelNode::cancel_subtree(node, task_ref.generation, &mut wakes) };
-        for (w, g) in wakes {
-            self.wake_task(w, g);
-        }
+        self.wake_tasks(wakes);
         cancelled
     }
 
@@ -2061,13 +2052,9 @@ impl BexScheduler {
             let needs = Need::slots(semaphores);
             let ticket = self.admissions.request(needs, child, child_gen);
             child_ref.admission = Some(Arc::clone(&ticket));
-            let ready = || ticket.is_granted() || unsafe { (*child).is_cancelled() };
-            while !ready() {
-                let wait = ActiveWait::Admission {
-                    ticket: Arc::clone(&ticket),
-                    shielded: false,
-                };
-                if self.park_unless(child, wait, ready) {
+            if !ticket.is_granted() {
+                child_ref.active_wait = ActiveWait::Admission { ticket };
+                if let StepNext::YieldToScheduler = self.drive_wait(slot, worker, child) {
                     return future_val;
                 }
             }
@@ -2076,16 +2063,21 @@ impl BexScheduler {
         future_val
     }
 
+    #[allow(
+        clippy::inline_always,
+        reason = "measured: every task step pays for the call"
+    )]
+    #[inline(always)]
     fn run_task_step(
         self: &Arc<Self>,
         slot: Option<usize>,
         worker: &mut OSWorker,
         task: *mut BexTask,
     ) {
-        let _turn = self
-            .task_permit
-            .as_ref()
-            .map(|permit| permit.acquire(worker));
+        let _turn = match &self.task_permit {
+            Some(permit) if !permit.take(RunItem::from_bex_task(task)) => return,
+            permit => permit.as_ref().map(|permit| TaskTurnGuard(self, permit)),
+        };
         let ws = slot.map(|s| &self.workers[s]);
         let turn = backend::TaskTurn::begin(worker, ws);
         loop {
@@ -2093,9 +2085,9 @@ impl BexScheduler {
             let t = unsafe { &mut *task };
 
             if !matches!(t.active_wait, ActiveWait::None) {
-                match self.resolve_active_wait(slot, worker, task) {
-                    WaitResolution::Resume => {}
-                    WaitResolution::ReParked | WaitResolution::FinishedCancelled => return,
+                match self.resume_wait(slot, worker, task) {
+                    StepNext::ContinueSameTask => {}
+                    StepNext::YieldToScheduler => return,
                 }
             }
 
@@ -2409,196 +2401,292 @@ impl BexScheduler {
         }
     }
 
-    fn resolve_active_wait(
+    /// Runs the wait in `task.active_wait`, new or resumed. If it has ended, the
+    /// task continues with the outcome. If not, the task is parked or queued, and
+    /// may be running on another worker by the time this returns.
+    fn drive_wait(
         &self,
         slot: Option<usize>,
         worker: &mut OSWorker,
         task: *mut BexTask,
-    ) -> WaitResolution {
-        // SAFETY: Exclusive runnable ownership of `task`.
-        let t = unsafe { &mut *task };
-        // Explicitly abandoned roots (e.g. `close()` / `cancel_root_task`) must
-        // retire even shielded waits instead of re-parking with a live stack.
-        let abandoned = self.is_root_abandoned(task);
-        let wait = std::mem::replace(&mut t.active_wait, ActiveWait::None);
-        match wait {
-            ActiveWait::None => WaitResolution::Resume,
-            ActiveWait::SingleFuture { shielded } => {
-                if self.park_on_single_future(worker, task, shielded) {
-                    WaitResolution::ReParked
-                } else {
-                    WaitResolution::Resume
-                }
-            }
-            ActiveWait::AwaitAny { nodes, shielded } => {
-                // The nodes stay visible to the GC while they are linked.
-                t.active_wait = ActiveWait::AwaitAny { nodes, shielded };
-                if self.park_on_first_future(worker, task) {
-                    WaitResolution::ReParked
-                } else {
-                    WaitResolution::Resume
-                }
-            }
-            ActiveWait::Sleep {
-                deadline_ns,
-                timer,
-                shielded,
-            } => {
-                let shielded = shielded && !abandoned;
-                if abandoned || (!shielded && t.is_cancelled()) {
-                    if let Some(h) = timer {
-                        let _ = self.cancel_timer(h);
-                    }
-                    t.park_val0 = Value::NULL;
-                    Self::set_task_cancelled_exception(worker, task);
-                    return WaitResolution::Resume;
-                }
-                let now = monotonic_now_ns();
-                if now >= deadline_ns {
-                    if let Some(h) = timer {
-                        let _ = self.cancel_timer(h);
-                    }
-                    t.park_val0 = Value::NULL;
-                    // SAFETY: `task` has a valid `SwitchFrame`.
-                    unsafe { t.set_switch_frame_result(Value::NULL) };
-                    return WaitResolution::Resume;
-                }
-                let task_gen = t.generation(Ordering::Acquire);
-                t.set_state(TASK_PARKING, Ordering::SeqCst);
-                let armed_timer = match timer {
-                    Some(h) if h.is_valid() => Some(h),
-                    _ => Some(self.arm_timer(
-                        slot,
-                        deadline_ns,
-                        TimerTarget::BexTask { task, task_gen },
-                    )),
-                };
-                t.active_wait = ActiveWait::Sleep {
-                    deadline_ns,
-                    timer: armed_timer,
-                    shielded,
-                };
-                if abandoned || (!shielded && t.is_cancelled()) || monotonic_now_ns() >= deadline_ns
-                {
-                    t.set_state(TASK_RUNNABLE, Ordering::Release);
-                    return self.resolve_active_wait(slot, worker, task);
-                }
-                if self.commit_park(task) {
-                    WaitResolution::ReParked
-                } else {
-                    self.resolve_active_wait(slot, worker, task)
-                }
-            }
-            ActiveWait::AsyncOp { op_ptr, shielded } => {
-                let shielded = shielded && !abandoned;
-                // Re-poll directly on `OSWorker.scheduler_sp` (8 MiB OS stack!) without
-                // returning to `BexTaskStack` until `DONE`, `THREW`, or `Cancelled`!
-                match self.poll_async_op_on_scheduler_sp(slot, worker, task, op_ptr, shielded) {
-                    StepNext::ContinueSameTask => WaitResolution::Resume,
-                    StepNext::YieldToScheduler => WaitResolution::ReParked,
-                }
-            }
-            ActiveWait::Admission { ticket, shielded } => {
-                self.wait_for_admission(slot, worker, task, &ticket, shielded)
-            }
-            ActiveWait::FinalizerQueue => {
-                self.finalizers
-                    .parked_on_queue
-                    .store(false, Ordering::SeqCst);
-                match self.dispatch_or_park_finalizer(task) {
-                    StepNext::ContinueSameTask => WaitResolution::Resume,
-                    StepNext::YieldToScheduler => WaitResolution::ReParked,
-                }
-            }
-            ActiveWait::FinalizerEpoch {
-                target_epoch,
-                shielded,
-            } => {
-                let shielded = shielded && !abandoned;
-                let fq = self.runtime.heap.finalizer_queue();
-                if fq.completed_epoch() >= target_epoch {
-                    let task_gen = t.generation(Ordering::Acquire);
-                    self.finalizers
-                        .waiters
-                        .lock()
-                        .unwrap()
-                        .retain(|w| !(w.task == task && w.expected_gen == task_gen));
-                    // SAFETY: `task` has a valid `SwitchFrame`.
-                    unsafe { t.set_switch_frame_raw_result(0, 0) };
-                    return WaitResolution::Resume;
-                }
-                if abandoned || (!shielded && t.is_cancelled()) {
-                    let task_gen = t.generation(Ordering::Acquire);
-                    self.finalizers
-                        .waiters
-                        .lock()
-                        .unwrap()
-                        .retain(|w| !(w.task == task && w.expected_gen == task_gen));
-                    Self::set_task_cancelled_exception(worker, task);
-                    return WaitResolution::Resume;
-                }
-                match self.park_on_finalizer_epoch(slot, worker, task, target_epoch, shielded) {
-                    StepNext::ContinueSameTask => WaitResolution::Resume,
-                    StepNext::YieldToScheduler => WaitResolution::ReParked,
-                }
-            }
-            ActiveWait::Channel { timer } => self.wait_on_channel(slot, worker, task, timer),
+    ) -> StepNext {
+        // SAFETY: Exclusive ownership of `task`.
+        if !matches!(unsafe { &(*task).active_wait }, ActiveWait::AsyncOp { .. }) {
+            return self.poll_until_parked(slot, worker, task);
         }
+        // Polling an operation runs code of its own, which counts as a run of the task.
+        let ws = slot.map(|s| &self.workers[s]);
+        // Another task may have run since this one suspended.
+        // SAFETY: Exclusive ownership of `task`.
+        #[cfg(stackless)]
+        worker.set_top_fp(unsafe { (*task).sp });
+        *worker.ext.current_task = task.cast::<c_void>();
+        if let Some(ws) = ws {
+            ws.preempt_requested.store(false, Ordering::Relaxed);
+            self.begin_run(ws);
+        }
+        let step = self.poll_until_parked(slot, worker, task);
+        if let Some(ws) = ws {
+            Self::end_run(ws);
+            ws.preempt_requested.store(false, Ordering::Relaxed);
+        }
+        *worker.ext.current_task = ptr::null_mut();
+        worker.set_task_stack_limit(ptr::null_mut());
+        step
     }
 
-    /// Parks `task` on `wait`, unless `ready` says that it can go on. Once this
-    /// returns `true`, another worker may be running the task.
-    fn park_unless(
+    /// [`Self::drive_wait`] for a task that was woken. Its wait has mostly ended, so
+    /// this looks before it makes the task ready to park again.
+    fn resume_wait(
         &self,
+        slot: Option<usize>,
+        worker: &mut OSWorker,
         task: *mut BexTask,
-        wait: ActiveWait,
-        ready: impl FnOnce() -> bool,
-    ) -> bool {
-        // SAFETY: Exclusive runnable ownership of `task`.
-        let t = unsafe { &mut *task };
-        t.set_state(TASK_PARKING, Ordering::SeqCst);
-        t.active_wait = wait;
-        // A wake before the state was set did nothing, so look again.
-        if !ready() && self.commit_park(task) {
-            return true;
+    ) -> StepNext {
+        // SAFETY: Exclusive ownership of `task`.
+        if !matches!(unsafe { &(*task).active_wait }, ActiveWait::AsyncOp { .. })
+            && let Some(end) = self.poll_wait(slot, worker, task, 1)
+        {
+            self.end_wait(worker, task, end);
+            return StepNext::ContinueSameTask;
         }
-        t.set_state(TASK_RUNNABLE, Ordering::Release);
+        self.drive_wait(slot, worker, task)
+    }
+
+    fn poll_until_parked(
+        &self,
+        slot: Option<usize>,
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+    ) -> StepNext {
+        let on_park = || {
+            if self.has_telemetry_hooks.load(Ordering::Acquire) {
+                let hook = self.telemetry_hooks.lock().unwrap().on_task_park;
+                if let Some(f) = hook {
+                    f(task);
+                }
+            }
+        };
+        // SAFETY: slab tasks never move.
+        let state = unsafe { &(*task).state_and_gen };
+        let mut polls = 0;
+        let poll = || {
+            polls += 1;
+            self.poll_wait(slot, worker, task, polls)
+        };
+        match wait_until(state, poll, on_park) {
+            None => StepNext::YieldToScheduler,
+            Some(WaitEnd::Yielded) => {
+                self.yield_run_item(RunItem::from_bex_task(task));
+                StepNext::YieldToScheduler
+            }
+            Some(end) => {
+                self.end_wait(worker, task, end);
+                StepNext::ContinueSameTask
+            }
+        }
+    }
+
+    /// Registers the wait in `task.active_wait` with what it waits for, unless
+    /// that is done, and returns how it ended, if it has. This is call number
+    /// `polls` since the task was last resumed.
+    ///
+    /// Where a wait can be both ready and cancelled, each kind decides which of
+    /// them wins. Programs can tell the difference.
+    fn poll_wait(
+        &self,
+        slot: Option<usize>,
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+        polls: u32,
+    ) -> Option<WaitEnd> {
+        let interrupted = self.is_interrupted(task);
+        // SAFETY: Exclusive ownership of `task`.
+        let t = unsafe { &mut *task };
+        match &mut t.active_wait {
+            ActiveWait::SingleFuture => {
+                let node = &raw mut t.await_node;
+                // SAFETY: `start_await` checked that it is a future. No safepoint is
+                // reached until it is last used, so it does not move. `node` is in a
+                // slab slot, which never moves.
+                unsafe {
+                    let fut = value_as_raw_ptr((*node).future).cast::<FutureObject>();
+                    if !future_link_waiter(fut, node) {
+                        Some(WaitEnd::Settled(fut))
+                    } else if !interrupted {
+                        None
+                    } else if future_unlink_waiter(fut, node) {
+                        Some(WaitEnd::Cancelled)
+                    } else {
+                        Some(WaitEnd::Settled(fut))
+                    }
+                }
+            }
+            // Cancellation comes first, so that `all_settled` and `with_timeout` never
+            // mistake it for an input's outcome or a deadline.
+            ActiveWait::AwaitAny { .. } => {
+                let winner = t.await_winner.load(Ordering::SeqCst);
+                if interrupted {
+                    Some(WaitEnd::Cancelled)
+                } else {
+                    (winner >= 0).then(|| WaitEnd::Value(Value::int(winner)))
+                }
+            }
+            ActiveWait::Sleep { deadline_ns, timer } => {
+                if interrupted {
+                    Some(WaitEnd::Cancelled)
+                } else if monotonic_now_ns() >= *deadline_ns {
+                    Some(WaitEnd::Value(Value::NULL))
+                } else {
+                    timer.get_or_insert_with(|| self.arm_task_timer(slot, *deadline_ns, task));
+                    None
+                }
+            }
+            ActiveWait::Admission { ticket } => {
+                if ticket.is_granted() {
+                    Some(WaitEnd::Value(Value::NULL))
+                } else if interrupted {
+                    self.wake_tasks(self.admissions.release(ticket));
+                    Some(WaitEnd::Cancelled)
+                } else {
+                    None
+                }
+            }
+            // Once a peer has completed the wait, that is how it ends.
+            ActiveWait::Channel { timer } => {
+                let waiter = &t.channel_waiter;
+                // SAFETY: this is the waiting task.
+                let request = unsafe { waiter.request() }.expect("a channel to wait on");
+                let (is_send, deadline_ns) = (request.is_send, request.deadline());
+                let stop = if interrupted {
+                    Some(ChannelStatus::Cancelled)
+                } else {
+                    request.is_expired().then_some(ChannelStatus::TimedOut)
+                };
+                // SAFETY: as above.
+                if let Some(outcome) = unsafe { waiter.poll(stop) } {
+                    return Some(Self::channel_wait_end(t, is_send, outcome));
+                }
+                if let Some(deadline_ns) = deadline_ns {
+                    timer.get_or_insert_with(|| self.arm_task_timer(slot, deadline_ns, task));
+                }
+                None
+            }
+            ActiveWait::AsyncOp { op_ptr } => {
+                let op_ptr = *op_ptr;
+                if !interrupted && polls > 1 && self.must_stop_polling(slot, polls) {
+                    return Some(WaitEnd::Yielded);
+                }
+                Self::poll_async_op(worker, task, op_ptr, interrupted)
+            }
+            ActiveWait::FinalizerQueue => self.poll_finalizer_queue(t),
+            ActiveWait::FinalizerEpoch { target_epoch } => {
+                let target_epoch = *target_epoch;
+                self.poll_finalizer_epoch(t, target_epoch, interrupted)
+            }
+            ActiveWait::None => unreachable!("no wait to poll"),
+        }
+    }
+
+    // The rare waits are out of line, so that the others need only a small stack frame.
+    #[inline(never)]
+    fn poll_finalizer_queue(&self, t: &mut BexTask) -> Option<WaitEnd> {
+        // From here on, whoever queues a finalizer wakes the task.
+        let parked_on_queue = &self.finalizers.parked_on_queue;
+        parked_on_queue.store(true, Ordering::SeqCst);
+        let cleanup = self.next_cleanup(t)?;
+        parked_on_queue.store(false, Ordering::SeqCst);
+        Some(WaitEnd::Raw(cleanup))
+    }
+
+    #[inline(never)]
+    fn poll_finalizer_epoch(
+        &self,
+        t: &mut BexTask,
+        target_epoch: u64,
+        interrupted: bool,
+    ) -> Option<WaitEnd> {
+        let task = ptr::from_mut(t);
+        let mut waiters = self.finalizers.waiters.lock().unwrap();
+        waiters.retain(|waiter| waiter.task != task);
+        if self.runtime.heap.finalizer_queue().completed_epoch() >= target_epoch {
+            Some(WaitEnd::Raw(0))
+        } else if interrupted {
+            Some(WaitEnd::Cancelled)
+        } else {
+            waiters.push(FinalizerEpochWaiter {
+                target_epoch,
+                task,
+                expected_gen: t.generation(Ordering::Acquire),
+            });
+            None
+        }
+    }
+
+    /// Clears `task.active_wait`, leaves what it is still registered with, and
+    /// makes the task resume with `end`.
+    fn end_wait(&self, worker: &mut OSWorker, task: *mut BexTask, end: WaitEnd) {
+        // SAFETY: Exclusive ownership of `task`.
+        let t = unsafe { &mut *task };
+        match &mut t.active_wait {
+            ActiveWait::SingleFuture => t.await_node.future = Value::NULL,
+            ActiveWait::AwaitAny { nodes } => Self::unlink_all(nodes),
+            ActiveWait::Sleep {
+                timer: Some(timer), ..
+            }
+            | ActiveWait::Channel { timer: Some(timer) } => {
+                self.cancel_timer(*timer);
+            }
+            _ => {}
+        }
         t.active_wait = ActiveWait::None;
-        false
-    }
-
-    /// Commits `TASK_PARKING -> TASK_PARKED`. Returns `true` if parked, `false`
-    /// if a concurrent wakeup transitioned `TASK_PARKING -> TASK_NOTIFIED` or
-    /// the task is an abandoned root (which must retire instead of parking).
-    fn commit_park(&self, task: *mut BexTask) -> bool {
-        // SAFETY: Exclusive parking ownership of `task`.
-        let t = unsafe { &mut *task };
-        if self.is_root_abandoned(task) {
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            return false;
-        }
-        if self.has_telemetry_hooks.load(Ordering::Acquire) {
-            let hook = self.telemetry_hooks.lock().unwrap().on_task_park;
-            if let Some(f) = hook {
-                f(task);
-            }
-        }
-        let cur_gen = t.generation(Ordering::Acquire);
-        // SeqCst CAS pairs with `try_claim_parked_task` SeqCst CAS on wakers.
-        match t.state_and_gen.compare_exchange(
-            pack_state_gen(TASK_PARKING, cur_gen),
-            pack_state_gen(TASK_PARKED, cur_gen),
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-        ) {
-            Ok(_) => true,
-            Err(_) => {
-                t.set_state(TASK_RUNNABLE, Ordering::Release);
-                false
-            }
+        match end {
+            // It waited for its semaphores. `run_task_step` starts it, or
+            // completes it if it is cancelled.
+            _ if !t.has_started => {}
+            // SAFETY: `task` has a valid `SwitchFrame`.
+            WaitEnd::Value(value) => unsafe { t.set_switch_frame_result(value) },
+            // SAFETY: as above.
+            WaitEnd::Raw(word) => unsafe { t.set_switch_frame_raw_result(word, 0) },
+            WaitEnd::Settled(future) => self.deliver_settled_future(worker, task, future),
+            WaitEnd::Threw | WaitEnd::Yielded => {}
+            WaitEnd::Cancelled => Self::set_task_cancelled_exception(worker, task),
         }
     }
 
+    #[inline(never)]
+    fn unlink_all(nodes: &mut [WaiterNode]) {
+        for node in nodes {
+            let fut = value_as_raw_ptr(node.future).cast::<FutureObject>();
+            // SAFETY: `fut` is valid: no safepoint was reached since the GC last
+            // updated `node`.
+            unsafe { future_unlink_waiter(fut, node) };
+        }
+    }
+
+    /// Whether `task` must stop waiting. An abandoned root ignores shields.
+    fn is_interrupted(&self, task: *mut BexTask) -> bool {
+        // SAFETY: slab tasks never move.
+        self.is_root_abandoned(task) || unsafe { !(*task).wait_shielded && (*task).is_cancelled() }
+    }
+
+    /// Arms a timer that wakes `task`.
+    fn arm_task_timer(
+        &self,
+        slot: Option<usize>,
+        deadline_ns: u64,
+        task: *mut BexTask,
+    ) -> TimerHandle {
+        // SAFETY: slab tasks never move.
+        let task_gen = unsafe { (*task).generation(Ordering::Acquire) };
+        self.arm_timer(slot, deadline_ns, TimerTarget::BexTask { task, task_gen })
+    }
+
+    #[allow(
+        clippy::inline_always,
+        reason = "measured: every task step pays for the call"
+    )]
+    #[inline(always)]
     fn handle_park_op(
         self: &Arc<Self>,
         slot: Option<usize>,
@@ -2606,37 +2694,66 @@ impl BexScheduler {
         task: *mut BexTask,
         op: u32,
     ) -> StepNext {
-        match op {
+        // SAFETY: Exclusive ownership of `task`.
+        let t = unsafe { &mut *task };
+        t.wait_shielded = t.shielded_depth > 0
+            || match op {
+                PARK_OP_ASYNC_AWAIT => t.park_extra != 0,
+                PARK_OP_CHANNEL_WAIT => t.park_extra & 2 != 0,
+                _ => t.park_arg != 0,
+            };
+        // Sets `active_wait`, unless the wait has ended already.
+        let ended = match op {
             PARK_OP_COMPLETE => {
                 self.handle_complete(slot, worker, task);
-                StepNext::YieldToScheduler
+                return StepNext::YieldToScheduler;
             }
-            PARK_OP_AWAIT_SLOW => self.handle_await_slow(worker, task),
-            PARK_OP_AWAIT_ANY => self.handle_await_any(worker, task),
-            PARK_OP_SLEEP => self.handle_sleep(slot, worker, task),
-            PARK_OP_ASYNC_AWAIT => self.handle_async_await(slot, worker, task),
+            PARK_OP_AWAIT_SLOW => Self::start_await(worker, task),
+            PARK_OP_AWAIT_ANY => {
+                t.active_wait = Self::start_await_any(t);
+                None
+            }
+            PARK_OP_SLEEP => {
+                t.active_wait = Self::start_sleep(t);
+                None
+            }
+            PARK_OP_ASYNC_AWAIT => match std::mem::take(&mut t.park_arg) {
+                0 => Some(WaitEnd::Value(Value::NULL)),
+                op => {
+                    t.active_wait = ActiveWait::AsyncOp {
+                        op_ptr: op as *mut c_void,
+                    };
+                    None
+                }
+            },
             PARK_OP_YIELD => {
-                // SAFETY: Exclusive ownership of `task`.
-                let t = unsafe { &mut *task };
                 // SAFETY: `task` has a valid `SwitchFrame`.
                 unsafe { t.set_switch_frame_result(Value::NULL) };
                 t.set_state(TASK_RUNNABLE, Ordering::Release);
                 self.yield_run_item(RunItem::from_bex_task(task));
-                StepNext::YieldToScheduler
+                return StepNext::YieldToScheduler;
             }
-            PARK_OP_ATOMIC_WAIT | PARK_OP_SEMAPHORE_WAIT => {
-                self.handle_admission_wait(slot, worker, task)
+            PARK_OP_ATOMIC_WAIT | PARK_OP_SEMAPHORE_WAIT => Self::start_admission_wait(t),
+            PARK_OP_FINALIZER_NEXT => {
+                self.finish_cleanup(t);
+                t.active_wait = ActiveWait::FinalizerQueue;
+                None
             }
-            PARK_OP_FINALIZER_NEXT => self.handle_finalizer_next(task),
-            PARK_OP_COLLECT_GARBAGE => self.handle_collect_garbage(slot, worker, task),
-            PARK_OP_CHANNEL_WAIT => self.handle_channel_wait(slot, worker, task),
+            PARK_OP_COLLECT_GARBAGE => self.start_collect_garbage(slot, worker, task),
+            PARK_OP_CHANNEL_WAIT => self.start_channel_wait(task),
             other => panic!("bex2_scheduler: unknown ParkOp {other}"),
+        };
+        match ended {
+            None => self.drive_wait(slot, worker, task),
+            Some(end) => {
+                self.end_wait(worker, task, end);
+                StepNext::ContinueSameTask
+            }
         }
     }
 
-    fn handle_finalizer_next(&self, task: *mut BexTask) -> StepNext {
-        // SAFETY: Exclusive runnable ownership of `run_finalizer_queue`.
-        let t = unsafe { &mut *task };
+    /// Ends the `cleanup()` hook that the finalizer task `t` ran last, if any.
+    fn finish_cleanup(&self, t: &mut BexTask) {
         debug_assert!(t.is_finalizer);
 
         if t.active_finalizer_epoch != 0 {
@@ -2669,28 +2786,15 @@ impl BexScheduler {
                 });
             }
         }
-
-        self.dispatch_or_park_finalizer(task)
     }
 
     fn complete_finalizer_epoch(&self, epoch: u64) {
         let completed = self.runtime.heap.finalizer_queue().mark_completed(epoch);
-        let ready_waiters: Vec<(*mut BexTask, u32)> = {
-            let mut waiters = self.finalizers.waiters.lock().unwrap();
-            let mut ready = Vec::new();
-            waiters.retain(|w| {
-                if w.target_epoch <= completed {
-                    ready.push((w.task, w.expected_gen));
-                    false
-                } else {
-                    true
-                }
-            });
-            ready
-        };
-        for (w, g) in ready_waiters {
-            self.wake_task(w, g);
-        }
+        let ready: Vec<_> = (self.finalizers.waiters.lock().unwrap())
+            .extract_if(.., |waiter| waiter.target_epoch <= completed)
+            .map(|waiter| (waiter.task, waiter.expected_gen))
+            .collect();
+        self.wake_tasks(ready);
 
         let drain_target = self.finalizers.drain_target_epoch.load(Ordering::SeqCst);
         if drain_target != 0 && completed >= drain_target {
@@ -2698,171 +2802,51 @@ impl BexScheduler {
         }
     }
 
-    fn dispatch_or_park_finalizer(&self, task: *mut BexTask) -> StepNext {
-        // SAFETY: Exclusive runnable ownership of `run_finalizer_queue`.
-        let t = unsafe { &mut *task };
+    /// Takes the next object to clean up off the finalizer queue. Returns its
+    /// `cleanup()` hook, for the finalizer task `t` to run.
+    fn next_cleanup(&self, t: &mut BexTask) -> Option<usize> {
         let fq = self.runtime.heap.finalizer_queue();
-
-        loop {
-            while let Some(item) = fq.pop() {
-                let already_cleaned = unsafe { item.instance.cast::<Object>().as_ref() }
-                    .flags()
-                    .contains(ObjectHeaderFlags::CLEANED_UP);
-                if already_cleaned {
-                    self.complete_finalizer_epoch(item.epoch);
-                    continue;
-                }
-                let cls_ref = unsafe { item.instance.as_ref().class().as_ref() };
-                let Some(cleanup_fn) =
-                    (unsafe { lookup_class_cleanup(cls_ref, item.cleanup_method_index) })
-                else {
-                    self.complete_finalizer_epoch(item.epoch);
-                    continue;
-                };
-
+        while let Some(item) = fq.pop() {
+            let already_cleaned = unsafe { item.instance.cast::<Object>().as_ref() }
+                .flags()
+                .contains(ObjectHeaderFlags::CLEANED_UP);
+            let cls_ref = unsafe { item.instance.as_ref().class().as_ref() };
+            let cleanup_fn = unsafe { lookup_class_cleanup(cls_ref, item.cleanup_method_index) };
+            if let Some(cleanup_fn) = cleanup_fn.filter(|_| !already_cleaned) {
                 // Root `item.instance` in `t.boot_receiver` so `baml_rt_finalizer_loop_trampoline`
                 // reloads the fresh GC-forwarded pointer on resume even across migrations/GCs.
                 t.boot_receiver = unsafe { instance_to_value(item.instance) };
                 t.active_finalizer_epoch = item.epoch;
-                // SAFETY: `run_finalizer_queue` has a valid `SwitchFrame`; passes `cleanup_fn` in `x0`/`rax`.
-                unsafe { t.set_switch_frame_raw_result(cleanup_fn as usize, 0) };
-                return StepNext::ContinueSameTask;
+                return Some(cleanup_fn as usize);
             }
-
-            t.set_state(TASK_PARKING, Ordering::SeqCst);
-            self.finalizers
-                .parked_on_queue
-                .store(true, Ordering::SeqCst);
-
-            if !fq.is_empty() {
-                self.finalizers
-                    .parked_on_queue
-                    .store(false, Ordering::SeqCst);
-                t.set_state(TASK_RUNNABLE, Ordering::Release);
-                continue;
-            }
-
-            t.active_wait = ActiveWait::FinalizerQueue;
-            if self.commit_park(task) {
-                return StepNext::YieldToScheduler;
-            }
-            t.active_wait = ActiveWait::None;
-            self.finalizers
-                .parked_on_queue
-                .store(false, Ordering::SeqCst);
+            self.complete_finalizer_epoch(item.epoch);
         }
+        None
     }
 
-    fn handle_collect_garbage(
+    #[inline(never)]
+    fn start_collect_garbage(
         &self,
         slot: Option<usize>,
         worker: &mut OSWorker,
         task: *mut BexTask,
-    ) -> StepNext {
-        // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let shielded = t.park_arg != 0 || t.shielded_depth > 0;
-        let in_finalizer_scope = t.in_finalizer_scope;
-        t.park_arg = 0;
-
+    ) -> Option<WaitEnd> {
         force_major_gc(worker);
         self.run_in_native(slot, worker, || self.runtime.heap.user_drops.finish());
 
         // Inside `run_finalizer_queue` or any transitive child spawned by a `cleanup()` hook:
         // return immediately to avoid self-deadlock / transitive child deadlock.
-        if in_finalizer_scope {
-            // SAFETY: `task` has a valid `SwitchFrame`.
-            unsafe { t.set_switch_frame_raw_result(0, 0) };
-            return StepNext::ContinueSameTask;
+        // SAFETY: slab tasks never move.
+        if unsafe { (*task).in_finalizer_scope } {
+            return Some(WaitEnd::Raw(0));
         }
-
-        let fq = self.runtime.heap.finalizer_queue();
-        let target_epoch = fq.enqueued_epoch();
-        if fq.completed_epoch() >= target_epoch {
-            // SAFETY: `task` has a valid `SwitchFrame`.
-            unsafe { t.set_switch_frame_raw_result(0, 0) };
-            return StepNext::ContinueSameTask;
+        let target_epoch = self.runtime.heap.finalizer_queue().enqueued_epoch();
+        if self.runtime.heap.finalizer_queue().completed_epoch() < target_epoch {
+            self.wake_finalizer_task();
         }
-
-        self.wake_finalizer_task();
-        self.park_on_finalizer_epoch(slot, worker, task, target_epoch, shielded)
-    }
-
-    fn park_on_finalizer_epoch(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-        target_epoch: u64,
-        shielded: bool,
-    ) -> StepNext {
         // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let fq = self.runtime.heap.finalizer_queue();
-
-        if fq.completed_epoch() >= target_epoch {
-            // SAFETY: `task` has a valid `SwitchFrame`.
-            unsafe { t.set_switch_frame_raw_result(0, 0) };
-            return StepNext::ContinueSameTask;
-        }
-        if !shielded && t.is_cancelled() {
-            Self::set_task_cancelled_exception(worker, task);
-            return StepNext::ContinueSameTask;
-        }
-
-        let task_gen = t.generation(Ordering::Acquire);
-        t.set_state(TASK_PARKING, Ordering::SeqCst);
-        {
-            let mut waiters = self.finalizers.waiters.lock().unwrap();
-            if fq.completed_epoch() >= target_epoch {
-                drop(waiters);
-                t.set_state(TASK_RUNNABLE, Ordering::Release);
-                // SAFETY: `task` has a valid `SwitchFrame`.
-                unsafe { t.set_switch_frame_raw_result(0, 0) };
-                return StepNext::ContinueSameTask;
-            }
-            if !shielded && t.is_cancelled() {
-                drop(waiters);
-                t.set_state(TASK_RUNNABLE, Ordering::Release);
-                Self::set_task_cancelled_exception(worker, task);
-                return StepNext::ContinueSameTask;
-            }
-            if !waiters
-                .iter()
-                .any(|w| w.task == task && w.expected_gen == task_gen)
-            {
-                waiters.push(FinalizerEpochWaiter {
-                    target_epoch,
-                    task,
-                    expected_gen: task_gen,
-                });
-            }
-        }
-        t.active_wait = ActiveWait::FinalizerEpoch {
-            target_epoch,
-            shielded,
-        };
-
-        if fq.completed_epoch() >= target_epoch || (!shielded && t.is_cancelled()) {
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            return match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
-                }
-            };
-        }
-
-        if self.commit_park(task) {
-            StepNext::YieldToScheduler
-        } else {
-            match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
-                }
-            }
-        }
+        unsafe { (*task).active_wait = ActiveWait::FinalizerEpoch { target_epoch } };
+        None
     }
 
     fn handle_complete(&self, slot: Option<usize>, worker: &mut OSWorker, task: *mut BexTask) {
@@ -2901,10 +2885,10 @@ impl BexScheduler {
         self.settle_and_free_spawned_task(slot, worker, task, status, value, context);
     }
 
-    fn handle_await_slow(&self, worker: &mut OSWorker, task: *mut BexTask) -> StepNext {
+    #[inline]
+    fn start_await(worker: &mut OSWorker, task: *mut BexTask) -> Option<WaitEnd> {
         // SAFETY: Exclusive ownership of `task`.
         let t = unsafe { &mut *task };
-        let shielded = t.park_arg != 0 || t.shielded_depth > 0;
         let future = std::mem::take(&mut t.park_val0);
         if value_as_future(future).is_none() {
             let cause = t.handling_ctx;
@@ -2912,7 +2896,7 @@ impl BexScheduler {
                 .build_panic_with_cause(RtPanic::UserPanic("await: expected Future value"), cause);
             // SAFETY: `task` is suspended and still exclusively ours.
             unsafe { (*task).set_exception(exc, ctx) };
-            return StepNext::ContinueSameTask;
+            return Some(WaitEnd::Threw);
         }
         let target = WaiterTarget::Task {
             task,
@@ -2920,52 +2904,8 @@ impl BexScheduler {
             first_of: None,
         };
         t.await_node = WaiterNode::new(future, target);
-        if self.park_on_single_future(worker, task, shielded) {
-            StepNext::YieldToScheduler
-        } else {
-            StepNext::ContinueSameTask
-        }
-    }
-
-    /// Parks `task` on the future of its `await_node`, and returns `true`. If the
-    /// future has settled, delivers its result instead. Failing that, if the task
-    /// is cancelled, delivers that.
-    fn park_on_single_future(
-        &self,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-        shielded: bool,
-    ) -> bool {
-        // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let node = &raw mut t.await_node;
-        // SAFETY: `handle_await_slow` checked that it is a future. No safepoint is
-        // reached until it is last used, so it does not move.
-        let fut = unsafe { value_as_raw_ptr((*node).future) }.cast::<FutureObject>();
-        let cancelled = loop {
-            t.set_state(TASK_PARKING, Ordering::SeqCst);
-            // SAFETY: `fut` is valid, and `node` is in a slab slot, which never moves.
-            if !unsafe { future_link_waiter(fut, node) } {
-                break false;
-            }
-            t.active_wait = ActiveWait::SingleFuture { shielded };
-            if self.is_root_abandoned(task) || (!shielded && t.is_cancelled()) {
-                // SAFETY: As above.
-                break unsafe { future_unlink_waiter(fut, node) };
-            }
-            if self.commit_park(task) {
-                return true;
-            }
-        };
-        t.set_state(TASK_RUNNABLE, Ordering::Release);
-        t.active_wait = ActiveWait::None;
-        t.await_node.future = Value::NULL;
-        if cancelled {
-            Self::set_task_cancelled_exception(worker, task);
-        } else {
-            self.deliver_settled_future(worker, task, fut);
-        }
-        false
+        t.active_wait = ActiveWait::SingleFuture;
+        None
     }
 
     fn deliver_settled_future(
@@ -2977,69 +2917,39 @@ impl BexScheduler {
         // SAFETY: Valid settled `FutureObject`.
         unsafe { future_mark_observed(fut) };
         let (status, val, ctx) = unsafe { future_read_settled(fut) };
-        match status {
-            FUTURE_READY => {
-                unsafe { (*task).set_switch_frame_result(val) };
-            }
-            FUTURE_ERROR => {
-                let (exc, live_ctx) = if ctx.is_null() {
-                    let cause = unsafe { (*task).handling_ctx };
-                    let mark = worker.root_mark();
-                    let r_val = worker.push_root(val);
-                    let built_ctx = worker.build_error_context(val, cause);
-                    let live_val = worker.get_root(r_val);
-                    worker.pop_roots_to(mark);
-                    (live_val, built_ctx)
-                } else {
-                    (val, ctx)
-                };
-                unsafe { (*task).set_exception(exc, live_ctx) };
-            }
-            FUTURE_CANCELLED => {
-                let cause = unsafe { (*task).handling_ctx };
-                let (exc, live_ctx) = if val.is_null() {
-                    if ctx.is_null() {
-                        worker.build_panic_with_cause(RtPanic::Cancelled("task cancelled"), cause)
-                    } else {
-                        let mark = worker.root_mark();
-                        let r_ctx = worker.push_root(ctx);
-                        let exc = self.alloc_cancelled_exception(worker);
-                        let live_ctx = worker.get_root(r_ctx);
-                        worker.pop_roots_to(mark);
-                        (exc, live_ctx)
-                    }
-                } else if ctx.is_null() {
-                    let mark = worker.root_mark();
-                    let r_val = worker.push_root(val);
-                    let built_ctx = worker.build_error_context(val, cause);
-                    let live_val = worker.get_root(r_val);
-                    worker.pop_roots_to(mark);
-                    (live_val, built_ctx)
-                } else {
-                    (val, ctx)
-                };
-                unsafe { (*task).set_exception(exc, live_ctx) };
-            }
-            _ => unreachable!("deliver_settled_future called on pending future"),
+        debug_assert_ne!(status, FUTURE_PENDING);
+        // SAFETY: `task` is suspended and exclusively ours.
+        let t = unsafe { &mut *task };
+        if status == FUTURE_READY {
+            // SAFETY: as above.
+            unsafe { t.set_switch_frame_result(val) };
+            return;
         }
+        let cause = t.handling_ctx;
+        let mark = worker.root_mark();
+        let (exc, ctx) = if status == FUTURE_CANCELLED && val.is_null() {
+            if ctx.is_null() {
+                worker.build_panic_with_cause(RtPanic::Cancelled("task cancelled"), cause)
+            } else {
+                let r_ctx = worker.push_root(ctx);
+                let exc = self.alloc_cancelled_exception(worker);
+                (exc, worker.get_root(r_ctx))
+            }
+        } else if ctx.is_null() {
+            let r_val = worker.push_root(val);
+            let ctx = worker.build_error_context(val, cause);
+            (worker.get_root(r_val), ctx)
+        } else {
+            (val, ctx)
+        };
+        worker.pop_roots_to(mark);
+        // SAFETY: as above.
+        unsafe { (*task).set_exception(exc, ctx) };
     }
 
-    fn handle_await_any(&self, worker: &mut OSWorker, task: *mut BexTask) -> StepNext {
-        // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let shielded = t.park_arg != 0 || t.shielded_depth > 0;
-        let futures_val = t.park_val0;
-
-        // An already-settled input does not skip the cancellation checkpoint:
-        // `all_settled` and `with_timeout` rely on `__await_any` delivering the
-        // caller's own cancellation over any settled input.
-        if !shielded && t.is_cancelled() {
-            t.park_val0 = Value::NULL;
-            Self::set_task_cancelled_exception(worker, task);
-            return StepNext::ContinueSameTask;
-        }
-
-        t.await_winner.store(-1, Ordering::Relaxed);
+    fn start_await_any(t: &mut BexTask) -> ActiveWait {
+        let task = ptr::from_mut(t);
+        let futures_val = std::mem::take(&mut t.park_val0);
         let generation = t.generation(Ordering::Acquire);
         let mut nodes = Vec::new();
         // When several inputs have already settled (their tasks all ran before
@@ -3071,17 +2981,15 @@ impl BexScheduler {
                 }
             }
         }
-        t.park_val0 = Value::NULL;
-        if let Some((_, index)) = first_settled {
-            // SAFETY: `task` has a valid `SwitchFrame`.
-            unsafe { t.set_switch_frame_result(Value::int(index)) };
-            return StepNext::ContinueSameTask;
+        let winner = first_settled.map_or(-1, |(_, index)| index);
+        t.await_winner.store(winner, Ordering::SeqCst);
+        if winner >= 0 {
+            nodes.clear();
         }
-
         for node in &mut nodes {
             let fut = value_as_raw_ptr(node.future).cast::<FutureObject>();
             // SAFETY: `fut` is valid, and `nodes` does not grow or move its
-            // elements again before `park_on_first_future` unlinks them.
+            // elements again before `end_wait` unlinks them.
             if !unsafe { future_link_waiter(fut, node) } {
                 // It settled since the scan. Another one may have done so first.
                 if let WaiterTarget::Task {
@@ -3099,167 +3007,35 @@ impl BexScheduler {
                 break;
             }
         }
-        t.active_wait = ActiveWait::AwaitAny { nodes, shielded };
-        if self.park_on_first_future(worker, task) {
-            StepNext::YieldToScheduler
-        } else {
-            StepNext::ContinueSameTask
+        ActiveWait::AwaitAny { nodes }
+    }
+
+    fn start_sleep(t: &mut BexTask) -> ActiveWait {
+        let delay_ns = extract_delay_nanos(std::mem::take(&mut t.park_val0));
+        ActiveWait::Sleep {
+            deadline_ns: monotonic_now_ns().saturating_add(delay_ns),
+            timer: None,
         }
     }
 
-    /// Parks `task` until one of the futures in its `AwaitAny` wait settles, and
-    /// returns `true`. If the task is cancelled, delivers that instead. Failing
-    /// that, if a future has settled, delivers its index.
-    ///
-    /// The caller's own cancellation comes first, so that `all_settled` and
-    /// `with_timeout` never mistake it for an input's outcome or a deadline.
-    fn park_on_first_future(&self, worker: &mut OSWorker, task: *mut BexTask) -> bool {
-        // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let shielded = matches!(t.active_wait, ActiveWait::AwaitAny { shielded: true, .. });
-        let winner = loop {
-            t.set_state(TASK_PARKING, Ordering::SeqCst);
-            if self.is_root_abandoned(task) || (!shielded && t.is_cancelled()) {
-                break None;
-            }
-            let winner = t.await_winner.load(Ordering::SeqCst);
-            if winner >= 0 {
-                break Some(winner);
-            }
-            if self.commit_park(task) {
-                return true;
-            }
-        };
-        t.set_state(TASK_RUNNABLE, Ordering::Release);
-        if let ActiveWait::AwaitAny { mut nodes, .. } = std::mem::take(&mut t.active_wait) {
-            for node in &mut nodes {
-                let fut = value_as_raw_ptr(node.future).cast::<FutureObject>();
-                // SAFETY: `fut` is valid: no safepoint was reached since the GC
-                // last updated `node`.
-                unsafe { future_unlink_waiter(fut, node) };
-            }
-        }
-        if let Some(index) = winner {
-            // SAFETY: `task` has a valid `SwitchFrame`.
-            unsafe { t.set_switch_frame_result(Value::int(index)) };
-        } else {
-            Self::set_task_cancelled_exception(worker, task);
-        }
-        false
-    }
-
-    fn handle_sleep(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-    ) -> StepNext {
-        // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let shielded = t.park_arg != 0 || t.shielded_depth > 0;
-        let delay_ns = extract_delay_nanos(t.park_val0);
-        t.park_val0 = Value::NULL;
-
-        if !shielded && t.is_cancelled() {
-            Self::set_task_cancelled_exception(worker, task);
-            return StepNext::ContinueSameTask;
-        }
-        if delay_ns == 0 {
-            unsafe { t.set_switch_frame_result(Value::NULL) };
-            return StepNext::ContinueSameTask;
-        }
-
-        let deadline_ns = monotonic_now_ns().saturating_add(delay_ns);
-        let task_gen = t.generation(Ordering::Acquire);
-        t.set_state(TASK_PARKING, Ordering::SeqCst);
-        let timer = self.arm_timer(slot, deadline_ns, TimerTarget::BexTask { task, task_gen });
-        t.active_wait = ActiveWait::Sleep {
-            deadline_ns,
-            timer: Some(timer),
-            shielded,
-        };
-
-        if (!shielded && t.is_cancelled()) || monotonic_now_ns() >= deadline_ns {
-            t.set_state(TASK_RUNNABLE, Ordering::Release);
-            return match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
-                }
-            };
-        }
-
-        if self.commit_park(task) {
-            StepNext::YieldToScheduler
-        } else {
-            match self.resolve_active_wait(slot, worker, task) {
-                WaitResolution::ReParked => StepNext::YieldToScheduler,
-                WaitResolution::Resume | WaitResolution::FinishedCancelled => {
-                    StepNext::ContinueSameTask
-                }
-            }
+    /// Whether a task whose operation keeps waking itself must let others run.
+    fn must_stop_polling(&self, slot: Option<usize>, polls: u32) -> bool {
+        /// On an `OsThread` nothing else interrupts it.
+        const MAX_PINNED_POLLS: u32 = 64;
+        match slot {
+            Some(slot) => self.should_yield(slot),
+            None => polls > MAX_PINNED_POLLS || self.shutdown.load(Ordering::Acquire),
         }
     }
 
-    fn handle_async_await(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-    ) -> StepNext {
-        // SAFETY: Exclusive ownership of `task`.
-        let t = unsafe { &mut *task };
-        let op_ptr = t.park_arg as *mut c_void;
-        let shielded = t.park_extra != 0 || t.shielded_depth > 0;
-        t.park_arg = 0;
-        t.park_extra = 0;
-        self.poll_async_op_on_scheduler_sp(slot, worker, task, op_ptr, shielded)
-    }
-
-    fn poll_async_op_on_scheduler_sp(
-        &self,
-        slot: Option<usize>,
+    /// Polls a native asynchronous operation, or drops it if `interrupted`.
+    #[inline(never)]
+    fn poll_async_op(
         worker: &mut OSWorker,
         task: *mut BexTask,
         op_ptr: *mut c_void,
-        shielded: bool,
-    ) -> StepNext {
-        let ws = slot.map(|s| &self.workers[s]);
-        // Another task may have run since this one suspended.
-        // SAFETY: Exclusive ownership of `task`.
-        #[cfg(stackless)]
-        worker.set_top_fp(unsafe { (*task).sp });
-        *worker.ext.current_task = task.cast::<c_void>();
-        if let Some(ws) = ws {
-            ws.preempt_requested.store(false, Ordering::Relaxed);
-            self.begin_run(ws);
-        }
-
-        let step = self.drive_async_op(slot, worker, task, op_ptr, shielded);
-
-        // `task` may already be running on another worker: touch only `worker`.
-        if let Some(ws) = ws {
-            Self::end_run(ws);
-            ws.preempt_requested.store(false, Ordering::Relaxed);
-        }
-        *worker.ext.current_task = ptr::null_mut();
-        worker.set_task_stack_limit(ptr::null_mut());
-        step
-    }
-
-    fn drive_async_op(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-        op_ptr: *mut c_void,
-        shielded: bool,
-    ) -> StepNext {
-        if op_ptr.is_null() {
-            let t = unsafe { &mut *task };
-            unsafe { t.set_switch_frame_result(Value::NULL) };
-            return StepNext::ContinueSameTask;
-        }
+        interrupted: bool,
+    ) -> Option<WaitEnd> {
         let ops_ptr = GLOBAL_NATIVE_ASYNC_OPS.load(Ordering::Acquire);
         assert!(
             !ops_ptr.is_null(),
@@ -3267,247 +3043,68 @@ impl BexScheduler {
         );
         // SAFETY: Registered `'static` `NativeAsyncOps`.
         let ops = unsafe { &*ops_ptr };
+        if interrupted {
+            // SAFETY: Unlinks `task.active_async_op` in `RUNNING` (preventing any STW GC
+            // race on `AsyncRootTable`), then drops the Rust future inside `SAFEPOINT_IN_NATIVE`.
+            unsafe { (ops.drop_op)(ptr::from_mut(worker), op_ptr) };
+            return Some(WaitEnd::Cancelled);
+        }
 
-        // Cap consecutive self-waking polls when running on an `OsThread` (`slot.is_none()`)
-        // so a tight self-waking `NativeAsyncOp` yields fairly to other mailbox items & UI events.
-        let pinned_poll_budget: u32 = 64;
-        let mut pinned_polls: u32 = 0;
+        // Clear BEFORE polling: `poll` then sees what earlier wakers wrote. One that
+        // comes later finds the task parking or parked, and has it polled again.
+        unsafe { (*task).io_notified.clear() };
 
-        loop {
-            let t = unsafe { &mut *task };
-            if self.is_root_abandoned(task) || (!shielded && t.is_cancelled()) {
-                // SAFETY: Unlinks `task.active_async_op` in `RUNNING` (preventing any STW GC
-                // race on `AsyncRootTable`), then drops the Rust future inside `SAFEPOINT_IN_NATIVE`.
-                unsafe { (ops.drop_op)(ptr::from_mut(worker), op_ptr) };
-                Self::set_task_cancelled_exception(worker, task);
-                return StepNext::ContinueSameTask;
+        let mut out_val = Value::NULL;
+        // Temporarily transfer `handling_ctx` to `worker.ext.handling_ctx` so any
+        // exception raised by `ops.poll` chains `cause = handling_ctx` (and stays
+        // uniquely rooted on `worker.ext` during GC).
+        worker.ext.handling_ctx = unsafe { std::mem::take(&mut (*task).handling_ctx) };
+        // SAFETY: Runs on 8 MiB `worker.scheduler_sp`; `poll` handles its own
+        // `enter_native`/`exit_native` around `Future::poll` and allocates GC
+        // marshaled return values in `SAFEPOINT_RUNNING` while `task` is rooted.
+        let status = unsafe { (ops.poll)(ptr::from_mut(worker), op_ptr, &raw mut out_val) };
+        // SAFETY: `task` is non-moving.
+        let t = unsafe { &mut *task };
+        t.handling_ctx = std::mem::take(&mut worker.ext.handling_ctx);
+
+        match status {
+            NATIVE_ASYNC_DONE => Some(WaitEnd::Value(out_val)),
+            NATIVE_ASYNC_THREW => {
+                t.thrown_value = std::mem::take(&mut worker.ext.thrown_value);
+                t.thrown_context = std::mem::take(&mut worker.ext.thrown_context);
+                t.has_exception = std::mem::take(&mut worker.ext.has_exception);
+                unsafe { t.set_switch_frame_result(Value::NULL) };
+                Some(WaitEnd::Threw)
             }
-
-            // Clear BEFORE polling: `poll` then sees what earlier wakers wrote, and
-            // a waker firing during `poll` is observed below.
-            t.io_notified.clear();
-
-            let mut out_val = Value::NULL;
-            // Temporarily transfer `t.handling_ctx` to `worker.ext.handling_ctx` so any
-            // exception raised by `ops.poll` chains `cause = handling_ctx` (and stays
-            // uniquely rooted on `worker.ext` during GC).
-            worker.ext.handling_ctx = t.handling_ctx;
-            t.handling_ctx = Value::NULL;
-            // SAFETY: Runs on 8 MiB `worker.scheduler_sp`; `poll` handles its own
-            // `enter_native`/`exit_native` around `Future::poll` and allocates GC
-            // marshaled return values in `SAFEPOINT_RUNNING` while `task` is rooted.
-            let status = unsafe { (ops.poll)(ptr::from_mut(worker), op_ptr, &raw mut out_val) };
-            // SAFETY: `task` is non-moving.
-            unsafe { (*task).handling_ctx = worker.ext.handling_ctx };
-            worker.ext.handling_ctx = Value::NULL;
-
-            match status {
-                NATIVE_ASYNC_DONE => {
-                    let t = unsafe { &mut *task };
-                    unsafe { t.set_switch_frame_result(out_val) };
-                    return StepNext::ContinueSameTask;
-                }
-                NATIVE_ASYNC_THREW => {
-                    let t = unsafe { &mut *task };
-                    t.thrown_value = std::mem::take(&mut worker.ext.thrown_value);
-                    t.thrown_context = std::mem::take(&mut worker.ext.thrown_context);
-                    t.has_exception = std::mem::take(&mut worker.ext.has_exception);
-                    unsafe { t.set_switch_frame_result(Value::NULL) };
-                    return StepNext::ContinueSameTask;
-                }
-                _ => {
-                    let t = unsafe { &mut *task };
-                    if self.is_root_abandoned(task) || (!shielded && t.is_cancelled()) {
-                        // SAFETY: Unlinks `task.active_async_op` in `RUNNING`, then drops future in `IN_NATIVE`.
-                        unsafe { (ops.drop_op)(ptr::from_mut(worker), op_ptr) };
-                        Self::set_task_cancelled_exception(worker, task);
-                        return StepNext::ContinueSameTask;
-                    }
-                    if t.io_notified.is_set() {
-                        let should_yield = match slot {
-                            Some(s) => self.should_yield(s),
-                            None => {
-                                pinned_polls = pinned_polls.saturating_add(1);
-                                pinned_polls >= pinned_poll_budget
-                                    || self.shutdown.load(Ordering::Acquire)
-                            }
-                        };
-                        if should_yield {
-                            t.active_wait = ActiveWait::AsyncOp { op_ptr, shielded };
-                            t.set_state(TASK_RUNNABLE, Ordering::Release);
-                            self.yield_run_item(RunItem::from_bex_task(task));
-                            return StepNext::YieldToScheduler;
-                        }
-                        continue;
-                    }
-
-                    t.set_state(TASK_PARKING, Ordering::SeqCst);
-                    if self.is_root_abandoned(task)
-                        || (!shielded && t.is_cancelled())
-                        || t.io_notified.is_set()
-                    {
-                        t.set_state(TASK_RUNNABLE, Ordering::Release);
-                        continue;
-                    }
-                    t.active_wait = ActiveWait::AsyncOp { op_ptr, shielded };
-                    if self.commit_park(task) {
-                        return StepNext::YieldToScheduler;
-                    }
-                    t.active_wait = ActiveWait::None;
-                }
-            }
+            _ => None,
         }
     }
 
     /// Waits for the ticket in `park_val0`: that of a `Permit`, or one that
     /// `baml.sync._enter` returned.
-    fn handle_admission_wait(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-    ) -> StepNext {
-        // SAFETY: Exclusive runnable ownership of `task`.
-        let t = unsafe { &mut *task };
-        let shielded = t.park_arg != 0 || t.shielded_depth > 0;
-        let held = std::mem::replace(&mut t.park_val0, Value::NULL);
-        let Some(ticket) = extract_rust_handle_arc(held).or_else(|| extract_permit_ticket(held))
-        else {
-            // SAFETY: `task` has a valid `SwitchFrame`.
-            unsafe { t.set_switch_frame_result(Value::NULL) };
-            return StepNext::ContinueSameTask;
+    fn start_admission_wait(t: &mut BexTask) -> Option<WaitEnd> {
+        let held = std::mem::take(&mut t.park_val0);
+        let ticket = extract_rust_handle_arc(held).or_else(|| extract_permit_ticket(held));
+        let Some(ticket) = ticket else {
+            return Some(WaitEnd::Value(Value::NULL));
         };
-        self.wait_for_admission(slot, worker, task, &ticket, shielded)
-            .into()
-    }
-
-    /// Parks `task` until `ticket` is granted. A grant beats a cancellation,
-    /// unless the task has not started: then the cancellation wins, and the task
-    /// gives back its ticket as it is torn down.
-    fn wait_for_admission(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-        ticket: &Arc<Ticket>,
-        shielded: bool,
-    ) -> WaitResolution {
-        // SAFETY: Exclusive runnable ownership of `task`.
-        let t = unsafe { &mut *task };
-        let interrupted = || self.is_interrupted(task, shielded);
-        loop {
-            if !t.has_started && interrupted() {
-                self.cancel_unstarted_task(slot, worker, task);
-                return WaitResolution::FinishedCancelled;
-            }
-            if ticket.is_granted() {
-                if t.has_started {
-                    // SAFETY: `task` has a valid `SwitchFrame`.
-                    unsafe { t.set_switch_frame_result(Value::NULL) };
-                }
-                return WaitResolution::Resume;
-            }
-            if interrupted() {
-                self.wake_tasks(self.admissions.release(ticket));
-                Self::set_task_cancelled_exception(worker, task);
-                return WaitResolution::Resume;
-            }
-            let wait = ActiveWait::Admission {
-                ticket: Arc::clone(ticket),
-                shielded,
-            };
-            if self.park_unless(task, wait, || ticket.is_granted() || interrupted()) {
-                return WaitResolution::ReParked;
-            }
-        }
-    }
-
-    /// Whether `task` must stop waiting. An abandoned root ignores shields.
-    fn is_interrupted(&self, task: *mut BexTask, shielded: bool) -> bool {
-        // SAFETY: slab tasks never move.
-        self.is_root_abandoned(task) || (!shielded && unsafe { (*task).is_cancelled() })
-    }
-
-    fn finish_channel_wait(
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-        is_send: bool,
-        (status, received): (ChannelStatus, Value),
-    ) {
-        // SAFETY: Exclusive runnable ownership of `task`.
-        let t = unsafe { &mut *task };
-        if status == ChannelStatus::Cancelled {
-            t.park_arg = 0;
-            Self::set_task_cancelled_exception(worker, task);
-            return;
-        }
-        t.park_arg = status as usize;
-        // SAFETY: `task` has a valid `SwitchFrame`.
-        unsafe {
-            t.set_switch_frame_result(if is_send {
-                Value::int(status as i64)
-            } else {
-                received
-            });
-        }
-    }
-
-    /// Parks `task` until the wait in its `channel_waiter` ends.
-    fn wait_on_channel(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-        mut timer: Option<TimerHandle>,
-    ) -> WaitResolution {
-        // SAFETY: slab tasks never move, and this is the waiting task.
-        let waiter = unsafe { &(*task).channel_waiter };
-        let Some(request) = (unsafe { waiter.request() }) else {
-            return WaitResolution::Resume;
-        };
-        let stop = || {
-            if self.is_interrupted(task, request.shielded) {
-                Some(ChannelStatus::Cancelled)
-            } else {
-                request.is_expired().then_some(ChannelStatus::TimedOut)
-            }
-        };
-        loop {
-            if let Some(outcome) = unsafe { waiter.poll(stop()) } {
-                if let Some(handle) = timer {
-                    self.cancel_timer(handle);
-                }
-                Self::finish_channel_wait(worker, task, request.is_send, outcome);
-                return WaitResolution::Resume;
-            }
-            if timer.is_none()
-                && let Some(deadline) = request.deadline()
-            {
-                let task_gen = request.task.generation;
-                timer =
-                    Some(self.arm_timer(slot, deadline, TimerTarget::BexTask { task, task_gen }));
-            }
-            let ready = || waiter.is_done() || stop().is_some();
-            if self.park_unless(task, ActiveWait::Channel { timer }, ready) {
-                return WaitResolution::ReParked;
-            }
-        }
+        t.active_wait = ActiveWait::Admission { ticket };
+        None
     }
 
     /// `PARK_OP_CHANNEL_WAIT`: sends or receives, waiting if necessary.
-    fn handle_channel_wait(
-        &self,
-        slot: Option<usize>,
-        worker: &mut OSWorker,
-        task: *mut BexTask,
-    ) -> StepNext {
+    #[allow(
+        clippy::inline_always,
+        reason = "measured: every task step pays for the call"
+    )]
+    #[inline(always)]
+    fn start_channel_wait(&self, task: *mut BexTask) -> Option<WaitEnd> {
         // SAFETY: Exclusive runnable ownership of `task`.
         let t = unsafe { &mut *task };
-        let flags = std::mem::take(&mut t.park_extra);
-        let value = std::mem::replace(&mut t.park_val0, Value::NULL);
+        let value = std::mem::take(&mut t.park_val0);
         let request = ChannelRequest {
-            is_send: (flags & 1) != 0,
-            shielded: ((flags >> 1) & 1) != 0 || t.shielded_depth > 0,
+            is_send: std::mem::take(&mut t.park_extra) & 1 != 0,
+            shielded: t.wait_shielded,
             deadline_ns: std::mem::take(&mut t.park_deadline_ns),
             // SAFETY: as above.
             task: unsafe { BexTaskRef::from_raw(task) },
@@ -3515,30 +3112,42 @@ impl BexScheduler {
         // SAFETY: nothing was allocated since the caller stored the pointer.
         let channel = unsafe { extract_channel_from_raw(std::mem::take(&mut t.park_arg)) };
 
-        // Waiting is a cancellation checkpoint, but an attempt that is already
-        // out of time does not wait.
-        let outcome = if channel.is_some()
-            && !request.is_expired()
-            && !request.shielded
-            && t.is_cancelled()
-        {
-            Some((ChannelStatus::Cancelled, Value::NULL))
-        } else if let Some(channel) = channel {
-            let mut wakes = WakeList::default();
-            let waiter = unsafe { &(*task).channel_waiter };
-            let outcome = channel.start(&self.runtime.heap, waiter, request, value, &mut wakes);
-            self.wake_tasks(wakes);
-            outcome
-        } else {
-            Some((ChannelStatus::Closed, Value::NULL))
-        };
-        match outcome {
-            Some(outcome) => {
-                Self::finish_channel_wait(worker, task, request.is_send, outcome);
-                StepNext::ContinueSameTask
+        let outcome = match channel {
+            None => Some((ChannelStatus::Closed, Value::NULL)),
+            // Waiting is a cancellation checkpoint, but an attempt that is already
+            // out of time does not wait.
+            Some(_) if !request.is_expired() && self.is_interrupted(task) => {
+                Some((ChannelStatus::Cancelled, Value::NULL))
             }
-            None => self.wait_on_channel(slot, worker, task, None).into(),
+            Some(channel) => {
+                let mut wakes = WakeList::default();
+                let heap = &self.runtime.heap;
+                let outcome = channel.start(heap, &t.channel_waiter, request, value, &mut wakes);
+                self.wake_tasks(wakes);
+                outcome
+            }
+        };
+        if let Some(outcome) = outcome {
+            return Some(Self::channel_wait_end(t, request.is_send, outcome));
         }
+        t.active_wait = ActiveWait::Channel { timer: None };
+        None
+    }
+
+    fn channel_wait_end(
+        t: &mut BexTask,
+        is_send: bool,
+        (status, received): (ChannelStatus, Value),
+    ) -> WaitEnd {
+        if status == ChannelStatus::Cancelled {
+            return WaitEnd::Cancelled;
+        }
+        t.park_arg = status as usize;
+        WaitEnd::Value(if is_send {
+            Value::int(status as i64)
+        } else {
+            received
+        })
     }
 
     pub fn alloc_cancelled_exception(&self, worker: &mut OSWorker) -> Value {
@@ -3586,9 +3195,7 @@ impl BexScheduler {
         let transitioned = unsafe {
             CancelNode::cancel_subtree(&raw mut (*task).cancel, expected_gen, &mut to_wake)
         };
-        for (w, g) in to_wake {
-            self.wake_task(w, g);
-        }
+        self.wake_tasks(to_wake);
         transitioned
     }
 }
@@ -3650,24 +3257,90 @@ impl Drop for BexScheduler {
     }
 }
 
-enum WaitResolution {
-    Resume,
-    ReParked,
-    FinishedCancelled,
+/// How a wait ended, and so how the task resumes.
+#[derive(Clone, Copy)]
+enum WaitEnd {
+    Value(Value),
+    /// With a machine word that is not a `Value`.
+    Raw(usize),
+    /// This future settled. Nothing was allocated since, so it is still there.
+    Settled(*mut FutureObject),
+    /// The exception is already set.
+    Threw,
+    Cancelled,
+    /// It has not, but other tasks go first.
+    Yielded,
+}
+
+/// The task protocol for waiting, on the task's [`BexTask::state_and_gen`].
+///
+/// Calls `poll` until it returns how the wait ended, and returns that. If the
+/// wait has not ended, parks the task and returns `None`: the task then belongs
+/// to whoever wakes it, and must not be touched.
+///
+/// `poll` must register the task with whatever will wake it, and may be called
+/// any number of times. The state is set before each call, so a wakeup that
+/// comes too late for `poll` to see its cause leads to another call.
+///
+/// This relies on `SeqCst` here, in [`wake_waiting`], and where `poll` and the waker
+/// access the cause without a common lock. loom treats `SeqCst` accesses as `AcqRel`,
+/// so it gets a fence in their place, and cannot tell whether they are strong enough.
+pub fn wait_until<T>(
+    state: &TaskState,
+    mut poll: impl FnMut() -> Option<T>,
+    on_park: impl Fn(),
+) -> Option<T> {
+    let (_, task_gen) = unpack_state_gen(state.load(Ordering::Relaxed));
+    let parking = pack_state_gen(TASK_PARKING, task_gen);
+    let parked = pack_state_gen(TASK_PARKED, task_gen);
+    loop {
+        state.store(parking, Ordering::SeqCst);
+        #[cfg(baml_loom)]
+        fence(Ordering::SeqCst);
+        if let Some(end) = poll() {
+            state.store(pack_state_gen(TASK_RUNNABLE, task_gen), Ordering::Release);
+            return Some(end);
+        }
+        on_park();
+        if state
+            .compare_exchange(parking, parked, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            return None;
+        }
+    }
+}
+
+/// Wakes the task that waits in [`wait_until`], if its slot still has generation
+/// `task_gen`. Returns whether the caller must enqueue it. Otherwise it is not
+/// parked, and looks again by itself if it was about to be.
+pub fn wake_waiting(state: &TaskState, task_gen: u32) -> bool {
+    let parking = pack_state_gen(TASK_PARKING, task_gen);
+    let parked = pack_state_gen(TASK_PARKED, task_gen);
+    #[cfg(baml_loom)]
+    fence(Ordering::SeqCst);
+    loop {
+        let cur = state.load(Ordering::SeqCst);
+        let new = if cur == parked {
+            TASK_RUNNABLE
+        } else if cur == parking {
+            TASK_NOTIFIED
+        } else {
+            return false;
+        };
+        let new = pack_state_gen(new, task_gen);
+        if state
+            .compare_exchange_weak(cur, new, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            return cur == parked;
+        }
+    }
 }
 
 enum StepNext {
     ContinueSameTask,
     YieldToScheduler,
-}
-
-impl From<WaitResolution> for StepNext {
-    fn from(resolution: WaitResolution) -> Self {
-        match resolution {
-            WaitResolution::ReParked => Self::YieldToScheduler,
-            WaitResolution::Resume | WaitResolution::FinishedCancelled => Self::ContinueSameTask,
-        }
-    }
 }
 
 /// Poll function signature for C-ABI spawned [`NativeFutureTask`]s (`0` = Ready, `1` = Pending).

@@ -229,6 +229,19 @@ unsafe fn reload_live_worker(task: *mut BexTask, fallback: *mut OSWorker) -> *mu
 // Suspension
 // ============================================================================
 
+/// Calls the parking stub `stub`, which takes at most three arguments, and returns the
+/// worker the task resumed on and the result.
+pub unsafe fn task_call_stub(
+    worker: *mut OSWorker,
+    stub: *const (),
+    [a, b, c]: [u64; 3],
+) -> (*mut OSWorker, Value) {
+    let mut res = Value::NULL;
+    // SAFETY: Caller guarantees `worker` runs the current task.
+    let worker = unsafe { bridge_suspend(worker, a, b, c, &raw mut res, stub) };
+    (worker, res)
+}
+
 /// Suspends the task for `delay_ns` and returns the worker it resumed on.
 pub unsafe fn task_sleep_ns(worker: *mut OSWorker, delay_ns: i64, shielded: bool) -> *mut OSWorker {
     let (hdr, pay) = value_to_parts(Value::int(delay_ns));
