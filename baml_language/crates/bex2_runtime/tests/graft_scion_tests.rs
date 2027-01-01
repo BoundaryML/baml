@@ -24,8 +24,8 @@ use bex2_heap_types::{
     FunctionIdentityRecipe, ImplRuleObjectRecipe, InterfaceMethodRecipe, InterfaceObject,
     InterfaceObjectRecipe, LocalNameRecipe, MapEntry, MapEntryRecipe, MethodImplRecipe, Object,
     OwnArena, PackageKindRecipe, PackageObject, PackageObjectRecipe, Place, Pointer,
-    RawFunctionObject, RawFunctionObjectRecipe, RustPayloadKind, SharedStr, StringObject, Symbol,
-    ThinPtr, TypeDesc, TypeObject, Value,
+    RawFunctionObject, RawFunctionObjectRecipe, SharedStr, StringObject, Symbol, ThinPtr, TypeDesc,
+    TypeObject, Value,
 };
 use bex2_runtime::{
     graft::{
@@ -530,7 +530,6 @@ fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
             methods: vec![],
             cleanup: None,
             tags: Vec::new(),
-            rust_payload: RustPayloadKind::None,
             fields: vec![],
         },
         &mut arena,
@@ -972,7 +971,6 @@ fn class_recipe(
         methods,
         cleanup: None,
         tags: Vec::new(),
-        rust_payload: RustPayloadKind::None,
         fields: vec![],
     }
 }

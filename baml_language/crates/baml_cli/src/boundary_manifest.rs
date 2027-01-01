@@ -595,12 +595,12 @@ pub(crate) fn plan_exports_for_targets(
                 // Runnable `rust function`s (those with a compiler-synthesized
                 // value wrapper in `lambdas[0]`) can be exported directly via
                 // `CompiledFuncKey::RustValue(fid)` trampolines.
-                MirFunctionKind::Builtin {
-                    rust: Some(meta), ..
-                } if !lf.body.lambdas.is_empty() && runs_natively(linked, pkg_idx, lf, meta).0 => {}
-                MirFunctionKind::Builtin {
-                    rust: Some(meta), ..
-                } if !runs_natively(linked, pkg_idx, lf, meta).0 => {
+                MirFunctionKind::RustFn { meta, .. }
+                    if !lf.body.lambdas.is_empty()
+                        && runs_natively(linked, pkg_idx, lf, meta).0 => {}
+                MirFunctionKind::RustFn { meta, .. }
+                    if !runs_natively(linked, pkg_idx, lf, meta).0 =>
+                {
                     // Fall through to `unimplemented.reach(fid)` below so the
                     // `not_exported` reason names the unimplemented builtin.
                 }
@@ -949,11 +949,11 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]
                 .push(raw as u32);
         };
         let direct = match &mir.kind {
-            MirFunctionKind::Builtin { kind, rust, .. } => {
-                matches!(kind, baml_bcu::mir::BuiltinKind::Io)
-                    || rust
-                        .as_ref()
-                        .is_some_and(|r| r.directives.has(baml_db::RustDirective::Async))
+            MirFunctionKind::RustFn { meta, .. } => {
+                meta.directives.has(baml_db::RustDirective::Async)
+            }
+            MirFunctionKind::Intrinsic | MirFunctionKind::Spawn | MirFunctionKind::ExternalStub => {
+                false
             }
             MirFunctionKind::Bytecode(body) => {
                 let local_of = |op: &Operand| match op {
@@ -2390,9 +2390,7 @@ impl<'l> UnimplementedReach<'l> {
         let linked = self.linked;
         let (pkg, lf) = linked.func(fid);
         let (found, low) = match &lf.body.kind {
-            MirFunctionKind::Builtin {
-                rust: Some(meta), ..
-            } => (
+            MirFunctionKind::RustFn { meta, .. } => (
                 (!runs_natively(linked, *pkg, lf, meta).0).then(|| {
                     names_of(linked, fid).map_or_else(|| format!("#{raw}"), |(_, q, _)| q)
                 }),
@@ -2541,12 +2539,13 @@ fn coverage(linked: &LinkedMirProgram) -> Json {
         if !matches!(linked.package(*pkg).kind, PackageKind::Language(_)) {
             continue;
         }
-        let MirFunctionKind::Builtin { rust, .. } = &lf.body.kind else {
-            continue;
-        };
-        let Some(meta) = rust else {
-            intrinsics += 1;
-            continue;
+        let meta = match &lf.body.kind {
+            MirFunctionKind::RustFn { meta, .. } => meta,
+            MirFunctionKind::Intrinsic | MirFunctionKind::Spawn => {
+                intrinsics += 1;
+                continue;
+            }
+            MirFunctionKind::Bytecode(_) | MirFunctionKind::ExternalStub => continue,
         };
         total += 1;
         let (runs, why) = runs_natively(linked, *pkg, lf, meta);

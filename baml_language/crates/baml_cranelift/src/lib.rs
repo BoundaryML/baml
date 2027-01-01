@@ -1456,7 +1456,7 @@ mod tests {
     #[test]
     fn nb71_unmapped_bep092_builtin_returns_compile_error() {
         use baml_base::RustDirectives;
-        use baml_bcu::mir::{BuiltinKind, FunctionOrigin, RustFnMeta};
+        use baml_bcu::mir::{FunctionOrigin, RustFnMeta};
 
         let bad_rust_func = unfiled(
             FuncKey::InterfaceDefault {
@@ -1464,13 +1464,12 @@ mod tests {
                 name: Name::new("weird_rust_default"),
             },
             MirFunction {
-                kind: MirFunctionKind::Builtin {
-                    kind: BuiltinKind::Vm,
-                    native_key__vm_only: None,
-                    rust: Some(RustFnMeta {
+                kind: MirFunctionKind::RustFn {
+                    meta: RustFnMeta {
                         crate_name: Some(Name::new("std_weird")),
                         directives: RustDirectives::default(),
-                    }),
+                    },
+                    escape_effect: None,
                 },
                 origin: FunctionOrigin::Builtin,
                 ..bytecode(0, body(Vec::new(), Vec::new()))

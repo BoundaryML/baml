@@ -530,7 +530,10 @@ impl<'a> FnCx<'_, 'a> {
                         .reach
                         .compiled_func_id(tf)
                         .is_some_and(|c| self.m.reach.funcs[c.as_usize()].type_arity == 0),
-                    MirFunctionKind::Builtin { .. } => lf
+                    MirFunctionKind::RustFn { .. }
+                    | MirFunctionKind::Intrinsic
+                    | MirFunctionKind::Spawn
+                    | MirFunctionKind::ExternalStub => lf
                         .body
                         .signature
                         .as_ref()
@@ -1007,7 +1010,7 @@ impl<'a> FnCx<'_, 'a> {
         tail: Option<(&Place, MirBlockId)>,
     ) -> R<Option<Val>> {
         let (_, lf) = self.m.program.func(fid);
-        if let MirFunctionKind::Builtin { .. } = &lf.body.kind {
+        if !matches!(lf.body.kind, MirFunctionKind::Bytecode(_)) {
             let mut vals = Vec::new();
             for o in arg_ops {
                 vals.push(self.lower_operand(o)?);
@@ -1231,7 +1234,10 @@ impl<'a> FnCx<'_, 'a> {
                     .emit_baml_call(callee, ops, tail)?
                     .map(|v| self.boxed(v)))
             }
-            MirFunctionKind::Builtin { .. } => {
+            MirFunctionKind::RustFn { .. }
+            | MirFunctionKind::Intrinsic
+            | MirFunctionKind::Spawn
+            | MirFunctionKind::ExternalStub => {
                 let Some(callee) = self.m.reach.builtins.get(&fid) else {
                     return Err(self.unsupported(
                         "BuiltinCall",

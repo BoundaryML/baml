@@ -1,8 +1,8 @@
 //! Round-trip, digest and validation tests for [`BcuModule`].
 
-use baml_base::{LangPackage, Name};
+use baml_base::{LangPackage, Name, RustDirectives};
 use baml_type::{
-    BuiltinKind, CallLayout, ClassCrossing, WireName,
+    CallLayout, ClassCrossing, WireName,
     wire::{DepSlot, Locator},
 };
 use num_bigint::BigInt;
@@ -17,9 +17,9 @@ use crate::{
         CellId, Constant, FunctionOrigin, ImplKey, ImplRule, InlineCallee, InlineHeapOp,
         InlineScope, InlineScopeId, IntrinsicOp, Landing, Local, LocalDecl, MirFunction,
         MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, RealizedTy,
-        RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy, Rvalue, Statement,
-        StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate, TyTemplateInterface,
-        TypeTest, UnaryOp,
+        RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy, RustEscapeEffect,
+        RustFnMeta, Rvalue, Statement, StatementKind, SwitchKey, SyntheticKind, Terminator,
+        TyTemplate, TyTemplateInterface, TypeTest, UnaryOp,
     },
 };
 
@@ -119,7 +119,6 @@ fn sample_module() -> crate::BcuModuleTables {
                 is_panic: false,
                 declared_crossing: ClassCrossing::Fields,
                 media: None,
-                rust_type__vm_only: None,
                 rust: None,
                 generic_param_count: 1,
                 methods: vec![
@@ -617,10 +616,12 @@ fn sample_module() -> crate::BcuModuleTables {
             body: MirFunction {
                 arity: 2,
                 span: None,
-                kind: MirFunctionKind::Builtin {
-                    kind: BuiltinKind::Vm,
-                    native_key__vm_only: Some("baml._equals_structural_default".to_owned()),
-                    rust: None,
+                kind: MirFunctionKind::RustFn {
+                    meta: RustFnMeta {
+                        crate_name: None,
+                        directives: RustDirectives::NONE,
+                    },
+                    escape_effect: Some(RustEscapeEffect::Fresh),
                 },
                 lambdas: Vec::new(),
                 synthetic: None,
@@ -1188,7 +1189,6 @@ fn rust_native_metadata_round_trips() {
             is_panic: false,
             declared_crossing: ClassCrossing::Opaque,
             media: None,
-            rust_type__vm_only: Some(baml_base::RustPayloadKind::Foreign),
             rust: Some(RustClassMeta {
                 crate_name: Some(Name::new("http")),
             }),
@@ -1208,7 +1208,6 @@ fn rust_native_metadata_round_trips() {
             is_panic: false,
             declared_crossing: ClassCrossing::Opaque,
             media: None,
-            rust_type__vm_only: Some(baml_base::RustPayloadKind::Foreign),
             rust: Some(RustClassMeta { crate_name: None }),
             generic_param_count: 0,
             methods: Vec::new(),
@@ -1217,20 +1216,13 @@ fn rust_native_metadata_round_trips() {
         }),
     });
 
-    let make_builtin = |name: &str,
-                        kind: BuiltinKind,
-                        native_key: Option<&str>,
-                        rust: Option<RustFnMeta>| LocalFunc {
+    let make_builtin = |name: &str, kind: MirFunctionKind| LocalFunc {
         key: FuncKey::Free(WireName::own(Vec::new(), Name::new(name))),
         file: None,
         body: MirFunction {
             arity: 0,
             span: None,
-            kind: MirFunctionKind::Builtin {
-                kind,
-                native_key__vm_only: native_key.map(str::to_owned),
-                rust,
-            },
+            kind,
             lambdas: Vec::new(),
             synthetic: None,
             scoped_type_params: Vec::new(),
@@ -1247,36 +1239,42 @@ fn rust_native_metadata_round_trips() {
 
     module.funcs.push_local(make_builtin(
         "http_get",
-        BuiltinKind::Io,
-        Some("root.http_get"),
-        Some(RustFnMeta {
-            crate_name: Some(Name::new("http")),
-            directives: RustDirectives::NONE.with(RustDirective::Async),
-        }),
+        MirFunctionKind::RustFn {
+            meta: RustFnMeta {
+                crate_name: Some(Name::new("http")),
+                directives: RustDirectives::NONE.with(RustDirective::Async),
+            },
+            escape_effect: None,
+        },
     ));
     module.funcs.push_local(make_builtin(
         "gc_async_fn",
-        BuiltinKind::Vm,
-        Some("root.gc_async_fn"),
-        Some(RustFnMeta {
-            crate_name: None,
-            directives: RustDirectives::NONE
-                .with(RustDirective::Async)
-                .with(RustDirective::ObjectWrites),
-        }),
+        MirFunctionKind::RustFn {
+            meta: RustFnMeta {
+                crate_name: None,
+                directives: RustDirectives::NONE
+                    .with(RustDirective::Async)
+                    .with(RustDirective::ObjectWrites),
+            },
+            escape_effect: None,
+        },
     ));
     module.funcs.push_local(make_builtin(
         "bare_rust_fn",
-        BuiltinKind::Vm,
-        Some("root.bare_rust_fn"),
-        Some(RustFnMeta {
-            crate_name: None,
-            directives: RustDirectives::NONE,
-        }),
+        MirFunctionKind::RustFn {
+            meta: RustFnMeta {
+                crate_name: None,
+                directives: RustDirectives::NONE,
+            },
+            escape_effect: Some(RustEscapeEffect::Fresh),
+        },
     ));
     module
         .funcs
-        .push_local(make_builtin("type_of", BuiltinKind::Intrinsic, None, None));
+        .push_local(make_builtin("type_of", MirFunctionKind::Intrinsic));
+    module
+        .funcs
+        .push_local(make_builtin("spawn", MirFunctionKind::Spawn));
 
     let module = module.finish().unwrap();
     let bytes = module.encode_artifact().expect("encode BcuModule");

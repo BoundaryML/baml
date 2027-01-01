@@ -439,10 +439,7 @@ fn collect_reachable_types(
         }
 
         for function in module.funcs.locals() {
-            let MirFunctionKind::Builtin {
-                rust: Some(rust), ..
-            } = &function.body.kind
-            else {
+            let MirFunctionKind::RustFn { meta: rust, .. } = &function.body.kind else {
                 continue;
             };
             let (owner_class, class_crate) = match &function.key {
@@ -704,10 +701,7 @@ impl Planner<'_> {
         }
 
         for function in module.funcs.locals() {
-            let MirFunctionKind::Builtin {
-                rust: Some(rust), ..
-            } = &function.body.kind
-            else {
+            let MirFunctionKind::RustFn { meta: rust, .. } = &function.body.kind else {
                 continue;
             };
             if let Some((crate_name, owner, function)) =

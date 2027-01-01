@@ -132,7 +132,7 @@ mod tests {
         LocalTypeDecl, LocalTypeDef, PackageInterface, RustClassMeta, RustFnMeta, SymbolTable,
         TypeDefId,
         mir::{
-            BuiltinKind, CallLayout, ClassCrossing, FunctionOrigin, MirFunction, MirFunctionKind,
+            CallLayout, ClassCrossing, FunctionOrigin, MirFunction, MirFunctionKind,
             RuntimeSignature,
         },
     };
@@ -197,7 +197,6 @@ mod tests {
                 is_panic,
                 declared_crossing: ClassCrossing::Fields,
                 media: None,
-                rust_type__vm_only: None,
                 rust: rust_crate.map(|c| RustClassMeta {
                     crate_name: Some(Name::new(c)),
                 }),
@@ -251,13 +250,12 @@ mod tests {
             body: MirFunction {
                 arity,
                 span: None,
-                kind: MirFunctionKind::Builtin {
-                    kind: BuiltinKind::Vm,
-                    native_key__vm_only: None,
-                    rust: Some(RustFnMeta {
+                kind: MirFunctionKind::RustFn {
+                    meta: RustFnMeta {
                         crate_name: Some(Name::new(crate_name)),
                         directives: RustDirectives::default(),
-                    }),
+                    },
+                    escape_effect: None,
                 },
                 lambdas: Vec::new(),
                 synthetic: None,

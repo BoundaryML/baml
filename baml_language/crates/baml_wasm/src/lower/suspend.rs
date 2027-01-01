@@ -3,7 +3,7 @@
 //! Scans `Place::Index` upfront (so map indexing that calls user `hash`/`eq`
 //! hooks is detected on the first pass — eliminating v1's whole-module retry
 //! loop!) and inspects exact `RtImport` effects for `Rvalue::Heap`,
-//! `Terminator::HeapCall`, and `MirFunctionKind::Builtin`.
+//! `Terminator::HeapCall`, and non-bytecode [`MirFunctionKind`] calls.
 
 use baml_bcu::mir::{
     BlockId as MirBlockId, Constant, MirFunctionBody, MirFunctionKind, Operand as MOp, Place,
@@ -279,7 +279,10 @@ pub(crate) fn analyze_may_suspend(
                                 callees[i].push(c);
                             }
                         }
-                        MirFunctionKind::Builtin { .. } => {
+                        MirFunctionKind::RustFn { .. }
+                        | MirFunctionKind::Intrinsic
+                        | MirFunctionKind::Spawn
+                        | MirFunctionKind::ExternalStub => {
                             local = true;
                             unknown_callee = true;
                         }

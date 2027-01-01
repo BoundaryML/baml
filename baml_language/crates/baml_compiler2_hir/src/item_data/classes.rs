@@ -35,7 +35,7 @@ pub fn class_tags<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> ClassTag
 pub struct ClassData<'db> {
     pub name: Name,
     pub generic_params: Vec<GenericParamData>,
-    pub rust_type: Option<baml_base::RustPayloadKind>,
+    pub is_rust: bool,
     pub rust_crate: Option<Name>,
     /// Every type reference in this class's *signature* — bounds and field
     /// types. Scoped to the item, so edits to sibling items cannot renumber
@@ -81,9 +81,7 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
         ClassData {
             name: data.name.clone(),
             generic_params,
-            rust_type: data
-                .is_rust
-                .then(|| rust_payload_kind(db, class.file(db), &data.name)),
+            is_rust: data.is_rust,
             rust_crate: data.rust_crate.clone(),
             type_refs: store,
             fields,
@@ -97,25 +95,4 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
             field_name_spans: data.fields.iter().map(|field| field.name_span).collect(),
         },
     )
-}
-
-fn rust_payload_kind(
-    db: &dyn crate::Db,
-    file: baml_base::SourceFile,
-    name: &Name,
-) -> baml_base::RustPayloadKind {
-    let package = crate::file_package::file_package(db, file);
-    if package.root.kind(db) != baml_base::SourceRootKind::Stdlib {
-        return baml_base::RustPayloadKind::Foreign;
-    }
-    let path = package
-        .root
-        .self_name(db)
-        .into_iter()
-        .chain(package.namespace_path)
-        .chain(std::iter::once(name.clone()))
-        .map(|segment| segment.as_str().to_owned())
-        .collect::<Vec<_>>()
-        .join(".");
-    baml_base::RustPayloadKind::of_class(&path)
 }

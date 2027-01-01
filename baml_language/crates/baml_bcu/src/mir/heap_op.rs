@@ -386,21 +386,32 @@ pub struct CallEscapeEffect {
     pub effect: HeapEscapeEffect,
 }
 
-/// The escape effects of functions written in Rust, by native key, with
-/// argument 0 the receiver. They have no body to read an effect from: a
-/// function written in BAML gets its own from the heap ops it runs. An
-/// unlisted one is opaque, which is sound.
-pub const NATIVE_ESCAPE_EFFECTS: &[(&str, CallEscapeEffect)] = &[
-    ("baml.String.split", native(2, HeapEscapeEffect::FRESH)),
-    ("baml.String.lines", native(1, HeapEscapeEffect::FRESH)),
-    (
-        "baml.String.to_code_points",
-        native(1, HeapEscapeEffect::FRESH),
-    ),
-];
+/// Escape effect of a `rust function`, stamped during MIR lowering onto
+/// [`super::MirFunctionKind::RustFn`] so escape analysis reads typed MIR
+/// metadata instead of string keys.
+///
+/// Functions written in BAML derive their own effect from the heap ops they
+/// run. An unlisted `rust function` carries `None` (opaque), which is sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+pub enum RustEscapeEffect {
+    /// Returns a fresh container holding only contents reachable from `args[0]`
+    /// (matches [`HeapEscapeEffect::FRESH`]).
+    Fresh,
+}
 
-const fn native(arity: usize, effect: HeapEscapeEffect) -> CallEscapeEffect {
-    CallEscapeEffect { arity, effect }
+impl RustEscapeEffect {
+    pub const fn heap_effect(self) -> HeapEscapeEffect {
+        match self {
+            Self::Fresh => HeapEscapeEffect::FRESH,
+        }
+    }
+
+    pub const fn call_effect(self, arity: usize) -> CallEscapeEffect {
+        CallEscapeEffect {
+            arity,
+            effect: self.heap_effect(),
+        }
+    }
 }
 
 #[cfg(test)]

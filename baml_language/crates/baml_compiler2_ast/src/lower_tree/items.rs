@@ -479,15 +479,9 @@ impl<'t> Items<'t> {
         }
 
         let body = match (func.body, modifier) {
-            (None, Some(FunctionModifier::Rust)) => Some(FunctionBodyDef::Builtin(
-                if directives.has(ast::RustDirective::Async)
-                    && !directives.has(ast::RustDirective::ObjectWrites)
-                {
-                    BuiltinKind::Io
-                } else {
-                    BuiltinKind::Vm
-                },
-            )),
+            (None, Some(FunctionModifier::Rust)) => {
+                Some(FunctionBodyDef::Builtin(BuiltinKind::Rust))
+            }
             (None, Some(FunctionModifier::Builtin)) => {
                 Some(FunctionBodyDef::Builtin(BuiltinKind::Intrinsic))
             }

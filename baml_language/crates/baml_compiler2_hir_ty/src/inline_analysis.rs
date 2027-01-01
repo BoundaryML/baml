@@ -48,7 +48,7 @@ pub fn inline_target_violation<'db>(
         Some(MethodOwner::Class(_)) | None => {}
     }
     match function_body(db, function) {
-        FunctionBody::Builtin(BuiltinKind::Vm | BuiltinKind::Io) => {
+        FunctionBody::Builtin(BuiltinKind::Rust) => {
             return Some("`inline` is not allowed on `rust function` declarations");
         }
         FunctionBody::Builtin(_) => {

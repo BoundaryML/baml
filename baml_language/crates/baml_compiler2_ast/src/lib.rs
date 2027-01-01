@@ -922,7 +922,7 @@ class User {
     }
 
     #[test]
-    fn function_body_rust_function_produces_builtin_vm() {
+    fn function_body_rust_function_produces_builtin_rust() {
         let source = r#"
 class Array<T> {
   rust function at(self, index: int) -> T
@@ -933,13 +933,13 @@ class Array<T> {
 
         let method = class.methods.first().expect("expected a method");
         match &method.body {
-            Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)) => {}
-            other => panic!("expected FunctionBodyDef::Builtin(Vm), got {other:?}"),
+            Some(FunctionBodyDef::Builtin(BuiltinKind::Rust)) => {}
+            other => panic!("expected FunctionBodyDef::Builtin(Rust), got {other:?}"),
         }
     }
 
     #[test]
-    fn function_body_rust_io_function_produces_builtin_io() {
+    fn function_body_rust_async_function_keeps_async_directive() {
         let source = r#"
 //rust:async
 rust function get(key: string) -> string?
@@ -948,9 +948,11 @@ rust function get(key: string) -> string?
         let func = item!(items, Function);
 
         match &func.body {
-            Some(FunctionBodyDef::Builtin(BuiltinKind::Io)) => {}
-            other => panic!("expected FunctionBodyDef::Builtin(Io), got {other:?}"),
+            Some(FunctionBodyDef::Builtin(BuiltinKind::Rust)) => {}
+            other => panic!("expected FunctionBodyDef::Builtin(Rust), got {other:?}"),
         }
+        assert!(func.directives.has(crate::ast::RustDirective::Async));
+        assert!(!func.directives.has(crate::ast::RustDirective::ObjectWrites));
     }
 
     #[test]
@@ -978,12 +980,12 @@ class C {
 "#;
         let (items, _) = parse_and_lower_stdlib_with_diagnostics(source);
         let f = item!(items, Function);
-        assert_eq!(f.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)));
+        assert_eq!(f.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Rust)));
         assert!(f.directives.has(crate::ast::RustDirective::ObjectWrites));
         assert!(f.directives.has(crate::ast::RustDirective::Async));
         let class = item!(items, Class);
         let g = class.methods.first().expect("expected g");
-        assert_eq!(g.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Io)));
+        assert_eq!(g.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Rust)));
         assert!(g.directives.has(crate::ast::RustDirective::Async));
         assert!(!g.directives.has(crate::ast::RustDirective::ObjectWrites));
     }
@@ -993,7 +995,7 @@ class C {
         let func = first_function(&parse_and_lower(
             "//rust:async\nrust function each(f: () -> int) -> int\n",
         ));
-        assert_eq!(func.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)));
+        assert_eq!(func.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Rust)));
         assert!(func.directives.has(crate::ast::RustDirective::ObjectWrites));
     }
 
@@ -1188,9 +1190,9 @@ class Array<T> {
                 assert!(
                     matches!(
                         &method.body,
-                        Some(FunctionBodyDef::Builtin(BuiltinKind::Vm))
+                        Some(FunctionBodyDef::Builtin(BuiltinKind::Rust))
                     ),
-                    "method {} should be Builtin(Vm)",
+                    "method {} should be Builtin(Rust)",
                     method.name
                 );
             }

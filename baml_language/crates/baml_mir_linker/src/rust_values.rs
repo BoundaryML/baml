@@ -22,7 +22,7 @@ use crate::LinkedMirProgram;
 pub(crate) fn add_rust_values(program: &mut LinkedMirProgram) {
     for (index, (_, function)) in program.funcs.iter_mut().enumerate() {
         let body = &mut function.body;
-        if matches!(body.kind, MirFunctionKind::Builtin { rust: Some(_), .. }) {
+        if matches!(body.kind, MirFunctionKind::RustFn { .. }) {
             let id = FuncId::new(u32::try_from(index).expect("a function id fits"));
             body.lambdas = vec![caller_of(id, body)];
         }

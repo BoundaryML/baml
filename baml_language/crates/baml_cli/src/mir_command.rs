@@ -543,7 +543,10 @@ impl Verification {
         let Subject::Function { callee, function } = subject;
         match &function.kind {
             MirFunctionKind::Bytecode(_) => self.bodies += 1,
-            MirFunctionKind::Builtin { .. } => {}
+            MirFunctionKind::RustFn { .. }
+            | MirFunctionKind::Intrinsic
+            | MirFunctionKind::Spawn
+            | MirFunctionKind::ExternalStub => {}
         }
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if self.linked {

@@ -7,7 +7,8 @@ use std::{
     fmt::{self, Write},
 };
 
-use baml_type::{BuiltinKind, CallLayout, typetag};
+use baml_base::RustDirective;
+use baml_type::{CallLayout, typetag};
 
 use super::{
     AggregateKind, BasicBlock, BinOp, BoundFrame, BuiltinTraceHook, Constant, InlineCallee,
@@ -68,8 +69,21 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
         let name = self.names.callee(callee);
         self.pad(indent)?;
         match &func.kind {
-            MirFunctionKind::Builtin { kind, .. } => {
-                writeln!(self.f, "fn {name} = builtin({})", builtin_kind_name(*kind))?;
+            MirFunctionKind::RustFn { meta, .. } => {
+                if meta.directives.has(RustDirective::Async) {
+                    writeln!(self.f, "fn {name} = rust(async)")?;
+                } else {
+                    writeln!(self.f, "fn {name} = rust")?;
+                }
+            }
+            MirFunctionKind::Intrinsic => {
+                writeln!(self.f, "fn {name} = intrinsic")?;
+            }
+            MirFunctionKind::Spawn => {
+                writeln!(self.f, "fn {name} = spawn")?;
+            }
+            MirFunctionKind::ExternalStub => {
+                writeln!(self.f, "fn {name} = external")?;
             }
             MirFunctionKind::Bytecode(body) => self.bytecode_function(&name, func, body, indent)?,
         }
@@ -772,15 +786,6 @@ impl<N: MirNames + ?Sized> MirPrinter<'_, N> {
                 }
             },
         }
-    }
-}
-
-fn builtin_kind_name(kind: BuiltinKind) -> &'static str {
-    match kind {
-        BuiltinKind::Io => "io",
-        BuiltinKind::Vm => "vm",
-        BuiltinKind::Intrinsic => "intrinsic",
-        BuiltinKind::Spawn => "spawn",
     }
 }
 

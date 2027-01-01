@@ -1623,11 +1623,7 @@ fn validate_rejects_out_of_bounds_and_disjoint_type_field_projections() {
         "unexpected error: {err}"
     );
 
-    program.funcs[0].1.body.kind = baml_bcu::mir::MirFunctionKind::Builtin {
-        kind: baml_bcu::mir::BuiltinKind::Vm,
-        native_key__vm_only: None,
-        rust: None,
-    };
+    program.funcs[0].1.body.kind = baml_bcu::mir::MirFunctionKind::Intrinsic;
     let err = program
         .validate()
         .expect_err("out-of-bounds Place::Field in lambda under builtin parent must fail");

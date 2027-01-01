@@ -1199,10 +1199,10 @@ rust "std_fs" class File {
             )
             .unwrap_or_else(|| panic!("missing method `{method_name}`"));
         match &lf.body.kind {
-            baml_bcu::mir::MirFunctionKind::Builtin {
-                rust: Some(meta), ..
-            } => meta.crate_name.as_ref().map(|n| n.as_str().to_string()),
-            other => panic!("expected rust builtin for `{method_name}`, got {other:?}"),
+            baml_bcu::mir::MirFunctionKind::RustFn { meta, .. } => {
+                meta.crate_name.as_ref().map(|n| n.as_str().to_string())
+            }
+            other => panic!("expected rust function for `{method_name}`, got {other:?}"),
         }
     };
 

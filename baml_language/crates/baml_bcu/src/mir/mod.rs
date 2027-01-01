@@ -14,12 +14,12 @@ pub mod visit;
 
 use std::fmt;
 
-use baml_base::{Name, RustDirectives};
-pub use baml_type::{BuiltinKind, CallLayout, ClassCrossing, FunctionParamMode};
+use baml_base::{Name, RustDirective, RustDirectives};
+pub use baml_type::{CallLayout, ClassCrossing, FunctionParamMode};
 use borsh::{BorshDeserialize, BorshSerialize};
 pub use heap_op::{
     AllocHeapOp, CallEscapeEffect, CallHeapOp, FallibleHeapOp, HeapEscapeEffect, HeapEscapeReturn,
-    InPlaceMutAllocHeapOp, InPlaceMutHeapOp, InlineHeapOp, NATIVE_ESCAPE_EFFECTS, PureHeapOp,
+    InPlaceMutAllocHeapOp, InPlaceMutHeapOp, InlineHeapOp, PureHeapOp, RustEscapeEffect,
     SuspendHeapOp,
 };
 pub use visit::{BlockUse, FuncUse, GlobalUse, LocalUse, MirVisitor, MirVisitorMut, PlaceUse};
@@ -266,18 +266,28 @@ pub struct RustFnMeta {
     pub directives: RustDirectives,
 }
 
+impl RustFnMeta {
+    /// Whether this `rust function` is an async I/O function without
+    /// object-write privileges (`//rust:async` without
+    /// `//rust:allow_object_writes`).
+    pub const fn is_io(&self) -> bool {
+        self.directives.has(RustDirective::Async)
+            && !self.directives.has(RustDirective::ObjectWrites)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
-#[allow(non_snake_case)]
 pub enum MirFunctionKind {
     Bytecode(MirFunctionBody),
-    Builtin {
-        kind: BuiltinKind,
-        native_key__vm_only: Option<String>,
-        /// Native metadata for `rust function` declarations (`Some(...)` for
-        /// every `rust function`, `None` for `builtin function` compiler
-        /// intrinsics).
-        rust: Option<RustFnMeta>,
+    RustFn {
+        meta: RustFnMeta,
+        escape_effect: Option<RustEscapeEffect>,
     },
+    Intrinsic,
+    Spawn,
+    /// Stub synthesized by dynamic linking (`baml_mir_linker::dynamic`) for an
+    /// already-compiled function from a mounted package's [`crate::BcuMeta`].
+    ExternalStub,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]

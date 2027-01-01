@@ -25,10 +25,10 @@ use std::{convert::Infallible, ops::ControlFlow};
 use baml_bcu::{
     FuncId, LocalFunc, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
-        AggregateKind, BasicBlock, BlockId, BuiltinKind, CallEscapeEffect, CellId, Constant,
-        HeapEscapeEffect, HeapEscapeReturn, IndexKind, IntrinsicOp, Local, MirFunction,
-        MirFunctionBody, MirFunctionKind, MirVisitor, NATIVE_ESCAPE_EFFECTS, Operand, Place,
-        PlaceUse, RuntimeTy, Rvalue, StatementKind, Terminator, passes::count_local_defs,
+        AggregateKind, BasicBlock, BlockId, CallEscapeEffect, CellId, Constant, HeapEscapeEffect,
+        HeapEscapeReturn, IndexKind, IntrinsicOp, Local, MirFunction, MirFunctionBody,
+        MirFunctionKind, MirVisitor, Operand, Place, PlaceUse, RuntimeTy, Rvalue, StatementKind,
+        Terminator, passes::count_local_defs,
     },
 };
 use baml_type::Literal;
@@ -149,14 +149,10 @@ impl ProgramEscape {
                 .funcs
                 .iter()
                 .map(|(_, lf)| match &lf.body.kind {
-                    MirFunctionKind::Builtin {
-                        kind: BuiltinKind::Vm,
-                        native_key__vm_only: Some(key),
+                    MirFunctionKind::RustFn {
+                        escape_effect: Some(effect),
                         ..
-                    } => NATIVE_ESCAPE_EFFECTS
-                        .iter()
-                        .find(|(name, _)| name == key)
-                        .map(|&(_, effect)| effect),
+                    } => Some(effect.call_effect(lf.body.arity)),
                     _ => None,
                 })
                 .collect(),

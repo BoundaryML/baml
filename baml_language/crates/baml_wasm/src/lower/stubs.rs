@@ -121,7 +121,7 @@ fn declare_stubs_inner(cx: &mut ModCx<'_>, scion: bool) -> Stubs {
         };
         let (self_kind, is_panic) = match &program.type_def(tid).1.decl {
             LocalTypeDecl::Class(cls) => (
-                if cls.rust.is_some() || cls.rust_type__vm_only.is_some() {
+                if cls.rust.is_some() {
                     HookSelfKind::RustInstance
                 } else {
                     HookSelfKind::BamlInstance

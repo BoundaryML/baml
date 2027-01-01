@@ -127,9 +127,11 @@ pub enum FunctionParamMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum BuiltinKind {
-    Vm,
-    Io,
+    /// A `rust function` implemented in Rust.
+    Rust,
+    /// A `builtin function` compiler intrinsic lowered at call sites.
     Intrinsic,
+    /// `baml.spawn.__spawn`, lowered to `Terminator::Spawn`.
     Spawn,
 }
 
@@ -139,7 +141,7 @@ impl BuiltinKind {
     /// references synthesize a MIR thunk.
     pub const fn lowers_at_call_site(self) -> bool {
         match self {
-            BuiltinKind::Vm | BuiltinKind::Io => false,
+            BuiltinKind::Rust => false,
             BuiltinKind::Intrinsic | BuiltinKind::Spawn => true,
         }
     }

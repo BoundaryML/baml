@@ -32,7 +32,6 @@ use crate::{
     },
     facts::definition_of,
     lower::{class_qualified_name, qualify_def, resolve_class_fields},
-    package_interface::ExportedClassBody,
 };
 
 pub fn class_ref_of<'db>(
@@ -258,24 +257,20 @@ pub fn class_crossing<'db>(
         baml_compiler2_hir::package::lang_roots(db),
         &class_head(db, class),
     );
-    let rust_type = match class {
-        DeclRef::Source(class) => item_data::class_data(db, class).rust_type,
-        DeclRef::External(class) => match extern_class_row(db, class).body {
-            ExportedClassBody::RustType(kind) => Some(*kind),
-            ExportedClassBody::Fields(_) => None,
-        },
+    let is_rust = match class {
+        DeclRef::Source(class) => item_data::class_data(db, class).is_rust,
+        DeclRef::External(class) => extern_class_row(db, class).body.is_rust_type(),
     };
-    match rust_type {
-        Some(kind) => {
-            debug_assert_eq!(
-                declared,
-                baml_type::ClassCrossing::Fields,
-                "a `rust class` has a boundary rule of its own"
-            );
-            baml_type::ClassCrossing::of_kind(kind)
+    if is_rust {
+        debug_assert!(
+            declared == baml_type::ClassCrossing::Fields || declared.runtime_owned(),
+            "a `rust class` cannot have structural crossing {declared:?}"
+        );
+        if declared == baml_type::ClassCrossing::Fields {
+            return baml_type::ClassCrossing::Opaque;
         }
-        None => declared,
     }
+    declared
 }
 
 pub fn class_media<'db>(
@@ -365,7 +360,7 @@ pub fn class_cleanup_method<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
 ) -> Option<FunctionLoc<'db>> {
-    if item_data::class_data(db, class).rust_type.is_some() {
+    if item_data::class_data(db, class).is_rust {
         return None;
     }
     let block = class_in_body_impl_for(db, class, &cleanup_interface_head(db)?)?;

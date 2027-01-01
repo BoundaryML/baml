@@ -20,8 +20,8 @@ pub use bex2_heap_types_macros::Bake;
 use crate::{
     ArenaList, ArenaMap, ArenaOption, AssocIndex, AtomicOptionThinPtr, CalleeLayout, ClassKind,
     Definition, DefinitionSink, EdgeKind, EntryPoint, Fixup, FixupValue, IdIn, ImageTypeId,
-    LangPackage, MapEntry, MapEntryRecipe, ObjectLayout, PackageSurface, RustPayloadKind,
-    SharedStr, SlotIndex, Symbol, ThinPtr, TypeHead, TypeTag, Value, section,
+    LangPackage, MapEntry, MapEntryRecipe, ObjectLayout, PackageSurface, SharedStr, SlotIndex,
+    Symbol, ThinPtr, TypeHead, TypeTag, Value, section,
 };
 
 pub trait Bake {
@@ -514,7 +514,7 @@ macro_rules! bake_as_its_byte {
         })*
     };
 }
-bake_as_its_byte!(RustPayloadKind, EdgeKind, LangPackage);
+bake_as_its_byte!(EdgeKind, LangPackage);
 
 macro_rules! bake_as_its_number {
     ($($ty:ty),*) => {
@@ -813,7 +813,6 @@ mod tests {
                 }],
                 cleanup: Some(7),
                 tags: Vec::new(),
-                rust_payload: RustPayloadKind::None,
                 fields: Vec::new(),
             },
             &mut arena,

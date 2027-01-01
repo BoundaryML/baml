@@ -1298,9 +1298,10 @@ fn lower_class_export<'db>(
 
     // A `rust class` exports no fields: a field written on one is
     // already an error, and its state lives in Rust.
-    let body = match class_data.rust_type {
-        Some(kind) => ExportedClassBody::RustType(kind),
-        None => ExportedClassBody::Fields(fields),
+    let body = if class_data.is_rust {
+        ExportedClassBody::RustType
+    } else {
+        ExportedClassBody::Fields(fields)
     };
     let class_tags = &crate::tags::checked_class_tags(db, class_loc).class_tags;
     let crossing =

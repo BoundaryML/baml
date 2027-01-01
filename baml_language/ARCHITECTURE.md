@@ -237,7 +237,7 @@ A database whose macros were not run (the editor's queries other than diagnostic
   - `lower_package(db, root, opt)` runs package-level inlining at `OptLevel::Two` on top of `lower_package_local`.
 - **CFG construction:** Basic blocks (`BasicBlock`), terminators, exception unwind landings, `defer` lowering, and loop unification (all loop forms lower to basic-block loops).
 - **Closure lowering:** Transitive capture analysis, mutable captured variable boxing into cells (`memory::CellId`), and deterministic synthetic lambda naming.
-- **Builtin representation:** `MirFunctionKind::Bytecode(MirFunctionBody)` vs. `MirFunctionKind::Builtin { kind, native_key__vm_only, rust: Option<RustFnMeta> }`.
+- **Function kinds:** `MirFunctionKind::Bytecode(MirFunctionBody)`, `MirFunctionKind::RustFn { meta: RustFnMeta, escape_effect: Option<RustEscapeEffect> }`, `MirFunctionKind::Intrinsic`, `MirFunctionKind::Spawn`, and `MirFunctionKind::ExternalStub`.
 - **MIR optimization & verification (`optimize.rs`, `optimize/`, `escape.rs`, `dispatch/`):** Constant/value propagation, redundancy elimination, loop optimization, narrowing, scalar replacement, devirtualization, dispatch resolution, inlining, escape analysis (`escape_summary`), and post-optimization contract verification (`optimize::verify`).
 
 **Readability:** `pretty.rs` renders human- and LLM-readable CFGs for debugging and snapshots. Maintain its clarity whenever modifying MIR.

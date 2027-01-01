@@ -23,8 +23,8 @@ use bex2_heap_types::{
     FunctionSignatureMeta, ImplRuleObject, InterfaceBound, InterfaceMethod, InterfaceObject,
     LangPackage, LocalName, MapEntry, MethodImpl, Object, ObjectLayout, PackageArena, PackageKind,
     PackageObject, PackageSurface, RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam,
-    RustPayloadKind, SharedStr, SlotIndex, StringHash, StringObject, TagEntry, ThinPtr,
-    TombstoneObject, TypeAliasObject, TypeHead, TypeObject, TypeTag, usize_from_u64, write_header,
+    SharedStr, SlotIndex, StringHash, StringObject, TagEntry, ThinPtr, TombstoneObject,
+    TypeAliasObject, TypeHead, TypeObject, TypeTag, usize_from_u64, write_header,
 };
 
 /// Parses an ASCII base-10 integer into a `num_bigint::BigInt` via a tiny
@@ -1139,7 +1139,6 @@ unsafe fn materialize(
             (&raw mut (*prefix).methods).write(methods_map);
             (&raw mut (*prefix).cleanup).write(cleanup_slot.into());
             (&raw mut (*prefix).tags).write(class_tags);
-            (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
             let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
             for (fi, (f, f_tags)) in cls.fields.iter().zip(field_tag_lists).enumerate() {
                 fields_ptr.add(fi).write(ClassField {

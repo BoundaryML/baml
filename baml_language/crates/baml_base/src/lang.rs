@@ -257,65 +257,6 @@ macro_rules! lang_item {
     };
 }
 
-/// A written type spelling as it appears in a stdlib native KEY: every path
-/// headed by `root.` is spelled under `package`, the stdlib package's fixed
-/// name, so `root.TypeView` written inside `reflect` keys as
-/// `reflect.TypeView`. A native key names a `rust function` body, and the MIR
-/// lowering spells its `{iface}$for${target}` segment through this function.
-/// The segment is otherwise the written text verbatim — a string literal in a
-/// type argument included, whatever it contains.
-///
-/// A key is not a name: nothing resolves it, and `Function.name` renders the
-/// canonical display form. Spelling the package here only keeps the key
-/// reading as the package rather than as a namespace called `root`.
-#[must_use]
-pub fn native_key_spelling(package: &str, written: &str) -> String {
-    const ROOT: &str = "root.";
-    let mut out = String::with_capacity(written.len());
-    let mut rest = written;
-    let mut path_start = true;
-    while !rest.is_empty() {
-        if path_start && rest.starts_with(ROOT) {
-            out.push_str(package);
-            out.push('.');
-            rest = &rest[ROOT.len()..];
-            path_start = false;
-            continue;
-        }
-        if let Some(literal) = string_literal_prefix(rest) {
-            out.push_str(literal);
-            rest = &rest[literal.len()..];
-            path_start = false;
-            continue;
-        }
-        let c = rest
-            .chars()
-            .next()
-            .unwrap_or_else(|| unreachable!("non-empty"));
-        path_start = !(c.is_alphanumeric() || c == '_' || c == '.');
-        out.push(c);
-        rest = &rest[c.len_utf8()..];
-    }
-    out
-}
-
-fn string_literal_prefix(text: &str) -> Option<&str> {
-    let mut chars = text.char_indices();
-    if chars.next()?.1 != '"' {
-        return None;
-    }
-    let mut escaped = false;
-    for (index, c) in chars {
-        match (escaped, c) {
-            (true, _) => escaped = false,
-            (false, '\\') => escaped = true,
-            (false, '"') => return Some(&text[..=index]),
-            (false, _) => {}
-        }
-    }
-    Some(text)
-}
-
 #[cfg(feature = "salsa")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct LangRoots {
@@ -350,7 +291,7 @@ impl LangRoots {
 
 #[cfg(test)]
 mod tests {
-    use super::{LangItem, LangPackage, native_key_spelling};
+    use super::{LangItem, LangPackage};
     use crate::Name;
 
     #[test]
@@ -369,33 +310,6 @@ mod tests {
         assert_eq!(value.to_string(), "reflect.enum.Value");
         assert_eq!(value, lang_item!(Reflect: enum.Value));
         assert_ne!(value, lang_item!(Reflect: class.Field));
-    }
-
-    #[test]
-    fn a_native_key_spells_root_as_the_package() {
-        assert_eq!(
-            native_key_spelling("reflect", "root.TypeView$for$Type"),
-            "reflect.TypeView$for$Type"
-        );
-        assert_eq!(
-            native_key_spelling("baml", "root.io.Read$for$root.fs.File"),
-            "baml.io.Read$for$baml.fs.File"
-        );
-        assert_eq!(
-            native_key_spelling("baml", "Add<root.time.Duration>"),
-            "Add<baml.time.Duration>"
-        );
-        assert_eq!(native_key_spelling("baml", "sub.root.Foo"), "sub.root.Foo");
-        assert_eq!(native_key_spelling("baml", "rooted.Foo"), "rooted.Foo");
-        assert_eq!(native_key_spelling("baml", "root"), "root");
-        assert_eq!(
-            native_key_spelling("baml", r#"Tag<"root.x", root.Foo>"#),
-            r#"Tag<"root.x", baml.Foo>"#
-        );
-        assert_eq!(
-            native_key_spelling("baml", r#"Tag<"a\"root.x", root.Foo>"#),
-            r#"Tag<"a\"root.x", baml.Foo>"#
-        );
     }
 
     #[test]

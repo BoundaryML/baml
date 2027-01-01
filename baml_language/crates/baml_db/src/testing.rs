@@ -379,7 +379,7 @@ mod contract_rules {
             let g = lowered(db, "g");
             let declared = |index: usize| match &g.mir.kind {
                 MirFunctionKind::Bytecode(body) => body.locals[index].ty.clone(),
-                MirFunctionKind::Builtin { .. } => panic!("`g` has a body"),
+                _ => panic!("`g` has a body"),
             };
             let scoped = RuntimeTy::TypeVar(baml_type::ParamTy::new(
                 baml_type::SCOPED_PARAM_BIT,
@@ -433,7 +433,7 @@ mod contract_rules {
             let g = lowered(db, "g");
             let declared = |mir: &MirFunction, index: usize| match &mir.kind {
                 MirFunctionKind::Bytecode(body) => body.locals[index].ty.clone(),
-                MirFunctionKind::Builtin { .. } => panic!("the function has a body"),
+                _ => panic!("the function has a body"),
             };
             let cases = [
                 ("Shape on Cell<T>", &f, declared(&f.mir, 2), true),
@@ -596,10 +596,12 @@ mod contract_rules {
                 &func.mir,
                 Rule::RustFunctionDefault
             ));
-            func.mir.kind = MirFunctionKind::Builtin {
-                kind: baml_compiler2_ast::BuiltinKind::Vm,
-                native_key__vm_only: None,
-                rust: None,
+            func.mir.kind = MirFunctionKind::RustFn {
+                meta: baml_bcu::RustFnMeta {
+                    crate_name: None,
+                    directives: baml_base::RustDirectives::NONE,
+                },
+                escape_effect: None,
             };
             assert!(rejects(
                 &resolver,

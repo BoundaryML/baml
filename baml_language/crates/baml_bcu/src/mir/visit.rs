@@ -667,7 +667,10 @@ macro_rules! make_mir_visitor {
                 flow!($mode, self.visit_span(&$($mut)? func.span));
                 match &$($mut)? func.kind {
                     MirFunctionKind::Bytecode(body) => flow!($mode, self.visit_body(body)),
-                    MirFunctionKind::Builtin { .. } => {}
+                    MirFunctionKind::RustFn { .. }
+                    | MirFunctionKind::Intrinsic
+                    | MirFunctionKind::Spawn
+                    | MirFunctionKind::ExternalStub => {}
                 }
                 for lambda in &$($mut)? func.lambdas {
                     flow!($mode, self.visit_function(lambda));

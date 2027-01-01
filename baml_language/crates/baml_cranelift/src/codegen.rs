@@ -292,7 +292,7 @@ fn build_jobs<'a>(
         };
         let (self_kind, is_panic) = match &program.type_def(tid).1.decl {
             LocalTypeDecl::Class(cls) => {
-                let kind = if cls.rust.is_some() || cls.rust_type__vm_only.is_some() {
+                let kind = if cls.rust.is_some() {
                     HookSelfKind::RustInstance
                 } else {
                     HookSelfKind::BamlInstance

@@ -325,7 +325,10 @@ impl<'a> Subject<'a> {
         let Subject::Function { function, .. } = self;
         match &function.kind {
             MirFunctionKind::Bytecode(body) => Some((body, function.arity)),
-            MirFunctionKind::Builtin { .. } => None,
+            MirFunctionKind::RustFn { .. }
+            | MirFunctionKind::Intrinsic
+            | MirFunctionKind::Spawn
+            | MirFunctionKind::ExternalStub => None,
         }
     }
 
@@ -821,12 +824,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
     }
 
     fn function_declaration(&mut self, callee: &InlineCallee, function: &MirFunction) {
-        use baml_compiler2_ast::BuiltinKind;
-        let MirFunctionKind::Builtin {
-            kind: BuiltinKind::Vm | BuiltinKind::Io,
-            ..
-        } = &function.kind
-        else {
+        let MirFunctionKind::RustFn { .. } = &function.kind else {
             return;
         };
         let InlineCallee::Func(func_id) = callee else {

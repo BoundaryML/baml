@@ -591,7 +591,7 @@ fn starter(types: &Types<'_>, traits: &Traits, types_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use baml_base::{RustDirectives, RustPayloadKind};
+    use baml_base::RustDirectives;
     use baml_bcu::{
         ExportedClassBody, ExportedFieldAttrs,
         mir::{RuntimeSignature, TyTemplate},
@@ -615,7 +615,7 @@ mod tests {
     fn class(body: ExportedClassBody<TypeName>) -> ExportedType {
         let crossing = match &body {
             ExportedClassBody::Fields(_) => baml_type::ClassCrossing::Fields,
-            ExportedClassBody::RustType(kind) => baml_type::ClassCrossing::of_kind(*kind),
+            ExportedClassBody::RustType => baml_type::ClassCrossing::Opaque,
         };
         ExportedType::Class {
             qtn: head("Class"),
@@ -631,7 +631,7 @@ mod tests {
     }
 
     fn rust_class() -> ExportedType {
-        class(ExportedClassBody::RustType(RustPayloadKind::Foreign))
+        class(ExportedClassBody::RustType)
     }
 
     fn class_with_field(ty: Ty) -> ExportedType {

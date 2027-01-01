@@ -476,7 +476,10 @@ fn precompute_nominal_cases(
                                 all_cases.push((*cid, tfid));
                             }
                         }
-                        MirFunctionKind::Builtin { .. } => {
+                        MirFunctionKind::RustFn { .. }
+                        | MirFunctionKind::Intrinsic
+                        | MirFunctionKind::Spawn
+                        | MirFunctionKind::ExternalStub => {
                             if lf
                                 .body
                                 .signature

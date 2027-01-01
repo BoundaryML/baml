@@ -42,9 +42,9 @@ use bex2_heap_types::{
     InterfaceMethodRecipe, InterfaceObject, InterfaceObjectRecipe, LangPackage as HeapLangPackage,
     LocalNameRecipe, MapEntryRecipe, MethodImplRecipe, OwnArena, PackageKindRecipe, PackageObject,
     PackageObjectRecipe, Place, Pointer, RawFunctionObject, RawFunctionObjectRecipe,
-    RawFunctionTypeParamRecipe, RawFunctionValueParamRecipe, RustPayloadKind, SlotIndex,
-    StringObject, StringObjectRecipe, Symbol, TagEntryRecipe, TypeAliasObject,
-    TypeAliasObjectRecipe, TypeDesc, TypeHead, TypeObject, TypeObjectRecipe, section,
+    RawFunctionTypeParamRecipe, RawFunctionValueParamRecipe, SlotIndex, StringObject,
+    StringObjectRecipe, Symbol, TagEntryRecipe, TypeAliasObject, TypeAliasObjectRecipe, TypeDesc,
+    TypeHead, TypeObject, TypeObjectRecipe, section,
 };
 use rustc_hash::FxHashMap;
 
@@ -1607,10 +1607,7 @@ fn bake_class<C>(
     arena: &mut ArenaDefinition<C, HostSymbol>,
 ) {
     let mut kind = ClassKind::empty();
-    if cls.rust.is_some()
-        || cls.rust_type__vm_only.is_some()
-        || cls.declared_crossing.runtime_owned()
-    {
+    if cls.rust.is_some() || cls.declared_crossing.runtime_owned() {
         kind |= ClassKind::RUST;
     }
     if cls.is_panic {
@@ -1700,7 +1697,6 @@ fn bake_class<C>(
                 .collect(),
             cleanup,
             tags: class_tags,
-            rust_payload: RustPayloadKind::None,
             fields,
         },
         arena,

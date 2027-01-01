@@ -922,71 +922,19 @@ fn render_with_frame_indices(
         .render_with(spelling)
 }
 
-/// The NATIVE KEY for a builtin body: the dot-free
-/// `{iface as written}$for${target as written}` scheme, with a written
-/// `root.` spelled as the package ([`baml_base::native_key_spelling`]). This
-/// is a KEY, not a name — `Function.name` renders the canonical
-/// `<(target as iface)>` display form ([`definition_display_name`]).
-pub fn native_key_for<'db>(
-    db: &'db dyn crate::Db,
-    func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> String {
-    use baml_compiler2_hir::item_data::{
-        MethodOwner, class_data, function_data, impl_block_data, impl_enclosing_class,
-        interface_data, method_owner,
-    };
-    let pkg_info = file_package(db, func_loc.file(db));
-    let package = Name::new(
-        lang_roots(db)
-            .package_of(pkg_info.root)
-            .unwrap_or_else(|| {
-                unreachable!("a native function is declared by the standard library")
-            })
-            .manifest_name(),
-    );
-    let package = &package;
-    let name = function_data(db, func_loc).name.clone();
-    let item = match method_owner(db, func_loc) {
-        Some(MethodOwner::Class(_)) => {
-            return definition_display_name(db, Definition::Function(func_loc));
-        }
-        Some(MethodOwner::Interface(iface_loc)) => interface_data(db, iface_loc).name.clone(),
-        Some(MethodOwner::Impl(impl_loc)) => {
-            let block = impl_block_data(db, impl_loc);
-            let for_display = match impl_enclosing_class(db, impl_loc) {
-                Some(class) if block.origin == baml_compiler2_ast::ImplOrigin::InBody => {
-                    class_data(db, class).name.to_string()
-                }
-                _ => baml_base::native_key_spelling(
-                    package.as_str(),
-                    &block.type_refs.display(block.for_target).to_string(),
-                ),
-            };
-            let iface_display = baml_base::native_key_spelling(
-                package.as_str(),
-                &block.type_refs.display(block.interface_target).to_string(),
-            );
-            Name::new(format!("{iface_display}$for${for_display}"))
-        }
-        None => {
-            return dotted_name(package, &pkg_info.namespace_path, &[name.as_str()]);
-        }
-    };
-    dotted_name(
-        package,
-        &pkg_info.namespace_path,
-        &[item.as_str(), name.as_str()],
-    )
-}
-
 pub fn is_io_function<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>) -> bool {
     let DeclRef::Source(func_loc) = func else {
         return false;
     };
-    matches!(
+    if !matches!(
         baml_compiler2_hir::body::function_body(db, func_loc),
-        FunctionBody::Builtin(baml_compiler2_ast::BuiltinKind::Io)
-    )
+        FunctionBody::Builtin(baml_compiler2_ast::BuiltinKind::Rust)
+    ) {
+        return false;
+    }
+    let directives = baml_compiler2_hir::item_data::function_data(db, func_loc).directives;
+    directives.has(baml_base::RustDirective::Async)
+        && !directives.has(baml_base::RustDirective::ObjectWrites)
 }
 
 pub fn package_name_token(db: &dyn crate::Db, root: baml_base::SourceRoot) -> String {
@@ -13249,6 +13197,37 @@ pub(crate) fn io_type_slots<'db>(db: &'db dyn crate::Db, func_loc: FunctionLoc<'
         + baml_compiler2_hir::item_data::enclosing_type_generic_param_count(db, func_loc)
 }
 
+/// Returns the escape effect for a `rust function` whose heap-allocation
+/// behavior is known to escape analysis (`baml.String.split`, `lines`,
+/// `to_code_points`). Every other `rust function` returns `None` (opaque).
+fn rust_fn_escape_effect<'db>(
+    db: &'db dyn crate::Db,
+    func_loc: FunctionLoc<'db>,
+) -> Option<baml_bcu::mir::RustEscapeEffect> {
+    const STRING_CLASS: baml_base::LangItem = baml_base::lang_item!(Baml: String);
+    let package = file_package(db, func_loc.file(db));
+    if !lang_roots(db).is(STRING_CLASS.package(), package.root)
+        || package.namespace_path.as_slice() != STRING_CLASS.namespace()
+    {
+        return None;
+    }
+    let Some(baml_compiler2_hir::item_data::MethodOwner::Class(class_loc)) =
+        baml_compiler2_hir::item_data::method_owner(db, func_loc)
+    else {
+        return None;
+    };
+    if baml_compiler2_hir::item_data::class_data(db, class_loc).name != *STRING_CLASS.name() {
+        return None;
+    }
+    match baml_compiler2_hir::item_data::function_data(db, func_loc)
+        .name
+        .as_str()
+    {
+        "split" | "lines" | "to_code_points" => Some(baml_bcu::mir::RustEscapeEffect::Fresh),
+        _ => None,
+    }
+}
+
 /// Lower one declared function directly into `interner`, producing a
 /// lifetime-free [`MirFunction`] for [`crate::lower_package`].
 pub(crate) fn lower_function_direct<'db>(
@@ -13278,14 +13257,22 @@ pub(crate) fn lower_function_direct<'db>(
             ctx.lower_function_body()
         }
         FunctionBody::Builtin(kind) => {
+            let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
+            let mir_kind = match kind {
+                baml_compiler2_ast::BuiltinKind::Rust => MirFunctionKind::RustFn {
+                    meta: baml_bcu::RustFnMeta {
+                        crate_name: func_data.rust_crate.clone(),
+                        directives: func_data.directives,
+                    },
+                    escape_effect: rust_fn_escape_effect(db, func_loc),
+                },
+                baml_compiler2_ast::BuiltinKind::Intrinsic => MirFunctionKind::Intrinsic,
+                baml_compiler2_ast::BuiltinKind::Spawn => MirFunctionKind::Spawn,
+            };
             let mir = crate::builder::bare_function(
                 arity + io_type_slots(db, func_loc),
                 None,
-                MirFunctionKind::Builtin {
-                    kind: *kind,
-                    native_key__vm_only: None,
-                    rust: None,
-                },
+                mir_kind,
                 crate::function_layout(db, DeclRef::Source(func_loc)),
             );
             // A declaration written in Rust is never optimized, which is where
