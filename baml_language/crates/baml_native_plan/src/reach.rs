@@ -615,6 +615,12 @@ fn classify_builtin(
     }
 }
 
+/// Whether a call to the builtin function `fid` runs in a program built from
+/// [`analyze_program`], instead of raising as an unimplemented builtin.
+pub fn runs_natively(program: &LinkedMirProgram, fid: FuncId) -> bool {
+    classify_builtin(program, fid, CLOSED_WORLD) != Bep092Dispatch::NotBep092
+}
+
 #[derive(Debug, Clone)]
 pub struct Bep092RustFnSpec {
     pub fid: FuncId,
@@ -766,6 +772,12 @@ pub struct ReachOptions {
     pub runtime_compile_natives: bool,
 }
 
+/// What a program is compiled with, unless it compiles packages at run time.
+const CLOSED_WORLD: ReachOptions = ReachOptions {
+    open_world: false,
+    runtime_compile_natives: true,
+};
+
 pub const COMPILE_NATIVE_SYMBOL: &str = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile";
 
 /// The closure of `program` that has to be in the binary for `roots`, whichever
@@ -786,7 +798,7 @@ pub fn analyze_program(program: &LinkedMirProgram, roots: &CompileRoots) -> Reac
         &seed_language_roots(program, roots),
         ReachOptions {
             open_world: true,
-            runtime_compile_natives: true,
+            ..CLOSED_WORLD
         },
     )
 }
@@ -794,14 +806,7 @@ pub fn analyze_program(program: &LinkedMirProgram, roots: &CompileRoots) -> Reac
 /// The closure of `program` from `roots`, without what only code that it compiles
 /// at run time can use.
 pub fn analyze_closed(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
-    analyze_with(
-        program,
-        roots,
-        ReachOptions {
-            open_world: false,
-            runtime_compile_natives: true,
-        },
-    )
+    analyze_with(program, roots, CLOSED_WORLD)
 }
 
 impl ReachableSet {

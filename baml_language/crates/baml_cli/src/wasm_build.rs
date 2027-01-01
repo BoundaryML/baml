@@ -11,14 +11,15 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use baml_bcu::mir::{RealizedTy, TyTemplate};
 use baml_cranelift::{CompileRoots, PackMode as NativePackMode};
-use baml_db::{ProjectDatabase, SourceRoot};
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use base64::Engine as _;
 use flate2::{Compression, write::GzEncoder};
 
 use crate::{
-    native_build::NativeBuildProfile, native_link::WASM_TARGET_TRIPLE,
-    pack_command::NativeBuildFlags, reporter::Reporter,
+    native_build::{Artifact, Built, NativeBuildProfile, Program},
+    native_link::WASM_TARGET_TRIPLE,
+    pack_command::NativeBuildFlags,
+    reporter::Reporter,
 };
 
 pub(crate) const LOADER_MJS: &str = include_str!("../../bex2_wasm/js/loader.mjs");
@@ -56,55 +57,27 @@ pub(crate) fn convert_pack_mode(
     }
 }
 
-/// Creates a unique staging file in `parent` using the OS kernel's native
-/// `open(O_CREAT | O_EXCL, mode)` umask filtering (`0o777` for executables,
-/// `0o666` for regular files) so restrictive process umasks (e.g. `077`) are
-/// always honored without ever broadening permissions via `chmod`.
+/// Creates a staging file in `parent` with the permissions that the user's
+/// umask gives a new file, where `tempfile` alone makes it private.
 pub(crate) fn create_umask_temp_file(
     parent: &Path,
     prefix: &str,
     suffix: &str,
     executable: bool,
 ) -> Result<(fs::File, tempfile::TempPath)> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let pid = std::process::id();
-    let base_ns = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64);
-
-    for _ in 0..64 {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let name = format!("{prefix}{pid}-{:x}-{n}{suffix}", base_ns ^ (n << 16));
-        let path = parent.join(name);
-        let mut opts = fs::OpenOptions::new();
-        opts.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(if executable { 0o777 } else { 0o666 });
-        }
-        let _ = executable;
-        match opts.open(&path) {
-            Ok(file) => {
-                let tp = tempfile::TempPath::try_from_path(&path).with_context(|| {
-                    format!("failed to register staging temp path {}", path.display())
-                })?;
-                return Ok((file, tp));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(e).with_context(|| {
-                    format!("failed to create staging file in {}", parent.display())
-                });
-            }
-        }
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix).suffix(suffix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = if executable { 0o777 } else { 0o666 };
+        builder.permissions(fs::Permissions::from_mode(mode));
     }
-    anyhow::bail!(
-        "failed to allocate unique staging filename in {}",
-        parent.display()
-    )
+    let _ = executable;
+    let file = builder
+        .tempfile_in(parent)
+        .with_context(|| format!("failed to create staging file in {}", parent.display()))?;
+    Ok(file.into_parts())
 }
 
 pub(crate) fn stage_temp_file(
@@ -120,6 +93,9 @@ pub(crate) fn stage_temp_file(
     Ok(temp_path)
 }
 
+/// Keeps other `baml build --wasm` runs from writing to `parent` until the file
+/// is dropped. One lock per folder also covers names that differ only in case
+/// (`Tool.mjs` and `tool.mjs`), which some filesystems treat as one.
 fn lock_pack_output_dir(parent: &Path) -> Result<fs::File> {
     let lock_path = parent.join(".baml-pack-wasm.lock");
     let lock_file = fs::OpenOptions::new()
@@ -135,6 +111,8 @@ fn lock_pack_output_dir(parent: &Path) -> Result<fs::File> {
     Ok(lock_file)
 }
 
+/// Moves every staged file to its destination, or none: if one cannot be
+/// installed, the files that were replaced before it are put back.
 pub(crate) fn publish_staged_files(
     parent: &Path,
     items: Vec<(PathBuf, tempfile::TempPath)>,
@@ -149,117 +127,80 @@ pub(crate) fn publish_staged_files(
             );
         }
     }
-    let mut published: Vec<(PathBuf, Option<PathBuf>)> = Vec::with_capacity(items.len());
-    let mut backups_to_clean: Vec<PathBuf> = Vec::new();
-    let result: Result<()> = (|| {
-        for (dst, staged) in items {
-            let backup = match fs::symlink_metadata(&dst) {
-                Ok(meta) => {
-                    let b = tempfile::Builder::new()
-                        .prefix(".baml-backup-")
-                        .tempfile_in(parent)
-                        .with_context(|| {
-                            format!("failed to create backup slot in {}", parent.display())
-                        })?
-                        .into_temp_path();
-                    let b_path = b.to_path_buf();
-                    drop(b);
-                    #[cfg(unix)]
-                    if meta.file_type().is_symlink() {
-                        let target = fs::read_link(&dst).with_context(|| {
-                            format!("failed to read existing symlink {}", dst.display())
-                        })?;
-                        // Materialize the backup symlink in `parent` upfront so
-                        // rollback can atomically rename it over `dst` without
-                        // unlinking `dst` first.
-                        std::os::unix::fs::symlink(&target, &b_path).with_context(|| {
-                            format!(
-                                "failed to back up existing symlink {} before replacing",
-                                dst.display()
-                            )
-                        })?;
-                    } else if fs::hard_link(&dst, &b_path).is_err() {
-                        if let Err(e) = fs::copy(&dst, &b_path) {
-                            let _ = fs::remove_file(&b_path);
-                            return Err(e).with_context(|| {
-                                format!(
-                                    "failed to back up existing {} before replacing",
-                                    dst.display()
-                                )
-                            });
-                        }
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        let _ = meta;
-                        if fs::hard_link(&dst, &b_path).is_err() {
-                            if let Err(e) = fs::copy(&dst, &b_path) {
-                                let _ = fs::remove_file(&b_path);
-                                return Err(e).with_context(|| {
-                                    format!(
-                                        "failed to back up existing {} before replacing",
-                                        dst.display()
-                                    )
-                                });
-                            }
-                        }
-                    }
-                    backups_to_clean.push(b_path.clone());
-                    Some(b_path)
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(e) => {
-                    return Err(anyhow!(
-                        "failed to inspect existing output {}: {e}",
-                        dst.display()
-                    ));
-                }
-            };
-            if let Err(e) = staged.persist(&dst) {
-                return Err(anyhow!("failed to persist {}: {}", dst.display(), e.error));
-            }
-            published.push((dst, backup));
-        }
+    let mut published: Vec<(PathBuf, Option<tempfile::TempPath>)> = Vec::new();
+    let mut publish = |dst: PathBuf, staged: tempfile::TempPath| -> Result<()> {
+        let backup = back_up(&dst, parent)?;
+        staged
+            .persist(&dst)
+            .map_err(|e| anyhow!("failed to persist {}: {}", dst.display(), e.error))?;
+        published.push((dst, backup));
         Ok(())
-    })();
+    };
+    let Err(error) = items
+        .into_iter()
+        .try_for_each(|(dst, staged)| publish(dst, staged))
+    else {
+        return Ok(());
+    };
 
-    if let Err(err) = result {
-        let mut preserved_backups = std::collections::HashSet::new();
-        let mut failed_restores = Vec::new();
-        for (dst, backup) in published.into_iter().rev() {
-            match backup {
-                Some(b_path) => {
-                    if let Err(re) = fs::rename(&b_path, &dst) {
-                        failed_restores.push(format!(
-                            "{} (backup retained at {}): {re}",
-                            dst.display(),
-                            b_path.display()
-                        ));
-                        preserved_backups.insert(b_path);
-                    }
-                }
-                None => {
-                    let _ = fs::remove_file(&dst);
-                }
-            }
-        }
-        for b_path in backups_to_clean {
-            if !preserved_backups.contains(&b_path) {
-                let _ = fs::remove_file(b_path);
-            }
-        }
-        if !failed_restores.is_empty() {
-            return Err(anyhow!(
-                "{err}; rollback failed to restore {}",
-                failed_restores.join("; ")
+    let mut failed_restores = Vec::new();
+    for (dst, backup) in published.into_iter().rev() {
+        let Some(backup) = backup else {
+            let _ = fs::remove_file(&dst);
+            continue;
+        };
+        if let Err(restore) = backup.persist(&dst) {
+            let kept = restore.path.keep().map_or_else(
+                |e| e.path.display().to_string(),
+                |path| path.display().to_string(),
+            );
+            failed_restores.push(format!(
+                "{} (backup retained at {kept}): {}",
+                dst.display(),
+                restore.error
             ));
         }
-        return Err(err);
     }
-    for b_path in backups_to_clean {
-        let _ = fs::remove_file(b_path);
+    if failed_restores.is_empty() {
+        return Err(error);
     }
-    Ok(())
+    Err(anyhow!(
+        "{error}; rollback failed to restore {}",
+        failed_restores.join("; ")
+    ))
+}
+
+/// A second name in `parent` for the file or symlink at `dst`, if there is one.
+/// `dst` stays in place, so others never find it missing.
+fn back_up(dst: &Path, parent: &Path) -> Result<Option<tempfile::TempPath>> {
+    let backup = || -> std::io::Result<Option<tempfile::TempPath>> {
+        let is_symlink = match fs::symlink_metadata(dst) {
+            Ok(entry) => entry.is_symlink(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let slot = tempfile::Builder::new()
+            .prefix(".baml-backup-")
+            .tempfile_in(parent)?
+            .into_temp_path();
+        fs::remove_file(&slot)?;
+        #[cfg(unix)]
+        if is_symlink {
+            std::os::unix::fs::symlink(fs::read_link(dst)?, &slot)?;
+            return Ok(Some(slot));
+        }
+        let _ = is_symlink;
+        if fs::hard_link(dst, &slot).is_err() {
+            fs::copy(dst, &slot)?;
+        }
+        Ok(Some(slot))
+    };
+    backup().with_context(|| {
+        format!(
+            "failed to back up existing {} before replacing",
+            dst.display()
+        )
+    })
 }
 
 pub(crate) fn publish_staged_file_if_absent(
@@ -287,107 +228,63 @@ pub(crate) struct WasmPackOutcome {
     pub(crate) size_bytes: u64,
 }
 
-pub(crate) struct RawWasmPackOutcome {
-    pub(crate) wasm_path: PathBuf,
-    pub(crate) size_bytes: u64,
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn pack_raw_wasm(
-    db: &ProjectDatabase,
-    root: SourceRoot,
-    linked: &LinkedMirProgram,
-    roots: &CompileRoots,
-    pack_mode: Option<&NativePackMode>,
-    output_path: &Path,
-    run_wasm_opt: bool,
+/// Links `program` to a staging file in `parent`, the folder of the output, which
+/// this makes if it is missing.
+pub(crate) fn stage_wasm(
+    program: &Program<'_>,
+    parent: &Path,
+    profile: NativeBuildProfile,
+    wasm_opt: bool,
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
-) -> Result<RawWasmPackOutcome> {
-    validate_wasm_export_signatures(linked, roots)?;
-    let wasm_pack_mode = pack_mode
-        .map(|pm| convert_pack_mode(roots, pm))
-        .transpose()?;
-
-    let parent = output_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+) -> Result<(tempfile::TempPath, Built)> {
+    validate_wasm_export_signatures(&program.linked, &program.roots)?;
     fs::create_dir_all(parent)
         .with_context(|| format!("failed to create directory {}", parent.display()))?;
-
-    let (staged_wasm_file, staged_wasm_path) =
-        create_umask_temp_file(parent, ".baml-pack-wasm-", ".wasm", false)?;
-    drop(staged_wasm_file);
-
-    let config =
-        native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Release, reporter);
-    crate::native_build::build_wasm_linked_module(
-        db,
-        root,
-        linked,
-        roots,
-        wasm_pack_mode.as_ref(),
-        &staged_wasm_path,
-        &config,
-        run_wasm_opt,
-    )?;
-
-    let size_bytes = fs::metadata(&staged_wasm_path)
-        .map(|m| m.len())
-        .unwrap_or(0);
-    publish_staged_files(parent, vec![(output_path.to_path_buf(), staged_wasm_path)])?;
-
-    Ok(RawWasmPackOutcome {
-        wasm_path: output_path.to_path_buf(),
-        size_bytes,
-    })
+    let (file, staged) = create_umask_temp_file(parent, ".baml-pack-wasm-", ".wasm", false)?;
+    drop(file);
+    let config = native_flags.build_config(WASM_TARGET_TRIPLE, profile, reporter);
+    let built = program.build(&Artifact::Wasm { wasm_opt }, &staged, &config)?;
+    Ok((staged, built))
 }
 
-#[allow(clippy::too_many_arguments)]
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// Returns its size.
+pub(crate) fn pack_raw_wasm(
+    program: &Program<'_>,
+    output_path: &Path,
+    wasm_opt: bool,
+    native_flags: &NativeBuildFlags,
+    reporter: &Reporter,
+) -> Result<u64> {
+    let parent = parent_dir(output_path);
+    let release = NativeBuildProfile::Release;
+    let (staged, built) = stage_wasm(program, parent, release, wasm_opt, native_flags, reporter)?;
+    publish_staged_files(parent, vec![(output_path.to_path_buf(), staged)])?;
+    Ok(built.size_bytes)
+}
+
 pub(crate) fn pack_wasm_artifacts(
-    db: &ProjectDatabase,
-    root: SourceRoot,
-    linked: &LinkedMirProgram,
-    roots: &CompileRoots,
-    pack_mode: Option<&NativePackMode>,
+    program: &Program<'_>,
     output_base: &Path,
     prog_name: &str,
     embed: bool,
-    run_wasm_opt: bool,
+    wasm_opt: bool,
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
 ) -> Result<WasmPackOutcome> {
-    validate_wasm_export_signatures(linked, roots)?;
-    let wasm_pack_mode = pack_mode
-        .map(|pm| convert_pack_mode(roots, pm))
-        .transpose()?;
-
     let (mjs_path, dts_path, wasm_path) = derive_wasm_output_paths(output_base);
-
-    let parent = mjs_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .with_context(|| format!("failed to create directory {}", parent.display()))?;
-
-    let (staged_wasm_file, staged_wasm_path) =
-        create_umask_temp_file(parent, ".baml-pack-wasm-", ".wasm", false)?;
-    drop(staged_wasm_file);
-
-    let config =
-        native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Release, reporter);
-    let supports_runtime_compile = crate::native_build::build_wasm_linked_module(
-        db,
-        root,
-        linked,
-        roots,
-        wasm_pack_mode.as_ref(),
-        &staged_wasm_path,
-        &config,
-        run_wasm_opt,
-    )?;
+    let parent = parent_dir(&mjs_path);
+    let release = NativeBuildProfile::Release;
+    // Every companion is staged before the first one replaces an existing file.
+    let (staged_wasm_path, built) =
+        stage_wasm(program, parent, release, wasm_opt, native_flags, reporter)?;
+    let supports_runtime_compile = built.reaches_runtime_compile;
 
     let compiler_sidecar = if supports_runtime_compile && !embed {
         let compiler_src = crate::native_link::resolve_wasm_compiler()?;
@@ -435,21 +332,12 @@ pub(crate) fn pack_wasm_artifacts(
         )
     };
 
-    let dts_source = generate_dts(linked, roots);
+    let dts_source = generate_dts(&program.linked, &program.roots);
     let staged_mjs = stage_temp_file(parent, mjs_source.as_bytes(), true)?;
     let staged_dts = stage_temp_file(parent, dts_source.as_bytes(), false)?;
 
-    // Measure this invocation's staged files BEFORE releasing them to publication
-    // so an overlapping writer cannot affect the size reported by this build.
-    let mjs_len = fs::metadata(&staged_mjs).map(|m| m.len()).unwrap_or(0);
-    let wasm_len = if embed {
-        0
-    } else {
-        fs::metadata(&staged_wasm_path)
-            .map(|m| m.len())
-            .unwrap_or(0)
-    };
-    let size_bytes = mjs_len + wasm_len;
+    let wasm_len = if embed { 0 } else { built.size_bytes };
+    let size_bytes = mjs_source.len() as u64 + wasm_len;
 
     let mut to_publish = Vec::with_capacity(4);
     if !embed {
@@ -1283,18 +1171,12 @@ pub(crate) struct TempWasmRun {
 pub(crate) struct TempWasmRunOptions {
     pub(crate) guest_argv: Option<Vec<String>>,
     pub(crate) output_format_json: bool,
-    pub(crate) opt_level: Option<baml_bcu::mir::OptLevel>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_temp_wasm_runner(
     prefix: &str,
     prog_name: &str,
-    db: &ProjectDatabase,
-    package: SourceRoot,
-    linked: &LinkedMirProgram,
-    roots: &CompileRoots,
-    pack_mode: &NativePackMode,
+    program: &Program<'_>,
     native_flags: &NativeBuildFlags,
     run_opts: &TempWasmRunOptions,
     reporter: &Reporter,
@@ -1303,24 +1185,12 @@ pub(crate) fn compile_temp_wasm_runner(
         .prefix(prefix)
         .tempdir()
         .context("failed to create temporary directory for wasm build")?;
+    let config = native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Dev, reporter);
     let wasm_path = temp_dir.path().join("program.wasm");
-    let wasm_pack_mode = convert_pack_mode(roots, pack_mode)?;
-    let mut config =
-        native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Dev, reporter);
-    if let Some(opt_level) = run_opts.opt_level {
-        config.opt_level = opt_level;
-    }
-
-    let supports_runtime_compile = crate::native_build::build_wasm_linked_module(
-        db,
-        package,
-        linked,
-        roots,
-        Some(&wasm_pack_mode),
-        &wasm_path,
-        &config,
-        false,
-    )?;
+    let artifact = Artifact::Wasm { wasm_opt: false };
+    let supports_runtime_compile = program
+        .build(&artifact, &wasm_path, &config)?
+        .reaches_runtime_compile;
 
     fs::write(temp_dir.path().join("loader.mjs"), LOADER_MJS)?;
     fs::write(temp_dir.path().join("run-node.mjs"), RUN_NODE_MJS)?;

@@ -8,16 +8,18 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use baml_bcu::mir::FunctionOrigin;
+use baml_cranelift::PackMode;
 use baml_db::{CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot};
 use clap::Args;
 
 use crate::{
+    native_build::Program,
     output::{CommandContext, RawCommand, Report, Style},
     project_load::{
         find_project_root_from, is_in_project, one_project_dir, resolve_standalone_file,
         validate_file_project_flags, workspace_db,
     },
-    project_session::ProjectSession,
+    project_session::{CLI_OPT_LEVEL, ProjectSession},
     reporter::Reporter,
 };
 
@@ -498,7 +500,7 @@ impl RunArgs {
             return print_help();
         }
 
-        let (db, package, mut linked, needs_format_hint) =
+        let (db, package, linked, needs_format_hint) =
             crate::pack_command::load_linked_mir_unoptimized(
                 self.file.as_deref(),
                 self.project_dir.as_deref(),
@@ -551,27 +553,16 @@ impl RunArgs {
             (found, self.target_args.clone())
         };
 
-        let roots = baml_cranelift::CompileRoots {
-            funcs: vec![resolved.func_id],
-            types: Vec::new(),
-            globals: Vec::new(),
-        };
-        crate::native_build::optimize_for_roots(
-            &mut linked,
-            &roots,
-            crate::project_session::CLI_OPT_LEVEL,
-        );
+        let program = Program::with_entry(&db, package, linked, resolved.entry(), CLI_OPT_LEVEL);
 
         match recipe {
             crate::recipe::Recipe::CloudflareWorkers => {
-                let (pkg, lf) = linked.func(resolved.func_id);
-                let wasm_export_name = baml_wasm::format_func_display_name(&linked, *pkg, &lf.key);
+                let (pkg, lf) = program.linked.func(resolved.func_id);
+                let wasm_export_name =
+                    baml_wasm::format_func_display_name(&program.linked, *pkg, &lf.key);
                 let guest_argv = self.build_argv(&resolved.display_name);
                 crate::recipe::run_cloudflare_workers_recipe(
-                    &db,
-                    package,
-                    &linked,
-                    &roots,
+                    &program,
                     &wasm_export_name,
                     resolved.func_id,
                     &effective_args,
@@ -582,26 +573,17 @@ impl RunArgs {
                 )
             }
             crate::recipe::Recipe::NodeWasm => {
-                let pack_mode = baml_cranelift::PackMode::Single {
-                    func: resolved.func_id,
-                    display_name: resolved.display_name.clone(),
-                };
                 let (output_override, forwarded_args) =
-                    prepare_cli_args(&linked, &pack_mode, &effective_args, false)?;
+                    prepare_cli_args(&program, &effective_args, false)?;
                 let effective_format = output_override.unwrap_or(self.output_format);
                 let run_opts = crate::wasm_build::TempWasmRunOptions {
                     guest_argv: Some(self.build_argv(&resolved.display_name)),
                     output_format_json: matches!(effective_format, OutputFormat::Json),
-                    opt_level: None,
                 };
                 let runner = crate::wasm_build::compile_temp_wasm_runner(
                     "baml-run-node-wasm-",
                     "baml_run_node_wasm",
-                    &db,
-                    package,
-                    &linked,
-                    &roots,
-                    &pack_mode,
+                    &program,
                     &self.native_flags,
                     &run_opts,
                     reporter,
@@ -644,7 +626,7 @@ impl RunArgs {
             return print_help();
         }
 
-        let (db, package, mut linked, needs_format_hint) =
+        let (db, package, linked, needs_format_hint) =
             crate::pack_command::load_linked_mir_unoptimized(
                 self.file.as_deref(),
                 self.project_dir.as_deref(),
@@ -656,23 +638,10 @@ impl RunArgs {
             let (pack_mode, resolved) =
                 crate::pack_command::resolve_native_targets(&linked, None, &self.functions)?;
             crate::pack_command::validate_native_help_params(&linked, &resolved)?;
-            let roots = baml_cranelift::CompileRoots {
-                funcs: resolved.iter().map(|r| r.func_id).collect(),
-                types: Vec::new(),
-                globals: Vec::new(),
-            };
-            crate::native_build::optimize_for_roots(
-                &mut linked,
-                &roots,
-                crate::project_session::CLI_OPT_LEVEL,
-            );
+            let program = Program::with_entry(&db, package, linked, pack_mode, CLI_OPT_LEVEL);
             let entry_token = self.target_args.first().map(String::as_str).unwrap_or("");
             return self.compile_and_exec_native(
-                &db,
-                package,
-                &linked,
-                &roots,
-                &pack_mode,
+                &program,
                 entry_token,
                 &self.target_args,
                 reporter,
@@ -730,30 +699,8 @@ impl RunArgs {
         };
 
         crate::pack_command::validate_native_help_params(&linked, std::slice::from_ref(&resolved))?;
-        let roots = baml_cranelift::CompileRoots {
-            funcs: vec![resolved.func_id],
-            types: Vec::new(),
-            globals: Vec::new(),
-        };
-        crate::native_build::optimize_for_roots(
-            &mut linked,
-            &roots,
-            crate::project_session::CLI_OPT_LEVEL,
-        );
-        let pack_mode = baml_cranelift::PackMode::Single {
-            func: resolved.func_id,
-            display_name: resolved.display_name,
-        };
-        self.compile_and_exec_native(
-            &db,
-            package,
-            &linked,
-            &roots,
-            &pack_mode,
-            target,
-            &effective_args,
-            reporter,
-        )
+        let program = Program::with_entry(&db, package, linked, resolved.entry(), CLI_OPT_LEVEL);
+        self.compile_and_exec_native(&program, target, &effective_args, reporter)
     }
 
     fn run_native_expression(
@@ -763,7 +710,7 @@ impl RunArgs {
     ) -> Result<crate::ExitCode> {
         let ExpressionDb { db, package, .. } =
             expression_db(self.file.as_deref(), self.project_dir.as_deref(), expr_body)?;
-        let mut linked = {
+        let linked = {
             let diagnostics = ProjectDiagnostics::collect(&db);
             let world = crate::check_command::checked_world(
                 &diagnostics,
@@ -777,61 +724,29 @@ impl RunArgs {
         let callables = crate::pack_command::collect_native_callables(&linked);
         let entry = crate::pack_command::find_native_callable(&callables, EXPRESSION_ENTRY)?
             .ok_or_else(|| anyhow!("synthetic expression entry `{EXPRESSION_ENTRY}` not found"))?;
-        let roots = baml_cranelift::CompileRoots {
-            funcs: vec![entry.func_id],
-            types: Vec::new(),
-            globals: Vec::new(),
-        };
-        crate::native_build::optimize_for_roots(
-            &mut linked,
-            &roots,
-            crate::project_session::CLI_OPT_LEVEL,
-        );
-        let pack_mode = baml_cranelift::PackMode::Single {
-            func: entry.func_id,
-            display_name: entry.display_name,
-        };
-        self.compile_and_exec_native(
-            &db,
-            package,
-            &linked,
-            &roots,
-            &pack_mode,
-            expr_body,
-            &[],
-            reporter,
-        )
+        let program = Program::with_entry(&db, package, linked, entry.entry(), CLI_OPT_LEVEL);
+        self.compile_and_exec_native(&program, expr_body, &[], reporter)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn compile_and_exec_native(
         &self,
-        db: &ProjectDatabase,
-        package: SourceRoot,
-        linked: &baml_mir_linker::LinkedMirProgram,
-        roots: &baml_cranelift::CompileRoots,
-        pack_mode: &baml_cranelift::PackMode,
+        program: &Program<'_>,
         entry_token: &str,
         child_args: &[String],
         reporter: &Reporter,
     ) -> Result<crate::ExitCode> {
         let status = if self.wasm {
-            let (output_override, forwarded_args) =
-                prepare_cli_args(linked, pack_mode, child_args, false)?;
+            let (output_override, forwarded_args) = prepare_cli_args(program, child_args, false)?;
             let effective_format = output_override.unwrap_or(self.output_format);
             let run_opts = crate::wasm_build::TempWasmRunOptions {
                 guest_argv: Some(self.build_argv(entry_token)),
                 output_format_json: matches!(effective_format, OutputFormat::Json),
-                opt_level: None,
             };
             let runner = crate::wasm_build::compile_temp_wasm_runner(
                 "baml-run-wasm-",
                 "baml_run_wasm",
-                db,
-                package,
-                linked,
-                roots,
-                pack_mode,
+                program,
                 &self.native_flags,
                 &run_opts,
                 reporter,
@@ -840,20 +755,14 @@ impl RunArgs {
             drop(runner);
             st
         } else {
-            let (output_override, forwarded_args) =
-                prepare_cli_args(linked, pack_mode, child_args, true)?;
+            let (output_override, forwarded_args) = prepare_cli_args(program, child_args, true)?;
             let effective_format = output_override.unwrap_or(self.output_format);
             let quiet = Reporter::quiet();
             let exe = crate::pack_command::compile_temp_native_exe(
                 "baml-run-native-",
                 "baml_run_native",
-                db,
-                package,
-                linked,
-                roots,
-                pack_mode,
+                program,
                 &self.native_flags,
-                crate::project_session::CLI_OPT_LEVEL,
                 &quiet,
             )?;
             let mut cmd = std::process::Command::new(&exe.path);
@@ -1413,14 +1322,14 @@ fn extract_wasm_output_format(
 }
 
 fn prepare_cli_args(
-    linked: &baml_mir_linker::LinkedMirProgram,
-    pack_mode: &baml_cranelift::PackMode,
+    program: &Program<'_>,
     child_args: &[String],
     keep_parameterless_args: bool,
 ) -> Result<(Option<OutputFormat>, Vec<String>)> {
-    let (target_func, sub_prefix, target_args) = match pack_mode {
-        baml_cranelift::PackMode::Single { func, .. } => (Some(*func), None, child_args),
-        baml_cranelift::PackMode::Subcommands(targets) => {
+    let (target_func, sub_prefix, target_args) = match &program.entry {
+        None => (None, None, child_args),
+        Some(PackMode::Single { func, .. }) => (Some(*func), None, child_args),
+        Some(PackMode::Subcommands(targets)) => {
             if let Some(sub) = child_args.first()
                 && let Some(matched) = targets.iter().find(|t| t.subcommand_name == *sub)
             {
@@ -1432,7 +1341,7 @@ fn prepare_cli_args(
     };
 
     if let Some(fid) = target_func {
-        let (_, lf) = linked.func(fid);
+        let (_, lf) = program.linked.func(fid);
         let is_parameterless = lf
             .body
             .signature

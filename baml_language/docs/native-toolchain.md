@@ -16,6 +16,7 @@ Each `baml-language-<version>-<target>` release archive (for the targets in `rel
 | `bin/baml-cli` (`baml-cli.exe` on Windows) | the compiler and CLI |
 | `lib/<target>/libbex2_runtime.a` (`bex2_runtime.lib` on Windows) | runtime static archive linked into every native binary |
 | `lib/<target>/libbaml_native_compiler.a` (`baml_native_compiler.lib` on Windows) | native dynamic-compiler static archive, linked only when a program uses `reflect.Package.compile` |
+| `lib/<target>/libbex2_boundary.a` (`bex2_boundary.lib` on Windows) | linked in the runtime's place into the shared libraries of `baml build --shared` and `baml bridge build` |
 | `lib/<target>/libstd_<capability>.a` (`std_<capability>.lib` on Windows) | one per native stdlib crate (`std_fs`, `std_http`, …), linked when a program uses it |
 | `lib/<target>/native-libs.json` | manifest listing the runtime, compiler, and stdlib archives |
 | `lib/<target>/sysroot/` (Linux musl targets) | self-contained musl CRT objects, `libc.a`, LLVM `compiler-rt` `crtbegin`/`crtend`, and `libunwind.a` (MIT + Apache-2.0 with LLVM-exception) for zero-setup static Linux cross-linking |
@@ -46,6 +47,8 @@ Each release archive ships only its own target's `lib/<target>/`. Running `baml 
 | any → `*-linux-musl` | `rust-lld` from rustup (or `ld.lld` on `PATH`, or `BAML_LLD`) | `rustup` or `ld.lld` (the musl sysroot is downloaded with `lib/<target>/`); for `rust` items, rustup installs `<target>` automatically |
 | any → `*-linux-gnu` | `rust-lld` from rustup (or `ld.lld` on `PATH`, or `BAML_LLD`), or `BAML_CC` | Supply a target glibc sysroot via `BAML_SYSROOT` (or an external cross-linker via `BAML_CC`); for zero-setup static Linux cross-builds, target `*-unknown-linux-musl` |
 | any → `*-windows-msvc` | None bundled | Set `BAML_CC` to an MSVC-compatible cross-linker |
+
+Host builds on Linux go through `cc`. If rustup has the pinned Rust version, `cc` links with its `rust-lld`, which is faster, and with its own linker if that fails or if `BAML_CC` or `CC` is set.
 
 `baml-lld` is not shipped in toolchain archives because `rust-lld` depends on LLVM's shared library (~100 MB) and rustup already provides it (`baml-cli` checks `BAML_LLD`, an optional `baml-lld`, rustup's `rust-lld`, and `ld.lld` on `PATH`).
 

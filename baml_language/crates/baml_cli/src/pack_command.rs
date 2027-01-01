@@ -8,15 +8,19 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use baml_bcu::{FuncId, FuncKey, mir::MirFunctionKind};
+use baml_cranelift::PackMode;
 use baml_db::{ProjectDatabase, ProjectDiagnostics, SourceRoot};
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use clap::Args;
 use serde::Serialize;
 
 use crate::{
-    native_build::{NativeBuildConfig, NativeBuildProfile},
+    native_build::{Artifact, NativeBuildConfig, NativeBuildProfile, Program},
+    native_link::{self, WASM_TARGET_TRIPLE},
     output::{Command, CommandContext, Outcome, Report, Style},
     project_load::{Scope, validate_file_project_flags},
+    project_session::CLI_OPT_LEVEL,
+    recipe::Recipe,
     reporter::Reporter,
     rust::RustOptions,
 };
@@ -80,7 +84,6 @@ impl NativeBuildFlags {
         NativeBuildConfig {
             target_triple,
             profile,
-            opt_level: crate::project_session::CLI_OPT_LEVEL,
             runtime_lib: self.runtime_lib.as_deref(),
             std_lib_dir: self.std_lib_dir.as_deref(),
             rust: self.rust,
@@ -127,18 +130,7 @@ pub(crate) fn load_checked_world<T>(
     Ok((db, package, output, needs_format_hint))
 }
 
-pub(crate) fn load_linked_mir(
-    file: Option<&Path>,
-    project_dir: Option<&Path>,
-    error_context: &str,
-) -> Result<(ProjectDatabase, SourceRoot, LinkedMirProgram, bool)> {
-    load_checked_world(file, project_dir, error_context, |world| {
-        world
-            .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
-            .map_err(|e| anyhow!("compilation failed: {e}"))
-    })
-}
-
+/// [`LinkedMirProgram`], for a [`Program`] that has only what the caller needs of it.
 pub(crate) fn load_linked_mir_unoptimized(
     file: Option<&Path>,
     project_dir: Option<&Path>,
@@ -151,45 +143,26 @@ pub(crate) fn load_linked_mir_unoptimized(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_temp_native_exe(
     prefix: &str,
     bin_stem: &str,
-    db: &ProjectDatabase,
-    package: SourceRoot,
-    linked: &LinkedMirProgram,
-    roots: &baml_cranelift::CompileRoots,
-    pack_mode: &baml_cranelift::PackMode,
+    program: &Program<'_>,
     native_flags: &NativeBuildFlags,
-    opt_level: baml_bcu::mir::OptLevel,
     reporter: &Reporter,
 ) -> Result<TempNativeExe> {
     let temp_dir = tempfile::Builder::new()
         .prefix(prefix)
         .tempdir()
         .context("failed to create temporary directory for native build")?;
-    let target_triple = crate::native_link::host_target_triple();
-    let bin_name = if crate::native_link::is_windows_msvc(&target_triple) {
-        format!("{bin_stem}.exe")
-    } else {
-        bin_stem.to_string()
-    };
-    let exe_path = temp_dir.path().join(bin_name);
-    let mut config = native_flags.build_config(&target_triple, NativeBuildProfile::Dev, reporter);
-    config.opt_level = opt_level;
-    crate::native_build::build_native_artifact(
-        db,
-        package,
-        linked,
-        roots,
-        Some(pack_mode),
-        &exe_path,
-        crate::native_link::NativeOutputKind::Executable,
-        &config,
-    )?;
+    let target_triple = native_link::host_target_triple();
+    let path = temp_dir
+        .path()
+        .join(format!("{bin_stem}{}", std::env::consts::EXE_SUFFIX));
+    let config = native_flags.build_config(&target_triple, NativeBuildProfile::Dev, reporter);
+    program.build(&Artifact::Executable, &path, &config)?;
     Ok(TempNativeExe {
         _temp_dir: temp_dir,
-        path: exe_path,
+        path,
     })
 }
 
@@ -288,7 +261,7 @@ pub struct PackArgs {
         help = "Build using a named deployment recipe [possible values: cloudflare-workers, node-wasm]",
         help_heading = "Build options"
     )]
-    pub recipe: Option<crate::recipe::Recipe>,
+    pub recipe: Option<Recipe>,
 
     /// Optimize the linked `.wasm` binary with `wasm-opt -Os` (requires `--wasm`
     /// or a WebAssembly `--recipe`).
@@ -351,6 +324,16 @@ pub(crate) struct ResolvedNativeTarget {
     pub(crate) is_root_pkg: bool,
 }
 
+impl ResolvedNativeTarget {
+    /// The command line that runs only this function.
+    pub(crate) fn entry(&self) -> PackMode {
+        PackMode::Single {
+            func: self.func_id,
+            display_name: self.display_name.clone(),
+        }
+    }
+}
+
 impl Command for PackArgs {
     type Output = PackReport;
 
@@ -374,30 +357,50 @@ enum BuildBackend {
     Native,
     Wasm,
     WasmRaw,
-    Recipe(crate::recipe::Recipe),
+    Recipe(Recipe),
+}
+
+/// The checked program that `baml build` packages.
+struct Input<'db> {
+    db: &'db ProjectDatabase,
+    root: SourceRoot,
+    linked: LinkedMirProgram,
+    /// The output's name, unless `--output` gives one.
+    basename: String,
+}
+
+/// What `baml build` made, for its report.
+struct Packed {
+    path: PathBuf,
+    kind: &'static str,
+    size_bytes: u64,
+    summary: String,
+}
+
+fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_name().unwrap_or_default().to_string_lossy()
 }
 
 impl PackArgs {
     fn resolve_backend(&self) -> Result<BuildBackend> {
-        let target_is_wasm =
-            self.target_triple.as_deref() == Some(crate::native_link::WASM_TARGET_TRIPLE);
+        let target_is_wasm = self.target_triple.as_deref() == Some(WASM_TARGET_TRIPLE);
         if let Some(recipe) = self.recipe {
             if let Some(triple) = self.target_triple.as_deref()
-                && triple != crate::native_link::WASM_TARGET_TRIPLE
+                && triple != WASM_TARGET_TRIPLE
             {
                 crate::usage_bail!(
                     "`--recipe {recipe}` only supports `--target {}`, got `{triple}`.",
-                    crate::native_link::WASM_TARGET_TRIPLE
+                    WASM_TARGET_TRIPLE
                 );
             }
             Ok(BuildBackend::Recipe(recipe))
         } else if self.wasm {
             if let Some(triple) = self.target_triple.as_deref()
-                && triple != crate::native_link::WASM_TARGET_TRIPLE
+                && triple != WASM_TARGET_TRIPLE
             {
                 crate::usage_bail!(
                     "`--wasm` only supports `--target {}`, got `{triple}`.",
-                    crate::native_link::WASM_TARGET_TRIPLE
+                    WASM_TARGET_TRIPLE
                 );
             }
             Ok(BuildBackend::Wasm)
@@ -410,180 +413,151 @@ impl PackArgs {
 
     fn run_with_reporter(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
         let backend = self.validate_flags()?;
-        let is_cross = backend == BuildBackend::Native
-            && self.resolved_native_target_triple()? != crate::native_link::host_target_triple();
+        let is_native = backend == BuildBackend::Native;
+        let target = if is_native {
+            self.resolved_native_target_triple()?
+        } else {
+            WASM_TARGET_TRIPLE.to_string()
+        };
+        let is_cross = is_native && target != native_link::host_target_triple();
         crate::macros::configure(self.native_flags.rust, is_cross);
-        match backend {
-            BuildBackend::Recipe(recipe) => self.run_recipe(recipe, reporter),
-            BuildBackend::Native => self.run_native(reporter),
-            BuildBackend::Wasm => self.run_wasm(reporter),
-            BuildBackend::WasmRaw => self.run_wasm_raw(reporter),
-        }
-    }
-
-    fn run_native(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
-        let (db, package, mut linked, needs_format_hint) = load_linked_mir_unoptimized(
+        let refused = match backend {
+            BuildBackend::Native | BuildBackend::Wasm => "cannot pack: compilation errors found",
+            BuildBackend::WasmRaw | BuildBackend::Recipe(_) => {
+                "cannot build: compilation errors found"
+            }
+        };
+        let (db, root, linked, needs_format_hint) = load_linked_mir_unoptimized(
             self.file.as_deref(),
             self.project_dir.as_deref(),
-            "cannot pack: compilation errors found",
+            refused,
         )?;
         if needs_format_hint {
             reporter.warning(crate::run_command::FORMAT_HINT);
         }
-
-        let target_triple_owned = self.resolved_native_target_triple()?;
-        let target_triple = target_triple_owned.as_str();
-        let basename = self.resolve_output_basename()?;
-
-        let config =
-            self.native_flags
-                .build_config(target_triple, NativeBuildProfile::Release, reporter);
-
-        if self.shared {
-            let selected_roots: Option<Vec<baml_bcu::FuncId>> =
-                if self.target.is_some() || !self.functions.is_empty() {
-                    let (_, targets) = self.resolve_native_targets(&linked)?;
-                    Some(targets.into_iter().map(|t| t.func_id).collect())
-                } else {
-                    None
-                };
-            let plan = crate::boundary_manifest::plan_exports_for_targets(
-                &linked,
-                self.export_packages.as_deref(),
-                selected_roots.as_deref(),
-            );
-            let pool = crate::sdk_pool::symbol_pool(&db, package).ok();
-            let manifest =
-                crate::boundary_manifest::manifest_json_with_pool(&linked, &plan, pool.as_ref());
-            let roots = baml_cranelift::CompileRoots {
-                funcs: plan.funcs.iter().map(|(f, _)| *f).collect(),
-                types: plan.types.clone(),
-                globals: Vec::new(),
-            };
-            let output_path = self
-                .output
-                .clone()
-                .unwrap_or_else(|| default_shared_output_path(&basename, target_triple));
-            crate::native_build::optimize_for_roots(
-                &mut linked,
-                &roots,
-                crate::project_session::CLI_OPT_LEVEL,
-            );
-            reporter.spin("Packaging", &basename);
-            let size_bytes = crate::native_build::build_native_boundary_shared_library(
-                &db,
-                package,
-                &linked,
-                &roots,
-                &manifest,
-                self.boundary_lib.as_deref(),
-                &output_path,
-                &config,
-            )?;
-            reporter.finish(
-                "Finished",
-                format!(
-                    "{} [{basename}, {target_triple}, native, shared]",
-                    output_path.display(),
-                ),
-            );
-            return Ok(Outcome::ok(PackReport::Artifact {
-                artifact_path: output_path,
-                kind: "shared-library",
-                target: target_triple.to_string(),
-                backend: "native",
-                size_bytes,
-            }));
-        }
-
-        let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
-        validate_native_help_params(&linked, &targets)?;
-        let label = format_target_label(&targets, |t| (&t.display_name, &t.subcommand_name));
-        let output_path = self
-            .output
-            .clone()
-            .unwrap_or_else(|| default_output_path(&basename, target_triple));
-        let roots = baml_cranelift::CompileRoots {
-            funcs: targets.iter().map(|t| t.func_id).collect(),
-            types: Vec::new(),
-            globals: Vec::new(),
+        let input = Input {
+            db: &db,
+            root,
+            linked,
+            basename: self.resolve_output_basename()?,
         };
-        crate::native_build::optimize_for_roots(
-            &mut linked,
-            &roots,
-            crate::project_session::CLI_OPT_LEVEL,
-        );
-
-        reporter.spin("Packaging", &label);
-
-        let size_bytes = crate::native_build::build_native_artifact(
-            &db,
-            package,
-            &linked,
-            &roots,
-            Some(&pack_mode),
-            &output_path,
-            crate::native_link::NativeOutputKind::Executable,
-            &config,
-        )?;
-        reporter.finish(
-            "Finished",
-            format!(
-                "{} [{label}, {target_triple}, native]",
-                output_path.display()
-            ),
-        );
+        let packed = match backend {
+            BuildBackend::Native if self.shared => {
+                self.pack_shared_library(input, &target, reporter)
+            }
+            BuildBackend::Native => self.pack_executable(input, &target, reporter),
+            BuildBackend::Wasm => self.pack_wasm(input, reporter),
+            BuildBackend::WasmRaw => self.pack_raw_wasm(input, reporter),
+            BuildBackend::Recipe(recipe) => self.pack_recipe(recipe, input, reporter),
+        }?;
+        reporter.finish("Finished", packed.summary);
         Ok(Outcome::ok(PackReport::Artifact {
-            artifact_path: output_path,
-            kind: "executable",
-            target: target_triple.to_string(),
-            backend: "native",
-            size_bytes,
+            artifact_path: packed.path,
+            kind: packed.kind,
+            target,
+            backend: if is_native { "native" } else { "wasm" },
+            size_bytes: packed.size_bytes,
         }))
     }
 
-    fn run_wasm(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
-        let (db, package, mut linked, needs_format_hint) = load_linked_mir_unoptimized(
-            self.file.as_deref(),
-            self.project_dir.as_deref(),
-            "cannot pack: compilation errors found",
-        )?;
-        if needs_format_hint {
-            reporter.warning(crate::run_command::FORMAT_HINT);
-        }
-
-        let basename = self.resolve_output_basename()?;
-        let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
+    /// The program that runs the requested targets, and a label for them.
+    fn entry_program<'db>(&self, input: Input<'db>) -> Result<(Program<'db>, String)> {
+        let Input {
+            db, root, linked, ..
+        } = input;
+        let (entry, targets) = self.resolve_native_targets(&linked)?;
         validate_native_help_params(&linked, &targets)?;
         let label = format_target_label(&targets, |t| (&t.display_name, &t.subcommand_name));
+        let program = Program::with_entry(db, root, linked, entry, CLI_OPT_LEVEL);
+        Ok((program, label))
+    }
+
+    fn pack_shared_library(
+        &self,
+        input: Input<'_>,
+        target: &str,
+        reporter: &Reporter,
+    ) -> Result<Packed> {
+        let Input {
+            db,
+            root,
+            linked,
+            basename,
+        } = input;
+        let requested = if self.target.is_some() || !self.functions.is_empty() {
+            self.resolve_native_targets(&linked)?.1
+        } else {
+            Vec::new()
+        };
+        let requested_funcs: Vec<FuncId> = requested.iter().map(|t| t.func_id).collect();
+        let plan = crate::boundary_manifest::plan_exports_for_targets(
+            &linked,
+            self.export_packages.as_deref(),
+            (!requested.is_empty()).then_some(requested_funcs.as_slice()),
+        );
+        for target in &requested {
+            plan.require(target.func_id, &target.display_name)?;
+        }
+        let pool = crate::sdk_pool::symbol_pool(db, root).ok();
+        let manifest =
+            crate::boundary_manifest::manifest_json_with_pool(&linked, &plan, pool.as_ref());
+        let program = Program::new(db, root, linked, plan.roots(), None, CLI_OPT_LEVEL);
+        let path = self
+            .output
+            .clone()
+            .unwrap_or_else(|| default_shared_output_path(&basename, target));
+        reporter.spin("Packaging", &basename);
+        let artifact = Artifact::SharedLibrary {
+            manifest: &manifest,
+            boundary_lib: self.boundary_lib.as_deref(),
+        };
+        let config = self
+            .native_flags
+            .build_config(target, NativeBuildProfile::Release, reporter);
+        let built = program.build(&artifact, &path, &config)?;
+        Ok(Packed {
+            summary: format!("{} [{basename}, {target}, native, shared]", path.display()),
+            path,
+            kind: "shared-library",
+            size_bytes: built.size_bytes,
+        })
+    }
+
+    fn pack_executable(
+        &self,
+        input: Input<'_>,
+        target: &str,
+        reporter: &Reporter,
+    ) -> Result<Packed> {
+        let path = self
+            .output
+            .clone()
+            .unwrap_or_else(|| default_output_path(&input.basename, target));
+        let (program, label) = self.entry_program(input)?;
+        reporter.spin("Packaging", &label);
+        let config = self
+            .native_flags
+            .build_config(target, NativeBuildProfile::Release, reporter);
+        let built = program.build(&Artifact::Executable, &path, &config)?;
+        Ok(Packed {
+            summary: format!("{} [{label}, {target}, native]", path.display()),
+            path,
+            kind: "executable",
+            size_bytes: built.size_bytes,
+        })
+    }
+
+    /// `.wasm` + `.mjs` + `.d.mts`, or with `--wasm-embed` the last two.
+    fn pack_wasm(&self, input: Input<'_>, reporter: &Reporter) -> Result<Packed> {
+        let basename = input.basename.clone();
         let output_base = self
             .output
             .clone()
             .unwrap_or_else(|| PathBuf::from(&basename));
-        let roots = baml_cranelift::CompileRoots {
-            funcs: targets.iter().map(|t| t.func_id).collect(),
-            types: Vec::new(),
-            globals: Vec::new(),
-        };
-        crate::native_build::optimize_for_roots(
-            &mut linked,
-            &roots,
-            crate::project_session::CLI_OPT_LEVEL,
-        );
-
+        let (program, label) = self.entry_program(input)?;
         reporter.spin("Packaging", format!("{label} (wasm)"));
-        let crate::wasm_build::WasmPackOutcome {
-            entrypoint_mjs,
-            wasm_path,
-            compiler_wasm_path,
-            dts_path,
-            size_bytes,
-        } = crate::wasm_build::pack_wasm_artifacts(
-            &db,
-            package,
-            &linked,
-            &roots,
-            Some(&pack_mode),
+        let packed = crate::wasm_build::pack_wasm_artifacts(
+            &program,
             &output_base,
             &basename,
             self.wasm_embed,
@@ -591,211 +565,102 @@ impl PackArgs {
             &self.native_flags,
             reporter,
         )?;
-        let detail = if let Some(wp) = wasm_path {
-            let mut companions = vec![
-                wp.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-            ];
-            if let Some(cp) = compiler_wasm_path {
-                companions.push(
-                    cp.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
-            companions.push(
-                dts_path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-            format!(
-                "{} (+ {}) [{label}, wasm32]",
-                entrypoint_mjs.display(),
-                companions.join(", "),
-            )
+        let embedded = if self.wasm_embed {
+            "embedded gzip, "
         } else {
-            format!(
-                "{} (embedded gzip, + {}) [{label}, wasm32]",
-                entrypoint_mjs.display(),
-                dts_path.file_name().unwrap_or_default().to_string_lossy(),
-            )
+            ""
         };
-        reporter.finish("Finished", detail);
-        Ok(Outcome::ok(PackReport::Artifact {
-            artifact_path: entrypoint_mjs,
+        let companions: Vec<_> = [&packed.wasm_path, &packed.compiler_wasm_path]
+            .into_iter()
+            .flatten()
+            .chain([&packed.dts_path])
+            .map(|path| file_name(path))
+            .collect();
+        Ok(Packed {
+            summary: format!(
+                "{} ({embedded}+ {}) [{label}, wasm32]",
+                packed.entrypoint_mjs.display(),
+                companions.join(", "),
+            ),
+            path: packed.entrypoint_mjs,
             kind: "wasm",
-            target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
-            backend: "wasm",
-            size_bytes,
-        }))
+            size_bytes: packed.size_bytes,
+        })
     }
 
-    fn run_wasm_raw(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
-        let (db, package, mut linked, needs_format_hint) = load_linked_mir_unoptimized(
-            self.file.as_deref(),
-            self.project_dir.as_deref(),
-            "cannot build: compilation errors found",
-        )?;
-        if needs_format_hint {
-            reporter.warning(crate::run_command::FORMAT_HINT);
-        }
-
-        let basename = self.resolve_output_basename()?;
-        let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
-        validate_native_help_params(&linked, &targets)?;
-        let label = format_target_label(&targets, |t| (&t.display_name, &t.subcommand_name));
-        let output_path = self
+    /// Only the `.wasm` (`--target wasm32-unknown-unknown`).
+    fn pack_raw_wasm(&self, input: Input<'_>, reporter: &Reporter) -> Result<Packed> {
+        let path = self
             .output
             .clone()
-            .unwrap_or_else(|| PathBuf::from(format!("{basename}.wasm")));
-        let roots = baml_cranelift::CompileRoots {
-            funcs: targets.iter().map(|t| t.func_id).collect(),
-            types: Vec::new(),
-            globals: Vec::new(),
-        };
-        crate::native_build::optimize_for_roots(
-            &mut linked,
-            &roots,
-            crate::project_session::CLI_OPT_LEVEL,
-        );
-
-        reporter.spin("Building", format!("{label} (wasm32-unknown-unknown)"));
-        let crate::wasm_build::RawWasmPackOutcome {
-            wasm_path,
-            size_bytes,
-        } = crate::wasm_build::pack_raw_wasm(
-            &db,
-            package,
-            &linked,
-            &roots,
-            Some(&pack_mode),
-            &output_path,
+            .unwrap_or_else(|| PathBuf::from(format!("{}.wasm", input.basename)));
+        let (program, label) = self.entry_program(input)?;
+        reporter.spin("Building", format!("{label} ({WASM_TARGET_TRIPLE})"));
+        let size_bytes = crate::wasm_build::pack_raw_wasm(
+            &program,
+            &path,
             self.wasm_opt,
             &self.native_flags,
             reporter,
         )?;
-        reporter.finish(
-            "Finished",
-            format!("{} [{label}, wasm32-unknown-unknown]", wasm_path.display()),
-        );
-        Ok(Outcome::ok(PackReport::Artifact {
-            artifact_path: wasm_path,
+        Ok(Packed {
+            summary: format!("{} [{label}, {WASM_TARGET_TRIPLE}]", path.display()),
+            path,
             kind: "wasm",
-            target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
-            backend: "wasm",
             size_bytes,
-        }))
+        })
     }
 
-    fn run_recipe(
-        &self,
-        recipe: crate::recipe::Recipe,
-        reporter: &Reporter,
-    ) -> Result<Outcome<PackReport>> {
-        let (db, package, mut linked, needs_format_hint) = load_linked_mir_unoptimized(
-            self.file.as_deref(),
-            self.project_dir.as_deref(),
-            "cannot build: compilation errors found",
-        )?;
-        if needs_format_hint {
-            reporter.warning(crate::run_command::FORMAT_HINT);
-        }
-
-        let basename = self.resolve_output_basename()?;
-        let roots = crate::recipe::collect_recipe_roots(
+    fn pack_recipe(&self, recipe: Recipe, input: Input<'_>, reporter: &Reporter) -> Result<Packed> {
+        let Input {
+            db,
+            root,
+            linked,
+            basename,
+        } = input;
+        let (roots, entry) = crate::recipe::recipe_targets(
             &linked,
             recipe,
             self.target.as_deref(),
             &self.functions,
         )?;
-        crate::native_build::optimize_for_roots(
-            &mut linked,
-            &roots,
-            crate::project_session::CLI_OPT_LEVEL,
-        );
+        let program = Program::new(db, root, linked, roots, entry, CLI_OPT_LEVEL);
         let dest_dir = self
             .output
             .clone()
             .unwrap_or_else(|| PathBuf::from(recipe.default_destination()));
-
         match recipe {
-            crate::recipe::Recipe::CloudflareWorkers => {
+            Recipe::CloudflareWorkers => {
                 reporter.spin("Building", format!("{basename} ({recipe})"));
-                let crate::recipe::RecipeBuildOutcome {
-                    dest_dir,
-                    entrypoint,
-                    wasm_path,
-                    size_bytes,
-                    ..
-                } = crate::recipe::build_cloudflare_workers_recipe(
-                    &db,
-                    package,
-                    &linked,
-                    &roots,
+                let built = crate::recipe::build_cloudflare_workers_recipe(
+                    &program,
                     &dest_dir,
                     &basename,
                     self.target.as_deref(),
                     NativeBuildProfile::Release,
-                    None,
                     self.wasm_opt,
                     &self.native_flags,
                     reporter,
                 )?;
-                reporter.finish(
-                    "Finished",
-                    format!(
+                Ok(Packed {
+                    summary: format!(
                         "{} (+ {}) [{recipe}, wasm32]",
                         dest_dir.display(),
-                        wasm_path.file_name().unwrap_or_default().to_string_lossy(),
+                        file_name(&built.wasm_path),
                     ),
-                );
-                Ok(Outcome::ok(PackReport::Artifact {
-                    artifact_path: entrypoint,
+                    path: built.entrypoint,
                     kind: "cloudflare-workers",
-                    target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
-                    backend: "wasm",
-                    size_bytes,
-                }))
+                    size_bytes: built.size_bytes,
+                })
             }
-            crate::recipe::Recipe::NodeWasm => {
+            Recipe::NodeWasm => {
                 let output_base = if dest_dir.extension().is_some_and(|e| e == "mjs") {
-                    dest_dir.clone()
+                    dest_dir
                 } else {
                     std::fs::create_dir_all(&dest_dir).with_context(|| {
                         format!("failed to create output directory {}", dest_dir.display())
                     })?;
                     dest_dir.join(&basename)
-                };
-                let pack_mode = if self.target.is_some() || !self.functions.is_empty() {
-                    resolve_native_targets(&linked, self.target.as_deref(), &self.functions)?.0
-                } else {
-                    let callables = collect_native_callables(&linked);
-                    let specs: Vec<_> = roots
-                        .funcs
-                        .iter()
-                        .filter_map(|fid| callables.iter().find(|c| c.func_id == *fid))
-                        .map(|c| baml_cranelift::PackTargetSpec {
-                            subcommand_name: c.subcommand_name.clone(),
-                            display_name: c.display_name.clone(),
-                            func: c.func_id,
-                        })
-                        .collect();
-                    if let Some(main_spec) = specs.iter().find(|s| s.display_name == "main") {
-                        baml_cranelift::PackMode::Single {
-                            func: main_spec.func,
-                            display_name: main_spec.display_name.clone(),
-                        }
-                    } else {
-                        check_unique_subcommand_names(&specs, |s| {
-                            (s.subcommand_name.as_str(), s.display_name.as_str())
-                        })?;
-                        baml_cranelift::PackMode::Subcommands(specs)
-                    }
                 };
                 let prog_name = output_base
                     .file_stem()
@@ -803,17 +668,8 @@ impl PackArgs {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(&basename);
                 reporter.spin("Building", format!("{prog_name} ({recipe})"));
-                let crate::wasm_build::WasmPackOutcome {
-                    entrypoint_mjs,
-                    wasm_path,
-                    size_bytes,
-                    ..
-                } = crate::wasm_build::pack_wasm_artifacts(
-                    &db,
-                    package,
-                    &linked,
-                    &roots,
-                    Some(&pack_mode),
+                let packed = crate::wasm_build::pack_wasm_artifacts(
+                    &program,
                     &output_base,
                     prog_name,
                     false,
@@ -821,22 +677,20 @@ impl PackArgs {
                     &self.native_flags,
                     reporter,
                 )?;
-                let wasm_note = wasm_path
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .map(|n| format!(" (+ {})", n.to_string_lossy()))
+                let wasm_note = packed
+                    .wasm_path
+                    .as_deref()
+                    .map(|path| format!(" (+ {})", file_name(path)))
                     .unwrap_or_default();
-                reporter.finish(
-                    "Finished",
-                    format!("{}{wasm_note} [{recipe}, wasm32]", entrypoint_mjs.display()),
-                );
-                Ok(Outcome::ok(PackReport::Artifact {
-                    artifact_path: entrypoint_mjs,
+                Ok(Packed {
+                    summary: format!(
+                        "{}{wasm_note} [{recipe}, wasm32]",
+                        packed.entrypoint_mjs.display()
+                    ),
+                    path: packed.entrypoint_mjs,
                     kind: "node-wasm",
-                    target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
-                    backend: "wasm",
-                    size_bytes,
-                }))
+                    size_bytes: packed.size_bytes,
+                })
             }
         }
     }
@@ -856,7 +710,7 @@ impl PackArgs {
         if self.wasm_opt && !wasm_enabled {
             crate::usage_bail!(
                 "`--wasm-opt` can only be used with `--wasm`, `--target {}`, or `--recipe`.",
-                crate::native_link::WASM_TARGET_TRIPLE
+                WASM_TARGET_TRIPLE
             );
         }
         if self.shared && !is_native {
@@ -899,14 +753,14 @@ impl PackArgs {
     fn resolved_native_target_triple(&self) -> Result<String> {
         match self.target_triple.as_deref() {
             Some(target) => Ok(validate_release_target_triple(target)?.to_string()),
-            None => Ok(crate::native_link::host_target_triple()),
+            None => Ok(native_link::host_target_triple()),
         }
     }
 
     fn resolve_native_targets(
         &self,
         linked: &LinkedMirProgram,
-    ) -> Result<(baml_cranelift::PackMode, Vec<ResolvedNativeTarget>)> {
+    ) -> Result<(PackMode, Vec<ResolvedNativeTarget>)> {
         resolve_native_targets_with_options(
             linked,
             self.target.as_deref(),
@@ -944,7 +798,7 @@ pub(crate) fn resolve_native_targets(
     linked: &LinkedMirProgram,
     target: Option<&str>,
     functions: &[String],
-) -> Result<(baml_cranelift::PackMode, Vec<ResolvedNativeTarget>)> {
+) -> Result<(PackMode, Vec<ResolvedNativeTarget>)> {
     resolve_native_targets_with_options(linked, target, functions, true)
 }
 
@@ -953,19 +807,12 @@ pub(crate) fn resolve_native_targets_with_options(
     target: Option<&str>,
     functions: &[String],
     require_unique_subcommands: bool,
-) -> Result<(baml_cranelift::PackMode, Vec<ResolvedNativeTarget>)> {
+) -> Result<(PackMode, Vec<ResolvedNativeTarget>)> {
     let callables = collect_native_callables(linked);
 
-    if let Some(target) = target {
-        let resolved = resolve_one_native(&callables, target)?;
-        let mode = baml_cranelift::PackMode::Single {
-            func: resolved.func_id,
-            display_name: resolved.display_name.clone(),
-        };
-        return Ok((mode, vec![resolved]));
-    }
-
-    if functions.is_empty() {
+    let single = if let Some(target) = target {
+        Some(resolve_one_native(&callables, target)?)
+    } else if functions.is_empty() {
         use crate::run_command::ENTRY_POINT;
         let Some(resolved) = find_native_callable(&callables, ENTRY_POINT)? else {
             crate::usage_bail!(
@@ -974,31 +821,41 @@ pub(crate) fn resolve_native_targets_with_options(
                  point, or one or more `-f <NAME>` flags to pack a subcommand binary."
             );
         };
-        let mode = baml_cranelift::PackMode::Single {
-            func: resolved.func_id,
-            display_name: resolved.display_name.clone(),
-        };
-        return Ok((mode, vec![resolved]));
+        Some(resolved)
+    } else {
+        None
+    };
+    if let Some(resolved) = single {
+        return Ok((resolved.entry(), vec![resolved]));
     }
 
-    let mut resolved: Vec<ResolvedNativeTarget> = Vec::with_capacity(functions.len());
-    for func in functions {
-        resolved.push(resolve_one_native(&callables, func)?);
-    }
-    if require_unique_subcommands {
-        check_unique_subcommand_names(&resolved, |r| {
-            (r.subcommand_name.as_str(), r.display_name.as_str())
-        })?;
-    }
-    let specs = resolved
+    let resolved = functions
         .iter()
-        .map(|r| baml_cranelift::PackTargetSpec {
-            func: r.func_id,
-            display_name: r.display_name.clone(),
-            subcommand_name: r.subcommand_name.clone(),
+        .map(|func| resolve_one_native(&callables, func))
+        .collect::<Result<Vec<_>>>()?;
+    Ok((
+        subcommands(&resolved, require_unique_subcommands)?,
+        resolved,
+    ))
+}
+
+/// A command line with one subcommand for each of `targets`.
+pub(crate) fn subcommands(
+    targets: &[ResolvedNativeTarget],
+    require_unique: bool,
+) -> Result<PackMode> {
+    if require_unique {
+        check_unique_subcommand_names(targets, |t| (&t.subcommand_name, &t.display_name))?;
+    }
+    let specs = targets
+        .iter()
+        .map(|t| baml_cranelift::PackTargetSpec {
+            func: t.func_id,
+            display_name: t.display_name.clone(),
+            subcommand_name: t.subcommand_name.clone(),
         })
         .collect();
-    Ok((baml_cranelift::PackMode::Subcommands(specs), resolved))
+    Ok(PackMode::Subcommands(specs))
 }
 
 pub(crate) fn validate_native_help_params(
@@ -1198,33 +1055,33 @@ fn looks_like_path(target: &str) -> bool {
 }
 
 fn default_output_path(default_basename: &str, target_triple: &str) -> PathBuf {
-    let mut path = PathBuf::from(default_basename);
-    if crate::native_link::is_windows_msvc(target_triple)
-        && path.extension().and_then(|ext| ext.to_str()) != Some("exe")
-    {
-        path.set_extension("exe");
+    if native_link::is_windows_msvc(target_triple) {
+        with_suffix(default_basename, ".exe")
+    } else {
+        PathBuf::from(default_basename)
     }
-    path
+}
+
+/// `name` ending in `suffix`. What follows another dot in `name` stays, so
+/// `tool.v1` and `tool.v2` give two files.
+fn with_suffix(name: &str, suffix: &str) -> PathBuf {
+    let stem = name.strip_suffix(suffix).unwrap_or(name);
+    PathBuf::from(format!("{stem}{suffix}"))
 }
 
 fn default_shared_output_path(default_basename: &str, target_triple: &str) -> PathBuf {
-    if crate::native_link::is_windows_msvc(target_triple) {
-        let mut path = PathBuf::from(default_basename);
-        if path.extension().and_then(|ext| ext.to_str()) != Some("dll") {
-            path.set_extension("dll");
-        }
-        return path;
+    if native_link::is_windows_msvc(target_triple) {
+        return with_suffix(default_basename, ".dll");
     }
-    let ext = if target_triple.contains("apple-darwin") {
-        "dylib"
+    let suffix = if target_triple.contains("apple-darwin") {
+        ".dylib"
     } else {
-        "so"
+        ".so"
     };
     let stem = default_basename
         .strip_prefix("lib")
         .unwrap_or(default_basename);
-    let stem = stem.strip_suffix(&format!(".{ext}")).unwrap_or(stem);
-    PathBuf::from(format!("lib{stem}.{ext}"))
+    with_suffix(&format!("lib{stem}"), suffix)
 }
 
 #[cfg(test)]
@@ -1428,6 +1285,19 @@ mod tests {
     }
 
     #[test]
+    fn default_windows_output_keeps_the_whole_name() {
+        let target = "x86_64-pc-windows-msvc";
+        assert_eq!(
+            default_output_path("tool.v1", target),
+            PathBuf::from("tool.v1.exe")
+        );
+        assert_eq!(
+            default_shared_output_path("tool.v1", target),
+            PathBuf::from("tool.v1.dll")
+        );
+    }
+
+    #[test]
     fn test_default_output_path_adds_exe_for_windows_target() {
         assert_eq!(
             default_output_path("main", "x86_64-pc-windows-msvc"),
@@ -1455,7 +1325,7 @@ mod tests {
 
         let mut args = pack_args();
         args.project_dir = Some(tmp.path().to_path_buf());
-        let err = load_linked_mir(
+        let err = load_linked_mir_unoptimized(
             args.file.as_deref(),
             args.project_dir.as_deref(),
             "cannot pack: compilation errors found",
@@ -1469,7 +1339,7 @@ mod tests {
 
     #[test]
     fn test_load_standalone_missing_file_errors() {
-        let err = load_linked_mir(
+        let err = load_linked_mir_unoptimized(
             Some(Path::new("/nonexistent/ghost/path.baml")),
             None,
             "cannot pack: compilation errors found",
@@ -1536,7 +1406,7 @@ function main() -> int { add(1, 2) }
 
         let mut args = pack_args();
         args.file = Some(file);
-        let (_, _, linked, _) = load_linked_mir(
+        let (_, _, linked, _) = load_linked_mir_unoptimized(
             args.file.as_deref(),
             args.project_dir.as_deref(),
             "cannot pack: compilation errors found",
@@ -1648,10 +1518,10 @@ function main() -> int { add(1, 2) }
 
         let mut with_recipe = pack_args();
         with_recipe.target_triple = Some("wasm32-unknown-unknown".into());
-        with_recipe.recipe = Some(crate::recipe::Recipe::CloudflareWorkers);
+        with_recipe.recipe = Some(Recipe::CloudflareWorkers);
         assert_eq!(
             with_recipe.validate_flags().unwrap(),
-            BuildBackend::Recipe(crate::recipe::Recipe::CloudflareWorkers)
+            BuildBackend::Recipe(Recipe::CloudflareWorkers)
         );
 
         let mut conflict_cross = pack_args();

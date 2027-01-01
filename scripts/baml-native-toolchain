@@ -5,6 +5,8 @@
 
 * `lib/<triple>/libbex2_runtime.a` (or `bex2_runtime.lib`) and one
   `libstd_<capability>.a` per native stdlib crate, for every program.
+* `lib/<triple>/libbex2_boundary.a`, which takes the runtime's place in the
+  shared libraries of `baml build --shared` and `baml bridge build`.
 * `rust/`, a standalone Rust SDK (`baml_native_rt` and the crates it depends
   on), for projects that declare `rust` functions or depend on packages that
   do. Cargo builds the user's crates against it.
@@ -34,6 +36,7 @@ WORKSPACE = ROOT / "baml_language"
 
 SDK_ROOT_CRATE = "baml_native_rt"
 RUNTIME_CRATE = "bex2_runtime"
+BOUNDARY_CRATE = "bex2_boundary"
 NATIVE_COMPILER_CRATE = "baml_native_compiler"
 WASM_TARGET = "wasm32-unknown-unknown"
 WASM_RUNTIME_CRATE = "bex2_wasm"
@@ -43,6 +46,8 @@ WASM_COMPILER_FILE = "baml_wasm_compiler.wasm"
 # `entry` exports the C `main` shim native executables start from. `checks`
 # (heap verification) is a test-only feature and stays off in releases.
 RUNTIME_FEATURES = f"{RUNTIME_CRATE}/entry"
+# `library` exports the C functions of a shared library.
+BOUNDARY_FEATURES = f"{BOUNDARY_CRATE}/library"
 SDK_SKIP = {"target", "tests", "benches", "examples", ".gitignore", "Cargo.lock"}
 
 
@@ -443,25 +448,33 @@ def build_libs(
         return build_wasm_libs(out, cargo, target_dir)
     packages = workspace_packages(cargo_metadata(cargo if cargo != "cross" else "cargo"))
     std_crates = native_std_crates(packages)
-    crates = [RUNTIME_CRATE, NATIVE_COMPILER_CRATE, *std_crates]
+    # One Cargo command would build shared dependencies with the features of
+    # both crates: `main` would end up in shared libraries, and the C functions
+    # of a shared library in executables.
+    builds = [
+        ([RUNTIME_CRATE, NATIVE_COMPILER_CRATE, *std_crates], RUNTIME_FEATURES),
+        ([BOUNDARY_CRATE], BOUNDARY_FEATURES),
+    ]
     # Relative to the repository root, as `cross` mounts the project there.
     # Pin `RUSTUP_TOOLCHAIN` to `baml_language/rust-toolchain.toml` when unset,
     # because `cwd=ROOT` sits outside `baml_language/` where rustup would
     # otherwise pick the host's default toolchain.
-    command = [cargo, "build", "--manifest-path", "baml_language/Cargo.toml", "--release", "--target", target]
-    for crate in crates:
-        command += ["-p", crate]
-    command += ["--features", RUNTIME_FEATURES]
     build_env = dict(os.environ)
     if not build_env.get("RUSTUP_TOOLCHAIN") and shutil.which("rustup"):
         build_env["RUSTUP_TOOLCHAIN"] = read_toolchain_channel()
-    print("+", " ".join(command), flush=True)
-    subprocess.run(command, check=True, cwd=ROOT, env=build_env)
+    for crates, features in builds:
+        command = [cargo, "build", "--manifest-path", "baml_language/Cargo.toml", "--release", "--target", target]
+        for crate in crates:
+            command += ["-p", crate]
+        command += ["--features", features]
+        print("+", " ".join(command), flush=True)
+        subprocess.run(command, check=True, cwd=ROOT, env=build_env)
 
     built = (target_dir or WORKSPACE / "target") / target / "release"
     dest = out / "lib" / target
     dest.mkdir(parents=True, exist_ok=True)
-    for crate in crates:
+    archives = [crate for crates, _ in builds for crate in crates]
+    for crate in archives:
         name = static_lib_name(crate, target)
         shutil.copy2(built / name, dest / name)
         strip_debug_info(dest / name, target)
@@ -472,6 +485,7 @@ def build_libs(
         json.dumps(
             {
                 "runtime": RUNTIME_CRATE,
+                "boundary": BOUNDARY_CRATE,
                 "compiler": NATIVE_COMPILER_CRATE,
                 "std": std_crates,
             },
@@ -480,7 +494,7 @@ def build_libs(
         + "\n",
         encoding="utf-8",
     )
-    print(f"staged {len(crates)} native archives at {dest}")
+    print(f"staged {len(archives)} native archives at {dest}")
     return dest
 
 
@@ -660,11 +674,10 @@ def check(root: Path, target: str) -> None:
                     f"native-libs.json compiler is {listed.get('compiler')!r}; expected {WASM_COMPILER_FILE!r}"
                 )
         else:
-            if listed.get("compiler") != NATIVE_COMPILER_CRATE:
-                problems.append(
-                    f"native-libs.json compiler is {listed.get('compiler')!r}; expected {NATIVE_COMPILER_CRATE!r}"
-                )
-            crates.append(NATIVE_COMPILER_CRATE)
+            for key, crate in (("boundary", BOUNDARY_CRATE), ("compiler", NATIVE_COMPILER_CRATE)):
+                if listed.get(key) != crate:
+                    problems.append(f"native-libs.json {key} is {listed.get(key)!r}; expected {crate!r}")
+                crates.append(crate)
     for crate in crates:
         path = lib / static_lib_name(crate, target)
         if not path.is_file() or path.stat().st_size == 0:

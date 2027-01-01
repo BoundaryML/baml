@@ -950,26 +950,23 @@ fn build_and_install_native_shared_libraries(
 ) -> Result<()> {
     let world = baml_db::CheckedWorld::collect(db, package)
         .map_err(|e| anyhow!("cannot build native shared library: {e}"))?;
-    let mut linked = world
+    let linked = world
         .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
         .map_err(|e| anyhow!("compilation failed: {e}"))?;
     let plan = crate::boundary_manifest::plan_exports_with(&linked, None);
     let pool = crate::sdk_pool::symbol_pool(db, package).ok();
     let manifest = crate::boundary_manifest::manifest_json_with_pool(&linked, &plan, pool.as_ref());
-    let roots = baml_cranelift::CompileRoots {
-        funcs: plan.funcs.iter().map(|(f, _)| *f).collect(),
-        types: plan.types.clone(),
-        globals: Vec::new(),
-    };
-    crate::native_build::optimize_for_roots(
-        &mut linked,
-        &roots,
+    let program = crate::native_build::Program::new(
+        db,
+        package,
+        linked,
+        plan.roots(),
+        None,
         crate::project_session::CLI_OPT_LEVEL,
     );
     let config = crate::native_build::NativeBuildConfig {
         target_triple,
         profile: crate::native_build::NativeBuildProfile::Release,
-        opt_level: crate::project_session::CLI_OPT_LEVEL,
         runtime_lib: None,
         std_lib_dir: None,
         rust: crate::rust::RustOptions::default(),
@@ -979,9 +976,11 @@ fn build_and_install_native_shared_libraries(
     };
     let primary = &targets[0];
     reporter.spin("Building", format!("native shared library for {pkg_name}"));
-    crate::native_build::build_native_boundary_shared_library(
-        db, package, &linked, &roots, &manifest, None, primary, &config,
-    )?;
+    let artifact = crate::native_build::Artifact::SharedLibrary {
+        manifest: &manifest,
+        boundary_lib: None,
+    };
+    program.build(&artifact, primary, &config)?;
     reporter.status(
         "Built",
         format!("{} ({target_triple}, native, shared)", primary.display()),

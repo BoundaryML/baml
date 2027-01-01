@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ExitCode,
+    native_build::Program,
     output::{Command, CommandContext, Outcome, Report, Style},
     project_load::{
         PackagesArgs, ResolvedProject, Scope, Selected, build_db_from_packages, resolve_package,
@@ -850,7 +851,7 @@ impl TestArgs {
             .add_test_driver(session.package, &driver_path, &driver_source)?;
 
         reporter.spin("Checking", "BAML sources");
-        let mut linked = {
+        let linked = {
             let diagnostics = baml_db::ProjectDiagnostics::collect(&session.db);
             let world = match baml_db::CheckedWorld::check(&diagnostics, session.package) {
                 Ok(world) => world,
@@ -872,31 +873,21 @@ impl TestArgs {
         let driver_target = crate::pack_command::find_native_callable(&callables, &driver_fn_name)?
             .ok_or_else(|| anyhow!("synthetic native test driver `{driver_fn_name}` not found"))?;
 
-        let roots = baml_cranelift::CompileRoots {
-            funcs: vec![driver_target.func_id],
-            types: Vec::new(),
-            globals: Vec::new(),
-        };
-        crate::native_build::optimize_for_roots(&mut linked, &roots, opt_level);
-        let pack_mode = baml_cranelift::PackMode::Single {
-            func: driver_target.func_id,
-            display_name: driver_target.display_name.clone(),
-        };
+        let program = Program::with_entry(
+            &session.db,
+            session.package,
+            linked,
+            driver_target.entry(),
+            opt_level,
+        );
         let (mut child, _temp_guard, exe_display) = match invocation.recipe {
             Some(crate::recipe::Recipe::NodeWasm) => {
                 let runner = crate::wasm_build::compile_temp_wasm_runner(
                     "baml-test-node-wasm-",
                     "baml_test_node_wasm",
-                    &session.db,
-                    session.package,
-                    &linked,
-                    &roots,
-                    &pack_mode,
+                    &program,
                     &invocation.native_flags,
-                    &crate::wasm_build::TempWasmRunOptions {
-                        opt_level: Some(opt_level),
-                        ..Default::default()
-                    },
+                    &crate::wasm_build::TempWasmRunOptions::default(),
                     reporter,
                 )?;
                 reporter.spin(
@@ -922,15 +913,11 @@ impl TestArgs {
             Some(crate::recipe::Recipe::CloudflareWorkers) => {
                 let runner = crate::recipe::compile_temp_cloudflare_workers_runner(
                     "baml-test-cf-worker-",
-                    &session.db,
-                    session.package,
-                    &linked,
-                    &roots,
+                    &program,
                     &driver_target.display_name,
                     &serde_json::json!({}),
                     None,
                     false,
-                    Some(opt_level),
                     &invocation.native_flags,
                     reporter,
                 )?;
@@ -959,13 +946,8 @@ impl TestArgs {
                 let exe = crate::pack_command::compile_temp_native_exe(
                     "baml-test-native-",
                     "baml_test_native",
-                    &session.db,
-                    session.package,
-                    &linked,
-                    &roots,
-                    &pack_mode,
+                    &program,
                     &invocation.native_flags,
-                    opt_level,
                     reporter,
                 )?;
                 reporter.spin(
@@ -1444,7 +1426,7 @@ impl TestArgs {
                             db.add_test_driver(harness_root, &harness_file, &harness_source)?;
 
                             reporter.spin("Checking", format!("{} workspace packages", run.len()));
-                            let mut linked =
+                            let linked =
                                 {
                                     let diagnostics = baml_db::ProjectDiagnostics::collect(db);
                                     let world =
@@ -1474,26 +1456,18 @@ impl TestArgs {
                                 )
                             })?;
 
-                            let roots = baml_cranelift::CompileRoots {
-                                funcs: vec![driver_target.func_id],
-                                types: Vec::new(),
-                                globals: Vec::new(),
-                            };
-                            crate::native_build::optimize_for_roots(&mut linked, &roots, opt_level);
-                            let pack_mode = baml_cranelift::PackMode::Single {
-                                func: driver_target.func_id,
-                                display_name: driver_target.display_name.clone(),
-                            };
+                            let program = Program::with_entry(
+                                db,
+                                harness_root,
+                                linked,
+                                driver_target.entry(),
+                                opt_level,
+                            );
                             let exe = crate::pack_command::compile_temp_native_exe(
                                 "baml-test-ws-native-",
                                 "baml_test_ws_native",
-                                db,
-                                harness_root,
-                                &linked,
-                                &roots,
-                                &pack_mode,
+                                &program,
                                 &native_flags,
-                                opt_level,
                                 reporter,
                             )?;
                             let any_list =
@@ -1633,7 +1607,7 @@ impl TestArgs {
                                 db.add_test_driver(item.root, &driver_path, &driver_source)?;
 
                                 reporter.spin("Checking", "BAML sources");
-                                let mut linked = {
+                                let linked = {
                                     let diagnostics = baml_db::ProjectDiagnostics::collect(db);
                                     let world =
                                         match baml_db::CheckedWorld::check(&diagnostics, item.root)
@@ -1667,30 +1641,18 @@ impl TestArgs {
                                         item.driver_fn_name
                                     )
                                 })?;
-                                let roots = baml_cranelift::CompileRoots {
-                                    funcs: vec![driver_target.func_id],
-                                    types: Vec::new(),
-                                    globals: Vec::new(),
-                                };
-                                crate::native_build::optimize_for_roots(
-                                    &mut linked,
-                                    &roots,
+                                let program = Program::with_entry(
+                                    db,
+                                    item.root,
+                                    linked,
+                                    driver_target.entry(),
                                     opt_level,
                                 );
-                                let pack_mode = baml_cranelift::PackMode::Single {
-                                    func: driver_target.func_id,
-                                    display_name: driver_target.display_name.clone(),
-                                };
                                 let exe = crate::pack_command::compile_temp_native_exe(
                                     "baml-test-native-",
                                     "baml_test_native",
-                                    db,
-                                    item.root,
-                                    &linked,
-                                    &roots,
-                                    &pack_mode,
+                                    &program,
                                     &native_flags,
-                                    opt_level,
                                     reporter,
                                 )?;
                                 reporter.spin(

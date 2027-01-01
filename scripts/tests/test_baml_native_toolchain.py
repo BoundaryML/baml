@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "scripts" / "baml-native-toolchain"
@@ -113,12 +114,13 @@ class LayoutCheckTests(unittest.TestCase):
     def stage(self, root: Path, target: str, std=("std_fs",)):
         lib = root / "lib" / target
         lib.mkdir(parents=True)
-        for crate in ("bex2_runtime", tool.NATIVE_COMPILER_CRATE, *std):
+        for crate in ("bex2_runtime", "bex2_boundary", tool.NATIVE_COMPILER_CRATE, *std):
             (lib / tool.static_lib_name(crate, target)).write_bytes(b"!<arch>\n")
         (lib / "native-libs.json").write_text(
             json.dumps(
                 {
                     "runtime": "bex2_runtime",
+                    "boundary": "bex2_boundary",
                     "compiler": tool.NATIVE_COMPILER_CRATE,
                     "std": list(std),
                 }
@@ -145,6 +147,13 @@ class LayoutCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.stage(Path(tmp), "aarch64-apple-darwin")
             (Path(tmp) / "lib/aarch64-apple-darwin/libstd_fs.a").unlink()
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), "aarch64-apple-darwin")
+
+    def test_missing_boundary_library_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage(Path(tmp), "aarch64-apple-darwin")
+            (Path(tmp) / "lib/aarch64-apple-darwin/libbex2_boundary.a").unlink()
             with self.assertRaises(SystemExit):
                 tool.check(Path(tmp), "aarch64-apple-darwin")
 
@@ -217,6 +226,32 @@ class LayoutCheckTests(unittest.TestCase):
             (Path(tmp) / "lib/wasm32-unknown-unknown/link.a").symlink_to("libstd_core.a")
             with self.assertRaises(SystemExit):
                 tool.check(Path(tmp), tool.WASM_TARGET)
+
+
+class BuildLibsTests(unittest.TestCase):
+    def test_runtime_and_boundary_are_built_apart(self):
+        packages = {
+            name: package(name, "/w", crate_types=("rlib", "staticlib"))
+            for name in ("bex2_runtime", "bex2_boundary", "baml_native_compiler", "std_fs")
+        }
+        target = "x86_64-unknown-linux-gnu"
+        commands = []
+        with tempfile.TemporaryDirectory() as tmp:
+            built = Path(tmp) / "target" / target / "release"
+            built.mkdir(parents=True)
+            for name in packages:
+                (built / tool.static_lib_name(name, target)).write_bytes(ARCHIVE)
+            with (
+                mock.patch.object(tool, "cargo_metadata", return_value={}),
+                mock.patch.object(tool, "workspace_packages", return_value=packages),
+                mock.patch.object(tool, "strip_debug_info"),
+                mock.patch.object(tool.subprocess, "run", side_effect=lambda cmd, **_: commands.append(cmd)),
+            ):
+                dest = tool.build_libs(Path(tmp) / "out", target, "cargo", Path(tmp) / "target")
+            self.assertTrue((dest / "libbex2_boundary.a").is_file())
+        built_crates = [[cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-p"] for cmd in commands]
+        self.assertEqual(built_crates, [["bex2_runtime", "baml_native_compiler", "std_fs"], ["bex2_boundary"]])
+        self.assertEqual([cmd[-1] for cmd in commands], ["bex2_runtime/entry", "bex2_boundary/library"])
 
 
 ELF = b"\x7fELF\x02\x01\x01\0fake"

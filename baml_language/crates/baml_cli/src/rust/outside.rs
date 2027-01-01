@@ -577,7 +577,7 @@ fn empty_crate(name: &str) -> toml::Table {
     }
 }
 
-fn section<'t>(table: &'t mut toml::Table, name: &str) -> Result<&'t mut toml::Table> {
+pub(super) fn section<'t>(table: &'t mut toml::Table, name: &str) -> Result<&'t mut toml::Table> {
     table
         .entry(name)
         .or_insert_with(|| toml::Table::new().into())

@@ -21,6 +21,8 @@ const BAML_TOOLCHAIN_DIR_ENV: &str = "BAML_TOOLCHAIN_DIR";
 
 pub const WASM_TARGET_TRIPLE: &str = "wasm32-unknown-unknown";
 pub const WASM_COMPILER_FILENAME: &str = "baml_wasm_compiler.wasm";
+const BUILD_WASM_LIBS: &str =
+    "python3 scripts/baml-native-toolchain build-libs --out <dir> --target wasm32-unknown-unknown";
 
 pub const WASM_REQUIRED_EXPORTS: &[&str] = &[
     "baml_wasm_init",
@@ -197,324 +199,279 @@ impl ToolchainEnv {
         roots
     }
 
-    fn toolchain_lib_dirs(
-        &self,
-        target_triple: &str,
-        include_dev_fallback: bool,
-    ) -> Vec<(String, PathBuf)> {
+    /// Directories that may hold the libraries for `target_triple`, in priority
+    /// order: beside the executable (host only), `<toolchain_root>/lib/<target_triple>`,
+    /// then the `target` directories of a source checkout, which an installed
+    /// toolchain does not use.
+    fn lib_dirs(&self, target_triple: &str) -> Vec<(String, PathBuf)> {
         let mut dirs = Vec::new();
-        let mut push_unique = |label: String, dir: PathBuf| {
-            if !dirs.iter().any(|(_, existing)| existing == &dir) {
-                dirs.push((label, dir));
-            }
-        };
-
+        if target_triple == self.host_triple
+            && let Some(dir) = &self.exe_dir
+        {
+            dirs.push(("beside the executable".to_string(), dir.clone()));
+        }
         for (label, root) in self.toolchain_roots() {
-            push_unique(label, root.join("lib").join(target_triple));
+            dirs.push((label, root.join("lib").join(target_triple)));
         }
-
-        if include_dev_fallback && target_triple == self.host_triple {
-            if let Some(dir) = self.exe_dir.as_deref() {
-                if dir.file_name().is_some_and(|n| n == "deps")
-                    && let Some(profile_dir) = dir.parent()
-                {
-                    push_unique("dev target dir".to_string(), profile_dir.to_path_buf());
-                    if let Some(target_root) = profile_dir.parent() {
-                        for alt in ["debug", "release"] {
-                            push_unique(format!("dev target/{alt}"), target_root.join(alt));
-                        }
-                    }
-                } else if let Some(target_root) = dir.parent()
-                    && target_root.file_name().is_some_and(|n| n == "target")
-                {
-                    for alt in ["debug", "release"] {
-                        push_unique(format!("dev target/{alt}"), target_root.join(alt));
-                    }
-                }
-            }
-            if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR")
-                && let Some(workspace_root) =
-                    Path::new(manifest_dir).parent().and_then(Path::parent)
-            {
-                for alt in ["debug", "release"] {
-                    let candidate = workspace_root.join("target").join(alt);
-                    if candidate.is_dir() {
-                        push_unique(format!("workspace dev target/{alt}"), candidate);
-                    }
+        if self.include_dev_fallback && installed_toolchain_root(self).is_none() {
+            for dir in self.dev_lib_dirs(target_triple) {
+                if dir.is_dir() && !dirs.iter().any(|(_, existing)| existing == &dir) {
+                    dirs.push(("dev build".to_string(), dir));
                 }
             }
         }
-
         dirs
     }
 
-    fn find_target_lib(
+    /// Where Cargo leaves the libraries for `target_triple` in a checkout.
+    fn dev_lib_dirs(&self, target_triple: &str) -> Vec<PathBuf> {
+        // `target/<profile>`, or `target/<host>/<profile>` when the CLI itself
+        // was built with `--target`. A test binary is in `deps` below that.
+        let profile_dir = self.exe_dir.as_deref().and_then(|dir| {
+            if dir.ends_with("deps") {
+                dir.parent()
+            } else {
+                Some(dir)
+            }
+        });
+        let mut target_dirs: Vec<PathBuf> = non_empty_os_var("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .into_iter()
+            .collect();
+        if let Some(dir) = profile_dir {
+            target_dirs.extend(dir.ancestors().skip(1).take(2).map(Path::to_path_buf));
+        }
+        if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR")
+            && let Some(workspace_root) = Path::new(manifest_dir).ancestors().nth(2)
+        {
+            target_dirs.push(workspace_root.join("target"));
+        }
+
+        if target_triple == WASM_TARGET_TRIPLE {
+            let profiles = ["wasm-runtime", "release", "debug"];
+            return target_dirs
+                .iter()
+                .flat_map(|dir| profiles.map(|profile| dir.join(target_triple).join(profile)))
+                .collect();
+        }
+        if target_triple != self.host_triple {
+            return Vec::new();
+        }
+        let built = target_dirs
+            .iter()
+            .flat_map(|dir| ["debug", "release"].map(|profile| dir.join(profile)));
+        profile_dir
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain(built)
+            .collect()
+    }
+}
+
+/// A prebuilt library of a BAML release, and how to talk about it.
+struct Lib<'a> {
+    file: String,
+    target: &'a str,
+    /// What it is called when the path given for it is wrong.
+    kind: String,
+    /// Said before "could not locate".
+    lead: String,
+    /// The environment variable and the flag that name it, or its directory.
+    env: &'static str,
+    flag: Option<&'static str>,
+    names_dir: bool,
+    build: String,
+}
+
+impl<'a> Lib<'a> {
+    fn runtime(target: &'a str) -> Self {
+        let wasm = target == WASM_TARGET_TRIPLE;
+        Self {
+            file: runtime_lib_filename(target).to_string(),
+            target,
+            kind: "runtime library".to_string(),
+            lead: String::new(),
+            env: if wasm {
+                WASM_RUNTIME_LIB_ENV
+            } else {
+                RUNTIME_LIB_ENV
+            },
+            flag: Some("--runtime-lib"),
+            names_dir: false,
+            build: if wasm {
+                BUILD_WASM_LIBS.to_string()
+            } else {
+                "cargo build -p bex2_runtime --features entry".to_string()
+            },
+        }
+    }
+
+    fn boundary(target: &'a str) -> Self {
+        Self {
+            file: std_lib_filename("bex2_boundary", target),
+            target,
+            kind: "boundary library".to_string(),
+            lead: "boundary library not found: ".to_string(),
+            env: BOUNDARY_LIB_ENV,
+            flag: Some("--boundary-lib"),
+            names_dir: false,
+            build: "cargo build -p bex2_boundary --features library".to_string(),
+        }
+    }
+
+    /// The compiler that a program using `reflect.Package.compile` needs.
+    fn compiler(target: &'a str) -> Self {
+        let wasm = target == WASM_TARGET_TRIPLE;
+        Self {
+            file: if wasm {
+                WASM_COMPILER_FILENAME.to_string()
+            } else {
+                std_lib_filename("baml_native_compiler", target)
+            },
+            target,
+            kind: "compiler library".to_string(),
+            lead: "program uses `reflect.Package.compile`, but ".to_string(),
+            env: if wasm {
+                WASM_COMPILER_ENV
+            } else {
+                NATIVE_COMPILER_LIB_ENV
+            },
+            flag: None,
+            names_dir: false,
+            build: if wasm {
+                BUILD_WASM_LIBS.to_string()
+            } else {
+                "cargo build -p baml_native_compiler".to_string()
+            },
+        }
+    }
+
+    fn std(crate_name: &str, target: &'a str) -> Self {
+        let wasm = target == WASM_TARGET_TRIPLE;
+        Self {
+            file: std_lib_filename(crate_name, target),
+            target,
+            kind: format!("stdlib archive for `{crate_name}`"),
+            lead: format!("program requires native stdlib crate `{crate_name}`, but "),
+            env: if wasm {
+                WASM_STD_LIB_DIR_ENV
+            } else {
+                STD_LIB_DIR_ENV
+            },
+            flag: Some("--std-lib-dir"),
+            names_dir: true,
+            build: if wasm {
+                BUILD_WASM_LIBS.to_string()
+            } else {
+                format!("cargo build -p {crate_name}")
+            },
+        }
+    }
+
+    /// Finds the library. `explicit` and `env_val` name it, or its directory;
+    /// otherwise it is `near` another library or in one of the usual places.
+    /// An installed toolchain downloads the libraries of a target it lacks.
+    fn find(
         &self,
-        filename: &str,
-        target_triple: &str,
-        env_var: &str,
-        runtime_lib_dir: Option<&Path>,
-        fallback_dirs: &[(String, PathBuf)],
-    ) -> std::result::Result<PathBuf, Vec<String>> {
-        let mut searched = vec![format!("environment variable `{env_var}` (not set)")];
-
-        if let Some(dir) = runtime_lib_dir {
-            let sibling = dir.join(filename);
-            if sibling.is_file() {
-                return Ok(sibling);
-            }
-            searched.push(format!(
-                "sibling of runtime library (`{}`)",
-                sibling.display()
-            ));
+        env: &ToolchainEnv,
+        explicit: Option<&Path>,
+        env_val: Option<&OsStr>,
+        near: Option<&Path>,
+    ) -> Result<PathBuf> {
+        let given = explicit
+            .map(|path| (path, self.flag.unwrap_or(self.env)))
+            .or_else(|| env_val.map(|raw| (Path::new(raw), self.env)));
+        if let Some((path, source)) = given {
+            return self.at(path, source);
         }
+        let not_found = match self.search(env, near) {
+            Ok(path) => return Ok(path),
+            Err(error) => error,
+        };
+        let Some(toolchain_root) = installed_toolchain_root(env) else {
+            return Err(not_found);
+        };
+        if let Err(error) = fetch_release_target_libs(&toolchain_root, self.target, &self.file) {
+            return Err(not_found.context(format!(
+                "could not download the libraries for `{}` from the {} release: {error:#}",
+                self.target,
+                baml_version::CANONICAL_VERSION
+            )));
+        }
+        self.search(env, near)
+    }
 
-        if target_triple == self.host_triple {
-            if let Some(dir) = &self.exe_dir {
-                let sibling = dir.join(filename);
-                if sibling.is_file() {
-                    return Ok(sibling);
-                }
-                searched.push(format!(
-                    "sibling of current executable (`{}`)",
-                    sibling.display()
-                ));
-            }
+    /// The library at the path that `source` gives for it, or for its directory.
+    fn at(&self, path: &Path, source: &str) -> Result<PathBuf> {
+        let file = if self.names_dir {
+            validate_std_lib_dir(path, source)?;
+            path.join(&self.file)
         } else {
-            searched.push(format!(
-                "skipped host executable sibling because target `{target_triple}` differs from host `{}`",
-                self.host_triple
-            ));
-        }
+            path.to_path_buf()
+        };
+        validate_static_lib_file(&file, &self.kind, source, &self.build)?;
+        Ok(file)
+    }
 
-        for (label, dir) in fallback_dirs {
-            let candidate = dir.join(filename);
+    fn search(&self, env: &ToolchainEnv, near: Option<&Path>) -> Result<PathBuf> {
+        let mut searched = vec![format!("environment variable `{}` (not set)", self.env)];
+        let beside = near.map(|dir| ("beside the runtime library".to_string(), dir.to_path_buf()));
+        for (label, dir) in beside.into_iter().chain(env.lib_dirs(self.target)) {
+            let candidate = dir.join(&self.file);
             if candidate.is_file() {
                 return Ok(candidate);
             }
             searched.push(format!("{label} (`{}`)", candidate.display()));
         }
-
-        Err(searched)
-    }
-
-    fn wasm_lib_dirs(&self) -> Vec<(String, PathBuf)> {
-        let mut dirs = Vec::new();
-        let mut push_unique = |label: String, dir: PathBuf| {
-            if !dirs.iter().any(|(_, existing)| existing == &dir) {
-                dirs.push((label, dir));
-            }
+        let (what, value) = if self.names_dir {
+            ("pass its directory", "DIR")
+        } else {
+            ("pass its path", "PATH")
         };
-        for (label, root) in self.toolchain_roots() {
-            push_unique(label, root.join("lib").join(WASM_TARGET_TRIPLE));
-        }
-        if self.include_dev_fallback {
-            if let Some(raw) = non_empty_os_var("CARGO_TARGET_DIR") {
-                let wasm_root = PathBuf::from(raw).join(WASM_TARGET_TRIPLE);
-                for prof in ["wasm-runtime", "release", "debug"] {
-                    push_unique(
-                        format!("CARGO_TARGET_DIR/{WASM_TARGET_TRIPLE}/{prof}"),
-                        wasm_root.join(prof),
-                    );
-                }
-            }
-            if let Some(dir) = self.exe_dir.as_deref() {
-                let target_root = if dir.file_name().is_some_and(|n| n == "deps") {
-                    dir.parent().and_then(Path::parent)
-                } else {
-                    dir.parent()
-                };
-                let mut candidate_roots = Vec::new();
-                if let Some(root) = target_root {
-                    candidate_roots.push(root);
-                    // When the host CLI itself was built with `--target <host-triple>`,
-                    // `exe_dir` is `target/<host-triple>/<profile>` (or `.../deps`),
-                    // while `build-wasm-libs.sh` writes to `target/wasm32-unknown-unknown`.
-                    if root
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(looks_like_target_triple)
-                        && let Some(grandparent) = root.parent()
-                    {
-                        candidate_roots.push(grandparent);
-                    }
-                }
-                for root in candidate_roots {
-                    let wasm_root = root.join(WASM_TARGET_TRIPLE);
-                    for prof in ["wasm-runtime", "release", "debug"] {
-                        push_unique(
-                            format!("dev target/{WASM_TARGET_TRIPLE}/{prof}"),
-                            wasm_root.join(prof),
-                        );
-                    }
-                }
-            }
-        }
-        dirs
+        let flag = self
+            .flag
+            .map(|flag| format!("`{flag} <{value}>` or "))
+            .unwrap_or_default();
+        anyhow::bail!(
+            "{}could not locate `{}` for target `{}`.\n\
+             Searched:\n\
+             {}\n\
+             Build it with `{}`, or {what} via {flag}`{}=<{value}>`.",
+            self.lead,
+            self.file,
+            self.target,
+            format_searched(&searched),
+            self.build,
+            self.env
+        )
     }
 }
 
-/// Resolve the prebuilt wasm32 runtime archive (`libbex2_wasm_runtime.a`).
-///
-/// An installed toolchain does not bundle `lib/wasm32-unknown-unknown/` by
-/// default. When missing on an installed toolchain (detected by
-/// `<toolchain>/VERSION`), the `wasm32-unknown-unknown` library archive is
-/// fetched once from the matching release manifest and installed atomically
-/// into `<toolchain>/lib/wasm32-unknown-unknown/`.
+/// The prebuilt wasm32 runtime archive (`libbex2_wasm_runtime.a`).
 pub fn resolve_wasm_runtime_lib(explicit: Option<&Path>) -> Result<PathBuf> {
-    if let Some(p) = explicit {
-        if p.is_file() {
-            return Ok(p.to_path_buf());
-        }
-        anyhow::bail!(
-            "specified wasm runtime archive `{}` does not exist",
-            p.display()
-        );
-    }
-    let env_val = non_empty_os_var(WASM_RUNTIME_LIB_ENV);
-    if let Some(raw) = &env_val {
-        let p = PathBuf::from(raw);
-        if p.is_file() {
-            return Ok(p);
-        }
-        anyhow::bail!(
-            "wasm runtime archive `{}` (from `{WASM_RUNTIME_LIB_ENV}`) does not exist",
-            p.display()
-        );
-    }
-    let env = ToolchainEnv::from_process();
-    let not_found = match resolve_wasm_runtime_lib_in(&env) {
-        Ok(path) => return Ok(path),
-        Err(err) => err,
-    };
-    let Some(toolchain_root) = installed_toolchain_root(&env) else {
-        return Err(not_found);
-    };
-    fetch_release_target_libs(&toolchain_root, WASM_TARGET_TRIPLE).map_err(|fetch_err| {
-        not_found.context(format!(
-            "could not download WebAssembly libraries for `{WASM_TARGET_TRIPLE}` from the \
-             {} release: {fetch_err:#}",
-            baml_version::CANONICAL_VERSION
-        ))
-    })?;
-    resolve_wasm_runtime_lib_in(&env)
+    resolve_runtime_lib(explicit, WASM_TARGET_TRIPLE, false)
 }
 
-fn resolve_wasm_runtime_lib_in(env: &ToolchainEnv) -> Result<PathBuf> {
-    let mut searched = Vec::new();
-    for (label, dir) in env.wasm_lib_dirs() {
-        let cand = dir.join("libbex2_wasm_runtime.a");
-        if cand.is_file() {
-            return Ok(cand);
-        }
-        searched.push(format!("  - {label}: {}", cand.display()));
-    }
-    anyhow::bail!(
-        "could not locate prebuilt wasm32 runtime archive `libbex2_wasm_runtime.a`.\n\
-         Install the wasm32 target libraries under `<toolchain>/lib/{WASM_TARGET_TRIPLE}`, \
-         build them from a source checkout with `python3 scripts/baml-native-toolchain build-libs --out <dir> --target {WASM_TARGET_TRIPLE}`, \
-         or point `{WASM_RUNTIME_LIB_ENV}` at the archive.\nSearched:\n{}",
-        searched.join("\n")
-    );
-}
-
-/// Resolve the standalone wasm32 `reflect.Package.compile` sidecar module
-/// (`baml_wasm_compiler.wasm`), bundled inside `lib/wasm32-unknown-unknown/`.
-///
-/// Only called when a Wasm build/run reaches `reflect.Package.compile`; normal
-/// programs filter it out completely. When missing on an installed toolchain,
-/// lazily fetches the `wasm32-unknown-unknown` target archive once.
+/// The module that compiles BAML for a wasm program that calls
+/// `reflect.Package.compile`.
 pub fn resolve_wasm_compiler() -> Result<PathBuf> {
-    if let Some(raw) = non_empty_os_var(WASM_COMPILER_ENV) {
-        let p = PathBuf::from(raw);
-        if p.is_file() {
-            return Ok(p);
-        }
-        anyhow::bail!(
-            "wasm compiler sidecar `{}` (from `{WASM_COMPILER_ENV}`) does not exist",
-            p.display()
-        );
-    }
-    let env = ToolchainEnv::from_process();
-    let not_found = match resolve_wasm_compiler_in(&env) {
-        Ok(path) => return Ok(path),
-        Err(err) => err,
-    };
-    let Some(toolchain_root) = installed_toolchain_root(&env) else {
-        return Err(not_found);
-    };
-    fetch_release_target_libs(&toolchain_root, WASM_TARGET_TRIPLE).map_err(|fetch_err| {
-        not_found.context(format!(
-            "could not download WebAssembly libraries for `{WASM_TARGET_TRIPLE}` from the \
-             {} release: {fetch_err:#}",
-            baml_version::CANONICAL_VERSION
-        ))
-    })?;
-    resolve_wasm_compiler_in(&env)
+    let std_lib_dir = non_empty_os_var(WASM_STD_LIB_DIR_ENV).map(PathBuf::from);
+    resolve_compiler_lib(std_lib_dir.as_deref(), WASM_TARGET_TRIPLE, false)
 }
 
-fn resolve_wasm_compiler_in(env: &ToolchainEnv) -> Result<PathBuf> {
-    let mut searched = Vec::new();
-    if let Some(explicit_dir) = non_empty_os_var(WASM_STD_LIB_DIR_ENV) {
-        let cand = PathBuf::from(explicit_dir).join(WASM_COMPILER_FILENAME);
-        if cand.is_file() {
-            return Ok(cand);
-        }
-        searched.push(format!("  - {WASM_STD_LIB_DIR_ENV}: {}", cand.display()));
-    }
-    for (label, dir) in env.wasm_lib_dirs() {
-        let cand = dir.join(WASM_COMPILER_FILENAME);
-        if cand.is_file() {
-            return Ok(cand);
-        }
-        searched.push(format!("  - {label}: {}", cand.display()));
-    }
-    anyhow::bail!(
-        "could not locate prebuilt wasm32 compiler sidecar `{WASM_COMPILER_FILENAME}` \
-         (required because this program uses `reflect.Package.compile`).\n\
-         Install the wasm32 target libraries under `<toolchain>/lib/{WASM_TARGET_TRIPLE}`, \
-         build them from a source checkout with `python3 scripts/baml-native-toolchain build-libs --out <dir> --target {WASM_TARGET_TRIPLE}`, \
-         or point `{WASM_COMPILER_ENV}` at `{WASM_COMPILER_FILENAME}`.\nSearched:\n{}",
-        searched.join("\n")
-    );
-}
-
+/// The prebuilt wasm32 `libstd_<crate>.a` archives for `needed_crates`.
 pub fn resolve_wasm_std_libs<'a>(
     needed_crates: impl IntoIterator<Item = &'a str>,
     explicit_dir: Option<&Path>,
     runtime_lib: &Path,
 ) -> Result<Vec<PathBuf>> {
-    let crates: Vec<&'a str> = needed_crates.into_iter().collect();
-    if crates.is_empty() {
-        return Ok(Vec::new());
-    }
-    let search_dir = if let Some(d) = explicit_dir {
-        d.to_path_buf()
-    } else if let Some(raw) = non_empty_os_var(WASM_STD_LIB_DIR_ENV) {
-        PathBuf::from(raw)
-    } else {
-        runtime_lib
-            .parent()
-            .ok_or_else(|| anyhow!("wasm runtime archive has no parent directory"))?
-            .to_path_buf()
-    };
-    let mut out = Vec::with_capacity(crates.len());
-    for crate_name in crates {
-        let fname = format!("lib{crate_name}.a");
-        let cand = search_dir.join(&fname);
-        if !cand.is_file() {
-            anyhow::bail!(
-                "missing prebuilt wasm32 stdlib archive `{}` in `{}`.\n\
-                 Install the wasm32 target libraries under `<toolchain>/lib/{WASM_TARGET_TRIPLE}`, \
-                 build them from a source checkout with `./scripts/build-wasm-libs.sh`, \
-                 or set `{WASM_STD_LIB_DIR_ENV}`.",
-                fname,
-                search_dir.display()
-            );
-        }
-        out.push(cand);
-    }
-    Ok(out)
+    resolve_std_libs(
+        needed_crates,
+        explicit_dir,
+        runtime_lib,
+        WASM_TARGET_TRIPLE,
+        false,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -699,58 +656,19 @@ const MSVC_SYSTEM_LIBS: &[&str] = &[
 /// stdlib crates (`rustls-platform-verifier` / `aws-lc-rs`).
 const MSVC_IO_SYSTEM_LIBS: &[&str] = &["crypt32.lib", "secur32.lib", "ncrypt.lib"];
 
-pub(crate) fn boundary_lib_filename(target_triple: &str) -> &'static str {
-    if is_windows_msvc(target_triple) {
-        "bex2_boundary.lib"
-    } else {
-        "libbex2_boundary.a"
-    }
-}
-
+/// Finds the `bex2_boundary` static library, built with `--features library`,
+/// for `baml build --shared`.
 pub(crate) fn resolve_boundary_lib(
     explicit: Option<&Path>,
     runtime_lib: Option<&Path>,
     target_triple: &str,
 ) -> Result<PathBuf> {
-    if let Some(path) = explicit {
-        return validate_static_lib_file(
-            path,
-            "boundary library",
-            "--boundary-lib",
-            "cargo build -p bex2_boundary --features library",
-        );
-    }
-    if let Some(raw) = non_empty_os_var(BOUNDARY_LIB_ENV) {
-        let path = PathBuf::from(raw);
-        return validate_static_lib_file(
-            &path,
-            "boundary library",
-            BOUNDARY_LIB_ENV,
-            "cargo build -p bex2_boundary --features library",
-        );
-    }
-    let filename = boundary_lib_filename(target_triple);
-    let env = ToolchainEnv::from_process();
-    let fallback_dirs = env.toolchain_lib_dirs(target_triple, env.include_dev_fallback);
-    match env.find_target_lib(
-        filename,
-        target_triple,
-        BOUNDARY_LIB_ENV,
+    Lib::boundary(target_triple).find(
+        &ToolchainEnv::from_process(),
+        explicit,
+        non_empty_os_var(BOUNDARY_LIB_ENV).as_deref(),
         runtime_lib.and_then(Path::parent),
-        &fallback_dirs,
-    ) {
-        Ok(path) => Ok(path),
-        Err(searched) => {
-            let searched_list = format_searched(&searched);
-            anyhow::bail!(
-                "boundary library not found: could not locate `{filename}` for target `{target_triple}`.\n\
-                 Searched:\n\
-                 {searched_list}\n\
-                 Build it with `cargo build -p bex2_boundary --features library`, \
-                 or pass its path via `--boundary-lib <PATH>` or `{BOUNDARY_LIB_ENV}=<PATH>`."
-            )
-        }
-    }
+    )
 }
 
 pub(crate) fn runtime_lib_filename(target_triple: &str) -> &'static str {
@@ -777,38 +695,24 @@ pub fn host_target_triple() -> String {
         .unwrap_or_else(|_| baml_cranelift::TargetTriple::host().0)
 }
 
-/// Discover the prebuilt `bex2_runtime` static library (`libbex2_runtime.a` /
-/// `bex2_runtime.lib`) for `target_triple`.
-///
-/// An installed toolchain carries only its own host's archives. When building
-/// for another release target, the missing `lib/<target>/` directory is
-/// fetched once from that target's release archive and kept beside the host's.
+/// Finds the static runtime library for `target_triple`.
 pub(crate) fn resolve_runtime_lib(
     explicit: Option<&Path>,
     target_triple: &str,
     ignore_env: bool,
 ) -> Result<PathBuf> {
-    let env_val = target_os_var(RUNTIME_LIB_ENV, ignore_env);
+    let env_val = target_os_var(Lib::runtime(target_triple).env, ignore_env);
     let env = ToolchainEnv::from_process();
-    let not_found = match resolve_runtime_lib_in(&env, explicit, env_val.as_deref(), target_triple)
-    {
-        Ok(path) => return Ok(path),
-        Err(err) => err,
-    };
-    if explicit.is_some() || env_val.is_some() || target_triple == env.host_triple {
-        return Err(not_found);
-    }
-    let Some(toolchain_root) = installed_toolchain_root(&env) else {
-        return Err(not_found);
-    };
-    fetch_release_target_libs(&toolchain_root, target_triple).map_err(|fetch_err| {
-        not_found.context(format!(
-            "could not download native libraries for `{target_triple}` from the \
-             {} release: {fetch_err:#}",
-            baml_version::CANONICAL_VERSION
-        ))
-    })?;
-    resolve_runtime_lib_in(&env, None, None, target_triple)
+    resolve_runtime_lib_in(&env, explicit, env_val.as_deref(), target_triple)
+}
+
+fn resolve_runtime_lib_in(
+    env: &ToolchainEnv,
+    explicit: Option<&Path>,
+    env_val: Option<&OsStr>,
+    target_triple: &str,
+) -> Result<PathBuf> {
+    Lib::runtime(target_triple).find(env, explicit, env_val, None)
 }
 
 /// The root of the installed toolchain this executable runs from
@@ -820,8 +724,14 @@ fn installed_toolchain_root(env: &ToolchainEnv) -> Option<PathBuf> {
     (version.trim() == baml_version::CANONICAL_VERSION).then(|| root.to_path_buf())
 }
 
+/// Downloads `lib/<target_triple>/`, which must have `file`, from the archive of
+/// this release into `<toolchain_root>/lib/<target_triple>/`.
 #[allow(clippy::print_stderr)]
-fn fetch_release_target_libs(toolchain_root: &Path, target_triple: &str) -> Result<PathBuf> {
+fn fetch_release_target_libs(
+    toolchain_root: &Path,
+    target_triple: &str,
+    file: &str,
+) -> Result<PathBuf> {
     baml_release::validate_target_lib_triple(target_triple)?;
     let kind = if target_triple == WASM_TARGET_TRIPLE {
         "WebAssembly"
@@ -839,16 +749,29 @@ fn fetch_release_target_libs(toolchain_root: &Path, target_triple: &str) -> Resu
     .map_err(|err| anyhow!("{err}"))?;
     let prefix = format!("lib/{target_triple}");
     let files = fetcher.fetch_dir(&prefix).map_err(|err| anyhow!("{err}"))?;
-    let runtime_name = runtime_lib_filename(target_triple);
     if !files
         .iter()
-        .any(|(rel, bytes)| rel == Path::new(runtime_name) && !bytes.is_empty())
+        .any(|(rel, bytes)| rel == Path::new(file) && !bytes.is_empty())
     {
-        anyhow::bail!(
-            "downloaded archive for `{target_triple}` did not contain `{prefix}/{runtime_name}`"
-        );
+        anyhow::bail!("the archive for `{target_triple}` has no `{prefix}/{file}`");
     }
     install_target_lib_files(toolchain_root, target_triple, &files)
+}
+
+/// Empties `dir`, except for a sysroot, which the user may have put there.
+fn remove_all_but_sysroot(dir: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == "sysroot" {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 fn install_target_lib_files(
@@ -888,135 +811,54 @@ fn install_target_lib_files(
         .with_context(|| format!("failed to lock {}", lock_path.display()))?;
 
     let destination = lib_root.join(target_triple);
-    let runtime_name = runtime_lib_filename(target_triple);
-    let mut backup: Option<PathBuf> = None;
-    if destination.exists() {
-        if destination.join(runtime_name).is_file() {
-            return Ok(destination);
-        }
-        let backup_path = lib_root.join(format!(
-            ".{target_triple}.{}.{}.backup",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
-        if fs::rename(&destination, &backup_path).is_ok() {
-            backup = Some(backup_path);
-        }
+    // Another build may have installed them while this one waited for the lock.
+    let missing: Vec<&PathBuf> = files
+        .iter()
+        .map(|(relative, _)| relative)
+        .filter(|relative| !destination.join(relative).is_file())
+        .collect();
+    if !destination.exists() {
+        fs::rename(staging.path(), &destination)
+            .with_context(|| format!("failed to install libraries at {}", destination.display()))?;
+        // The directory is no longer where `TempDir` would delete it.
+        let _ = staging.keep();
+        return Ok(destination);
     }
-    match fs::rename(staging.path(), &destination) {
-        Ok(()) => {
-            let _ = staging.keep();
-            if let Some(old) = backup {
-                let _ = fs::remove_dir_all(old);
-            }
-        }
-        Err(_) if destination.join(runtime_name).is_file() => {
-            if let Some(old) = backup {
-                let _ = fs::remove_dir_all(old);
-            }
-        }
-        Err(err) => {
-            if let Some(old) = backup {
-                let _ = fs::rename(&old, &destination);
-            }
-            return Err(err).with_context(|| {
-                format!(
-                    "failed to install native libraries at {}",
-                    destination.display()
-                )
-            });
-        }
+    if missing.len() == files.len() {
+        remove_all_but_sysroot(&destination)
+            .with_context(|| format!("failed to replace {}", destination.display()))?;
     }
-    drop(lock_file);
+    // Only adds files: another build may be linking with the ones that are there.
+    for relative in missing {
+        let path = destination.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        fs::rename(staging.path().join(relative), &path)
+            .with_context(|| format!("failed to install {}", path.display()))?;
+    }
     Ok(destination)
 }
 
-fn resolve_runtime_lib_in(
-    env: &ToolchainEnv,
-    explicit: Option<&Path>,
-    env_val: Option<&OsStr>,
-    target_triple: &str,
-) -> Result<PathBuf> {
-    if let Some(path) = explicit {
-        return validate_static_lib_file(
-            path,
-            "runtime library",
-            "--runtime-lib",
-            "cargo build -p bex2_runtime --features entry",
-        );
-    }
-    if let Some(raw) = env_val {
-        let path = PathBuf::from(raw);
-        return validate_static_lib_file(
-            &path,
-            "runtime library",
-            RUNTIME_LIB_ENV,
-            "cargo build -p bex2_runtime --features entry",
-        );
-    }
-
-    let filename = runtime_lib_filename(target_triple);
-    let fallback_dirs = env.toolchain_lib_dirs(target_triple, env.include_dev_fallback);
-    match env.find_target_lib(
-        filename,
-        target_triple,
-        RUNTIME_LIB_ENV,
-        None,
-        &fallback_dirs,
-    ) {
-        Ok(path) => Ok(path),
-        Err(searched) => {
-            let searched_list = format_searched(&searched);
-            anyhow::bail!(
-                "could not locate `{filename}` for target `{target_triple}`.\n\
-                 Searched:\n\
-                 {searched_list}\n\
-                 Build the static runtime with `cargo build -p bex2_runtime --features entry`, \
-                 or pass its path via `--runtime-lib <PATH>` or `{RUNTIME_LIB_ENV}=<PATH>`."
-            )
-        }
-    }
-}
-
-pub(crate) fn resolve_native_compiler_lib(
-    runtime_lib: &Path,
+/// Finds the compiler that a program calling `reflect.Package.compile` links or
+/// ships. Other programs carry none of it.
+pub(crate) fn resolve_compiler_lib(
+    near: Option<&Path>,
     target_triple: &str,
     ignore_env: bool,
 ) -> Result<PathBuf> {
-    let env_val = target_os_var(NATIVE_COMPILER_LIB_ENV, ignore_env);
-    let env = ToolchainEnv::from_process();
-    if let Some(raw) = env_val {
-        let path = PathBuf::from(raw);
-        return validate_static_lib_file(
-            &path,
-            "native compiler library",
-            NATIVE_COMPILER_LIB_ENV,
-            "cargo build -p baml_native_compiler",
-        );
-    }
-    let filename = std_lib_filename("baml_native_compiler", target_triple);
-    let fallback_dirs = env.toolchain_lib_dirs(target_triple, env.include_dev_fallback);
-    match env.find_target_lib(
-        &filename,
-        target_triple,
-        NATIVE_COMPILER_LIB_ENV,
-        runtime_lib.parent(),
-        &fallback_dirs,
-    ) {
-        Ok(path) => Ok(path),
-        Err(searched) => {
-            let searched_list = format_searched(&searched);
-            anyhow::bail!(
-                "program uses `reflect.Package.compile`, but could not locate `{filename}` for target `{target_triple}`.\n\
-                 Searched:\n\
-                 {searched_list}\n\
-                 Build the static archive with `cargo build -p baml_native_compiler`, \
-                 or set `{NATIVE_COMPILER_LIB_ENV}=<PATH>`."
-            )
-        }
-    }
+    let lib = Lib::compiler(target_triple);
+    let env_val = target_os_var(lib.env, ignore_env);
+    lib.find(
+        &ToolchainEnv::from_process(),
+        None,
+        env_val.as_deref(),
+        near,
+    )
 }
 
+/// Finds the static library of every native stdlib crate in `needed_crates`.
 pub(crate) fn resolve_std_libs<'a>(
     needed_crates: impl IntoIterator<Item = &'a str>,
     explicit_dir: Option<&Path>,
@@ -1025,13 +867,9 @@ pub(crate) fn resolve_std_libs<'a>(
     ignore_env: bool,
 ) -> Result<Vec<PathBuf>> {
     let crates: Vec<&str> = needed_crates.into_iter().collect();
-    if crates.is_empty() {
-        return Ok(Vec::new());
-    }
-    let env_dir = target_os_var(STD_LIB_DIR_ENV, ignore_env);
-    let env = ToolchainEnv::from_process();
+    let env_dir = target_os_var(Lib::std("", target_triple).env, ignore_env);
     resolve_std_libs_in(
-        &env,
+        &ToolchainEnv::from_process(),
         &crates,
         explicit_dir,
         env_dir.as_deref(),
@@ -1048,55 +886,10 @@ fn resolve_std_libs_in(
     runtime_lib_dir: Option<&Path>,
     target_triple: &str,
 ) -> Result<Vec<PathBuf>> {
-    if needed_crates.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let override_dir = explicit_dir
-        .map(|d| (d.to_path_buf(), "--std-lib-dir"))
-        .or_else(|| env_dir.map(|raw| (PathBuf::from(raw), STD_LIB_DIR_ENV)));
-    if let Some((dir, source)) = override_dir {
-        validate_std_lib_dir(&dir, source)?;
-        return needed_crates
-            .iter()
-            .map(|crate_name| {
-                let path = dir.join(std_lib_filename(crate_name, target_triple));
-                validate_static_lib_file(
-                    &path,
-                    &format!("stdlib archive for `{crate_name}`"),
-                    source,
-                    &format!("cargo build -p {crate_name}"),
-                )
-            })
-            .collect();
-    }
-
-    let fallback_dirs = env.toolchain_lib_dirs(target_triple, env.include_dev_fallback);
-    let mut resolved = Vec::with_capacity(needed_crates.len());
-    for crate_name in needed_crates {
-        let filename = std_lib_filename(crate_name, target_triple);
-        match env.find_target_lib(
-            &filename,
-            target_triple,
-            STD_LIB_DIR_ENV,
-            runtime_lib_dir,
-            &fallback_dirs,
-        ) {
-            Ok(path) => resolved.push(path),
-            Err(searched) => {
-                let searched_list = format_searched(&searched);
-                anyhow::bail!(
-                    "program requires native stdlib crate `{crate_name}`, but could not locate `{filename}` for target `{target_triple}`.\n\
-                     Searched:\n\
-                     {searched_list}\n\
-                     Build the static archive with `cargo build -p {crate_name}`, \
-                     or pass its directory via `--std-lib-dir <DIR>` or `{STD_LIB_DIR_ENV}=<DIR>`."
-                );
-            }
-        }
-    }
-
-    Ok(resolved)
+    needed_crates
+        .iter()
+        .map(|name| Lib::std(name, target_triple).find(env, explicit_dir, env_dir, runtime_lib_dir))
+        .collect()
 }
 
 fn validate_std_lib_dir(dir: &Path, source: &str) -> Result<()> {
@@ -1445,11 +1238,10 @@ fn resolve_sysroot_in(
             )
         })
         .into_iter()
-        .chain(
-            env.toolchain_lib_dirs(target_triple, false)
-                .into_iter()
-                .map(|(label, dir)| (format!("{label} sysroot"), dir)),
-        );
+        .chain(env.toolchain_roots().into_iter().map(|(label, root)| {
+            let lib_dir = root.join("lib").join(target_triple);
+            (format!("{label} sysroot"), lib_dir)
+        }));
     for (label, base_dir) in candidate_dirs {
         let candidate = base_dir.join("sysroot");
         if candidate.is_dir() {
@@ -1770,47 +1562,6 @@ fn parse_linker_command(raw: &OsStr) -> (OsString, Vec<OsString>) {
         }
     }
     (raw.to_os_string(), Vec::new())
-}
-
-fn looks_like_target_triple(name: &str) -> bool {
-    let parts: Vec<&str> = name.split('-').collect();
-    if !(3..=4).contains(&parts.len()) || parts.iter().any(|p| p.is_empty()) {
-        return false;
-    }
-    let known_arch = matches!(
-        parts[0],
-        "x86_64"
-            | "aarch64"
-            | "arm64"
-            | "i686"
-            | "i586"
-            | "arm"
-            | "armv7"
-            | "riscv64"
-            | "riscv64gc"
-            | "powerpc64"
-            | "powerpc64le"
-            | "s390x"
-            | "loongarch64"
-            | "wasm32"
-            | "wasm64"
-    );
-    let known_vendor_or_os = parts[1..].iter().any(|p| {
-        matches!(
-            *p,
-            "unknown"
-                | "apple"
-                | "pc"
-                | "linux"
-                | "darwin"
-                | "windows"
-                | "freebsd"
-                | "netbsd"
-                | "openbsd"
-                | "wasi"
-        )
-    });
-    known_arch && known_vendor_or_os
 }
 
 fn safe_linker_path(path: &Path, is_msvc: bool) -> PathBuf {
@@ -2300,6 +2051,22 @@ fn run_linker_cmd(mut cmd: Command, label: String) -> Result<(String, Output)> {
     Ok((label, output))
 }
 
+/// Where rustup keeps the `ld.lld` of the Rust version that `rust` functions are
+/// built with, if that is installed. Asking `rustc` would take about as long as
+/// this linker saves.
+fn rustup_lld_dir(host_triple: &str) -> Option<PathBuf> {
+    let rustup = non_empty_os_var("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(std::env::home_dir()?.join(".rustup")))?;
+    let dir = rustup
+        .join("toolchains")
+        .join(format!("{}-{host_triple}", crate::rust::RUST_VERSION))
+        .join("lib/rustlib")
+        .join(host_triple)
+        .join("bin/gcc-ld");
+    dir.join("ld.lld").is_file().then_some(dir)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn invoke_linker(
     target_triple: &str,
@@ -2413,60 +2180,75 @@ fn invoke_linker(
         };
 
         if use_cc_driver {
-            let (mut cmd, label) = cc_driver_command(linker_override);
-            if output_kind == NativeOutputKind::SharedLibrary {
-                cmd.arg("-shared")
-                    .arg("-Xlinker")
-                    .arg("-soname")
-                    .arg("-Xlinker")
-                    .arg(soname);
-            }
-            if let Some((exports, _)) = &version_script_path {
-                for sym in *exports {
-                    cmd.arg(format!("-Wl,--require-defined={sym}"));
+            let link_with = |lld: Option<&Path>| {
+                let (mut cmd, label) = cc_driver_command(linker_override);
+                if let Some(dir) = lld {
+                    cmd.arg("-B").arg(dir).arg("-fuse-ld=lld");
                 }
-            }
-            cmd.arg(&safe_obj).args(&safe_extra_objects);
-            if !safe_extra_archives.is_empty() || !safe_std_libs.is_empty() {
-                cmd.arg("-Wl,--start-group")
-                    .args(&safe_extra_archives)
-                    .args(&safe_std_libs)
-                    .arg(&safe_runtime)
-                    .arg("-Wl,--end-group");
-            } else {
-                cmd.arg(&safe_runtime);
-            }
-            for dir in &extras.lib_dirs {
-                cmd.arg("-L").arg(dir);
-            }
-            // Rust has its own `libunwind.a` for musl, which `cc` does not find.
-            // What is in it also comes with `cc`.
-            let system_libs = if is_linux_musl(target_triple) {
-                filter_musl_static_libs(&extras.native_static_libs)
-            } else {
-                extras.native_static_libs.clone()
+                if output_kind == NativeOutputKind::SharedLibrary {
+                    cmd.arg("-shared")
+                        .arg("-Xlinker")
+                        .arg("-soname")
+                        .arg("-Xlinker")
+                        .arg(soname);
+                }
+                if let Some((exports, _)) = &version_script_path {
+                    for sym in *exports {
+                        cmd.arg(format!("-Wl,--require-defined={sym}"));
+                    }
+                }
+                cmd.arg(&safe_obj).args(&safe_extra_objects);
+                if !safe_extra_archives.is_empty() || !safe_std_libs.is_empty() {
+                    cmd.arg("-Wl,--start-group")
+                        .args(&safe_extra_archives)
+                        .args(&safe_std_libs)
+                        .arg(&safe_runtime)
+                        .arg("-Wl,--end-group");
+                } else {
+                    cmd.arg(&safe_runtime);
+                }
+                for dir in &extras.lib_dirs {
+                    cmd.arg("-L").arg(dir);
+                }
+                // Rust has its own `libunwind.a` for musl, which `cc` does not find.
+                // What is in it also comes with `cc`.
+                let system_libs = if is_linux_musl(target_triple) {
+                    filter_musl_static_libs(&extras.native_static_libs)
+                } else {
+                    extras.native_static_libs.clone()
+                };
+                cmd.args(system_libs).arg("-o").arg(&safe_out);
+                match &symbols {
+                    LinkSymbols::Strip => {
+                        cmd.args(["-Wl,--gc-sections", "-Wl,--strip-debug"]);
+                    }
+                    LinkSymbols::Export => {
+                        cmd.arg("-rdynamic");
+                    }
+                    LinkSymbols::ExportOnly(_) => {
+                        if let Some((_, script)) = &version_script_path {
+                            cmd.args(["-Xlinker", "--version-script", "-Xlinker"])
+                                .arg(script);
+                        }
+                        cmd.arg("-Wl,--gc-sections");
+                        if release_mode {
+                            cmd.arg("-Wl,--strip-debug");
+                        }
+                    }
+                }
+                cmd.args(["-lm", "-lpthread", "-ldl"]);
+                run_linker_cmd(cmd, label)
             };
-            cmd.args(system_libs).arg("-o").arg(&safe_out);
-            match symbols {
-                LinkSymbols::Strip => {
-                    cmd.args(["-Wl,--gc-sections", "-Wl,--strip-debug"]);
-                }
-                LinkSymbols::Export => {
-                    cmd.arg("-rdynamic");
-                }
-                LinkSymbols::ExportOnly(_) => {
-                    if let Some((_, script)) = &version_script_path {
-                        cmd.args(["-Xlinker", "--version-script", "-Xlinker"])
-                            .arg(script);
-                    }
-                    cmd.arg("-Wl,--gc-sections");
-                    if release_mode {
-                        cmd.arg("-Wl,--strip-debug");
-                    }
-                }
+            // It is faster than the linker `cc` uses by itself. An old `cc` may
+            // not know the flag, and errors should name the usual linker.
+            if linker_override.is_none()
+                && let Some(lld) = rustup_lld_dir(host_triple)
+                && let Ok(linked) = link_with(Some(&lld))
+                && linked.1.status.success()
+            {
+                return Ok(linked);
             }
-            cmd.args(["-lm", "-lpthread", "-ldl"]);
-            run_linker_cmd(cmd, label)
+            link_with(None)
         } else {
             let lld_path = resolve_baml_lld()?;
             let sysroot = resolve_sysroot(target_triple, runtime_lib, extras.ignore_env)?;
@@ -3443,6 +3225,8 @@ mod tests {
 
         fs::create_dir_all(&dest).unwrap();
         fs::write(dest.join("stale.tmp"), b"stale").unwrap();
+        fs::create_dir_all(dest.join("sysroot")).unwrap();
+        fs::write(dest.join("sysroot/libm.so"), b"mine").unwrap();
         let installed = install_target_lib_files(
             tmp.path(),
             target,
@@ -3458,6 +3242,28 @@ mod tests {
             b"runtime-v1"
         );
         assert!(!dest.join("stale.tmp").exists());
+        assert_eq!(fs::read(dest.join("sysroot/libm.so")).unwrap(), b"mine");
+
+        // An installation that lacks one library of the release is completed, and
+        // keeps what else is there.
+        install_target_lib_files(
+            tmp.path(),
+            target,
+            &[
+                (PathBuf::from("libbex2_runtime.a"), b"runtime-v2".to_vec()),
+                (PathBuf::from("libbex2_boundary.a"), b"boundary".to_vec()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(fs::read(dest.join("sysroot/libm.so")).unwrap(), b"mine");
+        assert_eq!(
+            fs::read(dest.join("libbex2_runtime.a")).unwrap(),
+            b"runtime-v1"
+        );
+        assert_eq!(
+            fs::read(dest.join("libbex2_boundary.a")).unwrap(),
+            b"boundary"
+        );
 
         install_target_lib_files(
             tmp.path(),

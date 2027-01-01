@@ -9,19 +9,17 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use baml_bcu::mir::TyTemplate;
-use baml_cranelift::CompileRoots;
-use baml_db::{ProjectDatabase, SourceRoot};
+use baml_cranelift::{CompileRoots, PackMode};
 use baml_mir_linker::LinkedMirProgram;
 use clap::ValueEnum;
 
 use crate::{
-    native_build::NativeBuildProfile,
-    native_link::WASM_TARGET_TRIPLE,
+    native_build::{NativeBuildProfile, Program, function_roots},
     pack_command::NativeBuildFlags,
     reporter::Reporter,
     wasm_build::{
-        LOADER_MJS, create_umask_temp_file, generate_dts, publish_staged_file_if_absent,
-        publish_staged_files, stage_temp_file, validate_wasm_export_signatures,
+        LOADER_MJS, generate_dts, publish_staged_file_if_absent, publish_staged_files,
+        stage_temp_file, stage_wasm,
     },
 };
 
@@ -85,54 +83,50 @@ impl FromStr for Recipe {
 }
 
 pub(crate) struct RecipeBuildOutcome {
-    pub(crate) dest_dir: PathBuf,
     pub(crate) entrypoint: PathBuf,
     pub(crate) wasm_path: PathBuf,
-    #[allow(dead_code)]
-    pub(crate) written_files: Vec<PathBuf>,
     pub(crate) size_bytes: u64,
 }
 
-pub(crate) fn collect_recipe_roots(
+/// The functions that a recipe exports, and what its command line runs if it has
+/// one. Without an explicit `-f` or target, these are all the functions of the
+/// root package.
+pub(crate) fn recipe_targets(
     linked: &LinkedMirProgram,
     recipe: Recipe,
     target: Option<&str>,
     functions: &[String],
-) -> Result<CompileRoots> {
-    if target.is_none() && functions.is_empty() {
-        let callables = crate::pack_command::collect_native_callables(linked);
-        let funcs: Vec<_> = callables
-            .into_iter()
-            .filter(|c| c.is_root_pkg)
-            .map(|c| c.func_id)
-            .collect();
-        if funcs.is_empty() {
+) -> Result<(CompileRoots, Option<PackMode>)> {
+    let has_command_line = recipe == Recipe::NodeWasm;
+    let (entry, exported) = if target.is_none() && functions.is_empty() {
+        let mut callables = crate::pack_command::collect_native_callables(linked);
+        callables.retain(|c| c.is_root_pkg);
+        if callables.is_empty() {
             anyhow::bail!(
                 "no root-package BAML functions found to export for the recipe; \
                  define at least one `function` in your project"
             );
         }
-        return Ok(CompileRoots {
-            funcs,
-            types: Vec::new(),
-            globals: Vec::new(),
-        });
-    }
-
-    let require_unique_subcommands = matches!(recipe, Recipe::NodeWasm);
-    let (_, resolved) = crate::pack_command::resolve_native_targets_with_options(
-        linked,
-        target,
-        functions,
-        require_unique_subcommands,
-    )?;
-    if matches!(recipe, Recipe::CloudflareWorkers) {
-        let mut seen_routes: std::collections::HashMap<String, String> =
-            std::collections::HashMap::with_capacity(resolved.len());
-        for r in &resolved {
+        let main = callables.iter().find(|c| c.display_name == "main");
+        let entry = match main {
+            Some(main) => main.entry(),
+            None => crate::pack_command::subcommands(&callables, has_command_line)?,
+        };
+        (entry, callables)
+    } else {
+        crate::pack_command::resolve_native_targets_with_options(
+            linked,
+            target,
+            functions,
+            has_command_line,
+        )?
+    };
+    if recipe == Recipe::CloudflareWorkers {
+        let mut seen_routes = std::collections::HashMap::with_capacity(exported.len());
+        for r in &exported {
             let (pkg, lf) = linked.func(r.func_id);
             let route = baml_wasm::format_func_display_name(linked, *pkg, &lf.key);
-            if let Some(prev) = seen_routes.insert(route.clone(), r.display_name.clone()) {
+            if let Some(prev) = seen_routes.insert(route.clone(), &r.display_name) {
                 crate::usage_bail!(
                     "functions `{prev}` and `{}` both map to the Cloudflare Workers route `/{route}`; \
                      select only one of them.",
@@ -141,11 +135,8 @@ pub(crate) fn collect_recipe_roots(
             }
         }
     }
-    Ok(CompileRoots {
-        funcs: resolved.iter().map(|r| r.func_id).collect(),
-        types: Vec::new(),
-        globals: Vec::new(),
-    })
+    let roots = function_roots(exported.iter().map(|r| r.func_id).collect());
+    Ok((roots, has_command_line.then_some(entry)))
 }
 
 fn sanitize_worker_stem(raw: &str) -> String {
@@ -167,22 +158,24 @@ fn sanitize_worker_stem(raw: &str) -> String {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_cloudflare_workers_recipe(
-    db: &ProjectDatabase,
-    package: SourceRoot,
-    linked: &LinkedMirProgram,
-    roots: &CompileRoots,
+    program: &Program<'_>,
     dest_dir: &Path,
     project_name: &str,
     default_fn: Option<&str>,
     profile: NativeBuildProfile,
-    opt_level: Option<baml_bcu::mir::OptLevel>,
     run_wasm_opt: bool,
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
 ) -> Result<RecipeBuildOutcome> {
-    validate_wasm_export_signatures(linked, roots)?;
-    fs::create_dir_all(dest_dir)
-        .with_context(|| format!("failed to create directory {}", dest_dir.display()))?;
+    let Program { linked, roots, .. } = program;
+    let (staged_wasm_path, built) = stage_wasm(
+        program,
+        dest_dir,
+        profile,
+        run_wasm_opt,
+        native_flags,
+        reporter,
+    )?;
 
     let stem = sanitize_worker_stem(project_name);
     let wasm_filename = format!("{stem}.wasm");
@@ -191,25 +184,6 @@ pub(crate) fn build_cloudflare_workers_recipe(
     let index_dts_path = dest_dir.join("index.d.mts");
     let worker_mjs_path = dest_dir.join("worker.mjs");
     let wrangler_path = dest_dir.join("wrangler.jsonc");
-
-    let (staged_wasm_file, staged_wasm_path) =
-        create_umask_temp_file(dest_dir, ".baml-cf-wasm-", ".wasm", false)?;
-    drop(staged_wasm_file);
-
-    let mut config = native_flags.build_config(WASM_TARGET_TRIPLE, profile, reporter);
-    if let Some(opt_level) = opt_level {
-        config.opt_level = opt_level;
-    }
-    crate::native_build::build_wasm_linked_module(
-        db,
-        package,
-        linked,
-        roots,
-        None,
-        &staged_wasm_path,
-        &config,
-        run_wasm_opt,
-    )?;
 
     let exported_names: Vec<String> = roots
         .funcs
@@ -242,40 +216,29 @@ pub(crate) fn build_cloudflare_workers_recipe(
     let staged_index = stage_temp_file(dest_dir, index_mjs_src.as_bytes(), false)?;
     let staged_dts = stage_temp_file(dest_dir, index_dts_src.as_bytes(), false)?;
 
-    let wasm_len = fs::metadata(&staged_wasm_path)
-        .map(|m| m.len())
-        .unwrap_or(0);
-    let index_len = fs::metadata(&staged_index).map(|m| m.len()).unwrap_or(0);
-
-    let to_publish = vec![
-        (wasm_path.clone(), staged_wasm_path),
-        (index_mjs_path.clone(), staged_index),
-        (index_dts_path.clone(), staged_dts),
-    ];
-    let mut written_files = vec![wasm_path.clone(), index_mjs_path, index_dts_path];
-
-    publish_staged_files(dest_dir, to_publish)?;
+    publish_staged_files(
+        dest_dir,
+        vec![
+            (wasm_path.clone(), staged_wasm_path),
+            (index_mjs_path, staged_index),
+            (index_dts_path, staged_dts),
+        ],
+    )?;
 
     // Install starter files with atomic no-clobber (`persist_noclobber`) so
     // concurrent or repeated builds can never overwrite user customizations.
     let worker_src = render_starter_worker_mjs(&exported_names, resolved_default.as_deref());
     let staged_worker = stage_temp_file(dest_dir, worker_src.as_bytes(), false)?;
-    if publish_staged_file_if_absent(dest_dir, &worker_mjs_path, staged_worker)? {
-        written_files.push(worker_mjs_path.clone());
-    }
+    publish_staged_file_if_absent(dest_dir, &worker_mjs_path, staged_worker)?;
 
     let wrangler_src = render_starter_wrangler_jsonc(&stem);
     let staged_wrangler = stage_temp_file(dest_dir, wrangler_src.as_bytes(), false)?;
-    if publish_staged_file_if_absent(dest_dir, &wrangler_path, staged_wrangler)? {
-        written_files.push(wrangler_path);
-    }
+    publish_staged_file_if_absent(dest_dir, &wrangler_path, staged_wrangler)?;
 
     Ok(RecipeBuildOutcome {
-        dest_dir: dest_dir.to_path_buf(),
         entrypoint: worker_mjs_path,
         wasm_path,
-        written_files,
-        size_bytes: wasm_len + index_len,
+        size_bytes: built.size_bytes + index_mjs_src.len() as u64,
     })
 }
 
@@ -699,15 +662,11 @@ pub(crate) struct TempWorkersRun {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_temp_cloudflare_workers_runner(
     prefix: &str,
-    db: &ProjectDatabase,
-    package: SourceRoot,
-    linked: &LinkedMirProgram,
-    roots: &CompileRoots,
+    program: &Program<'_>,
     target_display_name: &str,
     request_body: &serde_json::Value,
     guest_argv: Option<&[String]>,
     output_format_json: bool,
-    opt_level: Option<baml_bcu::mir::OptLevel>,
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
 ) -> Result<TempWorkersRun> {
@@ -717,15 +676,11 @@ pub(crate) fn compile_temp_cloudflare_workers_runner(
         .context("failed to create temporary directory for cloudflare-workers run")?;
 
     let built = build_cloudflare_workers_recipe(
-        db,
-        package,
-        linked,
-        roots,
+        program,
         temp_dir.path(),
         "baml-worker",
         Some(target_display_name),
         NativeBuildProfile::Dev,
-        opt_level,
         false,
         native_flags,
         reporter,
@@ -993,10 +948,7 @@ if (response.status >= 400) {{
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_cloudflare_workers_recipe(
-    db: &ProjectDatabase,
-    package: SourceRoot,
-    linked: &LinkedMirProgram,
-    roots: &CompileRoots,
+    program: &Program<'_>,
     target_display_name: &str,
     target_func_id: baml_bcu::FuncId,
     child_args: &[String],
@@ -1005,18 +957,14 @@ pub(crate) fn run_cloudflare_workers_recipe(
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
 ) -> Result<crate::ExitCode> {
-    let request_body = parse_worker_cli_args(linked, target_func_id, child_args)?;
+    let request_body = parse_worker_cli_args(&program.linked, target_func_id, child_args)?;
     let runner = compile_temp_cloudflare_workers_runner(
         "baml-run-cf-worker-",
-        db,
-        package,
-        linked,
-        roots,
+        program,
         target_display_name,
         &request_body,
         Some(guest_argv),
         output_format_json,
-        None,
         native_flags,
         reporter,
     )?;
@@ -1047,89 +995,138 @@ pub(crate) fn run_cloudflare_workers_recipe(
     }
 }
 
+/// Converts the arguments after `baml run --recipe cloudflare-workers <target> --`
+/// to the JSON body of the request. The rules are those of `cli_args` in
+/// `bex2_runtime`, which other runs use. A parameter may also be spelled with
+/// `-` for `_`.
 fn parse_worker_cli_args(
     linked: &LinkedMirProgram,
     func_id: baml_bcu::FuncId,
     args: &[String],
 ) -> Result<serde_json::Value> {
-    if args.is_empty() {
-        return Ok(serde_json::Value::Object(serde_json::Map::new()));
-    }
-
     let (_, lf) = linked.func(func_id);
-    let sig = lf.body.signature.as_ref();
-    let mut map = serde_json::Map::new();
-    let mut i = 0;
-
-    while i < args.len() {
-        let token = args[i].as_str();
-        if token == "--json-args" {
-            let raw = args
-                .get(i + 1)
-                .ok_or_else(|| crate::UsageError::new("`--json-args` requires a JSON value"))?;
-            let parsed: serde_json::Value = serde_json::from_str(raw)
-                .with_context(|| format!("invalid JSON for `--json-args`: {raw}"))?;
-            match parsed {
-                serde_json::Value::Object(obj) => {
-                    for (k, v) in obj {
-                        map.insert(k, v);
-                    }
-                }
-                other => return Ok(other),
-            }
-            i += 2;
-            continue;
-        }
-        if let Some(rest) = token.strip_prefix("--") {
-            let (raw_key, raw_val) = if let Some((k, v)) = rest.split_once('=') {
-                (k, Some(v.to_string()))
-            } else {
-                let next = args.get(i + 1).cloned();
-                i += 1;
-                (rest, next)
-            };
-            let param_name = match sig {
-                Some(s) => s
-                    .param_names
-                    .iter()
-                    .find(|p| p.as_str() == raw_key || p.replace('_', "-") == raw_key)
-                    .cloned()
-                    .unwrap_or_else(|| raw_key.replace('-', "_")),
-                None => raw_key.replace('-', "_"),
-            };
-            let param_ty = sig.and_then(|s| {
-                s.param_names
-                    .iter()
-                    .position(|p| p == &param_name)
-                    .and_then(|idx| s.param_types.get(idx))
-            });
-            let val = match raw_val {
-                Some(v) => coerce_cli_value(&v, param_ty)?,
-                None => serde_json::Value::Bool(true),
-            };
-            map.insert(param_name, val);
-            i += 1;
-            continue;
-        }
-        crate::usage_bail!(
-            "unexpected argument `{token}` for `--recipe cloudflare-workers`; \
-             pass named flags like `--param value` or `--json-args '{{...}}'`"
-        );
-    }
-
-    Ok(serde_json::Value::Object(map))
+    let params: Vec<(&str, &TyTemplate)> = lf
+        .body
+        .signature
+        .iter()
+        .flat_map(|sig| sig.param_names.iter().zip(&sig.param_types))
+        .map(|(name, ty)| (name.as_str(), ty))
+        .collect();
+    worker_args(&params, args)
 }
 
-fn coerce_cli_value(raw: &str, ty: Option<&TyTemplate>) -> Result<serde_json::Value> {
+fn worker_args(params: &[(&str, &TyTemplate)], args: &[String]) -> Result<serde_json::Value> {
+    let mut flags = serde_json::Map::new();
+    let mut json_args = None;
+    // A function without parameters reads its arguments itself.
+    let mut args = if params.is_empty() { &[] } else { args }.iter().peekable();
+    while let Some(arg) = args.next() {
+        let Some(body) = arg.strip_prefix("--") else {
+            crate::usage_bail!(
+                "unexpected argument `{arg}` for `--recipe cloudflare-workers`; \
+                 pass named flags like `--param value` or `--json-args '{{...}}'`"
+            );
+        };
+        let (flag, inline) = match body.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (body, None),
+        };
+        let param = params
+            .iter()
+            .find(|(name, _)| *name == flag || name.replace('_', "-") == flag);
+        if param.is_none() && flag != "json-args" {
+            crate::usage_bail!("unknown argument `--{flag}`");
+        }
+        let value = match inline.or_else(|| {
+            args.next_if(|next| !next.starts_with("--"))
+                .map(String::as_str)
+        }) {
+            Some(value) => value,
+            None if param.is_some_and(|(_, ty)| matches!(without_null(ty), TyTemplate::Bool)) => {
+                "true"
+            }
+            None => crate::usage_bail!("missing value for `--{flag}`"),
+        };
+        let duplicate = if flag == "json-args" {
+            let parsed = serde_json::from_str(value)
+                .with_context(|| format!("invalid JSON for `--json-args`: {value}"))?;
+            let serde_json::Value::Object(object) = parsed else {
+                crate::usage_bail!("`--json-args` must be a JSON object");
+            };
+            if let Some(name) = object
+                .keys()
+                .find(|key| params.iter().all(|(name, _)| name != key))
+            {
+                crate::usage_bail!("unknown parameter `{name}` in `--json-args`");
+            }
+            json_args.replace(object).is_some()
+        } else if let Some((name, ty)) = param {
+            let value = coerce_cli_value(value, ty)
+                .map_err(|error| crate::UsageError::new(format!("`--{flag}`: {error}")))?;
+            flags.insert((*name).to_string(), value).is_some()
+        } else {
+            false
+        };
+        if duplicate {
+            crate::usage_bail!("duplicate argument `--{flag}`");
+        }
+    }
+    let mut body = json_args.unwrap_or_default();
+    body.extend(flags);
+    Ok(serde_json::Value::Object(body))
+}
+
+/// The type that `ty` is when it is not `null`, if that is one type.
+fn without_null(ty: &TyTemplate) -> &TyTemplate {
+    let TyTemplate::Union(members) = ty else {
+        return ty;
+    };
+    let mut others = members.iter().filter(|ty| !matches!(ty, TyTemplate::Null));
+    match (others.next(), others.next()) {
+        (Some(only), None) => without_null(only),
+        _ => ty,
+    }
+}
+
+/// Whether `value` is how JSON writes a value of the scalar type `ty`.
+fn is_json_of(value: &serde_json::Value, ty: &TyTemplate) -> bool {
     match ty {
-        Some(TyTemplate::String) => Ok(serde_json::Value::String(raw.to_string())),
-        Some(TyTemplate::Int) => {
+        TyTemplate::Null => value.is_null(),
+        TyTemplate::Bool => value.is_boolean(),
+        TyTemplate::Int => value.is_i64(),
+        TyTemplate::Float => value.is_number(),
+        TyTemplate::String
+        | TyTemplate::Enum(_)
+        | TyTemplate::Literal(baml_db::Literal::String(_), _) => value.is_string(),
+        _ => false,
+    }
+}
+
+fn coerce_cli_value(raw: &str, ty: &TyTemplate) -> Result<serde_json::Value> {
+    // Other runs first try the text as JSON, except for a plain scalar.
+    let json_types = match ty {
+        TyTemplate::Union(members) => &members[..],
+        TyTemplate::Enum(_) | TyTemplate::Literal(..) => std::slice::from_ref(ty),
+        _ => &[],
+    };
+    if let Ok(value) = serde_json::from_str(raw)
+        && json_types.iter().any(|ty| is_json_of(&value, ty))
+    {
+        return Ok(value);
+    }
+    match without_null(ty) {
+        TyTemplate::String
+        | TyTemplate::Enum(_)
+        | TyTemplate::Literal(baml_db::Literal::String(_), _) => {
+            Ok(serde_json::Value::String(raw.to_string()))
+        }
+        TyTemplate::Int => {
             let n: i64 = raw
                 .parse()
                 .map_err(|_| crate::UsageError::new(format!("expected integer, got `{raw}`")))?;
             Ok(serde_json::Value::Number(n.into()))
         }
-        Some(TyTemplate::Float) => {
+        TyTemplate::Float => {
             let n: f64 = raw
                 .parse()
                 .map_err(|_| crate::UsageError::new(format!("expected float, got `{raw}`")))?;
@@ -1137,7 +1134,7 @@ fn coerce_cli_value(raw: &str, ty: Option<&TyTemplate>) -> Result<serde_json::Va
                 .map(serde_json::Value::Number)
                 .ok_or_else(|| anyhow!("non-finite float `{raw}`"))
         }
-        Some(TyTemplate::Bool) => match raw {
+        TyTemplate::Bool => match raw {
             "true" | "1" => Ok(serde_json::Value::Bool(true)),
             "false" | "0" => Ok(serde_json::Value::Bool(false)),
             _ => crate::usage_bail!("expected boolean (`true` or `false`), got `{raw}`"),
@@ -1164,6 +1161,69 @@ mod tests {
         assert_eq!(sanitize_worker_stem("My App!"), "my-app");
         assert_eq!(sanitize_worker_stem("hello_worker"), "hello_worker");
         assert_eq!(sanitize_worker_stem("///"), "baml-worker");
+    }
+
+    #[test]
+    fn worker_arguments_follow_the_rules_of_other_runs() {
+        let nullable = |ty| TyTemplate::Union(Box::new([ty, TyTemplate::Null]));
+        let (name, count) = (nullable(TyTemplate::String), nullable(TyTemplate::Int));
+        let params = [
+            ("verbose", &TyTemplate::Bool),
+            ("user_name", &name),
+            ("count", &count),
+        ];
+        let parse = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            worker_args(&params, &args).map_err(|error| error.to_string())
+        };
+
+        assert_eq!(
+            parse(&["--verbose", "--user_name", "123", "--count=4"]).unwrap(),
+            serde_json::json!({ "verbose": true, "user_name": "123", "count": 4 })
+        );
+        assert_eq!(
+            parse(&["--user-name", "null", "--json-args", r#"{"count": 1}"#]).unwrap(),
+            serde_json::json!({ "user_name": null, "count": 1 })
+        );
+        assert_eq!(
+            parse(&["--user_name", r#""Ada""#]).unwrap(),
+            serde_json::json!({ "user_name": "Ada" })
+        );
+        assert_eq!(
+            parse(&["--user_name", " Ada ", "--count", " 4 "]).unwrap(),
+            serde_json::json!({ "user_name": " Ada ", "count": 4 })
+        );
+        assert_eq!(
+            parse(&["--user_name", " null "]).unwrap(),
+            serde_json::json!({ "user_name": null })
+        );
+        for (args, message) in [
+            (&["--nme", "x"][..], "unknown argument `--nme`"),
+            (
+                &["--user_name", "--verbose"],
+                "missing value for `--user_name`",
+            ),
+            (
+                &["--count", "1", "--count", "2"],
+                "duplicate argument `--count`",
+            ),
+            (
+                &["--count", "many"],
+                "`--count`: expected integer, got `many`",
+            ),
+            (
+                &["--json-args", "[1]"],
+                "`--json-args` must be a JSON object",
+            ),
+            (
+                &["--json-args", r#"{"nme": 1}"#],
+                "unknown parameter `nme` in `--json-args`",
+            ),
+        ] {
+            assert_eq!(parse(args).unwrap_err(), message);
+        }
+        let args = ["anything".to_string(), "--at-all".to_string()];
+        assert_eq!(worker_args(&[], &args).unwrap(), serde_json::json!({}));
     }
 
     #[test]

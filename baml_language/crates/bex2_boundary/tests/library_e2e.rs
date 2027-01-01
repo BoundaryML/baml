@@ -1194,6 +1194,109 @@ fn init_with_non_utf8_argv() {
     );
 }
 
+/// `log.info` and `reflect.call_any` have no Rust symbol, because the compiler
+/// lowers them itself. Functions that use them are exported and run.
+#[test]
+fn functions_that_log_are_exported_and_run() {
+    let h = Host::load(&pack("lib_log", "library_log.baml"), true);
+    assert_eq!(h.sync("logged", &int_arg(41)), (RETURNED, i64b(42)));
+    assert_eq!(
+        h.sync("called_any", &int_arg(41)),
+        (RETURNED, slot_bool(true))
+    );
+}
+
+/// A function asked for by name that cannot be exported fails the build, and
+/// leaves no library.
+#[test]
+fn a_requested_function_that_cannot_be_exported_is_an_error() {
+    let source = fixture("library_log.baml");
+    let args = ["-f", "logged", "-f", "made"].map(OsString::from);
+    let (path, out) = pack_with("lib_log_refused", &source, &args);
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{text}");
+    assert!(
+        text.contains("cannot export `made`") && text.contains("reflect.Class.builder"),
+        "{text}"
+    );
+    assert!(!path.exists());
+}
+
+/// A function of a dependency can be asked for by the name that the root
+/// package gives the dependency. It comes with the
+/// methods of the handles it returns, and the reason if it cannot be exported.
+#[test]
+fn dependency_functions_can_be_requested() {
+    let dir = tmpdirs::run_dir(
+        &PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("library_e2e"),
+        "",
+    )
+    .join("lib_dependency_refused");
+    for (file, text) in [
+        (
+            "app/baml.toml",
+            "[package]\nname = \"app\"\n\n[dependencies]\nlib = { path = \"../dep\" }\n",
+        ),
+        (
+            "app/baml_src/main.baml",
+            "function main() -> bool {\n    lib.made()\n}\n",
+        ),
+        ("dep/baml.toml", "[package]\nname = \"dep\"\n"),
+        (
+            "dep/baml_src/main.baml",
+            "function made() -> bool {\n    let _ = reflect.Class.builder(\"Made\");\n    true\n}\n\nfunction open() -> baml.fs.File {\n    baml.fs.open(\"x\", \"r\")\n}\n",
+        ),
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let target = workspace_target();
+    let plan = dir.join("plan.json");
+    let build = |function: &str| {
+        Command::new(env_path("BAML_CLI", target.join("baml-cli")))
+            .args(["build", "--shared", "-f", function, "-o", "app.so"])
+            .arg("--boundary-lib")
+            .arg(env_path(
+                "BAML_BOUNDARY_LIB",
+                target.join("libbex2_boundary.a"),
+            ))
+            .env(
+                "BAML_NATIVE_STD_LIB_DIR",
+                env_path("BAML_NATIVE_STD_LIB_DIR", target.clone()),
+            )
+            .env("BAML_BOUNDARY_PLAN_OUT", &plan)
+            .env("BAML_CLI_ALLOW_DIRECT", "1")
+            .env("CI", "true")
+            .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+            .env("DO_NOT_TRACK", "1")
+            .env("BAML_TELEMETRY", "off")
+            .current_dir(dir.join("app"))
+            .output()
+            .unwrap()
+    };
+
+    let out = build("lib.open");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(&plan).unwrap()).unwrap();
+    let exported = plan["exported"].as_array().unwrap();
+    for name in ["dep.open", "baml.fs.File.close"] {
+        assert!(exported.iter().any(|e| e == name), "{name}: {exported:?}");
+    }
+
+    let out = build("lib.made");
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{text}");
+    assert!(
+        text.contains("cannot export `lib.made`") && text.contains("reflect.Class.builder"),
+        "{text}"
+    );
+}
+
 #[test]
 fn exports_only_the_c_functions() {
     let path = pack("lib_symbols", "library_other.baml");

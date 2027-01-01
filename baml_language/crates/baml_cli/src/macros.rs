@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use crate::{
-    native_build::{NativeBuildConfig, NativeBuildProfile},
+    native_build::{self, Artifact, NativeBuildConfig, NativeBuildProfile},
     project_session::CLI_OPT_LEVEL,
     reporter::Reporter,
     rust,
@@ -264,15 +264,11 @@ fn build(
     world: &CheckedWorld<'_>,
     output: &Path,
 ) -> anyhow::Result<bool> {
-    let mut linked = world.compile_linked_mir(baml_bcu::mir::OptLevel::Zero)?;
+    let linked = world.compile_linked_mir(baml_bcu::mir::OptLevel::Zero)?;
     let callables = crate::pack_command::collect_native_callables(&linked);
     let main = crate::pack_command::find_native_callable(&callables, MAIN)?
         .ok_or_else(|| anyhow::anyhow!("`{MAIN}` was not compiled"))?;
-    let roots = baml_cranelift::CompileRoots {
-        funcs: vec![main.func_id],
-        types: Vec::new(),
-        globals: Vec::new(),
-    };
+    let roots = native_build::function_roots(vec![main.func_id]);
     let has_rust = baml_native_plan::reach::analyze_program(&linked, &roots)
         .user_rust_packages()
         .next()
@@ -281,25 +277,15 @@ fn build(
         write_manifest(db, root)?;
         start_rust(db, root)?;
     }
-    crate::native_build::optimize_for_roots(&mut linked, &roots, CLI_OPT_LEVEL);
-    let mode = baml_cranelift::PackMode::Single {
-        func: main.func_id,
-        display_name: main.display_name,
-    };
+    let program = native_build::Program::with_entry(db, root, linked, main.entry(), CLI_OPT_LEVEL);
     let target_triple = crate::native_link::host_target_triple();
     let Options { rust, is_cross } = OPTIONS.get().copied().unwrap_or_default();
-    crate::native_build::build_native_artifact(
-        db,
-        root,
-        &linked,
-        &roots,
-        Some(&mode),
+    program.build(
+        &Artifact::Executable,
         output,
-        crate::native_link::NativeOutputKind::Executable,
         &NativeBuildConfig {
             target_triple: &target_triple,
             profile: NativeBuildProfile::Dev,
-            opt_level: CLI_OPT_LEVEL,
             runtime_lib: None,
             std_lib_dir: None,
             rust,
