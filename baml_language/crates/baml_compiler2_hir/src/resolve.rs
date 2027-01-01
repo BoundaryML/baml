@@ -52,6 +52,16 @@ fn declared<'db>(namespace: &NamespaceItems<'db>, name: &Name) -> Option<Definit
     value.or_else(|| namespace.types.get(name)).copied()
 }
 
+/// Look up a bare item name in `file`'s own namespace (values before types)
+/// without reading `file_semantic_index`.
+pub fn resolve_own_namespace_item<'db>(
+    db: &'db dyn crate::Db,
+    file: SourceFile,
+    name: &Name,
+) -> Option<Definition<'db>> {
+    own_namespace(db, file).and_then(|namespace| declared(namespace, name))
+}
+
 /// The first entry of each name: an inner spelling hides the outer ones.
 fn unshadowed<'a, K>(
     names: impl Iterator<Item = (&'a Name, K)>,

@@ -123,7 +123,7 @@ class Foo {
         );
 
         let (_, executed) = test_db.log_executed(|db| {
-            let _ = baml_compiler2_hir::file_semantic_index(db, file);
+            let _ = baml_compiler2_hir::prime_file_semantic_index(db, file);
         });
 
         assert!(!executed.is_empty(), "Expected some queries to execute");
@@ -150,14 +150,14 @@ class Bar {
 
         test_db.assert_executed(
             |db| {
-                let _ = baml_compiler2_hir::file_semantic_index(db, file);
+                let _ = baml_compiler2_hir::prime_file_semantic_index(db, file);
             },
             &[("parse_typed", 1)],
         );
 
         test_db.assert_executed(
             |db| {
-                let _ = baml_compiler2_hir::file_semantic_index(db, file);
+                let _ = baml_compiler2_hir::prime_file_semantic_index(db, file);
             },
             &[("parse_typed", 0)],
         );
@@ -177,7 +177,7 @@ class Original {
         );
 
         let _ = test_db.log_executed(|db| {
-            let _ = baml_compiler2_hir::file_semantic_index(db, file);
+            let _ = baml_compiler2_hir::prime_file_semantic_index(db, file);
         });
 
         file.set_text(test_db.db_mut()).to(r#"
@@ -188,7 +188,7 @@ class Modified {
         .to_string());
 
         let (_, executed) = test_db.log_executed(|db| {
-            let _ = baml_compiler2_hir::file_semantic_index(db, file);
+            let _ = baml_compiler2_hir::prime_file_semantic_index(db, file);
         });
 
         assert!(
@@ -210,7 +210,7 @@ class Modified {
         );
 
         let _ = test_db.log_executed(|db| {
-            let _ = baml_compiler2_hir::file_semantic_index(db, file);
+            let _ = baml_compiler2_hir::prime_file_semantic_index(db, file);
         });
 
         file.set_text(test_db.db_mut()).to(r#"class Foo {
@@ -221,7 +221,7 @@ class Modified {
         .to_string());
 
         let (_, executed) = test_db.log_executed(|db| {
-            let _ = baml_compiler2_hir::file_semantic_index(db, file);
+            let _ = baml_compiler2_hir::prime_file_semantic_index(db, file);
         });
 
         assert!(

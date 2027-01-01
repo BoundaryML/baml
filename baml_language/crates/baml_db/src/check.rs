@@ -43,7 +43,9 @@ use baml_compiler_diagnostics::{
 };
 use baml_compiler2_ast::LoweringDiagnostic;
 use baml_compiler2_hir::{
-    file_semantic_index,
+    file_hir_diagnostics,
+    ide::{FileScopeMap, file_scope_map},
+    prime_file_semantic_index,
     scope::{FileScopeId, ScopeKind},
 };
 use baml_compiler2_hir_ty::{
@@ -123,7 +125,7 @@ pub fn prime_file_indexes_parallel(db: &ProjectDatabase) {
             s.spawn(move |_| {
                 salsa::attach_allow_change(&db, || {
                     for file in chunk {
-                        let _ = baml_compiler2_hir::file_semantic_index(&db, *file);
+                        prime_file_semantic_index(&db, *file);
                     }
                 });
             });
@@ -541,10 +543,8 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
         parse_errors.is_empty() || !matches!(found, LoweringDiagnostic::UnexpandedMacro { .. })
     });
     diagnostics.extend(reported.map(|found| found.to_diagnostic(file_id)));
-    let index = file_semantic_index(db, file);
     diagnostics.extend(
-        index
-            .diagnostics
+        file_hir_diagnostics(db, file)
             .iter()
             .map(|found| found.to_diagnostic(file_id)),
     );
@@ -571,10 +571,11 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
     // errors at structural positions (class/enum names, top-level declarations)
     // never taint a scope, so unrelated type errors elsewhere in the file are
     // unaffected.
-    let tainted = parse_error_tainted_scopes(index, &parse_errors);
+    let scope_map = file_scope_map(db, file);
+    let tainted = parse_error_tainted_scopes(scope_map, &parse_errors);
     let scope_tainted = |scope: FileScopeId, include_descendants: bool| {
         let idx = scope.index() as usize;
-        index.scopes.get(idx).is_some_and(|scope| {
+        scope_map.scopes().get(idx).is_some_and(|scope| {
             let descendants = &scope.descendants;
             tainted.contains(&idx)
                 || (include_descendants
@@ -779,11 +780,7 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
         }
     }
 
-    for (_name, contrib) in &index.symbol_contributions.types {
-        use baml_compiler2_hir::contributions::Definition;
-        let Definition::TypeAlias(alias_loc) = contrib.definition else {
-            continue;
-        };
+    for &alias_loc in baml_compiler2_hir::item_data::file_type_aliases(db, file) {
         let value = baml_compiler2_hir_ty::lower::type_alias_value(db, alias_loc);
         let untagged = baml_compiler2_hir_ty::json_attrs::union_error(db, &value);
         let declaration_span =
@@ -819,13 +816,13 @@ fn check_file_text(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Dia
 }
 
 fn parse_error_tainted_scopes(
-    index: &baml_compiler2_hir::semantic_index::FileSemanticIndex<'_>,
+    scope_map: FileScopeMap<'_, '_>,
     parse_errors: &[baml_parser::ParseError],
 ) -> HashSet<usize> {
     let mut tainted = HashSet::new();
     for err in parse_errors {
-        let fsid = index.scope_at_offset(err.range().start(), None);
-        let scope = &index.scopes[fsid.index() as usize];
+        let fsid = scope_map.scope_at_offset(err.range().start(), None);
+        let scope = scope_map.scope(fsid);
         if !matches!(
             scope.kind,
             ScopeKind::Function
@@ -2458,21 +2455,21 @@ interface Pair<A, B> {
             "function Broken() -> int {\n  let broken = 1 + ;\n  let f = (x: int) -> { x + 1 };\n  f(2)\n}\n",
         );
 
-        let index = file_semantic_index(&db, file);
+        let scope_map = file_scope_map(&db, file);
         let parse_errors = baml_parser::typed_parse_errors(&db, file);
         assert!(
             !parse_errors.is_empty(),
             "missing right-hand operand should produce a parse error"
         );
 
-        let tainted = parse_error_tainted_scopes(index, &parse_errors);
+        let tainted = parse_error_tainted_scopes(scope_map, &parse_errors);
         assert!(
             !tainted.is_empty(),
             "the broken function body should be tainted"
         );
 
-        let lambda_idx = index
-            .scopes
+        let lambda_idx = scope_map
+            .scopes()
             .iter()
             .position(|s| s.kind == ScopeKind::Lambda)
             .expect("a descendant lambda scope should exist");
@@ -2482,7 +2479,7 @@ interface Pair<A, B> {
         );
 
         for &i in &tainted {
-            let scope = &index.scopes[i];
+            let scope = &scope_map.scopes()[i];
             for d in scope.descendants.start.index()..scope.descendants.end.index() {
                 assert!(
                     tainted.contains(&(d as usize)),
@@ -2498,14 +2495,14 @@ interface Pair<A, B> {
             "class 123Bad {\n  field: string\n}\n\nfunction Good() -> int {\n  42\n}\n",
         );
 
-        let index = file_semantic_index(&db, file);
+        let scope_map = file_scope_map(&db, file);
         let parse_errors = baml_parser::typed_parse_errors(&db, file);
         assert!(
             !parse_errors.is_empty(),
             "invalid class name should produce a parse error"
         );
 
-        let tainted = parse_error_tainted_scopes(index, &parse_errors);
+        let tainted = parse_error_tainted_scopes(scope_map, &parse_errors);
         assert!(
             tainted.is_empty(),
             "a structural parse error must not taint any scope, got {tainted:?}"

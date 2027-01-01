@@ -191,8 +191,8 @@ A database whose macros were not run (the editor's queries other than diagnostic
   - Enumeration: `file_classes`, `file_functions`, `file_enums`, `file_interfaces`, `file_type_aliases`, `file_lets`, `file_impls`, `class_impls`
   - Span-free semantic data: `class_data`, `function_data`, `enum_data`, `interface_data`, `type_alias_data`, `let_data`, `impl_data`, `function_signature`, `elaborated_function_signature`, `function_body`, `let_body`, `function_parameter_defaults`
   - Parallel spans: `*_source_map` (`class_source_map`, `function_signature_source_map`, `function_body_source_map`, `let_body_source_map`, …)
-  - Scope/owner links: `scope_owner`, `function_scope`, `class_scope`, `method_owner`
-  - Raw `file_item_tree` and `file_item_tree_source_map` are `pub(crate)` so downstream crates must go through the firewall queries.
+  - Scope/owner links & per-body scopes: `scope_owner`, `function_scope`, `class_scope`, `method_owner`, `body_scope_tree` (span-free, body-relative `BodyScopeId`s)
+  - Raw `file_item_tree`, `file_item_tree_source_map`, and `file_semantic_index` are `pub(crate)` so downstream compiler passes must go through the firewall queries; IDE and diagnostic consumers use the narrow span-bearing `ide::file_scope_map` view.
 - **Namespace, folder, & package aggregation:** `folder_names`, `file_package`, `namespace_item_names`, `namespace_items`, `package_items`, `edge_table`, `visible_packages`, `world_roots`, `world_files`, `package_dependency_closure`, `program_order`, and `resolve`.
 
 **What does NOT live here:** AST node rewriting or type checking.
@@ -480,18 +480,14 @@ Salsa's **early cutoff** stops invalidation propagation whenever a re-executed t
 
 ### How the Firewall Works
 
-1. `file_semantic_index(db, file)` is marked `no_eq`: it always reports changed on any edit to `file`, keeping its spans fresh.
-2. Fine-grained **firewall queries** in `baml_compiler2_hir::{item_data, body, signature}` sit in front of it:
-   - **Enumeration:** `file_classes`, `file_functions`, … return interned `*Loc` handles backed by position-independent `LocalItemId`s (hashed from item name + collision index, not byte offset).
-   - **Semantic data:** `class_data`, `function_data`, `function_signature`, `function_body`, `let_body`, … return **span-free** values compared by `PartialEq`.
-   - **Spans:** `*_source_map` queries return spans separately and are only queried by diagnostics/IDE features.
-3. Editing a function body leaves `function_signature` and sibling items unchanged, so callers in other files do **not** re-run `infer_function_body` (pinned by `hir_ty_body_edit_with_stable_signature_does_not_reinfer_callers` in `baml_tests/src/incremental/scenarios.rs`).
-4. Editing one file does not re-parse or re-infer untouched files (`hir_ty_editing_one_file_preserves_other_files_inference`).
-
-### Known Gaps Today
-
-- **Scope tree reads in `baml_compiler2_hir_ty`:** `infer.rs` and `ide.rs` still read the coarse `no_eq` `file_semantic_index(db, owner_file)` directly for lexical scopes/bindings, so an edit inside a file currently re-executes inference for bodies in that same file even on a cosmetic edit. Fronting scope/binding tables behind per-body firewall queries will close this gap.
-- **Duplicate-name conflicts:** `ConflictEntry` in `baml_compiler2_hir::namespace` still carries `name_span: TextRange`, so files containing an active duplicate-name error lose cutoff on cosmetic edits until conflict spans move to a source-map query.
+1. `file_semantic_index(db, file)` is `pub(crate)` and marked `no_eq`: it always reports changed on any edit to `file`, keeping its spans fresh.
+2. Fine-grained **firewall queries** in `baml_compiler2_hir::{item_data, body, body_scope_tree, body_type_refs, signature, namespace}` sit in front of it:
+   - **Enumeration:** `file_classes`, `file_functions`, `file_symbol_items`, … return interned `*Loc` handles backed by position-independent `LocalItemId`s (hashed from item name + collision index, not byte offset).
+   - **Semantic data:** `class_data`, `function_data`, `function_signature`, `function_body`, `let_body`, `body_scope_tree`, `namespace_items` (including span-free `NameConflict` entries), … return **span-free** values compared by `PartialEq`.
+   - **Spans:** `*_source_map` queries and `ide::file_scope_map` return spans separately and are only queried by diagnostics/IDE features.
+3. Editing a function body leaves `function_signature` and sibling items unchanged, so untouched sibling functions in the same file (`hir_ty_same_file_sibling_edit_only_reinfers_edited_function`, `check_file_comment_and_sibling_edits_preserve_untouched_functions`) and callers in other files (`hir_ty_body_edit_with_stable_signature_does_not_reinfer_callers`) do **not** re-run `infer_function_body`.
+4. Cosmetic edits (comments/whitespace) leave `body_scope_tree` and `namespace_items` (even with active duplicate-name conflicts) unchanged, skipping re-inference and `package_items` recomputation (`hir_ty_same_file_comment_edit_skips_inference`, `duplicate_name_comment_edit_skips_package_items`).
+5. Editing one file does not re-parse or re-infer untouched files (`hir_ty_editing_one_file_preserves_other_files_inference`).
 
 ---
 

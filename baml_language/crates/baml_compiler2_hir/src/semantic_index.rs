@@ -65,7 +65,7 @@ pub enum DefinitionSite {
     CatchBinding(PatId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BindingKind {
     Local(u32),
     Parameter(usize),
@@ -108,6 +108,9 @@ pub struct LocalBinding {
     /// per-name identity type inference keys binding types on. For an
     /// or-pattern, the first alternative's bind is representative.
     pub bind_pattern: PatId,
+    /// Which expression arena (`Body`, `ParameterDefault`, or `TagArg`) owns
+    /// `pattern`, `bind_pattern`, and `site`.
+    pub arena: ExprMetadataScope,
     pub name_range: TextRange,
     pub visible_from: TextSize,
 }
@@ -136,7 +139,7 @@ fn lookup<T: Copy>(table: &[(ExprMetadataKey, T)], key: ExprMetadataKey) -> Opti
 /// with `no_eq`: it re-runs on every edit of the file, and so does whatever
 /// reads it directly.
 #[derive(Default)]
-pub struct FileSemanticIndex<'db> {
+pub(crate) struct FileSemanticIndex<'db> {
     pub scopes: Vec<Scope<'db>>,
 
     /// Expression to owning lexical scope mapping.
@@ -182,7 +185,7 @@ impl FileSemanticIndex<'_> {
     /// When `name` is `Some` and a scope of that name contains `offset`, only
     /// that scope and its descendants are considered. This disambiguates
     /// functions that both cover the offset.
-    pub fn scope_at_offset(&self, offset: TextSize, name: Option<&Name>) -> FileScopeId {
+    pub(crate) fn scope_at_offset(&self, offset: TextSize, name: Option<&Name>) -> FileScopeId {
         // Scopes are in DFS pre-order, so the innermost match is the last one.
         let innermost = |ids: Range<u32>, name: Option<&Name>| {
             ids.rev().map(FileScopeId::new).find(|id| {
@@ -202,16 +205,16 @@ impl FileSemanticIndex<'_> {
         innermost(within, None).unwrap_or(FileScopeId::ROOT)
     }
 
-    pub fn expression_scope(&self, key: ExprMetadataKey) -> Option<FileScopeId> {
+    pub(crate) fn expression_scope(&self, key: ExprMetadataKey) -> Option<FileScopeId> {
         lookup(&self.expr_scopes, key)
     }
 
     /// The `Lambda` scope a lambda or tagged-template expression opened.
-    pub fn lambda_scope(&self, key: ExprMetadataKey) -> Option<FileScopeId> {
+    pub(crate) fn lambda_scope(&self, key: ExprMetadataKey) -> Option<FileScopeId> {
         lookup(&self.lambda_scopes, key)
     }
 
-    pub fn path_resolution(&self, key: ExprMetadataKey) -> Option<PathResolution> {
+    pub(crate) fn path_resolution(&self, key: ExprMetadataKey) -> Option<PathResolution> {
         lookup(&self.path_resolutions, key)
     }
 
@@ -220,7 +223,7 @@ impl FileSemanticIndex<'_> {
     }
 
     /// `scope_id` and its ancestors, up to the root.
-    pub fn ancestor_scopes(&self, scope_id: FileScopeId) -> Vec<FileScopeId> {
+    pub(crate) fn ancestor_scopes(&self, scope_id: FileScopeId) -> Vec<FileScopeId> {
         self.ancestors(scope_id).collect()
     }
 
@@ -251,7 +254,7 @@ impl FileSemanticIndex<'_> {
             })
     }
 
-    pub fn visible_binding_at(
+    pub(crate) fn visible_binding_at(
         &self,
         scope_id: FileScopeId,
         at_offset: TextSize,
@@ -261,7 +264,7 @@ impl FileSemanticIndex<'_> {
             .find_map(|(visible, binding)| (visible == name).then_some(binding))
     }
 
-    pub fn local_binding(&self, binding_id: BindingId) -> Option<&LocalBinding> {
+    pub(crate) fn local_binding(&self, binding_id: BindingId) -> Option<&LocalBinding> {
         let BindingKind::Local(idx) = binding_id.kind else {
             return None;
         };
@@ -270,7 +273,7 @@ impl FileSemanticIndex<'_> {
     }
 
     /// The name `binding_id` was declared under.
-    pub fn binding_name(&self, binding_id: BindingId) -> Option<&Name> {
+    pub(crate) fn binding_name(&self, binding_id: BindingId) -> Option<&Name> {
         match binding_id.kind {
             BindingKind::Local(_) => self.local_binding(binding_id).map(|local| &local.name),
             BindingKind::Parameter(idx) => {
@@ -291,7 +294,7 @@ impl FileSemanticIndex<'_> {
         }
     }
 
-    pub fn diagnostics(&self) -> &[Hir2Diagnostic] {
+    pub(crate) fn diagnostics(&self) -> &[Hir2Diagnostic] {
         &self.diagnostics
     }
 }

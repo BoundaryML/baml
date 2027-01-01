@@ -5,13 +5,14 @@
 
 use baml_compiler2_ast::{BodyNode, Expr, ExprBody, ExprId};
 use baml_compiler2_hir::{
-    item_data::{function_data, function_scope, function_source_map},
-    loc::FunctionLoc,
-    scope::FileScopeId,
-    semantic_index::{
-        BindingId, BindingKind, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex,
-        PathResolution,
+    body::BodyOwnerId,
+    body_scope_tree::{
+        BodyBindingId, BodyExprKey, BodyExprScope, BodyPathResolution, BodyScopeId, BodyScopeTree,
+        body_scope_tree,
     },
+    item_data::{function_data, function_source_map},
+    loc::FunctionLoc,
+    semantic_index::BindingKind,
     signature::function_parameter_defaults,
 };
 use text_size::TextRange;
@@ -28,10 +29,10 @@ pub fn parameter_default_diagnostics<'db>(
     }
     let data = function_data(db, function);
     let source_map = function_source_map(db, function);
-    let index = baml_compiler2_hir::file_semantic_index(db, function.file(db));
-    let scope = function_scope(db, function)
-        .expect("a function that can declare defaults opens a scope")
-        .file_scope_id(db);
+    let scope_tree = body_scope_tree(db, BodyOwnerId::ParameterDefaults(function));
+    let scope = scope_tree
+        .root()
+        .expect("a function that can declare defaults opens a scope");
     let mut out = Vec::new();
     let mut seen_default = false;
     for (position, param) in data.params.iter().enumerate() {
@@ -55,9 +56,9 @@ pub fn parameter_default_diagnostics<'db>(
         }
         let mut mentioned = Vec::new();
         collect_mentioned_params(
-            index,
+            scope_tree,
             scope,
-            ExprMetadataScope::ParameterDefault(scope),
+            BodyExprScope::ParameterDefault(scope),
             &defaults.defaults.exprs,
             default_expr,
             &mut mentioned,
@@ -80,9 +81,9 @@ pub fn parameter_default_diagnostics<'db>(
 /// `function` that the expression at `root` refers to, first mention first.
 /// `arena` is the namespace HIR recorded `root` under.
 fn collect_mentioned_params(
-    index: &FileSemanticIndex<'_>,
-    function: FileScopeId,
-    arena: ExprMetadataScope,
+    scope_tree: &BodyScopeTree,
+    function: BodyScopeId,
+    arena: BodyExprScope,
     body: &ExprBody,
     root: ExprId,
     mentioned: &mut Vec<usize>,
@@ -91,13 +92,13 @@ fn collect_mentioned_params(
         let BodyNode::Expr(expr) = node else {
             continue;
         };
-        let key = ExprMetadataKey::new(arena, expr);
+        let key = BodyExprKey::new(arena, expr);
         match &body.exprs[expr] {
             Expr::Path(_) => {
-                if let Some(PathResolution::Local(BindingId {
+                if let Some(BodyPathResolution::Local(BodyBindingId {
                     scope,
                     kind: BindingKind::Parameter(param),
-                })) = index.path_resolution(key)
+                })) = scope_tree.path_resolution(key)
                     && scope == function
                     && !mentioned.contains(&param)
                 {
@@ -107,14 +108,14 @@ fn collect_mentioned_params(
             // A lambda's defaults have an arena of their own; its body shares
             // `body` but is recorded under the lambda's scope.
             Expr::Lambda(lambda) => {
-                let Some(scope) = index.lambda_scope(key) else {
+                let Some(scope) = scope_tree.lambda_scope(key) else {
                     continue;
                 };
                 for default in lambda.params.iter().filter_map(|param| param.default) {
                     collect_mentioned_params(
-                        index,
+                        scope_tree,
                         function,
-                        ExprMetadataScope::ParameterDefault(scope),
+                        BodyExprScope::ParameterDefault(scope),
                         &lambda.defaults.exprs,
                         default.expr(),
                         mentioned,
@@ -122,9 +123,9 @@ fn collect_mentioned_params(
                 }
                 if let Some(lambda_body) = lambda.body {
                     collect_mentioned_params(
-                        index,
+                        scope_tree,
                         function,
-                        ExprMetadataScope::Body(scope),
+                        BodyExprScope::Body(scope),
                         body,
                         lambda_body,
                         mentioned,

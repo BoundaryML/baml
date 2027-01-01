@@ -4,7 +4,7 @@ use baml_compiler2_hir::body::BodyOwnerId;
 use baml_type::interned::Ty;
 use rustc_hash::FxHashMap;
 
-use super::{Diverges, ExprId, FileScopeId, InferenceContext, UnitSite, flow::LoopFrame};
+use super::{BodyScopeId, Diverges, ExprId, InferenceContext, UnitSite, flow::LoopFrame};
 use crate::diagnostics::{LoopControlBarrier, ReturnContext, TirTypeError};
 
 pub(super) struct ControlFrame {
@@ -14,7 +14,7 @@ pub(super) struct ControlFrame {
 }
 
 impl ControlFrame {
-    pub(super) fn owner(return_ty: Option<Ty>, scope: Option<FileScopeId>) -> ControlFrame {
+    pub(super) fn owner(return_ty: Option<Ty>, scope: Option<BodyScopeId>) -> ControlFrame {
         ControlFrame::open(FrameKind::Callable {
             returns: ReturnFrame {
                 expected: return_ty,
@@ -44,7 +44,7 @@ pub(super) enum FrameKind {
     /// keys under the enclosing frame's.
     Callable {
         returns: ReturnFrame,
-        scope: Option<FileScopeId>,
+        scope: Option<BodyScopeId>,
     },
     Defer,
     /// A tagged template's flatten block, with the tag's body-lambda
@@ -110,7 +110,7 @@ impl InferenceContext<'_> {
 
     /// The metadata scope expression lookups key under right now: the
     /// innermost callable frame's that has one, down to the owner's.
-    pub(super) fn current_scope(&self) -> Option<FileScopeId> {
+    pub(super) fn current_scope(&self) -> Option<BodyScopeId> {
         self.frames.iter().rev().find_map(|frame| match frame.kind {
             FrameKind::Callable { scope, .. } => scope,
             FrameKind::Defer | FrameKind::Template { .. } => None,

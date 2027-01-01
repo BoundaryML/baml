@@ -122,3 +122,21 @@ pub struct FileSymbolContributions<'db> {
     /// Value-namespace names (functions and top-level lets).
     pub values: Vec<(Name, Contribution<'db>)>,
 }
+
+/// Span-free view of the top-level symbols a file contributes to its namespace.
+///
+/// Returned by [`crate::file_symbol_items`] so downstream queries (like
+/// `file_interface_fragment` and `rust_interface_digest`) cut off on cosmetic
+/// edits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileSymbolItems<'db> {
+    /// Type-namespace items (classes, enums, interfaces, type aliases).
+    pub types: Vec<(Name, Definition<'db>)>,
+    /// Value-namespace items (functions and top-level lets).
+    pub values: Vec<(Name, Definition<'db>)>,
+}
+
+// SAFETY: This type owns its data. Its database lifetime only appears
+// in Salsa identities; it contains no references into query storage.
+#[allow(unsafe_code)]
+unsafe impl salsa::SalsaValue for FileSymbolItems<'_> {}

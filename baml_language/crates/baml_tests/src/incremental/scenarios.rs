@@ -5,7 +5,7 @@ use super::IncrementalTestDb;
 use crate::engine::TestDbExt;
 
 fn query_semantic_index(db: &baml_db::ProjectDatabase, file: SourceFile) {
-    let _ = baml_compiler2_hir::file_semantic_index(db, file);
+    baml_compiler2_hir::prime_file_semantic_index(db, file);
 }
 
 #[test]
@@ -616,7 +616,7 @@ fn function_scope_index_agrees_with_the_span_join_it_replaces() {
     );
 
     let db = test_db.db();
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = baml_compiler2_hir::ide::file_scope_map(db, file);
     let functions = baml_compiler2_hir::item_data::file_functions(db, file);
 
     for &loc in functions {
@@ -624,11 +624,11 @@ fn function_scope_index_agrees_with_the_span_join_it_replaces() {
         let func_span = baml_compiler2_hir::item_data::function_source_map(db, loc).span;
 
         let legacy = index
-            .scope_ids
+            .scope_ids()
             .iter()
             .copied()
             .find(|scope_id| {
-                let scope = &index.scopes[scope_id.file_scope_id(db).index() as usize];
+                let scope = index.scope(scope_id.file_scope_id(db));
                 matches!(scope.kind, baml_compiler2_hir::scope::ScopeKind::Function)
                     && scope.range == func_span
                     && scope.name.as_ref() == Some(&func.name)
@@ -692,8 +692,8 @@ fn scope_owner_round_trips() {
     let scope = baml_compiler2_hir::item_data::function_scope(db, loc).expect("scope");
 
     assert_eq!(
-        baml_compiler2_hir::file_semantic_index(db, file).scopes
-            [scope.file_scope_id(db).index() as usize]
+        baml_compiler2_hir::ide::file_scope_map(db, file)
+            .scope(scope.file_scope_id(db))
             .owner,
         Some(baml_compiler2_hir::item_data::ScopeOwner::Function(loc)),
     );
@@ -973,5 +973,162 @@ fn hir_ty_body_edit_with_stable_signature_does_not_reinfer_callers() {
             query_hir_ty_inference(db, file_b);
         },
         &[("infer_function_body", 1)],
+    );
+}
+
+#[test]
+fn hir_ty_same_file_comment_edit_skips_inference() {
+    let mut test_db = IncrementalTestDb::new();
+    let file = test_db.db_mut().file(
+        "test.baml",
+        "function alpha(x: int) -> int throws never {\n    let y = x + 1;\n    y\n}\n\n\
+         function beta(a: int) -> int throws never {\n    let b = a * 2;\n    b\n}\n",
+    );
+
+    test_db.assert_executed(
+        |db| query_hir_ty_inference(db, file),
+        &[("infer_function_body", 2)],
+    );
+
+    // Leading comment shifts every byte offset in the file.
+    file.set_text(test_db.db_mut()).to(
+        "// leading comment\nfunction alpha(x: int) -> int throws never {\n    let y = x + 1;\n    y\n}\n\n\
+         function beta(a: int) -> int throws never {\n    let b = a * 2;\n    b\n}\n"
+            .to_string(),
+    );
+
+    test_db.assert_executed(
+        |db| query_hir_ty_inference(db, file),
+        &[("infer_function_body", 0)],
+    );
+}
+
+#[test]
+fn hir_ty_same_file_sibling_edit_only_reinfers_edited_function() {
+    let mut test_db = IncrementalTestDb::new();
+    let file = test_db.db_mut().file(
+        "test.baml",
+        "function alpha(x: int) -> int throws never {\n    let y = x + 1;\n    y\n}\n\n\
+         function beta(a: int) -> int throws never {\n    let b = a * 2;\n    b\n}\n",
+    );
+
+    test_db.assert_executed(
+        |db| query_hir_ty_inference(db, file),
+        &[("infer_function_body", 2)],
+    );
+
+    // Edit `alpha` AND introduce a nested block scope inside `alpha`, shifting
+    // all subsequent `FileScopeId`s in the file while leaving `beta` untouched.
+    file.set_text(test_db.db_mut()).to(
+        "function alpha(x: int) -> int throws never {\n    {\n        let y = x + 2;\n        y\n    }\n}\n\n\
+         function beta(a: int) -> int throws never {\n    let b = a * 2;\n    b\n}\n"
+            .to_string(),
+    );
+
+    test_db.assert_executed(
+        |db| query_hir_ty_inference(db, file),
+        &[("infer_function_body", 1)],
+    );
+}
+
+#[test]
+fn mir_comment_edit_reuses_inference_and_interface_fragment() {
+    let mut test_db = IncrementalTestDb::new();
+    let file = test_db.db_mut().file(
+        "test.baml",
+        "function alpha(x: int) -> int throws never {\n    let y = x + 1;\n    y\n}\n",
+    );
+    let root = test_db.db().workspace_root().expect("workspace root");
+
+    test_db.assert_executed(
+        |db| {
+            let _ =
+                baml_compiler2_mir::bcu::lower_package(db, root, baml_compiler2_mir::OptLevel::One);
+        },
+        &[
+            ("infer_function_body", 1),
+            ("infer_parameter_defaults", 1),
+            ("file_interface_fragment", 1),
+        ],
+    );
+
+    file.set_text(test_db.db_mut()).to(
+        "// leading comment\nfunction alpha(x: int) -> int throws never {\n    let y = x + 1;\n    y\n}\n"
+            .to_string(),
+    );
+
+    test_db.assert_not_executed(
+        |db| {
+            let _ =
+                baml_compiler2_mir::bcu::lower_package(db, root, baml_compiler2_mir::OptLevel::One);
+        },
+        &[
+            "infer_function_body",
+            "infer_parameter_defaults",
+            "file_interface_fragment",
+        ],
+    );
+}
+
+#[test]
+fn check_file_comment_and_sibling_edits_preserve_untouched_functions() {
+    let mut test_db = IncrementalTestDb::new();
+    let file = test_db.db_mut().file(
+        "test.baml",
+        "function alpha(x: int) -> int throws never {\n    let y = x + 1;\n    y\n}\n\n\
+         function beta(a: int) -> int throws never {\n    let b = a * 2;\n    b\n}\n",
+    );
+
+    let diags = test_db.assert_executed(|db| db.check_file(file), &[("infer_function_body", 2)]);
+    assert!(diags.is_empty(), "{diags:#?}");
+
+    // 1. Leading comment shifts every byte offset in the file: zero bodies re-inferred.
+    file.set_text(test_db.db_mut()).to(
+        "// leading comment\nfunction alpha(x: int) -> int throws never {\n    let y = x + 1;\n    y\n}\n\n\
+         function beta(a: int) -> int throws never {\n    let b = a * 2;\n    b\n}\n"
+            .to_string(),
+    );
+    let diags = test_db.assert_not_executed(
+        |db| db.check_file(file),
+        &["infer_function_body", "infer_parameter_defaults"],
+    );
+    assert!(diags.is_empty(), "{diags:#?}");
+
+    // 2. Editing `alpha` with a new nested block shifts `beta`'s `FileScopeId`,
+    //    yet only `alpha` re-infers.
+    file.set_text(test_db.db_mut()).to(
+        "// leading comment\nfunction alpha(x: int) -> int throws never {\n    {\n        let y = x + 2;\n        y\n    }\n}\n\n\
+         function beta(a: int) -> int throws never {\n    let b = a * 2;\n    b\n}\n"
+            .to_string(),
+    );
+    let diags = test_db.assert_executed(|db| db.check_file(file), &[("infer_function_body", 1)]);
+    assert!(diags.is_empty(), "{diags:#?}");
+}
+
+#[test]
+fn duplicate_name_comment_edit_skips_package_items() {
+    let mut test_db = IncrementalTestDb::new();
+    let file = test_db
+        .db_mut()
+        .file("dup.baml", "class Dup {}\nclass Dup {}\n");
+    let root = test_db.db().workspace_root().expect("workspace root");
+
+    test_db.assert_executed(
+        |db| {
+            let items = baml_compiler2_hir::package::package_items(db, root);
+            assert_eq!(items.conflicts().len(), 1);
+        },
+        &[("package_items", 1)],
+    );
+
+    file.set_text(test_db.db_mut())
+        .to("// leading comment\nclass Dup {}\nclass Dup {}\n".to_string());
+
+    test_db.assert_executed(
+        |db| {
+            let items = baml_compiler2_hir::package::package_items(db, root);
+            assert_eq!(items.conflicts().len(), 1);
+        },
+        &[("package_items", 0)],
     );
 }

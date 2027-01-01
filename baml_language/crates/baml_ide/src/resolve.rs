@@ -2,11 +2,12 @@ use baml_base::{Name, SourceFile};
 use baml_compiler2_ast::Expr;
 use baml_compiler2_hir::{
     contributions::Definition,
+    ide::{FileScopeMap, file_scope_map},
     item_data,
     loc::{DeclRef, FunctionLoc, InterfaceLoc},
     resolve::{ResolvedName, resolve_name_at},
     scope::{FileScopeId, ScopeKind},
-    semantic_index::{BindingId, BindingKind, FileSemanticIndex},
+    semantic_index::{BindingId, BindingKind},
 };
 use baml_compiler2_hir_ty::{
     extern_loc::{DefinitionRef, ExternDefinition, extern_definition_named},
@@ -206,7 +207,7 @@ fn member_position_at(
     file: SourceFile,
     offset: TextSize,
 ) -> Option<MemberPosition<'_>> {
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = file_scope_map(db, file);
 
     // Desugared expressions (a template's `string.from` concat)
     // carry spans ALIASING the source they were synthesized from. A
@@ -352,7 +353,7 @@ pub fn receiver_at_dot<'db>(
     file: SourceFile,
     dot: TextSize,
 ) -> Option<(baml_compiler2_hir::body::BodyOwnerId<'db>, baml_type::Ty)> {
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = file_scope_map(db, file);
     let text = file.text(db);
     let reaches = |end: TextSize| {
         end <= dot
@@ -448,7 +449,7 @@ fn visit_bodies_at<'db>(
         &'db baml_compiler2_hir_ty::infer::InferenceResult<'db>,
     ),
 ) {
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = file_scope_map(db, file);
     let mut seen: Vec<baml_compiler2_hir::body::BodyOwnerId<'db>> = Vec::new();
     for scope_id in scope_candidates_at(db, file, index, offset) {
         let Some(owner_scope) = enclosing_body_scope(index, scope_id) else {
@@ -632,7 +633,7 @@ pub fn call_at(
     file: SourceFile,
     open_paren: TextSize,
 ) -> Option<CallPosition> {
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = file_scope_map(db, file);
     let mut seen: Vec<baml_compiler2_hir::body::BodyOwnerId<'_>> = Vec::new();
     for scope_id in scope_candidates_at(db, file, index, open_paren) {
         let Some((expr_body, source_map, inference)) = body_at(db, index, scope_id, &mut seen)
@@ -671,7 +672,7 @@ pub fn object_literal_at<'db>(
     file: SourceFile,
     offset: TextSize,
 ) -> Option<ObjectLiteralPosition<'db>> {
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = file_scope_map(db, file);
     let mut seen: Vec<baml_compiler2_hir::body::BodyOwnerId<'db>> = Vec::new();
     let mut best: Option<(ObjectLiteralPosition<'db>, TextRange)> = None;
     for scope_id in scope_candidates_at(db, file, index, offset) {
@@ -718,7 +719,7 @@ pub fn object_literal_at<'db>(
 
 fn body_at<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    index: &'db FileSemanticIndex<'db>,
+    index: FileScopeMap<'db, 'db>,
     scope_id: FileScopeId,
     seen: &mut Vec<baml_compiler2_hir::body::BodyOwnerId<'db>>,
 ) -> Option<(
@@ -744,7 +745,7 @@ fn local_at<'db>(
     offset: TextSize,
     name: &Name,
 ) -> Option<SymbolTarget<'db>> {
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = file_scope_map(db, file);
     for scope_id in scope_candidates_at(db, file, index, offset) {
         if let Some(target) = local_in_scope(index, scope_id, offset, name) {
             return Some(target);
@@ -754,7 +755,7 @@ fn local_at<'db>(
 }
 
 fn local_in_scope<'db>(
-    index: &FileSemanticIndex<'db>,
+    index: FileScopeMap<'_, 'db>,
     scope_id: FileScopeId,
     offset: TextSize,
     name: &Name,
@@ -763,7 +764,7 @@ fn local_in_scope<'db>(
         .ancestor_scopes(scope_id)
         .into_iter()
         .find_map(|ancestor_id| {
-            let bindings = &index.scope_bindings[ancestor_id.index() as usize];
+            let bindings = index.scope_bindings(ancestor_id)?;
             bindings
                 .bindings
                 .iter()
@@ -802,7 +803,7 @@ fn local_in_scope<'db>(
 fn scope_candidates_at(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
-    index: &FileSemanticIndex<'_>,
+    index: FileScopeMap<'_, '_>,
     offset: TextSize,
 ) -> Vec<FileScopeId> {
     let mut out = vec![index.scope_at_offset(offset, None)];
@@ -825,7 +826,7 @@ fn scope_candidates_at(
 /// class or enum keys under its own scope (inclusive walk from `scope_id`'s
 /// ancestors). Lambda scopes nest below it and share its arena.
 pub(crate) fn enclosing_body_scope(
-    index: &FileSemanticIndex<'_>,
+    index: FileScopeMap<'_, '_>,
     scope_id: FileScopeId,
 ) -> Option<FileScopeId> {
     index
@@ -833,10 +834,10 @@ pub(crate) fn enclosing_body_scope(
         .into_iter()
         .find(|ancestor_id| {
             matches!(
-                index.scopes[ancestor_id.index() as usize].kind,
+                index.scope(*ancestor_id).kind,
                 ScopeKind::Function | ScopeKind::Let | ScopeKind::Class | ScopeKind::Enum
             ) || matches!(
-                index.scopes[ancestor_id.index() as usize].owner,
+                index.scope(*ancestor_id).owner,
                 Some(item_data::ScopeOwner::FunctionTags(_))
             )
         })
@@ -846,11 +847,11 @@ pub(crate) fn enclosing_body_scope(
 /// a function, a global variable, or the arguments of an item's `@` tags. The
 /// recorded item↔scope link, not a span match.
 pub(crate) fn scope_body_owner<'db>(
-    index: &FileSemanticIndex<'db>,
+    index: FileScopeMap<'_, 'db>,
     owner_scope: FileScopeId,
 ) -> Option<baml_compiler2_hir::body::BodyOwnerId<'db>> {
     use baml_compiler2_hir::body::BodyOwnerId;
-    match index.scopes[owner_scope.index() as usize].owner? {
+    match index.scope(owner_scope).owner? {
         item_data::ScopeOwner::Function(function) => Some(BodyOwnerId::Function(function)),
         item_data::ScopeOwner::Let(binding) => Some(BodyOwnerId::Let(binding)),
         item_data::ScopeOwner::FunctionTags(function) => Some(BodyOwnerId::FunctionTags(function)),
@@ -863,18 +864,13 @@ pub(crate) fn scope_body_owner<'db>(
 }
 
 pub(crate) fn enclosing_function_scope(
-    index: &FileSemanticIndex<'_>,
+    index: FileScopeMap<'_, '_>,
     scope_id: FileScopeId,
 ) -> Option<FileScopeId> {
     index
         .ancestor_scopes(scope_id)
         .into_iter()
-        .find(|ancestor_id| {
-            matches!(
-                index.scopes[ancestor_id.index() as usize].kind,
-                ScopeKind::Function
-            )
-        })
+        .find(|ancestor_id| matches!(index.scope(*ancestor_id).kind, ScopeKind::Function))
 }
 
 /// Fallback resolution for member positions where `resolve_name_at` returns
@@ -885,7 +881,7 @@ fn member_at<'db>(
     offset: TextSize,
     token_text: &str,
 ) -> Option<SymbolTarget<'db>> {
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = file_scope_map(db, file);
     let scope_id = index.scope_at_offset(offset, None);
     let owner_scope = enclosing_body_scope(index, scope_id)?;
     let owner = scope_body_owner(index, owner_scope)?;
@@ -1142,10 +1138,10 @@ fn operator_target_at(
         return None;
     }
 
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = file_scope_map(db, file);
     let scope_id = index.scope_at_offset(offset, None);
     let func_scope = enclosing_function_scope(index, scope_id)?;
-    let owner = index.scopes[func_scope.index() as usize].owner?;
+    let owner = index.scope(func_scope).owner?;
     let item_data::ScopeOwner::Function(func_loc) = owner else {
         return None;
     };
@@ -1216,10 +1212,7 @@ fn operator_target_at(
     }
 
     let (_, dispatch, lhs, rhs) = claim?;
-    let inference = baml_compiler2_hir_ty::ide::infer_for_scope(
-        db,
-        index.scope_ids[func_scope.index() as usize],
-    )?;
+    let inference = baml_compiler2_hir_ty::ide::infer_for_scope(db, index.scope_id(func_scope))?;
     if dispatch == ops::INDEX_DISPATCH
         && tuple_slots(db, inference.type_of_expr.get(&lhs)?).is_some()
     {
@@ -1626,7 +1619,7 @@ pub fn target_definition<'db>(
             let file = owner.file(db);
             match binding.kind {
                 BindingKind::Local(_) => {
-                    let index = baml_compiler2_hir::file_semantic_index(db, file);
+                    let index = file_scope_map(db, file);
                     let local = index.local_binding(binding)?;
                     // `LocalBinding::name_range` is the whole pattern (`x: T`,
                     // and for a `let` the keyword too); a definition is the
@@ -1640,9 +1633,8 @@ pub fn target_definition<'db>(
                 }
                 BindingKind::Parameter(idx) => {
                     // A lambda's parameter belongs to the lambda, not to `owner`.
-                    let index = baml_compiler2_hir::file_semantic_index(db, file);
-                    let mut lambdas = index.lambda_scopes.iter();
-                    if let Some((key, _)) = lambdas.find(|(_, scope)| *scope == binding.scope) {
+                    let index = file_scope_map(db, file);
+                    if let Some(key) = index.lambda_opener(binding.scope) {
                         let source_map = baml_compiler2_hir::body::body_source_map(db, owner)?;
                         let spans = source_map.lambda_parameter_spans.get(&key.expr)?;
                         let range = *spans.get(idx)?;

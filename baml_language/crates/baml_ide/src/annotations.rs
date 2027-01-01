@@ -17,7 +17,7 @@ use text_size::{TextRange, TextSize};
 
 use crate::{listing::ResolvedTarget, render::display_ty_for_file, resolve::SymbolTarget};
 
-type SemanticIndex<'a> = baml_compiler2_hir::semantic_index::FileSemanticIndex<'a>;
+type SemanticIndex<'a, 'db> = baml_compiler2_hir::ide::FileScopeMap<'a, 'db>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnnotationKind {
@@ -53,7 +53,7 @@ pub fn file_annotations(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
 ) -> Vec<InlineAnnotation> {
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = baml_compiler2_hir::ide::file_scope_map(db, file);
 
     let mut out: Vec<InlineAnnotation> = Vec::new();
 
@@ -152,7 +152,7 @@ pub fn file_annotations(
 fn process_body(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
-    index: &SemanticIndex<'_>,
+    index: SemanticIndex<'_, '_>,
     owner_scope: FileScopeId,
     body: &ExprBody,
     source_map: &AstSourceMap,
@@ -206,7 +206,7 @@ fn process_body(
         let mut inferred_ty: Option<Ty> = None;
         let use_scope = scope_at_offset_within_body(index, pat_span.start(), owner_scope);
         for file_scope_id in ancestor_scopes_within_body(index, use_scope, owner_scope) {
-            let scope_id = index.scope_ids[file_scope_id.index() as usize];
+            let scope_id = index.scope_id(file_scope_id);
             let Some(inference) = infer_for_scope(db, scope_id) else {
                 continue;
             };
@@ -263,7 +263,7 @@ fn process_body(
             // the file for the first matching numeric id.
             let use_scope = scope_at_offset_within_body(index, callee_span.start(), owner_scope);
             for file_scope_id in ancestor_scopes_within_body(index, use_scope, owner_scope) {
-                let scope_id = index.scope_ids[file_scope_id.index() as usize];
+                let scope_id = index.scope_id(file_scope_id);
                 let Some(inference) = infer_for_scope(db, scope_id) else {
                     continue;
                 };
@@ -547,7 +547,7 @@ fn is_synthetic_registration(body: &ExprBody, callee: ExprId) -> bool {
 }
 
 fn scope_at_offset_within_body(
-    index: &SemanticIndex<'_>,
+    index: SemanticIndex<'_, '_>,
     offset: TextSize,
     owner_scope: FileScopeId,
 ) -> FileScopeId {
@@ -560,7 +560,7 @@ fn scope_at_offset_within_body(
 }
 
 fn ancestor_scopes_within_body(
-    index: &SemanticIndex<'_>,
+    index: SemanticIndex<'_, '_>,
     start_scope: FileScopeId,
     owner_scope: FileScopeId,
 ) -> Vec<FileScopeId> {
@@ -571,20 +571,17 @@ fn ancestor_scopes_within_body(
         if scope_id == owner_scope {
             return scopes;
         }
-        current = index.scopes[scope_id.index() as usize].parent;
+        current = index.scope(scope_id).parent;
     }
     vec![owner_scope]
 }
 
 fn scope_is_descendant_or_self(
-    index: &SemanticIndex<'_>,
+    index: SemanticIndex<'_, '_>,
     scope_id: FileScopeId,
     owner_scope: FileScopeId,
 ) -> bool {
-    scope_id == owner_scope
-        || index.scopes[owner_scope.index() as usize]
-            .descendants
-            .contains(&scope_id)
+    scope_id == owner_scope || index.scope(owner_scope).descendants.contains(&scope_id)
 }
 
 #[cfg(test)]

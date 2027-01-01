@@ -96,17 +96,24 @@ pub fn namespace_declares(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameConflict<'db> {
     pub name: Name,
-    /// Its declarations, types and values alike, by file path and position.
-    pub entries: Vec<Contribution<'db>>,
+    /// Its declarations, types and values alike, in source order (by file path
+    /// and position). Span-free so `NamespaceItems` cuts off on cosmetic edits.
+    pub entries: Vec<Definition<'db>>,
 }
 
 impl<'db> NameConflict<'db> {
     pub fn to_diagnostic(&self, db: &'db dyn crate::Db) -> Diagnostic {
         let sites: Vec<_> = (self.entries.iter())
-            .map(|entry| {
-                let file_id = entry.definition.file(db).file_id(db);
-                let range = entry.name_span;
-                (entry.definition.kind(), Span { file_id, range })
+            .filter_map(|&definition| {
+                let (_, contribution) = definition.contribution(db)?;
+                let file_id = definition.file(db).file_id(db);
+                Some((
+                    definition.kind(),
+                    Span {
+                        file_id,
+                        range: contribution.name_span,
+                    },
+                ))
             })
             .collect();
         duplicate_definition(
@@ -182,7 +189,7 @@ pub fn namespace_items<'db>(
             });
             NameConflict {
                 name: name.clone(),
-                entries,
+                entries: entries.into_iter().map(|entry| entry.definition).collect(),
             }
         })
         .collect();

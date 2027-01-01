@@ -28,7 +28,7 @@
 //!   refutable by type alone ([`super::pat::PatternOutcome::consumes_matched`]).
 
 use baml_compiler2_ast::{Expr, ExprBody, ExprId, Stmt, StmtId, traverse::BodyNode};
-use baml_compiler2_hir::semantic_index::BindingId;
+use baml_compiler2_hir::body_scope_tree::BodyBindingId as BindingId;
 use baml_type::interned::{InferTy, Ty};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -422,7 +422,7 @@ impl InferenceContext<'_> {
         use baml_compiler2_hir::semantic_index::BindingKind;
         match binding.kind {
             BindingKind::Local(_) => self
-                .index
+                .scope_tree
                 .local_binding(binding)
                 .and_then(|local| self.result.type_of_pat.get(&local.bind_pattern))
                 .cloned()

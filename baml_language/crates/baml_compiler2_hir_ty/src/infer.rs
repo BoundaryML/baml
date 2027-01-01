@@ -47,15 +47,16 @@ use baml_compiler2_ast::{
 };
 use baml_compiler2_hir::{
     body::BodyOwnerId,
+    body_scope_tree::{
+        BodyBindingId as BindingId, BodyExprKey as ExprMetadataKey,
+        BodyExprScope as ExprMetadataScope, BodyPathResolution as PathResolution, BodyScopeId,
+        BodyScopeTree, body_scope_tree,
+    },
     body_type_refs::{BodyTypeRefId, BodyTypeRefs},
     contributions::Definition,
     loc::DeclRef,
     package::PathHead,
-    scope::FileScopeId,
-    semantic_index::{
-        BindingId, BindingKind, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex,
-        PathResolution,
-    },
+    semantic_index::BindingKind,
 };
 pub(crate) use baml_type::SCOPED_PARAM_BIT;
 use baml_type::{
@@ -921,9 +922,9 @@ impl Expectation {
 struct InferenceContext<'db> {
     db: &'db dyn baml_compiler2_hir::Db,
     facts: Facts<'db>,
-    index: &'db FileSemanticIndex<'db>,
-    owner_scope: Option<FileScopeId>,
-    lambda_params: FxHashMap<FileScopeId, Vec<Ty>>,
+    scope_tree: &'db BodyScopeTree,
+    owner_scope: Option<BodyScopeId>,
+    lambda_params: FxHashMap<BodyScopeId, Vec<Ty>>,
     flow: flow::Flow,
     lower: LowerCtx<'db>,
     scoped_type_bindings: Vec<ScopedTypeBinding>,
@@ -1004,12 +1005,12 @@ impl<'db> InferenceContext<'db> {
         clause: ThrowsClause,
     ) -> InferenceContext<'db> {
         let owner_file = owner.file(db);
-        let owner_scope =
-            baml_compiler2_hir::body::body_scope(db, owner).map(|scope| scope.file_scope_id(db));
+        let scope_tree = body_scope_tree(db, owner);
+        let owner_scope = scope_tree.root();
         InferenceContext {
             db,
             facts: lower.facts(),
-            index: baml_compiler2_hir::file_semantic_index(db, owner_file),
+            scope_tree,
             owner_scope,
             lambda_params: FxHashMap::default(),
             flow: FxHashMap::default(),
@@ -1052,7 +1053,7 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    fn metadata_key(&self, expr: ExprId) -> Option<ExprMetadataKey> {
+    fn current_metadata_scope(&self) -> Option<ExprMetadataScope> {
         let scope = self.current_scope()?;
         let metadata_scope = if Some(scope) == self.owner_scope {
             match self.owner {
@@ -1065,7 +1066,11 @@ impl<'db> InferenceContext<'db> {
         } else {
             ExprMetadataScope::Body(scope)
         };
-        Some(ExprMetadataKey::new(metadata_scope, expr))
+        Some(metadata_scope)
+    }
+
+    fn metadata_key(&self, expr: ExprId) -> Option<ExprMetadataKey> {
+        Some(ExprMetadataKey::new(self.current_metadata_scope()?, expr))
     }
 
     fn probe(&mut self) -> ProbeCheckpoint {
