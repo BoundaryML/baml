@@ -2783,3 +2783,54 @@ fn one_task_at_a_time_preempts_for_a_waiting_task() {
     sched.detach();
     assert_eq!(res.as_int(), Some(1), "the other task never got a turn");
 }
+
+#[test]
+fn spawn_closure_direct_host_closure_populates_future_ty_without_runtime_hook() {
+    use bex2_abi::{TAG_OBJ_FUNCTION, value_as_raw_ptr};
+    use bex2_heap_types::{CalleeLayout, EntryPoint, FutureObject, Object, ThinArc};
+
+    unsafe extern "C" fn host_trampoline(
+        _w: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+        _tas: *const Value,
+        _ntas: usize,
+    ) {
+        if !out.is_null() {
+            unsafe { *out = Value::int(7) };
+        }
+    }
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+
+    let entry = unsafe {
+        EntryPoint::from_ptr(NonNull::new(host_trampoline as *const () as *mut u8).unwrap())
+    };
+    let int_ty = worker.sentinels().int_type;
+    let str_ty = worker.sentinels().string_type;
+    let hc_val = unsafe {
+        let hc = worker.alloc_host_closure(
+            CalleeLayout::EMPTY,
+            entry,
+            ThinArc::new(()),
+            int_ty,
+            str_ty,
+            &[],
+        );
+        Value::object(TAG_OBJ_FUNCTION, hc.cast::<Object>())
+    };
+
+    let fut_val = unsafe { sched.spawn_closure_direct(&mut worker, hc_val, Value::NULL) };
+    let fut_ptr = value_as_raw_ptr(fut_val).cast::<FutureObject>();
+    let ty_ptr = unsafe { (*fut_ptr).ty }.expect("HostClosure spawn must populate FutureObject.ty");
+    let ty_ref = unsafe { ty_ptr.as_ref() };
+    let ty_str = format!("{:?}", ty_ref.ty);
+    assert!(
+        ty_str.contains("Future(Int, String)"),
+        "expected Future(Int, String), got {ty_str}"
+    );
+    sched.detach();
+}

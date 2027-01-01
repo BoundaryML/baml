@@ -63,18 +63,19 @@ pub use pkg_init::{PackageInitState, PackageInitTable, RustTaskTrampolineFn};
 #[cfg(not(stackless))]
 pub use scheduler::StackfulInitOutcome;
 pub use scheduler::{
-    BexScheduler, CAbiNativeFutureDropFn, CAbiNativeFuturePollFn, DiagnosticWriterFn,
-    ExternalPumpFn, IoPollerOps, IoWakeCallbackFn, NATIVE_ASYNC_DONE, NATIVE_ASYNC_THREW,
-    NATIVE_ASYNC_WAIT, NativeAsyncOps, Scheduler, SchedulerWakeGate, TaskFailedHook,
-    TelemetryHooks, baml_rt_arm_native_timer_cancellable, baml_rt_cancel_native_future,
-    baml_rt_cancel_native_timer, baml_rt_clone_wake_gate, baml_rt_current_wake_gate,
-    baml_rt_drop_native_future_handle, baml_rt_drop_wake_gate, baml_rt_nf_waker_clone,
-    baml_rt_nf_waker_drop, baml_rt_nf_waker_wake, baml_rt_nf_waker_wake_by_ref,
-    baml_rt_register_external_pump, baml_rt_spawn_native_future,
+    BexScheduler, CAbiNativeFutureDropFn, CAbiNativeFuturePollFn, CallableFutureTyFn,
+    DiagnosticWriterFn, ExternalPumpFn, IoPollerOps, IoWakeCallbackFn, NATIVE_ASYNC_DONE,
+    NATIVE_ASYNC_THREW, NATIVE_ASYNC_WAIT, NativeAsyncOps, Scheduler, SchedulerWakeGate,
+    TaskFailedHook, TelemetryHooks, baml_rt_arm_native_timer_cancellable,
+    baml_rt_cancel_native_future, baml_rt_cancel_native_timer, baml_rt_clone_wake_gate,
+    baml_rt_current_wake_gate, baml_rt_drop_native_future_handle, baml_rt_drop_wake_gate,
+    baml_rt_nf_waker_clone, baml_rt_nf_waker_drop, baml_rt_nf_waker_wake,
+    baml_rt_nf_waker_wake_by_ref, baml_rt_register_external_pump, baml_rt_spawn_native_future,
     baml_rt_spawn_native_future_on_gate, current_scheduler, extract_delay_nanos,
     extract_permit_hold, extract_rust_handle_arc, extract_rust_handle_ref, get_or_init_io_poller,
-    monotonic_now_ns, register_external_pump, register_native_async_ops, set_diagnostic_writer,
-    with_active_os_worker, with_worker_in_native_if_running,
+    monotonic_now_ns, register_callable_future_ty_fn, register_external_pump,
+    register_native_async_ops, set_diagnostic_writer, with_active_os_worker,
+    with_worker_in_native_if_running,
 };
 #[cfg(stackless)]
 pub use scheduler::{DriverStatus, RootTaskId, RootTaskOutcome};

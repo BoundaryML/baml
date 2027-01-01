@@ -169,6 +169,28 @@ pub(crate) fn collect(pool: &SymbolPool, analysis: &Analysis) -> UnionRegistry {
                 }
                 tys.push(&alias.resolves_to);
             }
+            Symbol::Interface(interface) if analysis.backend == crate::Backend::Native => {
+                if !analysis.is_emitted(name) {
+                    continue;
+                }
+                for prop in &interface.fields {
+                    tys.push(&prop.ty);
+                }
+                if name.is_local() {
+                    for method in &interface.methods {
+                        if !method.is_instance {
+                            continue;
+                        }
+                        for arg in &method.function.arguments {
+                            tys.push(&arg.ty);
+                        }
+                        tys.push(&method.function.return_type);
+                        if let Some(throws) = &method.function.throws {
+                            throws_tys.push(throws);
+                        }
+                    }
+                }
+            }
             Symbol::Interface(_) => {}
         }
         for ty in tys {
@@ -361,6 +383,12 @@ fn register_unions_in(
                 register_unions_in(throws, leaf, namer, analysis, registry);
             }
         }
+        Ty::Future(val, throws) => {
+            register_unions_in(val, leaf, namer, analysis, registry);
+            if !matches!(throws.as_ref(), Ty::Never) {
+                register_unions_in(throws, leaf, namer, analysis, registry);
+            }
+        }
         _ => {}
     }
 }
@@ -418,23 +446,28 @@ fn synthesize(shape: &UnionShape, analysis: &Analysis) -> Option<UnionEnum> {
     Some(UnionEnum {
         rust_name: shape.name().pascal(),
         arms: built,
-        generic_params: union_generic_params(&members),
+        generic_params: union_generic_params(&members, analysis),
         trial_order: Vec::new(),
         recursive_alias: None,
         shape: shape.clone(),
     })
 }
 
-fn union_generic_params(arms: &[Ty]) -> Vec<String> {
+fn union_generic_params(arms: &[Ty], analysis: &Analysis) -> Vec<String> {
     let mut params = Vec::new();
     let mut seen = HashSet::new();
     for arm in arms {
-        collect_arm_type_vars(arm, &mut params, &mut seen);
+        collect_arm_type_vars(arm, analysis, &mut params, &mut seen);
     }
     params
 }
 
-fn collect_arm_type_vars(ty: &Ty, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+fn collect_arm_type_vars(
+    ty: &Ty,
+    analysis: &Analysis,
+    out: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+) {
     match ty {
         Ty::TypeVar(var) => {
             let name = var.as_str().to_string();
@@ -442,26 +475,57 @@ fn collect_arm_type_vars(ty: &Ty, out: &mut Vec<String>, seen: &mut HashSet<Stri
                 out.push(name);
             }
         }
-        Ty::List(inner) => collect_arm_type_vars(inner, out, seen),
+        Ty::List(inner) => collect_arm_type_vars(inner, analysis, out, seen),
         Ty::Map { key, value, .. } => {
-            collect_arm_type_vars(key, out, seen);
-            collect_arm_type_vars(value, out, seen);
+            collect_arm_type_vars(key, analysis, out, seen);
+            collect_arm_type_vars(value, analysis, out, seen);
         }
         Ty::Union(items) | Ty::Tuple(items) => items
             .iter()
-            .for_each(|item| collect_arm_type_vars(item, out, seen)),
-        Ty::Class(_, args) => args
+            .for_each(|item| collect_arm_type_vars(item, analysis, out, seen)),
+        Ty::Class(_, args) | Ty::Interface(_, args, _) => args
             .iter()
-            .for_each(|arg| collect_arm_type_vars(arg, out, seen)),
+            .for_each(|arg| collect_arm_type_vars(arg, analysis, out, seen)),
+        Ty::Future(val, throws) => {
+            collect_arm_type_vars(val, analysis, out, seen);
+            if !matches!(throws.as_ref(), Ty::Never)
+                && let Some(filtered) = filter_throws_type(throws, analysis)
+            {
+                collect_arm_type_vars(&filtered, analysis, out, seen);
+            }
+        }
+        Ty::Function {
+            params,
+            ret,
+            throws,
+        } => {
+            for param in params {
+                collect_arm_type_vars(&param.ty, analysis, out, seen);
+            }
+            collect_arm_type_vars(ret, analysis, out, seen);
+            if !matches!(throws.as_ref(), Ty::Never)
+                && let Some(filtered) = filter_throws_type(throws, analysis)
+            {
+                collect_arm_type_vars(&filtered, analysis, out, seen);
+            }
+        }
         _ => {}
     }
 }
 
 pub(crate) fn arm_is_representable(ty: &Ty, analysis: &Analysis) -> bool {
+    let native = analysis.backend == crate::Backend::Native;
     match ty {
         Ty::Int | Ty::Bigint | Ty::Float | Ty::String | Ty::Bool | Ty::Uint8Array => true,
         Ty::TypeVar(..) => true,
-        Ty::Class(name, args) => args.is_empty() && analysis.is_emitted(name),
+        Ty::Class(name, args) => {
+            analysis.is_emitted(name)
+                && (args.is_empty()
+                    || (native
+                        && args.iter().all(|arg| {
+                            matches!(arg, Ty::Null) || arm_is_representable(arg, analysis)
+                        })))
+        }
         Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name) => true,
         Ty::Enum(name) | Ty::EnumVariant(name, _) | Ty::TypeAlias(name) => {
             analysis.is_emitted(name)
@@ -476,12 +540,21 @@ pub(crate) fn arm_is_representable(ty: &Ty, analysis: &Analysis) -> bool {
         Ty::Map { key, value, .. } => {
             matches!(key.as_ref(), Ty::String) && arm_is_representable(value, analysis)
         }
+        Ty::Future(val, throws) if native => {
+            (matches!(val.as_ref(), Ty::Null) || arm_is_representable(val, analysis))
+                && (matches!(throws.as_ref(), Ty::Never | Ty::Unknown)
+                    || arm_is_representable(throws, analysis))
+        }
+        Ty::Function { .. } if native => crate::native::check(ty, analysis).is_ok(),
         // A nested union arm inside a list/map arm collapses to its only
         // non-null member here; real multi-arm nesting is rejected
         // upstream by `Ty::validate`.
         Ty::Union(items) => {
             let (arms, _) = strip_null(items);
             arms.len() == 1 && arm_is_representable(&arms[0], analysis)
+        }
+        Ty::Interface(name, args, _) if native => {
+            analysis.is_emitted(name) && args.iter().all(|a| arm_is_representable(a, analysis))
         }
         Ty::Null
         | Ty::Literal(..)

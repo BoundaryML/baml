@@ -5,6 +5,7 @@
 // alphabetical order joined with `Or` (`IntOrString`, `StringOrT`), with a
 // `null` member surfacing as `Option<..>` around the enum. Python passes and
 // compares bare arm values; Rust wraps both sides in the enum.
+use baml_sdk::ListRef;
 use baml_sdk::go_codegen::union_edges::{
     FalseOrTrue, Int42OrIntNeg1, IntListOrOptionalIntList, round_trip_bool_literals,
     round_trip_int_literals, round_trip_overlapping_lists,
@@ -54,11 +55,12 @@ async fn test_unions_round_trip_singleton_unwrap() {
 
 #[tokio::test]
 async fn test_unions_round_trip_optional_plus_null() {
+    let t = T::new(1).unwrap();
     assert_eq!(
-        round_trip_optional_plus_null(Some(StringOrT::T(T { v: 1 })))
+        round_trip_optional_plus_null(Some(StringOrT::T(t.clone())))
             .await
             .unwrap(),
-        Some(StringOrT::T(T { v: 1 }))
+        Some(StringOrT::T(t))
     );
     assert_eq!(
         round_trip_optional_plus_null(Some(StringOrT::String("s".to_string())))
@@ -72,10 +74,10 @@ async fn test_unions_round_trip_optional_plus_null() {
 #[tokio::test]
 async fn test_unions_round_trip_str_or_int_list() {
     for value in [
-        IntListOrStringList::StringList(vec!["hello".to_string()]),
-        IntListOrStringList::IntList(vec![1, 2]),
-        IntListOrStringList::StringList(vec![]),
-        IntListOrStringList::IntList(vec![]),
+        IntListOrStringList::StringList(ListRef::<String>::new(["hello"]).unwrap()),
+        IntListOrStringList::IntList(ListRef::<i64>::new([1, 2]).unwrap()),
+        IntListOrStringList::StringList(ListRef::<String>::empty().unwrap()),
+        IntListOrStringList::IntList(ListRef::<i64>::empty().unwrap()),
     ] {
         assert_eq!(
             round_trip_str_or_int_list(value.clone()).await.unwrap(),
@@ -86,17 +88,19 @@ async fn test_unions_round_trip_str_or_int_list() {
 
 #[tokio::test]
 async fn test_unions_round_trip_t() {
-    assert_eq!(round_trip_t(T { v: 4 }).await.unwrap(), T { v: 4 });
+    let t = T::new(4).unwrap();
+    assert_eq!(round_trip_t(&t).await.unwrap(), t);
 }
 
 #[tokio::test]
 async fn test_unions_round_trip_union_container() {
-    let c = UnionContainer {
-        null_to_end: None,
-        dedup: IntOrString::String("d".to_string()),
-        singleton_unwrap: 5,
-        optional_plus_null: Some(StringOrT::T(T { v: 2 })),
-    };
+    let c = UnionContainer::new(
+        None,
+        IntOrString::String("d".to_string()),
+        5,
+        Some(StringOrT::T(T::new(2).unwrap())),
+    )
+    .unwrap();
     assert_eq!(round_trip_union_container(c.clone()).await.unwrap(), c);
 }
 
@@ -125,8 +129,10 @@ async fn test_unions_round_trip_bool_literals() {
 async fn test_unions_round_trip_overlapping_lists() {
     // `int[] | int?[]` and `int?[] | int[]`: one enum with both members.
     for value in [
-        IntListOrOptionalIntList::IntList(vec![1, 2]),
-        IntListOrOptionalIntList::OptionalIntList(vec![Some(1), None]),
+        IntListOrOptionalIntList::IntList(ListRef::<i64>::new([1, 2]).unwrap()),
+        IntListOrOptionalIntList::OptionalIntList(
+            ListRef::<Option<i64>>::new([Some(1), None]).unwrap(),
+        ),
     ] {
         assert_eq!(
             round_trip_overlapping_lists(value.clone()).await.unwrap(),

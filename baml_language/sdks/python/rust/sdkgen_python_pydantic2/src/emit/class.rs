@@ -30,6 +30,19 @@ impl PyClass {
             .iter()
             .map(|v| Ty::Class(v.interface.clone(), Vec::new().into()))
     }
+
+    pub(crate) fn view_field_tys(&self) -> impl Iterator<Item = &Ty> {
+        self.views
+            .iter()
+            .flat_map(|v| v.fields.iter().map(|f| &f.ty))
+    }
+}
+
+pub(crate) struct PyViewField {
+    pub(crate) name: String,
+    pub(crate) wire_name: String,
+    pub(crate) iface_qn: String,
+    pub(crate) ty: Ty,
 }
 
 pub(crate) struct PyView {
@@ -38,6 +51,7 @@ pub(crate) struct PyView {
     pub(crate) interface_key: String,
     pub(crate) args: Vec<String>,
     pub(crate) interface_text: String,
+    pub(crate) fields: Vec<PyViewField>,
     pub(crate) static_methods: Vec<PyMethodBinding>,
     pub(crate) instance_methods: Vec<PyMethodBinding>,
 }

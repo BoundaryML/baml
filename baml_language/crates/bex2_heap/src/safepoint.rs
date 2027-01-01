@@ -22,8 +22,8 @@ use bex2_heap_types::{
 
 use crate::{
     collector::{
-        CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, GcMode, MutatorRootSet,
-        RootVisitor, StopTheWorldRoots, collect_stop_the_world_with_mode,
+        CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, ExtraWeakRootVisitorFn,
+        GcMode, MutatorRootSet, RootVisitor, StopTheWorldRoots, collect_stop_the_world_with_mode,
     },
     heap::{Heap, compute_tlab_size, is_droppable_layout, is_noscan_layout},
     large_object_space::LARGE_OBJECT_THRESHOLD,
@@ -34,6 +34,7 @@ use crate::{
         rust_instance_alloc_size, thin_from_raw, tuple_alloc_size,
     },
     proofs::{NoGc, StwGuard},
+    roots::{GcHandle, GcWeakHandle},
     sentinels::Sentinels,
     stack_maps::{AnchorSegment, ROOT_IS_VALUE, StackMaps},
 };
@@ -166,6 +167,7 @@ struct StwState {
     stack_maps: StackMaps,
     extra_visitors: Vec<(ExtraRootVisitorFn, usize)>,
     extra_stack_map_visitors: Vec<(ExtraStackMapRootVisitorFn, usize)>,
+    extra_weak_visitors: Vec<(ExtraWeakRootVisitorFn, usize)>,
     on_gc_complete: Option<OnGcCompleteHook>,
     on_finalizers_enqueued: Option<(OnFinalizersEnqueuedFn, usize)>,
 }
@@ -203,6 +205,7 @@ impl SafepointCoordinator {
                 stack_maps,
                 extra_visitors: Vec::new(),
                 extra_stack_map_visitors: Vec::new(),
+                extra_weak_visitors: Vec::new(),
                 on_gc_complete: None,
                 on_finalizers_enqueued: None,
             }),
@@ -356,6 +359,39 @@ impl SafepointCoordinator {
             .retain(|&(f, ctx)| !(f as usize == visitor as usize && ctx == target));
     }
 
+    /// Appends an extra weak root visitor invoked during every Stop-The-World GC
+    /// after strong tracing/evacuation completes.
+    ///
+    /// # Safety
+    /// `context` must remain valid until unregistered via
+    /// [`Self::remove_extra_weak_root_visitor`].
+    pub unsafe fn add_extra_weak_root_visitor(
+        &self,
+        visitor: ExtraWeakRootVisitorFn,
+        context: *const c_void,
+    ) {
+        let mut guard = self.state_lock.lock().unwrap();
+        while guard.active {
+            guard = self.stw_done_cv.wait(guard).unwrap();
+        }
+        guard.extra_weak_visitors.push((visitor, context as usize));
+    }
+
+    /// Removes a previously added weak root visitor matching `(visitor, context)`.
+    pub fn remove_extra_weak_root_visitor(
+        &self,
+        visitor: ExtraWeakRootVisitorFn,
+        context: *const c_void,
+    ) {
+        let mut guard = self.state_lock.lock().unwrap();
+        while guard.active {
+            guard = self.stw_done_cv.wait(guard).unwrap();
+        }
+        let target = context as usize;
+        guard
+            .extra_weak_visitors
+            .retain(|&(f, ctx)| !(f as usize == visitor as usize && ctx == target));
+    }
     /// Refreshes every registered mutator's cached `card_table_bias` after a
     /// dynamic card-table resize (no-op on fixed-VA native targets).
     #[inline]
@@ -847,12 +883,18 @@ impl SafepointCoordinator {
             .iter()
             .map(|&(f, ctx)| (f, ctx as *const c_void))
             .collect();
+        let extra_weak_visitors: Vec<(ExtraWeakRootVisitorFn, *const c_void)> = guard
+            .extra_weak_visitors
+            .iter()
+            .map(|&(f, ctx)| (f, ctx as *const c_void))
+            .collect();
 
         let stw_roots = StopTheWorldRoots {
             stack_maps: &guard.stack_maps,
             mutators: &mutator_roots,
             extra_visitors: &extra_visitors,
             extra_stack_map_visitors: &extra_stack_map_visitors,
+            extra_weak_visitors: &extra_weak_visitors,
         };
 
         let mut stw = unsafe { StwGuard::new() };
@@ -1249,6 +1291,56 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         self.debug_assert_owner_thread();
         debug_assert!(mark <= self.root_values.len());
         self.root_values.truncate(mark);
+    }
+
+    /// Roots `val` in this heap's [`crate::GcRootTable`], deduplicating heap
+    /// objects 1:1 by current address.
+    #[inline]
+    pub fn root(&mut self, val: Value) -> GcHandle {
+        self.debug_assert_owner_thread();
+        debug_assert!(
+            !self.is_in_native_or_idle(),
+            "Mutator::root requires a RUNNING mutator"
+        );
+        self.heap.roots.root_inner(val)
+    }
+
+    /// Reads the current (possibly GC-relocated) [`Value`] behind `handle`.
+    /// Caller must root or consume the returned [`Value`] before the next
+    /// allocation or safepoint poll.
+    #[inline]
+    pub fn resolve_root(&self, handle: &GcHandle) -> Value {
+        self.debug_assert_owner_thread();
+        debug_assert!(
+            !self.is_in_native_or_idle(),
+            "Mutator::resolve_root requires a RUNNING mutator"
+        );
+        self.heap.roots.resolve_inner(handle)
+    }
+
+    /// Creates a non-owning [`GcWeakHandle`] targeting the value currently held
+    /// by `handle`.
+    #[inline]
+    pub fn downgrade_root(&mut self, handle: &GcHandle) -> GcWeakHandle {
+        self.debug_assert_owner_thread();
+        debug_assert!(
+            !self.is_in_native_or_idle(),
+            "Mutator::downgrade_root requires a RUNNING mutator"
+        );
+        self.heap.roots.downgrade_inner(handle)
+    }
+
+    /// Attempts to upgrade `weak` back to a strong [`GcHandle`], returning
+    /// `None` if the target was collected and preserving 1:1 `RootId` identity
+    /// if a strong root already exists.
+    #[inline]
+    pub fn upgrade_root(&mut self, weak: &GcWeakHandle) -> Option<GcHandle> {
+        self.debug_assert_owner_thread();
+        debug_assert!(
+            !self.is_in_native_or_idle(),
+            "Mutator::upgrade_root requires a RUNNING mutator"
+        );
+        self.heap.roots.upgrade_inner(weak)
     }
 
     /// Registers an external raw heap-pointer root (`*mut usize`).

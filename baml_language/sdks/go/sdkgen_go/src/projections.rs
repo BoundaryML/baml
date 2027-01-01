@@ -79,6 +79,14 @@ fn sanitized(interface: &Interface) -> Interface {
     };
     let unknown = |ty: &Ty| ty.projections_unknown();
     Interface {
+        fields: interface
+            .fields
+            .iter()
+            .map(|field| baml_sdkgen_types::ClassProperty {
+                ty: own(&field.ty).canonicalize(),
+                ..field.clone()
+            })
+            .collect(),
         methods: interface
             .methods
             .iter()
@@ -378,4 +386,40 @@ pub(crate) fn view_params(interface: &Interface) -> Vec<BaseName> {
                 .map(|assoc| assoc.name.clone()),
         )
         .collect()
+}
+
+/// Interfaces that receive a Bridge3 live handle struct (`*Named`, `*Container[T]`)
+/// in generated Go packages: all local (`user`) interfaces, any interface referenced
+/// in local signatures/classes/aliases, and their transitive `requires` superinterfaces.
+pub(crate) fn bridge3_interfaces(
+    pool: &SymbolPool,
+    local_referenced: &BTreeSet<Name>,
+) -> BTreeSet<Name> {
+    let mut out = BTreeSet::new();
+    for (name, symbol) in pool {
+        if matches!(symbol, Symbol::Interface(_))
+            && (name.is_local() || local_referenced.contains(name))
+        {
+            out.insert(name.clone());
+        }
+    }
+    loop {
+        let mut added = false;
+        let current: Vec<Name> = out.iter().cloned().collect();
+        for name in current {
+            if let Some(Symbol::Interface(iface)) = pool.get(&name) {
+                for req in &iface.requires {
+                    if matches!(pool.get(&req.name), Some(Symbol::Interface(_)))
+                        && out.insert(req.name.clone())
+                    {
+                        added = true;
+                    }
+                }
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    out
 }

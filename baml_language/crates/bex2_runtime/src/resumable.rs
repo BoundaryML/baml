@@ -1552,9 +1552,11 @@ impl EqDriver {
 pub(crate) enum MapOpKind {
     Has,
     GetOrNull,
+    GetOpt,
     Get,
     SetReturningPrev,
     Remove,
+    RemoveOpt,
     GetOrInsert,
     /// `map_set_member` with `present = true`.
     AddMember,
@@ -1564,13 +1566,14 @@ pub(crate) enum MapOpKind {
 
 impl MapOpKind {
     fn removes(self) -> bool {
-        matches!(self, Self::Remove | Self::RemoveMember)
+        matches!(self, Self::Remove | Self::RemoveOpt | Self::RemoveMember)
     }
 
     /// The result of the operation when it finds no entry or fails.
     pub(crate) fn absent(self) -> Value {
         match self {
             Self::Has | Self::AddMember | Self::RemoveMember => Value::boolean(false),
+            Self::GetOpt | Self::RemoveOpt => Value::OMITTED,
             Self::GetOrNull
             | Self::Get
             | Self::SetReturningPrev
@@ -1707,7 +1710,7 @@ impl MapOpDriver {
                     DriverStep::Call(c) => return DriverStep::Call(c),
                     DriverStep::Done(res) => {
                         if w.has_exception() {
-                            return DriverStep::Done(Value::NULL);
+                            return DriverStep::Done(self.kind.absent());
                         }
                         match res {
                             Ok(hash) => {
@@ -1723,7 +1726,10 @@ impl MapOpDriver {
                 MapOpPhase::Probe { hash, retries } => {
                     let (hash, retries) = (*hash, *retries);
                     match self.kind {
-                        MapOpKind::Has | MapOpKind::GetOrNull | MapOpKind::Get => {
+                        MapOpKind::Has
+                        | MapOpKind::GetOrNull
+                        | MapOpKind::GetOpt
+                        | MapOpKind::Get => {
                             let tmark = w.root_mark();
                             let v_map = pool.get(w, self.r_map);
                             let v_key = pool.get(w, self.r_key);
@@ -1754,6 +1760,7 @@ impl MapOpDriver {
                         }
                         MapOpKind::SetReturningPrev
                         | MapOpKind::Remove
+                        | MapOpKind::RemoveOpt
                         | MapOpKind::GetOrInsert
                         | MapOpKind::AddMember
                         | MapOpKind::RemoveMember => {
@@ -2008,9 +2015,12 @@ impl MapOpDriver {
     ) -> DriverStep<Value> {
         match (self.kind, found) {
             (MapOpKind::Has, Some(_)) => DriverStep::Done(Value::boolean(true)),
-            (MapOpKind::Has, None) => DriverStep::Done(Value::boolean(false)),
-            (MapOpKind::GetOrNull | MapOpKind::Get, Some(v)) => DriverStep::Done(v),
-            (MapOpKind::GetOrNull, None) => DriverStep::Done(Value::NULL),
+            (MapOpKind::GetOrNull | MapOpKind::GetOpt | MapOpKind::Get, Some(v)) => {
+                DriverStep::Done(v)
+            }
+            (MapOpKind::Has | MapOpKind::GetOrNull | MapOpKind::GetOpt, None) => {
+                DriverStep::Done(self.kind.absent())
+            }
             (MapOpKind::Get, None) => {
                 match HookExceptionFormatter::start(w, pool, pool.get(w, self.r_key), "<key>") {
                     HookFormatStart::Ready(k_str) => {
@@ -2057,6 +2067,11 @@ impl MapOpDriver {
                     map_finish_get_or_insert_locked(w, obj, cur_key, Value::NULL, hash, probe_res)
                 }
                 .map(|_| existed)
+            }
+            MapOpKind::RemoveOpt => {
+                let found = probe_res.is_ok();
+                let old = unsafe { map_finish_remove_locked(w, obj, probe_res) };
+                return Some(if found { old } else { self.kind.absent() });
             }
             MapOpKind::GetOrInsert => {
                 let cur_def = pool.get(w, self.r_val);
@@ -3431,6 +3446,8 @@ fn start_map_op_driver(
             return step.write_done(match kind {
                 MapOpKind::Has | MapOpKind::GetOrNull | MapOpKind::Remove => kind.absent(),
                 MapOpKind::Get
+                | MapOpKind::GetOpt
+                | MapOpKind::RemoveOpt
                 | MapOpKind::SetReturningPrev
                 | MapOpKind::GetOrInsert
                 | MapOpKind::AddMember

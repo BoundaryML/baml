@@ -21,6 +21,7 @@ use bex2_heap_types::{
 };
 
 use crate::{
+    native_stack::with_type_walk_stack,
     ops::{
         array_push, bigint_to_num, read_str, snapshot_array_len_and_storage,
         snapshot_map_entries_rooted,
@@ -437,7 +438,7 @@ pub(crate) fn view_type_val(
     Some((ty_val, ty))
 }
 
-pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<TypeHead>> {
+pub fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<TypeHead>> {
     let layout = unsafe { value_layout(val) }?;
     let raw = value_as_raw_ptr(val);
     let ctx = RuntimeTypeContext::from_worker(w);
@@ -453,9 +454,13 @@ pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedT
             };
             let rf_ref = unsafe { rf.as_ref() };
             let func = unsafe { rf_ref.function().as_ref() };
-            let bound: Vec<RealizedTy<TypeHead>> = rf_ref
-                .type_args()
+            let ta_ptrs = rf_ref.type_args();
+            let bound_count = callable::bound_tas_from_layout(*rf_ref.layout())
+                .unwrap_or(ta_ptrs.len())
+                .min(ta_ptrs.len());
+            let bound: Vec<RealizedTy<TypeHead>> = ta_ptrs
                 .iter()
+                .take(bound_count)
                 .map(|t| unsafe { t.as_ref().ty.clone() })
                 .collect();
             reconstruct_raw_fn_ty(&func, &bound, false, ctx)
@@ -465,11 +470,14 @@ pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedT
                 unsafe { ThinPtr::<ClosureObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
             let cl_ref = unsafe { cl.as_ref() };
             let func = unsafe { cl_ref.function().as_ref() };
-            let n_ta = usize::try_from(func.type_args.len()).unwrap_or(usize::MAX);
+            let n_ta = usize::try_from(func.type_args.len()).unwrap_or(0);
+            let bound_count = callable::bound_tas_from_layout(*cl_ref.layout())
+                .unwrap_or(n_ta)
+                .min(n_ta);
             let bound: Vec<RealizedTy<TypeHead>> = cl_ref
                 .captures()
                 .iter()
-                .take(n_ta)
+                .take(bound_count)
                 .map(|c| unsafe { c.generic.as_ref().ty.clone() })
                 .collect();
             reconstruct_raw_fn_ty(&func, &bound, false, ctx)
@@ -480,9 +488,13 @@ pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedT
             };
             let bm_ref = unsafe { bm.as_ref() };
             let func = unsafe { bm_ref.function().as_ref() };
-            let bound: Vec<RealizedTy<TypeHead>> = bm_ref
-                .type_args()
+            let ta_ptrs = bm_ref.type_args();
+            let bound_count = callable::bound_tas_from_layout(*bm_ref.layout())
+                .unwrap_or(ta_ptrs.len())
+                .min(ta_ptrs.len());
+            let bound: Vec<RealizedTy<TypeHead>> = ta_ptrs
                 .iter()
+                .take(bound_count)
                 .map(|t| unsafe { t.as_ref().ty.clone() })
                 .collect();
             reconstruct_raw_fn_ty(&func, &bound, true, ctx)
@@ -511,6 +523,32 @@ pub(crate) fn callable_realized_ty(w: &OSWorker, val: Value) -> Option<RealizedT
         }
         _ => None,
     }
+}
+
+/// Allocates a `TypeObject` holding `RealizedTy::Future(ret, throws)` derived
+/// from `callable`'s realized function type, if available.
+pub fn callable_future_ty_ptr(w: &mut OSWorker, callable: Value) -> Option<ThinPtr<TypeObject>> {
+    let RealizedTy::Function { ret, throws, .. } =
+        with_type_walk_stack(w, || callable_realized_ty(w, callable))?
+    else {
+        return None;
+    };
+    Some(w.alloc_type(None, RealizedTy::Future(ret, throws)))
+}
+
+/// Same as [`callable_future_ty_ptr`], returning `Value::NULL` when the
+/// callable has no concrete realized signature.
+pub fn callable_future_ty_val(w: &mut OSWorker, callable: Value) -> Value {
+    callable_future_ty_ptr(w, callable).map_or(Value::NULL, |ptr| unsafe {
+        Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>())
+    })
+}
+
+/// Registers [`callable_future_ty_ptr`] with `bex2_scheduler` so spawned
+/// closures and calls without an explicit `TypeObject` still populate
+/// `FutureObject.ty`.
+pub fn register_scheduler_future_ty_hook() {
+    bex2_scheduler::register_callable_future_ty_fn(callable_future_ty_ptr);
 }
 
 fn reconstruct_raw_fn_ty(
@@ -546,7 +584,7 @@ fn reconstruct_raw_fn_ty(
     })
 }
 
-pub(crate) fn value_concrete_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<TypeHead>> {
+pub fn value_concrete_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<TypeHead>> {
     if val.is_null() {
         return Some(RealizedTy::Null);
     }

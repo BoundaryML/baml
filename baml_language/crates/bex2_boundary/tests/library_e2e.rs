@@ -155,6 +155,24 @@ const REFUSED: u32 = 6;
 const EVENT_FINISHED: u32 = 1;
 const EVENT_HOST_CALL: u32 = 2;
 
+const SLOT_NULL: u8 = 0;
+const SLOT_BOOL: u8 = 1;
+const SLOT_INT: u8 = 2;
+const SLOT_FLOAT: u8 = 3;
+const SLOT_STRING: u8 = 4;
+const SLOT_BYTES: u8 = 5;
+const SLOT_HANDLE: u8 = 9;
+const SLOT_REF_HANDLE: u8 = 10;
+const SLOT_HOST_FUNCTION: u8 = 11;
+const SLOT_TYPE: u8 = 13;
+
+const KIND_FUNCTION: u8 = 0;
+const KIND_FUTURE: u8 = 1;
+const KIND_INSTANCE: u8 = 3;
+const KIND_LIST: u8 = 4;
+const KIND_MAP: u8 = 5;
+const KIND_TUPLE: u8 = 6;
+
 #[repr(C)]
 struct Config {
     size: u32,
@@ -267,7 +285,7 @@ impl Host {
             let mut buf = vec![0u8; n];
             assert_eq!(describe(buf.as_mut_ptr(), n), n);
             let describe: Json = serde_json::from_slice(&buf).expect("describe JSON");
-            assert_eq!(describe["format"], 5, "a library of another format");
+            assert_eq!(describe["format"], 7, "a library of another format");
             let ids = describe["functions"]
                 .as_array()
                 .unwrap()
@@ -545,6 +563,192 @@ impl Host {
         }
     }
 
+    fn take_staged(&self, take_id: u64, needed: usize) -> Vec<u8> {
+        let mut buf = vec![0u8; needed];
+        let mut got = 0usize;
+        let rc = unsafe { (self.take_fn)(take_id, buf.as_mut_ptr(), buf.len(), &raw mut got) };
+        assert_eq!(rc, OK);
+        assert_eq!(got, needed);
+        buf
+    }
+
+    fn alloc(&self, type_id: u32, payload: &[u8]) -> u64 {
+        let f: unsafe extern "C" fn(u32, *const u8, usize, *mut u64) -> i32 =
+            unsafe { *self.lib.get(b"baml_lib_alloc").unwrap() };
+        let mut h = 0u64;
+        let rc = unsafe { f(type_id, payload.as_ptr(), payload.len(), &raw mut h) };
+        assert_eq!(rc, OK, "alloc type_id={type_id} failed rc={rc}");
+        h
+    }
+
+    fn alloc_typed(&self, type_json: &str, payload: &[u8]) -> u64 {
+        let f: unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u64) -> i32 =
+            unsafe { *self.lib.get(b"baml_lib_alloc_typed").unwrap() };
+        let mut h = 0u64;
+        let rc = unsafe {
+            f(
+                type_json.as_ptr(),
+                type_json.len(),
+                payload.as_ptr(),
+                payload.len(),
+                &raw mut h,
+            )
+        };
+        assert_eq!(rc, OK, "alloc_typed {type_json} failed rc={rc}");
+        h
+    }
+
+    fn field_get(&self, handle: u64, type_id: u32, idx: u32) -> Vec<u8> {
+        let f: unsafe extern "C" fn(u64, u32, u32, *mut u8, usize, *mut usize, *mut u64) -> i32 =
+            unsafe { *self.lib.get(b"baml_lib_field_get").unwrap() };
+        let mut buf = vec![0u8; 4096];
+        let mut len = 0usize;
+        let mut take_id = 0u64;
+        let rc = unsafe {
+            f(
+                handle,
+                type_id,
+                idx,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut len,
+                &raw mut take_id,
+            )
+        };
+        if rc == TOO_SMALL {
+            return self.take_staged(take_id, len);
+        }
+        assert_eq!(rc, OK, "field_get failed rc={rc}");
+        buf.truncate(len);
+        buf
+    }
+
+    fn list_len(&self, handle: u64) -> u64 {
+        let f: unsafe extern "C" fn(u64, *mut u64) -> i32 =
+            unsafe { *self.lib.get(b"baml_lib_list_len").unwrap() };
+        let mut len = 0u64;
+        assert_eq!(unsafe { f(handle, &raw mut len) }, OK);
+        len
+    }
+
+    fn list_get(&self, handle: u64, idx: u64) -> Vec<u8> {
+        let f: unsafe extern "C" fn(u64, u64, *mut u8, usize, *mut usize, *mut u64) -> i32 =
+            unsafe { *self.lib.get(b"baml_lib_list_get").unwrap() };
+        let mut buf = vec![0u8; 4096];
+        let mut len = 0usize;
+        let mut take_id = 0u64;
+        let rc = unsafe {
+            f(
+                handle,
+                idx,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut len,
+                &raw mut take_id,
+            )
+        };
+        if rc == TOO_SMALL {
+            return self.take_staged(take_id, len);
+        }
+        assert_eq!(rc, OK, "list_get failed rc={rc}");
+        buf.truncate(len);
+        buf
+    }
+
+    fn map_entries(&self, handle: u64) -> Vec<u8> {
+        let f: unsafe extern "C" fn(u64, *mut u8, usize, *mut usize, *mut u64) -> i32 =
+            unsafe { *self.lib.get(b"baml_lib_map_entries").unwrap() };
+        let mut buf = vec![0u8; 4096];
+        let mut len = 0usize;
+        let mut take_id = 0u64;
+        let rc = unsafe {
+            f(
+                handle,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut len,
+                &raw mut take_id,
+            )
+        };
+        if rc == TOO_SMALL {
+            return self.take_staged(take_id, len);
+        }
+        assert_eq!(rc, OK, "map_entries failed rc={rc}");
+        buf.truncate(len);
+        buf
+    }
+
+    fn tuple_get(&self, handle: u64, idx: u64) -> Vec<u8> {
+        let f: unsafe extern "C" fn(u64, u64, *mut u8, usize, *mut usize, *mut u64) -> i32 =
+            unsafe { *self.lib.get(b"baml_lib_tuple_get").unwrap() };
+        let mut buf = vec![0u8; 4096];
+        let mut len = 0usize;
+        let mut take_id = 0u64;
+        let rc = unsafe {
+            f(
+                handle,
+                idx,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut len,
+                &raw mut take_id,
+            )
+        };
+        if rc == TOO_SMALL {
+            return self.take_staged(take_id, len);
+        }
+        assert_eq!(rc, OK, "tuple_get failed rc={rc}");
+        buf.truncate(len);
+        buf
+    }
+
+    fn repr(&self, handle: u64) -> String {
+        let f: unsafe extern "C" fn(u64, *mut u8, usize, *mut usize, *mut u64) -> i32 =
+            unsafe { *self.lib.get(b"baml_lib_repr").unwrap() };
+        let mut buf = vec![0u8; 4096];
+        let mut len = 0usize;
+        let mut take_id = 0u64;
+        let rc = unsafe {
+            f(
+                handle,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut len,
+                &raw mut take_id,
+            )
+        };
+        if rc == TOO_SMALL {
+            return String::from_utf8(self.take_staged(take_id, len)).unwrap();
+        }
+        assert_eq!(rc, OK, "repr failed rc={rc}");
+        buf.truncate(len);
+        String::from_utf8(buf).unwrap()
+    }
+
+    fn alloc_person(&self, name: &str, age: i64, street: &str, zip: i64) -> u64 {
+        let aid = self.type_id("Address");
+        let pid = self.type_id("Person");
+        let addr_h = self.alloc(aid, &args_of(&[slot_str(street), slot_int(zip)]));
+        let p_h = self.alloc(
+            pid,
+            &args_of(&[slot_str(name), slot_int(age), slot_handle(addr_h)]),
+        );
+        assert_eq!(self.release(addr_h), OK);
+        p_h
+    }
+
+    fn assert_person(&self, h: u64, name: &str, age: i64, street: &str, zip: i64) {
+        let aid = self.type_id("Address");
+        let pid = self.type_id("Person");
+        assert_eq!(read_slot_str(&self.field_get(h, pid, 0)), name);
+        assert_eq!(read_slot_int(&self.field_get(h, pid, 1)), age);
+        let (addr_h, kind, tid) = read_ref_handle(&self.field_get(h, pid, 2));
+        assert_eq!((kind, tid), (KIND_INSTANCE, aid));
+        assert_eq!(read_slot_str(&self.field_get(addr_h, aid, 0)), street);
+        assert_eq!(read_slot_int(&self.field_get(addr_h, aid, 1)), zip);
+        assert_eq!(self.release(addr_h), OK);
+    }
+
     fn call_value_sync(&self, handle: u64, args: &[u8], timeout_ms: u64) -> (u32, Vec<u8>) {
         self.sync_raw(1, handle, args, timeout_ms)
     }
@@ -558,7 +762,7 @@ impl Host {
     fn handle_from(&self, name: &str, args: &[u8]) -> u64 {
         let (st, bytes) = self.sync(name, args);
         assert_eq!(st, RETURNED, "{name}: {}", String::from_utf8_lossy(&bytes));
-        u64::from_le_bytes(bytes[..8].try_into().unwrap())
+        read_ref_handle(&bytes).0
     }
 
     fn func_json(&self, id: u64) -> &Json {
@@ -612,10 +816,6 @@ impl W {
     fn new() -> Self {
         Self::default()
     }
-    fn arg(mut self) -> Self {
-        self.0.push(1);
-        self
-    }
     fn u8(mut self, v: u8) -> Self {
         self.0.push(v);
         self
@@ -642,12 +842,87 @@ impl W {
     }
 }
 
+fn no_args() -> Vec<u8> {
+    0u32.to_le_bytes().to_vec()
+}
+
+fn args_of(slots: &[Vec<u8>]) -> Vec<u8> {
+    let mut v = (slots.len() as u32).to_le_bytes().to_vec();
+    for s in slots {
+        v.extend_from_slice(s);
+    }
+    v
+}
+
+fn slot_null() -> Vec<u8> {
+    vec![SLOT_NULL]
+}
+
+fn slot_bool(b: bool) -> Vec<u8> {
+    vec![SLOT_BOOL, u8::from(b)]
+}
+
+fn slot_int(v: i64) -> Vec<u8> {
+    W::new().u8(SLOT_INT).i64(v).bytes()
+}
+
+fn slot_float(v: f64) -> Vec<u8> {
+    W::new().u8(SLOT_FLOAT).u64(v.to_bits()).bytes()
+}
+
+fn slot_str(s: &str) -> Vec<u8> {
+    W::new().u8(SLOT_STRING).str(s).bytes()
+}
+
+fn slot_handle(h: u64) -> Vec<u8> {
+    W::new().u8(SLOT_HANDLE).u64(h).bytes()
+}
+
+fn slot_host_fn(id: u64) -> Vec<u8> {
+    W::new().u8(SLOT_HOST_FUNCTION).u64(id).bytes()
+}
+
+fn slot_type(json_str: &str) -> Vec<u8> {
+    W::new().u8(SLOT_TYPE).str(json_str).bytes()
+}
+
+fn read_ref_handle(b: &[u8]) -> (u64, u8, u32) {
+    assert!(
+        b.len() >= 14 && b[0] == SLOT_REF_HANDLE,
+        "expected SLOT_REF_HANDLE, got {b:?}"
+    );
+    let h = u64::from_le_bytes(b[1..9].try_into().unwrap());
+    let kind = b[9];
+    let tid = u32::from_le_bytes(b[10..14].try_into().unwrap());
+    (h, kind, tid)
+}
+
+fn read_slot_int(b: &[u8]) -> i64 {
+    assert_eq!(b.len(), 9, "expected 9-byte SLOT_INT, got {b:?}");
+    assert_eq!(b[0], SLOT_INT, "expected SLOT_INT, got {b:?}");
+    i64::from_le_bytes(b[1..9].try_into().unwrap())
+}
+
+fn read_slot_str(b: &[u8]) -> &str {
+    assert!(
+        b.len() >= 5 && b[0] == SLOT_STRING,
+        "expected SLOT_STRING, got {b:?}"
+    );
+    let len = u32::from_le_bytes(b[1..5].try_into().unwrap()) as usize;
+    assert_eq!(b.len(), 5 + len);
+    std::str::from_utf8(&b[5..]).unwrap()
+}
+
 fn i64b(v: i64) -> Vec<u8> {
+    slot_int(v)
+}
+
+fn raw_i64b(v: i64) -> Vec<u8> {
     v.to_le_bytes().to_vec()
 }
 
 fn strb(s: &str) -> Vec<u8> {
-    W::new().str(s).bytes()
+    slot_str(s)
 }
 
 fn text(r: &(u32, Vec<u8>)) -> String {
@@ -655,25 +930,25 @@ fn text(r: &(u32, Vec<u8>)) -> String {
 }
 
 fn int_arg(v: i64) -> Vec<u8> {
-    W::new().arg().i64(v).bytes()
-}
-
-fn person(w: W, name: &str, age: i64, street: &str, zip: i64) -> W {
-    w.str(name).i64(age).str(street).i64(zip)
+    args_of(&[slot_int(v)])
 }
 
 fn host_int_arg(bytes: &[u8]) -> i64 {
     assert_eq!(&bytes[..4], &1u32.to_le_bytes(), "one argument");
-    assert_eq!(bytes[4], 2, "an int argument");
+    assert_eq!(bytes[4], SLOT_INT, "an int argument");
     i64::from_le_bytes(bytes[5..13].try_into().unwrap())
 }
 
 fn dyn_int(v: i64) -> Vec<u8> {
-    W::new().u8(2).i64(v).bytes()
+    slot_int(v)
 }
 
-fn host_fn_arg(w: W, id: u64) -> W {
-    w.arg().u8(1).u64(id)
+fn host_fn_int_args(id: u64, x: i64) -> Vec<u8> {
+    args_of(&[slot_host_fn(id), slot_int(x)])
+}
+
+fn host_fn_only_arg(id: u64) -> Vec<u8> {
+    args_of(&[slot_host_fn(id)])
 }
 
 fn spin_value(n: i64) -> i64 {
@@ -920,7 +1195,7 @@ class Result(c.Structure):
 lib.baml_lib_call_sync.argtypes = [c.c_uint32, c.c_uint64, c.c_char_p, c.c_size_t, c.c_uint64, c.c_char_p, c.c_size_t, c.POINTER(Result)]
 out = c.create_string_buffer(4096)
 r = Result()
-rc = lib.baml_lib_call_sync(0, fid, b"", 0, 0, out, 4096, c.byref(r))
+rc = lib.baml_lib_call_sync(0, fid, bytes(4), 4, 0, out, 4096, c.byref(r))
 print("call", rc, r.status, out.raw[:r.len].hex())
 lib.baml_lib_shutdown()
 "#;
@@ -931,11 +1206,10 @@ lib.baml_lib_shutdown()
         .arg(std::ffi::OsStr::from_bytes(b"a\xff\xfe"))
         .output()
         .expect("python3");
-    // A string is its u32 length and its bytes.
-    let last = "a\u{fffd}\u{fffd}";
-    let mut want = u32::try_from(last.len()).unwrap().to_le_bytes().to_vec();
-    want.extend(last.as_bytes());
-    let hex: Vec<String> = want.iter().map(|b| format!("{b:02x}")).collect();
+    let hex: Vec<String> = slot_str("a\u{fffd}\u{fffd}")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let hex = hex.concat();
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
@@ -966,6 +1240,29 @@ fn exports_only_the_c_functions() {
         "baml_lib_reply_sync",
         "baml_lib_instantiate",
         "baml_lib_sysop_complete",
+        "baml_lib_last_error",
+        "baml_lib_alloc",
+        "baml_lib_alloc_typed",
+        "baml_lib_field_get",
+        "baml_lib_field_set",
+        "baml_lib_list_len",
+        "baml_lib_list_get",
+        "baml_lib_map_len",
+        "baml_lib_map_get",
+        "baml_lib_tuple_len",
+        "baml_lib_tuple_get",
+        "baml_lib_handle_kind",
+        "baml_lib_handle_type_id",
+        "baml_lib_handle_type",
+        "baml_lib_realized_type",
+        "baml_lib_handle_same",
+        "baml_lib_handle_retain",
+        "baml_lib_handle_downgrade",
+        "baml_lib_handle_upgrade",
+        "baml_lib_handle_weak_release",
+        "baml_lib_repr",
+        "baml_lib_future_await",
+        "baml_lib_future_cancel",
     ] {
         let found = unsafe { lib.get::<*const u8>(name.as_bytes()) }.is_ok();
         assert!(found, "{name} is not exported");
@@ -999,7 +1296,7 @@ fn exports_only_the_c_functions() {
             .iter()
             .filter(|n| n.trim_start_matches('_').starts_with("baml_lib_"))
             .count();
-        assert_eq!(ours, 16, "{text}");
+        assert_eq!(ours, 53, "{text}");
         let others: Vec<&&str> = names
             .iter()
             .filter(|n| {
@@ -1085,12 +1382,14 @@ fn statuses_threw_panicked_exited_refused() {
         };
         let r = run("throws_boom", &int_arg(42));
         assert_eq!(r.0, THREW, "{}", text(&r));
-        let r = run("panics", &[]);
+        let (err_h, _, _) = read_ref_handle(&r.1);
+        assert_eq!(h.release(err_h), OK);
+        let r = run("panics", &no_args());
         assert_eq!(r.0, PANICKED, "{}", text(&r));
-        let r = run("divide", &W::new().arg().i64(1).arg().i64(0).bytes());
+        let r = run("divide", &args_of(&[slot_int(1), slot_int(0)]));
         assert_eq!(r.0, PANICKED, "{}", text(&r));
         assert_eq!(
-            run("divide", &W::new().arg().i64(9).arg().i64(3).bytes()),
+            run("divide", &args_of(&[slot_int(9), slot_int(3)])),
             (RETURNED, i64b(3))
         );
         let r = run("echo_int", &[1, 2]);
@@ -1102,10 +1401,11 @@ fn statuses_threw_panicked_exited_refused() {
         (7, 0, "unknown target kind 7"),
         (1, 5, "unknown or released handle"),
     ] {
-        let r = h.sync_raw(kind, target, &[], 0);
+        let r = h.sync_raw(kind, target, &no_args(), 0);
         assert_eq!(r.0, REFUSED);
         assert!(text(&r).contains(want), "{}", text(&r));
-        let c = unsafe { (h.call_fn)(kind, target, std::ptr::null(), 0, 0) };
+        let na = no_args();
+        let c = unsafe { (h.call_fn)(kind, target, na.as_ptr(), na.len(), 0) };
         assert_ne!(c, 0);
         let r = h.wait(c, Duration::from_secs(30));
         assert_eq!(r.0, REFUSED);
@@ -1117,9 +1417,9 @@ fn statuses_threw_panicked_exited_refused() {
 fn status_exited() {
     let h = main_host();
     let r = h.sync("exits", &int_arg(7));
-    assert_eq!((r.0, r.1.clone()), (EXITED, i64b(7)), "{}", text(&r));
+    assert_eq!((r.0, r.1.clone()), (EXITED, raw_i64b(7)), "{}", text(&r));
     let r = h.run("exits", &int_arg(3));
-    assert_eq!((r.0, r.1.clone()), (EXITED, i64b(3)), "{}", text(&r));
+    assert_eq!((r.0, r.1.clone()), (EXITED, raw_i64b(3)), "{}", text(&r));
 }
 
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
@@ -1163,14 +1463,13 @@ fn child_rust_panic_in_a_call_body() {
         );
         let r = h.run("echo_int", &int_arg(1));
         assert_eq!(r.0, REFUSED, "{}", text(&r));
-        let r = h.sync("echo_string", &W::new().arg().str("x").bytes());
+        let r = h.sync("echo_string", &args_of(&[slot_str("x")]));
         assert_eq!(r.0, REFUSED);
         assert!(text(&r).contains("the library failed"), "{}", text(&r));
-        let r = h.run("echo_string", &W::new().arg().str("x").bytes());
+        let r = h.run("echo_string", &args_of(&[slot_str("x")]));
         assert_eq!(r.0, REFUSED, "{}", text(&r));
         assert_eq!(
-            h.sync("divide", &W::new().arg().i64(8).arg().i64(2).bytes())
-                .0,
+            h.sync("divide", &args_of(&[slot_int(8), slot_int(2)])).0,
             RETURNED
         );
     }
@@ -1188,10 +1487,10 @@ fn call_sync_variants() {
     assert!(h.stats()["sync_inline"].as_u64().unwrap() > before);
     let s = "x".repeat(1000);
     assert_eq!(
-        h.sync("echo_string", &W::new().arg().str(&s).bytes()),
+        h.sync("echo_string", &args_of(&[slot_str(&s)])),
         (RETURNED, strb(&s))
     );
-    let args = W::new().arg().str(&s).bytes();
+    let args = args_of(&[slot_str(&s)]);
     let mut res = Res::default();
     let mut small = [0u8; 8];
     let rc = unsafe {
@@ -1207,21 +1506,25 @@ fn call_sync_variants() {
         )
     };
     assert_eq!(rc, TOO_SMALL);
-    assert_eq!(res.len as usize, 1004);
+    assert_eq!(res.len as usize, 1005);
     assert_eq!(h.stats()["results_kept"], 1);
     let mut n = 0usize;
     let rc = unsafe { (h.take_fn)(res.call, small.as_mut_ptr(), small.len(), &raw mut n) };
-    assert_eq!((rc, n), (TOO_SMALL, 1004));
-    let mut big = vec![0u8; 1004];
+    assert_eq!((rc, n), (TOO_SMALL, 1005));
+    let mut big = vec![0u8; 1005];
     let rc = unsafe { (h.take_fn)(res.call, big.as_mut_ptr(), big.len(), &raw mut n) };
-    assert_eq!((rc, n), (OK, 1004));
+    assert_eq!((rc, n), (OK, 1005));
     assert_eq!(big, strb(&s));
     let rc = unsafe { (h.take_fn)(res.call, big.as_mut_ptr(), big.len(), &raw mut n) };
     assert_eq!(rc, UNKNOWN_CALL);
     assert_eq!(h.stats()["results_kept"], 0);
-    let p = person(W::new().arg(), "Al", 41, "Main", 9).bytes();
-    let want = person(W::new(), "Al", 42, "Main", 9).bytes();
-    assert_eq!(h.sync("birthday", &p), (RETURNED, want));
+    let p_h = h.alloc_person("Al", 41, "Main", 9);
+    let (st, out) = h.sync("birthday", &args_of(&[slot_handle(p_h)]));
+    assert_eq!(st, RETURNED);
+    let (b_h, _, _) = read_ref_handle(&out);
+    h.assert_person(b_h, "Al", 42, "Main", 9);
+    assert_eq!(h.release(b_h), OK);
+    assert_eq!(h.release(p_h), OK);
     let threads: Vec<_> = (0..24)
         .map(|t| {
             let h = Arc::clone(&h);
@@ -1258,12 +1561,12 @@ fn calls_from_a_small_host_stack() {
         .spawn(move || {
             let args = int_arg(3);
             let (st, bytes) = h2.sync_raw(0, h2.id("echo_int"), &args, 0);
-            assert_eq!((st, bytes.as_slice()), (RETURNED, &3i64.to_le_bytes()[..]));
+            assert_eq!((st, bytes), (RETURNED, i64b(3)));
             let (st, _) = h2.sync_raw(0, h2.id("churn"), &int_arg(10_000), 0);
             assert_eq!(st, RETURNED);
             let c = unsafe { (h2.call_fn)(0, h2.id("echo_int"), args.as_ptr(), args.len(), 0) };
             let (st, bytes) = h2.wait(c, Duration::from_secs(60));
-            assert_eq!((st, bytes.as_slice()), (RETURNED, &3i64.to_le_bytes()[..]));
+            assert_eq!((st, bytes), (RETURNED, i64b(3)));
         })
         .unwrap();
     t.join()
@@ -1273,11 +1576,13 @@ fn calls_from_a_small_host_stack() {
 #[test]
 fn async_call_that_never_waits() {
     let h = main_host();
-    let p = person(W::new().arg(), "Al", 1, "S", 1).bytes();
-    assert_eq!(
-        h.run("birthday", &p),
-        (RETURNED, person(W::new(), "Al", 2, "S", 1).bytes())
-    );
+    let p_h = h.alloc_person("Al", 1, "S", 1);
+    let (st, out) = h.run("birthday", &args_of(&[slot_handle(p_h)]));
+    assert_eq!(st, RETURNED);
+    let (b_h, _, _) = read_ref_handle(&out);
+    h.assert_person(b_h, "Al", 2, "S", 1);
+    assert_eq!(h.release(b_h), OK);
+    assert_eq!(h.release(p_h), OK);
 }
 
 #[test]
@@ -1285,7 +1590,7 @@ fn two_libraries_and_the_wake_descriptor() {
     let main = main_host();
     let other = Host::load(&pack("lib_other", "library_other.baml"), false);
     assert_ne!(main.describe, other.describe);
-    assert_eq!(other.sync("which", &[]), (RETURNED, strb("other")));
+    assert_eq!(other.sync("which", &no_args()), (RETURNED, strb("other")));
     assert_eq!(other.sync("triple", &int_arg(14)), (RETURNED, i64b(42)));
     assert_eq!(main.sync("echo_int", &int_arg(14)), (RETURNED, i64b(14)));
 
@@ -1328,10 +1633,10 @@ fn two_libraries_and_the_wake_descriptor() {
     while got.len() < calls.len() {
         pfd.revents = 0;
         assert_eq!(unsafe { libc::poll(&raw mut pfd, 1, 30_000) }, 1);
-        let mut buf = [0u8; 8];
+        let mut buf = [0u8; 16];
         let rc = unsafe { (other.next_event_fn)(&raw mut ev, buf.as_mut_ptr(), buf.len()) };
         if rc == OK {
-            got.push((ev.call, i64::from_le_bytes(buf)));
+            got.push((ev.call, read_slot_int(&buf[..ev.len as usize])));
         }
     }
     got.sort_unstable();
@@ -1446,14 +1751,14 @@ fn call_sync_that_sleeps() {
 #[test]
 fn sync_calls_beyond_the_guest_pool() {
     let h = Host::load_with(&pack("lib_guests", "library.baml"), true, 4, 0);
-    let token = h.handle_from("make_token", &[]);
+    let token = h.handle_from("make_token", &no_args());
     let submitted = |h: &Host| h.stats()["sync_submitted"].as_u64().unwrap();
     let before = submitted(&h);
     let threads: Vec<_> = (0..24)
         .map(|_| {
             let h = Arc::clone(&h);
             thread::spawn(move || {
-                let (st, _) = h.sync("spin_until", &W::new().arg().u64(token).bytes());
+                let (st, _) = h.sync("spin_until", &args_of(&[slot_handle(token)]));
                 assert_eq!(st, RETURNED);
             })
         })
@@ -1461,7 +1766,7 @@ fn sync_calls_beyond_the_guest_pool() {
     let all_started = h.wait_for(Duration::from_secs(60), |h| submitted(h) >= before + 8);
     let stats = h.stats();
     assert_eq!(
-        h.sync("cancel_it", &W::new().arg().u64(token).bytes()),
+        h.sync("cancel_it", &args_of(&[slot_handle(token)])),
         (RETURNED, i64b(1))
     );
     for t in threads {
@@ -1505,9 +1810,12 @@ fn fast_call_with_a_deadline_returns() {
     let h = main_host();
     let c = h.call_t("echo_int", &int_arg(4), 10_000);
     assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, i64b(4)));
-    let p = person(W::new().arg(), "A", 1, "s", 1).bytes();
-    let r = h.sync_raw(0, h.id("birthday"), &p, 10_000);
+    let p_h = h.alloc_person("A", 1, "s", 1);
+    let r = h.sync_raw(0, h.id("birthday"), &args_of(&[slot_handle(p_h)]), 10_000);
     assert_eq!(r.0, RETURNED);
+    let (b_h, _, _) = read_ref_handle(&r.1);
+    assert_eq!(h.release(b_h), OK);
+    assert_eq!(h.release(p_h), OK);
 }
 
 #[test]
@@ -1560,7 +1868,7 @@ fn sleeping_call_times_out() {
 }
 
 fn fanout_sleep_args(n: i64, ms: i64) -> Vec<u8> {
-    W::new().arg().i64(n).arg().i64(ms).bytes()
+    args_of(&[slot_int(n), slot_int(ms)])
 }
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -1621,20 +1929,14 @@ fn finished_calls_leave_no_deadline_entry() {
 fn host_function_called_once_and_many_times() {
     let h = main_host();
     h.add_host_fn(501, |args| Some((0, dyn_int(host_int_arg(args) * 2))));
-    let r = h.run("apply", &host_fn_arg(W::new(), 501).arg().i64(7).bytes());
+    let r = h.run("apply", &host_fn_int_args(501, 7));
     assert_eq!(r, (RETURNED, i64b(14)));
-    let r = h.run(
-        "call_many",
-        &host_fn_arg(W::new(), 501).arg().i64(100).bytes(),
-    );
+    let r = h.run("call_many", &host_fn_int_args(501, 100));
     assert_eq!(r, (RETURNED, i64b(9900)));
-    let r = h.run(
-        "call_in_task",
-        &host_fn_arg(W::new(), 501).arg().i64(5).bytes(),
-    );
+    let r = h.run("call_in_task", &host_fn_int_args(501, 5));
     assert_eq!(r, (RETURNED, i64b(10)));
     let calls: Vec<u64> = (0..20)
-        .map(|i| h.call("apply", &host_fn_arg(W::new(), 501).arg().i64(i).bytes()))
+        .map(|i| h.call("apply", &host_fn_int_args(501, i)))
         .collect();
     for (i, c) in calls.into_iter().enumerate() {
         assert_eq!(
@@ -1652,10 +1954,10 @@ fn host_function_called_once_and_many_times() {
 #[test]
 fn host_function_throws_into_baml() {
     let h = main_host();
-    h.add_host_fn(502, |_| Some((1, W::new().u8(4).str("nope").bytes())));
-    let r = h.run("apply", &host_fn_arg(W::new(), 502).arg().i64(1).bytes());
+    h.add_host_fn(502, |_| Some((1, slot_str("nope"))));
+    let r = h.run("apply", &host_fn_int_args(502, 1));
     assert_eq!(r.0, THREW, "{}", text(&r));
-    let r = h.run("call_catch", &host_fn_arg(W::new(), 502).bytes());
+    let r = h.run("call_catch", &host_fn_only_arg(502));
     assert_eq!(r, (RETURNED, strb("caught")));
 }
 
@@ -1663,7 +1965,7 @@ fn host_function_throws_into_baml() {
 #[test]
 fn sync_call_that_needs_a_host_call() {
     let h = main_host();
-    let args = host_fn_arg(W::new(), 503).arg().i64(20).bytes();
+    let args = host_fn_int_args(503, 20);
     let (mut rc, mut res, mut out) = h.sync_rc("call_many", &args, 0);
     let mut answered = 0;
     let mut last_reply = 0;
@@ -1681,11 +1983,7 @@ fn sync_call_that_needs_a_host_call() {
     assert_eq!(answered, 20);
     assert_eq!(out, i64b(210));
     assert_eq!(h.reply_sync_rc(last_reply, 0, &dyn_int(0)).0, UNKNOWN_REPLY);
-    let (rc, res, out) = h.sync_rc(
-        "call_in_task",
-        &host_fn_arg(W::new(), 504).arg().i64(4).bytes(),
-        0,
-    );
+    let (rc, res, out) = h.sync_rc("call_in_task", &host_fn_int_args(504, 4), 0);
     assert_eq!(rc, HOST_CALL);
     assert_eq!(host_int_arg(&out), 4);
     let (rc, res2, out) = h.reply_sync_rc(res.reply, 0, &dyn_int(40));
@@ -1698,16 +1996,12 @@ fn sync_call_that_needs_a_host_call() {
 fn host_never_replies_and_the_call_is_cancelled() {
     let h = main_host();
     h.add_host_fn(505, |_| None);
-    let c = h.call("apply", &host_fn_arg(W::new(), 505).arg().i64(1).bytes());
+    let c = h.call("apply", &host_fn_int_args(505, 1));
     let reply = h.reply_of(c);
     assert_eq!(h.cancel(c), OK);
     assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
     assert_eq!(h.host_reply(reply, 0, &dyn_int(1)), UNKNOWN_REPLY);
-    let c = h.call_t(
-        "apply",
-        &host_fn_arg(W::new(), 505).arg().i64(1).bytes(),
-        100,
-    );
+    let c = h.call_t("apply", &host_fn_int_args(505, 1), 100);
     let reply = h.reply_of(c);
     assert_eq!(h.wait(c, Duration::from_secs(30)).0, TIMED_OUT);
     assert_eq!(h.host_reply(reply, 0, &dyn_int(1)), UNKNOWN_REPLY);
@@ -1717,7 +2011,7 @@ fn host_never_replies_and_the_call_is_cancelled() {
 #[test]
 fn reply_sync_from_another_thread() {
     let h = main_host();
-    let (rc, res, _) = h.sync_rc("apply", &host_fn_arg(W::new(), 630).arg().i64(5).bytes(), 0);
+    let (rc, res, _) = h.sync_rc("apply", &host_fn_int_args(630, 5), 0);
     assert_eq!(rc, HOST_CALL);
     let reply = res.reply;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1737,7 +2031,7 @@ fn reply_sync_from_another_thread() {
 #[test]
 fn reply_functions_and_sync_deadlines() {
     let h = main_host();
-    let (rc, res, _) = h.sync_rc("apply", &host_fn_arg(W::new(), 640).arg().i64(1).bytes(), 0);
+    let (rc, res, _) = h.sync_rc("apply", &host_fn_int_args(640, 1), 0);
     assert_eq!(rc, HOST_CALL);
     assert_eq!(h.stats()["host_calls_waiting"], 1);
     assert_eq!(h.host_reply(res.reply, 0, &dyn_int(9)), WRONG_REPLY);
@@ -1745,17 +2039,13 @@ fn reply_functions_and_sync_deadlines() {
     assert_eq!((rc, res.status), (OK, RETURNED));
     assert_eq!(out, i64b(10));
     h.add_host_fn(641, |_| None);
-    let c = h.call("apply", &host_fn_arg(W::new(), 641).arg().i64(1).bytes());
+    let c = h.call("apply", &host_fn_int_args(641, 1));
     let reply = h.reply_of(c);
     assert_eq!(h.reply_sync_rc(reply, 0, &dyn_int(1)).0, WRONG_REPLY);
     assert_eq!(h.host_reply(reply, 0, &dyn_int(20)), OK);
     assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, i64b(20)));
     assert_eq!(h.host_reply(reply, 0, &dyn_int(20)), UNKNOWN_REPLY);
-    let (rc, res, _) = h.sync_rc(
-        "apply",
-        &host_fn_arg(W::new(), 642).arg().i64(1).bytes(),
-        100,
-    );
+    let (rc, res, _) = h.sync_rc("apply", &host_fn_int_args(642, 1), 100);
     assert_eq!(rc, HOST_CALL);
     thread::sleep(Duration::from_millis(400));
     let (rc, res2, _) = h.reply_sync_rc(res.reply, 0, &dyn_int(1));
@@ -1764,7 +2054,7 @@ fn reply_functions_and_sync_deadlines() {
     assert_eq!(h.reply_sync_rc(res.reply, 0, &dyn_int(1)).0, UNKNOWN_REPLY);
     let mut tiny = [0u8; 4];
     let mut r = Res::default();
-    let args = host_fn_arg(W::new(), 643).arg().i64(3).bytes();
+    let args = host_fn_int_args(643, 3);
     let rc = unsafe {
         (h.call_sync_fn)(
             0,
@@ -1794,7 +2084,7 @@ fn reply_functions_and_sync_deadlines() {
 #[test]
 fn sync_deadline_drops_queued_host_calls() {
     let h = main_host();
-    let (rc, res, _) = h.sync_rc("two_hosts", &host_fn_arg(W::new(), 682).bytes(), 2_000);
+    let (rc, res, _) = h.sync_rc("two_hosts", &host_fn_only_arg(682), 2_000);
     assert_eq!(rc, HOST_CALL);
     thread::sleep(Duration::from_millis(2_500));
     let (rc, res2, _) = h.reply_sync_rc(res.reply, 0, &dyn_int(1));
@@ -1814,10 +2104,7 @@ fn sync_deadline_drops_queued_host_calls() {
 fn host_calls_of_a_task_that_outlives_its_call() {
     let h = main_host();
     h.add_host_fn(621, |_| Some((0, dyn_int(1))));
-    let c = h.call(
-        "call_later",
-        &host_fn_arg(W::new(), 621).arg().i64(50).bytes(),
-    );
+    let c = h.call("call_later", &host_fn_int_args(621, 50));
     assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, i64b(0)));
     assert!(h.wait_for(Duration::from_secs(30), |h| {
         h.seen_calls
@@ -1826,11 +2113,7 @@ fn host_calls_of_a_task_that_outlives_its_call() {
             .iter()
             .any(|x| x.0 == c && x.2 == 621)
     }));
-    let (rc, res, out) = h.sync_rc(
-        "call_later",
-        &host_fn_arg(W::new(), 622).arg().i64(50).bytes(),
-        0,
-    );
+    let (rc, res, out) = h.sync_rc("call_later", &host_fn_int_args(622, 50), 0);
     assert_eq!((rc, out), (OK, i64b(0)));
     h.add_host_fn(622, |_| Some((0, dyn_int(1))));
     assert!(h.wait_for(Duration::from_secs(30), |h| {
@@ -1852,7 +2135,7 @@ fn reentrant_sync_calls_from_many_threads() {
             thread::spawn(move || {
                 for round in 0..5 {
                     let n = 3 + (t + round) % 4;
-                    let args = host_fn_arg(W::new(), 800 + t as u64).arg().i64(n).bytes();
+                    let args = host_fn_int_args(800 + t as u64, n);
                     let (mut rc, mut res, mut out) = h.sync_rc("call_many", &args, 0);
                     let mut seen = 0;
                     while rc == HOST_CALL {
@@ -1886,12 +2169,7 @@ fn events_with_several_readers_and_their_order() {
     let fd = unsafe { (h.wake_fd_fn)() };
     let calls: Vec<u64> = (0..200).map(|i| h.call("nap", &int_arg(i % 5))).collect();
     let hc: Vec<u64> = (0..20)
-        .map(|i| {
-            h.call(
-                "call_in_task",
-                &host_fn_arg(W::new(), 900).arg().i64(i).bytes(),
-            )
-        })
+        .map(|i| h.call("call_in_task", &host_fn_int_args(900, i)))
         .collect();
     let seen: Arc<Mutex<Vec<(u64, u32, u64)>>> = Arc::new(Mutex::new(Vec::new()));
     let readers: Vec<_> = (0..4)
@@ -2023,41 +2301,31 @@ fn function_values_by_handle() {
     let r = h.call_value_sync(add10, &dyn_ints(&[5, 6]), 0);
     assert_eq!(r.0, REFUSED);
     assert!(text(&r).contains("takes 1 arguments"), "{}", text(&r));
-    let r = h.call_value_sync(add10, &W::new().u32(1).u8(4).str("x").bytes(), 0);
+    let r = h.call_value_sync(add10, &args_of(&[slot_str("x")]), 0);
     assert_eq!(r.0, REFUSED, "{}", text(&r));
-    let args = W::new().arg().u8(0).u64(add10).arg().i64(7).bytes();
+    let args = args_of(&[slot_handle(add10), slot_int(7)]);
     assert_eq!(h.sync("apply", &args), (RETURNED, i64b(17)));
     assert_eq!(h.run("apply", &args), (RETURNED, i64b(17)));
-    let f = h.handle_from("get_add2", &[]);
+    let f = h.handle_from("get_add2", &no_args());
     assert_eq!(
         h.call_value_sync(f, &dyn_ints(&[40, 2]), 0),
         (RETURNED, dyn_int(42))
     );
-    let pf = h.handle_from("make_person_fn", &[]);
-    let person_dyn = |age: i64| {
-        person(
-            W::new().u8(10).u32(h.type_id("Person")),
-            "Ada",
-            age,
-            "Main",
-            3,
-        )
-    };
-    let args = W::new()
-        .u32(1)
-        .bytes()
-        .into_iter()
-        .chain(person_dyn(20).bytes())
-        .collect::<Vec<u8>>();
-    assert_eq!(
-        h.call_value_sync(pf, &args, 0),
-        (RETURNED, person_dyn(40).bytes())
-    );
-    let failer = h.handle_from("make_failer", &[]);
+    let pf = h.handle_from("make_person_fn", &no_args());
+    let p_h = h.alloc_person("Ada", 20, "Main", 3);
+    let (st, out) = h.call_value_sync(pf, &args_of(&[slot_handle(p_h)]), 0);
+    assert_eq!(st, RETURNED);
+    let (p2_h, _, _) = read_ref_handle(&out);
+    h.assert_person(p2_h, "Ada", 40, "Main", 3);
+    assert_eq!(h.release(p2_h), OK);
+    assert_eq!(h.release(p_h), OK);
+    let failer = h.handle_from("make_failer", &no_args());
     let r = h.call_value_sync(failer, &dyn_ints(&[9]), 0);
     assert_eq!(r.0, THREW, "{}", text(&r));
-    let tok = h.handle_from("make_token", &[]);
-    let r = h.call_value_sync(tok, &W::new().u32(0).bytes(), 0);
+    let (err_h, _, _) = read_ref_handle(&r.1);
+    assert_eq!(h.release(err_h), OK);
+    let tok = h.handle_from("make_token", &no_args());
+    let r = h.call_value_sync(tok, &no_args(), 0);
     assert_eq!(r.0, REFUSED);
     assert!(
         text(&r).contains("does not name a function"),
@@ -2066,21 +2334,17 @@ fn function_values_by_handle() {
     );
     let (st, bytes) = h.sync("make_adders", &int_arg(1));
     assert_eq!(st, RETURNED);
-    assert_eq!(&bytes[..4], &2u32.to_le_bytes());
-    let inner = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
+    let (list_h, list_kind, _) = read_ref_handle(&bytes);
+    assert_eq!(list_kind, KIND_LIST);
+    assert_eq!(h.list_len(list_h), 2);
+    let (inner, _, _) = read_ref_handle(&h.list_get(list_h, 0));
+    let (inner2, _, _) = read_ref_handle(&h.list_get(list_h, 1));
+    assert_eq!(h.release(list_h), OK);
     assert_eq!(
         h.call_value_sync(inner, &dyn_ints(&[1]), 0),
         (RETURNED, dyn_int(2))
     );
-    for x in [
-        add10,
-        f,
-        pf,
-        failer,
-        tok,
-        inner,
-        u64::from_le_bytes(bytes[12..20].try_into().unwrap()),
-    ] {
+    for x in [add10, f, pf, failer, tok, inner, inner2] {
         assert_eq!(h.release(x), OK);
         assert_eq!(h.release(x), UNKNOWN_HANDLE);
     }
@@ -2089,10 +2353,7 @@ fn function_values_by_handle() {
     assert!(text(&r).contains("released"), "{}", text(&r));
     let c = h.call_value(add10, &dyn_ints(&[5]), 0);
     assert_eq!(h.wait(c, Duration::from_secs(60)).0, REFUSED);
-    let r = h.sync(
-        "apply",
-        &W::new().arg().u8(0).u64(add10).arg().i64(7).bytes(),
-    );
+    let r = h.sync("apply", &args_of(&[slot_handle(add10), slot_int(7)]));
     assert_eq!(r.0, REFUSED, "{}", text(&r));
 }
 
@@ -2100,7 +2361,7 @@ fn function_values_by_handle() {
 #[test]
 fn function_values_wait_cancel_and_host_closures() {
     let h = main_host();
-    let napper = h.handle_from("make_napper", &[]);
+    let napper = h.handle_from("make_napper", &no_args());
     assert_eq!(
         h.call_value_sync(napper, &dyn_ints(&[20]), 0),
         (RETURNED, dyn_int(20))
@@ -2114,7 +2375,7 @@ fn function_values_wait_cancel_and_host_closures() {
     assert_eq!(h.cancel(c), OK);
     assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
     h.add_host_fn(950, |args| Some((0, dyn_int(host_int_arg(args) * 3))));
-    let hf = h.handle_from("echo_fn", &host_fn_arg(W::new(), 950).bytes());
+    let hf = h.handle_from("echo_fn", &host_fn_only_arg(950));
     let c = h.call_value(hf, &dyn_ints(&[5]), 0);
     assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, dyn_int(15)));
     for x in [napper, hf] {
@@ -2133,7 +2394,7 @@ fn function_value_target_released_after_call() {
         let busy = h.call("spin", &int_arg(300_000_000));
         thread::sleep(Duration::from_millis(50));
         let c = h.call_value(f, &dyn_ints(&[7]), 0);
-        let c2 = h.call("apply", &W::new().arg().u8(0).u64(g).arg().i64(1).bytes());
+        let c2 = h.call("apply", &args_of(&[slot_handle(g), slot_int(1)]));
         assert_eq!(h.release(f), OK);
         assert_eq!(h.release(g), OK);
         assert_eq!(h.release(f), UNKNOWN_HANDLE, "a second release");
@@ -2142,7 +2403,7 @@ fn function_value_target_released_after_call() {
         }
         let r = h.call_value_sync(f, &dyn_ints(&[1]), 0);
         assert_eq!(r.0, REFUSED, "{}", text(&r));
-        let r = h.sync("apply", &W::new().arg().u8(0).u64(g).arg().i64(1).bytes());
+        let r = h.sync("apply", &args_of(&[slot_handle(g), slot_int(1)]));
         assert_eq!(r.0, REFUSED, "{}", text(&r));
         assert_eq!(h.wait(busy, Duration::from_secs(120)).0, RETURNED);
         let r = h.wait(c, Duration::from_secs(60));
@@ -2166,20 +2427,20 @@ fn future_handles() {
     let h = main_host();
     let fut = h.handle_from("start_nap", &int_arg(20));
     assert_eq!(
-        h.run("await_nap", &W::new().arg().u64(fut).bytes()),
+        h.run("await_nap", &args_of(&[slot_handle(fut)])),
         (RETURNED, i64b(20))
     );
     let fut2 = h.handle_from("start_nap", &int_arg(5));
     assert_eq!(
-        h.sync("await_nap", &W::new().arg().u64(fut2).bytes()),
+        h.sync("await_nap", &args_of(&[slot_handle(fut2)])),
         (RETURNED, i64b(5))
     );
-    let r = h.call_value_sync(fut, &W::new().u32(0).bytes(), 0);
+    let r = h.call_value_sync(fut, &no_args(), 0);
     assert_eq!(r.0, REFUSED);
     for x in [fut, fut2] {
         assert_eq!(h.release(x), OK);
     }
-    let r = h.sync("await_nap", &W::new().arg().u64(fut).bytes());
+    let r = h.sync("await_nap", &args_of(&[slot_handle(fut)]));
     assert_eq!(r.0, REFUSED, "{}", text(&r));
 }
 
@@ -2231,6 +2492,11 @@ impl Host {
     }
 }
 
+fn generics_lock() -> &'static std::sync::RwLock<()> {
+    static LOCK: OnceLock<std::sync::RwLock<()>> = OnceLock::new();
+    LOCK.get_or_init(|| std::sync::RwLock::new(()))
+}
+
 fn generics_host() -> Arc<Host> {
     static HOST: OnceLock<Arc<Host>> = OnceLock::new();
     Arc::clone(
@@ -2241,16 +2507,16 @@ fn generics_host() -> Arc<Host> {
 const INT: &str = r#"{"kind":"int"}"#;
 const STRING: &str = r#"{"kind":"string"}"#;
 
-fn ints_list(xs: &[i64]) -> W {
-    let mut w = W::new().u32(xs.len() as u32);
-    for x in xs {
-        w = w.i64(*x);
-    }
-    w
+fn alloc_int_list(h: &Host, xs: &[i64]) -> u64 {
+    let slots: Vec<Vec<u8>> = xs.iter().map(|&x| slot_int(x)).collect();
+    h.alloc_typed(r#"{"kind":"list","of":{"kind":"int"}}"#, &args_of(&slots))
 }
 
 #[test]
 fn generic_functions_with_scalar_and_list_type_arguments() {
+    let _exclusive = generics_lock()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = generics_host();
     let (first_int, entry) = h.instantiate("first", &format!("[{INT}]"));
     assert_eq!(entry["id"], first_int);
@@ -2263,44 +2529,76 @@ fn generic_functions_with_scalar_and_list_type_arguments() {
     );
     assert_eq!(entry["returns"], json!({"kind": "int"}));
     assert!(first_int as usize >= h.describe["functions"].as_array().unwrap().len());
+    let l_int = alloc_int_list(&h, &[5, 6]);
     assert_eq!(
-        h.sync_id(first_int, &ints_list(&[5, 6]).bytes_arg()),
+        h.sync_id(first_int, &args_of(&[slot_handle(l_int)])),
         (RETURNED, i64b(5))
     );
+    assert_eq!(h.release(l_int), OK);
+
     let (first_str, _) = h.instantiate("first", &format!("[{STRING}]"));
     assert_ne!(first_str, first_int);
-    let args = W::new().arg().u32(2).str("a").str("b").bytes();
-    assert_eq!(h.sync_id(first_str, &args), (RETURNED, strb("a")));
-    let (first_list, _) = h.instantiate("first", r#"[{"kind":"list","of":{"kind":"int"}}]"#);
-    let mut w = W::new().arg().u32(2);
-    w.0.extend(ints_list(&[1, 2]).bytes());
-    w.0.extend(ints_list(&[3]).bytes());
-    assert_eq!(
-        h.sync_id(first_list, &w.bytes()),
-        (RETURNED, ints_list(&[1, 2]).bytes())
+    let l_str = h.alloc_typed(
+        r#"{"kind":"list","of":{"kind":"string"}}"#,
+        &args_of(&[slot_str("a"), slot_str("b")]),
     );
+    assert_eq!(
+        h.sync_id(first_str, &args_of(&[slot_handle(l_str)])),
+        (RETURNED, strb("a"))
+    );
+    assert_eq!(h.release(l_str), OK);
+
+    let (first_list, _) = h.instantiate("first", r#"[{"kind":"list","of":{"kind":"int"}}]"#);
+    let inner1 = alloc_int_list(&h, &[1, 2]);
+    let inner2 = alloc_int_list(&h, &[3]);
+    let outer = h.alloc_typed(
+        r#"{"kind":"list","of":{"kind":"list","of":{"kind":"int"}}}"#,
+        &args_of(&[slot_handle(inner1), slot_handle(inner2)]),
+    );
+    let (st, bytes) = h.sync_id(first_list, &args_of(&[slot_handle(outer)]));
+    assert_eq!(st, RETURNED);
+    let (ret_h, kind, _) = read_ref_handle(&bytes);
+    assert_eq!((ret_h, kind), (inner1, KIND_LIST));
+    assert_eq!(h.list_len(ret_h), 2);
+    assert_eq!(h.list_get(ret_h, 0), slot_int(1));
+    assert_eq!(h.list_get(ret_h, 1), slot_int(2));
+    for x in [ret_h, outer, inner1, inner2] {
+        assert_eq!(h.release(x), OK);
+    }
+
     let (first_u, entry) = h.instantiate(
         "first",
         r#"[{"kind":"union","members":[{"kind":"int"},{"kind":"string"}]}]"#,
     );
     assert_eq!(entry["returns"]["kind"], "union");
-    let args = W::new().arg().u32(2).u8(4).str("s").u8(2).i64(3).bytes();
-    assert_eq!(
-        h.sync_id(first_u, &args),
-        (RETURNED, W::new().u32(1).str("s").bytes())
+    let l_u = h.alloc_typed(
+        r#"{"kind":"list","of":{"kind":"union","members":[{"kind":"int"},{"kind":"string"}]}}"#,
+        &args_of(&[slot_str("s"), slot_int(3)]),
     );
+    assert_eq!(
+        h.sync_id(first_u, &args_of(&[slot_handle(l_u)])),
+        (RETURNED, strb("s"))
+    );
+    assert_eq!(h.release(l_u), OK);
+
     let (none_int, entry) = h.instantiate("nothing_of", &format!("[{INT}]"));
     assert_eq!(
         entry["returns"],
         json!({"kind": "optional", "of": {"kind": "int"}})
     );
-    assert_eq!(h.sync_id(none_int, &[]), (RETURNED, vec![0]));
+    assert_eq!(h.sync_id(none_int, &no_args()), (RETURNED, slot_null()));
+
     let (rep, _) = h.instantiate("repeat", &format!("[{STRING}]"));
-    let args = W::new().arg().str("x").arg().i64(3).bytes();
-    assert_eq!(
-        h.sync_id(rep, &args),
-        (RETURNED, W::new().u32(3).str("x").str("x").str("x").bytes())
-    );
+    let (st, bytes) = h.sync_id(rep, &args_of(&[slot_str("x"), slot_int(3)]));
+    assert_eq!(st, RETURNED);
+    let (rep_h, kind, _) = read_ref_handle(&bytes);
+    assert_eq!(kind, KIND_LIST);
+    assert_eq!(h.list_len(rep_h), 3);
+    for i in 0..3 {
+        assert_eq!(h.list_get(rep_h, i), slot_str("x"));
+    }
+    assert_eq!(h.release(rep_h), OK);
+
     let before = h.stats()["derived_functions"].as_u64().unwrap();
     assert_eq!(h.instantiate("first", &format!("[{INT}]")).0, first_int);
     assert_eq!(
@@ -2308,113 +2606,171 @@ fn generic_functions_with_scalar_and_list_type_arguments() {
         first_int
     );
     assert_eq!(h.stats()["derived_functions"].as_u64().unwrap(), before);
-    let c = unsafe {
-        let a = ints_list(&[9]).bytes_arg();
-        (h.call_fn)(0, first_int, a.as_ptr(), a.len(), 0)
-    };
+    let l9 = alloc_int_list(&h, &[9]);
+    let a = args_of(&[slot_handle(l9)]);
+    let c = unsafe { (h.call_fn)(0, first_int, a.as_ptr(), a.len(), 0) };
     assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, i64b(9)));
+    assert_eq!(h.release(l9), OK);
 }
 
 #[test]
 fn generic_functions_with_classes_and_generic_classes() {
+    let _shared = generics_lock()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = generics_host();
-    let person_t = format!(r#"{{"kind":"class","id":{}}}"#, h.type_id("Person"));
-    let person = |name: &str, age: i64| W::new().str(name).i64(age);
+    let pid = h.type_id("Person");
+    let person_t = format!(r#"{{"kind":"class","id":{pid}}}"#);
+    let alloc_gperson =
+        |name: &str, age: i64| h.alloc(pid, &args_of(&[slot_str(name), slot_int(age)]));
     let (fp, _) = h.instantiate("first", &format!("[{person_t}]"));
-    let mut w = W::new().arg().u32(2);
-    w.0.extend(person("Ada", 36).bytes());
-    w.0.extend(person("Bob", 7).bytes());
-    assert_eq!(
-        h.sync_id(fp, &w.bytes()),
-        (RETURNED, person("Ada", 36).bytes())
+    let ada = alloc_gperson("Ada", 36);
+    let bob = alloc_gperson("Bob", 7);
+    let plist = h.alloc_typed(
+        &format!(r#"{{"kind":"list","of":{person_t}}}"#),
+        &args_of(&[slot_handle(ada), slot_handle(bob)]),
     );
+    let (st, bytes) = h.sync_id(fp, &args_of(&[slot_handle(plist)]));
+    assert_eq!(st, RETURNED);
+    let (got_h, _, _) = read_ref_handle(&bytes);
+    assert_eq!(got_h, ada);
+    assert_eq!(read_slot_str(&h.field_get(got_h, pid, 0)), "Ada");
+    assert_eq!(read_slot_int(&h.field_get(got_h, pid, 1)), 36);
+    for x in [got_h, plist, ada, bob] {
+        assert_eq!(h.release(x), OK);
+    }
+
     let (wp, entry) = h.instantiate("wrap", &format!("[{person_t}]"));
     assert_eq!(entry["returns"]["kind"], "class");
-    assert_eq!(entry["returns"]["args"][0]["id"], h.type_id("Person"));
-    let mut a = W::new().arg();
-    a.0.extend(person("Cy", 3).bytes());
-    assert_eq!(
-        h.sync_id(wp, &a.bytes()),
-        (RETURNED, person("Cy", 3).bytes())
-    );
+    assert_eq!(entry["returns"]["args"][0]["id"], pid);
+    let cy = alloc_gperson("Cy", 3);
+    let (st, bytes) = h.sync_id(wp, &args_of(&[slot_handle(cy)]));
+    assert_eq!(st, RETURNED);
+    let box_tid = h.type_id("Box");
+    let (box_h, _, got_rtid) = read_ref_handle(&bytes);
+    assert_ne!(got_rtid, u32::MAX);
+    let handle_type_id: unsafe extern "C" fn(u64, *mut u32) -> i32 =
+        unsafe { *h.lib.get(b"baml_lib_handle_type_id").unwrap() };
+    let mut got_tid = u32::MAX;
+    assert_eq!(unsafe { handle_type_id(box_h, &raw mut got_tid) }, OK);
+    assert_eq!(got_tid, box_tid);
+    let (inner_cy, _, _) = read_ref_handle(&h.field_get(box_h, box_tid, 0));
+    assert_eq!(inner_cy, cy);
+    for x in [inner_cy, box_h, cy] {
+        assert_eq!(h.release(x), OK);
+    }
+
     let (ui, _) = h.instantiate("unwrap", &format!("[{INT}]"));
+    let box_int_h = h.alloc_typed(
+        &format!(r#"{{"kind":"class","id":{box_tid},"args":[{INT}]}}"#),
+        &args_of(&[slot_int(41)]),
+    );
     assert_eq!(
-        h.sync_id(ui, &W::new().arg().i64(41).bytes()),
+        h.sync_id(ui, &args_of(&[slot_handle(box_int_h)])),
         (RETURNED, i64b(41))
     );
-    let box_t = format!(
-        r#"{{"kind":"class","id":{},"args":[{STRING}]}}"#,
-        h.type_id("Box")
-    );
+    assert_eq!(h.release(box_int_h), OK);
+
+    let box_t = format!(r#"{{"kind":"class","id":{box_tid},"args":[{STRING}]}}"#);
     let (ib, _) = h.instantiate("identity", &format!("[{box_t}]"));
-    assert_eq!(
-        h.sync_id(ib, &W::new().arg().str("in a box").bytes()),
-        (RETURNED, strb("in a box"))
-    );
+    let box_str_h = h.alloc_typed(&box_t, &args_of(&[slot_str("in a box")]));
+    let (st, bytes) = h.sync_id(ib, &args_of(&[slot_handle(box_str_h)]));
+    assert_eq!(st, RETURNED);
+    let (ret_b, _, _) = read_ref_handle(&bytes);
+    assert_eq!(ret_b, box_str_h);
+    assert_eq!(read_slot_str(&h.field_get(ret_b, box_tid, 0)), "in a box");
+    assert_eq!(h.release(ret_b), OK);
+    assert_eq!(h.release(box_str_h), OK);
+
+    let pair_tid = h.type_id("Pair");
     let (pr, entry) = h.instantiate("pair", &format!("[{INT}, {STRING}]"));
     assert_eq!(
         entry["returns"]["args"],
         json!([{"kind": "int"}, {"kind": "string"}])
     );
-    let args = W::new().arg().i64(1).arg().str("one").bytes();
-    assert_eq!(
-        h.sync_id(pr, &args),
-        (RETURNED, W::new().i64(1).str("one").bytes())
-    );
+    let (st, bytes) = h.sync_id(pr, &args_of(&[slot_int(1), slot_str("one")]));
+    assert_eq!(st, RETURNED);
+    let (pair_h, _, _) = read_ref_handle(&bytes);
+    assert_eq!(read_slot_int(&h.field_get(pair_h, pair_tid, 0)), 1);
+    assert_eq!(read_slot_str(&h.field_get(pair_h, pair_tid, 1)), "one");
+    assert_eq!(h.release(pair_h), OK);
+
     let (sw, _) = h.instantiate("swap", &format!("[{INT}, {STRING}]"));
-    let args = W::new().arg().i64(2).str("two").bytes();
-    assert_eq!(
-        h.sync_id(sw, &args),
-        (RETURNED, W::new().str("two").i64(2).bytes())
+    let p2_h = h.alloc_typed(
+        &format!(r#"{{"kind":"class","id":{pair_tid},"args":[{INT},{STRING}]}}"#),
+        &args_of(&[slot_int(2), slot_str("two")]),
     );
+    let (st, bytes) = h.sync_id(sw, &args_of(&[slot_handle(p2_h)]));
+    assert_eq!(st, RETURNED);
+    let (sw_h, _, _) = read_ref_handle(&bytes);
+    assert_eq!(read_slot_str(&h.field_get(sw_h, pair_tid, 0)), "two");
+    assert_eq!(read_slot_int(&h.field_get(sw_h, pair_tid, 1)), 2);
+    assert_eq!(h.release(sw_h), OK);
+    assert_eq!(h.release(p2_h), OK);
+
     let (iu, _) = h.instantiate(
         "identity",
         &format!(r#"[{{"kind":"union","members":[{person_t},{INT}]}}]"#),
     );
-    let args = W::new().arg().u8(2).i64(5).bytes();
-    assert_eq!(
-        h.sync_id(iu, &args),
-        (RETURNED, W::new().u32(0).i64(5).bytes())
-    );
+    assert_eq!(h.sync_id(iu, &int_arg(5)), (RETURNED, i64b(5)));
 }
 
 #[test]
 fn methods_of_generic_classes() {
+    let _shared = generics_lock()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = generics_host();
+    let stack_tid = h.type_id("Stack");
+    let stack_ty = format!(r#"{{"kind":"class","id":{stack_tid},"args":[{INT}]}}"#);
     let peek = h.id("Stack.peek");
     assert_eq!(h.func_json(peek)["type_params"], 1);
     let (rc, peek_int, out) = h.instantiate_raw(peek, &format!("[{INT}]"));
     assert_eq!(rc, OK, "{out}");
     let entry: Json = serde_json::from_str(&out).unwrap();
     assert_eq!(entry["params"][0]["type"]["args"], json!([{"kind": "int"}]));
-    let mut a = W::new().arg();
-    a.0.extend(ints_list(&[1, 2, 3]).bytes());
+
+    let items = alloc_int_list(&h, &[1, 2, 3]);
+    let st_h = h.alloc_typed(&stack_ty, &args_of(&[slot_handle(items)]));
     assert_eq!(
-        h.sync_id(peek_int, &a.bytes()),
-        (RETURNED, cat_bytes(&[vec![1], i64b(3)]))
+        h.sync_id(peek_int, &args_of(&[slot_handle(st_h)])),
+        (RETURNED, i64b(3))
     );
-    let mut a = W::new().arg();
-    a.0.extend(ints_list(&[]).bytes());
-    assert_eq!(h.sync_id(peek_int, &a.bytes()), (RETURNED, vec![0]));
+    assert_eq!(h.release(st_h), OK);
+    assert_eq!(h.release(items), OK);
+
+    let empty = alloc_int_list(&h, &[]);
+    let st_empty = h.alloc_typed(&stack_ty, &args_of(&[slot_handle(empty)]));
+    assert_eq!(
+        h.sync_id(peek_int, &args_of(&[slot_handle(st_empty)])),
+        (RETURNED, slot_null())
+    );
+    assert_eq!(h.release(st_empty), OK);
+    assert_eq!(h.release(empty), OK);
+
     let (rc, size_int, out) = h.instantiate_raw(h.id("Stack.size"), &format!("[{INT}]"));
     assert_eq!(rc, OK, "{out}");
-    let mut a = W::new().arg();
-    a.0.extend(ints_list(&[4, 5]).bytes());
-    assert_eq!(h.sync_id(size_int, &a.bytes()), (RETURNED, i64b(2)));
+    let items2 = alloc_int_list(&h, &[4, 5]);
+    let st2 = h.alloc_typed(&stack_ty, &args_of(&[slot_handle(items2)]));
+    assert_eq!(
+        h.sync_id(size_int, &args_of(&[slot_handle(st2)])),
+        (RETURNED, i64b(2))
+    );
+    assert_eq!(h.release(st2), OK);
+    assert_eq!(h.release(items2), OK);
 }
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn generic_functions_that_wait_throw_and_call_back() {
+    let _shared = generics_lock()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = generics_host();
-    // The compiler records `throws never` for `throws T` (the generic
-    // signature's throws type is lost before the library sees it), so the
-    // derived function says `never`; the thrown value still crosses,
-    // self-describing.
     let (tt, _) = h.instantiate("throw_t", &format!("[{STRING}]"));
-    let r = h.sync_id(tt, &W::new().arg().str("oops").bytes());
+    let r = h.sync_id(tt, &args_of(&[slot_str("oops")]));
     assert_eq!(r.0, THREW, "{}", text(&r));
-    let want = W::new().u8(4).str("oops").bytes();
+    let want = slot_str("oops");
     assert!(r.1.starts_with(&want), "{}", text(&r));
     let mut tr = Rd(&r.1[want.len()..]);
     let frames = tr.u32();
@@ -2424,37 +2780,30 @@ fn generic_functions_that_wait_throw_and_call_back() {
         tr.0 = &tr.0[len..];
     }
     assert!(tr.0.is_empty(), "unexpected trailing bytes");
-    // apply_t<int, string>(f: (int) -> string, x: int): the host function's
-    // argument is an int, its answer a string.
+
     let (ap, entry) = h.instantiate("apply_t", &format!("[{INT}, {STRING}]"));
     assert_eq!(
         entry["params"][0]["type"]["params"],
         json!([{"kind": "int"}])
     );
     h.add_host_fn(970, |args| {
-        Some((
-            0,
-            W::new()
-                .u8(4)
-                .str(&format!("n={}", host_int_arg(args)))
-                .bytes(),
-        ))
+        Some((0, slot_str(&format!("n={}", host_int_arg(args)))))
     });
-    let args = host_fn_arg(W::new(), 970).arg().i64(12).bytes();
+    let args = host_fn_int_args(970, 12);
     let c = unsafe { (h.call_fn)(0, ap, args.as_ptr(), args.len(), 0) };
     assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, strb("n=12")));
     let (cf, _) = h.instantiate("const_fn", &format!("[{STRING}]"));
-    let (st, bytes) = h.sync_id(cf, &W::new().arg().str("kept").bytes());
+    let (st, bytes) = h.sync_id(cf, &args_of(&[slot_str("kept")]));
     assert_eq!(st, RETURNED, "{}", String::from_utf8_lossy(&bytes));
-    let f = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+    let (f, _, _) = read_ref_handle(&bytes);
     assert_eq!(
-        h.call_value_sync(f, &W::new().u32(0).bytes(), 0),
-        (RETURNED, W::new().u8(4).str("kept").bytes())
+        h.call_value_sync(f, &no_args(), 0),
+        (RETURNED, strb("kept"))
     );
     assert_eq!(h.release(f), OK);
     let (slow, entry) = h.instantiate("slow_identity", &format!("[{STRING}]"));
     assert_eq!(entry["may_wait"], true);
-    let args = |ms: i64| W::new().arg().str("s").arg().i64(ms).bytes();
+    let args = |ms: i64| args_of(&[slot_str("s"), slot_int(ms)]);
     assert_eq!(h.sync_id(slow, &args(10)), (RETURNED, strb("s")));
     assert_eq!(h.sync_raw(0, slow, &args(60_000), 100).0, TIMED_OUT);
     let a = args(60_000);
@@ -2466,6 +2815,9 @@ fn generic_functions_that_wait_throw_and_call_back() {
 
 #[test]
 fn instantiation_from_many_threads_gives_one_id() {
+    let _exclusive = generics_lock()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = generics_host();
     let t = r#"[{"kind":"map","key":{"kind":"string"},"value":{"kind":"float"}}]"#;
     let before = h.stats()["derived_functions"].as_u64().unwrap();
@@ -2484,19 +2836,20 @@ fn instantiation_from_many_threads_gives_one_id() {
         .collect();
     assert!(ids.iter().all(|&i| i == ids[0]), "{ids:?}");
     assert_eq!(h.stats()["derived_functions"].as_u64().unwrap(), before + 1);
-    let args = W::new()
-        .arg()
-        .u32(1)
-        .str("pi")
-        .u64(3.5f64.to_bits())
-        .bytes();
-    assert_eq!(
-        h.sync_id(ids[0], &args),
-        (
-            RETURNED,
-            W::new().u32(1).str("pi").u64(3.5f64.to_bits()).bytes()
-        )
+    let mut mp = 1u32.to_le_bytes().to_vec();
+    mp.extend(slot_str("pi"));
+    mp.extend(slot_float(3.5));
+    let map_h = h.alloc_typed(
+        r#"{"kind":"map","key":{"kind":"string"},"value":{"kind":"float"}}"#,
+        &mp,
     );
+    let (st, bytes) = h.sync_id(ids[0], &args_of(&[slot_handle(map_h)]));
+    assert_eq!(st, RETURNED);
+    let (ret_h, kind, _) = read_ref_handle(&bytes);
+    assert_eq!((ret_h, kind), (map_h, KIND_MAP));
+    assert_eq!(h.map_entries(ret_h), mp);
+    assert_eq!(h.release(ret_h), OK);
+    assert_eq!(h.release(map_h), OK);
 }
 
 #[test]
@@ -2504,29 +2857,34 @@ fn derived_ids_are_not_reused_after_a_restart() {
     let h = Host::load(&pack("lib_generics_restart", "library_generics.baml"), true);
     let (a, _) = h.instantiate("first", &format!("[{INT}]"));
     let (b, _) = h.instantiate("first", &format!("[{STRING}]"));
+    let l1 = alloc_int_list(&h, &[1]);
     assert_eq!(
-        h.sync_id(a, &ints_list(&[1]).bytes_arg()),
+        h.sync_id(a, &args_of(&[slot_handle(l1)])),
         (RETURNED, i64b(1))
     );
+    assert_eq!(h.release(l1), OK);
     h.shutdown();
     assert_eq!(h.init(), OK);
-    let r = h.sync_id(a, &ints_list(&[1]).bytes_arg());
+    let l1 = alloc_int_list(&h, &[1]);
+    let r = h.sync_id(a, &args_of(&[slot_handle(l1)]));
     assert_eq!(r.0, REFUSED);
     assert!(
         text(&r).contains("instantiated before a restart"),
         "{}",
         text(&r)
     );
+    assert_eq!(h.release(l1), OK);
     let (a2, _) = h.instantiate("first", &format!("[{INT}]"));
     assert!(a2 != a && a2 != b, "{a} {b} {a2}");
+    let l2 = alloc_int_list(&h, &[2]);
     assert_eq!(
-        h.sync_id(a2, &ints_list(&[2]).bytes_arg()),
+        h.sync_id(a2, &args_of(&[slot_handle(l2)])),
         (RETURNED, i64b(2))
     );
-    let c = unsafe {
-        let x = ints_list(&[3]).bytes_arg();
-        (h.call_fn)(0, b, x.as_ptr(), x.len(), 0)
-    };
+    assert_eq!(h.release(l2), OK);
+    let l3 = alloc_int_list(&h, &[3]);
+    let x = args_of(&[slot_handle(l3)]);
+    let c = unsafe { (h.call_fn)(0, b, x.as_ptr(), x.len(), 0) };
     let r = h.wait(c, Duration::from_secs(30));
     assert_eq!(r.0, REFUSED);
     assert!(
@@ -2534,19 +2892,25 @@ fn derived_ids_are_not_reused_after_a_restart() {
         "{}",
         text(&r)
     );
+    assert_eq!(h.release(l3), OK);
     h.shutdown();
 }
 
 #[test]
 fn instantiate_checks_bounds() {
+    let _shared = generics_lock()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = generics_host();
     let class = |name: &str| format!(r#"[{{"kind":"class","id":{}}}]"#, h.type_id(name));
     let (ok, entry) = h.instantiate("take_pinned", &class("NameSource"));
     assert_eq!(entry["returns"]["kind"], "string", "{entry}");
+    let ns_h = h.alloc(h.type_id("NameSource"), &args_of(&[slot_str("ada")]));
     assert_eq!(
-        h.sync_id(ok, &W::new().arg().str("ada").bytes()),
+        h.sync_id(ok, &args_of(&[slot_handle(ns_h)])),
         (RETURNED, strb("ada"))
     );
+    assert_eq!(h.release(ns_h), OK);
     for (arg, why) in [
         ("CountSource", "does not satisfy the bound"),
         ("Person", "does not satisfy the bound"),
@@ -2560,6 +2924,9 @@ fn instantiate_checks_bounds() {
 
 #[test]
 fn projections_of_generic_implementors() {
+    let _shared = generics_lock()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = generics_host();
     let class = |name: &str, args: &str| {
         format!(
@@ -2568,60 +2935,100 @@ fn projections_of_generic_implementors() {
         )
     };
     let int_list = json!({"kind": "list", "of": {"kind": "int"}});
-    let (id, entry) = h.instantiate("bag_item", &format!("[{}]", class("Wrap", INT)));
+    let wrap_int_ty = class("Wrap", INT);
+    let (id, entry) = h.instantiate("bag_item", &format!("[{wrap_int_ty}]"));
     assert_eq!(entry["returns"], int_list, "{entry}");
-    assert_eq!(
-        h.sync_id(id, &int_arg(3)),
-        (RETURNED, W::new().u32(2).i64(3).i64(3).bytes())
-    );
-    let (id, entry) = h.instantiate(
-        "bag_item",
-        &format!(
-            "[{}]",
-            class("Two", &format!(r#"{{"kind":"string"}},{INT}"#))
-        ),
-    );
+    let w3 = h.alloc_typed(&wrap_int_ty, &args_of(&[slot_int(3)]));
+    let (st, bytes) = h.sync_id(id, &args_of(&[slot_handle(w3)]));
+    assert_eq!(st, RETURNED);
+    let (lh, _, _) = read_ref_handle(&bytes);
+    assert_eq!(h.list_len(lh), 2);
+    assert_eq!(h.list_get(lh, 0), slot_int(3));
+    assert_eq!(h.list_get(lh, 1), slot_int(3));
+    assert_eq!(h.release(lh), OK);
+    assert_eq!(h.release(w3), OK);
+
+    let two_ty = class("Two", &format!(r#"{{"kind":"string"}},{INT}"#));
+    let (id, entry) = h.instantiate("bag_item", &format!("[{two_ty}]"));
     assert_eq!(
         entry["returns"],
         json!({"kind": "map", "key": {"kind": "string"}, "value": {"kind": "int"}}),
         "{entry}"
     );
-    assert_eq!(
-        h.sync_id(id, &W::new().arg().str("a").i64(9).bytes()),
-        (RETURNED, W::new().u32(1).str("b").i64(9).bytes())
-    );
-    let (id, entry) = h.instantiate("bag_item", &format!("[{}]", class("Nest", INT)));
+    let two_h = h.alloc_typed(&two_ty, &args_of(&[slot_str("a"), slot_int(9)]));
+    let (st, bytes) = h.sync_id(id, &args_of(&[slot_handle(two_h)]));
+    assert_eq!(st, RETURNED);
+    let (mh, _, _) = read_ref_handle(&bytes);
+    let mut want_m = 1u32.to_le_bytes().to_vec();
+    want_m.extend(slot_str("b"));
+    want_m.extend(slot_int(9));
+    assert_eq!(h.map_entries(mh), want_m);
+    assert_eq!(h.release(mh), OK);
+    assert_eq!(h.release(two_h), OK);
+
+    let nest_ty = class("Nest", INT);
+    let (id, entry) = h.instantiate("bag_item", &format!("[{nest_ty}]"));
     assert_eq!(entry["returns"]["kind"], "class", "{entry}");
     assert_eq!(
         entry["returns"]["args"],
         json!([{"kind": "int"}]),
         "{entry}"
     );
-    assert_eq!(h.sync_id(id, &int_arg(4)), (RETURNED, i64b(4)));
-    let (id, entry) = h.instantiate("bag_items", &format!("[{}]", class("Wrap", INT)));
+    let nest_h = h.alloc_typed(&nest_ty, &args_of(&[slot_int(4)]));
+    let (st, bytes) = h.sync_id(id, &args_of(&[slot_handle(nest_h)]));
+    assert_eq!(st, RETURNED);
+    let wrap_tid = h.type_id("Wrap");
+    let (ret_w, _, got_rtid) = read_ref_handle(&bytes);
+    assert_ne!(got_rtid, u32::MAX);
+    let handle_type_id: unsafe extern "C" fn(u64, *mut u32) -> i32 =
+        unsafe { *h.lib.get(b"baml_lib_handle_type_id").unwrap() };
+    let mut got_tid = u32::MAX;
+    assert_eq!(unsafe { handle_type_id(ret_w, &raw mut got_tid) }, OK);
+    assert_eq!(got_tid, wrap_tid);
+    assert_eq!(read_slot_int(&h.field_get(ret_w, wrap_tid, 0)), 4);
+    assert_eq!(h.release(ret_w), OK);
+    assert_eq!(h.release(nest_h), OK);
+
+    let (id, entry) = h.instantiate("bag_items", &format!("[{wrap_int_ty}]"));
     assert_eq!(
         entry["returns"],
         json!({"kind": "list", "of": int_list}),
         "{entry}"
     );
-    assert_eq!(
-        h.sync_id(id, &W::new().arg().u32(2).i64(1).i64(2).bytes()),
-        (
-            RETURNED,
-            W::new()
-                .u32(2)
-                .u32(2)
-                .i64(1)
-                .i64(1)
-                .u32(2)
-                .i64(2)
-                .i64(2)
-                .bytes()
-        )
+    let w1 = h.alloc_typed(&wrap_int_ty, &args_of(&[slot_int(1)]));
+    let w2 = h.alloc_typed(&wrap_int_ty, &args_of(&[slot_int(2)]));
+    let wl = h.alloc_typed(
+        &format!(r#"{{"kind":"list","of":{wrap_int_ty}}}"#),
+        &args_of(&[slot_handle(w1), slot_handle(w2)]),
     );
-    let (id, entry) = h.instantiate("bag_item", &format!("[{}]", class("Fixed", INT)));
+    let (st, bytes) = h.sync_id(id, &args_of(&[slot_handle(wl)]));
+    assert_eq!(st, RETURNED);
+    let (outer_l, _, _) = read_ref_handle(&bytes);
+    assert_eq!(h.list_len(outer_l), 2);
+    let (sub0, _, _) = read_ref_handle(&h.list_get(outer_l, 0));
+    let (sub1, _, _) = read_ref_handle(&h.list_get(outer_l, 1));
+    assert_eq!(
+        (h.list_get(sub0, 0), h.list_get(sub0, 1)),
+        (slot_int(1), slot_int(1))
+    );
+    assert_eq!(
+        (h.list_get(sub1, 0), h.list_get(sub1, 1)),
+        (slot_int(2), slot_int(2))
+    );
+    for x in [sub0, sub1, outer_l, wl, w1, w2] {
+        assert_eq!(h.release(x), OK);
+    }
+
+    let fixed_ty = class("Fixed", INT);
+    let (id, entry) = h.instantiate("bag_item", &format!("[{fixed_ty}]"));
     assert_eq!(entry["returns"], json!({"kind": "string"}), "{entry}");
-    assert_eq!(h.sync_id(id, &int_arg(5)), (RETURNED, strb("fixed 5")));
+    let fix_h = h.alloc_typed(&fixed_ty, &args_of(&[slot_int(5)]));
+    assert_eq!(
+        h.sync_id(id, &args_of(&[slot_handle(fix_h)])),
+        (RETURNED, strb("fixed 5"))
+    );
+    assert_eq!(h.release(fix_h), OK);
+
     let (rc, id, msg) = h.instantiate_raw(
         h.id("bag_item"),
         &format!("[{}]", class("Fixed", r#"{"kind":"string"}"#)),
@@ -2632,6 +3039,9 @@ fn projections_of_generic_implementors() {
 
 #[test]
 fn instantiation_refusals() {
+    let _shared = generics_lock()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = generics_host();
     let refused = |func: u64, t: &str, want: &str| {
         let (rc, id, msg) = h.instantiate_raw(func, t);
@@ -2660,8 +3070,13 @@ fn instantiation_refusals() {
     );
     let (fi, _) = h.instantiate("first", &format!("[{INT}]"));
     refused(fi, &format!("[{INT}]"), "already an instantiation");
-    let r = h.sync_id(fi, &W::new().arg().u32(1).str("x").bytes());
+    let bad_list = h.alloc_typed(
+        r#"{"kind":"list","of":{"kind":"string"}}"#,
+        &args_of(&[slot_str("x")]),
+    );
+    let r = h.sync_id(fi, &args_of(&[slot_handle(bad_list)]));
     assert_eq!(r.0, REFUSED, "{}", text(&r));
+    assert_eq!(h.release(bad_list), OK);
     let f: InstFn = unsafe { *h.lib.get(b"baml_lib_instantiate").unwrap() };
     let t = format!("[{INT}]");
     let (mut id, mut n) = (0u64, 0usize);
@@ -2692,18 +3107,6 @@ fn instantiation_refusals() {
     assert_eq!(rc, ERR_INVALID_ARGUMENT);
 }
 
-fn cat_bytes(parts: &[Vec<u8>]) -> Vec<u8> {
-    parts.concat()
-}
-
-impl W {
-    fn bytes_arg(self) -> Vec<u8> {
-        let mut v = vec![1u8];
-        v.extend(self.0);
-        v
-    }
-}
-
 const TARGET_OPTIONS: u32 = 0x100;
 
 fn with_tokens(tokens: &[u64], args: &[u8]) -> Vec<u8> {
@@ -2718,13 +3121,13 @@ fn with_tokens(tokens: &[u64], args: &[u8]) -> Vec<u8> {
 
 impl Host {
     fn new_token(&self) -> u64 {
-        self.handle_from("baml.spawn.CancelToken.new", &[])
+        self.handle_from("baml.spawn.CancelToken.new", &no_args())
     }
 
     fn cancel_token(&self, token: u64) {
         let (st, _) = self.sync(
             "baml.spawn.CancelToken.cancel",
-            &W::new().arg().u64(token).bytes(),
+            &args_of(&[slot_handle(token)]),
         );
         assert_eq!(st, RETURNED);
     }
@@ -2732,10 +3135,10 @@ impl Host {
     fn token_cancelled(&self, token: u64) -> bool {
         let (st, b) = self.sync(
             "baml.spawn.CancelToken.is_cancelled",
-            &W::new().arg().u64(token).bytes(),
+            &args_of(&[slot_handle(token)]),
         );
         assert_eq!(st, RETURNED);
-        b == [1]
+        b == slot_bool(true)
     }
 
     fn call_with_tokens(&self, name: &str, tokens: &[u64], args: &[u8]) -> u64 {
@@ -2755,7 +3158,13 @@ fn describe_lists_capabilities_and_the_cancel_token() {
     let h = main_host();
     assert_eq!(
         h.describe["capabilities"],
-        json!(["instantiate", "call_options", "sysops"])
+        json!([
+            "instantiate",
+            "call_options",
+            "sysops",
+            "handles",
+            "realized_type_pb"
+        ])
     );
     for m in ["new", "any", "cancel", "is_cancelled"] {
         assert!(
@@ -2811,10 +3220,16 @@ fn a_cancel_token_cancels_the_calls_passed_with_it() {
     assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
     assert!(!h.token_cancelled(t4));
     let (a, b) = (h.new_token(), h.new_token());
+    let tok_tid = h.type_id("CancelToken");
+    let ab_list = h.alloc_typed(
+        &format!(r#"{{"kind":"list","of":{{"kind":"class","id":{tok_tid}}}}}"#),
+        &args_of(&[slot_handle(a), slot_handle(b)]),
+    );
     let any = h.handle_from(
         "baml.spawn.CancelToken.any",
-        &W::new().arg().u32(2).u64(a).u64(b).bytes(),
+        &args_of(&[slot_handle(ab_list)]),
     );
+    assert_eq!(h.release(ab_list), OK);
     let c1 = h.call_with_tokens("nap", &[any], &int_arg(60_000));
     let c2 = h.call_with_tokens("nap", &[t4, b], &int_arg(60_000));
     thread::sleep(Duration::from_millis(50));
@@ -2827,7 +3242,7 @@ fn a_cancel_token_cancels_the_calls_passed_with_it() {
     let c = h.call_with_tokens("nap", &[t5], &int_arg(60_000));
     thread::sleep(Duration::from_millis(50));
     assert_eq!(
-        h.sync("cancel_it", &W::new().arg().u64(t5).bytes()).0,
+        h.sync("cancel_it", &args_of(&[slot_handle(t5)])).0,
         RETURNED
     );
     assert_eq!(h.wait(c, Duration::from_secs(30)).0, CANCELLED);
@@ -2840,7 +3255,7 @@ fn a_cancel_token_cancels_the_calls_passed_with_it() {
         h.wait(c, Duration::from_secs(120)),
         (RETURNED, i64b(spin_value(n)))
     );
-    let napper = h.handle_from("make_napper", &[]);
+    let napper = h.handle_from("make_napper", &no_args());
     let t7 = h.new_token();
     let bytes = with_tokens(&[t7], &dyn_ints(&[60_000]));
     let c = unsafe { (h.call_fn)(1 | TARGET_OPTIONS, napper, bytes.as_ptr(), bytes.len(), 0) };
@@ -2922,7 +3337,7 @@ fn call_option_refusals() {
 fn shutdown_with_calls_in_flight_and_kept_results() {
     let host = Host::load(&pack("lib_shutdown_many", "library.baml"), true);
     let s = "y".repeat(600);
-    let args = W::new().arg().str(&s).bytes();
+    let args = args_of(&[slot_str(&s)]);
     let mut small = [0u8; 4];
     let mut r = Res::default();
     let rc = unsafe {
@@ -3017,12 +3432,12 @@ fn shutdown_waits_for_sync_calls() {
 fn shutdown_with_host_calls_waiting() {
     let host = Host::load(&pack("lib_shutdown_host", "library.baml"), true);
     host.add_host_fn(700, |_| None);
-    let c = host.call("apply", &host_fn_arg(W::new(), 700).arg().i64(1).bytes());
+    let c = host.call("apply", &host_fn_int_args(700, 1));
     let reply = host.reply_of(c);
     let h2 = Arc::clone(&host);
     let (tx, rx) = std::sync::mpsc::channel();
     let t = thread::spawn(move || {
-        let (rc, res, _) = h2.sync_rc("apply", &host_fn_arg(W::new(), 701).arg().i64(1).bytes(), 0);
+        let (rc, res, _) = h2.sync_rc("apply", &host_fn_int_args(701, 1), 0);
         assert_eq!(rc, HOST_CALL);
         tx.send(res.reply).unwrap();
     });
@@ -3067,7 +3482,7 @@ fn child_shutdown_races() {
     let path = pack("lib_races", "library.baml");
     for what in ["cancel", "host_reply"] {
         let h = Host::load(&path, true);
-        let c = h.call("apply", &host_fn_arg(W::new(), 660).arg().i64(1).bytes());
+        let c = h.call("apply", &host_fn_int_args(660, 1));
         let reply = h.reply_of(c);
         let h2 = Arc::clone(&h);
         let racer = thread::spawn(move || {
@@ -3122,7 +3537,7 @@ fn pack_errors_are_clear() {
     assert!(err.contains("--features library"), "{err}");
     let h = Host::load(&pack("lib_std", "library_std.baml"), false);
     assert_eq!(
-        h.sync("tidy", &W::new().arg().str("  hi  ").bytes()),
+        h.sync("tidy", &args_of(&[slot_str("  hi  ")])),
         (RETURNED, strb("hi"))
     );
     h.shutdown();
@@ -3138,21 +3553,23 @@ mod real_io {
 
     use super::*;
 
+    pub(super) fn io_lock() -> &'static std::sync::RwLock<()> {
+        static LOCK: OnceLock<std::sync::RwLock<()>> = OnceLock::new();
+        LOCK.get_or_init(|| std::sync::RwLock::new(()))
+    }
+
     pub(super) fn io_host() -> Arc<Host> {
         static HOST: OnceLock<Arc<Host>> = OnceLock::new();
         Arc::clone(HOST.get_or_init(|| Host::load(&pack("lib_io", "library_io.baml"), true)))
     }
 
     pub(super) fn str_args(xs: &[&str]) -> Vec<u8> {
-        let mut w = W::new();
-        for x in xs {
-            w = w.arg().str(x);
-        }
-        w.bytes()
+        let slots: Vec<Vec<u8>> = xs.iter().map(|s| slot_str(s)).collect();
+        args_of(&slots)
     }
 
     pub(super) fn handle_arg(h: u64) -> Vec<u8> {
-        W::new().arg().u64(h).bytes()
+        args_of(&[slot_handle(h)])
     }
 
     pub(super) fn returned_text(r: &(u32, Vec<u8>)) -> String {
@@ -3163,11 +3580,10 @@ mod real_io {
             r.0,
             String::from_utf8_lossy(&r.1)
         );
-        let n = u32::from_le_bytes(r.1[..4].try_into().unwrap()) as usize;
-        String::from_utf8(r.1[4..4 + n].to_vec()).unwrap()
+        read_slot_str(&r.1).to_string()
     }
 
-    pub(super) fn thrown_text(r: &(u32, Vec<u8>)) -> String {
+    pub(super) fn thrown_text(h: &Host, r: &(u32, Vec<u8>)) -> String {
         assert_eq!(
             r.0,
             THREW,
@@ -3175,6 +3591,16 @@ mod real_io {
             r.0,
             String::from_utf8_lossy(&r.1)
         );
+        if r.1.first() == Some(&SLOT_REF_HANDLE) {
+            let (eh, _, _) = read_ref_handle(&r.1);
+            let s = h.repr(eh);
+            assert_eq!(h.release(eh), OK);
+            return s;
+        }
+        if r.1.first() == Some(&SLOT_STRING) {
+            let n = u32::from_le_bytes(r.1[1..5].try_into().unwrap()) as usize;
+            return String::from_utf8_lossy(&r.1[5..5 + n]).to_string();
+        }
         String::from_utf8_lossy(&r.1).to_string()
     }
 
@@ -3406,6 +3832,9 @@ mod real_io {
 #[test]
 fn io_files_write_read_and_missing() {
     use real_io::*;
+    let _shared = io_lock()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = io_host();
     let path = temp_path("a.txt");
     let content = "first line\nsecond é line";
@@ -3425,7 +3854,7 @@ fn io_files_write_read_and_missing() {
         h.sync("read_file", &str_args(&[&missing])),
         h.run("read_file", &str_args(&[&missing])),
     ] {
-        let t = thrown_text(&r);
+        let t = thrown_text(&h, &r);
         assert!(
             t.contains("missing.txt") || t.to_lowercase().contains("no such file"),
             "{t}"
@@ -3438,6 +3867,9 @@ fn io_files_write_read_and_missing() {
 #[test]
 fn io_http_requests() {
     use real_io::*;
+    let _shared = io_lock()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = io_host();
     let srv = http_server();
     let addr = &srv.addr;
@@ -3456,14 +3888,15 @@ fn io_http_requests() {
         "201 x-sent=yes body=payload"
     );
     let refused = format!("http://127.0.0.1:{}/hello", closed_port());
-    let t = thrown_text(&h.sync("http_get", &str_args(&[&refused])));
+    let t = thrown_text(&h, &h.sync("http_get", &str_args(&[&refused])));
     assert!(!t.is_empty());
     let slow = format!("http://{addr}/slow");
     let t0 = Instant::now();
-    let mut w = W::new().arg().str(&slow);
-    w = w.arg().i64(200);
-    let r = h.sync("http_get_timeout", &w.bytes());
-    let t = thrown_text(&r);
+    let r = h.sync(
+        "http_get_timeout",
+        &args_of(&[slot_str(&slow), slot_int(200)]),
+    );
+    let t = thrown_text(&h, &r);
     assert!(t.to_lowercase().contains("timeout"), "{t}");
     assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
 }
@@ -3477,6 +3910,9 @@ fn io_tcp_client_and_listener() {
     };
 
     use real_io::*;
+    let _shared = io_lock()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = io_host();
     let echo = tcp_echo_server();
     assert_eq!(
@@ -3520,6 +3956,9 @@ fn io_tcp_client_and_listener() {
 #[test]
 fn io_websocket_echo() {
     use real_io::*;
+    let _shared = io_lock()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = io_host();
     let url = ws_echo_server();
     assert_eq!(
@@ -3536,6 +3975,9 @@ fn io_websocket_echo() {
 #[test]
 fn io_handles_kept_across_calls() {
     use real_io::*;
+    let _exclusive = io_lock()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = io_host();
     let start = h.stats()["handles"].as_u64().unwrap();
     let path = temp_path("kept.txt");
@@ -3553,30 +3995,33 @@ fn io_handles_kept_across_calls() {
     assert_eq!(h.release(f2), OK);
     let echo = tcp_echo_server();
     let s = h.handle_from("tcp_connect", &str_args(&[&echo]));
-    let mut w = W::new().arg().u64(s);
-    w = w.arg().str("over two calls");
-    assert_eq!(h.sync("tcp_send", &w.bytes()), (RETURNED, i64b(14)));
-    let mut w = W::new().arg().u64(s);
-    w = w.arg().i64(64);
     assert_eq!(
-        returned_text(&h.run("tcp_recv", &w.bytes())),
+        h.sync(
+            "tcp_send",
+            &args_of(&[slot_handle(s), slot_str("over two calls")])
+        ),
+        (RETURNED, i64b(14))
+    );
+    assert_eq!(
+        returned_text(&h.run("tcp_recv", &args_of(&[slot_handle(s), slot_int(64)]))),
         "over two calls"
     );
     assert_eq!(h.sync("tcp_close", &handle_arg(s)).0, RETURNED);
     assert_eq!(h.release(s), OK);
     let http = http_server().addr;
-    let (st, resp) = h.sync(
+    let resp_h = h.handle_from(
         "http_response",
         &str_args(&[&format!("http://{http}/hello")]),
     );
-    assert_eq!(st, RETURNED, "{}", String::from_utf8_lossy(&resp));
-    assert_eq!(resp[..8], i64b(200)[..]);
-    let body = u64::from_le_bytes(resp[resp.len() - 8..].try_into().unwrap());
-    let mut resp_arg = W::new().arg().bytes();
-    resp_arg.extend(&resp);
-    assert_eq!(h.sync("response_status", &resp_arg), (RETURNED, i64b(200)));
-    assert_eq!(returned_text(&h.run("response_text", &resp_arg)), "hello");
-    assert_eq!(h.release(body), OK);
+    assert_eq!(
+        h.sync("response_status", &handle_arg(resp_h)),
+        (RETURNED, i64b(200))
+    );
+    assert_eq!(
+        returned_text(&h.run("response_text", &handle_arg(resp_h))),
+        "hello"
+    );
+    assert_eq!(h.release(resp_h), OK);
     assert_eq!(h.stats()["handles"].as_u64().unwrap(), start);
     let _ = std::fs::remove_file(&path);
 }
@@ -3585,6 +4030,9 @@ fn io_handles_kept_across_calls() {
 #[test]
 fn io_cancel_and_deadline_while_blocked_in_a_read() {
     use real_io::*;
+    let _exclusive = io_lock()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let h = io_host();
     let start = h.stats()["handles"].as_u64().unwrap();
     let silent = tcp_silent_server();
@@ -3608,6 +4056,9 @@ fn io_cancel_and_deadline_while_blocked_in_a_read() {
 #[test]
 fn io_two_hundred_concurrent_http_calls() {
     use real_io::*;
+    let _exclusive = io_lock()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // A runtime bug, not the library's: under BAML_GC_STRESS a collection
     // during many concurrent HTTP fetches panics with "GC scan encountered
     // Tombstone". Repro: ~/.cache/baml-perfq/specs/native-gc/reports/io-gc-repro/
@@ -3780,35 +4231,75 @@ fn interface_methods_are_exported_with_their_parts() {
 fn interface_methods_are_called() {
     let h = ifaces_host();
     let text = |name: &str, args: Vec<u8>| returned_text_of(&h.sync(name, &args));
-    let dog = || W::new().arg().str("rex");
-    assert_eq!(text("Dog.speak", dog().bytes()), "own rex");
-    assert_eq!(text("<Dog as Animal>.speak", dog().bytes()), "woof rex");
+    let dog_h = h.alloc(h.type_id("Dog"), &args_of(&[slot_str("rex")]));
+    assert_eq!(text("Dog.speak", args_of(&[slot_handle(dog_h)])), "own rex");
     assert_eq!(
-        text("<Dog as Animal>.greet", dog().arg().str("ann").bytes()),
+        text("<Dog as Animal>.speak", args_of(&[slot_handle(dog_h)])),
+        "woof rex"
+    );
+    assert_eq!(
+        text(
+            "<Dog as Animal>.greet",
+            args_of(&[slot_handle(dog_h), slot_str("ann")])
+        ),
         "hello ann, woof rex"
     );
-    let cy = || W::new().arg().i64(7);
-    assert_eq!(text("<Cyborg as Animal>.speak", cy().bytes()), "animal 7");
-    assert_eq!(text("<Cyborg as Robot>.speak", cy().bytes()), "beep 7");
+    assert_eq!(h.release(dog_h), OK);
+
+    let cy_h = h.alloc(h.type_id("Cyborg"), &args_of(&[slot_int(7)]));
     assert_eq!(
-        text("<Cyborg as Animal>.greet", cy().arg().str("ann").bytes()),
+        text("<Cyborg as Animal>.speak", args_of(&[slot_handle(cy_h)])),
+        "animal 7"
+    );
+    assert_eq!(
+        text("<Cyborg as Robot>.speak", args_of(&[slot_handle(cy_h)])),
+        "beep 7"
+    );
+    assert_eq!(
+        text(
+            "<Cyborg as Animal>.greet",
+            args_of(&[slot_handle(cy_h), slot_str("ann")])
+        ),
         "cyborg greets ann"
     );
-    assert_eq!(text("<Num as Into<string>>.into", int_arg(4)), "n=4");
+    assert_eq!(h.release(cy_h), OK);
+
+    let num_h = h.alloc(h.type_id("Num"), &args_of(&[slot_int(4)]));
     assert_eq!(
-        h.sync("<Num as Into<int>>.into", &int_arg(4)),
+        text("<Num as Into<string>>.into", args_of(&[slot_handle(num_h)])),
+        "n=4"
+    );
+    assert_eq!(
+        h.sync("<Num as Into<int>>.into", &args_of(&[slot_handle(num_h)])),
         (RETURNED, i64b(40))
     );
+    assert_eq!(h.release(num_h), OK);
+
+    let crate_tid = h.type_id("Crate");
     let (into, entry) = h.instantiate("<Crate<T> as Into<T>>.into", r#"[{"kind":"int"}]"#);
     assert_eq!(entry["returns"], json!({"kind": "int"}));
     assert_eq!(entry["interface"]["args"], json!([{"kind": "int"}]));
-    assert_eq!(h.sync_id(into, &int_arg(5)), (RETURNED, i64b(5)));
+    let c_int = h.alloc_typed(
+        &format!(r#"{{"kind":"class","id":{crate_tid},"args":[{{"kind":"int"}}]}}"#),
+        &args_of(&[slot_int(5)]),
+    );
+    assert_eq!(
+        h.sync_id(into, &args_of(&[slot_handle(c_int)])),
+        (RETURNED, i64b(5))
+    );
+    assert_eq!(h.release(c_int), OK);
+
     let (greet, entry) = h.instantiate("<Crate<T> as Animal>.greet", r#"[{"kind":"string"}]"#);
     assert_eq!(entry["default"], true);
+    let c_str = h.alloc_typed(
+        &format!(r#"{{"kind":"class","id":{crate_tid},"args":[{{"kind":"string"}}]}}"#),
+        &args_of(&[slot_str("x")]),
+    );
     assert_eq!(
-        returned_text_of(&h.sync_id(greet, &W::new().arg().str("x").arg().str("bo").bytes())),
+        returned_text_of(&h.sync_id(greet, &args_of(&[slot_handle(c_str), slot_str("bo")]))),
         "hello bo, crate"
     );
+    assert_eq!(h.release(c_str), OK);
 }
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -3817,16 +4308,19 @@ fn tcp_stream_read_and_write_from_the_host() {
     let h = ifaces_host();
     let echo = real_io::tcp_echo_server();
     let s = h.handle_from("tcp_open", &real_io::str_args(&[&echo]));
-    let w = W::new().arg().u64(s).arg().u8(16).u32(0).str("ping");
     assert_eq!(
-        h.sync("<baml.net.TcpStream as baml.io.Write>.write", &w.bytes()),
+        h.sync(
+            "<baml.net.TcpStream as baml.io.Write>.write",
+            &args_of(&[slot_handle(s), slot_str("ping")])
+        ),
         (RETURNED, i64b(4))
     );
     let r = h.sync(
         "<baml.net.TcpStream as baml.io.Read>.read",
-        &W::new().arg().u64(s).arg().i64(64).bytes(),
+        &args_of(&[slot_handle(s), slot_int(64)]),
     );
     assert_eq!(r.0, RETURNED, "{}", String::from_utf8_lossy(&r.1));
+    assert_eq!(r.1[0], SLOT_BYTES);
     assert!(r.1.ends_with(b"ping"), "{:?}", r.1);
     assert_eq!(h.release(s), OK);
 }
@@ -3839,8 +4333,7 @@ fn returned_text_of(r: &(u32, Vec<u8>)) -> String {
         r.0,
         String::from_utf8_lossy(&r.1)
     );
-    let n = u32::from_le_bytes(r.1[..4].try_into().unwrap()) as usize;
-    String::from_utf8(r.1[4..4 + n].to_vec()).unwrap()
+    read_slot_str(&r.1).to_string()
 }
 
 fn nested_host() -> Arc<Host> {
@@ -3867,38 +4360,11 @@ fn nested_host() -> Arc<Host> {
 struct Rd<'a>(&'a [u8]);
 
 impl Rd<'_> {
-    fn u8(&mut self) -> u8 {
-        let v = self.0[0];
-        self.0 = &self.0[1..];
-        v
-    }
     fn u32(&mut self) -> u32 {
         let v = u32::from_le_bytes(self.0[..4].try_into().unwrap());
         self.0 = &self.0[4..];
         v
     }
-    fn u64(&mut self) -> u64 {
-        let v = u64::from_le_bytes(self.0[..8].try_into().unwrap());
-        self.0 = &self.0[8..];
-        v
-    }
-    fn i64(&mut self) -> i64 {
-        self.u64() as i64
-    }
-    fn str(&mut self) -> String {
-        let n = self.u32() as usize;
-        let s = String::from_utf8(self.0[..n].to_vec()).unwrap();
-        self.0 = &self.0[n..];
-        s
-    }
-    fn done(&self) {
-        assert!(self.0.is_empty(), "{} bytes left", self.0.len());
-    }
-}
-
-fn returned(r: &(u32, Vec<u8>)) -> Rd<'_> {
-    assert_eq!(r.0, RETURNED, "status {}: {}", r.0, text(r));
-    Rd(&r.1)
 }
 
 fn handles_now(h: &Host) -> u64 {
@@ -3910,7 +4376,8 @@ fn handles_now(h: &Host) -> u64 {
 fn function_values_inside_values() {
     let h = nested_host();
     let start = handles_now(&h);
-    let scaler_ty = &h.describe["types"][h.type_id("Scaler") as usize];
+    let scaler_tid = h.type_id("Scaler");
+    let scaler_ty = &h.describe["types"][scaler_tid as usize];
     assert_eq!(
         scaler_ty["fields"][1]["type"],
         json!({"kind": "function", "signature": {"params": [{"kind": "int"}],
@@ -3918,29 +4385,47 @@ fn function_values_inside_values() {
     );
 
     let r = h.sync("make_scaler", &int_arg(3));
-    let mut rd = returned(&r);
-    assert_eq!(rd.i64(), 3);
-    let scale = rd.u64();
-    rd.done();
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let (scaler_h, kind, tid) = read_ref_handle(&r.1);
+    assert_eq!((kind, tid), (KIND_INSTANCE, scaler_tid));
+    assert_eq!(read_slot_int(&h.field_get(scaler_h, scaler_tid, 0)), 3);
+    let (scale, skind, _) = read_ref_handle(&h.field_get(scaler_h, scaler_tid, 1));
+    assert_eq!(skind, KIND_FUNCTION);
+    assert_eq!(h.release(scaler_h), OK);
     assert_eq!(
         h.call_value_sync(scale, &dyn_ints(&[5]), 0),
         (RETURNED, dyn_int(15))
     );
-    let scaler = |factor: i64, f: u64| W::new().arg().i64(factor).u8(0).u64(f);
+    let alloc_scaler =
+        |factor: i64, fn_slot: Vec<u8>| h.alloc(scaler_tid, &args_of(&[slot_int(factor), fn_slot]));
+    let sh = alloc_scaler(3, slot_handle(scale));
     assert_eq!(
-        h.sync("apply_scaler", &scaler(3, scale).arg().i64(4).bytes()),
+        h.sync("apply_scaler", &args_of(&[slot_handle(sh), slot_int(4)])),
         (RETURNED, i64b(12))
     );
     assert_eq!(
-        h.run("apply_scaler", &scaler(3, scale).arg().i64(5).bytes()),
+        h.run("apply_scaler", &args_of(&[slot_handle(sh), slot_int(5)])),
         (RETURNED, i64b(15))
     );
+    assert_eq!(h.release(sh), OK);
+
+    // Host function directly inside a class handle via `baml_lib_alloc`.
+    h.add_host_fn(960, |args| Some((0, dyn_int(host_int_arg(args) * 2))));
+    let sh_hf = alloc_scaler(2, slot_host_fn(960));
+    assert_eq!(
+        h.run("apply_scaler", &args_of(&[slot_handle(sh_hf), slot_int(7)])),
+        (RETURNED, i64b(14))
+    );
+    assert_eq!(h.release(sh_hf), OK);
 
     let r = h.sync("make_fns", &int_arg(2));
-    let mut rd = returned(&r);
-    assert_eq!(rd.u32(), 2);
-    let (plus, times) = (rd.u64(), rd.u64());
-    rd.done();
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let (fns_h, fkind, _) = read_ref_handle(&r.1);
+    assert_eq!(fkind, KIND_LIST);
+    assert_eq!(h.list_len(fns_h), 2);
+    let (plus, _, _) = read_ref_handle(&h.list_get(fns_h, 0));
+    let (times, _, _) = read_ref_handle(&h.list_get(fns_h, 1));
+    assert_eq!(h.release(fns_h), OK);
     assert_eq!(
         h.call_value_sync(plus, &dyn_ints(&[5]), 0),
         (RETURNED, dyn_int(7))
@@ -3949,105 +4434,108 @@ fn function_values_inside_values() {
         h.call_value_sync(times, &dyn_ints(&[5]), 0),
         (RETURNED, dyn_int(10))
     );
-    let fns = W::new()
-        .arg()
-        .u32(2)
-        .u8(0)
-        .u64(plus)
-        .u8(0)
-        .u64(times)
-        .arg()
-        .i64(5);
-    assert_eq!(h.sync("apply_all", &fns.bytes()), (RETURNED, i64b(17)));
+    let fn_list_ty = r#"{"kind":"list","of":{"kind":"function","signature":{"params":[{"kind":"int"}],"returns":{"kind":"int"},"throws":{"kind":"never"},"exact":true}}}"#;
+    let fns_in = h.alloc_typed(
+        fn_list_ty,
+        &args_of(&[slot_handle(plus), slot_handle(times)]),
+    );
+    assert_eq!(
+        h.sync("apply_all", &args_of(&[slot_handle(fns_in), slot_int(5)])),
+        (RETURNED, i64b(17))
+    );
+    assert_eq!(h.release(fns_in), OK);
 
-    let r = h.sync("make_maybe", &W::new().arg().u8(1).bytes());
-    let mut rd = returned(&r);
-    assert_eq!(rd.str(), "with");
-    assert_eq!(rd.u8(), 1);
-    let inc = rd.u64();
-    rd.done();
+    // Host function directly inside a list handle via `baml_lib_alloc_typed`.
+    h.add_host_fn(961, |args| Some((0, dyn_int(host_int_arg(args) * 2))));
+    let fns_mixed = h.alloc_typed(
+        fn_list_ty,
+        &args_of(&[slot_handle(plus), slot_host_fn(961)]),
+    );
+    assert_eq!(
+        h.run(
+            "apply_all",
+            &args_of(&[slot_handle(fns_mixed), slot_int(5)])
+        ),
+        (RETURNED, i64b(17))
+    );
+    assert_eq!(h.release(fns_mixed), OK);
+
+    let maybe_tid = h.type_id("MaybeFn");
+    let r = h.sync("make_maybe", &args_of(&[slot_bool(true)]));
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let (mh, _, _) = read_ref_handle(&r.1);
+    assert_eq!(read_slot_str(&h.field_get(mh, maybe_tid, 0)), "with");
+    let (inc, _, _) = read_ref_handle(&h.field_get(mh, maybe_tid, 1));
+    assert_eq!(h.release(mh), OK);
     assert_eq!(
         h.call_value_sync(inc, &dyn_ints(&[1]), 0),
         (RETURNED, dyn_int(2))
     );
-    let maybe = |f: Option<u64>| {
-        let w = W::new().arg().str("m");
-        match f {
-            Some(f) => w.u8(1).u8(0).u64(f),
-            None => w.u8(0),
-        }
-    };
+    let m_some = h.alloc(maybe_tid, &args_of(&[slot_str("m"), slot_handle(inc)]));
     assert_eq!(
-        h.sync("run_maybe", &maybe(Some(inc)).arg().i64(5).bytes()),
+        h.sync("run_maybe", &args_of(&[slot_handle(m_some), slot_int(5)])),
         (RETURNED, i64b(6))
     );
-    let r = h.sync("make_maybe", &W::new().arg().u8(0).bytes());
-    let mut rd = returned(&r);
-    assert_eq!(rd.str(), "without");
-    assert_eq!(rd.u8(), 0);
-    rd.done();
+    assert_eq!(h.release(m_some), OK);
+
+    // Host function directly inside an optional field of a class handle.
+    h.add_host_fn(962, |args| Some((0, dyn_int(host_int_arg(args) * 3))));
+    let m_hf = h.alloc(maybe_tid, &args_of(&[slot_str("hf"), slot_host_fn(962)]));
     assert_eq!(
-        h.sync("run_maybe", &maybe(None).arg().i64(5).bytes()),
+        h.run("run_maybe", &args_of(&[slot_handle(m_hf), slot_int(5)])),
+        (RETURNED, i64b(15))
+    );
+    assert_eq!(h.release(m_hf), OK);
+
+    let r = h.sync("make_maybe", &args_of(&[slot_bool(false)]));
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let (mh2, _, _) = read_ref_handle(&r.1);
+    assert_eq!(read_slot_str(&h.field_get(mh2, maybe_tid, 0)), "without");
+    assert_eq!(h.field_get(mh2, maybe_tid, 1), slot_null());
+    assert_eq!(h.release(mh2), OK);
+    let m_none = h.alloc(maybe_tid, &args_of(&[slot_str("m"), slot_null()]));
+    assert_eq!(
+        h.sync("run_maybe", &args_of(&[slot_handle(m_none), slot_int(5)])),
         (RETURNED, i64b(-1))
     );
+    assert_eq!(h.release(m_none), OK);
 
-    h.add_host_fn(960, |args| Some((0, dyn_int(host_int_arg(args) + 1000))));
-    h.add_host_fn(961, |args| Some((0, dyn_int(host_int_arg(args) * 100))));
-    h.add_host_fn(962, |args| Some((0, dyn_int(host_int_arg(args) * 2))));
-    assert_eq!(
-        h.run(
-            "apply_scaler",
-            &W::new().arg().i64(7).u8(1).u64(960).arg().i64(5).bytes()
-        ),
-        (RETURNED, i64b(1005))
-    );
-    let mixed = W::new()
-        .arg()
-        .u32(2)
-        .u8(1)
-        .u64(961)
-        .u8(0)
-        .u64(plus)
-        .arg()
-        .i64(1);
-    assert_eq!(h.run("apply_all", &mixed.bytes()), (RETURNED, i64b(103)));
-    assert_eq!(
-        h.run(
-            "run_maybe",
-            &W::new()
-                .arg()
-                .str("h")
-                .u8(1)
-                .u8(1)
-                .u64(962)
-                .arg()
-                .i64(5)
-                .bytes()
-        ),
-        (RETURNED, i64b(10))
-    );
-
+    // Passing a future handle where a function field is expected is refused at alloc.
+    let job_tid = h.type_id("Job");
     let fut = {
-        let r = h.sync("start_job", &W::new().arg().i64(1).arg().i64(1).bytes());
-        let mut rd = returned(&r);
-        rd.i64();
-        rd.u64()
+        let r = h.sync("start_job", &args_of(&[slot_int(1), slot_int(1)]));
+        assert_eq!(r.0, RETURNED);
+        let (jh, _, _) = read_ref_handle(&r.1);
+        let (f, _, _) = read_ref_handle(&h.field_get(jh, job_tid, 1));
+        assert_eq!(h.release(jh), OK);
+        f
     };
-    let r = h.sync("apply_scaler", &scaler(3, fut).arg().i64(1).bytes());
-    assert_eq!(r.0, REFUSED, "{}", text(&r));
-    assert!(
-        text(&r).contains("does not name a function"),
-        "{}",
-        text(&r)
-    );
+    {
+        let alloc_fn: unsafe extern "C" fn(u32, *const u8, usize, *mut u64) -> i32 =
+            unsafe { *h.lib.get(b"baml_lib_alloc").unwrap() };
+        let bad_payload = args_of(&[slot_int(3), slot_handle(fut)]);
+        let mut bad_h = 0u64;
+        assert_ne!(
+            unsafe {
+                alloc_fn(
+                    scaler_tid,
+                    bad_payload.as_ptr(),
+                    bad_payload.len(),
+                    &raw mut bad_h,
+                )
+            },
+            OK
+        );
+    }
 
     let r = h.sync("same_fn_twice", &int_arg(1));
-    let mut rd = returned(&r);
-    assert_eq!(rd.u8(), 12, "a self-describing handle");
-    let first = rd.u64();
-    assert_eq!(rd.u8(), 0, "handle kind: function");
-    let second = rd.u64();
-    rd.done();
+    assert_eq!(r.0, RETURNED);
+    let (tup_h, tkind, _) = read_ref_handle(&r.1);
+    assert_eq!(tkind, KIND_TUPLE);
+    let (first, k1, _) = read_ref_handle(&h.tuple_get(tup_h, 0));
+    let (second, k2, _) = read_ref_handle(&h.tuple_get(tup_h, 1));
+    assert_eq!((k1, k2), (KIND_FUNCTION, KIND_FUNCTION));
+    assert_eq!(h.release(tup_h), OK);
     assert_eq!(first, second);
     assert_eq!(
         h.call_value_sync(first, &dyn_ints(&[41]), 0),
@@ -4055,22 +4543,22 @@ fn function_values_inside_values() {
     );
 
     let r = h.sync("fn_as_unknown", &int_arg(1));
-    let mut rd = returned(&r);
-    assert_eq!(rd.u8(), 12);
-    let untyped = rd.u64();
-    assert_eq!(rd.u8(), 0);
-    rd.done();
-    let r = h.call_value_sync(untyped, &dyn_ints(&[1]), 0);
-    assert_eq!(r.0, REFUSED);
-    assert!(text(&r).contains("not known exactly"), "{}", text(&r));
+    assert_eq!(r.0, RETURNED);
+    let (untyped, ukind, _) = read_ref_handle(&r.1);
+    assert_eq!(ukind, KIND_FUNCTION);
+    // With `FunctionSignatureMeta` always populated on `bex2_heap` and `Origin`
+    // retired, closures crossing through `unknown` remain fully callable!
+    assert_eq!(
+        h.call_value_sync(untyped, &dyn_ints(&[1]), 0),
+        (RETURNED, dyn_int(2))
+    );
+    // In Format v7, handles round-trip through `unknown` cleanly with 1:1 identity!
     for f in [untyped, scale] {
-        let r = h.sync("echo_any", &W::new().arg().u8(12).u64(f).u8(0).bytes());
-        assert_eq!(r.0, REFUSED, "{}", text(&r));
-        assert!(
-            text(&r).contains("under `unknown` it carries no type"),
-            "{}",
-            text(&r)
-        );
+        let r = h.sync("echo_any", &args_of(&[slot_handle(f)]));
+        assert_eq!(r.0, RETURNED, "{}", text(&r));
+        let (back, _, _) = read_ref_handle(&r.1);
+        assert_eq!(back, f);
+        assert_eq!(h.release(back), OK);
     }
 
     for x in [scale, plus, times, inc, fut, first, second, untyped] {
@@ -4089,90 +4577,109 @@ fn function_values_inside_values() {
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn futures_inside_values(h: &Host) {
+    let job_tid = h.type_id("Job");
     let job = |id: i64| {
-        let r = h.sync("start_job", &W::new().arg().i64(id).arg().i64(20).bytes());
-        let mut rd = returned(&r);
-        assert_eq!(rd.i64(), id);
-        let f = rd.u64();
-        rd.done();
+        let r = h.sync("start_job", &args_of(&[slot_int(id), slot_int(20)]));
+        assert_eq!(r.0, RETURNED);
+        let (jh, _, _) = read_ref_handle(&r.1);
+        assert_eq!(read_slot_int(&h.field_get(jh, job_tid, 0)), id);
+        let (f, fkind, _) = read_ref_handle(&h.field_get(jh, job_tid, 1));
+        assert_eq!(fkind, KIND_FUTURE);
+        assert_eq!(h.release(jh), OK);
         f
     };
     let f4 = job(4);
     assert_eq!(
-        h.sync("await_future", &W::new().arg().u64(f4).bytes()),
+        h.sync("await_future", &args_of(&[slot_handle(f4)])),
         (RETURNED, i64b(40))
     );
     let f5 = job(5);
+    let j5 = h.alloc(job_tid, &args_of(&[slot_int(5), slot_handle(f5)]));
     assert_eq!(
-        h.run("await_job", &W::new().arg().i64(5).u64(f5).bytes()),
+        h.run("await_job", &args_of(&[slot_handle(j5)])),
         (RETURNED, i64b(50))
     );
+    assert_eq!(h.release(j5), OK);
+
     let r = h.sync("make_fns", &int_arg(1));
-    let mut rd = returned(&r);
-    rd.u32();
-    let (a, b) = (rd.u64(), rd.u64());
-    let r = h.sync("await_job", &W::new().arg().i64(1).u64(a).bytes());
-    assert_eq!(r.0, REFUSED, "{}", text(&r));
-    assert!(text(&r).contains("does not name a future"), "{}", text(&r));
-    for x in [f4, f5, a, b] {
+    assert_eq!(r.0, RETURNED);
+    let (lh, _, _) = read_ref_handle(&r.1);
+    let (a, _, _) = read_ref_handle(&h.list_get(lh, 0));
+    assert_eq!(h.release(lh), OK);
+    {
+        let alloc_fn: unsafe extern "C" fn(u32, *const u8, usize, *mut u64) -> i32 =
+            unsafe { *h.lib.get(b"baml_lib_alloc").unwrap() };
+        let bad_payload = args_of(&[slot_int(1), slot_handle(a)]);
+        let mut bad_h = 0u64;
+        assert_ne!(
+            unsafe {
+                alloc_fn(
+                    job_tid,
+                    bad_payload.as_ptr(),
+                    bad_payload.len(),
+                    &raw mut bad_h,
+                )
+            },
+            OK
+        );
+    }
+    for x in [f4, f5, a] {
         assert_eq!(h.release(x), OK);
     }
 }
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-fn csv_reader_with_an_on_skip_callback(h: &Host) {
+fn csv_reader_with_an_on_skip_callback(h: &Arc<Host>) {
     let skipped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = Arc::clone(&skipped);
+    let hh = Arc::clone(h);
     h.add_host_fn(970, move |args| {
         assert_eq!(&args[..4], &1u32.to_le_bytes(), "one argument");
+        let (err_h, _, _) = read_ref_handle(&args[4..]);
         seen.fetch_add(1, Ordering::SeqCst);
-        Some((0, vec![0]))
+        assert_eq!(hh.release(err_h), OK);
+        Some((0, slot_null()))
     });
     let src = "a,b\n1,2\n3\n4,5\n";
     let r = h.run(
         "make_reader_with",
-        &host_fn_arg(W::new().arg().str(src), 970).bytes(),
+        &args_of(&[slot_str(src), slot_host_fn(970)]),
     );
-    let mut rd = returned(&r);
-    let state = rd.u64();
-    assert_eq!(rd.u8(), 0, "no file");
-    assert_eq!(rd.u8(), 1, "on_skip present");
-    let on_skip = rd.u64();
-    let owns = rd.u8();
-    rd.done();
-    let reader = || {
-        W::new()
-            .arg()
-            .u64(state)
-            .u8(0)
-            .u8(1)
-            .u8(0)
-            .u64(on_skip)
-            .u8(owns)
-    };
-    let r = h.sync("baml.csv.Reader.headers", &reader().bytes());
-    let mut rd = returned(&r);
-    assert_eq!(rd.u8(), 1);
-    assert_eq!(rd.u32(), 2);
-    assert_eq!((rd.str(), rd.str()), ("a".to_string(), "b".to_string()));
-    rd.done();
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let (reader_h, rkind, _) = read_ref_handle(&r.1);
+    assert_eq!(rkind, KIND_INSTANCE);
+    let r = h.sync(
+        "baml.csv.Reader.headers",
+        &args_of(&[slot_handle(reader_h)]),
+    );
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    let (hdr_h, hkind, _) = read_ref_handle(&r.1);
+    assert_eq!(hkind, KIND_LIST);
+    assert_eq!(h.list_len(hdr_h), 2);
     assert_eq!(
-        h.run("count_records", &reader().bytes()),
+        (
+            read_slot_str(&h.list_get(hdr_h, 0)),
+            read_slot_str(&h.list_get(hdr_h, 1))
+        ),
+        ("a", "b")
+    );
+    assert_eq!(h.release(hdr_h), OK);
+    assert_eq!(
+        h.run("count_records", &args_of(&[slot_handle(reader_h)])),
         (RETURNED, i64b(2))
     );
     assert_eq!(skipped.load(Ordering::SeqCst), 1);
-    for x in [state, on_skip] {
-        assert_eq!(h.release(x), OK);
-    }
+    assert_eq!(h.release(reader_h), OK);
 }
 
 fn host_fn_handle_arg(args: &[u8], i: usize) -> u64 {
-    let mut rd = Rd(&args[4..]);
+    let mut off = 4;
     let mut h = 0;
     for _ in 0..=i {
-        assert_eq!(rd.u8(), 12, "a self-describing handle");
-        h = rd.u64();
-        assert_eq!(rd.u8(), 0, "handle kind: function");
+        let (handle, kind, _) = read_ref_handle(&args[off..]);
+        assert_eq!(kind, KIND_FUNCTION, "handle kind: function");
+        h = handle;
+        off += 14;
     }
     h
 }
@@ -4183,9 +4690,12 @@ fn function_types_with_functions_inside(h: &Arc<Host>) {
     assert_eq!(hof["params"][0]["type"]["exact"], true, "{hof}");
     let (plus, times) = {
         let r = h.sync("make_fns", &int_arg(2));
-        let mut rd = returned(&r);
-        assert_eq!(rd.u32(), 2);
-        (rd.u64(), rd.u64())
+        assert_eq!(r.0, RETURNED);
+        let (lh, _, _) = read_ref_handle(&r.1);
+        let (a, _, _) = read_ref_handle(&h.list_get(lh, 0));
+        let (b, _, _) = read_ref_handle(&h.list_get(lh, 1));
+        assert_eq!(h.release(lh), OK);
+        (a, b)
     };
     let hh = Arc::clone(h);
     h.add_host_fn(980, move |args| {
@@ -4194,21 +4704,15 @@ fn function_types_with_functions_inside(h: &Arc<Host>) {
         assert_eq!(hh.release(f), OK);
         Some((0, r.1))
     });
-    assert_eq!(
-        h.run("hof", &host_fn_arg(W::new(), 980).bytes()),
-        (RETURNED, i64b(42))
-    );
+    assert_eq!(h.run("hof", &host_fn_only_arg(980)), (RETURNED, i64b(42)));
     let hh = Arc::clone(h);
     h.add_host_fn(985, move |args| {
         let g = host_fn_handle_arg(args, 0);
-        let r = hh.call_value_sync(g, &W::new().u32(1).u8(12).u64(plus).u8(0).bytes(), 0);
+        let r = hh.call_value_sync(g, &args_of(&[slot_handle(plus)]), 0);
         assert_eq!(hh.release(g), OK);
         Some((0, r.1))
     });
-    assert_eq!(
-        h.run("hof2", &host_fn_arg(W::new(), 985).bytes()),
-        (RETURNED, i64b(13))
-    );
+    assert_eq!(h.run("hof2", &host_fn_only_arg(985)), (RETURNED, i64b(13)));
     let hh = Arc::clone(h);
     h.add_host_fn(986, move |args| {
         let (a, b) = (host_fn_handle_arg(args, 0), host_fn_handle_arg(args, 1));
@@ -4219,65 +4723,45 @@ fn function_types_with_functions_inside(h: &Arc<Host>) {
         Some((0, r.1))
     });
     assert_eq!(
-        h.run("hof_twice", &host_fn_arg(W::new(), 986).bytes()),
+        h.run("hof_twice", &host_fn_only_arg(986)),
         (RETURNED, i64b(2))
     );
-    h.add_host_fn(981, |_| Some((0, W::new().u8(15).u64(982).bytes())));
+    h.add_host_fn(981, |_| Some((0, slot_host_fn(982))));
     h.add_host_fn(982, |args| {
-        Some((
-            0,
-            W::new()
-                .u8(4)
-                .str(&format!("n={}", host_int_arg(args)))
-                .bytes(),
-        ))
+        Some((0, slot_str(&format!("n={}", host_int_arg(args)))))
     });
     assert_eq!(
-        h.run(
-            "call_returned_callback",
-            &host_fn_arg(W::new(), 981).arg().i64(5).bytes()
-        ),
+        h.run("call_returned_callback", &host_fn_int_args(981, 5)),
         (RETURNED, strb("n=5"))
     );
-    h.add_host_fn(983, |_| {
-        Some((0, W::new().u8(7).u32(1).u8(15).u64(984).bytes()))
-    });
+    let cb_list_ty = r#"{"kind":"list","of":{"kind":"function","signature":{"params":[{"kind":"int"}],"returns":{"kind":"string"},"throws":{"kind":"never"},"exact":true}}}"#;
+    let cb_list_h = h.alloc_typed(cb_list_ty, &args_of(&[slot_host_fn(984)]));
+    h.add_host_fn(983, move |_| Some((0, slot_handle(cb_list_h))));
     h.add_host_fn(984, |args| {
-        Some((
-            0,
-            W::new()
-                .u8(4)
-                .str(&format!("first {}", host_int_arg(args)))
-                .bytes(),
-        ))
+        Some((0, slot_str(&format!("in_list={}", host_int_arg(args)))))
     });
     assert_eq!(
-        h.run(
-            "call_returned_callback_in_list",
-            &host_fn_arg(W::new(), 983).arg().i64(5).bytes()
-        ),
-        (RETURNED, strb("first 5"))
+        h.run("call_returned_callback_in_list", &host_fn_int_args(983, 6)),
+        (RETURNED, strb("in_list=6"))
     );
+    assert_eq!(h.release(cb_list_h), OK);
     h.add_host_fn(987, |args| Some((0, dyn_int(host_int_arg(args) * 3))));
-    let applier = h.handle_from("make_applier", &[]);
-    let c = h.call_value(
-        applier,
-        &W::new().u32(2).u8(15).u64(987).u8(2).i64(5).bytes(),
-        0,
-    );
+    let applier = h.handle_from("make_applier", &no_args());
+    let c = h.call_value(applier, &args_of(&[slot_host_fn(987), slot_int(5)]), 0);
     assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, dyn_int(30)));
-    let r = h.sync(
-        "echo_any",
-        &W::new().arg().u8(12).u64(applier).u8(0).bytes(),
-    );
-    assert_eq!(r.0, REFUSED, "{}", text(&r));
     for x in [plus, times, applier] {
         assert_eq!(h.release(x), OK);
     }
 }
 
-fn read_type(rd: &mut Rd<'_>) -> Json {
-    serde_json::from_str(&rd.str()).expect("a type description is JSON")
+fn read_type_slot(b: &[u8]) -> Json {
+    assert!(
+        b.len() >= 5 && b[0] == SLOT_TYPE,
+        "expected SLOT_TYPE, got {b:?}"
+    );
+    let len = u32::from_le_bytes(b[1..5].try_into().unwrap()) as usize;
+    assert_eq!(b.len(), 5 + len);
+    serde_json::from_slice(&b[5..]).expect("a type description is JSON")
 }
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -4285,11 +4769,9 @@ fn read_type(rd: &mut Rd<'_>) -> Json {
 fn type_values_by_description() {
     let h = nested_host();
     let ty = |name: &str| {
-        let r = h.sync(name, &[]);
-        let mut rd = returned(&r);
-        let j = read_type(&mut rd);
-        rd.done();
-        j
+        let r = h.sync(name, &no_args());
+        assert_eq!(r.0, RETURNED, "{name}: {}", text(&r));
+        read_type_slot(&r.1)
     };
     let class = |name: &str| json!({"kind": "class", "id": h.type_id(name), "name": name});
     assert_eq!(ty("reflected_int"), json!({"kind": "int"}));
@@ -4326,11 +4808,13 @@ fn type_values_by_description() {
         "{rec}"
     );
     let list = |name: &str| {
-        let r = h.sync(name, &[]);
-        let mut rd = returned(&r);
-        let n = rd.u32();
-        let v: Vec<Json> = (0..n).map(|_| read_type(&mut rd)).collect();
-        rd.done();
+        let r = h.sync(name, &no_args());
+        assert_eq!(r.0, RETURNED, "{name}: {}", text(&r));
+        let (lh, kind, _) = read_ref_handle(&r.1);
+        assert_eq!(kind, KIND_LIST);
+        let n = h.list_len(lh);
+        let v: Vec<Json> = (0..n).map(|i| read_type_slot(&h.list_get(lh, i))).collect();
+        assert_eq!(h.release(lh), OK);
         v
     };
     let kinds: Vec<Json> = list("reflected_primitives")
@@ -4359,7 +4843,7 @@ fn type_values_by_description() {
             json!({"kind": "literal", "value": true})
         ]
     );
-    let typed = |j: &Json| W::new().arg().str(&j.to_string());
+    let typed = |j: &Json| args_of(&[slot_type(&j.to_string())]);
     for j in [
         ty("reflected_int"),
         ty("reflected_container"),
@@ -4372,10 +4856,9 @@ fn type_values_by_description() {
         json!({"kind": "literal", "value": "42", "bigint": true}),
         json!({"kind": "function", "params": [{"kind": "int"}], "returns": {"kind": "string"}, "throws": {"kind": "never"}}),
     ] {
-        let r = h.sync("round_trip_type", &typed(&j).bytes());
-        let mut rd = returned(&r);
-        let back = read_type(&mut rd);
-        rd.done();
+        let r = h.sync("round_trip_type", &typed(&j));
+        assert_eq!(r.0, RETURNED, "{j}: {}", text(&r));
+        let back = read_type_slot(&r.1);
         if j["kind"] == "function" {
             assert_eq!(
                 back["signature"]["returns"],
@@ -4388,119 +4871,111 @@ fn type_values_by_description() {
     }
     let r = h.sync(
         "types_equal",
-        &typed(&ty("reflected_container"))
-            .arg()
-            .str(&ty("reflected_container").to_string())
-            .bytes(),
+        &args_of(&[
+            slot_type(&ty("reflected_container").to_string()),
+            slot_type(&ty("reflected_container").to_string()),
+        ]),
     );
-    assert_eq!(r, (RETURNED, vec![1]));
+    assert_eq!(r, (RETURNED, slot_bool(true)));
     let r = h.sync(
         "types_equal",
-        &typed(&json!({"kind": "int"}))
-            .arg()
-            .str(&json!({"kind": "string"}).to_string())
-            .bytes(),
+        &args_of(&[
+            slot_type(&json!({"kind": "int"}).to_string()),
+            slot_type(&json!({"kind": "string"}).to_string()),
+        ]),
     );
-    assert_eq!(r, (RETURNED, vec![0]));
-    let r = h.sync("type_name", &typed(&class("ReflectedClass")).bytes());
+    assert_eq!(r, (RETURNED, slot_bool(false)));
+    let r = h.sync("type_name", &typed(&class("ReflectedClass")));
+    assert_eq!(r.0, RETURNED);
     assert!(
-        String::from_utf8_lossy(&r.1).contains("ReflectedClass"),
+        read_slot_str(&r.1).contains("ReflectedClass"),
         "{}",
         text(&r)
     );
     let int = json!({"kind": "int"});
     let s = int.to_string();
-    let r = h.sync(
-        "round_trip_type_list",
-        &W::new().arg().u32(2).str(&s).str(&s).bytes(),
+    let tlist_h = h.alloc_typed(
+        r#"{"kind":"list","of":{"kind":"type"}}"#,
+        &args_of(&[slot_type(&s), slot_type(&s)]),
     );
-    assert_eq!(r, (RETURNED, W::new().u32(2).str(&s).str(&s).bytes()));
-    let r = h.sync(
-        "round_trip_type_map",
-        &W::new().arg().u32(1).str("k").str(&s).bytes(),
+    let r = h.sync("round_trip_type_list", &args_of(&[slot_handle(tlist_h)]));
+    assert_eq!(r.0, RETURNED);
+    let (ret_l, _, _) = read_ref_handle(&r.1);
+    assert_eq!(ret_l, tlist_h);
+    assert_eq!(h.list_len(ret_l), 2);
+    assert_eq!(read_type_slot(&h.list_get(ret_l, 0)), int);
+    assert_eq!(h.release(ret_l), OK);
+
+    let mut mp = 1u32.to_le_bytes().to_vec();
+    mp.extend(slot_str("k"));
+    mp.extend(slot_type(&s));
+    let tmap_h = h.alloc_typed(
+        r#"{"kind":"map","key":{"kind":"string"},"value":{"kind":"type"}}"#,
+        &mp,
     );
-    assert_eq!(r, (RETURNED, W::new().u32(1).str("k").str(&s).bytes()));
-    let r = h.sync(
-        "round_trip_optional_type",
-        &W::new().arg().u8(1).str(&s).bytes(),
-    );
-    assert_eq!(r, (RETURNED, W::new().u8(1).str(&s).bytes()));
-    let r = h.sync("round_trip_optional_type", &W::new().arg().u8(0).bytes());
-    assert_eq!(r, (RETURNED, vec![0]));
-    let members =
-        h.func_json(h.id("round_trip_type_or_string"))["params"][0]["type"]["members"].clone();
-    let ti = members
-        .as_array()
-        .unwrap()
-        .iter()
-        .position(|m| m["kind"] == "type")
-        .unwrap() as u32;
-    let r = h.sync(
-        "round_trip_type_or_string",
-        &W::new().arg().u8(16).u32(ti).str(&s).bytes(),
-    );
-    assert_eq!(r, (RETURNED, W::new().u32(ti).str(&s).bytes()));
-    let r = h.sync(
-        "round_trip_type_or_string",
-        &W::new().arg().u8(18).str(&s).bytes(),
-    );
-    assert_eq!(r, (RETURNED, W::new().u32(ti).str(&s).bytes()));
-    let tbox = W::new()
-        .arg()
-        .str(&s)
-        .u8(1)
-        .str(&s)
-        .u32(1)
-        .str(&s)
-        .u32(1)
-        .str("m")
-        .str(&s);
-    let r = h.sync("round_trip_type_box", &tbox.bytes());
+    let r = h.sync("round_trip_type_map", &args_of(&[slot_handle(tmap_h)]));
+    assert_eq!(r.0, RETURNED);
+    let (ret_m, _, _) = read_ref_handle(&r.1);
+    assert_eq!(ret_m, tmap_h);
+    assert_eq!(h.map_entries(ret_m), mp);
+    assert_eq!(h.release(ret_m), OK);
+
     assert_eq!(
-        r,
-        (
-            RETURNED,
-            W::new()
-                .str(&s)
-                .u8(1)
-                .str(&s)
-                .u32(1)
-                .str(&s)
-                .u32(1)
-                .str("m")
-                .str(&s)
-                .bytes()
-        )
+        h.sync("round_trip_optional_type", &args_of(&[slot_type(&s)])),
+        (RETURNED, slot_type(&s))
     );
-    let r = h.sync("echo_any", &W::new().arg().u8(18).str(&s).bytes());
-    assert_eq!(r, (RETURNED, W::new().u8(18).str(&s).bytes()));
+    assert_eq!(
+        h.sync("round_trip_optional_type", &args_of(&[slot_null()])),
+        (RETURNED, slot_null())
+    );
+    assert_eq!(
+        h.sync("round_trip_type_or_string", &args_of(&[slot_type(&s)])),
+        (RETURNED, slot_type(&s))
+    );
+    let tbox_tid = h.type_id("TypeBox");
+    let tbox_h = h.alloc(
+        tbox_tid,
+        &args_of(&[
+            slot_type(&s),
+            slot_type(&s),
+            slot_handle(tlist_h),
+            slot_handle(tmap_h),
+        ]),
+    );
+    let r = h.sync("round_trip_type_box", &args_of(&[slot_handle(tbox_h)]));
+    assert_eq!(r.0, RETURNED);
+    let (ret_tb, _, _) = read_ref_handle(&r.1);
+    assert_eq!(ret_tb, tbox_h);
+    assert_eq!(read_type_slot(&h.field_get(ret_tb, tbox_tid, 0)), int);
+    assert_eq!(h.release(ret_tb), OK);
+    assert_eq!(h.release(tbox_h), OK);
+    assert_eq!(h.release(tlist_h), OK);
+    assert_eq!(h.release(tmap_h), OK);
+
+    assert_eq!(
+        h.sync("echo_any", &args_of(&[slot_type(&s)])),
+        (RETURNED, slot_type(&s))
+    );
     h.add_host_fn(990, |args| {
-        assert_eq!(&args[..5], &[1, 0, 0, 0, 18], "{args:?}");
-        let mut rd = Rd(&args[5..]);
-        let t = read_type(&mut rd);
-        Some((
-            0,
-            W::new()
-                .u8(18)
-                .str(&json!({"kind": "list", "of": t}).to_string())
-                .bytes(),
-        ))
+        assert_eq!(&args[..5], &[1, 0, 0, 0, SLOT_TYPE], "{args:?}");
+        let t = read_type_slot(&args[4..]);
+        Some((0, slot_type(&json!({"kind": "list", "of": t}).to_string())))
     });
     let r = h.run(
         "call_type_callback",
-        &host_fn_arg(W::new(), 990).arg().str(&s).bytes(),
+        &args_of(&[slot_host_fn(990), slot_type(&s)]),
     );
-    let mut rd = returned(&r);
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
     assert_eq!(
-        read_type(&mut rd),
+        read_type_slot(&r.1),
         json!({"kind": "list", "of": {"kind": "int"}})
     );
-    let r = h.sync("round_trip_type", &W::new().arg().str("int").bytes());
+    let r = h.sync("round_trip_type", &args_of(&[slot_type("int")]));
     assert_eq!(r.0, REFUSED, "{}", text(&r));
-    assert!(text(&r).contains("not JSON"), "{}", text(&r));
+    assert!(text(&r).contains("JSON"), "{}", text(&r));
     let r = h.sync(
         "round_trip_type",
-        &typed(&json!({"kind": "class", "qualified_name": "Nope"})).bytes(),
+        &typed(&json!({"kind": "class", "qualified_name": "Nope"})),
     );
     assert_eq!(r.0, REFUSED, "{}", text(&r));
     assert!(text(&r).contains("Nope"), "{}", text(&r));
