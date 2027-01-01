@@ -7,7 +7,7 @@
 use baml_compiler2_ast::{AstSourceMap, Expr, ExprBody, ExprId};
 use baml_compiler2_hir::{
     body::BodyOwnerId,
-    item_data::ScopeOwner,
+    ide::file_scope_map,
     scope::{ScopeId, ScopeKind},
 };
 
@@ -28,21 +28,7 @@ pub fn owner_for_scope<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     scope_id: ScopeId<'db>,
 ) -> Option<BodyOwnerId<'db>> {
-    let index = baml_compiler2_hir::file_semantic_index(db, scope_id.file(db));
-    let owner_scope = index
-        .ancestor_scopes(scope_id.file_scope_id(db))
-        .into_iter()
-        .find(|scope| {
-            matches!(
-                index.scopes[scope.index() as usize].kind,
-                ScopeKind::Function | ScopeKind::Let
-            )
-        })?;
-    match index.scopes[owner_scope.index() as usize].owner? {
-        ScopeOwner::Function(function) => Some(BodyOwnerId::Function(function)),
-        ScopeOwner::Let(let_binding) => Some(BodyOwnerId::Let(let_binding)),
-        _ => None,
-    }
+    file_scope_map(db, scope_id.file(db)).body_owner_for_scope(scope_id.file_scope_id(db))
 }
 
 pub fn infer_for_scope<'db>(
@@ -59,21 +45,16 @@ pub fn scope_body<'db>(
     let owner = owner_for_scope(db, scope_id)?;
     let body = baml_compiler2_hir::body::body(db, owner)?;
     let source_map = baml_compiler2_hir::body::body_source_map(db, owner)?;
-    let index = baml_compiler2_hir::file_semantic_index(db, scope_id.file(db));
-    let scope = &index.scopes[scope_id.file_scope_id(db).index() as usize];
+    let scope_map = file_scope_map(db, scope_id.file(db));
+    let fsi = scope_id.file_scope_id(db);
+    let scope = scope_map.scope(fsi);
     let root = if scope.kind == ScopeKind::Lambda && !scope.is_template_body {
-        // Found by span, not by the index's recorded expression id: a lambda
-        // in a parameter default lives in the defaults arena, where that id
-        // would name an unrelated expression of this one.
-        body.exprs
-            .iter()
-            .find_map(|(expr_id, expr)| match expr {
-                Expr::Lambda(lambda) if source_map.expr_span(expr_id) == scope.range => {
-                    Some(lambda.body)
-                }
+        scope_map
+            .lambda_body_expr(fsi)
+            .and_then(|expr_id| match &body.exprs[expr_id] {
+                Expr::Lambda(lambda) => lambda.body,
                 _ => None,
             })
-            .flatten()
     } else {
         body.root_expr
     };

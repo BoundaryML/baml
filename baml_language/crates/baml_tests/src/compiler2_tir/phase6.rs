@@ -1773,13 +1773,13 @@ function main() -> int {
     );
     let parse_errors = baml_parser::typed_parse_errors(&db, file);
     let ast = baml_compiler2_hir::file_ast(&db, file);
-    let idx = baml_compiler2_hir::file_semantic_index(&db, file);
+    let hir_diags = baml_compiler2_hir::file_hir_diagnostics(&db, file);
     assert!(
-        parse_errors.is_empty() && ast.diagnostics.is_empty() && idx.diagnostics().is_empty(),
+        parse_errors.is_empty() && ast.diagnostics.is_empty() && hir_diags.is_empty(),
         "global `const set: int[]` should have zero parse/AST/HIR diagnostics, got: {:?} {:?} {:?}",
         parse_errors,
         ast.diagnostics,
-        idx.diagnostics()
+        hir_diags
     );
     let tir = render_tir(&db, file);
     assert!(
@@ -1800,16 +1800,17 @@ function main() -> int {
     );
     let parse_errors2 = baml_parser::typed_parse_errors(&db2, f2);
     let ast2 = baml_compiler2_hir::file_ast(&db2, f2);
-    let idx2 = baml_compiler2_hir::file_semantic_index(&db2, f2);
+    let hir_diags2 = baml_compiler2_hir::file_hir_diagnostics(&db2, f2);
     assert!(
-        parse_errors2.is_empty() && ast2.diagnostics.is_empty() && idx2.diagnostics().is_empty(),
+        parse_errors2.is_empty() && ast2.diagnostics.is_empty() && hir_diags2.is_empty(),
         "global `const set: set<int> = set.from([1, 2])` should have zero parse/AST/HIR diagnostics, got: {:?} {:?} {:?}",
         parse_errors2,
         ast2.diagnostics,
-        idx2.diagnostics()
+        hir_diags2
     );
     let mut checked_lets = 0usize;
-    for &scope_id in &idx2.scope_ids {
+    let scope_map2 = baml_compiler2_hir::ide::file_scope_map(&db2, f2);
+    for &scope_id in scope_map2.scope_ids() {
         let Some(owner @ baml_compiler2_hir::body::BodyOwnerId::Let(_)) =
             baml_compiler2_hir_ty::ide::owner_for_scope(&db2, scope_id)
         else {

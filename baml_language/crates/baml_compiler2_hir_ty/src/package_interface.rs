@@ -1094,9 +1094,9 @@ pub fn rust_interface_digest(
     let driver = root.test_driver(db);
     for &file in root.files(db) {
         let namespace = file_package::file_package(db, file).namespace_path;
-        let symbols = baml_compiler2_hir::file_symbol_contributions(db, file);
-        for (name, contribution) in &symbols.values {
-            if driver != Some(file) && !is_for_tests(db, contribution.definition) {
+        let symbols = baml_compiler2_hir::file_symbol_items(db, file);
+        for (name, definition) in &symbols.values {
+            if driver != Some(file) && !is_for_tests(db, *definition) {
                 continue;
             }
             if let Some(functions) = interface.functions.get_mut(&namespace) {
@@ -1459,14 +1459,14 @@ pub fn file_interface_fragment(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
 ) -> FileInterfaceFragment {
-    let contributions = baml_compiler2_hir::file_symbol_contributions(db, file);
+    let contributions = baml_compiler2_hir::file_symbol_items(db, file);
 
     let mut types: IndexMap<Name, ExportedType> = IndexMap::new();
-    for (name, contrib) in &contributions.types {
+    for (name, definition) in &contributions.types {
         if types.contains_key(name) {
             continue;
         }
-        let exported = match contrib.definition {
+        let exported = match *definition {
             Definition::Class(class_loc) => lower_class_export(db, class_loc),
             Definition::Enum(enum_loc) => lower_enum_export(db, enum_loc),
             Definition::TypeAlias(ta_loc) => lower_alias_export(db, ta_loc),
@@ -1478,11 +1478,11 @@ pub fn file_interface_fragment(
 
     let mut functions: IndexMap<Name, ExportedFunction> = IndexMap::new();
     let mut values: IndexMap<Name, ExportedValue> = IndexMap::new();
-    for (name, contrib) in &contributions.values {
+    for (name, definition) in &contributions.values {
         if functions.contains_key(name) || values.contains_key(name) {
             continue;
         }
-        match contrib.definition {
+        match *definition {
             Definition::Function(func_loc) => {
                 functions.insert(name.clone(), exported_function(db, func_loc));
             }

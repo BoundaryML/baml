@@ -7,7 +7,9 @@
 //! `match` together.
 
 use baml_compiler2_ast::{ExprBody, ExprId, FieldPat, MatchArmId, PatId, Pattern};
-use baml_compiler2_hir::{contributions::Definition, loc::DeclRef, semantic_index::BindingId};
+use baml_compiler2_hir::{
+    body_scope_tree::BodyBindingId as BindingId, contributions::Definition, loc::DeclRef,
+};
 use baml_type::{
     DeclName, Name,
     interned::{ClosedTy, InferInterface, InferTy, OpenTy, Ty, TyVocabulary as _},
@@ -454,14 +456,14 @@ impl<'db> InferenceContext<'db> {
     /// The binding `expr` reads, when it is a bare local that narrowing may
     /// refine.
     pub(super) fn narrowable_binding(&self, body: &ExprBody, expr: ExprId) -> Option<BindingId> {
-        use baml_compiler2_hir::semantic_index::PathResolution;
+        use baml_compiler2_hir::body_scope_tree::BodyPathResolution as PathResolution;
         let baml_compiler2_ast::Expr::Path(segments) = &body.exprs[expr] else {
             return None;
         };
         if segments.len() != 1 {
             return None;
         }
-        match self.index.path_resolution(self.metadata_key(expr)?) {
+        match self.scope_tree.path_resolution(self.metadata_key(expr)?) {
             Some(PathResolution::Local(binding)) => self.narrowable(binding),
             _ => None,
         }
@@ -470,12 +472,7 @@ impl<'db> InferenceContext<'db> {
     /// `binding`, unless a lambda captures it: a captured binding is never
     /// narrowed, since the lambda could write it.
     pub(super) fn narrowable(&self, binding: BindingId) -> Option<BindingId> {
-        let captured = self
-            .index
-            .scope_bindings
-            .get(binding.scope.index() as usize)
-            .is_some_and(|bindings| bindings.captured_bindings.contains(&binding));
-        (!captured).then_some(binding)
+        (!self.scope_tree.is_captured(binding)).then_some(binding)
     }
 
     // -- Lowering, by kind of pattern -----------------------------------------

@@ -10,12 +10,14 @@
 //! - [`namespace`] and [`package`]: names, merged across files.
 
 pub mod body;
+pub mod body_scope_tree;
 pub mod body_type_refs;
 mod builder;
 pub mod contributions;
 pub mod diagnostic;
 pub mod file_package;
 pub mod folder_names;
+pub mod ide;
 pub mod ids;
 pub mod inputs;
 pub mod item_data;
@@ -33,7 +35,9 @@ pub mod unrun_macros;
 use baml_base::SourceFile;
 
 use crate::{
-    builder::SemanticIndexBuilder, contributions::FileSymbolContributions,
+    builder::SemanticIndexBuilder,
+    contributions::{FileSymbolContributions, FileSymbolItems},
+    diagnostic::Hir2Diagnostic,
     semantic_index::FileSemanticIndex,
 };
 
@@ -212,16 +216,53 @@ pub fn quote_text_hash(db: &dyn Db, file: SourceFile) -> Option<String> {
 
 /// The scope tree, items and bindings of one file. Re-runs on every edit of
 /// it (`no_eq`).
+///
+/// Sealed `pub(crate)` so downstream compiler passes must go through span-free
+/// firewall queries ([`item_data`], [`body`], [`body_scope_tree`],
+/// [`namespace`], [`package`]). IDE and diagnostic consumers use [`ide`] or
+/// [`file_hir_diagnostics`].
 #[salsa::tracked(returns(ref), no_eq)]
-pub fn file_semantic_index(db: &dyn Db, file: SourceFile) -> FileSemanticIndex<'_> {
+pub(crate) fn file_semantic_index(db: &dyn Db, file: SourceFile) -> FileSemanticIndex<'_> {
     // Reading the text here, not only its AST, makes every edit re-run this
     // query, so that a span taken from it is never stale.
     let file_range = text_size::TextRange::up_to(text_size::TextSize::of(file.text(db)));
     SemanticIndexBuilder::new(db, file).build(&file_ast(db, file).items, file_range)
 }
 
+/// Pre-populate the per-file semantic index cache (for parallel warming).
+pub fn prime_file_semantic_index(db: &dyn Db, file: SourceFile) {
+    let _ = file_semantic_index(db, file);
+}
+
+/// HIR indexing diagnostics for `file` (duplicate parameters/fields/bindings,
+/// reserved `root` names, invalid rust crate names).
+pub fn file_hir_diagnostics(db: &dyn Db, file: SourceFile) -> &[Hir2Diagnostic] {
+    file_semantic_index(db, file).diagnostics()
+}
+
 /// The names a file adds to its namespace, with the spans they are declared
-/// at. Not a query of its own: `namespace_items` compares what it reads here.
+/// at. For IDE/diagnostic span lookups; compiler queries that do not need
+/// spans should use [`file_symbol_items`] instead.
 pub fn file_symbol_contributions(db: &dyn Db, file: SourceFile) -> &FileSymbolContributions<'_> {
     &file_semantic_index(db, file).symbol_contributions
+}
+
+/// Span-free top-level symbols a file contributes to its namespace.
+///
+/// Tracked with `PartialEq` so cosmetic and body-only edits cut off cleanly.
+#[salsa::tracked(returns(ref))]
+pub fn file_symbol_items(db: &dyn Db, file: SourceFile) -> FileSymbolItems<'_> {
+    let contributions = &file_semantic_index(db, file).symbol_contributions;
+    FileSymbolItems {
+        types: contributions
+            .types
+            .iter()
+            .map(|(name, contrib)| (name.clone(), contrib.definition))
+            .collect(),
+        values: contributions
+            .values
+            .iter()
+            .map(|(name, contrib)| (name.clone(), contrib.definition))
+            .collect(),
+    }
 }

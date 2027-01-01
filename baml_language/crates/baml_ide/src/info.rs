@@ -566,7 +566,7 @@ fn local_target_type_info(
     use baml_compiler2_hir::{body::BodyOwnerId, semantic_index::BindingKind};
 
     let file = owner.file(db);
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = baml_compiler2_hir::ide::file_scope_map(db, file);
     match binding.kind {
         BindingKind::Parameter(idx) => {
             // The declared type from the arena-backed signature data, so
@@ -1427,12 +1427,12 @@ fn callback_forwarding_note(
 /// `completions.rs::find_binding_ty_for_local`.
 pub(crate) fn find_binding_ty_in_scopes(
     db: &dyn baml_compiler2_hir::Db,
-    index: &baml_compiler2_hir::semantic_index::FileSemanticIndex<'_>,
+    index: baml_compiler2_hir::ide::FileScopeMap<'_, '_>,
     from_scope: baml_compiler2_hir::scope::FileScopeId,
     pat_id: baml_compiler2_ast::PatId,
 ) -> Option<baml_type::Ty> {
     for ancestor_id in index.ancestor_scopes(from_scope) {
-        let scope_id = index.scope_ids[ancestor_id.index() as usize];
+        let scope_id = index.scope_id(ancestor_id);
         let Some(inference) = baml_compiler2_hir_ty::ide::infer_for_scope(db, scope_id) else {
             continue;
         };

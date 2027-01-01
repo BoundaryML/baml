@@ -935,7 +935,7 @@ pub(crate) mod support {
     /// The dump's fully qualified item name: `module`, the file's package and
     /// namespace as the program spells them, followed by the enclosing scopes.
     fn qualified_name(
-        index: &baml_compiler2_hir::semantic_index::FileSemanticIndex<'_>,
+        index: baml_compiler2_hir::ide::FileScopeMap<'_, '_>,
         scope: baml_compiler2_hir::scope::FileScopeId,
         module: &str,
     ) -> String {
@@ -943,7 +943,7 @@ pub(crate) mod support {
         let names = enclosing
             .iter()
             .rev()
-            .filter_map(|id| index.scopes[id.index() as usize].name.as_deref());
+            .filter_map(|id| index.scope(*id).name.as_deref());
         std::iter::once(module)
             .chain(names)
             .collect::<Vec<_>>()
@@ -953,7 +953,7 @@ pub(crate) mod support {
     pub fn render_tir(db: &ProjectDatabase, file: baml_base::SourceFile) -> String {
         let vp = baml_compiler2_hir_ty::render::Viewpoint::canonical(db);
         let mut output = String::new();
-        let index = baml_compiler2_hir::file_semantic_index(db, file);
+        let index = baml_compiler2_hir::ide::file_scope_map(db, file);
 
         let pkg_info = baml_compiler2_hir::file_package::file_package(db, file);
 
@@ -961,8 +961,8 @@ pub(crate) mod support {
             .chain(pkg_info.namespace_path.iter().map(ToString::to_string))
             .collect::<Vec<_>>()
             .join(".");
-        for (i, scope) in index.scopes.iter().enumerate() {
-            let scope_id = index.scope_ids[i];
+        for (i, scope) in index.scopes().iter().enumerate() {
+            let scope_id = index.scope_ids()[i];
             let kind_str = match &scope.kind {
                 ScopeKind::Function => "function",
                 ScopeKind::Lambda => "lambda",
@@ -978,7 +978,7 @@ pub(crate) mod support {
                 scope.kind,
                 ScopeKind::Class | ScopeKind::Enum | ScopeKind::TypeAlias
             ) {
-                let contrib = &index.symbol_contributions;
+                let contrib = baml_compiler2_hir::file_symbol_contributions(db, file);
                 match &scope.kind {
                     ScopeKind::Class => {
                         for (name, c) in &contrib.types {
@@ -1208,7 +1208,7 @@ pub(crate) mod support {
 
     pub fn render_hir(db: &ProjectDatabase, file: baml_base::SourceFile) -> String {
         use baml_compiler2_ast::{Expr, ExprBody, Literal};
-        use baml_compiler2_hir::{file_package::file_package, file_semantic_index};
+        use baml_compiler2_hir::{file_package::file_package, ide::file_scope_map};
 
         fn qualify_type_name(
             path: &baml_base::Path,
@@ -2147,13 +2147,13 @@ pub(crate) mod support {
             }
         }
 
-        let index = file_semantic_index(db, file);
+        let index = file_scope_map(db, file);
         let mut has_captures = false;
-        for (i, scope) in index.scopes.iter().enumerate() {
+        for (i, scope) in index.scopes().iter().enumerate() {
             if !matches!(scope.kind, baml_compiler2_hir::scope::ScopeKind::Lambda) {
                 continue;
             }
-            let bindings = &index.scope_bindings[i];
+            let bindings = &index.all_scope_bindings()[i];
             if bindings.captures.is_empty() {
                 continue;
             }
@@ -2163,10 +2163,7 @@ pub(crate) mod support {
             }
             let parent_name = scope
                 .parent
-                .and_then(|pid| {
-                    let parent = &index.scopes[pid.index() as usize];
-                    parent.name.as_ref().map(|n| n.to_string())
-                })
+                .and_then(|pid| index.scope(pid).name.as_ref().map(|n| n.to_string()))
                 .unwrap_or_else(|| "?".into());
             let params: Vec<&str> = bindings.params.iter().map(|n| n.as_str()).collect();
             let capture_names: Vec<&str> =

@@ -293,7 +293,7 @@ fn check_result(
     let mut other_field = None;
     for (&file, &copy) in affected.iter().zip(&copies) {
         db.unwind_if_revision_cancelled();
-        let exprs = |db, file| &baml_compiler2_hir::file_semantic_index(db, file).expr_scopes;
+        let exprs = |db, file| baml_compiler2_hir::ide::file_scope_map(db, file).expr_scopes();
         for (before, after) in std::iter::zip(exprs(db, file), exprs(edited, copy)) {
             let old = |only| reading(db, file, *before, only);
             let new = |only| reading(edited, copy, *after, only);
@@ -434,13 +434,10 @@ fn reading(
     (key, scope): (ExprMetadataKey, FileScopeId),
     only: Option<&str>,
 ) -> Option<Reading> {
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
-    let mut owner = owner_for_scope(db, index.scope_ids[scope.index() as usize])?;
+    let index = baml_compiler2_hir::ide::file_scope_map(db, file);
+    let mut owner = owner_for_scope(db, index.scope_id(scope))?;
     // The lambda or template that opened a scope.
-    let opener = |scope| {
-        let mut lambdas = index.lambda_scopes.iter();
-        Some(lambdas.find(|(_, opened)| *opened == scope)?.0)
-    };
+    let opener = |scope| index.lambda_opener(scope);
     // Climb out of any lambdas to see which arena the expression is in.
     let mut outer = key.scope;
     while let ExprMetadataScope::Body(scope) = outer

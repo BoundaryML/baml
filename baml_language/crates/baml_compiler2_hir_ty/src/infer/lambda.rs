@@ -1,7 +1,7 @@
 //! Lambda typing.
 
 use super::{
-    Expectation, ExprBody, ExprId, FileScopeId, FrameKind, InferTy, InferenceContext, ReturnFrame,
+    BodyScopeId, Expectation, ExprBody, ExprId, FrameKind, InferTy, InferenceContext, ReturnFrame,
     Returned, ScopedTypeEscapeKind, ThrowsChannel, ThrowsClause, ThrowsContract, TirTypeError, Ty,
 };
 
@@ -113,7 +113,7 @@ impl InferenceContext<'_> {
         // references resolve.
         let lambda_scope = self
             .metadata_key(expr)
-            .and_then(|key| self.index.lambda_scope(key));
+            .and_then(|key| self.scope_tree.lambda_scope(key));
         if let Some(scope) = lambda_scope {
             self.lambda_params.insert(scope, param_tys.clone());
         }
@@ -223,7 +223,7 @@ impl InferenceContext<'_> {
         &mut self,
         body: &ExprBody,
         lambda_body: ExprId,
-        scope: Option<FileScopeId>,
+        scope: Option<BodyScopeId>,
         expected: Option<Ty>,
     ) -> Ty {
         self.enter_frame(FrameKind::Callable {

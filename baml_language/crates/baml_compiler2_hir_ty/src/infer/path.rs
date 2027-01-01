@@ -1221,7 +1221,7 @@ impl<'db> InferenceContext<'db> {
     /// HIR's recorded reading of a value path's first segment.
     pub(super) fn path_resolution(&self, expr: ExprId) -> Option<PathResolution> {
         self.metadata_key(expr)
-            .and_then(|key| self.index.path_resolution(key))
+            .and_then(|key| self.scope_tree.path_resolution(key))
     }
 
     /// The head an ITEM reading of a value path is read from: HIR's
@@ -1236,33 +1236,15 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// The `BindingId` a pattern introduces, searched within the current
-    /// owner's scope subtree (`PatIds` are per-body arenas; the subtree
-    /// restriction keeps other bodies' ids apart). The reverse of
-    /// `LocalBinding.bind_pattern`, for bindings introduced by non-let
-    /// constructs (catch clauses).
+    /// The `BindingId` a pattern introduces in the current expression arena.
+    /// The reverse of `BodyLocalBinding.bind_pattern`, for bindings introduced
+    /// by non-let constructs (catch clauses).
     pub(super) fn binding_for_pattern(
         &self,
         pattern: baml_compiler2_ast::PatId,
     ) -> Option<BindingId> {
-        let owner = self.owner_scope?;
-        let end = self
-            .index
-            .scopes
-            .get(owner.index() as usize)?
-            .descendants
-            .end;
-        // Scopes are numbered in preorder: the subtree is one range.
-        (owner.index()..end.index())
-            .map(FileScopeId::new)
-            .find_map(|scope| {
-                let scope_bindings = self.index.scope_bindings.get(scope.index() as usize)?;
-                let index = scope_bindings
-                    .bindings
-                    .iter()
-                    .position(|binding| binding.bind_pattern == pattern)?;
-                Some(BindingId::local(scope, index))
-            })
+        self.scope_tree
+            .binding_for_pattern(self.current_metadata_scope()?, pattern)
     }
 
     /// The type a path that starts at a local binding or a parameter reads

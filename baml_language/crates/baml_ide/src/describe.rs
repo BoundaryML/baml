@@ -623,7 +623,7 @@ fn describe_locals(
     let mut results = Vec::new();
 
     for &file in files {
-        let index = baml_compiler2_hir::file_semantic_index(db, file);
+        let index = baml_compiler2_hir::ide::file_scope_map(db, file);
 
         for &func_loc in baml_compiler2_hir::item_data::file_functions(db, file) {
             let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
@@ -682,24 +682,20 @@ fn describe_locals(
                 });
             }
 
-            let func_scope_idx = index.scopes.iter().position(|s| {
-                matches!(s.kind, baml_compiler2_hir::scope::ScopeKind::Function)
-                    && s.name.as_ref() == Some(&func_data.name)
-                    && s.range == func_span
-            });
-
-            let Some(func_scope_idx) = func_scope_idx else {
+            let Some(func_scope_id) = baml_compiler2_hir::item_data::function_scope(db, func_loc)
+            else {
                 continue;
             };
+            let func_scope_idx = func_scope_id.file_scope_id(db).index() as usize;
 
-            let func_scope = &index.scopes[func_scope_idx];
+            let func_scope = &index.scopes()[func_scope_idx];
             let scope_indices = std::iter::once(func_scope_idx).chain(
                 (func_scope.descendants.start.index()..func_scope.descendants.end.index())
                     .map(|i| i as usize),
             );
 
             for scope_idx in scope_indices {
-                let bindings = &index.scope_bindings[scope_idx];
+                let bindings = &index.all_scope_bindings()[scope_idx];
 
                 for binding in &bindings.bindings {
                     if binding.name.as_str() != name {
@@ -716,7 +712,7 @@ fn describe_locals(
                     let binding_scope =
                         FileScopeId::new(u32::try_from(scope_idx).expect("scope id overflow"));
                     let owner_scope = body_owner_scope(index, binding_scope);
-                    let scope_id = index.scope_ids[owner_scope.index() as usize];
+                    let scope_id = index.scope_id(owner_scope);
                     let inference = baml_compiler2_hir_ty::ide::infer_for_scope(db, scope_id);
 
                     if matches!(
@@ -791,11 +787,11 @@ fn describe_locals(
 }
 
 fn body_owner_scope(
-    index: &baml_compiler2_hir::semantic_index::FileSemanticIndex<'_>,
+    index: baml_compiler2_hir::ide::FileScopeMap<'_, '_>,
     mut scope_id: FileScopeId,
 ) -> FileScopeId {
     loop {
-        let scope = &index.scopes[scope_id.index() as usize];
+        let scope = index.scope(scope_id);
         if matches!(
             scope.kind,
             ScopeKind::Function | ScopeKind::Let | ScopeKind::Lambda

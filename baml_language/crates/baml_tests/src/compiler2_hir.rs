@@ -2,7 +2,8 @@
 mod tests {
     use baml_base::Name;
     use baml_compiler2_hir::{
-        file_semantic_index,
+        file_hir_diagnostics,
+        ide::file_scope_map,
         item_data::{FunctionData, function_data},
         loc::FunctionLoc,
         namespace::NamespaceId,
@@ -394,16 +395,16 @@ mod tests {
             "function add(a: int, b: int) -> int { `hi` }",
         );
 
-        let index = file_semantic_index(&db, file);
+        let index = file_scope_map(&db, file);
 
         let func_scope_idx = index
-            .scopes
+            .scopes()
             .iter()
             .enumerate()
             .find(|(_, s)| matches!(s.kind, baml_compiler2_hir::scope::ScopeKind::Function));
 
         if let Some((i, _)) = func_scope_idx {
-            let bindings = &index.scope_bindings[i];
+            let bindings = &index.all_scope_bindings()[i];
             assert_eq!(bindings.params, [Name::new("a"), Name::new("b")]);
         } else {
             panic!("No Function scope found in index");
@@ -462,8 +463,8 @@ mod tests {
         let conflict = &ns.conflicts()[0];
         assert_eq!(conflict.name, Name::new("Thing"));
 
-        assert_eq!(conflict.entries[0].definition.kind_name(), "class");
-        assert_eq!(conflict.entries[1].definition.kind_name(), "enum");
+        assert_eq!(conflict.entries[0].kind_name(), "class");
+        assert_eq!(conflict.entries[1].kind_name(), "enum");
 
         assert!(matches!(
             ns.types.get(&Name::new("Thing")),
@@ -490,7 +491,7 @@ mod tests {
             conflict
                 .entries
                 .iter()
-                .map(|entry| entry.definition.kind_name())
+                .map(|entry| entry.kind_name())
                 .collect::<Vec<_>>(),
             vec!["class", "enum", "type", "function"]
         );
@@ -498,7 +499,7 @@ mod tests {
             conflict
                 .entries
                 .iter()
-                .map(|entry| entry.definition.file(&db))
+                .map(|entry| entry.file(&db))
                 .eq([file_a, file_b, file_c, file_d])
         );
 
@@ -532,7 +533,7 @@ mod tests {
             ns.conflicts()[0]
                 .entries
                 .iter()
-                .map(|entry| entry.definition.kind_name())
+                .map(|entry| entry.kind_name())
                 .collect::<std::collections::HashSet<_>>(),
             std::collections::HashSet::from(["type", "const"])
         );
@@ -589,8 +590,8 @@ mod tests {
         let winner = ns.types.get(&Name::new("Widget")).unwrap();
         assert!(winner.file(&db) == file_a, "a.baml should win over z.baml");
 
-        assert!(ns.conflicts()[0].entries[0].definition.file(&db) == file_a);
-        assert!(ns.conflicts()[0].entries[1].definition.file(&db) == file_z);
+        assert!(ns.conflicts()[0].entries[0].file(&db) == file_a);
+        assert!(ns.conflicts()[0].entries[1].file(&db) == file_z);
     }
 
     #[test]
@@ -604,8 +605,8 @@ mod tests {
         assert_eq!(ns.conflicts().len(), 1);
         assert_eq!(ns.conflicts()[0].name, Name::new("Foo"));
         assert_eq!(ns.conflicts()[0].entries.len(), 2);
-        assert_eq!(ns.conflicts()[0].entries[0].definition.kind_name(), "enum");
-        assert_eq!(ns.conflicts()[0].entries[1].definition.kind_name(), "class");
+        assert_eq!(ns.conflicts()[0].entries[0].kind_name(), "enum");
+        assert_eq!(ns.conflicts()[0].entries[1].kind_name(), "class");
     }
 
     #[test]
@@ -618,8 +619,7 @@ mod tests {
             "class Foo {\n  name: string\n  function Bar(self) -> string { `hi` }\n  function Bar(self) -> string { `bye` }\n}",
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let diags = file_hir_diagnostics(&db, file);
 
         let dups: Vec<_> = diags
             .iter()
@@ -646,8 +646,7 @@ mod tests {
             "class Foo {\n  name: string\n  name: int\n}",
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let diags = file_hir_diagnostics(&db, file);
 
         let dups: Vec<_> = diags
             .iter()
@@ -670,8 +669,7 @@ mod tests {
         let mut db = make_db();
         let file = db.file("dup_variant.baml", "enum Color { Red\nGreen\nRed }");
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let diags = file_hir_diagnostics(&db, file);
 
         let dups: Vec<_> = diags
             .iter()
@@ -712,8 +710,7 @@ mod tests {
         for (label, file_name, source) in cases {
             let mut db = make_db();
             let file = db.file(file_name, source);
-            let index = file_semantic_index(&db, file);
-            let diags = index.diagnostics();
+            let diags = file_hir_diagnostics(&db, file);
             let dups: Vec<_> = diags
                 .iter()
                 .filter(|d| matches!(d, Hir2Diagnostic::DuplicateDefinition { name, .. } if name == &Name::new("x")))
@@ -750,8 +747,7 @@ function foo(xs: int[]) -> int {
 "#,
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let diags = file_hir_diagnostics(&db, file);
         assert!(diags.iter().any(
             |d| matches!(d, Hir2Diagnostic::DuplicatePatternBinding { name, .. } if name == &Name::new("x"))
         ));
@@ -777,8 +773,7 @@ function foo(user: User) -> int {
 "#,
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let diags = file_hir_diagnostics(&db, file);
         assert!(diags.iter().any(
             |d| matches!(d, Hir2Diagnostic::DuplicatePatternBinding { name, .. } if name == &Name::new("x"))
         ));
@@ -803,8 +798,7 @@ function foo(user: User) -> string {
 "#,
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let diags = file_hir_diagnostics(&db, file);
         assert!(diags.iter().any(
             |d| matches!(d, Hir2Diagnostic::DuplicatePatternBinding { name, .. } if name == &Name::new("x"))
         ));
@@ -821,9 +815,9 @@ function foo(user: User) -> string {
             "function foo() -> int {\n  let x = 1;\n  let x = x + 1;\n  x\n}",
         );
 
-        let index = file_semantic_index(&db, file);
+        let index = file_scope_map(&db, file);
         let function_scope = index
-            .scopes
+            .scopes()
             .iter()
             .enumerate()
             .find_map(|(idx, scope)| {
@@ -831,7 +825,9 @@ function foo(user: User) -> string {
                     .then_some(baml_compiler2_hir::scope::FileScopeId::new(idx as u32))
             })
             .expect("function scope");
-        let x_bindings = index.scope_bindings[function_scope.index() as usize]
+        let x_bindings = index
+            .scope_bindings(function_scope)
+            .expect("function scope bindings")
             .bindings
             .iter()
             .filter(|binding| binding.name == Name::new("x"))
@@ -864,9 +860,9 @@ function foo(user: User) -> string {
             "function foo() -> int {\n  let f = () -> int {\n    { let x = 1; x }\n  };\n  f()\n}",
         );
 
-        let index = file_semantic_index(&db, file);
+        let index = file_scope_map(&db, file);
         let lambda_scope = index
-            .scopes
+            .scopes()
             .iter()
             .enumerate()
             .find_map(|(idx, scope)| {
@@ -876,7 +872,9 @@ function foo(user: User) -> string {
             .expect("lambda scope");
 
         assert!(
-            index.scope_bindings[lambda_scope.index() as usize]
+            index
+                .scope_bindings(lambda_scope)
+                .expect("lambda scope bindings")
                 .captures
                 .is_empty(),
             "lambda-local block binding should not be recorded as a capture"
@@ -893,9 +891,9 @@ function foo(user: User) -> string {
             "function foo() -> int {\n  let seed = 1;\n  let f = (x: int = seed) -> int { x };\n  f()\n}",
         );
 
-        let index = file_semantic_index(&db, file);
+        let index = file_scope_map(&db, file);
         let lambda_scope = index
-            .scopes
+            .scopes()
             .iter()
             .enumerate()
             .find_map(|(idx, scope)| {
@@ -904,7 +902,10 @@ function foo(user: User) -> string {
             })
             .expect("lambda scope");
 
-        let captures = &index.scope_bindings[lambda_scope.index() as usize].captures;
+        let captures = &index
+            .scope_bindings(lambda_scope)
+            .expect("lambda scope bindings")
+            .captures;
         assert!(
             captures.iter().any(|(name, _)| name == &Name::new("seed")),
             "lambda default should record `seed` as a lambda capture, got: {captures:?}"
@@ -930,10 +931,10 @@ function foo(user: User) -> string {
             "function foo() -> int {\n  let x = 1;\n  let once = true;\n  while (once) {\n    let x = 99;\n    once = false;\n  };\n  x\n}",
         );
 
-        let index = file_semantic_index(&db, file);
+        let index = file_scope_map(&db, file);
 
         let function_scope = index
-            .scopes
+            .scopes()
             .iter()
             .enumerate()
             .find_map(|(idx, scope)| {
@@ -952,7 +953,9 @@ function foo(user: User) -> string {
             "inner `let x = 99` inside while body must resolve to a non-function scope; got function scope"
         );
 
-        let inner_bindings = index.scope_bindings[scope_at_inner.index() as usize]
+        let inner_bindings = index
+            .scope_bindings(scope_at_inner)
+            .expect("inner scope bindings")
             .bindings
             .iter()
             .filter(|b| b.name == Name::new("x"))
@@ -962,7 +965,9 @@ function foo(user: User) -> string {
             "inner scope must contain the inner `x` binding"
         );
 
-        let outer_x_in_function = index.scope_bindings[function_scope.index() as usize]
+        let outer_x_in_function = index
+            .scope_bindings(function_scope)
+            .expect("function scope bindings")
             .bindings
             .iter()
             .filter(|b| b.name == Name::new("x"))
@@ -1003,9 +1008,9 @@ function foo(user: User) -> string {
 }"#,
         );
 
-        let index = file_semantic_index(&db, file);
+        let index = file_scope_map(&db, file);
 
-        let kinds: Vec<&ScopeKind> = index.scopes.iter().map(|s| &s.kind).collect();
+        let kinds: Vec<&ScopeKind> = index.scopes().iter().map(|s| &s.kind).collect();
         let has_kind = |kind: ScopeKind| {
             kinds
                 .iter()
@@ -1049,8 +1054,7 @@ function foo(user: User) -> string {
             "class Foo {\n  bar: string\n  function bar(self) -> string { `hi` }\n}",
         );
 
-        let index = file_semantic_index(&db, file);
-        let diags = index.diagnostics();
+        let diags = file_hir_diagnostics(&db, file);
 
         let dups: Vec<_> = diags
             .iter()
@@ -1100,16 +1104,16 @@ builtin function intrinsic_fn() -> int
         );
 
         let file_id = file.file_id(&db);
-        let index = file_semantic_index(&db, file);
+        let hir_diags = file_hir_diagnostics(&db, file);
 
         assert!(
-            !index.diagnostics().iter().any(|diag| matches!(
+            !hir_diags.iter().any(|diag| matches!(
                 diag,
                 Hir2Diagnostic::BuiltinOnlySyntax { feature, .. }
                     if feature == "rust function" || feature == "rust class"
             )),
             "user rust function/class must be allowed: {:#?}",
-            index.diagnostics()
+            hir_diags
         );
 
         let handle_loc = *file_classes(&db, file)
@@ -1121,16 +1125,12 @@ builtin function intrinsic_fn() -> int
             Some(RustPayloadKind::Foreign)
         );
 
-        assert!(index.diagnostics().iter().any(|diag| matches!(
+        assert!(hir_diags.iter().any(|diag| matches!(
             diag,
             Hir2Diagnostic::BuiltinOnlySyntax { feature, .. } if feature == "builtin function"
         )));
 
-        let rendered: Vec<_> = index
-            .diagnostics()
-            .iter()
-            .map(|d| d.to_diagnostic(file_id))
-            .collect();
+        let rendered: Vec<_> = hir_diags.iter().map(|d| d.to_diagnostic(file_id)).collect();
 
         let baml_runtime_errors: Vec<_> = rendered
             .iter()
@@ -1184,10 +1184,8 @@ builtin function intrinsic_fn() -> int
             )),
             "{errors:?}"
         );
-        let index = file_semantic_index(&db, file);
         assert!(
-            index
-                .diagnostics()
+            file_hir_diagnostics(&db, file)
                 .iter()
                 .all(|diag| !matches!(diag, Hir2Diagnostic::UnknownAttribute { .. })),
             "the attribute never reaches HIR"
@@ -1204,11 +1202,11 @@ builtin function intrinsic_fn() -> int
             })
             .expect("expected builtin http file");
 
-        let index = file_semantic_index(&db, builtin);
+        let diags = file_hir_diagnostics(&db, builtin);
         assert!(
-            index.diagnostics().is_empty(),
+            diags.is_empty(),
             "expected builtin http file to be phase1-clean, got: {:?}",
-            index.diagnostics()
+            diags
         );
     }
 
@@ -1990,9 +1988,7 @@ class PlainClass {
         );
 
         let file_id = file.file_id(&db);
-        let index = file_semantic_index(&db, file);
-        let crate_diags: Vec<_> = index
-            .diagnostics()
+        let crate_diags: Vec<_> = file_hir_diagnostics(&db, file)
             .iter()
             .map(|d| d.to_diagnostic(file_id))
             .filter(|d| {
@@ -2046,9 +2042,7 @@ class PlainHost {
         );
 
         let file_id = file.file_id(&db);
-        let index = file_semantic_index(&db, file);
-        let diags: Vec<_> = index
-            .diagnostics()
+        let diags: Vec<_> = file_hir_diagnostics(&db, file)
             .iter()
             .map(|d| d.to_diagnostic(file_id))
             .collect();

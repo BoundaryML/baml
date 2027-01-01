@@ -117,7 +117,7 @@ pub enum BodyOwnerId<'db> {
 
 impl<'db> BodyOwnerId<'db> {
     /// The item the body is part of.
-    fn item(self) -> ScopeOwner<'db> {
+    pub(crate) fn item(self) -> ScopeOwner<'db> {
         match self {
             BodyOwnerId::Function(function) | BodyOwnerId::ParameterDefaults(function) => {
                 function.into()

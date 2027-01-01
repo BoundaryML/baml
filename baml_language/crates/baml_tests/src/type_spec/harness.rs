@@ -53,8 +53,8 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 use baml_compiler2_ast::{AstSourceMap, ExprBody};
 use baml_compiler2_hir::{
+    ide::{FileScopeMap, file_scope_map},
     scope::{FileScopeId, ScopeKind},
-    semantic_index::FileSemanticIndex,
 };
 use baml_compiler2_hir_ty::infer::{InferenceResult, infer_body};
 use baml_db::ProjectDatabase;
@@ -636,7 +636,7 @@ pub(crate) fn collect_hir_ty_nodes(
     fixture: &str,
 ) -> Vec<TypedNode> {
     let vp = baml_compiler2_hir_ty::render::Viewpoint::canonical(db);
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = file_scope_map(db, file);
 
     let mut owners: BTreeMap<u32, OwnerInference<'_>> = BTreeMap::new();
     for owner in baml_compiler2_hir::body::file_body_owners(db, file) {
@@ -704,7 +704,7 @@ pub(crate) fn collect_hir_ty_nodes(
         }
     }
 
-    for (idx, bindings) in index.scope_bindings.iter().enumerate() {
+    for (idx, bindings) in index.all_scope_bindings().iter().enumerate() {
         if bindings.bindings.is_empty() {
             continue;
         }
@@ -760,12 +760,9 @@ fn binding_name_range(
     binding.name_range
 }
 
-fn enclosing_owner_scope(
-    index: &FileSemanticIndex<'_>,
-    mut fsi: FileScopeId,
-) -> Option<FileScopeId> {
+fn enclosing_owner_scope(index: FileScopeMap<'_, '_>, mut fsi: FileScopeId) -> Option<FileScopeId> {
     loop {
-        let scope = &index.scopes[fsi.index() as usize];
+        let scope = index.scope(fsi);
         match scope.kind {
             ScopeKind::Function | ScopeKind::Let => return Some(fsi),
             _ => fsi = scope.parent?,

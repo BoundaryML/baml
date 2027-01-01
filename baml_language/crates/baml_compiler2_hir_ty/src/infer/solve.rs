@@ -563,14 +563,15 @@ impl InferenceContext<'_> {
         let mut names = Vec::new();
         let Some(scope) = self
             .metadata_key(expr)
-            .and_then(|key| self.index.expression_scope(key))
+            .and_then(|key| self.scope_tree.expression_scope(key))
         else {
             return names;
         };
-        for ancestor in self.index.ancestor_scopes(scope) {
-            let bindings = &self.index.scope_bindings[ancestor.index() as usize];
-            names.extend(bindings.bindings.iter().map(|b| b.name.clone()));
-            names.extend(bindings.params.iter().cloned());
+        for ancestor in self.scope_tree.ancestor_scopes(scope) {
+            if let Some(bindings) = self.scope_tree.scope_bindings(ancestor) {
+                names.extend(bindings.bindings.iter().map(|b| b.name.clone()));
+                names.extend(bindings.params.iter().cloned());
+            }
         }
         names
     }

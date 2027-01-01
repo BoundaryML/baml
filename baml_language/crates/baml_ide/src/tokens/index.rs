@@ -33,7 +33,7 @@ pub(super) fn resolve_token_class(
     file: SourceFile,
     range: TextRange,
 ) -> Option<(SemanticTokenType, ModifierSet)> {
-    let sem_index = baml_compiler2_hir::file_semantic_index(db, file);
+    let sem_index = baml_compiler2_hir::ide::file_scope_map(db, file);
     // Walk innermost scope -> ancestors. The token's expression may be indexed
     // by an enclosing inference-bearing scope rather than the innermost one
     // (e.g. a `test ... with <runner>` clause, or a value spanning nested
@@ -49,7 +49,7 @@ pub(super) fn resolve_token_class(
         // lambda interiors.
         let mut owner_fsi = fsi;
         loop {
-            let scope = &sem_index.scopes[owner_fsi.index() as usize];
+            let scope = sem_index.scope(owner_fsi);
             let stops = match scope.kind {
                 ScopeKind::Function | ScopeKind::Let => true,
                 ScopeKind::Lambda => !scope.is_template_body,
@@ -63,11 +63,11 @@ pub(super) fn resolve_token_class(
             };
             owner_fsi = parent;
         }
-        let owner = sem_index.scope_ids[owner_fsi.index() as usize];
+        let owner = sem_index.scope_id(owner_fsi);
         if let Some(class) = scope_resolution_index(db, owner).get(&range).copied() {
             return Some(class);
         }
-        fsi = sem_index.scopes[fsi.index() as usize].parent?;
+        fsi = sem_index.scope(fsi).parent?;
     }
 }
 
@@ -103,8 +103,8 @@ pub(super) fn scope_resolution_index(
 /// instead resolves on demand via [`resolve_token_class`].
 pub(super) fn build(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> ResolutionIndex {
     let mut index = ResolutionIndex::new();
-    let sem_index = baml_compiler2_hir::file_semantic_index(db, file);
-    for (i, scope) in sem_index.scopes.iter().enumerate() {
+    let sem_index = baml_compiler2_hir::ide::file_scope_map(db, file);
+    for (i, scope) in sem_index.scopes().iter().enumerate() {
         if scope.is_template_body
             || !matches!(
                 scope.kind,
@@ -113,7 +113,7 @@ pub(super) fn build(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Resolu
         {
             continue;
         }
-        for (&span, &class) in scope_resolution_index(db, sem_index.scope_ids[i]).iter() {
+        for (&span, &class) in scope_resolution_index(db, sem_index.scope_ids()[i]).iter() {
             record(&mut index, span, class);
         }
     }

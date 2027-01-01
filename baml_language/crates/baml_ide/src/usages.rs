@@ -1,12 +1,11 @@
 use baml_base::{Name, SourceFile};
 use baml_compiler2_ast::{Expr, ExprBody};
 use baml_compiler2_hir::{
+    ide::{FileScopeMap, file_scope_map},
     item_data,
     loc::DeclRef,
     scope::FileScopeId,
-    semantic_index::{
-        BindingId, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex, PathResolution,
-    },
+    semantic_index::{BindingId, ExprMetadataKey, ExprMetadataScope, PathResolution},
 };
 use baml_compiler2_hir_ty::{extern_loc::DefinitionRef, infer::PathBase};
 use baml_syntax::token::{Ident, TokenSet as _};
@@ -113,7 +112,7 @@ fn find_local_usages(
     target_binding: BindingId,
 ) -> Vec<Location> {
     let file = owner.file(db);
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = file_scope_map(db, file);
 
     let Some(expr_body) = baml_compiler2_hir::body::body(db, owner) else {
         return Vec::new();
@@ -161,7 +160,7 @@ fn find_local_usages(
 
 struct LocalUsageCollector<'index, 'db> {
     file: SourceFile,
-    index: &'index FileSemanticIndex<'db>,
+    index: FileScopeMap<'index, 'db>,
     name: Name,
     target_binding: BindingId,
     results: Vec<Location>,
@@ -259,8 +258,8 @@ fn find_member_usages(
             continue;
         }
 
-        let sf_index = baml_compiler2_hir::file_semantic_index(db, sf);
-        for scope_idx in 0..sf_index.scopes.len() {
+        let sf_index = file_scope_map(db, sf);
+        for scope_idx in 0..sf_index.scopes().len() {
             // Every body: a function's, a global variable's initializer, and
             // an item's tag arguments. The recorded item↔scope link: a scope
             // opened for no such item is skipped.

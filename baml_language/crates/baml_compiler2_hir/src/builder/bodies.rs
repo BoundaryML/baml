@@ -454,6 +454,7 @@ impl BodyWalker<'_, '_> {
                     site,
                     pattern,
                     bind_pattern,
+                    arena: self.namespace,
                     name_range,
                     visible_from,
                 });

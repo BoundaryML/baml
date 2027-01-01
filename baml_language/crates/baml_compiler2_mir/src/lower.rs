@@ -1126,15 +1126,16 @@ use baml_compiler2_ast::{
 };
 use baml_compiler2_hir::{
     body::{BodyOwnerId, FunctionBody, let_body},
-    file_semantic_index,
+    body_scope_tree::{
+        BodyBindingId as BindingId, BodyExprKey as ExprMetadataKey, BodyExprScope as MetadataScope,
+        BodyPathResolution as PathResolution, BodyScopeId as FileScopeId, BodyScopeTree,
+        body_scope_tree,
+    },
     loc::{FunctionLoc, LetLoc},
     package::{is_precompiled_stdlib, lang_roots},
-    resolve::{ResolvedName, resolve_name_at_in_scope},
-    scope::{FileScopeId, ScopeKind},
-    semantic_index::{
-        BindingId, DefinitionSite, ExprMetadataKey, ExprMetadataScope as MetadataScope,
-        PathResolution,
-    },
+    resolve::resolve_own_namespace_item,
+    scope::ScopeKind,
+    semantic_index::DefinitionSite,
 };
 use baml_compiler2_hir_ty::layout::InterfaceMember as DeclaredMember;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1438,10 +1439,10 @@ struct LoweringContext<'a, 'db> {
 
     body: Cow<'a, AstExprBody>,
     source_map: Option<&'db AstSourceMap>,
+    scope_tree: &'db BodyScopeTree,
     file: baml_base::SourceFile,
     func_loc: Option<FunctionLoc<'db>>,
     let_loc: Option<LetLoc<'db>>,
-    scope_func_name: Option<Name>,
     /// True when lowering an `inline function` (including its default parameter
     /// expressions and nested lambdas): site tokens (`__FILE__`, ...) emit
     /// deferred `Rvalue::Site(_)` instead of locking in immediately.
@@ -1958,11 +1959,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         use baml_compiler2_hir::item_data;
 
         let file = owner.file(db);
-        // The scope the owner opened, from the recorded item↔scope index.
-        // Exact — no span match, so synthesized `0..0` functions resolve correctly.
-        let scope = baml_compiler2_hir::body::body_scope(db, owner)
-            .expect("every body owner has a recorded scope")
-            .file_scope_id(db);
+        let scope_tree = body_scope_tree(db, owner);
+        let scope = scope_tree
+            .root()
+            .expect("every body owner has a recorded scope");
 
         let mut arity = 0;
         let mut generic_param_bounds = FxHashMap::default();
@@ -1971,7 +1971,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // a function are written outside it, and read neither.
         let mut func_loc = None;
         let mut let_loc = None;
-        let name = match owner {
+        match owner {
             BodyOwnerId::Function(function) => {
                 func_loc = Some(function);
                 arity = item_data::function_data(db, function).params.len();
@@ -1994,19 +1994,16 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                         db, function,
                     )
                     .is_none();
-                &data.name
             }
             BodyOwnerId::Let(binding) => {
                 let_loc = Some(binding);
-                &item_data::let_data(db, binding).name
             }
-            BodyOwnerId::ClassTags(class) => &item_data::class_data(db, class).name,
-            BodyOwnerId::EnumTags(enm) => &item_data::enum_data(db, enm).name,
-            BodyOwnerId::FunctionTags(function) => &item_data::function_data(db, function).name,
+            BodyOwnerId::ClassTags(_) | BodyOwnerId::EnumTags(_) | BodyOwnerId::FunctionTags(_) => {
+            }
             BodyOwnerId::ParameterDefaults(_) => {
                 unreachable!("parameter defaults are lowered in their function's prologue")
             }
-        };
+        }
 
         let inference = tables.body();
         // The package's alias environment and interface pre-filter, memoized
@@ -2040,10 +2037,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             inference,
             body: with_bare_value_bases(Cow::Borrowed(body), inference),
             source_map: baml_compiler2_hir::body::body_source_map(db, owner),
+            scope_tree,
             file,
             func_loc,
             let_loc,
-            scope_func_name: Some(name.clone()),
             is_inline_lowering,
             resolved_aliases: &pkg_data.resolved_aliases,
             synthetic_ordinals: SyntheticOrdinals::default(),
@@ -2053,62 +2050,23 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    fn scope_is_descendant_or_self(
-        index: &baml_compiler2_hir::semantic_index::FileSemanticIndex<'_>,
-        scope_id: FileScopeId,
-        ancestor_id: FileScopeId,
-    ) -> bool {
-        let mut current = Some(scope_id);
-        while let Some(id) = current {
-            if id == ancestor_id {
-                return true;
-            }
-            current = index.scopes[id.index() as usize].parent;
-        }
-        false
-    }
-
     fn binding_id_for_pattern_site_name(
         &self,
         pattern: AstPatId,
         site: DefinitionSite,
         name: &Name,
     ) -> Option<BindingId> {
-        let index = file_semantic_index(self.db, self.file);
-        let pattern_span = self
-            .source_map
-            .as_ref()
-            .map(|source_map| source_map.pattern_span(pattern));
-
-        for (scope_idx, bindings) in index.scope_bindings.iter().enumerate() {
-            let scope_id = FileScopeId::new(u32::try_from(scope_idx).expect("scope id overflow"));
-            if !Self::scope_is_descendant_or_self(index, scope_id, self.state.current_scope) {
-                continue;
-            }
-            for (binding_idx, binding) in bindings.bindings.iter().enumerate() {
-                let pattern_matches_name_range = pattern_span.is_none_or(|span| {
-                    span == binding.name_range
-                        || (span.start() <= binding.name_range.start()
-                            && binding.name_range.end() <= span.end())
-                });
-                if binding.site == site
-                    && binding.pattern == pattern
-                    && binding.name == *name
-                    && pattern_matches_name_range
-                {
-                    return Some(BindingId::local(scope_id, binding_idx));
-                }
-            }
-        }
-        None
+        self.scope_tree.binding_for_pattern_site_name(
+            self.state.current_scope,
+            self.state.current_metadata_scope,
+            pattern,
+            site,
+            name,
+        )
     }
 
     fn binding_is_captured(&self, binding: BindingId) -> bool {
-        let index = file_semantic_index(self.db, self.file);
-        index
-            .scope_bindings
-            .get(binding.scope.index() as usize)
-            .is_some_and(|scope| scope.captured_bindings.contains(&binding))
+        self.scope_tree.is_captured(binding)
     }
 
     fn value_place(&self, local: Local) -> Place {
@@ -2426,8 +2384,24 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn path_resolution(&self, expr_id: AstExprId) -> Option<PathResolution> {
-        let index = file_semantic_index(self.db, self.file);
-        index.path_resolution(self.expr_metadata_key(expr_id))
+        self.scope_tree
+            .path_resolution(self.expr_metadata_key(expr_id))
+    }
+
+    fn resolve_bare_item_for_path(
+        &self,
+        expr_id: AstExprId,
+        name: &Name,
+    ) -> Option<Definition<'db>> {
+        if self.tagged_body_param_bindings.contains_key(name)
+            || matches!(
+                self.path_resolution(expr_id),
+                Some(PathResolution::Local(_))
+            )
+        {
+            return None;
+        }
+        resolve_own_namespace_item(self.db, self.file, name)
     }
 
     fn hir_binding_id_for_path(&self, expr_id: AstExprId) -> Option<BindingId> {
@@ -2456,10 +2430,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // Tagged-template body parameters are synthetic MIR bindings. Prefer a
         // HIR binding only when it is inside the tagged body scope, where it
         // represents a real lexical shadow.
-        let index = file_semantic_index(self.db, self.file);
-        if index
-            .ancestor_scopes(hir_binding.scope)
-            .contains(&tagged_binding.scope)
+        if self
+            .scope_tree
+            .is_ancestor_or_self(tagged_binding.scope, hir_binding.scope)
         {
             Some(hir_binding)
         } else {
@@ -2611,10 +2584,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         root_scope: FileScopeId,
         unlowered_block: Option<AstExprId>,
     ) {
-        let index = file_semantic_index(self.db, self.file);
-        let root = &index.scopes[root_scope.index() as usize];
-        let scope_kind = |id: FileScopeId| &index.scopes[id.index() as usize].kind;
-        let parent = |id: &FileScopeId| index.scopes[id.index() as usize].parent;
+        let root = self.scope_tree.scope(root_scope);
+        let scope_kind = |id: FileScopeId| &self.scope_tree.scope(id).kind;
+        let parent = |id: &FileScopeId| self.scope_tree.scope(*id).parent;
         let unlowered_stmts: &[AstStmtId] = match unlowered_block.map(|e| &self.body.exprs[e]) {
             Some(AstExpr::Block { stmts, .. }) => stmts,
             Some(_) => unreachable!("a desugared template body is a block"),
@@ -2629,7 +2601,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             if inside_nested_lambda {
                 continue;
             }
-            let Some(scope) = index.scope_bindings.get(raw_idx as usize) else {
+            let Some(scope) = self.scope_tree.scope_bindings(scope_id) else {
                 continue;
             };
             for (binding_idx, binding) in scope.bindings.iter().enumerate() {
@@ -4159,7 +4131,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     /// The HIR lambda scope that the lambda or tagged template `expr_id` opened.
     fn closure_scope(&self, expr_id: AstExprId) -> Option<FileScopeId> {
-        file_semantic_index(self.db, self.file).lambda_scope(self.expr_metadata_key(expr_id))
+        self.scope_tree
+            .lambda_scope(self.expr_metadata_key(expr_id))
     }
 
     fn enter_closure(
@@ -4169,11 +4142,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         arity: usize,
         own_defers: bool,
     ) -> ClosureBody {
-        let captures: Vec<(Name, BindingId)> = file_semantic_index(self.db, self.file)
-            .scope_bindings
-            .get(scope.index() as usize)
-            .map(|sb| sb.captures.clone())
-            .unwrap_or_default();
+        let captures: Vec<(Name, BindingId)> = self.scope_tree.captures(scope).to_vec();
         // Always `Some`, even for no HIR captures, so that
         // `ensure_transitive_capture` can extend it.
         let capture_indices = captures
@@ -5445,27 +5414,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return Ok(());
         }
 
-        let span_start = self
-            .source_map
-            .as_ref()
-            .map(|sm| sm.expr_span(expr_id).start())
-            .unwrap_or_default();
-
-        let resolved = resolve_name_at_in_scope(
-            self.db,
-            self.file,
-            span_start,
-            name,
-            self.scope_func_name.as_ref(),
-        );
-        match resolved {
-            ResolvedName::Item(def) => {
-                self.lower_item_ref(expr_id, def, dest)?;
-            }
-            ResolvedName::Local { .. } | ResolvedName::Unknown => {
-                self.tir_expr_type(expr_id)?;
-                self.assign_constant(dest, Constant::Null);
-            }
+        if let Some(def) = self.resolve_bare_item_for_path(expr_id, name) {
+            self.lower_item_ref(expr_id, def, dest)?;
+        } else {
+            self.tir_expr_type(expr_id)?;
+            self.assign_constant(dest, Constant::Null);
         }
         Ok(())
     }
@@ -7169,20 +7122,8 @@ impl<'db> LoweringContext<'_, 'db> {
             return None;
         };
         if segments.len() == 1 {
-            let span_start = self
-                .source_map
-                .as_ref()
-                .map(|sm| sm.expr_span(callee).start())
-                .unwrap_or_default();
-            let resolved = resolve_name_at_in_scope(
-                self.db,
-                self.file,
-                span_start,
-                &segments[0],
-                self.scope_func_name.as_ref(),
-            );
-            match resolved {
-                ResolvedName::Item(Definition::Function(fl)) => Some(fl),
+            match self.resolve_bare_item_for_path(callee, &segments[0]) {
+                Some(Definition::Function(fl)) => Some(fl),
                 _ => None,
             }
         } else {
@@ -8007,21 +7948,10 @@ impl<'db> LoweringContext<'_, 'db> {
         }
         if let AstExpr::Path(segments) = &self.body.exprs[base]
             && segments.len() == 1
+            && let Some(Definition::Function(func)) =
+                self.resolve_bare_item_for_path(base, &segments[0])
         {
-            let span_start = self
-                .source_map
-                .as_ref()
-                .map(|sm| sm.expr_span(base).start())
-                .unwrap_or_default();
-            if let ResolvedName::Item(Definition::Function(func)) = resolve_name_at_in_scope(
-                self.db,
-                self.file,
-                span_start,
-                &segments[0],
-                self.scope_func_name.as_ref(),
-            ) {
-                return Some(DeclRef::Source(func));
-            }
+            return Some(DeclRef::Source(func));
         }
         None
     }

@@ -18,13 +18,13 @@ fn find_function_scope_id<'db>(
     file: baml_base::SourceFile,
     name: &str,
 ) -> baml_compiler2_hir::scope::ScopeId<'db> {
-    let index = baml_compiler2_hir::file_semantic_index(db, file);
+    let index = baml_compiler2_hir::ide::file_scope_map(db, file);
     index
-        .scope_ids
+        .scope_ids()
         .iter()
         .copied()
         .find(|scope_id| {
-            let scope = &index.scopes[scope_id.file_scope_id(db).index() as usize];
+            let scope = index.scope(scope_id.file_scope_id(db));
             matches!(scope.kind, ScopeKind::Function)
                 && scope
                     .name
@@ -65,9 +65,9 @@ fn resolver_initializer_shadowing_uses_previous_binding() {
         "function f() -> int { let x = 1; let x = x + 1; x }",
     );
 
-    let index = baml_compiler2_hir::file_semantic_index(&db, file);
+    let index = baml_compiler2_hir::ide::file_scope_map(&db, file);
     let function_scope = index
-        .scopes
+        .scopes()
         .iter()
         .enumerate()
         .find_map(|(idx, scope)| {
@@ -76,7 +76,9 @@ fn resolver_initializer_shadowing_uses_previous_binding() {
             .then_some(baml_compiler2_hir::scope::FileScopeId::new(idx as u32))
         })
         .expect("function scope");
-    let x_bindings = index.scope_bindings[function_scope.index() as usize]
+    let x_bindings = index
+        .scope_bindings(function_scope)
+        .expect("function scope bindings")
         .bindings
         .iter()
         .filter(|binding| binding.name == Name::new("x"))
@@ -607,13 +609,13 @@ fn lambda_scope_retypes_capture_from_function_parameter() {
         "function main(x: int) -> int { let f = () -> int { x }; return f(); }",
     );
 
-    let index = baml_compiler2_hir::file_semantic_index(&db, file);
+    let index = baml_compiler2_hir::ide::file_scope_map(&db, file);
     let lambda_scope_id = index
-        .scope_ids
+        .scope_ids()
         .iter()
         .copied()
         .find(|scope_id| {
-            let scope = &index.scopes[scope_id.file_scope_id(&db).index() as usize];
+            let scope = index.scope(scope_id.file_scope_id(&db));
             matches!(scope.kind, ScopeKind::Lambda)
         })
         .expect("lambda scope");
