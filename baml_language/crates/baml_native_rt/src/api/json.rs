@@ -1,8 +1,5 @@
-use super::{
-    Array, BamlStr, BigInt, Decode, Depth, Expected, IntoBaml, Map, ReadOwned, Ref, Roots, Str,
-    refs::map_get, values::is_string,
-};
-use crate::__glue::{self, ObjectLayout, RawVal};
+use super::{Array, BamlStr, BigInt, Depth, Expected, IntoBaml, Map, ReadOwned, Ref, Roots, Str};
+use crate::{__glue::RawVal, gc_core::JsonKind};
 
 /// A `json` value to return. A `json` argument arrives as a [`Ref`] instead.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -34,28 +31,19 @@ pub enum JsonRef<'a> {
 
 impl<'a> Ref<'a, Json> {
     pub fn kind(self) -> JsonRef<'a> {
-        let raw = self.raw;
-        if raw.is_null() {
-            return JsonRef::Null;
-        }
-        if let Some(value) = raw.as_boolean() {
-            return JsonRef::Bool(value);
-        }
-        if let Some(value) = raw.as_int() {
-            return JsonRef::Int(value);
-        }
-        if let Some(value) = raw.as_float() {
-            return JsonRef::Float(value);
-        }
-        // SAFETY: The value is live until `'a` ends, and its layout is checked.
-        unsafe {
-            match __glue::value_layout(raw) {
-                _ if is_string(raw) => JsonRef::String(Ref::new(raw)),
-                Some(ObjectLayout::BigInt) => JsonRef::BigInt(BigInt::decode((), raw)),
-                Some(ObjectLayout::Array) => JsonRef::List(Ref::new(raw)),
-                Some(ObjectLayout::Map) => JsonRef::Map(Ref::new(raw)),
-                other => panic!("a `json` value cannot be {other:?}"),
-            }
+        let Some(kind) = self.core().classify_json() else {
+            let layout = self.core().layout();
+            panic!("a `json` value cannot be {layout:?}");
+        };
+        match kind {
+            JsonKind::Null => JsonRef::Null,
+            JsonKind::Bool(value) => JsonRef::Bool(value),
+            JsonKind::Int(value) => JsonRef::Int(value),
+            JsonKind::Float(value) => JsonRef::Float(value),
+            JsonKind::BigInt(value) => JsonRef::BigInt(value),
+            JsonKind::String(value) => JsonRef::String(Ref::from_core(value)),
+            JsonKind::List(value) => JsonRef::List(Ref::from_core(value)),
+            JsonKind::Map(value) => JsonRef::Map(Ref::from_core(value)),
         }
     }
 
@@ -65,7 +53,7 @@ impl<'a> Ref<'a, Json> {
             return None;
         };
         // SAFETY: The map and what is in it are live until `'a` ends.
-        unsafe { map_get(map.raw, key).map(|value| Ref::new(value)) }
+        unsafe { map.core().map_get_str(key).map(Ref::from_core) }
     }
 
     /// The number of items in a list or entries in a map, and 0 for others.
@@ -109,8 +97,10 @@ unsafe impl ReadOwned<Self> for Json {
                 JsonRef::Float(value) => Self::Float(value),
                 JsonRef::BigInt(value) => Self::BigInt(value),
                 JsonRef::String(value) => Self::String(value.keep()),
-                JsonRef::List(list) => Self::List(ReadOwned::<Array<Self>>::read(list.raw, depth)),
-                JsonRef::Map(map) => Self::Map(ReadOwned::<Map<Str, Self>>::read(map.raw, depth)),
+                JsonRef::List(list) => {
+                    Self::List(ReadOwned::<Array<Self>>::read(list.raw(), depth))
+                }
+                JsonRef::Map(map) => Self::Map(ReadOwned::<Map<Str, Self>>::read(map.raw(), depth)),
             }
         }
     }

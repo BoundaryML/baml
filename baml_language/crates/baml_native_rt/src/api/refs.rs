@@ -5,18 +5,14 @@ use bex2_heap_types::{MapEntries, SharedValue};
 use super::{
     Any, Array, BamlBytes, BamlStr, BamlType, Bytes, Cast, Class, Decode, Map, Names, Reading, Str,
 };
-use crate::{
-    __glue::{self, RawVal},
-    ffi,
-};
+use crate::{__glue::RawVal, gc_core::GcRef};
 
 /// An object of BAML type `T`, read in place.
 ///
 /// It is not a snapshot: another task may change the object meanwhile.
+#[repr(transparent)]
 pub struct Ref<'a, T> {
-    pub(super) raw: RawVal,
-    /// Not `Send`: the collector only knows the thread that has the `Ref`.
-    _scope: PhantomData<&'a *const ()>,
+    inner: GcRef<'a>,
     _type: Names<T>,
 }
 
@@ -38,17 +34,33 @@ impl<'a, T> Ref<'a, T> {
     /// # Safety
     /// `raw` must be a live `T` that stays where it is for `'a`.
     pub(super) const unsafe fn new(raw: RawVal) -> Self {
+        Self::from_core(unsafe { GcRef::from_raw(raw) })
+    }
+
+    pub(super) const fn from_core(inner: GcRef<'a>) -> Self {
         Self {
-            raw,
-            _scope: PhantomData,
+            inner,
             _type: PhantomData,
         }
     }
 
+    pub(super) const fn core(self) -> GcRef<'a> {
+        self.inner
+    }
+
+    pub(super) const fn raw(self) -> RawVal {
+        self.inner.raw()
+    }
+
+    /// Replaces the underlying value (used solely by `IntoBaml::pin` to stash
+    /// the worker-stack root slot index until `IntoBaml::encode`).
+    pub(super) unsafe fn replace_raw(&mut self, raw: RawVal) {
+        self.inner = unsafe { GcRef::from_raw(raw) };
+    }
+
     /// The same object, without its type.
     pub const fn into_any(self) -> Ref<'a, Any> {
-        // SAFETY: Every value is an `Any`.
-        unsafe { Ref::new(self.raw) }
+        Ref::from_core(self.inner)
     }
 }
 
@@ -72,12 +84,7 @@ impl<'a, T: Class> Ref<'a, T> {
     /// Field `index` must have type `F`.
     #[doc(hidden)]
     pub unsafe fn field<F: BamlType>(self, index: usize) -> F::Ref<'a> {
-        unsafe {
-            F::Ref::decode(
-                Reading(PhantomData),
-                __glue::instance_get_field(self.raw, index),
-            )
-        }
+        unsafe { F::Ref::decode(Reading(PhantomData), self.inner.instance_field(index).raw()) }
     }
 }
 
@@ -85,14 +92,14 @@ impl<'a> Ref<'a, Str> {
     /// The text, for as long as the object may be read.
     pub fn as_str(self) -> &'a str {
         // SAFETY: The value is a live string until `'a` ends.
-        unsafe { __glue::borrow_str(self.raw) }
+        unsafe { self.inner.as_str() }
     }
 
     /// A string you can store or return. Shares the storage of a string over
     /// 29 bytes, and copies a shorter one without allocating.
     pub fn keep(self) -> BamlStr {
         // SAFETY: As for `as_str`.
-        unsafe { __glue::snapshot_str_lease(self.raw) }
+        unsafe { self.inner.keep_str() }
     }
 }
 
@@ -140,14 +147,14 @@ impl Ref<'_, Bytes> {
     /// The bytes as they are now. Shares the storage.
     pub fn keep(self) -> BamlBytes {
         // SAFETY: The value is a live `uint8array`.
-        unsafe { __glue::borrow_bytes(self.raw) }
+        unsafe { self.inner.as_bytes() }
     }
 }
 
 impl<'a, T: BamlType> Ref<'a, Array<T>> {
     pub fn len(self) -> usize {
         // SAFETY: The value is a live list.
-        unsafe { __glue::array_len(self.raw) }
+        unsafe { self.inner.array_len() }
     }
 
     pub fn is_empty(self) -> bool {
@@ -157,15 +164,15 @@ impl<'a, T: BamlType> Ref<'a, Array<T>> {
     pub fn get(self, index: usize) -> Option<T::Ref<'a>> {
         // SAFETY: The value is a live list of `T`.
         unsafe {
-            let item = __glue::array_get(self.raw, index)?;
-            Some(T::Ref::decode(Reading(PhantomData), item))
+            let item = self.inner.array_get(index)?;
+            Some(T::Ref::decode(Reading(PhantomData), item.raw()))
         }
     }
 
     /// The items. An item added or removed meanwhile may be missed.
     pub fn iter(self) -> Iter<'a, T> {
         // SAFETY: As for `get`.
-        let (items, len) = unsafe { __glue::array_items(self.raw) };
+        let (items, len) = unsafe { self.inner.array_items() };
         Iter {
             next: items,
             left: len,
@@ -229,7 +236,7 @@ impl<T: BamlType> FusedIterator for Iter<'_, T> {}
 impl<'a, K: BamlType, V: BamlType> Ref<'a, Map<K, V>> {
     pub fn len(self) -> usize {
         // SAFETY: The value is a live map.
-        unsafe { __glue::map_len(self.raw) }
+        unsafe { self.inner.map_len() }
     }
 
     pub fn is_empty(self) -> bool {
@@ -241,7 +248,7 @@ impl<'a, K: BamlType, V: BamlType> Ref<'a, Map<K, V>> {
     pub fn iter(self) -> MapIter<'a, K, V> {
         MapIter {
             // SAFETY: The value is a live map.
-            entries: unsafe { __glue::map_entries(self.raw) },
+            entries: unsafe { self.inner.map_entries() },
             _type: PhantomData,
         }
     }
@@ -263,20 +270,10 @@ impl<'a, V: BamlType> Ref<'a, Map<Str, V>> {
     pub fn get(self, key: &str) -> Option<V::Ref<'a>> {
         // SAFETY: The value is a live map from strings to `V`.
         unsafe {
-            let value = map_get(self.raw, key)?;
-            Some(V::Ref::decode(Reading(PhantomData), value))
+            let value = self.inner.map_get_str(key)?;
+            Some(V::Ref::decode(Reading(PhantomData), value.raw()))
         }
     }
-}
-
-/// # Safety
-/// `map` must be a live map.
-pub(super) unsafe fn map_get(map: RawVal, key: &str) -> Option<RawVal> {
-    let mut value = RawVal::NULL;
-    let found = unsafe {
-        ffi::baml_native_rt_map_get_str(&raw const map, key.as_ptr(), key.len(), &raw mut value)
-    };
-    (found != 0).then_some(value)
 }
 
 impl<'a, K: BamlType, V: BamlType> IntoIterator for Ref<'a, Map<K, V>> {
@@ -316,10 +313,12 @@ impl<'a> Ref<'a, Any> {
     /// The value as a `T`, if it is one.
     pub fn cast<T: Cast>(self) -> Option<T::Ref<'a>> {
         // SAFETY: The value is live until `'a` ends, and `matches` checks it.
-        unsafe { T::matches(self.raw).then(|| T::Ref::decode(Reading(PhantomData), self.raw)) }
+        unsafe {
+            T::matches(self.inner.raw()).then(|| T::Ref::decode(Reading(PhantomData), self.raw()))
+        }
     }
 
     pub fn is_null(self) -> bool {
-        self.raw.is_null()
+        self.inner.is_null()
     }
 }

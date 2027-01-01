@@ -3,8 +3,9 @@
 //!
 //! The generated crate of a package re-exports this module and adds the
 //! package's own classes. The standard library has its own types, closer to the
-//! heap, in the crate root. Both rely on the same rules of the collector, so a
-//! safety fix in one has to be checked in the other.
+//! heap, in the crate root. Both layers delegate their collector soundness
+//! invariants (rooting, safepoint exclusion, borrowing, and async worker
+//! transitions) to the shared private [`crate::gc_core`] module.
 //!
 //! The rules that keep this safe:
 //!
@@ -27,7 +28,6 @@ mod values;
 
 use std::{ffi::c_void, marker::PhantomData};
 
-pub(crate) use asynch::polling_worker;
 pub use asynch::{Access, AsyncBaml};
 pub use baml::{Baml, Handle, RefMut, Type};
 pub use errors::{
@@ -46,8 +46,9 @@ pub use refs::{Iter, MapIter, Ref};
 pub use values::RustObject;
 
 use crate::{
-    __glue::{self, RawVal},
-    BamlCtx, ffi,
+    __glue::RawVal,
+    BamlCtx,
+    gc_core::{RootTable, WorkerRoots},
 };
 pub use crate::{Any, Array, BamlBytes, BamlStr, BigInt, Bytes, Map, Str, TypeKind, is_cancelled};
 #[cfg(feature = "tokio")]
@@ -209,38 +210,52 @@ pub struct Holding<'s> {
 /// The table of roots that handles refer to: the worker's root stack, or that
 /// of an async operation, which stays the same when a task changes threads.
 #[derive(Clone, Copy)]
-pub struct Roots {
-    ctx: *mut BamlCtx,
-    /// Null for the worker's root stack.
-    op: *mut c_void,
-}
+pub struct Roots(RootTable);
 
 impl Roots {
+    #[inline]
+    pub(super) const fn from_table(table: RootTable) -> Self {
+        Self(table)
+    }
+
+    #[inline]
+    pub(super) const fn worker(ctx: *mut BamlCtx) -> Self {
+        Self(RootTable::worker(ctx))
+    }
+
+    #[inline]
+    pub(super) const fn async_op(ctx: *mut BamlCtx, op: *mut c_void) -> Self {
+        Self(RootTable::async_op(ctx, op))
+    }
+
+    #[inline]
+    pub(super) const fn table(self) -> RootTable {
+        self.0
+    }
+
+    #[inline]
+    pub(super) const fn ctx(self) -> *mut BamlCtx {
+        self.0.ctx()
+    }
+
+    #[inline]
+    pub(super) const fn worker_roots(self) -> WorkerRoots {
+        self.0.worker_roots()
+    }
+
+    #[inline]
     unsafe fn hold(self, raw: RawVal) -> u32 {
-        if self.op.is_null() {
-            let slot = unsafe { __glue::push_root_raw(self.ctx, raw) };
-            u32::try_from(slot).expect("too many BAML handles")
-        } else {
-            unsafe { ffi::baml_native_rt_async_root_push(self.op, &raw const raw) }
-        }
+        unsafe { self.0.push(raw) }
     }
 
+    #[inline]
     unsafe fn get(self, slot: u32) -> RawVal {
-        if self.op.is_null() {
-            return unsafe { __glue::get_root_raw(self.ctx, slot as usize) };
-        }
-        let mut raw = RawVal::NULL;
-        unsafe { ffi::baml_native_rt_async_root_get(self.op, slot, &raw mut raw) };
-        raw
+        unsafe { self.0.get(slot) }
     }
 
+    #[inline]
     unsafe fn with_worker_slot<R>(self, slot: u32, f: impl FnOnce(usize) -> R) -> R {
-        let _guard = unsafe { __glue::RootMarkGuard::enter(self.ctx) };
-        f(if self.op.is_null() {
-            slot as usize
-        } else {
-            unsafe { __glue::push_root_raw(self.ctx, self.get(slot)) }
-        })
+        unsafe { self.0.with_worker_slot(slot, f) }
     }
 
     const fn holding<'s>(self) -> Holding<'s> {

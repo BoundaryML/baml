@@ -1,7 +1,5 @@
 use std::{
-    cell::Cell,
     future::Future,
-    marker::PhantomData,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -12,10 +10,9 @@ use super::{
 #[cfg(feature = "tokio")]
 use crate::TokioTask;
 use crate::{
-    __glue::{self, RawVal},
-    BamlCtx, BlockingTask, CancelFlag, ExitNativeGuard,
+    BlockingTask, CancelFlag,
     call::{CallOutcome, CallTask},
-    current_poll_ctx, ffi,
+    gc_core::{AsyncAccessState, AsyncScope},
 };
 
 /// Access to BAML from an async Rust function.
@@ -23,46 +20,7 @@ use crate::{
 /// The collector can run whenever the function is not inside
 /// [`access`](Self::access), so objects are kept as [`Handle`]s.
 pub struct AsyncBaml<'s> {
-    /// The operation, as a number because a raw pointer is not `Send`.
-    op: usize,
-    _scope: PhantomData<fn(&'s ()) -> &'s ()>,
-}
-
-thread_local! {
-    static IN_ACCESS: Cell<bool> = const { Cell::new(false) };
-}
-
-/// The worker that polls the current async function.
-///
-/// Refuses to be used in an `access` closure, which can only happen if the
-/// closure runs another function's future. The closure may hold a `Ref`, and
-/// the collector would be allowed to run when that future is done.
-pub(crate) fn polling_worker() -> *mut BamlCtx {
-    let ctx = current_poll_ctx();
-    assert!(
-        !ctx.is_null(),
-        "`baml` was used outside the Rust function it belongs to"
-    );
-    assert!(
-        !IN_ACCESS.get(),
-        "an async BAML operation cannot run inside `baml.access`"
-    );
-    ctx
-}
-
-struct InAccess;
-
-impl InAccess {
-    fn enter() -> Self {
-        IN_ACCESS.set(true);
-        Self
-    }
-}
-
-impl Drop for InAccess {
-    fn drop(&mut self) {
-        IN_ACCESS.set(false);
-    }
+    scope: AsyncScope<'s>,
 }
 
 impl<'s> AsyncBaml<'s> {
@@ -70,15 +28,7 @@ impl<'s> AsyncBaml<'s> {
     /// `op` must be an operation that outlives `'s`.
     pub(super) const unsafe fn new(op: usize) -> Self {
         Self {
-            op,
-            _scope: PhantomData,
-        }
-    }
-
-    const fn roots(&self, ctx: *mut BamlCtx) -> Roots {
-        Roots {
-            ctx,
-            op: self.op as *mut _,
+            scope: unsafe { AsyncScope::new(op) },
         }
     }
 
@@ -91,7 +41,7 @@ impl<'s> AsyncBaml<'s> {
         Access {
             baml: self,
             f: Some(f),
-            paused: false,
+            state: AsyncAccessState::new(),
         }
     }
 
@@ -106,45 +56,37 @@ impl<'s> AsyncBaml<'s> {
         B: BamlType,
         E: Thrown,
     {
+        let func_slot = function.slot.raw();
+        let scope_ref = &self.scope;
         // SAFETY: `function` is an entry of this operation's table that holds
         // a function with parameters `A`.
         let mut call = unsafe {
-            CallTask::start(self.op, function.slot, |ctx| {
-                A::encode_each(args, self.roots(ctx), function.slot)
+            CallTask::start(scope_ref.op_ptr(), func_slot, |ctx| {
+                let roots = Roots::from_table(scope_ref.root_table(ctx));
+                A::encode_each(args, roots, func_slot)
             })
         };
         let outcome = std::future::poll_fn(|cx| call.poll(cx)).await;
-        let ctx = polling_worker();
-        let roots = self.roots(ctx);
-        let _running = ExitNativeGuard::enter(ctx);
-        // SAFETY: `slot` is an entry of this operation's table. It holds what
-        // `outcome` says, and nothing runs before the value is read.
-        unsafe {
-            match outcome {
-                CallOutcome::Returned(slot) => {
-                    let raw = Self::take(roots, slot);
-                    Ok(B::Held::decode(roots.holding(), raw))
-                }
-                CallOutcome::Thrown(slot) if !roots.get(slot).is_panic() => {
-                    let raw = Self::take(roots, slot);
-                    Err(CallError::Error(E::catch(raw, roots)))
-                }
-                CallOutcome::Thrown(slot) | CallOutcome::Cancelled(slot) => {
-                    Err(CallError::Panic(Panic::caught(roots, slot)))
+        self.scope.enter_running(|table| {
+            let roots = Roots::from_table(table);
+            // SAFETY: `slot` is an entry of this operation's table. It holds
+            // what `outcome` says, and nothing runs before the value is read.
+            unsafe {
+                match outcome {
+                    CallOutcome::Returned(slot) => {
+                        let raw = table.take_async_slot(slot);
+                        Ok(B::Held::decode(roots.holding(), raw))
+                    }
+                    CallOutcome::Thrown(slot) if !table.get(slot).is_panic() => {
+                        let raw = table.take_async_slot(slot);
+                        Err(CallError::Error(E::catch(raw, roots)))
+                    }
+                    CallOutcome::Thrown(slot) | CallOutcome::Cancelled(slot) => {
+                        Err(CallError::Panic(Panic::caught(roots, slot)))
+                    }
                 }
             }
-        }
-    }
-
-    /// Reads entry `slot` and releases it, so a loop of calls needs no more
-    /// entries than one call. A [`Panic`] keeps its entry until the operation
-    /// ends, because it can be dropped on any thread.
-    unsafe fn take(roots: Roots, slot: u32) -> RawVal {
-        unsafe {
-            let raw = roots.get(slot);
-            ffi::baml_native_rt_async_root_free(roots.op, slot);
-            raw
-        }
+        })
     }
 
     /// Runs slow or blocking code on another thread.
@@ -183,7 +125,7 @@ impl<'s> AsyncBaml<'s> {
 pub struct Access<'b, 's, F> {
     baml: &'b mut AsyncBaml<'s>,
     f: Option<F>,
-    paused: bool,
+    state: AsyncAccessState,
 }
 
 impl<F> Unpin for Access<'_, '_, F> {}
@@ -195,24 +137,10 @@ where
     type Output = R;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<R> {
-        let ctx = polling_worker();
-        // SAFETY: `ctx` is the running worker.
-        if !self.paused && unsafe { ffi::baml_native_rt_should_yield(ctx) } != 0 {
-            self.paused = true;
-            cx.waker().wake_by_ref();
-            return Poll::Pending;
-        }
-        let f = self
-            .f
-            .take()
-            .expect("a finished `baml.access` was polled again");
-        let _running = ExitNativeGuard::enter(ctx);
-        // SAFETY: The worker is running, and the operation outlives `'s`. `R`
-        // cannot contain a `Ref`, because `f` accepts any lifetime of `baml`.
-        unsafe {
-            let _guard = __glue::RootMarkGuard::enter(ctx);
-            let _in_access = InAccess::enter();
-            Poll::Ready(f(&mut Baml::new(self.baml.roots(ctx))))
-        }
+        let this = &mut *self;
+        this.state
+            .poll_with(&mut this.baml.scope, cx, &mut this.f, |f, scope| {
+                f(Baml::from_scope_mut(scope))
+            })
     }
 }

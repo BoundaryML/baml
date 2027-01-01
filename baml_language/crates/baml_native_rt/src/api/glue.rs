@@ -107,13 +107,12 @@ impl Literal {
     #[must_use]
     pub unsafe fn type_object(self, ctx: *mut BamlCtx) -> RawVal {
         let roots = worker_roots(ctx);
-        let mut raw = RawVal::NULL;
+        let worker = roots.worker_roots();
         unsafe {
             let _guard = RootMarkGuard::enter(ctx);
-            let value = push_root_raw(ctx, self.encode(roots));
-            ffi::baml_native_rt_type_literal(ctx, value, &raw mut raw);
+            let value = worker.push(self.encode(roots));
+            worker.type_literal(value)
         }
-        raw
     }
 }
 
@@ -194,10 +193,7 @@ pub unsafe fn while_collector_runs<R>(ctx: *mut BamlCtx, f: impl FnOnce() -> R) 
 }
 
 const fn worker_roots(ctx: *mut BamlCtx) -> Roots {
-    Roots {
-        ctx,
-        op: std::ptr::null_mut(),
-    }
+    Roots::worker(ctx)
 }
 
 /// The type that a function returns in this call, which the compiled caller
@@ -238,7 +234,7 @@ impl ReturnType {
 /// `Ref` in `value` is rooted.
 unsafe fn finish<T>(roots: Roots, ty: ReturnType, mut value: impl IntoBaml<T>) -> RawVal {
     unsafe {
-        let _guard = RootMarkGuard::enter(roots.ctx);
+        let _guard = RootMarkGuard::enter(roots.ctx());
         value.pin(roots);
         let ty = match ty.0 {
             Place::Read(ty) => ty,
@@ -302,12 +298,10 @@ where
 {
     unsafe {
         spawn_gc_async(ctx, |cx| {
-            let roots = Roots {
-                ctx,
-                op: cx.op_ptr as *mut c_void,
-            };
+            let op_ptr = cx.op_ptr();
+            let roots = Roots::async_op(ctx, op_ptr as *mut c_void);
             let ty = roots.hold(crate::__glue::arg(argv, return_type));
-            let future = build(AsyncBaml::new(cx.op_ptr), roots.holding());
+            let future = build(AsyncBaml::new(op_ptr), roots.holding());
             async move {
                 match future.await {
                     Ok(value) => Ok(Return::<R, T>(value, ty, PhantomData)),
@@ -322,7 +316,13 @@ struct Return<R, T>(R, u32, Names<T>);
 
 unsafe impl<T, R: IntoBaml<T>> __AsyncToRawVal for Return<R, T> {
     unsafe fn async_to_raw(self, ctx: *mut BamlCtx, op: *mut c_void) -> RawVal {
-        unsafe { finish(Roots { ctx, op }, ReturnType(Place::Held(self.1)), self.0) }
+        unsafe {
+            finish(
+                Roots::async_op(ctx, op),
+                ReturnType(Place::Held(self.1)),
+                self.0,
+            )
+        }
     }
 }
 
@@ -345,7 +345,7 @@ unsafe impl<E: Thrown> __IntoThrownRawVal for Raise<E> {
 
 unsafe impl<E: Thrown> __AsyncIntoThrownRawVal for Raise<E> {
     unsafe fn async_into_thrown_raw(self, ctx: *mut BamlCtx, op: *mut c_void) -> (RawVal, bool) {
-        unsafe { self.encode(Roots { ctx, op }) }
+        unsafe { self.encode(Roots::async_op(ctx, op)) }
     }
 }
 
@@ -370,7 +370,7 @@ impl<const N: usize> Fields<N> {
             class,
             slots: [0; N],
             len: 0,
-            _guard: unsafe { RootMarkGuard::enter(roots.ctx) },
+            _guard: unsafe { RootMarkGuard::enter(roots.ctx()) },
         }
     }
 
@@ -385,11 +385,11 @@ impl<const N: usize> Fields<N> {
             let expected = if T::EXACT {
                 Expected::UNKNOWN
             } else {
-                let class = crate::__glue::type_class(roots.ctx, self.class);
+                let class = crate::__glue::type_class(roots.ctx(), self.class);
                 Expected::new(roots, class).part::<T>(roots, Part::Field, self.len)
             };
             let value = value.encode(roots, expected);
-            self.slots[self.len] = push_root_raw(roots.ctx, value);
+            self.slots[self.len] = roots.worker_roots().push(value);
         }
         self.len += 1;
         self
@@ -398,11 +398,11 @@ impl<const N: usize> Fields<N> {
     #[must_use]
     pub fn finish(self) -> RawVal {
         assert_eq!(self.len, N, "a BAML object needs a value for each field");
-        let ctx = self.roots.ctx;
+        let worker = self.roots.worker_roots();
         // SAFETY: By the contracts of `new` and `field`.
         unsafe {
-            let fields = self.slots.map(|slot| get_root_raw(ctx, slot));
-            crate::__glue::alloc_instance_by_class(ctx, self.class, &fields)
+            let fields = self.slots.map(|slot| worker.get(slot));
+            crate::__glue::alloc_instance_by_class(worker.ctx(), self.class, &fields)
         }
     }
 }

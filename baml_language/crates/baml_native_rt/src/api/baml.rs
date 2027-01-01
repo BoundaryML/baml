@@ -10,20 +10,19 @@ use super::{
 };
 use crate::{
     __glue::{self, RawVal},
-    BamlCtx, ffi,
+    gc_core::{RootMarkGuard, TableScope, TableSlot, WorkerRoots},
 };
 
 /// Access to BAML's objects. Objects can be created and changed, and the
 /// collector may run whenever one is created.
+#[repr(transparent)]
 pub struct Baml<'s> {
-    pub(super) roots: Roots,
-    _scope: PhantomData<fn(&'s ()) -> &'s ()>,
+    scope: TableScope<'s>,
 }
 
 /// An object that stays valid when the collector moves it.
 pub struct Handle<'s, T> {
-    pub(super) slot: u32,
-    _scope: PhantomData<&'s ()>,
+    pub(super) slot: TableSlot<'s>,
     _type: Names<T>,
 }
 
@@ -42,17 +41,20 @@ impl<T> fmt::Debug for Handle<'_, T> {
 }
 
 impl<'s, T> Handle<'s, T> {
-    pub(super) const fn new(slot: u32) -> Self {
+    pub(super) const fn from_slot(slot: TableSlot<'s>) -> Self {
         Self {
             slot,
-            _scope: PhantomData,
             _type: PhantomData,
         }
     }
 
+    pub(super) const fn new(slot: u32) -> Self {
+        Self::from_slot(TableSlot::from_raw(slot))
+    }
+
     /// The same object, without its type.
     pub const fn into_any(self) -> Handle<'s, Any> {
-        Handle::new(self.slot)
+        Handle::from_slot(self.slot)
     }
 }
 
@@ -64,26 +66,33 @@ unsafe impl<'s, T> Decode<Holding<'s>> for Handle<'s, T> {
 
 impl<'s> Baml<'s> {
     /// # Safety
-    /// `roots.ctx` must be the running worker, and `'s` must end before the
+    /// `roots.ctx()` must be the running worker, and `'s` must end before the
     /// entries that are added to `roots` are released.
     pub(super) const unsafe fn new(roots: Roots) -> Self {
         Self {
-            roots,
-            _scope: PhantomData,
+            scope: unsafe { TableScope::new(roots.table()) },
         }
+    }
+
+    pub(super) const fn from_scope_mut<'a>(scope: &'a mut TableScope<'s>) -> &'a mut Self {
+        // SAFETY: `Baml<'s>` is `#[repr(transparent)]` over `TableScope<'s>`.
+        unsafe { &mut *std::ptr::from_mut(scope).cast::<Self>() }
+    }
+
+    #[inline]
+    const fn roots(&self) -> Roots {
+        Roots::from_table(self.scope.table())
     }
 
     /// Opens an object for reading.
     pub fn get<T>(&self, handle: &Handle<'_, T>) -> Ref<'_, T> {
-        // SAFETY: The handle's entry is still there, and holds a `T`. The
-        // collector needs `&mut self`.
-        unsafe { Ref::new(self.roots.get(handle.slot)) }
+        Ref::from_core(self.scope.get(handle.slot))
     }
 
     /// Opens an object for changing.
     pub fn get_mut<T>(&mut self, handle: &Handle<'_, T>) -> RefMut<'_, 's, T> {
         RefMut {
-            slot: handle.slot,
+            slot: handle.slot.raw(),
             baml: self,
             _type: PhantomData,
         }
@@ -91,14 +100,12 @@ impl<'s> Baml<'s> {
 
     /// Turns a [`Ref`] into a handle, which can outlive it.
     pub fn handle<T>(&self, object: Ref<'_, T>) -> Handle<'s, T> {
-        // SAFETY: A `Ref` is a live value, and adding a root does not collect.
-        Handle::new(unsafe { self.roots.hold(object.raw) })
+        Handle::from_slot(self.scope.hold(object.core()))
     }
 
     /// Lets the collector run if it is waiting.
     pub fn allow_gc(&mut self) {
-        // SAFETY: `&mut self` means that no `Ref` is alive.
-        unsafe { ffi::baml_native_rt_allow_gc(self.roots.ctx) };
+        self.scope.allow_gc();
     }
 
     /// Runs `f` and then releases the handles it made, except the one it returns.
@@ -106,16 +113,7 @@ impl<'s> Baml<'s> {
         &mut self,
         f: impl for<'sub> FnOnce(&mut Baml<'sub>) -> Handle<'sub, T>,
     ) -> Handle<'s, T> {
-        // SAFETY: `'sub` ends with the call, so only the result is left of the
-        // entries that are released, and nothing runs before it is held again.
-        unsafe {
-            let raw = {
-                let _scope = Scope::begin(self.roots);
-                let result = f(&mut Baml::new(self.roots));
-                self.roots.get(result.slot)
-            };
-            Handle::new(self.roots.hold(raw))
-        }
+        Handle::from_slot(self.scope.scoped(|sub| f(Baml::from_scope_mut(sub)).slot))
     }
 
     /// Creates the BAML object for a Rust value.
@@ -123,7 +121,7 @@ impl<'s> Baml<'s> {
         // SAFETY: `&mut self` means that no `Ref` is alive, so `value` has none.
         unsafe {
             self.hold_new(|roots| {
-                let _guard = __glue::RootMarkGuard::enter(roots.ctx);
+                let _guard = RootMarkGuard::enter(roots.ctx());
                 value.encode(roots, Expected::UNKNOWN)
             })
         }
@@ -131,19 +129,19 @@ impl<'s> Baml<'s> {
 
     pub fn alloc_str(&mut self, text: &str) -> Handle<'s, Str> {
         // SAFETY: As for `alloc_owned`.
-        unsafe { self.hold_new(|roots| __glue::__ToRawVal::to_raw(text, roots.ctx)) }
+        unsafe { self.hold_new(|roots| roots.worker_roots().alloc_string(text)) }
     }
 
     pub fn alloc_bytes(&mut self, bytes: &[u8]) -> Handle<'s, Bytes> {
         // SAFETY: As for `alloc_owned`.
-        unsafe { self.hold_new(|roots| __glue::alloc_bytes_raw(roots.ctx, bytes)) }
+        unsafe { self.hold_new(|roots| roots.worker_roots().alloc_bytes(bytes)) }
     }
 
     /// # Panics
     /// If there is not enough memory.
     pub fn alloc_bytes_zeroed(&mut self, len: usize) -> Handle<'s, Bytes> {
         // SAFETY: As for `alloc_owned`.
-        unsafe { self.hold_new(|roots| __glue::alloc_bytes_zeroed_raw(roots.ctx, len)) }
+        unsafe { self.hold_new(|roots| roots.worker_roots().alloc_bytes_zeroed(len)) }
     }
 
     pub fn alloc_bigint(&mut self, value: BigInt) -> Handle<'s, BigInt> {
@@ -156,35 +154,10 @@ impl<'s> Baml<'s> {
         &mut self,
         create: impl FnOnce(Roots) -> RawVal,
     ) -> Handle<'s, T> {
-        let raw = create(self.roots);
-        Handle::new(unsafe { self.roots.hold(raw) })
-    }
-}
-
-struct Scope {
-    roots: Roots,
-    outer: usize,
-}
-
-impl Scope {
-    unsafe fn begin(roots: Roots) -> Self {
-        let outer = if roots.op.is_null() {
-            unsafe { ffi::baml_native_rt_root_mark(roots.ctx) }
-        } else {
-            unsafe { ffi::baml_native_rt_async_scope_begin(roots.op) as usize }
-        };
-        Self { roots, outer }
-    }
-}
-
-impl Drop for Scope {
-    fn drop(&mut self) {
-        if self.roots.op.is_null() {
-            unsafe { ffi::baml_native_rt_pop_roots_to(self.roots.ctx, self.outer) };
-        } else {
-            let outer = u32::try_from(self.outer).expect("it came from `begin`");
-            unsafe { ffi::baml_native_rt_async_scope_end(self.roots.op, outer) };
-        }
+        Handle::from_slot(unsafe {
+            self.scope
+                .hold_new(|table| create(Roots::from_table(table)))
+        })
     }
 }
 
@@ -202,30 +175,29 @@ impl<'s, T> RefMut<'_, 's, T> {
     }
 
     fn with_slot<R>(&mut self, f: impl FnOnce(Roots, usize) -> R) -> R {
-        let roots = self.baml.roots;
+        let roots = self.baml.roots();
         // SAFETY: `slot` came from a handle that is still valid.
         unsafe { roots.with_worker_slot(self.slot, |slot| f(roots, slot)) }
     }
 
-    /// Takes the item that `take` writes, if it returns other than 0.
+    /// Takes the item that `take` returns, if any.
     ///
     /// # Safety
-    /// `take` must write an `I`, or return 0.
+    /// `take` must return a live `I` or `None`.
     unsafe fn take<I: BamlType>(
         &mut self,
-        take: impl FnOnce(Roots, usize, *mut RawVal) -> u8,
+        take: impl FnOnce(Roots, usize) -> Option<RawVal>,
     ) -> Option<I::Held<'s>> {
-        let mut raw = RawVal::NULL;
-        let found = self.with_slot(|roots, slot| take(roots, slot, &raw mut raw));
+        let raw = self.with_slot(take)?;
         // SAFETY: Nothing ran since `take` that could move the item.
-        (found != 0).then(|| unsafe { I::Held::decode(self.baml.roots.holding(), raw) })
+        Some(unsafe { I::Held::decode(self.baml.roots().holding(), raw) })
     }
 }
 
 /// Panics if the runtime refused the key it was just given. Otherwise the
 /// error would stay behind and show up in other BAML code.
-pub(super) unsafe fn check_key(ctx: *mut BamlCtx) {
-    let refused = unsafe { ffi::baml_native_rt_drop_exception(ctx) } != 0;
+pub(super) unsafe fn check_key(worker: WorkerRoots) {
+    let refused = unsafe { worker.drop_exception() };
     assert!(
         !refused,
         "Rust cannot use this value as a key of a BAML map"
@@ -244,7 +216,7 @@ impl<T: BamlType> RefMut<'_, '_, Array<T>> {
         // SAFETY: The object is a list of `T`.
         self.with_slot(|roots, list| unsafe {
             let item = item.encode(roots, inside::<T>(roots, list, Part::Item));
-            ffi::baml_native_rt_array_push(roots.ctx, list, &raw const item);
+            roots.worker_roots().array_push(list, item);
         });
     }
 
@@ -254,7 +226,7 @@ impl<T: BamlType> RefMut<'_, '_, Array<T>> {
         // SAFETY: The object is a list of `T`.
         self.with_slot(|roots, list| unsafe {
             let item = item.encode(roots, inside::<T>(roots, list, Part::Item));
-            ffi::baml_native_rt_array_insert(roots.ctx, list, index, &raw const item) != 0
+            roots.worker_roots().array_insert(list, index, item)
         })
     }
 
@@ -264,7 +236,7 @@ impl<T: BamlType> RefMut<'_, '_, Array<T>> {
         // SAFETY: The object is a list of `T`.
         self.with_slot(|roots, list| unsafe {
             let item = item.encode(roots, inside::<T>(roots, list, Part::Item));
-            ffi::baml_native_rt_array_set(roots.ctx, list, index, &raw const item) != 0
+            roots.worker_roots().array_set(list, index, item)
         })
     }
 }
@@ -273,24 +245,18 @@ impl<'s, T: BamlType> RefMut<'_, 's, Array<T>> {
     /// Removes the last item.
     pub fn pop(&mut self) -> Option<T::Held<'s>> {
         // SAFETY: The object is a list of `T`.
-        unsafe {
-            self.take::<T>(|roots, list, out| ffi::baml_native_rt_array_pop(roots.ctx, list, out))
-        }
+        unsafe { self.take::<T>(|roots, list| roots.worker_roots().array_pop(list)) }
     }
 
     /// Removes the item at `index`.
     pub fn remove(&mut self, index: usize) -> Option<T::Held<'s>> {
         // SAFETY: The object is a list of `T`.
-        unsafe {
-            self.take::<T>(|roots, list, out| {
-                ffi::baml_native_rt_array_remove(roots.ctx, list, index, out)
-            })
-        }
+        unsafe { self.take::<T>(|roots, list| roots.worker_roots().array_remove(list, index)) }
     }
 
     pub fn clear(&mut self) {
         // SAFETY: The object is a list.
-        self.with_slot(|roots, list| unsafe { ffi::baml_native_rt_array_clear(roots.ctx, list) });
+        self.with_slot(|roots, list| unsafe { roots.worker_roots().array_clear(list) });
     }
 }
 
@@ -299,12 +265,13 @@ impl<'s, K: BamlType, V: BamlType> RefMut<'_, 's, Map<K, V>> {
     pub fn insert(&mut self, key: K::Arg<'_>, value: V::Arg<'_>) {
         // SAFETY: The object is a map of `K` to `V`.
         self.with_slot(|roots, map| unsafe {
+            let worker = roots.worker_roots();
             let key = key.encode(roots, inside::<K>(roots, map, Part::Key));
-            let key = __glue::push_root_raw(roots.ctx, key);
+            let key = worker.push(key);
             let value = value.encode(roots, inside::<V>(roots, map, Part::Value));
-            let key = __glue::get_root_raw(roots.ctx, key);
-            ffi::baml_native_rt_map_set(roots.ctx, map, &raw const key, &raw const value);
-            check_key(roots.ctx);
+            let key = worker.get(key);
+            worker.map_set(map, key, value);
+            check_key(worker);
         });
     }
 
@@ -312,10 +279,11 @@ impl<'s, K: BamlType, V: BamlType> RefMut<'_, 's, Map<K, V>> {
     pub fn remove(&mut self, key: K::Arg<'_>) -> Option<V::Held<'s>> {
         // SAFETY: The object is a map of `K` to `V`.
         unsafe {
-            self.take::<V>(|roots, map, out| {
+            self.take::<V>(|roots, map| {
+                let worker = roots.worker_roots();
                 let key = key.encode(roots, Expected::UNKNOWN);
-                let found = ffi::baml_native_rt_map_remove(roots.ctx, map, &raw const key, out);
-                check_key(roots.ctx);
+                let found = worker.map_remove(map, key);
+                check_key(worker);
                 found
             })
         }
@@ -323,7 +291,7 @@ impl<'s, K: BamlType, V: BamlType> RefMut<'_, 's, Map<K, V>> {
 
     pub fn clear(&mut self) {
         // SAFETY: The object is a map.
-        self.with_slot(|roots, map| unsafe { ffi::baml_native_rt_map_clear(roots.ctx, map) });
+        self.with_slot(|roots, map| unsafe { roots.worker_roots().map_clear(map) });
     }
 }
 
@@ -332,9 +300,7 @@ impl RefMut<'_, '_, Bytes> {
     #[must_use = "this is `false` if the index is out of range"]
     pub fn set(&mut self, index: usize, byte: u8) -> bool {
         // SAFETY: The object is a `uint8array`.
-        self.with_slot(|roots, bytes| unsafe {
-            ffi::baml_native_rt_bytes_set(roots.ctx, bytes, index, byte) != 0
-        })
+        self.with_slot(|roots, bytes| unsafe { roots.worker_roots().bytes_set(bytes, index, byte) })
     }
 
     /// Writes `bytes` from index `offset` on. Returns `false`, and writes
@@ -343,8 +309,7 @@ impl RefMut<'_, '_, Bytes> {
     pub fn write_at(&mut self, offset: usize, bytes: &[u8]) -> bool {
         // SAFETY: The object is a `uint8array`.
         self.with_slot(|roots, slot| unsafe {
-            ffi::baml_native_rt_bytes_write_at(roots.ctx, slot, offset, bytes.as_ptr(), bytes.len())
-                != 0
+            roots.worker_roots().bytes_write_at(slot, offset, bytes)
         })
     }
 }
@@ -370,7 +335,7 @@ impl<T: Class> RefMut<'_, '_, T> {
     /// Field `index` must have type `F`.
     #[doc(hidden)]
     pub unsafe fn set_field<F: BamlType>(&mut self, index: usize, value: F::Arg<'_>) {
-        let roots = self.baml.roots;
+        let roots = self.baml.roots();
         // SAFETY: The object is read after `encode`, which may move it.
         unsafe {
             let value = roots.with_worker_slot(self.slot, |object| {
@@ -381,7 +346,7 @@ impl<T: Class> RefMut<'_, '_, T> {
                 };
                 value.encode(roots, expected)
             });
-            __glue::instance_set_field(roots.ctx, roots.get(self.slot), index, value);
+            __glue::instance_set_field(roots.ctx(), roots.get(self.slot), index, value);
         }
     }
 }
@@ -391,97 +356,70 @@ impl<T: Class> RefMut<'_, '_, T> {
 /// Only code with a [`Baml`] can look at it.
 #[derive(Clone, Copy)]
 pub struct Type<'s> {
-    slot: Option<u32>,
-    _scope: PhantomData<&'s ()>,
+    slot: Option<TableSlot<'s>>,
 }
 
 unsafe impl<'a> Decode<Reading<'a>> for Type<'a> {
     unsafe fn decode(_cx: Reading<'a>, _raw: RawVal) -> Self {
-        Self {
-            slot: None,
-            _scope: PhantomData,
-        }
+        Self { slot: None }
     }
 }
 
 unsafe impl<'s> Decode<Holding<'s>> for Type<'s> {
     unsafe fn decode(cx: Holding<'s>, raw: RawVal) -> Self {
         Self {
-            slot: Some(unsafe { cx.roots.hold(raw) }),
-            _scope: PhantomData,
+            slot: Some(TableSlot::from_raw(unsafe { cx.roots.hold(raw) })),
         }
     }
 }
 
 impl<'s> Type<'s> {
-    fn with_slot<R>(self, baml: &Baml<'s>, f: impl FnOnce(usize) -> R) -> R {
-        let slot = self
-            .slot
-            .expect("a function without `baml` has no use for a `Type`");
-        // SAFETY: `slot` is an entry of this call's table.
-        unsafe { baml.roots.with_worker_slot(slot, f) }
-    }
-
-    fn parts<const N: usize>(
-        self,
-        baml: &Baml<'s>,
-        find: impl FnOnce(usize, [*mut usize; N]) -> u8,
-    ) -> Option<[Self; N]> {
-        let ctx = baml.roots.ctx;
-        let raws = self.with_slot(baml, |slot| {
-            let mut slots = [0; N];
-            let found = find(slot, slots.each_mut().map(std::ptr::from_mut));
-            // SAFETY: `find` set every slot if it found something.
-            (found != 0).then(|| slots.map(|slot| unsafe { __glue::get_root_raw(ctx, slot) }))
-        })?;
-        // SAFETY: Nothing ran that could move the types.
-        Some(raws.map(|raw| unsafe { Self::decode(baml.roots.holding(), raw) }))
+    fn slot(self) -> TableSlot<'s> {
+        self.slot
+            .expect("a function without `baml` has no use for a `Type`")
     }
 
     pub fn kind(self, baml: &Baml<'s>) -> TypeKind {
-        self.with_slot(baml, |slot| {
-            // SAFETY: `slot` holds a type.
-            TypeKind::from_u8(unsafe { ffi::baml_native_rt_type_kind(baml.roots.ctx, slot) })
-        })
+        // SAFETY: `slot` holds a type in this call's root table.
+        unsafe { baml.scope.table().type_kind(self.slot().raw()) }
     }
 
     /// The type as it is written in BAML.
     pub fn display(self, baml: &Baml<'s>) -> String {
-        // SAFETY: `slot` holds a type.
-        self.with_slot(baml, |slot| unsafe {
-            __glue::type_display(baml.roots.ctx, slot)
-        })
+        // SAFETY: `slot` holds a type in this call's root table.
+        unsafe { baml.scope.table().type_display(self.slot().raw()) }
     }
 
     /// Whether `value` fits this type.
     pub fn admits<T>(self, baml: &mut Baml<'s>, value: &Handle<'_, T>) -> bool {
-        let roots = baml.roots;
-        self.with_slot(baml, |ty| {
-            // SAFETY: Both slots are entries of this call's table.
-            unsafe {
-                let value = __glue::push_root_raw(roots.ctx, roots.get(value.slot));
-                ffi::baml_native_rt_value_is_type(roots.ctx, value, ty) != 0
-            }
-        })
+        // SAFETY: Both slots are entries of this call's root table.
+        unsafe {
+            baml.scope
+                .table()
+                .value_is_type(value.slot.raw(), self.slot().raw())
+        }
     }
 
     /// `T` if this is `T[]`.
     pub fn array_elem(self, baml: &mut Baml<'s>) -> Option<Self> {
-        let ctx = baml.roots.ctx;
-        // SAFETY: `slot` holds a type, and `item` is valid for a write.
-        let [item] = self.parts(baml, |slot, [item]| unsafe {
-            ffi::baml_native_rt_type_array_elem(ctx, slot, item)
-        })?;
-        Some(item)
+        // SAFETY: `slot` holds a type in this call's root table.
+        let elem = unsafe { baml.scope.table().type_array_elem(self.slot().raw()) }?;
+        Some(Self {
+            slot: Some(TableSlot::from_raw(elem)),
+        })
     }
 
     /// `K` and `V` if this is `map<K, V>`.
     pub fn map_kv(self, baml: &mut Baml<'s>) -> Option<(Self, Self)> {
-        let ctx = baml.roots.ctx;
-        // SAFETY: As for `array_elem`.
-        let [key, value] = self.parts(baml, |slot, [key, value]| unsafe {
-            ffi::baml_native_rt_type_map_kv(ctx, slot, key, value)
-        })?;
-        Some((key, value))
+        // SAFETY: `slot` holds a type in this call's root table.
+        let (k, v) = unsafe { baml.scope.table().type_map_kv(self.slot().raw()) }?;
+        Some((
+            Self {
+                slot: Some(TableSlot::from_raw(k)),
+            },
+            Self {
+                slot: Some(TableSlot::from_raw(v)),
+            },
+        ))
     }
 }
