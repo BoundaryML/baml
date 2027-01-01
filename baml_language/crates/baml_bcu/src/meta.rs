@@ -344,7 +344,7 @@ map_heads_by_fields!(ExportedImpl {
 map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
     params, return_type, callable_throws, generic_param_bounds; lends,
-    name, docstring, generic_params, builtin_kind, is_language_internal,
+    name, docstring, generic_params, builtin_kind, is_inline_mir, is_language_internal,
     is_tagged_template_tag, origin, inline
 });
 
@@ -653,6 +653,8 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub generic_params: Vec<ParamTy>,
     pub generic_param_bounds: Vec<Vec<Interface<N>>>,
     pub builtin_kind: Option<BuiltinKind>,
+    /// Its body is a `//baml:trust_me_bro` one, not BAML code.
+    pub is_inline_mir: bool,
     pub is_language_internal: bool,
     /// True for a function marked `//baml:tagged_string`: it can be the tag of a template.
     pub is_tagged_template_tag: bool,

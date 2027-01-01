@@ -133,6 +133,8 @@ pub struct FunctionSignatureTy {
     pub lends: Option<Box<baml_type::Lends<u32>>>,
     pub generic_params: Vec<ParamTy>,
     pub builtin_kind: Option<baml_compiler2_ast::BuiltinKind>,
+    /// Its body is a `//baml:trust_me_bro` one, not BAML code.
+    pub is_inline_mir: bool,
 }
 
 /// The first slot of `function`'s generic `frame` that is its own. The frame
@@ -162,6 +164,7 @@ fn function_signature_ty_cycle_initial<'db>(
         lends: None,
         generic_params: Vec::new(),
         builtin_kind: None,
+        is_inline_mir: false,
     }
 }
 
@@ -195,6 +198,7 @@ pub fn function_signature_ty<'db>(
         lends: sig.lends.clone(),
         generic_params: sig.generic_params[own_start(db, function, &sig.generic_params)..].to_vec(),
         builtin_kind,
+        is_inline_mir: function_data(db, function).trust_me_bro.is_some(),
     }
 }
 

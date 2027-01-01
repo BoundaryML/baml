@@ -1261,6 +1261,7 @@ fn exported_function<'db>(
         generic_param_bounds: plain_bounds(&own.generic_params, &all_bounds),
         generic_params: own.generic_params.clone(),
         builtin_kind: own.builtin_kind,
+        is_inline_mir: own.is_inline_mir,
         is_language_internal: func_data.metadata.is_language_internal,
         is_tagged_template_tag: func_data.is_tagged_template_tag,
         origin: map_function_origin(func_data.metadata.origin),

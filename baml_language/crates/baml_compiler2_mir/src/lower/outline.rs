@@ -65,6 +65,23 @@ impl Outline<'_> {
         CellId::Capture(self.capture(Outside::Cell(cell)))
     }
 
+    /// Writes `place` as the new body sees it.
+    fn move_inside(&mut self, place: &mut Place) {
+        match place {
+            Place::Local(local) if self.has_cell(*local) => {
+                *place = Place::from(self.cell_of(CellId::Local(*local)));
+            }
+            Place::Local(local) => *local = self.value_of(*local),
+            Place::Capture(index) => *place = Place::from(self.cell_of(CellId::Capture(*index))),
+            Place::Deref(cell) => *cell = self.cell_of(*cell),
+            Place::Field { base, .. } => self.move_inside(base),
+            Place::Index { base, index, .. } => {
+                *index = self.value_of(*index);
+                self.move_inside(base);
+            }
+        }
+    }
+
     fn has_cell(&self, local: Local) -> bool {
         self.outer
             .get(local.0)
@@ -78,20 +95,8 @@ impl MirVisitorMut for Outline<'_> {
         self.super_block(block);
     }
 
-    fn visit_place(&mut self, place: &mut Place, use_: PlaceUse) {
-        match place {
-            Place::Local(local) if self.has_cell(*local) => {
-                *place = Place::from(self.cell_of(CellId::Local(*local)));
-            }
-            Place::Local(local) => *local = self.value_of(*local),
-            Place::Capture(index) => *place = Place::from(self.cell_of(CellId::Capture(*index))),
-            Place::Deref(cell) => *cell = self.cell_of(*cell),
-            Place::Field { base, .. } => self.visit_place(base, use_),
-            Place::Index { base, index, .. } => {
-                *index = self.value_of(*index);
-                self.visit_place(base, use_);
-            }
-        }
+    fn visit_place(&mut self, place: &mut Place, _: PlaceUse) {
+        self.move_inside(place);
     }
 
     fn visit_local(&mut self, local: &mut Local, _: LocalUse) {
@@ -128,6 +133,10 @@ impl LoweringContext<'_, '_> {
         let entry = self.builder.create_block();
         let out_of_line = self.builder.begin_out_of_line(entry, None, None);
         self.builder.move_block_here(entry);
+        // What is captured is copied here, before anything can go wrong.
+        let body = self.builder.create_block();
+        self.builder.goto(body);
+        self.builder.set_current_block(body);
         let outer = self.state.begin_inner();
         lower(self)?;
         if !self.builder.is_current_terminated() {

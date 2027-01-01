@@ -202,17 +202,23 @@ impl Checker<'_> {
             self.stmt(stmt);
         }
         let want = self.leaving(want);
-        match tail {
-            Some(tail) if self.last_of_body.contains(&tail) => {
-                self.passes(tail, &want);
-                self.in_frame(At::Expr(tail), false, |checker| checker.eval(tail, &want))
+        let Some(tail) = tail else {
+            return Value::new();
+        };
+        self.passes(tail, &want);
+        // What only the last expression needed ends before the block's names.
+        let goes_out = !self.last_of_body.contains(&tail);
+        let value = self.in_frame(At::Expr(tail), false, |checker| {
+            let value = checker.eval(tail, &want);
+            if goes_out {
+                checker.forget(&value.made);
             }
-            Some(tail) => {
-                self.passes(tail, &want);
-                self.eval(tail, &want)
-            }
-            None => Value::new(),
+            value
+        });
+        if goes_out {
+            self.keep(&value.made);
         }
+        value
     }
 
     /// Notes that the value of `expr` leaves the block it is in.

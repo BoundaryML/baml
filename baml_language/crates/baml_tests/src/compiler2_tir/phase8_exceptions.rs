@@ -1377,3 +1377,49 @@ fn a_parameter_default_throws_from_its_function() {
     let recursive = "function f(a: int = f(a = 1)) -> int { if (a > 1) { throw \"big\" } a }";
     assert_eq!(throws(recursive, "f()"), may_throw("string"));
 }
+
+const LENDS_AND_THROWS: &str = r#"
+class Err { at: int }
+class Item { at: int }
+function lent(own i: Item) -> Item lends { } throws Err {
+  defer { throw Err { at: 1 }; }
+  lend i
+}
+function number(mut n: int) -> int lends mut { mut n } throws Err {
+  defer { throw Err { at: 1 }; }
+  lend n
+}
+"#;
+
+#[test]
+fn a_catch_around_a_lending_call_is_too_early_for_the_end_of_the_loan() {
+    for body in [
+        "borrow x = lent(Item { at: 1 }) catch (e) { Err => { return 1; } }; x.at",
+        "lent(Item { at: 1 }).at catch (e) { Err => 1 }",
+        "own n = 1; borrow m = number(mut n) catch (e) { Err => { return 1; } }; m",
+        "{ borrow x = lent(Item { at: 1 }); { drop x; } catch (e) { Err => {} }; 2 }",
+    ] {
+        let output = tir_of(&format!(
+            "{LENDS_AND_THROWS}function f() -> int throws never {{ {body} }}"
+        ));
+        assert_declared_throws_violation(&output, "never", "Err", body);
+    }
+}
+
+#[test]
+fn a_catch_around_all_of_a_loan_gets_its_errors() {
+    for body in [
+        "{ borrow x = lent(Item { at: 1 }); x.at } catch (e) { Err => 1 }",
+        "{ borrow x = lent(Item { at: 1 }); drop x; 2 } catch (e) { Err => 1 }",
+        "{ lent(Item { at: 1 }).at } catch (e) { Err => 1 }",
+        "own n = 1; own m = number(mut n) catch (e) { Err => 1 }; m",
+    ] {
+        let output = tir_of(&format!(
+            "{LENDS_AND_THROWS}function f() -> int throws never {{ {body} }}"
+        ));
+        assert!(
+            !output.contains("declared throws is `never`"),
+            "{body}\n{output}"
+        );
+    }
+}

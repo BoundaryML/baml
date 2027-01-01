@@ -1439,3 +1439,13 @@ z.curr = 5;
 function seen(a: Zip<int, int>) -> int lends { a } { lend a.curr }
 own z = Zip { first: [1], second: [2], curr: 0 };
 borrow mut n = seen(z); // error
+
+//# a copied loan is over right away
+own z = Zip { first: [1], second: [2], curr: 0 };
+z.curr = cur(mut z) + 1;
+if (cur(mut z) == 1) { z.curr = 2; }
+print(z.curr);
+
+//# a block's last expression keeps nothing of the block
+own n = { own z = Zip { first: [1], second: [2], curr: 0 }; cur(mut z) + 1 };
+print(n);

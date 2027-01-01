@@ -210,7 +210,7 @@ impl<'db> Checker<'db> {
         } else {
             Want {
                 leaves: literal.want.leaves,
-                ..Want::borrow(mark == Some(Hold::Mut) || nested && can_change)
+                ..Want::part(mark == Some(Hold::Mut) || nested && can_change)
             }
         };
         let place = self.place(expr).map(|place| place.written);

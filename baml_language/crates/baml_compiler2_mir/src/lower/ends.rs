@@ -65,6 +65,28 @@ impl LoweringContext<'_, '_> {
         })
     }
 
+    /// Lowers the call `expr`, whose value goes to `dest`. A loan that is only
+    /// copied is over by then.
+    pub(super) fn copy_loan(
+        &mut self,
+        expr: AstExprId,
+        dest: Place,
+        lower: impl FnOnce(&mut Self, Place) -> Lowered<()>,
+    ) -> Lowered<()> {
+        if !self.ownership.ends.copied.contains(&expr) {
+            return lower(self, dest);
+        }
+        let value = Place::local(self.checked_temp(self.expr_ty(expr)?));
+        self.with_endings(|this| {
+            this.arm_made(expr)?;
+            lower(this, value.clone())
+        })?;
+        if !self.builder.is_current_terminated() {
+            self.assign_operand(dest, Operand::Copy(value));
+        }
+        Ok(())
+    }
+
     fn arm_made(&mut self, made: AstExprId) -> Lowered<()> {
         // A name in a block may have it that hands it to one outside.
         if self.value_made_by(made).is_some() {
@@ -134,12 +156,11 @@ impl LoweringContext<'_, '_> {
     }
 
     fn nobody_ends(&mut self, made: AstExprId) {
-        let (Some(&Owner::Made { value: waits, .. }) | Some(&Owner::Loan(Loan { end: waits, .. }))) =
+        if let Some(&(Owner::Made { value: waits, .. } | Owner::Loan(Loan { end: waits, .. }))) =
             self.owner_of_made(made)
-        else {
-            return;
-        };
-        self.assign_constant(Place::local(waits), Constant::Null);
+        {
+            self.assign_constant(Place::local(waits), Constant::Null);
+        }
     }
 
     /// The call or the literal has its `parts`: it ends them now.
@@ -491,7 +512,7 @@ impl LoweringContext<'_, '_> {
                     dropped.push(Owner::Loan(self.taken_loan(loan)));
                     continue;
                 }
-                _ => return Err(self.internal_error("`drop` names what can't be dropped", name)),
+                _ => return Err(self.internal_error("an owner of another kind ends early", name)),
             };
             let ty = crate::dispatch::place_ty(self.interner, self.builder.declared(), &place);
             let value = self.copied_out(place, ty.unwrap_or(RuntimeTy::Unknown));

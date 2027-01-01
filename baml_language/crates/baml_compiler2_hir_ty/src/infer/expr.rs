@@ -548,6 +548,7 @@ impl InferenceContext<'_> {
         expected: &Expectation,
     ) -> Ty {
         let type_scope = self.scoped_type_bindings.len();
+        let loans = self.loans.len();
         let entry_diverges = self.diverges();
         self.block_defer_writes.push(FxHashSet::default());
         let mut deferred_diverges = false;
@@ -594,6 +595,7 @@ impl InferenceContext<'_> {
                 self.settle_unit(site, verdict)
             }
         };
+        self.leave_loans(body, tail_expr, loans);
         // Defers run after the tail value is evaluated. Their writes
         // may change outer locals before the enclosing code resumes.
         let deferred_writes = self
@@ -1021,6 +1023,7 @@ impl InferenceContext<'_> {
                 then_branch,
                 else_branch,
             } => {
+                self.note_borrowed(body, [*pattern], *scrutinee);
                 let facts = self.infer_pattern_test(body, *scrutinee, *pattern, false);
                 self.infer_if_branches(body, expr, *then_branch, *else_branch, expected, &facts)
             }

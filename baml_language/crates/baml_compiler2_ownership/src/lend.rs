@@ -4,9 +4,10 @@ use baml_base::Hold;
 use baml_compiler2_ast::ExprId;
 
 use crate::{
+    LentTo,
     check::{At, Checker, Pending, Role, Source, Value, Want},
     error::Problem,
-    place::Place,
+    place::{NameId, Path, Place},
     state::Holder,
 };
 
@@ -41,8 +42,55 @@ impl Checker<'_> {
                 }
             }
         }
+        self.note_still_lent(at);
         self.cleanup_fits_clause(at);
         self.state.unreachable = true;
+    }
+
+    /// Notes which names here borrow something that stays lent, or that only
+    /// this function has. The caller may use everything else again.
+    fn note_still_lent(&mut self, at: At) {
+        let Some(lends) = self.signature.lends.clone() else {
+            return;
+        };
+        let clause: Vec<Path> = lends
+            .places
+            .iter()
+            .filter(|lent| lent.mutable)
+            .filter_map(|lent| {
+                let root = *self.signature.params.get(lent.root as usize)?;
+                let mut path = Path::name(root);
+                path.fields.extend(lent.fields.iter().cloned());
+                Some(path)
+            })
+            .collect();
+        let names: Vec<NameId> = self
+            .blocks
+            .iter()
+            .flatten()
+            .filter_map(|pending| match pending {
+                Pending::Name(id) => Some(*id),
+                Pending::Defer { .. } => None,
+            })
+            .collect();
+        for id in names {
+            let Some(declared) = self.var(id).declared else {
+                continue;
+            };
+            let callers: Vec<Path> = if is_the_callers(self.var(id)) {
+                vec![Path::name(id)]
+            } else {
+                let sources = self.sources_of(id).into_iter();
+                sources
+                    .flat_map(|source| self.trace(source, at, false, &is_the_callers))
+                    .map(|source| source.path)
+                    .collect()
+            };
+            let in_clause = |path: &Path| clause.iter().any(|lent| lent.overlaps(path));
+            if callers.is_empty() || callers.iter().any(in_clause) {
+                self.result.still_lent.insert(LentTo::Name(declared));
+            }
+        }
     }
 
     /// The value of a `lend`. A name that borrows is passed on whole.

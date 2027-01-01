@@ -36,7 +36,14 @@ impl InferenceContext<'_> {
                 else_branch,
                 ..
             } => {
+                let loans = self.loans.len();
+                if let Some(value) = *initializer {
+                    self.note_borrowed(body, [*pattern], value);
+                }
                 self.infer_binding(body, *pattern, *initializer, *else_branch);
+                if let Some(value) = *initializer {
+                    self.note_loans_of(body, *pattern, value, loans);
+                }
             }
             Stmt::Return(value) => {
                 self.infer_return(
@@ -47,6 +54,7 @@ impl InferenceContext<'_> {
                 self.set_diverges(Diverges::Always);
             }
             Stmt::Lend(value) => {
+                self.borrowed.extend(body.value_tails(*value));
                 self.infer_return(
                     body,
                     Some(*value),
@@ -62,6 +70,7 @@ impl InferenceContext<'_> {
             }
             Stmt::Drop(value) => {
                 self.infer_expr(body, *value, &Expectation::None);
+                self.end_loans_of(body, *value);
             }
             Stmt::Throw { value } => {
                 self.infer_throw(body, *value);

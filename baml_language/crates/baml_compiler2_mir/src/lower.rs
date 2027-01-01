@@ -5127,17 +5127,23 @@ impl LoweringContext<'_, '_> {
             return self.lower_changing_method(expr_id, dest);
         }
         self.in_frame(At::Expr(expr_id), |this| {
-            if !this.is_noted(expr_id) {
-                return this.lower_expr_unnoted(expr_id, dest);
-            }
-            let value = Place::local(this.checked_temp(this.expr_ty(expr_id)?));
-            this.lower_expr_unnoted(expr_id, value.clone())?;
-            this.note_made(expr_id, Operand::Copy(value.clone()));
-            if !this.builder.is_current_terminated() {
-                this.assign_operand(dest, Operand::Copy(value));
-            }
-            Ok(())
+            this.copy_loan(expr_id, dest, |this, dest| {
+                this.lower_expr_noted(expr_id, dest)
+            })
         })
+    }
+
+    fn lower_expr_noted(&mut self, expr_id: AstExprId, dest: Place) -> Lowered<()> {
+        if !self.is_noted(expr_id) {
+            return self.lower_expr_unnoted(expr_id, dest);
+        }
+        let value = Place::local(self.checked_temp(self.expr_ty(expr_id)?));
+        self.lower_expr_unnoted(expr_id, value.clone())?;
+        self.note_made(expr_id, Operand::Copy(value.clone()));
+        if !self.builder.is_current_terminated() {
+            self.assign_operand(dest, Operand::Copy(value));
+        }
+        Ok(())
     }
 
     fn lower_expr_unnoted(&mut self, expr_id: AstExprId, dest: Place) -> Lowered<()> {

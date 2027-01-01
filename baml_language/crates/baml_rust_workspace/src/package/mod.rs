@@ -660,6 +660,7 @@ mod tests {
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),
             builtin_kind: None,
+            is_inline_mir: false,
             is_language_internal: false,
             is_tagged_template_tag: false,
             inline: None,

@@ -56,6 +56,9 @@ const HOLDS: KindSet = KindSet::new(&[TokenKind::Own, TokenKind::Borrow]);
 /// Names that also go on with the expression before them: `own as T`.
 const GOES_ON: KindSet = KindSet::new(&[TokenKind::As, TokenKind::CatchAllPanics]);
 
+/// What starts an expression that chooses between places.
+const CHOICE: KindSet = KindSet::new(&[TokenKind::If, TokenKind::Match]);
+
 /// At one of `words` with the start of its operand after it on the same line:
 /// `drop x`, `lend cart.items`. An operand starts with a name, so that
 /// `drop(x)`, `lend[0]` and `drop - 1` use a variable or function of that name.
@@ -67,6 +70,9 @@ pub(crate) fn at_word_with_operand(cur: Cursor<'_>, words: KindSet) -> bool {
     let on_this_line = !cur.newline_between_sig(cur.pos(), cur.pos() + 1);
     if cur.nth_is(1, TokenKind::LParen) || cur.nth_is(1, TokenKind::LBracket) {
         return on_this_line && cur.at(TokenKind::Lend) && cur.space_before_sig(cur.pos() + 1);
+    }
+    if cur.at(TokenKind::Lend) && cur.kind(1).is_some_and(|next| CHOICE.contains(next)) {
+        return on_this_line;
     }
     on_this_line
         && at_word_before_name(cur, words)

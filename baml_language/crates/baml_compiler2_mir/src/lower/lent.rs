@@ -6,14 +6,14 @@
 //! assigned to the place. Nobody can tell the difference: the place can't be
 //! used while it is lent.
 
-use baml_compiler2_ownership::Declared;
+use baml_compiler2_ownership::{Declared, LentTo};
 use baml_type::Ty;
 use rustc_hash::FxHashSet;
 
 use super::{
-    AstExpr, AstExprId, AstPatId, AstPattern, BinOp, BlockId, CellId, Cleanup, Constant, Ending,
-    IndexAccess, IndexKind, Local, Lowered, LoweringContext, Name, Operand, OperandKind, Place,
-    RuntimeTy, Rvalue, Tir2Ty, VirtualFieldTarget,
+    Armed, AstExpr, AstExprId, AstPatId, AstPattern, BinOp, BlockId, CellId, Cleanup, Constant,
+    Ending, IndexAccess, IndexKind, Local, Lowered, LoweringContext, Name, Operand, OperandKind,
+    Place, RuntimeTy, Rvalue, Tir2Ty, VirtualFieldTarget,
 };
 
 /// Where a value lent for change goes back to. What leads there was read when
@@ -44,10 +44,13 @@ pub(super) struct Lent {
     source: Source,
     /// The name that borrows it, when it has one of its own.
     name: Option<BorrowName>,
+    /// The argument that lends it.
+    argument: Option<AstExprId>,
 }
 
 #[derive(Clone)]
-struct BorrowName {
+pub(super) struct BorrowName {
+    declared: Declared,
     place: Place,
     /// A `drop` may end it before its block does.
     is_dropped: bool,
@@ -67,6 +70,7 @@ pub(super) struct PutBack {
     origin: Origin,
     /// What the `drop` of the borrow names.
     name: Option<Place>,
+    to: Option<LentTo>,
     /// Whether it is lent, where that depends on the path taken: all of them
     /// have to be true.
     held: Vec<Local>,
@@ -260,7 +264,7 @@ impl LoweringContext<'_, '_> {
 
     /// Puts what was lent since `start` back when the block being lowered ends.
     /// `name` and its `drop` end what no other name borrows.
-    pub(super) fn arm_lent(&mut self, start: LentStart, name: Option<(&Place, bool)>) {
+    pub(super) fn arm_lent(&mut self, start: LentStart, name: Option<BorrowName>) {
         let lent = self.state.lent.split_off(start.count);
         if self.builder.is_current_terminated() {
             return;
@@ -275,15 +279,15 @@ impl LoweringContext<'_, '_> {
                     entry,
                 },
             name: own_name,
+            argument,
         } in lent
         {
             let entry = entry.unwrap_or(start.entry);
-            let name = own_name.or_else(|| {
-                name.map(|(place, is_dropped)| BorrowName {
-                    place: place.clone(),
-                    is_dropped,
-                })
-            });
+            let name = own_name.or_else(|| name.clone());
+            let to = match &name {
+                Some(name) => Some(LentTo::Name(name.declared)),
+                None => argument.map(LentTo::Argument),
+            };
             let on_some_paths: Vec<BlockId> = blocks
                 .iter()
                 .copied()
@@ -309,6 +313,7 @@ impl LoweringContext<'_, '_> {
                 from,
                 origin,
                 name: name.map(|name| name.place),
+                to,
                 held,
                 guards,
             })));
@@ -365,6 +370,7 @@ impl LoweringContext<'_, '_> {
             from,
             origin,
             name: None,
+            to: None,
             guards,
         }
     }
@@ -391,16 +397,43 @@ impl LoweringContext<'_, '_> {
         flag
     }
 
-    /// Puts what the name `from` holds back when the block being lowered ends.
-    pub(super) fn put_back_at_end(&mut self, from: &Place, origin: Origin, is_dropped: bool) {
+    /// Puts what `name` holds back when the block being lowered ends.
+    pub(super) fn put_back_at_end(&mut self, name: BorrowName, origin: Origin) {
+        let BorrowName {
+            declared,
+            place,
+            is_dropped,
+        } = name;
         let held = is_dropped.then(|| self.true_flag()).into_iter().collect();
         self.arm(Ending::PutBack(Box::new(PutBack {
-            from: from.clone(),
+            from: place.clone(),
             origin,
-            name: Some(from.clone()),
+            name: Some(place),
+            to: Some(LentTo::Name(declared)),
             held,
             guards: Vec::new(),
         })));
+    }
+
+    /// What was lent for change since `depth` and stays lent, or not, after the
+    /// function that got it is done. The last comes last.
+    pub(super) fn lent_on(&self, depth: usize, stays: bool) -> Vec<PutBack> {
+        let endings = self.state.defer_stack[depth..].iter();
+        endings
+            .filter_map(|cleanup| match cleanup {
+                Cleanup::Armed(Armed {
+                    ending: Ending::PutBack(put_back),
+                    ..
+                }) if self.stays_lent(put_back) == stays => Some((**put_back).clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn stays_lent(&self, put_back: &PutBack) -> bool {
+        put_back
+            .to
+            .is_some_and(|to| self.ownership.still_lent.contains(&to))
     }
 
     pub(super) fn lower_put_back(&mut self, put_back: &PutBack) -> Lowered<()> {
@@ -513,7 +546,7 @@ impl LoweringContext<'_, '_> {
     pub(super) fn lower_lent_place(&mut self, arg: AstExprId, origin: Origin) -> Lowered<Operand> {
         let value = self.read_from(&origin, arg)?;
         let place = self.lower_place_of(arg, value);
-        self.lend(Self::value_in_place(place.clone()), origin);
+        self.lend(Self::value_in_place(place.clone()), origin, Some(arg));
         Ok(Operand::Copy(place))
     }
 
@@ -547,11 +580,11 @@ impl LoweringContext<'_, '_> {
         let object = Place::local(self.copied_out(place, ty));
         for (field, origin) in fields {
             let base = Box::new(object.clone());
-            self.lend(Place::Field { base, field }, origin);
+            self.lend(Place::Field { base, field }, origin, None);
         }
     }
 
-    fn lend(&mut self, from: Place, origin: Origin) {
+    fn lend(&mut self, from: Place, origin: Origin, argument: Option<AstExprId>) {
         self.state.lent.push(Lent {
             from,
             source: Source {
@@ -560,6 +593,7 @@ impl LoweringContext<'_, '_> {
                 entry: None,
             },
             name: None,
+            argument,
         });
     }
 }
@@ -581,9 +615,17 @@ impl LoweringContext<'_, '_> {
         } else {
             self.lower_expr(value, name.clone())?;
         }
-        let is_dropped = self.ownership.dropped.contains(&declared);
-        self.arm_lent(start, Some((name, is_dropped)));
+        let name = self.borrow_name(declared, name);
+        self.arm_lent(start, Some(name));
         Ok(())
+    }
+
+    pub(super) fn borrow_name(&self, declared: Declared, place: &Place) -> BorrowName {
+        BorrowName {
+            declared,
+            place: place.clone(),
+            is_dropped: self.ownership.dropped.contains(&declared),
+        }
     }
 
     /// Lowers `value` into `borrow`, which gives back what it has by its end.
@@ -593,6 +635,7 @@ impl LoweringContext<'_, '_> {
                 from: borrow.clone(),
                 source,
                 name: None,
+                argument: None,
             });
         }
         Ok(())
@@ -747,16 +790,15 @@ impl LoweringContext<'_, '_> {
             return;
         }
         let here = self.builder.current_block();
+        let name = self.borrow_name(declared, place);
         for source in origins {
             let mut source = source.clone();
             source.blocks.push(here);
             self.state.lent.push(Lent {
                 from: place.clone(),
                 source,
-                name: Some(BorrowName {
-                    place: place.clone(),
-                    is_dropped: self.ownership.dropped.contains(&declared),
-                }),
+                name: Some(name.clone()),
+                argument: None,
             });
         }
     }

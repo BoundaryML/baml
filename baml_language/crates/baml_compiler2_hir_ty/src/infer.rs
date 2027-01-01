@@ -22,6 +22,7 @@ pub(crate) mod flow;
 mod frames;
 mod instantiate;
 mod lambda;
+mod loans;
 mod member;
 mod object;
 pub(crate) mod obligations;
@@ -947,6 +948,12 @@ struct InferenceContext<'db> {
     type_refs: Arc<BodyTypeRefs>,
     frames: nunny::Vec<frames::ControlFrame>,
     throws_channels: Vec<ThrowsChannel>,
+    /// The loans of the blocks being walked, in the order they begin.
+    loans: Vec<loans::Loan>,
+    /// The expressions whose value is borrowed as it is.
+    borrowed: FxHashSet<ExprId>,
+    /// What the end of each name's loans may throw.
+    loans_of_binding: FxHashMap<BindingId, Vec<Ty>>,
     throws_contracts: Vec<ThrowsContract>,
     unknown_throws_params: FxHashMap<ExprId, crate::diagnostics::UnknownThrowsParam>,
     /// Callee expressions of direct calls to the owner's own parameter
@@ -1045,6 +1052,9 @@ impl<'db> InferenceContext<'db> {
                 lends_mut,
                 owner_scope,
             )),
+            loans: Vec::new(),
+            borrowed: FxHashSet::default(),
+            loans_of_binding: FxHashMap::default(),
             throws_channels: vec![ThrowsChannel {
                 clause,
                 contributions: Vec::new(),

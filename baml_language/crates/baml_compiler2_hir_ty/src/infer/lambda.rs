@@ -242,7 +242,9 @@ impl InferenceContext<'_> {
             },
             scope,
         });
+        let loans = self.loans.len();
         let ty = self.check_against(body, lambda_body, expected.as_ref());
+        self.leave_loans(body, None, loans);
         let units = self.take_units(lambda_body);
         let mut candidates = std::mem::take(&mut self.return_frame_mut().candidates);
         candidates.push(Returned {

@@ -196,6 +196,7 @@ impl InferenceContext<'_> {
             params,
             ret,
             throws,
+            lends,
             ..
         } = callee_fn_ty.kind()
         else {
@@ -219,6 +220,9 @@ impl InferenceContext<'_> {
             self.unknown_throws_params.insert(call, param);
         }
         self.record_throw(callee, throws);
+        if lends.is_some() {
+            self.note_loan(call, ret, throws);
+        }
         // A bound method call: the receiver already fills the `self` slot,
         // so written arguments match against the remaining parameters.
         let params = params

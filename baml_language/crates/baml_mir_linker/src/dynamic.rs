@@ -539,6 +539,7 @@ mod tests {
             lends: None,
             callable_throws: Ty::Never,
             builtin_kind: None,
+            is_inline_mir: false,
             is_language_internal: false,
             is_tagged_template_tag: false,
             inline: None,

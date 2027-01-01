@@ -319,11 +319,15 @@ impl Checker<'_> {
                 },
             );
         }
-        let for_change = patterns
+        let holds = patterns
             .into_iter()
-            .any(|pattern| self.pattern_hold(pattern) == Some(Hold::Mut));
+            .filter_map(|pattern| self.pattern_hold(pattern));
+        let want = match holds.filter(|&hold| hold != Hold::Own).max() {
+            Some(hold) => Want::borrow(hold == Hold::Mut),
+            None => Want::look(),
+        };
         self.in_block(At::Expr(expr), |checker| {
-            let value = checker.eval(expr, &Want::borrow(for_change));
+            let value = checker.eval(expr, &want);
             let place = checker.keep_unnamed(expr, value, &Borrower::Value);
             let is_named = false;
             walk(

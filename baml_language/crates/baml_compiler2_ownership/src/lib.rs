@@ -79,9 +79,20 @@ pub struct OwnershipResult {
     /// assignment to one, or a call that may assign to it, is more than a
     /// change inside its value.
     pub replaced: FxHashSet<Declared>,
+    /// Who has something lent for change that stays lent after the function that
+    /// got it is done: it is what that function lends.
+    pub still_lent: FxHashSet<LentTo>,
     /// The names a `drop x;` ends.
     pub dropped: FxHashSet<Declared>,
     pub ends: Ends,
+}
+
+/// Who borrows something for change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LentTo {
+    Name(Declared),
+    /// The function that is called with this argument.
+    Argument(ExprId),
 }
 
 /// Who has to end which value: every value that may have something with a
@@ -136,6 +147,9 @@ pub struct Ends {
     pub parts: FxHashSet<ExprId>,
     /// The calls that hand back a loan, whose end may have something to do.
     pub loans: FxHashSet<ExprId>,
+    /// Those of `loans` that are over right after the call: a copy of what was
+    /// lent is enough.
+    pub copied: FxHashSet<ExprId>,
     /// The expressions that made what a `lend` keeps alive: it ends with the
     /// loan, not with the statement.
     pub lent: FxHashSet<ExprId>,

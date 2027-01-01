@@ -101,6 +101,8 @@ impl<'db> InferenceContext<'db> {
         arms: &[MatchArmId],
         expected: &Expectation,
     ) -> Ty {
+        let patterns = arms.iter().map(|&arm| body.match_arms[arm].pattern);
+        self.note_borrowed(body, patterns, scrutinee);
         let written_scrutinee = self
             .type_refs
             .match_scrutinee_types
@@ -473,6 +475,11 @@ impl<'db> InferenceContext<'db> {
     /// The binding `expr` reads, when it is a bare local that narrowing may
     /// refine.
     pub(super) fn narrowable_binding(&self, body: &ExprBody, expr: ExprId) -> Option<BindingId> {
+        self.narrowable(self.local_binding(body, expr)?)
+    }
+
+    /// The local that `expr` is.
+    pub(super) fn local_binding(&self, body: &ExprBody, expr: ExprId) -> Option<BindingId> {
         use baml_compiler2_hir::semantic_index::PathResolution;
         let baml_compiler2_ast::Expr::Path(segments) = &body.exprs[expr] else {
             return None;
@@ -481,7 +488,7 @@ impl<'db> InferenceContext<'db> {
             return None;
         }
         match self.index.path_resolution(self.metadata_key(expr)?) {
-            Some(PathResolution::Local(binding)) => self.narrowable(binding),
+            Some(PathResolution::Local(binding)) => Some(binding),
             _ => None,
         }
     }
@@ -1529,14 +1536,22 @@ impl<'db> InferenceContext<'db> {
 /// Whether `pattern` gives all of the value it matches to a name that borrows
 /// it for change.
 pub(super) fn lends_whole_value(body: &ExprBody, pattern: PatId) -> bool {
+    names_whole_value(body, pattern, |hold| hold == Hold::Mut)
+}
+
+/// Whether `pattern` names all of the value it is held against and `holds` is
+/// true for that name.
+pub(super) fn names_whole_value(body: &ExprBody, pattern: PatId, holds: fn(Hold) -> bool) -> bool {
     match &body.patterns[pattern] {
         Pattern::Bind { subpat, .. } => {
-            body.pattern_holds.get(&pattern) == Some(&Hold::Mut)
-                || subpat.is_some_and(|inner| lends_whole_value(body, inner))
+            body.pattern_holds
+                .get(&pattern)
+                .is_some_and(|&hold| holds(hold))
+                || subpat.is_some_and(|inner| names_whole_value(body, inner, holds))
         }
         Pattern::Or(alternatives) => alternatives
             .iter()
-            .any(|&alternative| lends_whole_value(body, alternative)),
+            .any(|&alternative| names_whole_value(body, alternative, holds)),
         _ => false,
     }
 }

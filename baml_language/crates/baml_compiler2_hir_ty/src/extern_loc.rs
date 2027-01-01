@@ -694,6 +694,7 @@ pub fn extern_signature_ty<'db>(
         lends: row.lends.clone(),
         generic_params: row.generic_params.clone(),
         builtin_kind: row.builtin_kind,
+        is_inline_mir: row.is_inline_mir,
     }
 }
 

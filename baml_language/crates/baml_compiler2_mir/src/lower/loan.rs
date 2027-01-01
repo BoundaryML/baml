@@ -7,7 +7,7 @@
 
 use baml_base::LangPackage;
 use baml_compiler2_hir_ty::callable::callable_signature;
-use baml_compiler2_ownership::At;
+use baml_compiler2_ownership::{At, is_checked};
 
 use super::{
     Armed, AstExprId, AstStmtId, BlockId, Cleanup, Constant, Ending, Local, Lowered,
@@ -34,6 +34,10 @@ pub(super) struct Loan {
 impl LoweringContext<'_, '_> {
     /// `lend value`
     pub(super) fn lower_lend(&mut self, stmt: AstStmtId, value: AstExprId) -> Lowered<()> {
+        if !is_checked(self.db, self.file) {
+            self.swap_loan_end(Operand::Constant(Constant::Null));
+            return self.lower_return(Some(value));
+        }
         let statement = if self.ownership.ends.frames.contains_key(&At::Stmt(stmt)) {
             self.state.block_start
         } else {
@@ -42,6 +46,7 @@ impl LoweringContext<'_, '_> {
         self.with_endings(|this| {
             let ty = this.expr_ty(value)?;
             let lent = this.checked_temp(ty);
+            let away = this.state.defer_stack.len();
             this.lower_lent_away(value, &Place::local(lent))?;
             if this.builder.is_current_terminated() {
                 return Ok(());
@@ -49,7 +54,11 @@ impl LoweringContext<'_, '_> {
             this.assign_place(Place::local(Local(0)), Place::local(lent));
             this.end_unnamed(statement)?;
             this.join_scopes();
-            let end = this.lower_end_of_loan(statement, lent)?;
+            let over: Vec<PutBack> = this.lent_on(0, false);
+            for put_back in over.iter().rev() {
+                this.lower_put_back(put_back)?;
+            }
+            let end = this.lower_end_of_loan(statement, away, lent)?;
             this.emit_temp_keep_alives_to_depth(0);
             this.emit_keep_alives_to_depth(0);
             this.swap_loan_end(end);
@@ -61,26 +70,26 @@ impl LoweringContext<'_, '_> {
 
     /// Ends what the statement at `depth` made and doesn't lend.
     fn end_unnamed(&mut self, depth: usize) -> Lowered<()> {
-        for index in (depth..self.state.defer_stack.len()).rev() {
-            let Cleanup::Armed(Armed {
-                ending: Ending::Owner(owner @ (Owner::Made { .. } | Owner::Loan(_))),
+        for cleanup in self.state.defer_stack[depth..].to_vec().into_iter().rev() {
+            if let Cleanup::Armed(Armed {
+                ending: Ending::Owner(owner),
                 ..
-            }) = self.state.defer_stack[index].clone()
-            else {
-                continue;
-            };
-            if !self.lasts_with_loan(&owner) {
+            }) = cleanup
+                && self.is_only_for_statement(&owner)
+            {
                 self.lower_end(&owner, false)?;
             }
         }
         Ok(())
     }
 
-    fn lasts_with_loan(&self, owner: &Owner) -> bool {
+    /// Whether a statement with a `lend` made what `owner` has and doesn't lend
+    /// it.
+    fn is_only_for_statement(&self, owner: &Owner) -> bool {
         let (Owner::Made { made, .. } | Owner::Loan(Loan { call: made, .. })) = owner else {
             return false;
         };
-        self.ownership.ends.lent.contains(made)
+        !self.ownership.ends.lent.contains(made)
     }
 
     /// A task ends before the function does.
@@ -94,18 +103,25 @@ impl LoweringContext<'_, '_> {
 
     /// The closure that does everything that still waits, given what is in
     /// `lent` by then. `null` when nothing waits. What the statement at the
-    /// depth `statement` made has ended already, unless it is lent.
-    fn lower_end_of_loan(&mut self, statement: usize, lent: Local) -> Lowered<Operand> {
+    /// depth `statement` made has ended already, unless it is lent. So has every
+    /// borrow below `away` of what the caller may use again.
+    fn lower_end_of_loan(
+        &mut self,
+        statement: usize,
+        away: usize,
+        lent: Local,
+    ) -> Lowered<Operand> {
         let armed = self.state.defer_stack.iter().enumerate();
         let waiting: Vec<Ending> = armed
             .filter_map(|(index, cleanup)| match cleanup {
                 Cleanup::Armed(Armed { ending, .. }) => match ending {
                     Ending::Owner(Owner::Passing(_) | Owner::Argument { .. }) => None,
-                    Ending::Owner(owner @ (Owner::Made { .. } | Owner::Loan(_)))
-                        if index >= statement && !self.lasts_with_loan(owner) =>
+                    Ending::Owner(owner)
+                        if index >= statement && self.is_only_for_statement(owner) =>
                     {
                         None
                     }
+                    Ending::PutBack(put_back) if index < away && !self.stays_lent(put_back) => None,
                     ending => Some(ending.clone()),
                 },
                 Cleanup::Scope(_) => None,
@@ -168,17 +184,8 @@ impl LoweringContext<'_, '_> {
         };
         let taken = self.swap_loan_end(Operand::Constant(Constant::Null));
         self.assign_operand(Place::local(end), taken);
-        let lent: Vec<PutBack> = self.state.defer_stack[self.state.block_start..]
-            .iter()
-            .filter_map(|cleanup| match cleanup {
-                Cleanup::Armed(Armed {
-                    ending: Ending::PutBack(put_back),
-                    ..
-                }) => Some((**put_back).clone()),
-                _ => None,
-            })
-            .collect();
-        let lent = lent
+        let lent = self
+            .lent_on(self.state.block_start, true)
             .into_iter()
             .map(|put_back| self.put_back_later(put_back, entry))
             .collect();

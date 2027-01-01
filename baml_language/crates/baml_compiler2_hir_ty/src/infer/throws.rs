@@ -51,6 +51,7 @@ impl InferenceContext<'_> {
         // that returns from one that throws, so the catch diverges only
         // when the base and every arm do.
         let entry_diverges = self.diverges();
+        let loans = self.loans.len();
         let base_ty = self.infer_branch(body, base, &branch_expectation);
         let base_diverges = self.diverges();
         let channel = self
@@ -61,6 +62,7 @@ impl InferenceContext<'_> {
         // An arm's binding would carry the fact's type past the block that
         // scoped it.
         let channel = self.drop_escaping_effects(channel, None);
+        let past = self.loans_that_last(loans);
         // Like a `match`, the code after the catch has the facts every path
         // that completes agrees on: the base's, and each arm's.
         let mut exit_flows = Vec::new();
@@ -185,6 +187,9 @@ impl InferenceContext<'_> {
             for fact in &facts {
                 self.record_throw(base, fact);
             }
+        }
+        for (call, throws) in past {
+            self.record_throw(call, &throws);
         }
         self.join_branches(catch_expr, &values, expected)
     }

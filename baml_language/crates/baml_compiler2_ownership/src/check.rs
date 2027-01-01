@@ -42,18 +42,34 @@ pub(crate) struct Want {
     /// The value leaves every block from this depth on, so a name declared
     /// there passes on all it has.
     pub(crate) leaves: Option<usize>,
+    /// A copy does, where the type has silent ones.
+    pub(crate) copies: bool,
 }
 
 impl Want {
     pub(crate) fn look() -> Self {
-        Self::borrow(false)
+        Self {
+            copies: true,
+            ..Self::borrow(false)
+        }
     }
 
+    /// What is needed for a part of something, or for an argument.
+    pub(crate) fn part(mutable: bool) -> Self {
+        if mutable {
+            Self::borrow(true)
+        } else {
+            Self::look()
+        }
+    }
+
+    /// Needed for as long as the borrow lasts.
     pub(crate) fn borrow(mutable: bool) -> Self {
         Self {
             hold: if mutable { Hold::Mut } else { Hold::Look },
             taker: Taker::Caller,
             leaves: None,
+            copies: false,
         }
     }
 
@@ -62,6 +78,7 @@ impl Want {
             hold: Hold::Own,
             taker,
             leaves: None,
+            copies: true,
         }
     }
 

@@ -11,6 +11,7 @@ use baml_type::{CallKind, FunctionParamTy, Lends, Ty};
 use baml_words::{MUT, OWN};
 
 use crate::{
+    LentTo,
     check::{At, Checker, Source, Use, Value, Want},
     error::Problem,
     place::Place,
@@ -71,6 +72,7 @@ impl Checker<'_> {
                 .is_some_and(|passed| passed.param.is_some()),
         );
         let mut passed: Vec<Passed> = receiver.into_iter().collect();
+        let mut lent_for_change = Vec::new();
         let plan = self.types.call_plans.get(&call);
         for arg in args {
             let param = plan
@@ -84,9 +86,11 @@ impl Checker<'_> {
                     _ => None,
                 });
             let param_ty = param.and_then(|param| function.params.get(param));
-            if let Some(param) = param_ty
+            if let Some(index) = param
+                && let Some(param) = param_ty
                 && takes_a_place(param.hold, param.name.as_ref())
             {
+                lent_for_change.push((index, arg.expr));
                 let place = self.place(arg.expr);
                 if let Some(place) = &place {
                     self.lends_place(place, arg.expr);
@@ -107,14 +111,22 @@ impl Checker<'_> {
         let Some(lends) = &function.lends else {
             return self.wanted(Value::new(), want, call);
         };
-        let may_wait = !self.is_builtin(callee);
+        self.result
+            .still_lent
+            .extend(lent_for_change.into_iter().filter_map(|(param, expr)| {
+                let stays = lends.places.iter().any(|lent| {
+                    lent.mutable && usize::try_from(lent.root).is_ok_and(|root| root == param)
+                });
+                stays.then_some(LentTo::Argument(expr))
+            }));
+        let may_wait = self.is_baml_code(callee);
         if may_wait {
             self.result.ends.loans.insert(call);
         }
-        if want.is_own() && self.copies(&self.type_of(call)) {
-            // Nobody has the loan after this.
+        if want.copies && self.copies(&self.type_of(call)) {
             if may_wait {
-                self.keep(&[call]);
+                self.result.ends.copied.insert(call);
+                self.may_throw();
             }
             return Value::new();
         }
@@ -126,16 +138,16 @@ impl Checker<'_> {
         value
     }
 
-    /// Whether the runtime does what `callee` names. It leaves nothing to do
-    /// for the end of a loan.
-    fn is_builtin(&self, callee: ExprId) -> bool {
+    /// Whether what `callee` names may leave something to do for the end of a
+    /// loan. What the runtime does and inline MIR never do.
+    fn is_baml_code(&self, callee: ExprId) -> bool {
         self.types
             .callee_resolution(callee)
             .and_then(|resolution| resolution.callable(self.db))
-            .is_some_and(|function| {
+            .is_none_or(|function| {
                 let signature =
                     baml_compiler2_hir_ty::callable::callable_signature(self.db, function);
-                signature.builtin_kind.is_some()
+                signature.builtin_kind.is_none() && !signature.is_inline_mir
             })
     }
 
@@ -223,7 +235,7 @@ impl Checker<'_> {
     ) -> Argument {
         let want = match item.hold {
             Hold::Own => Want::own(Taker::Written(function.to_string())),
-            hold => Want::borrow(hold == Hold::Mut),
+            hold => Want::part(hold == Hold::Mut),
         };
         let value = self.eval(expr, &want);
         self.lend_all(

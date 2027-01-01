@@ -39,8 +39,8 @@ impl<'db> LoweringContext<'_, 'db> {
         self.assign_operand(value.clone(), Operand::Copy(place.clone()));
         let declared = Declared::Parameter(binding.scope, index);
         if self.ownership.replaced.contains(&declared) {
-            let is_dropped = self.ownership.dropped.contains(&declared);
-            self.put_back_at_end(&value, Origin::Place(place), is_dropped);
+            let name = self.borrow_name(declared, &value);
+            self.put_back_at_end(name, Origin::Place(place));
         }
     }
 
