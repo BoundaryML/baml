@@ -25,6 +25,9 @@ crates/baml_builtins2/STDLIB_RUBRIC.md
 # Type System Documentation
 TYPE_SYSTEM.md
 
+# Ownership design
+docs/ownership/ownership.md
+
 # Speedtest workload definitions
 tools/speedtest/workloads/**/*.md
 
