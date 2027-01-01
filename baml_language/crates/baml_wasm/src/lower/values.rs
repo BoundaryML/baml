@@ -1592,7 +1592,6 @@ impl FnCx<'_, '_> {
             (ObjectLayout::BoundMethod, typetag::FUNCTION),
             (ObjectLayout::RawFunction, typetag::FUNCTION),
             (ObjectLayout::RealizedFunction, typetag::FUNCTION),
-            (ObjectLayout::HostClosure, typetag::FUNCTION),
             (ObjectLayout::Future, typetag::FUTURE),
             (ObjectLayout::Type, typetag::TYPE),
             (ObjectLayout::Bytes, typetag::UINT8ARRAY),

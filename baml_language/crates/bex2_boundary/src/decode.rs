@@ -1560,8 +1560,7 @@ fn handle_kind_of(w: &OSWorker, v: Value) -> HKind {
             ObjectLayout::Closure
             | ObjectLayout::BoundMethod
             | ObjectLayout::RawFunction
-            | ObjectLayout::RealizedFunction
-            | ObjectLayout::HostClosure,
+            | ObjectLayout::RealizedFunction,
         ) => HKind::Function(bex2_runtime::reflect::callable_realized_ty(w, v)),
         Some(ObjectLayout::Future) => HKind::Future(bex2_runtime::reflect::value_concrete_ty(w, v)),
         Some(ObjectLayout::Instance) => {

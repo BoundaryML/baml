@@ -3,9 +3,9 @@ use std::ptr::NonNull;
 use baml_type::TyTemplate;
 
 use crate::{
-    AbiSlot, CellObject, ClassObject, FnPtr, ImplRuleObject, InterfaceBound, InterfaceObject,
-    LocalName, ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, TagEntry,
-    ThinAccess, ThinArc, ThinPtr, TypeHead, TypeObject, Value, arena::ArenaList,
+    AbiSlot, CellObject, ClassObject, ImplRuleObject, InterfaceBound, InterfaceObject, LocalName,
+    ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, TagEntry, ThinAccess,
+    ThinPtr, TypeHead, TypeObject, Value, arena::ArenaList,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,10 +26,17 @@ impl CalleeLayout {
 
 /// The address of compiled code that a call jumps to (on wasm, a function
 /// table index, which is never zero). Never a heap address, so the collector
-/// leaves it alone. Stored in 8 bytes on every target via [`AbiSlot<FnPtr>`].
+/// leaves it alone. Stored in 8 bytes on every target via [`AbiSlot`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct EntryPoint(AbiSlot<FnPtr>);
+pub struct EntryPoint(AbiSlot<NonNull<u8>>);
+
+// SAFETY: compiled code entry points are immutable and shared across threads.
+#[expect(unsafe_code)]
+unsafe impl Send for EntryPoint {}
+// SAFETY: as above.
+#[expect(unsafe_code)]
+unsafe impl Sync for EntryPoint {}
 
 impl EntryPoint {
     /// # Safety
@@ -38,11 +45,11 @@ impl EntryPoint {
     /// convention of the callable object that holds it.
     #[expect(unsafe_code)]
     pub const unsafe fn from_ptr(ptr: NonNull<u8>) -> Self {
-        Self(AbiSlot::new(FnPtr::from_ptr(ptr)))
+        Self(AbiSlot::new(ptr))
     }
 
     pub const fn as_ptr(self) -> NonNull<u8> {
-        self.0.get().as_ptr()
+        self.0.get()
     }
 }
 
@@ -256,27 +263,5 @@ unsafe impl ObjectTail for RealizedFunctionObject {
         // SAFETY: by the caller's contract the function is allocated.
         let function = unsafe { prefix.function.as_ref() };
         function.type_args.len()
-    }
-}
-
-#[derive(ThinAccess)]
-#[repr(C, align(16))]
-pub struct HostClosureObject {
-    pub(crate) header: ObjectHeader,
-    pub layout: CalleeLayout,
-    pub entry: EntryPoint,
-    pub handle: ThinArc<()>,
-    pub return_ty: ThinPtr<TypeObject>,
-    pub throws_ty: ThinPtr<TypeObject>,
-    pub arity: u64,
-    pub params: [ThinPtr<TypeObject>],
-}
-const _: () = assert!(::core::mem::offset_of!(HostClosureObject, entry) == 8);
-
-// SAFETY: the tail is the types of the parameters.
-#[expect(unsafe_code)]
-unsafe impl ObjectTail for HostClosureObject {
-    unsafe fn tail_len(prefix: &Self) -> u64 {
-        prefix.arity
     }
 }

@@ -9,7 +9,7 @@ extern crate bex2_runtime;
 
 use std::{
     future::Future,
-    net::SocketAddr,
+    net::{Shutdown, SocketAddr},
     ptr,
     sync::{
         Arc, Condvar, Mutex, PoisonError,
@@ -196,7 +196,7 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
             let _ = stream.set_send_buffer_size(16 * 1024);
             let _ = stream.set_recv_buffer_size(16 * 1024);
 
-            let (r, w) = stream.split();
+            let (r, w) = (stream.clone(), stream);
             let (rd_tx, rd_rx) = oneshot::channel();
 
             let _sw = spawn_native(async move {
@@ -210,7 +210,7 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
                     w.write_all(&chunk[..n]).await.unwrap();
                     sent += n;
                 }
-                let _ = w.shutdown();
+                let _ = w.shutdown(Shutdown::Write);
             });
 
             let _sr = spawn_native(async move {
@@ -235,7 +235,7 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
         let _ = client.set_send_buffer_size(16 * 1024);
         let _ = client.set_recv_buffer_size(16 * 1024);
 
-        let (cr, cw) = client.split();
+        let (cr, cw) = (client.clone(), client);
         let (crd_tx, crd_rx) = oneshot::channel();
         let (cwr_tx, cwr_rx) = oneshot::channel();
 
@@ -250,7 +250,7 @@ fn torture_full_duplex_tcp_backpressure_zero_deadlock() {
                 cw.write_all(&chunk[..n]).await.unwrap();
                 sent += n;
             }
-            let _ = cw.shutdown();
+            let _ = cw.shutdown(Shutdown::Write);
             let _ = cwr_tx.send(sent);
         });
 

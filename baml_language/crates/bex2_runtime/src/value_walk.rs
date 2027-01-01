@@ -10,8 +10,11 @@ use std::{collections::HashSet, ptr::NonNull};
 
 use bex2_abi::{
     OSWorker, array_storage_data_ptr, instance_slots_ptr, tuple_data_ptr, value_as_raw_ptr,
+    value_layout,
 };
-use bex2_heap_types::{ArrayObject, ClassObject, Ref, ThinPtr, TupleObject, Value};
+use bex2_heap_types::{
+    ArrayObject, ClassObject, InstanceObject, ObjectLayout, Ref, ThinPtr, TupleObject, Value,
+};
 
 use crate::ops::{
     HookKind, has_custom_structural_hook, snapshot_array_len_and_storage,
@@ -189,16 +192,83 @@ impl ActiveContainers {
     }
 }
 
+/// What a walk steps through in order: the elements of an array or a tuple, or
+/// the fields of an instance.
+#[derive(Clone, Copy)]
+pub(crate) enum Items {
+    Array,
+    Tuple,
+    Fields { type_args: usize, count: usize },
+}
+
+impl Items {
+    /// The items of `val`, or `None` for a value of any other layout.
+    ///
+    /// # Safety
+    /// `val` must be live.
+    pub(crate) unsafe fn of(val: Value) -> Option<Self> {
+        match unsafe { value_layout(val) }? {
+            ObjectLayout::Array => Some(Self::Array),
+            ObjectLayout::Tuple => Some(Self::Tuple),
+            ObjectLayout::Instance => {
+                let inst = unsafe {
+                    ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
+                        value_as_raw_ptr(val).cast(),
+                    ))
+                };
+                let cls = unsafe { inst.as_ref().class().as_ref() };
+                Some(Self::Fields {
+                    type_args: usize::from(*cls.type_args()),
+                    count: usize::from(*cls.field_count()),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// How many items `val` has now, and item `i` if that is one of them. Only
+    /// the length of an array can change.
+    ///
+    /// # Safety
+    /// `val` must be live, and either the value `self` was made of or one of the
+    /// same layout and, for an instance, the same class.
+    pub(crate) unsafe fn at(self, val: Value, i: usize) -> (usize, Option<Value>) {
+        let raw = value_as_raw_ptr(val);
+        match self {
+            Self::Array => {
+                let (len, storage) =
+                    unsafe { snapshot_array_len_and_storage(raw.cast::<ArrayObject>()) };
+                let item = (i < len).then(|| unsafe {
+                    (*array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()).add(i))
+                        .get_relaxed()
+                });
+                (len, item)
+            }
+            Self::Tuple => {
+                let len = unsafe {
+                    *ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+                        .as_ref()
+                        .len()
+                } as usize;
+                let item = (i < len).then(|| unsafe { (*tuple_data_ptr(raw).add(i)).value });
+                (len, item)
+            }
+            Self::Fields { type_args, count } => {
+                let item = (i < count).then(|| unsafe {
+                    (*instance_slots_ptr(raw).add(type_args + i)).get_relaxed()
+                });
+                (count, item)
+            }
+        }
+    }
+}
+
 /// Element `i` of `arr`, or `None` past its current end.
 ///
 /// # Safety
 /// `arr` must be a live `Array`.
 pub(crate) unsafe fn array_element(arr: Value, i: usize) -> Option<Value> {
-    let (len, storage) =
-        unsafe { snapshot_array_len_and_storage(value_as_raw_ptr(arr).cast::<ArrayObject>()) };
-    (i < len).then(|| unsafe {
-        (*array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()).add(i)).get_relaxed()
-    })
+    unsafe { Items::Array.at(arr, i) }.1
 }
 
 /// Element `i` of `tup`, or `None` past its end.
@@ -206,11 +276,5 @@ pub(crate) unsafe fn array_element(arr: Value, i: usize) -> Option<Value> {
 /// # Safety
 /// `tup` must be a live `Tuple`.
 pub(crate) unsafe fn tuple_element(tup: Value, i: usize) -> Option<Value> {
-    let raw = value_as_raw_ptr(tup);
-    let len = unsafe {
-        *ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-            .as_ref()
-            .len()
-    } as usize;
-    (i < len).then(|| unsafe { (*tuple_data_ptr(raw).add(i)).value })
+    unsafe { Items::Tuple.at(tup, i) }.1
 }

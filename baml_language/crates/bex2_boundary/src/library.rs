@@ -2146,7 +2146,7 @@ impl CallBody for CallReq {
                             let mut vframe = bex2_abi::VirtualFrameArgs {
                                 count: 0,
                                 appended: 0,
-                                spilled: bex2_heap_types::AbiPtr::null(),
+                                spilled: bex2_heap_types::AbiSlot::new(std::ptr::null()),
                             };
                             let w_raw = scope.worker().raw_mut();
                             let entry_ptr = unsafe {

@@ -158,8 +158,7 @@ pub enum ObjectLayout {
     RealizedFunction,
     Closure,
     BoundMethod,
-    HostClosure,
-    Cell,
+    Cell = 17,
     Future,
     BigInt,
     Bytes,
@@ -542,7 +541,6 @@ object_layouts! {
     RealizedFunction,
     Closure,
     BoundMethod,
-    HostClosure,
     Cell,
     Future,
     BigInt,
@@ -1026,21 +1024,6 @@ mod tests {
         let read = unsafe { room.object().cast::<EnumObject>().as_ref() };
         assert_eq!(read.variants().len(), 3);
         unsafe { room.object().as_mut().entomb() };
-
-        let handle = ThinArc::new(());
-        let (room, host) = room_for!(HostClosureObject, 2);
-        set!(host.header = header(ObjectLayout::HostClosure));
-        set!(host.entry = entry());
-        set!(host.handle = handle.clone());
-        set!(host.return_ty = nowhere());
-        set!(host.throws_ty = nowhere());
-        set!(host.arity = 2);
-        set_tail!(host.params: ThinPtr<TypeObject> = [nowhere(), nowhere()]);
-        assert_eq!(room.size_in_bytes(), room.layout.size());
-        let read = unsafe { room.object().cast::<HostClosureObject>().as_ref() };
-        assert_eq!(read.params().len(), 2);
-        unsafe { room.object().as_mut().entomb() };
-        assert_eq!(handle.strong_count(), 1);
 
         assert_eq!(name.strong_count(), 1);
     }

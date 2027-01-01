@@ -50,17 +50,7 @@ impl From<ProcessExitData> for ProcessExit::Owned {
 #[cfg(unix)]
 #[allow(unsafe_code)]
 mod os_pipe {
-    use std::{
-        future::Future,
-        io,
-        os::fd::RawFd,
-        pin::Pin,
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-        task::{Context, Poll},
-    };
+    use std::{io, os::fd::RawFd, sync::Arc};
 
     use bex2_netpoll::{Interest, OwnedPollHandle, PollMode};
 
@@ -106,7 +96,6 @@ mod os_pipe {
 
     pub(crate) struct AsyncPipeState {
         handle: OwnedPollHandle,
-        closed: AtomicBool,
         pub(crate) label: String,
     }
 
@@ -131,81 +120,26 @@ mod os_pipe {
                     return Err(e);
                 }
             };
-            Ok(Arc::new(Self {
-                handle,
-                closed: AtomicBool::new(false),
-                label,
-            }))
+            Ok(Arc::new(Self { handle, label }))
         }
 
         #[inline]
         pub(crate) fn is_closed(&self) -> bool {
-            self.closed.load(Ordering::Acquire) || self.handle.is_closed()
+            self.handle.is_closed()
         }
 
         pub(crate) fn close(&self) {
-            if !self.closed.swap(true, Ordering::AcqRel) {
-                self.handle.close();
-            }
-        }
-
-        fn try_read_with_gen(&self, buf: &mut [u8]) -> Result<usize, (io::Error, u64)> {
-            if self.is_closed() {
-                return Err((
-                    io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"),
-                    0,
-                ));
-            }
-            let guard = self.handle.try_acquire().map_err(|e| (e, 0))?;
-            let obs_gen = guard.prepare_read();
-            #[allow(clippy::cast_possible_truncation)]
-            let fd = guard.raw_fd() as RawFd;
-            loop {
-                // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid writable memory.
-                let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-                if n >= 0 {
-                    #[allow(clippy::cast_sign_loss)]
-                    return Ok(n as usize);
-                }
-                let err = io::Error::last_os_error();
-                if err.kind() != io::ErrorKind::Interrupted {
-                    return Err((err, obs_gen));
-                }
-            }
-        }
-
-        fn try_write_with_gen(&self, buf: &[u8]) -> Result<usize, (io::Error, u64)> {
-            if self.is_closed() {
-                return Err((
-                    io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"),
-                    0,
-                ));
-            }
-            let guard = self.handle.try_acquire().map_err(|e| (e, 0))?;
-            let obs_gen = guard.prepare_write();
-            #[allow(clippy::cast_possible_truncation)]
-            let fd = guard.raw_fd() as RawFd;
-            loop {
-                // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid readable memory.
-                let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
-                if n >= 0 {
-                    #[allow(clippy::cast_sign_loss)]
-                    return Ok(n as usize);
-                }
-                let err = io::Error::last_os_error();
-                if err.kind() != io::ErrorKind::Interrupted {
-                    return Err((err, obs_gen));
-                }
-            }
+            self.handle.close();
         }
 
         pub(crate) async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
-            PipeReadFuture {
-                pipe: self,
-                buf,
-                registered_waker: 0,
-            }
-            .await
+            self.handle
+                .io(PollMode::Read, |fd| {
+                    // SAFETY: `io` keeps `fd` open; `buf` is valid writable memory.
+                    let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+                    usize::try_from(n).map_err(|_| io::Error::last_os_error())
+                })
+                .await
         }
 
         pub(crate) async fn read_to_end(&self) -> io::Result<Vec<u8>> {
@@ -221,12 +155,13 @@ mod os_pipe {
         }
 
         pub(crate) async fn write(&self, buf: &[u8]) -> io::Result<usize> {
-            PipeWriteFuture {
-                pipe: self,
-                buf,
-                registered_waker: 0,
-            }
-            .await
+            self.handle
+                .io(PollMode::Write, |fd| {
+                    // SAFETY: `io` keeps `fd` open; `buf` is valid readable memory.
+                    let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
+                    usize::try_from(n).map_err(|_| io::Error::last_os_error())
+                })
+                .await
         }
 
         pub(crate) async fn write_all(&self, mut buf: &[u8]) -> io::Result<()> {
@@ -241,108 +176,6 @@ mod os_pipe {
                 buf = &buf[n..];
             }
             Ok(())
-        }
-    }
-
-    struct PipeReadFuture<'a> {
-        pipe: &'a AsyncPipeState,
-        buf: &'a mut [u8],
-        registered_waker: u64,
-    }
-
-    impl Future for PipeReadFuture<'_> {
-        type Output = io::Result<usize>;
-
-        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            let this = self.as_mut().get_mut();
-            loop {
-                match this.pipe.try_read_with_gen(this.buf) {
-                    Ok(n) => {
-                        this.registered_waker = 0;
-                        return Poll::Ready(Ok(n));
-                    }
-                    Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
-                        let (res, waiter_id) = this.pipe.handle.poll_ready_since(
-                            PollMode::Read,
-                            obs_gen,
-                            this.registered_waker,
-                            cx,
-                        );
-                        this.registered_waker = waiter_id;
-                        match res {
-                            Poll::Ready(Ok(())) => continue,
-                            Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                            Poll::Pending => return Poll::Pending,
-                        }
-                    }
-                    Err((e, _)) => {
-                        this.registered_waker = 0;
-                        return Poll::Ready(Err(e));
-                    }
-                }
-            }
-        }
-    }
-
-    impl Drop for PipeReadFuture<'_> {
-        fn drop(&mut self) {
-            if self.registered_waker != 0 {
-                let _ = self
-                    .pipe
-                    .handle
-                    .clear_waker(PollMode::Read, self.registered_waker);
-            }
-        }
-    }
-
-    struct PipeWriteFuture<'a> {
-        pipe: &'a AsyncPipeState,
-        buf: &'a [u8],
-        registered_waker: u64,
-    }
-
-    impl Future for PipeWriteFuture<'_> {
-        type Output = io::Result<usize>;
-
-        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            let this = self.as_mut().get_mut();
-            loop {
-                match this.pipe.try_write_with_gen(this.buf) {
-                    Ok(n) => {
-                        this.registered_waker = 0;
-                        return Poll::Ready(Ok(n));
-                    }
-                    Err((e, obs_gen)) if e.kind() == io::ErrorKind::WouldBlock => {
-                        let (res, waiter_id) = this.pipe.handle.poll_ready_since(
-                            PollMode::Write,
-                            obs_gen,
-                            this.registered_waker,
-                            cx,
-                        );
-                        this.registered_waker = waiter_id;
-                        match res {
-                            Poll::Ready(Ok(())) => continue,
-                            Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                            Poll::Pending => return Poll::Pending,
-                        }
-                    }
-                    Err((e, _)) => {
-                        this.registered_waker = 0;
-                        return Poll::Ready(Err(e));
-                    }
-                }
-            }
-        }
-    }
-
-    impl Drop for PipeWriteFuture<'_> {
-        fn drop(&mut self) {
-            if self.registered_waker != 0 {
-                let _ = self
-                    .pipe
-                    .handle
-                    .clear_waker(PollMode::Write, self.registered_waker);
-            }
         }
     }
 }

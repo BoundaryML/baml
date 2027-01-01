@@ -11,9 +11,9 @@ pub use bex2_heap::{
     truncate_class_tag, truncate_enum_tag,
 };
 use bex2_heap_types::{
-    AbiFn, AbiPtr, AbiUsize, ClassObject, EnumVariantObject, InstanceObject, MapEntry, Object,
-    ObjectLayout, Ref, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject,
-    ThinPtr, TruncatedTypeTag, TypeObject, Value, ValueHeaderFlags, usize_from_u64,
+    AbiSlot, ClassObject, EnumVariantObject, InstanceObject, MapEntry, Object, ObjectLayout, Ref,
+    RustInstanceObject, SmallStringObject, StringObject, StringSliceObject, ThinPtr,
+    TruncatedTypeTag, TypeObject, Value, ValueHeaderFlags, usize_from_u64,
 };
 
 /// Stores `value` through the C-ABI out-pointer `out`, or does nothing when the
@@ -133,7 +133,7 @@ pub struct HookStepOut {
     pub state_or_result: Value,
     /// GC-rooted `ArrayObject` holding live heap roots referenced by the driver state.
     pub roots: Value,
-    pub fn_ptr: AbiPtr<c_void>,
+    pub fn_ptr: AbiSlot<*const c_void>,
     /// Number of value arguments populated in `args` (`0..=2`).
     pub argc: u64,
     /// Inline value argument buffer passed as `args` (`&step.args[0]`) to [`TrampolineFn`].
@@ -149,7 +149,7 @@ impl HookStepOut {
     pub const ZERO: Self = Self {
         state_or_result: Value::NULL,
         roots: Value::NULL,
-        fn_ptr: AbiPtr::null(),
+        fn_ptr: AbiSlot::new(ptr::null()),
         argc: 0,
         args: [Value::NULL; 2],
         type_arg_count: 0,
@@ -161,7 +161,7 @@ impl HookStepOut {
     pub fn write_done(&mut self, result: Value) -> u8 {
         self.state_or_result = result;
         self.roots = Value::NULL;
-        self.fn_ptr = AbiPtr::null();
+        self.fn_ptr = AbiSlot::new(ptr::null());
         self.argc = 0;
         self.args = [Value::NULL; 2];
         self.type_arg_count = 0;
@@ -181,7 +181,7 @@ impl HookStepOut {
     ) -> u8 {
         self.state_or_result = Value::NULL;
         self.roots = Value::NULL;
-        self.fn_ptr = AbiPtr::new(fn_ptr);
+        self.fn_ptr = AbiSlot::new(fn_ptr);
         self.argc = argc as u64;
         self.args = args;
         self.type_arg_count = type_arg_count as u64;
@@ -204,7 +204,7 @@ impl HookStepOut {
     ) -> u8 {
         self.state_or_result = state;
         self.roots = roots;
-        self.fn_ptr = AbiPtr::new(fn_ptr);
+        self.fn_ptr = AbiSlot::new(fn_ptr);
         self.argc = argc as u64;
         self.args = args;
         self.type_arg_count = type_arg_count as u64;
@@ -241,9 +241,9 @@ const _: () = {
 /// Both slices point into [`crate::WorkerRuntimeHeader::call_args`].
 #[repr(C)]
 pub struct PreparedCallArgs {
-    pub args: AbiPtr<Value>,
+    pub args: AbiSlot<*const Value>,
     pub arg_count: u64,
-    pub type_args: AbiPtr<Value>,
+    pub type_args: AbiSlot<*const Value>,
     pub type_arg_count: u64,
 }
 
@@ -291,7 +291,7 @@ pub struct VirtualFrameArgs {
     /// are instead, with room for `appended` more. Points into
     /// [`crate::WorkerRuntimeHeader::call_args`], so it lasts until the worker prepares
     /// another indirect call or collects.
-    pub spilled: AbiPtr<Value>,
+    pub spilled: AbiSlot<*const Value>,
 }
 
 const _: () = {
@@ -434,8 +434,7 @@ pub unsafe fn object_to_value(obj: ThinPtr<Object>) -> Value {
         ObjectLayout::RawFunction
         | ObjectLayout::RealizedFunction
         | ObjectLayout::Closure
-        | ObjectLayout::BoundMethod
-        | ObjectLayout::HostClosure => unsafe { Value::object(TAG_OBJ_FUNCTION, obj) },
+        | ObjectLayout::BoundMethod => unsafe { Value::object(TAG_OBJ_FUNCTION, obj) },
         ObjectLayout::Type => unsafe { Value::object(TAG_OBJ_TYPE, obj) },
         ObjectLayout::Cell => unsafe { Value::object(TAG_OBJ_CELL, obj) },
         _ => unsafe { Value::object(TAG_OBJ_GENERIC, obj) },
@@ -565,9 +564,9 @@ pub fn string_slice_as_str(ss: &StringSliceObject) -> &str {
 #[repr(C)]
 #[expect(clippy::pub_underscore_fields)]
 pub struct ExportedParam {
-    pub name_ptr: AbiPtr<u8>,
+    pub name_ptr: AbiSlot<*const u8>,
     pub name_len: u64,
-    pub ty: AbiPtr<TypeObject>,
+    pub ty: AbiSlot<*const TypeObject>,
     /// `1` if the parameter has a default expression and accepts `Value::OMITTED`.
     pub has_default: u8,
     pub _pad: [u8; 7],
@@ -578,15 +577,15 @@ unsafe impl Sync for ExportedParam {}
 
 #[repr(C)]
 pub struct ExportedFunc {
-    pub name_ptr: AbiPtr<u8>,
+    pub name_ptr: AbiSlot<*const u8>,
     pub name_len: u64,
-    pub doc_ptr: AbiPtr<u8>,
+    pub doc_ptr: AbiSlot<*const u8>,
     pub doc_len: u64,
-    pub trampoline: AbiFn<TrampolineFn>,
-    pub params_ptr: AbiPtr<ExportedParam>,
+    pub trampoline: AbiSlot<TrampolineFn>,
+    pub params_ptr: AbiSlot<*const ExportedParam>,
     pub param_count: u64,
-    pub return_ty: AbiPtr<TypeObject>,
-    pub throws_ty: AbiPtr<TypeObject>,
+    pub return_ty: AbiSlot<*const TypeObject>,
+    pub throws_ty: AbiSlot<*const TypeObject>,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -594,9 +593,9 @@ unsafe impl Sync for ExportedFunc {}
 
 #[repr(C)]
 pub struct ExportedType {
-    pub name_ptr: AbiPtr<u8>,
+    pub name_ptr: AbiSlot<*const u8>,
     pub name_len: u64,
-    pub ty: AbiPtr<TypeObject>,
+    pub ty: AbiSlot<*const TypeObject>,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -604,10 +603,10 @@ unsafe impl Sync for ExportedType {}
 
 #[repr(C)]
 pub struct ExportedGlobal {
-    pub name_ptr: AbiPtr<u8>,
+    pub name_ptr: AbiSlot<*const u8>,
     pub name_len: u64,
     pub slot_index: u64,
-    pub ty: AbiPtr<TypeObject>,
+    pub ty: AbiSlot<*const TypeObject>,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -618,11 +617,11 @@ unsafe impl Sync for ExportedGlobal {}
 pub struct ExportTable {
     pub version: u32,
     pub _pad: u32,
-    pub funcs_ptr: AbiPtr<ExportedFunc>,
+    pub funcs_ptr: AbiSlot<*const ExportedFunc>,
     pub func_count: u64,
-    pub types_ptr: AbiPtr<ExportedType>,
+    pub types_ptr: AbiSlot<*const ExportedType>,
     pub type_count: u64,
-    pub globals_ptr: AbiPtr<ExportedGlobal>,
+    pub globals_ptr: AbiSlot<*const ExportedGlobal>,
     pub global_count: u64,
 }
 
@@ -631,7 +630,7 @@ unsafe impl Sync for ExportTable {}
 
 #[repr(C)]
 pub struct PackTarget {
-    pub subcommand_ptr: AbiPtr<u8>,
+    pub subcommand_ptr: AbiSlot<*const u8>,
     pub subcommand_len: u64,
     pub func_index: u64,
 }
@@ -643,9 +642,9 @@ unsafe impl Sync for PackTarget {}
 pub struct PackDispatch {
     pub mode: u32,
     pub flags: u32,
-    pub program_name_ptr: AbiPtr<u8>,
+    pub program_name_ptr: AbiSlot<*const u8>,
     pub program_name_len: u64,
-    pub targets_ptr: AbiPtr<PackTarget>,
+    pub targets_ptr: AbiSlot<*const PackTarget>,
     pub target_count: u64,
 }
 
@@ -656,14 +655,14 @@ unsafe impl Sync for PackDispatch {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnwindEntry {
     /// Return address immediately following a potentially-throwing call site.
-    pub call_ret_pc: AbiUsize,
+    pub call_ret_pc: AbiSlot<usize>,
     /// Landing-pad address inside the same function.
-    pub handler_pc: AbiUsize,
+    pub handler_pc: AbiSlot<usize>,
 }
 
 #[repr(C)]
 pub struct UnwindTable {
-    pub entries_ptr: AbiPtr<UnwindEntry>,
+    pub entries_ptr: AbiSlot<*const UnwindEntry>,
     pub entry_count: u64,
 }
 
@@ -679,11 +678,11 @@ unsafe impl Sync for UnwindTable {}
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompiledFnSymbol {
-    pub start_pc: AbiUsize,
+    pub start_pc: AbiSlot<usize>,
     pub code_size: u32,
     pub name_len: u32,
     /// Pointer to read-only static UTF-8 name bytes (`'static`, valid for process lifetime).
-    pub name_ptr: AbiPtr<u8>,
+    pub name_ptr: AbiSlot<*const u8>,
 }
 
 // SAFETY: `CompiledFnSymbol` entries live in read-only static memory and reference

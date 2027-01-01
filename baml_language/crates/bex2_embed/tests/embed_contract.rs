@@ -20,12 +20,12 @@ use bex2_embed::{
     hostfn::{AsyncStart, OpPoll, OpState, OpWaker, alloc_async_closure, closure_capture},
     inline::DEFAULT_GUEST_STACK_BYTES,
     sysops::{
-        ClockMode, DelegatedMode, EnvMode, HostSysops, OpId, OsHost, SysopHost, SysopKind,
-        SysopPolicy, SysopPolicyTable, SysopProfile, SysopStatus, complete_sysop,
+        HostSysops, OpId, OsHost, SysopHost, SysopKind, SysopPolicy, SysopPolicyTable,
+        SysopProfile, SysopStatus, complete_sysop,
     },
     version::{CONTRACT_VERSION, runtime_contract_version},
 };
-use bex2_heap_types::{AbiFn, AbiPtr};
+use bex2_heap_types::AbiSlot;
 
 static SYSOPS_LOCK: Mutex<()> = Mutex::new(());
 
@@ -65,8 +65,8 @@ fn contract_version_and_sysops_profiles() {
     let _guard = SYSOPS_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let host_sysops = HostSysops::from_profile(SysopProfile::PureCompute)
-        .with_http(DelegatedMode::Delegated(Arc::new(OsHost)));
+    let host_sysops = HostSysops::try_from_wire(custom, Some(Arc::new(OsHost)), None)
+        .expect("valid sysop policy");
     assert!(
         HostSysops::try_from_wire(
             SysopPolicyTable::default().with(SysopKind::Output, SysopPolicy::HostDelegated),
@@ -83,7 +83,7 @@ fn contract_version_and_sysops_profiles() {
         )
         .is_err()
     );
-    let engine = unsafe {
+    let _engine = unsafe {
         Engine::start(
             ProgramTables {
                 sysops: host_sysops,
@@ -93,7 +93,7 @@ fn contract_version_and_sysops_profiles() {
         )
     }
     .expect("engine start with custom sysops");
-    assert_eq!(engine.sysops().policy(), custom);
+    assert_eq!(bex2_embed::sysops::active_sysop_policy(), custom);
     assert!(bex2_embed::sysops::is_sysop_allowed_raw(
         SysopKind::Clock as u8
     ));
@@ -140,32 +140,32 @@ fn export_table_v3_describe_reads_throws_ty_and_rejects_old_versions() {
     let fdoc = b"Says hello";
     let pname = b"name";
     let param = ExportedParam {
-        name_ptr: AbiPtr::new(pname.as_ptr()),
+        name_ptr: AbiSlot::new(pname.as_ptr()),
         name_len: pname.len() as u64,
-        ty: AbiPtr::new(ptr::null()),
+        ty: AbiSlot::new(ptr::null()),
         has_default: 1,
         _pad: [0; 7],
     };
     let sentinel_throws = 0x1234usize as *const bex2_embed::heap::TypeObject;
     let func = ExportedFunc {
-        name_ptr: AbiPtr::new(fname.as_ptr()),
+        name_ptr: AbiSlot::new(fname.as_ptr()),
         name_len: fname.len() as u64,
-        doc_ptr: AbiPtr::new(fdoc.as_ptr()),
+        doc_ptr: AbiSlot::new(fdoc.as_ptr()),
         doc_len: fdoc.len() as u64,
-        trampoline: AbiFn::new(dummy_trampoline),
-        params_ptr: AbiPtr::new(&raw const param),
+        trampoline: AbiSlot::new(dummy_trampoline),
+        params_ptr: AbiSlot::new(&raw const param),
         param_count: 1,
-        return_ty: AbiPtr::new(ptr::null()),
-        throws_ty: AbiPtr::new(sentinel_throws),
+        return_ty: AbiSlot::new(ptr::null()),
+        throws_ty: AbiSlot::new(sentinel_throws),
     };
     let table = ExportTable {
         version: EXPORT_TABLE_VERSION,
         _pad: 0,
-        funcs_ptr: AbiPtr::new(&raw const func),
+        funcs_ptr: AbiSlot::new(&raw const func),
         func_count: 1,
-        types_ptr: AbiPtr::new(ptr::null()),
+        types_ptr: AbiSlot::new(ptr::null()),
         type_count: 0,
-        globals_ptr: AbiPtr::new(ptr::null()),
+        globals_ptr: AbiSlot::new(ptr::null()),
         global_count: 0,
     };
 
@@ -533,20 +533,13 @@ fn two_phase_async_closure_awaits_from_host_thread_with_zero_rust_frames() {
 }
 
 #[test]
-fn per_capability_delegated_hosts_and_clock_reset_are_preserved() {
+fn delegated_host_serves_env_and_http_until_the_defaults_are_restored() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    struct EnvOnlyHost;
-    impl SysopHost for EnvOnlyHost {
+    struct EnvAndHttpHost(Arc<AtomicBool>);
+    impl SysopHost for EnvAndHttpHost {
         fn env_get(&self, key: &str) -> Option<Vec<u8>> {
-            (key == "ONLY_A").then(|| b"from-a".to_vec())
-        }
-    }
-
-    struct HttpOnlyHost(Arc<AtomicBool>);
-    impl SysopHost for HttpOnlyHost {
-        fn env_get(&self, _key: &str) -> Option<Vec<u8>> {
-            Some(b"wrong-b".to_vec())
+            (key == "ONLY_IN_HOST").then(|| b"from-host".to_vec())
         }
 
         fn http_start(&self, op: OpId, _request: &[u8]) {
@@ -563,18 +556,20 @@ fn per_capability_delegated_hosts_and_clock_reset_are_preserved() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let http_called = Arc::new(AtomicBool::new(false));
-    HostSysops::from_profile(SysopProfile::PureCompute)
-        .with_env(EnvMode::Delegated(Arc::new(EnvOnlyHost)))
-        .with_http(DelegatedMode::Delegated(Arc::new(HttpOnlyHost(
-            Arc::clone(&http_called),
-        ))))
-        .with_clock(ClockMode::Custom(fixed_clock))
-        .apply();
+    let policy = SysopPolicyTable::from_profile(SysopProfile::PureCompute)
+        .with(SysopKind::Env, SysopPolicy::HostDelegated)
+        .with(SysopKind::Http, SysopPolicy::HostDelegated);
+    HostSysops::try_from_wire(
+        policy,
+        Some(Arc::new(EnvAndHttpHost(Arc::clone(&http_called)))),
+        None,
+    )
+    .expect("valid sysop policy")
+    .apply();
 
-    assert_eq!(bex2_heap::monotonic_ns(), 123_456_789);
     assert_eq!(
-        baml_native_rt::host::env_get("ONLY_A").unwrap(),
-        Some(b"from-a".to_vec())
+        baml_native_rt::host::env_get("ONLY_IN_HOST").unwrap(),
+        Some(b"from-host".to_vec())
     );
     assert_eq!(baml_native_rt::host::env_get("OTHER").unwrap(), None);
 
@@ -582,10 +577,14 @@ fn per_capability_delegated_hosts_and_clock_reset_are_preserved() {
     assert!(http_called.load(Ordering::SeqCst));
     drop(op);
 
-    HostSysops::from_profile(SysopProfile::NativeFull)
-        .with_clock(ClockMode::Native)
-        .apply();
+    bex2_heap::set_monotonic_clock(fixed_clock);
+    assert_eq!(bex2_heap::monotonic_ns(), 123_456_789);
+    HostSysops::default().apply();
     assert_ne!(bex2_heap::monotonic_ns(), 123_456_789);
+    assert_eq!(
+        baml_native_rt::host::env_get("ONLY_IN_HOST").unwrap(),
+        std::env::var("ONLY_IN_HOST").ok().map(String::into_bytes)
+    );
 }
 
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]

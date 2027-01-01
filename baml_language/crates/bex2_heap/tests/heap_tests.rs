@@ -24,12 +24,12 @@ use bex2_heap::{
 use bex2_heap_types::{
     ArenaList, ArenaMap, ArenaOption, ArrayObject, BigIntObject, BoundMethodObject, BytesObject,
     CalleeLayout, CellObject, ClassKind, ClassObject, ClosureObject, EntryPoint, FunctionIdentity,
-    FutureObject, HostClosureObject, InstanceObject, LocalName, MapEntry, MapObject, Object,
-    ObjectLayout, PackageArena, PackageKind, PackageObject, RawFunctionObject,
-    RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
-    RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject, StringObject,
-    StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag,
-    TupleObject, TypeObject, TypeTag, Value, write_header,
+    FutureObject, InstanceObject, LocalName, MapEntry, MapObject, Object, ObjectLayout,
+    PackageArena, PackageKind, PackageObject, RawFunctionObject, RawFunctionTypeParam,
+    RealizedFunctionObject, RustInstanceData, RustInstanceObject, RustPayloadKind,
+    RustPayloadVTable, SharedStr, SmallStringObject, StringObject, StringSliceObject,
+    TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject, TypeObject,
+    TypeTag, Value, write_header,
 };
 
 /// Test helper: dummy non-null `EntryPoint` (never called in heap tests).
@@ -682,124 +682,6 @@ fn closure_8b_captures_trace_both_type_objects_and_cells() {
             Some("cell-one-smol")
         );
     }
-}
-
-// ============================================================================
-// 6. HostClosureObject Tracing (return_ty, throws_ty, params + handle drop)
-// ============================================================================
-
-#[test]
-fn host_closure_traces_return_throws_params_and_entombs_handle() {
-    let mut mutator = Mutator::standalone(16 * 1024);
-
-    let ret_ty = mutator.alloc_type(None, RealizedTy::String);
-    let r_ret = mutator.push_root(val_obj(ret_ty));
-    let throws_ty = mutator.alloc_type(None, RealizedTy::Never);
-    let r_throws = mutator.push_root(val_obj(throws_ty));
-    let p0 = mutator.alloc_type(None, RealizedTy::Int);
-    let r_p0 = mutator.push_root(val_obj(p0));
-    let p1 = mutator.alloc_type(None, RealizedTy::list(RealizedTy::Bool));
-    let r_p1 = mutator.push_root(val_obj(p1));
-
-    let ret_cur = unsafe {
-        mutator
-            .get_root(r_ret)
-            .as_ptr()
-            .unwrap()
-            .cast::<TypeObject>()
-    };
-    let throws_cur = unsafe {
-        mutator
-            .get_root(r_throws)
-            .as_ptr()
-            .unwrap()
-            .cast::<TypeObject>()
-    };
-    let p0_cur = unsafe {
-        mutator
-            .get_root(r_p0)
-            .as_ptr()
-            .unwrap()
-            .cast::<TypeObject>()
-    };
-    let p1_cur = unsafe {
-        mutator
-            .get_root(r_p1)
-            .as_ptr()
-            .unwrap()
-            .cast::<TypeObject>()
-    };
-
-    let handle = ThinArc::new(());
-    let hc = mutator.alloc_host_closure(
-        CalleeLayout::EMPTY,
-        dummy_entry(),
-        handle.clone(),
-        ret_cur,
-        throws_cur,
-        &[p0_cur, p1_cur],
-    );
-
-    // Root ONLY the HostClosureObject — all 4 TypeObjects must be traced & relocated!
-    mutator.pop_roots_to(0);
-    let r_hc = mutator.push_root(val_obj(hc));
-
-    let ret_old = ret_cur.addr();
-    let throws_old = throws_cur.addr();
-    let p0_old = p0_cur.addr();
-    let p1_old = p1_cur.addr();
-    let ret_nursery = mutator.heap().in_nursery(ret_old.as_ptr() as usize);
-    let throws_nursery = mutator.heap().in_nursery(throws_old.as_ptr() as usize);
-    let p0_nursery = mutator.heap().in_nursery(p0_old.as_ptr() as usize);
-    let p1_nursery = mutator.heap().in_nursery(p1_old.as_ptr() as usize);
-
-    mutator.collect(0);
-    unsafe {
-        let hc_gc1 = mutator
-            .get_root(r_hc)
-            .as_ptr()
-            .unwrap()
-            .cast::<HostClosureObject>()
-            .as_ref();
-        if ret_nursery {
-            assert_ne!(hc_gc1.return_ty().addr(), ret_old);
-        }
-        if throws_nursery {
-            assert_ne!(hc_gc1.throws_ty().addr(), throws_old);
-        }
-        if p0_nursery {
-            assert_ne!(hc_gc1.params()[0].addr(), p0_old);
-        }
-        if p1_nursery {
-            assert_ne!(hc_gc1.params()[1].addr(), p1_old);
-        }
-    }
-    mutator.collect(0);
-
-    unsafe {
-        let hc_after = mutator
-            .get_root(r_hc)
-            .as_ptr()
-            .unwrap()
-            .cast::<HostClosureObject>();
-        let hc_ref = hc_after.as_ref();
-        assert_eq!(hc_ref.return_ty().as_ref().ty, RealizedTy::String);
-        assert_eq!(hc_ref.throws_ty().as_ref().ty, RealizedTy::Never);
-        let params = hc_ref.params();
-        assert_eq!(params.len(), 2);
-        assert_eq!(params[0].as_ref().ty, RealizedTy::Int);
-        assert_eq!(params[1].as_ref().ty, RealizedTy::list(RealizedTy::Bool));
-    }
-
-    // Drop HostClosureObject root and collect -> `handle` ThinArc refcount drops back to 1
-    // (proven by `ThinArc::get_mut` succeeding!).
-    mutator.pop_roots_to(0);
-    mutator.collect(0);
-    let mut handle = handle;
-    assert!(
-        ThinArc::get_mut(&mut handle).is_some(),
-        "HostClosureObject must release its ThinArc<()> handle via entomb() when unreachable"
-    );
 }
 
 // ============================================================================
@@ -2297,7 +2179,7 @@ fn major_gc_dead_droppable_never_skips_cards_on_immediate_minor_and_major_gc() {
             .unwrap()
             .cast::<InstanceObject>();
         let no_gc = mutator.no_gc();
-        let slot = h_ptr.as_ref().get_slot_unchecked(0);
+        let slot = &h_ptr.as_ref().slots()[0];
         mutator.heap().store_slot(no_gc, slot, val_obj(young_str));
     }
 
@@ -2309,7 +2191,7 @@ fn major_gc_dead_droppable_never_skips_cards_on_immediate_minor_and_major_gc() {
             .as_ptr()
             .unwrap()
             .cast::<InstanceObject>();
-        let field_val = h_ptr.as_ref().get_slot_unchecked(0).get();
+        let field_val = h_ptr.as_ref().slots()[0].get();
         assert_eq!(
             read_string_str(field_val),
             Some("young-payload-after-deferred-drop-0123456789")
@@ -2324,7 +2206,7 @@ fn major_gc_dead_droppable_never_skips_cards_on_immediate_minor_and_major_gc() {
             .as_ptr()
             .unwrap()
             .cast::<InstanceObject>();
-        let field_val = h_ptr.as_ref().get_slot_unchecked(0).get();
+        let field_val = h_ptr.as_ref().slots()[0].get();
         assert_eq!(
             read_string_str(field_val),
             Some("young-payload-after-deferred-drop-0123456789")
@@ -2367,7 +2249,7 @@ fn alloc_instance_zeroed_large_dirties_large_object_cards_under_gc_verifier() {
             .unwrap()
             .cast::<InstanceObject>();
         let no_gc = mutator.no_gc();
-        let slot = cur_inst.as_ref().get_slot_unchecked(599);
+        let slot = &cur_inst.as_ref().slots()[599];
         mutator.heap().store_slot(no_gc, slot, val_obj(young));
     }
 
@@ -2380,7 +2262,7 @@ fn alloc_instance_zeroed_large_dirties_large_object_cards_under_gc_verifier() {
             .as_ptr()
             .unwrap()
             .cast::<InstanceObject>();
-        let val = cur_inst.as_ref().get_slot_unchecked(599).get();
+        let val = cur_inst.as_ref().slots()[599].get();
         assert_eq!(
             read_string_str(val),
             Some("los-instance-young-field-value-0123456789")

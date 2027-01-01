@@ -17,7 +17,7 @@ use bex2_heap::{
     enum_alloc_size, interface_alloc_size,
 };
 use bex2_heap_types::{
-    AbiPtr, ArenaList, ArenaMap, ArenaOption, AssocBinding, AssocIndex, AtomicOptionThinPtr,
+    AbiSlot, ArenaList, ArenaMap, ArenaOption, AssocBinding, AssocIndex, AtomicOptionThinPtr,
     CalleeLayout, ClassField, ClassFieldAttributes, ClassKind, ClassObject, Edge, EdgeKind,
     EntryPoint, EnumObject, EnumVariantAttributes, EnumVariantObject, FunctionIdentity,
     FunctionSignatureMeta, ImplRuleObject, InterfaceBound, InterfaceMethod, InterfaceObject,
@@ -1612,7 +1612,7 @@ unsafe fn materialize(
                 if !slot.get().is_null() {
                     unsafe {
                         slot.get()
-                            .write(AbiPtr::new(ptr.addr().as_ptr().cast::<u8>().cast_const()));
+                            .write(AbiSlot::new(ptr.addr().as_ptr().cast::<u8>().cast_const()));
                     }
                 }
             }
@@ -1628,7 +1628,7 @@ unsafe fn materialize(
                 if !slot.get().is_null() {
                     unsafe {
                         slot.get()
-                            .write(AbiPtr::new(ptr.addr().as_ptr().cast::<u8>().cast_const()));
+                            .write(AbiSlot::new(ptr.addr().as_ptr().cast::<u8>().cast_const()));
                     }
                 }
             }
@@ -1639,7 +1639,7 @@ unsafe fn materialize(
         assert!(!tables.variants_ptr.get().is_null());
         for (i, &ptr) in variant_ptrs.iter().enumerate() {
             let raw = ptr.addr().cast::<EnumVariantObject>().as_ptr().cast_const();
-            unsafe { tables.variants_ptr.get().add(i).write(AbiPtr::new(raw)) };
+            unsafe { tables.variants_ptr.get().add(i).write(AbiSlot::new(raw)) };
         }
     }
     if tables.interface_count > 0 {
@@ -1654,7 +1654,7 @@ unsafe fn materialize(
         assert!(!tables.types_ptr.get().is_null());
         for (i, &ptr) in type_ptrs.iter().enumerate() {
             let raw = ptr.addr().cast::<TypeObject>().as_ptr().cast_const();
-            unsafe { tables.types_ptr.get().add(i).write(AbiPtr::new(raw)) };
+            unsafe { tables.types_ptr.get().add(i).write(AbiSlot::new(raw)) };
         }
     }
     if tables.func_count > 0 {
@@ -1662,7 +1662,7 @@ unsafe fn materialize(
         assert!(!tables.funcs_ptr.get().is_null());
         for (i, &ptr) in func_ptrs.iter().enumerate() {
             let raw = ptr.addr().cast::<RawFunctionObject>().as_ptr().cast_const();
-            unsafe { tables.funcs_ptr.get().add(i).write(AbiPtr::new(raw)) };
+            unsafe { tables.funcs_ptr.get().add(i).write(AbiSlot::new(raw)) };
         }
     }
     if tables.string_count > 0 {
@@ -1670,7 +1670,7 @@ unsafe fn materialize(
         assert!(!tables.strings_ptr.get().is_null());
         for (i, &ptr) in string_ptrs.iter().enumerate() {
             let raw = ptr.addr().cast::<StringObject>().as_ptr().cast_const();
-            unsafe { tables.strings_ptr.get().add(i).write(AbiPtr::new(raw)) };
+            unsafe { tables.strings_ptr.get().add(i).write(AbiSlot::new(raw)) };
         }
     }
     if tables.export_type_patch_count > 0 {
@@ -1683,7 +1683,7 @@ unsafe fn materialize(
                 .cast::<TypeObject>()
                 .as_ptr()
                 .cast_const();
-            unsafe { patch.target_slot.get().write(AbiPtr::new(ty_raw)) };
+            unsafe { patch.target_slot.get().write(AbiSlot::new(ty_raw)) };
         }
     }
 

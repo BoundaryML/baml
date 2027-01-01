@@ -2,8 +2,8 @@ use core::mem::{offset_of, size_of};
 
 use baml_type::FunctionParamMode;
 use bex2_heap_types::{
-    AbiMutPtr, AbiPtr, ClassObject, EnumObject, EnumVariantObject, InterfaceObject, LangPackage,
-    PackageKind, RawFunctionObject, StringObject, ThinPtr, TypeObject,
+    AbiSlot, ClassObject, EnumObject, EnumVariantObject, InterfaceObject, LangPackage, PackageKind,
+    RawFunctionObject, StringObject, ThinPtr, TypeObject,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 
@@ -397,7 +397,7 @@ pub struct StaticFuncDesc {
 #[derive(Clone, Copy)]
 #[expect(clippy::pub_underscore_fields)]
 pub struct ExportTypePatch {
-    pub target_slot: AbiMutPtr<AbiPtr<TypeObject>>,
+    pub target_slot: AbiSlot<*mut AbiSlot<*const TypeObject>>,
     pub type_idx: u32,
     pub _pad: u32,
 }
@@ -409,38 +409,38 @@ unsafe impl Sync for ExportTypePatch {}
 /// [`crate::STATIC_TABLES_SYMBOL`] and populated once at startup by
 /// `bex2_runtime::static_materialize::materialize_static_metadata`.
 ///
-/// Every pointer is an 8-byte [`AbiPtr`] / [`AbiMutPtr`] and every count a `u64`,
+/// Every pointer is an 8-byte [`AbiSlot`] and every count a `u64`,
 /// and the arrays the pointers address have 8-byte elements, so the code generator
 /// lays out the table and its arrays the same way for wasm32 and 64-bit targets.
 #[repr(C)]
 pub struct StaticRuntimeTables {
-    pub classes_ptr: AbiMutPtr<Option<ThinPtr<ClassObject>>>,
+    pub classes_ptr: AbiSlot<*mut Option<ThinPtr<ClassObject>>>,
     pub class_count: u64,
-    pub enums_ptr: AbiMutPtr<Option<ThinPtr<EnumObject>>>,
+    pub enums_ptr: AbiSlot<*mut Option<ThinPtr<EnumObject>>>,
     pub enum_count: u64,
-    pub variants_ptr: AbiMutPtr<AbiPtr<EnumVariantObject>>,
+    pub variants_ptr: AbiSlot<*mut AbiSlot<*const EnumVariantObject>>,
     pub variant_count: u64,
-    pub interfaces_ptr: AbiMutPtr<Option<ThinPtr<InterfaceObject>>>,
+    pub interfaces_ptr: AbiSlot<*mut Option<ThinPtr<InterfaceObject>>>,
     pub interface_count: u64,
-    pub types_ptr: AbiMutPtr<AbiPtr<TypeObject>>,
+    pub types_ptr: AbiSlot<*mut AbiSlot<*const TypeObject>>,
     pub type_count: u64,
-    pub funcs_ptr: AbiMutPtr<AbiPtr<RawFunctionObject>>,
+    pub funcs_ptr: AbiSlot<*mut AbiSlot<*const RawFunctionObject>>,
     pub func_count: u64,
-    pub strings_ptr: AbiMutPtr<AbiPtr<StringObject>>,
+    pub strings_ptr: AbiSlot<*mut AbiSlot<*const StringObject>>,
     pub string_count: u64,
-    pub export_type_patches_ptr: AbiPtr<ExportTypePatch>,
+    pub export_type_patches_ptr: AbiSlot<*const ExportTypePatch>,
     pub export_type_patch_count: u64,
-    pub class_symbol_slots_ptr: AbiPtr<AbiMutPtr<AbiPtr<u8>>>,
-    pub enum_symbol_slots_ptr: AbiPtr<AbiMutPtr<AbiPtr<u8>>>,
+    pub class_symbol_slots_ptr: AbiSlot<*const AbiSlot<*mut AbiSlot<*const u8>>>,
+    pub enum_symbol_slots_ptr: AbiSlot<*const AbiSlot<*mut AbiSlot<*const u8>>>,
 }
 
 const _: () = assert!(size_of::<Option<ThinPtr<ClassObject>>>() == 8);
 const _: () = assert!(size_of::<Option<ThinPtr<EnumObject>>>() == 8);
-const _: () = assert!(size_of::<AbiPtr<EnumVariantObject>>() == 8);
+const _: () = assert!(size_of::<AbiSlot<*const EnumVariantObject>>() == 8);
 const _: () = assert!(size_of::<Option<ThinPtr<InterfaceObject>>>() == 8);
-const _: () = assert!(size_of::<AbiPtr<TypeObject>>() == 8);
-const _: () = assert!(size_of::<AbiPtr<RawFunctionObject>>() == 8);
-const _: () = assert!(size_of::<AbiPtr<StringObject>>() == 8);
+const _: () = assert!(size_of::<AbiSlot<*const TypeObject>>() == 8);
+const _: () = assert!(size_of::<AbiSlot<*const RawFunctionObject>>() == 8);
+const _: () = assert!(size_of::<AbiSlot<*const StringObject>>() == 8);
 
 // SAFETY: written once during single-threaded program startup initialization, read-only afterwards.
 unsafe impl Sync for StaticRuntimeTables {}

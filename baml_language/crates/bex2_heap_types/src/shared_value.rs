@@ -1,7 +1,4 @@
-use std::{
-    cell::UnsafeCell,
-    ptr::{self, NonNull},
-};
+use std::cell::UnsafeCell;
 
 use crate::Value;
 
@@ -9,9 +6,7 @@ use crate::Value;
 /// Must never be accessed while aliasing with an unsynchronized `Value`
 ///
 /// A slot is laid out as a `Value` is. What differs is how it is read and
-/// written: [`get`](Self::get) and [`swap_unbarriered`](Self::swap_unbarriered)
-/// are whole for every worker at once, and the unsynchronized ones are for a
-/// slot that only one worker can reach.
+/// written: every read and write is whole for every worker at once.
 ///
 /// How the two words are kept whole depends on the target: see
 /// [`SLOT_SYNC`]. Either way a read may write the slot, so a slot is never in
@@ -52,86 +47,8 @@ impl SharedValue {
         self.0.get_mut()
     }
 
-    pub const fn into_inner(self) -> Value {
-        self.0.into_inner()
-    }
-
-    #[expect(unsafe_code)]
-    pub const fn from_mut(value: &mut Value) -> &mut Self {
-        // SAFETY: a slot is a transparent wrapper of a value, and the value
-        // is borrowed for as long as the slot is.
-        unsafe { &mut *ptr::from_mut(value).cast::<Self>() }
-    }
-
-    #[expect(unsafe_code)]
-    pub const fn from_mut_slice(values: &mut [Value]) -> &mut [Self] {
-        // SAFETY: as in `from_mut`, for each of them.
-        unsafe { &mut *(ptr::from_mut(values) as *mut [Self]) }
-    }
-
-    /// The value at `value`, as a slot.
-    ///
-    /// # Safety
-    ///
-    /// For all of `'a`, `value` is a value that is allocated and that is read
-    /// and written only as a slot is.
-    #[expect(unsafe_code)]
-    pub const unsafe fn from_ptr<'a>(value: NonNull<Value>) -> &'a Self {
-        // SAFETY: a slot is a transparent wrapper of a value, and the rest is
-        // the caller's contract.
-        unsafe { value.cast::<Self>().as_ref() }
-    }
-
     pub const fn as_ptr(&self) -> *mut Value {
         self.0.get()
-    }
-
-    /// Reads the slot with no synchronization.
-    ///
-    /// # Safety
-    ///
-    /// Nothing else is reading or writing the slot at the same time, with
-    /// synchronization or without: a synchronized read may write the slot.
-    /// This is so for a slot of an object that only one worker can reach.
-    #[expect(unsafe_code)]
-    pub const unsafe fn get_unsynchronized(&self) -> Value {
-        // SAFETY: the caller's contract.
-        unsafe { self.0.get().read() }
-    }
-
-    /// Writes the slot with no synchronization, and returns what it held.
-    ///
-    /// # Safety
-    ///
-    /// As for [`Self::get_unsynchronized`].
-    #[expect(unsafe_code)]
-    pub const unsafe fn swap_unsynchronized(&self, value: Value) -> Value {
-        // SAFETY: the caller's contract.
-        unsafe { self.0.get().replace(value) }
-    }
-
-    /// The slot as a value, to read with no synchronization.
-    ///
-    /// # Safety
-    ///
-    /// For as long as the reference is used, nothing writes the slot, and
-    /// nothing reads it with synchronization.
-    #[expect(unsafe_code)]
-    pub const unsafe fn as_unsynchronized(&self) -> &Value {
-        // SAFETY: the caller's contract.
-        unsafe { &*self.0.get() }
-    }
-
-    /// Slots as values, to read with no synchronization.
-    ///
-    /// # Safety
-    ///
-    /// As for [`Self::as_unsynchronized`], for each of them.
-    #[expect(unsafe_code)]
-    pub const unsafe fn as_unsynchronized_slice(slots: &[Self]) -> &[Value] {
-        // SAFETY: a slot is a transparent wrapper of a value, and the rest is
-        // the caller's contract.
-        unsafe { &*(ptr::from_ref(slots) as *const [Value]) }
     }
 
     #[expect(unsafe_code)]
@@ -187,37 +104,6 @@ impl SharedValue {
         );
         // SAFETY: as in `get`.
         unsafe { slot::store_pub(self.0.get().cast(), new) }
-    }
-
-    /// Low-level, **unbarriered** tear-free atomic 128-bit compare-exchange.
-    ///
-    /// Atomically compares this slot against `expected`, replacing it with `new` if equal.
-    ///
-    /// # Safety
-    /// This method does **not** run the generational GC card-table write barrier.
-    /// A compare-exchange on a GC-heap slot MUST dirty the slot's 512B card so
-    /// Old→Young and LOS→Young edges are tracked. Call
-    /// `compare_exchange_unbarriered` directly ONLY when:
-    /// - implementing a write barrier that dirties the card immediately after,
-    /// - writing an immediate non-object value, or
-    /// - writing to a non-GC-heap slot (e.g. a stack/test `SharedValue`).
-    #[expect(unsafe_code)]
-    pub unsafe fn compare_exchange_unbarriered(
-        &self,
-        expected: Value,
-        new: Value,
-    ) -> Result<Value, Value> {
-        let exp = expected.to_words();
-        let next = new.to_words();
-        debug_assert!(
-            next[0] & Value::BUSY_WORD == 0,
-            "a value outside a slot never has the busy flag"
-        );
-        // SAFETY: as in `get`.
-        match unsafe { slot::cas(self.0.get().cast(), exp, next) } {
-            Ok(old) => Ok(unsafe { Value::from_words(old) }),
-            Err(cur) => Err(unsafe { Value::from_words(cur) }),
-        }
     }
 }
 
@@ -384,48 +270,6 @@ mod slot {
             let _ = unsafe { swap(slot, new) };
         }
     }
-
-    /// # Safety
-    ///
-    /// As for [`load`].
-    pub(super) unsafe fn cas(
-        slot: *mut [u64; 2],
-        expected: [u64; 2],
-        new: [u64; 2],
-    ) -> Result<[u64; 2], [u64; 2]> {
-        let (cur_lo, cur_hi): (u64, u64);
-        // SAFETY: caller's contract; exclusive pair loop ensures non-torn
-        // observation even on mismatch without FEAT_LSE2.
-        unsafe {
-            asm!(
-                "2:",
-                "ldaxp {cur_lo}, {cur_hi}, [{slot}]",
-                "cmp {cur_lo}, {exp_lo}",
-                "ccmp {cur_hi}, {exp_hi}, #0, eq",
-                "csel {wr_lo}, {new_lo}, {cur_lo}, eq",
-                "csel {wr_hi}, {new_hi}, {cur_hi}, eq",
-                "stlxp {status:w}, {wr_lo}, {wr_hi}, [{slot}]",
-                "cbnz {status:w}, 2b",
-                slot = in(reg) slot,
-                exp_lo = in(reg) expected[0],
-                exp_hi = in(reg) expected[1],
-                new_lo = in(reg) new[0],
-                new_hi = in(reg) new[1],
-                cur_lo = out(reg) cur_lo,
-                cur_hi = out(reg) cur_hi,
-                wr_lo = out(reg) _,
-                wr_hi = out(reg) _,
-                status = out(reg) _,
-                options(nostack),
-            );
-        }
-        let observed = [cur_lo, cur_hi];
-        if observed == expected {
-            Ok(observed)
-        } else {
-            Err(observed)
-        }
-    }
 }
 
 /// The sixteen bytes as one unit, with `lock cmpxchg16b`. Compiled
@@ -570,24 +414,6 @@ mod slot {
             let _ = unsafe { swap(slot, new) };
         }
     }
-
-    /// # Safety
-    ///
-    /// As for [`load`].
-    #[target_feature(enable = "cmpxchg16b")]
-    pub(super) unsafe fn cas(
-        slot: *mut [u64; 2],
-        expected: [u64; 2],
-        new: [u64; 2],
-    ) -> Result<[u64; 2], [u64; 2]> {
-        // SAFETY: caller's contract.
-        let observed = unsafe { cmpxchg16b_raw(slot, expected, new) };
-        if observed == expected {
-            Ok(observed)
-        } else {
-            Err(observed)
-        }
-    }
 }
 
 /// The busy flag: for a target with no 128-bit atomic instruction, and for
@@ -647,28 +473,6 @@ mod slot {
     pub(super) unsafe fn store_pub(slot: *mut [u64; 2], new: [u64; 2]) {
         // SAFETY: caller's contract.
         let _ = unsafe { swap(slot, new) };
-    }
-
-    /// # Safety
-    ///
-    /// As for [`load`].
-    pub(super) unsafe fn cas(
-        slot: *mut [u64; 2],
-        expected: [u64; 2],
-        new: [u64; 2],
-    ) -> Result<[u64; 2], [u64; 2]> {
-        // SAFETY: the caller's contract.
-        let (header, payload) = unsafe { words(slot) };
-        let held = lock(header);
-        let observed = [held, payload.load(Ordering::SeqCst)];
-        if observed == expected {
-            payload.store(new[1], Ordering::SeqCst);
-            header.store(new[0] & !Value::BUSY_WORD, Ordering::SeqCst);
-            Ok(observed)
-        } else {
-            header.store(held, Ordering::SeqCst);
-            Err(observed)
-        }
     }
 
     /// The header word and the payload word.
@@ -757,26 +561,6 @@ mod tests {
 
     #[test]
     #[expect(unsafe_code)]
-    fn a_slot_that_one_worker_has_is_read_and_written_with_no_synchronization() {
-        let slot = SharedValue::new(value(2));
-        // SAFETY: here and below, nothing else has the slot.
-        assert_eq!(tag_of(unsafe { slot.get_unsynchronized() }), 2);
-        assert_eq!(tag_of(unsafe { slot.swap_unsynchronized(value(3)) }), 2);
-        assert_eq!(tag_of(*unsafe { slot.as_unsynchronized() }), 3);
-        assert_eq!(tag_of(slot.get()), 3);
-
-        let mut values = [value(1), value(2)];
-        let slots = SharedValue::from_mut_slice(&mut values);
-        // SAFETY: stack test slot holding immediate values, not a GC heap slot.
-        assert_eq!(tag_of(unsafe { slots[1].swap_unbarriered(value(3)) }), 2);
-        let read = unsafe { SharedValue::as_unsynchronized_slice(slots) };
-        assert_eq!([tag_of(read[0]), tag_of(read[1])], [1, 3]);
-        *SharedValue::from_mut(&mut values[0]).get_mut() = value(2);
-        assert_eq!(values.map(tag_of), [2, 3]);
-    }
-
-    #[test]
-    #[expect(unsafe_code)]
     fn no_worker_sees_a_torn_value() {
         let slot = SharedValue::new(value(1));
         let rounds = if cfg!(miri) { 40 } else { 20_000 };
@@ -839,7 +623,7 @@ mod tests {
 
     #[test]
     #[expect(unsafe_code)]
-    fn relaxed_store_pub_cas_and_u128_helpers() {
+    fn relaxed_store_pub_and_u128_helpers() {
         #[repr(C, align(16))]
         struct Aligned128(u128);
 
@@ -849,14 +633,6 @@ mod tests {
         // SAFETY: stack test slot holding immediate values.
         unsafe { slot.store_pub_unbarriered(value(2)) };
         assert_eq!(tag_of(slot.get_relaxed()), 2);
-
-        // SAFETY: stack test slot holding immediate values.
-        let err = unsafe { slot.compare_exchange_unbarriered(value(1), value(3)) }.unwrap_err();
-        assert_eq!(tag_of(err), 2);
-        // SAFETY: stack test slot holding immediate values.
-        let ok = unsafe { slot.compare_exchange_unbarriered(value(2), value(3)) }.unwrap();
-        assert_eq!(tag_of(ok), 2);
-        assert_eq!(tag_of(slot.get()), 3);
 
         let mut cell = Aligned128(0);
         let expected = 0x1234_5678_9abc_def0_0011_2233_4455_6677_u128;

@@ -54,11 +54,6 @@ impl TruncatedTypeTag {
     }
 
     #[inline]
-    pub const fn is_immediate(self) -> bool {
-        (self.0 as u64) <= TAG_OMITTED.0
-    }
-
-    #[inline]
     pub const fn is_object(self) -> bool {
         (self.0 as u64) > TAG_OMITTED.0
     }

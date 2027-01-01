@@ -1078,11 +1078,11 @@ mod crash_handler_tests {
         // SAFETY: `TEST_FN_NAME` is `'static` UTF-8 bytes.
         unsafe {
             bex2_abi::register_compiled_fn_symbols(&[bex2_abi::CompiledFnSymbol {
-                start_pc: bex2_heap_types::AbiUsize::new(fn_addr),
+                start_pc: bex2_heap_types::AbiSlot::new(fn_addr),
                 code_size: 256,
                 #[allow(clippy::cast_possible_truncation)]
                 name_len: TEST_FN_NAME.len() as u32,
-                name_ptr: bex2_heap_types::AbiPtr::new(TEST_FN_NAME.as_ptr()),
+                name_ptr: bex2_heap_types::AbiSlot::new(TEST_FN_NAME.as_ptr()),
             }]);
         }
 

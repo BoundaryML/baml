@@ -5,12 +5,12 @@ use std::{
 
 use bex2_heap_types::{
     ArrayStorageObject, BigIntObject, BoundMethodObject, ClassField, ClassKind, ClassObject,
-    ClosureCapture, ClosureObject, EnumObject, EnumVariantObject, HostClosureObject,
-    ImplRuleObject, ImplRuleTableObject, InstanceObject, InterfaceMethod, InterfaceObject,
-    MapEntriesObject, MapIndexObject, MapRecord, Object, ObjectLayout, RealizedFunctionObject,
-    RustInstanceObject, SharedValue, SmallStringObject, StringObject, StringSliceObject,
-    TAG_TRUNC_CLASS, TAG_TRUNC_ENUM, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject,
-    TupleSlot, TypeObject, TypeTag, Value,
+    ClosureCapture, ClosureObject, EnumObject, EnumVariantObject, ImplRuleObject,
+    ImplRuleTableObject, InstanceObject, InterfaceMethod, InterfaceObject, MapEntriesObject,
+    MapIndexObject, MapRecord, Object, ObjectLayout, RealizedFunctionObject, RustInstanceObject,
+    SharedValue, SmallStringObject, StringObject, StringSliceObject, TAG_TRUNC_CLASS,
+    TAG_TRUNC_ENUM, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject, TupleSlot, TypeObject,
+    TypeTag, Value,
 };
 
 pub const VALUE_ALIGN: usize = 16;
@@ -84,7 +84,6 @@ pub const CLOSURE_CAPTURES_OFFSET: usize = tail_offset_of!(ClosureObject, captur
 pub const BOUND_METHOD_TYPE_ARGS_OFFSET: usize = tail_offset_of!(BoundMethodObject, type_args);
 pub const REALIZED_FUNCTION_TYPE_ARGS_OFFSET: usize =
     tail_offset_of!(RealizedFunctionObject, type_args);
-pub const HOST_CLOSURE_PARAMS_OFFSET: usize = tail_offset_of!(HostClosureObject, params);
 pub const CLASS_FIELDS_OFFSET: usize = tail_offset_of!(ClassObject, fields);
 pub const ENUM_VARIANTS_OFFSET: usize = tail_offset_of!(EnumObject, variants);
 pub const INTERFACE_METHODS_OFFSET: usize = tail_offset_of!(InterfaceObject, methods);
@@ -233,19 +232,6 @@ pub const fn realized_function_alloc_size(type_arg_count: usize) -> usize {
     ) {
         Some(n) => n,
         None => panic!("RealizedFunctionObject allocation size overflow"),
-    }
-}
-
-#[inline]
-pub const fn host_closure_alloc_size(arity: usize) -> usize {
-    match checked_unsized_size(
-        HOST_CLOSURE_PARAMS_OFFSET,
-        size_of::<ThinPtr<TypeObject>>(),
-        arity,
-        0,
-    ) {
-        Some(n) => n,
-        None => panic!("HostClosureObject allocation size overflow"),
     }
 }
 

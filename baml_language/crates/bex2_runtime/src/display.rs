@@ -382,8 +382,7 @@ impl Formatter {
             ObjectLayout::Closure
             | ObjectLayout::BoundMethod
             | ObjectLayout::RawFunction
-            | ObjectLayout::RealizedFunction
-            | ObjectLayout::HostClosure => self.leaf("<function>"),
+            | ObjectLayout::RealizedFunction => self.leaf("<function>"),
             ObjectLayout::Future => self.leaf("<future>"),
             ObjectLayout::RustInstance => {
                 let cls = unsafe { instance_class_ref(val).unwrap_unchecked() };

@@ -1,6 +1,6 @@
 use std::mem::{align_of, offset_of, size_of};
 
-use bex2_heap_types::{AbiMutPtr, AbiUsize};
+use bex2_heap_types::AbiSlot;
 
 /// Bit 0 of an encoded stack-map slot offset:
 /// - clear (`0`): 8-byte untagged heap pointer (`*mut usize`) at `sp + offset`
@@ -21,15 +21,15 @@ pub const ROOT_IS_VALUE: usize = 1;
 #[repr(C)]
 pub struct AnchorSegment {
     /// Previous enclosing C->BAML anchor segment (null at outermost entry).
-    pub prev: AbiMutPtr<AnchorSegment>,
+    pub prev: AbiSlot<*mut AnchorSegment>,
     /// Frame pointer of the C->BAML entry stub bounding this segment's walk.
-    pub stop_fp: AbiUsize,
+    pub stop_fp: AbiSlot<usize>,
     /// Saved compiled frame `sp` at the most recent runtime call in this segment.
-    pub anchor_sp: AbiUsize,
+    pub anchor_sp: AbiSlot<usize>,
     /// Saved compiled return address `pc` at the most recent runtime call.
-    pub anchor_pc: AbiUsize,
+    pub anchor_pc: AbiSlot<usize>,
     /// Saved compiled frame pointer `fp` at the most recent runtime call.
-    pub anchor_fp: AbiUsize,
+    pub anchor_fp: AbiSlot<usize>,
 }
 
 pub const ANCHOR_SEGMENT_PREV_OFFSET: usize = offset_of!(AnchorSegment, prev);

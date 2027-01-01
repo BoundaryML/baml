@@ -1,6 +1,6 @@
 use crate::{
-    AbiSlot, AbiUsize, ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object,
-    ObjectHeader, ObjectLayout, RawFunctionObject, SharedStr, ThinPtr, TypeAliasObject, Value,
+    AbiSlot, ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object, ObjectHeader,
+    ObjectLayout, RawFunctionObject, SharedStr, ThinPtr, TypeAliasObject, Value,
     arena::{ArenaList, ArenaMap, ArenaOption, PackageArena},
 };
 
@@ -84,7 +84,7 @@ impl PackageObject {
 #[repr(C)]
 pub struct PackageSurface {
     ptr: AbiSlot<core::ptr::NonNull<u8>>,
-    len: AbiUsize,
+    len: AbiSlot<usize>,
 }
 
 impl PackageSurface {
@@ -101,7 +101,7 @@ impl PackageSurface {
     pub const unsafe fn from_raw_parts(ptr: core::ptr::NonNull<u8>, len: usize) -> Self {
         Self {
             ptr: AbiSlot::new(ptr),
-            len: AbiUsize::new(len),
+            len: AbiSlot::new(len),
         }
     }
 

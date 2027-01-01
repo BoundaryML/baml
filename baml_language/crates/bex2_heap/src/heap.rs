@@ -76,7 +76,6 @@ pub const fn is_droppable_layout(layout: ObjectLayout) -> bool {
             | ObjectLayout::StringSlice
             | ObjectLayout::Bytes
             | ObjectLayout::RustInstance
-            | ObjectLayout::HostClosure
             | ObjectLayout::Type
     )
 }

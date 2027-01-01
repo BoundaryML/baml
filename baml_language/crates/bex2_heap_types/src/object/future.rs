@@ -5,7 +5,7 @@ use std::{
 
 use bitflags::bitflags;
 
-use crate::{AbiPtr, Object, ObjectHeader, ObjectLayout, SharedValue, ThinPtr, TypeObject, Value};
+use crate::{AbiSlot, Object, ObjectHeader, ObjectLayout, SharedValue, ThinPtr, TypeObject, Value};
 
 #[repr(C, align(16))]
 pub struct FutureObject {
@@ -34,10 +34,6 @@ const _: () = assert!(::core::mem::offset_of!(FutureObject, task) == 32);
 const _: () = assert!(::core::mem::offset_of!(FutureObject, ty) == 56);
 
 impl FutureObject {
-    pub const fn new(task: u64) -> Self {
-        Self::with_ty(task, None)
-    }
-
     pub const fn with_ty(task: u64, ty: Option<ThinPtr<TypeObject>>) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::Future),
@@ -74,7 +70,7 @@ bitflags! {
 #[derive(Debug, Default)]
 pub struct StartedCall {
     pub task: u64,
-    pub scheduler: AbiPtr<c_void>,
+    pub scheduler: AbiSlot<*const c_void>,
     /// Root slot, in the Rust function's async operation, of its future and
     /// later its result.
     pub slot: u32,

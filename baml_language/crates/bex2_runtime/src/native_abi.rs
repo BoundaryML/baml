@@ -17,8 +17,8 @@ use bex2_abi::{
 };
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
-    AbiMutPtr, AbiPtr, ArrayObject, BytesObject, ClassObject, EnumObject, FUTURE_CANCELLED,
-    FUTURE_READY, FutureObject, MapObject, Object, ObjectHeader, ObjectLayout, RustInstanceData,
+    AbiSlot, ArrayObject, BytesObject, ClassObject, EnumObject, FUTURE_CANCELLED, FUTURE_READY,
+    FutureObject, MapObject, Object, ObjectHeader, ObjectLayout, RustInstanceData,
     RustPayloadVTable, StartedCall, ThinArc, ThinPtr, TypeHead, TypeObject, Value,
 };
 use bex2_scheduler::{
@@ -204,28 +204,6 @@ pub unsafe extern "C" fn baml_native_rt_bytes_alloc_zeroed(
 unsafe fn raw_value_layout(val: Value) -> Option<ObjectLayout> {
     val.as_ptr()
         .map(|p| unsafe { (*p.addr().as_ptr().cast::<ObjectHeader>()).layout })
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_bytes_get(
-    worker: *mut OSWorker,
-    bytes_slot: usize,
-    idx: usize,
-    out: *mut u8,
-) -> u8 {
-    let w = unsafe { &*worker };
-    let val = w.get_root(bytes_slot);
-    if unsafe { raw_value_layout(val) } != Some(ObjectLayout::Bytes) {
-        return 0;
-    }
-    let obj = unsafe { &*value_as_raw_ptr(val).cast::<BytesObject>() };
-    let slice = obj.as_atomic_slice();
-    let Some(cell) = slice.get(idx) else {
-        return 0;
-    };
-    let byte = cell.load(Ordering::Acquire);
-    unsafe { write_out(out, byte) };
-    1
 }
 
 #[unsafe(no_mangle)]
@@ -755,40 +733,6 @@ pub unsafe extern "C" fn baml_native_rt_map_get_str(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_map_get(
-    worker: *mut OSWorker,
-    map_slot: usize,
-    key: *const Value,
-    out: *mut Value,
-) -> u8 {
-    let w = unsafe { &mut *worker };
-    let map = w.get_root(map_slot);
-    if unsafe { raw_value_layout(map) } != Some(ObjectLayout::Map) {
-        return 0;
-    }
-    let k = if key.is_null() {
-        Value::NULL
-    } else {
-        unsafe { *key }
-    };
-    let mark = w.root_mark();
-    let r_key = w.push_root(k);
-    let Ok(hash) = (unsafe { crate::ops::hash_value_fast(w, w.get_root(r_key)) }) else {
-        w.pop_roots_to(mark);
-        return 0;
-    };
-    let found = unsafe { crate::ops::map_lookup_seqlock_fast(w, map_slot, r_key, hash) };
-    w.pop_roots_to(mark);
-    match found {
-        Ok(Some(v)) => {
-            unsafe { write_out(out, v) };
-            1
-        }
-        _ => 0,
-    }
-}
-
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_map_remove(
     worker: *mut OSWorker,
     map_slot: usize,
@@ -1023,20 +967,6 @@ pub unsafe extern "C" fn baml_native_rt_get_root(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_set_root(
-    worker: *mut OSWorker,
-    slot: usize,
-    val: *const Value,
-) {
-    let v = if val.is_null() {
-        Value::NULL
-    } else {
-        unsafe { *val }
-    };
-    unsafe { (*worker).set_root(slot, v) };
-}
-
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_pop_roots_to(worker: *mut OSWorker, mark: usize) {
     unsafe { (*worker).pop_roots_to(mark) };
 }
@@ -1195,7 +1125,7 @@ pub unsafe extern "C" fn baml_native_rt_waker_drop(data: *const c_void) {
 #[derive(Clone, Copy)]
 enum AsyncOpOwner {
     Task(*mut *mut c_void),
-    Worker(*mut AbiMutPtr<c_void>),
+    Worker(*mut AbiSlot<*mut c_void>),
 }
 
 impl AsyncOpOwner {
@@ -1211,7 +1141,7 @@ impl AsyncOpOwner {
     unsafe fn set(self, val: *mut c_void) {
         match self {
             Self::Task(p) => unsafe { *p = val },
-            Self::Worker(p) => unsafe { *p = AbiMutPtr::new(val) },
+            Self::Worker(p) => unsafe { *p = AbiSlot::new(val) },
         }
     }
 }
@@ -2044,7 +1974,7 @@ pub unsafe extern "C" fn baml_native_rt_call_start(
     unsafe {
         *out = StartedCall {
             task: (*fut_ptr).task.load(Ordering::Acquire),
-            scheduler: AbiPtr::new(sched.cast::<c_void>()),
+            scheduler: AbiSlot::new(sched.cast::<c_void>()),
             slot: op.push_root(fut_val),
         };
     }

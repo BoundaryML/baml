@@ -650,7 +650,7 @@ mod tests {
     fn future_register_callback_pending_then_settle() {
         let heap = Heap::new();
         let pool = WaiterPool::new();
-        let fut = Box::into_raw(Box::new(FutureObject::new(0)));
+        let fut = Box::into_raw(Box::new(FutureObject::with_ty(0, None)));
         let hits = AtomicUsize::new(0);
 
         let registered = unsafe {
@@ -688,7 +688,7 @@ mod tests {
     fn future_register_callback_already_settled_invokes_immediately() {
         let heap = Heap::new();
         let pool = WaiterPool::new();
-        let fut = Box::into_raw(Box::new(FutureObject::new(0)));
+        let fut = Box::into_raw(Box::new(FutureObject::with_ty(0, None)));
         let settled = unsafe {
             future_settle(
                 &heap,

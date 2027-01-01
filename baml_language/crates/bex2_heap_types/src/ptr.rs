@@ -5,12 +5,12 @@ use std::{
     mem,
     ops::{Deref, DerefMut},
     ptr::{self, NonNull},
-    sync::atomic::{self, AtomicU64, Ordering},
+    sync::atomic::{self, AtomicPtr, AtomicU64, Ordering},
 };
 
 use ptr_meta::Pointee;
 
-use crate::{AbiAtomicPtr, AbiSlot};
+use crate::AbiSlot;
 
 /// A non-null pointer to a `T`, stored in 8 bytes on every target (see
 /// [`AbiSlot`]), so that a struct holding one has the same layout on wasm32 as
@@ -29,17 +29,17 @@ impl<T: ?Sized> Copy for ThinPtr<T> {}
 /// An `Option<ThinPtr<T>>` that any thread replaces whole: what an arena
 /// holds of something that is made after the arena is. Unlike a
 /// [`ThinPtr`], it may be absent; all zeroes is `None`. Stored in 8 bytes on
-/// every target via [`AbiAtomicPtr`].
+/// every target via [`AbiSlot`].
 #[repr(transparent)]
 pub struct AtomicOptionThinPtr<T: ?Sized> {
-    address: AbiAtomicPtr<()>,
+    address: AbiSlot<AtomicPtr<()>>,
     points_at: PhantomData<ThinPtr<T>>,
 }
 
 impl<T: ?Sized> AtomicOptionThinPtr<T> {
     pub const fn none() -> Self {
         Self {
-            address: AbiAtomicPtr::null(),
+            address: AbiSlot::new(AtomicPtr::new(std::ptr::null_mut())),
             points_at: PhantomData,
         }
     }
@@ -185,16 +185,7 @@ impl<T: ?Sized> Clone for Ref<'_, T> {
 }
 impl<T: ?Sized> Copy for Ref<'_, T> {}
 
-impl<'h, T: ?Sized> Ref<'h, T> {
-    /// # Safety
-    ///
-    /// What this refers to is a `C`, of which everything [`ThinPtr::as_ref`]
-    /// asks is true for all of `'h`.
-    #[expect(unsafe_code)]
-    pub const unsafe fn cast<C: ?Sized>(self) -> Ref<'h, C> {
-        Ref(self.0.cast())
-    }
-
+impl<T: ?Sized> Ref<'_, T> {
     pub const fn addr(self) -> NonNull<()> {
         self.0.cast()
     }
@@ -242,13 +233,6 @@ struct ThinArcHeader<M> {
     strong: AtomicU64,
     metadata: M,
 }
-
-/// Byte offset of the bytes of a `ThinArc<[u8]>` from the pointer
-/// `into_raw` returns: `ThinArcInner<[u8]>` is `repr(C)` and a `u8` needs no
-/// padding after the header.
-pub const THIN_ARC_BYTES_DATA_OFFSET: usize = size_of::<ThinArcHeader<usize>>();
-
-pub const THIN_ARC_STRONG_OFFSET: usize = ::core::mem::offset_of!(ThinArcHeader<usize>, strong);
 
 #[repr(C)]
 struct ThinArcInner<T: Pointee + ?Sized> {
@@ -495,17 +479,6 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
         // SAFETY: `inner` covers the live allocation.
         unsafe { &raw mut (*inner).data }
     }
-
-    #[expect(unsafe_code)]
-    pub fn get_mut(this: &mut Self) -> Option<&mut T> {
-        if this.is_unique() {
-            // SAFETY: strong count is 1 (and there are no weak refs) and we
-            // hold `&mut Self`, so this is the sole reference to the data.
-            Some(unsafe { &mut (*this.inner()).data })
-        } else {
-            None
-        }
-    }
 }
 
 impl From<&str> for ThinArc<str> {
@@ -655,20 +628,6 @@ mod tests {
         assert_eq!(size_of::<ThinArc<str>>(), 8);
         assert_eq!(size_of::<ThinArc<[u64]>>(), 8);
         assert_eq!(size_of::<Option<ThinArc<str>>>(), 8);
-    }
-
-    #[test]
-    #[expect(unsafe_code)]
-    fn bytes_start_at_the_published_offset() {
-        let raw = ThinArc::into_raw(ThinArc::<[u8]>::from(&[1_u8, 2, 3][..]));
-        // SAFETY: `raw` is a live `ThinArc<[u8]>`, released below.
-        let data = unsafe { ThinArc::<[u8]>::data_ptr_from_raw(raw) };
-        assert_eq!(
-            data.cast::<u8>() as usize - raw.as_ptr() as usize,
-            super::THIN_ARC_BYTES_DATA_OFFSET
-        );
-        // SAFETY: `raw` came from `into_raw` and is reclaimed once.
-        drop(unsafe { ThinArc::<[u8]>::from_raw(raw) });
     }
 
     #[test]

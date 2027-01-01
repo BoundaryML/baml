@@ -1194,8 +1194,7 @@ impl<S: JsonSink> Encoder<S> {
             ObjectLayout::Closure
             | ObjectLayout::BoundMethod
             | ObjectLayout::RawFunction
-            | ObjectLayout::RealizedFunction
-            | ObjectLayout::HostClosure => {
+            | ObjectLayout::RealizedFunction => {
                 return Err(SerializeErr::new(
                     "function",
                     "cannot serialize function to JSON",
