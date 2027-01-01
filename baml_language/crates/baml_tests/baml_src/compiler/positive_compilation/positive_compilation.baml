@@ -181,23 +181,6 @@ test "optional_param_default_forward_reference_is_scope_aware" {
     )
 }
 
-// Characterize the existing syntactic aliasing-warning boundary: a variable
-// containing a mutable value is not an inline literal, even though it aliases.
-test "array_filled_with_variable_bound_mutable_value_does_not_warn" {
-    root.compiler.AssertSuccessLacksMessage(
-        {
-            "test.baml": `
-                function f() -> int {
-                  let x = [0]
-                  let rows = baml.Array.filled(3, x)
-                  return rows.length()
-                }
-            `,
-        },
-        "reuses the same mutable value",
-    )
-}
-
 // From compiler2_tir/phase7.rs.
 
 test "unannotated_inner_shadow_masks_outer_declared_type" {

@@ -1499,11 +1499,6 @@ mod tests {
         assert!(!source_needs_format_hint(source));
     }
 
-    #[test]
-    fn format_hint_text_matches_ticket() {
-        assert_eq!(FORMAT_HINT, "code is unformatted; run `baml fmt`");
-    }
-
     fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);

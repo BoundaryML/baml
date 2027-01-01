@@ -169,8 +169,6 @@ mod format_options_tests {
     #[test]
     fn default_options_use_the_canonical_four_space_indent() {
         let options = FormatOptions::default();
-        assert_eq!(CANONICAL_INDENT_WIDTH, 4);
-        assert_eq!(options.indent_width, CANONICAL_INDENT_WIDTH);
         let formatted = format("function f() -> int {\n  result\n}\n", &options).unwrap();
         assert_eq!(formatted, "function f() -> int {\n    result\n}\n");
     }

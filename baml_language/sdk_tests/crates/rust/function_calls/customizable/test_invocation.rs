@@ -85,11 +85,12 @@ mod invocation_options {
     }
     #[tokio::test]
     async fn test_empty_controls() {
+        assert_eq!(hello_world().await.unwrap(), "hello world");
         assert_eq!(
-            hello_world().await.unwrap(),
             hello_world_with_options(BamlOptions::default())
                 .await
-                .unwrap()
+                .unwrap(),
+            "hello world"
         );
     }
     #[tokio::test]
