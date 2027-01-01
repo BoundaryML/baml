@@ -53,8 +53,7 @@ function ws_close(code: int) -> string {
 "#,
     rows: &[
         json!("http_send", r#"{"method":"get","path":"/a b","body":""}"#, prints("GET /a%20b ")),
-        // Escaped, as native Windows programs garble arguments that are not ASCII.
-        json!("http_send", r#"{"method":"POST","path":"/\u00e9","body":"\u00e9"}"#, prints("POST /%C3%A9 é")),
+        json!("http_send", r#"{"method":"POST","path":"/é","body":"é"}"#, prints("POST /%C3%A9 é")),
         json!("http_send", r#"{"method":"GET","path":"/x","body":"b"}"#, prints("GET /x b")).known(
             WASM,
             throws("GET/HEAD method cannot have body"),
@@ -64,7 +63,7 @@ function ws_close(code: int) -> string {
         json!("http_status", r#"{"path":"/loop/11"}"#, throws("exceeded maximum redirects (10)")),
         // A redirect that names no place is an answer.
         json!("http_status", r#"{"path":"/nowhere"}"#, prints("302")),
-        json!("http_with_header", r#"{"name":"X-A","value":"\u00e9\u2713"}"#, prints("x-a: é✓")),
+        json!("http_with_header", r#"{"name":"X-A","value":"é✓"}"#, prints("x-a: é✓")),
         json!("http_with_header", r#"{"name":"x a","value":"v"}"#, throws("Invalid HTTP header name")),
         json!("http_response_header", "{}", prints("héllo ✓")),
         json!("http_refused", "{}", throws(REFUSED)).known(
