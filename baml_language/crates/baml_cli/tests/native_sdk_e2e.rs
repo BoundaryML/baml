@@ -661,28 +661,31 @@ const FILE_NAMES: &[&str] = &[
 fn file_name_program(kind: &str, dir: &Path) {
     let src = dir.join("baml_src");
     fs::create_dir_all(&src).unwrap();
-    let mut main = String::from("function ok(x: int) -> int { x }\n");
+    let mut main = String::from("@baml.bridge.Export\nfunction ok(x: int) -> int { x }\n");
     for (i, n) in FILE_NAMES.iter().enumerate() {
         match kind {
             "function" => {
-                let _ = writeln!(main, "function {n}(x: int) -> int {{ x + {i} }}");
+                let _ = writeln!(
+                    main,
+                    "@baml.bridge.Export\nfunction {n}(x: int) -> int {{ x + {i} }}"
+                );
             }
             "class" => {
                 let _ = writeln!(
                     main,
-                    "class {n} {{\n  a: int\n}}\nfunction f{i}(x: {n}) -> {n} {{ x }}"
+                    "@baml.bridge.Export\nclass {n} {{\n  a: int\n}}\n@baml.bridge.Export\nfunction f{i}(x: {n}) -> {n} {{ x }}"
                 );
             }
             "enum" => {
                 let _ = writeln!(
                     main,
-                    "enum {n} {{\n  A\n  B\n}}\nfunction f{i}(x: {n}) -> {n} {{ x }}"
+                    "@baml.bridge.Export\nenum {n} {{\n  A\n  B\n}}\n@baml.bridge.Export\nfunction f{i}(x: {n}) -> {n} {{ x }}"
                 );
             }
             "alias" => {
                 let _ = writeln!(
                     main,
-                    "type {n} = int | string\nfunction f{i}(x: {n}) -> {n} {{ x }}"
+                    "type {n} = int | string\n@baml.bridge.Export\nfunction f{i}(x: {n}) -> {n} {{ x }}"
                 );
             }
             _ => {
@@ -695,7 +698,7 @@ fn file_name_program(kind: &str, dir: &Path) {
                 fs::create_dir_all(&ns).unwrap();
                 fs::write(
                     ns.join("main.baml"),
-                    format!("function g{i}(x: int) -> int {{ x + {i} }}\n"),
+                    format!("@baml.bridge.Export\nfunction g{i}(x: int) -> int {{ x + {i} }}\n"),
                 )
                 .unwrap();
             }

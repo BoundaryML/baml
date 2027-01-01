@@ -179,13 +179,35 @@ impl<'db> ResolvedTag<'db> {
             .iter()
             .position(|p| p.name.as_ref().is_some_and(|n| n.as_str() == param_name))?;
         let expr_id = (*self.param_args.get(idx)?)?;
-        let (owner, expr) =
-            resolve_static_const_expr(db, self.owner, expr_id, &mut FxHashSet::default())?;
-        let expr_body = body::body(db, owner)?;
-        match &expr_body.exprs[expr] {
-            Expr::Literal(Literal::Bool(b)) => Some(*b),
-            _ => None,
-        }
+        eval_static_bool_expr(db, self.owner, expr_id, &mut FxHashSet::default())
+    }
+}
+
+fn eval_static_bool_expr<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    owner: BodyOwnerId<'db>,
+    expr_id: ExprId,
+    visited_lets: &mut FxHashSet<LetLoc<'db>>,
+) -> Option<bool> {
+    let (resolved_owner, resolved_expr) =
+        resolve_static_const_expr(db, owner, expr_id, visited_lets)?;
+    let expr_body = body::body(db, resolved_owner)?;
+    match &expr_body.exprs[resolved_expr] {
+        Expr::Literal(Literal::Bool(b)) => Some(*b),
+        Expr::Unary {
+            op: UnaryOp::Not,
+            expr,
+        } => Some(!eval_static_bool_expr(
+            db,
+            resolved_owner,
+            *expr,
+            visited_lets,
+        )?),
+        Expr::Block {
+            stmts,
+            tail_expr: Some(tail),
+        } if stmts.is_empty() => eval_static_bool_expr(db, resolved_owner, *tail, visited_lets),
+        _ => None,
     }
 }
 

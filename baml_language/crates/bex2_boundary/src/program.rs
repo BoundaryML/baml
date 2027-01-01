@@ -392,6 +392,14 @@ pub enum TypeKind {
     Class {
         fields: Vec<Field>,
         constructible: bool,
+        /// False when `has_explicit_class_exports` is true and this class was
+        /// registered internally (e.g. via projection metadata) without a
+        /// `class_exports` entry: exposes no fields, forbids host allocation,
+        /// and renders `<unexported ...>` in `format_repr`.
+        exported: bool,
+        /// Full physical field types (indexed by physical slot) for interface
+        /// field operations on classes whose concrete fields are hidden.
+        physical_field_tys: Vec<Ty>,
     },
     Opaque,
     Enum {
@@ -491,6 +499,7 @@ impl Program {
                     )
                 })
                 .collect(),
+            has_explicit_class_exports: !manifest.class_exports.is_empty(),
             class_exports: manifest
                 .class_exports
                 .iter()
@@ -1453,6 +1462,134 @@ impl Program {
         })
     }
 
+    /// Converts a runtime field `TyTemplate<TypeHead>` into a boundary `Ty`,
+    /// substituting `TyTemplate::TypeArgRef(i)` from `targs`. Used when an
+    /// unexported concrete class is accessed through an exported generic
+    /// interface.
+    pub fn ty_of_template_with_args(
+        &self,
+        t: &TyTemplate<TypeHead>,
+        targs: &[Ty],
+    ) -> Result<Ty, String> {
+        let rec = |sub: &TyTemplate<TypeHead>| self.ty_of_template_with_args(sub, targs);
+        let decl = |head: &TypeHead| head.declaration().addr().as_ptr() as usize;
+        let unlisted =
+            |head: &TypeHead| format!("`{}` is not in the export table", head_name(head));
+        Ok(match t {
+            TyTemplate::Null => Ty::Null,
+            TyTemplate::Bool => Ty::Bool,
+            TyTemplate::Int => Ty::Int,
+            TyTemplate::Float => Ty::Float,
+            TyTemplate::String => Ty::String,
+            TyTemplate::Uint8Array => Ty::Bytes,
+            TyTemplate::Bigint => Ty::Bigint,
+            TyTemplate::Unknown => Ty::Unknown,
+            TyTemplate::Never => Ty::Never,
+            TyTemplate::Type => Ty::Type,
+            TyTemplate::Literal(lit, _) => Ty::Literal(lit_of(lit)),
+            TyTemplate::TypeArgRef(i) => {
+                targs.get(*i as usize).cloned().unwrap_or(Ty::TypeParam(*i))
+            }
+            TyTemplate::Class(head, args) => {
+                let id = self
+                    .by_class
+                    .get(&decl(head))
+                    .copied()
+                    .ok_or_else(|| unlisted(head))?;
+                let args = args.iter().map(rec).collect::<Result<Vec<_>, _>>()?;
+                self.ty_of_def(id, args, Vec::new(), None)
+            }
+            TyTemplate::Enum(head) => Ty::Enum(
+                self.by_enum
+                    .get(&decl(head))
+                    .copied()
+                    .ok_or_else(|| unlisted(head))?,
+            ),
+            TyTemplate::EnumVariant(head, variant) => {
+                let id = self
+                    .by_enum
+                    .get(&decl(head))
+                    .copied()
+                    .ok_or_else(|| unlisted(head))?;
+                let TypeKind::Enum { variants } = &self.type_def(id).kind else {
+                    return Err(unlisted(head));
+                };
+                let i = variants
+                    .iter()
+                    .position(|v| v == variant.as_str())
+                    .ok_or_else(|| format!("enum variant `{}` not found", variant.as_str()))?;
+                Ty::EnumVariant(id, i as u32)
+            }
+            TyTemplate::Interface(head, args, assoc) => {
+                let id = self
+                    .interfaces
+                    .iter()
+                    .find(|(_, obj)| obj.addr().as_ptr() as usize == decl(head))
+                    .map(|(id, _)| *id)
+                    .ok_or_else(|| unlisted(head))?;
+                let args = args.iter().map(rec).collect::<Result<Vec<_>, _>>()?;
+                let assoc = assoc
+                    .iter()
+                    .map(|(k, v)| Ok((k.to_string(), rec(v)?)))
+                    .collect::<Result<Vec<_>, String>>()?;
+                Ty::Interface(id, args, assoc)
+            }
+            TyTemplate::TypeAlias(head) => {
+                let i = self
+                    .aliases
+                    .iter()
+                    .position(|a| {
+                        a.runtime
+                            .is_some_and(|o| o.addr().as_ptr() as usize == decl(head))
+                    })
+                    .ok_or_else(|| unlisted(head))?;
+                Ty::Alias(i as u32, Box::new(self.alias_body(i as u32).clone()))
+            }
+            TyTemplate::List(e) => Ty::List(Box::new(rec(e)?)),
+            TyTemplate::Map { key, value } => Ty::Map(Box::new(rec(key)?), Box::new(rec(value)?)),
+            TyTemplate::Tuple(ts) => Ty::Tuple(ts.iter().map(rec).collect::<Result<_, _>>()?),
+            TyTemplate::Union(ms) => flatten(ms.iter().map(rec).collect::<Result<_, _>>()?),
+            TyTemplate::Function {
+                params,
+                ret,
+                throws,
+            } => {
+                let param_layout = if params
+                    .iter()
+                    .any(|p| p.mode == baml_type::FunctionParamMode::Optional)
+                {
+                    params
+                        .iter()
+                        .map(|p| {
+                            if p.mode == baml_type::FunctionParamMode::Optional {
+                                Some(p.name.as_deref().unwrap_or("").to_string())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                Ty::Function(Box::new(FnTy {
+                    params: params
+                        .iter()
+                        .map(|p| rec(&p.ty))
+                        .collect::<Result<_, _>>()?,
+                    param_layout,
+                    ret: rec(ret)?,
+                    throws: rec(throws)?,
+                }))
+            }
+            TyTemplate::Future(v, e) => Ty::Future(Box::new(rec(v)?), Box::new(rec(e)?)),
+            TyTemplate::Resource
+            | TyTemplate::PromptAst
+            | TyTemplate::AssociatedTypeProjection { .. } => {
+                return Err("template cannot be described at the boundary".to_string());
+            }
+        })
+    }
+
     fn class_head(&self, id: TypeId) -> Option<TypeHead> {
         let RuntimeType::Class(c) = self.type_def(id).runtime else {
             return None;
@@ -1514,6 +1651,7 @@ pub unsafe fn raw_str(ptr: *const u8, len: usize) -> &'static str {
 struct Builder {
     root_package: Option<String>,
     generic_fields: HashMap<(String, String, String), Vec<Json>>,
+    has_explicit_class_exports: bool,
     class_exports: HashMap<(String, String, String), ClassExportManifest>,
     types: Vec<TypeDef>,
     by_class: HashMap<usize, TypeId>,
@@ -2018,7 +2156,14 @@ impl Builder {
                     .get(&(pkg_key, ns_key, name.clone()))
                     .cloned();
                 let opaque = !host_value && c.kind().contains(bex2_heap_types::ClassKind::RUST);
-                let constructible = class_export.as_ref().map_or(!opaque, |ce| ce.constructible);
+                let exported = !self.has_explicit_class_exports || class_export.is_some();
+                let constructible = if let Some(ce) = &class_export {
+                    ce.constructible
+                } else if self.has_explicit_class_exports {
+                    false
+                } else {
+                    !opaque
+                };
                 let id = self.types.len() as TypeId;
                 self.types.push(TypeDef {
                     name,
@@ -2031,6 +2176,8 @@ impl Builder {
                         TypeKind::Class {
                             fields: Vec::new(),
                             constructible,
+                            exported,
+                            physical_field_tys: Vec::new(),
                         }
                     },
                     type_params: u32::from(*c.type_args()),
@@ -2131,7 +2278,16 @@ impl Builder {
                 .filter(|t| t.len() == c.fields().len())
                 .cloned();
             let class_export = self.class_exports.get(&key).cloned();
-            let (fields, constructible) = if let Some(ce) = class_export {
+            let physical_field_tys: Vec<Ty> = c
+                .fields()
+                .iter()
+                .enumerate()
+                .map(|(i, f)| match &templates {
+                    Some(t) => self.template_json(&t[i]),
+                    None => unsafe { self.template(&f.ty) },
+                })
+                .collect();
+            let (fields, constructible, exported) = if let Some(ce) = class_export {
                 let fields = ce
                     .slots
                     .iter()
@@ -2139,15 +2295,18 @@ impl Builder {
                         let f = c.fields().get(slot)?;
                         Some(Field {
                             name: f.name.to_string(),
-                            ty: match &templates {
-                                Some(t) => self.template_json(&t[slot]),
-                                None => unsafe { self.template(&f.ty) },
-                            },
+                            ty: physical_field_tys.get(slot).cloned().unwrap_or(Ty::Unknown),
                             slot_index: slot,
                         })
                     })
                     .collect();
-                (fields, ce.constructible)
+                (fields, ce.constructible, true)
+            } else if self.has_explicit_class_exports {
+                // Registered only internally (e.g. via projection metadata) without an
+                // export entry: keep identity + physical_field_tys for projection and
+                // interface access, but expose no fields, forbid host construction, and
+                // redact in `repr`.
+                (Vec::new(), false, false)
             } else {
                 let fields = c
                     .fields()
@@ -2155,18 +2314,17 @@ impl Builder {
                     .enumerate()
                     .map(|(i, f)| Field {
                         name: f.name.to_string(),
-                        ty: match &templates {
-                            Some(t) => self.template_json(&t[i]),
-                            None => unsafe { self.template(&f.ty) },
-                        },
+                        ty: physical_field_tys.get(i).cloned().unwrap_or(Ty::Unknown),
                         slot_index: i,
                     })
                     .collect();
-                (fields, true)
+                (fields, true, true)
             };
             self.types[id as usize].kind = TypeKind::Class {
                 fields,
                 constructible,
+                exported,
+                physical_field_tys,
             };
         }
         self.pending.clear();
@@ -2420,6 +2578,8 @@ mod tests {
                 super::TypeKind::Class {
                     fields: Vec::new(),
                     constructible: true,
+                    exported: true,
+                    physical_field_tys: Vec::new(),
                 },
                 0,
             ),
@@ -2428,6 +2588,8 @@ mod tests {
                 super::TypeKind::Class {
                     fields: Vec::new(),
                     constructible: true,
+                    exported: true,
+                    physical_field_tys: Vec::new(),
                 },
                 1,
             ),

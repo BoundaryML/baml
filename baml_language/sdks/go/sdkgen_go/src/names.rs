@@ -894,9 +894,30 @@ impl GoNames {
         }
 
         let mut allocations = HashMap::new();
-        for base_groups in groups.values_mut() {
+        for (name_scope, base_groups) in &mut groups {
             let mut scope = GoScope::new();
-            for (base, requests) in base_groups {
+            // In package scope, allocate classes first (shortest name first)
+            // and immediately reserve their generated `BAMLWrap<Class>` and
+            // `BAMLDecode<Class>` helpers so explicit overrides (e.g. an enum
+            // variant tagged `name = "BAMLWrapFoo"`) cannot collide with them.
+            let is_pkg_scope = matches!(name_scope, NameScope::Package(_));
+            let mut ordered_bases: Vec<GoIdent> = base_groups.keys().cloned().collect();
+            if is_pkg_scope {
+                ordered_bases.sort_by(|a, b| {
+                    let a_has_class = base_groups[a]
+                        .iter()
+                        .any(|r| matches!(r.kind, GoNameKind::Class));
+                    let b_has_class = base_groups[b]
+                        .iter()
+                        .any(|r| matches!(r.kind, GoNameKind::Class));
+                    b_has_class
+                        .cmp(&a_has_class)
+                        .then_with(|| a.name.len().cmp(&b.name.len()))
+                        .then_with(|| a.cmp(b))
+                });
+            }
+            for base in ordered_bases {
+                let requests = base_groups.get_mut(&base).expect("base key present");
                 requests.sort();
                 let collides = requests.len() > 1;
                 // A name with a leading underscore is private by BAML's
@@ -934,6 +955,14 @@ impl GoNames {
                         base.clone()
                     };
                     let canonical = scope.allocate(candidate, request);
+                    if is_pkg_scope && matches!(request.kind, GoNameKind::Class) {
+                        for prefix in ["BAMLWrap", "BAMLDecode"] {
+                            scope.used.insert(GoIdent::new(
+                                canonical.package.clone(),
+                                format!("{prefix}{}", canonical.name),
+                            ));
+                        }
+                    }
                     allocations.insert(
                         request.clone(),
                         GoName {

@@ -63,7 +63,7 @@ pub(crate) fn build_emitted(
             Symbol::Class(c) if c.crossing == ClassCrossing::HostValue => {}
             Symbol::Class(c) => {
                 let sort_key = origin_key(&c.origin);
-                let ts_name = c.explicit_name.clone().unwrap_or(bare);
+                let ts_name = ts_symbol_name(key, c.explicit_name.as_deref());
                 let properties: Vec<TypeScriptClassProperty> = c
                     .properties
                     .iter()
@@ -121,7 +121,7 @@ pub(crate) fn build_emitted(
             }
             Symbol::Enum(e) => {
                 let sort_key = origin_key(&e.origin);
-                let ts_name = e.explicit_name.clone().unwrap_or(bare);
+                let ts_name = ts_symbol_name(key, e.explicit_name.as_deref());
                 let variants = e
                     .variants
                     .iter()
@@ -602,32 +602,62 @@ const LEAF_HELPER_NAMES: &[&str] = &[
     "BamlType",
     "BamlTypeToken",
     "BamlOptions",
+    "BamlError",
+    "BamlPanic",
+    "UNSET",
+    "_BamlRef",
     "_BamlReference",
+    "_BamlHandle",
+    "_BamlInterface",
+    "_BamlFuture",
+    "_BamlMedia",
+    "_BamlValue",
     "_currentTraceContext",
     "_currentTraceContextAsync",
     "_inlinedbaml",
     "_TYPE_MAP",
+    "$c",
+    "$rt",
+    "initNative",
     "initializeRuntimeFromBlob",
     "setTypeMap",
 ];
 
+/// Resolve a top-level TypeScript symbol name (class, enum, or function).
+/// Explicit `@baml.bridge.Export(name = ...)` overrides that would collide with
+/// TypeScript/JS reserved words or generated runtime bindings (such as `class`
+/// or `_BamlRef`) are suffixed with `_` so declarations and type references
+/// always stay valid and consistent.
+pub(crate) fn ts_symbol_name(name: &Name, explicit: Option<&str>) -> String {
+    match explicit {
+        Some(s) => {
+            if crate::leaf::is_js_reserved(s) || LEAF_HELPER_NAMES.contains(&s) {
+                format!("{s}_")
+            } else {
+                s.to_string()
+            }
+        }
+        None => name.name().as_str().to_string(),
+    }
+}
+
 fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String, (String, String)> {
-    let mut functions: HashMap<LeafPath, Vec<(&Name, &str)>> = HashMap::new();
+    let mut functions: HashMap<LeafPath, Vec<(&Name, String)>> = HashMap::new();
     let mut exports: HashMap<LeafPath, Vec<String>> = HashMap::new();
     for (key, symbol) in entries {
         let leaf = route(key);
         match symbol {
             Symbol::Function(f) => {
-                let display = f.explicit_name.as_deref().unwrap_or(key.name().as_str());
+                let display = ts_symbol_name(key, f.explicit_name.as_deref());
                 functions.entry(leaf).or_default().push((key, display));
             }
             Symbol::Class(c) => {
-                let display = c.explicit_name.as_deref().unwrap_or(key.name().as_str());
-                exports.entry(leaf).or_default().push(display.to_string());
+                let display = ts_symbol_name(key, c.explicit_name.as_deref());
+                exports.entry(leaf).or_default().push(display);
             }
             Symbol::Enum(e) => {
-                let display = e.explicit_name.as_deref().unwrap_or(key.name().as_str());
-                exports.entry(leaf).or_default().push(display.to_string());
+                let display = ts_symbol_name(key, e.explicit_name.as_deref());
+                exports.entry(leaf).or_default().push(display);
             }
             _ => {
                 exports
@@ -654,9 +684,10 @@ fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String,
             .into_iter()
             .chain(kids.remove(&leaf.segments).unwrap_or_default())
             .chain(LEAF_HELPER_NAMES.iter().map(|name| (*name).to_string()));
-        let pairs = allocate_callable_pairs(keys.iter().map(|(_, display)| *display), reserved);
+        let pairs =
+            allocate_callable_pairs(keys.iter().map(|(_, display)| display.as_str()), reserved);
         for (key, display) in keys {
-            out.insert(key.to_string(), pairs[display].clone());
+            out.insert(key.to_string(), pairs[display.as_str()].clone());
         }
     }
     out

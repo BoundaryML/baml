@@ -447,13 +447,50 @@ impl PackArgs {
                 } else {
                     None
                 };
+            let explicit_export_spec: Option<String> = self.export_packages.clone().or_else(|| {
+                baml_env::os_var("BAML_BOUNDARY_EXPORT_PACKAGES")
+                    .and_then(|v| v.into_string().ok())
+                    .filter(|s| !s.trim().is_empty())
+            });
             let bridge_plan_result = if selected_roots.is_none() {
-                crate::sdk_pool::symbol_pool_for_bridge(
-                    &db,
-                    package,
-                    &baml_sdkpool::BridgeExportOptions::default(),
-                )
-                .ok()
+                let export_packages = match explicit_export_spec.as_deref().map(str::trim) {
+                    None | Some("") | Some("none") => Vec::new(),
+                    Some("all") => linked
+                        .packages
+                        .iter()
+                        .filter(|p| {
+                            p.idx != linked.root_package
+                                && p.display_name.as_str() != "baml"
+                                && !matches!(
+                                    p.kind,
+                                    baml_mir_linker::PackageKind::Language(
+                                        baml_db::LangPackage::Ai
+                                    )
+                                )
+                        })
+                        .map(|p| p.display_name.to_string())
+                        .collect(),
+                    Some(list) => {
+                        let mut pkgs = Vec::new();
+                        for entry in list.split(',') {
+                            let trimmed = entry.trim().trim_start_matches('<');
+                            let pkg = trimmed.split('.').next().unwrap_or("").trim();
+                            if !pkg.is_empty() && pkg != "baml" && !pkgs.iter().any(|p| p == pkg) {
+                                pkgs.push(pkg.to_string());
+                            }
+                        }
+                        pkgs
+                    }
+                };
+                let bridge_opts = baml_sdkpool::BridgeExportOptions {
+                    export_packages,
+                    require_uppercase_exports: false,
+                };
+                match crate::sdk_pool::symbol_pool_for_bridge(&db, package, &bridge_opts) {
+                    Ok(br) => Some(br),
+                    Err(baml_sdkpool::BridgeExportError::NoExports) => None,
+                    Err(err) => return Err(anyhow!("{err}")),
+                }
             } else {
                 None
             };

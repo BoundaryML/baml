@@ -640,14 +640,15 @@ pub(crate) const ROOT_ALIAS: &str = "_bamlRoot";
 
 fn render_name_ref(name: &Name, ctx: &TranslateCtx) -> TranslatedType {
     let routed = route(name);
-    let ident = match ctx.pool.get(name) {
-        Some(Symbol::Class(c)) => c.explicit_name.as_deref().unwrap_or(name.name().as_str()),
-        Some(Symbol::Enum(e)) => e.explicit_name.as_deref().unwrap_or(name.name().as_str()),
-        Some(Symbol::Function(f)) => f.explicit_name.as_deref().unwrap_or(name.name().as_str()),
-        _ => name.name().as_str(),
+    let explicit = match ctx.pool.get(name) {
+        Some(Symbol::Class(c)) => c.explicit_name.as_deref(),
+        Some(Symbol::Enum(e)) => e.explicit_name.as_deref(),
+        Some(Symbol::Function(f)) => f.explicit_name.as_deref(),
+        _ => None,
     };
+    let ident = crate::emit::ts_symbol_name(name, explicit);
     if routed == ctx.current_leaf {
-        return TranslatedType::bare(ident.to_string());
+        return TranslatedType::bare(ident);
     }
     let mut imports = BTreeSet::new();
     if routed.segments.is_empty() {

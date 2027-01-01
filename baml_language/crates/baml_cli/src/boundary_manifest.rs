@@ -489,6 +489,129 @@ fn cg_name_of_type_def(linked: &LinkedMirProgram, tid: TypeDefId) -> baml_sdkgen
     baml_sdkgen_types::Name::qualified(package, td.namespace.clone(), td.name.clone())
 }
 
+fn ty_template_to_impl_ty(linked: &LinkedMirProgram, t: &TyTemplate) -> baml_sdkgen_types::Ty {
+    use baml_sdkgen_types as cg;
+    match t {
+        TyTemplate::Null => cg::Ty::Null,
+        TyTemplate::Bool => cg::Ty::Bool,
+        TyTemplate::Int => cg::Ty::Int,
+        TyTemplate::Bigint => cg::Ty::Bigint,
+        TyTemplate::Float => cg::Ty::Float,
+        TyTemplate::String => cg::Ty::String,
+        TyTemplate::Uint8Array => cg::Ty::Uint8Array,
+        TyTemplate::Unknown => cg::Ty::Unknown,
+        TyTemplate::Never => cg::Ty::Never,
+        TyTemplate::Type => cg::Ty::Type,
+        TyTemplate::Resource => cg::Ty::Resource,
+        TyTemplate::PromptAst => cg::Ty::PromptAst,
+        TyTemplate::Literal(lit, _) => cg::Ty::Literal(lit.clone(), cg::Freshness::Regular),
+        TyTemplate::TypeArgRef(idx) => {
+            cg::Ty::TypeVar(cg::ParamTy::new(0, baml_db::Name::new(format!("$T{idx}"))))
+        }
+        TyTemplate::Class(tid, args) => cg::Ty::Class(
+            cg_name_of_type_def(linked, *tid),
+            args.iter()
+                .map(|a| ty_template_to_impl_ty(linked, a))
+                .collect(),
+        ),
+        TyTemplate::Enum(tid) => cg::Ty::Enum(cg_name_of_type_def(linked, *tid)),
+        TyTemplate::EnumVariant(tid, variant) => {
+            cg::Ty::EnumVariant(cg_name_of_type_def(linked, *tid), variant.clone())
+        }
+        TyTemplate::TypeAlias(tid) => cg::Ty::TypeAlias(cg_name_of_type_def(linked, *tid)),
+        TyTemplate::Interface(tid, args, assoc) => {
+            let mut norm_assoc: Vec<(baml_db::Name, cg::Ty)> = assoc
+                .iter()
+                .map(|(k, v)| (k.clone(), ty_template_to_impl_ty(linked, v)))
+                .collect();
+            norm_assoc.sort_by(|a, b| a.0.cmp(&b.0));
+            cg::Ty::Interface(
+                cg_name_of_type_def(linked, *tid),
+                args.iter()
+                    .map(|a| ty_template_to_impl_ty(linked, a))
+                    .collect(),
+                norm_assoc.into_boxed_slice(),
+            )
+        }
+        TyTemplate::List(inner) => cg::Ty::List(Box::new(ty_template_to_impl_ty(linked, inner))),
+        TyTemplate::Map { key, value } => cg::Ty::Map {
+            key: Box::new(ty_template_to_impl_ty(linked, key)),
+            value: Box::new(ty_template_to_impl_ty(linked, value)),
+        },
+        TyTemplate::Tuple(items) => cg::Ty::Tuple(
+            items
+                .iter()
+                .map(|i| ty_template_to_impl_ty(linked, i))
+                .collect(),
+        ),
+        TyTemplate::Union(items) => cg::Ty::Union(
+            items
+                .iter()
+                .map(|i| ty_template_to_impl_ty(linked, i))
+                .collect(),
+        )
+        .canonicalize(),
+        TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } => cg::Ty::Function {
+            params: params
+                .iter()
+                .map(|p| cg::CallableParam {
+                    name: None,
+                    ty: ty_template_to_impl_ty(linked, &p.ty),
+                    mode: p.mode,
+                })
+                .collect(),
+            ret: Box::new(ty_template_to_impl_ty(linked, ret)),
+            throws: Box::new(ty_template_to_impl_ty(linked, throws)),
+        },
+        TyTemplate::Future(v, e) => cg::Ty::Future(
+            Box::new(ty_template_to_impl_ty(linked, v)),
+            Box::new(ty_template_to_impl_ty(linked, e)),
+        ),
+        TyTemplate::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } => cg::Ty::AssociatedTypeProjection {
+            base: Box::new(ty_template_to_impl_ty(linked, base)),
+            interface: Box::new(cg::InterfaceBound::new(
+                cg_name_of_type_def(linked, interface.name),
+                interface
+                    .generics
+                    .iter()
+                    .map(|g| ty_template_to_impl_ty(linked, g))
+                    .collect(),
+                interface
+                    .associated_types
+                    .iter()
+                    .map(|(k, v)| (k.clone(), ty_template_to_impl_ty(linked, v)))
+                    .collect(),
+            )),
+            member: member.clone(),
+        },
+    }
+}
+
+fn impl_edge_key_of_rule(
+    linked: &LinkedMirProgram,
+    rule: &baml_bcu::mir::ImplRule,
+) -> Option<baml_sdkpool::ImplEdgeKey> {
+    let cid = impl_class(rule)?;
+    Some(baml_sdkpool::ImplEdgeKey {
+        class: cg_name_of_type_def(linked, cid),
+        interface: cg_name_of_type_def(linked, rule.interface),
+        for_ty: ty_template_to_impl_ty(linked, &rule.for_ty_pattern),
+        interface_args: rule
+            .interface_args
+            .iter()
+            .map(|arg| ty_template_to_impl_ty(linked, arg))
+            .collect(),
+    })
+}
+
 /// Extra `CompileRoots` function IDs needed for MIR DCE liveness: every impl
 /// method (and default method) of any class (even an unexported hidden
 /// implementor) implementing an exported interface.
@@ -642,12 +765,8 @@ fn plan_exports_internal(
                 let allowed = match (&impl_export, &lf.key) {
                     (Some(ie), _) => {
                         let rule = &linked.impl_rules[ie.rule].1;
-                        impl_class(rule).is_some_and(|cid| {
-                            bp.exported_impl_edges.contains(&(
-                                cg_name_of_type_def(linked, cid),
-                                cg_name_of_type_def(linked, rule.interface),
-                            ))
-                        })
+                        impl_edge_key_of_rule(linked, rule)
+                            .is_some_and(|key| bp.exported_impl_edges.contains(&key))
                     }
                     (None, FuncKey::Free(wire)) => {
                         if !is_root {
@@ -766,12 +885,8 @@ fn plan_exports_internal(
             let class_q = method_of.clone().unwrap_or_default();
             let selected_as = format!("{class_q}.{}", m.name);
             if let Some(bp) = bridge_plan {
-                let allowed = impl_class(rule).is_some_and(|cid| {
-                    bp.exported_impl_edges.contains(&(
-                        cg_name_of_type_def(linked, cid),
-                        cg_name_of_type_def(linked, rule.interface),
-                    ))
-                });
+                let allowed = impl_edge_key_of_rule(linked, rule)
+                    .is_some_and(|key| bp.exported_impl_edges.contains(&key));
                 if !allowed {
                     continue;
                 }
@@ -2271,19 +2386,58 @@ fn manifest_json_internal(
             .iter()
             .enumerate()
             .filter_map(|(tid_idx, (pkg, td))| {
-                let LocalTypeDecl::Class(_) = &td.decl else {
+                let LocalTypeDecl::Class(cls) = &td.decl else {
                     return None;
                 };
-                let name = cg_name_of_type_def(linked, TypeDefId::new(tid_idx as u32));
-                let layout = bp.exported_classes.get(&name)?;
-                Some(json!({
-                    "p": linked.package(*pkg).display_name.as_str(),
-                    "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
-                    "n": td.name.as_str(),
-                    "slots": layout.field_slots,
-                    "constructible": layout.constructible,
-                    "opaque": layout.opaque,
-                }))
+                let tid = TypeDefId::new(tid_idx as u32);
+                let pkg_name = linked.package(*pkg).display_name.as_str();
+                let ns_str = td
+                    .namespace
+                    .iter()
+                    .map(baml_db::Name::as_str)
+                    .collect::<Vec<_>>()
+                    .join(".");
+                let name = cg_name_of_type_def(linked, tid);
+                if let Some(layout) = bp.exported_classes.get(&name) {
+                    return Some(json!({
+                        "p": pkg_name,
+                        "ns": ns_str,
+                        "n": td.name.as_str(),
+                        "slots": layout.field_slots,
+                        "constructible": layout.constructible,
+                        "opaque": layout.opaque,
+                    }));
+                }
+                // Runtime wire-intrinsic classes added by `type_roots_for_bridge`
+                // (`baml.errors.HostCallable`, `baml.panics.*`, `baml.host.Value`)
+                // must retain their wire shapes even when not directly named in a
+                // user signature so host callbacks and panics can cross the wire.
+                if pkg_name == "baml" && plan.types.contains(&tid) {
+                    if ns_str == "panics"
+                        || (ns_str == "errors" && td.name.as_str() == "HostCallable")
+                    {
+                        let slots: Vec<usize> = (0..cls.fields.len()).collect();
+                        return Some(json!({
+                            "p": pkg_name,
+                            "ns": ns_str,
+                            "n": td.name.as_str(),
+                            "slots": slots,
+                            "constructible": true,
+                            "opaque": false,
+                        }));
+                    }
+                    if ns_str == "host" && td.name.as_str() == "Value" {
+                        return Some(json!({
+                            "p": pkg_name,
+                            "ns": ns_str,
+                            "n": td.name.as_str(),
+                            "slots": Vec::<usize>::new(),
+                            "constructible": false,
+                            "opaque": true,
+                        }));
+                    }
+                }
+                None
             })
             .collect(),
         None => Vec::new(),

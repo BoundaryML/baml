@@ -406,6 +406,15 @@ impl PythonNames {
 
         for (leaf, mut symbols) in by_leaf {
             symbols.sort_by_key(|(name, _)| *name);
+            let child_modules: HashSet<String> = self
+                .module_segments
+                .iter()
+                .filter(|(path, _)| {
+                    path.len() == leaf.segments.len() + 1
+                        && path[..leaf.segments.len()] == leaf.segments[..]
+                })
+                .map(|(_, generated)| generated.clone())
+                .collect();
             let primaries = symbols
                 .iter()
                 .map(|(name, symbol)| {
@@ -443,7 +452,9 @@ impl PythonNames {
                 }
             }
             let mut used: HashSet<String> = reserved.iter().map(|s| (*s).to_string()).collect();
-            for (entry, generated, reason) in allocate(primaries, &reserved, self.convention) {
+            for (entry, generated, reason) in
+                allocate_with_child_modules(primaries, &reserved, &child_modules, self.convention)
+            {
                 used.insert(generated.clone());
                 let name = symbols
                     .iter()
@@ -895,8 +906,17 @@ fn secondary_roles(function: &baml_sdkgen_types::Function) -> Vec<BindingRole> {
 }
 
 fn allocate(
+    entries: Vec<Entry>,
+    reserved: &[&str],
+    convention: NamingConvention,
+) -> Vec<(Entry, String, Option<IdentifierRenameReason>)> {
+    allocate_with_child_modules(entries, reserved, &HashSet::new(), convention)
+}
+
+fn allocate_with_child_modules(
     mut entries: Vec<Entry>,
     reserved: &[&str],
+    child_modules: &HashSet<String>,
     convention: NamingConvention,
 ) -> Vec<(Entry, String, Option<IdentifierRenameReason>)> {
     entries.sort_by(|left, right| left.id.cmp(&right.id));
@@ -918,7 +938,15 @@ fn allocate(
                 reason = Some(protected.clone());
                 candidate.push('_');
             }
-            let authored = protected.is_none() && candidate == entry.raw;
+            let avoid_child = !child_modules.is_empty() && entry.kind != "function";
+            let child_collision = avoid_child && child_modules.contains(&candidate);
+            if child_collision {
+                reason = Some(IdentifierRenameReason::Collision);
+                while child_modules.contains(&candidate) {
+                    candidate.push('_');
+                }
+            }
+            let authored = protected.is_none() && !child_collision && candidate == entry.raw;
             (candidate, reason, authored)
         })
         .collect();

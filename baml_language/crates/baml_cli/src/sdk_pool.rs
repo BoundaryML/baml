@@ -31,7 +31,7 @@ pub fn symbol_pool_for_bridge(
     db: &ProjectDatabase,
     root: SourceRoot,
     options: &BridgeExportOptions,
-) -> Result<BridgeExportResult> {
+) -> std::result::Result<BridgeExportResult, baml_sdkpool::BridgeExportError> {
     let program = baml_db::program_meta_packages(db, root);
     let inputs: Vec<PoolPackage<'_>> = program
         .packages
@@ -51,5 +51,4 @@ pub fn symbol_pool_for_bridge(
         })
         .collect();
     baml_sdkpool::pool_from_bmeta_for_bridge(&inputs, program.root.as_usize(), options)
-        .map_err(|err| anyhow!("{err}"))
 }

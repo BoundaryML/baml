@@ -172,6 +172,49 @@ class HiddenBot {
 // Underscore-prefixed non-recursive type alias — inlined at use sites.
 type _SecretAlias = string
 
+// Generic unexported class (no exported fields) implementing a generic interface with a field.
+interface Cell<T> {
+    value: T
+}
+
+class HiddenCell<T> {
+    value: T
+
+    implements Cell<T> {}
+}
+
+// Hidden class registered via projection metadata (`T.Item`) must still redact in `repr`.
+interface HasItem {
+    type Item
+    function item(self) -> Self.Item throws never
+}
+
+class HiddenProj {
+    secret: string
+
+    implements HasItem {
+        type Item = string
+        function item(self) -> string throws never {
+            "public-item"
+        }
+    }
+}
+
+@baml.bridge.Export
+function make_hidden_cell(v: int) -> Cell<int> {
+    HiddenCell { value: v }
+}
+
+@baml.bridge.Export
+function peek_item<T extends HasItem>(x: T) -> T.Item {
+    x.item()
+}
+
+@baml.bridge.Export
+function make_hidden_proj() -> HasItem<Item = string> {
+    HiddenProj { secret: "proj-secret-never" }
+}
+
 @baml.bridge.Export
 function open_session(name: string, role: string) -> Session {
     Session {
@@ -267,10 +310,13 @@ from baml_sdk import (
     make_dep_opaque,
     make_dep_record,
     make_greeter,
+    make_hidden_cell,
+    make_hidden_proj,
     make_image,
     open_opaque,
     open_session,
     open_vault,
+    peek_item,
 )
 from baml_sdk.vendor import dep_pkg
 from baml_sdk.baml import media as baml_media
@@ -400,6 +446,18 @@ async def main():
     # 11. `"baml"` auto-appended: baml.media.Image works without listing `"baml"` in export_packages.
     img = await make_image("https://example.com/a.png")
     assert isinstance(img, baml_media.Image)
+
+    # 12. Writing a hidden field through a generic interface resolves concrete receiver type args.
+    cell = await make_hidden_cell(10)
+    assert cell.value == 10
+    cell.value = 99
+    assert cell.value == 99
+
+    # 13. Projection-registered hidden class stays redacted in repr (no CWE-200 leak).
+    hp = await make_hidden_proj()
+    assert await hp.item() == "public-item"
+    hp_repr = repr(hp)
+    assert "proj-secret-never" not in hp_repr, f"projection-registered hidden class leaked in repr: {hp_repr}"
 
     print("ALL_BRIDGE4_VISIBILITY_PYTHON_OK")
 
@@ -773,6 +831,72 @@ function get_partial() -> WarnPartial {
         assert!(
             ts_index.contains("cannot be constructed directly from TypeScript"),
             "partial-visibility TS class should forbid host construction:\n{ts_index}"
+        );
+    }
+
+    // 10. `visible = !true` evaluates identically to `visible = false`.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        write_file(
+            &tmp.path().join("baml.toml"),
+            "[package]\nname = \"neg_bool\"\n\n[bridge.py]\nlanguage = \"python\"\nnaming_convention = \"preserve-case\"\nclient_mode = \"async\"\ndestination = \"gen/py\"\n",
+        );
+        write_file(
+            &tmp.path().join("baml_src/main.baml"),
+            r#"
+class HiddenInner {
+    secret: string
+}
+
+@baml.bridge.Export
+class Holder {
+    public_id: int
+
+    @baml.bridge.Export(visible = !true)
+    inner: HiddenInner
+}
+
+@baml.bridge.Export
+function make_holder() -> Holder {
+    Holder { public_id: 7, inner: HiddenInner { secret: "topsecret" } }
+}
+"#,
+        );
+        let out = cli(&["bridge", "build", "--sdk-only"], tmp.path());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "`visible = !true` should hide `inner` so HiddenInner does not leak:\n{stderr}"
+        );
+        let py_index =
+            fs::read_to_string(tmp.path().join("gen/py/baml_sdk/__init__.py")).expect("py init");
+        assert!(py_index.contains("public_id"), "{py_index}");
+        assert!(
+            !py_index.contains("def inner("),
+            "field with visible = !true must not be exported:\n{py_index}"
+        );
+    }
+
+    // 11. `baml build --shared` propagates bridge visibility errors instead of falling back.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        write_file(
+            &tmp.path().join("baml.toml"),
+            "[package]\nname = \"shared_err\"\n",
+        );
+        write_file(
+            &tmp.path().join("baml_src/main.baml"),
+            "class Secret { token: string }\n@baml.bridge.Export\nfunction leak() -> Secret { Secret { token: \"x\" } }\n",
+        );
+        let out = cli(&["build", "--shared"], tmp.path());
+        assert!(
+            !out.status.success(),
+            "`baml build --shared` must fail when bridge visibility validation fails"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("Secret") && stderr.contains("is not exported"),
+            "stderr:\n{stderr}"
         );
     }
 }

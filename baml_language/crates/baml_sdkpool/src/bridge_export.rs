@@ -45,6 +45,19 @@ pub struct ExportedClassLayout {
     pub opaque: bool,
 }
 
+/// Canonical identity of an exported `implements` specialization, preserving
+/// both the `for_ty` pattern and `interface_args` (normalized to positional
+/// type parameters `$T0`, `$T1`, ..., normalized media classes, and expanded
+/// non-recursive type aliases) so distinct specializations such as
+/// `C implements Into<int>` and `C implements Into<Secret>` never collide.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ImplEdgeKey {
+    pub class: cg::Name,
+    pub interface: cg::Name,
+    pub for_ty: cg::Ty,
+    pub interface_args: Vec<cg::Ty>,
+}
+
 /// Canonical export set shared by both SDK codegen (`SymbolPool`) and the
 /// native boundary manifest (`boundary_manifest` + `CompileRoots`).
 #[derive(Debug, Clone, Default)]
@@ -55,8 +68,9 @@ pub struct BridgeExportPlan {
     pub exported_enums: HashSet<cg::Name>,
     pub exported_interfaces: HashSet<cg::Name>,
     pub exported_aliases: HashSet<cg::Name>,
-    /// Surviving `(ExportedClass, ExportedInterface)` implementation edges.
-    pub exported_impl_edges: HashSet<(cg::Name, cg::Name)>,
+    /// Surviving `(ExportedClass, ExportedInterface, for_ty, interface_args)`
+    /// implementation edges.
+    pub exported_impl_edges: HashSet<ImplEdgeKey>,
 }
 
 #[derive(Debug)]
@@ -70,6 +84,11 @@ pub struct BridgeExportResult {
 pub enum BridgeExportError {
     #[error(transparent)]
     Pool(#[from] PoolError),
+    #[error(
+        "no symbols are marked with `@baml.bridge.Export`; annotate the functions, classes, \
+         and enums you want to export to host SDKs"
+    )]
+    NoExports,
     #[error("{}", .0.join("\n"))]
     Visibility(Vec<String>),
 }
@@ -85,7 +104,8 @@ struct ClassMeta {
     field_names: Vec<Name>,
     field_exports: Vec<Option<BridgeExportAttrs>>,
     method_exports: HashMap<Name, BridgeExportAttrs>,
-    generic_bound_ifaces: Vec<cg::Name>,
+    generic_bounds: Vec<cg::Ty>,
+    method_generic_bounds: HashMap<Name, Vec<cg::Ty>>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,15 +117,22 @@ struct EnumMeta {
 }
 
 #[derive(Debug, Clone)]
+struct InterfaceMeta {
+    generic_bounds: Vec<cg::Ty>,
+    method_generic_bounds: HashMap<Name, Vec<cg::Ty>>,
+}
+
+#[derive(Debug, Clone)]
 struct FreeFuncMeta {
     export: Option<BridgeExportAttrs>,
-    generic_bound_ifaces: Vec<cg::Name>,
+    generic_bounds: Vec<cg::Ty>,
 }
 
 #[derive(Debug, Clone)]
 struct RawMetaIndex {
     classes: HashMap<cg::Name, ClassMeta>,
     enums: HashMap<cg::Name, EnumMeta>,
+    interfaces: HashMap<cg::Name, InterfaceMeta>,
     root_free_funcs: HashMap<cg::Name, FreeFuncMeta>,
     /// `(class_name, iface_name, method_name)` for root `implements` methods
     /// carrying `@baml.bridge.Export`.
@@ -392,12 +419,9 @@ pub fn pool_from_bmeta_for_bridge(
         && root_exported_free_funcs.is_empty()
         && root_exported_classes.is_empty()
         && root_exported_enums.is_empty()
+        && meta.root_tagged_impl_methods.is_empty()
     {
-        errors.push(
-            "no symbols are marked with `@baml.bridge.Export`; annotate the functions, classes, \
-             and enums you want to export to host SDKs"
-                .to_string(),
-        );
+        return Err(BridgeExportError::NoExports);
     }
 
     // Phase 2: Transitive visibility closure worklist.
@@ -477,8 +501,8 @@ pub fn pool_from_bmeta_for_bridge(
                     ctx.visit_function(func, &prov);
                 }
                 if let Some(fmeta) = ctx.meta.root_free_funcs.get(&fname) {
-                    for iface in &fmeta.generic_bound_ifaces {
-                        ctx.visit_interface_head(iface, &format!("{prov} -> generic bound"));
+                    for bound in &fmeta.generic_bounds {
+                        ctx.visit_ty(bound, &format!("{prov} -> generic bound"));
                     }
                 }
             }
@@ -487,8 +511,8 @@ pub fn pool_from_bmeta_for_bridge(
                 let cmeta = ctx.meta.classes.get(&cname).cloned();
                 if let (Some(layout), Some(Symbol::Class(cls))) = (layout, ctx.pool.get(&cname)) {
                     if let Some(cm) = &cmeta {
-                        for iface in &cm.generic_bound_ifaces {
-                            ctx.visit_interface_head(iface, &format!("{prov} -> generic bound"));
+                        for bound in &cm.generic_bounds {
+                            ctx.visit_ty(bound, &format!("{prov} -> generic bound"));
                         }
                     }
                     // Visit only effectively visible fields.
@@ -497,14 +521,20 @@ pub fn pool_from_bmeta_for_bridge(
                             ctx.visit_ty(&prop.ty, &format!("{prov} -> field `{}`", prop.name));
                         }
                     }
-                    // Visit exported own methods.
+                    // Visit exported own methods and their generic bounds.
                     if let Some(mset) = ctx.exported_methods.get(&cname).cloned() {
                         for method in cls.static_methods.iter().chain(&cls.instance_methods) {
                             if mset.contains(&method.name) {
-                                ctx.visit_function(
-                                    method,
-                                    &format!("{prov} -> method `{}`", method.name),
-                                );
+                                let mprov = format!("{prov} -> method `{}`", method.name);
+                                ctx.visit_function(method, &mprov);
+                                if let Some(bounds) = cmeta
+                                    .as_ref()
+                                    .and_then(|cm| cm.method_generic_bounds.get(&method.name))
+                                {
+                                    for bound in bounds {
+                                        ctx.visit_ty(bound, &format!("{mprov} -> generic bound"));
+                                    }
+                                }
                             }
                         }
                     }
@@ -552,6 +582,11 @@ pub fn pool_from_bmeta_for_bridge(
                 }
             }
             WorkItem::Interface(iname) => {
+                if let Some(imeta) = ctx.meta.interfaces.get(&iname) {
+                    for bound in &imeta.generic_bounds {
+                        ctx.visit_ty(bound, &format!("{prov} -> generic bound"));
+                    }
+                }
                 if let Some(Symbol::Interface(iface)) = ctx.pool.get(&iname) {
                     for req in &iface.requires {
                         ctx.visit_interface_head(&req.name, &format!("{prov} -> requires"));
@@ -589,10 +624,18 @@ pub fn pool_from_bmeta_for_bridge(
                         ctx.visit_ty(&field.ty, &format!("{prov} -> field `{}`", field.name));
                     }
                     for method in &iface.methods {
-                        ctx.visit_function(
-                            &method.function,
-                            &format!("{prov} -> method `{}`", method.function.name),
-                        );
+                        let mprov = format!("{prov} -> method `{}`", method.function.name);
+                        ctx.visit_function(&method.function, &mprov);
+                        if let Some(bounds) = ctx
+                            .meta
+                            .interfaces
+                            .get(&iname)
+                            .and_then(|im| im.method_generic_bounds.get(&method.function.name))
+                        {
+                            for bound in bounds {
+                                ctx.visit_ty(bound, &format!("{mprov} -> generic bound"));
+                            }
+                        }
                     }
                 }
             }
@@ -615,7 +658,19 @@ pub fn pool_from_bmeta_for_bridge(
         }
     }
 
-    let mut exported_impl_edges: HashSet<(cg::Name, cg::Name)> = HashSet::new();
+    // Snapshot non-recursive aliases so `ImplEdgeKey` normalization matches
+    // MIR `ImplRule` (which expands non-recursive aliases).
+    let non_rec_aliases: HashMap<cg::Name, cg::Ty> = pool
+        .iter()
+        .filter_map(|(name, sym)| match sym {
+            Symbol::TypeAlias(alias) if !alias.recursive => {
+                Some((name.clone(), alias.resolves_to.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+
+    let mut exported_impl_edges: HashSet<ImplEdgeKey> = HashSet::new();
     let exported_iface_list: Vec<cg::Name> = exported_interfaces.iter().cloned().collect();
     for iname in &exported_iface_list {
         if let Some(Symbol::Interface(iface)) = pool.get_mut(iname) {
@@ -648,7 +703,23 @@ pub fn pool_from_bmeta_for_bridge(
                     )
                 });
                 if args_ok && assoc_ok {
-                    exported_impl_edges.insert((cls_name.clone(), iname.clone()));
+                    exported_impl_edges.insert(ImplEdgeKey {
+                        class: cls_name.clone(),
+                        interface: iname.clone(),
+                        for_ty: normalize_impl_ty(
+                            &imp.for_ty,
+                            &imp.generic_params,
+                            &non_rec_aliases,
+                            0,
+                        ),
+                        interface_args: imp
+                            .interface_args
+                            .iter()
+                            .map(|arg| {
+                                normalize_impl_ty(arg, &imp.generic_params, &non_rec_aliases, 0)
+                            })
+                            .collect(),
+                    });
                     true
                 } else {
                     false
@@ -1076,7 +1147,12 @@ impl ClosureCtx<'_> {
                 else {
                     continue;
                 };
-                if !self.foreign_fn_is_exportable(method) {
+                let method_bounds = cmeta
+                    .method_generic_bounds
+                    .get(mname)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                if !self.foreign_fn_is_exportable(method, method_bounds) {
                     continue;
                 }
                 let mattrs = &cmeta.method_exports[mname];
@@ -1246,14 +1322,16 @@ impl ClosureCtx<'_> {
     }
 
     /// Pre-check for Q5 silent omission of a foreign `@Export` method whose
-    /// signature reaches an unlisted package or an unexported root type.
-    fn foreign_fn_is_exportable(&self, func: &cg::Function) -> bool {
+    /// signature or generic bounds reach an unlisted package or an unexported
+    /// root type.
+    fn foreign_fn_is_exportable(&self, func: &cg::Function, generic_bounds: &[cg::Ty]) -> bool {
         let mut seen = HashSet::new();
         let ok_ty =
             |ty: &cg::Ty, seen: &mut HashSet<cg::Name>| self.ty_can_be_exported_silently(ty, seen);
         func.arguments.iter().all(|a| ok_ty(&a.ty, &mut seen))
             && ok_ty(&func.return_type, &mut seen)
             && func.throws.as_ref().is_none_or(|t| ok_ty(t, &mut seen))
+            && generic_bounds.iter().all(|b| ok_ty(b, &mut seen))
     }
 
     fn impl_interface_is_exportable(
@@ -1318,16 +1396,58 @@ impl ClosureCtx<'_> {
                 if !seen.insert(name.clone()) {
                     return true;
                 }
-                if let Some(Symbol::Interface(iface)) = self.pool.get(name) {
-                    iface
-                        .fields
+                if let Some(imeta) = self.meta.interfaces.get(name)
+                    && !imeta
+                        .generic_bounds
                         .iter()
-                        .all(|f| self.ty_can_be_exported_silently(&f.ty, seen))
+                        .all(|b| self.ty_can_be_exported_silently(b, seen))
+                {
+                    return false;
+                }
+                if let Some(Symbol::Interface(iface)) = self.pool.get(name) {
+                    let requires_ok = iface.requires.iter().all(|req| {
+                        let req_ty = cg::Ty::Interface(
+                            req.name.clone(),
+                            req.args.clone().into_boxed_slice(),
+                            Box::new([]),
+                        );
+                        self.ty_can_be_exported_silently(&req_ty, seen)
+                    });
+                    let assoc_ok = iface.associated_types.iter().all(|assoc| {
+                        let bound_ok = assoc.bound.as_ref().is_none_or(|b| {
+                            let bty = cg::Ty::Interface(
+                                b.name.clone(),
+                                b.generics.clone(),
+                                b.associated_types.clone(),
+                            );
+                            self.ty_can_be_exported_silently(&bty, seen)
+                        });
+                        let def_ok = assoc
+                            .default
+                            .as_ref()
+                            .is_none_or(|d| self.ty_can_be_exported_silently(d, seen));
+                        bound_ok && def_ok
+                    });
+                    requires_ok
+                        && assoc_ok
+                        && iface
+                            .fields
+                            .iter()
+                            .all(|f| self.ty_can_be_exported_silently(&f.ty, seen))
                         && iface.methods.iter().all(|m| {
-                            m.function
-                                .arguments
-                                .iter()
-                                .all(|a| self.ty_can_be_exported_silently(&a.ty, seen))
+                            let mbounds_ok = self
+                                .meta
+                                .interfaces
+                                .get(name)
+                                .and_then(|im| im.method_generic_bounds.get(&m.function.name))
+                                .is_none_or(|bs| {
+                                    bs.iter().all(|b| self.ty_can_be_exported_silently(b, seen))
+                                });
+                            mbounds_ok
+                                && m.function
+                                    .arguments
+                                    .iter()
+                                    .all(|a| self.ty_can_be_exported_silently(&a.ty, seen))
                                 && self.ty_can_be_exported_silently(&m.function.return_type, seen)
                                 && m.function
                                     .throws
@@ -1337,6 +1457,17 @@ impl ClosureCtx<'_> {
                 } else {
                     true
                 }
+            }
+            cg::Ty::AssociatedTypeProjection {
+                base, interface, ..
+            } => {
+                let iface_ty = cg::Ty::Interface(
+                    interface.name.clone(),
+                    interface.generics.clone(),
+                    interface.associated_types.clone(),
+                );
+                self.ty_can_be_exported_silently(base, seen)
+                    && self.ty_can_be_exported_silently(&iface_ty, seen)
             }
             cg::Ty::TypeAlias(name) => {
                 if !name.is_local()
@@ -1389,6 +1520,7 @@ fn build_meta_index(
 ) -> RawMetaIndex {
     let mut classes = HashMap::new();
     let mut enums = HashMap::new();
+    let mut interfaces = HashMap::new();
     let mut root_free_funcs = HashMap::new();
     let mut root_tagged_impl_methods = Vec::new();
 
@@ -1407,6 +1539,7 @@ fn build_meta_index(
 
     for (pkg_idx, pkg) in packages.iter().enumerate() {
         let is_root = pkg_idx == root;
+        let scope = program.scope(pkg_idx);
         for types in pkg.meta.rows.types.values() {
             for row in types.values() {
                 match row {
@@ -1428,15 +1561,38 @@ fn build_meta_index(
                             .map(|(_, _, a)| a.bridge_export.clone())
                             .collect();
                         let mut method_exports = HashMap::new();
+                        let mut method_generic_bounds = HashMap::new();
                         for m in methods {
                             if let Some(be) = &m.bridge_export {
                                 method_exports.insert(m.name.clone(), be.clone());
                             }
+                            let mbounds: Vec<cg::Ty> = m
+                                .generic_param_bounds
+                                .iter()
+                                .flatten()
+                                .filter_map(|iface| {
+                                    scope.lower_interface_bound(
+                                        generic_params
+                                            .iter()
+                                            .chain(&m.generic_params)
+                                            .map(|p| p.name().clone()),
+                                        iface,
+                                    )
+                                })
+                                .collect();
+                            if !mbounds.is_empty() {
+                                method_generic_bounds.insert(m.name.clone(), mbounds);
+                            }
                         }
-                        let generic_bound_ifaces = generic_param_bounds
+                        let generic_bounds = generic_param_bounds
                             .iter()
                             .flatten()
-                            .map(|iface| key_of(pkg_idx, &iface.name))
+                            .filter_map(|iface| {
+                                scope.lower_interface_bound(
+                                    generic_params.iter().map(|p| p.name().clone()),
+                                    iface,
+                                )
+                            })
                             .collect();
                         classes.insert(
                             key,
@@ -1450,7 +1606,8 @@ fn build_meta_index(
                                 field_names,
                                 field_exports,
                                 method_exports,
-                                generic_bound_ifaces,
+                                generic_bounds,
+                                method_generic_bounds,
                             },
                         );
                     }
@@ -1479,7 +1636,57 @@ fn build_meta_index(
                             },
                         );
                     }
-                    ExportedType::TypeAlias { .. } | ExportedType::Interface { .. } => {}
+                    ExportedType::Interface {
+                        qtn,
+                        self_param,
+                        generic_params,
+                        param_bounds,
+                        required_methods,
+                        default_methods,
+                        ..
+                    } => {
+                        let key = key_of(pkg_idx, qtn);
+                        let generic_bounds = param_bounds
+                            .iter()
+                            .flatten()
+                            .filter_map(|iface| {
+                                scope.lower_interface_bound(
+                                    std::iter::once(self_param.name().clone())
+                                        .chain(generic_params.iter().map(|p| p.name().clone())),
+                                    iface,
+                                )
+                            })
+                            .collect();
+                        let mut method_generic_bounds = HashMap::new();
+                        for m in required_methods.iter().chain(default_methods) {
+                            let mbounds: Vec<cg::Ty> = m
+                                .generic_param_bounds
+                                .iter()
+                                .flatten()
+                                .filter_map(|iface| {
+                                    scope.lower_interface_bound(
+                                        std::iter::once(self_param.name().clone())
+                                            .chain(generic_params.iter().map(|p| p.name().clone()))
+                                            .chain(
+                                                m.generic_params.iter().map(|p| p.name().clone()),
+                                            ),
+                                        iface,
+                                    )
+                                })
+                                .collect();
+                            if !mbounds.is_empty() {
+                                method_generic_bounds.insert(m.name.clone(), mbounds);
+                            }
+                        }
+                        interfaces.insert(
+                            key,
+                            InterfaceMeta {
+                                generic_bounds,
+                                method_generic_bounds,
+                            },
+                        );
+                    }
+                    ExportedType::TypeAlias { .. } => {}
                 }
             }
         }
@@ -1494,17 +1701,22 @@ fn build_meta_index(
                     }
                     let qtn = WireName::own(ns.clone(), name.clone());
                     let key = key_of(pkg_idx, &qtn);
-                    let generic_bound_ifaces = row
+                    let generic_bounds = row
                         .generic_param_bounds
                         .iter()
                         .flatten()
-                        .map(|iface| key_of(pkg_idx, &iface.name))
+                        .filter_map(|iface| {
+                            scope.lower_interface_bound(
+                                row.generic_params.iter().map(|p| p.name().clone()),
+                                iface,
+                            )
+                        })
                         .collect();
                     root_free_funcs.insert(
                         key,
                         FreeFuncMeta {
                             export: row.bridge_export.clone(),
-                            generic_bound_ifaces,
+                            generic_bounds,
                         },
                     );
                 }
@@ -1536,9 +1748,168 @@ fn build_meta_index(
     RawMetaIndex {
         classes,
         enums,
+        interfaces,
         root_free_funcs,
         root_tagged_impl_methods,
         prelude_packages,
+    }
+}
+
+fn normalize_impl_ty(
+    ty: &cg::Ty,
+    generic_params: &[Name],
+    non_rec_aliases: &HashMap<cg::Name, cg::Ty>,
+    depth: usize,
+) -> cg::Ty {
+    if depth > 64 {
+        return cg::Ty::Unknown;
+    }
+    match ty {
+        cg::Ty::TypeVar(param) => {
+            if let Some(idx) = generic_params.iter().position(|g| g == param.name()) {
+                cg::Ty::TypeVar(cg::ParamTy::new(0, Name::new(format!("$T{idx}"))))
+            } else {
+                ty.clone()
+            }
+        }
+        cg::Ty::Media(kind) => cg::Ty::Class(media_class_name(*kind), Box::new([])),
+        cg::Ty::Literal(lit, _) => cg::Ty::Literal(lit.clone(), cg::Freshness::Regular),
+        cg::Ty::TypeAlias(name) => match non_rec_aliases.get(name) {
+            Some(resolved) => {
+                normalize_impl_ty(resolved, generic_params, non_rec_aliases, depth + 1)
+            }
+            None => ty.clone(),
+        },
+        cg::Ty::Class(name, args) => cg::Ty::Class(
+            name.clone(),
+            args.iter()
+                .map(|a| normalize_impl_ty(a, generic_params, non_rec_aliases, depth + 1))
+                .collect(),
+        ),
+        cg::Ty::Interface(name, args, assoc) => {
+            let mut norm_assoc: Vec<(Name, cg::Ty)> = assoc
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        normalize_impl_ty(v, generic_params, non_rec_aliases, depth + 1),
+                    )
+                })
+                .collect();
+            norm_assoc.sort_by(|a, b| a.0.cmp(&b.0));
+            cg::Ty::Interface(
+                name.clone(),
+                args.iter()
+                    .map(|a| normalize_impl_ty(a, generic_params, non_rec_aliases, depth + 1))
+                    .collect(),
+                norm_assoc.into_boxed_slice(),
+            )
+        }
+        cg::Ty::List(inner) => cg::Ty::List(Box::new(normalize_impl_ty(
+            inner,
+            generic_params,
+            non_rec_aliases,
+            depth + 1,
+        ))),
+        cg::Ty::Map { key, value } => cg::Ty::Map {
+            key: Box::new(normalize_impl_ty(
+                key,
+                generic_params,
+                non_rec_aliases,
+                depth + 1,
+            )),
+            value: Box::new(normalize_impl_ty(
+                value,
+                generic_params,
+                non_rec_aliases,
+                depth + 1,
+            )),
+        },
+        cg::Ty::Tuple(items) => cg::Ty::Tuple(
+            items
+                .iter()
+                .map(|i| normalize_impl_ty(i, generic_params, non_rec_aliases, depth + 1))
+                .collect(),
+        ),
+        cg::Ty::Union(items) => cg::Ty::Union(
+            items
+                .iter()
+                .map(|i| normalize_impl_ty(i, generic_params, non_rec_aliases, depth + 1))
+                .collect(),
+        )
+        .canonicalize(),
+        cg::Ty::Function {
+            params,
+            ret,
+            throws,
+        } => cg::Ty::Function {
+            params: params
+                .iter()
+                .map(|p| cg::CallableParam {
+                    name: None,
+                    ty: normalize_impl_ty(&p.ty, generic_params, non_rec_aliases, depth + 1),
+                    mode: p.mode,
+                })
+                .collect(),
+            ret: Box::new(normalize_impl_ty(
+                ret,
+                generic_params,
+                non_rec_aliases,
+                depth + 1,
+            )),
+            throws: Box::new(normalize_impl_ty(
+                throws,
+                generic_params,
+                non_rec_aliases,
+                depth + 1,
+            )),
+        },
+        cg::Ty::Future(v, e) => cg::Ty::Future(
+            Box::new(normalize_impl_ty(
+                v,
+                generic_params,
+                non_rec_aliases,
+                depth + 1,
+            )),
+            Box::new(normalize_impl_ty(
+                e,
+                generic_params,
+                non_rec_aliases,
+                depth + 1,
+            )),
+        ),
+        cg::Ty::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } => cg::Ty::AssociatedTypeProjection {
+            base: Box::new(normalize_impl_ty(
+                base,
+                generic_params,
+                non_rec_aliases,
+                depth + 1,
+            )),
+            interface: Box::new(cg::InterfaceBound::new(
+                interface.name.clone(),
+                interface
+                    .generics
+                    .iter()
+                    .map(|g| normalize_impl_ty(g, generic_params, non_rec_aliases, depth + 1))
+                    .collect(),
+                interface
+                    .associated_types
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            normalize_impl_ty(v, generic_params, non_rec_aliases, depth + 1),
+                        )
+                    })
+                    .collect(),
+            )),
+            member: member.clone(),
+        },
+        _ => ty.clone(),
     }
 }
 
@@ -2468,5 +2839,302 @@ mod tests {
             Vec::new(),
             Name::new("_AliasInt"),
         )));
+    }
+
+    #[test]
+    fn generic_bound_concrete_type_arg_requires_export() {
+        let mut meta = empty_meta("app");
+        meta.rows.types.entry(Vec::new()).or_default().insert(
+            Name::new("Secret"),
+            class_row("Secret", vec![("tok", Ty::String, None)], vec![], None),
+        );
+        meta.rows.types.entry(Vec::new()).or_default().insert(
+            Name::new("Container"),
+            ExportedType::Interface {
+                qtn: WireName::own(Vec::new(), Name::new("Container")),
+                docstring: None,
+                self_param: ParamTy::new(0, Name::new("Self")),
+                generic_params: vec![ParamTy::new(1, Name::new("T"))],
+                param_bounds: vec![vec![]],
+                requires: Vec::new(),
+                associated_types: Vec::new(),
+                fields: Vec::new(),
+                required_methods: Vec::new(),
+                default_methods: Vec::new(),
+                in_class_only: false,
+                default_impl: None,
+            },
+        );
+        let mut f = fn_row(
+            "leak_bound",
+            vec![("x", Ty::TypeVar(ParamTy::new(0, Name::new("T"))))],
+            Ty::Int,
+            Some(BridgeExportAttrs::default()),
+        );
+        f.generic_params = vec![ParamTy::new(0, Name::new("T"))];
+        f.generic_param_bounds = vec![vec![Interface {
+            name: WireName::own(Vec::new(), Name::new("Container")),
+            generics: Box::new([Ty::Class(
+                WireName::own(Vec::new(), Name::new("Secret")),
+                Box::new([]),
+            )]),
+            associated_types: Box::new([]),
+        }]];
+        meta.rows
+            .functions
+            .entry(Vec::new())
+            .or_default()
+            .insert(Name::new("leak_bound"), f);
+
+        let err =
+            pool_from_bmeta_for_bridge(&single_pkg(&meta), 0, &BridgeExportOptions::default())
+                .expect_err("bound referencing unexported Secret must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("Secret"), "expected Secret in error: {msg}");
+    }
+
+    #[test]
+    fn specialized_impl_edges_distinguish_interface_args() {
+        let mut meta = empty_meta("app");
+        meta.rows.types.entry(Vec::new()).or_default().insert(
+            Name::new("Secret"),
+            class_row("Secret", vec![("v", Ty::Int, None)], vec![], None),
+        );
+        meta.rows.types.entry(Vec::new()).or_default().insert(
+            Name::new("Val"),
+            class_row(
+                "Val",
+                vec![("x", Ty::Int, None)],
+                vec![],
+                Some(BridgeExportAttrs::default()),
+            ),
+        );
+        meta.rows.types.entry(Vec::new()).or_default().insert(
+            Name::new("Into"),
+            ExportedType::Interface {
+                qtn: WireName::own(Vec::new(), Name::new("Into")),
+                docstring: None,
+                self_param: ParamTy::new(0, Name::new("Self")),
+                generic_params: vec![ParamTy::new(1, Name::new("T"))],
+                param_bounds: vec![vec![]],
+                requires: Vec::new(),
+                associated_types: Vec::new(),
+                fields: Vec::new(),
+                required_methods: Vec::new(),
+                default_methods: Vec::new(),
+                in_class_only: false,
+                default_impl: None,
+            },
+        );
+        // Val implements Into<int> (valid) AND Val implements Into<Secret> (3-way leak -> stripped)
+        meta.rows.impls.push(ExportedImpl {
+            interface: Interface {
+                name: WireName::own(Vec::new(), Name::new("Into")),
+                generics: Box::new([Ty::Int]),
+                associated_types: Box::new([]),
+            },
+            for_ty_pattern: Ty::Class(WireName::own(Vec::new(), Name::new("Val")), Box::new([])),
+            generic_params: Vec::new(),
+            param_bounds: Vec::new(),
+            associated_types: Vec::new(),
+            field_links: Vec::new(),
+            methods: Vec::new(),
+        });
+        meta.rows.impls.push(ExportedImpl {
+            interface: Interface {
+                name: WireName::own(Vec::new(), Name::new("Into")),
+                generics: Box::new([Ty::Class(
+                    WireName::own(Vec::new(), Name::new("Secret")),
+                    Box::new([]),
+                )]),
+                associated_types: Box::new([]),
+            },
+            for_ty_pattern: Ty::Class(WireName::own(Vec::new(), Name::new("Val")), Box::new([])),
+            generic_params: Vec::new(),
+            param_bounds: Vec::new(),
+            associated_types: Vec::new(),
+            field_links: Vec::new(),
+            methods: Vec::new(),
+        });
+
+        let res =
+            pool_from_bmeta_for_bridge(&single_pkg(&meta), 0, &BridgeExportOptions::default())
+                .expect("Val implements Into<int> should survive while Into<Secret> is stripped");
+
+        let val_name = cg::Name::qualified(Package::Local, Vec::new(), Name::new("Val"));
+        let into_name = cg::Name::qualified(Package::Local, Vec::new(), Name::new("Into"));
+        let secret_name = cg::Name::qualified(Package::Local, Vec::new(), Name::new("Secret"));
+        let int_edge = ImplEdgeKey {
+            class: val_name.clone(),
+            interface: into_name.clone(),
+            for_ty: cg::Ty::Class(val_name.clone(), Box::new([])),
+            interface_args: vec![cg::Ty::Int],
+        };
+        let secret_edge = ImplEdgeKey {
+            class: val_name.clone(),
+            interface: into_name,
+            for_ty: cg::Ty::Class(val_name, Box::new([])),
+            interface_args: vec![cg::Ty::Class(secret_name, Box::new([]))],
+        };
+        assert!(res.plan.exported_impl_edges.contains(&int_edge));
+        assert!(!res.plan.exported_impl_edges.contains(&secret_edge));
+    }
+
+    #[test]
+    fn foreign_method_returning_interface_with_unlisted_requires_is_silently_omitted() {
+        let mut unlisted = empty_meta("unlisted");
+        unlisted.rows.types.entry(Vec::new()).or_default().insert(
+            Name::new("SecretIface"),
+            ExportedType::Interface {
+                qtn: WireName::own(Vec::new(), Name::new("SecretIface")),
+                docstring: None,
+                self_param: ParamTy::new(0, Name::new("Self")),
+                generic_params: Vec::new(),
+                param_bounds: Vec::new(),
+                requires: Vec::new(),
+                associated_types: Vec::new(),
+                fields: Vec::new(),
+                required_methods: Vec::new(),
+                default_methods: Vec::new(),
+                in_class_only: false,
+                default_impl: None,
+            },
+        );
+
+        let mut dep = empty_meta("dep");
+        dep.dependencies = baml_type::wire::Dependencies {
+            entries: vec![baml_type::wire::Locator::Package {
+                digest: [0; 32],
+                edges: Vec::new(),
+            }],
+            own: vec![baml_type::wire::Edge {
+                name: Name::new("unlisted"),
+                to: baml_type::wire::DepSlot(1),
+            }],
+        };
+        // PublicIface in `dep` requires `unlisted.SecretIface`.
+        dep.rows.types.entry(Vec::new()).or_default().insert(
+            Name::new("PublicIface"),
+            ExportedType::Interface {
+                qtn: WireName::own(Vec::new(), Name::new("PublicIface")),
+                docstring: None,
+                self_param: ParamTy::new(0, Name::new("Self")),
+                generic_params: Vec::new(),
+                param_bounds: Vec::new(),
+                requires: vec![Interface {
+                    name: WireName::qualified(
+                        baml_type::wire::DepSlot(1),
+                        Vec::new(),
+                        Name::new("SecretIface"),
+                    ),
+                    generics: Box::new([]),
+                    associated_types: Box::new([]),
+                }],
+                associated_types: Vec::new(),
+                fields: Vec::new(),
+                required_methods: Vec::new(),
+                default_methods: Vec::new(),
+                in_class_only: false,
+                default_impl: None,
+            },
+        );
+        dep.rows.types.entry(Vec::new()).or_default().insert(
+            Name::new("Client"),
+            class_row(
+                "Client",
+                vec![],
+                vec![
+                    fn_row(
+                        "ok_method",
+                        vec![],
+                        Ty::Int,
+                        Some(BridgeExportAttrs::default()),
+                    ),
+                    fn_row(
+                        "leaky_iface",
+                        vec![],
+                        Ty::Interface(
+                            WireName::own(Vec::new(), Name::new("PublicIface")),
+                            Box::new([]),
+                            Box::new([]),
+                        ),
+                        Some(BridgeExportAttrs::default()),
+                    ),
+                ],
+                None,
+            ),
+        );
+
+        let mut root = empty_meta("app");
+        root.dependencies = baml_type::wire::Dependencies {
+            entries: vec![baml_type::wire::Locator::Package {
+                digest: [0; 32],
+                edges: Vec::new(),
+            }],
+            own: vec![baml_type::wire::Edge {
+                name: Name::new("dep"),
+                to: baml_type::wire::DepSlot(1),
+            }],
+        };
+        root.rows.functions.entry(Vec::new()).or_default().insert(
+            Name::new("get_client"),
+            fn_row(
+                "get_client",
+                vec![],
+                Ty::Class(
+                    WireName::qualified(
+                        baml_type::wire::DepSlot(1),
+                        Vec::new(),
+                        Name::new("Client"),
+                    ),
+                    Box::new([]),
+                ),
+                Some(BridgeExportAttrs::default()),
+            ),
+        );
+
+        let packages = vec![
+            PoolPackage {
+                meta: &root,
+                language: None,
+                edges: vec![(Name::new("dep"), 1)],
+                label: Name::new("app"),
+            },
+            PoolPackage {
+                meta: &dep,
+                language: None,
+                edges: vec![(Name::new("unlisted"), 2)],
+                label: Name::new("dep"),
+            },
+            PoolPackage {
+                meta: &unlisted,
+                language: None,
+                edges: vec![],
+                label: Name::new("unlisted"),
+            },
+        ];
+        let res = pool_from_bmeta_for_bridge(
+            &packages,
+            0,
+            &BridgeExportOptions {
+                export_packages: vec!["dep".to_string()],
+                require_uppercase_exports: false,
+            },
+        )
+        .expect(
+            "foreign method returning interface with unlisted requires must be silently omitted",
+        );
+
+        let client_key = cg::Name::qualified(
+            Package::Dep(Name::new("dep")),
+            Vec::new(),
+            Name::new("Client"),
+        );
+        let methods = &res.plan.exported_methods[&client_key];
+        assert!(methods.contains(&Name::new("ok_method")));
+        assert!(
+            !methods.contains(&Name::new("leaky_iface")),
+            "leaky_iface should be silently omitted, got {methods:?}"
+        );
     }
 }

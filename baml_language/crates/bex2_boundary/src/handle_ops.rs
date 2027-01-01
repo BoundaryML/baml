@@ -356,16 +356,72 @@ fn validate_instance_field(
             let fty = if let Some(concrete_tid) = lib.program.class_id(actual_cls) {
                 let concrete_def = lib.program.type_def(concrete_tid);
                 if let TypeKind::Class {
-                    fields: cfields, ..
+                    fields: cfields,
+                    physical_field_tys,
+                    ..
                 } = &concrete_def.kind
-                    && let Some(cf) = cfields.iter().find(|f| f.slot_index == concrete_idx)
                 {
-                    resolve_class_field_ty(lib, val, concrete_def, cf, strict_generic_args)?
+                    if let Some(cf) = cfields.iter().find(|f| f.slot_index == concrete_idx) {
+                        resolve_class_field_ty(lib, val, concrete_def, cf, strict_generic_args)?
+                    } else if let Some(raw_ty) = physical_field_tys.get(concrete_idx) {
+                        let tmp = crate::program::Field {
+                            name: fields
+                                .get(field_idx as usize)
+                                .map_or_else(|| format!("slot_{concrete_idx}"), |f| f.name.clone()),
+                            ty: raw_ty.clone(),
+                            slot_index: concrete_idx,
+                        };
+                        resolve_class_field_ty(lib, val, concrete_def, &tmp, strict_generic_args)?
+                    } else {
+                        fields
+                            .get(field_idx as usize)
+                            .map_or(Ty::Unknown, |f| f.ty.clone())
+                    }
                 } else {
                     fields
                         .get(field_idx as usize)
                         .map_or(Ty::Unknown, |f| f.ty.clone())
                 }
+            } else if let Some(cls_field) =
+                unsafe { actual_cls.as_ref().fields().get(concrete_idx) }
+            {
+                let mut targs = Vec::with_capacity(cls_type_args);
+                for i in 0..cls_type_args {
+                    let ta_tp = Worker::instance_type_arg(val, i).and_then(Worker::value_as_type);
+                    let ta = if strict_generic_args {
+                        let tp = ta_tp.ok_or_else(|| {
+                            set_last_error(
+                                RC_ERR_TYPE_MISMATCH,
+                                "type_mismatch",
+                                format!(
+                                    "generic type argument {i} of `{}` is missing",
+                                    qualified_class_name(actual_cls)
+                                ),
+                            )
+                        })?;
+                        type_from_type_ref_strict(
+                            lib,
+                            tp,
+                            &format!(
+                                "field `{}` of `{}`",
+                                &*cls_field.name,
+                                qualified_class_name(actual_cls)
+                            ),
+                        )?
+                    } else {
+                        ta_tp
+                            .and_then(|tp| type_from_type_ref_opt(lib, tp))
+                            .unwrap_or(Ty::Unknown)
+                    };
+                    targs.push(ta);
+                }
+                lib.program
+                    .ty_of_template_with_args(&cls_field.ty, &targs)
+                    .unwrap_or_else(|_| {
+                        fields
+                            .get(field_idx as usize)
+                            .map_or(Ty::Unknown, |f| f.ty.clone())
+                    })
             } else {
                 fields
                     .get(field_idx as usize)
@@ -1750,11 +1806,27 @@ fn format_repr<'s>(
                         return;
                     }
                     Some(tid)
+                        if matches!(
+                            program.type_def(tid).kind,
+                            TypeKind::Class {
+                                exported: false,
+                                ..
+                            }
+                        ) =>
+                    {
+                        let _ = std::fmt::Write::write_fmt(
+                            budget,
+                            format_args!("<unexported {cls_name}>"),
+                        );
+                        return;
+                    }
+                    Some(tid)
                         if match &program.type_def(tid).kind {
                             TypeKind::Opaque => true,
                             TypeKind::Class {
                                 fields,
                                 constructible: false,
+                                ..
                             } => fields.is_empty(),
                             _ => false,
                         } =>

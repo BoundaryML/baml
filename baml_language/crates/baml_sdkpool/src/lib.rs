@@ -33,7 +33,7 @@ use baml_type::{
 };
 pub use bridge_export::{
     BridgeExportError, BridgeExportOptions, BridgeExportPlan, BridgeExportResult,
-    ExportedClassLayout, pool_from_bmeta_for_bridge,
+    ExportedClassLayout, ImplEdgeKey, pool_from_bmeta_for_bridge,
 };
 
 pub struct PoolPackage<'a> {
@@ -135,7 +135,7 @@ impl<'p, 'a> Program<'p, 'a> {
         })
     }
 
-    fn scope(&self, index: usize) -> Scope<'_, 'p, 'a> {
+    pub(crate) fn scope(&self, index: usize) -> Scope<'_, 'p, 'a> {
         let package = &self.packages[index];
         let mut aliases = HashMap::new();
         let mut all_bodies = HashMap::new();
@@ -588,6 +588,26 @@ impl Scope<'_, '_, '_> {
             watchers: Vec::new(),
             origin: row_origin(row_index),
         }
+    }
+
+    pub(crate) fn lower_interface_bound(
+        &self,
+        generics: impl IntoIterator<Item = Name>,
+        interface: &Interface<WireName>,
+    ) -> Option<cg::Ty> {
+        if !self.binds(|check| interface.try_map_heads(&mut |head| check(head))) {
+            return None;
+        }
+        let generic_names: Vec<Name> = generics.into_iter().collect();
+        let _scope = self.in_scope(generic_names.iter());
+        let mut visiting = HashSet::new();
+        let mut budget = MAX_ALIAS_EXPANSION_NODES;
+        let bound = self.bound(interface, None, &mut visiting, &mut budget);
+        Some(cg::Ty::Interface(
+            bound.name,
+            bound.generics,
+            bound.associated_types,
+        ))
     }
 
     fn bound(

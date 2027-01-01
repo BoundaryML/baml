@@ -197,7 +197,7 @@ const JS_RESERVED: &[&str] = &[
     "eval",
 ];
 
-fn is_js_reserved(name: &str) -> bool {
+pub(crate) fn is_js_reserved(name: &str) -> bool {
     JS_RESERVED.contains(&name)
 }
 
@@ -1025,11 +1025,29 @@ fn render_native_class_ts(
     if c.constructible {
         let has_renamed_field = props.iter().any(|(name, wire, ..)| name != wire);
         if has_renamed_field {
+            let mut allowed_keys: Vec<String> = props
+                .iter()
+                .map(|(name, ..)| crate::ts_string(name))
+                .collect();
+            if is_generic {
+                allowed_keys.push("\"$types\"".to_string());
+            }
+            let _ = writeln!(
+                out,
+                "      if (initOrToken !== null && typeof initOrToken === \"object\") {{\n\
+                 \x20       const $allowed = new Set([{}]);\n\
+                 \x20       for (const $k of Object.keys(initOrToken)) {{\n\
+                 \x20         if (!$allowed.has($k)) throw new TypeError(\"{}: unknown field \" + JSON.stringify($k));\n\
+                 \x20       }}\n\
+                 \x20     }}",
+                allowed_keys.join(", "),
+                c.name,
+            );
             let mut entries = Vec::with_capacity(props.len() + usize::from(is_generic));
             for (name, wire, ..) in &props {
                 let w = crate::ts_string(wire);
                 let n = crate::ts_string(name);
-                entries.push(format!("{w}: initOrToken?.[{n}]"));
+                entries.push(format!("[{w}]: initOrToken?.[{n}]"));
             }
             if is_generic {
                 entries.push("$types: initOrToken?.$types".to_string());

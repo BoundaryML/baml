@@ -51,6 +51,7 @@ pub fn describe(program: &Program) -> Json {
                 TypeKind::Class {
                     fields,
                     constructible,
+                    ..
                 } => {
                     j["kind"] = json!("class");
                     j["type_params"] = json!(t.type_params);
