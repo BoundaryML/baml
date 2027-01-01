@@ -148,7 +148,7 @@ impl LocalDelivery {
         )
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     fn start(
         directory: PathBuf,
         config: LocalDeliveryConfig,
@@ -223,17 +223,6 @@ impl LocalDelivery {
             result,
             worker: Mutex::new(Some(worker)),
         })
-    }
-
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn with_test_writer(
-        directory: PathBuf,
-        config: LocalDeliveryConfig,
-        write: impl FnMut(&SealedFile) -> Result<(), LocalDeliveryError> + Send + 'static,
-        on_failure: impl FnOnce(&LocalDeliveryError) + Send + 'static,
-    ) -> io::Result<Self> {
-        Self::start(directory, config, write, on_failure)
     }
 
     pub fn directory(&self) -> &Path {

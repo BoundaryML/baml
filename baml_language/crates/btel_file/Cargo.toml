@@ -7,9 +7,6 @@ rust-version = { workspace = true }
 license = { workspace = true }
 description = "Bounded local delivery and recovery of Btel recording files"
 
-[features]
-test-support = [  ]
-
 [lints]
 workspace = true
 

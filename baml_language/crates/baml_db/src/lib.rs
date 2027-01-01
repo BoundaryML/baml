@@ -9,6 +9,7 @@ pub mod outside;
 pub mod program;
 pub use baml_project_root as project_resolution;
 pub mod stdlib_prefix;
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod unit;
 pub mod workspace;
@@ -42,5 +43,7 @@ pub use project_resolution::{
     find_baml_project_root_from_ancestors, project_search_dir, project_source_root,
     resolve_project_search_start,
 };
+pub use baml_compiler2_mir::OptLevel;
 pub use salsa::Setter;
-pub use testing::{OptLevel, assert_no_diagnostic_errors, setup_test_db};
+#[cfg(any(test, feature = "testing"))]
+pub use testing::{assert_no_diagnostic_errors, setup_test_db};

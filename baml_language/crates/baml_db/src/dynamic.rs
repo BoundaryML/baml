@@ -326,6 +326,7 @@ pub fn link_dynamic_package(
 }
 
 /// Requests as a running program makes them, for tests.
+#[cfg(any(test, feature = "testing"))]
 pub mod testing {
     use super::{
         DynamicCompileRequest, DynamicPackage, MacroRuns, MountedPackageNode, OptLevel,

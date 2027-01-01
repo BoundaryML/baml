@@ -13,6 +13,9 @@ license = { workspace = true }
 [lib]
 doctest = false
 
+[features]
+testing = [  ]
+
 [lints]
 workspace = true
 
