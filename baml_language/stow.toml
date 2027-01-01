@@ -109,7 +109,7 @@ allow_dev = ["*"]
 [[rules]]
 crates = ["baml_*"]
 deps = ["bex2_abi"]
-allow = ["baml_cranelift", "baml_native_compiler", "baml_native_plan", "baml_wasm", "baml_wasm_compiler"]
+allow = ["baml_build", "baml_cranelift", "baml_native_compiler", "baml_native_plan", "baml_wasm", "baml_wasm_compiler"]
 allow_dev = ["*"]
 
 [[rules]]
@@ -136,7 +136,7 @@ allow = ["baml_cli", "baml_query_btel"]
 [[rules]]
 crates = ["baml_*"]
 deps = ["baml_db"]
-allow = ["baml_cli", "baml_compiler2_metrics", "baml_fmt", "baml_ide", "baml_lsp", "baml_macros", "baml_native_compiler", "baml_test_support", "baml_wasm_compiler"]
+allow = ["baml_build", "baml_cli", "baml_compiler2_metrics", "baml_fmt", "baml_ide", "baml_lsp", "baml_macros", "baml_native_compiler", "baml_test_support", "baml_wasm_compiler"]
 
 [[rules]]
 crates = ["baml_*"]
@@ -183,12 +183,12 @@ allow_dev = ["baml_native"]
 [[rules]]
 crates = ["baml_*"]
 deps = ["baml_bcu"]
-allow = ["baml_cli", "baml_compiler2_*", "baml_cranelift", "baml_db", "baml_mir_linker", "baml_native_compiler", "baml_native_plan", "baml_rust_workspace", "baml_sdkpool", "baml_wasm", "baml_wasm_compiler"]
+allow = ["baml_build", "baml_cli", "baml_compiler2_*", "baml_cranelift", "baml_db", "baml_mir_linker", "baml_native_compiler", "baml_native_plan", "baml_rust_workspace", "baml_sdkpool", "baml_wasm", "baml_wasm_compiler"]
 
 [[rules]]
 crates = ["baml_*"]
 deps = ["baml_mir_linker"]
-allow = ["baml_cli", "baml_cranelift", "baml_db", "baml_native_compiler", "baml_native_plan", "baml_wasm", "baml_wasm_compiler"]
+allow = ["baml_build", "baml_cli", "baml_cranelift", "baml_db", "baml_native_compiler", "baml_native_plan", "baml_wasm", "baml_wasm_compiler"]
 
 # ----- bex2_*: the runtime ---------------------------------------------------
 

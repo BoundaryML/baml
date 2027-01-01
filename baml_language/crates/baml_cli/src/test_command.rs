@@ -877,14 +877,19 @@ impl TestArgs {
             types: Vec::new(),
             globals: Vec::new(),
         };
-        crate::native_build::optimize_for_roots(&mut linked, &roots, opt_level);
+        baml_build::native_build::optimize_for_roots(&mut linked, &roots, opt_level);
         let pack_mode = baml_cranelift::PackMode::Single {
             func: driver_target.func_id,
             display_name: driver_target.display_name.clone(),
         };
         let (mut child, _temp_guard, exe_display) = match invocation.recipe {
             Some(crate::recipe::Recipe::NodeWasm) => {
-                let runner = crate::wasm_build::compile_temp_wasm_runner(
+                let wasm_config = invocation.native_flags.build_config(
+                    baml_build::native_link::WASM_TARGET_TRIPLE,
+                    baml_build::native_build::NativeBuildProfile::Dev,
+                    reporter,
+                );
+                let runner = baml_build::wasm_build::compile_temp_wasm_runner(
                     "baml-test-node-wasm-",
                     "baml_test_node_wasm",
                     &session.db,
@@ -892,12 +897,11 @@ impl TestArgs {
                     &linked,
                     &roots,
                     &pack_mode,
-                    &invocation.native_flags,
-                    &crate::wasm_build::TempWasmRunOptions {
+                    &wasm_config.as_native_config(),
+                    &baml_build::wasm_build::TempWasmRunOptions {
                         opt_level: Some(opt_level),
                         ..Default::default()
                     },
-                    reporter,
                 )?;
                 reporter.spin(
                     if invocation.list {
@@ -1479,7 +1483,11 @@ impl TestArgs {
                                 types: Vec::new(),
                                 globals: Vec::new(),
                             };
-                            crate::native_build::optimize_for_roots(&mut linked, &roots, opt_level);
+                            baml_build::native_build::optimize_for_roots(
+                                &mut linked,
+                                &roots,
+                                opt_level,
+                            );
                             let pack_mode = baml_cranelift::PackMode::Single {
                                 func: driver_target.func_id,
                                 display_name: driver_target.display_name.clone(),
@@ -1672,7 +1680,7 @@ impl TestArgs {
                                     types: Vec::new(),
                                     globals: Vec::new(),
                                 };
-                                crate::native_build::optimize_for_roots(
+                                baml_build::native_build::optimize_for_roots(
                                     &mut linked,
                                     &roots,
                                     opt_level,

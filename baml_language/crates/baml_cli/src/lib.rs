@@ -9,7 +9,6 @@
 )]
 
 pub(crate) mod auth;
-pub(crate) mod boundary_manifest;
 pub(crate) mod check_command;
 pub(crate) mod cloud;
 mod cloud_config;
@@ -27,8 +26,6 @@ pub(crate) mod init_command;
 pub(crate) mod lsp;
 pub(crate) mod macros;
 pub(crate) mod mir_command;
-pub(crate) mod native_build;
-pub mod native_link;
 pub(crate) mod optional_duration;
 pub(crate) mod output;
 pub(crate) mod pack_command;
@@ -48,7 +45,6 @@ pub(crate) mod telemetry_command;
 pub(crate) mod test_command;
 pub(crate) mod unit_command;
 pub(crate) mod util;
-pub(crate) mod wasm_build;
 
 use anyhow::Result;
 

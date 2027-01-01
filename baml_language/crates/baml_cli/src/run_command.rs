@@ -556,7 +556,7 @@ impl RunArgs {
             types: Vec::new(),
             globals: Vec::new(),
         };
-        crate::native_build::optimize_for_roots(
+        baml_build::native_build::optimize_for_roots(
             &mut linked,
             &roots,
             crate::project_session::CLI_OPT_LEVEL,
@@ -589,12 +589,17 @@ impl RunArgs {
                 let (output_override, forwarded_args) =
                     prepare_cli_args(&linked, &pack_mode, &effective_args, false)?;
                 let effective_format = output_override.unwrap_or(self.output_format);
-                let run_opts = crate::wasm_build::TempWasmRunOptions {
+                let run_opts = baml_build::wasm_build::TempWasmRunOptions {
                     guest_argv: Some(self.build_argv(&resolved.display_name)),
                     output_format_json: matches!(effective_format, OutputFormat::Json),
                     opt_level: None,
                 };
-                let runner = crate::wasm_build::compile_temp_wasm_runner(
+                let wasm_config = self.native_flags.build_config(
+                    baml_build::native_link::WASM_TARGET_TRIPLE,
+                    baml_build::native_build::NativeBuildProfile::Dev,
+                    reporter,
+                );
+                let runner = baml_build::wasm_build::compile_temp_wasm_runner(
                     "baml-run-node-wasm-",
                     "baml_run_node_wasm",
                     &db,
@@ -602,9 +607,8 @@ impl RunArgs {
                     &linked,
                     &roots,
                     &pack_mode,
-                    &self.native_flags,
+                    &wasm_config.as_native_config(),
                     &run_opts,
-                    reporter,
                 )?;
                 let status = std::process::Command::new("node")
                     .arg(&runner.entry_mjs)
@@ -661,7 +665,7 @@ impl RunArgs {
                 types: Vec::new(),
                 globals: Vec::new(),
             };
-            crate::native_build::optimize_for_roots(
+            baml_build::native_build::optimize_for_roots(
                 &mut linked,
                 &roots,
                 crate::project_session::CLI_OPT_LEVEL,
@@ -735,7 +739,7 @@ impl RunArgs {
             types: Vec::new(),
             globals: Vec::new(),
         };
-        crate::native_build::optimize_for_roots(
+        baml_build::native_build::optimize_for_roots(
             &mut linked,
             &roots,
             crate::project_session::CLI_OPT_LEVEL,
@@ -782,7 +786,7 @@ impl RunArgs {
             types: Vec::new(),
             globals: Vec::new(),
         };
-        crate::native_build::optimize_for_roots(
+        baml_build::native_build::optimize_for_roots(
             &mut linked,
             &roots,
             crate::project_session::CLI_OPT_LEVEL,
@@ -819,12 +823,17 @@ impl RunArgs {
             let (output_override, forwarded_args) =
                 prepare_cli_args(linked, pack_mode, child_args, false)?;
             let effective_format = output_override.unwrap_or(self.output_format);
-            let run_opts = crate::wasm_build::TempWasmRunOptions {
+            let run_opts = baml_build::wasm_build::TempWasmRunOptions {
                 guest_argv: Some(self.build_argv(entry_token)),
                 output_format_json: matches!(effective_format, OutputFormat::Json),
                 opt_level: None,
             };
-            let runner = crate::wasm_build::compile_temp_wasm_runner(
+            let wasm_config = self.native_flags.build_config(
+                baml_build::native_link::WASM_TARGET_TRIPLE,
+                baml_build::native_build::NativeBuildProfile::Dev,
+                reporter,
+            );
+            let runner = baml_build::wasm_build::compile_temp_wasm_runner(
                 "baml-run-wasm-",
                 "baml_run_wasm",
                 db,
@@ -832,11 +841,11 @@ impl RunArgs {
                 linked,
                 roots,
                 pack_mode,
-                &self.native_flags,
+                &wasm_config.as_native_config(),
                 &run_opts,
-                reporter,
             )?;
-            let st = crate::wasm_build::spawn_node_inherited(&runner.entry_mjs, &forwarded_args)?;
+            let st =
+                baml_build::wasm_build::spawn_node_inherited(&runner.entry_mjs, &forwarded_args)?;
             drop(runner);
             st
         } else {

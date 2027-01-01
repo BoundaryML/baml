@@ -15,6 +15,16 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use baml_build::{
+    native_build::{NativeBuildProfile, PreparedRust, RustBuilder},
+    native_link::{self, ExtraLinkInputs, NativeOutputKind},
+};
+use baml_db::{
+    ProjectDatabase, SourceRoot,
+    baml_compiler2_hir::package::{program_order, world_roots},
+};
+use baml_mir_linker::LinkedMirProgram;
+use baml_native_plan::reach::ReachableSet;
 use baml_rust_workspace::package::{STRICT_FEATURE, suffixed, types_crate_name};
 use sha2::{Digest as _, Sha256};
 
@@ -28,17 +38,77 @@ use super::{
     project::{RustPackage, complete, lock},
     read, relative, slashes, write, write_inside,
 };
-use crate::{
-    native_build::{NativeBuildConfig, NativeBuildProfile},
-    native_link::{self, ExtraLinkInputs, NativeOutputKind},
-};
+use crate::reporter::Reporter;
+
+pub(crate) struct RustBuildConfig<'a> {
+    pub(crate) target_triple: &'a str,
+    pub(crate) profile: NativeBuildProfile,
+    pub(crate) rust: RustOptions,
+    pub(crate) for_macros: bool,
+    pub(crate) reporter: &'a Reporter,
+}
+
+impl RustBuilder for RustBuildConfig<'_> {
+    fn prepare<'a>(
+        &'a self,
+        db: &'a ProjectDatabase,
+        root: SourceRoot,
+        linked: &'a LinkedMirProgram,
+        reach: &'a ReachableSet,
+    ) -> baml_build::Result<Option<PreparedRust<'a>>> {
+        let needed: Vec<_> = reach.user_rust_packages().collect();
+        if needed.is_empty() {
+            return Ok(None);
+        }
+        let home = super::home_of(db, root);
+        let in_program: Vec<SourceRoot> = world_roots(db, root)
+            .iter()
+            .copied()
+            .filter(|package| *package == root || !package.files(db).is_empty())
+            .collect();
+        let mut packages = Vec::new();
+        let mut sources = Vec::new();
+        for (source, package) in program_order(db, root, &in_program)
+            .into_iter()
+            .zip(&linked.packages)
+        {
+            if needed.contains(&package.idx) {
+                sources.push(source);
+                match super::sync(db, source, &home)
+                    .map_err(|err| baml_build::BuildError::msg(format!("{err:#}")))?
+                {
+                    Some(package) => packages.push(package),
+                    None => {
+                        return Err(baml_build::BuildError::msg(format!(
+                            "package `{}` has no Rust files",
+                            package.display_name
+                        )));
+                    }
+                }
+            }
+        }
+        let all = super::sync_all(db, &sources, &home)
+            .map_err(|err| baml_build::BuildError::msg(format!("{err:#}")))?;
+        let package_names = packages
+            .iter()
+            .map(|package| package.name.clone())
+            .collect();
+        Ok(Some(PreparedRust {
+            package_names,
+            build: Box::new(move |output_kind| {
+                build(&packages, &all, &home, output_kind, self)
+                    .map_err(|err| baml_build::BuildError::msg(format!("{err:#}")))
+            }),
+        }))
+    }
+}
 
 pub(crate) fn build(
     packages: &[RustPackage],
     all: &[RustPackage],
     project: &Home,
     output_kind: NativeOutputKind,
-    config: &NativeBuildConfig<'_>,
+    config: &RustBuildConfig<'_>,
 ) -> Result<ExtraLinkInputs> {
     let started = Instant::now();
     let cargo = Cargo::find(config.rust)?;
@@ -421,7 +491,7 @@ fn project_lockfile(
     cargo: &Cargo,
     home: &Path,
     manifest: &HomeManifest,
-    config: &NativeBuildConfig<'_>,
+    config: &RustBuildConfig<'_>,
 ) -> Result<String> {
     if manifest.generated.is_empty() {
         return lock_without_rust(cargo, home, config);
@@ -456,7 +526,7 @@ fn lock_program(
 
 /// The `Cargo.lock` of a project that has no Rust, but uses packages that do.
 /// Cargo cannot write it, because there is no `Cargo.toml` for it.
-fn lock_without_rust(cargo: &Cargo, home: &Path, config: &NativeBuildConfig<'_>) -> Result<String> {
+fn lock_without_rust(cargo: &Cargo, home: &Path, config: &RustBuildConfig<'_>) -> Result<String> {
     let path = home.join(CARGO_LOCK);
     let before = if path.is_file() {
         read(&path)?

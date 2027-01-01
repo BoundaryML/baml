@@ -1,8 +1,8 @@
 //! The boundary manifest of `baml pack --native --shared`: what the library
-//! exports, and facts about the exported functions that the run-time export
-//! table does not carry, computed from the linked MIR (see
-//! `bex2_boundary/src/manifest.rs` for the format). The linker side is
-//! `native_shared.rs`.
+//! exports, and facts about the exported functions, generic classes,
+//! interfaces, and recursive aliases that the run-time export table does not
+//! carry, computed from the linked MIR into a typed
+//! [`bex2_abi::boundary_manifest::BoundaryManifest`].
 //!
 //! What is exported:
 //! - the root package's free functions and the methods of its classes;
@@ -30,6 +30,12 @@ use baml_bcu::{
     },
 };
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
+use bex2_abi::boundary_manifest::{
+    BOUNDARY_MANIFEST_VERSION, BoundaryManifest, ManifestAlias, ManifestBound, ManifestCoverage,
+    ManifestFunction, ManifestGenericClass, ManifestGenericSig, ManifestImplFacts,
+    ManifestInterface, ManifestInterfaceField, ManifestInterfaceMethod, ManifestInterfaceParam,
+    ManifestLiteral, ManifestNotExported, ManifestProjectionImpl, ManifestTy, QualifiedPath,
+};
 use serde_json::{Value as Json, json};
 
 const EXPORT_PACKAGES_ENV: &str = "BAML_BOUNDARY_EXPORT_PACKAGES";
@@ -40,7 +46,7 @@ const PLAN_OUT_ENV: &str = "BAML_BOUNDARY_PLAN_OUT";
 /// surface needs whatever the program is. `baml.spawn.CancelToken` (`new`,
 /// `any`, `cancel`, `is_cancelled`): a cancel token passed as a call option
 /// is made and fired through these.
-pub(crate) const DEFAULT_OTHER_PACKAGES: &[&str] = &["baml.spawn.CancelToken"];
+pub const DEFAULT_OTHER_PACKAGES: &[&str] = &["baml.spawn.CancelToken"];
 
 enum OtherPackages {
     None,
@@ -92,7 +98,7 @@ impl OtherPackages {
     }
 }
 
-pub(crate) struct ExportPlan {
+pub struct ExportPlan {
     pub funcs: Vec<(FuncId, String)>,
     pub types: Vec<TypeDefId>,
     names: Vec<String>,
@@ -457,14 +463,11 @@ fn reachable_handle_classes(linked: &LinkedMirProgram, root_funcs: &[FuncId]) ->
         .collect()
 }
 
-pub(crate) fn plan_exports_with(
-    linked: &LinkedMirProgram,
-    export_packages: Option<&str>,
-) -> ExportPlan {
+pub fn plan_exports_with(linked: &LinkedMirProgram, export_packages: Option<&str>) -> ExportPlan {
     plan_exports_for_targets(linked, export_packages, None)
 }
 
-pub(crate) fn plan_exports_for_targets(
+pub fn plan_exports_for_targets(
     linked: &LinkedMirProgram,
     export_packages: Option<&str>,
     selected_root_funcs: Option<&[FuncId]>,
@@ -935,7 +938,7 @@ fn interface_targets(
 /// `for` over a list or a map (`Iterable.iter` on the container,
 /// `Iterator.next` on the iterator it returned) go straight to the
 /// standard library's own iterators.
-pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]) -> Vec<bool> {
+pub fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]) -> Vec<bool> {
     let it = Iteration::new(linked);
     let mut waits = vec![false; count];
     let mut callers: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -1242,142 +1245,127 @@ fn pin_projections(t: &TyTemplate, bounds: &[Vec<RuntimeInterfaceBound>]) -> TyT
     out
 }
 
-/// A signature type as the manifest's template JSON, which
-/// `bex2_boundary::program` reads for a generic function: `{"k": kind,
-/// ...}`; `tp` is a type parameter (frame slot `i`); classes, enums and
-/// interfaces name their package (`p`), namespace (`ns`) and name (`n`).
-fn template_json(linked: &LinkedMirProgram, t: &TyTemplate) -> Json {
+fn qualified_path(linked: &LinkedMirProgram, id: TypeDefId) -> QualifiedPath {
+    let (pkg, td) = linked.type_def(id);
+    QualifiedPath {
+        package: linked.package(*pkg).display_name.to_string(),
+        namespace: td
+            .namespace
+            .iter()
+            .map(baml_db::Name::as_str)
+            .collect::<Vec<_>>()
+            .join("."),
+        name: td.name.to_string(),
+    }
+}
+
+fn manifest_literal(lit: &baml_db::Literal) -> ManifestLiteral {
+    match lit {
+        baml_db::Literal::Int(i) => ManifestLiteral::Int(*i),
+        baml_db::Literal::Bigint(b) => ManifestLiteral::Bigint(b.to_string()),
+        baml_db::Literal::Float(f) => ManifestLiteral::Float(f.clone()),
+        baml_db::Literal::String(s) => ManifestLiteral::String(s.clone()),
+        baml_db::Literal::Bool(b) => ManifestLiteral::Bool(*b),
+    }
+}
+
+/// Lowers a MIR [`TyTemplate`] into a typed [`ManifestTy`] for
+/// [`BoundaryManifest`].
+fn template_ty(linked: &LinkedMirProgram, t: &TyTemplate) -> ManifestTy {
     let all = |ts: &[TyTemplate]| {
         ts.iter()
-            .map(|t| template_json(linked, t))
+            .map(|t| template_ty(linked, t))
             .collect::<Vec<_>>()
     };
-    let named = |k: &str, id: TypeDefId| {
-        let (pkg, td) = linked.type_def(id);
-        json!({
-            "k": k,
-            "p": linked.package(*pkg).display_name.as_str(),
-            "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
-            "n": td.name.as_str(),
-        })
-    };
     match t {
-        TyTemplate::Null => json!({"k": "null"}),
-        TyTemplate::Bool => json!({"k": "bool"}),
-        TyTemplate::Int => json!({"k": "int"}),
-        TyTemplate::Float => json!({"k": "float"}),
-        TyTemplate::String => json!({"k": "string"}),
-        TyTemplate::Uint8Array => json!({"k": "bytes"}),
-        TyTemplate::Bigint => json!({"k": "bigint"}),
-        TyTemplate::Unknown => json!({"k": "unknown"}),
-        TyTemplate::Never => json!({"k": "never"}),
-        TyTemplate::Type => json!({"k": "type"}),
-        TyTemplate::TypeArgRef(i) => json!({"k": "tp", "i": i}),
-        TyTemplate::Literal(lit, _) => match lit {
-            baml_db::Literal::Int(i) => json!({"k": "lit", "int": i}),
-            baml_db::Literal::Bigint(b) => json!({"k": "lit", "bigint": b.to_string()}),
-            baml_db::Literal::Float(f) => json!({"k": "lit", "float": f}),
-            baml_db::Literal::String(s) => json!({"k": "lit", "string": s}),
-            baml_db::Literal::Bool(b) => json!({"k": "lit", "bool": b}),
+        TyTemplate::Null => ManifestTy::Null,
+        TyTemplate::Bool => ManifestTy::Bool,
+        TyTemplate::Int => ManifestTy::Int,
+        TyTemplate::Float => ManifestTy::Float,
+        TyTemplate::String => ManifestTy::String,
+        TyTemplate::Uint8Array => ManifestTy::Bytes,
+        TyTemplate::Bigint => ManifestTy::Bigint,
+        TyTemplate::Unknown => ManifestTy::Unknown,
+        TyTemplate::Never => ManifestTy::Never,
+        TyTemplate::Type => ManifestTy::Type,
+        TyTemplate::TypeArgRef(i) => ManifestTy::TypeParam(*i),
+        TyTemplate::Literal(lit, _) => ManifestTy::Literal(manifest_literal(lit)),
+        TyTemplate::Class(id, args) => ManifestTy::Class {
+            path: qualified_path(linked, *id),
+            args: all(args),
         },
-        TyTemplate::Class(id, args) => {
-            let mut j = named("class", *id);
-            j["args"] = json!(all(args));
-            j
-        }
-        TyTemplate::Enum(id) => named("enum", *id),
-        TyTemplate::EnumVariant(id, v) => {
-            let mut j = named("variant", *id);
-            j["v"] = json!(v.as_str());
-            j
-        }
-        TyTemplate::Interface(id, args, assoc) => {
-            let mut j = named("iface", *id);
-            if !args.is_empty() {
-                j["args"] = json!(all(args));
-            }
-            if !assoc.is_empty() {
-                j["assoc"] = json!(
-                    assoc
-                        .iter()
-                        .map(|(n, t)| json!([n.as_str(), template_json(linked, t)]))
-                        .collect::<Vec<_>>()
-                );
-            }
-            j
-        }
-        TyTemplate::List(i) => json!({"k": "list", "of": template_json(linked, i)}),
-        TyTemplate::Map { key, value } => json!({
-            "k": "map",
-            "key": template_json(linked, key),
-            "value": template_json(linked, value),
-        }),
-        TyTemplate::Tuple(ts) => json!({"k": "tuple", "items": all(ts)}),
-        TyTemplate::Union(ts) => json!({"k": "union", "members": all(ts)}),
+        TyTemplate::Enum(id) => ManifestTy::Enum(qualified_path(linked, *id)),
+        TyTemplate::EnumVariant(id, v) => ManifestTy::EnumVariant {
+            path: qualified_path(linked, *id),
+            variant: v.to_string(),
+        },
+        TyTemplate::Interface(id, args, assoc) => ManifestTy::Interface {
+            path: qualified_path(linked, *id),
+            args: all(args),
+            assoc: assoc
+                .iter()
+                .map(|(n, t)| (n.to_string(), template_ty(linked, t)))
+                .collect(),
+        },
+        TyTemplate::List(i) => ManifestTy::List(Box::new(template_ty(linked, i))),
+        TyTemplate::Map { key, value } => ManifestTy::Map {
+            key: Box::new(template_ty(linked, key)),
+            value: Box::new(template_ty(linked, value)),
+        },
+        TyTemplate::Tuple(ts) => ManifestTy::Tuple(all(ts)),
+        TyTemplate::Union(ts) => ManifestTy::Union(all(ts)),
         TyTemplate::Function {
             params,
             ret,
             throws,
         } => {
-            let mut obj = serde_json::Map::new();
-            obj.insert("k".to_string(), json!("fn"));
-            obj.insert(
-                "params".to_string(),
-                json!(
-                    params
-                        .iter()
-                        .map(|p| template_json(linked, &p.ty))
-                        .collect::<Vec<_>>()
-                ),
-            );
-            if params
+            let param_layout = if params
                 .iter()
                 .any(|p| p.mode == baml_bcu::mir::FunctionParamMode::Optional)
             {
-                obj.insert(
-                    "param_layout".to_string(),
-                    json!(
-                        params
-                            .iter()
-                            .map(|p| {
-                                if p.mode == baml_bcu::mir::FunctionParamMode::Optional {
-                                    json!(p.name.as_deref().unwrap_or(""))
-                                } else {
-                                    serde_json::Value::Null
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                    ),
-                );
+                params
+                    .iter()
+                    .map(|p| {
+                        if p.mode == baml_bcu::mir::FunctionParamMode::Optional {
+                            Some(p.name.as_deref().unwrap_or("").to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            ManifestTy::Function {
+                params: params.iter().map(|p| template_ty(linked, &p.ty)).collect(),
+                param_layout,
+                ret: Box::new(template_ty(linked, ret)),
+                throws: Box::new(template_ty(linked, throws)),
             }
-            obj.insert("ret".to_string(), template_json(linked, ret));
-            obj.insert("throws".to_string(), template_json(linked, throws));
-            serde_json::Value::Object(obj)
         }
-        TyTemplate::Future(v, e) => json!({
-            "k": "future",
-            "of": template_json(linked, v),
-            "throws": template_json(linked, e),
-        }),
+        TyTemplate::Future(v, e) => ManifestTy::Future {
+            value: Box::new(template_ty(linked, v)),
+            throws: Box::new(template_ty(linked, e)),
+        },
         // A recursive type alias, by name: its body is in the manifest's
         // `aliases` (the export table unrolls it once, `unknown` at the
         // self-references; the library checks values against the alias).
-        TyTemplate::TypeAlias(id) => named("alias", *id),
+        TyTemplate::TypeAlias(id) => ManifestTy::Alias(qualified_path(linked, *id)),
         // A projection whose base is not pinned (`pin_projections` reduced
         // the pinned ones): the library resolves it when an instantiation
         // makes its base match one of the implementors listed here, each
         // with the member's binding. An implementor may have type
         // parameters of its own (`implements Bag` in `Wrap<U>`: pattern
-        // `Wrap<U>`, binding `U[]`): they are written `{"k": "ip", "i": n}`,
-        // apart from the function's own (`tp`), and bound by matching the
-        // pattern against the base. An interface with type arguments lists
+        // `Wrap<U>`, binding `U[]`): they are written `ImplParam(n)`,
+        // apart from the function's own (`TypeParam`), and bound by matching
+        // the pattern against the base. An interface with type arguments lists
         // no implementor: the library refuses an instantiation that needs it.
         TyTemplate::AssociatedTypeProjection {
             base,
             interface,
             member,
         } => {
-            let impls: Vec<Json> = if interface.generics.is_empty() {
+            let impls: Vec<ManifestProjectionImpl> = if interface.generics.is_empty() {
                 linked
                     .impl_rules
                     .iter()
@@ -1389,188 +1377,113 @@ fn template_json(linked: &LinkedMirProgram, t: &TyTemplate) -> Json {
                             .interface_assoc
                             .iter()
                             .find(|(name, _)| name == member)?;
-                        Some(json!({
-                            "for": impl_params(template_json(linked, &rule.for_ty_pattern)),
-                            "ty": impl_params(template_json(linked, binding)),
-                        }))
+                        Some(ManifestProjectionImpl {
+                            for_ty: template_ty(linked, &rule.for_ty_pattern).into_impl_params(),
+                            ty: template_ty(linked, binding).into_impl_params(),
+                        })
                     })
                     .collect()
             } else {
                 Vec::new()
             };
             let (_, iface) = linked.type_def(interface.name);
-            json!({
-                "k": "proj",
-                "base": template_json(linked, base),
-                "impls": impls,
-                "member": format!("{}.{member}", iface.name),
-            })
+            ManifestTy::Projection {
+                base: Box::new(template_ty(linked, base)),
+                impls,
+                member: format!("{}.{member}", iface.name),
+            }
         }
-        _ => json!({"k": "erased"}),
+        _ => ManifestTy::Erased,
     }
 }
 
-fn impl_params(mut j: Json) -> Json {
-    match &mut j {
-        Json::Object(m) => {
-            if m.get("k").and_then(Json::as_str) == Some("tp") {
-                m.insert("k".to_string(), json!("ip"));
-            }
-            for v in m.values_mut() {
-                *v = impl_params(std::mem::take(v));
-            }
-        }
-        Json::Array(items) => {
-            for v in items.iter_mut() {
-                *v = impl_params(std::mem::take(v));
-            }
-        }
-        _ => {}
-    }
-    j
-}
-
-fn realized_json(linked: &LinkedMirProgram, t: &RealizedTy) -> Json {
+fn realized_ty(linked: &LinkedMirProgram, t: &RealizedTy) -> ManifestTy {
     let all = |ts: &[RealizedTy]| {
         ts.iter()
-            .map(|t| realized_json(linked, t))
+            .map(|t| realized_ty(linked, t))
             .collect::<Vec<_>>()
     };
-    let named = |k: &str, id: TypeDefId| {
-        let (pkg, td) = linked.type_def(id);
-        json!({
-            "k": k,
-            "p": linked.package(*pkg).display_name.as_str(),
-            "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
-            "n": td.name.as_str(),
-        })
-    };
     match t {
-        RealizedTy::Null => json!({"k": "null"}),
-        RealizedTy::Bool => json!({"k": "bool"}),
-        RealizedTy::Int => json!({"k": "int"}),
-        RealizedTy::Float => json!({"k": "float"}),
-        RealizedTy::String => json!({"k": "string"}),
-        RealizedTy::Uint8Array => json!({"k": "bytes"}),
-        RealizedTy::Bigint => json!({"k": "bigint"}),
-        RealizedTy::Unknown => json!({"k": "unknown"}),
-        RealizedTy::Never => json!({"k": "never"}),
-        RealizedTy::Type => json!({"k": "type"}),
-        RealizedTy::Literal(lit, _) => match lit {
-            baml_db::Literal::Int(i) => json!({"k": "lit", "int": i}),
-            baml_db::Literal::Bigint(b) => json!({"k": "lit", "bigint": b.to_string()}),
-            baml_db::Literal::Float(f) => json!({"k": "lit", "float": f}),
-            baml_db::Literal::String(s) => json!({"k": "lit", "string": s}),
-            baml_db::Literal::Bool(b) => json!({"k": "lit", "bool": b}),
+        RealizedTy::Null => ManifestTy::Null,
+        RealizedTy::Bool => ManifestTy::Bool,
+        RealizedTy::Int => ManifestTy::Int,
+        RealizedTy::Float => ManifestTy::Float,
+        RealizedTy::String => ManifestTy::String,
+        RealizedTy::Uint8Array => ManifestTy::Bytes,
+        RealizedTy::Bigint => ManifestTy::Bigint,
+        RealizedTy::Unknown => ManifestTy::Unknown,
+        RealizedTy::Never => ManifestTy::Never,
+        RealizedTy::Type => ManifestTy::Type,
+        RealizedTy::Literal(lit, _) => ManifestTy::Literal(manifest_literal(lit)),
+        RealizedTy::Class(id, args) => ManifestTy::Class {
+            path: qualified_path(linked, *id),
+            args: all(args),
         },
-        RealizedTy::Class(id, args) => {
-            let mut j = named("class", *id);
-            j["args"] = json!(all(args));
-            j
-        }
-        RealizedTy::Enum(id) => named("enum", *id),
-        RealizedTy::EnumVariant(id, v) => {
-            let mut j = named("variant", *id);
-            j["v"] = json!(v.as_str());
-            j
-        }
-        RealizedTy::Interface(id, args, assoc) => {
-            let mut j = named("iface", *id);
-            if !args.is_empty() {
-                j["args"] = json!(all(args));
-            }
-            if !assoc.is_empty() {
-                j["assoc"] = json!(
-                    assoc
-                        .iter()
-                        .map(|(n, t)| json!([n.as_str(), realized_json(linked, t)]))
-                        .collect::<Vec<_>>()
-                );
-            }
-            j
-        }
-        RealizedTy::List(i) => json!({"k": "list", "of": realized_json(linked, i)}),
-        RealizedTy::Map { key, value } => json!({
-            "k": "map",
-            "key": realized_json(linked, key),
-            "value": realized_json(linked, value),
-        }),
-        RealizedTy::Tuple(ts) => json!({"k": "tuple", "items": all(ts)}),
-        RealizedTy::Union(ts) => json!({"k": "union", "members": all(ts)}),
-        RealizedTy::TypeAlias(id) => named("alias", *id),
-        _ => json!({"k": "erased"}),
+        RealizedTy::Enum(id) => ManifestTy::Enum(qualified_path(linked, *id)),
+        RealizedTy::EnumVariant(id, v) => ManifestTy::EnumVariant {
+            path: qualified_path(linked, *id),
+            variant: v.to_string(),
+        },
+        RealizedTy::Interface(id, args, assoc) => ManifestTy::Interface {
+            path: qualified_path(linked, *id),
+            args: all(args),
+            assoc: assoc
+                .iter()
+                .map(|(n, t)| (n.to_string(), realized_ty(linked, t)))
+                .collect(),
+        },
+        RealizedTy::List(i) => ManifestTy::List(Box::new(realized_ty(linked, i))),
+        RealizedTy::Map { key, value } => ManifestTy::Map {
+            key: Box::new(realized_ty(linked, key)),
+            value: Box::new(realized_ty(linked, value)),
+        },
+        RealizedTy::Tuple(ts) => ManifestTy::Tuple(all(ts)),
+        RealizedTy::Union(ts) => ManifestTy::Union(all(ts)),
+        RealizedTy::TypeAlias(id) => ManifestTy::Alias(qualified_path(linked, *id)),
+        _ => ManifestTy::Erased,
     }
 }
 
-fn runtime_ty_json(linked: &LinkedMirProgram, t: &RuntimeTy) -> Json {
-    let all = |ts: &[RuntimeTy]| {
-        ts.iter()
-            .map(|t| runtime_ty_json(linked, t))
-            .collect::<Vec<_>>()
-    };
-    let named = |k: &str, id: TypeDefId| {
-        let (pkg, td) = linked.type_def(id);
-        json!({
-            "k": k,
-            "p": linked.package(*pkg).display_name.as_str(),
-            "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
-            "n": td.name.as_str(),
-        })
-    };
+fn runtime_ty(linked: &LinkedMirProgram, t: &RuntimeTy) -> ManifestTy {
+    let all = |ts: &[RuntimeTy]| ts.iter().map(|t| runtime_ty(linked, t)).collect::<Vec<_>>();
     match t {
-        RuntimeTy::Null => json!({"k": "null"}),
-        RuntimeTy::Bool => json!({"k": "bool"}),
-        RuntimeTy::Int => json!({"k": "int"}),
-        RuntimeTy::Float => json!({"k": "float"}),
-        RuntimeTy::String => json!({"k": "string"}),
-        RuntimeTy::Uint8Array => json!({"k": "bytes"}),
-        RuntimeTy::Bigint => json!({"k": "bigint"}),
-        RuntimeTy::Unknown => json!({"k": "unknown"}),
-        RuntimeTy::Never => json!({"k": "never"}),
-        RuntimeTy::Type => json!({"k": "type"}),
-        RuntimeTy::Literal(lit, _) => match lit {
-            baml_db::Literal::Int(i) => json!({"k": "lit", "int": i}),
-            baml_db::Literal::Bigint(b) => json!({"k": "lit", "bigint": b.to_string()}),
-            baml_db::Literal::Float(f) => json!({"k": "lit", "float": f}),
-            baml_db::Literal::String(s) => json!({"k": "lit", "string": s}),
-            baml_db::Literal::Bool(b) => json!({"k": "lit", "bool": b}),
+        RuntimeTy::Null => ManifestTy::Null,
+        RuntimeTy::Bool => ManifestTy::Bool,
+        RuntimeTy::Int => ManifestTy::Int,
+        RuntimeTy::Float => ManifestTy::Float,
+        RuntimeTy::String => ManifestTy::String,
+        RuntimeTy::Uint8Array => ManifestTy::Bytes,
+        RuntimeTy::Bigint => ManifestTy::Bigint,
+        RuntimeTy::Unknown => ManifestTy::Unknown,
+        RuntimeTy::Never => ManifestTy::Never,
+        RuntimeTy::Type => ManifestTy::Type,
+        RuntimeTy::Literal(lit, _) => ManifestTy::Literal(manifest_literal(lit)),
+        RuntimeTy::Class(id, args) => ManifestTy::Class {
+            path: qualified_path(linked, *id),
+            args: all(args),
         },
-        RuntimeTy::Class(id, args) => {
-            let mut j = named("class", *id);
-            j["args"] = json!(all(args));
-            j
-        }
-        RuntimeTy::Enum(id) => named("enum", *id),
-        RuntimeTy::EnumVariant(id, v) => {
-            let mut j = named("variant", *id);
-            j["v"] = json!(v.as_str());
-            j
-        }
-        RuntimeTy::Interface(id, args, assoc) => {
-            let mut j = named("iface", *id);
-            if !args.is_empty() {
-                j["args"] = json!(all(args));
-            }
-            if !assoc.is_empty() {
-                j["assoc"] = json!(
-                    assoc
-                        .iter()
-                        .map(|(n, t)| json!([n.as_str(), runtime_ty_json(linked, t)]))
-                        .collect::<Vec<_>>()
-                );
-            }
-            j
-        }
-        RuntimeTy::List(i) => json!({"k": "list", "of": runtime_ty_json(linked, i)}),
-        RuntimeTy::Map { key, value } => json!({
-            "k": "map",
-            "key": runtime_ty_json(linked, key),
-            "value": runtime_ty_json(linked, value),
-        }),
-        RuntimeTy::Tuple(ts) => json!({"k": "tuple", "items": all(ts)}),
-        RuntimeTy::Union(ts) => json!({"k": "union", "members": all(ts)}),
-        RuntimeTy::TypeAlias(id) => named("alias", *id),
-        _ => json!({"k": "erased"}),
+        RuntimeTy::Enum(id) => ManifestTy::Enum(qualified_path(linked, *id)),
+        RuntimeTy::EnumVariant(id, v) => ManifestTy::EnumVariant {
+            path: qualified_path(linked, *id),
+            variant: v.to_string(),
+        },
+        RuntimeTy::Interface(id, args, assoc) => ManifestTy::Interface {
+            path: qualified_path(linked, *id),
+            args: all(args),
+            assoc: assoc
+                .iter()
+                .map(|(n, t)| (n.to_string(), runtime_ty(linked, t)))
+                .collect(),
+        },
+        RuntimeTy::List(i) => ManifestTy::List(Box::new(runtime_ty(linked, i))),
+        RuntimeTy::Map { key, value } => ManifestTy::Map {
+            key: Box::new(runtime_ty(linked, key)),
+            value: Box::new(runtime_ty(linked, value)),
+        },
+        RuntimeTy::Tuple(ts) => ManifestTy::Tuple(all(ts)),
+        RuntimeTy::Union(ts) => ManifestTy::Union(all(ts)),
+        RuntimeTy::TypeAlias(id) => ManifestTy::Alias(qualified_path(linked, *id)),
+        _ => ManifestTy::Erased,
     }
 }
 
@@ -1609,131 +1522,116 @@ fn sdk_ty_mentions_self(ty: &baml_sdkgen_types::Ty, self_param: &str) -> bool {
     }
 }
 
-fn sdk_ty_to_template_json(
+fn sdk_name_path(n: &baml_sdkgen_types::Name) -> QualifiedPath {
+    QualifiedPath {
+        package: n.package().to_string(),
+        namespace: n
+            .namespace()
+            .iter()
+            .map(baml_db::Name::as_str)
+            .collect::<Vec<_>>()
+            .join("."),
+        name: n.name().to_string(),
+    }
+}
+
+fn sdk_ty_to_manifest_ty(
     pool: &baml_sdkgen_types::SymbolPool,
     ty: &baml_sdkgen_types::Ty,
     tp_names: &[String],
     self_param: &str,
-    self_iface_json: &Json,
-) -> Json {
+    self_iface_ty: &ManifestTy,
+) -> ManifestTy {
     use baml_sdkgen_types::Ty as STy;
-    let named = |k: &str, n: &baml_sdkgen_types::Name| {
-        json!({
-            "k": k,
-            "p": n.package().as_str(),
-            "ns": n.namespace().iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
-            "n": n.name().as_str(),
-        })
-    };
-    let rec = |t: &STy| sdk_ty_to_template_json(pool, t, tp_names, self_param, self_iface_json);
+    let rec = |t: &STy| sdk_ty_to_manifest_ty(pool, t, tp_names, self_param, self_iface_ty);
     match ty {
-        STy::Null => json!({"k": "null"}),
-        STy::Bool => json!({"k": "bool"}),
-        STy::Int => json!({"k": "int"}),
-        STy::Float => json!({"k": "float"}),
-        STy::String => json!({"k": "string"}),
-        STy::Uint8Array => json!({"k": "bytes"}),
-        STy::Bigint => json!({"k": "bigint"}),
-        STy::Unknown => json!({"k": "unknown"}),
-        STy::Never => json!({"k": "never"}),
-        STy::Type => json!({"k": "type"}),
-        STy::Literal(lit, _) => match lit {
-            baml_db::Literal::Int(i) => json!({"k": "lit", "int": i}),
-            baml_db::Literal::Bigint(b) => json!({"k": "lit", "bigint": b.to_string()}),
-            baml_db::Literal::Float(f) => json!({"k": "lit", "float": f}),
-            baml_db::Literal::String(s) => json!({"k": "lit", "string": s}),
-            baml_db::Literal::Bool(b) => json!({"k": "lit", "bool": b}),
-        },
+        STy::Null => ManifestTy::Null,
+        STy::Bool => ManifestTy::Bool,
+        STy::Int => ManifestTy::Int,
+        STy::Float => ManifestTy::Float,
+        STy::String => ManifestTy::String,
+        STy::Uint8Array => ManifestTy::Bytes,
+        STy::Bigint => ManifestTy::Bigint,
+        STy::Unknown => ManifestTy::Unknown,
+        STy::Never => ManifestTy::Never,
+        STy::Type => ManifestTy::Type,
+        STy::Literal(lit, _) => ManifestTy::Literal(manifest_literal(lit)),
         STy::TypeVar(p) => {
             if p.name() == self_param {
-                self_iface_json.clone()
+                self_iface_ty.clone()
             } else if let Some(idx) = tp_names.iter().position(|n| n == p.name()) {
-                json!({"k": "tp", "i": idx})
+                ManifestTy::TypeParam(idx as u32)
             } else {
-                json!({"k": "unknown"})
+                ManifestTy::Unknown
             }
         }
-        STy::Class(n, args) => {
-            let mut j = named("class", n);
-            if !args.is_empty() {
-                j["args"] = json!(args.iter().map(rec).collect::<Vec<_>>());
-            }
-            j
-        }
-        STy::Enum(n) => named("enum", n),
-        STy::EnumVariant(n, v) => {
-            let mut j = named("variant", n);
-            j["v"] = json!(v.as_str());
-            j
-        }
-        STy::Interface(n, args, assoc) => {
-            let mut j = named("iface", n);
-            if !args.is_empty() {
-                j["args"] = json!(args.iter().map(rec).collect::<Vec<_>>());
-            }
-            if !assoc.is_empty() {
-                j["assoc"] = json!(
-                    assoc
-                        .iter()
-                        .map(|(k, v)| json!([k.as_str(), rec(v)]))
-                        .collect::<Vec<_>>()
-                );
-            }
-            j
-        }
-        STy::List(i) => json!({"k": "list", "of": rec(i)}),
-        STy::Map { key, value } => json!({"k": "map", "key": rec(key), "value": rec(value)}),
-        STy::Tuple(ts) => json!({"k": "tuple", "items": ts.iter().map(rec).collect::<Vec<_>>()}),
-        STy::Union(ts) => json!({"k": "union", "members": ts.iter().map(rec).collect::<Vec<_>>()}),
+        STy::Class(n, args) => ManifestTy::Class {
+            path: sdk_name_path(n),
+            args: args.iter().map(rec).collect(),
+        },
+        STy::Enum(n) => ManifestTy::Enum(sdk_name_path(n)),
+        STy::EnumVariant(n, v) => ManifestTy::EnumVariant {
+            path: sdk_name_path(n),
+            variant: v.to_string(),
+        },
+        STy::Interface(n, args, assoc) => ManifestTy::Interface {
+            path: sdk_name_path(n),
+            args: args.iter().map(rec).collect(),
+            assoc: assoc.iter().map(|(k, v)| (k.to_string(), rec(v))).collect(),
+        },
+        STy::List(i) => ManifestTy::List(Box::new(rec(i))),
+        STy::Map { key, value } => ManifestTy::Map {
+            key: Box::new(rec(key)),
+            value: Box::new(rec(value)),
+        },
+        STy::Tuple(ts) => ManifestTy::Tuple(ts.iter().map(rec).collect()),
+        STy::Union(ts) => ManifestTy::Union(ts.iter().map(rec).collect()),
         STy::Function {
             params,
             ret,
             throws,
         } => {
-            let mut obj = serde_json::Map::new();
-            obj.insert("k".to_string(), json!("fn"));
-            obj.insert(
-                "params".to_string(),
-                json!(params.iter().map(|p| rec(&p.ty)).collect::<Vec<_>>()),
-            );
-            if params
+            let param_layout = if params
                 .iter()
                 .any(|p| p.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional)
             {
-                obj.insert(
-                    "param_layout".to_string(),
-                    json!(
-                        params
-                            .iter()
-                            .map(|p| {
-                                if p.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional {
-                                    json!(p.name.as_deref().unwrap_or(""))
-                                } else {
-                                    serde_json::Value::Null
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                    ),
-                );
+                params
+                    .iter()
+                    .map(|p| {
+                        if p.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional {
+                            Some(p.name.as_deref().unwrap_or("").to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            ManifestTy::Function {
+                params: params.iter().map(|p| rec(&p.ty)).collect(),
+                param_layout,
+                ret: Box::new(rec(ret)),
+                throws: Box::new(rec(throws)),
             }
-            obj.insert("ret".to_string(), rec(ret));
-            obj.insert("throws".to_string(), rec(throws));
-            serde_json::Value::Object(obj)
         }
-        STy::Future(v, e) => json!({"k": "future", "of": rec(v), "throws": rec(e)}),
+        STy::Future(v, e) => ManifestTy::Future {
+            value: Box::new(rec(v)),
+            throws: Box::new(rec(e)),
+        },
         STy::TypeAlias(n) => {
             if let Some(baml_sdkgen_types::Symbol::TypeAlias(a)) = pool.get(n) {
                 if a.recursive {
-                    named("alias", n)
+                    ManifestTy::Alias(sdk_name_path(n))
                 } else {
                     rec(&a.resolves_to)
                 }
             } else {
-                named("alias", n)
+                ManifestTy::Alias(sdk_name_path(n))
             }
         }
-        STy::AssociatedTypeProjection { .. } => json!({"k": "unknown"}),
-        _ => json!({"k": "erased"}),
+        STy::AssociatedTypeProjection { .. } => ManifestTy::Unknown,
+        _ => ManifestTy::Erased,
     }
 }
 
@@ -1785,33 +1683,39 @@ fn mentions_type_arg(t: &TyTemplate) -> bool {
     }
 }
 
-/// The `impl` facts of an implementation method's manifest entry:
-/// `{"interface": tpl, "args": [tpl..], "method": name, "default": bool}`.
-/// A default method's body is the interface's, compiled against the frame
-/// `[Self, interface arguments.., own type parameters..]`; its entry also
-/// carries `"frame"`, that frame as templates over the export's own type
-/// parameters (the class's, then the method's own), which the library
-/// substitutes into the signature and passes as the type arguments; and
-/// `type_params` and the bounds become the export's (the implementation's).
-fn impl_facts(linked: &LinkedMirProgram, j: &mut Json, fid: FuncId, ie: &ImplExport) {
+/// Populates [`ManifestFunction::implements`] for a method belonging to an
+/// `implements` block. For a default method (compiled against the interface's
+/// frame `[Self, interface arguments.., own type parameters..]`), also attaches
+/// `frame` and rewrites `type_params` and `generic.bounds` to the export's own
+/// frame.
+fn apply_impl_facts(
+    linked: &LinkedMirProgram,
+    func: &mut ManifestFunction,
+    fid: FuncId,
+    ie: &ImplExport,
+) {
     let (_, rule) = &linked.impl_rules[ie.rule];
-    j["impl"] = json!({
-        "interface": template_json(
-            linked,
-            &TyTemplate::Interface(rule.interface, Default::default(), Default::default()),
-        ),
-        "args": rule
+    let mut facts = ManifestImplFacts {
+        interface: ManifestTy::Interface {
+            path: qualified_path(linked, rule.interface),
+            args: Vec::new(),
+            assoc: Vec::new(),
+        },
+        args: rule
             .interface_args
             .iter()
-            .map(|t| template_json(linked, t))
-            .collect::<Vec<_>>(),
-        "method": ie.method,
-        "default": ie.default,
-    });
+            .map(|t| template_ty(linked, t))
+            .collect(),
+        method: ie.method.clone(),
+        default: ie.default,
+        frame: None,
+    };
     if !ie.default {
+        func.implements = Some(facts);
         return;
     }
     let Some(sig) = &linked.func(fid).1.body.signature else {
+        func.implements = Some(facts);
         return;
     };
     let arity = rule.generic_arity;
@@ -1820,36 +1724,39 @@ fn impl_facts(linked: &LinkedMirProgram, j: &mut Json, fid: FuncId, ie: &ImplExp
     let mut frame_templates = vec![rule.for_ty_pattern.clone()];
     frame_templates.extend(rule.interface_args.iter().cloned());
     frame_templates.extend((0..own).map(|k| TyTemplate::TypeArgRef((arity + k) as u32)));
-    let frame: Vec<Json> = frame_templates
-        .iter()
-        .map(|t| template_json(linked, t))
-        .collect();
-    j["impl"]["frame"] = json!(frame);
+    facts.frame = Some(
+        frame_templates
+            .iter()
+            .map(|t| template_ty(linked, t))
+            .collect(),
+    );
+    func.implements = Some(facts);
+
     let mut names = impl_param_names(linked, rule);
     names.extend(
         sig.type_param_names[bound.min(sig.type_param_names.len())..]
             .iter()
             .map(ToString::to_string),
     );
-    j["type_params"] = json!(names);
-    let mut bounds: Vec<Vec<Json>> = rule
+    func.type_params = names;
+
+    let mut bounds: Vec<Vec<ManifestBound>> = rule
         .generic_param_bounds
         .iter()
         .map(|slot| {
             slot.iter()
-                .map(|b| {
-                    json!({
-                        "iface": template_json(
-                            linked,
-                            &TyTemplate::Interface(b.interface, Default::default(), Default::default()),
-                        ),
-                        "args": b.args.iter().map(|t| template_json(linked, t)).collect::<Vec<_>>(),
-                        "assoc": b
-                            .assoc
-                            .iter()
-                            .map(|(n, t)| json!([n.as_str(), template_json(linked, t)]))
-                            .collect::<Vec<_>>(),
-                    })
+                .map(|b| ManifestBound {
+                    iface: ManifestTy::Interface {
+                        path: qualified_path(linked, b.interface),
+                        args: Vec::new(),
+                        assoc: Vec::new(),
+                    },
+                    args: b.args.iter().map(|t| template_ty(linked, t)).collect(),
+                    assoc: b
+                        .assoc
+                        .iter()
+                        .map(|(n, t)| (n.to_string(), template_ty(linked, t)))
+                        .collect(),
                 })
                 .collect()
         })
@@ -1861,45 +1768,35 @@ fn impl_facts(linked: &LinkedMirProgram, j: &mut Json, fid: FuncId, ie: &ImplExp
             .get(bound + k)
             .map(|slot| {
                 slot.iter()
-                    .map(|b| {
-                        json!({
-                            "iface": template_json(
-                                linked,
-                                &TyTemplate::Interface(
-                                    b.interface,
-                                    Default::default(),
-                                    Default::default(),
-                                ),
-                            ),
-                            "args": b
-                                .args
-                                .iter()
-                                .map(|t| {
-                                    template_json(linked, &subst_type_arg_refs(t, &frame_templates))
-                                })
-                                .collect::<Vec<_>>(),
-                            "assoc": b
-                                .assoc
-                                .iter()
-                                .map(|(n, t)| {
-                                    json!([
-                                        n.as_str(),
-                                        template_json(
-                                            linked,
-                                            &subst_type_arg_refs(t, &frame_templates),
-                                        )
-                                    ])
-                                })
-                                .collect::<Vec<_>>(),
-                        })
+                    .map(|b| ManifestBound {
+                        iface: ManifestTy::Interface {
+                            path: qualified_path(linked, b.interface),
+                            args: Vec::new(),
+                            assoc: Vec::new(),
+                        },
+                        args: b
+                            .args
+                            .iter()
+                            .map(|t| template_ty(linked, &subst_type_arg_refs(t, &frame_templates)))
+                            .collect(),
+                        assoc: b
+                            .assoc
+                            .iter()
+                            .map(|(n, t)| {
+                                (
+                                    n.to_string(),
+                                    template_ty(linked, &subst_type_arg_refs(t, &frame_templates)),
+                                )
+                            })
+                            .collect(),
                     })
                     .collect()
             })
             .unwrap_or_default();
         bounds.push(slot_bounds);
     }
-    if let Some(g) = j.get_mut("generic") {
-        g["bounds"] = json!(bounds);
+    if let Some(g) = func.generic.as_mut() {
+        g.bounds = bounds;
     }
 }
 
@@ -1960,32 +1857,40 @@ fn subst_type_arg_refs(t: &TyTemplate, frame: &[TyTemplate]) -> TyTemplate {
     out
 }
 
-pub(crate) fn manifest_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> String {
-    manifest_json_with_pool(linked, plan, None)
+pub fn build_manifest(linked: &LinkedMirProgram, plan: &ExportPlan) -> BoundaryManifest {
+    build_manifest_with_pool(linked, plan, None)
 }
 
-pub(crate) fn manifest_json_with_pool(
+pub fn build_manifest_with_pool(
     linked: &LinkedMirProgram,
     plan: &ExportPlan,
     pool: Option<&baml_sdkgen_types::SymbolPool>,
-) -> String {
+) -> BoundaryManifest {
     let total = linked.funcs.len();
     let roots: Vec<FuncId> = plan.funcs.iter().map(|(f, _)| *f).collect();
     let waits = may_wait(linked, total, &roots);
-    let functions: Vec<Json> = plan
+    let functions: Vec<ManifestFunction> = plan
         .funcs
         .iter()
         .enumerate()
         .map(|(i, (fid, qualified))| {
-            let mut j = json!({
-                "qualified_name": qualified,
-                "name": plan.names[i],
-                "may_wait": waits.get(fid.as_usize()).copied().unwrap_or(true),
-                "method_of": plan.method_of[i],
-            });
+            let mut func = ManifestFunction {
+                qualified_name: Some(qualified.clone()),
+                name: Some(plan.names[i].clone()),
+                may_wait: waits.get(fid.as_usize()).copied().unwrap_or(true),
+                method_of: plan.method_of[i].clone(),
+                type_params: Vec::new(),
+                generic: None,
+                implements: None,
+                default_digests: Vec::new(),
+            };
             if let Some(sig) = &linked.func(*fid).1.body.signature {
                 if !sig.type_param_names.is_empty() {
-                    j["type_params"] = json!(sig.type_param_names);
+                    func.type_params = sig
+                        .type_param_names
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect();
                 }
                 // Signature templates for generic functions, and for any
                 // signature naming a recursive alias (the export table
@@ -1998,56 +1903,50 @@ pub(crate) fn manifest_json_with_pool(
                         .any(|t| mentions_type_arg(t) || mentions_alias(t));
                 if generic {
                     let tpl = |t: &TyTemplate| {
-                        template_json(linked, &pin_projections(t, &sig.generic_param_bounds))
+                        template_ty(linked, &pin_projections(t, &sig.generic_param_bounds))
                     };
-                    let bounds: Vec<Vec<Json>> = sig
+                    let bounds: Vec<Vec<ManifestBound>> = sig
                         .generic_param_bounds
                         .iter()
                         .map(|slot| {
                             slot.iter()
-                                .map(|b| {
-                                    json!({
-                                        "iface": template_json(
-                                            linked,
-                                            &TyTemplate::Interface(b.interface, Default::default(), Default::default()),
-                                        ),
-                                        "args": b.args.iter().map(tpl).collect::<Vec<_>>(),
-                                        "assoc": b
-                                            .assoc
-                                            .iter()
-                                            .map(|(n, t)| json!([n.as_str(), tpl(t)]))
-                                            .collect::<Vec<_>>(),
-                                    })
+                                .map(|b| ManifestBound {
+                                    iface: ManifestTy::Interface {
+                                        path: qualified_path(linked, b.interface),
+                                        args: Vec::new(),
+                                        assoc: Vec::new(),
+                                    },
+                                    args: b.args.iter().map(tpl).collect(),
+                                    assoc: b
+                                        .assoc
+                                        .iter()
+                                        .map(|(n, t)| (n.to_string(), tpl(t)))
+                                        .collect(),
                                 })
                                 .collect()
                         })
                         .collect();
-                    j["generic"] = json!({
-                        "params": sig.param_types.iter().map(tpl).collect::<Vec<_>>(),
-                        "returns": tpl(&sig.return_type),
-                        "throws": tpl(&sig.throws_type),
-                        "bounds": bounds,
+                    func.generic = Some(ManifestGenericSig {
+                        params: sig.param_types.iter().map(tpl).collect(),
+                        returns: tpl(&sig.return_type),
+                        throws: tpl(&sig.throws_type),
+                        bounds,
                     });
                 }
             }
             if let Some(ie) = &plan.impls[i] {
-                impl_facts(linked, &mut j, *fid, ie);
+                apply_impl_facts(linked, &mut func, *fid, ie);
             }
             let default_digests = param_default_digests(linked, *fid);
             if default_digests.iter().any(Option::is_some) {
-                j["default_digests"] = json!(
-                    default_digests
-                        .into_iter()
-                        .map(|d| d.map(|v| format!("{v:016x}")))
-                        .collect::<Vec<_>>()
-                );
+                func.default_digests = default_digests;
             }
-            j
+            func
         })
         .collect();
     // A generic class's field types over its parameters (its class object
     // keeps them erased), for every class whose fields mention one.
-    let generic_classes: Vec<Json> = linked
+    let generic_classes: Vec<ManifestGenericClass> = linked
         .type_defs
         .iter()
         .filter_map(|(pkg, td)| {
@@ -2057,55 +1956,62 @@ pub(crate) fn manifest_json_with_pool(
             c.fields
                 .iter()
                 .any(|f| mentions_type_arg(&f.template) || mentions_alias(&f.template))
-                .then(|| {
-                json!({
-                    "p": linked.package(*pkg).display_name.as_str(),
-                    "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
-                    "n": td.name.as_str(),
-                    "fields": c.fields.iter().map(|f| template_json(linked, &f.template)).collect::<Vec<_>>(),
+                .then(|| ManifestGenericClass {
+                    path: QualifiedPath {
+                        package: linked.package(*pkg).display_name.to_string(),
+                        namespace: td
+                            .namespace
+                            .iter()
+                            .map(baml_db::Name::as_str)
+                            .collect::<Vec<_>>()
+                            .join("."),
+                        name: td.name.to_string(),
+                    },
+                    fields: c
+                        .fields
+                        .iter()
+                        .map(|f| template_ty(linked, &f.template))
+                        .collect(),
                 })
-            })
         })
         .collect();
-    let aliases: Vec<Json> = linked
+    let aliases: Vec<ManifestAlias> = linked
         .type_defs
         .iter()
         .filter_map(|(pkg, td)| {
             let LocalTypeDecl::RecursiveTypeAlias { definition } = &td.decl else {
                 return None;
             };
-            Some(json!({
-                "p": linked.package(*pkg).display_name.as_str(),
-                "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
-                "n": td.name.as_str(),
-                "body": realized_json(linked, definition),
-            }))
+            Some(ManifestAlias {
+                path: QualifiedPath {
+                    package: linked.package(*pkg).display_name.to_string(),
+                    namespace: td
+                        .namespace
+                        .iter()
+                        .map(baml_db::Name::as_str)
+                        .collect::<Vec<_>>()
+                        .join("."),
+                    name: td.name.to_string(),
+                },
+                body: realized_ty(linked, definition),
+            })
         })
         .collect();
     // Interface metadata: declared fields and virtual instance methods (the
     // run-time `InterfaceObject` only stores `field_count` and method names).
-    let pool_ifaces: HashMap<(String, String, String), &baml_sdkgen_types::Interface> = pool
+    let pool_ifaces: HashMap<QualifiedPath, &baml_sdkgen_types::Interface> = pool
         .map(|p| {
             p.iter()
                 .filter_map(|(name, sym)| {
                     let baml_sdkgen_types::Symbol::Interface(iface) = sym else {
                         return None;
                     };
-                    let key = (
-                        name.package().to_string(),
-                        name.namespace()
-                            .iter()
-                            .map(baml_db::Name::as_str)
-                            .collect::<Vec<_>>()
-                            .join("."),
-                        name.name().to_string(),
-                    );
-                    Some((key, iface))
+                    Some((sdk_name_path(name), iface))
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let interfaces: Vec<Json> = linked
+    let interfaces: Vec<ManifestInterface> = linked
         .type_defs
         .iter()
         .enumerate()
@@ -2114,61 +2020,52 @@ pub(crate) fn manifest_json_with_pool(
                 return None;
             };
             let tid = TypeDefId::new(tid_idx as u32);
-            let p_name = linked.package(*pkg).display_name.as_str();
-            let ns_name = td
-                .namespace
-                .iter()
-                .map(baml_db::Name::as_str)
-                .collect::<Vec<_>>()
-                .join(".");
-            let n_name = td.name.as_str();
+            let path = QualifiedPath {
+                package: linked.package(*pkg).display_name.to_string(),
+                namespace: td
+                    .namespace
+                    .iter()
+                    .map(baml_db::Name::as_str)
+                    .collect::<Vec<_>>()
+                    .join("."),
+                name: td.name.to_string(),
+            };
             let iface_tp_names: Vec<String> =
                 iface.args.iter().map(|(n, _)| n.to_string()).collect();
-            let mut self_iface_json = json!({
-                "k": "iface",
-                "p": p_name,
-                "ns": ns_name,
-                "n": n_name,
-            });
-            if !iface_tp_names.is_empty() {
-                self_iface_json["args"] = json!(
-                    (0..iface_tp_names.len())
-                        .map(|i| json!({"k": "tp", "i": i}))
-                        .collect::<Vec<_>>()
-                );
-            }
-            let pool_iface = pool_ifaces
-                .get(&(p_name.to_string(), ns_name.clone(), n_name.to_string()))
-                .copied();
-            let fields: Vec<Json> = if let (Some(p), Some(pi)) = (pool, pool_iface) {
-                pi.fields
-                    .iter()
-                    .map(|f| {
-                        json!({
-                            "name": f.name.as_str(),
-                            "type": sdk_ty_to_template_json(
+            let self_iface_ty = ManifestTy::Interface {
+                path: path.clone(),
+                args: (0..iface_tp_names.len())
+                    .map(|i| ManifestTy::TypeParam(i as u32))
+                    .collect(),
+                assoc: Vec::new(),
+            };
+            let pool_iface = pool_ifaces.get(&path).copied();
+            let fields: Vec<ManifestInterfaceField> =
+                if let (Some(p), Some(pi)) = (pool, pool_iface) {
+                    pi.fields
+                        .iter()
+                        .map(|f| ManifestInterfaceField {
+                            name: f.name.to_string(),
+                            ty: sdk_ty_to_manifest_ty(
                                 p,
                                 &f.ty,
                                 &iface_tp_names,
                                 pi.self_param.as_str(),
-                                &self_iface_json,
+                                &self_iface_ty,
                             ),
                         })
-                    })
-                    .collect()
-            } else {
-                iface
-                    .fields
-                    .iter()
-                    .map(|f| {
-                        json!({
-                            "name": f.name.as_str(),
-                            "type": runtime_ty_json(linked, &f.ty),
+                        .collect()
+                } else {
+                    iface
+                        .fields
+                        .iter()
+                        .map(|f| ManifestInterfaceField {
+                            name: f.name.to_string(),
+                            ty: runtime_ty(linked, &f.ty),
                         })
-                    })
-                    .collect()
-            };
-            let mut methods: Vec<Json> = Vec::new();
+                        .collect()
+                };
+            let mut methods: Vec<ManifestInterfaceMethod> = Vec::new();
             if let (Some(p), Some(pi)) = (pool, pool_iface) {
                 for (method_idx, local_m) in iface.methods.iter().enumerate() {
                     let Some(pm) = pi.methods.iter().find(|m| m.function.name == local_m.name)
@@ -2198,51 +2095,51 @@ pub(crate) fn manifest_json_with_pool(
                             .any(|f| waits.get(f.as_usize()).copied().unwrap_or(true)),
                         None => true,
                     };
-                    let mut params_json = vec![json!({
-                        "name": "self",
-                        "type": self_iface_json,
-                        "has_default": false,
-                    })];
+                    let mut params = vec![ManifestInterfaceParam {
+                        name: "self".to_string(),
+                        ty: self_iface_ty.clone(),
+                        has_default: false,
+                    }];
                     for arg in &pm.function.arguments {
-                        params_json.push(json!({
-                            "name": arg.name.as_str(),
-                            "type": sdk_ty_to_template_json(
+                        params.push(ManifestInterfaceParam {
+                            name: arg.name.to_string(),
+                            ty: sdk_ty_to_manifest_ty(
                                 p,
                                 &arg.ty,
                                 &all_tps,
                                 pi.self_param.as_str(),
-                                &self_iface_json,
+                                &self_iface_ty,
                             ),
-                            "has_default": arg.default.is_some(),
-                        }));
+                            has_default: arg.default.is_some(),
+                        });
                     }
-                    let ret_json = sdk_ty_to_template_json(
+                    let returns = sdk_ty_to_manifest_ty(
                         p,
                         &pm.function.return_type,
                         &all_tps,
                         pi.self_param.as_str(),
-                        &self_iface_json,
+                        &self_iface_ty,
                     );
-                    let throws_json = match &pm.function.throws {
-                        Some(t) => sdk_ty_to_template_json(
+                    let throws = match &pm.function.throws {
+                        Some(t) => sdk_ty_to_manifest_ty(
                             p,
                             t,
                             &all_tps,
                             pi.self_param.as_str(),
-                            &self_iface_json,
+                            &self_iface_ty,
                         ),
-                        None => json!({"k": "unknown"}),
+                        None => ManifestTy::Unknown,
                     };
-                    methods.push(json!({
-                        "idx": method_idx,
-                        "name": local_m.name.as_str(),
-                        "may_wait": method_may_wait,
-                        "type_params": all_tps,
-                        "iface_arity": iface_tp_names.len(),
-                        "params": params_json,
-                        "returns": ret_json,
-                        "throws": throws_json,
-                    }));
+                    methods.push(ManifestInterfaceMethod {
+                        idx: method_idx as u32,
+                        name: local_m.name.to_string(),
+                        may_wait: method_may_wait,
+                        type_params: all_tps,
+                        iface_arity: iface_tp_names.len() as u32,
+                        params,
+                        returns,
+                        throws,
+                    });
                 }
             } else {
                 // Fallback when no SymbolPool is supplied (e.g. direct MIR tests):
@@ -2276,62 +2173,67 @@ pub(crate) fn manifest_json_with_pool(
                             .any(|f| waits.get(f.as_usize()).copied().unwrap_or(true)),
                         None => true,
                     };
-                    let mut params_json = vec![json!({
-                        "name": "self",
-                        "type": self_iface_json,
-                        "has_default": false,
-                    })];
+                    let mut params = vec![ManifestInterfaceParam {
+                        name: "self".to_string(),
+                        ty: self_iface_ty.clone(),
+                        has_default: false,
+                    }];
                     for (pi, pt) in sig.param_types.iter().enumerate().skip(1) {
                         let pname = sig
                             .param_names
                             .get(pi)
                             .map_or_else(|| format!("a{}", pi - 1), ToString::to_string);
-                        params_json.push(json!({
-                            "name": pname,
-                            "type": template_json(linked, pt),
-                            "has_default": false,
-                        }));
+                        params.push(ManifestInterfaceParam {
+                            name: pname,
+                            ty: template_ty(linked, pt),
+                            has_default: false,
+                        });
                     }
-                    methods.push(json!({
-                        "idx": method_idx,
-                        "name": local_m.name.as_str(),
-                        "may_wait": method_may_wait,
-                        "type_params": Vec::<String>::new(),
-                        "iface_arity": 0usize,
-                        "params": params_json,
-                        "returns": template_json(linked, &sig.return_type),
-                        "throws": template_json(linked, &sig.throws_type),
-                    }));
+                    methods.push(ManifestInterfaceMethod {
+                        idx: method_idx as u32,
+                        name: local_m.name.to_string(),
+                        may_wait: method_may_wait,
+                        type_params: Vec::new(),
+                        iface_arity: 0,
+                        params,
+                        returns: template_ty(linked, &sig.return_type),
+                        throws: template_ty(linked, &sig.throws_type),
+                    });
                 }
             }
             if fields.is_empty() && methods.is_empty() {
                 return None;
             }
-            Some(json!({
-                "p": p_name,
-                "ns": ns_name,
-                "n": n_name,
-                "type_params": iface_tp_names,
-                "fields": fields,
-                "methods": methods,
-            }))
+            Some(ManifestInterface {
+                path,
+                type_params: iface_tp_names,
+                fields,
+                methods,
+            })
         })
         .collect();
-    json!({
-        "version": 2,
-        "root_package": plan.root_package,
-        "functions": functions,
-        "generic_classes": generic_classes,
-        "interfaces": interfaces,
-        "aliases": aliases,
-        "not_exported": plan.not_exported.iter().map(|(n, r)| json!({"name": n, "reason": r})).collect::<Vec<_>>(),
-        "coverage": {
-            "rust_functions": plan.coverage["rust_functions"],
-            "native": plan.coverage["native"],
-            "unimplemented": plan.coverage["unimplemented"],
-        },
-    })
-    .to_string()
+    let coverage = ManifestCoverage {
+        rust_functions: plan.coverage["rust_functions"].as_u64().unwrap_or(0) as u32,
+        native: plan.coverage["native"].as_u64().unwrap_or(0) as u32,
+        unimplemented: plan.coverage["unimplemented"].as_u64().unwrap_or(0) as u32,
+    };
+    BoundaryManifest {
+        version: BOUNDARY_MANIFEST_VERSION,
+        root_package: Some(plan.root_package.clone()),
+        functions,
+        not_exported: plan
+            .not_exported
+            .iter()
+            .map(|(name, reason)| ManifestNotExported {
+                name: name.clone(),
+                reason: reason.clone(),
+            })
+            .collect(),
+        generic_classes,
+        interfaces,
+        aliases,
+        coverage: Some(coverage),
+    }
 }
 
 const WHY_IMPL_PATTERN: &str =

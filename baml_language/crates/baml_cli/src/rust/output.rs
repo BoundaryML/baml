@@ -8,12 +8,10 @@ use std::{
 };
 
 use anyhow::{Result, bail};
+use baml_build::native_link::{self, ExtraLinkInputs};
 use indicatif::{ProgressBar, ProgressStyle};
 
-use crate::{
-    native_link::{self, ExtraLinkInputs},
-    reporter::Reporter,
-};
+use crate::reporter::Reporter;
 
 pub(super) fn run_with_progress(
     mut command: Command,

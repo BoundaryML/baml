@@ -7,11 +7,12 @@ use std::{
     process::{Command, Output},
 };
 
-use anyhow::{Context, Result, anyhow};
 use baml_cranelift::NativeObject;
 
+use crate::error::{Result, ResultExt as _, bail, build_err as anyhow};
+
 const RUNTIME_LIB_ENV: &str = "BAML_RUNTIME_LIB";
-pub(crate) const BOUNDARY_LIB_ENV: &str = "BAML_BOUNDARY_LIB";
+pub const BOUNDARY_LIB_ENV: &str = "BAML_BOUNDARY_LIB";
 const NATIVE_COMPILER_LIB_ENV: &str = "BAML_NATIVE_COMPILER_LIB";
 const STD_LIB_DIR_ENV: &str = "BAML_NATIVE_STD_LIB_DIR";
 const WASM_RUNTIME_LIB_ENV: &str = "BAML_WASM_RUNTIME_LIB";
@@ -121,7 +122,7 @@ pub struct ExtraLinkInputs {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ToolchainEnv {
+pub struct ToolchainEnv {
     pub toolchain_dir: Option<PathBuf>,
     pub exe_dir: Option<PathBuf>,
     pub baml_home: Option<PathBuf>,
@@ -131,7 +132,7 @@ pub(crate) struct ToolchainEnv {
 }
 
 impl ToolchainEnv {
-    pub(crate) fn from_process() -> Self {
+    pub fn from_process() -> Self {
         let exe_dir = std::env::current_exe().ok().and_then(|exe| {
             let resolved = fs::canonicalize(&exe).unwrap_or(exe);
             resolved.parent().map(Path::to_path_buf)
@@ -166,7 +167,7 @@ impl ToolchainEnv {
     /// 2. `<exe_dir>/..` (installed toolchain sibling)
     /// 3. `$BAML_HOME/toolchains/<VER>`
     /// 4. `$BAML_HOME/toolchains/dev`
-    pub(crate) fn toolchain_roots(&self) -> Vec<(String, PathBuf)> {
+    pub fn toolchain_roots(&self) -> Vec<(String, PathBuf)> {
         let mut roots = Vec::new();
         let mut push_unique = |label: String, dir: PathBuf| {
             if !roots.iter().any(|(_, existing)| existing == &dir) {
@@ -366,7 +367,7 @@ pub fn resolve_wasm_runtime_lib(explicit: Option<&Path>) -> Result<PathBuf> {
         if p.is_file() {
             return Ok(p.to_path_buf());
         }
-        anyhow::bail!(
+        bail!(
             "specified wasm runtime archive `{}` does not exist",
             p.display()
         );
@@ -377,7 +378,7 @@ pub fn resolve_wasm_runtime_lib(explicit: Option<&Path>) -> Result<PathBuf> {
         if p.is_file() {
             return Ok(p);
         }
-        anyhow::bail!(
+        bail!(
             "wasm runtime archive `{}` (from `{WASM_RUNTIME_LIB_ENV}`) does not exist",
             p.display()
         );
@@ -409,7 +410,7 @@ fn resolve_wasm_runtime_lib_in(env: &ToolchainEnv) -> Result<PathBuf> {
         }
         searched.push(format!("  - {label}: {}", cand.display()));
     }
-    anyhow::bail!(
+    bail!(
         "could not locate prebuilt wasm32 runtime archive `libbex2_wasm_runtime.a`.\n\
          Install the wasm32 target libraries under `<toolchain>/lib/{WASM_TARGET_TRIPLE}`, \
          build them from a source checkout with `python3 scripts/baml-native-toolchain build-libs --out <dir> --target {WASM_TARGET_TRIPLE}`, \
@@ -430,7 +431,7 @@ pub fn resolve_wasm_compiler() -> Result<PathBuf> {
         if p.is_file() {
             return Ok(p);
         }
-        anyhow::bail!(
+        bail!(
             "wasm compiler sidecar `{}` (from `{WASM_COMPILER_ENV}`) does not exist",
             p.display()
         );
@@ -469,7 +470,7 @@ fn resolve_wasm_compiler_in(env: &ToolchainEnv) -> Result<PathBuf> {
         }
         searched.push(format!("  - {label}: {}", cand.display()));
     }
-    anyhow::bail!(
+    bail!(
         "could not locate prebuilt wasm32 compiler sidecar `{WASM_COMPILER_FILENAME}` \
          (required because this program uses `reflect.Package.compile`).\n\
          Install the wasm32 target libraries under `<toolchain>/lib/{WASM_TARGET_TRIPLE}`, \
@@ -503,7 +504,7 @@ pub fn resolve_wasm_std_libs<'a>(
         let fname = format!("lib{crate_name}.a");
         let cand = search_dir.join(&fname);
         if !cand.is_file() {
-            anyhow::bail!(
+            bail!(
                 "missing prebuilt wasm32 stdlib archive `{}` in `{}`.\n\
                  Install the wasm32 target libraries under `<toolchain>/lib/{WASM_TARGET_TRIPLE}`, \
                  build them from a source checkout with `./scripts/build-wasm-libs.sh`, \
@@ -609,7 +610,7 @@ pub fn link_wasm_artifact(
         .output()
         .with_context(|| format!("failed to invoke `{}` for wasm linking", lld.display()))?;
     if !out.status.success() {
-        anyhow::bail!(
+        bail!(
             "wasm linking failed (`{}` exited with {}):\n{}",
             lld.display(),
             out.status,
@@ -645,7 +646,7 @@ pub fn link_wasm_artifact(
             .output()
             .with_context(|| format!("failed to invoke `{}`", wasm_opt.display()))?;
         if !opt_out.status.success() {
-            anyhow::bail!(
+            bail!(
                 "`wasm-opt` failed ({}):\n{}",
                 opt_out.status,
                 String::from_utf8_lossy(&opt_out.stderr).trim_end()
@@ -671,7 +672,7 @@ fn verify_wasm_module_file(path: &Path, tool: &str) -> Result<()> {
     })
 }
 
-pub(crate) fn format_searched(entries: &[String]) -> String {
+pub fn format_searched(entries: &[String]) -> String {
     entries
         .iter()
         .map(|entry| format!("  - {entry}"))
@@ -699,7 +700,7 @@ const MSVC_SYSTEM_LIBS: &[&str] = &[
 /// stdlib crates (`rustls-platform-verifier` / `aws-lc-rs`).
 const MSVC_IO_SYSTEM_LIBS: &[&str] = &["crypt32.lib", "secur32.lib", "ncrypt.lib"];
 
-pub(crate) fn boundary_lib_filename(target_triple: &str) -> &'static str {
+pub fn boundary_lib_filename(target_triple: &str) -> &'static str {
     if is_windows_msvc(target_triple) {
         "bex2_boundary.lib"
     } else {
@@ -707,7 +708,7 @@ pub(crate) fn boundary_lib_filename(target_triple: &str) -> &'static str {
     }
 }
 
-pub(crate) fn resolve_boundary_lib(
+pub fn resolve_boundary_lib(
     explicit: Option<&Path>,
     runtime_lib: Option<&Path>,
     target_triple: &str,
@@ -742,7 +743,7 @@ pub(crate) fn resolve_boundary_lib(
         Ok(path) => Ok(path),
         Err(searched) => {
             let searched_list = format_searched(&searched);
-            anyhow::bail!(
+            bail!(
                 "boundary library not found: could not locate `{filename}` for target `{target_triple}`.\n\
                  Searched:\n\
                  {searched_list}\n\
@@ -753,7 +754,7 @@ pub(crate) fn resolve_boundary_lib(
     }
 }
 
-pub(crate) fn runtime_lib_filename(target_triple: &str) -> &'static str {
+pub fn runtime_lib_filename(target_triple: &str) -> &'static str {
     if target_triple == WASM_TARGET_TRIPLE {
         "libbex2_wasm_runtime.a"
     } else if is_windows_msvc(target_triple) {
@@ -763,7 +764,7 @@ pub(crate) fn runtime_lib_filename(target_triple: &str) -> &'static str {
     }
 }
 
-pub(crate) fn std_lib_filename(crate_name: &str, target_triple: &str) -> String {
+pub fn std_lib_filename(crate_name: &str, target_triple: &str) -> String {
     if is_windows_msvc(target_triple) {
         format!("{crate_name}.lib")
     } else {
@@ -783,7 +784,7 @@ pub fn host_target_triple() -> String {
 /// An installed toolchain carries only its own host's archives. When building
 /// for another release target, the missing `lib/<target>/` directory is
 /// fetched once from that target's release archive and kept beside the host's.
-pub(crate) fn resolve_runtime_lib(
+pub fn resolve_runtime_lib(
     explicit: Option<&Path>,
     target_triple: &str,
     ignore_env: bool,
@@ -822,7 +823,7 @@ fn installed_toolchain_root(env: &ToolchainEnv) -> Option<PathBuf> {
 
 #[allow(clippy::print_stderr)]
 fn fetch_release_target_libs(toolchain_root: &Path, target_triple: &str) -> Result<PathBuf> {
-    baml_release::validate_target_lib_triple(target_triple)?;
+    baml_release::validate_target_lib_triple(target_triple).map_err(|err| anyhow!("{err:#}"))?;
     let kind = if target_triple == WASM_TARGET_TRIPLE {
         "WebAssembly"
     } else {
@@ -844,9 +845,7 @@ fn fetch_release_target_libs(toolchain_root: &Path, target_triple: &str) -> Resu
         .iter()
         .any(|(rel, bytes)| rel == Path::new(runtime_name) && !bytes.is_empty())
     {
-        anyhow::bail!(
-            "downloaded archive for `{target_triple}` did not contain `{prefix}/{runtime_name}`"
-        );
+        bail!("downloaded archive for `{target_triple}` did not contain `{prefix}/{runtime_name}`");
     }
     install_target_lib_files(toolchain_root, target_triple, &files)
 }
@@ -967,7 +966,7 @@ fn resolve_runtime_lib_in(
         Ok(path) => Ok(path),
         Err(searched) => {
             let searched_list = format_searched(&searched);
-            anyhow::bail!(
+            bail!(
                 "could not locate `{filename}` for target `{target_triple}`.\n\
                  Searched:\n\
                  {searched_list}\n\
@@ -978,7 +977,7 @@ fn resolve_runtime_lib_in(
     }
 }
 
-pub(crate) fn resolve_native_compiler_lib(
+pub fn resolve_native_compiler_lib(
     runtime_lib: &Path,
     target_triple: &str,
     ignore_env: bool,
@@ -1006,7 +1005,7 @@ pub(crate) fn resolve_native_compiler_lib(
         Ok(path) => Ok(path),
         Err(searched) => {
             let searched_list = format_searched(&searched);
-            anyhow::bail!(
+            bail!(
                 "program uses `reflect.Package.compile`, but could not locate `{filename}` for target `{target_triple}`.\n\
                  Searched:\n\
                  {searched_list}\n\
@@ -1017,7 +1016,7 @@ pub(crate) fn resolve_native_compiler_lib(
     }
 }
 
-pub(crate) fn resolve_std_libs<'a>(
+pub fn resolve_std_libs<'a>(
     needed_crates: impl IntoIterator<Item = &'a str>,
     explicit_dir: Option<&Path>,
     runtime_lib: &Path,
@@ -1085,7 +1084,7 @@ fn resolve_std_libs_in(
             Ok(path) => resolved.push(path),
             Err(searched) => {
                 let searched_list = format_searched(&searched);
-                anyhow::bail!(
+                bail!(
                     "program requires native stdlib crate `{crate_name}`, but could not locate `{filename}` for target `{target_triple}`.\n\
                      Searched:\n\
                      {searched_list}\n\
@@ -1104,12 +1103,12 @@ fn validate_std_lib_dir(dir: &Path, source: &str) -> Result<()> {
         return Ok(());
     }
     if dir.exists() {
-        anyhow::bail!(
+        bail!(
             "stdlib library path `{}` (from `{source}`) is not a directory",
             dir.display()
         );
     }
-    anyhow::bail!(
+    bail!(
         "stdlib library directory not found at `{}` (from `{source}`).",
         dir.display()
     )
@@ -1125,19 +1124,19 @@ fn validate_static_lib_file(
         return Ok(path.to_path_buf());
     }
     if path.is_dir() {
-        anyhow::bail!(
+        bail!(
             "{kind} path `{}` (from `{source}`) is a directory, not a static library file",
             path.display()
         );
     }
-    anyhow::bail!(
+    bail!(
         "{kind} not found at `{}` (from `{source}`). \
          Build it with `{build_cmd}` or verify the path.",
         path.display()
     )
 }
 
-pub(crate) fn resolve_baml_lld() -> Result<PathBuf> {
+pub fn resolve_baml_lld() -> Result<PathBuf> {
     let env_val = non_empty_os_var(BAML_LLD_ENV);
     let mut env = ToolchainEnv::from_process();
     if env_val.is_none() {
@@ -1158,7 +1157,7 @@ fn resolve_baml_lld_in(env: &ToolchainEnv, env_val: Option<&OsStr>) -> Result<Pa
         {
             return Ok(found);
         }
-        anyhow::bail!(
+        bail!(
             "linker `{}` (from `{BAML_LLD_ENV}`) was not found.",
             path.display()
         );
@@ -1237,7 +1236,7 @@ fn resolve_baml_lld_in(env: &ToolchainEnv, env_val: Option<&OsStr>) -> Result<Pa
     }
 
     let searched_list = format_searched(&searched);
-    anyhow::bail!(
+    bail!(
         "could not locate `rust-lld` or `ld.lld` for native cross-linking.\n\
          Searched:\n\
          {searched_list}\n\
@@ -1356,7 +1355,7 @@ fn query_rustc_sysroot(env: &ToolchainEnv, prefer_pinned: bool) -> Option<PathBu
         // so `rust-lld`'s LLVM version matches the LLVM bitcode/metadata in
         // `libbex2_wasm_runtime.a` even when invoked outside `baml_language/` with
         // an older global default rustup toolchain.
-        if let Some(sysroot) = run_rustc_print_sysroot(rustc_bin, Some(crate::rust::RUST_VERSION)) {
+        if let Some(sysroot) = run_rustc_print_sysroot(rustc_bin, Some(crate::RUST_VERSION)) {
             return Some(sysroot);
         }
     }
@@ -1364,7 +1363,7 @@ fn query_rustc_sysroot(env: &ToolchainEnv, prefer_pinned: bool) -> Option<PathBu
         return Some(sysroot);
     }
     if !prefer_pinned
-        && let Some(sysroot) = run_rustc_print_sysroot(rustc_bin, Some(crate::rust::RUST_VERSION))
+        && let Some(sysroot) = run_rustc_print_sysroot(rustc_bin, Some(crate::RUST_VERSION))
     {
         return Some(sysroot);
     }
@@ -1375,7 +1374,7 @@ fn query_rustc_sysroot(env: &ToolchainEnv, prefer_pinned: bool) -> Option<PathBu
     run_rustc_print_sysroot(rustc_bin, Some(&channel))
 }
 
-pub(crate) fn find_executable_in_path(name: &str) -> Option<PathBuf> {
+pub fn find_executable_in_path(name: &str) -> Option<PathBuf> {
     let path_var = non_empty_os_var("PATH")?;
     for dir in std::env::split_paths(&path_var) {
         let candidate = dir.join(name);
@@ -1392,7 +1391,7 @@ pub(crate) fn find_executable_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-pub(crate) fn resolve_sysroot(
+pub fn resolve_sysroot(
     target_triple: &str,
     runtime_lib: &Path,
     ignore_env: bool,
@@ -1427,7 +1426,7 @@ fn resolve_sysroot_in(
         if dir.is_dir() {
             return Ok(dir);
         }
-        anyhow::bail!(
+        bail!(
             "sysroot directory `{}` (from `{BAML_SYSROOT_ENV}`) does not exist.",
             dir.display()
         );
@@ -1468,7 +1467,7 @@ fn resolve_sysroot_in(
         }
         if non_empty_os_var(BAML_RUSTC_ENV).is_none()
             && let Some(pinned) =
-                run_rustc_print_sysroot(OsStr::new("rustc"), Some(crate::rust::RUST_VERSION))
+                run_rustc_print_sysroot(OsStr::new("rustc"), Some(crate::RUST_VERSION))
             && !sysroots.iter().any(|p| p == &pinned)
         {
             sysroots.push(pinned);
@@ -1500,7 +1499,7 @@ fn resolve_sysroot_in(
     } else {
         String::new()
     };
-    anyhow::bail!(
+    bail!(
         "could not locate target sysroot for `{target_triple}`.\n\
          Searched:\n\
          {searched_list}\n\
@@ -1622,7 +1621,7 @@ pub fn link_native_artifact(
                 runtime_lib.display()
             ));
         }
-        anyhow::bail!(
+        bail!(
             "native link failed ({linker_label} exited with {}){detail}",
             output
                 .status
@@ -1843,7 +1842,7 @@ fn linux_lld_emulation(target_triple: &str) -> Result<&'static str> {
     } else if target_triple.starts_with("aarch64-") {
         Ok("aarch64linux")
     } else {
-        anyhow::bail!("unsupported Linux architecture in target `{target_triple}`")
+        bail!("unsupported Linux architecture in target `{target_triple}`")
     }
 }
 
@@ -1853,7 +1852,7 @@ fn linux_dynamic_linker(target_triple: &str) -> Result<&'static str> {
     } else if target_triple.starts_with("aarch64-") {
         Ok("/lib/ld-linux-aarch64.so.1")
     } else {
-        anyhow::bail!("unsupported Linux dynamic-linker architecture in target `{target_triple}`")
+        bail!("unsupported Linux dynamic-linker architecture in target `{target_triple}`")
     }
 }
 
@@ -1866,7 +1865,7 @@ fn validate_linker_target(
         && !is_linux(target_triple)
         && !is_windows_msvc(target_triple)
     {
-        anyhow::bail!("unsupported native link target `{target_triple}`");
+        bail!("unsupported native link target `{target_triple}`");
     }
     if target_triple == host_triple || has_linker_override {
         return Ok(());
@@ -1882,7 +1881,7 @@ fn validate_linker_target(
     } else {
         format!("`{BAML_CC_ENV}` or `{CC_ENV}`")
     };
-    anyhow::bail!(
+    bail!(
         "cannot cross-link `--native` artifact for `{target_triple}` on host `{host_triple}` \
          without a cross-linker. Set {env_hint} to a linker targeting \
          `{target_triple}` (along with a matching `--runtime-lib`)."
@@ -1920,7 +1919,7 @@ fn strip_ansi_csi(input: &str) -> std::borrow::Cow<'_, str> {
 /// Inside double quotes, `\"` unescapes to `"`, while other backslashes are
 /// preserved literally so Windows paths like `"C:\Program Files\foo.lib"` stay
 /// intact. Single quotes preserve every character literally until the closing `'`.
-pub(crate) fn parse_native_static_libs(raw: &str) -> Vec<String> {
+pub fn parse_native_static_libs(raw: &str) -> Vec<String> {
     let cleaned = strip_ansi_csi(raw);
     let mut tokens = Vec::new();
     let mut current = String::new();
@@ -2168,7 +2167,7 @@ fn build_lld_linux_args(
         } else if let Some(crt1) = find_sysroot_file(&search_dirs, "crt1.o") {
             (false, crt1)
         } else {
-            anyhow::bail!(
+            bail!(
                 "glibc sysroot `{}` is missing `Scrt1.o` / `crt1.o` required to link a dynamic \
                  `{target_triple}` executable. Provide CRT startup objects in the sysroot, \
                  use `--shared` for a `.so`, or target `*-unknown-linux-musl` for a static executable.",
@@ -2598,7 +2597,7 @@ fn invoke_linker(
             Err(err) => Err(err).context("failed to invoke linker `lld-link`"),
         }
     } else {
-        anyhow::bail!("unsupported native link target `{target_triple}`");
+        bail!("unsupported native link target `{target_triple}`");
     }
 }
 
@@ -2621,26 +2620,26 @@ fn target_os_var(name: &str, ignore_env: bool) -> Option<OsString> {
     non_empty_os_var(name)
 }
 
-pub(crate) fn non_empty_os_var(name: &str) -> Option<OsString> {
+pub fn non_empty_os_var(name: &str) -> Option<OsString> {
     baml_env::os_var(name).filter(|value| match value.to_str() {
         Some(s) => !s.trim().is_empty(),
         None => !value.is_empty(),
     })
 }
 
-pub(crate) fn is_apple_darwin(target_triple: &str) -> bool {
+pub fn is_apple_darwin(target_triple: &str) -> bool {
     target_triple.contains("apple-darwin")
 }
 
-pub(crate) fn is_linux(target_triple: &str) -> bool {
+pub fn is_linux(target_triple: &str) -> bool {
     target_triple.contains("-linux-")
 }
 
-pub(crate) fn is_linux_musl(target_triple: &str) -> bool {
+pub fn is_linux_musl(target_triple: &str) -> bool {
     target_triple.contains("-linux-musl")
 }
 
-pub(crate) fn is_windows_msvc(target_triple: &str) -> bool {
+pub fn is_windows_msvc(target_triple: &str) -> bool {
     target_triple.contains("windows-msvc")
 }
 

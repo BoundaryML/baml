@@ -43,7 +43,9 @@ use bex2_heap_types::{
 };
 use serde_json::Value as Json;
 
-use crate::manifest::{Manifest, NotExported};
+use crate::manifest::{
+    Manifest, ManifestInterface, ManifestLiteral, ManifestTy, NotExported, QualifiedPath,
+};
 
 pub type FuncId = u32;
 pub type TypeId = u32;
@@ -454,22 +456,12 @@ impl Program {
             alias_templates: manifest
                 .aliases
                 .iter()
-                .map(|a| {
-                    (
-                        (a.package.clone(), a.namespace.clone(), a.name.clone()),
-                        a.body.clone(),
-                    )
-                })
+                .map(|a| (a.path.clone(), a.body.clone()))
                 .collect(),
             generic_fields: manifest
                 .generic_classes
                 .iter()
-                .map(|c| {
-                    (
-                        (c.package.clone(), c.namespace.clone(), c.name.clone()),
-                        c.fields.clone(),
-                    )
-                })
+                .map(|c| (c.path.clone(), c.fields.clone()))
                 .collect(),
             ..Builder::default()
         };
@@ -499,10 +491,10 @@ impl Program {
             let type_param_names = facts.map(|m| m.type_params.clone()).unwrap_or_default();
             if let Some(g) = facts.and_then(|m| m.generic.as_ref()) {
                 for (slot, t) in param_tys.iter_mut().zip(&g.params) {
-                    *slot = b.template_json(t);
+                    *slot = b.manifest_ty(t);
                 }
-                returns = b.template_json(&g.returns);
-                throws = b.template_json(&g.throws);
+                returns = b.manifest_ty(&g.returns);
+                throws = b.manifest_ty(&g.throws);
             }
             let method_of = facts
                 .and_then(|m| m.method_of.as_deref())
@@ -512,7 +504,7 @@ impl Program {
             // the export's is that frame substituted.
             let frame: Option<Vec<Ty>> = implements
                 .and_then(|i| i.frame.as_ref())
-                .map(|fr| fr.iter().map(|t| b.template_json(t)).collect());
+                .map(|fr| fr.iter().map(|t| b.manifest_ty(t)).collect());
             if let Some(fr) = &frame {
                 for t in &mut param_tys {
                     *t = Program::substitute(t, fr);
@@ -528,8 +520,8 @@ impl Program {
                 }
             }
             let implements = implements.map(|i| ImplOf {
-                interface: b.template_json(&i.interface),
-                args: i.args.iter().map(|t| b.template_json(t)).collect(),
+                interface: b.manifest_ty(&i.interface),
+                args: i.args.iter().map(|t| b.manifest_ty(t)).collect(),
                 method: i.method.clone(),
                 default: i.default,
             });
@@ -540,25 +532,14 @@ impl Program {
                         .iter()
                         .map(|slot| {
                             slot.iter()
-                                .map(|bj| Bound {
-                                    iface: b.template_json(&bj["iface"]),
-                                    args: bj["args"]
-                                        .as_array()
-                                        .map(|a| a.iter().map(|t| b.template_json(t)).collect())
-                                        .unwrap_or_default(),
-                                    assoc: bj["assoc"]
-                                        .as_array()
-                                        .map(|a| {
-                                            a.iter()
-                                                .map(|pair| {
-                                                    (
-                                                        pair[0].as_str().unwrap_or("").to_string(),
-                                                        b.template_json(&pair[1]),
-                                                    )
-                                                })
-                                                .collect()
-                                        })
-                                        .unwrap_or_default(),
+                                .map(|bound| Bound {
+                                    iface: b.manifest_ty(&bound.iface),
+                                    args: bound.args.iter().map(|t| b.manifest_ty(t)).collect(),
+                                    assoc: bound
+                                        .assoc
+                                        .iter()
+                                        .map(|(name, ty)| (name.clone(), b.manifest_ty(ty)))
+                                        .collect(),
                                 })
                                 .collect()
                         })
@@ -600,33 +581,29 @@ impl Program {
         b.finish_pending();
         // Hydrate interface fields and virtual interface methods (`<dyn Iface>.method`)
         // for every interface registered in `b.types`.
-        let iface_defs: HashMap<(String, String, String), &crate::manifest::InterfaceDef> =
-            manifest
-                .interfaces
-                .iter()
-                .map(|id| {
-                    (
-                        (id.package.clone(), id.namespace.clone(), id.name.clone()),
-                        id,
-                    )
-                })
-                .collect();
+        let iface_defs: HashMap<&QualifiedPath, &ManifestInterface> = manifest
+            .interfaces
+            .iter()
+            .map(|id| (&id.path, id))
+            .collect();
         let registered_ifaces: Vec<(TypeId, ThinPtr<InterfaceObject>)> =
             b.interfaces.iter().map(|(&tid, &ptr)| (tid, ptr)).collect();
         let mut sorted_ifaces = registered_ifaces;
         sorted_ifaces.sort_by_key(|(tid, _)| *tid);
         for (tid, iface_ptr) in sorted_ifaces {
             let iface_ref = unsafe { iface_ptr.as_ref() };
-            let pkg_name = unsafe { iface_ref.package().as_ref() }
-                .claimed_name
-                .to_string();
-            let ns_name = iface_ref
-                .namespace_path()
-                .as_deref()
-                .map(str::to_string)
-                .unwrap_or_default();
-            let name = iface_ref.name().to_string();
-            let Some(idef) = iface_defs.get(&(pkg_name, ns_name, name)).copied() else {
+            let key = QualifiedPath {
+                package: unsafe { iface_ref.package().as_ref() }
+                    .claimed_name
+                    .to_string(),
+                namespace: iface_ref
+                    .namespace_path()
+                    .as_deref()
+                    .map(str::to_string)
+                    .unwrap_or_default(),
+                name: iface_ref.name().to_string(),
+            };
+            let Some(idef) = iface_defs.get(&key).copied() else {
                 continue;
             };
             let fields: Vec<Field> = idef
@@ -634,7 +611,7 @@ impl Program {
                 .iter()
                 .map(|f| Field {
                     name: f.name.clone(),
-                    ty: b.template_json(&f.ty),
+                    ty: b.manifest_ty(&f.ty),
                 })
                 .collect();
             b.types[tid as usize].kind = TypeKind::Interface { fields };
@@ -645,13 +622,13 @@ impl Program {
                     .iter()
                     .map(|p| Param {
                         name: p.name.clone(),
-                        ty: b.template_json(&p.ty),
+                        ty: b.manifest_ty(&p.ty),
                         has_default: p.has_default,
                         default_digest: None,
                     })
                     .collect();
-                let returns = b.template_json(&m.returns);
-                let throws = b.template_json(&m.throws);
+                let returns = b.manifest_ty(&m.returns);
+                let throws = b.manifest_ty(&m.throws);
                 let vname = format!("<dyn {iface_qn}>.{}", m.name);
                 functions.push(Function {
                     qualified_name: vname.clone(),
@@ -688,10 +665,10 @@ impl Program {
             b.alias_stack = vec![i as u32];
             let body = match b.alias_objs.get(&key).copied() {
                 Some(obj) => unsafe { b.realized(&obj.as_ref().definition) },
-                None => {
-                    let tpl = b.alias_templates.get(&key).cloned().unwrap_or(Json::Null);
-                    b.template_json(&tpl)
-                }
+                None => match b.alias_templates.get(&key).cloned() {
+                    Some(tpl) => b.manifest_ty(&tpl),
+                    None => Ty::Erased,
+                },
             };
             b.alias_stack.clear();
             bodies.push(body);
@@ -702,7 +679,7 @@ impl Program {
             .iter()
             .zip(bodies)
             .map(|(key, body)| AliasDef {
-                qualified_name: b.qualified_alias_name(&key.0, &key.1, &key.2),
+                qualified_name: b.qualified_alias_name(key),
                 body,
                 runtime: b.alias_objs.get(key).copied(),
             })
@@ -1480,7 +1457,7 @@ pub unsafe fn raw_str(ptr: *const u8, len: usize) -> &'static str {
 #[derive(Default)]
 struct Builder {
     root_package: Option<String>,
-    generic_fields: HashMap<(String, String, String), Vec<Json>>,
+    generic_fields: HashMap<QualifiedPath, Vec<ManifestTy>>,
     types: Vec<TypeDef>,
     by_class: HashMap<usize, TypeId>,
     by_enum: HashMap<usize, TypeId>,
@@ -1488,9 +1465,9 @@ struct Builder {
     interfaces: HashMap<TypeId, ThinPtr<InterfaceObject>>,
     packages: Vec<ThinPtr<PackageObject>>,
     pending: Vec<(TypeId, ThinPtr<ClassObject>)>,
-    alias_templates: HashMap<(String, String, String), Json>,
-    alias_keys: Vec<(String, String, String)>,
-    alias_objs: HashMap<(String, String, String), ThinPtr<TypeAliasObject>>,
+    alias_templates: HashMap<QualifiedPath, ManifestTy>,
+    alias_keys: Vec<QualifiedPath>,
+    alias_objs: HashMap<QualifiedPath, ThinPtr<TypeAliasObject>>,
     alias_stack: Vec<u32>,
 }
 
@@ -1613,16 +1590,18 @@ impl Builder {
     unsafe fn alias_obj(&mut self, alias: ThinPtr<TypeAliasObject>) -> Ty {
         let a = unsafe { alias.as_ref() };
         self.note_package(a.package);
-        let key = (
-            a.package
+        let key = QualifiedPath {
+            package: a
+                .package
                 .map(|p| unsafe { p.as_ref() }.claimed_name.to_string())
                 .unwrap_or_default(),
-            a.namespace_path
+            namespace: a
+                .namespace_path
                 .as_deref()
                 .map(str::to_string)
                 .unwrap_or_default(),
-            a.name.to_string(),
-        );
+            name: a.name.to_string(),
+        };
         self.alias_objs.entry(key.clone()).or_insert(alias);
         let id = self.alias_id(key);
         if self.alias_stack.contains(&id) {
@@ -1634,7 +1613,7 @@ impl Builder {
         Ty::Alias(id, Box::new(body))
     }
 
-    fn alias_id(&mut self, key: (String, String, String)) -> u32 {
+    fn alias_id(&mut self, key: QualifiedPath) -> u32 {
         match self.alias_keys.iter().position(|k| *k == key) {
             Some(i) => i as u32,
             None => {
@@ -1744,170 +1723,152 @@ impl Builder {
         }
     }
 
-    /// A signature type from the manifest's template JSON (see
-    /// `baml_cli/src/boundary_manifest.rs`, `template_json`): classes,
-    /// enums and interfaces by package, namespace and name.
-    fn template_json(&mut self, j: &Json) -> Ty {
-        let k = j.get("k").and_then(Json::as_str).unwrap_or("");
-        let sub = |b: &mut Self, key: &str| b.template_json(j.get(key).unwrap_or(&Json::Null));
-        let all = |b: &mut Self, key: &str| -> Vec<Ty> {
-            j.get(key)
-                .and_then(Json::as_array)
-                .map(|ts| ts.iter().map(|t| b.template_json(t)).collect())
-                .unwrap_or_default()
-        };
-        match k {
-            "null" => Ty::Null,
-            "bool" => Ty::Bool,
-            "int" => Ty::Int,
-            "float" => Ty::Float,
-            "string" => Ty::String,
-            "bytes" => Ty::Bytes,
-            "bigint" => Ty::Bigint,
-            "unknown" => Ty::Unknown,
-            "never" => Ty::Never,
-            "type" => Ty::Type,
-            // `ip`: an implementation's own type parameter, in a
+    fn find_decl(&self, path: &QualifiedPath, want: Want) -> Option<ThinPtr<Object>> {
+        self.packages.iter().copied().find_map(|p| unsafe {
+            find_in(
+                &p.as_ref(),
+                &path.package,
+                &path.namespace,
+                &path.name,
+                want,
+            )
+        })
+    }
+
+    /// Lowers a typed [`ManifestTy`] from the pack-time boundary manifest into
+    /// [`Ty`], resolving classes, enums, and interfaces by package, namespace,
+    /// and name.
+    fn manifest_ty(&mut self, ty: &ManifestTy) -> Ty {
+        match ty {
+            ManifestTy::Null => Ty::Null,
+            ManifestTy::Bool => Ty::Bool,
+            ManifestTy::Int => Ty::Int,
+            ManifestTy::Float => Ty::Float,
+            ManifestTy::String => Ty::String,
+            ManifestTy::Bytes => Ty::Bytes,
+            ManifestTy::Bigint => Ty::Bigint,
+            ManifestTy::Unknown => Ty::Unknown,
+            ManifestTy::Never => Ty::Never,
+            ManifestTy::Type => Ty::Type,
+            // `ImplParam`: an implementation's own type parameter inside a
             // projection's implementor pattern and binding (see `Projection`).
-            "tp" | "ip" => Ty::TypeParam(j.get("i").and_then(Json::as_u64).unwrap_or(0) as u32),
-            "lit" => Ty::Literal(if let Some(i) = j.get("int").and_then(Json::as_i64) {
-                Lit::Int(i)
-            } else if let Some(d) = j.get("bigint").and_then(Json::as_str) {
-                Lit::Bigint(d.to_string())
-            } else if let Some(f) = j.get("float").and_then(Json::as_str) {
-                Lit::Float(f.to_string())
-            } else if let Some(s) = j.get("string").and_then(Json::as_str) {
-                Lit::String(s.into())
-            } else {
-                Lit::Bool(j.get("bool").and_then(Json::as_bool).unwrap_or(false))
+            ManifestTy::TypeParam(i) | ManifestTy::ImplParam(i) => Ty::TypeParam(*i),
+            ManifestTy::Literal(lit) => Ty::Literal(match lit {
+                ManifestLiteral::Int(i) => Lit::Int(*i),
+                ManifestLiteral::Bigint(d) => Lit::Bigint(d.clone()),
+                ManifestLiteral::Float(f) => Lit::Float(f.clone()),
+                ManifestLiteral::String(s) => Lit::String(s.as_str().into()),
+                ManifestLiteral::Bool(b) => Lit::Bool(*b),
             }),
-            "list" => Ty::List(Box::new(sub(self, "of"))),
-            "map" => Ty::Map(Box::new(sub(self, "key")), Box::new(sub(self, "value"))),
-            "tuple" => Ty::Tuple(all(self, "items")),
-            "union" => flatten(all(self, "members")),
-            "fn" => Ty::Function(Box::new(FnTy {
-                params: all(self, "params"),
-                param_layout: j
-                    .get("param_layout")
-                    .and_then(Json::as_array)
-                    .map(|arr| arr.iter().map(|v| v.as_str().map(str::to_string)).collect())
-                    .unwrap_or_default(),
-                ret: sub(self, "ret"),
-                throws: sub(self, "throws"),
+            ManifestTy::List(inner) => Ty::List(Box::new(self.manifest_ty(inner))),
+            ManifestTy::Map { key, value } => Ty::Map(
+                Box::new(self.manifest_ty(key)),
+                Box::new(self.manifest_ty(value)),
+            ),
+            ManifestTy::Tuple(items) => {
+                Ty::Tuple(items.iter().map(|t| self.manifest_ty(t)).collect())
+            }
+            ManifestTy::Union(members) => {
+                flatten(members.iter().map(|t| self.manifest_ty(t)).collect())
+            }
+            ManifestTy::Function {
+                params,
+                param_layout,
+                ret,
+                throws,
+            } => Ty::Function(Box::new(FnTy {
+                params: params.iter().map(|t| self.manifest_ty(t)).collect(),
+                param_layout: param_layout.clone(),
+                ret: self.manifest_ty(ret),
+                throws: self.manifest_ty(throws),
             })),
-            "future" => Ty::Future(Box::new(sub(self, "of")), Box::new(sub(self, "throws"))),
+            ManifestTy::Future { value, throws } => Ty::Future(
+                Box::new(self.manifest_ty(value)),
+                Box::new(self.manifest_ty(throws)),
+            ),
             // A projection a substitution may resolve (see `Ty::Projection`).
             // With no implementor listed it stays a projection too, so an
             // instantiation that needs it is refused with its name.
-            "proj" => {
-                let impls: Vec<(Ty, Ty)> = j
-                    .get("impls")
-                    .and_then(Json::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .map(|it| {
-                                let f = self.template_json(it.get("for").unwrap_or(&Json::Null));
-                                let t = self.template_json(it.get("ty").unwrap_or(&Json::Null));
-                                (f, t)
-                            })
-                            .filter(|(f, t)| !matches!(f, Ty::Erased) && !matches!(t, Ty::Erased))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let member = j
-                    .get("member")
-                    .and_then(Json::as_str)
-                    .unwrap_or("an associated type")
-                    .to_string();
+            ManifestTy::Projection {
+                base,
+                impls,
+                member,
+            } => {
+                let impls: Vec<(Ty, Ty)> = impls
+                    .iter()
+                    .map(|it| (self.manifest_ty(&it.for_ty), self.manifest_ty(&it.ty)))
+                    .filter(|(f, t)| !matches!(f, Ty::Erased) && !matches!(t, Ty::Erased))
+                    .collect();
                 Ty::Projection(
-                    Box::new(sub(self, "base")),
-                    Box::new(Projection { impls, member }),
+                    Box::new(self.manifest_ty(base)),
+                    Box::new(Projection {
+                        impls,
+                        member: member.clone(),
+                    }),
                 )
             }
-            "alias" => {
-                let s = |key: &str| j.get(key).and_then(Json::as_str).unwrap_or("").to_string();
-                let key = (s("p"), s("ns"), s("n"));
-                if let Some(obj) = self.alias_objs.get(&key).copied() {
+            ManifestTy::Alias(path) => {
+                if let Some(obj) = self.alias_objs.get(path).copied() {
                     return unsafe { self.alias_obj(obj) };
                 }
-                let Some(tpl) = self.alias_templates.get(&key).cloned() else {
+                let Some(tpl) = self.alias_templates.get(path).cloned() else {
                     return Ty::Erased;
                 };
-                let id = self.alias_id(key);
+                let id = self.alias_id(path.clone());
                 if self.alias_stack.contains(&id) {
                     return Ty::AliasRef(id);
                 }
                 self.alias_stack.push(id);
-                let body = self.template_json(&tpl);
+                let body = self.manifest_ty(&tpl);
                 self.alias_stack.pop();
                 Ty::Alias(id, Box::new(body))
             }
-            "class" | "enum" | "variant" | "iface" => {
-                let want = match k {
-                    "class" => Want::Class,
-                    "iface" => Want::Interface,
-                    _ => Want::Enum,
-                };
-                let s = |key: &str| j.get(key).and_then(Json::as_str).unwrap_or("");
-                let found =
-                    self.packages.clone().into_iter().find_map(|p| unsafe {
-                        find_in(&p.as_ref(), s("p"), s("ns"), s("n"), want)
-                    });
-                let Some(obj) = found else {
+            ManifestTy::Class { path, args } => {
+                let Some(obj) = self.find_decl(path, Want::Class) else {
                     return Ty::Erased;
                 };
-                match k {
-                    "class" => {
-                        let args = all(self, "args");
-                        unsafe { self.class_obj(obj.cast(), args) }
-                    }
-                    "iface" => {
-                        let args = all(self, "args");
-                        let assoc = j
-                            .get("assoc")
-                            .and_then(Json::as_array)
-                            .map(|pairs| {
-                                pairs
-                                    .iter()
-                                    .filter_map(|p| {
-                                        let arr = p.as_array()?;
-                                        if arr.len() == 2 {
-                                            Some((
-                                                arr[0].as_str()?.to_string(),
-                                                self.template_json(&arr[1]),
-                                            ))
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        unsafe { self.iface_obj(obj.cast(), args, assoc) }
-                    }
-                    "variant" => {
-                        let en = unsafe { self.enum_obj(obj.cast()) };
-                        self.variant(en, s("v"))
-                    }
-                    _ => unsafe { self.enum_obj(obj.cast()) },
-                }
+                let args = args.iter().map(|t| self.manifest_ty(t)).collect();
+                unsafe { self.class_obj(obj.cast(), args) }
             }
-            _ => Ty::Erased,
+            ManifestTy::Interface { path, args, assoc } => {
+                let Some(obj) = self.find_decl(path, Want::Interface) else {
+                    return Ty::Erased;
+                };
+                let args = args.iter().map(|t| self.manifest_ty(t)).collect();
+                let assoc = assoc
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), self.manifest_ty(ty)))
+                    .collect();
+                unsafe { self.iface_obj(obj.cast(), args, assoc) }
+            }
+            ManifestTy::Enum(path) => {
+                let Some(obj) = self.find_decl(path, Want::Enum) else {
+                    return Ty::Erased;
+                };
+                unsafe { self.enum_obj(obj.cast()) }
+            }
+            ManifestTy::EnumVariant { path, variant } => {
+                let Some(obj) = self.find_decl(path, Want::Enum) else {
+                    return Ty::Erased;
+                };
+                let en = unsafe { self.enum_obj(obj.cast()) };
+                self.variant(en, variant)
+            }
+            ManifestTy::Erased => Ty::Erased,
         }
     }
 
-    fn qualified_alias_name(&self, p: &str, ns: &str, n: &str) -> String {
+    fn qualified_alias_name(&self, path: &QualifiedPath) -> String {
         let mut out = String::new();
-        if self.root_package.as_deref() != Some(p) && !p.is_empty() {
-            out.push_str(p);
+        if self.root_package.as_deref() != Some(path.package.as_str()) && !path.package.is_empty() {
+            out.push_str(&path.package);
             out.push('.');
         }
-        if !ns.is_empty() {
-            out.push_str(ns);
+        if !path.namespace.is_empty() {
+            out.push_str(&path.namespace);
             out.push('.');
         }
-        out.push_str(n);
+        out.push_str(&path.name);
         out
     }
 
@@ -2068,15 +2029,17 @@ impl Builder {
             next += 1;
             let c = unsafe { class.as_ref() };
             let pkg = *c.package();
-            let key = (
-                pkg.map(|p| unsafe { p.as_ref() }.claimed_name.to_string())
+            let key = QualifiedPath {
+                package: pkg
+                    .map(|p| unsafe { p.as_ref() }.claimed_name.to_string())
                     .unwrap_or_default(),
-                c.namespace_path()
+                namespace: c
+                    .namespace_path()
                     .as_deref()
                     .map(str::to_string)
                     .unwrap_or_default(),
-                c.name().to_string(),
-            );
+                name: c.name().to_string(),
+            };
             let templates = self
                 .generic_fields
                 .get(&key)
@@ -2089,7 +2052,7 @@ impl Builder {
                 .map(|(i, f)| Field {
                     name: f.name.to_string(),
                     ty: match &templates {
-                        Some(t) => self.template_json(&t[i]),
+                        Some(t) => self.manifest_ty(&t[i]),
                         None => unsafe { self.template(&f.ty) },
                     },
                 })

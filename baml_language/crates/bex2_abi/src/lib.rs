@@ -1,6 +1,7 @@
 #![allow(unsafe_code, clippy::cast_ptr_alignment, clippy::missing_safety_doc)]
 
 pub mod abi;
+pub mod boundary_manifest;
 pub mod describe;
 pub mod exceptions;
 pub mod image;

@@ -34,14 +34,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use baml_db::{canonicalize_lossy, relative};
 use baml_rust_workspace::{slashes, write_file_if_changed_atomic};
-pub(crate) use build::{build, check};
+pub(crate) use build::{RustBuildConfig, check};
 pub(crate) use cargo::Rustfmt;
-pub(crate) use outside::Home;
-pub(crate) use project::{RustPackage, Written, home_of, sync, sync_all};
+pub(crate) use project::{Written, home_of, sync, sync_all};
 
 /// The Rust that baml's prebuilt runtime was compiled with. Code from another
 /// version may not link with it.
-pub(crate) const RUST_VERSION: &str = "1.100.1";
+pub(crate) const RUST_VERSION: &str = baml_build::RUST_VERSION;
 
 #[derive(Debug, Clone)]
 pub(crate) struct RustDirs {

@@ -8,17 +8,17 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use baml_bcu::{FuncId, FuncKey, mir::MirFunctionKind};
+use baml_build::native_build::{NativeBuildConfig, NativeBuildProfile};
 use baml_db::{ProjectDatabase, ProjectDiagnostics, SourceRoot};
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use clap::Args;
 use serde::Serialize;
 
 use crate::{
-    native_build::{NativeBuildConfig, NativeBuildProfile},
     output::{Command, CommandContext, Outcome, Report, Style},
     project_load::{Scope, validate_file_project_flags},
     reporter::Reporter,
-    rust::RustOptions,
+    rust::{RustBuildConfig, RustOptions},
 };
 
 pub(crate) fn validate_help_param_names<'a>(
@@ -52,6 +52,29 @@ pub struct NativeBuildFlags {
     pub std_lib_dir: Option<PathBuf>,
 }
 
+pub(crate) struct CliBuildConfig<'a> {
+    rust_builder: RustBuildConfig<'a>,
+    pub(crate) opt_level: baml_bcu::mir::OptLevel,
+    runtime_lib: Option<&'a Path>,
+    std_lib_dir: Option<&'a Path>,
+    ignore_env: bool,
+}
+
+impl<'a> CliBuildConfig<'a> {
+    pub(crate) fn as_native_config(&'a self) -> NativeBuildConfig<'a> {
+        NativeBuildConfig {
+            target_triple: self.rust_builder.target_triple,
+            profile: self.rust_builder.profile,
+            opt_level: self.opt_level,
+            runtime_lib: self.runtime_lib,
+            std_lib_dir: self.std_lib_dir,
+            ignore_env: self.ignore_env,
+            reporter: self.rust_builder.reporter,
+            rust_builder: &self.rust_builder,
+        }
+    }
+}
+
 impl NativeBuildFlags {
     pub(crate) fn validate(&self, enabled: bool) -> Result<()> {
         self.rust
@@ -76,17 +99,19 @@ impl NativeBuildFlags {
         target_triple: &'a str,
         profile: NativeBuildProfile,
         reporter: &'a Reporter,
-    ) -> NativeBuildConfig<'a> {
-        NativeBuildConfig {
-            target_triple,
-            profile,
+    ) -> CliBuildConfig<'a> {
+        CliBuildConfig {
+            rust_builder: RustBuildConfig {
+                target_triple,
+                profile,
+                rust: self.rust,
+                for_macros: false,
+                reporter,
+            },
             opt_level: crate::project_session::CLI_OPT_LEVEL,
             runtime_lib: self.runtime_lib.as_deref(),
             std_lib_dir: self.std_lib_dir.as_deref(),
-            rust: self.rust,
-            for_macros: false,
             ignore_env: false,
-            reporter,
         }
     }
 }
@@ -168,8 +193,8 @@ pub(crate) fn compile_temp_native_exe(
         .prefix(prefix)
         .tempdir()
         .context("failed to create temporary directory for native build")?;
-    let target_triple = crate::native_link::host_target_triple();
-    let bin_name = if crate::native_link::is_windows_msvc(&target_triple) {
+    let target_triple = baml_build::native_link::host_target_triple();
+    let bin_name = if baml_build::native_link::is_windows_msvc(&target_triple) {
         format!("{bin_stem}.exe")
     } else {
         bin_stem.to_string()
@@ -177,15 +202,15 @@ pub(crate) fn compile_temp_native_exe(
     let exe_path = temp_dir.path().join(bin_name);
     let mut config = native_flags.build_config(&target_triple, NativeBuildProfile::Dev, reporter);
     config.opt_level = opt_level;
-    crate::native_build::build_native_artifact(
+    baml_build::native_build::build_native_artifact(
         db,
         package,
         linked,
         roots,
         Some(pack_mode),
         &exe_path,
-        crate::native_link::NativeOutputKind::Executable,
-        &config,
+        baml_build::native_link::NativeOutputKind::Executable,
+        &config.as_native_config(),
     )?;
     Ok(TempNativeExe {
         _temp_dir: temp_dir,
@@ -380,24 +405,24 @@ enum BuildBackend {
 impl PackArgs {
     fn resolve_backend(&self) -> Result<BuildBackend> {
         let target_is_wasm =
-            self.target_triple.as_deref() == Some(crate::native_link::WASM_TARGET_TRIPLE);
+            self.target_triple.as_deref() == Some(baml_build::native_link::WASM_TARGET_TRIPLE);
         if let Some(recipe) = self.recipe {
             if let Some(triple) = self.target_triple.as_deref()
-                && triple != crate::native_link::WASM_TARGET_TRIPLE
+                && triple != baml_build::native_link::WASM_TARGET_TRIPLE
             {
                 crate::usage_bail!(
                     "`--recipe {recipe}` only supports `--target {}`, got `{triple}`.",
-                    crate::native_link::WASM_TARGET_TRIPLE
+                    baml_build::native_link::WASM_TARGET_TRIPLE
                 );
             }
             Ok(BuildBackend::Recipe(recipe))
         } else if self.wasm {
             if let Some(triple) = self.target_triple.as_deref()
-                && triple != crate::native_link::WASM_TARGET_TRIPLE
+                && triple != baml_build::native_link::WASM_TARGET_TRIPLE
             {
                 crate::usage_bail!(
                     "`--wasm` only supports `--target {}`, got `{triple}`.",
-                    crate::native_link::WASM_TARGET_TRIPLE
+                    baml_build::native_link::WASM_TARGET_TRIPLE
                 );
             }
             Ok(BuildBackend::Wasm)
@@ -411,7 +436,8 @@ impl PackArgs {
     fn run_with_reporter(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
         let backend = self.validate_flags()?;
         let is_cross = backend == BuildBackend::Native
-            && self.resolved_native_target_triple()? != crate::native_link::host_target_triple();
+            && self.resolved_native_target_triple()?
+                != baml_build::native_link::host_target_triple();
         crate::macros::configure(self.native_flags.rust, is_cross);
         match backend {
             BuildBackend::Recipe(recipe) => self.run_recipe(recipe, reporter),
@@ -447,14 +473,17 @@ impl PackArgs {
                 } else {
                     None
                 };
-            let plan = crate::boundary_manifest::plan_exports_for_targets(
+            let plan = baml_build::boundary_manifest::plan_exports_for_targets(
                 &linked,
                 self.export_packages.as_deref(),
                 selected_roots.as_deref(),
             );
             let pool = crate::sdk_pool::symbol_pool(&db, package).ok();
-            let manifest =
-                crate::boundary_manifest::manifest_json_with_pool(&linked, &plan, pool.as_ref());
+            let manifest = baml_build::boundary_manifest::build_manifest_with_pool(
+                &linked,
+                &plan,
+                pool.as_ref(),
+            );
             let roots = baml_cranelift::CompileRoots {
                 funcs: plan.funcs.iter().map(|(f, _)| *f).collect(),
                 types: plan.types.clone(),
@@ -464,13 +493,13 @@ impl PackArgs {
                 .output
                 .clone()
                 .unwrap_or_else(|| default_shared_output_path(&basename, target_triple));
-            crate::native_build::optimize_for_roots(
+            baml_build::native_build::optimize_for_roots(
                 &mut linked,
                 &roots,
                 crate::project_session::CLI_OPT_LEVEL,
             );
             reporter.spin("Packaging", &basename);
-            let size_bytes = crate::native_build::build_native_boundary_shared_library(
+            let size_bytes = baml_build::native_build::build_native_boundary_shared_library(
                 &db,
                 package,
                 &linked,
@@ -478,7 +507,7 @@ impl PackArgs {
                 &manifest,
                 self.boundary_lib.as_deref(),
                 &output_path,
-                &config,
+                &config.as_native_config(),
             )?;
             reporter.finish(
                 "Finished",
@@ -508,7 +537,7 @@ impl PackArgs {
             types: Vec::new(),
             globals: Vec::new(),
         };
-        crate::native_build::optimize_for_roots(
+        baml_build::native_build::optimize_for_roots(
             &mut linked,
             &roots,
             crate::project_session::CLI_OPT_LEVEL,
@@ -516,15 +545,15 @@ impl PackArgs {
 
         reporter.spin("Packaging", &label);
 
-        let size_bytes = crate::native_build::build_native_artifact(
+        let size_bytes = baml_build::native_build::build_native_artifact(
             &db,
             package,
             &linked,
             &roots,
             Some(&pack_mode),
             &output_path,
-            crate::native_link::NativeOutputKind::Executable,
-            &config,
+            baml_build::native_link::NativeOutputKind::Executable,
+            &config.as_native_config(),
         )?;
         reporter.finish(
             "Finished",
@@ -565,20 +594,25 @@ impl PackArgs {
             types: Vec::new(),
             globals: Vec::new(),
         };
-        crate::native_build::optimize_for_roots(
+        baml_build::native_build::optimize_for_roots(
             &mut linked,
             &roots,
             crate::project_session::CLI_OPT_LEVEL,
         );
 
         reporter.spin("Packaging", format!("{label} (wasm)"));
-        let crate::wasm_build::WasmPackOutcome {
+        let wasm_config = self.native_flags.build_config(
+            baml_build::native_link::WASM_TARGET_TRIPLE,
+            NativeBuildProfile::Release,
+            reporter,
+        );
+        let baml_build::wasm_build::WasmPackOutcome {
             entrypoint_mjs,
             wasm_path,
             compiler_wasm_path,
             dts_path,
             size_bytes,
-        } = crate::wasm_build::pack_wasm_artifacts(
+        } = baml_build::wasm_build::pack_wasm_artifacts(
             &db,
             package,
             &linked,
@@ -588,8 +622,7 @@ impl PackArgs {
             &basename,
             self.wasm_embed,
             self.wasm_opt,
-            &self.native_flags,
-            reporter,
+            &wasm_config.as_native_config(),
         )?;
         let detail = if let Some(wp) = wasm_path {
             let mut companions = vec![
@@ -629,7 +662,7 @@ impl PackArgs {
         Ok(Outcome::ok(PackReport::Artifact {
             artifact_path: entrypoint_mjs,
             kind: "wasm",
-            target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
+            target: baml_build::native_link::WASM_TARGET_TRIPLE.to_string(),
             backend: "wasm",
             size_bytes,
         }))
@@ -658,17 +691,22 @@ impl PackArgs {
             types: Vec::new(),
             globals: Vec::new(),
         };
-        crate::native_build::optimize_for_roots(
+        baml_build::native_build::optimize_for_roots(
             &mut linked,
             &roots,
             crate::project_session::CLI_OPT_LEVEL,
         );
 
         reporter.spin("Building", format!("{label} (wasm32-unknown-unknown)"));
-        let crate::wasm_build::RawWasmPackOutcome {
+        let wasm_config = self.native_flags.build_config(
+            baml_build::native_link::WASM_TARGET_TRIPLE,
+            NativeBuildProfile::Release,
+            reporter,
+        );
+        let baml_build::wasm_build::RawWasmPackOutcome {
             wasm_path,
             size_bytes,
-        } = crate::wasm_build::pack_raw_wasm(
+        } = baml_build::wasm_build::pack_raw_wasm(
             &db,
             package,
             &linked,
@@ -676,8 +714,7 @@ impl PackArgs {
             Some(&pack_mode),
             &output_path,
             self.wasm_opt,
-            &self.native_flags,
-            reporter,
+            &wasm_config.as_native_config(),
         )?;
         reporter.finish(
             "Finished",
@@ -686,7 +723,7 @@ impl PackArgs {
         Ok(Outcome::ok(PackReport::Artifact {
             artifact_path: wasm_path,
             kind: "wasm",
-            target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
+            target: baml_build::native_link::WASM_TARGET_TRIPLE.to_string(),
             backend: "wasm",
             size_bytes,
         }))
@@ -713,7 +750,7 @@ impl PackArgs {
             self.target.as_deref(),
             &self.functions,
         )?;
-        crate::native_build::optimize_for_roots(
+        baml_build::native_build::optimize_for_roots(
             &mut linked,
             &roots,
             crate::project_session::CLI_OPT_LEVEL,
@@ -757,7 +794,7 @@ impl PackArgs {
                 Ok(Outcome::ok(PackReport::Artifact {
                     artifact_path: entrypoint,
                     kind: "cloudflare-workers",
-                    target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
+                    target: baml_build::native_link::WASM_TARGET_TRIPLE.to_string(),
                     backend: "wasm",
                     size_bytes,
                 }))
@@ -803,12 +840,17 @@ impl PackArgs {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(&basename);
                 reporter.spin("Building", format!("{prog_name} ({recipe})"));
-                let crate::wasm_build::WasmPackOutcome {
+                let wasm_config = self.native_flags.build_config(
+                    baml_build::native_link::WASM_TARGET_TRIPLE,
+                    NativeBuildProfile::Release,
+                    reporter,
+                );
+                let baml_build::wasm_build::WasmPackOutcome {
                     entrypoint_mjs,
                     wasm_path,
                     size_bytes,
                     ..
-                } = crate::wasm_build::pack_wasm_artifacts(
+                } = baml_build::wasm_build::pack_wasm_artifacts(
                     &db,
                     package,
                     &linked,
@@ -818,8 +860,7 @@ impl PackArgs {
                     prog_name,
                     false,
                     self.wasm_opt,
-                    &self.native_flags,
-                    reporter,
+                    &wasm_config.as_native_config(),
                 )?;
                 let wasm_note = wasm_path
                     .as_ref()
@@ -833,7 +874,7 @@ impl PackArgs {
                 Ok(Outcome::ok(PackReport::Artifact {
                     artifact_path: entrypoint_mjs,
                     kind: "node-wasm",
-                    target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
+                    target: baml_build::native_link::WASM_TARGET_TRIPLE.to_string(),
                     backend: "wasm",
                     size_bytes,
                 }))
@@ -856,7 +897,7 @@ impl PackArgs {
         if self.wasm_opt && !wasm_enabled {
             crate::usage_bail!(
                 "`--wasm-opt` can only be used with `--wasm`, `--target {}`, or `--recipe`.",
-                crate::native_link::WASM_TARGET_TRIPLE
+                baml_build::native_link::WASM_TARGET_TRIPLE
             );
         }
         if self.shared && !is_native {
@@ -899,7 +940,7 @@ impl PackArgs {
     fn resolved_native_target_triple(&self) -> Result<String> {
         match self.target_triple.as_deref() {
             Some(target) => Ok(validate_release_target_triple(target)?.to_string()),
-            None => Ok(crate::native_link::host_target_triple()),
+            None => Ok(baml_build::native_link::host_target_triple()),
         }
     }
 
@@ -1199,7 +1240,7 @@ fn looks_like_path(target: &str) -> bool {
 
 fn default_output_path(default_basename: &str, target_triple: &str) -> PathBuf {
     let mut path = PathBuf::from(default_basename);
-    if crate::native_link::is_windows_msvc(target_triple)
+    if baml_build::native_link::is_windows_msvc(target_triple)
         && path.extension().and_then(|ext| ext.to_str()) != Some("exe")
     {
         path.set_extension("exe");
@@ -1208,7 +1249,7 @@ fn default_output_path(default_basename: &str, target_triple: &str) -> PathBuf {
 }
 
 fn default_shared_output_path(default_basename: &str, target_triple: &str) -> PathBuf {
-    if crate::native_link::is_windows_msvc(target_triple) {
+    if baml_build::native_link::is_windows_msvc(target_triple) {
         let mut path = PathBuf::from(default_basename);
         if path.extension().and_then(|ext| ext.to_str()) != Some("dll") {
             path.set_extension("dll");

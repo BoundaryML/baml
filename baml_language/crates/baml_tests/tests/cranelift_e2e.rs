@@ -10,7 +10,7 @@ use std::{
 
 use baml_base::{Dependency, Name, SourceRootKind};
 use baml_bcu::{FuncId, FuncKey, mir::OptLevel};
-use baml_cli::native_link;
+use baml_build::native_link;
 use baml_cranelift::{
     CompileOptions, CompileRoots, NativeObject, PackMode, PackTargetSpec, RuntimeProfile,
     TargetTriple,
