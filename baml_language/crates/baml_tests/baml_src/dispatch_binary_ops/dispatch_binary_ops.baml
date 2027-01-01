@@ -134,3 +134,50 @@ test "a dynamically dispatched operator passes all 17 type arguments" {
     let sum = match (baml.ops.__dispatch_binary(0, a, a)) { let s: string => s, _ => "?" };
     assert.equal(sum, "int string")
 }
+
+class AddsFunctions { n: int }
+
+implement baml.ops.Add<(int) -> int throws never> for AddsFunctions {
+    type Output = string;
+    function add(self, rhs: (int) -> int throws never) -> string throws never {
+        "int"
+    }
+}
+
+implement baml.ops.Add<(int) -> int | string throws never> for AddsFunctions {
+    type Output = int;
+    function add(self, rhs: (int) -> int | string throws never) -> int throws never {
+        41
+    }
+}
+
+interface HoldsConcrete {
+    type Item extends baml.Concrete;
+    function item(self) -> Self.Item throws never
+}
+
+class HoldsFunction {
+    f: (int) -> int | string throws never
+
+    implements HoldsConcrete {
+        type Item = (int) -> int | string throws never;
+        function item(self) -> (int) -> int | string throws never throws never {
+            self.f
+        }
+    }
+}
+
+function add_held<T extends HoldsConcrete>(holder: T) -> string {
+    AddsAnything { n: 1 } + holder.item()
+}
+
+// The closure's own type is `(int) -> int`, which has another implementation
+// with another `Output` than the type it is used at.
+test "an operator picks the impl by the type its right operand is used at" {
+    let f: (int) -> int | string throws never = (x: int) -> int throws never { x };
+    let sum = AddsFunctions { n: 1 } + f;
+    assert.equal(sum + 1, 42)
+    assert.equal(AddsFunctions { n: 1 } + ((x: int) -> int throws never { x }), "int")
+    assert.equal(AddsAnything { n: 1 } + f, "(int) -> int | string throws never")
+    assert.equal(add_held(HoldsFunction { f: f }), "(int) -> int | string throws never")
+}

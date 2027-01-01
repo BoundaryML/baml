@@ -5950,6 +5950,10 @@ impl LoweringContext<'_, '_> {
         })
     }
 
+    /// Whether the implementation for a right operand of type `ty` is chosen by
+    /// `ty`. It must be wherever the checker chose by it: the value's own type
+    /// can be a proper subtype, as a closure's can be, and have another
+    /// implementation with another `Output`.
     fn is_statically_dispatchable_rhs_member(ty: &Tir2Ty, generic_params: &[ParamTy]) -> bool {
         let concrete_head = matches!(
             ty,
@@ -5968,14 +5972,17 @@ impl LoweringContext<'_, '_> {
                 | Tir2Ty::List(_)
                 | Tir2Ty::Map { .. }
                 | Tir2Ty::Tuple(_)
+                | Tir2Ty::Function { .. }
+                | Tir2Ty::Future(..)
                 | Tir2Ty::TypeVar(_)
+                | Tir2Ty::AssociatedTypeProjection { .. }
         );
         if !concrete_head {
             return false;
         }
         !baml_type::contains_ty_where(ty, &|sub| match sub {
             Tir2Ty::TypeVar(param) => !generic_params.contains(param),
-            Tir2Ty::AssociatedTypeProjection { .. } | Tir2Ty::Error => true,
+            Tir2Ty::Error => true,
             _ => false,
         })
     }
