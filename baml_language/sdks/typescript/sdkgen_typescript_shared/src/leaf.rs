@@ -986,7 +986,7 @@ fn render_native_class_ts(
         let fields = c
             .generic_params
             .iter()
-            .map(|p| format!("{p}?: BamlType | BamlTypeToken"))
+            .map(|p| format!("{p}: BamlType | BamlTypeToken"))
             .collect::<Vec<_>>()
             .join("; ");
         format!("{{ {fields} }}")
@@ -1001,7 +1001,7 @@ fn render_native_class_ts(
             let _ = writeln!(out, "    {name}{marker}: {};", inp.expr);
         }
         if let Some(types_ty) = &types_field {
-            let _ = writeln!(out, "    $types?: {types_ty};");
+            let _ = writeln!(out, "    $types: {types_ty};");
         }
         out.push_str("  });\n");
     }
@@ -1543,9 +1543,11 @@ fn render_iface_method_sig_ts(
         method_subst.remove(mp.as_str());
     }
 
-    let mut params = Vec::new();
+    let mut raw_req_names: Vec<&str> = Vec::new();
+    let mut req_tys: Vec<String> = Vec::new();
     if let Some(st) = self_ty {
-        params.push(format!("self: {st}"));
+        raw_req_names.push("self");
+        req_tys.push(st.to_string());
     }
     let mut opt_fields = Vec::new();
     for arg in &m.function.arguments {
@@ -1555,11 +1557,22 @@ fn render_iface_method_sig_ts(
         state.merge(&ty);
         let name = arg.name.as_str();
         if arg.default.is_some() {
-            opt_fields.push(format!("{name}?: {} | undefined", ty.expr));
+            opt_fields.push(format!(
+                "{}?: {} | undefined",
+                option_field_name(name),
+                ty.expr
+            ));
         } else {
-            params.push(format!("{name}: {}", ty.expr));
+            raw_req_names.push(name);
+            req_tys.push(ty.expr);
         }
     }
+    let req_names = safe_required_param_names(&raw_req_names, true);
+    let mut params: Vec<String> = req_names
+        .into_iter()
+        .zip(req_tys)
+        .map(|(name, ty)| format!("{name}: {ty}"))
+        .collect();
     opt_fields.push("$baml?: BamlOptions | undefined".to_string());
     if !sig_tparams.is_empty() {
         state.uses_baml_type = true;
@@ -1844,7 +1857,7 @@ fn render_native_interfaces_ts(
             let def_arg_tmpls: Vec<String> = cm
                 .def_args
                 .iter()
-                .map(|a| crate::native::ty_desc_template_json(a, &iface_tp_refs))
+                .map(|a| crate::native::ty_desc_template_json(a, &iface_tp_refs, projected))
                 .collect();
             let req_s = req
                 .iter()

@@ -359,14 +359,25 @@ fn render_interface_tokens(
             for m in &methods {
                 let py_meth = m.method.function.name.as_str();
                 let mut params = vec!["self".to_string()];
+                let mut used_params = BTreeSet::from(["self".to_string(), "_baml".to_string()]);
+                let mut req_params = Vec::new();
+                let mut opt_params = Vec::new();
                 for (arg, arg_ty) in m.method.function.arguments.iter().zip(&m.arg_tys) {
+                    let (mut py_arg, _) = crate::names::project_identifier(arg.name.as_str());
+                    while !used_params.insert(py_arg.clone()) {
+                        py_arg.push('_');
+                    }
                     let ty_py = crate::translate_ty::translate_ty(arg_ty, &ctx);
                     if arg.default.is_some() {
-                        params.push(format!("{}: {} = ...", arg.name.as_str(), ty_py));
+                        opt_params.push(format!("{py_arg}: {ty_py} = ..."));
                     } else {
-                        params.push(format!("{}: {}", arg.name.as_str(), ty_py));
+                        req_params.push(format!("{py_arg}: {ty_py}"));
                     }
                 }
+                params.extend(req_params);
+                params.extend(opt_params);
+                params.push("*".to_string());
+                params.push("_baml: _BamlOptions | None = None".to_string());
                 let ret_py = crate::translate_ty::translate_ty(&m.return_ty, &ctx);
                 let prefix = match client_mode {
                     ClientMode::Sync => "def",
@@ -417,6 +428,14 @@ fn render_interface_tokens(
                 .iter()
                 .map(|m| m.method.function.name.as_str())
                 .collect();
+            let prop_dec = if fields
+                .iter()
+                .any(|f| names.field(&name, f.name.as_str()).as_ref() == "property")
+            {
+                "@_baml_rt._property"
+            } else {
+                "@property"
+            };
             for f in &fields {
                 let wire = f.name.as_str();
                 let py_field = names.field(&name, wire);
@@ -424,7 +443,7 @@ fn render_interface_tokens(
                     continue;
                 }
                 let def_iface_qn = &f.def_iface_qn;
-                let _ = writeln!(out, "    @property");
+                let _ = writeln!(out, "    {prop_dec}");
                 let _ = writeln!(out, "    def {py_field}(self):");
                 let _ = writeln!(
                     out,
@@ -525,6 +544,13 @@ fn render_interface_tokens(
                 header.push_str(&r.render("    "));
             }
         }
+        let dots = ".".repeat(leaf_path.segments.len() + 1);
+        if out.contains("_BamlOptions") && !module.contains("BamlOptions as _BamlOptions") {
+            let _ = writeln!(
+                header,
+                "\nfrom {dots}_invocation_types import BamlOptions as _BamlOptions"
+            );
+        }
         let b3_refs = [
             ("BamlInterface", "_BamlInterface"),
             ("BamlRef", "_BamlRef"),
@@ -542,7 +568,6 @@ fn render_interface_tokens(
             })
             .collect();
         if !needed_refs.is_empty() {
-            let dots = ".".repeat(leaf_path.segments.len() + 1);
             let list = needed_refs
                 .iter()
                 .map(|(orig, alias)| format!("{orig} as {alias}"))

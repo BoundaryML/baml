@@ -922,7 +922,24 @@ fn json_str_array<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
 /// Serialize a `Ty` as a compact JSON descriptor template (matching `describe`
 /// JSON, with `TypeVar` occurrences matching `params[i]` encoded as
 /// `{"kind":"erased","type_param":i}`).
-pub(crate) fn ty_desc_template_json(ty: &baml_sdkgen_types::Ty, params: &[&str]) -> String {
+///
+/// Non-recursive `Ty::TypeAlias` definitions are expanded before serializing
+/// because only recursive aliases are present in the native `describe` manifest.
+pub(crate) fn ty_desc_template_json(
+    ty: &baml_sdkgen_types::Ty,
+    params: &[&str],
+    projected: &SymbolPool,
+) -> String {
+    let mut visiting = HashSet::new();
+    ty_desc_template_json_inner(ty, params, projected, &mut visiting)
+}
+
+fn ty_desc_template_json_inner(
+    ty: &baml_sdkgen_types::Ty,
+    params: &[&str],
+    projected: &SymbolPool,
+    visiting: &mut HashSet<Name>,
+) -> String {
     use baml_base::{Literal, MediaKind};
     use baml_sdkgen_types::Ty;
 
@@ -983,7 +1000,7 @@ pub(crate) fn ty_desc_template_json(ty: &baml_sdkgen_types::Ty, params: &[&str])
             } else {
                 let rendered: Vec<String> = args
                     .iter()
-                    .map(|a| ty_desc_template_json(a, params))
+                    .map(|a| ty_desc_template_json_inner(a, params, projected, visiting))
                     .collect();
                 format!(
                     "{{\"kind\":\"class\",\"qualified_name\":{qn},\"args\":[{}]}}",
@@ -1008,7 +1025,7 @@ pub(crate) fn ty_desc_template_json(ty: &baml_sdkgen_types::Ty, params: &[&str])
             if !args.is_empty() {
                 let rendered: Vec<String> = args
                     .iter()
-                    .map(|a| ty_desc_template_json(a, params))
+                    .map(|a| ty_desc_template_json_inner(a, params, projected, visiting))
                     .collect();
                 let _ = write!(out, ",\"args\":[{}]", rendered.join(","));
             }
@@ -1019,7 +1036,11 @@ pub(crate) fn ty_desc_template_json(ty: &baml_sdkgen_types::Ty, params: &[&str])
                 let rendered: Vec<String> = sorted
                     .into_iter()
                     .map(|(k, v)| {
-                        format!("[{},{}]", json_string(k), ty_desc_template_json(v, params))
+                        format!(
+                            "[{},{}]",
+                            json_string(k),
+                            ty_desc_template_json_inner(v, params, projected, visiting)
+                        )
                     })
                     .collect();
                 let _ = write!(out, ",\"associated_types\":[{}]", rendered.join(","));
@@ -1029,24 +1050,24 @@ pub(crate) fn ty_desc_template_json(ty: &baml_sdkgen_types::Ty, params: &[&str])
         }
         Ty::List(inner) => format!(
             "{{\"kind\":\"list\",\"of\":{}}}",
-            ty_desc_template_json(inner, params)
+            ty_desc_template_json_inner(inner, params, projected, visiting)
         ),
         Ty::Map { key, value } => format!(
             "{{\"kind\":\"map\",\"key\":{},\"value\":{}}}",
-            ty_desc_template_json(key, params),
-            ty_desc_template_json(value, params)
+            ty_desc_template_json_inner(key, params, projected, visiting),
+            ty_desc_template_json_inner(value, params, projected, visiting)
         ),
         Ty::Tuple(items) => {
             let rendered: Vec<String> = items
                 .iter()
-                .map(|x| ty_desc_template_json(x, params))
+                .map(|x| ty_desc_template_json_inner(x, params, projected, visiting))
                 .collect();
             format!("{{\"kind\":\"tuple\",\"items\":[{}]}}", rendered.join(","))
         }
         Ty::Union(items) => {
             let rendered: Vec<String> = items
                 .iter()
-                .map(|x| ty_desc_template_json(x, params))
+                .map(|x| ty_desc_template_json_inner(x, params, projected, visiting))
                 .collect();
             format!(
                 "{{\"kind\":\"union\",\"members\":[{}]}}",
@@ -1055,8 +1076,8 @@ pub(crate) fn ty_desc_template_json(ty: &baml_sdkgen_types::Ty, params: &[&str])
         }
         Ty::Future(ok, err) => format!(
             "{{\"kind\":\"future\",\"of\":{},\"throws\":{}}}",
-            ty_desc_template_json(ok, params),
-            ty_desc_template_json(err, params)
+            ty_desc_template_json_inner(ok, params, projected, visiting),
+            ty_desc_template_json_inner(err, params, projected, visiting)
         ),
         Ty::Function {
             params: fparams,
@@ -1065,19 +1086,30 @@ pub(crate) fn ty_desc_template_json(ty: &baml_sdkgen_types::Ty, params: &[&str])
         } => {
             let rendered: Vec<String> = fparams
                 .iter()
-                .map(|p| ty_desc_template_json(&p.ty, params))
+                .map(|p| ty_desc_template_json_inner(&p.ty, params, projected, visiting))
                 .collect();
             format!(
                 "{{\"kind\":\"function\",\"params\":[{}],\"returns\":{},\"throws\":{}}}",
                 rendered.join(","),
-                ty_desc_template_json(ret, params),
-                ty_desc_template_json(throws, params)
+                ty_desc_template_json_inner(ret, params, projected, visiting),
+                ty_desc_template_json_inner(throws, params, projected, visiting)
             )
         }
-        Ty::TypeAlias(n) => format!(
-            "{{\"kind\":\"alias\",\"qualified_name\":{}}}",
-            json_string(&describe_name(n))
-        ),
+        Ty::TypeAlias(n) => {
+            if let Some(Symbol::TypeAlias(alias)) = projected.get(n)
+                && !alias.recursive
+                && visiting.insert(n.clone())
+            {
+                let expanded =
+                    ty_desc_template_json_inner(&alias.resolves_to, params, projected, visiting);
+                visiting.remove(n);
+                return expanded;
+            }
+            format!(
+                "{{\"kind\":\"alias\",\"qualified_name\":{}}}",
+                json_string(&describe_name(n))
+            )
+        }
         Ty::TypeVar(p) => {
             if let Some(idx) = params.iter().position(|&name| name == p.name().as_str()) {
                 format!("{{\"kind\":\"erased\",\"type_param\":{idx}}}")
@@ -1294,7 +1326,7 @@ fn ts_shapes_json(
                 let req_args: Vec<String> = req
                     .args
                     .iter()
-                    .map(|a| ty_desc_template_json(a, &iface_params))
+                    .map(|a| ty_desc_template_json(a, &iface_params, projected))
                     .collect();
                 let entry = format!(
                     "[{},[{}]]",
@@ -1331,12 +1363,12 @@ fn ts_shapes_json(
                 .collect();
             let class_patterns: Vec<String> = head_args
                 .iter()
-                .map(|a| ty_desc_template_json(a, &impl_params))
+                .map(|a| ty_desc_template_json(a, &impl_params, projected))
                 .collect();
             let iface_args: Vec<String> = implementation
                 .interface_args
                 .iter()
-                .map(|a| ty_desc_template_json(a, &impl_params))
+                .map(|a| ty_desc_template_json(a, &impl_params, projected))
                 .collect();
             let entry = format!(
                 "[{},[{}],[{}]]",
@@ -2918,10 +2950,11 @@ export function loadLibrary() {
             dir.join("verify.ts"),
             r#"
 import assert from "node:assert/strict";
-import { registry } from "./_baml_rt.ts";
+import { Reader, SLOT_TYPE, Writer, registry } from "./_baml_rt.ts";
 import { mockLog } from "./_baml_ffi.ts";
 import {
   BamlRef,
+  BamlType,
   REF_HANDLE_TOKEN,
   State,
   defineInterface,
@@ -2974,6 +3007,7 @@ const ChildNonGeneric = defineInterface(
   [],
   [["peek", "<dyn Parent>.peek", "sync", ["self"], [], ["U"], [], [{ kind: "int" }]]],
 );
+const Iter = defineInterface("user.Iter", "Iter", [], []);
 
 registry.names = {
   Box: [() => Box, "user.Box"],
@@ -2986,6 +3020,7 @@ registry.names = {
   Parent: [() => Parent, "user.Parent"],
   ChildSame: [() => ChildSame, "user.ChildSame"],
   ChildConst: [() => ChildConst, "user.ChildConst"],
+  Iter: [() => Iter, "user.Iter"],
 };
 
 const SHAPES = JSON.stringify({
@@ -3135,6 +3170,126 @@ assert.deepEqual(mockLog.calls.at(-1), { fid: 101, args: [{ kind: "string" }] })
 assert.equal(ChildNonGeneric.peek(intBox), 42);
 assert.deepEqual(mockLog.calls.at(-1), { fid: 101, args: [{ kind: "int" }] });
 
+// --- Round-2 Finding #9: decoded interface SLOT_TYPE values are reusable BamlType tokens ---
+function roundTripSlotType(desc: any): { decoded: BamlType; reencodedTyped: any; reencodedUntyped: any } {
+  const wIn = new Writer();
+  wIn.u8(SLOT_TYPE);
+  wIn.str(JSON.stringify(desc));
+  const decoded = st.decodeSlot(new Reader(wIn.bytes()), undefined);
+  assert.ok(decoded instanceof BamlType, `expected BamlType for ${JSON.stringify(desc)}`);
+
+  const wTyped = new Writer();
+  st.encodeSlot(decoded, { kind: "type" }, wTyped);
+  const rTyped = new Reader(wTyped.bytes());
+  assert.equal(rTyped.u8(), SLOT_TYPE);
+  const reencodedTyped = JSON.parse(rTyped.str());
+
+  const wUntyped = new Writer();
+  st.encodeSlot(decoded, { kind: "unknown" }, wUntyped);
+  const rUntyped = new Reader(wUntyped.bytes());
+  assert.equal(rUntyped.u8(), SLOT_TYPE);
+  const reencodedUntyped = JSON.parse(rUntyped.str());
+
+  return { decoded, reencodedTyped, reencodedUntyped };
+}
+
+// 1. Unparameterized registered interface
+{
+  const rt = roundTripSlotType({ kind: "interface", id: 5, qualified_name: "Named" });
+  assert.deepEqual(rt.reencodedTyped, { kind: "interface", id: 5, qualified_name: "Named" });
+  assert.deepEqual(rt.reencodedUntyped, { kind: "interface", id: 5, qualified_name: "Named" });
+  assert.equal(boxOfNamed.asConcrete(Box, rt.decoded), boxOfNamed);
+}
+
+// 2. Parameterized registered interface (`Container<int>`)
+{
+  const rt = roundTripSlotType({
+    kind: "interface",
+    id: 6,
+    qualified_name: "Container",
+    args: [{ kind: "int" }],
+  });
+  assert.deepEqual(rt.reencodedTyped, {
+    kind: "interface",
+    id: 6,
+    qualified_name: "Container",
+    args: [{ kind: "int" }],
+  });
+  assert.deepEqual(rt.reencodedUntyped, rt.reencodedTyped);
+  assert.equal(boxOfContainerInt.asConcrete(Box, rt.decoded), boxOfContainerInt);
+  // Passing decoded BamlType back as a $types arg must succeed without TypeError
+  assert.equal(ChildSame.peek(intBox, { $types: { T: rt.decoded } }), 42);
+  assert.deepEqual(mockLog.calls.at(-1), {
+    fid: 101,
+    args: [{ kind: "interface", id: 6, qualified_name: "Container", args: [{ kind: "int" }] }],
+  });
+}
+
+// 3. Interface with associated_types (`Iter<Item = string>`)
+{
+  const desc = {
+    kind: "interface",
+    id: 11,
+    qualified_name: "Iter",
+    associated_types: [["Item", { kind: "string" }]],
+  };
+  const rt = roundTripSlotType(desc);
+  assert.deepEqual(rt.reencodedTyped, desc);
+  assert.deepEqual(rt.reencodedUntyped, desc);
+  const boxOfIterStr = mkHandle<Box>(Box, 20n, 0, [desc]);
+  assert.equal(boxOfIterStr.asConcrete(Box, rt.decoded), boxOfIterStr);
+  assert.equal(
+    boxOfIterStr.asConcrete(Box, roundTripSlotType({ ...desc, associated_types: [["Item", { kind: "int" }]] }).decoded),
+    null,
+  );
+}
+
+// 4. Parameterized interface with BOTH args AND associated_types
+{
+  const desc = {
+    kind: "interface",
+    id: 6,
+    qualified_name: "Container",
+    args: [{ kind: "int" }],
+    associated_types: [["Item", { kind: "string" }]],
+  };
+  const rt = roundTripSlotType(desc);
+  assert.deepEqual(rt.reencodedTyped, desc);
+  assert.deepEqual(rt.reencodedUntyped, desc);
+}
+
+// 5. Unregistered interface with args and associated_types
+{
+  const desc = {
+    kind: "interface",
+    qualified_name: "dep.Foreign",
+    args: [{ kind: "bool" }],
+    associated_types: [["Elem", { kind: "int" }]],
+  };
+  const rt = roundTripSlotType(desc);
+  assert.deepEqual(rt.reencodedTyped, desc);
+  assert.deepEqual(rt.reencodedUntyped, desc);
+}
+
+// 6. Nested parameterized interface inside a list
+{
+  const desc = {
+    kind: "list",
+    of: {
+      kind: "interface",
+      id: 6,
+      qualified_name: "Container",
+      args: [{ kind: "int" }],
+    },
+  };
+  const rt = roundTripSlotType(desc);
+  assert.deepEqual(rt.reencodedTyped, desc);
+}
+
+// 7. Generic BamlRef `$types` populated from an interface descriptor is reusable
+assert.ok((boxOfContainerInt as any).$types?.T, "Box<Container<int>> should populate $types.T");
+assert.equal(boxOfContainerInt.asConcrete(Box, (boxOfContainerInt as any).$types.T), boxOfContainerInt);
+
 console.log("NATIVE_RUNTIME_FINDINGS_OK");
 "#,
         )
@@ -3156,5 +3311,357 @@ console.log("NATIVE_RUNTIME_FINDINGS_OK");
             "missing success marker: {}",
             String::from_utf8_lossy(&out.stdout),
         );
+    }
+
+    #[test]
+    fn round2_finding8_interface_method_reserved_param_names() {
+        use baml_sdkgen_types::{FunctionArgumentDefault, Interface, InterfaceMethod};
+
+        let mut pool = SymbolPool::new();
+        let store_name = name("Store");
+        pool.insert(
+            store_name.clone(),
+            Symbol::Interface(Interface {
+                name: store_name,
+                generic_params: vec![],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![],
+                fields: vec![],
+                methods: vec![InterfaceMethod {
+                    function: Function {
+                        name: BaseName::new("mutate"),
+                        generic_params: vec![],
+                        docstring: None,
+                        arguments: vec![
+                            arg("delete", Ty::Int, None),
+                            arg("self", Ty::String, None),
+                            arg("$opts", Ty::Bool, None),
+                            arg("default", Ty::String, Some(FunctionArgumentDefault::Null)),
+                            arg("class", Ty::Int, Some(FunctionArgumentDefault::Null)),
+                        ],
+                        return_type: Ty::Null,
+                        throws: None,
+                        watchers: vec![],
+                        origin: origin(10),
+                    },
+                    is_instance: true,
+                    default: false,
+                }],
+                implementations: vec![],
+                origin: origin(10),
+            }),
+        );
+
+        let sdk = generate(&pool);
+        let root = file(&sdk, "index.ts");
+
+        // Instance interface method: `delete` -> `delete_`, `$opts` -> `$opts_`, optional keywords stay valid property keys.
+        assert!(
+            root.contains(
+                "readonly mutate: (delete_: number, self: string, $opts_: boolean, $opts?: { default?: string | undefined; class?: number | undefined; $baml?: BamlOptions | undefined } | undefined) => Promise<null>;"
+            ),
+            "{root}"
+        );
+        // Companion object method (has leading `self: Store`): arg named `self` becomes `self_`, `delete` -> `delete_`, `$opts` -> `$opts_`.
+        assert!(
+            root.contains(
+                "readonly mutate: (self: Store, delete_: number, self_: string, $opts_: boolean, $opts?: { default?: string | undefined; class?: number | undefined; $baml?: BamlOptions | undefined } | undefined) => Promise<null>;"
+            ),
+            "{root}"
+        );
+        // Runtime metadata preserves original wire parameter names!
+        assert!(
+            root.contains(
+                "$rt.defineInterface(\"user.Store\", \"Store\", [], [[\"mutate\", \"<dyn Store>.mutate\", \"async\", [\"self\", \"delete\", \"self\", \"$opts\"], [\"default\", \"class\"], [], [], []]])"
+            ),
+            "{root}"
+        );
+    }
+
+    #[test]
+    fn round2_finding10_generic_class_constructor_requires_types() {
+        let mut pool = SymbolPool::new();
+        let pair_name = name("Pair");
+        let tag_name = name("Tag");
+        let plain_name = name("Plain");
+        let a_param = baml_sdkgen_types::ParamTy::new(0, BaseName::new("A"));
+        let b_param = baml_sdkgen_types::ParamTy::new(1, BaseName::new("B"));
+
+        pool.insert(
+            pair_name.clone(),
+            Symbol::Class(Class {
+                name: pair_name,
+                generic_params: vec![BaseName::new("A"), BaseName::new("B")],
+                docstring: None,
+                properties: vec![
+                    ClassProperty {
+                        name: BaseName::new("first"),
+                        docstring: None,
+                        ty: Ty::TypeVar(a_param),
+                        json_rename: None,
+                        json_flatten: false,
+                        json_fallback: false,
+                    },
+                    ClassProperty {
+                        name: BaseName::new("second"),
+                        docstring: None,
+                        ty: Ty::TypeVar(b_param),
+                        json_rename: None,
+                        json_flatten: false,
+                        json_fallback: false,
+                    },
+                ],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(10),
+            }),
+        );
+        pool.insert(
+            tag_name.clone(),
+            Symbol::Class(Class {
+                name: tag_name,
+                generic_params: vec![BaseName::new("T")],
+                docstring: None,
+                properties: vec![],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(20),
+            }),
+        );
+        pool.insert(
+            plain_name.clone(),
+            Symbol::Class(Class {
+                name: plain_name,
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(30),
+            }),
+        );
+
+        let sdk = generate(&pool);
+        let root = file(&sdk, "index.ts");
+
+        // Generic class constructors must require `$types` and every declared type-parameter entry.
+        assert!(
+            root.contains(
+                "  constructor(init: {\n    first: A;\n    second: B;\n    $types: { A: BamlType | BamlTypeToken; B: BamlType | BamlTypeToken };\n  });"
+            ),
+            "{root}"
+        );
+        assert!(
+            root.contains(
+                "  constructor(init: {\n    $types: { T: BamlType | BamlTypeToken };\n  });"
+            ),
+            "{root}"
+        );
+        // Non-generic empty class still keeps optional empty init.
+        assert!(root.contains("  constructor(init?: {});"), "{root}");
+        assert!(!root.contains("$types?:"), "{root}");
+    }
+
+    #[test]
+    fn round2_finding11_ty_desc_template_expands_non_recursive_aliases() {
+        use baml_sdkgen_types::{
+            Implementation, ImplementationMethod, Interface, InterfaceMethod, InterfaceRequirement,
+            MethodAccess, TypeAlias,
+        };
+
+        let mut pool = SymbolPool::new();
+        let int_alias_name = name("IntAlias");
+        let list_alias_name = name("IntListAlias");
+        let rec_alias_name = name("RecVal");
+        let wrap_rec_name = name("WrapRec");
+        let parent_name = name("Parent");
+        let child_nonrec_name = name("ChildNonRec");
+        let child_rec_name = name("ChildRec");
+        let holder_name = name("Holder");
+
+        let u_var = || Ty::TypeVar(baml_sdkgen_types::ParamTy::new(0, BaseName::new("U")));
+
+        pool.insert(
+            int_alias_name.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: int_alias_name.clone(),
+                resolves_to: Ty::Int,
+                recursive: false,
+                origin: origin(1),
+            }),
+        );
+        pool.insert(
+            list_alias_name.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: list_alias_name.clone(),
+                resolves_to: Ty::List(Box::new(Ty::TypeAlias(int_alias_name.clone()))),
+                recursive: false,
+                origin: origin(2),
+            }),
+        );
+        pool.insert(
+            rec_alias_name.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: rec_alias_name.clone(),
+                resolves_to: Ty::Union(Box::new([
+                    Ty::Int,
+                    Ty::List(Box::new(Ty::TypeAlias(rec_alias_name.clone()))),
+                ])),
+                recursive: true,
+                origin: origin(3),
+            }),
+        );
+        pool.insert(
+            wrap_rec_name.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: wrap_rec_name.clone(),
+                resolves_to: Ty::TypeAlias(rec_alias_name),
+                recursive: false,
+                origin: origin(4),
+            }),
+        );
+        pool.insert(
+            holder_name.clone(),
+            Symbol::Class(Class {
+                name: holder_name.clone(),
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![ClassProperty {
+                    name: BaseName::new("v"),
+                    docstring: None,
+                    ty: Ty::Int,
+                    json_rename: None,
+                    json_flatten: false,
+                    json_fallback: false,
+                }],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(5),
+            }),
+        );
+
+        let peek_fn = |ret: Ty| Function {
+            name: BaseName::new("peek"),
+            generic_params: vec![],
+            docstring: None,
+            arguments: vec![],
+            return_type: ret,
+            throws: None,
+            watchers: vec![],
+            origin: origin(10),
+        };
+
+        pool.insert(
+            parent_name.clone(),
+            Symbol::Interface(Interface {
+                name: parent_name.clone(),
+                generic_params: vec![BaseName::new("U")],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![],
+                fields: vec![],
+                methods: vec![InterfaceMethod {
+                    function: peek_fn(u_var()),
+                    is_instance: true,
+                    default: false,
+                }],
+                implementations: vec![Implementation {
+                    for_ty: Ty::Class(holder_name, Box::new([])),
+                    generic_params: vec![],
+                    interface_args: vec![Ty::TypeAlias(int_alias_name)],
+                    associated_types: vec![],
+                    methods: vec![ImplementationMethod {
+                        function: peek_fn(Ty::Int),
+                        is_instance: true,
+                        default: false,
+                        access: MethodAccess::ViewOwnMethod,
+                    }],
+                }],
+                origin: origin(10),
+            }),
+        );
+        pool.insert(
+            child_nonrec_name.clone(),
+            Symbol::Interface(Interface {
+                name: child_nonrec_name,
+                generic_params: vec![],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![InterfaceRequirement {
+                    name: parent_name.clone(),
+                    args: vec![Ty::TypeAlias(list_alias_name)],
+                }],
+                fields: vec![],
+                methods: vec![],
+                implementations: vec![],
+                origin: origin(20),
+            }),
+        );
+        pool.insert(
+            child_rec_name.clone(),
+            Symbol::Interface(Interface {
+                name: child_rec_name,
+                generic_params: vec![],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![InterfaceRequirement {
+                    name: parent_name,
+                    args: vec![Ty::TypeAlias(wrap_rec_name)],
+                }],
+                fields: vec![],
+                methods: vec![],
+                implementations: vec![],
+                origin: origin(30),
+            }),
+        );
+
+        let sdk = generate(&pool);
+        let root = file(&sdk, "index.ts");
+        let codecs = file(&sdk, "_baml_codecs.ts");
+
+        // Chained non-recursive aliases (`IntListAlias` -> `IntAlias[]` -> `int[]`) expand in `defArgTemplates`.
+        assert!(
+            root.contains(
+                "$rt.defineInterface(\"user.ChildNonRec\", \"ChildNonRec\", [], [[\"peek\", \"<dyn Parent>.peek\", \"async\", [\"self\"], [], [\"U\"], [], [{\"kind\":\"list\",\"of\":{\"kind\":\"int\"}}]]])"
+            ),
+            "{root}"
+        );
+        // Non-recursive wrapper around a recursive alias expands to the recursive alias and preserves it.
+        assert!(
+            root.contains(
+                "$rt.defineInterface(\"user.ChildRec\", \"ChildRec\", [], [[\"peek\", \"<dyn Parent>.peek\", \"async\", [\"self\"], [], [\"U\"], [], [{\"kind\":\"alias\",\"qualified_name\":\"RecVal\"}]]])"
+            ),
+            "{root}"
+        );
+        assert!(!root.contains("IntListAlias\"}"), "{root}");
+        assert!(!root.contains("WrapRec\"}"), "{root}");
+
+        // SHAPES `ifaceRequires` and `impls` also expand non-recursive aliases and preserve recursive ones.
+        assert!(
+            codecs.contains(
+                "\\\"ChildNonRec\\\":[[\\\"Parent\\\",[{\\\"kind\\\":\\\"list\\\",\\\"of\\\":{\\\"kind\\\":\\\"int\\\"}}]]]"
+            ),
+            "{codecs}"
+        );
+        assert!(
+            codecs.contains(
+                "\\\"ChildRec\\\":[[\\\"Parent\\\",[{\\\"kind\\\":\\\"alias\\\",\\\"qualified_name\\\":\\\"RecVal\\\"}]]]"
+            ),
+            "{codecs}"
+        );
+        assert!(
+            codecs.contains("\\\"Holder\\\":[[\\\"Parent\\\",[],[{\\\"kind\\\":\\\"int\\\"}]]]"),
+            "{codecs}"
+        );
+        assert!(!codecs.contains("IntAlias\\\""), "{codecs}");
     }
 }

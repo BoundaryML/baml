@@ -2350,7 +2350,9 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
         // Child<T> requires Parent<string, T>: stub substitutes U -> str, V -> _Child_T.
         assert!(
             root_pyi.contains("    p_field: str\n")
-                && root_pyi.contains("    def peek(self, x: str) -> _Child_T: ...\n"),
+                && root_pyi.contains(
+                    "    def peek(self, x: str, *, _baml: _BamlOptions | None = None) -> _Child_T: ...\n"
+                ),
             "Child stub should substitute Parent's type args:\n{root_pyi}"
         );
         assert!(
@@ -2359,7 +2361,9 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
         );
         // StrChild requires Parent<string, int>: stub substitutes U -> str, V -> int.
         assert!(
-            root_pyi.contains("    def peek(self, x: str) -> int: ...\n"),
+            root_pyi.contains(
+                "    def peek(self, x: str, *, _baml: _BamlOptions | None = None) -> int: ...\n"
+            ),
             "StrChild stub should substitute Parent<string, int>:\n{root_pyi}"
         );
 
@@ -2953,6 +2957,691 @@ print("PYTHON_INTERFACE_RUNTIME_TESTS_OK")
         );
         assert!(
             String::from_utf8_lossy(&output.stdout).contains("PYTHON_INTERFACE_RUNTIME_TESTS_OK"),
+            "missing success marker"
+        );
+    }
+
+    #[test]
+    fn interface_stub_methods_include_baml_options_and_sanitize_params() {
+        use baml_sdkgen_types::{Interface, InterfaceMethod};
+
+        let mut p = SymbolPool::new();
+        let iface_name = name(&["ifaces"], "Greeter");
+        p.insert(
+            iface_name.clone(),
+            Symbol::Interface(Interface {
+                name: iface_name,
+                generic_params: vec![],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![],
+                fields: vec![],
+                methods: vec![
+                    InterfaceMethod {
+                        function: Function {
+                            name: BaseName::new("ping"),
+                            generic_params: vec![],
+                            docstring: None,
+                            arguments: vec![],
+                            return_type: Ty::String,
+                            throws: None,
+                            watchers: vec![],
+                            origin: origin(1),
+                        },
+                        is_instance: true,
+                        default: false,
+                    },
+                    InterfaceMethod {
+                        function: Function {
+                            name: BaseName::new("greet"),
+                            generic_params: vec![],
+                            docstring: None,
+                            arguments: vec![
+                                arg("from", Ty::String, None),
+                                arg("self", Ty::Int, None),
+                                arg("_baml", Ty::Bool, Some(FunctionArgumentDefault::Null)),
+                            ],
+                            return_type: Ty::String,
+                            throws: None,
+                            watchers: vec![],
+                            origin: origin(2),
+                        },
+                        is_instance: true,
+                        default: false,
+                    },
+                ],
+                implementations: vec![],
+                origin: origin(0),
+            }),
+        );
+
+        let sync_files = crate::generate_native(
+            &p,
+            &[],
+            NamingConvention::PreserveCase,
+            baml_sdkgen_types::ClientMode::Sync,
+        )
+        .files;
+        let sync_pyi = &sync_files[&std::path::PathBuf::from("ifaces/__init__.pyi")];
+        assert_eq!(
+            sync_pyi
+                .matches("from .._invocation_types import BamlOptions as _BamlOptions")
+                .count(),
+            1,
+            "interface-only leaf should import _BamlOptions exactly once:\n{sync_pyi}"
+        );
+        assert!(
+            sync_pyi
+                .contains("    def ping(self, *, _baml: _BamlOptions | None = None) -> str: ...\n"),
+            "zero-arg interface method stub should accept _baml:\n{sync_pyi}"
+        );
+        assert!(
+            sync_pyi.contains(
+                "    def greet(self, from_: str, self_: int, _baml_: bool = ..., *, _baml: _BamlOptions | None = None) -> str: ...\n"
+            ),
+            "interface method stub should sanitize keywords/collisions and append _baml:\n{sync_pyi}"
+        );
+
+        let async_files = crate::generate_native(
+            &p,
+            &[],
+            NamingConvention::PreserveCase,
+            baml_sdkgen_types::ClientMode::Async,
+        )
+        .files;
+        let async_pyi = &async_files[&std::path::PathBuf::from("ifaces/__init__.pyi")];
+        assert!(
+            async_pyi.contains(
+                "    async def ping(self, *, _baml: _BamlOptions | None = None) -> str: ...\n"
+            ),
+            "async interface method stub should accept _baml:\n{async_pyi}"
+        );
+
+        // A leaf that already has a function should not duplicate the _BamlOptions import.
+        p.insert(
+            name(&["ifaces"], "helper"),
+            func("helper", vec![], Ty::Int, 3),
+        );
+        let mixed_files = crate::generate_native(
+            &p,
+            &[],
+            NamingConvention::PreserveCase,
+            baml_sdkgen_types::ClientMode::Sync,
+        )
+        .files;
+        let mixed_pyi = &mixed_files[&std::path::PathBuf::from("ifaces/__init__.pyi")];
+        assert_eq!(
+            mixed_pyi
+                .matches("from .._invocation_types import BamlOptions as _BamlOptions")
+                .count(),
+            1,
+            "mixed leaf must not duplicate _BamlOptions import:\n{mixed_pyi}"
+        );
+    }
+
+    #[test]
+    fn property_field_name_does_not_shadow_property_decorator_on_interfaces_or_views() {
+        use std::process::Command;
+
+        use baml_sdkgen_types::{
+            Implementation, ImplementationMethod, Interface, InterfaceMethod, MethodAccess,
+        };
+
+        let prop = |n: &str, ty: Ty| ClassProperty {
+            name: BaseName::new(n),
+            docstring: None,
+            ty,
+            json_rename: None,
+            json_flatten: false,
+            json_fallback: false,
+        };
+
+        let iface_name = name(&[], "HasProp");
+        let cls_name = name(&[], "Item");
+        let ping_fn = Function {
+            name: BaseName::new("ping"),
+            generic_params: vec![],
+            docstring: None,
+            arguments: vec![],
+            return_type: Ty::String,
+            throws: None,
+            watchers: vec![],
+            origin: origin(3),
+        };
+
+        let mut p = SymbolPool::new();
+        p.insert(
+            cls_name.clone(),
+            Symbol::Class(Class {
+                name: cls_name.clone(),
+                generic_params: vec![],
+                docstring: None,
+                properties: vec![prop("property", Ty::String), prop("other", Ty::Int)],
+                crossing: ClassCrossing::Fields,
+                json_omit_nulls: false,
+                static_methods: vec![],
+                instance_methods: vec![],
+                origin: origin(0),
+            }),
+        );
+        p.insert(
+            iface_name.clone(),
+            Symbol::Interface(Interface {
+                name: iface_name,
+                generic_params: vec![],
+                associated_types: vec![],
+                self_param: BaseName::new("Self"),
+                requires: vec![],
+                fields: vec![prop("property", Ty::String), prop("other", Ty::Int)],
+                methods: vec![InterfaceMethod {
+                    function: ping_fn.clone(),
+                    is_instance: true,
+                    default: false,
+                }],
+                implementations: vec![Implementation {
+                    for_ty: Ty::Class(cls_name, Box::new([])),
+                    generic_params: vec![],
+                    interface_args: vec![],
+                    associated_types: vec![],
+                    methods: vec![ImplementationMethod {
+                        function: ping_fn,
+                        is_instance: true,
+                        default: false,
+                        access: MethodAccess::ViewAmbiguous,
+                    }],
+                }],
+                origin: origin(1),
+            }),
+        );
+
+        let files = crate::generate_native(
+            &p,
+            &[],
+            NamingConvention::PreserveCase,
+            baml_sdkgen_types::ClientMode::Sync,
+        )
+        .files;
+        let root_py = &files[&std::path::PathBuf::from("__init__.py")];
+        assert!(
+            root_py.contains("class HasProp(_baml_rt.BamlInterface):")
+                && root_py.contains("    @_baml_rt._property\n    def property(self):")
+                && root_py.contains("    @_baml_rt._property\n    def other(self):"),
+            "interface and view with a `property` field must use @_baml_rt._property:\n{root_py}"
+        );
+        assert!(
+            !root_py.contains("    @property\n"),
+            "no bare @property should remain on classes/interfaces/views with a `property` field:\n{root_py}"
+        );
+
+        // Execute the generated class/interface/view definitions in Python to verify
+        // class creation succeeds (no `TypeError: 'property' object is not callable`).
+        let runtime_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("native_runtime.py");
+        let py_script = r#"
+import importlib.util, sys, types
+
+pkg = types.ModuleType("fake_pkg")
+pkg.__path__ = []
+sys.modules["fake_pkg"] = pkg
+codecs = types.ModuleType("fake_pkg._baml_codecs")
+codecs._OK = [False] * 16
+sys.modules["fake_pkg._baml_codecs"] = codecs
+
+spec = importlib.util.spec_from_file_location("fake_pkg._baml_native", sys.argv[1])
+rt = importlib.util.module_from_spec(spec)
+sys.modules["fake_pkg._baml_native"] = rt
+spec.loader.exec_module(rt)
+
+src = sys.argv[2]
+inv = types.ModuleType("fake_pkg._invocation_types")
+inv.BamlOptions = dict
+sys.modules["fake_pkg._invocation_types"] = inv
+ref = types.ModuleType("fake_pkg.reflect")
+sys.modules["fake_pkg.reflect"] = ref
+ns = {"__name__": "fake_pkg", "__package__": "fake_pkg"}
+exec(compile(src, "<generated>", "exec"), ns)
+
+HasProp = ns["HasProp"]
+Item = ns["Item"]
+assert isinstance(HasProp.property, property)
+assert isinstance(HasProp.other, property)
+assert isinstance(Item.property, property)
+assert isinstance(Item.other, property)
+view_classes = [v for k, v in ns.items() if isinstance(v, type) and issubclass(v, rt.View) and v is not rt.View]
+assert len(view_classes) == 1, view_classes
+V = view_classes[0]
+assert isinstance(V.property, property)
+assert isinstance(V.other, property)
+print("PROPERTY_SHADOW_TEST_OK")
+"#;
+        let py = std::env::var("BAML_NATIVE_E2E_PYTHON").unwrap_or_else(|_| "python3".to_string());
+        let output = Command::new(py)
+            .arg("-c")
+            .arg(py_script)
+            .arg(&runtime_path)
+            .arg(root_py)
+            .output()
+            .expect("spawn python3");
+        assert!(
+            output.status.success(),
+            "Python property-shadowing test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("PROPERTY_SHADOW_TEST_OK"),
+            "missing success marker"
+        );
+    }
+
+    #[test]
+    fn ty_to_desc_json_expands_non_recursive_aliases_and_preserves_recursive() {
+        use baml_sdkgen_types::TypeAlias;
+
+        let mut p = SymbolPool::new();
+        let str_alias = name(&[], "StrAlias");
+        let chain_alias = name(&[], "ListStrAlias");
+        let rec_alias = name(&[], "JsonVal");
+        let loop_a = name(&[], "LoopA");
+        let loop_b = name(&[], "LoopB");
+
+        p.insert(
+            str_alias.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: str_alias.clone(),
+                resolves_to: Ty::String,
+                recursive: false,
+                origin: origin(0),
+            }),
+        );
+        p.insert(
+            chain_alias.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: chain_alias.clone(),
+                resolves_to: Ty::List(Box::new(Ty::TypeAlias(str_alias.clone()))),
+                recursive: false,
+                origin: origin(1),
+            }),
+        );
+        p.insert(
+            rec_alias.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: rec_alias.clone(),
+                resolves_to: Ty::Union(
+                    vec![
+                        Ty::Int,
+                        Ty::List(Box::new(Ty::TypeAlias(rec_alias.clone()))),
+                    ]
+                    .into(),
+                ),
+                recursive: true,
+                origin: origin(2),
+            }),
+        );
+        p.insert(
+            loop_a.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: loop_a.clone(),
+                resolves_to: Ty::TypeAlias(loop_b.clone()),
+                recursive: false,
+                origin: origin(3),
+            }),
+        );
+        p.insert(
+            loop_b.clone(),
+            Symbol::TypeAlias(TypeAlias {
+                name: loop_b,
+                resolves_to: Ty::TypeAlias(loop_a.clone()),
+                recursive: false,
+                origin: origin(4),
+            }),
+        );
+
+        let empty_tp = HashMap::new();
+        assert_eq!(
+            ty_to_desc_json(&Ty::TypeAlias(str_alias), &empty_tp, None, &p),
+            json!({"kind": "string"})
+        );
+        assert_eq!(
+            ty_to_desc_json(&Ty::TypeAlias(chain_alias), &empty_tp, None, &p),
+            json!({"kind": "list", "of": {"kind": "string"}})
+        );
+        assert_eq!(
+            ty_to_desc_json(&Ty::TypeAlias(rec_alias), &empty_tp, None, &p),
+            json!({"kind": "alias", "qualified_name": "JsonVal"})
+        );
+        // Cycle guard terminates safely and emits alias descriptor on back-edge.
+        assert_eq!(
+            ty_to_desc_json(&Ty::TypeAlias(loop_a), &empty_tp, None, &p),
+            json!({"kind": "alias", "qualified_name": "LoopA"})
+        );
+    }
+
+    #[test]
+    fn native_runtime_reused_unlisted_handle_honors_interface_in_both_crossing_orders() {
+        use std::process::Command;
+
+        let runtime_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("native_runtime.py");
+
+        let py_script = r#"
+import gc, importlib.util, json, sys, threading, weakref
+
+spec = importlib.util.spec_from_file_location("_baml_native", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# Build a lightweight mock native library tracking handle releases, field gets/sets,
+# and handle_is_type conformance checks.
+released_hids = []
+field_store = {}  # (hid, tid, idx) -> str value
+conformance = {
+    # Concrete unlisted class Secret (rtid=0) implements Named (id=2), OtherIface (id=3),
+    # ReleaseIface (id=4), and Container<int> (id=5).
+    (0, "Named"): True,
+    (0, "OtherIface"): True,
+    (0, "ReleaseIface"): True,
+    (0, "Container"): True,
+    # Registered concrete class Person (rtid=1) implements Named (id=2).
+    (1, "Named"): True,
+}
+
+class FakeLib:
+    def baml_lib_release(self, hid):
+        released_hids.append(hid)
+        return mod._OK
+
+    def baml_lib_handle_is_type(self, hid, tj, n, out_ptr):
+        desc = json.loads(bytes(tj[:n]).decode("utf-8"))
+        # Look up rtid via handle table
+        rtid = handle_rtids.get(hid, -1)
+        qn = desc.get("qualified_name") or (
+            st.types[desc["id"]]["qualified_name"]
+            if desc.get("id") is not None and desc["id"] < len(st.types)
+            else None
+        )
+        ok = conformance.get((rtid, qn), False)
+        if ok and qn == "Container":
+            args = desc.get("args") or []
+            ok = len(args) == 1 and args[0].get("kind") == "int"
+        out_ptr._obj.value = 1 if ok else 0
+        return mod._OK
+
+    def baml_lib_field_get(self, hid, tid, idx, buf, cap, out_len_ptr, take_id_ptr):
+        val = field_store[(hid, tid, idx)]
+        w = bytearray()
+        if isinstance(val, int):
+            w.append(mod._SLOT_INT)
+            w += mod._I64p(val)
+        else:
+            b = val.encode("utf-8")
+            w.append(mod._SLOT_STRING)
+            w += mod._U32p(len(b))
+            w += b
+        buf[: len(w)] = bytes(w)
+        out_len_ptr._obj.value = len(w)
+        return mod._OK
+
+    def baml_lib_field_set(self, hid, tid, idx, raw, n):
+        val, _ = st.decode_slot(bytes(raw[:n]), 0, None)
+        field_store[(hid, tid, idx)] = val
+        return mod._OK
+
+handle_rtids = {}
+
+st = object.__new__(mod._State)
+mod._state = st
+st.lib = FakeLib()
+st.release = st.lib.baml_lib_release
+st.broken = None
+st._intern_lock = threading.Lock()
+st._intern = weakref.WeakValueDictionary()
+st._rt_lock = threading.Lock()
+st._is_type_cache = {}
+st._realized_types = {
+    0: {"kind": "class", "head": {"qualified_name": "Secret", "describe_type_id": 0}, "args": []},
+    1: {"kind": "class", "head": {"qualified_name": "Person", "describe_type_id": 1}, "args": []},
+}
+st._realized_descs = {
+    0: {"kind": "class", "id": 0, "qualified_name": "Secret"},
+    1: {"kind": "class", "id": 1, "qualified_name": "Person"},
+}
+st.types = [
+    {"id": 0, "name": "Secret", "qualified_name": "Secret", "kind": "class", "fields": []},
+    {"id": 1, "name": "Person", "qualified_name": "Person", "kind": "class", "fields": []},
+    {
+        "id": 2, "name": "Named", "qualified_name": "Named", "kind": "interface",
+        "fields": [{"name": "name", "type": {"kind": "string"}}],
+    },
+    {
+        "id": 3, "name": "OtherIface", "qualified_name": "OtherIface", "kind": "interface",
+        "fields": [{"name": "tag", "type": {"kind": "string"}}],
+    },
+    {
+        "id": 4, "name": "ReleaseIface", "qualified_name": "ReleaseIface", "kind": "interface",
+        "fields": [],
+    },
+    {
+        "id": 5, "name": "Container", "qualified_name": "Container", "kind": "interface", "type_params": 1,
+        "fields": [{"name": "item", "type": {"kind": "erased", "type_param": 0}}],
+    },
+]
+st.type_by_name = {t["qualified_name"]: t for t in st.types}
+st.describe = {"types": st.types, "functions": []}
+st._impls = {}
+st._iface_requires = {}
+
+class Person(mod.BamlRef):
+    _baml_qn = "Person"
+    _baml_type_id = 1
+
+class Named(mod.BamlInterface):
+    __baml_interface_fqn__ = "user.Named"
+    _baml_qn = "Named"
+    _baml_type_id = 2
+    __slots__ = ()
+
+    @property
+    def name(self):
+        return self._iface_field_get("Named", "name")
+
+    @name.setter
+    def name(self, value):
+        self._iface_field_set("Named", "name", value)
+
+    def label(self):
+        return f"label:{self.name}"
+
+class OtherIface(mod.BamlInterface):
+    __baml_interface_fqn__ = "user.OtherIface"
+    _baml_qn = "OtherIface"
+    _baml_type_id = 3
+    __slots__ = ()
+
+    @property
+    def tag(self):
+        return self._iface_field_get("OtherIface", "tag")
+
+    def describe_tag(self):
+        return f"tag:{self.tag}"
+
+class ReleaseIface(mod.BamlInterface):
+    __baml_interface_fqn__ = "user.ReleaseIface"
+    _baml_qn = "ReleaseIface"
+    _baml_type_id = 4
+    __slots__ = ()
+
+    def release(self):
+        return "custom-virtual-release"
+
+class Container(mod.BamlInterface):
+    __baml_interface_fqn__ = "user.Container"
+    _baml_qn = "Container"
+    _baml_type_id = 5
+    __slots__ = ()
+
+    @property
+    def item(self):
+        return self._iface_field_get("Container", "item")
+
+st.ref_class_by_tid = {1: Person}
+st.ref_class_by_qn = {"Person": Person}
+st._iface_by_tid = {2: Named, 3: OtherIface, 4: ReleaseIface, 5: Container}
+st._iface_by_qn = {"Named": Named, "OtherIface": OtherIface, "ReleaseIface": ReleaseIface, "Container": Container}
+st.class_qn = {
+    Person: "Person",
+    Named: "Named",
+    OtherIface: "OtherIface",
+    ReleaseIface: "ReleaseIface",
+    Container: "Container",
+}
+
+named_t = {"kind": "interface", "id": 2, "qualified_name": "Named"}
+other_t = {"kind": "interface", "id": 3, "qualified_name": "OtherIface"}
+release_t = {"kind": "interface", "id": 4, "qualified_name": "ReleaseIface"}
+container_int_t = {"kind": "interface", "id": 5, "qualified_name": "Container", "args": [{"kind": "int"}]}
+unknown_t = {"kind": "unknown"}
+
+# === Order 1: unknown FIRST, then Named, then OtherIface, then Container[int] (all alive simultaneously) ===
+hid1 = 0x101
+handle_rtids[hid1] = 0
+field_store[(hid1, 2, 0)] = "alice"
+field_store[(hid1, 3, 0)] = "vip"
+field_store[(hid1, 5, 0)] = 42
+
+raw1 = st.wrap_ref_handle(hid1, mod._HANDLE_KIND_INSTANCE, 0, unknown_t)
+assert type(raw1) is mod.BamlRef
+assert released_hids == []
+
+v_named1 = st.wrap_ref_handle(hid1, mod._HANDLE_KIND_INSTANCE, 0, named_t)
+# Duplicate C ABI refcount was released on intern hit.
+assert released_hids == [hid1]
+assert v_named1.name == "alice"
+assert v_named1.label() == "label:alice"
+v_named1.name = "bob"
+assert field_store[(hid1, 2, 0)] == "bob"
+assert v_named1.name == "bob"
+assert isinstance(v_named1, Named)
+assert isinstance(v_named1, mod.BamlInterface)
+assert isinstance(v_named1, mod.BamlRef)
+assert v_named1 == raw1 and raw1 == v_named1
+assert hash(v_named1) == hash(raw1)
+assert v_named1._baml_hid == raw1._baml_hid == hid1
+assert v_named1.as_concrete() is raw1
+
+# Passing the interface view back across the wire works for Named, OtherIface, and unknown.
+for target_t in (named_t, other_t, unknown_t):
+    with mod._EncodeFrame(st) as frame:
+        buf = bytearray()
+        st.encode_slot(v_named1, target_t, buf)
+        frame.take()
+        assert buf[0] == mod._SLOT_HANDLE
+        assert mod._U64u(buf, 1)[0] == hid1
+
+# Same handle requested as OtherIface while both raw1 and v_named1 are alive.
+v_other1 = st.wrap_ref_handle(hid1, mod._HANDLE_KIND_INSTANCE, 0, other_t)
+assert released_hids == [hid1, hid1]
+assert v_other1.tag == "vip"
+assert v_other1.describe_tag() == "tag:vip"
+assert v_other1 == v_named1 and v_other1 == raw1
+assert hash(v_other1) == hash(v_named1)
+
+# Generic interface Container[int] on unlisted field-only class resolves item: int via view's iargs.
+v_cont1 = st.wrap_ref_handle(hid1, mod._HANDLE_KIND_INSTANCE, 0, container_int_t)
+assert isinstance(v_cont1, Container[int])
+assert not isinstance(v_cont1, Container[str])
+assert v_cont1.item == 42
+
+# Dropping raw1 while views remain alive must NOT release the underlying handle.
+released_hids.clear()
+del raw1, v_other1, v_cont1
+gc.collect()
+assert released_hids == []
+assert v_named1.name == "bob"
+
+# Dropping the last view releases the canonical owner's handle exactly once.
+del v_named1
+gc.collect()
+assert released_hids == [hid1]
+
+# === Order 2: Named FIRST, then unknown, then OtherIface (all alive simultaneously) ===
+released_hids.clear()
+hid2 = 0x202
+handle_rtids[hid2] = 0
+field_store[(hid2, 2, 0)] = "carol"
+field_store[(hid2, 3, 0)] = "beta"
+
+v_named2 = st.wrap_ref_handle(hid2, mod._HANDLE_KIND_INSTANCE, 0, named_t)
+assert released_hids == []
+assert v_named2.name == "carol"
+assert v_named2.label() == "label:carol"
+assert isinstance(v_named2, Named)
+
+raw2 = st.wrap_ref_handle(hid2, mod._HANDLE_KIND_INSTANCE, 0, unknown_t)
+assert released_hids == [hid2]
+assert type(raw2) is mod.BamlRef
+assert raw2 == v_named2 and v_named2 == raw2
+assert hash(raw2) == hash(v_named2)
+
+v_other2 = st.wrap_ref_handle(hid2, mod._HANDLE_KIND_INSTANCE, 0, other_t)
+assert v_other2.tag == "beta"
+assert v_other2 == v_named2
+
+# Explicit release() on one view releases the canonical owner and marks all wrappers released.
+released_hids.clear()
+v_named2.release()
+assert released_hids == [hid2]
+assert raw2._baml_released is True
+assert v_other2._baml_released is True
+assert not isinstance(v_named2, Named)
+try:
+    _ = v_other2.tag
+except mod.ReleasedHandleError:
+    pass
+else:
+    raise AssertionError("expected ReleasedHandleError after sibling view release()")
+
+# === Interface declaring a BAML method named `release` ===
+released_hids.clear()
+hid3 = 0x303
+handle_rtids[hid3] = 0
+v_rel = st.wrap_ref_handle(hid3, mod._HANDLE_KIND_INSTANCE, 0, release_t)
+assert v_rel.release() == "custom-virtual-release"
+assert released_hids == []
+mod.release(v_rel)
+assert released_hids == [hid3]
+assert v_rel._baml_released is True
+
+# === Registered concrete class keeps strict `a is b` identity across crossing orders ===
+released_hids.clear()
+hid4 = 0x404
+handle_rtids[hid4] = 1
+p_unknown = st.wrap_ref_handle(hid4, mod._HANDLE_KIND_INSTANCE, 1, unknown_t)
+p_named = st.wrap_ref_handle(hid4, mod._HANDLE_KIND_INSTANCE, 1, named_t)
+assert type(p_unknown) is Person
+assert p_named is p_unknown
+assert released_hids == [hid4]
+
+print("REUSED_HANDLE_INTERFACE_TESTS_OK")
+"#;
+
+        let py = std::env::var("BAML_NATIVE_E2E_PYTHON").unwrap_or_else(|_| "python3".to_string());
+        let output = Command::new(py)
+            .arg("-c")
+            .arg(py_script)
+            .arg(&runtime_path)
+            .output()
+            .expect("spawn python3");
+        assert!(
+            output.status.success(),
+            "Python reused-handle interface test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("REUSED_HANDLE_INTERFACE_TESTS_OK"),
             "missing success marker"
         );
     }

@@ -150,8 +150,32 @@ function checkToken(token: unknown): void {
     if (t.args !== undefined && !Array.isArray(t.args)) unsupportedToken(token);
     (t.args ?? []).forEach(checkToken);
   } else if ("interface" in t) {
+    if (
+      t.interface === null ||
+      typeof t.interface !== "object" ||
+      (typeof t.interface.__baml_interface_fqn__ !== "string" &&
+        typeof t.interface.$bamlInterfaceQn !== "string")
+    ) {
+      unsupportedToken(token);
+    }
     if (t.args !== undefined && !Array.isArray(t.args)) unsupportedToken(token);
     (t.args ?? []).forEach(checkToken);
+    if (t.associated_types !== undefined) {
+      if (Array.isArray(t.associated_types)) {
+        for (const entry of t.associated_types) {
+          if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string") {
+            unsupportedToken(token);
+          }
+          checkToken(entry[1]);
+        }
+      } else if (t.associated_types !== null && typeof t.associated_types === "object") {
+        for (const v of Object.values(t.associated_types)) {
+          if (v !== undefined) checkToken(v);
+        }
+      } else {
+        unsupportedToken(token);
+      }
+    }
   } else if (typeof t.__baml_interface_fqn__ === "string" || typeof t.$bamlInterfaceQn === "string") {
     return;
   } else if ("list" in t) checkToken(t.list);
@@ -474,7 +498,7 @@ function descOfToken(st: State, token: any): any {
     if ("interface" in token) {
       const args = token.args === undefined ? [] : token.args;
       if (!Array.isArray(args)) return unsupportedToken(token);
-      return interfaceDesc(st, token.interface, args);
+      return interfaceDesc(st, token.interface, args, token.associated_types);
     }
     if (typeof token.__baml_interface_fqn__ === "string" || typeof token.$bamlInterfaceQn === "string") {
       return interfaceDesc(st, token, []);
@@ -512,7 +536,12 @@ function namedDesc(st: State, host: unknown, args: readonly unknown[]): any {
   return node;
 }
 
-function interfaceDesc(st: State, iface: any, args: readonly unknown[]): any {
+function interfaceDesc(
+  st: State,
+  iface: any,
+  args: readonly unknown[],
+  associatedTypes?: unknown,
+): any {
   const rawQn =
     typeof iface?.$bamlInterfaceQn === "string" && iface.$bamlInterfaceQn.length > 0
       ? iface.$bamlInterfaceQn
@@ -526,6 +555,25 @@ function interfaceDesc(st: State, iface: any, args: readonly unknown[]): any {
   const node: any = { kind: "interface", qualified_name: rawQn };
   if (t !== undefined) node.id = t.id;
   if (args.length > 0) node.args = args.map((a) => descOfToken(st, a));
+  if (associatedTypes !== undefined) {
+    let pairs: [string, any][];
+    if (Array.isArray(associatedTypes)) {
+      pairs = associatedTypes.map((entry: any) => {
+        if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string") {
+          return unsupportedToken(associatedTypes);
+        }
+        return [entry[0], descOfToken(st, entry[1])] as [string, any];
+      });
+    } else if (associatedTypes !== null && typeof associatedTypes === "object") {
+      pairs = Object.keys(associatedTypes)
+        .filter((k) => (associatedTypes as Record<string, unknown>)[k] !== undefined)
+        .map((k) => [k, descOfToken(st, (associatedTypes as Record<string, unknown>)[k])] as [string, any]);
+    } else {
+      return unsupportedToken(associatedTypes);
+    }
+    pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    if (pairs.length > 0) node.associated_types = pairs;
+  }
   return node;
 }
 
@@ -537,9 +585,21 @@ function tokenOfDesc(st: State, t: any): any {
     case "bool":
     case "null":
     case "bytes":
+    case "unknown":
+    case "never":
       return t.kind;
     case "bigint":
       return BigInt;
+    case "alias":
+      return typeof t.qualified_name === "string" ? { alias: t.qualified_name } : undefined;
+    case "function": {
+      const params = Array.isArray(t.params) ? t.params.map((p: any) => tokenOfDesc(st, p)) : [];
+      if (params.some((p: any) => p === undefined)) return undefined;
+      const returns = t.returns === undefined ? "null" : tokenOfDesc(st, t.returns);
+      const throws = t.throws === undefined ? "never" : tokenOfDesc(st, t.throws);
+      if (returns === undefined || throws === undefined) return undefined;
+      return { fn: { params, returns, throws } };
+    }
     case "list": {
       const of = tokenOfDesc(st, t.of);
       return of === undefined ? undefined : { list: of };
@@ -567,6 +627,45 @@ function tokenOfDesc(st: State, t: any): any {
       if (!t.args || t.args.length === 0) return host;
       const args = t.args.map((a: any) => tokenOfDesc(st, a));
       return args.some((a: any) => a === undefined) ? undefined : { class: host, args };
+    }
+    case "interface": {
+      const qn =
+        t.id !== undefined
+          ? (st.describe.types[t.id]?.qualified_name ?? t.qualified_name)
+          : t.qualified_name;
+      if (typeof qn !== "string" || qn.length === 0) return undefined;
+      const rawHost = hostType(qn);
+      const host =
+        rawHost !== undefined &&
+        rawHost !== null &&
+        typeof rawHost === "object" &&
+        (typeof rawHost.$bamlInterfaceQn === "string" || typeof rawHost.__baml_interface_fqn__ === "string")
+          ? rawHost
+          : undefined;
+      const iface = host ?? Object.freeze({ $bamlInterfaceQn: qn });
+      const args = t.args && t.args.length > 0 ? t.args.map((a: any) => tokenOfDesc(st, a)) : [];
+      if (args.some((a: any) => a === undefined)) return undefined;
+      const rawAssoc = assocTypePairs(t);
+      const assoc: [string, any][] = [];
+      for (const [k, v] of rawAssoc) {
+        const vt = tokenOfDesc(st, v);
+        if (vt === undefined) return undefined;
+        assoc.push([k, vt]);
+      }
+      if (args.length === 0 && assoc.length === 0) {
+        return host ?? BamlType.from(iface);
+      }
+      if (assoc.length === 0 && host !== undefined && typeof host.of === "function") {
+        try {
+          return host.of(...args);
+        } catch {
+          // Arity mismatch between runtime describe and generated wrapper; fall back to plain token.
+        }
+      }
+      const tok: Record<string, any> = { interface: iface };
+      if (args.length > 0) tok.args = args;
+      if (assoc.length > 0) tok.associated_types = assoc;
+      return assoc.length > 0 || host === undefined ? BamlType.from(tok) : tok;
     }
   }
   return undefined;

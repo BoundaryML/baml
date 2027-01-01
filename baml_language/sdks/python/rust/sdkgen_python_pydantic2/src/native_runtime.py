@@ -737,6 +737,8 @@ def _join(types):
 def _desc_of_value(st, v):
     """The type a host value has, as a `describe` type (for inference), or
     None when the value says nothing (an empty container)."""
+    if isinstance(v, (View, _InterfaceProxyMixin)):
+        v = v._baml_target
     if isinstance(v, ListRef):
         elem_t = getattr(v, "_elem_t", None)
         if elem_t is not None:
@@ -2298,6 +2300,9 @@ def handle_of(v, cls):
 def release(v):
     """Lets go of the handle a value the library returned holds (also done
     when the value is collected)."""
+    if isinstance(v, _InterfaceProxyMixin):
+        v._baml_target.release()
+        return
     if isinstance(v, (BamlRef, WeakRef, NativeClosure)):
         v.release()
         return
@@ -2726,6 +2731,8 @@ def _host_error_bytes(exc):
 def _host_exception(value):
     """The Python exception a thrown `baml.errors.HostCallable` (decoded)
     stands for, if it is one of this process's host errors."""
+    if isinstance(value, (View, _InterfaceProxyMixin)):
+        value = value._baml_target
     if _class_name(value) != "baml.errors.HostCallable":
         return None
     handle = None
@@ -3713,6 +3720,69 @@ class _State:
         finally:
             self.lib.baml_lib_release(hid)
 
+    def _resolve_iface_from_desc(self, t, proxy=None):
+        """If describe type `t` (unwrapping `optional`, or matching an interface
+        member of a `union`) names a generated `BamlInterface` class, returns
+        `(icls, iargs)`; else `None`."""
+        if not isinstance(t, dict):
+            return None
+        tt = t
+        while isinstance(tt, dict) and tt.get("kind") == "optional":
+            tt = tt.get("of")
+        if not isinstance(tt, dict):
+            return None
+        chosen = None
+        if tt.get("kind") == "interface":
+            chosen = tt
+        elif tt.get("kind") == "union":
+            target = proxy._baml_target if isinstance(proxy, _InterfaceProxyMixin) else proxy
+            if (
+                target is not None
+                and isinstance(target, BamlRef)
+                and not target._baml_released
+                and getattr(getattr(self, "lib", None), "baml_lib_handle_is_type", None) is not None
+            ):
+                rtid = target._baml_rtid
+                if rtid == 0xFFFFFFFF and target._baml_inst_tid is not None and not target._baml_type_args:
+                    rtid = target._baml_inst_tid
+                for m in tt.get("members") or ():
+                    while isinstance(m, dict) and m.get("kind") == "optional":
+                        m = m.get("of")
+                    if isinstance(m, dict) and m.get("kind") == "interface":
+                        if self.handle_is_type(target._baml_hid, rtid, m):
+                            chosen = m
+                            break
+        if chosen is None:
+            return None
+        itid = chosen.get("id")
+        iqn = chosen.get("qualified_name") or (
+            self.types[itid]["qualified_name"]
+            if itid is not None and itid < len(self.types)
+            else None
+        )
+        icls = self._iface_by_tid.get(itid) if itid is not None else None
+        if icls is None and iqn:
+            icls = self._iface_by_qn.get(iqn)
+        if icls is None:
+            return None
+        return icls, tuple(chosen.get("args", ()))
+
+    def _apply_iface_view(self, proxy, t):
+        """When `t` requests an interface and `proxy` is a bare `BamlRef`
+        (unlisted/private class without a registered concrete Python proxy),
+        returns a lightweight non-owning interface view over the canonical
+        owner so fields & virtual methods work regardless of crossing order."""
+        if type(proxy) is not BamlRef and not isinstance(proxy, BamlInterface):
+            return proxy
+        resolved = self._resolve_iface_from_desc(t, proxy)
+        if resolved is None:
+            return proxy
+        icls, iargs = resolved
+        owner = proxy._baml_target if isinstance(proxy, _InterfaceProxyMixin) else proxy
+        if type(proxy) is icls and proxy._baml_type_args == iargs:
+            return proxy
+        return _make_iface_proxy(icls, owner, iargs)
+
     def wrap_ref_handle(self, hid, kind, rtid, t=None):
         """Deterministically wraps a C ABI handle `(hid, kind, rtid)` purely
         from its concrete `RealizedTy` (cached O(1) by `rtid`), with true
@@ -3727,7 +3797,7 @@ class _State:
         if hit is not None:
             if not _exiting and not self.broken:
                 self.release(hid)
-            return hit
+            return self._apply_iface_view(hit, t)
 
         actual = self._get_realized_type(rtid, hid)
         if actual is not None:
@@ -3761,34 +3831,17 @@ class _State:
                             st, h, realized_ty=actual, desc_ty=desc, type_args=type_args, rtid=rtid
                         ),
                     )
-                # Unlisted/private class returned in an interface position: wrap
-                # with the interface proxy class so fields & virtual methods work.
-                if t is not None:
-                    tt = t["of"] if t.get("kind") == "optional" else t
-                    if isinstance(tt, dict) and tt.get("kind") == "interface":
-                        itid = tt.get("id")
-                        iqn = tt.get("qualified_name") or (
-                            self.types[itid]["qualified_name"]
-                            if itid is not None and itid < len(self.types)
-                            else None
-                        )
-                        icls = self._iface_by_tid.get(itid) if itid is not None else None
-                        if icls is None and iqn:
-                            icls = self._iface_by_qn.get(iqn)
-                        if icls is not None:
-                            iargs = tuple(tt.get("args", ()))
-                            return self.intern_proxy(
-                                hid,
-                                lambda st, h: icls._from_handle(
-                                    st, h, realized_ty=actual, desc_ty=desc, type_args=iargs, rtid=rtid
-                                ),
-                            )
-                return self.intern_proxy(
+                # Unlisted/private class: intern a single canonical bare
+                # `BamlRef` owner in `_intern[hid]`, and wrap it in a
+                # lightweight non-owning interface view when returned in an
+                # interface position.
+                owner = self.intern_proxy(
                     hid,
                     lambda st, h: BamlRef._from_raw(
                         st, h, kind, tid, realized_ty=actual, desc_ty=desc, type_args=type_args, rtid=rtid
                     ),
                 )
+                return self._apply_iface_view(owner, t)
             if ak == "list":
                 desc = self._get_realized_desc(rtid, actual)
                 elem_t = desc["of"]
@@ -3854,7 +3907,8 @@ class _State:
                     if host_cls is not None and issubclass(host_cls, BamlOpaque):
                         return handle_obj(host_cls, hid)
                     return NativeHandle(qn, tid, hid, kind)
-                return self.intern_proxy(hid, lambda st, h: BamlRef._from_raw(st, h, kind, tid, rtid=rtid))
+                owner = self.intern_proxy(hid, lambda st, h: BamlRef._from_raw(st, h, kind, tid, rtid=rtid))
+                return self._apply_iface_view(owner, t)
             return NativeHandle("object", None, hid, kind)
         if kind == _HANDLE_KIND_LIST:
             elem_t = t["of"] if (t is not None and t.get("kind") == "list") else None
@@ -4311,7 +4365,8 @@ class _State:
         `list[desc_ty]` or `None`."""
         if not iface_qn:
             return None
-        if isinstance(receiver, View):
+        iface_proxy = receiver if isinstance(receiver, _InterfaceProxyMixin) else None
+        if isinstance(receiver, (View, _InterfaceProxyMixin)):
             receiver = receiver._baml_target
         if not isinstance(receiver, BamlRef):
             return None
@@ -4331,12 +4386,13 @@ class _State:
                 res = self.resolve_iface_args_for_desc(synth, iface_qn)
                 if res is not None:
                     return res
-        if isinstance(receiver, BamlInterface):
-            proxy_qn = receiver._baml_qn
+        proxy = iface_proxy if iface_proxy is not None else (receiver if isinstance(receiver, BamlInterface) else None)
+        if proxy is not None:
+            proxy_qn = proxy._baml_qn
             if proxy_qn:
                 self_desc = desc if isinstance(desc, dict) else None
                 hit = self._walk_requires(
-                    proxy_qn, receiver._baml_type_args or (), iface_qn, self_desc
+                    proxy_qn, proxy._baml_type_args or (), iface_qn, self_desc
                 )
                 if hit is not None:
                     return hit[1]
@@ -4425,7 +4481,7 @@ class _State:
         return True
 
     def _matches_ref_type(self, t, v):
-        if isinstance(v, View):
+        if isinstance(v, (View, _InterfaceProxyMixin)):
             v = v._baml_target
         if not isinstance(v, BamlRef):
             return False
@@ -4496,7 +4552,7 @@ class _State:
         k = t.get("kind") if t is not None else "unknown"
 
         # 1. Existing live handles (`BamlRef`, `View`, `NativeClosure`, `NativeHandle`, `BamlOpaque`).
-        if isinstance(v, View) and isinstance(v._baml_target, BamlRef):
+        if isinstance(v, (View, _InterfaceProxyMixin)) and isinstance(v._baml_target, BamlRef):
             v = v._baml_target
         if isinstance(v, BamlRef):
             v._require_live()
@@ -6686,6 +6742,8 @@ def _panic_raw(exc):
 
 
 def _class_name(value):
+    if isinstance(value, (View, _InterfaceProxyMixin)):
+        value = value._baml_target
     if isinstance(value, BamlRef):
         qn = getattr(value, "_baml_qn", None)
         if qn:
@@ -7193,7 +7251,7 @@ class _RefClassAlias(types.GenericAlias):
             _pending.alloc_targs = prev
 
     def __instancecheck__(self, instance):
-        if isinstance(instance, View):
+        if isinstance(instance, (View, _InterfaceProxyMixin)):
             instance = instance._baml_target
         if not isinstance(instance, self.__origin__):
             return False
@@ -7223,7 +7281,7 @@ class _InterfaceAlias(types.GenericAlias):
         raise TypeError(f"BAML interface `{self.__origin__.__name__}` cannot be instantiated directly")
 
     def __instancecheck__(self, instance):
-        if isinstance(instance, View):
+        if isinstance(instance, (View, _InterfaceProxyMixin)):
             instance = instance._baml_target
         if not isinstance(instance, BamlRef) or instance._baml_released:
             return False
@@ -7250,7 +7308,8 @@ class _BamlInterfaceMeta(type):
     def __instancecheck__(cls, instance):
         if cls is BamlInterface:
             return isinstance(instance, BamlRef) and type.__instancecheck__(cls, instance)
-        if isinstance(instance, View):
+        raw_instance = instance
+        if isinstance(instance, (View, _InterfaceProxyMixin)):
             instance = instance._baml_target
         if not isinstance(instance, BamlRef) or instance._baml_released:
             return False
@@ -7261,6 +7320,10 @@ class _BamlInterfaceMeta(type):
         rtid = instance._baml_rtid
         if rtid == 0xFFFFFFFF and instance._baml_inst_tid is not None and not instance._baml_type_args:
             rtid = instance._baml_inst_tid
+        if getattr(getattr(st, "lib", None), "baml_lib_handle_is_type", None) is None and isinstance(
+            raw_instance, BamlInterface
+        ):
+            return type.__instancecheck__(cls, raw_instance)
         return st.handle_is_type(instance._baml_hid, rtid, desc)
 
 
@@ -7459,6 +7522,9 @@ class BamlRef:
     def release(self) -> None:
         """Eagerly releases this handle, evicts it from the intern table, and
         disarms its finalizer. Equality and hash remain immutable (H1)."""
+        if isinstance(self, _InterfaceProxyMixin):
+            self._baml_target.release()
+            return
         st = self._baml_state
         with st._intern_lock:
             if self._baml_released:
@@ -7659,6 +7725,86 @@ class BamlInterface(BamlRef, metaclass=_BamlInterfaceMeta):
 
     def __new__(cls, *args, **kwargs):
         raise TypeError(f"BAML interface `{cls.__name__}` cannot be instantiated directly")
+
+
+class _InterfaceProxyMixin:
+    """Non-owning interface view over a canonical `BamlRef` handle.
+
+    Keeps single handle ownership and finalization on `_baml_target` (interned
+    in `_State._intern`) while exposing the requested `BamlInterface`'s fields
+    and virtual methods regardless of crossing order."""
+
+    __slots__ = ()
+
+    @property
+    def _baml_released(self):
+        return self._baml_target._baml_released
+
+
+def _iface_proxy_release(self) -> None:
+    self._baml_target.release()
+
+
+def _iface_proxy_realized_type(self):
+    return self._baml_target.realized_type()
+
+
+def _iface_proxy_as_concrete(self, cls=None):
+    return self._baml_target.as_concrete(cls)
+
+
+def _iface_proxy_downgrade(self) -> WeakRef:
+    target = self._baml_target
+    st, hid = target._require_live()
+    out_weak = ctypes.c_uint64(0)
+    rc = st.lib.baml_lib_handle_downgrade(hid, ctypes.byref(out_weak))
+    if rc != _OK:
+        st._raise_rc(rc, hid)
+    kind = target._baml_inst_kind
+    rtid = target._baml_rtid
+    if rtid == 0xFFFFFFFF and target._baml_inst_tid is not None and not target._baml_type_args:
+        rtid = target._baml_inst_tid
+    iface_desc = {"kind": "interface", "qualified_name": self._baml_qn}
+    if self._baml_type_args:
+        iface_desc["args"] = list(self._baml_type_args)
+    return WeakRef(st, out_weak.value, lambda strong_hid: st.wrap_ref_handle(strong_hid, kind, rtid, iface_desc))
+
+
+_IFACE_PROXY_CLASSES = weakref.WeakKeyDictionary()
+
+
+def _iface_proxy_class(icls):
+    proxy_cls = _IFACE_PROXY_CLASSES.get(icls)
+    if proxy_cls is None:
+        ns = {"__slots__": ("_baml_target",)}
+        if getattr(icls, "release", None) is BamlRef.release:
+            ns["release"] = _iface_proxy_release
+        if getattr(icls, "realized_type", None) is BamlRef.realized_type:
+            ns["realized_type"] = _iface_proxy_realized_type
+        if getattr(icls, "as_concrete", None) is BamlRef.as_concrete:
+            ns["as_concrete"] = _iface_proxy_as_concrete
+        if getattr(icls, "downgrade", None) is BamlRef.downgrade:
+            ns["downgrade"] = _iface_proxy_downgrade
+        proxy_cls = type(icls)(icls.__name__, (_InterfaceProxyMixin, icls), ns)
+        _IFACE_PROXY_CLASSES[icls] = proxy_cls
+    return proxy_cls
+
+
+def _make_iface_proxy(icls, owner, iargs=()):
+    proxy_cls = _iface_proxy_class(icls)
+    obj = object.__new__(proxy_cls)
+    object.__setattr__(obj, "_baml_target", owner)
+    object.__setattr__(obj, "_baml_state", owner._baml_state)
+    object.__setattr__(obj, "_baml_hid", owner._baml_hid)
+    object.__setattr__(obj, "_baml_ref", owner._baml_ref)
+    object.__setattr__(obj, "_baml_fin", None)
+    object.__setattr__(obj, "_baml_realized_ty", owner._baml_realized_ty)
+    object.__setattr__(obj, "_baml_type_args", tuple(iargs) if iargs else ())
+    object.__setattr__(obj, "_baml_rtid", owner._baml_rtid)
+    object.__setattr__(obj, "_baml_desc_ty", owner._baml_desc_ty)
+    object.__setattr__(obj, "_baml_inst_kind", owner._baml_inst_kind)
+    object.__setattr__(obj, "_baml_inst_tid", owner._baml_inst_tid)
+    return obj
 
 
 class WeakRef(typing.Generic[_T]):

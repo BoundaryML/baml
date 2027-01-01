@@ -1619,13 +1619,22 @@ fn render_views_py(
             .chain(&v.instance_methods)
             .map(|m| m.py_name.as_str())
             .collect();
+        let prop_dec = if v.fields.iter().any(|f| f.name == "property") {
+            if native.is_some() {
+                "@_baml_rt._property"
+            } else {
+                "@__import__('builtins').property"
+            }
+        } else {
+            "@property"
+        };
         for f in &v.fields {
             if view_method_names.contains(f.name.as_str()) {
                 continue;
             }
             let iface_qn = py_string(&f.iface_qn);
             let wire = py_string(&f.wire_name);
-            let _ = writeln!(out, "    @property");
+            let _ = writeln!(out, "    {prop_dec}");
             let _ = writeln!(out, "    def {}(self):", f.name);
             let _ = writeln!(
                 out,
