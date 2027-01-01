@@ -15,8 +15,8 @@ use crate::{
     scheduler::BexScheduler,
     task::{
         BexTask, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
-        PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_IO_WAIT, PARK_OP_NET_WAIT,
-        PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_STACK, PARK_OP_YIELD,
+        PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
+        PARK_OP_STACK, PARK_OP_YIELD,
     },
 };
 
@@ -241,19 +241,6 @@ unsafe fn park(op: u32, val0: Value, arg: usize, extra: usize) {
     worker.set_suspending();
 }
 
-/// Packs `net_wait`'s mode and shielded flag into `park_extra` (`usize` is 32
-/// bits on wasm32, so the flag goes in bit 31 instead of bit 32).
-#[inline]
-pub(crate) const fn pack_net_wait_extra(mode: u32, shielded: bool) -> usize {
-    ((mode & 0x7FFF_FFFF) as usize) | ((shielded as usize) << 31)
-}
-
-#[inline]
-pub(crate) const fn unpack_net_wait_extra(extra: usize) -> (u32, bool) {
-    #[allow(clippy::cast_possible_truncation)]
-    ((extra & 0x7FFF_FFFF) as u32, (extra >> 31) & 1 != 0)
-}
-
 const DUMMY: ValueParts = ValueParts::from_value(Value::NULL);
 
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
@@ -342,34 +329,6 @@ pub unsafe extern "C" fn baml_rt_collect_garbage(shielded: usize) {
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_async_await(op_ptr: usize, shielded: usize) -> ValueParts {
     unsafe { park(PARK_OP_ASYNC_AWAIT, Value::NULL, op_ptr, shielded) };
-    DUMMY
-}
-
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_io_wait(op_ptr: usize, shielded: usize) {
-    unsafe { park(PARK_OP_IO_WAIT, Value::NULL, op_ptr, shielded) };
-}
-
-/// `baml_rt_net_wait(poll_desc, mode, deadline_ns, shielded) -> status`. The
-/// resumed frame receives the status as `Value::int`.
-#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_net_wait(
-    poll_desc: usize,
-    mode: u32,
-    deadline_ns: u64,
-    shielded: usize,
-) -> ValueParts {
-    let worker_ptr = active_worker();
-    if !worker_ptr.is_null() {
-        // SAFETY: the driver keeps the active worker alive.
-        let task = unsafe { (&*worker_ptr).ext.current_task.cast::<BexTask>() };
-        if !task.is_null() {
-            // SAFETY: slab tasks never move.
-            unsafe { (*task).park_deadline_ns = deadline_ns };
-        }
-    }
-    let extra = pack_net_wait_extra(mode, shielded != 0);
-    unsafe { park(PARK_OP_NET_WAIT, Value::NULL, poll_desc, extra) };
     DUMMY
 }
 

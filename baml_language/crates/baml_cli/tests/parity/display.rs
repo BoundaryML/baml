@@ -53,7 +53,8 @@ function long(n: int) -> null {
         json!("cycle", "{}", throws("[1, <...>]\nTraceback")),
         // What is left out, and where.
         json!("nested", r#"{"n":200}"#, throws("[[[<...>]]]")),
-        json!("many", r#"{"n":400}"#, throws("[254], <...>")),
+        json!("many", r#"{"n":400}"#, throws("[254], [255], [256], [257]")),
+        json!("many", r#"{"n":20000}"#, throws("], <...>]\nTraceback")),
         json!("long", r#"{"n":20000}"#, throws("10948, <...>, <...>], <...>]\nTraceback")),
     ],
 };

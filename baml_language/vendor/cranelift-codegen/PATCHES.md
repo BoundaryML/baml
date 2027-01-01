@@ -79,6 +79,14 @@ workspace so upstream formatting and lints stay isolated.
   - Priority-1 `lock cmpxchg16b` rules remain the fallback when `has_avx` is
     `false`.
 
+## Patch 4: x86_64 aligned `movdqa` for relaxed `$I8X16` loads & stores
+
+- `vendor/cranelift-codegen/src/isa/x64/lower.isle`
+  - Added rules for `load.i8x16` and `store.i8x16` with the `relaxed` flag that
+    always select the aligned `movdqa`. Intel and AMD document 16-byte
+    atomicity on CPUs with AVX for the aligned instructions only; the upstream
+    rules select `movdqu`. The caller must test for AVX at run time.
+
 ## Hygiene
 
 - `vendor/cranelift-codegen/src/dominator_tree/simple.rs` (line 2): trimmed 3

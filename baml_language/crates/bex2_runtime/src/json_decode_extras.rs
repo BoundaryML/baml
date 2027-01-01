@@ -22,12 +22,13 @@ use crate::{
         DecodeErr, DecodeExtras, Override, Ty, field_type, fits_literal_kind, has_json_key,
         literal_matches, literal_value, member_fit, new_instance, new_map, new_tuple, store_slot,
     },
+    native_stack::with_type_walk_stack,
     ops::{
         has_custom_hash, is_concrete_media_class, resolve_custom_enum_from_json_hook,
         resolve_custom_from_json_hook,
     },
     reflect::type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
-    resumable::{defer_override, place_deferred, replace_deferred},
+    resumable::{defer_override, defer_rekey, place_deferred, replace_deferred},
 };
 
 pub(crate) static DECODE_EXTRAS: DecodeExtras = DecodeExtras {
@@ -36,6 +37,7 @@ pub(crate) static DECODE_EXTRAS: DecodeExtras = DecodeExtras {
     defer: defer_override,
     place: place_deferred,
     replaced: replace_deferred,
+    rekey: defer_rekey,
     tagged_member,
     impossible_members,
     has_custom_hash: |w, key| {
@@ -241,11 +243,13 @@ impl JsonDefs<TypeHead> for Declarations<'_> {
 
 fn impossible_members(w: &OSWorker, members: &[Ty], aliased: bool) -> Vec<(usize, String)> {
     let ctx = RuntimeTypeContext::from_worker(w);
-    let Ok(analysis) = JsonInhabitance::of_all(
-        members.iter().map(RealizedTy::as_runtime_ty),
-        &Declarations(&ctx),
-        JsonNaming::new(aliased),
-    ) else {
+    let Ok(analysis) = with_type_walk_stack(w, || {
+        JsonInhabitance::of_all(
+            members.iter().map(RealizedTy::as_runtime_ty),
+            &Declarations(&ctx),
+            JsonNaming::new(aliased),
+        )
+    }) else {
         return Vec::new();
     };
     members

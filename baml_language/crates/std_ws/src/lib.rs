@@ -8,13 +8,6 @@ pub mod bindings;
 #[cfg(not(test))]
 mod glue;
 
-#[cfg(test)]
-mod test_backing {
-    impl ::baml_native_rt::RustClassBacking for crate::ws::WebSocket {
-        type Marker = crate::bindings::ws::WebSocket::Instance;
-    }
-}
-
 mod natives;
 pub use natives::{Natives, ws};
 

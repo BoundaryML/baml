@@ -3168,6 +3168,11 @@
 (rule 0 (lower (load (is_xmm_type (ty_128 _)) (little_or_native_endian flags) address offset))
       (x64_movdqu_load (synthetic_amode_to_xmm_mem_128 (to_amode flags address offset))))
 
+;; A relaxed 128-bit load: aligned, so one atomic access on a CPU with AVX.
+(rule 5 (lower (load $I8X16 (little_or_native_endian flags) address offset))
+      (if-let true (mem_flags_relaxed flags))
+      (x64_movdqa_a_or_avx (to_amode (mem_flags_with_aligned flags) address offset)))
+
 ;; We can load an I128 by doing two 64-bit loads.
 (rule -3 (lower (load $I128 (little_or_native_endian flags) address offset))
       (let ((addr_lo SyntheticAmode (to_amode flags address offset))
@@ -3292,6 +3297,15 @@
                     offset))
       (side_effect
        (x64_movdqu_store (to_amode flags address offset) value)))
+
+;; A relaxed 128-bit store: aligned, so one atomic access on a CPU with AVX.
+(rule 5 (lower (store (little_or_native_endian flags)
+                    value @ (value_type $I8X16)
+                    address
+                    offset))
+      (if-let true (mem_flags_relaxed flags))
+      (side_effect
+       (x64_movdqa_b_mem_or_avx (to_amode (mem_flags_with_aligned flags) address offset) value)))
 
 ;; Stores of I128 values: store the two 64-bit halves separately.
 (rule 0 (lower (store (little_or_native_endian flags)

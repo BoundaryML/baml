@@ -17,34 +17,33 @@ use bex2_abi::{
     CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING, EXPORT_TABLE_VERSION, ExportTable, ExportedFunc,
     ExportedParam, HOOK_STEP_DONE, HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_MODE_SINGLE,
     PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, RtPanic, Runtime, StaticClassDesc,
-    StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc, StaticImplRuleDesc,
-    StaticInterfaceBoundDesc, StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc,
-    StaticPackageKind, StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, StaticWellKnown,
-    TAG_OBJ_GENERIC, TAG_OBJ_STRING, TAG_OBJ_TYPE, TrampolineFn, VirtualFrameArgs, WellKnownClass,
-    array_storage_data_ptr, closure_captures_ptr, enum_variant_to_value, instance_slots_ptr,
-    rust_instance_to_value, tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout,
-    value_raw_payload, value_to_parts,
+    StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc, StaticHead,
+    StaticImplRuleDesc, StaticInterfaceBoundDesc, StaticInterfaceDesc, StaticLangPackage,
+    StaticPackageDesc, StaticPackageKind, StaticProgramMetadata, StaticRuntimeTables,
+    StaticWellKnown, TAG_OBJ_GENERIC, TAG_OBJ_STRING, TAG_OBJ_TYPE, TrampolineFn, VirtualFrameArgs,
+    WellKnownClass, array_storage_data_ptr, closure_captures_ptr, enum_variant_to_value,
+    instance_slots_ptr, rust_instance_to_value, tuple_data_ptr, value_as_raw_ptr, value_from_parts,
+    value_layout, value_raw_payload, value_to_parts,
 };
 use bex2_heap::{EXTERNAL_BYTES_GC_THRESHOLD, STACK_MAP_VALUE, StackMaps, object_byte_size};
 use bex2_heap_types::{
     AbiFn, AbiMutPtr, AbiPtr, ArrayObject, CalleeLayout, CellObject, ClassObject, ClosureObject,
-    EntryPoint, EnumObject, EnumVariantObject, InstanceObject, InterfaceObject, MapIndexObject,
-    Object, ObjectHeader, ObjectLayout, RawFunctionObject, RustInstanceData, RustInstanceObject,
-    RustPayloadVTable, SharedValue, StringObject, ThinArc, ThinPtr, TypeObject, Value,
+    EntryPoint, EnumObject, EnumVariantObject, ImageTypeId, InstanceObject, InterfaceObject,
+    MapIndexObject, MapObject, Object, ObjectHeader, ObjectLayout, RawFunctionObject,
+    RustInstanceData, RustInstanceObject, RustPayloadVTable, SharedValue, StringObject, ThinArc,
+    ThinPtr, TypeDesc, TypeObject, Value,
 };
 use bex2_runtime::{
-    alloc_abi::{
-        alloc_string_slice, baml_rt_collect, baml_rt_safepoint_or_overflow, baml_rt_safepoint_poll,
-    },
+    alloc_abi::{baml_rt_collect, baml_rt_safepoint_or_overflow, baml_rt_safepoint_poll},
     cli_entry::run_packed_cli,
     json::{parse_json_value, stringify_json_value},
     native_abi::{
-        NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_abi_v8_3e9b4a1c,
-        baml_native_rt_alloc_instance_by_class, baml_native_rt_alloc_rust_class_by_class,
-        baml_native_rt_array_new_typed, baml_native_rt_array_push, baml_native_rt_async_drop,
-        baml_native_rt_async_poll, baml_native_rt_async_root_get, baml_native_rt_async_root_push,
-        baml_native_rt_async_start, baml_native_rt_enter_native, baml_native_rt_exit_native,
-        baml_native_rt_get_root, baml_native_rt_map_new_typed, baml_native_rt_map_set,
+        NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_native_rt_alloc_instance_by_class,
+        baml_native_rt_alloc_rust_class_by_class, baml_native_rt_array_new_typed,
+        baml_native_rt_array_push, baml_native_rt_async_drop, baml_native_rt_async_poll,
+        baml_native_rt_async_root_get, baml_native_rt_async_root_push, baml_native_rt_async_start,
+        baml_native_rt_enter_native, baml_native_rt_exit_native, baml_native_rt_get_root,
+        baml_native_rt_map_new_typed, baml_native_rt_map_remove, baml_native_rt_map_set,
         baml_native_rt_pop_roots_to, baml_native_rt_push_root, baml_native_rt_root_mark,
         baml_native_rt_throw_panic, baml_rt_init_static_metadata,
     },
@@ -54,8 +53,8 @@ use bex2_runtime::{
         array_release_local, array_reverse, array_set, array_slice, baml_rt_bigint_binop,
         baml_rt_bigint_cmp, baml_rt_bigint_neg, baml_rt_bytes_to_string_lossy,
         baml_rt_bytes_zeroes, baml_rt_string_from_utf8, bigint_to_num, deep_copy, format_float,
-        format_value_to_string, hash_value, is_type, map_entry_at, map_get, map_get_or_null,
-        map_has, map_keys, map_len, map_remove, map_set, map_values, read_str,
+        format_value_to_string, hash_value, is_type, map_entries, map_entry_at, map_get,
+        map_get_or_null, map_has, map_len, map_remove, map_set, read_str,
         resolve_virtual_field_slot_index, resolve_virtual_trampoline, string_concat, string_eq,
         string_len, string_slice, value_eq, virtual_field_get, virtual_field_set,
     },
@@ -543,33 +542,70 @@ fn meta() -> &'static TestMeta {
             ],
             type_aliases: vec![],
             types: vec![
-                StaticTypeDesc::Null,                                   // 0
-                StaticTypeDesc::Bool,                                   // 1
-                StaticTypeDesc::Int,                                    // 2
-                StaticTypeDesc::Float,                                  // 3
-                StaticTypeDesc::String,                                 // 4
-                StaticTypeDesc::Unknown,                                // 5
-                StaticTypeDesc::Array(TY_INT),                          // 6
-                StaticTypeDesc::Optional(TY_STRING),                    // 7
-                StaticTypeDesc::Optional(TY_BOOL),                      // 8
-                StaticTypeDesc::Class(CLS_NODE, vec![]),                // 9
-                StaticTypeDesc::Class(CLS_CUSTOM, vec![]),              // 10
-                StaticTypeDesc::Array(TY_CUSTOM),                       // 11
-                StaticTypeDesc::Enum(0),                                // 12
-                StaticTypeDesc::Map(TY_ENUM, TY_INT),                   // 13
-                StaticTypeDesc::Class(CLS_THROWING_ERR, vec![]),        // 14
-                StaticTypeDesc::Union(vec![TY_THROWING_ERR, TY_INT]),   // 15
-                StaticTypeDesc::Interface(0, vec![], vec![]),           // 16
-                StaticTypeDesc::LiteralString("fast".to_owned()),       // 17
-                StaticTypeDesc::BigInt,                                 // 18
-                StaticTypeDesc::Class(CLS_TIMING, vec![]),              // 19
-                StaticTypeDesc::Map(TY_STRING, TY_UNKNOWN),             // 20
-                StaticTypeDesc::Class(CLS_SHARED_KEYS, vec![]),         // 21
-                StaticTypeDesc::Class(CLS_SHARED_KEYS_HOOKED, vec![]),  // 22
-                StaticTypeDesc::Class(CLS_WITH_MARKER, vec![]),         // 23
-                StaticTypeDesc::Class(CLS_NON_MARKER, vec![]),          // 24
-                StaticTypeDesc::TypeArgRef(0),                          // 25
-                StaticTypeDesc::Class(CLS_BOUND_BOX, vec![TY_PARAM_0]), // 26
+                TypeDesc::Null,                             // 0
+                TypeDesc::Bool,                             // 1
+                TypeDesc::Int,                              // 2
+                TypeDesc::Float,                            // 3
+                TypeDesc::String,                           // 4
+                TypeDesc::Unknown,                          // 5
+                TypeDesc::Array(ImageTypeId(TY_INT)),       // 6
+                TypeDesc::Optional(ImageTypeId(TY_STRING)), // 7
+                TypeDesc::Optional(ImageTypeId(TY_BOOL)),   // 8
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_NODE),
+                    type_args: vec![],
+                }, // 9
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_CUSTOM),
+                    type_args: vec![],
+                }, // 10
+                TypeDesc::Array(ImageTypeId(TY_CUSTOM)),    // 11
+                TypeDesc::Enum(StaticHead::Enum(0)),        // 12
+                TypeDesc::Map {
+                    key: ImageTypeId(TY_ENUM),
+                    value: ImageTypeId(TY_INT),
+                }, // 13
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_THROWING_ERR),
+                    type_args: vec![],
+                }, // 14
+                TypeDesc::Union(vec![ImageTypeId(TY_THROWING_ERR), ImageTypeId(TY_INT)]), // 15
+                TypeDesc::Interface {
+                    interface: StaticHead::Interface(0),
+                    type_args: vec![],
+                    assoc_bindings: vec![],
+                }, // 16
+                TypeDesc::LiteralString("fast".to_owned()), // 17
+                TypeDesc::BigInt,                           // 18
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_TIMING),
+                    type_args: vec![],
+                }, // 19
+                TypeDesc::Map {
+                    key: ImageTypeId(TY_STRING),
+                    value: ImageTypeId(TY_UNKNOWN),
+                }, // 20
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_SHARED_KEYS),
+                    type_args: vec![],
+                }, // 21
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_SHARED_KEYS_HOOKED),
+                    type_args: vec![],
+                }, // 22
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_WITH_MARKER),
+                    type_args: vec![],
+                }, // 23
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_NON_MARKER),
+                    type_args: vec![],
+                }, // 24
+                TypeDesc::TypeArgRef(0),                    // 25
+                TypeDesc::Class {
+                    class: StaticHead::Class(CLS_BOUND_BOX),
+                    type_args: vec![ImageTypeId(TY_PARAM_0)],
+                }, // 26
             ],
             functions: vec![
                 StaticFuncDesc {
@@ -1305,7 +1341,7 @@ fn p0_10_cleanup_fn_receives_valid_worker_on_gc_and_drop() {
     let before_non_null = CLEANUP_NON_NULL_WORKER.load(Ordering::SeqCst);
     {
         let mut w = OSWorker::with_initial_heap_size(1, StackMaps::empty(), ptr::null(), 4096);
-        let sched = bex2_runtime::BexScheduler::with_worker_count(Arc::clone(w.runtime()), 1);
+        let sched = bex2_scheduler::BexScheduler::with_worker_count(Arc::clone(w.runtime()), 1);
         let live = unsafe { w.alloc_instance_val(m.cleanup_class) };
         w.set_global(0, live);
         let _dead = unsafe { w.alloc_instance_val(m.cleanup_class) };
@@ -1362,11 +1398,9 @@ fn map_insertion_order_rehash_delete_and_gc() {
     w.collect(0);
 
     let cur_map = w.get_global(0);
-    let keys_arr = unsafe { map_keys(&mut w, cur_map) };
-    let r_keys = w.push_root(keys_arr);
-    let cur_map = w.get_global(0);
-    let vals_arr = unsafe { map_values(&mut w, cur_map) };
-    let r_vals = w.push_root(vals_arr);
+    let columns = value_as_raw_ptr(unsafe { map_entries(&mut w, cur_map) });
+    let column = |i: usize| unsafe { (*tuple_data_ptr(columns).add(i)).value };
+    let (r_keys, r_vals) = (w.push_root(column(0)), w.push_root(column(1)));
 
     assert_eq!(unsafe { array_len(w.get_root(r_keys)) }, 20);
     for idx in 0..20i64 {
@@ -2552,6 +2586,142 @@ fn eight_thread_seqlock_map_concurrent_readers_writers_and_gc_hammer() {
     }
 }
 
+/// Threads compare and hash containers that other threads lock and change.
+///
+/// Global 0 is a map whose writers only store what it already holds, so its
+/// hash and what it equals never change. One writer takes a key out of the map in
+/// global 1 and puts it back at the end, and all writers push to the array in
+/// global 2 and pop from it, so both are always in a state with a known hash.
+#[test]
+fn eight_thread_structural_eq_and_hash_under_writer_contention() {
+    const WRITERS: usize = 4;
+    const READERS: usize = 4;
+    const KEYS: i64 = 40;
+
+    /// `[key]`: finding it takes a structural comparison.
+    fn key(w: &mut OSWorker, i: i64) -> Value {
+        let ty = w.sentinels().unknown_type;
+        let arr = w.alloc_array_val(1, ty);
+        let root = w.push_root(arr);
+        unsafe { array_push(w, arr, Value::int(i)) };
+        let arr = w.get_root(root);
+        w.pop_roots_to(root);
+        arr
+    }
+    fn set(w: &mut OSWorker, slot: usize, i: i64, val: Value) {
+        let key = key(w, i);
+        let map = w.get_global(slot);
+        unsafe { map_set(w, map, key, val) };
+    }
+    fn remove(w: &mut OSWorker, slot: usize, i: i64) {
+        let key = key(w, i);
+        let map = w.get_global(slot);
+        unsafe { map_remove(w, map, key) };
+    }
+    fn hash(w: &mut OSWorker, slot: usize) -> u32 {
+        let val = w.get_global(slot);
+        unsafe { hash_value(w, val) }.expect("hashable")
+    }
+    fn eq(w: &mut OSWorker, a: usize, b: usize) -> bool {
+        let (a, b) = (w.get_global(a), w.get_global(b));
+        unsafe { value_eq(w, a, b) }
+    }
+
+    let runtime = Runtime::with_initial_heap_size(8, StackMaps::empty(), ptr::null(), 128 * 1024);
+    let iters = if runtime.heap.is_stress_gc() {
+        20
+    } else {
+        4000
+    };
+    let mut w = OSWorker::new(Arc::clone(&runtime));
+    let ty = w.sentinels().unknown_type;
+    // 3 and 4 equal 0 and, in the end, 1; 5 and 6 never equal 1 and 2.
+    for slot in [0, 1, 3, 4, 5] {
+        let map = w.alloc_map_val(0, ty, ty);
+        w.set_global(slot, map);
+        for i in 0..KEYS {
+            set(&mut w, slot, i, Value::int(i));
+        }
+    }
+    set(&mut w, 5, 0, Value::int(-1));
+    for (slot, first) in [(2, 1), (6, -1)] {
+        let arr = w.alloc_array_val(1, ty);
+        w.set_global(slot, arr);
+        for i in [first, 2, 3] {
+            let arr = w.get_global(slot);
+            unsafe { array_push(&mut w, arr, Value::int(i)) };
+        }
+    }
+    let fixed = hash(&mut w, 0);
+    let mut map_states = vec![hash(&mut w, 1)];
+    for i in 0..KEYS / 2 {
+        remove(&mut w, 1, i);
+        map_states.push(hash(&mut w, 1));
+        set(&mut w, 1, i, Value::int(i));
+    }
+    let mut array_states = vec![hash(&mut w, 2)];
+    for _ in 0..WRITERS {
+        let arr = w.get_global(2);
+        unsafe { array_push(&mut w, arr, Value::int(9)) };
+        array_states.push(hash(&mut w, 2));
+    }
+    for _ in 0..WRITERS {
+        let arr = w.get_global(2);
+        unsafe { array_pop(&mut w, arr) };
+    }
+    drop(w);
+
+    let barrier = Barrier::new(WRITERS + READERS);
+    let writing = AtomicUsize::new(WRITERS);
+    thread::scope(|scope| {
+        for id in 0..WRITERS {
+            let (runtime, barrier, writing) = (Arc::clone(&runtime), &barrier, &writing);
+            scope.spawn(move || {
+                let mut w = OSWorker::new(runtime);
+                barrier.wait();
+                for i in 0..iters {
+                    let same = i64::try_from(id * 7 + i).unwrap() % KEYS;
+                    set(&mut w, 0, same, Value::int(same));
+                    if id == 0 {
+                        remove(&mut w, 1, same / 2);
+                        set(&mut w, 1, same / 2, Value::int(same / 2));
+                    }
+                    let arr = w.get_global(2);
+                    unsafe { array_push(&mut w, arr, Value::int(9)) };
+                    let arr = w.get_global(2);
+                    unsafe { array_pop(&mut w, arr) };
+                }
+                writing.fetch_sub(1, Ordering::Release);
+            });
+        }
+        for _ in 0..READERS {
+            let (runtime, barrier, writing) = (Arc::clone(&runtime), &barrier, &writing);
+            let (map_states, array_states) = (&map_states, &array_states);
+            scope.spawn(move || {
+                let mut w = OSWorker::new(runtime);
+                barrier.wait();
+                while writing.load(Ordering::Acquire) > 0 {
+                    assert_eq!(hash(&mut w, 0), fixed);
+                    assert!(eq(&mut w, 0, 3) && eq(&mut w, 3, 0));
+                    assert!(map_states.contains(&hash(&mut w, 1)));
+                    assert!(array_states.contains(&hash(&mut w, 2)));
+                    assert!(!eq(&mut w, 1, 5) && !eq(&mut w, 5, 1));
+                    assert!(!eq(&mut w, 2, 6) && !eq(&mut w, 6, 2));
+                    let key = key(&mut w, KEYS - 1);
+                    let map = w.get_global(1);
+                    let found = unsafe { map_get_or_null(&mut w, map, key) };
+                    assert_eq!(found.as_int(), Some(KEYS - 1));
+                    w.poll_safepoint();
+                }
+            });
+        }
+    });
+
+    let mut w = OSWorker::new(runtime);
+    assert!(eq(&mut w, 0, 3) && eq(&mut w, 1, 4));
+    assert_eq!(hash(&mut w, 2), array_states[0]);
+}
+
 #[test]
 fn atomic_value_128_no_tearing_under_multithreaded_contention() {
     const THREADS: usize = 8;
@@ -2643,18 +2813,18 @@ fn safepoint_poll_never_throws_stack_overflow_and_restores_limit() {
 }
 
 #[test]
-fn alloc_string_slice_large_string_survives_gc() {
+fn string_slice_large_string_survives_gc() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
     let big = "a".repeat(EXTERNAL_BYTES_GC_THRESHOLD) + "TARGET_SLICE" + &"z".repeat(64);
     let ext = w.alloc_string_val(&big);
     assert_eq!(unsafe { value_layout(ext) }, Some(ObjectLayout::String));
 
     let out = unsafe {
-        alloc_string_slice(
+        string_slice(
             &mut w,
             ext,
-            EXTERNAL_BYTES_GC_THRESHOLD,
-            "TARGET_SLICE".len(),
+            i64::try_from(EXTERNAL_BYTES_GC_THRESHOLD).unwrap(),
+            i64::try_from(EXTERNAL_BYTES_GC_THRESHOLD + "TARGET_SLICE".len()).unwrap(),
         )
     };
     assert_eq!(
@@ -2706,6 +2876,43 @@ fn bytes_zeroes_and_string_from_utf8_zero_out_slot_on_throw() {
         out2.is_null(),
         "baml_rt_string_from_utf8 must zero *out on throw"
     );
+}
+
+#[test]
+fn bytes_zeroes_throws_when_there_is_not_enough_memory() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
+    for size in [1 << 60, i64::MAX] {
+        let mut out = Value::int(999);
+        unsafe { baml_rt_bytes_zeroes(w.as_mut(), size, &raw mut out) };
+        assert!(w.take_exception().is_some());
+        assert!(out.is_null());
+    }
+}
+
+/// A second copy could fail to allocate, which aborts instead of throwing.
+#[test]
+#[cfg(target_os = "linux")]
+fn bytes_zeroes_allocates_its_bytes_once() {
+    const NAME: &str = "bytes_zeroes_allocates_its_bytes_once";
+    const SIZE: usize = 128 << 20;
+    // The peak is that of a whole process, so measure in one that does nothing else.
+    if std::env::var_os(NAME).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME])
+            .env(NAME, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        return;
+    }
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
+    let mut out = Value::NULL;
+    unsafe { baml_rt_bytes_zeroes(w.as_mut(), i64::try_from(SIZE).unwrap(), &raw mut out) };
+    assert_eq!(unsafe { array_len(out) }, i64::try_from(SIZE).unwrap());
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let peak = status.lines().find(|l| l.starts_with("VmHWM")).unwrap();
+    let peak: usize = peak.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert!(peak * 1024 < SIZE + SIZE / 2, "peak is {peak} kB");
 }
 
 #[test]
@@ -3048,62 +3255,14 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
 }
 
 #[test]
-fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
-    use std::{collections::BTreeSet, path::Path};
-
-    fn extract_fn_names(src: &str, needle: &str) -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
-        for line in src.lines() {
-            if let Some(pos) = line.find(needle) {
-                let rest = &line[pos + needle.len()..];
-                let end = rest
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .unwrap_or(rest.len());
-                let name = &rest[..end];
-                if name.starts_with("baml_native_rt_") {
-                    names.insert(name.to_owned());
-                }
-            }
-        }
-        names
-    }
-
-    fn extract_abi_syms(src: &str) -> BTreeSet<String> {
-        let mut syms = BTreeSet::new();
-        for line in src.lines() {
-            if let Some(pos) = line.find("baml_abi_") {
-                let rest = &line[pos..];
-                let end = rest
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .unwrap_or(rest.len());
-                syms.insert(rest[..end].to_owned());
-            }
-        }
-        syms
-    }
+fn native_rt_constants_match_the_runtime() {
+    use std::path::Path;
 
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let native_abi_rs = std::fs::read_to_string(manifest_dir.join("src/native_abi.rs"))
-        .expect("read bex2_runtime/src/native_abi.rs");
     let native_rt_rs = std::fs::read_to_string(manifest_dir.join("../baml_native_rt/src/lib.rs"))
         .expect("read baml_native_rt/src/lib.rs");
-    let native_rt_os_thread_rs =
-        std::fs::read_to_string(manifest_dir.join("../baml_native_rt/src/api/os_thread.rs"))
-            .expect("read baml_native_rt/src/api/os_thread.rs");
 
-    let exported = extract_fn_names(&native_abi_rs, "pub unsafe extern \"C\" fn ");
-    let mut expected = extract_fn_names(&native_rt_rs, "fn ");
-    expected.extend(extract_fn_names(&native_rt_os_thread_rs, "fn "));
-    expected.insert("baml_native_rt_async_poll".to_owned());
-    expected.insert("baml_native_rt_async_drop".to_owned());
-
-    let extra_exports: Vec<&String> = exported.difference(&expected).collect();
-    let missing_exports: Vec<&String> = expected.difference(&exported).collect();
-    assert!(
-        extra_exports.is_empty() && missing_exports.is_empty(),
-        "baml_native_rt_* C-ABI drift detected!\n  extra exports in bex2_runtime/src/native_abi.rs: {extra_exports:?}\n  missing exports expected by baml_native_rt/Cranelift: {missing_exports:?}"
-    );
-
+    // Verify `baml_native_rt::__glue` card-table write-barrier constants stay
     let expected_bias_line = format!(
         "pub const CARD_TABLE_BIAS_OFFSET: usize = {};",
         bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET
@@ -3118,14 +3277,6 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
             .contains("pub use bex2_heap_types::{CARD_DIRTY, CARD_SHIFT, dirty_card_atomic};"),
         "baml_native_rt/src/lib.rs must re-export CARD_DIRTY, CARD_SHIFT, dirty_card_atomic from bex2_heap_types"
     );
-
-    let abi_exported = extract_abi_syms(&native_abi_rs);
-    let abi_imported = extract_abi_syms(&native_rt_rs);
-    assert!(
-        !abi_exported.is_empty() && abi_exported == abi_imported,
-        "NB-76 baml_abi_* link symbol mismatch: exported={abi_exported:?}, imported={abi_imported:?}"
-    );
-    assert_eq!(baml_abi_v8_3e9b4a1c, 0);
 }
 
 #[test]
@@ -3959,6 +4110,7 @@ fn nb56_self_referencing_and_dag_format_bounds() {
     assert!(!w.has_exception());
     assert_eq!(unsafe { read_str(rendered_val) }, Some("[7, <...>]"));
 
+    //    while exponential binary DAG terminates cleanly at the 64 KiB cap with `<...>`.
     let unk_ty = w.sentinels().unknown_type;
     let leaf = w.alloc_array_val(1, unk_ty);
     let r_leaf = w.push_root(leaf);
@@ -3983,8 +4135,9 @@ fn nb56_self_referencing_and_dag_format_bounds() {
     };
     assert_eq!(unsafe { read_str(small_rendered) }, Some("[[1], [1]]"));
 
+    // Build depth-16 binary DAG (2^16 leaves, past the 64 KiB cap).
     let mut cur_r = r_leaf;
-    for _ in 0..12 {
+    for _ in 0..16 {
         let next = w.alloc_array_val(2, unk_ty);
         let r_next = w.push_root(next);
         let next_val = w.get_root(r_next);
@@ -4007,7 +4160,7 @@ fn nb56_self_referencing_and_dag_format_bounds() {
     let dag_str = unsafe { read_str(dag_rendered) }.expect("DAG renders to string");
     assert!(
         dag_str.contains("<...>"),
-        "exponential DAG must hit 256-node cap: {dag_str}"
+        "exponential DAG must hit 64 KiB cap: {dag_str}"
     );
     w.pop_roots_to(0);
 }
@@ -4063,6 +4216,7 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
     static EQ_CALLS: AtomicUsize = AtomicUsize::new(0);
     static MUTATE_TARGET_ROOT: AtomicUsize = AtomicUsize::new(usize::MAX);
     static MUTATE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+    static MUTATE_SAME_HASH: AtomicBool = AtomicBool::new(false);
 
     unsafe extern "C" fn counting_hash(
         _worker: *mut c_void,
@@ -4085,14 +4239,39 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
         _nta: usize,
     ) {
         assert_eq!(argc, 2);
-        EQ_CALLS.fetch_add(1, Ordering::SeqCst);
         let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
-        let map_root_idx = MUTATE_TARGET_ROOT.load(Ordering::SeqCst);
+        // Swapped out so that the insertion of a `HookKey` below does not mutate again.
+        let map_root_idx = MUTATE_TARGET_ROOT.swap(usize::MAX, Ordering::SeqCst);
         if map_root_idx != usize::MAX {
             let n = MUTATE_COUNTER.fetch_add(1, Ordering::SeqCst);
-            let k = w.alloc_string_val(&format!("bump_{n}"));
-            let cur_map = w.get_root(map_root_idx);
-            unsafe { map_set(w, cur_map, k, Value::int(i64::try_from(n).unwrap_or(0))) };
+            let val = Value::int(i64::try_from(n).unwrap_or(0));
+            if MUTATE_SAME_HASH.load(Ordering::SeqCst) {
+                let recv = NonNull::new(value_as_raw_ptr(unsafe { *args })).expect("receiver");
+                let recv = unsafe { ThinPtr::<InstanceObject>::from_addr(recv.cast()) };
+                let class = unsafe { *recv.as_ref().class() };
+                let k = unsafe { w.alloc_instance_val(class) };
+                let id = Value::int(1000 + i64::try_from(n).unwrap_or(0));
+                unsafe {
+                    w.heap()
+                        .store_slot(w.no_gc(), &*instance_slots_ptr(value_as_raw_ptr(k)), id);
+                };
+                let (mh, mp) = value_to_parts(w.get_root(map_root_idx));
+                let (kh, kp) = value_to_parts(k);
+                let (vh, vp) = value_to_parts(val);
+                unsafe {
+                    drive_resumable_test(w, |w, step| {
+                        baml_rt_map_set_start(w, mh, mp, kh, kp, vh, vp, step)
+                    })
+                };
+            } else {
+                let k = w.alloc_string_val(&format!("bump_{n}"));
+                let cur_map = w.get_root(map_root_idx);
+                unsafe { map_set(w, cur_map, k, val) };
+            }
+            EQ_CALLS.store(n + 1, Ordering::SeqCst);
+            MUTATE_TARGET_ROOT.store(map_root_idx, Ordering::SeqCst);
+        } else {
+            EQ_CALLS.fetch_add(1, Ordering::SeqCst);
         }
         let slice = unsafe { std::slice::from_raw_parts(args, 2) };
         let a = unsafe { (*instance_slots_ptr(value_as_raw_ptr(slice[0]))).get_relaxed() };
@@ -4130,7 +4309,7 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
             ..Default::default()
         }],
         root_package_idx: 0,
-        types: vec![StaticTypeDesc::Int],
+        types: vec![TypeDesc::Int],
         functions: vec![
             StaticFuncDesc {
                 pkg_idx: 0,
@@ -4178,7 +4357,10 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
                 name: "DefaultHasher".to_owned(),
                 type_tag: 502,
                 is_rust: true,
-                methods: vec![("new".to_owned(), 2), ("_finish".to_owned(), 3)],
+                methods: vec![
+                    ("$hasher.new".to_owned(), 2),
+                    ("$hasher._finish".to_owned(), 3),
+                ],
                 ..Default::default()
             },
         ],
@@ -4259,6 +4441,24 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
     MUTATE_TARGET_ROOT.store(r_map, Ordering::SeqCst);
     let (mh, mp) = value_to_parts(w.get_root(r_map));
     let (kh, kp) = value_to_parts(w.get_root(r_k2));
+    let (vh, vp) = value_to_parts(Value::int(25));
+    let prev2 = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_map_set_start(w, mh, mp, kh, kp, vh, vp, step)
+        })
+    };
+    assert!(!w.has_exception());
+    assert_eq!(prev2.as_int(), Some(20));
+    assert_eq!(EQ_CALLS.load(Ordering::SeqCst), 1);
+
+    // NB-57: an `Equals` hook that keeps adding keys with the same hash must abort
+    // cleanly after 64 retries.
+    EQ_CALLS.store(0, Ordering::SeqCst);
+    MUTATE_COUNTER.store(0, Ordering::SeqCst);
+    MUTATE_SAME_HASH.store(true, Ordering::SeqCst);
+    MUTATE_TARGET_ROOT.store(r_map, Ordering::SeqCst);
+    let (mh, mp) = value_to_parts(w.get_root(r_map));
+    let (kh, kp) = value_to_parts(w.get_root(r_k2));
     let (vh, vp) = value_to_parts(Value::int(30));
     let _ = unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
@@ -4304,6 +4504,18 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
     assert!(unsafe { map_get(&mut w, m, k) }.is_null() && w.take_exception().is_some());
     let (m, k) = (w.get_root(r_map), w.get_root(r_k1));
     assert!(unsafe { map_remove(&mut w, m, k) }.is_null() && w.take_exception().is_some());
+
+    // Rust's `Map::remove` says that it cannot compare the key, not that it is missing.
+    let k = w.get_root(r_k1);
+    let mut out = Value::NULL;
+    let found = unsafe { baml_native_rt_map_remove(w.as_mut(), r_map, &raw const k, &raw mut out) };
+    assert_eq!(found, 0);
+    let (exc, _) = w.take_exception().expect("baml_native_rt_map_remove panic");
+    let message = unsafe { format_value_to_string(&mut w, exc) }.unwrap_or_default();
+    assert!(
+        message.contains("Rust code cannot use a value of type `"),
+        "got: {message:?}"
+    );
     let (m, k) = (w.get_root(r_map), w.get_root(r_k1));
     assert!(
         unsafe { bex2_runtime::ops::map_get_or_insert(&mut w, m, k, Value::int(1)) }.is_null()
@@ -4455,7 +4667,10 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
             ..Default::default()
         }],
         root_package_idx: 0,
-        types: vec![StaticTypeDesc::Class(0, vec![])],
+        types: vec![TypeDesc::Class {
+            class: StaticHead::Class(0),
+            type_args: vec![],
+        }],
         functions: vec![
             StaticFuncDesc {
                 pkg_idx: 0,
@@ -4906,7 +5121,10 @@ fn make_hooked_class(
             ..Default::default()
         }],
         root_package_idx: 0,
-        types: vec![StaticTypeDesc::Class(0, vec![])],
+        types: vec![TypeDesc::Class {
+            class: StaticHead::Class(0),
+            type_args: vec![],
+        }],
         functions: vec![StaticFuncDesc {
             pkg_idx: 0,
             name: format!("{name}.{hook}"),
@@ -4955,6 +5173,82 @@ fn future_identity_id_unified_across_runtime_and_scheduler() {
     assert!(!unsafe { value_eq(&mut w, v1, v2) });
     let v1 = w.get_root(r_f1);
     assert!(unsafe { value_eq(&mut w, v1, v1) });
+}
+
+/// Every level holds the next one twice, so a walk without a memo never ends.
+/// Most levels are past the recursion limit, and the driver collects as it goes.
+#[test]
+fn deep_shared_graph_hashes_once_per_container_across_collections() {
+    let runtime = Runtime::with_initial_heap_size(1, StackMaps::empty(), ptr::null(), 256 * 1024);
+    let mut w = OSWorker::new(Arc::clone(&runtime));
+    let ty = w.sentinels().unknown_type;
+    let bottom = w.alloc_array_val(1, ty);
+    let r_bottom = w.push_root(bottom);
+    unsafe { array_push(&mut w, bottom, Value::int(1)) };
+    let bottom = w.get_root(r_bottom);
+    let r_top = w.push_root(bottom);
+    for _ in 0..6000 {
+        let level = w.alloc_array_val(2, ty);
+        let r_level = w.push_root(level);
+        for _ in 0..2 {
+            let (level, child) = (w.get_root(r_level), w.get_root(r_top));
+            unsafe { array_push(&mut w, level, child) };
+        }
+        let level = w.get_root(r_level);
+        w.set_root(r_top, level);
+        w.pop_roots_to(r_level);
+    }
+    let top = w.get_root(r_top);
+    let hash = unsafe { hash_value(&mut w, top) }.expect("acyclic");
+
+    runtime.heap.set_stress_gc(true);
+    let epoch = runtime.heap.gc_epoch();
+    let top = w.get_root(r_top);
+    assert_eq!(unsafe { hash_value(&mut w, top) }, Ok(hash));
+    assert!(runtime.heap.gc_epoch() > epoch + 4, "the walk must collect");
+
+    let (bottom, top) = (w.get_root(r_bottom), w.get_root(r_top));
+    unsafe { array_push(&mut w, bottom, top) };
+    let top = w.get_root(r_top);
+    let err = unsafe { hash_value(&mut w, top) }.expect_err("cyclic");
+    assert!(err.contains("cyclic array"), "{err}");
+}
+
+/// Every level holds the next one twice and the last one holds the first, so no
+/// pair can be compared without assuming that a pair above it is equal.
+#[test]
+fn cyclic_shared_graphs_compare_once_per_pair() {
+    let runtime = Runtime::with_initial_heap_size(1, StackMaps::empty(), ptr::null(), 256 * 1024);
+    let mut w = OSWorker::new(Arc::clone(&runtime));
+    let ty = w.sentinels().unknown_type;
+    let [a, b, other] = [1, 1, 2].map(|leaf| {
+        let bottom = w.alloc_array_val(2, ty);
+        let r_bottom = w.push_root(bottom);
+        unsafe { array_push(&mut w, bottom, Value::int(leaf)) };
+        let bottom = w.get_root(r_bottom);
+        let r_top = w.push_root(bottom);
+        for _ in 0..2000 {
+            let level = w.alloc_array_val(2, ty);
+            let r_level = w.push_root(level);
+            for _ in 0..2 {
+                let (level, child) = (w.get_root(r_level), w.get_root(r_top));
+                unsafe { array_push(&mut w, level, child) };
+            }
+            let level = w.get_root(r_level);
+            w.set_root(r_top, level);
+            w.pop_roots_to(r_level);
+        }
+        let (bottom, top) = (w.get_root(r_bottom), w.get_root(r_top));
+        unsafe { array_push(&mut w, bottom, top) };
+        r_top
+    });
+    for stress in [false, true] {
+        runtime.heap.set_stress_gc(stress);
+        let (va, vb) = (w.get_root(a), w.get_root(b));
+        assert!(unsafe { value_eq(&mut w, va, vb) });
+        let (va, vo) = (w.get_root(a), w.get_root(other));
+        assert!(!unsafe { value_eq(&mut w, va, vo) });
+    }
 }
 
 #[test]
@@ -5246,6 +5540,7 @@ fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
         "got: {msg:?}"
     );
 
+    // 4. A hook that follows a 256-byte buffer in an array still runs.
     HOOK_CALLS.store(0, Ordering::SeqCst);
     let b256 = w.alloc_bytes_val(&[0u8; 256]);
     let r_b256 = w.push_root(b256);
@@ -5324,12 +5619,41 @@ fn local_arrays_release_the_storage_they_outgrow() {
 }
 
 #[test]
+fn string_slice_finds_character_bounds_in_non_ascii_text() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
+    let text = "a\u{e9}\u{4e2d}\u{1f600}z".repeat(30);
+    let chars: Vec<char> = text.chars().collect();
+    let val = w.alloc_string_val(&text);
+    w.push_root(val);
+    for start in [0, 1, 31, 32, 33, 64, 97, 149, 150] {
+        for end in [0, 1, 32, 65, 149, 150, 9999] {
+            let cur = w.get_root(0);
+            let got = unsafe {
+                string_slice(
+                    &mut w,
+                    cur,
+                    i64::try_from(start).unwrap(),
+                    i64::try_from(end).unwrap(),
+                )
+            };
+            let end = end.min(chars.len()).max(start);
+            let want: String = chars[start..end].iter().collect();
+            assert_eq!(unsafe { read_str(got) }, Some(want.as_str()));
+            assert_eq!(
+                unsafe { string_len(got) },
+                i64::try_from(end - start).unwrap()
+            );
+        }
+    }
+    w.pop_roots_to(0);
+}
+
+#[test]
 fn callable_realized_ty_covers_all_callable_kinds() {
     use baml_type::{FunctionParamMode, Name, RealizedFunctionParamTy, RealizedTy, TyTemplate};
     use bex2_abi::{
         StaticClassDesc, StaticFieldDesc, StaticFuncDesc, StaticPackageDesc, StaticPackageKind,
-        StaticParamDesc, StaticProgramMetadata, StaticTypeDesc, StaticWellKnown, TAG_OBJ_FUNCTION,
-        TAG_OBJ_TYPE,
+        StaticParamDesc, StaticProgramMetadata, StaticWellKnown, TAG_OBJ_FUNCTION, TAG_OBJ_TYPE,
     };
     use bex2_heap_types::{CalleeLayout, EntryPoint, Object, ThinArc, TypeHead};
     use bex2_runtime::{
@@ -5391,16 +5715,22 @@ fn callable_realized_ty_covers_all_callable_kinds() {
         interfaces: Vec::new(),
         type_aliases: Vec::new(),
         types: vec![
-            StaticTypeDesc::Int,
-            StaticTypeDesc::String,
-            StaticTypeDesc::Bool,
-            StaticTypeDesc::Float,
-            StaticTypeDesc::Never,
-            StaticTypeDesc::TypeArgRef(0),
-            StaticTypeDesc::TypeArgRef(1),
-            StaticTypeDesc::Array(5),
-            StaticTypeDesc::Class(0, vec![5]),
-            StaticTypeDesc::Class(0, vec![6]),
+            TypeDesc::Int,
+            TypeDesc::String,
+            TypeDesc::Bool,
+            TypeDesc::Float,
+            TypeDesc::Never,
+            TypeDesc::TypeArgRef(0),
+            TypeDesc::TypeArgRef(1),
+            TypeDesc::Array(ImageTypeId(5)),
+            TypeDesc::Class {
+                class: StaticHead::Class(0),
+                type_args: vec![ImageTypeId(5)],
+            },
+            TypeDesc::Class {
+                class: StaticHead::Class(0),
+                type_args: vec![ImageTypeId(6)],
+            },
         ],
         functions: vec![
             // 0: Raw concrete fn(x: int, opt?: string) -> bool throws float
@@ -5723,7 +6053,7 @@ fn future_object_ty_populated_for_all_spawn_paths() {
     use baml_type::{RealizedTy, TyTemplate};
     use bex2_abi::{
         StaticClassDesc, StaticFieldDesc, StaticPackageDesc, StaticPackageKind,
-        StaticProgramMetadata, StaticTypeDesc, StaticWellKnown, TAG_OBJ_FUNCTION, TAG_OBJ_TYPE,
+        StaticProgramMetadata, StaticWellKnown, TAG_OBJ_FUNCTION, TAG_OBJ_TYPE,
     };
     use bex2_heap_types::{CalleeLayout, EntryPoint, FutureObject, Object, ThinArc};
     use bex2_runtime::reflect::{
@@ -5814,7 +6144,7 @@ fn future_object_ty_populated_for_all_spawn_paths() {
         enums: Vec::new(),
         interfaces: Vec::new(),
         type_aliases: Vec::new(),
-        types: vec![StaticTypeDesc::Unknown],
+        types: vec![TypeDesc::Unknown],
         functions: Vec::new(),
         globals: Vec::new(),
         strings: Vec::new(),
@@ -6182,4 +6512,177 @@ fn resolve_virtual_field_slot_enforces_generic_param_bounds() {
     let cur_bad = w.get_root(r_bad_box);
     let slot1 = unsafe { (*instance_slots_ptr(value_as_raw_ptr(cur_bad)).add(1)).get_relaxed() };
     assert_eq!(unsafe { read_str(slot1) }, Some("secret"));
+}
+
+/// Rust removes keys by the same equality that stored them, also
+/// where comparing them takes the resumable driver: a map inside the key, or
+/// more nested containers than one comparison step visits.
+#[test]
+fn rust_map_remove_finds_keys_that_need_the_resumable_driver() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 1 << 20);
+    let unk = w.sentinels().unknown_type;
+    let map_key = |w: &mut OSWorker| {
+        let key = w.alloc_map_val(0, unk, unk);
+        let r_key = w.push_root(key);
+        unsafe { map_set(w, key, Value::int(1), Value::int(10)) };
+        r_key
+    };
+    let wide_key = |w: &mut OSWorker| {
+        let key = w.alloc_array_val(0, unk);
+        let r_key = w.push_root(key);
+        for _ in 0..5000 {
+            let item = w.alloc_array_val(0, unk);
+            unsafe { array_push(w, w.get_root(r_key), item) };
+        }
+        r_key
+    };
+    let make: [&dyn Fn(&mut OSWorker) -> usize; 2] = [&map_key, &wide_key];
+    for make in make {
+        // A key whose value is null is there too.
+        for value in [Value::int(77), Value::NULL] {
+            let mark = w.root_mark();
+            let map = w.alloc_map_val(0, unk, unk);
+            let r_map = w.push_root(map);
+            let (r_stored, r_equal) = (make(&mut w), make(&mut w));
+            let mut out = Value::int(0);
+            let key = w.get_root(r_stored);
+            unsafe { baml_native_rt_map_set(&raw mut *w, r_map, &raw const key, &raw const value) };
+            for present in [1, 0] {
+                let key = w.get_root(r_equal);
+                let found = unsafe {
+                    baml_native_rt_map_remove(&raw mut *w, r_map, &raw const key, &raw mut out)
+                };
+                assert_eq!((found, w.has_exception()), (present, false));
+            }
+            assert_eq!(out.as_int(), value.as_int());
+            assert_eq!(unsafe { map_len(w.get_root(r_map)) }, 0);
+            w.pop_roots_to(mark);
+        }
+    }
+}
+
+#[test]
+fn a_map_gives_back_the_room_of_deleted_entries() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 1 << 20);
+    let unk = w.sentinels().unknown_type;
+    let map = w.alloc_map_val(0, unk, unk);
+    let r_map = w.push_root(map);
+    let capacity = |w: &OSWorker| {
+        let map = value_as_raw_ptr(w.get_root(r_map)).cast::<MapObject>();
+        unsafe { *(*map).entries.as_ref().capacity() }
+    };
+    for i in 0..10_000 {
+        let map = w.get_root(r_map);
+        unsafe { map_set(&mut w, map, Value::int(i), Value::int(i)) };
+    }
+    assert_eq!(capacity(&w), 16_384);
+    for i in 10..10_000 {
+        let map = w.get_root(r_map);
+        unsafe { map_remove(&mut w, map, Value::int(i)) };
+    }
+    for i in 10_000..20_000 {
+        let map = w.get_root(r_map);
+        unsafe {
+            map_set(&mut w, map, Value::int(i), Value::int(i));
+            let map = w.get_root(r_map);
+            map_remove(&mut w, map, Value::int(i));
+        }
+    }
+    assert!(capacity(&w) <= 32, "{}", capacity(&w));
+    for i in 0..10 {
+        let map = w.get_root(r_map);
+        let found = unsafe { map_get_or_null(&mut w, map, Value::int(i)) };
+        assert_eq!(found.as_int(), Some(i));
+    }
+    assert_eq!(unsafe { map_len(w.get_root(r_map)) }, 10);
+}
+
+/// Whether the outer or the inner map is copied first.
+#[test]
+fn deep_copy_rehashes_map_keys_that_contain_identities() {
+    for flip in [false, true] {
+        let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 1 << 20);
+        let ty = w.sentinels().unknown_type;
+        let handle = w.alloc_rust_handle_cloneable(None, 1u64);
+        let r_handle = w.push_root(handle);
+        let inner = w.alloc_map_val(0, ty, ty);
+        let r_inner = w.push_root(inner);
+        let handle = w.get_root(r_handle);
+        unsafe { map_set(&mut w, inner, handle, Value::int(1)) };
+        let outer = w.alloc_map_val(0, ty, ty);
+        let r_outer = w.push_root(outer);
+        let inner = w.get_root(r_inner);
+        unsafe { map_set(&mut w, outer, inner, Value::int(2)) };
+        let (outer, inner) = (w.get_root(r_outer), w.get_root(r_inner));
+        let tup = if flip {
+            [(ty, outer), (ty, inner)]
+        } else {
+            [(ty, inner), (ty, outer)]
+        };
+        let tup = w.alloc_tuple_val(&tup);
+        let copy = unsafe { deep_copy(&mut w, tup) };
+        let r_copy = w.push_root(copy);
+        let slot = |w: &OSWorker, i: usize| unsafe {
+            (*tuple_data_ptr(value_as_raw_ptr(w.get_root(r_copy))).add(i)).value
+        };
+        let (outer_copy, inner_copy) = if flip {
+            (slot(&w, 0), slot(&w, 1))
+        } else {
+            (slot(&w, 1), slot(&w, 0))
+        };
+        assert_ne!(
+            value_raw_payload(inner_copy),
+            value_raw_payload(w.get_root(r_inner))
+        );
+        assert_eq!(
+            unsafe { map_get_or_null(&mut w, outer_copy, inner_copy) }.as_int(),
+            Some(2),
+            "flip={flip}"
+        );
+    }
+}
+
+#[test]
+fn deep_copy_keeps_contents_and_sharing_while_the_gc_moves_them() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 128 * 1024);
+    let ty = w.sentinels().unknown_type;
+    let array = w.alloc_array_val(0, ty);
+    let r_array = w.push_root(array);
+    for i in 0..5_000i64 {
+        let mark = w.root_mark();
+        let map = w.alloc_map_val(0, ty, ty);
+        let r_map = w.push_root(map);
+        for j in 0..(i % 12) {
+            let string =
+                w.alloc_string_val(&format!("a string value too long to be inline {i} {j}"));
+            let tup = w.alloc_tuple_val(&[(ty, Value::int(j)), (ty, string)]);
+            let map = w.get_root(r_map);
+            unsafe { map_set(&mut w, map, tup, tup) };
+        }
+        for _ in 0..2 {
+            let (array, map) = (w.get_root(r_array), w.get_root(r_map));
+            unsafe { array_push(&mut w, array, map) };
+        }
+        w.pop_roots_to(mark);
+    }
+    let before = w.heap().collections();
+    let array = w.get_root(r_array);
+    let copy = unsafe { deep_copy(&mut w, array) };
+    let r_copy = w.push_root(copy);
+    assert!(w.heap().collections() > before);
+    for i in 0..10_000i64 {
+        let (array, copy) = (w.get_root(r_array), w.get_root(r_copy));
+        let (original, copied) =
+            unsafe { (array_get(&mut w, array, i), array_get(&mut w, copy, i)) };
+        assert_ne!(value_raw_payload(original), value_raw_payload(copied));
+        if i % 2 == 1 {
+            let prev = unsafe { array_get(&mut w, copy, i - 1) };
+            assert_eq!(
+                value_raw_payload(prev),
+                value_raw_payload(copied),
+                "sharing kept"
+            );
+        }
+        assert!(unsafe { value_eq(&mut w, original, copied) }, "entry {i}");
+    }
 }

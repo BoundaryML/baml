@@ -24,13 +24,13 @@ use crate::task::{
     BEX_TASK_PARK_OP_OFFSET, BEX_TASK_PARK_VAL0_HDR_OFFSET, BEX_TASK_SP_OFFSET,
     PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
     PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
-    PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN,
-    PARK_OP_YIELD,
+    PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD,
 };
 
 /// Calls `run(data)` on the stack of the worker's thread, which is larger than
 /// that of a task and has a guard page. There `run` cannot call compiled code or
-/// suspend.
+/// suspend. Calls it directly when already on that stack: a second switch would
+/// start at the same address and overwrite the frames of the first.
 ///
 /// # Safety
 /// `worker` must be the running one, and `run` must not unwind.
@@ -40,12 +40,22 @@ pub unsafe fn call_on_thread_stack(
     data: *mut core::ffi::c_void,
 ) {
     unsafe {
-        if (&*worker).ext.current_task.is_null() {
-            run(data);
-        } else {
+        let task = (&*worker).ext.current_task.cast::<BexTask>();
+        if !task.is_null() && is_on_stack_of(&*task) {
             call_on_scheduler_stack(worker, run, data);
+        } else {
+            run(data);
         }
     }
+}
+
+/// Whether the caller runs on the stack of `task`.
+#[inline]
+fn is_on_stack_of(task: &BexTask) -> bool {
+    let marker = 0u8;
+    let here = (&raw const marker).addr();
+    let lowest = task.stack_limit.addr() - crate::stack::RUNTIME_STACK_RESERVE;
+    (lowest..task.boot_fp).contains(&here)
 }
 
 /// Cold handler reached from `return_to_scheduler` if compiled code attempts to
@@ -98,8 +108,7 @@ mod aarch64_impl {
         OS_WORKER_CURRENT_TASK_OFFSET, OS_WORKER_RUST_DEPTH_OFFSET, OS_WORKER_SCHEDULER_SP_OFFSET,
         OSWorker, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
         PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
-        PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
-        PARK_OP_SPAWN_PLAN, PARK_OP_YIELD, baml_rt_park_invalid_state,
+        PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD, baml_rt_park_invalid_state,
     };
 
     /// Transitions from `worker.scheduler_sp` onto `task.sp`, sets `x21 = worker`,
@@ -315,22 +324,6 @@ mod aarch64_impl {
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_spawn_plan(
-        _plan_hdr: u64,
-        _plan_pay: u64,
-        _packed_slots: usize,
-    ) {
-        naked_asm!(
-            "mov x3, xzr",
-            "mov w9, #{OP}",
-            "b {ret_sched}",
-            OP = const PARK_OP_SPAWN_PLAN,
-            ret_sched = sym return_to_scheduler,
-        );
-    }
-
-    #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_await_slow(
         _future_hdr: u64,
         _future_pay: u64,
@@ -377,21 +370,6 @@ mod aarch64_impl {
         );
     }
 
-    #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_io_wait(_op_ptr: usize, _shielded_flag: usize) {
-        naked_asm!(
-            "mov x2, x0",
-            "mov x3, x1",
-            "mov x0, xzr",
-            "mov x1, xzr",
-            "mov w9, #{OP}",
-            "b {ret_sched}",
-            OP = const PARK_OP_IO_WAIT,
-            ret_sched = sym return_to_scheduler,
-        );
-    }
-
     /// Stack-safe naked stub: `baml_rt_async_await(op_ptr, shielded_flag) -> (res_hdr, res_pay)`.
     ///
     /// Switches immediately to `OSWorker.scheduler_sp` (8 MiB OS stack) BEFORE polling
@@ -408,39 +386,6 @@ mod aarch64_impl {
             "mov w9, #{OP}",
             "b {ret_sched}",
             OP = const PARK_OP_ASYNC_AWAIT,
-            ret_sched = sym return_to_scheduler,
-        );
-    }
-
-    /// Naked stub: `baml_rt_net_wait(poll_desc, mode, deadline_ns, shielded_flag) -> (status, 0)`.
-    ///
-    /// Stores `deadline_ns` into `task.park_deadline_ns`, packs `(mode | shielded << 32)`
-    /// into `task.park_extra`, stores `poll_desc` into `task.park_arg`, zeroes `park_val0`
-    /// (GC-safe), and switches to `OSWorker.scheduler_sp` (`PARK_OP_NET_WAIT`).
-    #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_net_wait(
-        _poll_desc: usize,
-        _mode: usize,
-        _deadline_ns: usize,
-        _shielded_flag: usize,
-    ) {
-        naked_asm!(
-            "ldr x10, [x21, #{CUR_TASK_OFF}]",
-            "cbnz x10, 2f",
-            "b {ret_sched}",
-            "2:",
-            "str x2, [x10, #{PARK_DEADLINE_OFF}]",
-            "bfi x1, x3, #32, #32",
-            "mov x2, x0",
-            "mov x3, x1",
-            "mov x0, xzr",
-            "mov x1, xzr",
-            "mov w9, #{OP}",
-            "b {ret_sched}",
-            CUR_TASK_OFF = const OS_WORKER_CURRENT_TASK_OFFSET,
-            PARK_DEADLINE_OFF = const BEX_TASK_PARK_DEADLINE_OFFSET,
-            OP = const PARK_OP_NET_WAIT,
             ret_sched = sym return_to_scheduler,
         );
     }
@@ -540,10 +485,9 @@ mod aarch64_impl {
 #[cfg(target_arch = "aarch64")]
 pub use aarch64_impl::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
-    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
-    baml_rt_task_boot_trampoline, baml_rt_yield, call_on_scheduler_stack, enter_task,
-    return_to_scheduler,
+    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_semaphore_wait_permit,
+    baml_rt_sleep, baml_rt_sync_atomic_wait, baml_rt_task_boot_trampoline, baml_rt_yield,
+    call_on_scheduler_stack, enter_task, return_to_scheduler,
 };
 
 #[cfg(all(target_arch = "x86_64", not(windows)))]
@@ -559,8 +503,7 @@ mod x86_64_sysv_impl {
         OS_WORKER_CURRENT_TASK_OFFSET, OS_WORKER_RUST_DEPTH_OFFSET, OS_WORKER_SCHEDULER_SP_OFFSET,
         OSWorker, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
         PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT,
-        PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP,
-        PARK_OP_SPAWN_PLAN, PARK_OP_YIELD, baml_rt_park_invalid_state,
+        PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD, baml_rt_park_invalid_state,
     };
 
     /// Transitions from `worker.scheduler_sp` onto `task.sp` (`rdi = worker`, `rsi = task`),
@@ -775,18 +718,6 @@ mod x86_64_sysv_impl {
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_spawn_plan(_: usize, _: usize, _: usize) {
-        naked_asm!(
-            "xor ecx, ecx",
-            "mov r10d, {OP}",
-            "jmp {ret_sched}",
-            OP = const PARK_OP_SPAWN_PLAN,
-            ret_sched = sym return_to_scheduler,
-        );
-    }
-
-    #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_await_slow(_: usize, _: usize, _: usize) {
         naked_asm!(
             "xor ecx, ecx",
@@ -823,21 +754,6 @@ mod x86_64_sysv_impl {
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_io_wait(_: usize, _: usize) {
-        naked_asm!(
-            "mov rdx, rdi",
-            "mov rcx, rsi",
-            "xor edi, edi",
-            "xor esi, esi",
-            "mov r10d, {OP}",
-            "jmp {ret_sched}",
-            OP = const PARK_OP_IO_WAIT,
-            ret_sched = sym return_to_scheduler,
-        );
-    }
-
-    #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_async_await(_: usize, _: usize) {
         naked_asm!(
             "mov rdx, rdi",
@@ -847,29 +763,6 @@ mod x86_64_sysv_impl {
             "mov r10d, {OP}",
             "jmp {ret_sched}",
             OP = const PARK_OP_ASYNC_AWAIT,
-            ret_sched = sym return_to_scheduler,
-        );
-    }
-
-    #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_net_wait(_: usize, _: usize, _: usize, _: usize) {
-        naked_asm!(
-            "mov rax, [r15 + {CUR_TASK_OFF}]",
-            "test rax, rax",
-            "jz {ret_sched}",
-            "mov [rax + {PARK_DEADLINE_OFF}], rdx",
-            "shl rcx, 32",
-            "mov esi, esi",
-            "or rcx, rsi",
-            "mov rdx, rdi",
-            "xor edi, edi",
-            "xor esi, esi",
-            "mov r10d, {OP}",
-            "jmp {ret_sched}",
-            CUR_TASK_OFF = const OS_WORKER_CURRENT_TASK_OFFSET,
-            PARK_DEADLINE_OFF = const BEX_TASK_PARK_DEADLINE_OFFSET,
-            OP = const PARK_OP_NET_WAIT,
             ret_sched = sym return_to_scheduler,
         );
     }
@@ -955,10 +848,9 @@ mod x86_64_sysv_impl {
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 pub use x86_64_sysv_impl::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
-    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
-    baml_rt_task_boot_trampoline, baml_rt_yield, call_on_scheduler_stack, enter_task,
-    return_to_scheduler,
+    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_semaphore_wait_permit,
+    baml_rt_sleep, baml_rt_sync_atomic_wait, baml_rt_task_boot_trampoline, baml_rt_yield,
+    call_on_scheduler_stack, enter_task, return_to_scheduler,
 };
 
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
@@ -994,11 +886,6 @@ mod stub_impl {
     }
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    pub unsafe extern "C" fn baml_rt_spawn_plan(_: usize, _: usize, _: usize) {
-        unimplemented!("baml_rt_spawn_plan not yet implemented on this target");
-    }
-
-    #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     pub unsafe extern "C" fn baml_rt_await_slow(_: usize, _: usize, _: usize) {
         unimplemented!("baml_rt_await_slow not yet implemented on this target");
     }
@@ -1014,18 +901,8 @@ mod stub_impl {
     }
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    pub unsafe extern "C" fn baml_rt_io_wait(_: usize, _: usize) {
-        unimplemented!("baml_rt_io_wait not yet implemented on this target");
-    }
-
-    #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     pub unsafe extern "C" fn baml_rt_async_await(_: usize, _: usize) {
         unimplemented!("baml_rt_async_await not yet implemented on this target");
-    }
-
-    #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    pub unsafe extern "C" fn baml_rt_net_wait(_: usize, _: usize, _: usize, _: usize) {
-        unimplemented!("baml_rt_net_wait not yet implemented on this target");
     }
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
@@ -1063,8 +940,7 @@ mod stub_impl {
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 pub use stub_impl::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
-    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
-    baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
-    baml_rt_task_boot_trampoline, baml_rt_yield, call_on_scheduler_stack, enter_task,
-    return_to_scheduler,
+    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_semaphore_wait_permit,
+    baml_rt_sleep, baml_rt_sync_atomic_wait, baml_rt_task_boot_trampoline, baml_rt_yield,
+    call_on_scheduler_stack, enter_task, return_to_scheduler,
 };

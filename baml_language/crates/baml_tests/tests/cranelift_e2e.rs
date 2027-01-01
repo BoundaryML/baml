@@ -55,7 +55,12 @@ fn archive_path(filename: &str) -> PathBuf {
     fallback
 }
 
-fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf {
+fn link_executable(
+    dir: &Path,
+    name: &str,
+    native_obj: &NativeObject,
+    symbols: native_link::LinkSymbols,
+) -> PathBuf {
     let bin_path = dir.join(name);
     let mut std_libs: Vec<PathBuf> = native_obj
         .needed_rust_crates
@@ -74,7 +79,7 @@ fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf
         &native_link::host_target_triple(),
         native_link::NativeOutputKind::Executable,
         false,
-        native_link::LinkSymbols::Export,
+        symbols,
     )
     .unwrap_or_else(|e| panic!("native link failed for `{name}`: {e:#}"));
     bin_path
@@ -142,7 +147,7 @@ struct Exe {
 impl Exe {
     fn link(name: &str, obj: &NativeObject) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let bin = link_executable(dir.path(), name, obj);
+        let bin = link_executable(dir.path(), name, obj, native_link::LinkSymbols::Export);
         Self { dir, bin }
     }
 
@@ -2287,7 +2292,12 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
         "test_glob_archive uses baml.fs.open which requires async I/O (`std_fs`)"
     );
 
-    let bin = link_executable(tmp.path(), "stdlib_data_parity", &obj);
+    let bin = link_executable(
+        tmp.path(),
+        "stdlib_data_parity",
+        &obj,
+        native_link::LinkSymbols::Export,
+    );
     let out = run_binary(
         &bin,
         &[
@@ -2429,7 +2439,12 @@ function main_test() -> string throws never {
         Some(&single(&program, "main_test", "main_test")),
         &O2_CHECKED,
     );
-    let bin = link_executable(tmp.path(), "stdlib_toml_yaml_typed_containers", &obj);
+    let bin = link_executable(
+        tmp.path(),
+        "stdlib_toml_yaml_typed_containers",
+        &obj,
+        native_link::LinkSymbols::Export,
+    );
     let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
@@ -4676,4 +4691,288 @@ fn e2e_inline_functions_three_hop_transitive_no_direct_dep() {
     }
     assert_eq!(outputs[0], outputs[1]);
     assert_eq!(outputs[0], "TRANSITIVE@app.baml:4#main_test");
+}
+
+/// A native walk over a deep value must not run off the end of a task's stack.
+///
+/// Each case recurses to `StackOverflow` inside `spawn`, walking a 110-deep
+/// value at every level, so the last walks start with almost no stack left.
+/// Guard pages turn an overrun into a crash instead of silent corruption of the
+/// neighbouring stack.
+#[test]
+fn e2e_deep_native_walks_near_the_stack_limit() {
+    const CASES: [&str; 7] = ["eq", "string", "hash", "decode", "compare", "type", "yaml"];
+    let source = r#"
+class N { v: int, next: N?, }
+type J = int | J[] | map<string, J>;
+
+function chain(n: int) -> N {
+    let r = N { v: 0, next: null };
+    for (let i = 0; i < n; i += 1) { r = N { v: i, next: r }; }
+    r
+}
+function nest(n: int) -> J {
+    let r: J = 1;
+    for (let i = 0; i < n; i += 1) { r = if (i % 2 == 0) { [r] } else { { "k": r } }; }
+    r
+}
+function deep_type(n: int) -> reflect.Type {
+    let t: reflect.TypeView = reflect.Type.of<int>();
+    for (let i = 0; i < n; i += 1) { t = t.array(); }
+    t.as_type()
+}
+
+const N1 = chain(110);
+const N2 = chain(110);
+const J1 = nest(110);
+const JS = baml.json.stringify(J1);
+const T1 = deep_type(100);
+
+function walk(which: string) -> int {
+    if (which == "eq") { return if (N1 == N2) { 1 } else { 0 }; }
+    if (which == "string") { return N1.to_string().length(); }
+    if (which == "hash") { let m: map<J, int> = {}; m.set(J1, 1); return m.length(); }
+    if (which == "decode") { baml.json.decode<J>(JS); return 1; }
+    if (which == "compare") { baml._compare_structural_default(N1, N2); return 1; }
+    if (which == "type") { let m: map<reflect.Type, int> = {}; m.set(T1, 1); return T1.to_baml().length(); }
+    baml.yaml.parse(JS);
+    1
+}
+function recurse(which: string) -> int {
+    walk(which) + recurse(which)
+}
+function main_test(which: string) -> string {
+    let f = spawn {
+        recurse(which).to_string() catch_all (e) {
+            baml.panics.StackOverflow => "caught StackOverflow",
+            _ => "other: " + e.to_string(),
+        }
+    };
+    await f
+}
+"#;
+    let program = link_single_package(source, O2.opt_level);
+    let pack = single(&program, "main_test", "deep_native_walks");
+    let exe = Exe::link(
+        "deep_native_walks",
+        &compile_root(&program, Some(&pack), &O2),
+    );
+    for stack_kb in ["64", "256"] {
+        for case in CASES {
+            let envs = [
+                ("BAML_STACK_GUARD_PAGES", "1"),
+                ("BAML_TASK_STACK_KB", stack_kb),
+            ];
+            assert_eq!(
+                exe.run_ok(&["--which", case], &envs),
+                "caught StackOverflow",
+                "{case} on a {stack_kb} KiB stack"
+            );
+        }
+    }
+}
+
+/// Decoding into a map whose enum key has its own `Equals` runs `hash` and `eq`.
+#[test]
+fn e2e_json_decode_map_with_custom_enum_key() {
+    let source = r#"
+enum Mode { A B C }
+implements baml.ops.Equals for Mode {
+    // `A` and `C` are the same key.
+    function eq(self, other: Self) -> bool throws never { self is Mode.B == (other is Mode.B) }
+    function hash(self, state: baml.hash.Hasher) -> void throws never { 1.hash(state) }
+}
+class Holder { m: map<Mode, int>, tag: string, }
+
+function same<T extends baml.ops.Equals>(a: T, b: T) -> bool { a.eq(b) }
+
+function main_test() -> string {
+    let text = `{"A":1,"B":2,"C":3}`;
+    let direct = baml.json.decode<map<Mode, int>>(text);
+    let nested = baml.json.decode<Holder>(`{"m":${text},"tag":"t"}`);
+    let value = baml.json.to<map<Mode, int>[]>([{ "A": 1, "B": 2, "C": 3 }]);
+    let bad = {
+        baml.json.decode<Holder>(`{"m":{"A":1,"B":"x"},"tag":"t"}`);
+        "decoded"
+    } catch (e) {
+        baml.json.DecodeError => "error",
+        _ => "other",
+    };
+    `${same(Mode.A, Mode.C)} ${direct} ${nested} ${value} ${bad}`
+}
+"#;
+    let expected = "true {A: 3, B: 2} Holder { m: {A: 3, B: 2}, tag: \"t\" } [{A: 3, B: 2}] error";
+    for envs in [&[][..], &[("BAML_GC_STRESS", "1")]] {
+        assert_eq!(
+            compile_and_run_single(source, "main_test", &[], envs, O2),
+            expected
+        );
+    }
+}
+
+/// `ToString` and `ToJson` of an enum apply inside containers, as for a class.
+#[test]
+fn e2e_enum_to_string_and_to_json_inside_containers() {
+    let source = r#"
+enum Color { Red Blue }
+implements baml.ToString for Color {
+    function to_string(self) -> string throws never { if (self is Color.Red) { "R!" } else { "B!" } }
+}
+implements baml.ToJson for Color {
+    function to_json(self) -> baml.json.json throws baml.json.SerializationError {
+        { "color": self.to_string() }
+    }
+}
+enum Plain { X Y }
+class Car { color: Color, plain: Plain, }
+
+function main_test() -> string {
+    let car = Car { color: Color.Blue, plain: Plain.X };
+    let text = `${Color.Red} ${[Color.Red, Color.Blue]} ${car} ${[Color.Red].join(",")}`;
+    let json = baml.json.stringify([car]) + baml.json.stringify(Color.Red.to_json());
+    text + " " + json + baml.json.stringify(baml.json.from(Color.Red))
+}
+"#;
+    let expected = concat!(
+        "R! [R!, B!] Car { color: B!, plain: X } R! ",
+        r#"[{"color":{"color":"B!"},"plain":"X"}]{"color":"R!"}{"color":"R!"}"#
+    );
+    for envs in [&[][..], &[("BAML_GC_STRESS", "1")]] {
+        assert_eq!(
+            compile_and_run_single(source, "main_test", &[], envs, O2),
+            expected
+        );
+    }
+}
+
+/// Interface implementations of an enum take effect when nothing in the program
+/// calls the interface itself.
+#[test]
+fn e2e_enum_impls_apply_without_an_interface_call() {
+    let equals = r#"
+enum Mode { A B }
+implements baml.ops.Equals for Mode {
+    function eq(self, other: Self) -> bool throws never { true }
+    function hash(self, state: baml.hash.Hasher) -> void throws never { }
+}
+function main_test() -> string {
+    let m: map<Mode, int> = { Mode.A: 1 };
+    m.set(Mode.B, 2);
+    `${Mode.A == Mode.B} ${[Mode.A] == [Mode.B]} ${m.length()}`
+}
+"#;
+    let from_json = r#"
+enum Shade { Light Dark }
+implements baml.FromJson for Shade {
+    function from_json(j: baml.json.json) -> Self throws never { Shade.Dark }
+}
+class Paint { shade: Shade }
+function main_test() -> string {
+    let text = baml.json.decode<Paint>(`{"shade":"Light"}`);
+    `${text} ${baml.json.to<Paint>({ "shade": "Light" })}`
+}
+"#;
+    let run = |source| compile_and_run_single(source, "main_test", &[], &[], O2);
+    assert_eq!(run(equals), "true true 1");
+    assert_eq!(
+        run(from_json),
+        "Paint { shade: Dark } Paint { shade: Dark }"
+    );
+}
+
+/// Tasks that sort one array at the same time neither lose nor repeat elements.
+#[test]
+fn e2e_concurrent_sorts_keep_every_element() {
+    let source = r#"
+function by(a: int[]) -> null {
+    a.sort_by((x: int, y: int) -> baml.ops.Ordering throws never { x.cmp(y) });
+    null
+}
+function by_key(a: int[]) -> null {
+    a.sort_by_key((x: int) -> int throws never { x });
+    null
+}
+function broken_rounds(sort: (int[]) -> null) -> int {
+    let expected = baml.Array.generate(500, (i: int) -> int { i });
+    let broken = 0;
+    for (let round = 0; round < 100; round += 1) {
+        let a = baml.Array.generate(500, (i: int) -> int { 499 - i });
+        await baml.future.all([spawn { sort(a) }, spawn { sort(a) }]);
+        if (a != expected) { broken += 1; }
+    }
+    broken
+}
+function main_test() -> string {
+    // What a comparator does to the array is discarded.
+    let grown = [3, 1, 2];
+    grown.sort_by((x: int, y: int) -> baml.ops.Ordering throws never { grown.push(9); x.cmp(y) });
+    `${broken_rounds(by)} ${broken_rounds(by_key)} ${grown}`
+}
+"#;
+    let envs = [("BAML_WORKERS", "4")];
+    assert_eq!(
+        compile_and_run_single(source, "main_test", &[], &envs, O2),
+        "0 0 [1, 2, 3]"
+    );
+}
+
+/// A map operation on a key with its own `Equals` is not disturbed by writes to
+/// other keys that happen while `eq` runs, however many there are.
+#[test]
+fn e2e_map_ops_with_custom_equals_survive_unrelated_inserts() {
+    let source = r#"
+class Key {
+    id: int,
+    owner: map<Key, int>[],
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            // Stands for another task that writes to the map all the time.
+            for (let m in self.owner) {
+                m.set(Key { id: 1000 + m.length(), owner: [] }, 0);
+            }
+            self.id == other.id
+        }
+        function hash(self, state: baml.hash.Hasher) -> void throws never { self.id.hash(state) }
+    }
+}
+function main_test() -> string {
+    let m: map<Key, int> = {};
+    m.set(Key { id: 1, owner: [m] }, 7);
+    let k = Key { id: 1, owner: [m] };
+    `${m.get(k) ?? -1} ${m.has(k)} ${m.set(k, 8) ?? -1} ${m.get_or_insert(k, 9)} ${m.delete(k) ?? -1} ${m.has(k)}`
+}
+"#;
+    assert_eq!(
+        compile_and_run_single(source, "main_test", &[], &[], O2),
+        "7 true 7 8 8 false"
+    );
+}
+
+/// `baml build` links runtime code only into the programs that call it: every
+/// runtime import has an anchor stub, and one that nothing calls must not keep
+/// the import alive. (Windows executables hold no symbol names to look for.)
+#[cfg(not(windows))]
+#[test]
+fn e2e_executables_hold_only_the_runtime_code_they_call() {
+    let links = |source: &str, name: &str, symbol: &str| {
+        let program = link_single_package(source, OptLevel::Two);
+        let obj = compile_root(&program, Some(&single(&program, "main", name)), &O2);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = link_executable(dir.path(), name, &obj, native_link::LinkSymbols::Strip);
+        let out = run_binary(&bin, &[], &[]);
+        assert!(out.status.success(), "`{name}` failed: {out:?}");
+        let exe = std::fs::read(&bin).expect("read executable");
+        exe.windows(symbol.len()).any(|w| w == symbol.as_bytes())
+    };
+    let sorts = r#"function main() -> int { let xs = [2, 1]; xs.sort(); xs[0] }"#;
+    let returns = r#"function main() -> int { 1 }"#;
+    let symbol = "__baml_anchor_baml_rt_array_primitive_sort";
+    assert!(
+        links(sorts, "sorts", symbol),
+        "the sort stub has a new name"
+    );
+    assert!(
+        !links(returns, "returns", symbol),
+        "an uncalled stub was linked"
+    );
 }

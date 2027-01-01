@@ -1,11 +1,9 @@
 use std::ptr::NonNull;
 
-use bex2_abi::{
-    OSWorker, small_string_as_str, value_as_raw_ptr, value_from_parts, value_layout, write_out,
-};
+use bex2_abi::{OSWorker, value_as_raw_ptr, value_from_parts, value_layout, write_out};
 use bex2_heap_types::{
-    CalleeLayout, ClassObject, EntryPoint, ObjectLayout, RawFunctionObject, SmallStringObject,
-    StringObject, StringSliceObject, ThinPtr, TypeObject, Value,
+    CalleeLayout, ClassObject, EntryPoint, ObjectLayout, RawFunctionObject, ThinPtr, TypeObject,
+    Value,
 };
 
 #[inline]
@@ -55,79 +53,6 @@ pub unsafe extern "C" fn baml_rt_alloc_string(
     let s = std::str::from_utf8(bytes).unwrap_or("");
     let val = unsafe { (*worker).alloc_string_val(s) };
     unsafe { write_out(out, val) };
-}
-
-pub unsafe fn alloc_string_slice(
-    w: &mut OSWorker,
-    parent: Value,
-    byte_offset: usize,
-    byte_len: usize,
-) -> Value {
-    if byte_len == 0 {
-        w.alloc_string_val("")
-    } else {
-        match unsafe { value_layout(parent) } {
-            Some(ObjectLayout::SmallString) => {
-                let p = value_as_raw_ptr(parent).cast::<SmallStringObject>();
-                let s = unsafe { small_string_as_str(&*p) };
-                let start = byte_offset.min(s.len());
-                let end = start.saturating_add(byte_len).min(s.len());
-                let mut buf = [0u8; SmallStringObject::MAX_LEN];
-                let slice_bytes = &s.as_bytes()[start..end];
-                buf[..slice_bytes.len()].copy_from_slice(slice_bytes);
-                let sub = std::str::from_utf8(&buf[..slice_bytes.len()]).unwrap_or("");
-                w.alloc_string_val(sub)
-            }
-            Some(ObjectLayout::String) => {
-                let p = value_as_raw_ptr(parent).cast::<StringObject>();
-                if let Some(shared) = unsafe { (*p).text.clone() } {
-                    let total = shared.byte_len();
-                    let start = byte_offset.min(total);
-                    let end = start.saturating_add(byte_len).min(total);
-                    let actual_len = end - start;
-                    if actual_len <= SmallStringObject::MAX_LEN {
-                        w.alloc_string_val(&shared[start..end])
-                    } else if let (Ok(off_u32), Ok(len_u32)) =
-                        (u32::try_from(start), u32::try_from(actual_len))
-                    {
-                        let char_len = u32::try_from(shared[start..end].chars().count())
-                            .expect("string slice char_len fits in u32");
-                        w.alloc_string_slice_val(shared, off_u32, len_u32, char_len)
-                    } else {
-                        w.alloc_string_val(&shared[start..end])
-                    }
-                } else {
-                    w.alloc_string_val("")
-                }
-            }
-            Some(ObjectLayout::StringSlice) => {
-                let p = value_as_raw_ptr(parent).cast::<StringSliceObject>();
-                if let Some(shared) = unsafe { (*p).text.clone() } {
-                    let base_off = unsafe { (*p).offset as usize };
-                    let total = unsafe { (*p).byte_len as usize };
-                    let rel_start = byte_offset.min(total);
-                    let rel_end = rel_start.saturating_add(byte_len).min(total);
-                    let abs_start = base_off.saturating_add(rel_start).min(shared.byte_len());
-                    let abs_end = base_off.saturating_add(rel_end).min(shared.byte_len());
-                    let actual_len = abs_end - abs_start;
-                    if actual_len <= SmallStringObject::MAX_LEN {
-                        w.alloc_string_val(&shared[abs_start..abs_end])
-                    } else if let (Ok(off_u32), Ok(len_u32)) =
-                        (u32::try_from(abs_start), u32::try_from(actual_len))
-                    {
-                        let char_len = u32::try_from(shared[abs_start..abs_end].chars().count())
-                            .expect("string slice char_len fits in u32");
-                        w.alloc_string_slice_val(shared, off_u32, len_u32, char_len)
-                    } else {
-                        w.alloc_string_val(&shared[abs_start..abs_end])
-                    }
-                } else {
-                    w.alloc_string_val("")
-                }
-            }
-            _ => w.alloc_string_val(""),
-        }
-    }
 }
 
 #[unsafe(no_mangle)]

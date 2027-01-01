@@ -177,3 +177,44 @@ test "universal default hashing works for types tuples closures and rust instanc
     assert.equal(digest(h1), hh1)
     assert.is_true(hh1 != digest(h2))
 }
+
+class DeepNode { value: int, next: DeepNode? }
+
+function deep_list(n: int) -> DeepNode {
+    let cur = DeepNode { value: 0, next: null };
+    for (let i = 0; i < n; i += 1) { cur = DeepNode { value: i, next: cur }; }
+    cur
+}
+
+test "an acyclic value deeper than the recursion limit hashes and is a map key" {
+    assert.equal(digest(deep_list(200)), digest(deep_list(200)))
+    let m: map<DeepNode, int> = {};
+    m[deep_list(200)] = 5;
+    assert.equal(m[deep_list(200)], 5)
+}
+
+class CountedKey {
+    hashed: int[]
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never { true }
+
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.hashed.push(1);
+            7.hash(state);
+        }
+    }
+}
+
+class Pair { left: unknown, right: unknown }
+
+test "a shared map key with a custom hash runs it once for every parent" {
+    let counted = CountedKey { hashed: [] };
+    let shared: unknown = counted;
+    for (let i = 0; i < 3; i += 1) { shared = Pair { left: shared, right: shared }; }
+    let deep = shared;
+    for (let i = 0; i < 200; i += 1) { deep = Pair { left: i, right: deep }; }
+    let m: map<Pair, int> = {};
+    if (deep is Pair) { m[deep] = 5; }
+    assert.equal(counted.hashed.length(), 8)
+}

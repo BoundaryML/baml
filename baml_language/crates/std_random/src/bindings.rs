@@ -85,3 +85,9 @@ pub mod random {
         }
     }
 }
+impl ::baml_native_rt::RustClassBacking for crate::random::Xoshiro256PlusPlus {
+    type Marker = crate::bindings::random::Xoshiro256PlusPlus::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::random::ChaCha20 {
+    type Marker = crate::bindings::random::ChaCha20::Instance;
+}

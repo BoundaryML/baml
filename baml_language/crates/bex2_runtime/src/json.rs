@@ -1,4 +1,4 @@
-use std::{collections::HashSet, ptr::NonNull};
+use std::{borrow::Cow, collections::HashSet, ptr::NonNull};
 
 use baml_type::RealizedTy;
 use bex2_abi::{
@@ -14,8 +14,11 @@ pub use crate::json_encode::stringify_json_value;
 use crate::{
     json_decode::{DecodeErr, Step, decode_node, decode_text, ty_at, typed_path},
     json_decode_extras::DECODE_EXTRAS,
-    json_encode::{check_map_key_type_serializable, encode_map_key_str, write_escaped_str},
+    json_encode::{
+        SerializeErr, check_map_key_type_serializable, encode_map_key_str, write_escaped_str,
+    },
     json_text::parse_json,
+    native_stack::with_json_parse_stack,
     ops::{
         array_push, bigint_limbs, map_set_decoded, read_str, sentinel_type_ptr_for_realized,
         snapshot_array_len_and_storage, snapshot_map_entries_rooted, unwrap_cells,
@@ -30,6 +33,8 @@ pub(crate) const MAX_NESTING_MSG: &str = "value nests more than 128 levels deep"
 pub(crate) struct JsonReadOpts {
     pub(crate) aliased: bool,
     pub(crate) skip_top_custom_hook: bool,
+    /// The caller may drop the value and decode the document again.
+    pub(crate) may_restart: bool,
 }
 
 /// Relocation-safe O(1) active container cycle tracker backed by `OSWorker`
@@ -294,7 +299,8 @@ impl JsonNode {
                     };
                     match layout {
                         ObjectLayout::BigInt => {
-                            cur_node = Some(Self::BigInt(unsafe { bigint_limbs(v) }));
+                            cur_node =
+                                Some(Self::BigInt(unsafe { bigint_limbs(v, &mut [0]).to_vec() }));
                         }
                         ObjectLayout::SmallString
                         | ObjectLayout::String
@@ -706,43 +712,66 @@ pub unsafe fn parse_json_value(
     if let Some(value) = decode_text(worker, raw, &ty, opts, &DECODE_EXTRAS) {
         return Ok(value);
     }
-    let node = parse_json(raw)?;
+    let node = with_json_parse_stack(worker, || parse_json(raw))?;
     let (result, deferred) = decode_node(worker, &node, &ty, opts, Some(&DECODE_EXTRAS));
     worker.pop_roots_to(deferred.r_pool);
-    if !deferred.calls.is_empty() {
+    if deferred.is_pending() {
         return Err("custom FromJson hook requires resumable dispatch".to_string());
     }
     result.map_err(DecodeErr::into_display_string)
 }
 
+/// The leading `N` string fields of `exc` if it is an instance of the well-known
+/// class `which`; a field that is not a string reads as empty.
+unsafe fn well_known_error_fields<const N: usize>(
+    worker: &OSWorker,
+    exc: Value,
+    which: WellKnownClass,
+) -> Option<[String; N]> {
+    if unsafe { value_layout(exc) } != Some(ObjectLayout::Instance) {
+        return None;
+    }
+    let raw = value_as_raw_ptr(exc);
+    let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+    let cls = unsafe { *inst.as_ref().class() };
+    let cls_ref = unsafe { cls.as_ref() };
+    if worker.runtime().well_known_class(which) != Some(cls)
+        || usize::from(*cls_ref.field_count()) < N
+    {
+        return None;
+    }
+    let slots = unsafe { instance_slots_ptr(raw).add(usize::from(*cls_ref.type_args())) };
+    Some(std::array::from_fn(|i| {
+        let field = unsafe { (*slots.add(i)).get_relaxed() };
+        unsafe { read_str(field) }.unwrap_or("").to_string()
+    }))
+}
+
+/// The error a `from_json` hook threw, if it is a `baml.json.DecodeError`.
 pub(crate) unsafe fn extract_decode_error_instance(
     worker: &OSWorker,
     exc: Value,
 ) -> Option<DecodeErr> {
-    if unsafe { value_layout(exc) } != Some(ObjectLayout::Instance) {
-        return None;
-    }
-    let decode_cls = worker
-        .runtime()
-        .well_known_class(WellKnownClass::JsonDecodeError)?;
-    let raw = value_as_raw_ptr(exc);
-    let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
-    let inst_ref = unsafe { inst.as_ref() };
-    let cls = *inst_ref.class();
-    let cls_ref = unsafe { cls.as_ref() };
-    if cls != decode_cls || *cls_ref.field_count() < 2 {
-        return None;
-    }
-    let type_args = usize::from(*cls_ref.type_args());
-    let slots = unsafe { instance_slots_ptr(raw).add(type_args) };
-    let msg_val = unsafe { (*slots).get_relaxed() };
-    let path_val = unsafe { (*slots.add(1)).get_relaxed() };
-    let message = unsafe { read_str(msg_val) }?.to_string();
-    let path = unsafe { read_str(path_val) }.unwrap_or("").to_string();
+    let [message, path] =
+        unsafe { well_known_error_fields(worker, exc, WellKnownClass::JsonDecodeError) }?;
     Some(DecodeErr {
         message,
         path,
         fatal: false,
+    })
+}
+
+/// The error a `to_json` hook threw, if it is a `baml.json.SerializationError`.
+pub(crate) unsafe fn extract_serialize_error_instance(
+    worker: &OSWorker,
+    exc: Value,
+) -> Option<SerializeErr> {
+    let [message, path, reason] =
+        unsafe { well_known_error_fields(worker, exc, WellKnownClass::JsonSerializationError) }?;
+    Some(SerializeErr {
+        message,
+        path,
+        reason: Cow::Owned(reason),
     })
 }
 

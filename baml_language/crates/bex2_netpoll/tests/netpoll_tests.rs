@@ -1,3 +1,6 @@
+//! 2. **End-to-end `BexNetPoller` + `BexScheduler` + native async operations**:
+//!    idle `OSWorker` via `IoPollerOps`.
+
 #![cfg(all(unix, not(baml_loom)))]
 #![allow(
     unsafe_code,
@@ -10,7 +13,6 @@
 extern crate bex2_runtime;
 
 use std::{
-    ffi::c_void,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     os::fd::IntoRawFd,
@@ -23,13 +25,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(all(unix, target_arch = "x86_64"))]
-use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
 use bex2_abi::{OSWorker, Runtime};
 use bex2_heap::StackMaps;
 use bex2_heap_types::Value;
 use bex2_netpoll::{BexNetPoller, PollDescriptor};
-use bex2_scheduler::{BexScheduler, NET_WAIT_READY, baml_rt_net_wait, baml_rt_spawn_closure};
+use bex2_scheduler::{BexScheduler, baml_rt_spawn_closure};
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[path = "../../bex2_scheduler/tests/common/mod.rs"]
+mod common;
 
 struct FlagWaker(AtomicBool);
 impl Wake for FlagWaker {
@@ -81,7 +85,7 @@ fn torture_fd_reuse_20k_cycles_zero_stale_miswakeups_and_zero_leaks() {
     let poller_bg = Arc::clone(&poller);
     let poll_thread = thread::spawn(move || {
         while !stop_poll_bg.load(Ordering::Acquire) {
-            let _ = poller_bg.poll_blocking(None, 2_000_000, None);
+            let _ = poller_bg.poll_blocking(None, 2_000_000);
         }
     });
 
@@ -136,107 +140,16 @@ fn torture_fd_reuse_20k_cycles_zero_stale_miswakeups_and_zero_leaks() {
     server.join().unwrap();
 }
 
-#[cfg(target_arch = "aarch64")]
-unsafe fn call_net_wait_on_worker(
-    worker: *mut OSWorker,
-    poll_desc: *mut c_void,
-    mode: usize,
-    deadline_ns: u64,
-    shielded: bool,
-) -> (*mut OSWorker, i64) {
-    let status: i64;
-    let out_worker: *mut OSWorker;
-    unsafe {
-        core::arch::asm!(
-            "blr {stub}",
-            stub = in(reg) baml_rt_net_wait as *const () as usize,
-            in("x0") poll_desc as usize,
-            in("x1") mode,
-            in("x2") deadline_ns as usize,
-            in("x3") usize::from(shielded),
-            inlateout("x21") worker => out_worker,
-            lateout("x0") status,
-            lateout("x1") _,
-            clobber_abi("C"),
-        );
-    }
-    (out_worker, status)
-}
-
-#[cfg(all(unix, target_arch = "x86_64"))]
-#[unsafe(naked)]
-unsafe extern "C" fn bridge_net_wait(
-    _worker: *mut OSWorker,
-    _poll_desc: usize,
-    _mode: usize,
-    _deadline_ns: usize,
-    _shielded: usize,
-    _out_status: *mut i64,
-) -> *mut OSWorker {
-    core::arch::naked_asm!(
-        "push rbp",
-        "mov rbp, rsp",
-        "push rbx",
-        "push r15",
-        "sub rsp, 48",
-        "mov rbx, r9",
-        "mov r15, rdi",
-        "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
-        "mov [rsp + 0], r10",
-        "mov [rsp + 8], rbp",
-        "mov qword ptr [rsp + 16], 0",
-        "mov qword ptr [rsp + 24], 0",
-        "mov qword ptr [rsp + 32], 0",
-        "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
-        "mov rdi, rsi",
-        "mov rsi, rdx",
-        "mov rdx, rcx",
-        "mov rcx, r8",
-        "call {net_wait_fn}",
-        "mov [rbx], rax",
-        "mov r10, [rsp + 0]",
-        "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
-        "mov rax, r15",
-        "add rsp, 48",
-        "pop r15",
-        "pop rbx",
-        "pop rbp",
-        "ret",
-        ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
-        net_wait_fn = sym baml_rt_net_wait,
-    );
-}
-
-#[cfg(all(unix, target_arch = "x86_64"))]
-unsafe fn call_net_wait_on_worker(
-    worker: *mut OSWorker,
-    poll_desc: *mut c_void,
-    mode: usize,
-    deadline_ns: u64,
-    shielded: bool,
-) -> (*mut OSWorker, i64) {
-    let mut status: i64 = 0;
-    // SAFETY: Invokes naked `bridge_net_wait` with sentinel `AnchorSegment` and pinned `r15 = worker`.
-    let out_worker = unsafe {
-        bridge_net_wait(
-            worker,
-            poll_desc as usize,
-            mode,
-            deadline_ns as usize,
-            usize::from(shielded),
-            &raw mut status,
-        )
-    };
-    (out_worker, status)
-}
-
+/// via `bex2_runtime`'s `baml_rt_io_poller_get_or_init`, waking a task that awaits a
+/// real non-blocking TCP socket!
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[test]
-fn integration_bex_netpoller_with_scheduler_and_baml_rt_net_wait() {
+fn integration_bex_netpoller_wakes_scheduler_task_awaiting_socket() {
     static READER_FD: AtomicUsize = AtomicUsize::new(0);
     static READER_PD: AtomicUsize = AtomicUsize::new(0);
     static WRITER_FD: AtomicUsize = AtomicUsize::new(0);
     static BYTES_RECEIVED: AtomicUsize = AtomicUsize::new(0);
+    static WAITS: AtomicUsize = AtomicUsize::new(0);
 
     let poller = BexNetPoller::global();
     assert!(std::ptr::eq(poller, BexNetPoller::global()));
@@ -257,19 +170,13 @@ fn integration_bex_netpoller_with_scheduler_and_baml_rt_net_wait() {
     WRITER_FD.store(wfd as usize, Ordering::Release);
     BYTES_RECEIVED.store(0, Ordering::Release);
 
-    unsafe extern "C" fn reader_task(
-        worker: *mut OSWorker,
-        _args: *const Value,
-        _argc: usize,
-        out: *mut Value,
-    ) -> *mut OSWorker {
+    async fn read_socket() -> i64 {
         let fd = READER_FD.load(Ordering::Acquire) as std::os::fd::RawFd;
-        let desc = READER_PD.load(Ordering::Acquire) as *mut PollDescriptor;
-        let mut w = worker;
         let mut total = 0usize;
         let mut buf = [0u8; 64];
 
         while total < 12 {
+            let desc = READER_PD.load(Ordering::Acquire) as *mut PollDescriptor;
             BexNetPoller::prepare_read(desc);
             let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
             if n > 0 {
@@ -281,17 +188,17 @@ fn integration_bex_netpoller_with_scheduler_and_baml_rt_net_wait() {
             }
             let err = std::io::Error::last_os_error();
             assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
-            let (w_next, status) =
-                unsafe { call_net_wait_on_worker(w, desc.cast::<c_void>(), 0, u64::MAX, false) };
-            w = w_next;
-            assert_eq!(status, NET_WAIT_READY);
+            WAITS.fetch_add(1, Ordering::Release);
+            std::future::poll_fn(|cx| {
+                let desc = READER_PD.load(Ordering::Acquire) as *mut PollDescriptor;
+                BexNetPoller::global().poll_read_ready(desc, cx)
+            })
+            .await
+            .unwrap();
         }
 
         BYTES_RECEIVED.store(total, Ordering::Release);
-        if !out.is_null() {
-            unsafe { *out = Value::int(total as i64) };
-        }
-        w
+        total as i64
     }
 
     unsafe extern "C" fn root_entry(
@@ -300,14 +207,7 @@ fn integration_bex_netpoller_with_scheduler_and_baml_rt_net_wait() {
         _argc: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
-        let mut w = worker;
-        let reader_clo =
-            unsafe { bex2_scheduler::alloc_rust_task_closure(&mut *w, reader_task, &[]) };
-        let (rh, rp) = bex2_abi::value_to_parts(reader_clo);
-        let mut fut = Value::NULL;
-        unsafe { baml_rt_spawn_closure(w, rh, rp, &raw mut fut) };
-        unsafe { (&mut *w).set_global(0, fut) };
-
+        // Let the reader wait for the socket, then write from a background OS thread!
         let wfd = WRITER_FD.load(Ordering::Acquire) as std::os::fd::RawFd;
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(15));
@@ -316,13 +216,9 @@ fn integration_bex_netpoller_with_scheduler_and_baml_rt_net_wait() {
             assert_eq!(rc, 12);
         });
 
-        let fut_live = unsafe { (&*w).get_global(0) };
-        let (w2, res) = unsafe { bex2_scheduler::task_await_future(w, fut_live, false) };
-        w = w2;
-        if !out.is_null() {
-            unsafe { *out = res };
-        }
-        w
+        let (worker, res) = unsafe { common::await_rust_future(worker, read_socket()) };
+        unsafe { *out = res };
+        worker
     }
 
     let rt = Runtime::new(1, StackMaps::empty(), std::ptr::null());
@@ -332,6 +228,10 @@ fn integration_bex_netpoller_with_scheduler_and_baml_rt_net_wait() {
         unsafe { sched.run_rust_root_task(&mut main_worker, root_entry, std::ptr::null(), 0) };
     assert_eq!(res.as_int(), Some(12));
     assert_eq!(BYTES_RECEIVED.load(Ordering::Acquire), 12);
+    assert!(
+        WAITS.load(Ordering::Acquire) >= 1,
+        "the reader never waited"
+    );
 
     poller.deregister_and_close(rpd);
     unsafe { libc::close(wfd) };
@@ -361,7 +261,7 @@ fn proc_exit_notification_wakes_immediately() {
             break;
         }
         assert!(Instant::now() < deadline, "proc exit did not fire in time");
-        let _ = poller.poll_blocking(None, 50_000_000, None);
+        let _ = poller.poll_blocking(None, 50_000_000);
     }
 
     let status = child.wait().expect("wait child");
@@ -485,7 +385,7 @@ fn nb51_two_concurrent_waiters_both_woken_on_single_edge() {
             f1.0.load(Ordering::SeqCst),
             f2.0.load(Ordering::SeqCst),
         );
-        let _ = poller.poll_blocking(None, 20_000_000, None);
+        let _ = poller.poll_blocking(None, 20_000_000);
     }
 
     drop(handle);

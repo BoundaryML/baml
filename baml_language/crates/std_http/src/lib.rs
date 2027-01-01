@@ -13,22 +13,6 @@ pub mod bindings;
 #[cfg(not(test))]
 mod glue;
 
-#[cfg(test)]
-mod test_backing {
-    impl ::baml_native_rt::RustClassBacking for crate::http::_ResponseBody {
-        type Marker = crate::bindings::http::_ResponseBody::Instance;
-    }
-    impl ::baml_native_rt::RustClassBacking for crate::http::_SseState {
-        type Marker = crate::bindings::http::_SseState::Instance;
-    }
-    impl ::baml_native_rt::RustClassBacking for crate::http::_ServerState {
-        type Marker = crate::bindings::http::_ServerState::Instance;
-    }
-    impl ::baml_native_rt::RustClassBacking for crate::http::_TlsKeys {
-        type Marker = crate::bindings::http::_TlsKeys::Instance;
-    }
-}
-
 mod client;
 mod natives;
 pub use natives::{Natives, http};

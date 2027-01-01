@@ -1,4 +1,4 @@
-use std::{ffi::c_void, ptr::NonNull};
+use std::ptr::NonNull;
 
 use baml_type::{RealizedTy, normalize::TypeContext, type_kind::TypeKind};
 use bex2_abi::{
@@ -15,7 +15,7 @@ use super::{
     program_of, read_string_arg, read_type_ty, throw_compilation_error, throw_user_panic,
     type_context::RuntimeTypeContext, value_concrete_ty, value_fits_ty,
 };
-use crate::ops::{format_value_to_string, map_set};
+use crate::ops::map_set;
 
 fn format_local_name(local: &LocalName) -> String {
     let ns: &str = &local.namespace;
@@ -761,37 +761,4 @@ pub unsafe extern "C" fn reflect_package_diagnostics(
         .unwrap_or_default();
     let arr = super::alloc_diagnostics_array(w, &diags);
     unsafe { write_out(out, arr) };
-}
-
-#[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Package_13__uwith_utypes")]
-pub unsafe extern "C" fn reflect_package_with_types(
-    worker: *mut OSWorker,
-    _argv: *const Value,
-    out: *mut Value,
-) {
-    unsafe { write_out(out, Value::NULL) };
-    let w = unsafe { &mut *worker };
-    throw_user_panic(
-        w,
-        "reflect.Package.with_types is dynamic reflection and is not yet supported in native AOT",
-    );
-}
-
-/// `reflect._render_cause(value: unknown) -> string throws never`
-///
-/// Exported with the `Bep092CallAbi::Async` start-shim ABI (`fn(worker, argv) -> *mut c_void`):
-/// completes synchronously on the optimistic fast path (`async_fast_result` + null op ptr).
-#[unsafe(export_name = "__baml_rust_F_7_reflect_0_15__urender_ucause")]
-pub unsafe extern "C" fn reflect_render_cause(
-    worker: *mut OSWorker,
-    argv: *const Value,
-) -> *mut c_void {
-    let w = unsafe { &mut *worker };
-    let val = unsafe { arg_at(argv, 0) };
-    let rendered = unsafe { format_value_to_string(w, val) }
-        .or_else(|| unsafe { crate::ops::format_value_fast(w, val, true) }.ok())
-        .unwrap_or_else(|| "null".to_owned());
-    let s = w.alloc_string_val(&rendered);
-    w.ext.async_fast_result = s;
-    std::ptr::null_mut()
 }

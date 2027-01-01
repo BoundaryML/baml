@@ -14,7 +14,7 @@
 //!   `std_process`, and [`ProcExitHandle`] so stale `Drop` or concurrent I/O calls can
 //!   never close or read another connection's recycled FD.
 //! - **Multi-staticlib singleton safety**: coordinates through `bex2_runtime`'s process-wide
-//!   `baml_rt_io_poller_get_or_init` and `baml_rt_register_net_wait_ops` C-ABI hooks so
+//!   `baml_rt_io_poller_get_or_init` C-ABI hook so
 //!   `libstd_net.a`, `libstd_http.a`, `libstd_ws.a`, and `libstd_process.a` share **exactly one**
 //!   [`BexNetPoller`] instance.
 
@@ -40,12 +40,11 @@ use std::{
 };
 
 pub use poll_desc::{
-    ArmOutcome, BexTaskGate, CloseOutcome, LIFECYCLE_CLOSED, LIFECYCLE_REF_MASK,
-    LIFECYCLE_SEQ_MASK, LIFECYCLE_SEQ_SHIFT, MAX_POLL_DESC_CHUNKS, POLL_DESC_FLAG_EVENT_ERR,
-    POLL_DESC_FLAG_PROC, POLL_DESC_FLAG_PROC_EXITED, POLL_DESC_FLAG_READ_EOF,
-    POLL_DESC_FLAG_WRITE_EOF, POLL_DESCS_PER_CHUNK, PollDescriptor, PollDescriptorSlab, PollMode,
-    PollWaiter, WakeGateDropFn, WakeGateWakeFn, pack_lifecycle, pack_poll_token, unpack_lifecycle,
-    unpack_poll_token,
+    CloseOutcome, LIFECYCLE_CLOSED, LIFECYCLE_REF_MASK, LIFECYCLE_SEQ_MASK, LIFECYCLE_SEQ_SHIFT,
+    MAX_POLL_DESC_CHUNKS, POLL_DESC_FLAG_EVENT_ERR, POLL_DESC_FLAG_PROC,
+    POLL_DESC_FLAG_PROC_EXITED, POLL_DESC_FLAG_READ_EOF, POLL_DESC_FLAG_WRITE_EOF,
+    POLL_DESCS_PER_CHUNK, PollDescriptor, PollDescriptorSlab, PollMode, pack_lifecycle,
+    pack_poll_token, unpack_lifecycle, unpack_poll_token,
 };
 #[cfg(not(baml_loom))]
 pub use sys::Interest;
@@ -56,9 +55,8 @@ use crate::{
     sys::{ProcRegOutcome, SysEvent, SysPoller, SysWaker},
 };
 
-/// Callback invoked by [`IoPollerOps::poll_nonblocking`] / [`IoPollerOps::poll_blocking`]
-/// to wake each ready `RunItem` (`BexTask`) on its owning `BexScheduler` (routing cross-scheduler
-/// wakes through `owner_gate`).
+/// Exact match of `bex2_scheduler::IoWakeCallbackFn`. This poller wakes everyone
+/// through a `Waker` and does not call it.
 pub type IoWakeCallbackFn = unsafe extern "C" fn(
     sched_ctx: *mut c_void,
     item_raw: *mut u8,
@@ -88,30 +86,12 @@ pub struct IoPollerOps {
     pub has_waiters: unsafe extern "C" fn(state: *mut c_void) -> u8,
 }
 
-/// Exact `#[repr(C)]` match of `bex2_scheduler::NetWaitOps`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct NetWaitOps {
-    pub try_arm: unsafe extern "C" fn(
-        poll_desc: *mut c_void,
-        mode: u32,
-        task: *mut c_void,
-        task_gen: u32,
-        wake_gate: *const c_void,
-        gate_wake: WakeGateWakeFn,
-        gate_drop: WakeGateDropFn,
-    ) -> i64,
-    pub cancel_wait:
-        unsafe extern "C" fn(poll_desc: *mut c_void, mode: u32, task: *mut c_void, task_gen: u32),
-}
-
 #[cfg(not(baml_loom))]
 unsafe extern "C" {
     fn baml_rt_io_poller_get_or_init(
         init_fn: unsafe extern "C" fn() -> *mut c_void,
         ops: *const IoPollerOps,
     ) -> *mut c_void;
-    fn baml_rt_register_net_wait_ops(ops: *const NetWaitOps);
 }
 
 /// RAII syscall guard pinning `in_flight` refcount on a [`PollDescriptor`] for a single
@@ -460,16 +440,13 @@ impl BexNetPoller {
     }
 
     /// Returns the process-wide singleton [`BexNetPoller`], initializing it once and
-    /// registering its [`IoPollerOps`] + [`NetWaitOps`] vtables with `bex2_scheduler`
-    /// through `bex2_runtime`'s process-wide `extern "C"` hooks.
+    /// registering its [`IoPollerOps`] vtable with `bex2_scheduler`
+    /// through `bex2_runtime`'s process-wide `extern "C"` hook.
     pub fn global() -> &'static Self {
         unsafe extern "C" fn init_global() -> *mut c_void {
             let poller =
                 Box::new(BexNetPoller::new().expect("failed to initialize global BexNetPoller"));
-            let ptr = Box::into_raw(poller).cast::<c_void>();
-            // SAFETY: `GLOBAL_NET_WAIT_OPS` is `'static`.
-            unsafe { baml_rt_register_net_wait_ops(&raw const GLOBAL_NET_WAIT_OPS) };
-            ptr
+            Box::into_raw(poller).cast::<c_void>()
         }
 
         // SAFETY: `init_global` returns a leaked `'static` `BexNetPoller` pointer and
@@ -633,7 +610,7 @@ impl BexNetPoller {
         }
         let waiters = desc.drain_on_close(&self.active_waiters);
         for waiter in waiters {
-            wake_waiter_direct(waiter);
+            waiter.wake();
         }
         self.release_ref(pd_ptr);
     }
@@ -696,7 +673,7 @@ impl BexNetPoller {
         // Drain any last-instant racing waiters and bump `fd_generation` BEFORE returning to slab!
         let waiters = desc.drain_on_close(&self.active_waiters);
         for waiter in waiters {
-            wake_waiter_direct(waiter);
+            waiter.wake();
         }
         desc.reset_for_recycle(&self.active_waiters);
         self.slab.recycle(pd_ptr);
@@ -736,54 +713,6 @@ impl BexNetPoller {
             .0
     }
 
-    /// Arms a `BexTask` waiter on `pd_ptr` for naked `baml_rt_net_wait`:
-    /// returns `0` = armed, `1` = already ready, `-1` = closed.
-    #[inline]
-    pub fn wait_net_bex_task_try_arm(
-        &self,
-        pd_ptr: *mut PollDescriptor,
-        mode: PollMode,
-        task: *mut c_void,
-        task_gen: u32,
-        gate: BexTaskGate,
-    ) -> i64 {
-        if pd_ptr.is_null() {
-            return -1;
-        }
-        // SAFETY: Non-moving slab pointer.
-        match unsafe { &*pd_ptr }.try_arm_bex_task(
-            mode,
-            None,
-            task,
-            task_gen,
-            gate,
-            &self.active_waiters,
-        ) {
-            ArmOutcome::Armed => 0,
-            ArmOutcome::AlreadyReady => 1,
-            ArmOutcome::Closed => -1,
-        }
-    }
-
-    #[inline]
-    pub fn wait_net_bex_task_cancel(
-        &self,
-        pd_ptr: *mut PollDescriptor,
-        mode: PollMode,
-        task: *mut c_void,
-        task_gen: u32,
-    ) {
-        if !pd_ptr.is_null() {
-            // SAFETY: Non-moving slab pointer.
-            let _ = unsafe { &*pd_ptr }.cancel_bex_task(
-                mode,
-                task,
-                Some(task_gen),
-                &self.active_waiters,
-            );
-        }
-    }
-
     /// Creates a waker for one thread at a time to block with in [`Self::poll_blocking`].
     pub fn new_waker(&self) -> io::Result<NetPollWaker> {
         SysWaker::new(&self.sys).map(NetPollWaker)
@@ -799,28 +728,14 @@ impl BexNetPoller {
         self.slab.live_count()
     }
 
-    pub fn poll_nonblocking(&self, wake_cb: Option<(IoWakeCallbackFn, *mut c_void)>) -> usize {
-        self.poll_with_timeout(None, 0, wake_cb)
+    /// Non-blocking poll (`timeout = 0`), waking ready waiters.
+    pub fn poll_nonblocking(&self) -> usize {
+        self.poll_blocking(None, 0)
     }
 
-    /// Blocking poll up to `timeout_ns` (`u64::MAX` = indefinite), dispatching ready
-    /// waiters via `wake_cb` and `Waker::wake()`. `waker` can end the wait early; without
-    /// one, only an I/O event or the timeout does.
-    pub fn poll_blocking(
-        &self,
-        waker: Option<&NetPollWaker>,
-        timeout_ns: u64,
-        wake_cb: Option<(IoWakeCallbackFn, *mut c_void)>,
-    ) -> usize {
-        self.poll_with_timeout(waker, timeout_ns, wake_cb)
-    }
-
-    fn poll_with_timeout(
-        &self,
-        waker: Option<&NetPollWaker>,
-        timeout_ns: u64,
-        wake_cb: Option<(IoWakeCallbackFn, *mut c_void)>,
-    ) -> usize {
+    /// Blocking poll up to `timeout_ns` (`u64::MAX` = indefinite), waking ready waiters.
+    /// `waker` can end the wait early; without one, only an I/O event or the timeout does.
+    pub fn poll_blocking(&self, waker: Option<&NetPollWaker>, timeout_ns: u64) -> usize {
         let mut events = [SysEvent::default(); POLL_BATCH_SIZE];
         let polled = match waker {
             Some(waker) => self.sys.poll_blocking(&waker.0, timeout_ns, &mut events),
@@ -876,15 +791,11 @@ impl BexNetPoller {
                 Vec::new()
             };
 
-            // Release `in_flight` ref BEFORE invoking user/scheduler wake callbacks!
+            // Release `in_flight` ref BEFORE waking anyone!
             self.release_ref(pd_ptr);
 
-            for waiter in read_waiters {
-                dispatch_waiter(waiter, wake_cb);
-                woken += 1;
-            }
-            for waiter in write_waiters {
-                dispatch_waiter(waiter, wake_cb);
+            for waiter in read_waiters.into_iter().chain(write_waiters) {
+                waiter.wake();
                 woken += 1;
             }
         }
@@ -892,53 +803,20 @@ impl BexNetPoller {
     }
 }
 
-#[cfg(not(baml_loom))]
-fn dispatch_waiter(waiter: PollWaiter, wake_cb: Option<(IoWakeCallbackFn, *mut c_void)>) {
-    match waiter {
-        PollWaiter::Waker(waker) => {
-            waker.wake();
-        }
-        PollWaiter::BexTask {
-            task,
-            expected_gen,
-            gate,
-        } => {
-            if let Some((cb, sched_ctx)) = wake_cb {
-                // SAFETY: `gate` stays alive for the duration of `cb` and drops immediately after.
-                unsafe { cb(sched_ctx, task.cast::<u8>(), expected_gen, gate.raw_ptr()) };
-            } else {
-                gate.wake_direct(task, expected_gen);
-            }
-        }
-    }
-}
-
-#[cfg(not(baml_loom))]
-fn wake_waiter_direct(waiter: PollWaiter) {
-    match waiter {
-        PollWaiter::Waker(waker) => waker.wake(),
-        PollWaiter::BexTask {
-            task,
-            expected_gen,
-            gate,
-        } => {
-            gate.wake_direct(task, expected_gen);
-        }
-    }
-}
+// Static C-ABI Trampolines for `IoPollerOps`
 
 #[cfg(not(baml_loom))]
 unsafe extern "C" fn c_poll_nonblocking(
     state: *mut c_void,
-    wake_cb: IoWakeCallbackFn,
-    sched_ctx: *mut c_void,
+    _wake_cb: IoWakeCallbackFn,
+    _sched_ctx: *mut c_void,
 ) -> usize {
     if state.is_null() {
         return 0;
     }
     // SAFETY: `state` is the registered `*mut BexNetPoller`.
     let poller = unsafe { &*state.cast::<BexNetPoller>() };
-    poller.poll_nonblocking(Some((wake_cb, sched_ctx)))
+    poller.poll_nonblocking()
 }
 
 #[cfg(not(baml_loom))]
@@ -946,8 +824,8 @@ unsafe extern "C" fn c_poll_blocking(
     state: *mut c_void,
     waker: *mut c_void,
     timeout_ns: u64,
-    wake_cb: IoWakeCallbackFn,
-    sched_ctx: *mut c_void,
+    _wake_cb: IoWakeCallbackFn,
+    _sched_ctx: *mut c_void,
 ) -> usize {
     if state.is_null() {
         return 0;
@@ -956,7 +834,7 @@ unsafe extern "C" fn c_poll_blocking(
     let poller = unsafe { &*state.cast::<BexNetPoller>() };
     // SAFETY: `waker` is null or a live `c_waker_new` result.
     let waker = unsafe { waker.cast::<NetPollWaker>().as_ref() };
-    poller.poll_blocking(waker, timeout_ns, Some((wake_cb, sched_ctx)))
+    poller.poll_blocking(waker, timeout_ns)
 }
 
 #[cfg(not(baml_loom))]
@@ -998,43 +876,6 @@ unsafe extern "C" fn c_has_waiters(state: *mut c_void) -> u8 {
 }
 
 #[cfg(not(baml_loom))]
-unsafe extern "C" fn c_net_wait_try_arm(
-    poll_desc: *mut c_void,
-    mode: u32,
-    task: *mut c_void,
-    task_gen: u32,
-    wake_gate: *const c_void,
-    gate_wake: WakeGateWakeFn,
-    gate_drop: WakeGateDropFn,
-) -> i64 {
-    let poller = BexNetPoller::global();
-    let gate = BexTaskGate::from_raw(wake_gate, Some(gate_wake), Some(gate_drop));
-    poller.wait_net_bex_task_try_arm(
-        poll_desc.cast::<PollDescriptor>(),
-        PollMode::from_u32(mode),
-        task,
-        task_gen,
-        gate,
-    )
-}
-
-#[cfg(not(baml_loom))]
-unsafe extern "C" fn c_net_wait_cancel(
-    poll_desc: *mut c_void,
-    mode: u32,
-    task: *mut c_void,
-    task_gen: u32,
-) {
-    let poller = BexNetPoller::global();
-    poller.wait_net_bex_task_cancel(
-        poll_desc.cast::<PollDescriptor>(),
-        PollMode::from_u32(mode),
-        task,
-        task_gen,
-    );
-}
-
-#[cfg(not(baml_loom))]
 static GLOBAL_IO_POLLER_OPS: IoPollerOps = IoPollerOps {
     poll_nonblocking: c_poll_nonblocking,
     poll_blocking: c_poll_blocking,
@@ -1042,10 +883,4 @@ static GLOBAL_IO_POLLER_OPS: IoPollerOps = IoPollerOps {
     waker_free: c_waker_free,
     wake: c_wake,
     has_waiters: c_has_waiters,
-};
-
-#[cfg(not(baml_loom))]
-static GLOBAL_NET_WAIT_OPS: NetWaitOps = NetWaitOps {
-    try_arm: c_net_wait_try_arm,
-    cancel_wait: c_net_wait_cancel,
 };

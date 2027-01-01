@@ -995,7 +995,7 @@ mod gc_guard {
             self.tid_is(tid, tag)
         }
 
-        /// Wait-free 128-bit snapshot of an array's `(len, storage_ptr)` + fence
+        /// Wait-free 128-bit snapshot of an array's `(len, storage_ptr)`
         /// (matches `bex2_scheduler::snapshot_array_len_and_storage`).
         pub(super) fn snapshot_array(
             &mut self,
@@ -1023,7 +1023,8 @@ mod gc_guard {
                 MemFlagsData::trusted().with_relaxed(true),
                 len_ptr_addr,
             );
-            self.builder.ins().fence();
+            // No fence: what is read next is found through the pointer that
+            // came with the length, so no processor reads it any earlier.
             self.builder.ins().isplit(raw_lp)
         }
 
@@ -2773,6 +2774,65 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(self.builder.block_params(merge_bb)[0])
     }
 
+    /// `arr[idx] = val`. An element of an array no other thread can reach is
+    /// stored in place, with no lock and no call. Negative and out-of-bounds
+    /// indices, `uint8array`, and any shared array go through the runtime.
+    fn emit_array_set(
+        &mut self,
+        base: &Place,
+        base_val: GcVal,
+        idx: ir::Value,
+        val: GcVal,
+        unwind: Option<ValidUnwindTarget>,
+    ) {
+        let known_list = matches!(self.static_place_ty(base), Some(RuntimeTy::List(_)));
+        let merge_bb = (self.access.of(base) == Sharing::Local).then(|| {
+            let (slow_bb, merge_bb) = self.no_safepoint(|ns| {
+                let (ah, ap) = ns.unpack_val(base_val);
+                let is_array = if known_list {
+                    ns.layout_is(ap, ObjectLayout::Array)
+                } else {
+                    ns.emit_is_object_with_layout(ah, ap, ObjectLayout::Array)
+                };
+                let bounds_bb = ns.create_block();
+                let store_bb = ns.create_block();
+                let slow_bb = ns.create_block();
+                let merge_bb = ns.create_block();
+                ns.set_cold_block(slow_bb);
+                ns.ins().brif(is_array, bounds_bb, &[], slow_bb, &[]);
+
+                ns.switch_to_block(bounds_bb);
+                let (len, storage) = ns.snapshot_array(ap, Sharing::Local);
+                let in_bounds = ns.ins().icmp(IntCC::UnsignedLessThan, idx, len);
+                ns.ins().brif(in_bounds, store_bb, &[], slow_bb, &[]);
+
+                ns.switch_to_block(store_bb);
+                let byte_off = ns.ins().ishl_imm_u(idx, 4);
+                let data = ns.ins().iadd_imm_s(storage, imm(ARRAY_STORAGE_DATA_OFFSET));
+                let slot = ns.ins().iadd(data, byte_off);
+                ns.store_value(slot, 0, val, Sharing::Local);
+                ns.ins().jump(merge_bb, &[]);
+                (slow_bb, merge_bb)
+            });
+            self.builder.switch_to_block(slow_bb);
+            merge_bb
+        });
+        self.call_rt_checked(
+            |r| &r.array_set,
+            &[
+                RtArg::Mutator,
+                RtArg::Val(base_val),
+                RtArg::Raw(idx),
+                RtArg::Val(val),
+            ],
+            unwind,
+        );
+        if let Some(merge_bb) = merge_bb {
+            self.builder.ins().jump(merge_bb, &[]);
+            self.builder.switch_to_block(merge_bb);
+        }
+    }
+
     fn emit_releases(&mut self, releases: &[Release]) {
         for &release in releases {
             let value = self.read_local_boxed(release.local());
@@ -2857,16 +2917,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     IndexKind::Array => {
                         let idx_i64 = self.read_local_val(*index);
                         let idx_i64 = self.lowered_i64(idx_i64);
-                        self.call_rt_checked(
-                            |r| &r.array_set,
-                            &[
-                                RtArg::Mutator,
-                                RtArg::Val(base_val),
-                                RtArg::Raw(idx_i64),
-                                RtArg::Val(val),
-                            ],
-                            unwind,
-                        );
+                        self.emit_array_set(base, base_val, idx_i64, val, unwind);
                         Ok(())
                     }
                     IndexKind::Map => {
@@ -3011,19 +3062,17 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             Rvalue::ConcatStrings(operands) => {
                 let vals = self.lower_operands(operands, unwind)?;
-                let Some((&first, rest)) = vals.split_first() else {
-                    let empty = self.builder.ins().iconst(types::I64, 0);
-                    return Ok(LoweredVal::Boxed(self.call_rt(
-                        |r| &r.alloc_string,
-                        &[RtArg::Mutator, RtArg::Raw(empty), RtArg::Raw(empty)],
-                    )));
-                };
-                rest.iter().fold(first, |acc, &rhs| {
-                    self.call_rt(
+                match vals.as_slice() {
+                    [only] => *only,
+                    [a, b] => self.call_rt(
                         |r| &r.string_concat,
-                        &[RtArg::Mutator, RtArg::Val(acc), RtArg::Val(rhs)],
-                    )
-                })
+                        &[RtArg::Mutator, RtArg::Val(*a), RtArg::Val(*b)],
+                    ),
+                    many => self.call_rt(
+                        |r| &r.string_concat_many,
+                        &[RtArg::Mutator, RtArg::ValSliceWithLen(many)],
+                    ),
+                }
             }
             Rvalue::Array(elem_ty, elems) => {
                 let elem_ty_val = self.eval_ty_template_val(elem_ty, "Rvalue::Array")?;

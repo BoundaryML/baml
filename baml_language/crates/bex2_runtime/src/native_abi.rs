@@ -18,26 +18,25 @@ use bex2_abi::{
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
     AbiMutPtr, AbiPtr, ArrayObject, BytesObject, ClassObject, EnumObject, FUTURE_CANCELLED,
-    FUTURE_READY, FutureObject, MapObject, Object, ObjectHeader, ObjectLayout, RustInstanceData,
+    FUTURE_READY, FutureObject, Object, ObjectHeader, ObjectLayout, RustInstanceData,
     RustPayloadVTable, StartedCall, ThinArc, ThinPtr, TypeHead, TypeObject, Value,
 };
 use bex2_scheduler::{
-    BexTask, IoPollerOps, NativeAsyncOps, NetWaitOps, Scheduler, SchedulerWakeGate,
-    future_mark_observed, future_status, get_or_init_io_poller, io_poller_state,
-    register_io_poller_raw, register_native_async_ops, register_net_wait_ops,
+    BexTask, IoPollerOps, NativeAsyncOps, Scheduler, SchedulerWakeGate, future_mark_observed,
+    future_status, get_or_init_io_poller, register_native_async_ops,
 };
 
-use crate::static_materialize::{
-    MaterializedProgram, MaterializedWellKnown, materialize_static_metadata,
+use crate::{
+    json_text::parse_baml_json,
+    static_materialize::{MaterializedProgram, MaterializedWellKnown, materialize_static_metadata},
 };
 
 /// Link-time BEP-092 C-ABI fingerprint symbol (`NB-76`).
 ///
 /// Generated `glue.rs` crates reference this symbol via `baml_native_rt::__glue::verify_abi_link()`
 /// so linking an ABI-mismatched native crate against `bex2_runtime` fails at link time.
-/// SYNC: must match `baml_native_rt` (verified in `bex2_runtime/tests/runtime_tests.rs`).
-#[unsafe(no_mangle)]
-pub static baml_abi_v8_3e9b4a1c: u8 = 0;
+#[unsafe(export_name = bex2_heap_types::native_abi_symbol!())]
+pub static NATIVE_ABI: u8 = 0;
 
 type StaticMetaInitKey = (usize, usize, usize, usize);
 
@@ -207,28 +206,6 @@ unsafe fn raw_value_layout(val: Value) -> Option<ObjectLayout> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_bytes_get(
-    worker: *mut OSWorker,
-    bytes_slot: usize,
-    idx: usize,
-    out: *mut u8,
-) -> u8 {
-    let w = unsafe { &*worker };
-    let val = w.get_root(bytes_slot);
-    if unsafe { raw_value_layout(val) } != Some(ObjectLayout::Bytes) {
-        return 0;
-    }
-    let obj = unsafe { &*value_as_raw_ptr(val).cast::<BytesObject>() };
-    let slice = obj.as_atomic_slice();
-    let Some(cell) = slice.get(idx) else {
-        return 0;
-    };
-    let byte = cell.load(Ordering::Acquire);
-    unsafe { write_out(out, byte) };
-    1
-}
-
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_bytes_set(
     worker: *mut OSWorker,
     bytes_slot: usize,
@@ -314,6 +291,36 @@ pub unsafe extern "C" fn baml_native_rt_alloc_bigint(
     unsafe { write_out(out, val) };
 }
 
+/// Parses JSON text as in-memory `json`, or returns 0 and passes `sink` the
+/// error message.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_parse_json(
+    worker: *mut OSWorker,
+    text: *const u8,
+    len: usize,
+    out: *mut Value,
+    user_data: *mut c_void,
+    sink: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+) -> u8 {
+    // SAFETY: the caller passes a live worker, and `len` bytes of UTF-8 that no
+    // collection moves.
+    let (w, text) = unsafe {
+        let text = std::slice::from_raw_parts(text, len);
+        (&mut *worker, std::str::from_utf8_unchecked(text))
+    };
+    match parse_baml_json(w, text) {
+        Ok(value) => {
+            unsafe { write_out(out, value) };
+            1
+        }
+        Err(message) => {
+            // SAFETY: `message` outlives the call.
+            unsafe { sink(user_data, message.as_ptr(), message.len()) };
+            0
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_argv_visit(
     worker: *mut OSWorker,
@@ -321,7 +328,7 @@ pub unsafe extern "C" fn baml_native_rt_argv_visit(
     push_fn: unsafe extern "C" fn(*mut c_void, *const u8, usize),
 ) {
     let args = if worker.is_null() {
-        std::env::args().collect()
+        bex2_abi::process_argv()
     } else {
         unsafe { &*worker }.runtime().argv()
     };
@@ -330,7 +337,7 @@ pub unsafe extern "C" fn baml_native_rt_argv_visit(
     }
 }
 
-/// `kind`: `0=unknown, 1=null, 2=bool, 3=int, 4=float, 5=string, 6=uint8array, 7=bigint, 8=type, 9=never, 10=json`.
+/// `kind`: `0=unknown, 1=null, 2=bool, 3=int, 4=float, 5=string, 6=uint8array, 7=bigint, 8=type, 9=never, 10=json, 11=toml item`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_type_prim(
     worker: *mut OSWorker,
@@ -351,11 +358,6 @@ pub unsafe extern "C" fn baml_native_rt_type_prim(
             6 => s.uint8array_type,
             7 => s.bigint_type,
             8 => s.type_type,
-            9 => {
-                let never = crate::reflect::alloc_type_val(w, RealizedTy::Never);
-                unsafe { *out = never };
-                return;
-            }
             10 => crate::reflect::program_of(w)
                 .and_then(|program| program.well_known().json_alias_type)
                 .unwrap_or(s.unknown_type),
@@ -588,25 +590,9 @@ pub unsafe extern "C" fn baml_native_rt_array_set(
     } else {
         unsafe { *elem }
     };
-    let mark = w.root_mark();
-    let r_val = w.push_root(val);
-    let obj = unsafe { crate::ops::lock_container_rooted::<ArrayObject>(w, arr_slot) };
-    #[allow(clippy::cast_possible_truncation)]
-    let len = unsafe { (*obj).len as usize };
-    if idx >= len {
-        unsafe { crate::ops::unlock_container(obj) };
-        w.pop_roots_to(mark);
-        return 0;
-    }
-    let st = unsafe { (*obj).ptr };
-    let cur_val = w.get_root(r_val);
-    let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-    unsafe {
-        w.heap().store_slot(w.no_gc(), &*data.add(idx), cur_val);
-        crate::ops::unlock_container(obj);
-    }
-    w.pop_roots_to(mark);
-    1
+    let stored = i64::try_from(idx)
+        .is_ok_and(|idx| unsafe { crate::ops::array_try_set(w, arr, idx, val) }.is_ok());
+    u8::from(stored)
 }
 
 #[unsafe(no_mangle)]
@@ -620,22 +606,8 @@ pub unsafe extern "C" fn baml_native_rt_array_pop(
     if unsafe { raw_value_layout(arr) } != Some(ObjectLayout::Array) {
         return 0;
     }
-    let obj = unsafe { crate::ops::lock_container_rooted::<ArrayObject>(w, arr_slot) };
-    #[allow(clippy::cast_possible_truncation)]
-    let len = unsafe { (*obj).len as usize };
-    if len == 0 {
-        unsafe { crate::ops::unlock_container(obj) };
+    let Some(popped) = (unsafe { crate::ops::array_try_pop(w, arr) }) else {
         return 0;
-    }
-    let st = unsafe { (*obj).ptr };
-    let popped = unsafe {
-        let new_len = len - 1;
-        let data = array_storage_data_ptr(st.addr().as_ptr().cast::<u8>());
-        let val = (*data.add(new_len)).get_relaxed();
-        w.heap()
-            .publish_array_len_and_storage(w.no_gc(), obj, new_len, st);
-        crate::ops::unlock_container(obj);
-        val
     };
     unsafe { write_out(out, popped) };
     1
@@ -755,40 +727,6 @@ pub unsafe extern "C" fn baml_native_rt_map_get_str(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_map_get(
-    worker: *mut OSWorker,
-    map_slot: usize,
-    key: *const Value,
-    out: *mut Value,
-) -> u8 {
-    let w = unsafe { &mut *worker };
-    let map = w.get_root(map_slot);
-    if unsafe { raw_value_layout(map) } != Some(ObjectLayout::Map) {
-        return 0;
-    }
-    let k = if key.is_null() {
-        Value::NULL
-    } else {
-        unsafe { *key }
-    };
-    let mark = w.root_mark();
-    let r_key = w.push_root(k);
-    let Ok(hash) = (unsafe { crate::ops::hash_value_fast(w, w.get_root(r_key)) }) else {
-        w.pop_roots_to(mark);
-        return 0;
-    };
-    let found = unsafe { crate::ops::map_lookup_seqlock_fast(w, map_slot, r_key, hash) };
-    w.pop_roots_to(mark);
-    match found {
-        Ok(Some(v)) => {
-            unsafe { write_out(out, v) };
-            1
-        }
-        _ => 0,
-    }
-}
-
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_map_remove(
     worker: *mut OSWorker,
     map_slot: usize,
@@ -805,41 +743,11 @@ pub unsafe extern "C" fn baml_native_rt_map_remove(
     } else {
         unsafe { *key }
     };
-    let mark = w.root_mark();
-    let r_key = w.push_root(k);
-    let hash = match unsafe { crate::ops::hash_value(w, w.get_root(r_key)) } {
-        Ok(hash) => hash,
-        Err(message) => {
-            w.pop_roots_to(mark);
-            crate::reflect::throw_user_panic(w, &message);
-            return 0;
-        }
-    };
-    let obj = unsafe { crate::ops::lock_container_rooted::<MapObject>(w, map_slot) };
-    if unsafe { (*obj).len } == 0 {
-        unsafe { crate::ops::unlock_container(obj) };
-        w.pop_roots_to(mark);
-        return 0;
-    }
-    let Ok(probe_res) = (unsafe { crate::ops::map_probe_locked(w, obj, w.get_root(r_key), hash) })
-    else {
-        unsafe { crate::ops::unlock_container(obj) };
-        w.pop_roots_to(mark);
-        crate::reflect::throw_user_panic(
-            w,
-            "this map key has its own `equals`, which Rust cannot call",
-        );
+    let Some(removed) = (unsafe { crate::ops::map_remove_opt(w, map, k) }) else {
         return 0;
     };
-    let was_present = probe_res.is_ok();
-    let removed = unsafe { crate::ops::map_finish_remove_locked(w, obj, probe_res) };
-    w.pop_roots_to(mark);
-    if was_present {
-        unsafe { write_out(out, removed) };
-        1
-    } else {
-        0
-    }
+    unsafe { write_out(out, removed) };
+    1
 }
 
 #[unsafe(no_mangle)]
@@ -1506,23 +1414,7 @@ pub unsafe extern "C" fn baml_native_rt_task_is_cancelled(worker: *mut OSWorker)
     }
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_register_io_poller(
-    ops: *const IoPollerOps,
-    state: *mut c_void,
-) -> u8 {
-    // SAFETY: Caller guarantees `ops` is `'static` and `state` is valid for process lifetime.
-    u8::from(unsafe { register_io_poller_raw(ops, state) })
-}
-
-/// Returns the process-wide singleton `IoPollerOps` state pointer (null if unregistered).
-///
-/// Shared across all linked `libstd_*.a` staticlibs so `std_net`, `std_http`,
-/// `std_ws`, and `std_process` all share ONE `BexNetPoller` instance.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_io_poller_state() -> *mut c_void {
-    io_poller_state()
-}
+// Process-Wide Singleton IoPollerOps Hooks (Shared Across Staticlibs)
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_io_poller_get_or_init(
@@ -1533,14 +1425,22 @@ pub unsafe extern "C" fn baml_rt_io_poller_get_or_init(
     unsafe { get_or_init_io_poller(init_fn, ops) }
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_register_net_wait_ops(ops: *const NetWaitOps) {
-    // SAFETY: Caller guarantees `ops` is `'static`.
-    unsafe { register_net_wait_ops(ops) };
+/// A process-wide opaque pointer initialized at most once.
+struct SingletonCell(std::sync::OnceLock<AtomicPtr<c_void>>);
+
+impl SingletonCell {
+    const fn new() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+
+    unsafe fn get_or_init(&self, init_fn: unsafe extern "C" fn() -> *mut c_void) -> *mut c_void {
+        self.0
+            .get_or_init(|| AtomicPtr::new(unsafe { init_fn() }))
+            .load(Ordering::Relaxed)
+    }
 }
 
-static GLOBAL_BLOCKING_POOL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static GLOBAL_BLOCKING_POOL_INIT_LOCK: Mutex<()> = Mutex::new(());
+static GLOBAL_BLOCKING_POOL: SingletonCell = SingletonCell::new();
 
 /// Atomically returns the process-wide singleton `bex2_blocking::BlockingPool`
 /// pointer or initializes it once via `init_fn`.
@@ -1552,47 +1452,21 @@ static GLOBAL_BLOCKING_POOL_INIT_LOCK: Mutex<()> = Mutex::new(());
 pub unsafe extern "C" fn baml_rt_blocking_pool_get_or_init(
     init_fn: unsafe extern "C" fn() -> *mut c_void,
 ) -> *mut c_void {
-    let existing = GLOBAL_BLOCKING_POOL.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
-    }
-    let _g = GLOBAL_BLOCKING_POOL_INIT_LOCK.lock().unwrap();
-    let existing = GLOBAL_BLOCKING_POOL.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
-    }
     // SAFETY: Caller guarantees `init_fn` returns a valid `'static` singleton pointer.
-    let state = unsafe { init_fn() };
-    GLOBAL_BLOCKING_POOL.store(state, Ordering::Release);
-    state
+    unsafe { GLOBAL_BLOCKING_POOL.get_or_init(init_fn) }
 }
 
-static GLOBAL_TOKIO_BRIDGE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static GLOBAL_TOKIO_BRIDGE_INIT_LOCK: Mutex<()> = Mutex::new(());
+static GLOBAL_TOKIO_BRIDGE: SingletonCell = SingletonCell::new();
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_tokio_bridge_get_or_init(
     init_fn: unsafe extern "C" fn() -> *mut c_void,
 ) -> *mut c_void {
-    let existing = GLOBAL_TOKIO_BRIDGE.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
-    }
-    let _g = GLOBAL_TOKIO_BRIDGE_INIT_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let existing = GLOBAL_TOKIO_BRIDGE.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
-    }
     // SAFETY: Caller guarantees `init_fn` returns a valid `'static` singleton pointer.
-    let state = unsafe { init_fn() };
-    GLOBAL_TOKIO_BRIDGE.store(state, Ordering::Release);
-    state
+    unsafe { GLOBAL_TOKIO_BRIDGE.get_or_init(init_fn) }
 }
 
-static GLOBAL_HOST_OPS: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static GLOBAL_HOST_OPS_INIT_LOCK: Mutex<()> = Mutex::new(());
+static GLOBAL_HOST_OPS: SingletonCell = SingletonCell::new();
 
 /// Atomically returns the process-wide singleton `baml_native_rt::host` state
 /// pointer or initializes it once via `init_fn` so `libbex2_wasm_runtime.a`,
@@ -1601,21 +1475,8 @@ static GLOBAL_HOST_OPS_INIT_LOCK: Mutex<()> = Mutex::new(());
 pub unsafe extern "C" fn baml_rt_host_ops_get_or_init(
     init_fn: unsafe extern "C" fn() -> *mut c_void,
 ) -> *mut c_void {
-    let existing = GLOBAL_HOST_OPS.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
-    }
-    let _g = GLOBAL_HOST_OPS_INIT_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let existing = GLOBAL_HOST_OPS.load(Ordering::Acquire);
-    if !existing.is_null() {
-        return existing;
-    }
     // SAFETY: Caller guarantees `init_fn` returns a valid `'static` singleton pointer.
-    let state = unsafe { init_fn() };
-    GLOBAL_HOST_OPS.store(state, Ordering::Release);
-    state
+    unsafe { GLOBAL_HOST_OPS.get_or_init(init_fn) }
 }
 
 thread_local! {
@@ -1680,9 +1541,21 @@ pub unsafe extern "C" fn baml_native_rt_take_deferred_panic(
     1
 }
 
+/// Drops the panic that the last runtime call raised, and gives its message to
+/// `write_fn`. Returns 0 if there is none.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_drop_exception(worker: *mut OSWorker) -> u8 {
-    u8::from(unsafe { (*worker).take_exception() }.is_some())
+pub unsafe extern "C" fn baml_native_rt_take_panic(
+    worker: *mut OSWorker,
+    user_data: *mut c_void,
+    write_fn: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+) -> u8 {
+    let Some((panic, _)) = (unsafe { (*worker).take_exception() }) else {
+        return 0;
+    };
+    let message = unsafe { crate::ops::panic_message(&panic) };
+    let message = message.unwrap_or("the runtime refused the value");
+    unsafe { write_fn(user_data, message.as_ptr(), message.len()) };
+    1
 }
 
 #[unsafe(no_mangle)]

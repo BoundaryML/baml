@@ -15,9 +15,6 @@
     clippy::redundant_clone
 )]
 use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
-impl ::baml_native_rt::RustClassBacking for crate::hash::DefaultHasher {
-    type Marker = crate::bindings::hash::DefaultHasher::Instance;
-}
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_4_path_4_join(
     ctx: *mut BamlCtx,

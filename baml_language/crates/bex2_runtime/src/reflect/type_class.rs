@@ -12,11 +12,14 @@ use baml_type::{
 use bex2_abi::{OSWorker, write_out};
 use bex2_heap_types::{ClassKind, TypeHead, Value};
 
-use crate::reflect::{
-    alloc_kind_view, alloc_type_val, classify_native_type, read_string_arg, read_type_ty,
-    throw_compilation_error,
-    type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
-    value_concrete_ty,
+use crate::{
+    native_stack::with_type_walk_stack,
+    reflect::{
+        alloc_kind_view, alloc_type_val, alloc_union_view, classify_native_type, read_string_arg,
+        read_type_ty, throw_compilation_error,
+        type_context::{RuntimeTypeContext, as_class_ptr, as_enum_ptr, as_type_alias_ref},
+        value_concrete_ty,
+    },
 };
 
 #[inline]
@@ -70,18 +73,7 @@ pub unsafe extern "C" fn reflect_type_optional(
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let ty = read_type_ty(self_val).unwrap_or(RealizedTy::Unknown);
-    let mut members = match ty {
-        RealizedTy::Union(ms) => ms.into_vec(),
-        other => vec![other],
-    };
-    if !members.iter().any(|m| matches!(m, RealizedTy::Null)) {
-        members.push(RealizedTy::Null);
-    }
-    let mark = w.root_mark();
-    let union_ty_val = alloc_type_val(w, RealizedTy::Union(members.into_boxed_slice()));
-    let r_ty = w.push_root(union_ty_val);
-    let view = alloc_kind_view(w, TypeKind::Union, w.get_root(r_ty));
-    w.pop_roots_to(mark);
+    let view = alloc_union_view(w, vec![ty, RealizedTy::Null]);
     unsafe { write_out(out, view) };
 }
 
@@ -182,7 +174,7 @@ pub unsafe extern "C" fn reflect_type_to_baml(
         return;
     };
     let ctx = RuntimeTypeContext::from_worker(w);
-    match render_baml_source(ctx, &ty) {
+    match with_type_walk_stack(w, || render_baml_source(ctx, &ty)) {
         Ok(rendered) => {
             let s = w.alloc_string_val(&rendered);
             unsafe { write_out(out, s) };
@@ -211,7 +203,7 @@ pub unsafe extern "C" fn reflect_type_validate_renderable(
         return;
     };
     let ctx = RuntimeTypeContext::from_worker(w);
-    if let Err(msg) = validate_renderable(ctx, &ty) {
+    if let Err(msg) = with_type_walk_stack(w, || validate_renderable(ctx, &ty)) {
         throw_compilation_error(w, "E0001", &msg);
         return;
     }
@@ -567,8 +559,13 @@ fn render_ty_source(ty: &RealizedTy<TypeHead>) -> String {
                     format!("{rendered}?")
                 }
             } else {
-                let mut rendered: Vec<String> =
-                    non_null.into_iter().map(render_ty_source).collect();
+                let mut rendered: Vec<String> = non_null
+                    .into_iter()
+                    .map(|member| match member {
+                        RealizedTy::Function { .. } => format!("({})", render_ty_source(member)),
+                        _ => render_ty_source(member),
+                    })
+                    .collect();
                 if has_null {
                     rendered.push("null".to_owned());
                 }
@@ -577,7 +574,10 @@ fn render_ty_source(ty: &RealizedTy<TypeHead>) -> String {
         }
         RealizedTy::List(element) => {
             let rendered = render_ty_source(element);
-            if matches!(element.as_ref(), RealizedTy::Union(..)) {
+            if matches!(
+                element.as_ref(),
+                RealizedTy::Union(..) | RealizedTy::Function { .. }
+            ) {
                 format!("({rendered})[]")
             } else {
                 format!("{rendered}[]")

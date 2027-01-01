@@ -5,8 +5,8 @@ use std::{
 };
 
 use crate::{
-    ObjectHeader, ObjectHeaderFlags, ObjectLayout, ObjectTail, SharedValue, ThinAccess, ThinPtr,
-    TypeObject, Value, WritableLayout, atomic_load_u128_relaxed,
+    ObjectHeader, ObjectHeaderFlags, ObjectLayout, ObjectTail, SLOT_SYNC, SharedValue, SlotSync,
+    ThinAccess, ThinPtr, TypeObject, Value, WritableLayout, atomic_load_u128_relaxed,
 };
 
 /// A live entry of a map: its key, its value and the hash of its key.
@@ -26,15 +26,13 @@ pub struct MapObject {
     pub used: u32,
     pub entries: ThinPtr<MapEntriesObject>,
     pub index: Option<ThinPtr<MapIndexObject>>,
-    /// The slot count of the index, less one.
-    pub mask: u32,
     /// How many times the set of keys has changed.
     pub epoch: AtomicU32,
 }
 const _: () = assert!(::core::mem::size_of::<MapObject>() == 64);
 const _: () = assert!(::core::mem::offset_of!(MapObject, entries) == 32);
 const _: () = assert!(::core::mem::offset_of!(MapObject, index) == 40);
-const _: () = assert!(::core::mem::offset_of!(MapObject, epoch) == 52);
+const _: () = assert!(::core::mem::offset_of!(MapObject, epoch) == 48);
 
 impl MapObject {
     pub const fn new(
@@ -50,14 +48,13 @@ impl MapObject {
             used: 0,
             entries,
             index: None,
-            mask: 0,
             epoch: AtomicU32::new(0),
         }
     }
 
-    /// Copies the live entries of `map` into `out` in insertion order, if no
-    /// writer changes the map meanwhile. Returns `false` if one does, and then
-    /// `out` holds nothing to rely on.
+    /// Runs `read`, which reads `map` in place, and gives what it gave if no
+    /// writer changed the map meanwhile. If one did, gives `None`, and nothing
+    /// `read` found is to be relied on.
     ///
     /// Takes no lock and never waits: the caller decides how to wait before it
     /// tries again, because only the caller knows if it may let the collector
@@ -67,28 +64,44 @@ impl MapObject {
     ///
     /// `map` must point to a live map, and the collector must not run during
     /// the call.
+    #[inline]
     #[expect(unsafe_code)]
-    pub unsafe fn try_snapshot(map: *const Self, out: &mut Vec<MapSnapshotEntry>) -> bool {
+    pub unsafe fn try_read<R>(map: *const Self, read: impl FnOnce() -> R) -> Option<R> {
+        // There is one thread, and it does not leave a write half done.
+        if SLOT_SYNC == SlotSync::SingleThread {
+            return Some(read());
+        }
         // SAFETY: the caller's contract. Writers change both fields atomically.
         let (header, epoch) = unsafe { (&(*map).header, &(*map).epoch) };
+        let is_locked = || {
+            header
+                .flags
+                .load(Ordering::Acquire)
+                .contains(ObjectHeaderFlags::LOCKED)
+        };
         let before = epoch.load(Ordering::Acquire);
-        if header
-            .flags
-            .load(Ordering::Acquire)
-            .contains(ObjectHeaderFlags::LOCKED)
-        {
-            return false;
+        if is_locked() {
+            return None;
         }
-        // SAFETY: the caller's contract.
-        unsafe { Self::copy_entries(map, out) };
-        // Pairs with the fence a writer issues after it takes the lock: a read
-        // above that saw its change makes the lock or the new epoch visible.
+        let out = read();
+        // Pairs with the fence a writer issues after it takes the lock: if a
+        // read above saw its change, the lock is visible below, or the unlock
+        // is, and with it the new epoch.
         fence(Ordering::SeqCst);
-        !header
-            .flags
-            .load(Ordering::Acquire)
-            .contains(ObjectHeaderFlags::LOCKED)
-            && epoch.load(Ordering::Relaxed) == before
+        (!is_locked() && epoch.load(Ordering::Relaxed) == before).then_some(out)
+    }
+
+    /// Copies the live entries of `map` into `out` in insertion order, if no
+    /// writer changes the map meanwhile. Returns `false` if one does, and then
+    /// `out` holds nothing to rely on.
+    ///
+    /// # Safety
+    ///
+    /// As for [`try_read`](Self::try_read).
+    #[expect(unsafe_code)]
+    pub unsafe fn try_snapshot(map: *const Self, out: &mut Vec<MapSnapshotEntry>) -> bool {
+        // SAFETY: the caller's contract.
+        unsafe { Self::try_read(map, || Self::copy_entries(map, out)) }.is_some()
     }
 
     /// Replaces `out` with what [`entries`](Self::entries) gives.

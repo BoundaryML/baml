@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     __glue::{self, RawVal},
-    BamlCtx, ffi,
+    ffi,
 };
 
 /// Access to BAML's objects. Objects can be created and changed, and the
@@ -222,16 +222,6 @@ impl<'s, T> RefMut<'_, 's, T> {
     }
 }
 
-/// Panics if the runtime refused the key it was just given. Otherwise the
-/// error would stay behind and show up in other BAML code.
-pub(super) unsafe fn check_key(ctx: *mut BamlCtx) {
-    let refused = unsafe { ffi::baml_native_rt_drop_exception(ctx) } != 0;
-    assert!(
-        !refused,
-        "Rust cannot use this value as a key of a BAML map"
-    );
-}
-
 unsafe fn inside<T: BamlType>(roots: Roots, slot: usize, part: Part) -> Expected {
     if T::EXACT {
         return Expected::UNKNOWN;
@@ -304,7 +294,7 @@ impl<'s, K: BamlType, V: BamlType> RefMut<'_, 's, Map<K, V>> {
             let value = value.encode(roots, inside::<V>(roots, map, Part::Value));
             let key = __glue::get_root_raw(roots.ctx, key);
             ffi::baml_native_rt_map_set(roots.ctx, map, &raw const key, &raw const value);
-            check_key(roots.ctx);
+            __glue::check_key(roots.ctx);
         });
     }
 
@@ -315,7 +305,7 @@ impl<'s, K: BamlType, V: BamlType> RefMut<'_, 's, Map<K, V>> {
             self.take::<V>(|roots, map, out| {
                 let key = key.encode(roots, Expected::UNKNOWN);
                 let found = ffi::baml_native_rt_map_remove(roots.ctx, map, &raw const key, out);
-                check_key(roots.ctx);
+                __glue::check_key(roots.ctx);
                 found
             })
         }
@@ -483,5 +473,85 @@ impl<'s> Type<'s> {
             ffi::baml_native_rt_type_map_kv(ctx, slot, key, value)
         })?;
         Some((key, value))
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use std::ptr;
+
+    use bex2_abi::OSWorker;
+    use bex2_heap::StackMaps;
+
+    use super::*;
+    use crate::BamlStr;
+
+    fn with_baml(test: impl FnOnce(&mut Baml<'_>)) {
+        let mut worker = OSWorker::new_standalone(0, StackMaps::empty(), ptr::null());
+        let ctx = ptr::from_mut(&mut *worker).cast::<crate::BamlCtx>();
+        let _guard = unsafe { __glue::RootMarkGuard::enter(ctx) };
+        // SAFETY: `worker` outlives the call, and its roots are released after it.
+        test(&mut unsafe {
+            Baml::new(Roots {
+                ctx,
+                op: ptr::null_mut(),
+            })
+        });
+    }
+
+    #[test]
+    fn bytes_change_in_place_without_changing_kept_copies() {
+        with_baml(|baml| {
+            let buf = baml.alloc_bytes_zeroed(4);
+            assert_eq!(&*baml.get(&buf).keep(), &[0, 0, 0, 0]);
+            assert!(baml.get_mut(&buf).set(1, 0xAB));
+            assert!(!baml.get_mut(&buf).set(4, 0xFF));
+            let kept = baml.get(&buf).keep();
+            assert_eq!(&*kept, &[0, 0xAB, 0, 0]);
+            // `kept` shares the storage, so this has to copy it first.
+            assert!(baml.get_mut(&buf).write_at(2, &[0xCD, 0xEF]));
+            assert!(!baml.get_mut(&buf).write_at(3, &[1, 2]));
+            assert_eq!(&*kept, &[0, 0xAB, 0, 0]);
+            assert_eq!(&*baml.get(&buf).keep(), &[0, 0xAB, 0xCD, 0xEF]);
+        });
+    }
+
+    #[test]
+    fn lists_change_in_place() {
+        with_baml(|baml| {
+            let list = baml.alloc_owned::<Array<i64>>(Vec::<i64>::new());
+            let mut open = baml.get_mut(&list);
+            open.push(10);
+            open.push(20);
+            assert!(open.set(1, 30));
+            assert!(!open.set(99, 40));
+            assert!(open.insert(0, 5));
+            assert!(!open.insert(99, 6));
+            assert_eq!(open.read().iter().collect::<Vec<_>>(), [5, 10, 30]);
+            assert_eq!(open.pop(), Some(30));
+            assert_eq!(open.remove(0), Some(5));
+            assert_eq!(open.remove(9), None);
+            open.clear();
+            assert_eq!(open.pop(), None);
+            assert!(baml.get(&list).is_empty());
+        });
+    }
+
+    #[test]
+    fn maps_change_in_place() {
+        with_baml(|baml| {
+            let map = baml.alloc_owned::<Map<Str, i64>>(Vec::<(BamlStr, i64)>::new());
+            let mut open = baml.get_mut(&map);
+            open.insert("k".into(), 7);
+            assert_eq!(open.read().get("k"), Some(7));
+            open.insert("k".into(), 8);
+            assert_eq!(open.read().len(), 1);
+            assert_eq!(open.remove("k".into()), Some(8));
+            assert_eq!(open.remove("k".into()), None);
+            assert_eq!(open.read().get("k"), None);
+            open.insert("k".into(), 7);
+            open.clear();
+            assert_eq!(baml.get(&map).len(), 0);
+        });
     }
 }

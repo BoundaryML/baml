@@ -100,11 +100,12 @@ pub(crate) extern "C" fn baml_wasm_worker_addr() -> u32 {
     embed::BAML_WASM_WORKER.as_ptr() as usize as u32
 }
 
+/// for the unsafe `runtime_compile::wasm_host::complete_foreign` entry point.
 fn complete_foreign_trampoline(op: u32, status: u32, data: &[u8]) {
     // SAFETY: invoked only by the JS loader's `baml_wasm_complete` after
     // `WebAssembly.instantiate` succeeds with the live module's `BAML_PROGRAM`
     // descriptor address (status 1) or with a UTF-8 error message (status 2).
-    unsafe { bex2_runtime::runtime_compile::complete_foreign(op, status, data) };
+    unsafe { bex2_runtime::runtime_compile::wasm_host::complete_foreign(op, status, data) };
 }
 
 /// Optional link-time hook called by `program.o`'s `baml_wasm_register_hooks`
@@ -116,19 +117,16 @@ pub(crate) unsafe extern "C" fn baml_wasm_enable_runtime_compile(descriptor: *co
     if descriptor.is_null() {
         return status::OK;
     }
-    let res = EMBEDDING.with(|slot| {
-        let mut borrow = slot.borrow_mut();
-        let Some(emb) = borrow.as_mut() else {
-            return Ok(());
-        };
-        unsafe { bex2_runtime::runtime_compile::enable_for_host(emb.worker(), descriptor as usize) }
-    });
+    // SAFETY: the descriptor of the program that was just registered.
+    let res =
+        unsafe { bex2_runtime::runtime_compile::wasm_host::enable_for_host(descriptor as usize) };
     match res {
         Ok(()) => {
             host::set_foreign_completion_handler(complete_foreign_trampoline);
             bex2_runtime::runtime_compile::set_compiler_hooks(
                 bex2_runtime::runtime_compile::CompilerHooks {
                     compile: wasm_sidecar_compile,
+                    free: baml_wasm_free,
                 },
             );
             status::OK
@@ -147,47 +145,20 @@ unsafe extern "C" {
     fn compile_package(req_ptr: *const u8, req_len: usize, out_pair: *mut u32) -> i32;
 }
 
-fn sidecar_err(code: &str, message: impl Into<String>) -> bex2_abi::ScionCompileResponse {
-    bex2_abi::ScionCompileResponse::Err(vec![bex2_abi::UnitDiagnostic::error(code, message)])
-}
-
-fn wasm_sidecar_compile(req: &bex2_abi::CompilerRequest) -> bex2_abi::ScionCompileResponse {
-    let req_bytes = match borsh::to_vec(req) {
-        Ok(b) => b,
-        Err(e) => {
-            return sidecar_err(
-                "E_RUNTIME_COMPILER_HOST",
-                format!("failed to encode CompilerRequest: {e}"),
-            );
-        }
-    };
+unsafe extern "C" fn wasm_sidecar_compile(
+    req_ptr: *const u8,
+    req_len: usize,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
     let mut out_pair = [0u32; 2];
-    // SAFETY: `req_bytes` is valid for reads; `out_pair` is valid for 2 `u32` writes.
-    let rc = unsafe { compile_package(req_bytes.as_ptr(), req_bytes.len(), out_pair.as_mut_ptr()) };
-    if rc == -1 {
-        return sidecar_err(
-            "E_RUNTIME_COMPILER_UNAVAILABLE",
-            "reflect.Package.compile is not available: pass `{ compiler }` to BamlRuntime.instantiate()",
-        );
+    // SAFETY: the caller's contract; `out_pair` is valid for 2 `u32` writes.
+    unsafe {
+        let rc = compile_package(req_ptr, req_len, out_pair.as_mut_ptr());
+        *out_ptr = out_pair[0] as usize as *mut u8;
+        *out_len = out_pair[1] as usize;
+        rc
     }
-    if rc != 0 || out_pair[0] == 0 {
-        return sidecar_err(
-            "E_RUNTIME_COMPILER_HOST",
-            format!("sidecar compiler invocation failed with status {rc}"),
-        );
-    }
-    let ptr = out_pair[0] as usize as *mut u8;
-    let len = out_pair[1] as usize;
-    // SAFETY: host allocated `(ptr, len)` via `baml_wasm_alloc` and copied the
-    // Borsh-encoded `ScionCompileResponse`.
-    let resp_bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
-    unsafe { baml_wasm_free(ptr, len) };
-    borsh::from_slice(&resp_bytes).unwrap_or_else(|e| {
-        sidecar_err(
-            "E_RUNTIME_COMPILER_HOST",
-            format!("invalid ScionCompileResponse from sidecar compiler: {e}"),
-        )
-    })
 }
 
 enum Handle {

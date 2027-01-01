@@ -11,6 +11,7 @@ license.workspace = true
 
 [lib]
 crate-type = [ "rlib", "staticlib" ]
+test = false
 
 [lints]
 workspace = true
@@ -23,9 +24,6 @@ chacha20poly1305 = { workspace = true, default-features = false, features = [ "a
 hmac = { workspace = true, features = [ "reset" ] }
 rsa = { workspace = true, features = [ "sha2" ] }
 sha2 = { workspace = true }
-
-[dev-dependencies]
-bex2_runtime = { workspace = true }
 
 [package.metadata.ci]
 wasm_support = true

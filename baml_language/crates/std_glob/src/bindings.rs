@@ -55,3 +55,6 @@ pub mod glob {
         }
     }
 }
+impl ::baml_native_rt::RustClassBacking for crate::glob::Glob {
+    type Marker = crate::bindings::glob::Glob::Instance;
+}

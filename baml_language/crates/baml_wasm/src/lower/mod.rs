@@ -200,7 +200,7 @@ pub fn compile_object(
 }
 
 /// Compiles a single dynamically loaded package into a relocatable [`Scion`]
-/// (`ArenaImage` + `ScionCode::Wasm`) ready for `bex2_runtime::graft::graft_scion`.
+/// (`ArenaImage` + `ScionCode::Wasm`) ready for `bex2_runtime::graft`.
 ///
 /// Only functions declared in `plan.root_package()` are lowered; all references
 /// to mounted packages (user packages, dynamic packages, and built-in stdlib
@@ -519,8 +519,7 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
                         return true;
                     }
                 }
-                // Such an enum cannot be a map key in JSON, which the full
-                // codec checks.
+                // Decoding a map with such a key calls its `hash` and `eq`.
                 baml_native_plan::reach::BuiltinHookInterface::Equals => {
                     if matches!(rule.for_ty_pattern, baml_bcu::mir::TyTemplate::Enum(_)) {
                         return true;

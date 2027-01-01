@@ -609,3 +609,69 @@ test "dynamic package hashes class map keys and values like the host" {
     [1, 2, 3].hash(state);
     assert.equal(digests.get_function<(int[]) -> int>("root.digest")([1, 2, 3]), state.finish())
 }
+
+// ----------------------------------------------------------------------------
+// Closures made by a dynamic package describe themselves like static ones
+// ----------------------------------------------------------------------------
+
+test "reflect.signature reads a closure made by a dynamic package" {
+    let pkg = reflect.Package.compile({
+        "closures.baml": `
+            function adder(k: int) -> ((x: int) -> int throws never) throws never {
+                (x: int) -> int { x + k }
+            }
+        `,
+    });
+    let add = pkg.get_function<(int) -> ((int) -> int throws never) throws never>("root.adder")(1);
+    assert.equal(add(41), 42);
+    let sig = reflect.signature(add);
+    assert.equal(sig.name, null);
+    assert.equal(sig.args.map((a) -> { `${a.name}: ${a.type.to_string()}` }), ["x: int"]);
+    assert.equal(sig.returns.to_string(), "int");
+    assert.equal(sig.errors.to_string(), "never")
+}
+
+test "a dynamic closure's type names local, mounted and type-argument types" {
+    let leaf = reflect.Package.compile({
+        "leaf.baml": `
+            class Token { id: string }
+        `,
+    });
+    let pkg = reflect.Package.compile(
+        {
+            "closures.baml": `
+                class Own { n: int }
+                class Oops { why: string }
+                function of_leaf(k: int) -> ((t: leaf.Token) -> Own throws Oops) throws never {
+                    (t: leaf.Token) -> Own throws Oops {
+                        if (k < 0) { throw Oops { why: t.id } }
+                        Own { n: k }
+                    }
+                }
+                function keep<T>(v: T) -> ((x: T) -> T[] throws never) throws never {
+                    (x: T) -> T[] { [v, x] }
+                }
+                function render(f: reflect.AnyFunction) -> string throws never {
+                    let s = reflect.signature(f);
+                    let args = s.args.map((a) -> { a.name + ":" + a.type.to_string() }).join(",");
+                    args + "=>" + s.returns.to_string() + "!" + s.errors.to_string()
+                }
+                function leaf_sig() -> string throws never { render(of_leaf(1)) }
+                function keep_sig() -> string throws never { render(keep<string>("a")) }
+                function value_type() -> string throws never {
+                    reflect.Type.of_value(of_leaf(1)).to_string()
+                }
+            `,
+        },
+        packages = { "leaf": leaf },
+    );
+    let leaf_sig = pkg.get_function<() -> string throws never>("root.leaf_sig")();
+    log.info(`leaf_sig ${leaf_sig}`);
+    assert.contains(leaf_sig, "Token");
+    assert.contains(leaf_sig, "Own");
+    assert.contains(leaf_sig, "Oops");
+    assert.equal(pkg.get_function<() -> string throws never>("root.keep_sig")(), "x:string=>string[]!never");
+    let value_type = pkg.get_function<() -> string throws never>("root.value_type")();
+    log.info(`value_type ${value_type}`);
+    assert.contains(value_type, "Token")
+}

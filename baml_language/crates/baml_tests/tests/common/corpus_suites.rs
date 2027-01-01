@@ -44,6 +44,15 @@ macro_rules! for_each_corpus_suite {
                 ],
                 cranelift_envs = [];
 
+            e2e_baml_suite_errorcontext:
+                root = "baml_src",
+                suite = "errorcontext",
+                files = ["errorcontext/errorcontext.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
             e2e_baml_suite_reflect_type_of:
                 root = "baml_src",
                 suite = "reflect_type_of",
@@ -65,7 +74,11 @@ macro_rules! for_each_corpus_suite {
             e2e_baml_suite_type_kinds:
                 root = "baml_src",
                 suite = "type_kinds",
-                files = ["type_kinds/type_kinds.baml"],
+                files = [
+                    "type_kinds/type_kinds.baml",
+                    "type_kinds/function_types_to_baml.baml",
+                    "type_kinds/union_view_members.baml",
+                ],
                 excludes = [
                     "*runtime_package_*",
                     "*enum_rebuilt_from_reflected_rows_keeps_skip*",
@@ -564,6 +577,16 @@ macro_rules! for_each_corpus_suite {
                 wasm_excludes = [],
                 cranelift_envs = [];
 
+            e2e_baml_sets:
+                root = "baml_src",
+                suite = "sets",
+                files = ["sets/sets.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+
             e2e_baml_suite_crypto:
                 root = "baml_src",
                 suite = "crypto",
@@ -621,6 +644,8 @@ macro_rules! for_each_corpus_suite {
                     "impl_matching/union_optional_template.baml",
                     "impl_matching/nested_unions.baml",
                     "impl_matching/recursive_alias_equality.baml",
+                    "impl_matching/blanket_impl_subjects.baml",
+                    "impl_matching/enum_variant_union.baml",
                     "indirect_calls/indirect_call_optional_and_kwargs.baml",
                     "indirect_calls/indirect_call_many_type_args.baml",
                 ],
@@ -964,6 +989,37 @@ macro_rules! for_each_corpus_suite {
                 ],
                 excludes = [],
                 cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_media_json_union:
+                root = "baml_src",
+                suite = "media_json_union",
+                files = ["media_json_union/media_json_union.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_json_general_map_boundaries:
+                root = "baml_src",
+                suite = "json_general_map_boundaries",
+                files = ["json_general_map_boundaries/json_general_map_boundaries.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_json_walks:
+                root = "baml_src",
+                suite = "json_walks",
+                files = ["json_walks/json_walks.baml"],
+                excludes = [],
+                // Minutes under the GC stress that the native run turns on.
+                cranelift_excludes = [
+                    "*from_and_to_copy_a_value_nested_100000_deep*",
+                    "*to_refuses_a_recursive_alias_nested_past_its_limit*",
+                ],
                 wasm_excludes = [],
                 cranelift_envs = [];
         }

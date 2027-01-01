@@ -400,3 +400,24 @@ pub mod crypto {
         }
     }
 }
+impl ::baml_native_rt::RustClassBacking for crate::crypto::Aes256GcmSiv {
+    type Marker = crate::bindings::crypto::Aes256GcmSiv::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::crypto::Aes128GcmSiv {
+    type Marker = crate::bindings::crypto::Aes128GcmSiv::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::crypto::ChaCha20Poly1305 {
+    type Marker = crate::bindings::crypto::ChaCha20Poly1305::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::crypto::XChaCha20Poly1305 {
+    type Marker = crate::bindings::crypto::XChaCha20Poly1305::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::crypto::HmacSha256 {
+    type Marker = crate::bindings::crypto::HmacSha256::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::crypto::RsaSha256 {
+    type Marker = crate::bindings::crypto::RsaSha256::Instance;
+}
+impl ::baml_native_rt::RustClassBacking for crate::crypto::Sha256 {
+    type Marker = crate::bindings::crypto::Sha256::Instance;
+}

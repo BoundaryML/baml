@@ -4,9 +4,9 @@
 //!
 //! ## Architecture
 //! - Every `baml_rt_*_start` runs the lean synchronous Rust fast path first
-//!   (`0` heap allocations, `0` `DriverState`, `0` `ArrayObject`).
+//!   (`0` heap allocations, no driver state, `0` `ArrayObject`).
 //! - Only when a BAML hook or custom interface method is actually encountered
-//!   does it allocate a `DriverState` wrapped in a GC-traced `RustInstanceObject`
+//!   does it allocate a driver state wrapped in a GC-traced `RustInstanceObject`
 //!   (via `box_payload_vtable`) plus a `roots: ArrayObject`, and return
 //!   `HOOK_STEP_CALL` (or `HOOK_STEP_TAIL_CALL` for single-step tail calls
 //!   with zero driver allocation).
@@ -18,38 +18,37 @@
 //!   directly back to the single-source-of-truth `*_depth_fast` helpers in
 //!   [`crate::ops`] and [`crate::json`], entering iterative frames only on
 //!   `Err(NeedsResumable)`.
-//! - **GC Root Invariant:** `DriverState` stores **ZERO raw `Value`s or heap
+//! - **GC Root Invariant:** driver state stores **ZERO raw `Value`s or heap
 //!   pointers** — ONLY `usize` indices into `roots: ArrayObject` (plus immutable
 //!   non-moving arena `ThinPtr`s).
 
 use std::{
     any::TypeId,
     cmp::Ordering as StdOrdering,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::c_void,
     fmt::Write as _,
     marker::PhantomData,
-    ptr::{self, NonNull},
+    ptr::NonNull,
     sync::atomic::{AtomicU32, Ordering},
 };
 
 use baml_type::RealizedTy;
 use bex2_abi::{
-    HookStepOut, OSWorker, RtPanic, VirtualFrameArgs, WellKnownClass, array_storage_data_ptr,
-    instance_slots_ptr, rust_instance_to_value, tuple_data_ptr, value_as_raw_ptr, value_from_parts,
-    value_layout, value_raw_payload,
+    HookStepOut, OSWorker, RtPanic, VirtualFrameArgs, array_storage_data_ptr,
+    rust_instance_to_value, value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload,
 };
 use bex2_heap_types::{
     AbiPtr, ArrayObject, CellObject, ClassObject, EnumObject, InstanceObject, InterfaceObject,
     MapObject, ObjectLayout, RustInstanceData, RustInstanceObject, RustPayloadVTable, ThinPtr,
-    TupleObject, TypeHead, TypeObject, Value, usize_from_u64,
+    TypeHead, TypeObject, Value, usize_from_u64,
 };
 
 use crate::{
     display::{Formatted, Formatter, format_error_in_context},
     json::{
-        JsonNode, JsonReadOpts, extract_decode_error_instance, throw_json_decode_error,
-        throw_json_parse_error,
+        JsonNode, JsonReadOpts, extract_decode_error_instance, extract_serialize_error_instance,
+        throw_json_decode_error, throw_json_parse_error,
     },
     json_decode::{
         DecodeErr, Deferred, DeferredCall, Hole, Override, PooledHole, decode_node, decode_text,
@@ -61,23 +60,24 @@ use crate::{
         throw_json_serialization_error, validate_indent,
     },
     json_text::parse_json,
+    native_stack::with_json_parse_stack,
     ops::{
-        DispatchBinaryFast, FastHashErr, HookKind, MAX_RECURSION_DEPTH, NeedsResumable,
-        array_join_fast, array_push, array_truncate, compare_structural_depth_fast,
-        compare_structural_fast, dispatch_binary_op_fast, eq_json_key, find_equals_hash_method_idx,
-        finish_default_hasher_via_class, fold_hash_u32, format_stack_trace_value, hash_json_key,
-        hash_structural_depth_fast, hash_structural_fast, hash_value_depth_fast, hash_value_fast,
-        instance_class_ref, is_default_hasher, lock_container_rooted, lookup_class_hook,
-        lookup_structural_iface, map_capacity_locked, map_collect_locked_candidates,
-        map_collect_seqlock_candidates_rooted, map_entry_value_if_key_unchanged,
-        map_finish_get_or_insert_locked, map_finish_remove_locked, map_finish_set_locked,
-        map_get_fast, map_get_or_insert_fast, map_get_or_null_fast, map_has_fast,
-        map_init_empty_locked, map_lookup_seqlock_fast, map_probe_locked, map_rehash_locked,
-        map_remove_fast, map_set_decoded, map_set_fast, new_default_hasher_via_class,
-        ordering_from_baml_value, ordering_to_baml_value, push_framed_hash_bytes, read_inst_slot,
-        read_str, resolve_custom_interface_method, resolve_virtual_trampoline,
+        Children, DispatchBinaryFast, FastHashErr, HASH_MEMO_AFTER, HashAcc, HashWalk, HookKind,
+        MAX_RECURSION_DEPTH, MapProbe, NeedsResumable, array_join_fast, array_push, array_truncate,
+        child_at, compare_structural_depth_fast, compare_structural_fast, dispatch_binary_op_fast,
+        eq_json_key, find_equals_hash_method_idx, finish_default_hasher_via_class, fold_hash_u32,
+        format_stack_trace_value, hash_json_key, hash_structural_depth_fast, hash_structural_fast,
+        hash_value_depth_fast, instance_class_ref, is_default_hasher, lock_container_rooted,
+        lookup_class_hook, lookup_custom_enum_hook, lookup_structural_iface, map_clear,
+        map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
+        map_finish_remove_locked, map_finish_upsert_locked, map_get_fast, map_get_or_insert_fast,
+        map_get_or_null_fast, map_has_fast, map_lookup_seqlock_fast, map_probe_locked,
+        map_rehash_locked, map_remove_fast, map_set_decoded, map_set_fast, map_set_member_fast,
+        new_default_hasher_via_class, ordering_from_baml_value, ordering_to_baml_value,
+        push_children_header, push_framed_hash_bytes, read_inst_slot, read_str,
+        resolve_custom_interface_method, resolve_virtual_trampoline,
         snapshot_array_len_and_storage, snapshot_map_entries_rooted, splitmix64, unlock_container,
-        unwrap_cells, value_eq_depth_fast, value_eq_fast, write_default_hasher_via_class,
+        unwrap_cells, value_eq_fast, value_eq_shallow, write_default_hasher_via_class,
     },
     value_walk::{HookLookup, Roots, WorkerRoots, array_element},
 };
@@ -111,16 +111,35 @@ const fn box_payload_vtable<T: Send + 'static>() -> &'static RustPayloadVTable {
     &BoxPayloadVTableStorage::<T>::VTABLE
 }
 
-fn alloc_driver_state(w: &mut OSWorker, driver: DriverState) -> Value {
+/// The resumable operation behind a suspended `baml_rt_*_start` call.
+///
+/// Boxed as a trait object so that `wasm-ld --gc-sections` drops the drivers
+/// whose start function a program does not link.
+trait Driver: Send {
+    fn step(
+        &mut self,
+        w: &mut OSWorker,
+        pool: &RootPool,
+        hook_ret: Option<Value>,
+    ) -> DriverStep<Value>;
+
+    /// Whether `step` takes an exception that the hook it called threw.
+    fn handles_exception(&self) -> bool {
+        false
+    }
+}
+
+type DriverSlot = Option<Box<dyn Driver>>;
+
+fn alloc_driver_state(w: &mut OSWorker, driver: Box<dyn Driver>) -> Value {
     let cls = w.runtime().anonymous_rust_class();
     let raw = Box::into_raw(Box::new(Some(driver))).cast::<c_void>();
-    let payload =
-        unsafe { RustInstanceData::new(raw, Some(box_payload_vtable::<Option<DriverState>>())) };
+    let payload = unsafe { RustInstanceData::new(raw, Some(box_payload_vtable::<DriverSlot>())) };
     let ri = unsafe { w.alloc_rust_instance(cls, payload, &[]) };
     unsafe { rust_instance_to_value(ri) }
 }
 
-unsafe fn take_driver_slot<'a>(state_val: Value) -> Option<&'a mut Option<DriverState>> {
+unsafe fn driver_slot<'a>(state_val: Value) -> Option<&'a mut DriverSlot> {
     if unsafe { value_layout(state_val) } != Some(ObjectLayout::RustInstance) {
         return None;
     }
@@ -129,10 +148,10 @@ unsafe fn take_driver_slot<'a>(state_val: Value) -> Option<&'a mut Option<Driver
         unsafe { ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
     let payload = unsafe { ri.as_ref().payload() };
     let vtable = payload.vtable()?;
-    if (vtable.type_id)() != TypeId::of::<Option<DriverState>>() || payload.data().is_null() {
+    if (vtable.type_id)() != TypeId::of::<DriverSlot>() || payload.data().is_null() {
         return None;
     }
-    Some(unsafe { &mut *payload.data().cast::<Option<DriverState>>() })
+    Some(unsafe { &mut *payload.data().cast::<DriverSlot>() })
 }
 
 /// GC-traced root pool backed by a single `ArrayObject` rooted on `OSWorker::root_stack`
@@ -148,6 +167,15 @@ impl RootPool {
         Self {
             r_arr: w.push_root(arr),
         }
+    }
+
+    /// A pool holding `vals`, which need no roots of their own, and their
+    /// indices. The caller pops to a mark it took before.
+    fn of<const N: usize>(w: &mut OSWorker, vals: [Value; N]) -> (Self, [usize; N]) {
+        let tmp = vals.map(|v| w.push_root(v));
+        let pool = Self::new(w);
+        let roots = tmp.map(|t| pool.push(w, w.get_root(t)));
+        (pool, roots)
     }
 
     /// A pool holding the worker's roots from `mark` up, at the same indices
@@ -281,21 +309,6 @@ impl RootPool {
             .collect()
     }
 
-    fn push_active_pair_roots(
-        &self,
-        w: &mut OSWorker,
-        active: &[(usize, usize)],
-    ) -> Vec<(usize, usize)> {
-        active
-            .iter()
-            .map(|&(rl, rr)| {
-                let vl = self.get(w, rl);
-                let vr = self.get(w, rr);
-                (w.push_root(vl), w.push_root(vr))
-            })
-            .collect()
-    }
-
     #[inline]
     fn get(&self, w: &OSWorker, idx: usize) -> Value {
         let cur_arr = value_as_raw_ptr(w.get_root(self.r_arr)).cast::<ArrayObject>();
@@ -340,7 +353,7 @@ impl Roots for RootPool {
 }
 
 /// Pending zero-Rust-frame BAML call described purely via `RootPool` indices so
-/// allocating `DriverState` afterwards can safely trigger Cheney GC.
+/// allocating the driver state afterwards can safely trigger Cheney GC.
 struct HookCall {
     fn_ptr: *const c_void,
     arg_roots: [Option<usize>; 2],
@@ -369,11 +382,100 @@ impl HookCall {
             type_arg_count: 0,
         }
     }
+
+    /// Hands the call to the compiled caller. Allocates nothing, so the values
+    /// it reads from `pool` cannot move before the caller has them.
+    fn write(&self, w: &OSWorker, pool: &RootPool, state: Value, step: &mut HookStepOut) -> u8 {
+        let at = |root: Option<usize>| root.map_or(Value::NULL, |r| pool.get(w, r));
+        step.write_call(
+            state,
+            pool.value(w),
+            self.fn_ptr,
+            self.arg_roots.map(at),
+            self.argc,
+            at(self.type_args_root),
+            self.type_arg_count,
+        )
+    }
 }
 
 enum DriverStep<T> {
     Done(T),
     Call(HookCall),
+}
+
+/// An interface method to call, with its leading `frame` type arguments as the array a
+/// [`HookStepOut`] carries (`null` when there are none).
+pub(crate) struct VirtualTarget {
+    pub(crate) fn_ptr: *const c_void,
+    pub(crate) type_args: Value,
+    pub(crate) type_arg_count: usize,
+}
+
+/// Resolves interface method `method_idx` of `recv`, or returns `None` with an exception set.
+/// Allocates: the caller roots `recv` and anything else it still needs.
+pub(crate) unsafe fn resolve_virtual_target(
+    w: &mut OSWorker,
+    recv: Value,
+    iface: Option<ThinPtr<InterfaceObject>>,
+    iface_type_args: &[Value],
+    method_idx: u32,
+) -> Option<VirtualTarget> {
+    let mut inline = [Value::NULL; 16];
+    let mut frame = VirtualFrameArgs {
+        count: 0,
+        appended: 0,
+        spilled: AbiPtr::default(),
+    };
+    let fn_ptr = unsafe {
+        resolve_virtual_trampoline(
+            w,
+            recv,
+            iface,
+            iface_type_args.as_ptr(),
+            iface_type_args.len(),
+            method_idx,
+            inline.as_mut_ptr(),
+            inline.len(),
+            &raw mut frame,
+        )
+    };
+    if fn_ptr.is_null() {
+        return None;
+    }
+    let type_arg_count = usize_from_u64(frame.count);
+    if type_arg_count == 0 {
+        return Some(VirtualTarget {
+            fn_ptr,
+            type_args: Value::NULL,
+            type_arg_count,
+        });
+    }
+    let frame = if type_arg_count > inline.len() {
+        // SAFETY: Nothing has prepared a call or collected since the resolution.
+        unsafe { std::slice::from_raw_parts(frame.spilled.get(), type_arg_count) }
+    } else {
+        &inline[..type_arg_count]
+    };
+    // Rooted before the first allocation: a collection ends the life of `spilled`.
+    let mark = w.root_mark();
+    for &arg in frame {
+        w.push_root(arg);
+    }
+    let type_type = w.sentinels().type_type;
+    let array = w.alloc_array_val(type_arg_count, type_type);
+    let r_array = w.push_root(array);
+    for i in 0..type_arg_count {
+        let arg = w.get_root(mark + i);
+        unsafe { array_push(w, w.get_root(r_array), arg) };
+    }
+    let type_args = w.get_root(r_array);
+    w.pop_roots_to(mark);
+    Some(VirtualTarget {
+        fn_ptr,
+        type_args,
+        type_arg_count,
+    })
 }
 
 unsafe fn resolve_virtual_hook_call(
@@ -384,65 +486,34 @@ unsafe fn resolve_virtual_hook_call(
     method_idx: u32,
     r_arg1: Option<usize>,
 ) -> Option<HookCall> {
-    let mut frame_ta = [Value::NULL; 16];
-    let mut frame = VirtualFrameArgs {
-        count: 0,
-        appended: 0,
-        spilled: AbiPtr::default(),
-    };
     let recv = pool.get(w, r_recv);
-    let fn_ptr = unsafe {
-        resolve_virtual_trampoline(
-            w,
-            recv,
-            iface,
-            ptr::null(),
-            0,
-            method_idx,
-            frame_ta.as_mut_ptr(),
-            frame_ta.len(),
-            &raw mut frame,
-        )
-    };
-    if fn_ptr.is_null() {
-        return None;
-    }
-    let n_frame = usize_from_u64(frame.count);
-    let frame_ta = if n_frame > frame_ta.len() {
-        // SAFETY: Nothing has prepared a call or collected since the resolution.
-        unsafe { std::slice::from_raw_parts(frame.spilled.get(), n_frame) }
-    } else {
-        &frame_ta[..n_frame]
-    };
-    let type_args_root = if n_frame > 0 {
-        let ta_mark = w.root_mark();
-        for &tv in frame_ta {
-            w.push_root(tv);
-        }
-        let ty_ty = w.sentinels().type_type;
-        let ta_arr = w.alloc_array_val(n_frame, ty_ty);
-        let r_ta_local = w.push_root(ta_arr);
-        for i in 0..n_frame {
-            let tv = w.get_root(ta_mark + i);
-            unsafe { array_push(w, w.get_root(r_ta_local), tv) };
-        }
-        let final_ta = w.get_root(r_ta_local);
-        w.pop_roots_to(ta_mark);
-        Some(pool.push(w, final_ta))
-    } else {
-        None
-    };
+    let target = unsafe { resolve_virtual_target(w, recv, iface, &[], method_idx) }?;
+    let type_args_root = (target.type_arg_count > 0).then(|| pool.push(w, target.type_args));
     let (arg_roots, argc) = match r_arg1 {
         Some(r1) => ([Some(r_recv), Some(r1)], 2),
         None => ([Some(r_recv), None], 1),
     };
     Some(HookCall {
-        fn_ptr,
+        fn_ptr: target.fn_ptr,
         arg_roots,
         argc,
         type_args_root,
-        type_arg_count: n_frame,
+        type_arg_count: target.type_arg_count,
     })
+}
+
+/// Resolves a call of the custom `kind` method of the enum of variant `r_recv`,
+/// or `None` if the enum has the structural default.
+unsafe fn resolve_enum_hook_call(
+    w: &mut OSWorker,
+    pool: &RootPool,
+    r_recv: usize,
+    kind: HookKind,
+    r_arg1: Option<usize>,
+) -> Option<HookCall> {
+    let (iface, method_idx) = unsafe { lookup_custom_enum_hook(w, pool.get(w, r_recv), kind) }?;
+    let method_idx = u32::try_from(method_idx).expect("method index fits u32");
+    unsafe { resolve_virtual_hook_call(w, pool, r_recv, Some(iface), method_idx, r_arg1) }
 }
 
 /// Resolves a structural hook call (`ToString`, `ToJson`, `Eq`, `Hash`) on an
@@ -482,45 +553,37 @@ unsafe fn resolve_instance_hook_call(
     }
 }
 
-/// The call that runs the custom `kind` hook of the instance at `r_inst`.
+/// The call that runs the custom `kind` hook of the instance or enum variant at
+/// `r_val`.
 unsafe fn hook_call(
     w: &mut OSWorker,
     pool: &RootPool,
-    r_inst: usize,
+    r_val: usize,
     kind: HookKind,
 ) -> Option<HookCall> {
     unsafe {
-        let cls = instance_class_ref(pool.get(w, r_inst))?;
-        resolve_instance_hook_call(w, pool, cls, r_inst, kind, None)
+        match instance_class_ref(pool.get(w, r_val)) {
+            Some(cls) => resolve_instance_hook_call(w, pool, cls, r_val, kind, None),
+            None => resolve_enum_hook_call(w, pool, r_val, kind, None),
+        }
     }
 }
 
-fn is_cancelled_exception(w: &OSWorker, exc: Value) -> bool {
-    let Some(cls) = w.runtime().well_known_class(WellKnownClass::Cancelled) else {
-        return false;
-    };
-    if unsafe { value_layout(exc) } != Some(ObjectLayout::Instance) {
-        return false;
-    }
-    let Some(obj) = exc.as_ptr() else {
-        return false;
-    };
-    let inst = unsafe { obj.cast::<InstanceObject>().as_ref() };
-    *inst.class() == cls
-}
-
-/// Shared resumable exception/value formatter that re-propagates `Cancelled`
+/// Shared resumable exception/value formatter that re-propagates panics (they
+/// skip every ordinary `catch`, so they must not become a JSON error)
 /// and falls back to a fixed message if formatting itself throws.
 enum HookFormatStart {
     Ready(String),
     NeedCall(HookCall, HookExceptionFormatter),
-    Cancelled,
+    /// The exception was a panic and is pending again.
+    Rethrown,
 }
 
 enum HookFormatResume {
     Ready(String),
     NeedCall(HookCall),
-    Cancelled,
+    /// Formatting itself panicked; the panic is pending again.
+    Rethrown,
 }
 
 struct HookExceptionFormatter {
@@ -536,9 +599,9 @@ impl HookExceptionFormatter {
         ctx: Value,
         fallback: &'static str,
     ) -> HookFormatStart {
-        if is_cancelled_exception(w, exc) {
+        if exc.is_panic() {
             w.rethrow_exception(exc, ctx);
-            return HookFormatStart::Cancelled;
+            return HookFormatStart::Rethrown;
         }
         Self::start(w, pool, exc, fallback)
     }
@@ -558,9 +621,9 @@ impl HookExceptionFormatter {
 
     fn resume(&mut self, w: &mut OSWorker, pool: &RootPool, hook_ret: Value) -> HookFormatResume {
         if let Some((exc, ctx)) = w.take_exception() {
-            if is_cancelled_exception(w, exc) {
+            if exc.is_panic() {
                 w.rethrow_exception(exc, ctx);
-                return HookFormatResume::Cancelled;
+                return HookFormatResume::Rethrown;
             }
             return HookFormatResume::Ready(self.fallback.to_string());
         }
@@ -572,42 +635,35 @@ impl HookExceptionFormatter {
 }
 
 enum HashFrame {
-    Tuple {
-        r_tup: usize,
+    Children {
+        r_val: usize,
+        layout: ObjectLayout,
         idx: usize,
         len: usize,
-        acc: u64,
-    },
-    InstanceFields {
-        r_inst: usize,
-        type_args: usize,
-        field_count: usize,
-        idx: usize,
-        acc: u64,
+        acc: HashAcc,
     },
     AfterCustomHook {
         r_hasher: usize,
     },
     Cell,
-    Array {
-        r_arr: usize,
-        idx: usize,
-        len: usize,
-        acc: u64,
-    },
     Map {
         entries: Vec<(usize, usize)>,
         idx: usize,
-        doing_val: bool,
-        cur_kh: u64,
-        sum_acc: u64,
-        xor_acc: u64,
+        key_hash: Option<u32>,
+        acc: HashAcc,
     },
 }
 
 struct HashDriver {
     frames: Vec<HashFrame>,
-    active: Vec<usize>,
+    /// The containers of `frames`, each with `hooks_run` from when it was opened.
+    open: Vec<(usize, usize)>,
+    walk: HashWalk,
+    /// The containers in `walk.known` that `known` can find after a collection.
+    done: Vec<(usize, u32)>,
+    /// The collection that the addresses in `walk.known` are from.
+    epoch: Option<u64>,
+    hooks_run: usize,
     pending_r_val: Option<usize>,
     pending_res: Option<Result<u32, String>>,
 }
@@ -616,10 +672,58 @@ impl HashDriver {
     fn new(r_val: usize) -> Self {
         Self {
             frames: Vec::new(),
-            active: Vec::new(),
+            open: Vec::new(),
+            walk: HashWalk::default(),
+            done: Vec::new(),
+            epoch: None,
+            hooks_run: 0,
             pending_r_val: Some(r_val),
             pending_res: None,
         }
+    }
+
+    /// The containers whose hash is known or being computed, by current address.
+    fn known(&mut self, w: &OSWorker, pool: &RootPool) -> &mut HashMap<u64, Option<u32>> {
+        let epoch = w.heap().gc_epoch();
+        if self.epoch.replace(epoch) != Some(epoch) {
+            let payload = |r| value_raw_payload(pool.get(w, r));
+            let done = self.done.iter().map(|&(r, hash)| (payload(r), Some(hash)));
+            let open = self.open.iter().map(|&(r, _)| (payload(r), None));
+            self.walk.known = Some(Box::new(done.chain(open).collect()));
+        }
+        self.walk.known.get_or_insert_default()
+    }
+
+    fn open(&mut self, w: &OSWorker, pool: &RootPool, r_val: usize, frame: HashFrame) {
+        let payload = value_raw_payload(pool.get(w, r_val));
+        self.known(w, pool).insert(payload, None);
+        self.open.push((r_val, self.hooks_run));
+        self.frames.push(frame);
+    }
+
+    fn open_children(&mut self, w: &OSWorker, pool: &RootPool, r_val: usize, layout: ObjectLayout) {
+        let val = pool.get(w, r_val);
+        let len = unsafe { Children::of(val, layout) }.len();
+        let frame = HashFrame::Children {
+            r_val,
+            layout,
+            idx: 0,
+            len,
+            acc: unsafe { HashAcc::children(val, layout, len) },
+        };
+        self.open(w, pool, r_val, frame);
+    }
+
+    fn close(&mut self, w: &OSWorker, pool: &RootPool, hash: u32) {
+        self.frames.pop();
+        let (r_val, hooks_run) = self.open.pop().expect("a container frame is open");
+        let payload = value_raw_payload(pool.get(w, r_val));
+        self.known(w, pool).remove(&payload);
+        // A shared value with a custom hook runs it once for every parent.
+        if hooks_run == self.hooks_run && self.walk.finish(payload, hash) {
+            self.done.push((r_val, hash));
+        }
+        self.pending_res = Some(Ok(hash));
     }
 
     fn step(
@@ -633,9 +737,14 @@ impl HashDriver {
                 return DriverStep::Done(Ok(1));
             };
             let finish_val = unsafe { finish_default_hasher_via_class(w, pool.get(w, r_hasher)) };
-            self.active.pop();
             if w.has_exception() {
                 return DriverStep::Done(Ok(1));
+            }
+            // The hook may have changed any value that was hashed before.
+            self.hooks_run += 1;
+            if self.walk.steps > HASH_MEMO_AFTER {
+                self.done.clear();
+                self.epoch = None;
             }
             let h = finish_val.as_int().unwrap_or(0).cast_unsigned();
             self.pending_res = Some(Ok(fold_hash_u32(splitmix64(h))));
@@ -651,50 +760,29 @@ impl HashDriver {
                     return DriverStep::Done(Ok(h_u32));
                 };
                 match top {
-                    HashFrame::Tuple { acc, .. }
-                    | HashFrame::InstanceFields { acc, .. }
-                    | HashFrame::Array { acc, .. } => {
-                        *acc = splitmix64(acc.rotate_left(13) ^ u64::from(h_u32));
-                    }
+                    HashFrame::Children { acc, .. } => acc.add_child(h_u32),
                     HashFrame::Cell => {
-                        self.frames.pop();
-                        self.active.pop();
-                        self.pending_res = Some(Ok(h_u32));
+                        self.close(w, pool, h_u32);
                         continue;
                     }
-                    HashFrame::Map {
-                        doing_val,
-                        cur_kh,
-                        sum_acc,
-                        xor_acc,
-                        ..
-                    } => {
-                        if !*doing_val {
-                            *cur_kh = u64::from(h_u32);
-                            *doing_val = true;
-                        } else {
-                            let vh = u64::from(h_u32);
-                            let mix = splitmix64(
-                                cur_kh.rotate_left(19) ^ splitmix64(vh ^ 0x9e37_79b9_7f4a_7c15),
-                            );
-                            *sum_acc = sum_acc.wrapping_add(mix);
-                            *xor_acc ^= mix;
-                            *doing_val = false;
-                        }
-                    }
+                    HashFrame::Map { key_hash, acc, .. } => match key_hash.take() {
+                        None => *key_hash = Some(h_u32),
+                        Some(kh) => acc.add_entry(kh, h_u32),
+                    },
                     HashFrame::AfterCustomHook { .. } => unreachable!(),
                 }
             }
 
             if let Some(r_val) = self.pending_r_val.take() {
-                let tmark = w.root_mark();
-                let mut active_roots = pool.push_active_roots(w, &self.active);
-                let val = pool.get(w, r_val);
-                let fast =
-                    unsafe { hash_value_depth_fast(w, val, &mut active_roots, self.frames.len()) };
-                w.pop_roots_to(tmark);
+                self.known(w, pool);
+                self.walk.depth = self.open.len();
+                let steps = self.walk.steps;
+                let fast = unsafe { hash_value_depth_fast(w, pool.get(w, r_val), &mut self.walk) };
                 match fast {
                     Ok(h) => {
+                        if self.walk.steps > steps.max(HASH_MEMO_AFTER) {
+                            self.done.push((r_val, h));
+                        }
                         self.pending_res = Some(Ok(h));
                         continue;
                     }
@@ -705,29 +793,14 @@ impl HashDriver {
                 let val = pool.get(w, r_val);
                 match unsafe { value_layout(val) } {
                     Some(ObjectLayout::Cell) => {
-                        self.active.push(r_val);
                         let inner = unsafe {
                             (*value_as_raw_ptr(val).cast::<CellObject>())
                                 .value
                                 .get_relaxed()
                         };
                         let r_inner = pool.push(w, inner);
-                        self.frames.push(HashFrame::Cell);
+                        self.open(w, pool, r_val, HashFrame::Cell);
                         self.pending_r_val = Some(r_inner);
-                    }
-                    Some(ObjectLayout::Tuple) => {
-                        let raw = value_as_raw_ptr(val);
-                        let tup = unsafe {
-                            ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                        };
-                        let len = unsafe { *tup.as_ref().len() } as usize;
-                        self.active.push(r_val);
-                        self.frames.push(HashFrame::Tuple {
-                            r_tup: r_val,
-                            idx: 0,
-                            len,
-                            acc: 0x243f_6a88_85a3_08d3u64 ^ (len as u64),
-                        });
                     }
                     Some(ObjectLayout::Instance) => {
                         let raw = value_as_raw_ptr(val);
@@ -735,13 +808,11 @@ impl HashDriver {
                             ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
                         };
                         let cls_ref = unsafe { inst.as_ref().class().as_ref() };
-                        self.active.push(r_val);
                         if unsafe {
                             crate::ops::has_custom_structural_hook(w, cls_ref, val, HookKind::Hash)
                         } {
                             let hasher = unsafe { new_default_hasher_via_class(w) };
                             if w.has_exception() || hasher.is_null() {
-                                self.active.pop();
                                 return DriverStep::Done(Ok(1));
                             }
                             let r_hasher = pool.push(w, hasher);
@@ -764,19 +835,9 @@ impl HashDriver {
                                 self.frames.push(HashFrame::AfterCustomHook { r_hasher });
                                 return DriverStep::Call(call);
                             }
-                            self.active.pop();
                             return DriverStep::Done(Ok(1));
                         }
-                        let type_tag = cls_ref.type_tag().raw();
-                        let type_args = usize::from(*cls_ref.type_args());
-                        let field_count = usize::from(*cls_ref.field_count());
-                        self.frames.push(HashFrame::InstanceFields {
-                            r_inst: r_val,
-                            type_args,
-                            field_count,
-                            idx: 0,
-                            acc: 0x3b9a_ca00_1f83_d9abu64 ^ type_tag,
-                        });
+                        self.open_children(w, pool, r_val, ObjectLayout::Instance);
                     }
                     Some(ObjectLayout::RustInstance) => {
                         let raw = value_as_raw_ptr(val);
@@ -810,7 +871,6 @@ impl HashDriver {
                                     Some(r_hasher),
                                 )
                             } {
-                                self.active.push(r_val);
                                 self.frames.push(HashFrame::AfterCustomHook { r_hasher });
                                 return DriverStep::Call(call);
                             }
@@ -819,30 +879,21 @@ impl HashDriver {
                         unreachable!("hash_value_depth_fast handles non-hooked RustInstance");
                     }
                     Some(ObjectLayout::EnumVariant) => {
-                        if let Some((iface, method_idx)) =
-                            lookup_structural_iface(w, HookKind::Hash)
-                            && unsafe {
-                                resolve_custom_interface_method(w, val, Some(iface), method_idx)
-                                    .is_some()
-                            }
-                        {
+                        if unsafe { lookup_custom_enum_hook(w, val, HookKind::Hash) }.is_some() {
                             let hasher = unsafe { new_default_hasher_via_class(w) };
                             if w.has_exception() || hasher.is_null() {
                                 return DriverStep::Done(Ok(1));
                             }
                             let r_hasher = pool.push(w, hasher);
                             if let Some(call) = unsafe {
-                                resolve_virtual_hook_call(
+                                resolve_enum_hook_call(
                                     w,
                                     pool,
                                     r_val,
-                                    Some(iface),
-                                    u32::try_from(method_idx)
-                                        .expect("Equals.hash method index fits u32"),
+                                    HookKind::Hash,
                                     Some(r_hasher),
                                 )
                             } {
-                                self.active.push(r_val);
                                 self.frames.push(HashFrame::AfterCustomHook { r_hasher });
                                 return DriverStep::Call(call);
                             }
@@ -850,28 +901,18 @@ impl HashDriver {
                         }
                         unreachable!("hash_value_depth_fast handles non-hooked EnumVariant");
                     }
-                    Some(ObjectLayout::Array) => {
-                        let cur_arr = value_as_raw_ptr(val).cast::<ArrayObject>();
-                        let (len, _) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-                        self.active.push(r_val);
-                        self.frames.push(HashFrame::Array {
-                            r_arr: r_val,
-                            idx: 0,
-                            len,
-                            acc: 0x6a09_e667_f3bc_c908u64 ^ (len as u64),
-                        });
+                    Some(layout @ (ObjectLayout::Tuple | ObjectLayout::Array)) => {
+                        self.open_children(w, pool, r_val, layout);
                     }
                     Some(ObjectLayout::Map) => {
-                        self.active.push(r_val);
                         let entries = pool.push_map_entries_snapshot(w, val);
-                        self.frames.push(HashFrame::Map {
+                        let frame = HashFrame::Map {
+                            acc: HashAcc::map(entries.len()),
                             entries,
                             idx: 0,
-                            doing_val: false,
-                            cur_kh: 0,
-                            sum_acc: 0,
-                            xor_acc: 0,
-                        });
+                            key_hash: None,
+                        };
+                        self.open(w, pool, r_val, frame);
                     }
                     _ => unreachable!("hash_value_depth_fast handles all non-container layouts"),
                 }
@@ -882,91 +923,38 @@ impl HashDriver {
                 return DriverStep::Done(Ok(1));
             };
             match top {
-                HashFrame::Tuple {
-                    r_tup,
+                HashFrame::Children {
+                    r_val,
+                    layout,
                     idx,
                     len,
                     acc,
                 } => {
-                    if *idx >= *len {
-                        let out = fold_hash_u32(*acc);
-                        self.frames.pop();
-                        self.active.pop();
-                        self.pending_res = Some(Ok(out));
-                    } else {
-                        let i = *idx;
+                    let child = unsafe { child_at(pool.get(w, *r_val), *layout, *idx) };
+                    if let Some(child) = child
+                        && *idx < *len
+                    {
                         *idx += 1;
-                        let cur_raw = value_as_raw_ptr(pool.get(w, *r_tup));
-                        let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
-                        self.pending_r_val = Some(pool.push(w, elem));
-                    }
-                }
-                HashFrame::InstanceFields {
-                    r_inst,
-                    type_args,
-                    field_count,
-                    idx,
-                    acc,
-                } => {
-                    if *idx >= *field_count {
-                        let out = fold_hash_u32(*acc);
-                        self.frames.pop();
-                        self.active.pop();
-                        self.pending_res = Some(Ok(out));
+                        self.pending_r_val = Some(pool.push(w, child));
                     } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
-                        let fv = unsafe {
-                            (*instance_slots_ptr(cur_raw).add(*type_args + i)).get_relaxed()
-                        };
-                        self.pending_r_val = Some(pool.push(w, fv));
-                    }
-                }
-                HashFrame::Array {
-                    r_arr,
-                    idx,
-                    len,
-                    acc,
-                } => {
-                    let cur_arr = value_as_raw_ptr(pool.get(w, *r_arr)).cast::<ArrayObject>();
-                    let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-                    if *idx >= *len || *idx >= cur_len {
-                        let out = fold_hash_u32(*acc);
-                        self.frames.pop();
-                        self.active.pop();
-                        self.pending_res = Some(Ok(out));
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let data =
-                            unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                        let elem = unsafe { (*data.add(i)).get_relaxed() };
-                        self.pending_r_val = Some(pool.push(w, elem));
+                        let hash = acc.finish();
+                        self.close(w, pool, hash);
                     }
                 }
                 HashFrame::Map {
                     entries,
                     idx,
-                    doing_val,
-                    sum_acc,
-                    xor_acc,
-                    ..
+                    key_hash,
+                    acc,
                 } => {
                     if *idx >= entries.len() {
-                        let count = entries.len() as u64;
-                        let out = fold_hash_u32(splitmix64(
-                            0xbb67_ae85_84ca_a73bu64 ^ count ^ *sum_acc ^ xor_acc.rotate_left(7),
-                        ));
-                        self.frames.pop();
-                        self.active.pop();
-                        self.pending_res = Some(Ok(out));
-                    } else if !*doing_val {
+                        let hash = acc.finish();
+                        self.close(w, pool, hash);
+                    } else if key_hash.is_none() {
                         self.pending_r_val = Some(entries[*idx].0);
                     } else {
-                        let r_v = entries[*idx].1;
+                        self.pending_r_val = Some(entries[*idx].1);
                         *idx += 1;
-                        self.pending_r_val = Some(r_v);
                     }
                 }
                 HashFrame::AfterCustomHook { .. } | HashFrame::Cell => unreachable!(),
@@ -1065,7 +1053,7 @@ struct FormatOpDriver {
     mode: FormatOpDriverMode,
 }
 
-impl FormatOpDriver {
+impl Driver for FormatOpDriver {
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -1118,23 +1106,11 @@ enum MapEntryStage {
 }
 
 enum EqFrame {
-    Instance {
+    Children {
         r_l: usize,
         r_r: usize,
-        type_args: usize,
-        field_count: usize,
+        layout: ObjectLayout,
         idx: usize,
-    },
-    Array {
-        r_l: usize,
-        r_r: usize,
-        idx: usize,
-    },
-    Tuple {
-        r_l: usize,
-        r_r: usize,
-        idx: usize,
-        len: usize,
     },
     Map {
         entries: Vec<(usize, usize, u32)>,
@@ -1146,145 +1122,122 @@ enum EqFrame {
     },
     /// Isolates candidate key comparison so `false` advances to the next candidate
     /// instead of failing the outer `EqDriver`.
-    CandidateBarrier,
+    CandidateBarrier {
+        hooks_run: usize,
+        done: usize,
+    },
     AfterEqHook,
 }
 
-impl EqFrame {
-    #[inline]
-    const fn tracks_active(&self) -> bool {
-        matches!(
-            self,
-            Self::Instance { .. } | Self::Array { .. } | Self::Tuple { .. } | Self::Map { .. }
-        )
-    }
-}
-
-const EQ_DRIVER_MAX_SEEN_EQUAL: usize = 65_536;
-
 struct EqDriver {
     frames: Vec<EqFrame>,
-    active: Vec<(usize, usize)>,
-    active_flags: Vec<(bool, bool)>,
-    seen_roots: Vec<(usize, usize)>,
-    seen_index: HashSet<(u64, u64)>,
-    seen_epoch: u64,
+    /// The pairs of the container frames, each with `hooks_run` from when it was opened.
+    open: Vec<(usize, usize, usize)>,
+    /// The pairs that were found equal without running a hook.
+    done: Vec<(usize, usize)>,
+    /// The addresses of `open` and `done`, which all count as equal. A finished
+    /// pair may rest on an open one: a mismatch fails every frame down to the
+    /// nearest `CandidateBarrier`, and drops the pairs finished since then.
+    equal: HashSet<(u64, u64)>,
+    /// The collection that the addresses in `equal` are from.
+    epoch: Option<u64>,
+    hooks_run: usize,
     pending_pair: Option<(usize, usize)>,
     pending_res: Option<bool>,
 }
 
-struct PoppedActiveEq {
-    r_l: usize,
-    r_r: usize,
-    used_hook: bool,
-    used_cycle: bool,
+impl Driver for EqDriver {
+    fn step(
+        &mut self,
+        w: &mut OSWorker,
+        pool: &RootPool,
+        hook_ret: Option<Value>,
+    ) -> DriverStep<Value> {
+        match self.run(w, pool, hook_ret) {
+            DriverStep::Done(eq) => DriverStep::Done(Value::boolean(eq)),
+            DriverStep::Call(c) => DriverStep::Call(c),
+        }
+    }
 }
 
 impl EqDriver {
     fn new(r_l: usize, r_r: usize) -> Self {
         Self {
             frames: Vec::new(),
-            active: Vec::new(),
-            active_flags: Vec::new(),
-            seen_roots: Vec::new(),
-            seen_index: HashSet::new(),
-            seen_epoch: 0,
+            open: Vec::new(),
+            done: Vec::new(),
+            equal: HashSet::new(),
+            epoch: None,
+            hooks_run: 0,
             pending_pair: Some((r_l, r_r)),
             pending_res: None,
         }
     }
 
-    #[inline]
-    fn push_active(&mut self, r_l: usize, r_r: usize) {
-        self.active.push((r_l, r_r));
-        self.active_flags.push((false, false));
+    fn key(w: &OSWorker, pool: &RootPool, l: usize, r: usize) -> (u64, u64) {
+        (
+            value_raw_payload(pool.get(w, l)),
+            value_raw_payload(pool.get(w, r)),
+        )
     }
 
-    #[inline]
-    fn pop_frame(&mut self) -> Option<(EqFrame, Option<PoppedActiveEq>)> {
-        let f = self.frames.pop()?;
-        let popped = if f.tracks_active() {
-            let (r_l, r_r) = self.active.pop()?;
-            let (used_hook, used_cycle) = self.active_flags.pop().unwrap_or((true, true));
-            if let Some(parent_flags) = self.active_flags.last_mut() {
-                parent_flags.0 |= used_hook;
-                parent_flags.1 |= used_cycle;
-            }
-            Some(PoppedActiveEq {
-                r_l,
-                r_r,
-                used_hook,
-                used_cycle,
-            })
-        } else {
-            None
-        };
-        Some((f, popped))
-    }
-
-    #[inline]
-    fn finish_container_frame_equal(&mut self, w: &OSWorker, pool: &RootPool) {
-        if let Some((_, Some(popped))) = self.pop_frame()
-            && !popped.used_hook
-            && !popped.used_cycle
-        {
-            self.record_seen_equal(w, pool, popped.r_l, popped.r_r);
-        }
-    }
-
-    /// Invalidates all memoized structural equalities after a custom BAML hook runs
-    /// (since the hook may mutate heap objects or have observable side effects) and
-    /// marks the enclosing frame as hook-dependent.
-    #[inline]
-    fn on_custom_hook_ran(&mut self) {
-        self.seen_roots.clear();
-        self.seen_index.clear();
-        if let Some(flags) = self.active_flags.last_mut() {
-            flags.0 = true;
-        }
-    }
-
-    fn ensure_seen_fresh(&mut self, w: &OSWorker, pool: &RootPool) {
+    /// The pairs that count as equal, by current address.
+    fn equal(&mut self, w: &OSWorker, pool: &RootPool) -> &mut HashSet<(u64, u64)> {
         let epoch = w.heap().gc_epoch();
-        if epoch != self.seen_epoch {
-            self.seen_index.clear();
-            for &(rl, rr) in &self.seen_roots {
-                let lp = value_raw_payload(pool.get(w, rl));
-                let rp = value_raw_payload(pool.get(w, rr));
-                self.seen_index.insert((lp.min(rp), lp.max(rp)));
+        if self.epoch.replace(epoch) != Some(epoch) {
+            let open = self.open.iter().map(|&(l, r, _)| (l, r));
+            let pairs = open.chain(self.done.iter().copied());
+            self.equal = pairs.map(|(l, r)| Self::key(w, pool, l, r)).collect();
+        }
+        &mut self.equal
+    }
+
+    fn open(&mut self, w: &OSWorker, pool: &RootPool, l: usize, r: usize, frame: EqFrame) {
+        self.equal(w, pool).insert(Self::key(w, pool, l, r));
+        self.open.push((l, r, self.hooks_run));
+        self.frames.push(frame);
+    }
+
+    /// Ends the top container frame, whose pair is equal.
+    fn close(&mut self, w: &OSWorker, pool: &RootPool) {
+        self.frames.pop();
+        let (l, r, hooks_run) = self.open.pop().expect("a container frame is open");
+        if hooks_run == self.hooks_run {
+            self.done.push((l, r));
+        } else {
+            self.equal(w, pool).remove(&Self::key(w, pool, l, r));
+        }
+        self.pending_res = Some(true);
+    }
+
+    fn forget_done(&mut self, w: &OSWorker, pool: &RootPool, keep: usize) {
+        for (l, r) in self.done.split_off(keep) {
+            self.equal(w, pool).remove(&Self::key(w, pool, l, r));
+        }
+    }
+
+    /// After a mismatch, ends every frame down to the nearest candidate
+    /// barrier. Returns `false` if there is none.
+    fn fail_to_barrier(&mut self, w: &OSWorker, pool: &RootPool) -> bool {
+        while let Some(frame) = self.frames.pop() {
+            match frame {
+                EqFrame::CandidateBarrier { hooks_run, done } => {
+                    // A hook run since then has dropped the older pairs already.
+                    let keep = if hooks_run == self.hooks_run { done } else { 0 };
+                    self.forget_done(w, pool, keep);
+                    return true;
+                }
+                EqFrame::Children { .. } | EqFrame::Map { .. } => {
+                    let (l, r, _) = self.open.pop().expect("a container frame is open");
+                    self.equal(w, pool).remove(&Self::key(w, pool, l, r));
+                }
+                EqFrame::AfterEqHook => {}
             }
-            self.seen_epoch = epoch;
         }
+        false
     }
 
-    fn is_seen_equal(&mut self, w: &OSWorker, pool: &RootPool, lp: u64, rp: u64) -> bool {
-        if self.seen_roots.is_empty() {
-            return false;
-        }
-        self.ensure_seen_fresh(w, pool);
-        self.seen_index.contains(&(lp.min(rp), lp.max(rp)))
-    }
-
-    fn record_seen_equal(&mut self, w: &OSWorker, pool: &RootPool, r_l: usize, r_r: usize) {
-        if self.seen_roots.len() >= EQ_DRIVER_MAX_SEEN_EQUAL {
-            return;
-        }
-        self.ensure_seen_fresh(w, pool);
-        let lp = value_raw_payload(pool.get(w, r_l));
-        let rp = value_raw_payload(pool.get(w, r_r));
-        if self.seen_index.insert((lp.min(rp), lp.max(rp))) {
-            self.seen_roots.push((r_l, r_r));
-        }
-    }
-
-    #[inline]
-    fn is_active_pair(&self, w: &OSWorker, pool: &RootPool, lp: u64, rp: u64) -> bool {
-        self.active.iter().any(|&(rl, rr)| {
-            value_raw_payload(pool.get(w, rl)) == lp && value_raw_payload(pool.get(w, rr)) == rp
-        })
-    }
-
-    fn step(
+    fn run(
         &mut self,
         w: &mut OSWorker,
         pool: &RootPool,
@@ -1294,7 +1247,9 @@ impl EqDriver {
             match self.frames.last_mut() {
                 Some(EqFrame::AfterEqHook) => {
                     self.frames.pop();
-                    self.on_custom_hook_ran();
+                    // The hook may have changed any value that was compared before.
+                    self.hooks_run += 1;
+                    self.forget_done(w, pool, 0);
                     self.pending_res = Some(ret.as_boolean().unwrap_or(false));
                 }
                 _ => return DriverStep::Done(false),
@@ -1304,19 +1259,12 @@ impl EqDriver {
         loop {
             if let Some(eq) = self.pending_res.take() {
                 if !eq {
-                    let mut hit_barrier = false;
-                    while let Some((f, _)) = self.pop_frame() {
-                        if matches!(f, EqFrame::CandidateBarrier) {
-                            hit_barrier = true;
-                            break;
-                        }
-                    }
-                    if !hit_barrier {
+                    if !self.fail_to_barrier(w, pool) {
                         return DriverStep::Done(false);
                     }
                     continue;
                 }
-                if matches!(self.frames.last(), Some(EqFrame::CandidateBarrier)) {
+                if matches!(self.frames.last(), Some(EqFrame::CandidateBarrier { .. })) {
                     self.frames.pop();
                     if let Some(EqFrame::Map { cur_rv, stage, .. }) = self.frames.last_mut() {
                         let found_rv = match stage {
@@ -1345,25 +1293,17 @@ impl EqDriver {
             if let Some((r_l, r_r)) = self.pending_pair.take() {
                 let vl = pool.get(w, r_l);
                 let vr = pool.get(w, r_r);
-                if vl.is_object() && vr.is_object() {
-                    let lp = value_raw_payload(vl);
-                    let rp = value_raw_payload(vr);
-                    if lp == rp {
-                        self.pending_res = Some(true);
-                        continue;
-                    }
-                    if self.is_seen_equal(w, pool, lp, rp) {
-                        self.pending_res = Some(true);
-                        continue;
-                    }
+                if vl.is_object()
+                    && vr.is_object()
+                    && value_raw_payload(vl) == value_raw_payload(vr)
+                {
+                    self.pending_res = Some(true);
+                    continue;
                 }
                 // Delegate leaves, layout/class/type_args/length mismatches, and empty
-                // containers to `value_eq_depth_fast` at `MAX_RECURSION_DEPTH` BEFORE the
-                // active-pair shortcut so hook-mutated map/array lengths are still rejected.
-                let mut empty_active = Vec::new();
-                let fast = unsafe {
-                    value_eq_depth_fast(w, vl, vr, MAX_RECURSION_DEPTH, &mut empty_active)
-                };
+                // containers to `value_eq_shallow` BEFORE the
+                // `equal` shortcut so hook-mutated map/array lengths are still rejected.
+                let fast = unsafe { value_eq_shallow(w, vl, vr) };
                 if let Ok(eq) = fast {
                     if w.has_exception() {
                         return DriverStep::Done(false);
@@ -1376,11 +1316,10 @@ impl EqDriver {
                 let vr = pool.get(w, r_r);
                 if vl.is_object()
                     && vr.is_object()
-                    && self.is_active_pair(w, pool, value_raw_payload(vl), value_raw_payload(vr))
+                    && self
+                        .equal(w, pool)
+                        .contains(&(value_raw_payload(vl), value_raw_payload(vr)))
                 {
-                    if let Some(flags) = self.active_flags.last_mut() {
-                        flags.1 = true;
-                    }
                     self.pending_res = Some(true);
                     continue;
                 }
@@ -1465,14 +1404,14 @@ impl EqDriver {
                             self.frames.push(EqFrame::AfterEqHook);
                             return DriverStep::Call(call);
                         }
-                        self.push_active(r_l, r_r);
-                        self.frames.push(EqFrame::Instance {
+                        let layout = ObjectLayout::Instance;
+                        let frame = EqFrame::Children {
                             r_l,
                             r_r,
-                            type_args: usize::from(*cls_ref.type_args()),
-                            field_count: usize::from(*cls_ref.field_count()),
+                            layout,
                             idx: 0,
-                        });
+                        };
+                        self.open(w, pool, r_l, r_r, frame);
                     }
                     Some(ObjectLayout::RustInstance) => {
                         let ia = unsafe {
@@ -1495,7 +1434,7 @@ impl EqDriver {
                             self.frames.push(EqFrame::AfterEqHook);
                             return DriverStep::Call(call);
                         }
-                        unreachable!("value_eq_depth_fast handles non-hooked RustInstance");
+                        unreachable!("value_eq_shallow handles non-hooked RustInstance");
                     }
                     Some(ObjectLayout::EnumVariant) => {
                         let a = value_as_raw_ptr(vl).cast::<bex2_heap_types::EnumVariantObject>();
@@ -1504,42 +1443,22 @@ impl EqDriver {
                             self.pending_res = Some(false);
                             continue;
                         }
-                        if let Some((iface, method_idx)) = lookup_structural_iface(w, HookKind::Eq)
-                            && let Some(call) = unsafe {
-                                resolve_virtual_hook_call(
-                                    w,
-                                    pool,
-                                    r_l,
-                                    Some(iface),
-                                    u32::try_from(method_idx)
-                                        .expect("Equals.eq method index fits u32"),
-                                    Some(r_r),
-                                )
-                            }
+                        if let Some(call) =
+                            unsafe { resolve_enum_hook_call(w, pool, r_l, HookKind::Eq, Some(r_r)) }
                         {
                             self.frames.push(EqFrame::AfterEqHook);
                             return DriverStep::Call(call);
                         }
                         self.pending_res = Some(unsafe { (*a).index == (*b).index });
                     }
-                    Some(ObjectLayout::Array) => {
-                        self.push_active(r_l, r_r);
-                        self.frames.push(EqFrame::Array { r_l, r_r, idx: 0 });
-                    }
-                    Some(ObjectLayout::Tuple) => {
-                        let ta = unsafe {
-                            ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(
-                                value_as_raw_ptr(vl).cast(),
-                            ))
-                        };
-                        let len = unsafe { *ta.as_ref().len() } as usize;
-                        self.push_active(r_l, r_r);
-                        self.frames.push(EqFrame::Tuple {
+                    Some(layout @ (ObjectLayout::Tuple | ObjectLayout::Array)) => {
+                        let frame = EqFrame::Children {
                             r_l,
                             r_r,
+                            layout,
                             idx: 0,
-                            len,
-                        });
+                        };
+                        self.open(w, pool, r_l, r_r, frame);
                     }
                     Some(ObjectLayout::Map) => {
                         let entries = pool.push_map_entries_with_hashes_snapshot(w, vl);
@@ -1551,17 +1470,17 @@ impl EqDriver {
                             self.pending_res = Some(false);
                             continue;
                         }
-                        self.push_active(r_l, r_r);
-                        self.frames.push(EqFrame::Map {
+                        let frame = EqFrame::Map {
                             entries,
                             r_other: r_r,
                             idx: 0,
                             cur_rk: 0,
                             cur_rv: 0,
                             stage: MapEntryStage::NextEntry,
-                        });
+                        };
+                        self.open(w, pool, r_l, r_r, frame);
                     }
-                    _ => unreachable!("value_eq_depth_fast handles all non-container layouts"),
+                    _ => unreachable!("value_eq_shallow handles all non-container layouts"),
                 }
                 continue;
             }
@@ -1570,64 +1489,22 @@ impl EqDriver {
                 return DriverStep::Done(true);
             };
             match top {
-                EqFrame::Instance {
+                EqFrame::Children {
                     r_l,
                     r_r,
-                    type_args,
-                    field_count,
+                    layout,
                     idx,
                 } => {
-                    if *idx >= *field_count {
-                        self.finish_container_frame_equal(w, pool);
-                        self.pending_res = Some(true);
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let cur_l = value_as_raw_ptr(pool.get(w, *r_l));
-                        let cur_r = value_as_raw_ptr(pool.get(w, *r_r));
-                        let vl = unsafe {
-                            (*instance_slots_ptr(cur_l).add(*type_args + i)).get_relaxed()
-                        };
-                        let vr = unsafe {
-                            (*instance_slots_ptr(cur_r).add(*type_args + i)).get_relaxed()
-                        };
-                        self.pending_pair = Some(pool.push_pair(w, vl, vr));
-                    }
-                }
-                EqFrame::Array { r_l, r_r, idx } => {
-                    let cur_l = value_as_raw_ptr(pool.get(w, *r_l)).cast::<ArrayObject>();
-                    let cur_r = value_as_raw_ptr(pool.get(w, *r_r)).cast::<ArrayObject>();
-                    let (len_l, stl) = unsafe { snapshot_array_len_and_storage(cur_l) };
-                    let (len_r, str_) = unsafe { snapshot_array_len_and_storage(cur_r) };
-                    if len_l != len_r {
-                        self.pending_res = Some(false);
-                    } else if *idx >= len_l {
-                        self.finish_container_frame_equal(w, pool);
-                        self.pending_res = Some(true);
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let dl =
-                            unsafe { array_storage_data_ptr(stl.addr().as_ptr().cast::<u8>()) };
-                        let dr =
-                            unsafe { array_storage_data_ptr(str_.addr().as_ptr().cast::<u8>()) };
-                        let vl = unsafe { (*dl.add(i)).get_relaxed() };
-                        let vr = unsafe { (*dr.add(i)).get_relaxed() };
-                        self.pending_pair = Some(pool.push_pair(w, vl, vr));
-                    }
-                }
-                EqFrame::Tuple { r_l, r_r, idx, len } => {
-                    if *idx >= *len {
-                        self.finish_container_frame_equal(w, pool);
-                        self.pending_res = Some(true);
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let cur_l = value_as_raw_ptr(pool.get(w, *r_l));
-                        let cur_r = value_as_raw_ptr(pool.get(w, *r_r));
-                        let vl = unsafe { (*tuple_data_ptr(cur_l).add(i)).value };
-                        let vr = unsafe { (*tuple_data_ptr(cur_r).add(i)).value };
-                        self.pending_pair = Some(pool.push_pair(w, vl, vr));
+                    let (vl, vr) = (pool.get(w, *r_l), pool.get(w, *r_r));
+                    match unsafe { (child_at(vl, *layout, *idx), child_at(vr, *layout, *idx)) } {
+                        (Some(a), Some(b)) => {
+                            *idx += 1;
+                            self.pending_pair = Some(pool.push_pair(w, a, b));
+                        }
+                        (None, None) => {
+                            self.close(w, pool);
+                        }
+                        _ => self.pending_res = Some(false),
                     }
                 }
                 EqFrame::Map { .. } => {
@@ -1635,7 +1512,7 @@ impl EqDriver {
                         return DriverStep::Call(call);
                     }
                 }
-                EqFrame::CandidateBarrier | EqFrame::AfterEqHook => unreachable!(),
+                EqFrame::CandidateBarrier { .. } | EqFrame::AfterEqHook => unreachable!(),
             }
         }
     }
@@ -1652,7 +1529,7 @@ impl EqDriver {
         let tmark = w.root_mark();
         let v_other = pool.get(w, r_other);
         let tr_other = w.push_root(v_other);
-        let (raw_cands, _snapshot_epoch, _len, _used) =
+        let (raw_cands, _snapshot_epoch) =
             unsafe { map_collect_seqlock_candidates_rooted(w, tr_other, hash) };
         w.pop_roots_to(tmark);
         let raw_pairs: Vec<(Value, Value)> =
@@ -1683,8 +1560,7 @@ impl EqDriver {
         match stage {
             MapEntryStage::NextEntry => {
                 if *idx >= entries.len() {
-                    self.finish_container_frame_equal(w, pool);
-                    self.pending_res = Some(true);
+                    self.close(w, pool);
                     return None;
                 }
                 let (rk, rv, stored_hash) = entries[*idx];
@@ -1706,7 +1582,10 @@ impl EqDriver {
                 let ck = candidates[*cand_idx].0;
                 let rk = *cur_rk;
                 *cand_idx += 1;
-                self.frames.push(EqFrame::CandidateBarrier);
+                self.frames.push(EqFrame::CandidateBarrier {
+                    hooks_run: self.hooks_run,
+                    done: self.done.len(),
+                });
                 self.pending_pair = Some((ck, rk));
                 None
             }
@@ -1724,6 +1603,29 @@ pub(crate) enum MapOpKind {
     Remove,
     RemoveOpt,
     GetOrInsert,
+    /// `map_set_member` with `present = true`.
+    AddMember,
+    /// `map_set_member` with `present = false`.
+    RemoveMember,
+}
+
+impl MapOpKind {
+    fn removes(self) -> bool {
+        matches!(self, Self::Remove | Self::RemoveOpt | Self::RemoveMember)
+    }
+
+    /// The result of the operation when it finds no entry or fails.
+    pub(crate) fn absent(self) -> Value {
+        match self {
+            Self::Has | Self::AddMember | Self::RemoveMember => Value::boolean(false),
+            Self::GetOpt | Self::RemoveOpt => Value::OMITTED,
+            Self::GetOrNull
+            | Self::Get
+            | Self::SetReturningPrev
+            | Self::Remove
+            | Self::GetOrInsert => Value::NULL,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1743,11 +1645,8 @@ pub(crate) fn value_eq_sync_fallback(
     rhs: Value,
 ) -> Result<bool, NeedsResumable> {
     let mark = w.root_mark();
-    let t_l = w.push_root(lhs);
-    let t_r = w.push_root(rhs);
-    let pool = RootPool::new(w);
-    let (r_l, r_r) = pool.push_pair(w, w.get_root(t_l), w.get_root(t_r));
-    let res = match EqDriver::new(r_l, r_r).step(w, &pool, None) {
+    let (pool, [r_l, r_r]) = RootPool::of(w, [lhs, rhs]);
+    let res = match EqDriver::new(r_l, r_r).run(w, &pool, None) {
         DriverStep::Done(eq) => Ok(eq),
         DriverStep::Call(_) => Err(NeedsResumable),
     };
@@ -1757,9 +1656,7 @@ pub(crate) fn value_eq_sync_fallback(
 
 pub(crate) fn hash_value_sync_fallback(w: &mut OSWorker, val: Value) -> Result<u32, SyncHashErr> {
     let mark = w.root_mark();
-    let t_v = w.push_root(val);
-    let pool = RootPool::new(w);
-    let r_v = pool.push(w, w.get_root(t_v));
+    let (pool, [r_v]) = RootPool::of(w, [val]);
     let res = match HashDriver::new(r_v).step(w, &pool, None) {
         DriverStep::Done(Ok(h)) => Ok(h),
         DriverStep::Done(Err(msg)) => Err(SyncHashErr::Unhashable(msg)),
@@ -1777,20 +1674,8 @@ pub(crate) fn map_op_sync_fallback(
     val: Value,
 ) -> Result<Value, SyncMapHookKind> {
     let mark = w.root_mark();
-    let t_map = w.push_root(map);
-    let t_key = w.push_root(key);
-    let t_val = w.push_root(val);
-    let pool = RootPool::new(w);
-    let r_map = pool.push(w, w.get_root(t_map));
-    let r_key = pool.push(w, w.get_root(t_key));
-    let r_val = pool.push(w, w.get_root(t_val));
-    let mut driver = MapOpDriver {
-        kind,
-        r_map,
-        r_key,
-        r_val,
-        phase: MapOpPhase::HashKey(HashDriver::new(r_key)),
-    };
+    let (pool, [r_map, r_key, r_val]) = RootPool::of(w, [map, key, val]);
+    let mut driver = MapOpDriver::new(kind, r_map, r_key, r_val);
     let res = match driver.step(w, &pool, None) {
         DriverStep::Done(v) => Ok(v),
         DriverStep::Call(_) => Err(match driver.phase {
@@ -1812,8 +1697,6 @@ enum MapOpPhase {
         hash: u32,
         retries: u32,
         snapshot_epoch: u32,
-        snapshot_len: u32,
-        snapshot_used: u32,
         candidates: Vec<(usize, usize, usize)>,
         cand_idx: usize,
         eq: EqDriver,
@@ -1822,8 +1705,6 @@ enum MapOpPhase {
         hash: u32,
         retries: u32,
         saved_epoch: u32,
-        saved_len: u32,
-        saved_used: u32,
         first_insert_bucket: Option<usize>,
         candidates: Vec<(usize, Option<usize>, usize)>,
         cand_idx: usize,
@@ -1840,7 +1721,7 @@ struct MapOpDriver {
     phase: MapOpPhase,
 }
 
-impl MapOpDriver {
+impl Driver for MapOpDriver {
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -1853,15 +1734,7 @@ impl MapOpDriver {
                     DriverStep::Call(c) => return DriverStep::Call(c),
                     DriverStep::Done(res) => {
                         if w.has_exception() {
-                            return DriverStep::Done(match self.kind {
-                                MapOpKind::Has => Value::boolean(false),
-                                MapOpKind::GetOpt | MapOpKind::RemoveOpt => Value::OMITTED,
-                                MapOpKind::GetOrNull
-                                | MapOpKind::Remove
-                                | MapOpKind::Get
-                                | MapOpKind::SetReturningPrev
-                                | MapOpKind::GetOrInsert => Value::NULL,
-                            });
+                            return DriverStep::Done(self.kind.absent());
                         }
                         match res {
                             Ok(hash) => {
@@ -1869,15 +1742,7 @@ impl MapOpDriver {
                             }
                             Err(err) => {
                                 w.throw_panic(RtPanic::UserPanic(&err));
-                                return DriverStep::Done(match self.kind {
-                                    MapOpKind::Has => Value::boolean(false),
-                                    MapOpKind::GetOpt | MapOpKind::RemoveOpt => Value::OMITTED,
-                                    MapOpKind::GetOrNull
-                                    | MapOpKind::Remove
-                                    | MapOpKind::Get
-                                    | MapOpKind::SetReturningPrev
-                                    | MapOpKind::GetOrInsert => Value::NULL,
-                                });
+                                return DriverStep::Done(self.kind.absent());
                             }
                         }
                     }
@@ -1900,7 +1765,7 @@ impl MapOpDriver {
                                 w.pop_roots_to(tmark);
                                 return self.finish_read_outcome(w, pool, found);
                             }
-                            let (raw_cands, snapshot_epoch, snapshot_len, snapshot_used) =
+                            let (raw_cands, snapshot_epoch) =
                                 unsafe { map_collect_seqlock_candidates_rooted(w, tr_map, hash) };
                             w.pop_roots_to(tmark);
                             let candidates = pool.push_indexed_pairs_from_raw(w, raw_cands);
@@ -1912,8 +1777,6 @@ impl MapOpDriver {
                                 hash,
                                 retries,
                                 snapshot_epoch,
-                                snapshot_len,
-                                snapshot_used,
                                 candidates,
                                 cand_idx: 0,
                                 eq: EqDriver::new(ck0, self.r_key),
@@ -1922,40 +1785,17 @@ impl MapOpDriver {
                         MapOpKind::SetReturningPrev
                         | MapOpKind::Remove
                         | MapOpKind::RemoveOpt
-                        | MapOpKind::GetOrInsert => {
+                        | MapOpKind::GetOrInsert
+                        | MapOpKind::AddMember
+                        | MapOpKind::RemoveMember => {
                             let tmark = w.root_mark();
                             let v_map = pool.get(w, self.r_map);
                             let tr_map = w.push_root(v_map);
                             let obj = unsafe { lock_container_rooted::<MapObject>(w, tr_map) };
-                            let cap = unsafe { map_capacity_locked(obj) };
-                            if cap == 0 {
-                                if matches!(self.kind, MapOpKind::Remove | MapOpKind::RemoveOpt) {
-                                    unsafe { unlock_container(obj) };
-                                    w.pop_roots_to(tmark);
-                                    return DriverStep::Done(
-                                        if matches!(self.kind, MapOpKind::RemoveOpt) {
-                                            Value::OMITTED
-                                        } else {
-                                            Value::NULL
-                                        },
-                                    );
-                                }
-                                unsafe { map_init_empty_locked(w, tr_map, obj) };
-                                w.pop_roots_to(tmark);
-                                continue;
-                            }
-                            if matches!(self.kind, MapOpKind::Remove | MapOpKind::RemoveOpt)
-                                && unsafe { (*obj).len } == 0
-                            {
+                            if self.kind.removes() && unsafe { (*obj).len } == 0 {
                                 unsafe { unlock_container(obj) };
                                 w.pop_roots_to(tmark);
-                                return DriverStep::Done(
-                                    if matches!(self.kind, MapOpKind::RemoveOpt) {
-                                        Value::OMITTED
-                                    } else {
-                                        Value::NULL
-                                    },
-                                );
+                                return DriverStep::Done(self.kind.absent());
                             }
                             let cur_key = pool.get(w, self.r_key);
                             if let Ok(probe_res) =
@@ -1970,13 +1810,8 @@ impl MapOpDriver {
                                 w.pop_roots_to(tmark);
                                 continue;
                             }
-                            let (
-                                raw_cands,
-                                first_insert_bucket,
-                                saved_epoch,
-                                saved_len,
-                                saved_used,
-                            ) = unsafe { map_collect_locked_candidates(obj, hash) };
+                            let (raw_cands, first_insert_bucket, saved_epoch) =
+                                unsafe { map_collect_locked_candidates(obj, hash) };
                             if raw_cands.is_empty() {
                                 if let Some(done) = self.apply_mut_locked(
                                     w,
@@ -2008,8 +1843,6 @@ impl MapOpDriver {
                                 hash,
                                 retries,
                                 saved_epoch,
-                                saved_len,
-                                saved_used,
                                 first_insert_bucket,
                                 candidates,
                                 cand_idx: 0,
@@ -2022,90 +1855,52 @@ impl MapOpDriver {
                     hash,
                     retries,
                     snapshot_epoch,
-                    snapshot_len,
-                    snapshot_used,
                     candidates,
                     cand_idx,
                     eq,
-                } => match eq.step(w, pool, hook_ret.take()) {
+                } => match eq.run(w, pool, hook_ret.take()) {
                     DriverStep::Call(c) => return DriverStep::Call(c),
                     DriverStep::Done(matched) => {
                         if w.has_exception() {
                             return DriverStep::Done(Value::NULL);
                         }
                         let map_ptr = value_as_raw_ptr(pool.get(w, self.r_map)).cast::<MapObject>();
-                        let cur_epoch = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
-                        if cur_epoch != *snapshot_epoch {
-                            // In-place value updates to existing keys bump `epoch` for seqlock
-                            // readers without changing the map's key structure; verify whether
-                            // all snapshotted key slots remain intact before restarting lookup.
+                        if unsafe { (*map_ptr).epoch.load(Ordering::Acquire) } != *snapshot_epoch {
+                            // Only this key's chain matters: writes to other keys
+                            // never make the lookup start over.
+                            let hash = *hash;
                             let tmark = w.root_mark();
                             let v_map = pool.get(w, self.r_map);
                             let tr_map = w.push_root(v_map);
-                            let obj = unsafe { lock_container_rooted::<MapObject>(w, tr_map) };
-                            let fresh_epoch = unsafe { (*obj).epoch.load(Ordering::Relaxed) };
-                            let mut refreshed_vals: Vec<Value> =
-                                Vec::with_capacity(candidates.len());
-                            let mut structure_intact = unsafe { (*obj).len } == *snapshot_len
-                                && unsafe { (*obj).used } == *snapshot_used;
-                            if structure_intact {
-                                for &(ei, rk, _) in candidates.iter() {
-                                    if let Some(cur_val) = unsafe {
-                                        map_entry_value_if_key_unchanged(
-                                            obj,
-                                            ei,
-                                            *hash,
-                                            pool.get(w, rk),
-                                        )
-                                    } {
-                                        refreshed_vals.push(cur_val);
-                                    } else {
-                                        structure_intact = false;
-                                        break;
-                                    }
-                                }
-                            }
-                            if structure_intact {
-                                // Refresh every candidate's cached value from the locked map so
-                                // in-place value updates to other candidates during `eq` are
-                                // observed instead of returning stale snapshotted values.
-                                for ((_, _, rv), fresh_val) in
-                                    candidates.iter().zip(refreshed_vals.iter().copied())
-                                {
-                                    pool.set(w, *rv, fresh_val);
-                                }
-                                let fresh_matched = matched.then(|| refreshed_vals[*cand_idx]);
-                                unsafe { unlock_container(obj) };
-                                w.pop_roots_to(tmark);
-                                *snapshot_epoch = fresh_epoch;
-                                if let Some(fresh_val) = fresh_matched {
-                                    return self.finish_read_outcome(w, pool, Some(fresh_val));
-                                }
-                            } else {
-                                unsafe { unlock_container(obj) };
-                                w.pop_roots_to(tmark);
+                            let (fresh, epoch) =
+                                unsafe { map_collect_seqlock_candidates_rooted(w, tr_map, hash) };
+                            w.pop_roots_to(tmark);
+                            let same_chain = fresh.len() == candidates.len()
+                                && fresh.iter().zip(candidates.iter()).all(
+                                    |(&(_, k, _), &(_, rk, _))| {
+                                        let old = pool.get(w, rk);
+                                        k.header() == old.header()
+                                            && value_raw_payload(k) == value_raw_payload(old)
+                                    },
+                                );
+                            if !same_chain {
                                 let next_retries = *retries + 1;
                                 if next_retries > MAX_MAP_HOOK_RETRIES {
                                     w.throw_panic(RtPanic::UserPanic(
                                         "Map mutated concurrently or recursively during key equality comparison",
                                     ));
-                                    return DriverStep::Done(match self.kind {
-                                        MapOpKind::Has => Value::boolean(false),
-                                        MapOpKind::GetOpt | MapOpKind::RemoveOpt => Value::OMITTED,
-                                        MapOpKind::GetOrNull
-                                        | MapOpKind::Remove
-                                        | MapOpKind::Get
-                                        | MapOpKind::SetReturningPrev
-                                        | MapOpKind::GetOrInsert => Value::NULL,
-                                    });
+                                    return DriverStep::Done(self.kind.absent());
                                 }
-                                let hash = *hash;
                                 self.phase = MapOpPhase::Probe {
                                     hash,
                                     retries: next_retries,
                                 };
                                 continue;
                             }
+                            for (&(_, _, rv), &(_, _, v)) in candidates.iter().zip(&fresh) {
+                                pool.set(w, rv, v);
+                            }
+                            *snapshot_epoch = epoch;
                         }
                         if matched {
                             let found_val = pool.get(w, candidates[*cand_idx].2);
@@ -2123,13 +1918,11 @@ impl MapOpDriver {
                     hash,
                     retries,
                     saved_epoch,
-                    saved_len,
-                    saved_used,
                     first_insert_bucket,
                     candidates,
                     cand_idx,
                     eq,
-                } => match eq.step(w, pool, hook_ret.take()) {
+                } => match eq.run(w, pool, hook_ret.take()) {
                     DriverStep::Call(c) => return DriverStep::Call(c),
                     DriverStep::Done(matched) => {
                         if w.has_exception() {
@@ -2152,8 +1945,7 @@ impl MapOpDriver {
                             continue;
                         };
                         let matched_cand_idx = matched.then_some(*cand_idx);
-                        let (hash, retries, saved_epoch, saved_len, saved_used) =
-                            (*hash, *retries, *saved_epoch, *saved_len, *saved_used);
+                        let (hash, retries, saved_epoch) = (*hash, *retries, *saved_epoch);
                         let tmark = w.root_mark();
                         let v_map = pool.get(w, self.r_map);
                         let tr_map = w.push_root(v_map);
@@ -2164,19 +1956,16 @@ impl MapOpDriver {
                             true
                         } else {
                             // Epoch bumped during `eq`: re-probe under the lock and accept ONLY
-                            // if the map's key structure and candidate chain are unchanged, using
-                            // the freshly probed bucket / insert slot so a concurrent rehash or
+                            // if this key's candidate chain is unchanged, using
+                            // the freshly probed entry, bucket and insert slot so a concurrent rehash or
                             // index build can never leave a stale bucket index.
-                            let (fresh_cands, fresh_fib, _, fresh_len, fresh_used) =
+                            let (fresh_cands, fresh_fib, _) =
                                 unsafe { map_collect_locked_candidates(obj, hash) };
-                            let same_chain = fresh_len == saved_len
-                                && fresh_used == saved_used
-                                && fresh_cands.len() == candidates.len()
+                            let same_chain = fresh_cands.len() == candidates.len()
                                 && fresh_cands.iter().zip(candidates.iter()).all(
-                                    |(&(f_ei, _, f_key), &(s_ei, _, s_rk))| {
+                                    |(&(_, _, f_key), &(_, _, s_rk))| {
                                         let s_key = pool.get(w, s_rk);
-                                        f_ei == s_ei
-                                            && f_key.header() == s_key.header()
+                                        f_key.header() == s_key.header()
                                             && value_raw_payload(f_key) == value_raw_payload(s_key)
                                     },
                                 );
@@ -2220,7 +2009,7 @@ impl MapOpDriver {
                     };
                     match fmt.resume(w, pool, ret) {
                         HookFormatResume::NeedCall(c) => return DriverStep::Call(c),
-                        HookFormatResume::Cancelled => return DriverStep::Done(Value::NULL),
+                        HookFormatResume::Rethrown => return DriverStep::Done(Value::NULL),
                         HookFormatResume::Ready(k_str) => {
                             w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
                             return DriverStep::Done(Value::NULL);
@@ -2228,6 +2017,22 @@ impl MapOpDriver {
                     }
                 }
             }
+        }
+    }
+
+    fn handles_exception(&self) -> bool {
+        matches!(self.phase, MapOpPhase::FormatMissingKey(_))
+    }
+}
+
+impl MapOpDriver {
+    fn new(kind: MapOpKind, r_map: usize, r_key: usize, r_val: usize) -> Self {
+        Self {
+            kind,
+            r_map,
+            r_key,
+            r_val,
+            phase: MapOpPhase::HashKey(HashDriver::new(r_key)),
         }
     }
 
@@ -2239,12 +2044,12 @@ impl MapOpDriver {
     ) -> DriverStep<Value> {
         match (self.kind, found) {
             (MapOpKind::Has, Some(_)) => DriverStep::Done(Value::boolean(true)),
-            (MapOpKind::Has, None) => DriverStep::Done(Value::boolean(false)),
             (MapOpKind::GetOrNull | MapOpKind::GetOpt | MapOpKind::Get, Some(v)) => {
                 DriverStep::Done(v)
             }
-            (MapOpKind::GetOrNull, None) => DriverStep::Done(Value::NULL),
-            (MapOpKind::GetOpt, None) => DriverStep::Done(Value::OMITTED),
+            (MapOpKind::Has | MapOpKind::GetOrNull | MapOpKind::GetOpt, None) => {
+                DriverStep::Done(self.kind.absent())
+            }
             (MapOpKind::Get, None) => {
                 match HookExceptionFormatter::start(w, pool, pool.get(w, self.r_key), "<key>") {
                     HookFormatStart::Ready(k_str) => {
@@ -2255,7 +2060,7 @@ impl MapOpDriver {
                         self.phase = MapOpPhase::FormatMissingKey(fmt);
                         DriverStep::Call(c)
                     }
-                    HookFormatStart::Cancelled => DriverStep::Done(Value::NULL),
+                    HookFormatStart::Rethrown => DriverStep::Done(Value::NULL),
                 }
             }
             _ => unreachable!(),
@@ -2269,73 +2074,50 @@ impl MapOpDriver {
         tr_map: usize,
         obj: *mut MapObject,
         hash: u32,
-        probe_res: Result<(usize, Option<usize>), Option<usize>>,
+        probe: MapProbe,
     ) -> Option<Value> {
-        let cur_key = pool.get(w, self.r_key);
-        let res = match self.kind {
-            MapOpKind::SetReturningPrev => {
-                let cur_val = pool.get(w, self.r_val);
-                unsafe { map_finish_set_locked(w, obj, cur_key, cur_val, hash, probe_res) }
-            }
-            MapOpKind::Remove => {
-                return Some(unsafe { map_finish_remove_locked(w, obj, probe_res) });
-            }
-            MapOpKind::RemoveOpt => {
-                let found = probe_res.is_ok();
-                let old = unsafe { map_finish_remove_locked(w, obj, probe_res) };
-                return Some(if found { old } else { Value::OMITTED });
-            }
-            MapOpKind::GetOrInsert => {
-                let cur_def = pool.get(w, self.r_val);
-                unsafe {
-                    map_finish_get_or_insert_locked(w, obj, cur_key, cur_def, hash, probe_res)
-                }
-            }
-            _ => unreachable!(),
+        if self.kind.removes() {
+            let removed = unsafe { map_finish_remove_locked(w, obj, probe) };
+            return Some(match self.kind {
+                MapOpKind::RemoveMember => Value::boolean(removed.is_some()),
+                _ => removed.unwrap_or(self.kind.absent()),
+            });
+        }
+        let is_add = matches!(self.kind, MapOpKind::AddMember);
+        let keep_existing = is_add || matches!(self.kind, MapOpKind::GetOrInsert);
+        let key = pool.get(w, self.r_key);
+        let val = if is_add {
+            Value::NULL
+        } else {
+            pool.get(w, self.r_val)
         };
-        match res {
-            Ok(v) => Some(v),
-            Err(Some(next_cap)) => {
-                if !unsafe { map_rehash_locked(w, tr_map, obj, next_cap) } {
-                    Some(Value::NULL)
-                } else {
-                    None
-                }
+        match unsafe { map_finish_upsert_locked(w, obj, key, val, hash, probe, keep_existing) } {
+            Ok((_, existed)) if is_add => Some(Value::boolean(existed)),
+            Ok((v, _)) => Some(v),
+            Err(next_cap) => {
+                let grown = unsafe { map_rehash_locked(w, tr_map, obj, next_cap) };
+                (!grown).then(|| self.kind.absent())
             }
-            Err(None) => Some(Value::NULL),
         }
     }
 }
 
-enum CompareFrame {
-    Tuple {
-        r_l: usize,
-        r_r: usize,
-        idx: usize,
-    },
-    Array {
-        r_l: usize,
-        r_r: usize,
-        idx: usize,
-    },
-    Instance {
-        r_l: usize,
-        r_r: usize,
-        type_args: usize,
-        field_count: usize,
-        idx: usize,
-    },
+struct CompareFrame {
+    r_l: usize,
+    r_r: usize,
+    layout: ObjectLayout,
+    idx: usize,
 }
 
 struct CompareDriver {
     ordering_enum: Option<ThinPtr<EnumObject>>,
     compare_iface: Option<ThinPtr<InterfaceObject>>,
+    /// The pairs being compared, outermost first.
     frames: Vec<CompareFrame>,
-    active: Vec<(usize, usize)>,
     pending: Option<(usize, usize, bool)>,
 }
 
-impl CompareDriver {
+impl Driver for CompareDriver {
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -2351,22 +2133,23 @@ impl CompareDriver {
 
         loop {
             if let Some((r_l, r_r, allow_custom)) = self.pending.take() {
-                let tmark = w.root_mark();
-                let mut active_roots = pool.push_active_pair_roots(w, &self.active);
-                let vl = pool.get(w, r_l);
-                let vr = pool.get(w, r_r);
+                let payload = |r| value_raw_payload(pool.get(w, r));
+                let mut active: Vec<_> = self
+                    .frames
+                    .iter()
+                    .map(|f| (payload(f.r_l), payload(f.r_r)))
+                    .collect();
                 let fast = unsafe {
                     compare_structural_depth_fast(
                         w,
                         self.compare_iface,
-                        vl,
-                        vr,
-                        &mut active_roots,
-                        allow_custom,
+                        pool.get(w, r_l),
+                        pool.get(w, r_r),
+                        &mut active,
                         self.frames.len(),
+                        allow_custom,
                     )
                 };
-                w.pop_roots_to(tmark);
                 if let Ok(ord) = fast {
                     if w.has_exception() {
                         return DriverStep::Done(Value::NULL);
@@ -2402,39 +2185,13 @@ impl CompareDriver {
                     return DriverStep::Call(call);
                 }
 
-                self.active.push((ul, ur));
-                match unsafe { value_layout(pool.get(w, ul)) } {
-                    Some(ObjectLayout::Tuple) => {
-                        self.frames.push(CompareFrame::Tuple {
-                            r_l: ul,
-                            r_r: ur,
-                            idx: 0,
-                        });
-                    }
-                    Some(ObjectLayout::Array) => {
-                        self.frames.push(CompareFrame::Array {
-                            r_l: ul,
-                            r_r: ur,
-                            idx: 0,
-                        });
-                    }
-                    Some(ObjectLayout::Instance) => {
-                        let ia = unsafe {
-                            ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
-                                value_as_raw_ptr(pool.get(w, ul)).cast(),
-                            ))
-                        };
-                        let ca_ref = unsafe { ia.as_ref().class().as_ref() };
-                        self.frames.push(CompareFrame::Instance {
-                            r_l: ul,
-                            r_r: ur,
-                            type_args: usize::from(*ca_ref.type_args()),
-                            field_count: usize::from(*ca_ref.field_count()),
-                            idx: 0,
-                        });
-                    }
-                    _ => unreachable!("compare_structural_depth_fast handles all other layouts"),
-                }
+                let layout = unsafe { value_layout(pool.get(w, ul)) };
+                self.frames.push(CompareFrame {
+                    r_l: ul,
+                    r_r: ur,
+                    layout: layout.expect("only a container can need the driver"),
+                    idx: 0,
+                });
                 continue;
             }
 
@@ -2445,91 +2202,28 @@ impl CompareDriver {
                     StdOrdering::Equal,
                 ));
             };
-            match top {
-                CompareFrame::Tuple { r_l, r_r, idx } => {
-                    let cur_l = value_as_raw_ptr(pool.get(w, *r_l));
-                    let cur_r = value_as_raw_ptr(pool.get(w, *r_r));
-                    let ta = unsafe {
-                        ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(cur_l.cast()))
-                    };
-                    let tb = unsafe {
-                        ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(cur_r.cast()))
-                    };
-                    let len_a = unsafe { *ta.as_ref().len() } as usize;
-                    let len_b = unsafe { *tb.as_ref().len() } as usize;
-                    if *idx >= len_a.min(len_b) {
-                        self.frames.pop();
-                        self.active.pop();
-                        let ord = len_a.cmp(&len_b);
-                        if ord != StdOrdering::Equal {
-                            return DriverStep::Done(ordering_to_baml_value(
-                                w,
-                                self.ordering_enum,
-                                ord,
-                            ));
-                        }
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let ea = unsafe { (*tuple_data_ptr(cur_l).add(i)).value };
-                        let eb = unsafe { (*tuple_data_ptr(cur_r).add(i)).value };
-                        let (rl, rr) = pool.push_pair(w, ea, eb);
-                        self.pending = Some((rl, rr, true));
-                    }
+            let (vl, vr) = (pool.get(w, top.r_l), pool.get(w, top.r_r));
+            match unsafe {
+                (
+                    child_at(vl, top.layout, top.idx),
+                    child_at(vr, top.layout, top.idx),
+                )
+            } {
+                (Some(a), Some(b)) => {
+                    top.idx += 1;
+                    let (rl, rr) = pool.push_pair(w, a, b);
+                    self.pending = Some((rl, rr, true));
                 }
-                CompareFrame::Array { r_l, r_r, idx } => {
-                    let cur_l = value_as_raw_ptr(pool.get(w, *r_l)).cast::<ArrayObject>();
-                    let cur_r = value_as_raw_ptr(pool.get(w, *r_r)).cast::<ArrayObject>();
-                    let (len_a, sta) = unsafe { snapshot_array_len_and_storage(cur_l) };
-                    let (len_b, stb) = unsafe { snapshot_array_len_and_storage(cur_r) };
-                    if *idx >= len_a.min(len_b) {
-                        self.frames.pop();
-                        self.active.pop();
-                        let ord = len_a.cmp(&len_b);
-                        if ord != StdOrdering::Equal {
-                            return DriverStep::Done(ordering_to_baml_value(
-                                w,
-                                self.ordering_enum,
-                                ord,
-                            ));
-                        }
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let da =
-                            unsafe { array_storage_data_ptr(sta.addr().as_ptr().cast::<u8>()) };
-                        let db =
-                            unsafe { array_storage_data_ptr(stb.addr().as_ptr().cast::<u8>()) };
-                        let ea = unsafe { (*da.add(i)).get_relaxed() };
-                        let eb = unsafe { (*db.add(i)).get_relaxed() };
-                        let (rl, rr) = pool.push_pair(w, ea, eb);
-                        self.pending = Some((rl, rr, true));
-                    }
+                (None, None) => {
+                    self.frames.pop();
                 }
-                CompareFrame::Instance {
-                    r_l,
-                    r_r,
-                    type_args,
-                    field_count,
-                    idx,
-                } => {
-                    if *idx >= *field_count {
-                        self.frames.pop();
-                        self.active.pop();
+                (a, _) => {
+                    let ord = if a.is_some() {
+                        StdOrdering::Greater
                     } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let cur_l = value_as_raw_ptr(pool.get(w, *r_l));
-                        let cur_r = value_as_raw_ptr(pool.get(w, *r_r));
-                        let fl = unsafe {
-                            (*instance_slots_ptr(cur_l).add(*type_args + i)).get_relaxed()
-                        };
-                        let fr = unsafe {
-                            (*instance_slots_ptr(cur_r).add(*type_args + i)).get_relaxed()
-                        };
-                        let (rl, rr) = pool.push_pair(w, fl, fr);
-                        self.pending = Some((rl, rr, true));
-                    }
+                        StdOrdering::Less
+                    };
+                    return DriverStep::Done(ordering_to_baml_value(w, self.ordering_enum, ord));
                 }
             }
         }
@@ -2538,19 +2232,9 @@ impl CompareDriver {
 
 enum HashStructFrame {
     PopActive,
-    Array {
-        r_arr: usize,
-        idx: usize,
-        len: usize,
-    },
-    Instance {
-        r_inst: usize,
-        type_args: usize,
-        field_count: usize,
-        idx: usize,
-    },
-    Tuple {
-        r_tup: usize,
+    Children {
+        r_val: usize,
+        layout: ObjectLayout,
         idx: usize,
         len: usize,
     },
@@ -2577,24 +2261,7 @@ struct HashStructuralDriver {
     finishing_flush: bool,
 }
 
-impl HashStructuralDriver {
-    fn flush_buf(&mut self, w: &mut OSWorker, pool: &RootPool) -> Option<HookCall> {
-        if self.buf.is_empty() {
-            return None;
-        }
-        let bytes_val = w.alloc_bytes_val(&self.buf);
-        self.buf.clear();
-        let cur_state = pool.get(w, self.r_state);
-        if unsafe { is_default_hasher(w, cur_state) } {
-            unsafe { write_default_hasher_via_class(w, cur_state, bytes_val) };
-            return None;
-        }
-        let r_bytes = pool.push(w, bytes_val);
-        unsafe {
-            resolve_virtual_hook_call(w, pool, self.r_state, self.hasher_iface, 0, Some(r_bytes))
-        }
-    }
-
+impl Driver for HashStructuralDriver {
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -2723,12 +2390,15 @@ impl HashStructuralDriver {
 
                 let val = pool.get(w, r_val);
                 match layout {
-                    Some(ObjectLayout::Array) => {
-                        let cur_arr = value_as_raw_ptr(val).cast::<ArrayObject>();
-                        let (len, _) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-                        push_framed_hash_bytes(&mut self.buf, 7, &(len as u64).to_le_bytes());
-                        self.frames.push(HashStructFrame::Array {
-                            r_arr: r_val,
+                    Some(
+                        layout @ (ObjectLayout::Array
+                        | ObjectLayout::Tuple
+                        | ObjectLayout::Instance),
+                    ) => {
+                        let len = unsafe { push_children_header(&mut self.buf, val, layout) };
+                        self.frames.push(HashStructFrame::Children {
+                            r_val,
+                            layout,
                             idx: 0,
                             len,
                         });
@@ -2745,38 +2415,6 @@ impl HashStructuralDriver {
                             saved_r_state,
                             saved_buf,
                             cur_r_entry_hasher: 0,
-                        });
-                    }
-                    Some(ObjectLayout::Instance) => {
-                        let raw = value_as_raw_ptr(val);
-                        let inst = unsafe {
-                            ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                        };
-                        let cls_ref = unsafe { inst.as_ref().class().as_ref() };
-                        let type_tag = cls_ref.type_tag().raw().cast_signed();
-                        let type_args = usize::from(*cls_ref.type_args());
-                        let field_count = usize::from(*cls_ref.field_count());
-                        push_framed_hash_bytes(&mut self.buf, 9, &type_tag.to_le_bytes());
-                        self.buf
-                            .extend_from_slice(&(field_count as u64).to_le_bytes());
-                        self.frames.push(HashStructFrame::Instance {
-                            r_inst: r_val,
-                            type_args,
-                            field_count,
-                            idx: 0,
-                        });
-                    }
-                    Some(ObjectLayout::Tuple) => {
-                        let raw = value_as_raw_ptr(val);
-                        let tup = unsafe {
-                            ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                        };
-                        let len = unsafe { *tup.as_ref().len() } as usize;
-                        push_framed_hash_bytes(&mut self.buf, 11, &(len as u64).to_le_bytes());
-                        self.frames.push(HashStructFrame::Tuple {
-                            r_tup: r_val,
-                            idx: 0,
-                            len,
                         });
                     }
                     _ => unreachable!("hash_structural_depth_fast handles all other layouts"),
@@ -2796,47 +2434,20 @@ impl HashStructuralDriver {
                     self.frames.pop();
                     self.active.pop();
                 }
-                HashStructFrame::Array { r_arr, idx, len } => {
-                    let cur_arr = value_as_raw_ptr(pool.get(w, *r_arr)).cast::<ArrayObject>();
-                    let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
-                    if *idx >= *len || *idx >= cur_len {
-                        self.frames.pop();
-                    } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let data =
-                            unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
-                        let elem = unsafe { (*data.add(i)).get_relaxed() };
-                        self.pending = Some((pool.push(w, elem), true));
-                    }
-                }
-                HashStructFrame::Instance {
-                    r_inst,
-                    type_args,
-                    field_count,
+                HashStructFrame::Children {
+                    r_val,
+                    layout,
                     idx,
+                    len,
                 } => {
-                    if *idx >= *field_count {
-                        self.frames.pop();
-                    } else {
-                        let i = *idx;
+                    let child = unsafe { child_at(pool.get(w, *r_val), *layout, *idx) };
+                    if let Some(child) = child
+                        && *idx < *len
+                    {
                         *idx += 1;
-                        let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
-                        let fv = unsafe {
-                            (*instance_slots_ptr(cur_raw).add(*type_args + i)).get_relaxed()
-                        };
-                        self.pending = Some((pool.push(w, fv), true));
-                    }
-                }
-                HashStructFrame::Tuple { r_tup, idx, len } => {
-                    if *idx >= *len {
-                        self.frames.pop();
+                        self.pending = Some((pool.push(w, child), true));
                     } else {
-                        let i = *idx;
-                        *idx += 1;
-                        let cur_raw = value_as_raw_ptr(pool.get(w, *r_tup));
-                        let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
-                        self.pending = Some((pool.push(w, elem), true));
+                        self.frames.pop();
                     }
                 }
                 HashStructFrame::Map {
@@ -2899,6 +2510,25 @@ impl HashStructuralDriver {
                     }
                 }
             }
+        }
+    }
+}
+
+impl HashStructuralDriver {
+    fn flush_buf(&mut self, w: &mut OSWorker, pool: &RootPool) -> Option<HookCall> {
+        if self.buf.is_empty() {
+            return None;
+        }
+        let bytes_val = w.alloc_bytes_val(&self.buf);
+        self.buf.clear();
+        let cur_state = pool.get(w, self.r_state);
+        if unsafe { is_default_hasher(w, cur_state) } {
+            unsafe { write_default_hasher_via_class(w, cur_state, bytes_val) };
+            return None;
+        }
+        let r_bytes = pool.push(w, bytes_val);
+        unsafe {
+            resolve_virtual_hook_call(w, pool, self.r_state, self.hasher_iface, 0, Some(r_bytes))
         }
     }
 }
@@ -2999,8 +2629,24 @@ pub(crate) fn replace_deferred(
     }
 }
 
+/// [`DecodeExtras::rekey`](crate::json_decode::DecodeExtras).
+pub(crate) fn defer_rekey(deferred: &mut Deferred, w: &mut OSWorker, r_map: usize) {
+    let pool = deferred_pool(w, deferred);
+    let map = pool.push(w, w.get_root(r_map));
+    deferred.rekey.push(map);
+}
+
+/// Sets the entries of a map again, with the `hash` and `eq` of its keys.
+struct Rekey {
+    r_map: usize,
+    entries: std::vec::IntoIter<(usize, usize)>,
+    /// The entry being set.
+    op: Option<MapOpDriver>,
+}
+
 /// Fills the holes a decode left: makes the deferred override calls one after
-/// the other and stores what they return.
+/// the other and stores what they return. Then it gives the maps whose keys hash
+/// themselves their real entries.
 struct JsonDecodeDriver {
     calls: std::vec::IntoIter<DeferredCall>,
     /// The call whose result comes next: its path and hole.
@@ -3009,19 +2655,25 @@ struct JsonDecodeDriver {
     formatting: Option<HookExceptionFormatter>,
     /// The decoded value, or the error found after the last of `calls`.
     result: Result<usize, DecodeErr>,
+    /// The maps to set again once `calls` are done.
+    rekey: std::vec::IntoIter<usize>,
+    rekeying: Option<Box<Rekey>>,
 }
 
-impl JsonDecodeDriver {
+impl Driver for JsonDecodeDriver {
     fn step(
         &mut self,
         w: &mut OSWorker,
         pool: &RootPool,
         returned: Option<Value>,
     ) -> DriverStep<Value> {
+        if self.rekeying.is_some() {
+            return self.set_keys(w, pool, returned);
+        }
         if let Some(returned) = returned {
             let outcome = if let Some(formatter) = &mut self.formatting {
                 match formatter.resume(w, pool, returned) {
-                    HookFormatResume::Cancelled => return DriverStep::Done(Value::NULL),
+                    HookFormatResume::Rethrown => return DriverStep::Done(Value::NULL),
                     HookFormatResume::NeedCall(call) => return DriverStep::Call(call),
                     HookFormatResume::Ready(message) => Err(DecodeErr::new(message)),
                 }
@@ -3031,7 +2683,7 @@ impl JsonDecodeDriver {
                 } else {
                     let fallback = "from_json threw an exception";
                     match HookExceptionFormatter::start_caught(w, pool, exc, ctx, fallback) {
-                        HookFormatStart::Cancelled => return DriverStep::Done(Value::NULL),
+                        HookFormatStart::Rethrown => return DriverStep::Done(Value::NULL),
                         HookFormatStart::Ready(message) => Err(DecodeErr::new(message)),
                         HookFormatStart::NeedCall(call, formatter) => {
                             self.formatting = Some(formatter);
@@ -3065,13 +2717,60 @@ impl JsonDecodeDriver {
                 ..HookCall::one_arg(call.target.fn_ptr, call.r_json)
             });
         }
-        DriverStep::Done(match &self.result {
-            Ok(r) => pool.get(w, *r),
-            Err(e) => {
-                throw_json_decode_error(w, e);
-                Value::NULL
+        if let Err(e) = &self.result {
+            throw_json_decode_error(w, e);
+            return DriverStep::Done(Value::NULL);
+        }
+        self.set_keys(w, pool, None)
+    }
+
+    fn handles_exception(&self) -> bool {
+        true
+    }
+}
+
+impl JsonDecodeDriver {
+    /// Sets the entries of each map in `rekey` again, then returns the result.
+    fn set_keys(
+        &mut self,
+        w: &mut OSWorker,
+        pool: &RootPool,
+        mut returned: Option<Value>,
+    ) -> DriverStep<Value> {
+        loop {
+            if w.has_exception() {
+                return DriverStep::Done(Value::NULL);
             }
-        })
+            let Some(Rekey { r_map, entries, op }) = self.rekeying.as_deref_mut() else {
+                let Some(r_map) = self.rekey.next() else {
+                    return DriverStep::Done(match self.result {
+                        Ok(r) => pool.get(w, r),
+                        Err(_) => Value::NULL,
+                    });
+                };
+                let map = pool.get(w, r_map);
+                let entries = pool.push_map_entries_snapshot(w, map).into_iter();
+                // SAFETY: the root holds a map that no BAML code has seen yet.
+                unsafe { map_clear(w, pool.get(w, r_map)) };
+                self.rekeying = Some(Box::new(Rekey {
+                    r_map,
+                    entries,
+                    op: None,
+                }));
+                continue;
+            };
+            if let Some(set) = op {
+                if let DriverStep::Call(call) = set.step(w, pool, returned.take()) {
+                    return DriverStep::Call(call);
+                }
+                *op = None;
+            } else if let Some((r_key, r_value)) = entries.next() {
+                let set = MapOpKind::SetReturningPrev;
+                *op = Some(MapOpDriver::new(set, *r_map, r_key, r_value));
+            } else {
+                self.rekeying = None;
+            }
+        }
     }
 
     fn fill(
@@ -3132,7 +2831,7 @@ struct JsonEncodeDriver<S> {
     thrown: Option<HookExceptionFormatter>,
 }
 
-impl<S: JsonSink> JsonEncodeDriver<S> {
+impl<S: JsonSink + Send + 'static> Driver for JsonEncodeDriver<S> {
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -3146,10 +2845,14 @@ impl<S: JsonSink> JsonEncodeDriver<S> {
                 let resumed = if let Some(fmt) = &mut self.thrown {
                     fmt.resume(w, pool, ret)
                 } else if let Some((exc, ctx)) = w.take_exception() {
+                    if let Some(err) = unsafe { extract_serialize_error_instance(w, exc) } {
+                        let err = self.walk.hook_failed(w, pool, err);
+                        return self.advance(w, pool, Err(err));
+                    }
                     let fallback = "to_json threw an exception";
                     match HookExceptionFormatter::start_caught(w, pool, exc, ctx, fallback) {
                         HookFormatStart::Ready(msg) => HookFormatResume::Ready(msg),
-                        HookFormatStart::Cancelled => HookFormatResume::Cancelled,
+                        HookFormatStart::Rethrown => HookFormatResume::Rethrown,
                         HookFormatStart::NeedCall(c, fmt) => {
                             self.thrown = Some(fmt);
                             return DriverStep::Call(c);
@@ -3161,14 +2864,23 @@ impl<S: JsonSink> JsonEncodeDriver<S> {
                 };
                 match resumed {
                     HookFormatResume::NeedCall(c) => return DriverStep::Call(c),
-                    HookFormatResume::Cancelled => return DriverStep::Done(Value::NULL),
-                    HookFormatResume::Ready(msg) => Err(self.walk.hook_failed(w, pool, msg)),
+                    HookFormatResume::Rethrown => return DriverStep::Done(Value::NULL),
+                    HookFormatResume::Ready(msg) => {
+                        let err = SerializeErr::new("unserializable", msg);
+                        Err(self.walk.hook_failed(w, pool, err))
+                    }
                 }
             }
         };
         self.advance(w, pool, res)
     }
 
+    fn handles_exception(&self) -> bool {
+        true
+    }
+}
+
+impl<S: JsonSink> JsonEncodeDriver<S> {
     fn advance(
         &mut self,
         w: &mut OSWorker,
@@ -3193,209 +2905,62 @@ impl<S: JsonSink> JsonEncodeDriver<S> {
     }
 }
 
-enum DriverKind {
-    Eq(EqDriver),
-    Format(FormatOpDriver),
-    MapOp(MapOpDriver),
-    Compare(CompareDriver),
-    HashStructural(HashStructuralDriver),
-    JsonDecode(JsonDecodeDriver),
-    JsonText(JsonEncodeDriver<JsonText>),
-    JsonTree(JsonEncodeDriver<JsonTree>),
-}
-
-type DriverStepFn =
-    fn(&mut DriverKind, &mut OSWorker, &RootPool, Option<Value>) -> DriverStep<Value>;
-
-/// A suspended resumable operation and the function that advances it.
-///
-/// Selecting `step_fn` where the operation starts rather than matching every
-/// variant inside `baml_rt_driver_resume` lets `wasm-ld --gc-sections` drop
-/// every unused driver from statically linked binaries.
-struct DriverState {
-    kind: DriverKind,
-    step_fn: DriverStepFn,
-}
-
-macro_rules! driver_kind {
-    ($ctor:ident, $step:ident, $variant:ident, $ty:ty, |$d:ident, $w:ident, $pool:ident, $ret:ident| $body:expr) => {
-        fn $step(
-            kind: &mut DriverKind,
-            $w: &mut OSWorker,
-            $pool: &RootPool,
-            $ret: Option<Value>,
-        ) -> DriverStep<Value> {
-            let DriverKind::$variant($d) = kind else {
-                unreachable!("driver step function does not match its kind")
-            };
-            $body
-        }
-
-        impl DriverState {
-            #[inline]
-            fn $ctor(d: $ty) -> Self {
-                DriverState {
-                    kind: DriverKind::$variant(d),
-                    step_fn: $step,
-                }
-            }
-        }
-    };
-}
-
-driver_kind!(
-    eq,
-    step_eq,
-    Eq,
-    EqDriver,
-    |d, w, pool, hook_ret| match d.step(w, pool, hook_ret) {
-        DriverStep::Done(eq) => DriverStep::Done(Value::boolean(eq)),
-        DriverStep::Call(c) => DriverStep::Call(c),
-    }
-);
-driver_kind!(
-    format,
-    step_format,
-    Format,
-    FormatOpDriver,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-driver_kind!(
-    map_op,
-    step_map_op,
-    MapOp,
-    MapOpDriver,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-driver_kind!(
-    compare,
-    step_compare,
-    Compare,
-    CompareDriver,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-driver_kind!(
-    hash_structural,
-    step_hash_structural,
-    HashStructural,
-    HashStructuralDriver,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-driver_kind!(
-    json_decode,
-    step_json_decode,
-    JsonDecode,
-    JsonDecodeDriver,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-driver_kind!(
-    json_text,
-    step_json_text,
-    JsonText,
-    JsonEncodeDriver<JsonText>,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-driver_kind!(
-    json_tree,
-    step_json_tree,
-    JsonTree,
-    JsonEncodeDriver<JsonTree>,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-
-impl DriverState {
-    #[inline]
-    fn handles_exception(&self) -> bool {
-        matches!(
-            self.kind,
-            DriverKind::JsonDecode(_)
-                | DriverKind::JsonText(_)
-                | DriverKind::JsonTree(_)
-                | DriverKind::MapOp(MapOpDriver {
-                    phase: MapOpPhase::FormatMissingKey(_),
-                    ..
-                })
-        )
-    }
-
-    #[inline]
-    fn step(
-        &mut self,
-        w: &mut OSWorker,
-        pool: &RootPool,
-        hook_ret: Option<Value>,
-    ) -> DriverStep<Value> {
-        (self.step_fn)(&mut self.kind, w, pool, hook_ret)
-    }
-}
-
+/// Runs the first step of `driver`, whose roots are in `pool`, and boxes a
+/// state for it only if it has to call a hook. Pops the roots from `mark` up.
 fn start_driver(
     w: &mut OSWorker,
     pool: &RootPool,
     mark: usize,
-    mut driver: DriverState,
+    mut driver: Box<dyn Driver>,
     step: &mut HookStepOut,
 ) -> u8 {
     let status = match driver.step(w, pool, None) {
         DriverStep::Done(res) => step.write_done(res),
         DriverStep::Call(call) => {
-            // Allocate `state_val` BEFORE reading `args`/`type_args_arr` from `pool`
-            // so Cheney GC during `alloc_driver_state` cannot stale any `Value` in `step`!
-            let state_val = alloc_driver_state(w, driver);
-            let args = [
-                call.arg_roots[0].map_or(Value::NULL, |r| pool.get(w, r)),
-                call.arg_roots[1].map_or(Value::NULL, |r| pool.get(w, r)),
-            ];
-            let ta_arr = call.type_args_root.map_or(Value::NULL, |r| pool.get(w, r));
-            step.write_call(
-                state_val,
-                pool.value(w),
-                call.fn_ptr,
-                args,
-                call.argc,
-                ta_arr,
-                call.type_arg_count,
-            )
+            let state = alloc_driver_state(w, driver);
+            call.write(w, pool, state, step)
         }
     };
     w.pop_roots_to(mark);
     status
 }
 
-fn start_with_1_root(
+/// [`start_driver`] on a new pool holding `vals`.
+fn start_on<const N: usize>(
     w: &mut OSWorker,
-    val: Value,
-    build: impl FnOnce(usize) -> DriverState,
+    vals: [Value; N],
+    build: impl FnOnce([usize; N]) -> Box<dyn Driver>,
     step: &mut HookStepOut,
 ) -> u8 {
     let mark = w.root_mark();
-    let t_v = w.push_root(val);
-    let pool = RootPool::new(w);
-    let r_v = pool.push(w, w.get_root(t_v));
-    start_driver(w, &pool, mark, build(r_v), step)
+    let (pool, roots) = RootPool::of(w, vals);
+    start_driver(w, &pool, mark, build(roots), step)
 }
 
-fn start_with_2_roots(
+/// Runs `fast` with `vals` rooted. On `Err`, returns the values where `fast`,
+/// which may collect, left them.
+fn try_fast<const N: usize, T>(
     w: &mut OSWorker,
-    a: Value,
-    b: Value,
-    build: impl FnOnce(usize, usize) -> DriverState,
-    step: &mut HookStepOut,
-) -> u8 {
+    vals: [Value; N],
+    fast: impl FnOnce(&mut OSWorker) -> Result<T, NeedsResumable>,
+) -> Result<T, [Value; N]> {
     let mark = w.root_mark();
-    let t_a = w.push_root(a);
-    let t_b = w.push_root(b);
-    let pool = RootPool::new(w);
-    let r_a = pool.push(w, w.get_root(t_a));
-    let r_b = pool.push(w, w.get_root(t_b));
-    start_driver(w, &pool, mark, build(r_a, r_b), step)
+    let roots = vals.map(|v| w.push_root(v));
+    let res = fast(w).map_err(|NeedsResumable| roots.map(|r| w.get_root(r)));
+    w.pop_roots_to(mark);
+    res
 }
 
+/// The arguments every start function takes, with the caller's uninitialized
+/// `step` slot cleared.
 #[inline]
-unsafe fn init_step_out<'a>(step: *mut HookStepOut) -> &'a mut HookStepOut {
+unsafe fn enter<'a>(
+    worker: *mut OSWorker,
+    step: *mut HookStepOut,
+) -> (&'a mut OSWorker, &'a mut HookStepOut) {
     unsafe {
         step.write(HookStepOut::ZERO);
-        &mut *step
+        (&mut *worker, &mut *step)
     }
 }
 
@@ -3410,57 +2975,26 @@ pub unsafe extern "C" fn baml_rt_driver_resume(
     ret_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
-    let state_val = value_from_parts(state_hdr, state_pay);
-    let roots_val = value_from_parts(roots_hdr, roots_pay);
-    let hook_ret = value_from_parts(ret_hdr, ret_pay);
-
+    let (w, step) = unsafe { enter(worker, step) };
     let mark = w.root_mark();
-    let r_state = w.push_root(state_val);
-    let pool = RootPool::from_existing(w, roots_val);
-    let r_ret = w.push_root(hook_ret);
-
-    let Some(slot) = (unsafe { take_driver_slot(w.get_root(r_state)) }) else {
-        w.pop_roots_to(mark);
-        return step.write_done(Value::NULL);
-    };
-    let Some(mut driver) = slot.take() else {
-        w.pop_roots_to(mark);
-        return step.write_done(Value::NULL);
-    };
-
-    if w.has_exception() && !driver.handles_exception() {
-        drop(driver);
-        w.pop_roots_to(mark);
-        return step.write_done(Value::NULL);
-    }
-
-    let cur_ret = w.get_root(r_ret);
-    let status = match driver.step(w, &pool, Some(cur_ret)) {
-        DriverStep::Done(res) => {
-            drop(driver);
-            step.write_done(res)
-        }
-        DriverStep::Call(call) => {
-            if let Some(slot_after) = unsafe { take_driver_slot(w.get_root(r_state)) } {
-                *slot_after = Some(driver);
+    let r_state = w.push_root(value_from_parts(state_hdr, state_pay));
+    let pool = RootPool::from_existing(w, value_from_parts(roots_hdr, roots_pay));
+    // Nothing allocates before `step` runs, so this needs no root.
+    let hook_ret = value_from_parts(ret_hdr, ret_pay);
+    let status = match unsafe { driver_slot(w.get_root(r_state)) }.and_then(Option::take) {
+        Some(mut driver) if !w.has_exception() || driver.handles_exception() => {
+            match driver.step(w, &pool, Some(hook_ret)) {
+                DriverStep::Done(res) => step.write_done(res),
+                DriverStep::Call(call) => {
+                    let state = w.get_root(r_state);
+                    if let Some(slot) = unsafe { driver_slot(state) } {
+                        *slot = Some(driver);
+                    }
+                    call.write(w, &pool, state, step)
+                }
             }
-            let args = [
-                call.arg_roots[0].map_or(Value::NULL, |r| pool.get(w, r)),
-                call.arg_roots[1].map_or(Value::NULL, |r| pool.get(w, r)),
-            ];
-            let ta_arr = call.type_args_root.map_or(Value::NULL, |r| pool.get(w, r));
-            step.write_call(
-                w.get_root(r_state),
-                pool.value(w),
-                call.fn_ptr,
-                args,
-                call.argc,
-                ta_arr,
-                call.type_arg_count,
-            )
         }
+        _ => step.write_done(Value::NULL),
     };
     w.pop_roots_to(mark);
     status
@@ -3475,48 +3009,36 @@ pub unsafe extern "C" fn baml_rt_value_eq_start(
     rhs_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let lhs = value_from_parts(lhs_hdr, lhs_pay);
     let rhs = value_from_parts(rhs_hdr, rhs_pay);
-    let mark = w.root_mark();
-    let r_l = w.push_root(lhs);
-    let r_r = w.push_root(rhs);
-    if let Ok(eq) = unsafe { value_eq_fast(w, lhs, rhs) } {
-        w.pop_roots_to(mark);
-        return step.write_done(Value::boolean(eq));
-    }
-    let lhs = w.get_root(r_l);
-    let rhs = w.get_root(r_r);
-    w.pop_roots_to(mark);
-    if unsafe { value_layout(lhs) } == Some(ObjectLayout::Instance)
-        && unsafe { value_layout(rhs) } == Some(ObjectLayout::Instance)
+    let vals = match try_fast(w, [lhs, rhs], |w| unsafe { value_eq_fast(w, lhs, rhs) }) {
+        Ok(eq) => return step.write_done(Value::boolean(eq)),
+        Err(vals) => vals,
+    };
+    // The hook of a class compared with itself gives the whole answer: call it
+    // with no driver.
+    let [ca, cb] = vals.map(|v| unsafe { instance_class(v) });
+    if let Some(ca) = ca
+        && Some(ca) == cb
+        && let Some(eq_fn) = lookup_class_hook(w, unsafe { ca.as_ref() }, HookKind::Eq)
     {
-        let la = unsafe {
-            ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
-                value_as_raw_ptr(lhs).cast(),
-            ))
-        };
-        let rb = unsafe {
-            ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
-                value_as_raw_ptr(rhs).cast(),
-            ))
-        };
-        let ca = unsafe { *la.as_ref().class() };
-        let cb = unsafe { *rb.as_ref().class() };
-        if ca == cb
-            && let Some(eq_fn) = lookup_class_hook(w, unsafe { ca.as_ref() }, HookKind::Eq)
-        {
-            return step.write_tail_call(eq_fn.cast::<c_void>(), [lhs, rhs], 2, Value::NULL, 0);
-        }
+        return step.write_tail_call(eq_fn.cast::<c_void>(), vals, 2, Value::NULL, 0);
     }
-    start_with_2_roots(
-        w,
-        lhs,
-        rhs,
-        |rl, rr| DriverState::eq(EqDriver::new(rl, rr)),
-        step,
-    )
+    start_on(w, vals, |[l, r]| Box::new(EqDriver::new(l, r)), step)
+}
+
+/// The class of `val` if it is an instance.
+unsafe fn instance_class(val: Value) -> Option<ThinPtr<ClassObject>> {
+    if unsafe { value_layout(val) } != Some(ObjectLayout::Instance) {
+        return None;
+    }
+    let raw = NonNull::new(value_as_raw_ptr(val))?;
+    Some(unsafe {
+        *ThinPtr::<InstanceObject>::from_addr(raw.cast())
+            .as_ref()
+            .class()
+    })
 }
 
 /// Formats `val` and puts the text in `dest`, returning to the caller only to
@@ -3557,7 +3079,7 @@ fn start_format(
         at: Some(at),
         mode: FormatOpDriverMode::Once(dest),
     };
-    start_driver(w, &pool, mark, DriverState::format(driver), step)
+    start_driver(w, &pool, mark, Box::new(driver), step)
 }
 
 #[unsafe(no_mangle)]
@@ -3567,8 +3089,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_start(
     val_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let val = value_from_parts(val_hdr, val_pay);
     start_format(w, val, false, TextDest::ReturnString, step)
 }
@@ -3580,8 +3101,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_default_start(
     val_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let val = value_from_parts(val_hdr, val_pay);
     start_format(w, val, true, TextDest::ReturnString, step)
 }
@@ -3594,8 +3114,7 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
     step: *mut HookStepOut,
 ) -> u8 {
     const CHAIN_SEP: &str = "\n\nDuring handling of the above error, another error occurred:\n\n";
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let mark = w.root_mark();
     let mut links: Vec<(usize, usize)> = Vec::new();
     let mut cur = value_from_parts(hdr, pay);
@@ -3634,30 +3153,24 @@ pub unsafe extern "C" fn baml_rt_array_join_start(
     sep_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let arr = value_from_parts(arr_hdr, arr_pay);
     let sep = value_from_parts(sep_hdr, sep_pay);
-    let mark = w.root_mark();
-    let r_arr = w.push_root(arr);
-    let r_sep = w.push_root(sep);
-    if let Ok(res) = unsafe { array_join_fast(w, arr, sep) } {
-        w.pop_roots_to(mark);
-        return step.write_done(res);
-    }
-    let arr = w.get_root(r_arr);
-    let sep_str = unsafe { read_str(w.get_root(r_sep)).unwrap_or("") }.to_string();
-    w.pop_roots_to(mark);
-    start_with_1_root(
+    let [arr, sep] = match try_fast(w, [arr, sep], |w| unsafe { array_join_fast(w, arr, sep) }) {
+        Ok(res) => return step.write_done(res),
+        Err(vals) => vals,
+    };
+    let sep = unsafe { read_str(sep) }.unwrap_or("").to_string();
+    start_on(
         w,
-        arr,
-        |r_arr| {
-            DriverState::format(FormatOpDriver {
+        [arr],
+        |[r_arr]| {
+            Box::new(FormatOpDriver {
                 sub: FormatDriver::new(),
                 at: None,
                 mode: FormatOpDriverMode::ArrayJoin {
                     r_arr,
-                    sep: sep_str,
+                    sep,
                     idx: 0,
                     acc: String::new(),
                 },
@@ -3716,8 +3229,7 @@ pub unsafe extern "C" fn baml_rt_log_emit_start(
     argc: usize,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let args = if argc == 0 || argv_ptr.is_null() {
         &[]
     } else {
@@ -3738,49 +3250,24 @@ pub unsafe extern "C" fn baml_rt_log_emit_start(
     start_format(w, val, false, TextDest::Log { level }, step)
 }
 
-fn start_map_op_driver(
+/// Runs `fast` on `vals` (the map, the key and the value or default), and if the
+/// key needs a hook, a [`MapOpDriver`].
+fn start_map_op(
     w: &mut OSWorker,
     kind: MapOpKind,
-    map: Value,
-    key: Value,
-    val: Value,
+    vals: [Value; 3],
+    fast: impl FnOnce(&mut OSWorker) -> Result<Value, NeedsResumable>,
     step: &mut HookStepOut,
 ) -> u8 {
-    let mark = w.root_mark();
-    let t_m = w.push_root(map);
-    let t_k = w.push_root(key);
-    let t_v = w.push_root(val);
-    let pool = RootPool::new(w);
-    let r_map = pool.push(w, w.get_root(t_m));
-    let r_key = pool.push(w, w.get_root(t_k));
-    let r_val = pool.push(w, w.get_root(t_v));
-    let phase = match unsafe { hash_value_fast(w, pool.get(w, r_key)) } {
-        Ok(hash) => MapOpPhase::Probe { hash, retries: 0 },
-        Err(FastHashErr::NeedsResumable) => MapOpPhase::HashKey(HashDriver::new(r_key)),
-        Err(FastHashErr::Unhashable(err)) => {
-            w.pop_roots_to(mark);
-            return step.write_done(match kind {
-                MapOpKind::Has => Value::boolean(false),
-                MapOpKind::GetOrNull | MapOpKind::Remove => Value::NULL,
-                MapOpKind::GetOpt | MapOpKind::RemoveOpt => {
-                    w.throw_panic(RtPanic::UserPanic(&err));
-                    Value::OMITTED
-                }
-                MapOpKind::Get | MapOpKind::SetReturningPrev | MapOpKind::GetOrInsert => {
-                    w.throw_panic(RtPanic::UserPanic(&err));
-                    Value::NULL
-                }
-            });
-        }
-    };
-    let driver = DriverState::map_op(MapOpDriver {
-        kind,
-        r_map,
-        r_key,
-        r_val,
-        phase,
-    });
-    start_driver(w, &pool, mark, driver, step)
+    match try_fast(w, vals, fast) {
+        Ok(res) => step.write_done(res),
+        Err(vals) => start_on(
+            w,
+            vals,
+            |[map, key, val]| Box::new(MapOpDriver::new(kind, map, key, val)),
+            step,
+        ),
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -3792,21 +3279,16 @@ pub unsafe extern "C" fn baml_rt_map_has_start(
     key_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
-    let mark = w.root_mark();
-    let r_m = w.push_root(map);
-    let r_k = w.push_root(key);
-    if let Ok(found) = unsafe { map_has_fast(w, map, key) } {
-        w.pop_roots_to(mark);
-        return step.write_done(Value::boolean(found));
-    }
-    let map = w.get_root(r_m);
-    let key = w.get_root(r_k);
-    w.pop_roots_to(mark);
-    start_map_op_driver(w, MapOpKind::Has, map, key, Value::NULL, step)
+    start_map_op(
+        w,
+        MapOpKind::Has,
+        [map, key, Value::NULL],
+        |w| unsafe { map_has_fast(w, map, key).map(Value::boolean) },
+        step,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -3818,21 +3300,16 @@ pub unsafe extern "C" fn baml_rt_map_get_or_null_start(
     key_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
-    let mark = w.root_mark();
-    let r_m = w.push_root(map);
-    let r_k = w.push_root(key);
-    if let Ok(val) = unsafe { map_get_or_null_fast(w, map, key) } {
-        w.pop_roots_to(mark);
-        return step.write_done(val);
-    }
-    let map = w.get_root(r_m);
-    let key = w.get_root(r_k);
-    w.pop_roots_to(mark);
-    start_map_op_driver(w, MapOpKind::GetOrNull, map, key, Value::NULL, step)
+    start_map_op(
+        w,
+        MapOpKind::GetOrNull,
+        [map, key, Value::NULL],
+        |w| unsafe { map_get_or_null_fast(w, map, key) },
+        step,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -3844,21 +3321,16 @@ pub unsafe extern "C" fn baml_rt_map_get_start(
     key_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
-    let mark = w.root_mark();
-    let r_m = w.push_root(map);
-    let r_k = w.push_root(key);
-    if let Ok(val) = unsafe { map_get_fast(w, map, key) } {
-        w.pop_roots_to(mark);
-        return step.write_done(val);
-    }
-    let map = w.get_root(r_m);
-    let key = w.get_root(r_k);
-    w.pop_roots_to(mark);
-    start_map_op_driver(w, MapOpKind::Get, map, key, Value::NULL, step)
+    start_map_op(
+        w,
+        MapOpKind::Get,
+        [map, key, Value::NULL],
+        |w| unsafe { map_get_fast(w, map, key) },
+        step,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -3872,24 +3344,17 @@ pub unsafe extern "C" fn baml_rt_map_set_start(
     val_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
     let val = value_from_parts(val_hdr, val_pay);
-    let mark = w.root_mark();
-    let r_m = w.push_root(map);
-    let r_k = w.push_root(key);
-    let r_v = w.push_root(val);
-    if let Ok(prev) = unsafe { map_set_fast(w, map, key, val) } {
-        w.pop_roots_to(mark);
-        return step.write_done(prev);
-    }
-    let map = w.get_root(r_m);
-    let key = w.get_root(r_k);
-    let val = w.get_root(r_v);
-    w.pop_roots_to(mark);
-    start_map_op_driver(w, MapOpKind::SetReturningPrev, map, key, val, step)
+    start_map_op(
+        w,
+        MapOpKind::SetReturningPrev,
+        [map, key, val],
+        |w| unsafe { map_set_fast(w, map, key, val) },
+        step,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -3901,21 +3366,16 @@ pub unsafe extern "C" fn baml_rt_map_remove_start(
     key_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
-    let mark = w.root_mark();
-    let r_m = w.push_root(map);
-    let r_k = w.push_root(key);
-    if let Ok(removed) = unsafe { map_remove_fast(w, map, key) } {
-        w.pop_roots_to(mark);
-        return step.write_done(removed);
-    }
-    let map = w.get_root(r_m);
-    let key = w.get_root(r_k);
-    w.pop_roots_to(mark);
-    start_map_op_driver(w, MapOpKind::Remove, map, key, Value::NULL, step)
+    start_map_op(
+        w,
+        MapOpKind::Remove,
+        [map, key, Value::NULL],
+        |w| unsafe { map_remove_fast(w, map, key) },
+        step,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -3929,24 +3389,48 @@ pub unsafe extern "C" fn baml_rt_map_get_or_insert_start(
     def_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
     let def = value_from_parts(def_hdr, def_pay);
-    let mark = w.root_mark();
-    let r_m = w.push_root(map);
-    let r_k = w.push_root(key);
-    let r_d = w.push_root(def);
-    if let Ok(val) = unsafe { map_get_or_insert_fast(w, map, key, def) } {
-        w.pop_roots_to(mark);
-        return step.write_done(val);
-    }
-    let map = w.get_root(r_m);
-    let key = w.get_root(r_k);
-    let def = w.get_root(r_d);
-    w.pop_roots_to(mark);
-    start_map_op_driver(w, MapOpKind::GetOrInsert, map, key, def, step)
+    start_map_op(
+        w,
+        MapOpKind::GetOrInsert,
+        [map, key, def],
+        |w| unsafe { map_get_or_insert_fast(w, map, key, def) },
+        step,
+    )
+}
+
+/// Makes `key` a key of `map` with value `null`, or removes it, as the bool `present`
+/// says. Returns whether it was a key before.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_map_set_member_start(
+    worker: *mut OSWorker,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
+    present_hdr: u64,
+    present_pay: u64,
+    step: *mut HookStepOut,
+) -> u8 {
+    let (w, step) = unsafe { enter(worker, step) };
+    let map = value_from_parts(map_hdr, map_pay);
+    let key = value_from_parts(key_hdr, key_pay);
+    let present = value_from_parts(present_hdr, present_pay).as_boolean() == Some(true);
+    let kind = if present {
+        MapOpKind::AddMember
+    } else {
+        MapOpKind::RemoveMember
+    };
+    start_map_op(
+        w,
+        kind,
+        [map, key, Value::NULL],
+        |w| unsafe { map_set_member_fast(w, map, key, present).map(Value::boolean) },
+        step,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -3962,30 +3446,24 @@ pub unsafe extern "C" fn baml_rt_compare_structural_default_start(
 ) -> u8 {
     let ordering_enum = unsafe { ThinPtr::<EnumObject>::from_raw_addr(ordering_enum) };
     let compare_iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(compare_iface) };
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let lhs = value_from_parts(lhs_hdr, lhs_pay);
     let rhs = value_from_parts(rhs_hdr, rhs_pay);
-    let mark = w.root_mark();
-    let r_l = w.push_root(lhs);
-    let r_r = w.push_root(rhs);
-    if let Ok(ord) = unsafe { compare_structural_fast(w, compare_iface, lhs, rhs) } {
-        w.pop_roots_to(mark);
-        return step.write_done(ordering_to_baml_value(w, ordering_enum, ord));
-    }
-    let lhs = w.get_root(r_l);
-    let rhs = w.get_root(r_r);
-    w.pop_roots_to(mark);
-    start_with_2_roots(
+    let fast = try_fast(w, [lhs, rhs], |w| unsafe {
+        compare_structural_fast(w, compare_iface, lhs, rhs)
+    });
+    let vals = match fast {
+        Ok(ord) => return step.write_done(ordering_to_baml_value(w, ordering_enum, ord)),
+        Err(vals) => vals,
+    };
+    start_on(
         w,
-        lhs,
-        rhs,
-        |r_l, r_r| {
-            DriverState::compare(CompareDriver {
+        vals,
+        |[r_l, r_r]| {
+            Box::new(CompareDriver {
                 ordering_enum,
                 compare_iface,
                 frames: Vec::new(),
-                active: Vec::new(),
                 pending: Some((r_l, r_r, false)),
             })
         },
@@ -4006,29 +3484,21 @@ pub unsafe extern "C" fn baml_rt_hash_structural_default_start(
 ) -> u8 {
     let hasher_iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(hasher_iface) };
     let equals_iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(equals_iface) };
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let val = value_from_parts(val_hdr, val_pay);
     let state = value_from_parts(state_hdr, state_pay);
-    // Root `val` and `state` across `hash_structural_fast`: hashing a `Map`
-    // entry allocates a temporary `DefaultHasher` before potentially hitting a
-    // nested custom `Equals.hash` override and returning `Err(NeedsResumable)`.
-    let mark = w.root_mark();
-    let r_val = w.push_root(val);
-    let r_state = w.push_root(state);
-    if unsafe { hash_structural_fast(w, equals_iface, val, state) }.is_ok() {
-        w.pop_roots_to(mark);
-        return step.write_done(Value::NULL);
-    }
-    let val = w.get_root(r_val);
-    let state = w.get_root(r_state);
-    w.pop_roots_to(mark);
-    start_with_2_roots(
+    let fast = try_fast(w, [val, state], |w| unsafe {
+        hash_structural_fast(w, equals_iface, val, state)
+    });
+    let vals = match fast {
+        Ok(()) => return step.write_done(Value::NULL),
+        Err(vals) => vals,
+    };
+    start_on(
         w,
-        val,
-        state,
-        |r_v, r_s| {
-            DriverState::hash_structural(HashStructuralDriver {
+        vals,
+        |[r_v, r_s]| {
+            Box::new(HashStructuralDriver {
                 hasher_iface,
                 equals_iface,
                 r_state: r_s,
@@ -4055,15 +3525,18 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op_start(
     rhs_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let lhs = value_from_parts(lhs_hdr, lhs_pay);
     let rhs = value_from_parts(rhs_hdr, rhs_pay);
     match unsafe { dispatch_binary_op_fast(w, op_ifaces, op_tag, lhs, rhs) } {
         DispatchBinaryFast::Done(val) => step.write_done(val),
-        DispatchBinaryFast::TailCall { fn_ptr, lhs, rhs } => {
-            step.write_tail_call(fn_ptr, [lhs, rhs], 2, Value::NULL, 0)
-        }
+        DispatchBinaryFast::TailCall { target, lhs, rhs } => step.write_tail_call(
+            target.fn_ptr,
+            [lhs, rhs],
+            2,
+            target.type_args,
+            target.type_arg_count,
+        ),
     }
 }
 
@@ -4077,7 +3550,7 @@ fn start_json_decode(
 ) -> u8 {
     let (result, deferred) = decode_node(w, node, ty, opts, Some(&DECODE_EXTRAS));
     let mark = deferred.r_pool;
-    if deferred.calls.is_empty() {
+    if deferred.calls.is_empty() && (deferred.rekey.is_empty() || result.is_err()) {
         w.pop_roots_to(mark);
         return step.write_done(result.unwrap_or_else(|e| {
             throw_json_decode_error(w, &e);
@@ -4085,9 +3558,11 @@ fn start_json_decode(
         }));
     }
     let pool = RootPool { r_arr: mark };
-    let driver = DriverState::json_decode(JsonDecodeDriver {
+    let driver = Box::new(JsonDecodeDriver {
         result: result.map(|value| pool.push(w, value)),
         calls: deferred.calls.into_iter(),
+        rekey: deferred.rekey.into_iter(),
+        rekeying: None,
         current: None,
         formatting: None,
     });
@@ -4105,7 +3580,7 @@ fn start_json_decode_text(
     if let Some(value) = decode_text(w, text, ty, opts, &DECODE_EXTRAS) {
         return step.write_done(value);
     }
-    match parse_json(text) {
+    match with_json_parse_stack(w, || parse_json(text)) {
         Ok(node) => start_json_decode(w, &node, ty, opts, step),
         Err(message) => {
             throw_json_parse_error(w, &message);
@@ -4137,8 +3612,7 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
     ty: *const TypeObject,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let json_str = value_from_parts(json_hdr, json_pay);
     // `ty` can move, and so can the text.
     let ty = unsafe { ty_at(ty) }.clone();
@@ -4149,6 +3623,7 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
     let opts = JsonReadOpts {
         aliased: aliased != 0,
         skip_top_custom_hook: false,
+        may_restart: false,
     };
     start_json_decode_text(w, &raw, &ty, opts, step)
 }
@@ -4163,13 +3638,13 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
     skip_top_custom_hook: i64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let val = value_from_parts(val_hdr, val_pay);
     let ty = unsafe { ty_at(ty) }.clone();
     let opts = JsonReadOpts {
         aliased: aliased != 0,
         skip_top_custom_hook: skip_top_custom_hook != 0,
+        may_restart: false,
     };
     match unsafe { JsonNode::from_baml_json(w, val, &ty, opts.aliased) } {
         Ok(node) => start_json_decode(w, &node, &ty, opts, step),
@@ -4180,13 +3655,12 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
     }
 }
 
-fn start_json_encode<S: JsonSink>(
+fn start_json_encode<S: JsonSink + Send + 'static>(
     w: &mut OSWorker,
     val: Value,
     opts: JsonWriteOpts,
     skip_top_hook: bool,
     sink: S,
-    wrap: fn(JsonEncodeDriver<S>) -> DriverState,
     step: &mut HookStepOut,
 ) -> u8 {
     let mark = w.root_mark();
@@ -4204,7 +3678,7 @@ fn start_json_encode<S: JsonSink>(
                 at: Some(at),
                 thrown: None,
             };
-            start_driver(w, &pool, mark, wrap(driver), step)
+            start_driver(w, &pool, mark, Box::new(driver), step)
         }
         Err(err) => {
             w.pop_roots_to(mark);
@@ -4225,8 +3699,7 @@ pub unsafe extern "C" fn baml_rt_json_stringify_start(
     omit_nulls: i64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let val = value_from_parts(val_hdr, val_pay);
     let indent_val = value_from_parts(indent_hdr, indent_pay);
     let indent_str = match unsafe { validate_indent(indent_val) } {
@@ -4241,7 +3714,7 @@ pub unsafe extern "C" fn baml_rt_json_stringify_start(
         omit_nulls: omit_nulls != 0,
     };
     let sink = JsonText::new(indent_str);
-    start_json_encode(w, val, opts, false, sink, DriverState::json_text, step)
+    start_json_encode(w, val, opts, false, sink, step)
 }
 
 #[unsafe(no_mangle)]
@@ -4254,8 +3727,7 @@ pub unsafe extern "C" fn baml_rt_json_from_start(
     skip_top_custom_hook: i64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let val = value_from_parts(val_hdr, val_pay);
     let opts = JsonWriteOpts {
         aliased: aliased != 0,
@@ -4267,7 +3739,6 @@ pub unsafe extern "C" fn baml_rt_json_from_start(
         opts,
         skip_top_custom_hook != 0,
         JsonTree::new(),
-        DriverState::json_tree,
         step,
     )
 }

@@ -220,3 +220,6 @@ pub mod path {
         > + ::core::marker::Send;
     }
 }
+impl ::baml_native_rt::RustClassBacking for crate::hash::DefaultHasher {
+    type Marker = crate::bindings::hash::DefaultHasher::Instance;
+}

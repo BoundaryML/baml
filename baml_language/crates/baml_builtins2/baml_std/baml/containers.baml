@@ -300,11 +300,12 @@ class Array<T> {
     /// xs.sort_by((a: int, b: int) -> baml.ops.Ordering throws never { a.cmp(b) })
     /// ```
     function sort_by<E>(self, compare: (T, T) -> root.ops.Ordering throws E) -> T[] throws E {
-        let n = self.length();
-        if (n <= 1) {
+        if (self.length() <= 1) {
             return self;
         }
-        let source = self.slice(0, n);
+        let source = self.slice(0, self.length());
+        // Another task may have shrunk `self` before the copy.
+        let n = source.length();
         let merged: T[] = [];
         let width = 1;
         while (width < n) {
@@ -348,12 +349,7 @@ class Array<T> {
             merged.clear();
             width *= 2;
         }
-        self.clear();
-        let i = 0;
-        while (i < n) {
-            self.push(source[i]);
-            i += 1;
-        }
+        self._replace_all(source);
         self
     }
 
@@ -387,11 +383,21 @@ class Array<T> {
         decorated.sort_by((a: (U, T), b: (U, T)) -> root.ops.Ordering throws never {
             a.0.cmp(b.0)
         });
-        self.clear();
+        let sorted: T[] = [];
         for (let pair in decorated) {
-            self.push(pair.1);
+            sorted.push(pair.1);
         }
+        self._replace_all(sorted);
         return self;
+    }
+
+    /// Replaces the whole contents with `items` in one step, so a task that sorts
+    /// or reads the same array never sees it partly written.
+    function _replace_all(self, items: T[]) -> void throws never {
+        // The count is clamped to the length at the moment of the write.
+        self.splice(0, 9223372036854775807, items) catch (_) {
+            _ => null,
+        };
     }
 
     /// Returns the elements from `start` (inclusive) to `end` (exclusive).
@@ -1099,6 +1105,21 @@ class Map<K, V> {
         `
     }
 
+    /// Makes `key` a key with value `null`, or removes it if `present` is false,
+    /// and returns whether it was a key before, all in one step. Only for `Set`,
+    /// whose entries all have the value `null`.
+    //baml:trust_me_bro
+    function _set_member(self, key: K, present: bool) -> bool throws never {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call map_set_member(copy _1, copy _2, copy _3) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
+
     /// Removes every entry, leaving `length() == 0`.
     ///
     /// The map object is emptied, not replaced, so every other reference to it
@@ -1164,11 +1185,7 @@ class Set<T> {
     /// Inserts `item` into the set. Returns `true` if `item` was newly
     /// inserted, or `false` if it was already present. `O(1)`.
     function add(self, item: T) -> bool throws never {
-        if (self._entries.has(item)) {
-            return false;
-        }
-        self._entries.set(item, null);
-        true
+        !self._entries._set_member(item, true)
     }
 
     /// Returns `true` if the set contains `item`. `O(1)`.
@@ -1180,11 +1197,7 @@ class Set<T> {
     /// removed, or `false` if it was absent. Preserves the insertion order of
     /// the remaining elements.
     function remove(self, item: T) -> bool throws never {
-        if (!self._entries.has(item)) {
-            return false;
-        }
-        self._entries.delete(item);
-        true
+        self._entries._set_member(item, false)
     }
 
     /// Returns the number of elements in the set. `O(1)`.

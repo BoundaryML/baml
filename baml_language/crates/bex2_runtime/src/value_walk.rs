@@ -3,7 +3,7 @@
 //! still need, and how they read a container's children.
 //!
 //! Both walkers are heap-allocated state machines, so nesting depth never uses
-//! the Rust stack and a walk can stop at a class with a custom BAML hook, let
+//! the Rust stack and a walk can stop at a value with a custom BAML hook, let
 //! the hook run as an ordinary call, and carry on from the same place.
 
 use std::{collections::HashSet, ptr::NonNull};
@@ -14,8 +14,8 @@ use bex2_abi::{
 use bex2_heap_types::{ArrayObject, ClassObject, Ref, ThinPtr, TupleObject, Value};
 
 use crate::ops::{
-    HookKind, has_custom_structural_hook, snapshot_array_len_and_storage,
-    snapshot_map_entries_rooted,
+    HookKind, has_custom_structural_hook, instance_class_ref, lookup_class_hook,
+    lookup_custom_enum_hook, snapshot_array_len_and_storage, snapshot_map_entries_rooted,
 };
 
 /// A stack of GC roots addressed by index.
@@ -90,34 +90,38 @@ impl Roots for WorkerRoots {
 /// Without the full codec, [`HookLookup::ClassOnly`] still sees every hook
 /// declared on a class itself.
 #[derive(Clone, Copy)]
-pub(crate) struct HookLookup(fn(&OSWorker, Ref<'_, ClassObject>, Value, HookKind) -> bool);
+pub(crate) struct HookLookup(fn(&OSWorker, Value, HookKind) -> bool);
 
 impl HookLookup {
-    /// Every hook, those of generic impls included.
+    /// Every hook, those of generic impls and of enums included.
     pub(crate) fn all() -> Self {
-        // SAFETY: walkers pass a live instance of the class.
-        Self(|w, cls, val, kind| unsafe { has_custom_structural_hook(w, cls, val, kind) })
+        // SAFETY: walkers pass a live instance or enum variant.
+        Self(|w, val, kind| unsafe {
+            match instance_class_ref(val) {
+                Some(cls) => has_custom_structural_hook(w, cls, val, kind),
+                None => lookup_custom_enum_hook(w, val, kind).is_some(),
+            }
+        })
     }
 
     /// Only hooks declared on the class itself.
     pub(crate) fn class_only() -> Self {
-        Self(|w, cls, _, kind| crate::ops::lookup_class_hook(w, cls, kind).is_some())
+        // SAFETY: as above.
+        Self(|w, val, kind| {
+            unsafe { instance_class_ref(val) }
+                .is_some_and(|cls| lookup_class_hook(w, cls, kind).is_some())
+        })
     }
 
     /// No hooks: every value gets its structural form.
     pub(crate) fn none() -> Self {
-        Self(|_, _, _, _| false)
+        Self(|_, _, _| false)
     }
 
+    /// Whether `val`, an instance or an enum variant, has a custom `kind` hook.
     #[inline]
-    pub(crate) fn has_hook(
-        self,
-        w: &OSWorker,
-        cls: Ref<'_, ClassObject>,
-        val: Value,
-        kind: HookKind,
-    ) -> bool {
-        (self.0)(w, cls, val, kind)
+    pub(crate) fn has_hook(self, w: &OSWorker, val: Value, kind: HookKind) -> bool {
+        (self.0)(w, val, kind)
     }
 }
 

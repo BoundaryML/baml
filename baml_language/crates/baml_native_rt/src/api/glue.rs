@@ -12,9 +12,10 @@ pub use crate::{
     __baml_owned_class as owned_class, __baml_symbol as symbol, __baml_throws as throws,
     __baml_throws_error as throws_error, __baml_union as union, __baml_union_cast as union_cast,
     __glue::{
-        NativeGuard, RawVal, RootMarkGuard, alloc_enum_by_ptr, enum_discriminant, get_root_raw,
-        instance_get_field, is_enum_of, is_instance_of_class, push_root_raw, type_class,
-        type_compound, type_enum, verify_abi_link, write_out,
+        NativeGuard, RawVal, RootMarkGuard, alloc_enum_by_ptr, catch_async_start,
+        catch_bare_scalar, catch_sync, enum_discriminant, get_root_raw, instance_get_field,
+        is_enum_of, is_instance_of_class, push_root_raw, type_class, type_compound, type_enum,
+        verify_abi_link, write_out,
     },
     BamlCtx,
 };
@@ -25,49 +26,6 @@ use crate::{
     },
     ffi,
 };
-
-/// Runs `f` on the stack of the worker's thread. BAML tasks have small stacks
-/// without a guard page, so Rust code that needs more would overwrite the memory
-/// of another task.
-unsafe fn on_thread_stack<R>(ctx: *mut BamlCtx, f: impl FnOnce() -> R) -> R {
-    struct Call<F, R> {
-        f: Option<F>,
-        result: Option<R>,
-    }
-    unsafe extern "C" fn run<F: FnOnce() -> R, R>(call: *mut c_void) {
-        let call = unsafe { &mut *call.cast::<Call<F, R>>() };
-        call.result = call.f.take().map(|f| f());
-    }
-    fn entry<F: FnOnce() -> R, R>(_: &Call<F, R>) -> unsafe extern "C" fn(*mut c_void) {
-        run::<F, R>
-    }
-
-    let mut call = Call {
-        f: Some(f),
-        result: None,
-    };
-    let run = entry(&call);
-    unsafe { ffi::baml_native_rt_on_thread_stack(ctx, run, (&raw mut call).cast()) };
-    call.result.expect("the call ran")
-}
-
-/// # Safety
-/// As for [`crate::__glue::catch_sync`], and compiled BAML called this.
-pub unsafe fn catch_sync(ctx: *mut BamlCtx, out: *mut RawVal, f: impl FnOnce()) {
-    unsafe { on_thread_stack(ctx, || crate::__glue::catch_sync(ctx, out, f)) }
-}
-
-/// # Safety
-/// As for [`crate::__glue::catch_bare_scalar`], and compiled BAML called this.
-pub unsafe fn catch_bare_scalar<R: Default>(ctx: *mut BamlCtx, f: impl FnOnce() -> R) -> R {
-    unsafe { on_thread_stack(ctx, || crate::__glue::catch_bare_scalar(ctx, f)) }
-}
-
-/// # Safety
-/// As for [`crate::__glue::catch_async_start`], and compiled BAML called this.
-pub unsafe fn catch_async_start(ctx: *mut BamlCtx, f: impl FnOnce() -> *mut c_void) -> *mut c_void {
-    unsafe { on_thread_stack(ctx, || crate::__glue::catch_async_start(ctx, f)) }
-}
 
 #[derive(Clone, Copy)]
 pub enum Literal {

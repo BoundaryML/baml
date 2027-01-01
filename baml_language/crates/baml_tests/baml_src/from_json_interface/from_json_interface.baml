@@ -498,3 +498,27 @@ function shared_object_is_not_a_cycle_fn() -> int throws baml.json.DecodeError {
 test "shared_object_is_not_a_cycle" {
     assert.equal(shared_object_is_not_a_cycle_fn(), 2)
 }
+
+class FromJsonPanics {
+    id: int,
+    implements baml.FromJson {
+        function from_json(j: baml.json.json) -> Self throws never {
+            baml.sys.panic("from_json invariant broken")
+        }
+    }
+}
+
+function from_json_hook_panic() -> string {
+    {
+        let _ = baml.json.decode<FromJsonPanics[]>("[1]");
+        "decoded"
+    } catch (e) {
+        _ => "error",
+    } catch_all_panics (p) {
+        _ => "panic",
+    }
+}
+
+test "from_json_hook_panic_stays_a_panic" {
+    assert.equal(from_json_hook_panic(), "panic")
+}

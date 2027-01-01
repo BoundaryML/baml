@@ -15,7 +15,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::c_void,
     fmt,
-    ptr::NonNull,
+    ptr::{self, NonNull},
 };
 
 use baml_type::{HeadDisplay, Literal, MAX_BIGINT_DECIMAL_DIGITS, RealizedTy, TyTemplate};
@@ -35,8 +35,12 @@ use crate::{
         json_alias_head, object_to_baml_json, realized_ty_to_type_ptr, write_json_key,
     },
     json_encode::write_twos_comp_decimal,
-    json_text::{Num, Scanner, decimal_limbs},
-    ops::{MAX_RECURSION_DEPTH, array_push, map_set_decoded, substitute_field_ty},
+    json_text::{Num, Scanner, decimal_limbs, new_list},
+    native_stack::{on_thread_stack, stack_is_low, with_json_parse_stack},
+    ops::{
+        MAX_RECURSION_DEPTH, array_push, is_concrete_media_class, map_set_decoded,
+        substitute_field_ty,
+    },
 };
 
 pub(crate) type Ty = RealizedTy<TypeHead>;
@@ -182,6 +186,9 @@ pub(crate) struct DecodeExtras {
     /// Drops the holes of the map in one root whose key equals the one in the
     /// other: a later JSON key made the same map key.
     pub(crate) replaced: fn(&mut Deferred, &mut OSWorker, usize, usize),
+    /// Records that the map in this root has keys that hash themselves, which
+    /// [`map_set_decoded`] cannot do: its entries must be set again.
+    pub(crate) rekey: fn(&mut Deferred, &mut OSWorker, usize),
     /// The member a `@json.fallback` union selects by tag, if it is one.
     pub(crate) tagged_member: fn(&OSWorker, &JsonNode, &[Ty], bool) -> Option<TaggedMember>,
     /// The members no JSON can hold, by index, each with a sentence saying so.
@@ -215,9 +222,18 @@ pub(crate) struct Deferred {
     /// The calls whose results are map entries, by the root slot of the map and
     /// the hash of the key. May name calls of an earlier map in the same slot.
     pub(crate) keyed: BTreeMap<(usize, u32), Vec<usize>>,
+    /// The maps in the pool to set again after `calls`.
+    pub(crate) rekey: Vec<usize>,
     /// The root slot of the pool that keeps `calls`' values alive, reserved
     /// before the decode starts.
     pub(crate) r_pool: usize,
+}
+
+impl Deferred {
+    /// Whether BAML code must run before the value is complete.
+    pub(crate) fn is_pending(&self) -> bool {
+        !self.calls.is_empty() || !self.rekey.is_empty()
+    }
 }
 
 pub(crate) struct DeferredCall {
@@ -570,6 +586,8 @@ pub(crate) fn literal_value(w: &mut OSWorker, lit: &Literal) -> Value {
     }
 }
 
+const KEY_MISMATCH: &str = "map key does not match its key type: ";
+
 /// The map key of type `ty` that the JSON object key `key` spells.
 fn decode_key(w: &mut OSWorker, key: &str, ty: &Ty, aliased: bool) -> Result<Value, String> {
     // A key of any type but `string` spells the scalar without quotes.
@@ -601,6 +619,7 @@ fn decode_key(w: &mut OSWorker, key: &str, ty: &Ty, aliased: bool) -> Result<Val
                     Err(e) => last = e,
                 }
             }
+            let last = last.trim_start_matches(KEY_MISMATCH);
             return Err(format!("key `{key}` did not match union key type ({last})"));
         }
         _ => quoted,
@@ -615,26 +634,9 @@ fn decode_key(w: &mut OSWorker, key: &str, ty: &Ty, aliased: bool) -> Result<Val
         return Err(format!("expected {kind} map key, got `{key}`"));
     }
     decode_scalar(w, scalar, ty, aliased, &|message| {
-        Some(Box::new(DecodeErr::new(message.to_string())))
+        Some(Box::new(DecodeErr::new(format!("{KEY_MISMATCH}{message}"))))
     })
     .map_err(|e| e.map_or_else(String::new, |e| e.message))
-}
-
-/// The key of a `map<ty, _>` that the JSON object key `key` spells. Refuses a
-/// key that hashes itself: [`map_set_decoded`] cannot call the hook, and no
-/// lookup would find the key without it.
-fn decode_map_key(
-    w: &mut OSWorker,
-    key: &str,
-    ty: &Ty,
-    aliased: bool,
-    extras: Option<&DecodeExtras>,
-) -> Result<Value, String> {
-    let value = decode_key(w, key, ty, aliased)?;
-    if extras.is_some_and(|extras| (extras.has_custom_hash)(w, value)) {
-        return Err("a map key with its own `baml.ops.Equals` cannot be read from JSON".to_owned());
-    }
-    Ok(value)
 }
 
 // ============================================================================
@@ -753,14 +755,18 @@ struct Decoder<'n> {
     /// The next class or enum decodes by shape even if it has an override.
     skip_override: bool,
     extras: Option<&'static DecodeExtras>,
+    /// The value may be dropped and decoded again, so no instance may be made
+    /// that would run a `baml.Cleanup` when it is collected.
+    may_restart: bool,
     mode: Mode,
     /// From the root to the current value.
     path: Vec<Step<'n>>,
     /// How much of `path` an error leaves out: the way to the union being explained.
     path_base: usize,
     alias_steps: usize,
-    /// A probe passed a type with an override.
-    saw_override: bool,
+    /// A probe passed a type with an override or a key that hashes itself, so
+    /// the value it made is not complete.
+    needs_calls: bool,
     /// Where the outermost union being probed is in `path`.
     probe_base: usize,
     /// Values inside that union that do not decode as a class or an alias,
@@ -861,6 +867,11 @@ impl<'n> Decoder<'n> {
 
     /// [`Self::decode`] without a look at `misfits`.
     fn decode_unseen(&mut self, w: &mut OSWorker, node: &'n JsonNode, ty: &Ty) -> Decode<Value> {
+        if stack_is_low(w) {
+            let worker = ptr::from_mut(w);
+            // SAFETY: `w` is not used until the call returns.
+            return on_thread_stack(w, || self.decode_unseen(unsafe { &mut *worker }, node, ty));
+        }
         match ty {
             Ty::Unknown => Ok(node.to_baml_json(w)),
             Ty::TypeAlias(head) => {
@@ -908,7 +919,7 @@ impl<'n> Decoder<'n> {
         target: Override,
     ) -> bool {
         if self.mode != Mode::Decode {
-            self.saw_override = true;
+            self.needs_calls = true;
             return false;
         }
         (extras.defer)(&mut self.deferred, w, node, target, render_path(&self.path));
@@ -1005,14 +1016,18 @@ impl<'n> Decoder<'n> {
         };
         let map = new_map(w, entries.len(), key, value);
         let root = w.push_root(map);
+        let mut custom_hash = false;
         for (name, item) in entries {
-            let decoded = match decode_map_key(w, name, key, self.aliased, self.extras) {
+            let decoded = match decode_key(w, name, key, self.aliased) {
                 Ok(decoded) => decoded,
                 Err(message) => {
                     self.path.push(Step::Key(name));
                     return Err(self.fail(format_args!("{message}")));
                 }
             };
+            custom_hash |= self
+                .extras
+                .is_some_and(|extras| (extras.has_custom_hash)(w, decoded));
             let r_key = w.push_root(decoded);
             let decoded = self.child(w, Step::Key(name), item, value)?;
             // SAFETY: `root` holds the map.
@@ -1024,6 +1039,13 @@ impl<'n> Decoder<'n> {
             }
             self.place(w, root, || Hole::Entry(r_key));
             w.pop_roots_to(root + 1);
+        }
+        if custom_hash && let Some(extras) = self.extras {
+            if self.mode == Mode::Decode {
+                (extras.rekey)(&mut self.deferred, w, root);
+            } else {
+                self.needs_calls = true;
+            }
         }
         let map = w.get_root(root);
         w.pop_roots_to(root);
@@ -1045,11 +1067,31 @@ impl<'n> Decoder<'n> {
         {
             return Ok(Value::NULL);
         }
+        // The override of a media class reads a form in which no field the
+        // class declares appears, so by shape only its tag tells it from others.
+        if self.mode != Mode::Decode
+            && is_concrete_media_class(cls)
+            && let Some(kind) = node
+                .as_object()
+                .and_then(|entries| JsonNode::object_get(entries, "kind"))
+            && !matches!(kind, JsonNode::String(kind) if cls.name().eq_ignore_ascii_case(kind))
+        {
+            self.path.push(Step::Field("kind"));
+            return Err(self.fail(format_args!(
+                "expected literal string \"{}\", got {}",
+                cls.name().to_ascii_lowercase(),
+                Scalar::of(kind)
+            )));
+        }
         if cls.kind().contains(ClassKind::RUST) {
             return Err(self.fail(format_args!(
                 "cannot decode JSON into native class `{}`",
                 &**cls.name()
             )));
+        }
+        if self.may_restart && cls.cleanup().is_some() {
+            // Fatal, so that no other union member takes the value.
+            return self.fatal(String::new());
         }
         let JsonNode::Object(entries) = node else {
             return Err(self.fail(format_args!(
@@ -1156,22 +1198,22 @@ impl<'n> Decoder<'n> {
             self.probe_base = self.path.len();
             self.misfits.clear();
         }
-        let saw_override = std::mem::take(&mut self.saw_override);
+        let needs_calls = std::mem::take(&mut self.needs_calls);
         for index in rank_members(w, node, members, self.aliased) {
             let member = &members[index];
             if let Some(value) = self.attempt(w, node, member)? {
                 self.mode = mode;
-                let has_override = std::mem::replace(&mut self.saw_override, saw_override);
-                if mode == Mode::Decode && has_override {
+                let has_calls = std::mem::replace(&mut self.needs_calls, needs_calls);
+                if mode == Mode::Decode && has_calls {
                     return self.decode(w, node, member);
                 }
-                self.saw_override |= has_override;
+                self.needs_calls |= has_calls;
                 return Ok(value);
             }
-            self.saw_override = false;
+            self.needs_calls = false;
         }
         self.mode = mode;
-        self.saw_override = saw_override;
+        self.needs_calls = needs_calls;
         if mode == Mode::Probe {
             return Err(None);
         }
@@ -1221,7 +1263,7 @@ impl<'n> Decoder<'n> {
         });
         let mode = std::mem::replace(&mut self.mode, Mode::Explain);
         let (roots, path, base) = (w.root_mark(), self.path.len(), self.path_base);
-        let (alias_steps, saw_override) = (self.alias_steps, self.saw_override);
+        let (alias_steps, needs_calls) = (self.alias_steps, self.needs_calls);
         let mut misfits = Vec::new();
         for (index, member) in members.iter().enumerate() {
             if impossible.iter().any(|(i, _)| *i == index) {
@@ -1241,7 +1283,7 @@ impl<'n> Decoder<'n> {
             self.alias_steps = alias_steps;
         }
         self.mode = mode;
-        self.saw_override = saw_override;
+        self.needs_calls = needs_calls;
 
         let note = if impossible.is_empty() {
             String::new()
@@ -1444,11 +1486,12 @@ pub(crate) fn decode_node(
         aliased: opts.aliased,
         skip_override: opts.skip_top_custom_hook,
         extras,
+        may_restart: opts.may_restart,
         mode: Mode::Decode,
         path: Vec::new(),
         path_base: 0,
         alias_steps: 0,
-        saw_override: false,
+        needs_calls: false,
         probe_base: 0,
         misfits: BTreeSet::new(),
         instantiations: Vec::new(),
@@ -1456,6 +1499,7 @@ pub(crate) fn decode_node(
         hole: false,
         deferred: Deferred {
             keyed: BTreeMap::new(),
+            rekey: Vec::new(),
             calls: Vec::new(),
             r_pool,
         },
@@ -1472,7 +1516,8 @@ pub(crate) fn decode_node(
 // ============================================================================
 
 /// Decodes JSON text without building its tree, or returns `None` if that takes
-/// more than reading it once: a union, an override, or any error. [`decode_node`]
+/// more than reading it once: a union, a call into BAML code, a class with a
+/// `baml.Cleanup`, or any error. [`decode_node`]
 /// then has the answer. What this does return is what `decode_node` would.
 pub(crate) fn decode_text(
     w: &mut OSWorker,
@@ -1486,7 +1531,7 @@ pub(crate) fn decode_text(
         scan: Scanner::new(text),
         aliased: opts.aliased,
         extras,
-        distinct: Vec::new(),
+        plain: Vec::new(),
     };
     let value = (!opts.skip_top_custom_hook)
         .then(|| decoder.value(w, ty, 0))
@@ -1500,21 +1545,27 @@ struct TextDecoder<'t> {
     scan: Scanner<'t>,
     aliased: bool,
     extras: &'static DecodeExtras,
-    /// Classes met so far whose fields all read different keys.
-    distinct: Vec<NonNull<()>>,
+    /// Classes met so far, with their type arguments, that [`Self::class`] can
+    /// read. No BAML code runs in between that could change that.
+    plain: Vec<(NonNull<()>, Vec<Ty>)>,
 }
 
 impl TextDecoder<'_> {
     fn value(&mut self, w: &mut OSWorker, ty: &Ty, alias_steps: usize) -> Option<Value> {
+        if stack_is_low(w) {
+            let worker = ptr::from_mut(w);
+            // SAFETY: `w` is not used until the call returns.
+            return on_thread_stack(w, || self.value(unsafe { &mut *worker }, ty, alias_steps));
+        }
         let first = self.scan.peek()?;
         match ty {
-            Ty::Unknown => Some(self.scan.whole_node()?.to_baml_json(w)),
+            Ty::Unknown => self.scan.baml_json(w),
             Ty::TypeAlias(head) => match alias_definition(w, head) {
                 Some(definition) if alias_steps < MAX_ALIAS_STEPS => {
                     self.value(w, definition, alias_steps + 1)
                 }
                 Some(_) => None,
-                None => Some(self.scan.whole_node()?.to_baml_json(w)),
+                None => self.scan.baml_json(w),
             },
             Ty::Union(members) => {
                 let mut non_null = members.iter().filter(|m| !m.is_null());
@@ -1529,19 +1580,15 @@ impl TextDecoder<'_> {
             }
             Ty::List(element) if first == b'[' => {
                 let ty = realized_ty_to_type_ptr(w, element);
-                let array = w.alloc_array_val(0, ty);
-                let root = w.push_root(array);
                 self.scan.open().ok()?;
-                let mut first = true;
-                while self.scan.next_element(first).ok()? {
-                    first = false;
-                    let value = self.value(w, element, 0)?;
-                    // SAFETY: `root` holds the array.
-                    unsafe { array_push(w, w.get_root(root), value) };
-                }
-                let array = w.get_root(root);
-                w.pop_roots_to(root);
-                Some(array)
+                new_list(w, ty, |w, first| {
+                    let more = self.scan.next_element(first).ok()?;
+                    Some(if more {
+                        Some(self.value(w, element, 0)?)
+                    } else {
+                        None
+                    })
+                })
             }
             Ty::Map { key, value } if first == b'{' && is_key_type(w, key) => {
                 let map = new_map(w, 0, key, value);
@@ -1550,8 +1597,10 @@ impl TextDecoder<'_> {
                 let mut first = true;
                 while let Some(name) = self.scan.next_key(first).ok()? {
                     first = false;
-                    let name =
-                        decode_map_key(w, &name, key, self.aliased, Some(self.extras)).ok()?;
+                    let name = decode_key(w, &name, key, self.aliased).ok()?;
+                    if (self.extras.has_custom_hash)(w, name) {
+                        return None;
+                    }
                     let r_key = w.push_root(name);
                     let decoded = self.value(w, value, 0)?;
                     // SAFETY: `root` holds the map.
@@ -1613,16 +1662,21 @@ impl TextDecoder<'_> {
         }
     }
 
+    fn whole_node(&mut self, w: &OSWorker) -> Option<JsonNode> {
+        with_json_parse_stack(w, || self.scan.whole_node())
+    }
+
     /// Reads a value as a tree and decodes that.
     fn through_node(&mut self, w: &mut OSWorker, ty: &Ty) -> Option<Value> {
-        let node = self.scan.whole_node()?;
+        let node = self.whole_node(w)?;
         let opts = JsonReadOpts {
             aliased: self.aliased,
             skip_top_custom_hook: false,
+            may_restart: true,
         };
         let (value, deferred) = decode_node(w, &node, ty, opts, Some(self.extras));
         w.pop_roots_to(deferred.r_pool);
-        value.ok().filter(|_| deferred.calls.is_empty())
+        value.ok().filter(|_| !deferred.is_pending())
     }
 
     fn class(
@@ -1634,28 +1688,32 @@ impl TextDecoder<'_> {
     ) -> Option<Value> {
         let (class, cls) = class_of(head);
         let fields = cls.fields();
-        if (self.extras.class_override)(w, class, type_args).is_some()
-            || cls.kind().contains(ClassKind::RUST)
-        {
-            return None;
-        }
-        if fields.len() > 64
-            || fields
-                .iter()
-                .any(|f| f.attrs.json_fallback || !has_json_key(f, self.aliased))
-        {
-            return self.through_node(w, ty);
-        }
         let aliased = self.aliased;
         let reads = |i: usize, key: &str| field_json_key(&fields[i], aliased) == key;
-        if !self.distinct.contains(&class.addr()) {
+        let known = |(known, args): &(_, Vec<Ty>)| *known == class.addr() && args == type_args;
+        if !self.plain.iter().any(known) {
+            if (self.extras.class_override)(w, class, type_args).is_some()
+                || cls.kind().contains(ClassKind::RUST)
+                // If this decode is dropped, so is the instance, and its cleanup
+                // would run although the program never saw it.
+                || cls.cleanup().is_some()
+            {
+                return None;
+            }
+            if fields.len() > 64
+                || fields
+                    .iter()
+                    .any(|f| f.attrs.json_fallback || !has_json_key(f, aliased))
+            {
+                return self.through_node(w, ty);
+            }
             // Only a tree can give one value to two fields.
             if (1..fields.len())
                 .any(|i| (0..i).any(|j| reads(j, field_json_key(&fields[i], aliased))))
             {
                 return self.through_node(w, ty);
             }
-            self.distinct.push(class.addr());
+            self.plain.push((class.addr(), type_args.to_vec()));
         }
         let first_slot = usize::from(*cls.type_args());
         let root = new_instance(w, class, type_args);
@@ -1670,7 +1728,7 @@ impl TextDecoder<'_> {
             };
             position += 1;
             let Some(i) = at else {
-                self.scan.whole_node()?;
+                self.whole_node(w)?;
                 continue;
             };
             seen |= 1 << i;

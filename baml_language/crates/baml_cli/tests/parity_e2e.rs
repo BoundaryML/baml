@@ -163,6 +163,7 @@ saved_output! {
         int_operators,
         strings,
         tail_call_stack_args,
+        type_equality,
     }
 
     /// Programs that link the full codec by themselves.

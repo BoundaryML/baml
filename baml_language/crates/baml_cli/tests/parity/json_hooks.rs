@@ -90,7 +90,7 @@ function throw_two() -> int { throw [Shown { v: 1 }, Shown { v: 2 }] }
         json!("changed", "{}", prints(r#"{"c":"hook","after":"before","list":[1,9]}"#)),
         // The size limit goes by the list being written, not by its replacement.
         json!("swapped_for_huge", "{}", prints("2200022")),
-        json!("refused", "{}", throws(r#"path: "[\"a\"][1]", reason: "unserializable""#)),
+        json!("refused", "{}", throws(r#"path: "[\"a\"][1]", reason: "custom""#)),
         json!("thrown", "{}", throws(r#"{"k": [$1, $2], "j": ($3,)}"#)),
         // The walk outgrows its first store of values after a hook ran.
         json!(

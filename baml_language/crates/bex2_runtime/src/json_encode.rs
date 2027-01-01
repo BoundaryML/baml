@@ -10,6 +10,7 @@
 //! programs without such hooks do not link that driver.
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fmt::Write as _,
 };
@@ -57,7 +58,7 @@ const LONG_WALK: usize = 1 << 20;
 pub(crate) struct SerializeErr {
     pub(crate) message: String,
     pub(crate) path: String,
-    pub(crate) reason: &'static str,
+    pub(crate) reason: Cow<'static, str>,
 }
 
 impl SerializeErr {
@@ -65,7 +66,7 @@ impl SerializeErr {
         Self {
             message: message.into(),
             path: String::new(),
-            reason,
+            reason: Cow::Borrowed(reason),
         }
     }
 }
@@ -74,7 +75,7 @@ pub(crate) fn throw_json_serialization_error(w: &mut OSWorker, err: &SerializeEr
     w.throw_error(RtError::JsonSerializationError {
         message: &err.message,
         path: &err.path,
-        reason: err.reason,
+        reason: &err.reason,
     });
 }
 
@@ -604,7 +605,7 @@ impl JsonSink for JsonTree {
     }
 
     unsafe fn bigint(&mut self, val: Value) {
-        let limbs = unsafe { bigint_limbs(val) };
+        let limbs = unsafe { bigint_limbs(val, &mut [0]).to_vec() };
         // Over three bits make a digit; the top limb may hold just the sign.
         self.bytes += (limbs.len() - 1) * 16;
         self.put(JsonNode::BigInt(limbs));
@@ -801,7 +802,7 @@ fn map_members(
 pub(crate) enum Encoded {
     /// The document is complete.
     Done,
-    /// The instance at this root has a custom `ToJson` hook, which must run
+    /// The instance or enum variant at this root has a custom `ToJson` hook, which must run
     /// before the walk can go on.
     Hook(usize),
 }
@@ -850,7 +851,7 @@ pub(crate) struct Encoder<S> {
     hooks: HookLookup,
     frames: Vec<Frame>,
     active: ActiveContainers,
-    /// The instance whose hook is running, and the options it was reached with.
+    /// The value whose hook is running, and the options it was reached with.
     waiting: Option<(usize, JsonWriteOpts)>,
     /// How many values the walk has written.
     written: usize,
@@ -940,14 +941,14 @@ impl<S: JsonSink> Encoder<S> {
         )
     }
 
-    /// The error for a hook that threw, `message` being what it threw.
+    /// `err`, which a hook threw, with the path of the hooked value before its own.
     pub(crate) fn hook_failed(
         &self,
         w: &OSWorker,
         roots: &impl Roots,
-        message: String,
+        err: SerializeErr,
     ) -> SerializeErr {
-        self.at_path(w, roots, SerializeErr::new("unserializable", message))
+        self.at_path(w, roots, err)
     }
 
     fn run(
@@ -1110,6 +1111,13 @@ impl<S: JsonSink> Encoder<S> {
                     .string(unsafe { read_str(val) }.unwrap_or_default());
             }
             ObjectLayout::BigInt => unsafe { self.sink.bigint(val) },
+            ObjectLayout::EnumVariant
+                if !skip_hook && self.hooks.has_hook(w, val, HookKind::ToJson) =>
+            {
+                let root = roots.push(w, val);
+                self.waiting = Some((root, opts));
+                return Ok(Some(Encoded::Hook(root)));
+            }
             ObjectLayout::EnumVariant => {
                 let ev = unsafe { &*value_as_raw_ptr(val).cast::<EnumVariantObject>() };
                 self.sink.string(enum_json_name(ev, opts.aliased)?);
@@ -1149,11 +1157,7 @@ impl<S: JsonSink> Encoder<S> {
                 } else {
                     roots.push(w, val)
                 };
-                if !skip_hook
-                    && self
-                        .hooks
-                        .has_hook(w, cls, roots.get(w, root), HookKind::ToJson)
-                {
+                if !skip_hook && self.hooks.has_hook(w, roots.get(w, root), HookKind::ToJson) {
                     if layout == ObjectLayout::Instance {
                         self.active.leave(w, roots);
                     }
@@ -1245,7 +1249,8 @@ impl<S: JsonSink> Encoder<S> {
         });
     }
 
-    /// Adds the path (`.field`, `[0]`, `["key"]`) of the child being visited.
+    /// Puts the path (`.field`, `[0]`, `["key"]`) of the child being visited
+    /// before the one in `err`.
     fn at_path(&self, w: &OSWorker, roots: &impl Roots, mut err: SerializeErr) -> SerializeErr {
         let mut path = String::new();
         for frame in &self.frames {
@@ -1279,7 +1284,7 @@ impl<S: JsonSink> Encoder<S> {
             write_escaped_str(&mut path, key);
             path.push(']');
         }
-        err.path = path;
+        err.path = path + &err.path;
         err
     }
 }
@@ -1369,7 +1374,7 @@ unsafe fn push_children(
         Some(ObjectLayout::Instance) => {
             let cls = unsafe { instance_class_ref(val).unwrap_unchecked() };
             let fields = cls.fields();
-            if hooks.has_hook(w, cls, val, HookKind::ToJson)
+            if hooks.has_hook(w, val, HookKind::ToJson)
                 || cls.kind().contains(ClassKind::RUST)
                 || fields
                     .iter()

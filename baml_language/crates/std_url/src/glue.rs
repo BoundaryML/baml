@@ -15,12 +15,6 @@
     clippy::redundant_clone
 )]
 use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
-impl ::baml_native_rt::RustClassBacking for crate::url::Origin {
-    type Marker = crate::bindings::url::Origin::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::url::Url {
-    type Marker = crate::bindings::url::Url::Instance;
-}
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_3_url_7__uparse(
     ctx: *mut BamlCtx,

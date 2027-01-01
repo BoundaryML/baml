@@ -2886,6 +2886,87 @@ function plain(x: int) -> int throws never { x + 1 }
     expect_wait(&h, "via_interface");
     expect_wait(&h, "via_closure");
 
+    // Waits in an implementation the runtime calls itself: no call in the
+    // function's body names it.
+    let hooks = r#"
+function pause() -> void throws never { WAIT }
+class Key {
+    id: int,
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool { pause(); self.id == other.id }
+        function hash(self, state: baml.hash.Hasher) -> void { self.id.hash(state); }
+    }
+}
+class Rank {
+    id: int,
+
+    implements baml.ops.Compare {
+        function cmp(self, other: Self) -> baml.ops.Ordering { pause(); self.id.cmp(other.id) }
+    }
+}
+class Shown {
+    id: int,
+
+    implements baml.ToString {
+        function to_string(self) -> string { pause(); "1" }
+    }
+}
+class Encoded {
+    id: int,
+
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json { pause(); self.id }
+    }
+}
+class Decoded {
+    id: int,
+
+    implements baml.FromJson {
+        function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError { pause(); Decoded { id: 1 } }
+    }
+}
+function by_map(n: int) -> int {
+    let m: map<Key, int> = {};
+    m[Key { id: n }] = 1;
+    m[Key { id: n }]
+}
+function by_eq(n: int) -> int { if ([Key { id: n }] == [Key { id: n }]) { 1 } else { 0 } }
+function by_cmp(n: int) -> int { if ((Rank { id: n }, 1) < (Rank { id: 2 }, 1)) { 1 } else { 0 } }
+function by_join(n: int) -> int { [Shown { id: n }].join(",").length() }
+function by_to_string(n: int) -> int { let xs = [Shown { id: n }]; `${xs}`.length() - 2 }
+function by_encode(n: int) -> int { baml.json.stringify([Encoded { id: n }]).length() - 2 }
+function by_decode(n: int) -> int { baml.json.decode<Decoded>("0").id }
+function no_hook(n: int) -> int { let xs = [n]; xs.push(n); xs[0] }
+"#;
+    let by_hook = [
+        "by_map",
+        "by_eq",
+        "by_cmp",
+        "by_join",
+        "by_to_string",
+        "by_encode",
+        "by_decode",
+    ];
+    let sleeping = hooks.replace(
+        "WAIT",
+        "baml.sys.sleep(baml.time.Duration.from_milliseconds(1));",
+    );
+    let h = Host::load(&pack_shared("boundary_wait_hooks", &sleeping), false);
+    for name in by_hook {
+        assert_eq!(h.func(name)["may_wait"], true, "{name}");
+        expect_wait(&h, name);
+    }
+    assert_eq!(h.func("no_hook")["may_wait"], false);
+
+    // The same hooks, but none of them waits. (`<` and `to_string` are calls on
+    // an interface, some of whose standard library implementations wait.)
+    let prompt = hooks.replace("WAIT", "");
+    let h = Host::load(&pack_shared("boundary_prompt_hooks", &prompt), false);
+    for name in ["by_map", "by_eq", "by_join", "by_encode", "by_decode"] {
+        assert_eq!(h.func(name)["may_wait"], false, "{name}");
+    }
+
     let src = r#"
 class Res {
     id: int,

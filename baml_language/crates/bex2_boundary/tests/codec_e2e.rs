@@ -2304,6 +2304,17 @@ fn functions_reaching_unimplemented_builtins_are_left_out() {
     assert!(why.contains("reflect.Class.builder"), "{why}");
     assert!(h.s.ids.contains_key("dur"));
     assert!(h.s.ids.contains_key("kind_of"));
+    // `logged` calls `log.info` and `called_any` calls `reflect.call_any`:
+    // codegen dispatches both natively, so both are exported and run.
+    for name in ["logged", "called_any"] {
+        assert!(
+            h.s.ids.contains_key(name),
+            "{name} is left out: {}",
+            h.s.describe["not_exported"]
+        );
+        let v = h.returned(name, h.sync(name, &args_of(&[slot_int(6)])));
+        assert_eq!(v, json!(7), "{name}");
+    }
 }
 
 type InstFn =

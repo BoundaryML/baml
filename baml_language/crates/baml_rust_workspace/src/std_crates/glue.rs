@@ -4,16 +4,11 @@ use quote::quote;
 use super::{
     marshal::{from_raw, is_written_out, to_raw},
     plan::{CallMode, RustFn, StdCrate, StdTy, Throws, TraitOwner},
-    types::{locals, owned_ty, rust_class, type_path},
+    types::{locals, owned_ty, rust_class},
 };
 use crate::ident::rust_ident;
 
 pub(super) fn emit(std_crate: &StdCrate) -> TokenStream {
-    let classes = std_crate.rust_classes.iter().map(rust_class);
-    let markers = std_crate
-        .rust_classes
-        .iter()
-        .map(|path| type_path(&quote! { crate::bindings }, path));
     let functions = std_crate
         .traits
         .iter()
@@ -22,11 +17,6 @@ pub(super) fn emit(std_crate: &StdCrate) -> TokenStream {
         use ::baml_native_rt::{BamlCtx, __glue};
         use ::baml_native_rt::__glue::RawVal;
 
-        #(
-            impl ::baml_native_rt::RustClassBacking for #classes {
-                type Marker = #markers::Instance;
-            }
-        )*
         #(#functions)*
     }
 }

@@ -716,3 +716,19 @@ function ec_lambda_throw_chain() -> string {
 test "a throw inside a lambda during handling chains to the caught error" {
     assert.equal(ec_lambda_throw_chain(), "from lambda caused by caught")
 }
+
+// ─── context_to_string_keeps_apostrophes ──────────────────────────────────────
+
+class EcQuotedError {
+    message: string,
+}
+
+function ec_quoted_main() -> string {
+    (throw EcQuotedError { message: "can't connect" }) catch (e, ctx) {
+        _ => ctx.to_string(),
+    }
+}
+
+test "context_to_string_keeps_apostrophes" {
+    assert.is_true(ec_quoted_main().includes("message: \"can't connect\""))
+}

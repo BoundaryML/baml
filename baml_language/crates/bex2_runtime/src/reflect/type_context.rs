@@ -77,6 +77,19 @@ impl<'a> RuntimeTypeContext<'a> {
         )
     }
 
+    /// Whether `ty` names one run-time type, which is what an impl, even a
+    /// blanket one, covers ([`Ty::is_concrete`]). A literal or enum variant
+    /// passes: it stands for its [`concrete_base`].
+    fn is_impl_subject(self, ty: &RealizedTy<TypeHead>) -> bool {
+        match ty {
+            RealizedTy::Interface(..) | RealizedTy::Unknown | RealizedTy::Never => false,
+            RealizedTy::Union(..) | RealizedTy::TypeAlias(..) => {
+                baml_type::normalize::normalize(ty.as_ty(), &self).is_concrete()
+            }
+            _ => true,
+        }
+    }
+
     fn prove(
         self,
         concrete_ty: &RealizedTy<TypeHead>,
@@ -85,7 +98,7 @@ impl<'a> RuntimeTypeContext<'a> {
         requested_assoc: &[(Name, RealizedTy<TypeHead>)],
         stack: &mut Vec<Obligation>,
     ) -> bool {
-        if matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown) {
+        if !self.is_impl_subject(concrete_ty) {
             return false;
         }
 
@@ -181,7 +194,7 @@ impl<'a> RuntimeTypeContext<'a> {
             && requested_assoc.is_empty()
             && *iface_ref.has_default_impl() != 0
         {
-            return !matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown);
+            return true;
         }
 
         if requested_args.is_empty()
@@ -268,7 +281,7 @@ impl<'a> RuntimeTypeContext<'a> {
         iface_args: &[RealizedTy<TypeHead>],
         member_name: &str,
     ) -> Option<RealizedTy<TypeHead>> {
-        if matches!(concrete_ty, RealizedTy::Interface(..) | RealizedTy::Unknown) {
+        if !self.is_impl_subject(concrete_ty) {
             return None;
         }
         if self
@@ -390,18 +403,6 @@ impl<'a> RuntimeTypeContext<'a> {
             }
         }
         None
-    }
-
-    pub(crate) fn resolve_binary_op_rule(
-        self,
-        lhs_ty: &RealizedTy<TypeHead>,
-        rhs_ty: &RealizedTy<TypeHead>,
-        iface_ptr: ThinPtr<InterfaceObject>,
-    ) -> Option<(&'a ImplRuleObject, Vec<RealizedTy<TypeHead>>)> {
-        let iface_ref = unsafe { iface_ptr.as_ref() };
-        let iface_head =
-            unsafe { TypeHead::new(*iface_ref.type_tag(), iface_ptr.cast::<Object>()) };
-        self.resolve_implements_rule(lhs_ty, iface_head, std::slice::from_ref(rhs_ty))
     }
 
     fn rule_applies(
@@ -1050,6 +1051,7 @@ fn can_pair_up(options: &[Vec<usize>], used: &[bool]) -> bool {
     (0..options.len()).all(|pattern| claim(pattern, options, &mut used.to_vec(), &mut owner))
 }
 
+/// equivalence inside impl-rule matching.
 #[derive(Clone, Copy)]
 pub(crate) struct StructuralEquivCtx<'a>(pub(crate) RuntimeTypeContext<'a>);
 
@@ -1078,8 +1080,8 @@ impl TypeContext<TypeHead> for StructuralEquivCtx<'_> {
         false
     }
 
-    fn enum_variants(&self, _head: &TypeHead) -> Option<Vec<Name>> {
-        None
+    fn enum_variants(&self, head: &TypeHead) -> Option<Vec<Name>> {
+        self.0.enum_variants(head)
     }
 
     fn associated_type_bound(
@@ -1147,10 +1149,15 @@ pub(crate) fn as_type_alias_ref<'a>(head: TypeHead) -> Option<&'a TypeAliasObjec
     Some(unsafe { &*ptr })
 }
 
-fn read_dynamic_rules(iface_ptr: ThinPtr<InterfaceObject>) -> Option<Vec<ThinPtr<ImplRuleObject>>> {
+/// The rules that packages loaded at run time added to an interface. A table
+/// does not change and outlives the resolution that reads it.
+fn read_dynamic_rules<'a>(
+    iface_ptr: ThinPtr<InterfaceObject>,
+) -> Option<&'a [ThinPtr<ImplRuleObject>]> {
     let iface_ref = unsafe { iface_ptr.as_ref() };
     let table_ptr = iface_ref.dynamic_rules().load()?;
-    Some(unsafe { table_ptr.as_ref() }.rules().to_vec())
+    let rules: *const [_] = unsafe { table_ptr.as_ref() }.rules();
+    Some(unsafe { &*rules })
 }
 
 fn template_slots_available(ty: &TyTemplate<TypeHead>, present: &[bool]) -> bool {
@@ -1162,53 +1169,7 @@ fn template_slots_available(ty: &TyTemplate<TypeHead>, present: &[bool]) -> bool
 }
 
 pub(crate) fn max_slot_in_template(ty: &TyTemplate<TypeHead>) -> usize {
-    match ty {
-        TyTemplate::TypeArgRef(slot) => (*slot as usize) + 1,
-        TyTemplate::Class(_, args) => args.iter().map(max_slot_in_template).max().unwrap_or(0),
-        TyTemplate::Interface(_, args, assoc) => args
-            .iter()
-            .map(max_slot_in_template)
-            .chain(assoc.iter().map(|(_, t)| max_slot_in_template(t)))
-            .max()
-            .unwrap_or(0),
-        TyTemplate::List(inner) => max_slot_in_template(inner),
-        TyTemplate::Map { key, value } => {
-            max_slot_in_template(key).max(max_slot_in_template(value))
-        }
-        TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => {
-            elems.iter().map(max_slot_in_template).max().unwrap_or(0)
-        }
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-        } => params
-            .iter()
-            .map(|p| max_slot_in_template(&p.ty))
-            .max()
-            .unwrap_or(0)
-            .max(max_slot_in_template(ret))
-            .max(max_slot_in_template(throws)),
-        TyTemplate::Future(ok, err) => max_slot_in_template(ok).max(max_slot_in_template(err)),
-        TyTemplate::AssociatedTypeProjection {
-            base, interface, ..
-        } => max_slot_in_template(base)
-            .max(
-                interface
-                    .generics
-                    .iter()
-                    .map(max_slot_in_template)
-                    .max()
-                    .unwrap_or(0),
-            )
-            .max(
-                interface
-                    .associated_types
-                    .iter()
-                    .map(|(_, t)| max_slot_in_template(t))
-                    .max()
-                    .unwrap_or(0),
-            ),
-        _ => 0,
-    }
+    let mut slots = 0;
+    ty.for_each_type_arg_ref(&mut |slot| slots = slots.max(slot as usize + 1));
+    slots
 }

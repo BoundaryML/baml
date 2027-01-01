@@ -167,7 +167,8 @@ impl StackMaps {
         for &(ret_addr, first, count) in &other.sites {
             self.sites.push((ret_addr, base_offset + first, count));
         }
-        self.sites.sort_unstable_by_key(|site| site.0);
+        // Two sorted runs with the new one landing between: the stable sort merges them.
+        self.sites.sort_by_key(|site| site.0);
     }
 
     pub fn site_count(&self) -> usize {

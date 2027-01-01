@@ -36,12 +36,29 @@ pub enum SlotSync {
     /// lock on the two words: whoever reads or writes the header holds the
     /// flag while it touches the payload, readers included.
     BusyBit,
+    /// Plain reads and writes: the target has one thread.
+    SingleThread,
 }
 
 /// What this target uses. Compiled code that shares a slot with
 /// [`SharedValue`] has to use the same: a worker that reads the sixteen bytes
 /// as one unit does not look at the busy flag.
 pub const SLOT_SYNC: SlotSync = slot::SYNC;
+
+/// Whether an aligned 16-byte SSE move is one atomic access on this processor:
+/// Intel and AMD guarantee it for every one that has AVX, whichever encoding
+/// the instruction uses. Asked at run time, because programs are compiled for
+/// processors without AVX, and `lock cmpxchg16b` costs 20 times as much.
+///
+/// Workers may disagree about the answer: where a move is atomic, it is also
+/// atomic with respect to `lock cmpxchg16b`.
+pub fn detect_slot_moves() -> bool {
+    #[cfg(all(not(miri), target_arch = "x86_64"))]
+    let atomic = slot::detect_moves();
+    #[cfg(not(all(not(miri), target_arch = "x86_64")))]
+    let atomic = false;
+    atomic
+}
 
 impl SharedValue {
     pub const fn new(value: Value) -> Self {
@@ -263,7 +280,7 @@ pub unsafe fn atomic_store_u128_pub(ptr: *mut u128, val: u128) {
     );
     let words = [val as u64, (val >> 64) as u64];
     debug_assert!(
-        SLOT_SYNC == SlotSync::Atomic128 || words[0] & Value::BUSY_WORD == 0,
+        SLOT_SYNC != SlotSync::BusyBit || words[0] & Value::BUSY_WORD == 0,
         "low word bit 63 is reserved on BusyBit targets"
     );
     // SAFETY: caller's contract.
@@ -436,7 +453,11 @@ mod slot {
 #[cfg(all(not(miri), target_arch = "x86_64"))]
 #[expect(unsafe_code)]
 mod slot {
-    use std::arch::asm;
+    use std::{
+        arch::{asm, is_x86_feature_detected, x86_64::__m128i},
+        mem,
+        sync::atomic::{AtomicBool, Ordering},
+    };
 
     use super::SlotSync;
 
@@ -493,35 +514,58 @@ mod slot {
         unsafe { cmpxchg16b_raw(slot, [0, 0], [0, 0]) }
     }
 
+    /// Whether slots are read and written with `movdqa`. False until a slot is
+    /// first used, which finds out: see [`super::detect_slot_moves`].
+    static ATOMIC_MOVES: AtomicBool = AtomicBool::new(false);
+
+    #[inline]
+    fn atomic_moves() -> bool {
+        #[cfg(test)]
+        if super::tests::WITHOUT_AVX.get() {
+            return false;
+        }
+        ATOMIC_MOVES.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn detect_moves() -> bool {
+        let atomic = is_x86_feature_detected!("avx");
+        ATOMIC_MOVES.store(atomic, Ordering::Relaxed);
+        atomic
+    }
+
     /// # Safety
     ///
     /// As for [`load`].
-    #[target_feature(enable = "cmpxchg16b")]
+    #[inline]
     pub(super) unsafe fn load_relaxed(slot: *const [u64; 2]) -> [u64; 2] {
-        #[cfg(target_feature = "avx")]
-        {
-            let (lo, hi): (u64, u64);
-            // SAFETY: with AVX, 16-byte-aligned `vmovdqa` is single-copy atomic.
+        let value: __m128i;
+        if atomic_moves() {
+            // SAFETY: the caller's contract; atomic, as was just checked.
             unsafe {
                 asm!(
-                    "vmovdqa {tmp}, xmmword ptr [{slot}]",
-                    "vmovq {lo}, {tmp}",
-                    "vpextrq {hi}, {tmp}, 1",
+                    "movdqa {value}, xmmword ptr [{slot}]",
                     slot = in(reg) slot,
-                    tmp = out(xmm_reg) _,
-                    lo = out(reg) lo,
-                    hi = out(reg) hi,
-                    options(nostack, preserves_flags),
+                    value = out(xmm_reg) value,
+                    options(nostack, preserves_flags, readonly),
                 );
             }
-            [lo, hi]
+        } else {
+            // SAFETY: the caller's contract.
+            value = unsafe { load_locked(slot.cast_mut()) };
         }
+        // SAFETY: both are 16 bytes of integers.
+        unsafe { mem::transmute::<__m128i, [u64; 2]>(value) }
+    }
 
-        #[cfg(not(target_feature = "avx"))]
-        {
-            // SAFETY: caller's contract.
-            unsafe { load(slot.cast_mut()) }
-        }
+    /// [`load`], until AVX is detected or if there is none. Gives a vector, which is returned
+    /// in a register: two words are returned in memory, and then callers keep
+    /// the value in memory even where this is not called.
+    #[cold]
+    #[inline(never)]
+    unsafe fn load_locked(slot: *mut [u64; 2]) -> __m128i {
+        detect_moves();
+        // SAFETY: the caller's contract; both are 16 bytes of integers.
+        unsafe { mem::transmute::<[u64; 2], __m128i>(load(slot)) }
     }
 
     /// # Safety
@@ -543,32 +587,34 @@ mod slot {
     /// # Safety
     ///
     /// As for [`load`].
-    #[target_feature(enable = "cmpxchg16b")]
+    #[inline]
     pub(super) unsafe fn store_pub(slot: *mut [u64; 2], new: [u64; 2]) {
-        #[cfg(target_feature = "avx")]
-        {
-            // SAFETY: x86-TSO orders Store-Store; 16-byte-aligned `vmovdqa` is single-copy atomic.
+        // SAFETY: both are 16 bytes of integers.
+        let value = unsafe { mem::transmute::<[u64; 2], __m128i>(new) };
+        if atomic_moves() {
+            // SAFETY: the caller's contract; atomic, as was just checked. No
+            // store before this one is seen after it on x86.
             unsafe {
                 asm!(
-                    "vmovq {lo_xmm}, {lo}",
-                    "vmovq {hi_xmm}, {hi}",
-                    "vpunpcklqdq {lo_xmm}, {lo_xmm}, {hi_xmm}",
-                    "vmovdqa xmmword ptr [{slot}], {lo_xmm}",
+                    "movdqa xmmword ptr [{slot}], {value}",
                     slot = in(reg) slot,
-                    lo = in(reg) new[0],
-                    hi = in(reg) new[1],
-                    lo_xmm = out(xmm_reg) _,
-                    hi_xmm = out(xmm_reg) _,
+                    value = in(xmm_reg) value,
                     options(nostack, preserves_flags),
                 );
             }
+        } else {
+            // SAFETY: the caller's contract.
+            unsafe { store_locked(slot, value) };
         }
+    }
 
-        #[cfg(not(target_feature = "avx"))]
-        {
-            // SAFETY: caller's contract.
-            let _ = unsafe { swap(slot, new) };
-        }
+    /// [`swap`], until AVX is detected or if there is none.
+    #[cold]
+    #[inline(never)]
+    unsafe fn store_locked(slot: *mut [u64; 2], new: __m128i) {
+        detect_moves();
+        // SAFETY: the caller's contract; both are 16 bytes of integers.
+        let _ = unsafe { swap(slot, mem::transmute::<__m128i, [u64; 2]>(new)) };
     }
 
     /// # Safety
@@ -590,9 +636,61 @@ mod slot {
     }
 }
 
+/// One thread runs a wasm module built without `atomics`, so two plain words
+/// are one unit.
+#[cfg(all(not(miri), target_family = "wasm", not(target_feature = "atomics")))]
+#[expect(unsafe_code)]
+mod slot {
+    use super::SlotSync;
+
+    pub(super) const SYNC: SlotSync = SlotSync::SingleThread;
+
+    pub(super) unsafe fn load(slot: *mut [u64; 2]) -> [u64; 2] {
+        // SAFETY: the caller's contract.
+        unsafe { slot.read() }
+    }
+
+    pub(super) unsafe fn load_relaxed(slot: *const [u64; 2]) -> [u64; 2] {
+        // SAFETY: the caller's contract.
+        unsafe { slot.read() }
+    }
+
+    pub(super) unsafe fn swap(slot: *mut [u64; 2], new: [u64; 2]) -> [u64; 2] {
+        // SAFETY: the caller's contract.
+        unsafe { slot.replace(new) }
+    }
+
+    pub(super) unsafe fn store_pub(slot: *mut [u64; 2], new: [u64; 2]) {
+        // SAFETY: the caller's contract.
+        unsafe { slot.write(new) };
+    }
+
+    pub(super) unsafe fn cas(
+        slot: *mut [u64; 2],
+        expected: [u64; 2],
+        new: [u64; 2],
+    ) -> Result<[u64; 2], [u64; 2]> {
+        // SAFETY: the caller's contract.
+        let observed = unsafe { slot.read() };
+        if observed != expected {
+            return Err(observed);
+        }
+        // SAFETY: the caller's contract.
+        unsafe { slot.write(new) };
+        Ok(observed)
+    }
+}
+
 /// The busy flag: for a target with no 128-bit atomic instruction, and for
 /// Miri, which does not run assembly.
-#[cfg(any(miri, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
+#[cfg(any(
+    miri,
+    not(any(
+        target_arch = "aarch64",
+        target_arch = "x86_64",
+        all(target_family = "wasm", not(target_feature = "atomics"))
+    ))
+))]
 #[expect(unsafe_code)]
 mod slot {
     use std::{
@@ -708,12 +806,18 @@ mod slot {
 
 #[cfg(test)]
 mod tests {
-    use std::thread;
+    use std::{cell::Cell, thread};
 
     use super::{
         SLOT_SYNC, SharedValue, SlotSync, atomic_load_u128_relaxed, atomic_store_u128_pub,
     };
     use crate::Value;
+
+    thread_local! {
+        /// Makes this thread use slots as it would on an x86-64 processor
+        /// without AVX.
+        pub(super) static WITHOUT_AVX: Cell<bool> = const { Cell::new(false) };
+    }
 
     #[test]
     fn slot_sync_is_atomic128_on_aarch64_and_x86_64() {
@@ -801,6 +905,42 @@ mod tests {
         assert!(matches!(tag_of(slot.get()), 2 | 3));
     }
 
+    /// Compiled code uses `cmpxchg16b` on slots that the runtime, on a
+    /// processor with AVX, reads and writes with `movdqa`.
+    #[test]
+    #[expect(unsafe_code)]
+    fn no_worker_sees_a_torn_value_whichever_instructions_the_others_use() {
+        let slot = SharedValue::new(value(1));
+        let rounds = if cfg!(miri) { 40 } else { 20_000 };
+        thread::scope(|scope| {
+            for without_avx in [false, true] {
+                let slot = &slot;
+                scope.spawn(move || {
+                    WITHOUT_AVX.set(without_avx);
+                    for round in 0..rounds {
+                        let new = value(2 + u8::from(round % 2 == 1));
+                        // SAFETY: stack test slot holding immediate values.
+                        unsafe {
+                            if round % 3 == 0 {
+                                tag_of(slot.swap_unbarriered(new));
+                            } else {
+                                slot.store_pub_unbarriered(new);
+                            }
+                        }
+                    }
+                });
+                scope.spawn(move || {
+                    WITHOUT_AVX.set(without_avx);
+                    for _ in 0..rounds {
+                        tag_of(slot.get_relaxed());
+                        tag_of(slot.get());
+                    }
+                });
+            }
+        });
+        assert!(matches!(tag_of(slot.get_relaxed()), 2 | 3));
+    }
+
     #[test]
     #[expect(unsafe_code)]
     fn every_stored_value_is_returned_once() {
@@ -838,8 +978,16 @@ mod tests {
     }
 
     #[test]
-    #[expect(unsafe_code)]
     fn relaxed_store_pub_cas_and_u128_helpers() {
+        for without_avx in [false, true] {
+            WITHOUT_AVX.set(without_avx);
+            check_relaxed_store_pub_cas_and_u128_helpers();
+        }
+        WITHOUT_AVX.set(false);
+    }
+
+    #[expect(unsafe_code)]
+    fn check_relaxed_store_pub_cas_and_u128_helpers() {
         #[repr(C, align(16))]
         struct Aligned128(u128);
 

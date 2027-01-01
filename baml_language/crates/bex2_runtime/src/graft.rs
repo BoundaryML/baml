@@ -17,28 +17,25 @@
 
 use std::{any::Any, collections::HashMap, ptr::NonNull, sync::Arc};
 
-use baml_type::{
-    Freshness, Literal, Name, RealizedFunctionParamTy, RealizedTy, TyTemplate,
-    TyTemplateFunctionParamTy, TyTemplateInterface,
-};
+use baml_type::{Name, RealizedTy, TyTemplate, TyTemplateInterface};
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use bex2_abi::ScionArch;
 use bex2_abi::{
     DependencyItemKind, HostSymbol, ImageAddress, ImageDependency, ImageTarget, OSWorker, Runtime,
-    RuntimeAbi, Scion, ScionCode,
+    RuntimeAbi, Scion, ScionCode, UnitDiagnostic,
 };
 use bex2_heap::{ArenaCapacity, PackageArenaBuilder, StackMaps};
 use bex2_heap_types::{
-    ClassObject, EnumObject, FixupValue, ImageSection, ImageTypeId, InterfaceObject, LangPackage,
-    LocalName, MapEntry, Object, ObjectLayout, PackageArena, PackageObject, SharedStr, ThinPtr,
-    TypeAliasObject, TypeDesc, TypeHead, TypeTag,
+    ClassObject, EnumObject, FixupValue, ImageSection, InterfaceObject, LangPackage, LocalName,
+    MapEntry, Object, ObjectLayout, PackageArena, PackageObject, SharedStr, ThinPtr,
+    TypeAliasObject, TypeHead, TypeTag,
 };
 
 use crate::{
-    dynamic::RegisterScionParams,
-    runtime_compile::CompileDiagnostic,
+    dynamic::{ScionEntry, ScionIds},
     runtime_symbols::runtime_symbol_address,
-    static_materialize::{MaterializedProgram, parse_decimal_bigint_lean},
+    static_materialize::MaterializedProgram,
+    type_build::build_ty_template,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -99,23 +96,6 @@ pub enum GraftError {
     WasmInstantiate(String),
 }
 
-pub trait WasmScionHost {
-    fn reserve_code(
-        &mut self,
-        table_len: u32,
-        site_table: &[u8],
-    ) -> Result<(u32, u32, Box<dyn Any + Send + Sync>), String>;
-
-    fn instantiate(
-        &mut self,
-        wasm_bytes: &[u8],
-        ro_base: u32,
-        data_base: u32,
-        table_base: u32,
-        site_base: u32,
-    ) -> Result<(), String>;
-}
-
 #[derive(Debug)]
 pub struct GraftedScion {
     pub package_id: u32,
@@ -131,7 +111,6 @@ pub struct PreparedScion {
     arena: Option<ThinPtr<PackageArena>>,
     packages: Vec<ThinPtr<PackageObject>>,
     tag_base: u64,
-    own_tags: u32,
     global_base: u32,
     own_globals: u32,
     runtime: Option<Arc<Runtime>>,
@@ -142,9 +121,8 @@ pub struct PreparedScion {
     templates: Box<[Option<TyTemplate<TypeHead>>]>,
     interface_assoc_names: HashMap<usize, Box<[Name]>>,
     interface_requires: HashMap<usize, Box<[TyTemplateInterface<TypeHead>]>>,
-    diagnostics: Box<[CompileDiagnostic]>,
+    diagnostics: Box<[UnitDiagnostic]>,
     pub ro_base: u64,
-    pub text_base: u64,
     pub data_base: u64,
     pub wasm_table_base: u32,
     pub wasm_site_base: u32,
@@ -161,70 +139,9 @@ impl Drop for PreparedScion {
         if let Some(arena) = self.arena.take() {
             // SAFETY: uncommitted arena has no external references registered yet.
             unsafe { PackageArena::release(arena) };
-            let _rt = self.runtime.take();
-            if !self.host_ptr.is_null() {
-                // Release reservations against the exact host that allocated them,
-                // even if `Runtime::set_static_program` was cleared or replaced.
-                let host: &MaterializedProgram = unsafe { &*self.host_ptr };
-                host.dynamic_packages()
-                    .release_uncommitted_scion_reservations(
-                        self.package_id,
-                        self.tag_base,
-                        self.own_tags,
-                        self.type_base,
-                        self.type_end,
-                        self.global_base,
-                        self.own_globals,
-                    );
-            }
         }
         self.wasm_resource = None;
     }
-}
-
-struct UncommittedScionGuard<'a> {
-    host: &'a MaterializedProgram,
-    package_id: u32,
-    tag_base: u64,
-    own_tags: u32,
-    type_base: u32,
-    type_end: u32,
-    global_base: u32,
-    own_globals: u32,
-    active: bool,
-}
-
-impl Drop for UncommittedScionGuard<'_> {
-    fn drop(&mut self) {
-        if self.active {
-            self.host
-                .dynamic_packages()
-                .release_uncommitted_scion_reservations(
-                    self.package_id,
-                    self.tag_base,
-                    self.own_tags,
-                    self.type_base,
-                    self.type_end,
-                    self.global_base,
-                    self.own_globals,
-                );
-        }
-    }
-}
-
-pub fn forward_wasm_instantiate(
-    loader: &mut dyn WasmScionHost,
-    wasm_bytes: &[u8],
-    ro_base: u64,
-    data_base: u64,
-    table_base: u32,
-    site_base: u32,
-) -> Result<(), GraftError> {
-    let ro_base = u32::try_from(ro_base).map_err(|_| GraftError::InvalidExtents)?;
-    let data_base = u32::try_from(data_base).map_err(|_| GraftError::InvalidExtents)?;
-    loader
-        .instantiate(wasm_bytes, ro_base, data_base, table_base, site_base)
-        .map_err(GraftError::WasmInstantiate)
 }
 
 pub type WasmReserveFn<'a> =
@@ -286,9 +203,7 @@ pub unsafe fn prepare_scion(
                 ));
             }
             if reserve_wasm.is_none() {
-                return Err(GraftError::UnsupportedCode(
-                    "WASM scion requires a WasmScionHost loader",
-                ));
+                return Err(GraftError::UnsupportedCode("WASM scion requires a loader"));
             }
         }
     }
@@ -312,8 +227,7 @@ pub unsafe fn prepare_scion(
             site_table,
             ..
         } => {
-            let reserve =
-                reserve_wasm.ok_or(GraftError::UnsupportedCode("missing WasmScionHost"))?;
+            let reserve = reserve_wasm.ok_or(GraftError::UnsupportedCode("missing WASM loader"))?;
             let (tb, sb, res) =
                 reserve(*table_len, site_table).map_err(GraftError::WasmInstantiate)?;
             (tb, sb, Some(res))
@@ -323,7 +237,12 @@ pub unsafe fn prepare_scion(
     let current_globals_len = worker.runtime().globals_len();
     let current_globals_u32 =
         u32::try_from(current_globals_len).map_err(|_| GraftError::InvalidExtents)?;
-    let (package_id, tag_base, type_base, global_base) = host
+    let ScionIds {
+        package_id,
+        tag_base,
+        type_base,
+        global_base,
+    } = host
         .dynamic_packages()
         .alloc_scion_ids(
             host,
@@ -336,18 +255,6 @@ pub unsafe fn prepare_scion(
     let type_end = type_base
         .checked_add(type_count)
         .ok_or(GraftError::InvalidExtents)?;
-    let mut reservations_guard = UncommittedScionGuard {
-        host,
-        package_id,
-        tag_base,
-        own_tags: contents.own_tags,
-        type_base,
-        type_end,
-        global_base,
-        own_globals: scion.own_globals,
-        active: true,
-    };
-
     let drop_nodes = contents
         .fixups
         .iter()
@@ -479,21 +386,14 @@ pub unsafe fn prepare_scion(
     }
 
     let mut templates: Vec<TyTemplate<TypeHead>> = Vec::with_capacity(contents.types.len());
-    let mut realized: Vec<RealizedTy<TypeHead>> = Vec::with_capacity(contents.types.len());
     for desc in &contents.types {
         templates.push(build_ty_template(
             desc,
-            &templates,
-            &bases,
-            &resolved_deps,
-            &contents.texts,
-        )?);
-        realized.push(build_realized_ty(
-            desc,
-            &realized,
-            &bases,
-            &resolved_deps,
-            &contents.texts,
+            &mut |id| {
+                let ty = templates.get(id.0 as usize).cloned();
+                ty.ok_or(GraftError::InvalidTypeIndex(id.0))
+            },
+            &mut |head| resolve_type_head(&bases, &resolved_deps, &contents.texts, *head),
         )?);
     }
 
@@ -535,10 +435,11 @@ pub unsafe fn prepare_scion(
                 }
             }
             FixupValue::Realized(ty_id) => {
-                let rty = realized
+                let rty = templates
                     .get(ty_id.0 as usize)
                     .ok_or(GraftError::InvalidTypeIndex(ty_id.0))?
-                    .clone();
+                    .clone()
+                    .erase_frame();
                 let ptr = slot.cast::<RealizedTy<TypeHead>>();
                 unsafe {
                     ptr.as_ptr().write(rty);
@@ -642,20 +543,12 @@ pub unsafe fn prepare_scion(
         .map(Some)
         .collect::<Vec<_>>()
         .into_boxed_slice();
-    let diagnostics: Box<[CompileDiagnostic]> = scion
-        .diagnostics
-        .iter()
-        .cloned()
-        .map(CompileDiagnostic::from)
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    reservations_guard.active = false;
+    let diagnostics = scion.diagnostics.clone().into_boxed_slice();
     Ok(PreparedScion {
         package_id,
         arena: Some(arena),
         packages,
         tag_base,
-        own_tags: contents.own_tags,
         global_base,
         own_globals: scion.own_globals,
         runtime: Some(Arc::clone(worker.runtime())),
@@ -668,7 +561,6 @@ pub unsafe fn prepare_scion(
         interface_requires,
         diagnostics,
         ro_base: bases.read_only,
-        text_base: bases.text,
         data_base: bases.data,
         wasm_table_base,
         wasm_site_base,
@@ -755,24 +647,24 @@ pub unsafe fn commit_prepared_scion(
     let diagnostics = std::mem::replace(&mut prepared.diagnostics, Box::new([]));
     let wasm_resource = prepared.wasm_resource.take();
 
-    host.dynamic_packages().register_scion(
-        host,
-        RegisterScionParams {
+    let registry = host.dynamic_packages();
+    registry.register_scion(
+        ScionEntry {
             package_id: prepared.package_id,
+            package: packages[0],
             arena,
-            packages: packages.clone(),
-            tag_base: prepared.tag_base,
-            own_tags: prepared.own_tags,
             type_base: prepared.type_base,
             type_end: prepared.type_end,
             type_templates: templates,
-            interface_assoc_names,
-            interface_requires,
             diagnostics,
             resources: wasm_resource,
-            staged,
         },
+        interface_assoc_names,
+        interface_requires,
     );
+    if !staged {
+        registry.publish_package(prepared.package_id, packages[0]);
+    }
 
     Ok(GraftedScion {
         package_id: prepared.package_id,
@@ -782,64 +674,6 @@ pub unsafe fn commit_prepared_scion(
         global_base: prepared.global_base,
         init_entry: prepared.init_entry,
     })
-}
-
-/// Synchronously grafts `scion` into `worker`'s live runtime and heap.
-///
-/// When `staged` is `true`, the new package is hidden from `loaded_packages()`
-/// until the caller calls `program.dynamic_packages().publish_package(package_id, pkg)`
-/// (or undoes registration on `$init` failure via `rollback_package(package_id)`).
-///
-/// # Safety
-/// Combines the safety requirements of [`prepare_scion`] and
-/// [`commit_prepared_scion`]: `worker` must be a live [`OSWorker`] in
-/// `SAFEPOINT_RUNNING` attached to its [`Runtime`], every `direct_mounts`
-/// pointer must belong to that runtime, and every [`OSWorker`] sharing
-/// `worker.runtime()` must be registered on `worker.runtime().safepoint`
-/// without concurrently mutating `WorkerRuntimeHeader` while parked in
-/// `IN_NATIVE`/`IDLE` (non-`OSWorker` mutators on the coordinator are safely
-/// skipped during global-buffer refresh).
-pub unsafe fn graft_scion(
-    worker: &mut OSWorker,
-    scion: &Scion,
-    direct_mounts: &[(String, ThinPtr<Object>)],
-    staged: bool,
-    mut wasm_host: Option<&mut dyn WasmScionHost>,
-) -> Result<GraftedScion, GraftError> {
-    let has_wasm_host = wasm_host.is_some();
-    let mut reserve_cb = |table_len: u32, site_table: &[u8]| {
-        wasm_host
-            .as_deref_mut()
-            .expect("checked wasm_host present")
-            .reserve_code(table_len, site_table)
-    };
-    let prepared = unsafe {
-        prepare_scion(
-            worker,
-            scion,
-            direct_mounts,
-            if has_wasm_host {
-                Some(&mut reserve_cb)
-            } else {
-                None
-            },
-        )?
-    };
-    if let ScionCode::Wasm { wasm_bytes, .. } = &scion.code {
-        let loader = wasm_host.ok_or(GraftError::UnsupportedCode("missing WasmScionHost"))?;
-        if let Err(err) = forward_wasm_instantiate(
-            loader,
-            wasm_bytes,
-            prepared.ro_base,
-            prepared.data_base,
-            prepared.wasm_table_base,
-            prepared.wasm_site_base,
-        ) {
-            drop(prepared);
-            return Err(err);
-        }
-    }
-    unsafe { commit_prepared_scion(worker, prepared, staged) }
 }
 
 struct SectionBases {
@@ -1377,274 +1211,4 @@ fn resolve_type_head(
     let nn = NonNull::new(raw as *mut ()).ok_or(GraftError::InvalidTypeHead(target))?;
     let decl = unsafe { ThinPtr::<Object>::from_addr(nn) };
     Ok(unsafe { TypeHead::new(tag, decl) })
-}
-
-fn get_ty<T: Clone>(pool: &[T], id: ImageTypeId) -> Result<T, GraftError> {
-    pool.get(id.0 as usize)
-        .cloned()
-        .ok_or(GraftError::InvalidTypeIndex(id.0))
-}
-
-fn build_ty_template(
-    desc: &TypeDesc<ImageTarget<HostSymbol>>,
-    pool: &[TyTemplate<TypeHead>],
-    bases: &SectionBases,
-    resolved_deps: &[ThinPtr<Object>],
-    texts: &[String],
-) -> Result<TyTemplate<TypeHead>, GraftError> {
-    Ok(match desc {
-        TypeDesc::Null => TyTemplate::Null,
-        TypeDesc::Bool => TyTemplate::Bool,
-        TypeDesc::Int => TyTemplate::Int,
-        TypeDesc::Float => TyTemplate::Float,
-        TypeDesc::String => TyTemplate::String,
-        TypeDesc::Bytes => TyTemplate::Uint8Array,
-        TypeDesc::BigInt => TyTemplate::Bigint,
-        TypeDesc::Class { class, type_args } => {
-            let head = resolve_type_head(bases, resolved_deps, texts, *class)?;
-            let args: Box<[TyTemplate<TypeHead>]> = type_args
-                .iter()
-                .map(|&a| get_ty(pool, a))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice();
-            TyTemplate::Class(head, args)
-        }
-        TypeDesc::Enum(head) => {
-            TyTemplate::Enum(resolve_type_head(bases, resolved_deps, texts, *head)?)
-        }
-        TypeDesc::EnumVariant { of, name } => TyTemplate::EnumVariant(
-            resolve_type_head(bases, resolved_deps, texts, *of)?,
-            Name::new(name),
-        ),
-        TypeDesc::Interface {
-            interface,
-            type_args,
-            assoc_bindings,
-        } => {
-            let head = resolve_type_head(bases, resolved_deps, texts, *interface)?;
-            let args: Box<[TyTemplate<TypeHead>]> = type_args
-                .iter()
-                .map(|&a| get_ty(pool, a))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice();
-            let assoc: Box<[(Name, TyTemplate<TypeHead>)]> = assoc_bindings
-                .iter()
-                .map(|(n, t)| Ok((Name::new(n), get_ty(pool, *t)?)))
-                .collect::<Result<Vec<_>, GraftError>>()?
-                .into_boxed_slice();
-            TyTemplate::Interface(head, args, assoc)
-        }
-        TypeDesc::TypeAlias(head) => {
-            TyTemplate::TypeAlias(resolve_type_head(bases, resolved_deps, texts, *head)?)
-        }
-        TypeDesc::Array(elem) => TyTemplate::List(Box::new(get_ty(pool, *elem)?)),
-        TypeDesc::Map { key, value } => TyTemplate::Map {
-            key: Box::new(get_ty(pool, *key)?),
-            value: Box::new(get_ty(pool, *value)?),
-        },
-        TypeDesc::Tuple(elems) => TyTemplate::Tuple(
-            elems
-                .iter()
-                .map(|&e| get_ty(pool, e))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice(),
-        ),
-        TypeDesc::Optional(inner) => {
-            TyTemplate::Union(Box::new([get_ty(pool, *inner)?, TyTemplate::Null]))
-        }
-        TypeDesc::Union(members) => TyTemplate::Union(
-            members
-                .iter()
-                .map(|&m| get_ty(pool, m))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice(),
-        ),
-        TypeDesc::LiteralInt(n) => TyTemplate::Literal(Literal::Int(*n), Freshness::Regular),
-        TypeDesc::LiteralBool(b) => TyTemplate::Literal(Literal::Bool(*b), Freshness::Regular),
-        TypeDesc::LiteralString(s) => {
-            TyTemplate::Literal(Literal::String(s.clone()), Freshness::Regular)
-        }
-        TypeDesc::LiteralFloat(bits) => TyTemplate::Literal(
-            Literal::Float(f64::from_bits(*bits).to_string()),
-            Freshness::Regular,
-        ),
-        TypeDesc::LiteralBigInt(s) => parse_decimal_bigint_lean(s)
-            .map_or(TyTemplate::Bigint, |bi| {
-                TyTemplate::Literal(Literal::Bigint(bi), Freshness::Regular)
-            }),
-        TypeDesc::Function {
-            params,
-            ret,
-            throws,
-        } => TyTemplate::Function {
-            params: params
-                .iter()
-                .map(|p| {
-                    Ok(TyTemplateFunctionParamTy {
-                        name: p.name.as_deref().map(Name::new),
-                        ty: get_ty(pool, p.ty)?,
-                        mode: p.mode,
-                    })
-                })
-                .collect::<Result<Vec<_>, GraftError>>()?
-                .into_boxed_slice(),
-            ret: Box::new(get_ty(pool, *ret)?),
-            throws: Box::new(get_ty(pool, *throws)?),
-        },
-        TypeDesc::Future { ok, throws } => TyTemplate::Future(
-            Box::new(get_ty(pool, *ok)?),
-            Box::new(get_ty(pool, *throws)?),
-        ),
-        TypeDesc::Resource => TyTemplate::Resource,
-        TypeDesc::PromptAst => TyTemplate::PromptAst,
-        TypeDesc::Unknown => TyTemplate::Unknown,
-        TypeDesc::Never => TyTemplate::Never,
-        TypeDesc::Type => TyTemplate::Type,
-        TypeDesc::TypeArgRef(slot) => TyTemplate::TypeArgRef(*slot),
-        TypeDesc::AssociatedTypeProjection {
-            base,
-            interface,
-            interface_args,
-            interface_assoc,
-            member,
-        } => {
-            let generics: Box<[TyTemplate<TypeHead>]> = interface_args
-                .iter()
-                .map(|&a| get_ty(pool, a))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice();
-            let associated_types: Box<[(Name, TyTemplate<TypeHead>)]> = interface_assoc
-                .iter()
-                .map(|(n, t)| Ok((Name::new(n), get_ty(pool, *t)?)))
-                .collect::<Result<Vec<_>, GraftError>>()?
-                .into_boxed_slice();
-            TyTemplate::AssociatedTypeProjection {
-                base: Box::new(get_ty(pool, *base)?),
-                interface: Box::new(TyTemplateInterface {
-                    name: resolve_type_head(bases, resolved_deps, texts, *interface)?,
-                    generics,
-                    associated_types,
-                }),
-                member: Name::new(member),
-            }
-        }
-    })
-}
-
-fn build_realized_ty(
-    desc: &TypeDesc<ImageTarget<HostSymbol>>,
-    pool: &[RealizedTy<TypeHead>],
-    bases: &SectionBases,
-    resolved_deps: &[ThinPtr<Object>],
-    texts: &[String],
-) -> Result<RealizedTy<TypeHead>, GraftError> {
-    Ok(match desc {
-        TypeDesc::Null => RealizedTy::Null,
-        TypeDesc::Bool => RealizedTy::Bool,
-        TypeDesc::Int => RealizedTy::Int,
-        TypeDesc::Float => RealizedTy::Float,
-        TypeDesc::String => RealizedTy::String,
-        TypeDesc::Bytes => RealizedTy::Uint8Array,
-        TypeDesc::BigInt => RealizedTy::Bigint,
-        TypeDesc::Class { class, type_args } => {
-            let head = resolve_type_head(bases, resolved_deps, texts, *class)?;
-            let args: Box<[RealizedTy<TypeHead>]> = type_args
-                .iter()
-                .map(|&a| get_ty(pool, a))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice();
-            RealizedTy::Class(head, args)
-        }
-        TypeDesc::Enum(head) => {
-            RealizedTy::Enum(resolve_type_head(bases, resolved_deps, texts, *head)?)
-        }
-        TypeDesc::EnumVariant { of, name } => RealizedTy::EnumVariant(
-            resolve_type_head(bases, resolved_deps, texts, *of)?,
-            Name::new(name),
-        ),
-        TypeDesc::Interface {
-            interface,
-            type_args,
-            assoc_bindings,
-        } => {
-            let head = resolve_type_head(bases, resolved_deps, texts, *interface)?;
-            let args: Box<[RealizedTy<TypeHead>]> = type_args
-                .iter()
-                .map(|&a| get_ty(pool, a))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice();
-            let assoc: Box<[(Name, RealizedTy<TypeHead>)]> = assoc_bindings
-                .iter()
-                .map(|(n, t)| Ok((Name::new(n), get_ty(pool, *t)?)))
-                .collect::<Result<Vec<_>, GraftError>>()?
-                .into_boxed_slice();
-            RealizedTy::Interface(head, args, assoc)
-        }
-        TypeDesc::TypeAlias(head) => {
-            RealizedTy::TypeAlias(resolve_type_head(bases, resolved_deps, texts, *head)?)
-        }
-        TypeDesc::Array(elem) => RealizedTy::List(Box::new(get_ty(pool, *elem)?)),
-        TypeDesc::Map { key, value } => RealizedTy::Map {
-            key: Box::new(get_ty(pool, *key)?),
-            value: Box::new(get_ty(pool, *value)?),
-        },
-        TypeDesc::Tuple(elems) => RealizedTy::Tuple(
-            elems
-                .iter()
-                .map(|&e| get_ty(pool, e))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice(),
-        ),
-        TypeDesc::Optional(inner) => RealizedTy::optional(get_ty(pool, *inner)?),
-        TypeDesc::Union(members) => RealizedTy::Union(
-            members
-                .iter()
-                .map(|&m| get_ty(pool, m))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_boxed_slice(),
-        ),
-        TypeDesc::LiteralInt(n) => RealizedTy::Literal(Literal::Int(*n), Freshness::Regular),
-        TypeDesc::LiteralBool(b) => RealizedTy::Literal(Literal::Bool(*b), Freshness::Regular),
-        TypeDesc::LiteralString(s) => {
-            RealizedTy::Literal(Literal::String(s.clone()), Freshness::Regular)
-        }
-        TypeDesc::LiteralFloat(bits) => RealizedTy::Literal(
-            Literal::Float(f64::from_bits(*bits).to_string()),
-            Freshness::Regular,
-        ),
-        TypeDesc::LiteralBigInt(s) => parse_decimal_bigint_lean(s)
-            .map_or(RealizedTy::Bigint, |bi| {
-                RealizedTy::Literal(Literal::Bigint(bi), Freshness::Regular)
-            }),
-        TypeDesc::Function {
-            params,
-            ret,
-            throws,
-        } => RealizedTy::Function {
-            params: params
-                .iter()
-                .map(|p| {
-                    Ok(RealizedFunctionParamTy {
-                        name: p.name.as_deref().map(Name::new),
-                        ty: get_ty(pool, p.ty)?,
-                        mode: p.mode,
-                    })
-                })
-                .collect::<Result<Vec<_>, GraftError>>()?
-                .into_boxed_slice(),
-            ret: Box::new(get_ty(pool, *ret)?),
-            throws: Box::new(get_ty(pool, *throws)?),
-        },
-        TypeDesc::Future { ok, throws } => RealizedTy::Future(
-            Box::new(get_ty(pool, *ok)?),
-            Box::new(get_ty(pool, *throws)?),
-        ),
-        TypeDesc::Resource => RealizedTy::Resource,
-        TypeDesc::PromptAst => RealizedTy::PromptAst,
-        TypeDesc::Unknown | TypeDesc::TypeArgRef(_) | TypeDesc::AssociatedTypeProjection { .. } => {
-            RealizedTy::Unknown
-        }
-        TypeDesc::Never => RealizedTy::Never,
-        TypeDesc::Type => RealizedTy::Type,
-    })
 }

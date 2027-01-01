@@ -1,7 +1,7 @@
 //! Turning BAML values into display text: `string.from`, `${…}`, logging, and
 //! the rendering of uncaught errors, on native and wasm alike.
 //!
-//! One [`Formatter`] walks a value. It stops at a class with a custom
+//! One [`Formatter`] walks a value. It stops at a class or enum with a custom
 //! `ToString` hook ([`Formatted::Hook`]); `resumable::FormatDriver` runs the
 //! hook and continues the walk.
 
@@ -24,22 +24,23 @@ use crate::{
     },
 };
 
-/// The most containers one display text shows, so that shared structure cannot
-/// blow it up.
+/// The most values the copy of an error under its traceback shows, and the most
+/// bytes any text shows of one `uint8array`.
 const MAX_NODES: usize = 256;
 
-/// The most text one container shows. A string on its own is never cut.
+/// The most text one container shows, so that shared structure cannot blow it
+/// up. A string on its own is never cut.
 const FORMAT_MAX_BYTES: usize = 64 * 1024;
 
-/// What stands for a cycle or for anything left out.
-const ELIDED: &str = "<...>";
+/// The deepest value the copy of an error under its traceback shows.
+const TRACEBACK_MAX_DEPTH: usize = 33;
 
 /// How far a [`Formatter`] got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Formatted {
     /// The text is complete.
     Done,
-    /// The instance at this root has a custom `ToString` hook, which must run
+    /// The instance or enum variant at this root has a custom `ToString` hook, which must run
     /// before the walk can go on.
     Hook(usize),
 }
@@ -80,16 +81,17 @@ pub(crate) struct Formatter {
     out: String,
     hooks: HookLookup,
     /// For the copy of an error under its traceback, which should stay short:
-    /// writes `user.Point` rather than `Point`, counts every value as a
-    /// container, and cuts a long string instead of leaving it out.
+    /// writes `user.Point` rather than `Point`, stops after [`MAX_NODES`]
+    /// values or at [`TRACEBACK_MAX_DEPTH`], and cuts a long string instead of
+    /// leaving it out.
     in_traceback: bool,
     frames: Vec<Frame>,
     active: ActiveContainers,
-    /// Containers left before the text is cut.
+    /// Values left before the text is cut. Only runs out `in_traceback`.
     nodes: usize,
     /// Bytes left before the text is cut. Not charged for a value on its own.
     bytes: usize,
-    /// The instance whose hook is running, and whether it was nested.
+    /// The value whose hook is running, and whether it was nested.
     waiting: Option<(usize, bool)>,
 }
 
@@ -101,9 +103,32 @@ impl Formatter {
             in_traceback: false,
             frames: Vec::new(),
             active: ActiveContainers::new(),
-            nodes: MAX_NODES,
+            nodes: usize::MAX,
             bytes: FORMAT_MAX_BYTES,
             waiting: None,
+        }
+    }
+
+    /// What stands for a cycle or for anything left out.
+    fn elided(&self) -> &'static str {
+        if self.in_traceback { "…" } else { "<...>" }
+    }
+
+    /// The copy of an error says once that it was cut, not in every container
+    /// around that point.
+    fn just_cut(&self) -> bool {
+        self.in_traceback
+            && self
+                .out
+                .trim_end_matches([']', ')', '}', ',', ' '])
+                .ends_with(self.elided())
+    }
+
+    fn max_depth(&self) -> usize {
+        if self.in_traceback {
+            TRACEBACK_MAX_DEPTH
+        } else {
+            MAX_RECURSION_DEPTH
         }
     }
 
@@ -164,7 +189,7 @@ impl Formatter {
         )
     }
 
-    /// Writes a value with no parts, or [`ELIDED`] if it no longer fits.
+    /// Writes a value with no parts, or [`Self::elided`] if it no longer fits.
     fn leaf(&mut self, s: &str) {
         if self.in_traceback {
             if self.nodes == 0 {
@@ -173,7 +198,7 @@ impl Formatter {
             self.nodes -= 1;
             if s.len() > self.bytes {
                 self.out.push_str(&s[..s.floor_char_boundary(self.bytes)]);
-                self.out.push_str(ELIDED);
+                self.out.push_str(self.elided());
                 self.bytes = 0;
                 return;
             }
@@ -185,7 +210,7 @@ impl Formatter {
             self.out.push_str(s);
         } else {
             self.bytes = 0;
-            self.out.push_str(ELIDED);
+            self.out.push_str(self.elided());
         }
     }
 
@@ -197,13 +222,13 @@ impl Formatter {
 
     fn elide(&mut self) {
         if !self.frames.is_empty() {
-            self.bytes = self.bytes.saturating_sub(ELIDED.len());
+            self.bytes = self.bytes.saturating_sub(self.elided().len());
         }
         if self.in_traceback && self.nodes == 0 {
             // Say so once, not for every value left.
             self.bytes = 0;
         }
-        self.out.push_str(ELIDED);
+        self.out.push_str(self.elided());
     }
 
     fn run(&mut self, w: &mut OSWorker, roots: &impl Roots, task: Option<Task>) -> Formatted {
@@ -260,10 +285,12 @@ impl Formatter {
             if is_map_value {
                 self.out.push_str(": ");
             } else if self.bytes == 0 {
-                if i > 0 {
-                    self.out.push_str(", ");
+                if !self.just_cut() {
+                    if i > 0 {
+                        self.out.push_str(", ");
+                    }
+                    self.out.push_str(self.elided());
                 }
-                self.out.push_str(ELIDED);
                 self.leave(w, roots, close);
                 continue;
             } else if i > 0 {
@@ -318,7 +345,7 @@ impl Formatter {
             nested,
         } = task;
         let depth = self.frames.len();
-        if depth >= MAX_RECURSION_DEPTH || (depth > 0 && self.bytes == 0) {
+        if depth >= self.max_depth() || (depth > 0 && self.bytes == 0) {
             self.elide();
             return None;
         }
@@ -360,7 +387,7 @@ impl Formatter {
                 } else if s.len() + 2 > self.bytes {
                     // Does not fit even before escaping.
                     self.bytes = 0;
-                    self.out.push_str(ELIDED);
+                    self.out.push_str(self.elided());
                 } else {
                     self.leaf(&format!("{s:?}"));
                 }
@@ -369,6 +396,13 @@ impl Formatter {
                 let mut digits = String::new();
                 unsafe { write_bigint(val, &mut digits) };
                 self.leaf(&digits);
+            }
+            ObjectLayout::EnumVariant | ObjectLayout::RustInstance
+                if !skip_hook && self.hooks.has_hook(w, val, HookKind::ToString) =>
+            {
+                let root = roots.push(w, val);
+                self.waiting = Some((root, nested));
+                return Some(Err(Formatted::Hook(root)));
             }
             ObjectLayout::EnumVariant => {
                 let ev = unsafe { &*value_as_raw_ptr(val).cast::<EnumVariantObject>() };
@@ -387,12 +421,6 @@ impl Formatter {
             ObjectLayout::Future => self.leaf("<future>"),
             ObjectLayout::RustInstance => {
                 let cls = unsafe { instance_class_ref(val).unwrap_unchecked() };
-                if !skip_hook && self.hooks.has_hook(w, cls, val, HookKind::ToString) {
-                    self.nodes = self.nodes.saturating_sub(1);
-                    let root = roots.push(w, val);
-                    self.waiting = Some((root, nested));
-                    return Some(Err(Formatted::Hook(root)));
-                }
                 self.leaf(&self.class_name(&cls));
             }
             ObjectLayout::Cell => {
@@ -461,7 +489,7 @@ impl Formatter {
                 let inst = roots.get(w, root);
                 // SAFETY: a live rooted instance.
                 let cls = unsafe { instance_class_ref(inst).unwrap_unchecked() };
-                let hook = !task.skip_hook && self.hooks.has_hook(w, cls, inst, HookKind::ToString);
+                let hook = !task.skip_hook && self.hooks.has_hook(w, inst, HookKind::ToString);
                 let bare = cls.fields().is_empty() || is_concrete_media_class(cls);
                 if hook || bare {
                     self.active.leave(w, roots);
@@ -522,7 +550,7 @@ impl Formatter {
             if limit > 0 {
                 text.push_str(", ");
             }
-            text.push_str(ELIDED);
+            text.push_str(self.elided());
         }
         text.push(']');
         self.leaf(&text);
@@ -594,6 +622,7 @@ pub(crate) unsafe fn format_error_in_context(w: &mut OSWorker, val: Value) -> St
     let roots = WorkerRoots::new(w);
     let mut formatter = Formatter::new(HookLookup::none());
     formatter.in_traceback = true;
+    formatter.nodes = MAX_NODES;
     formatter.start(w, &roots, val, false);
     roots.truncate(w, 0);
     formatter.take_text()

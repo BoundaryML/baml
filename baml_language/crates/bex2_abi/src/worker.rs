@@ -186,7 +186,6 @@ impl Default for WellKnownClasses {
 pub struct Runtime {
     pub heap: Arc<Heap>,
     pub safepoint: Arc<SafepointCoordinator>,
-    pub stack_maps: StackMaps,
     pub unwind_table: *const UnwindTable,
     pub scheduler: AtomicPtr<c_void>,
     static_program: AtomicPtr<c_void>,
@@ -203,6 +202,7 @@ pub struct Runtime {
     anonymous_rust_class: ThinPtr<ClassObject>,
     synthetic_closure_fns: Mutex<HashMap<SyntheticClosureKey, ThinPtr<RawFunctionObject>>>,
     synthetic_signature_fns: Mutex<HashMap<SyntheticSignatureKey, ThinPtr<RawFunctionObject>>>,
+    /// `cli_entry`; falls back to [`process_argv`] when `None`.
     argv: RwLock<Option<Vec<String>>>,
     /// Monotonic `baml.spawn.TaskId` allocator scoped to this [`Runtime`] so IDs
     /// remain unique across slab recycling and scheduler replacement.
@@ -247,6 +247,14 @@ fn store_enum_ptr(slot: &AtomicPtr<u8>, en: Option<ThinPtr<EnumObject>>) {
 unsafe impl Send for Runtime {}
 unsafe impl Sync for Runtime {}
 
+/// This process's arguments, with invalid UTF-8 replaced. A host that loads a
+/// packed library owns its own command line, so any bytes can be in it.
+pub fn process_argv() -> Vec<String> {
+    std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
 impl Runtime {
     pub fn new(
         global_count: usize,
@@ -269,13 +277,12 @@ impl Runtime {
         );
         let heap = Arc::new(Heap::with_initial_size(initial_heap_size));
         let anonymous_rust_class = alloc_anonymous_rust_class(&heap);
-        let safepoint = Arc::new(SafepointCoordinator::with_stack_maps(stack_maps.clone()));
+        let safepoint = Arc::new(SafepointCoordinator::with_stack_maps(stack_maps));
 
         let globals = vec![Value::NULL; global_count].into_boxed_slice();
         let rt = Arc::new(Self {
             heap,
             safepoint,
-            stack_maps,
             unwind_table,
             scheduler: AtomicPtr::new(ptr::null_mut()),
             static_program: AtomicPtr::new(ptr::null_mut()),
@@ -343,6 +350,7 @@ impl Runtime {
         *self.argv.write().unwrap_or_else(PoisonError::into_inner) = Some(args);
     }
 
+    /// [`process_argv`] when [`Runtime::set_argv`] has not been called.
     pub fn argv(&self) -> Vec<String> {
         if let Some(args) = self
             .argv
@@ -352,7 +360,7 @@ impl Runtime {
         {
             args.clone()
         } else {
-            std::env::args().collect()
+            process_argv()
         }
     }
 
@@ -692,7 +700,9 @@ pub struct WorkerRuntimeHeader {
     pub resume_value: Value,
     pub top_fp: AbiUsize,
     pub fuel: i32,
-    pub _pad1: u32,
+    /// Non-zero if an aligned 16-byte move of a slot is atomic on this CPU, for compiled
+    /// x86-64 code to test (`OSWorker` offset +268).
+    pub atomic_moves: u32,
     /// Lowest address of the running task's linear-memory stack (`OSWorker` offset +272).
     /// `stack_limit` may lie above it: see `baml_rt_stack_suspend`. Unused on native targets.
     pub stack_floor: AbiUsize,
@@ -710,20 +720,27 @@ pub struct WorkerRuntimeHeader {
     /// Not GC-traced: a [`TypeObject`] is not a GC object. Every one lives, unmoved and
     /// unchanged, until the heap drops (interned, in a package arena, or a sentinel), and the
     /// heap outlives this worker, so an address names one type for as long as the entry lives.
-    pub type_template_cache: FxHashMap<Box<[usize]>, ThinPtr<TypeObject>>,
-    /// What `resolve_virtual_trampoline` resolved: by the program's address, the interface,
-    /// method and frame capacity, the receiver's class and the address of each receiver
-    /// and interface type argument, the entry point and the address of each frame type
-    /// argument it wrote.
+    pub type_template_cache: std::cell::RefCell<FxHashMap<Box<[usize]>, ThinPtr<TypeObject>>>,
+    /// What interface lookups resolved. For `resolve_virtual_trampoline`: by the
+    /// program's address, the interface, method and frame capacity, the receiver's class
+    /// and the address of each receiver and interface type argument, the entry point and
+    /// the address of each frame type argument it wrote. Interface fields, custom hooks
+    /// and interface type tests use the same map, with a tag in the method's word and
+    /// their answer as the entry.
     ///
     /// Not GC-traced: classes, interfaces and functions live in package arenas, and a
     /// [`TypeObject`] is not a GC object (interned, in a package arena, or a sentinel). Every
     /// one lives, unmoved and unchanged, until the heap drops, and the heap outlives this
     /// worker, so an address names one object for as long as the entry lives.
-    pub virtual_cache: FxHashMap<Box<[usize]>, VirtualCacheEntry>,
+    pub virtual_cache: std::cell::RefCell<FxHashMap<Box<[usize]>, VirtualCacheEntry>>,
+    /// The package registry's epoch the caches above were filled under. Both read impl
+    /// rules, so a package that loads makes them stale.
+    pub cache_epoch: std::cell::Cell<u64>,
 }
 
 pub struct VirtualCacheEntry {
+    /// The entry point the call resolved to, the slot of an interface field, or
+    /// the custom structural hook (`0` for none).
     pub entry: usize,
     pub frame: Box<[usize]>,
 }
@@ -825,6 +842,10 @@ pub const OS_WORKER_FUEL_OFFSET: usize = EXT_BASE + offset_of!(WorkerRuntimeHead
 /// Lowest address of the running wasm task's stack.
 pub const OS_WORKER_STACK_FLOOR_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, stack_floor);
+
+/// Offset of the `u32` that is non-zero if aligned 16-byte moves are atomic.
+pub const OS_WORKER_ATOMIC_MOVES_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, atomic_moves);
 
 const _: () = assert!(offset_of!(Mutator<WorkerRuntimeHeader>, header) == 0);
 const _: () = assert!(size_of::<OSWorker>() == size_of::<Mutator<WorkerRuntimeHeader>>());
@@ -935,12 +956,13 @@ impl OSWorker {
             resume_value: Value::NULL,
             top_fp: AbiUsize::ZERO,
             fuel: 0,
-            _pad1: 0,
+            atomic_moves: u32::from(bex2_heap_types::detect_slot_moves()),
             stack_floor: AbiUsize::ZERO,
             call_args: Vec::new(),
             direct_task_id: 0,
-            type_template_cache: FxHashMap::default(),
-            virtual_cache: FxHashMap::default(),
+            type_template_cache: std::cell::RefCell::default(),
+            virtual_cache: std::cell::RefCell::default(),
+            cache_epoch: std::cell::Cell::new(0),
         };
         (heap, safepoint, ext)
     }
@@ -1104,6 +1126,13 @@ impl OSWorker {
     pub fn alloc_string_val(&mut self, s: &str) -> Value {
         let obj = self.alloc_string(s);
         unsafe { Value::object(TAG_OBJ_STRING, obj) }
+    }
+
+    /// Allocates a `StringObject` that owns `text` as a [`Value`].
+    #[inline]
+    pub fn alloc_string_shared_val(&mut self, text: SharedStr) -> Value {
+        let obj = self.alloc_string_from_shared(text);
+        unsafe { Value::object(TAG_OBJ_STRING, obj.cast::<Object>()) }
     }
 
     #[inline]

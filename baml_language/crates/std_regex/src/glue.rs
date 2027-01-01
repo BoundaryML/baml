@@ -15,9 +15,6 @@
     clippy::redundant_clone
 )]
 use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
-impl ::baml_native_rt::RustClassBacking for crate::regex::Regex {
-    type Marker = crate::bindings::regex::Regex::Instance;
-}
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_5_regex_9__ucompile(
     ctx: *mut BamlCtx,

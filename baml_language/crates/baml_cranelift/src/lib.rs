@@ -4,6 +4,7 @@ mod gc_verify;
 mod lower;
 mod rodata;
 pub mod scion_module;
+mod slot_moves;
 mod symbols;
 mod trampoline;
 
@@ -93,6 +94,7 @@ pub fn compile_reachable(
     codegen::compile_program(program, roots, reach, pack, target, *options)
 }
 
+/// GC stack maps) ready to be grafted by `bex2_runtime::graft`.
 pub fn compile_dynamic_scion(
     plan: &DynamicPackagePlan<'_>,
     surface_bytes: Vec<u8>,
@@ -768,10 +770,21 @@ mod tests {
         );
     }
 
+    /// `x86_64` for any CPU: each slot access has an aligned `movdqa` for a CPU
+    /// where that is atomic, and `cmpxchg16b` for one where it is not.
     fn x64_cmpxchg16b(native: &NativeObject) {
-        x64_portable(
-            "x86_64 without AVX",
-            native.disassembly.as_deref().expect("disassembly emitted"),
+        let disasm = native.disassembly.as_deref().expect("disassembly emitted");
+        x64_portable("x86_64 without AVX", disasm);
+        let moves = disasm.matches("movdqa ").count();
+        let locked_loads = disasm.matches("cmpxchg16b").count();
+        let locked_stores = disasm.matches("atomically {").count();
+        assert!(
+            moves >= 8 && locked_loads >= 4 && locked_stores >= 4,
+            "expected both ways for 4 loads and 4 stores, got {moves} moves, {locked_loads} locked loads and {locked_stores} locked stores\n{disasm}"
+        );
+        assert!(
+            !disasm.contains("movdqu "),
+            "an unaligned move is not documented to be atomic\n{disasm}"
         );
     }
 
@@ -1720,7 +1733,7 @@ mod tests {
         let item_ty = &meta.types[env_cls.fields[0].ty_idx as usize];
         assert_eq!(
             *item_ty,
-            bex2_abi::StaticTypeDesc::TypeArgRef(0),
+            bex2_heap_types::TypeDesc::TypeArgRef(0),
             "Envelope<T>.item must encode TypeArgRef(0), not Unknown"
         );
     }

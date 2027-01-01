@@ -92,3 +92,6 @@ pub mod ws {
         }
     }
 }
+impl ::baml_native_rt::RustClassBacking for crate::ws::WebSocket {
+    type Marker = crate::bindings::ws::WebSocket::Instance;
+}

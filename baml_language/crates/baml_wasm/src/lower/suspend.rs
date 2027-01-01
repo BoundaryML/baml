@@ -1,17 +1,15 @@
 //! Await, spawn, and exact upfront per-function may-suspend analysis.
 //!
-//! Scans `Place::Index` upfront (so map indexing that calls user `hash`/`eq`
-//! hooks is detected on the first pass — eliminating v1's whole-module retry
-//! loop!) and inspects exact `RtImport` effects for `Rvalue::Heap`,
-//! `Terminator::HeapCall`, and `MirFunctionKind::Builtin`.
+//! Heap ops and map indexing that can call a user hook are found by
+//! [`HookScan`], from the exact `RtImport` effects.
 
 use baml_bcu::mir::{
-    BlockId as MirBlockId, Constant, MirFunctionBody, MirFunctionKind, Operand as MOp, Place,
-    Rvalue, StatementKind, Terminator as MirTerminator, TyTemplate,
+    BlockId as MirBlockId, Constant, MirFunctionKind, Operand as MOp, Place,
+    Terminator as MirTerminator, TyTemplate,
 };
 use baml_mir_linker::LinkedMirProgram;
 use baml_native_plan::{
-    heap_ops::{HeapLowering, Lowering},
+    hook_scan::HookScan,
     patterns::{pack_plan_slots, plan_layout},
     reach::ReachableSet,
     runtime_imports::RtImport,
@@ -38,180 +36,6 @@ pub(crate) struct SuspendAnalysis {
     pub(crate) recursive_scc: Vec<u32>,
 }
 
-fn place_may_suspend(place: &Place) -> bool {
-    match place {
-        Place::Index { base, kind, .. } => {
-            matches!(kind, baml_bcu::mir::IndexKind::Map) || place_may_suspend(base)
-        }
-        Place::Field { base, .. } => place_may_suspend(base),
-        Place::Local(_) | Place::Capture(_) | Place::Deref(_) => false,
-    }
-}
-
-fn op_may_suspend(op: &MOp) -> bool {
-    match op {
-        MOp::Copy(p) | MOp::Move(p) => place_may_suspend(p),
-        MOp::Constant(_) => false,
-    }
-}
-
-fn rvalue_may_suspend(rv: &Rvalue) -> bool {
-    match rv {
-        Rvalue::Map(_, _, entries) => {
-            // Map construction runs `map_set_start` (resumable hook for key hash/eq)
-            // whenever non-empty.
-            !entries.is_empty()
-                || entries
-                    .iter()
-                    .any(|(k, v)| op_may_suspend(k) || op_may_suspend(v))
-        }
-        Rvalue::Heap { op, args } => {
-            let imp_suspends = match op.lowering() {
-                Lowering::Rt { rt, .. } => rt.effects().may_suspend() || rt.effects().calls_baml(),
-                Lowering::ArrayAtFast | Lowering::ChannelTryRecv | Lowering::Unimplemented(_) => {
-                    false
-                }
-                Lowering::ChannelSend | Lowering::ChannelRecv | Lowering::ChannelRecvTimeout => {
-                    true
-                }
-            };
-            imp_suspends || args.iter().any(op_may_suspend)
-        }
-        Rvalue::Use(op)
-        | Rvalue::Narrow(op)
-        | Rvalue::Widen(op)
-        | Rvalue::UnaryOp { operand: op, .. }
-        | Rvalue::Convert { operand: op, .. }
-        | Rvalue::IsTypeTag { operand: op, .. }
-        | Rvalue::IsType { operand: op, .. }
-        | Rvalue::MakeBoundMethod { receiver: op, .. }
-        | Rvalue::VirtualFieldAccess { receiver: op, .. }
-        | Rvalue::MakeGenericFunctionFromValue { value: op, .. }
-        | Rvalue::SatisfiesBound { ty: op, .. }
-        | Rvalue::MakeVirtualBoundMethod { receiver: op, .. } => op_may_suspend(op),
-        Rvalue::Take(p)
-        | Rvalue::IsOmitted(p)
-        | Rvalue::Discriminant(p)
-        | Rvalue::TypeTag(p)
-        | Rvalue::Len(p) => place_may_suspend(p),
-        Rvalue::BinaryOp { left, right, .. } => op_may_suspend(left) || op_may_suspend(right),
-        Rvalue::Array(_, ops)
-        | Rvalue::ConcatStrings(ops)
-        | Rvalue::MakeClosure { captures: ops, .. }
-        | Rvalue::Aggregate { fields: ops, .. }
-        | Rvalue::MakeVirtualFunction { type_args: ops, .. } => ops.iter().any(op_may_suspend),
-        Rvalue::TraceHookSettings { .. }
-        | Rvalue::LoadType { .. }
-        | Rvalue::MakeGenericFunction { .. }
-        | Rvalue::Uint8Array(_)
-        | Rvalue::Site(_)
-        | Rvalue::PackageConst(_) => false,
-    }
-}
-
-fn body_has_map_place_index(body: &MirFunctionBody) -> bool {
-    for bb in &body.blocks {
-        for st in &bb.statements {
-            match &st.kind {
-                StatementKind::Assign { destination, value } => {
-                    if place_may_suspend(destination) || rvalue_may_suspend(value) {
-                        return true;
-                    }
-                }
-                StatementKind::StoreGlobal { value, .. } => {
-                    if op_may_suspend(value) {
-                        return true;
-                    }
-                }
-                StatementKind::VirtualFieldStore {
-                    receiver, value, ..
-                } => {
-                    if op_may_suspend(receiver) || op_may_suspend(value) {
-                        return true;
-                    }
-                }
-                StatementKind::Intrinsic { args, .. } => {
-                    if args.iter().any(op_may_suspend) {
-                        return true;
-                    }
-                }
-                StatementKind::FreshCell { .. } | StatementKind::Nop => {}
-            }
-        }
-        if let Some(term) = &bb.terminator {
-            match term {
-                MirTerminator::Branch { condition, .. } => {
-                    if op_may_suspend(condition) {
-                        return true;
-                    }
-                }
-                MirTerminator::Switch { discriminant, .. } => {
-                    if op_may_suspend(discriminant) {
-                        return true;
-                    }
-                }
-                MirTerminator::Call {
-                    callee,
-                    args,
-                    destination,
-                    ..
-                } => {
-                    if op_may_suspend(callee)
-                        || args.iter().any(op_may_suspend)
-                        || place_may_suspend(destination)
-                    {
-                        return true;
-                    }
-                }
-                MirTerminator::Throw { value } => {
-                    if op_may_suspend(value) {
-                        return true;
-                    }
-                }
-                MirTerminator::Rethrow { value, context } => {
-                    if op_may_suspend(value) || op_may_suspend(context) {
-                        return true;
-                    }
-                }
-                MirTerminator::NarrowBind {
-                    source,
-                    destination,
-                    ..
-                } => {
-                    if op_may_suspend(source) || place_may_suspend(&Place::Local(*destination)) {
-                        return true;
-                    }
-                }
-                MirTerminator::HeapCall {
-                    type_args,
-                    args,
-                    destination,
-                    ..
-                } => {
-                    if type_args.iter().any(op_may_suspend)
-                        || args.iter().any(op_may_suspend)
-                        || place_may_suspend(destination)
-                    {
-                        return true;
-                    }
-                }
-                MirTerminator::Spawn { plan, future, .. }
-                    if op_may_suspend(plan) || place_may_suspend(future) =>
-                {
-                    return true;
-                }
-                _ => {}
-            }
-        }
-    }
-    false
-}
-
-/// Whether `op` runs BAML code that the call graph does not show.
-fn calls_unknown_baml(lowering: Lowering) -> bool {
-    matches!(lowering, Lowering::Rt { rt, .. } if rt.effects().calls_baml())
-}
-
 pub(crate) fn analyze_may_suspend(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -225,8 +49,9 @@ pub(crate) fn analyze_may_suspend(
 
     for (i, spec) in reach.funcs.iter().enumerate() {
         let body = spec.mir_body(program);
-        let mut local = body_has_map_place_index(body);
-        let mut unknown_callee = local;
+        let hooks = HookScan::of(body);
+        let mut local = hooks.may_suspend();
+        let mut unknown_callee = hooks.calls_baml;
         if polls
             && !analyze_safepoint_points(body)
                 .backedge_poll_edges
@@ -235,36 +60,11 @@ pub(crate) fn analyze_may_suspend(
             local = true;
         }
         for bb in &body.blocks {
-            for st in &bb.statements {
-                if let StatementKind::Assign { value, .. } = &st.kind
-                    && rvalue_may_suspend(value)
-                {
-                    local = true;
-                    unknown_callee = true;
-                }
-            }
             match &bb.terminator {
                 Some(MirTerminator::Await { .. }) => local = true,
                 Some(MirTerminator::CallValue { .. } | MirTerminator::VirtualCall { .. }) => {
                     local = true;
                     unknown_callee = true;
-                }
-                Some(MirTerminator::HeapCall { op, .. }) => {
-                    unknown_callee |= calls_unknown_baml(op.lowering());
-                    let susp = match op.lowering() {
-                        Lowering::Rt { rt, .. } => {
-                            rt.effects().may_suspend() || rt.effects().calls_baml()
-                        }
-                        Lowering::ArrayAtFast
-                        | Lowering::ChannelTryRecv
-                        | Lowering::Unimplemented(_) => false,
-                        Lowering::ChannelSend
-                        | Lowering::ChannelRecv
-                        | Lowering::ChannelRecvTimeout => true,
-                    };
-                    if susp {
-                        local = true;
-                    }
                 }
                 Some(MirTerminator::Call { callee, .. }) => match callee {
                     MOp::Constant(

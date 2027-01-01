@@ -6,9 +6,16 @@
 //! `baml.json.ParseError` has always said. It links nothing but `core` number
 //! parsing, so small wasm32 programs can afford it.
 
-use std::{borrow::Cow, collections::BinaryHeap};
+use std::{borrow::Cow, collections::BinaryHeap, ptr};
 
-use crate::json::JsonNode;
+use bex2_abi::OSWorker;
+use bex2_heap_types::{ThinPtr, TypeObject, Value};
+
+use crate::{
+    json::{JsonNode, dynamic_json_elem_type},
+    native_stack::{on_thread_stack, stack_is_low, with_json_parse_stack},
+    ops::{array_extend_local_from_roots, map_set_decoded},
+};
 
 /// Arrays and objects may nest this deep, less one (as in `serde_json`).
 const MAX_CONTAINERS: usize = 128;
@@ -28,7 +35,13 @@ pub(crate) struct Scanner<'t> {
     text: &'t str,
     pos: usize,
     containers: usize,
+    /// How many keys the last object had that [`Self::baml_json`] read. The
+    /// next one likely has as many.
+    last_len: usize,
 }
+
+/// Most room to make for an object whose size is only a guess.
+const MAX_GUESS: usize = 16;
 
 type Scan<T> = Result<T, String>;
 
@@ -42,6 +55,7 @@ impl<'t> Scanner<'t> {
             text,
             pos: 0,
             containers: 0,
+            last_len: 0,
         }
     }
 
@@ -197,14 +211,11 @@ impl<'t> Scanner<'t> {
         let mut out = String::new();
         loop {
             let rest = &self.text.as_bytes()[self.pos..];
-            let Some(run) = rest
-                .iter()
-                .position(|&b| b == b'"' || b == b'\\' || b < 0x20)
-            else {
+            let run = plain_prefix(rest);
+            let Some(&stop) = rest.get(run) else {
                 self.pos = self.text.len();
                 return self.err(EOF_STRING);
             };
-            let stop = rest[run];
             let chunk = &self.text[start..self.pos + run];
             self.pos += run + 1;
             match stop {
@@ -402,12 +413,104 @@ impl<'t> Scanner<'t> {
         })
     }
 
+    /// Reads any value as in-memory `json`, or `None` where [`Self::whole_node`]
+    /// has none. The roots are then left as they are.
+    pub(crate) fn baml_json(&mut self, w: &mut OSWorker) -> Option<Value> {
+        if stack_is_low(w) {
+            let worker = ptr::from_mut(w);
+            // SAFETY: `w` is not used until the call returns.
+            return on_thread_stack(w, || self.baml_json(unsafe { &mut *worker }));
+        }
+        Some(match self.peek()? {
+            b'"' => w.alloc_string_val(&self.string().ok()?),
+            b'[' => {
+                self.open().ok()?;
+                let ty = dynamic_json_elem_type(w);
+                new_list(w, ty, |w, first| {
+                    let more = self.next_element(first).ok()?;
+                    Some(if more { Some(self.baml_json(w)?) } else { None })
+                })?
+            }
+            b'{' => {
+                self.open().ok()?;
+                let (string, json) = (w.sentinels().string_type, dynamic_json_elem_type(w));
+                let map = w.alloc_map_val(self.last_len.min(MAX_GUESS), string, json);
+                let root = w.push_root(map);
+                let mut len = 0;
+                while let Some(key) = self.next_key(len == 0).ok()? {
+                    len += 1;
+                    let key = w.alloc_string_val(&key);
+                    let r_key = w.push_root(key);
+                    let value = self.baml_json(w)?;
+                    // SAFETY: `root` holds the map.
+                    unsafe { map_set_decoded(w, root, w.get_root(r_key), value) };
+                    w.pop_roots_to(r_key);
+                }
+                self.last_len = len;
+                let map = w.get_root(root);
+                w.pop_roots_to(root);
+                map
+            }
+            _ => self.whole_node()?.to_baml_json(w),
+        })
+    }
+
     /// Reads any value, or `None` if it is malformed or holds a number no BAML
     /// value can.
     pub(crate) fn whole_node(&mut self) -> Option<JsonNode> {
         let mut bad = Vec::new();
         self.node(&mut bad).ok().filter(|_| bad.is_empty())
     }
+}
+
+/// How many elements of a list wait on the root stack to be appended together.
+const LIST_BATCH: usize = 64;
+
+/// A new list of what `next` returns until it returns `Some(None)`, or `None`
+/// if it does. `next` is told whether it is the first call.
+pub(crate) fn new_list(
+    w: &mut OSWorker,
+    ty: ThinPtr<TypeObject>,
+    mut next: impl FnMut(&mut OSWorker, bool) -> Option<Option<Value>>,
+) -> Option<Value> {
+    let list = w.alloc_array_val(0, ty);
+    let root = w.push_root(list);
+    let mut first = true;
+    while let Some(value) = next(w, first)? {
+        first = false;
+        if w.push_root(value) - root == LIST_BATCH {
+            // SAFETY: `root` holds a list that no other thread has seen.
+            unsafe { array_extend_local_from_roots(w, root, root + 1) };
+        }
+    }
+    // SAFETY: as above.
+    unsafe { array_extend_local_from_roots(w, root, root + 1) };
+    let list = w.get_root(root);
+    w.pop_roots_to(root);
+    Some(list)
+}
+
+/// How many bytes come before a quote, a backslash or a control byte.
+fn plain_prefix(bytes: &[u8]) -> usize {
+    const ONES: u64 = u64::MAX / 255;
+    const HIGHS: u64 = ONES << 7;
+    let (chunks, rest) = bytes.as_chunks::<8>();
+    for (i, chunk) in chunks.iter().enumerate() {
+        let word = u64::from_le_bytes(*chunk);
+        let quote = word ^ (ONES * u64::from(b'"'));
+        let slash = word ^ (ONES * u64::from(b'\\'));
+        // Marks the high bit of each byte to stop at. A borrow can mark bytes
+        // after the first one wrongly, but only the first counts.
+        let stops = (word.wrapping_sub(ONES * 0x20) & !word
+            | quote.wrapping_sub(ONES) & !quote
+            | slash.wrapping_sub(ONES) & !slash)
+            & HIGHS;
+        if stops != 0 {
+            return i * 8 + stops.trailing_zeros() as usize / 8;
+        }
+    }
+    let stops = |&b: &u8| b < 0x20 || b == b'"' || b == b'\\';
+    chunks.len() * 8 + rest.iter().position(stops).unwrap_or(rest.len())
 }
 
 /// Keeps one entry per key: the last value, where the key first stood.
@@ -472,6 +575,20 @@ pub fn parse_json(text: &str) -> Result<JsonNode, String> {
         return Err(message);
     }
     Ok(node)
+}
+
+/// Parses a whole JSON document as in-memory `json`.
+pub(crate) fn parse_baml_json(w: &mut OSWorker, text: &str) -> Result<Value, String> {
+    let mark = w.root_mark();
+    let mut scanner = Scanner::new(text);
+    if let Some(value) = scanner.baml_json(w)
+        && scanner.end().is_ok()
+    {
+        return Ok(value);
+    }
+    w.pop_roots_to(mark);
+    // Finds the message, or a later value for the key of the bad number.
+    Ok(with_json_parse_stack(w, || parse_json(text))?.to_baml_json(w))
 }
 
 /// The integer `text` spells (an optional sign and ASCII digits) as canonical
@@ -629,6 +746,21 @@ mod tests {
                 }
             }
             check(&text);
+        }
+    }
+
+    #[test]
+    fn strings_stop_at_the_same_byte_at_every_offset() {
+        for stop in [
+            "\"", "\\n", "\x1f", "\0", "\x7f", "\u{a0}", "ÿ", "!", "[", "]", " ",
+        ] {
+            for before in 0..20 {
+                for after in 0..10 {
+                    let (before, after) = ("a".repeat(before), "é\"".repeat(after));
+                    check(&format!("\"{before}{stop}{after}\""));
+                    check(&format!("\"{before}{stop}{after}"));
+                }
+            }
         }
     }
 

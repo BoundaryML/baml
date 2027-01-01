@@ -1159,8 +1159,11 @@ dependencies = [
  "borsh",
  "libc",
  "num-bigint",
+ "proc-macro2",
+ "quote",
  "serde",
  "serde_json",
+ "syn 2.0.117",
  "thiserror",
 ]
 
@@ -4812,7 +4815,6 @@ version = "0.0.0-beta"
 dependencies = [
  "aes-gcm-siv",
  "baml_native_rt",
- "bex2_runtime",
  "chacha20poly1305",
  "hmac",
  "rsa",
@@ -4826,7 +4828,6 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
  "bex2_heap_types",
- "bex2_runtime",
  "num-bigint",
  "parking_lot",
  "serde_json",
@@ -4859,7 +4860,6 @@ name = "std_glob"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
- "bex2_runtime",
  "regex",
  "std_common_bindings",
  "std_rawfs",
@@ -4916,9 +4916,6 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
  "bex2_runtime",
- "num-bigint",
- "serde",
- "serde_json",
  "std_common_bindings",
 ]
 
@@ -4994,7 +4991,6 @@ name = "std_regex"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
- "bex2_runtime",
  "indexmap",
  "std_common_bindings",
  "sys_regex",
@@ -5041,7 +5037,6 @@ name = "std_toml"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
- "bex2_runtime",
  "indexmap",
  "num-bigint",
  "std_common_bindings",
@@ -5092,7 +5087,6 @@ name = "std_yaml"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
- "bex2_runtime",
  "serde",
  "std_common_bindings",
  "yaml_serde",

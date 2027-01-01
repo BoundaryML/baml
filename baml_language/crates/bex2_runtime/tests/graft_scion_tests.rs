@@ -1,21 +1,17 @@
+//! End-to-end integration tests for [`bex2_runtime::graft`].
+
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
-use std::{
-    any::Any,
-    convert::Infallible,
-    ffi::c_void,
-    ptr,
-    sync::{Arc, Mutex},
-};
+use std::{any::Any, convert::Infallible, ffi::c_void, ptr, sync::Arc};
 
 use baml_type::TyTemplate;
 use bex2_abi::{
     ArenaDefinition, ArenaImage, CLASS_HOOK_TO_STRING, DependencyItemKind, HostSymbol,
     ImageDependency, ImageDependencyId, ImageLayout, OSWorker, Runtime, RuntimeAbi, Scion,
     ScionArch, ScionCode, StaticClassDesc, StaticEnumDesc, StaticEnumVariantDesc, StaticFuncDesc,
-    StaticGlobalDesc, StaticImplRuleDesc, StaticInterfaceDesc, StaticLangPackage,
+    StaticGlobalDesc, StaticHead, StaticImplRuleDesc, StaticInterfaceDesc, StaticLangPackage,
     StaticPackageDesc, StaticPackageKind, StaticProgramMetadata, StaticRuntimeTables,
-    StaticTypeAliasDesc, StaticTypeDesc, StaticWellKnown,
+    StaticTypeAliasDesc, StaticWellKnown,
 };
 use bex2_heap::StackMaps;
 use bex2_heap_types::{
@@ -28,13 +24,23 @@ use bex2_heap_types::{
     ThinPtr, TypeDesc, TypeObject, Value,
 };
 use bex2_runtime::{
-    graft::{
-        GraftError, WasmScionHost, commit_prepared_scion, forward_wasm_instantiate, graft_scion,
-        prepare_scion,
-    },
+    graft::{GraftError, GraftedScion, commit_prepared_scion, prepare_scion},
     ops::resolve_interface_rule,
     static_materialize::{MaterializedProgram, materialize_static_metadata},
 };
+
+/// Prepares and commits a native scion.
+unsafe fn graft_scion(
+    worker: &mut OSWorker,
+    scion: &Scion,
+    direct_mounts: &[(String, ThinPtr<Object>)],
+    staged: bool,
+) -> Result<GraftedScion, GraftError> {
+    unsafe {
+        let prepared = prepare_scion(worker, scion, direct_mounts, None)?;
+        commit_prepared_scion(worker, prepared, staged)
+    }
+}
 
 unsafe extern "C" fn dummy_host_fn(
     _worker: *mut c_void,
@@ -197,6 +203,7 @@ fn setup_host() -> TestHost {
             type_tag: 203,
             method_names: vec!["describe".to_owned()],
             default_fn_indices: vec![None],
+            default_impl_fn_indices: Some(vec![Some(0)]),
             impl_rules: vec![StaticImplRuleDesc {
                 owner_pkg_idx: 4,
                 for_ty_idx: 1,
@@ -212,7 +219,13 @@ fn setup_host() -> TestHost {
             type_tag: 205,
             def_ty_idx: 0,
         }],
-        types: vec![StaticTypeDesc::Int, StaticTypeDesc::Class(0, vec![])],
+        types: vec![
+            TypeDesc::Int,
+            TypeDesc::Class {
+                class: StaticHead::Class(0),
+                type_args: vec![],
+            },
+        ],
         functions: vec![
             StaticFuncDesc {
                 pkg_idx: 1,
@@ -291,7 +304,9 @@ fn host_arch() -> ScionArch {
     }
 }
 
-fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
+/// `foreign_target` implements the host's `Describe` for the host's `Target`
+/// rather than for the scion's `DynWidget`, which the compiler rejects (E0139).
+fn build_cross_package_scion(code: ScionCode, host_app_edge: &str, foreign_target: bool) -> Scion {
     let mut arena = ArenaDefinition::<Infallible, HostSymbol>::default();
 
     let dependencies = vec![
@@ -491,7 +506,11 @@ fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
     let (pkg_ptr, cls_ptr, fn_ptr) = (pkg_place.pointer(), cls_place.pointer(), fn_place.pointer());
 
     let target_ty = arena.type_desc(TypeDesc::Class {
-        class: Symbol::External(host_target_sym),
+        class: if foreign_target {
+            Symbol::External(host_target_sym)
+        } else {
+            Symbol::Defined(cls_ptr.allocation())
+        },
         type_args: vec![],
     });
 
@@ -625,7 +644,7 @@ fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
 }
 
 #[test]
-fn graft_scion_resolves_cross_namespace_diamond_transitive_and_rollback() {
+fn graft_scion_resolves_cross_namespace_diamond_transitive() {
     let mut host = setup_host();
 
     let scion = build_cross_package_scion(
@@ -634,6 +653,7 @@ fn graft_scion_resolves_cross_namespace_diamond_transitive_and_rollback() {
             stack_maps: vec![],
         },
         "app",
+        false,
     );
     let encoded = borsh::to_vec(&scion).unwrap();
     let decoded: Scion = borsh::from_slice(&encoded).unwrap();
@@ -644,7 +664,7 @@ fn graft_scion_resolves_cross_namespace_diamond_transitive_and_rollback() {
         ("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() }),
     ];
 
-    let grafted = unsafe { graft_scion(&mut host.worker, &decoded, &direct_mounts, true, None) }
+    let grafted = unsafe { graft_scion(&mut host.worker, &decoded, &direct_mounts, true) }
         .expect("graft_scion succeeds");
     assert_eq!(grafted.packages.len(), 1);
     let dyn_pkg = grafted.packages[0];
@@ -710,114 +730,44 @@ fn graft_scion_resolves_cross_namespace_diamond_transitive_and_rollback() {
     );
     assert_ne!(read_u64(80), 0);
 
+    let (_, dyn_widget) = class_entries(dyn_pkg)[0];
     let target_val = unsafe {
         let mut out = Value::NULL;
         bex2_runtime::alloc_abi::baml_rt_alloc_instance(
             ptr::from_mut(&mut *host.worker).cast(),
-            host.host_target_class.addr().as_ptr().cast(),
+            dyn_widget.addr().as_ptr().cast(),
             &raw mut out,
         );
         out
     };
     let rule =
         unsafe { resolve_interface_rule(&host.worker, target_val, host.host_describe_iface) }
-            .expect("grafted rule for host interface Describe on Target should resolve");
+            .expect("grafted rule for host interface Describe on DynWidget should resolve");
     assert_eq!(unsafe { (&*rule).owner }, dyn_pkg);
     assert_eq!(unsafe { (&*rule).interface_type_tag.raw() }, 203);
+}
 
-    let prog = unsafe {
-        &*host
-            .worker
-            .runtime()
-            .static_program()
-            .cast::<MaterializedProgram>()
-    };
-    prog.dynamic_packages().rollback_package(grafted.package_id);
-    assert!(
-        unsafe { resolve_interface_rule(&host.worker, target_val, host.host_describe_iface) }
-            .is_none(),
-        "rollback must remove dynamic rule targeting preexisting host class"
+#[test]
+#[should_panic(expected = "E0139")]
+fn graft_scion_refuses_a_rule_that_breaks_the_orphan_rule() {
+    let mut host = setup_host();
+    let scion = build_cross_package_scion(
+        ScionCode::Native {
+            arch: host_arch(),
+            stack_maps: vec![],
+        },
+        "app",
+        true,
     );
-}
-
-type WasmCallLog = Arc<Mutex<Vec<(u32, u32, u32, u32, Vec<u8>)>>>;
-
-struct MockWasmHost {
-    recorded: WasmCallLog,
-}
-
-impl WasmScionHost for MockWasmHost {
-    fn reserve_code(
-        &mut self,
-        table_len: u32,
-        _site_table: &[u8],
-    ) -> Result<(u32, u32, Box<dyn Any + Send + Sync>), String> {
-        assert_eq!(table_len, 7);
-        Ok((500, 900, Box::new(())))
-    }
-
-    fn instantiate(
-        &mut self,
-        wasm_bytes: &[u8],
-        ro_base: u32,
-        data_base: u32,
-        table_base: u32,
-        site_base: u32,
-    ) -> Result<(), String> {
-        self.recorded.lock().unwrap().push((
-            ro_base,
-            data_base,
-            table_base,
-            site_base,
-            wasm_bytes.to_vec(),
-        ));
-        Ok(())
-    }
+    let mounts = vec![
+        ("mid".to_owned(), unsafe { host.mid_pkg.cast::<Object>() }),
+        ("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() }),
+    ];
+    let _ = unsafe { graft_scion(&mut host.worker, &scion, &mounts, true) };
 }
 
 #[test]
-fn graft_scion_wasm_forwards_all_four_bases() {
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let mut wasm_host = MockWasmHost {
-        recorded: recorded.clone(),
-    };
-    let wasm = b"\0asm\x01\0\0\0";
-    forward_wasm_instantiate(&mut wasm_host, wasm, 0x0010_0000, 0x0020_0000, 500, 900)
-        .expect("representable 32-bit bases must forward cleanly");
-    let calls = recorded.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0, 0x0010_0000, "ro_base");
-    assert_eq!(calls[0].1, 0x0020_0000, "data_base");
-    assert_eq!(calls[0].2, 500, "table_base");
-    assert_eq!(calls[0].3, 900, "site_base");
-    assert_eq!(calls[0].4, wasm);
-}
-
-#[test]
-fn graft_scion_wasm_rejects_u32_overflow_bases() {
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let mut wasm_host = MockWasmHost {
-        recorded: recorded.clone(),
-    };
-    let wasm = b"\0asm\x01\0\0\0";
-    let overflow = u64::from(u32::MAX) + 1;
-
-    let err_ro = forward_wasm_instantiate(&mut wasm_host, wasm, overflow, 0x0020_0000, 500, 900)
-        .unwrap_err();
-    assert!(matches!(err_ro, GraftError::InvalidExtents));
-
-    let err_data = forward_wasm_instantiate(&mut wasm_host, wasm, 0x0010_0000, overflow, 500, 900)
-        .unwrap_err();
-    assert!(matches!(err_data, GraftError::InvalidExtents));
-
-    assert!(
-        recorded.lock().unwrap().is_empty(),
-        "overflowing bases must never invoke instantiate"
-    );
-}
-
-#[test]
-fn prepare_scion_wasm_reserves_table_and_reclaims_uncommitted_globals() {
+fn prepare_scion_wasm_reserves_table_and_can_be_dropped() {
     let mut host = setup_host();
 
     let scion = build_cross_package_scion(
@@ -827,6 +777,7 @@ fn prepare_scion_wasm_reserves_table_and_reclaims_uncommitted_globals() {
             site_table: vec![],
         },
         "app",
+        false,
     );
     let direct_mounts = vec![
         ("mid".to_owned(), unsafe { host.mid_pkg.cast::<Object>() }),
@@ -839,6 +790,7 @@ fn prepare_scion_wasm_reserves_table_and_reclaims_uncommitted_globals() {
         Ok((500u32, 900u32, Box::new(()) as Box<dyn Any + Send + Sync>))
     };
 
+    // Prepare and drop without committing: `Runtime::globals` must not have grown.
     let dropped_prepared = unsafe {
         prepare_scion(
             &mut host.worker,
@@ -860,6 +812,7 @@ fn prepare_scion_wasm_reserves_table_and_reclaims_uncommitted_globals() {
     );
     drop(dropped_prepared);
 
+    // The next graft gets ids of its own.
     let prepared = unsafe {
         prepare_scion(
             &mut host.worker,
@@ -872,10 +825,10 @@ fn prepare_scion_wasm_reserves_table_and_reclaims_uncommitted_globals() {
     let grafted = unsafe { commit_prepared_scion(&mut host.worker, prepared, false) }
         .expect("commit_prepared_scion succeeds");
     assert_eq!(grafted.packages.len(), 1);
-    assert_eq!(grafted.global_base as usize, initial_globals_len);
+    assert_eq!(grafted.global_base as usize, initial_globals_len + 1);
     assert_eq!(
         host.worker.runtime().globals_raw_parts().1,
-        initial_globals_len + 1
+        initial_globals_len + 2
     );
 }
 
@@ -888,12 +841,13 @@ fn graft_scion_rejects_mismatched_runtime_abi() {
             stack_maps: vec![],
         },
         "app",
+        false,
     );
     let mut abi_bytes = borsh::to_vec(&scion.runtime_abi).unwrap();
     abi_bytes[0] ^= 0xff;
     scion.runtime_abi = borsh::from_slice(&abi_bytes).unwrap();
 
-    let err = unsafe { graft_scion(&mut host.worker, &scion, &[], false, None) }.unwrap_err();
+    let err = unsafe { graft_scion(&mut host.worker, &scion, &[], false) }.unwrap_err();
     assert!(matches!(err, GraftError::RuntimeAbiMismatch { .. }));
 }
 
@@ -1245,8 +1199,8 @@ fn grafted_declarations_are_new_and_dispatch_crosses_the_host_boundary() {
     let initial_globals = w.runtime().globals_raw_parts().1;
     let host_types = prog.types().len();
 
-    let grafted = unsafe { graft_scion(w, &build_dyn_a_scion(), &app_mount, false, None) }
-        .expect("dyn_a grafts");
+    let grafted =
+        unsafe { graft_scion(w, &build_dyn_a_scion(), &app_mount, false) }.expect("dyn_a grafts");
     let pkg = grafted.packages[0];
 
     let [(name, new_a)] = class_entries(pkg).try_into().expect("one class");
@@ -1312,7 +1266,6 @@ fn independent_grafts_do_not_collide_and_a_third_mounts_one() {
             &build_thing_scion("dyn_b", "app", false),
             &app_mount,
             false,
-            None,
         )
     }
     .expect("b grafts");
@@ -1322,7 +1275,6 @@ fn independent_grafts_do_not_collide_and_a_third_mounts_one() {
             &build_thing_scion("dyn_c", "app", false),
             &app_mount,
             false,
-            None,
         )
     }
     .expect("c grafts");
@@ -1348,16 +1300,8 @@ fn independent_grafts_do_not_collide_and_a_third_mounts_one() {
     );
 
     let b_mount = vec![("b".to_owned(), unsafe { pkg_b.cast::<Object>() })];
-    let d = unsafe {
-        graft_scion(
-            w,
-            &build_thing_scion("dyn_d", "b", true),
-            &b_mount,
-            false,
-            None,
-        )
-    }
-    .expect("d grafts");
+    let d = unsafe { graft_scion(w, &build_thing_scion("dyn_d", "b", true), &b_mount, false) }
+        .expect("d grafts");
     let data = unsafe { d.arena.as_ref() }
         .sections()
         .data
@@ -1382,16 +1326,16 @@ fn graft_scion_rejects_a_dependency_that_is_not_mounted() {
     let w = &mut *host.worker;
     let scion = build_thing_scion("dyn_b", "app", false);
 
-    let err = unsafe { graft_scion(w, &scion, &[], false, None) }.unwrap_err();
+    let err = unsafe { graft_scion(w, &scion, &[], false) }.unwrap_err();
     assert!(matches!(err, GraftError::MissingDirectMount { edge } if edge == "app"));
     assert!(program(w).dynamic_packages().loaded_packages().is_empty());
 
-    unsafe { graft_scion(w, &scion, &app_mount, false, None) }
+    unsafe { graft_scion(w, &scion, &app_mount, false) }
         .expect("the same scion grafts once its dependency is mounted");
 }
 
 #[test]
-fn staged_graft_is_hidden_until_published_and_rollback_keeps_lexical_lookup() {
+fn staged_graft_is_hidden_until_published_and_keeps_lexical_lookup() {
     let mut host = setup_host();
     let app_mount = vec![("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() })];
     let w = &mut *host.worker;
@@ -1404,21 +1348,11 @@ fn staged_graft_is_hidden_until_published_and_rollback_keeps_lexical_lookup() {
             &build_thing_scion("dyn_failed", "app", false),
             &app_mount,
             true,
-            None,
         )
     }
     .expect("staged graft");
     let failed_pkg = failed.packages[0];
     assert!(registry.loaded_packages().is_empty());
-    assert_eq!(registry.package(failed.package_id), None);
-    assert_eq!(
-        prog.package_by_runtime_id(failed.package_id),
-        Some(failed_pkg)
-    );
-
-    registry.rollback_package(failed.package_id);
-    assert!(registry.loaded_packages().is_empty());
-    assert_eq!(registry.package(failed.package_id), None);
     assert_eq!(
         prog.package_by_runtime_id(failed.package_id),
         Some(failed_pkg)
@@ -1430,17 +1364,138 @@ fn staged_graft_is_hidden_until_published_and_rollback_keeps_lexical_lookup() {
             &build_thing_scion("dyn_ok", "app", false),
             &app_mount,
             true,
-            None,
         )
     }
     .expect("second staged graft");
     assert_ne!(ok.package_id, failed.package_id);
-    assert_eq!(registry.package(ok.package_id), None);
     assert!(registry.loaded_packages().is_empty());
     registry.publish_package(ok.package_id, ok.packages[0]);
-    assert_eq!(registry.package(ok.package_id), Some(ok.packages[0]));
     assert_eq!(
         registry.loaded_packages(),
         vec![(ok.package_id, ok.packages[0])]
+    );
+}
+
+#[test]
+fn repeated_loads_extend_the_rule_table_of_a_host_interface_in_place() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const LOADS: usize = 200;
+    let mut host = setup_host();
+    let app_mount = vec![("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() })];
+    let describe = host.host_describe_iface;
+    let w = &mut *host.worker;
+    let scion = build_dyn_a_scion();
+    let rules = || {
+        let table = unsafe { describe.as_ref() }.dynamic_rules().load();
+        table.map(|table| (table, unsafe { table.as_ref() }.rules()))
+    };
+
+    let mut tables = Vec::new();
+    let mut newest = Vec::new();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                let mut seen = 0;
+                while !done.load(Ordering::Acquire) {
+                    let Some((_, rules)) = rules() else { continue };
+                    assert!(seen <= rules.len(), "a rule disappeared");
+                    seen = rules.len();
+                    for rule in rules {
+                        assert_eq!(unsafe { rule.as_ref() }.interface, describe);
+                    }
+                }
+            });
+        }
+        for load in 1..=LOADS {
+            unsafe { graft_scion(w, &scion, &app_mount, false) }.expect("grafts");
+            let (table, rules) = rules().expect("the load added a rule");
+            assert_eq!(rules.len(), load);
+            newest.push(rules[load - 1]);
+            assert_eq!(rules, newest, "rules stay in load order");
+            if tables.last() != Some(&table) {
+                tables.push(table);
+            }
+        }
+        done.store(true, Ordering::Release);
+    });
+    assert!(
+        tables.len() <= 9,
+        "{LOADS} loads made {} rule tables",
+        tables.len()
+    );
+}
+
+fn resolve_first_method(
+    w: &mut OSWorker,
+    receiver: Value,
+    iface: ThinPtr<InterfaceObject>,
+) -> *const c_void {
+    let mut frame = [Value::NULL; 16];
+    let mut out_frame = bex2_abi::VirtualFrameArgs {
+        count: 0,
+        appended: 0,
+        spilled: AbiPtr::default(),
+    };
+    unsafe {
+        bex2_runtime::ops::resolve_virtual_trampoline(
+            w,
+            receiver,
+            Some(iface),
+            ptr::null(),
+            0,
+            0,
+            frame.as_mut_ptr(),
+            frame.len(),
+            &raw mut out_frame,
+        )
+    }
+}
+
+/// A worker that takes a freed worker's address must not take its cache state:
+/// the first program's package load does not count for the second program's.
+#[test]
+fn a_package_load_invalidates_a_worker_that_reuses_a_freed_workers_address() {
+    let load = |host: &mut TestHost| {
+        let modules = vec![("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() })];
+        unsafe { graft_scion(&mut host.worker, &build_dyn_a_scion(), &modules, false) }.unwrap();
+    };
+    let mut first = setup_host();
+    load(&mut first);
+    let target = new_instance(&mut first.worker, first.host_target_class);
+    let describe = first.host_describe_iface;
+    resolve_first_method(&mut first.worker, target, describe);
+
+    // The second program's worker is made right after the first's is freed, so
+    // it normally takes its address.
+    let mut second = setup_host();
+    let runtime = Arc::clone(second.worker.runtime());
+    drop(std::mem::replace(
+        &mut second.worker,
+        OSWorker::new(Arc::clone(&runtime)),
+    ));
+    drop(first.worker);
+    second.worker = OSWorker::new(runtime);
+    let describe = second.host_describe_iface;
+    let target = new_instance(&mut second.worker, second.host_target_class);
+    let answer = dummy_host_fn as *const c_void;
+    assert_eq!(
+        resolve_first_method(&mut second.worker, target, describe),
+        answer
+    );
+
+    // No legal package changes an answer the host already has, so make the
+    // remembered one wrong: only a cleared cache gives the right one again.
+    let cache = second.worker.ext.virtual_cache.get_mut();
+    assert_eq!(cache.len(), 1);
+    for remembered in cache.values_mut() {
+        remembered.entry = dummy_method_fn as *const c_void as usize;
+    }
+    load(&mut second);
+    let target = new_instance(&mut second.worker, second.host_target_class);
+    assert_eq!(
+        resolve_first_method(&mut second.worker, target, describe),
+        answer
     );
 }

@@ -30,6 +30,7 @@ use baml_bcu::{
     },
 };
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
+use baml_native_plan::hook_scan::HookScan;
 use serde_json::{Value as Json, json};
 
 const EXPORT_PACKAGES_ENV: &str = "BAML_BOUNDARY_EXPORT_PACKAGES";
@@ -595,12 +596,11 @@ pub(crate) fn plan_exports_for_targets(
                 // Runnable `rust function`s (those with a compiler-synthesized
                 // value wrapper in `lambdas[0]`) can be exported directly via
                 // `CompiledFuncKey::RustValue(fid)` trampolines.
-                MirFunctionKind::Builtin {
-                    rust: Some(meta), ..
-                } if !lf.body.lambdas.is_empty() && runs_natively(linked, pkg_idx, lf, meta).0 => {}
-                MirFunctionKind::Builtin {
-                    rust: Some(meta), ..
-                } if !runs_natively(linked, pkg_idx, lf, meta).0 => {
+                MirFunctionKind::Builtin { rust: Some(_), .. }
+                    if !lf.body.lambdas.is_empty() && native_support(linked, fid).is_ok() => {}
+                MirFunctionKind::Builtin { rust: Some(_), .. }
+                    if native_support(linked, fid).is_err() =>
+                {
                     // Fall through to `unimplemented.reach(fid)` below so the
                     // `not_exported` reason names the unimplemented builtin.
                 }
@@ -926,17 +926,46 @@ fn interface_targets(
     (!out.is_empty()).then_some(out)
 }
 
+/// Every method the runtime itself may call while it compares, hashes, renders,
+/// encodes or decodes a value: the implementations of the interfaces of
+/// `baml.ops` and `baml.hash`, and of `ToString`, `ToJson` and `FromJson`.
+/// The language's own packages are left out. Every program links them, so a
+/// single one of theirs that can wait would mark every `==` and map access.
+fn runtime_hooks(linked: &LinkedMirProgram) -> Vec<FuncId> {
+    let is_hook_interface = |iface: TypeDefId| {
+        let (package, def) = linked.type_def(iface);
+        let namespace: Vec<&str> = def.namespace.iter().map(baml_db::Name::as_str).collect();
+        linked.package(*package).display_name.as_str() == "baml"
+            && match namespace.as_slice() {
+                ["ops" | "hash"] => true,
+                [] => matches!(def.name.as_str(), "ToString" | "ToJson" | "FromJson"),
+                _ => false,
+            }
+    };
+    linked
+        .impl_rules
+        .iter()
+        .filter(|(pkg, rule)| {
+            linked.package(*pkg).kind == PackageKind::Ordinary && is_hook_interface(rule.interface)
+        })
+        .flat_map(|(_, rule)| rule.methods.iter().map(|(_, f)| *f))
+        .collect()
+}
+
 /// Which functions can wait (sleep, await, spawn, do I/O, call a function
 /// value or a Rust `async` function), transitively over direct calls.
-/// Conservative: a call through a function value counts as waiting. An
-/// interface call on a nominal interface is followed to every
-/// implementation of the method in the program (and the interface's
-/// default), so it waits only when one of them can; the two calls of a
-/// `for` over a list or a map (`Iterable.iter` on the container,
-/// `Iterator.next` on the iterator it returned) go straight to the
+/// Conservative: a call through a function value counts as waiting. A body
+/// that hands values to the runtime where it can call back into the program
+/// (`==`, map operations, `to_string`, JSON) counts as calling every
+/// implementation in [`runtime_hooks`]. An interface call on a nominal
+/// interface is followed to every implementation of the method in the program
+/// (and the interface's default), so it waits only when one of them can; the
+/// two calls of a `for` over a list or a map (`Iterable.iter` on the
+/// container, `Iterator.next` on the iterator it returned) go straight to the
 /// standard library's own iterators.
 pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]) -> Vec<bool> {
     let it = Iteration::new(linked);
+    let hooks = runtime_hooks(linked);
     let mut waits = vec![false; count];
     let mut callers: HashMap<u32, Vec<u32>> = HashMap::new();
     for (raw, wait) in waits.iter_mut().enumerate() {
@@ -956,6 +985,9 @@ pub(crate) fn may_wait(linked: &LinkedMirProgram, count: usize, roots: &[FuncId]
                         .is_some_and(|r| r.directives.has(baml_db::RustDirective::Async))
             }
             MirFunctionKind::Bytecode(body) => {
+                if HookScan::of(body).may_suspend() {
+                    hooks.iter().copied().for_each(&mut edge);
+                }
                 let local_of = |op: &Operand| match op {
                     Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => Some(l.0),
                     _ => None,
@@ -2388,12 +2420,10 @@ impl<'l> UnimplementedReach<'l> {
             return (None, low);
         }
         let linked = self.linked;
-        let (pkg, lf) = linked.func(fid);
+        let (_, lf) = linked.func(fid);
         let (found, low) = match &lf.body.kind {
-            MirFunctionKind::Builtin {
-                rust: Some(meta), ..
-            } => (
-                (!runs_natively(linked, *pkg, lf, meta).0).then(|| {
+            MirFunctionKind::Builtin { rust: Some(_), .. } => (
+                native_support(linked, fid).is_err().then(|| {
                     names_of(linked, fid).map_or_else(|| format!("#{raw}"), |(_, q, _)| q)
                 }),
                 usize::MAX,
@@ -2438,98 +2468,20 @@ impl<'l> UnimplementedReach<'l> {
     }
 }
 
-/// How a `rust function` runs in a native program: the rule of
-/// `classify_bep092_dispatch` in `baml_cranelift/src/reach.rs` (kept in
-/// step by hand). `true`: it runs (a symbol of the runtime or of a
-/// `lib<crate>.a`); `false`: calling it panics as an unimplemented builtin.
-fn runs_natively(
-    linked: &LinkedMirProgram,
-    pkg: PackageIdx,
-    lf: &baml_bcu::LocalFunc,
-    meta: &baml_bcu::RustFnMeta,
-) -> (bool, &'static str) {
-    let crate_name = meta.crate_name.as_deref().or_else(|| {
-        if let FuncKey::Method { class, .. } = &lf.key
-            && let LocalTypeDecl::Class(cls) = &linked.type_def(*class).1.decl
-        {
-            cls.rust.as_ref().and_then(|r| r.crate_name.as_deref())
-        } else {
-            None
-        }
-    });
-    match linked.package(pkg).kind {
-        PackageKind::Ordinary => (true, "external crate"),
-        PackageKind::Language(lang) => match crate_name.or_else(|| lang.default_rust_crate()) {
-            Some("baml_runtime") => (false, "rust \"baml_runtime\" (not in the native runtime)"),
-            Some(_) => (true, "external crate"),
-            None => {
-                let runtime_builtin = match lang {
-                    baml_db::LangPackage::Reflect => match &lf.key {
-                        FuncKey::Method { class, name } => {
-                            let td = &linked.type_def(*class).1;
-                            (td.namespace.is_empty()
-                                && !matches!(
-                                    (td.name.as_str(), name.as_str()),
-                                    ("Class", "_new" | "_extends" | "builder")
-                                        | ("Enum", "new")
-                                        | ("Interface", "implementation")
-                                        | ("Package", "_with_types")
-                                )
-                                && matches!(
-                                    td.name.as_str(),
-                                    "Type"
-                                        | "Class"
-                                        | "GenericClass"
-                                        | "Enum"
-                                        | "EnumVariant"
-                                        | "Union"
-                                        | "Literal"
-                                        | "Array"
-                                        | "Map"
-                                        | "Interface"
-                                        | "GenericInterface"
-                                        | "Primitive"
-                                        | "Function"
-                                        | "Tuple"
-                                        | "TypeAlias"
-                                        | "Package"
-                                ))
-                                || (td.namespace.len() == 1
-                                    && ((td.namespace[0].as_str() == "class"
-                                        && td.name.as_str() == "Field")
-                                        || (td.namespace[0].as_str() == "enum"
-                                            && td.name.as_str() == "Value")))
-                        }
-                        FuncKey::Free(ln) => {
-                            ln.namespace().is_empty()
-                                && matches!(ln.name().as_str(), "signature" | "_render_cause")
-                        }
-                        _ => false,
-                    },
-                    baml_db::LangPackage::Trace | baml_db::LangPackage::Ast => true,
-                    baml_db::LangPackage::Ai => match &lf.key {
-                        FuncKey::Free(ln) => {
-                            ln.namespace().len() == 1
-                                && ln.namespace()[0].as_str() == "internal"
-                                && matches!(
-                                    ln.name().as_str(),
-                                    "_sanitize_text" | "_sanitize_request_header"
-                                )
-                        }
-                        _ => false,
-                    },
-                    _ => false,
-                };
-                if runtime_builtin {
-                    (true, "runtime builtin")
-                } else {
-                    (false, "bare `rust function` of a language package")
-                }
-            }
+/// Whether a `rust function` runs in a native program, and why (not): the
+/// rule native codegen dispatches by.
+fn native_support(linked: &LinkedMirProgram, fid: FuncId) -> Result<&'static str, &'static str> {
+    baml_native_plan::reach::native_support(
+        linked,
+        fid,
+        baml_native_plan::reach::ReachOptions {
+            runtime_compile_natives: true,
+            ..Default::default()
         },
-    }
+    )
 }
 
+/// packages, by whether it runs natively ([`native_support`]).
 fn coverage(linked: &LinkedMirProgram) -> Json {
     let mut total = 0usize;
     let mut native = 0usize;
@@ -2544,18 +2496,19 @@ fn coverage(linked: &LinkedMirProgram) -> Json {
         let MirFunctionKind::Builtin { rust, .. } = &lf.body.kind else {
             continue;
         };
-        let Some(meta) = rust else {
+        if rust.is_none() {
             intrinsics += 1;
             continue;
-        };
+        }
         total += 1;
-        let (runs, why) = runs_natively(linked, *pkg, lf, meta);
+        let fid = FuncId::new(raw as u32);
+        let support = native_support(linked, fid);
+        let why = support.unwrap_or_else(|why| why);
         *by_reason.entry(why).or_default() += 1;
-        let name = names_of(linked, FuncId::new(raw as u32))
-            .map_or_else(|| format!("#{raw}"), |(_, q, _)| q);
+        let name = names_of(linked, fid).map_or_else(|| format!("#{raw}"), |(_, q, _)| q);
         let top = name.split('.').take(2).collect::<Vec<_>>().join(".");
         let e = by_package.entry(top).or_default();
-        if runs {
+        if support.is_ok() {
             native += 1;
             e.0 += 1;
         } else {

@@ -157,6 +157,20 @@ test "decode_reads_a_repeated_key_by_its_last_value" {
     assert.equal(decode_event(`{"id": "e1", "n": "x", "n": 4}`), "e1/4/none")
 }
 
+test "json_decoded_from_text_is_what_parse_returns" {
+    let read = (text: string) -> string {
+        let parsed = baml.json.stringify(baml.json.parse(text));
+        assert.equal(baml.json.stringify(baml.json.decode<baml.json.json>(text)), parsed);
+        parsed
+    };
+    assert.equal(
+        read(` {"a": [1, -2.5, 1e2, {}], "b": {"c": [[], null]}, "a": {"é\\n": true}} `),
+        `{"a":{"é\\n":true},"b":{"c":[[],null]}}`,
+    );
+    assert.equal(read(`{"x": 1e400, "y": 1, "x": 0}`), `{"x":0,"y":1}`);
+    assert.equal(read(`[123456789012345678901234567890]`), `[123456789012345678901234567890]`);
+}
+
 test "decode_checks_the_syntax_of_keys_it_skips" {
     assert.equal(
         decode_event(`{"id": "e1", "n": 3, "extra": [1, 2,]}`),

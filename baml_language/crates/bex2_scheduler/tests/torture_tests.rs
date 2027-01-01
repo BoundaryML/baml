@@ -1,3 +1,6 @@
+//! 5. `IoPollerOps` + native async operations + `baml_rt_arm_native_timer` end-to-end
+//!    integration.
+
 #![cfg(not(stackless))]
 #![cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #![allow(
@@ -15,7 +18,7 @@ use std::{
     pin::Pin,
     ptr,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker},
@@ -23,20 +26,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(all(target_arch = "x86_64", not(windows)))]
-use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
-use bex2_abi::{OSWorker, Runtime, value_as_raw_ptr, value_to_parts};
+use bex2_abi::{OSWorker, Runtime, value_to_parts};
 use bex2_heap::StackMaps;
 use bex2_heap_types::Value;
 use bex2_scheduler::{
     BexScheduler, BexTask, CancelNode, CancelTokenInner, IoPollerOps, IoWakeCallbackFn,
-    NET_WAIT_READY, NET_WAIT_TIMED_OUT, NetWaitOps, alloc_rust_task_closure,
-    baml_rt_arm_native_timer, baml_rt_cancel_native_future, baml_rt_drop_native_future_handle,
-    baml_rt_future_cancel, baml_rt_net_wait, baml_rt_nf_waker_clone, baml_rt_nf_waker_drop,
-    baml_rt_nf_waker_wake, baml_rt_nf_waker_wake_by_ref, baml_rt_spawn_closure,
-    baml_rt_spawn_native_future, future_status, monotonic_now_ns, task_await_future, task_sleep_ns,
-    task_yield, value_as_future,
+    alloc_rust_task_closure, baml_rt_arm_native_timer, baml_rt_cancel_native_future,
+    baml_rt_drop_native_future_handle, baml_rt_future_cancel, baml_rt_nf_waker_clone,
+    baml_rt_nf_waker_drop, baml_rt_nf_waker_wake, baml_rt_nf_waker_wake_by_ref,
+    baml_rt_spawn_closure, baml_rt_spawn_native_future, monotonic_now_ns, task_await_future,
+    task_sleep_ns, task_yield,
 };
+
+mod common;
 
 #[test]
 fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
@@ -697,34 +699,71 @@ fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token(
     sched.detach();
 }
 
-#[test]
-fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
-    struct MockPoller {
-        waiter: Mutex<Option<(*mut BexTask, u32)>>,
-        ready: AtomicBool,
-        has_waiters: AtomicBool,
-        woken_blocking: AtomicBool,
-        lock: Mutex<()>,
-        cv: Condvar,
+// 5. IoPollerOps + native async operations + baml_rt_arm_native_timer
+
+/// A descriptor and the poller that watches it, which wakes its waiter as
+/// `bex2_netpoll` does.
+struct MockPoller {
+    waiter: Mutex<Option<Waker>>,
+    ready: AtomicBool,
+    timed_out: AtomicBool,
+    has_waiters: AtomicBool,
+    woken_blocking: AtomicBool,
+    lock: Mutex<()>,
+    cv: Condvar,
+}
+
+const MOCK_READY: i64 = 1;
+const MOCK_TIMED_OUT: i64 = 2;
+
+impl MockPoller {
+    fn wake_waiter(&self) -> usize {
+        let Some(waker) = self.waiter.lock().unwrap().take() else {
+            return 0;
+        };
+        self.has_waiters.store(false, Ordering::Release);
+        waker.wake();
+        1
     }
 
-    unsafe impl Send for MockPoller {}
-    unsafe impl Sync for MockPoller {}
+    fn outcome(&self) -> Option<i64> {
+        if self.ready.load(Ordering::SeqCst) {
+            Some(MOCK_READY)
+        } else if self.timed_out.load(Ordering::SeqCst) {
+            Some(MOCK_TIMED_OUT)
+        } else {
+            None
+        }
+    }
 
+    /// Waits until the descriptor is ready or its deadline has passed.
+    fn wait(self: Arc<Self>) -> impl Future<Output = i64> + Send + 'static {
+        std::future::poll_fn(move |cx| {
+            *self.waiter.lock().unwrap() = Some(cx.waker().clone());
+            self.has_waiters.store(true, Ordering::Release);
+            let Some(outcome) = self.outcome() else {
+                return Poll::Pending;
+            };
+            *self.waiter.lock().unwrap() = None;
+            self.has_waiters.store(false, Ordering::Release);
+            Poll::Ready(outcome)
+        })
+    }
+}
+
+#[test]
+fn torture_io_poller_ops_async_op_and_native_timer_integration() {
     unsafe extern "C" fn mock_poll_nonblocking(
         state: *mut c_void,
-        wake_cb: IoWakeCallbackFn,
-        sched_ctx: *mut c_void,
+        _wake_cb: IoWakeCallbackFn,
+        _sched_ctx: *mut c_void,
     ) -> usize {
         let p = unsafe { &*state.cast::<MockPoller>() };
-        if p.ready.load(Ordering::Acquire)
-            && let Some((task, task_gen)) = p.waiter.lock().unwrap().take()
-        {
-            p.has_waiters.store(false, Ordering::Release);
-            unsafe { wake_cb(sched_ctx, task.cast::<u8>(), task_gen, ptr::null()) };
-            return 1;
+        if p.ready.load(Ordering::Acquire) {
+            p.wake_waiter()
+        } else {
+            0
         }
-        0
     }
 
     unsafe extern "C" fn mock_poll_blocking(
@@ -769,44 +808,6 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
         u8::from(p.has_waiters.load(Ordering::Acquire))
     }
 
-    unsafe extern "C" fn mock_try_arm(
-        poll_desc: *mut c_void,
-        _mode: u32,
-        task: *mut BexTask,
-        task_gen: u32,
-        wake_gate: *const c_void,
-        _gate_wake: bex2_scheduler::WakeGateWakeFn,
-        gate_drop: bex2_scheduler::WakeGateDropFn,
-    ) -> i64 {
-        unsafe { gate_drop(wake_gate) };
-        let p = unsafe { &*poll_desc.cast::<MockPoller>() };
-        if p.ready.load(Ordering::Acquire) {
-            return 1;
-        }
-        *p.waiter.lock().unwrap() = Some((task, task_gen));
-        p.has_waiters.store(true, Ordering::Release);
-        if p.ready.load(Ordering::SeqCst) {
-            let _ = p.waiter.lock().unwrap().take();
-            p.has_waiters.store(false, Ordering::Release);
-            return 1;
-        }
-        0
-    }
-
-    unsafe extern "C" fn mock_cancel_wait(
-        poll_desc: *mut c_void,
-        _mode: u32,
-        task: *mut BexTask,
-        task_gen: u32,
-    ) {
-        let p = unsafe { &*poll_desc.cast::<MockPoller>() };
-        let mut g = p.waiter.lock().unwrap();
-        if *g == Some((task, task_gen)) {
-            *g = None;
-            p.has_waiters.store(false, Ordering::Release);
-        }
-    }
-
     static MOCK_IO_OPS: IoPollerOps = IoPollerOps {
         poll_nonblocking: mock_poll_nonblocking,
         poll_blocking: mock_poll_blocking,
@@ -816,190 +817,89 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
         has_waiters: mock_has_waiters,
     };
 
-    static MOCK_NET_WAIT_OPS: NetWaitOps = NetWaitOps {
-        try_arm: mock_try_arm,
-        cancel_wait: mock_cancel_wait,
-    };
-
     static NATIVE_TIMER_FIRED: AtomicBool = AtomicBool::new(false);
-    NATIVE_TIMER_FIRED.store(false, Ordering::SeqCst);
-
     unsafe extern "C" fn native_timer_cb(_ctx: *mut c_void) {
         NATIVE_TIMER_FIRED.store(true, Ordering::Release);
     }
+    unsafe extern "C" fn deadline_cb(ctx: *mut c_void) {
+        let p = unsafe { &*ctx.cast::<MockPoller>() };
+        p.timed_out.store(true, Ordering::SeqCst);
+        p.wake_waiter();
+    }
 
-    #[cfg(target_arch = "aarch64")]
-    unsafe fn call_net_wait_on_worker(
+    static POLLER: OnceLock<Arc<MockPoller>> = OnceLock::new();
+
+    unsafe extern "C" fn root_io_test(
         worker: *mut OSWorker,
-        poll_desc: *mut c_void,
-        mode: usize,
-        deadline_ns: u64,
-        shielded: bool,
-    ) -> (*mut OSWorker, i64) {
-        let status: i64;
-        let out_worker: *mut OSWorker;
-        // SAFETY: Invokes naked `baml_rt_net_wait` with pinned `x21 = worker` from task stack.
-        unsafe {
-            core::arch::asm!(
-                "blr {stub}",
-                stub = in(reg) baml_rt_net_wait as *const () as usize,
-                in("x0") poll_desc as usize,
-                in("x1") mode,
-                in("x2") deadline_ns as usize,
-                in("x3") usize::from(shielded),
-                inlateout("x21") worker => out_worker,
-                lateout("x0") status,
-                lateout("x1") _,
-                clobber_abi("C"),
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let poller = POLLER.get().unwrap();
+        let state = Arc::as_ptr(poller).cast::<c_void>().cast_mut();
+
+        // 1. Arm native timers for 5 ms, and for the deadline of the wait below.
+        for (delay_ns, cb) in [
+            (
+                5_000_000,
+                native_timer_cb as unsafe extern "C" fn(*mut c_void),
+            ),
+            (10_000_000, deadline_cb),
+        ] {
+            let deadline = monotonic_now_ns() + delay_ns;
+            assert_eq!(
+                unsafe { baml_rt_arm_native_timer(worker, deadline, cb, state) },
+                1
             );
         }
-        (out_worker, status)
+
+        // 2. A wait on a descriptor that stays unready ends at its deadline.
+        let (worker, outcome) =
+            unsafe { common::await_rust_future(worker, Arc::clone(poller).wait()) };
+        assert_eq!(outcome.as_int(), Some(MOCK_TIMED_OUT));
+        assert!(NATIVE_TIMER_FIRED.load(Ordering::Acquire));
+        poller.timed_out.store(false, Ordering::SeqCst);
+
+        // 3. A wait ends when a worker that polls `IoPollerOps` sees readiness.
+        let notifier = thread::spawn(|| {
+            thread::sleep(Duration::from_millis(8));
+            let poller = POLLER.get().unwrap();
+            poller.ready.store(true, Ordering::SeqCst);
+            unsafe { mock_wake(Arc::as_ptr(poller).cast::<c_void>().cast_mut()) };
+        });
+        let (worker, outcome) =
+            unsafe { common::await_rust_future(worker, Arc::clone(poller).wait()) };
+        notifier.join().unwrap();
+        assert_eq!(outcome.as_int(), Some(MOCK_READY));
+
+        unsafe { *out = Value::int(77) };
+        worker
     }
 
-    #[cfg(all(target_arch = "x86_64", not(windows)))]
-    #[unsafe(naked)]
-    unsafe extern "C" fn bridge_net_wait(
-        _worker: *mut OSWorker,
-        _poll_desc: usize,
-        _mode: usize,
-        _deadline_ns: usize,
-        _shielded: usize,
-        _out_status: *mut i64,
-    ) -> *mut OSWorker {
-        core::arch::naked_asm!(
-            "push rbp",
-            "mov rbp, rsp",
-            "push rbx",
-            "push r15",
-            "sub rsp, 48",
-            "mov rbx, r9",
-            "mov r15, rdi",
-            "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
-            "mov [rsp + 0], r10",
-            "mov [rsp + 8], rbp",
-            "mov qword ptr [rsp + 16], 0",
-            "mov qword ptr [rsp + 24], 0",
-            "mov qword ptr [rsp + 32], 0",
-            "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
-            "mov rdi, rsi",
-            "mov rsi, rdx",
-            "mov rdx, rcx",
-            "mov rcx, r8",
-            "call {net_wait_fn}",
-            "mov [rbx], rax",
-            "mov r10, [rsp + 0]",
-            "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
-            "mov rax, r15",
-            "add rsp, 48",
-            "pop r15",
-            "pop rbx",
-            "pop rbp",
-            "ret",
-            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
-            net_wait_fn = sym baml_rt_net_wait,
-        );
-    }
-
-    #[cfg(all(target_arch = "x86_64", not(windows)))]
-    unsafe fn call_net_wait_on_worker(
-        worker: *mut OSWorker,
-        poll_desc: *mut c_void,
-        mode: usize,
-        deadline_ns: u64,
-        shielded: bool,
-    ) -> (*mut OSWorker, i64) {
-        let mut status: i64 = 0;
-        // SAFETY: Invokes naked `bridge_net_wait` with sentinel `AnchorSegment` and pinned `r15 = worker`.
-        let out_worker = unsafe {
-            bridge_net_wait(
-                worker,
-                poll_desc as usize,
-                mode,
-                deadline_ns as usize,
-                usize::from(shielded),
-                &raw mut status,
-            )
-        };
-        (out_worker, status)
-    }
-
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-    {
-        let poller = Arc::new(MockPoller {
+    let poller = POLLER.get_or_init(|| {
+        Arc::new(MockPoller {
             waiter: Mutex::new(None),
             ready: AtomicBool::new(false),
+            timed_out: AtomicBool::new(false),
             has_waiters: AtomicBool::new(false),
             woken_blocking: AtomicBool::new(false),
             lock: Mutex::new(()),
             cv: Condvar::new(),
-        });
-
-        static POLLER_PTR: AtomicUsize = AtomicUsize::new(0);
-        POLLER_PTR.store(Arc::as_ptr(&poller) as usize, Ordering::Release);
-
-        unsafe extern "C" fn root_io_test(
-            worker: *mut OSWorker,
-            _args: *const Value,
-            _argc: usize,
-            out: *mut Value,
-        ) -> *mut OSWorker {
-            let mut w = worker;
-            let p_ptr = POLLER_PTR.load(Ordering::Acquire) as *mut c_void;
-
-            let rc = unsafe {
-                baml_rt_arm_native_timer(
-                    w,
-                    monotonic_now_ns() + 5_000_000,
-                    native_timer_cb,
-                    ptr::null_mut(),
-                )
-            };
-            assert_eq!(rc, 1);
-
-            let (w1, status_to) = unsafe {
-                call_net_wait_on_worker(w, p_ptr, 0, monotonic_now_ns() + 10_000_000, false)
-            };
-            w = w1;
-            assert_eq!(status_to, NET_WAIT_TIMED_OUT);
-            assert!(NATIVE_TIMER_FIRED.load(Ordering::Acquire));
-
-            let p_addr = p_ptr as usize;
-            let notifier = thread::spawn(move || {
-                thread::sleep(Duration::from_millis(8));
-                let p = unsafe { &*(p_addr as *const MockPoller) };
-                p.ready.store(true, Ordering::SeqCst);
-                unsafe { mock_wake(p_addr as *mut c_void) };
-            });
-
-            let (w2, status_ok) = unsafe { call_net_wait_on_worker(w, p_ptr, 0, u64::MAX, false) };
-            w = w2;
-            notifier.join().unwrap();
-            assert_eq!(status_ok, NET_WAIT_READY);
-
-            if !out.is_null() {
-                unsafe { *out = Value::int(77) };
-            }
-            w
-        }
-
-        let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
-        let sched = BexScheduler::with_worker_count(Arc::clone(&rt), 2);
-        unsafe {
-            sched.set_local_io_poller(
-                &raw const MOCK_IO_OPS,
-                Arc::as_ptr(&poller).cast::<c_void>().cast_mut(),
-            );
-            sched.set_local_net_wait_ops(&raw const MOCK_NET_WAIT_OPS);
-        }
-        let mut worker = OSWorker::new(rt);
-
-        let res = unsafe { sched.run_rust_root_task(&mut worker, root_io_test, ptr::null(), 0) };
-        assert!(!worker.has_exception());
-        assert_eq!(res.as_int(), Some(77));
-        sched.detach();
+        })
+    });
+    let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
+    let sched = BexScheduler::with_worker_count(Arc::clone(&rt), 2);
+    unsafe {
+        sched.set_local_io_poller(
+            &raw const MOCK_IO_OPS,
+            Arc::as_ptr(poller).cast::<c_void>().cast_mut(),
+        );
     }
-
-    let _ = (value_as_raw_ptr, future_status, value_as_future);
+    let mut worker = OSWorker::new(rt);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root_io_test, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    assert_eq!(res.as_int(), Some(77));
+    sched.detach();
 }
 
 #[test]

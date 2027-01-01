@@ -15,27 +15,6 @@
     clippy::redundant_clone
 )]
 use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
-impl ::baml_native_rt::RustClassBacking for crate::crypto::Aes256GcmSiv {
-    type Marker = crate::bindings::crypto::Aes256GcmSiv::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::crypto::Aes128GcmSiv {
-    type Marker = crate::bindings::crypto::Aes128GcmSiv::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::crypto::ChaCha20Poly1305 {
-    type Marker = crate::bindings::crypto::ChaCha20Poly1305::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::crypto::XChaCha20Poly1305 {
-    type Marker = crate::bindings::crypto::XChaCha20Poly1305::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::crypto::HmacSha256 {
-    type Marker = crate::bindings::crypto::HmacSha256::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::crypto::RsaSha256 {
-    type Marker = crate::bindings::crypto::RsaSha256::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::crypto::Sha256 {
-    type Marker = crate::bindings::crypto::Sha256::Instance;
-}
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_6_crypto_12_Aes128GcmSiv_3_new(
     ctx: *mut BamlCtx,

@@ -38,6 +38,7 @@ use crate::{
     reach::{self, CompiledFuncId, HookKind, ReachableSet},
     rodata::{self, FuncStackMaps, instance_value_header},
     scion_module::ScionModule,
+    slot_moves,
     symbols::{CompiledSymbols, RuntimeCallSpec},
     trampoline::{self, CleanupHeader, HookSelfKind, TrampolineKind},
 };
@@ -481,6 +482,9 @@ fn compile_job(
 
     ctx.clear();
     ctx.func = ir_func;
+    if matches!(sched.job, CompileJob::MirFunc(_)) && slot_moves::needs_branches(isa) {
+        slot_moves::branch_on_atomic_moves(&mut ctx.func);
+    }
     ctx.set_disasm(options.emit_disassembly);
     let mut ctrl_plane = ControlPlane::default();
     let _ = ctx
@@ -594,8 +598,12 @@ pub(crate) fn compile_program_with_isa_overrides(
     let isa = build_isa(target, options, true, isa_overrides)?;
     let c_conv = isa.default_call_conv();
 
-    let obj_builder = ObjectBuilder::new(isa.clone(), "baml_program", default_libcall_names())
+    let mut obj_builder = ObjectBuilder::new(isa.clone(), "baml_program", default_libcall_names())
         .map_err(|e| CompileError::Module(e.to_string()))?;
+    // Every runtime import has an anchor stub, called or not. In a section of
+    // its own an uncalled stub is dropped by the linker, and with it the
+    // runtime code that only the stub refers to.
+    obj_builder.per_function_section(true);
     let mut module = ObjectModule::new(obj_builder);
 
     // 1. Deterministic symbol pre-declaration.

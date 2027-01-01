@@ -12,8 +12,8 @@ pub struct Natives;
 
 #[derive(Clone, Copy)]
 enum Stream {
-    Stdout,
-    Stderr,
+    Stdout = 1,
+    Stderr = 2,
 }
 
 trait IoPlatform {
@@ -71,22 +71,19 @@ mod os {
 
     use super::{IoPlatform, Stream};
 
+    #[allow(unsafe_code)]
+    unsafe extern "C" {
+        fn baml_rt_write_output(stream: u32, ptr: *const u8, len: usize);
+    }
+
     pub(crate) struct Os;
 
     impl IoPlatform for Os {
-        /// Writes to standard output or error and flushes. Errors are ignored, as
-        /// `print` has no error channel.
+        /// Errors are ignored, as `print` has no error channel.
+        #[allow(unsafe_code)]
         fn write_out(stream: Stream, bytes: &[u8]) {
-            let _ = match stream {
-                Stream::Stdout => {
-                    let mut out = std::io::stdout().lock();
-                    out.write_all(bytes).and_then(|()| out.flush())
-                }
-                Stream::Stderr => {
-                    let mut err = std::io::stderr().lock();
-                    err.write_all(bytes).and_then(|()| err.flush())
-                }
-            };
+            // SAFETY: `bytes` is readable for its length.
+            unsafe { baml_rt_write_output(stream as u32, bytes.as_ptr(), bytes.len()) };
         }
 
         async fn input(
@@ -348,5 +345,25 @@ mod tests {
                 Poll::Pending => std::thread::park(),
             }
         }
+    }
+
+    #[test]
+    fn print_reaches_the_registered_writer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::{IoPlatform as _, Platform, Stream};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        #[allow(unsafe_code)]
+        unsafe extern "C" fn writer(_: u32, _: *const u8, _: usize) {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+        bex2_runtime::output::set_output_writer(Some(writer));
+        bex2_runtime::output::write_bytes(
+            bex2_runtime::output::OutputStream::Stdout,
+            b"via runtime\n",
+        );
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        Platform::write_out(Stream::Stdout, b"via print\n");
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2, "print bypassed the writer");
     }
 }

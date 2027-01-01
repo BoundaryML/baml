@@ -206,7 +206,7 @@ impl DynamicPackage {
 #[derive(Clone, Copy)]
 pub struct DynamicMounts<'a> {
     input: &'a UnitInput,
-    language: &'a BTreeMap<LangPackage, BcuMeta>,
+    language: &'a crate::unit::Language,
 }
 
 /// Links the checked package `root`, which has these mounts, against stubs made from
@@ -251,7 +251,8 @@ pub fn link_dynamic_package(
             display_name: Name::new(package.name),
             kind: PackageKind::Language(lang),
             edges,
-            meta: &language[&lang],
+            meta: &language.metas[&lang],
+            stub: Some(&language.stubs()[&lang]),
         });
         origins.push(DynamicPackageOrigin::Language(lang));
     }
@@ -304,6 +305,7 @@ pub fn link_dynamic_package(
             kind: PackageKind::Ordinary,
             edges: link_edges(DepSlot::of_dependency_index(at)),
             meta,
+            stub: None,
         });
         origins.push(origin.unwrap_or_else(|| unreachable!("every package of a graph is reached")));
     }

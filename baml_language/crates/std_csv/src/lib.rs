@@ -7,26 +7,8 @@
     clippy::used_underscore_items
 )]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
-#[cfg(all(test, not(target_family = "wasm")))]
-extern crate bex2_runtime;
-
 pub mod bindings;
-#[cfg(not(test))]
 mod glue;
-
-#[cfg(test)]
-mod test_backing {
-    impl ::baml_native_rt::RustClassBacking for crate::csv::Record {
-        type Marker = crate::bindings::csv::Record::Instance;
-    }
-    impl ::baml_native_rt::RustClassBacking for crate::csv::_ReaderState {
-        type Marker = crate::bindings::csv::_ReaderState::Instance;
-    }
-    impl ::baml_native_rt::RustClassBacking for crate::csv::_WriterState {
-        type Marker = crate::bindings::csv::_WriterState::Instance;
-    }
-}
 
 use std::{
     borrow::Cow,

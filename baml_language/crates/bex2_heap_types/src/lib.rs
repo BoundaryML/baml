@@ -37,6 +37,19 @@ pub use type_refs::*;
 pub use type_tag::*;
 pub use value::*;
 
+/// The name of a symbol that `bex2_runtime` defines, and that compiled programs
+/// and Rust packages refer to. It has a hash of the native ABI in it, so that
+/// objects built for another ABI fail to link.
+///
+/// The test `the_abi_symbol_has_the_hash_of_the_abi` in `bex2_runtime` fails
+/// when the ABI changes, and prints the name to put here.
+#[macro_export]
+macro_rules! native_abi_symbol {
+    () => {
+        "baml_abi_0fdf412b0f418d7f"
+    };
+}
+
 /// Log2 of the generational GC card byte coverage (`1 << 9 == 512` bytes per card).
 pub const CARD_SHIFT: usize = 9;
 

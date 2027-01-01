@@ -15,21 +15,6 @@
     clippy::redundant_clone
 )]
 use ::baml_native_rt::{__glue, __glue::RawVal, BamlCtx};
-impl ::baml_native_rt::RustClassBacking for crate::http::_ResponseBody {
-    type Marker = crate::bindings::http::_ResponseBody::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::http::_SseState {
-    type Marker = crate::bindings::http::_SseState::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::http::_ServerState {
-    type Marker = crate::bindings::http::_ServerState::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::http::_TlsKeys {
-    type Marker = crate::bindings::http::_TlsKeys::Instance;
-}
-impl ::baml_native_rt::RustClassBacking for crate::http::_Upgraded {
-    type Marker = crate::bindings::http::_Upgraded::Instance;
-}
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_4_http_7__ufetch(
     ctx: *mut BamlCtx,

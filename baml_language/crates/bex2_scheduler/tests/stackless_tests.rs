@@ -734,10 +734,10 @@ fn cancels_a_suspended_task() {
         }
     );
     let fut = e.sched.unpin_values(pin)[0];
-    let (fh, fp) = value_to_parts(fut);
+    let fut = bex2_scheduler::value_as_future(fut).expect("future");
     assert_eq!(
-        unsafe { bex2_scheduler::baml_rt_future_is_cancelled(fh, fp) },
-        1
+        unsafe { bex2_scheduler::future_status(fut) },
+        bex2_heap_types::FUTURE_CANCELLED
     );
 }
 
