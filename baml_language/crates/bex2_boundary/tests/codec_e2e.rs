@@ -546,9 +546,12 @@ fn describe_lists_functions_and_types() {
     assert_eq!(h.s.describe["format"], 7);
     let f = h.func("with_default");
     assert_eq!(f["params"][0]["name"], "a");
+    assert_eq!(f["params"][0]["has_default"], false);
     assert_eq!(f["params"][1]["has_default"], true);
+    assert_eq!(f["returns"], json!({ "kind": "int" }));
     let person = h.type_def(u64::from(h.type_id("Person")));
     assert_eq!(person["kind"], "class");
+    assert_eq!(person["fields"][3]["type"]["name"], "Address");
     let color = h.type_def(u64::from(h.type_id("Color")));
     assert_eq!(color["variants"], json!(["Red", "Green", "Blue"]));
 }
