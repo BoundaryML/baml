@@ -123,10 +123,6 @@ impl LinkedMirProgram {
     pub fn file(&self, id: BcuFileId) -> &LinkedFile {
         &self.files[id.as_usize()]
     }
-
-    pub fn validate(&self) -> Result<(), MirLinkError> {
-        crate::validate::validate_program(self)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

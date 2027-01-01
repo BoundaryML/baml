@@ -10,7 +10,6 @@
 use baml_bcu::{FuncId as MirFuncId, LocalTypeDecl, TypeDefId};
 use baml_native_plan::{
     CompileRoots,
-    link_keys::link_keys,
     reach::{TypeKey, format_func_display_name, runtime_ty_to_type_key, template_to_type_key},
     static_meta::{
         ClassHookFuncs, RuntimeTable, StaticMetadataPlan, prepare_static_metadata,
@@ -36,24 +35,20 @@ use bex2_abi::{
     PACK_DISPATCH_TARGETS_PTR_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
     PACK_TARGET_FUNC_INDEX_OFFSET, PACK_TARGET_SIZE, PACK_TARGET_SUBCOMMAND_LEN_OFFSET,
     PACK_TARGET_SUBCOMMAND_PTR_OFFSET, PD_DATA_BASE, PD_DATA_LEN, PD_EXPORT_TABLE_ADDR,
-    PD_FLAG_CAN_COMPILE, PD_FLAGS, PD_FN_PTRS_ADDR, PD_FN_PTRS_COUNT, PD_GLOBAL_BASE,
-    PD_GLOBAL_COUNT, PD_GLOBAL_DEF_COUNT, PD_HOST_IMAGE_ADDR, PD_HOST_IMAGE_LEN,
-    PD_INIT_TRAMPOLINE, PD_LINK_KEYS_ADDR, PD_LINK_KEYS_LEN, PD_PACK_DISPATCH_ADDR, PD_PACKAGE_ID,
+    PD_FN_PTRS_ADDR, PD_FN_PTRS_COUNT, PD_GLOBAL_COUNT, PD_INIT_TRAMPOLINE, PD_PACK_DISPATCH_ADDR,
     PD_SITE_BASE, PD_SITE_COUNT, PD_SITE_TABLE_ADDR, PD_STATIC_META_ADDR, PD_STATIC_META_LEN,
-    PD_STATIC_TABLES_ADDR, PD_TABLE_BASE, PD_TABLE_LEN, PD_TYPE_DEF_BASE, PD_TYPE_DEF_COUNT,
-    PD_TYPE_INDEX_BASE, PD_TYPE_INDEX_COUNT, PD_VERSION, PROGRAM_DESCRIPTOR_EXPORT,
-    PROGRAM_DESCRIPTOR_V2_WORDS, PROGRAM_DESCRIPTOR_VERSION, PROGRAM_DESCRIPTOR_VERSION_2,
-    PROGRAM_DESCRIPTOR_WORDS, SMALL_STRING_HEADER_OFFSET, SMALL_STRING_LEN_OFFSET,
-    SMALL_STRING_SIZE, SMALL_STRING_TEXT_OFFSET, STATIC_TABLES_CLASS_COUNT_OFFSET,
-    STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET, STATIC_TABLES_CLASSES_PTR_OFFSET,
-    STATIC_TABLES_ENUM_COUNT_OFFSET, STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET,
-    STATIC_TABLES_ENUMS_PTR_OFFSET, STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET,
-    STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET, STATIC_TABLES_FUNC_COUNT_OFFSET,
-    STATIC_TABLES_FUNCS_PTR_OFFSET, STATIC_TABLES_INTERFACE_COUNT_OFFSET,
-    STATIC_TABLES_INTERFACES_PTR_OFFSET, STATIC_TABLES_SIZE, STATIC_TABLES_STRING_COUNT_OFFSET,
-    STATIC_TABLES_STRINGS_PTR_OFFSET, STATIC_TABLES_TYPE_COUNT_OFFSET,
-    STATIC_TABLES_TYPES_PTR_OFFSET, STATIC_TABLES_VARIANT_COUNT_OFFSET,
-    STATIC_TABLES_VARIANTS_PTR_OFFSET,
+    PD_STATIC_TABLES_ADDR, PD_TABLE_BASE, PD_TABLE_LEN, PD_VERSION, PROGRAM_DESCRIPTOR_EXPORT,
+    PROGRAM_DESCRIPTOR_VERSION, PROGRAM_DESCRIPTOR_WORDS, SMALL_STRING_HEADER_OFFSET,
+    SMALL_STRING_LEN_OFFSET, SMALL_STRING_SIZE, SMALL_STRING_TEXT_OFFSET,
+    STATIC_TABLES_CLASS_COUNT_OFFSET, STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET,
+    STATIC_TABLES_CLASSES_PTR_OFFSET, STATIC_TABLES_ENUM_COUNT_OFFSET,
+    STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET, STATIC_TABLES_ENUMS_PTR_OFFSET,
+    STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET, STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET,
+    STATIC_TABLES_FUNC_COUNT_OFFSET, STATIC_TABLES_FUNCS_PTR_OFFSET,
+    STATIC_TABLES_INTERFACE_COUNT_OFFSET, STATIC_TABLES_INTERFACES_PTR_OFFSET, STATIC_TABLES_SIZE,
+    STATIC_TABLES_STRING_COUNT_OFFSET, STATIC_TABLES_STRINGS_PTR_OFFSET,
+    STATIC_TABLES_TYPE_COUNT_OFFSET, STATIC_TABLES_TYPES_PTR_OFFSET,
+    STATIC_TABLES_VARIANT_COUNT_OFFSET, STATIC_TABLES_VARIANTS_PTR_OFFSET,
 };
 use bex2_heap_types::{ObjectLayout, SmallStringObject};
 use rustc_hash::FxHashMap;
@@ -438,23 +433,8 @@ pub(crate) fn emit_statics(
 
     let pack_seg = emit_pack_dispatch(cx, &mut pool, pack, exported_count)?;
 
-    // Build `BAML_PROGRAM` descriptor (v1 for plain static, v2 for runtime-compile hosts).
-    let is_v2 = cx.runtime_compile;
-    let num_words = if is_v2 {
-        PROGRAM_DESCRIPTOR_V2_WORDS
-    } else {
-        PROGRAM_DESCRIPTOR_WORDS
-    };
-    let mut dw = StructWriter::new(num_words * 4);
-
-    dw.u32(
-        PD_VERSION * 4,
-        if is_v2 {
-            PROGRAM_DESCRIPTOR_VERSION_2
-        } else {
-            PROGRAM_DESCRIPTOR_VERSION
-        },
-    );
+    let mut dw = StructWriter::new(PROGRAM_DESCRIPTOR_WORDS * 4);
+    dw.u32(PD_VERSION * 4, PROGRAM_DESCRIPTOR_VERSION);
     dw.data_addr_u32(PD_STATIC_META_ADDR * 4, meta_seg, 0);
     dw.u32(PD_STATIC_META_LEN * 4, u32_of(plan.meta_bytes.len()));
     if let Some(seg) = fn_ptrs_seg {
@@ -481,10 +461,6 @@ pub(crate) fn emit_statics(
     dw.u32(PD_TABLE_BASE * 4, 1);
     dw.u32(PD_TABLE_LEN * 4, 0);
 
-    if cx.runtime_compile {
-        fill_descriptor_v2(cx, plan, &mut dw);
-    }
-
     let desc_size = u32_of(dw.buf.len());
     cx.mb.add_data_segment(
         ".rodata.BAML_PROGRAM",
@@ -499,44 +475,6 @@ pub(crate) fn emit_statics(
         }],
     );
     Ok(())
-}
-
-fn fill_descriptor_v2(
-    cx: &mut ModCx<'_>,
-    plan: &StaticMetadataPlan<FuncId>,
-    dw: &mut StructWriter,
-) {
-    let program = cx.program;
-    dw.u32(PD_FLAGS * 4, PD_FLAG_CAN_COMPILE);
-    dw.u32(PD_PACKAGE_ID * 4, program.root_package.raw());
-    dw.u32(PD_TYPE_DEF_BASE * 4, 0);
-    dw.u32(PD_TYPE_DEF_COUNT * 4, u32_of(program.type_defs.len()));
-    dw.u32(PD_GLOBAL_BASE * 4, 0);
-    dw.u32(PD_GLOBAL_DEF_COUNT * 4, u32_of(program.globals.len()));
-    dw.u32(PD_TYPE_INDEX_BASE * 4, 0);
-    dw.u32(PD_TYPE_INDEX_COUNT * 4, u32_of(cx.reach.static_types.len()));
-    let keys = link_keys(program, cx.reach, plan);
-    let key_bytes = borsh::to_vec(&keys).expect("link keys serialize");
-    let key_len = u32_of(key_bytes.len());
-    let key_seg = cx.mb.add_data_segment(
-        ".rodata.__baml_link_keys",
-        8,
-        key_bytes,
-        Vec::new(),
-        Vec::new(),
-    );
-    dw.data_addr_u32(PD_LINK_KEYS_ADDR * 4, key_seg, 0);
-    dw.u32(PD_LINK_KEYS_LEN * 4, key_len);
-    // The program has no image of itself, which the descriptor has words for.
-    let img_seg = cx.mb.add_data_segment(
-        ".rodata.__baml_host_image",
-        8,
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-    );
-    dw.data_addr_u32(PD_HOST_IMAGE_ADDR * 4, img_seg, 0);
-    dw.u32(PD_HOST_IMAGE_LEN * 4, 0);
 }
 
 #[allow(clippy::too_many_lines)]

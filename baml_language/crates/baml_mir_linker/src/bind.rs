@@ -90,13 +90,6 @@ pub(crate) fn validate_and_bind(
     Ok((meta_digests, bound_all))
 }
 
-fn find_language_package(inputs: &[MirPackageInput<'_>], lang: LangPackage) -> Option<PackageIdx> {
-    inputs
-        .iter()
-        .enumerate()
-        .find_map(|(i, pkg)| (pkg.kind == PackageKind::Language(lang)).then(|| PackageIdx::of(i)))
-}
-
 struct LinkGraph<'a, 'p> {
     inputs: &'a [MirPackageInput<'p>],
     meta_digests: &'a [Digest],
@@ -106,7 +99,10 @@ impl baml_type::wire::PackageGraph for LinkGraph<'_, '_> {
     type Package = PackageIdx;
 
     fn language(&self, language: LangPackage) -> Option<PackageIdx> {
-        find_language_package(self.inputs, language)
+        self.inputs
+            .iter()
+            .position(|pkg| pkg.kind == PackageKind::Language(language))
+            .map(PackageIdx::of)
     }
 
     fn edge(&self, from: PackageIdx, edge: &baml_base::Name) -> Option<PackageIdx> {

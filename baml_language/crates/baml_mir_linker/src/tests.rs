@@ -475,10 +475,10 @@ fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
     )
     .expect("link");
     let before = program.clone();
-    optimize(&mut program, OptLevel::Zero);
+    optimize(&mut program, OptLevel::Zero, false, None);
     assert_eq!(program, before, "OptLevel::Zero must be a no-op");
 
-    optimize(&mut program, OptLevel::Two);
+    optimize(&mut program, OptLevel::Two, false, None);
     program.validate().expect("validated after O2");
 
     let caller_id = FuncId::new(program.package(PackageIdx(0)).func_range.start);
@@ -608,7 +608,7 @@ fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
     ];
 
     let mut program = link(&inputs, PackageIdx(1)).expect("link");
-    optimize(&mut program, OptLevel::Two);
+    optimize(&mut program, OptLevel::Two, false, None);
     program
         .validate()
         .expect("validated after higher-order + closure O2");
@@ -767,7 +767,7 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
     ];
 
     let mut prog_o1 = link_ordinary(&pkgs, 2).expect("link");
-    optimize(&mut prog_o1, OptLevel::One);
+    optimize(&mut prog_o1, OptLevel::One, false, None);
     prog_o1.validate().expect("validated after O1");
 
     let impl_value_id = FuncId::new(prog_o1.package(PackageIdx(1)).func_range.start);
@@ -800,7 +800,7 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
     }
 
     let mut prog_o2 = link_ordinary(&pkgs, 2).expect("link");
-    optimize(&mut prog_o2, OptLevel::Two);
+    optimize(&mut prog_o2, OptLevel::Two, false, None);
     prog_o2.validate().expect("validated after O2");
     let concrete_o2_fn = &prog_o2.func(FuncId::new(c_base)).1.body;
     assert_eq!(concrete_o2_fn.inline_scopes.len(), 1);
@@ -851,7 +851,7 @@ fn parallel_link_and_o2_are_deterministic() {
     ];
     let [run1, run2] = [1, 2].map(|run| {
         let mut program = link_ordinary(&pkgs, 0).unwrap_or_else(|e| panic!("link {run}: {e:?}"));
-        optimize(&mut program, OptLevel::Two);
+        optimize(&mut program, OptLevel::Two, false, None);
         program
             .validate()
             .unwrap_or_else(|e| panic!("validate {run}: {e:?}"));
@@ -912,7 +912,7 @@ fn post_link_o2_recursion_guard_and_generic_template_substitution() {
         0,
     )
     .expect("link");
-    optimize(&mut program, OptLevel::Two);
+    optimize(&mut program, OptLevel::Two, false, None);
     program.validate().expect("validated");
 
     let has_concrete_load_type = func_body(&program, 0).blocks.iter().any(|b| {

@@ -68,28 +68,18 @@ const MAX_FIXPOINT_ITERS: usize = 32;
 ///   copy propagation, cell release, dead locals) + redundancy/loop passes
 ///   (CSE, negated branches, return threading, loop invariant hoisting,
 ///   loop rotation) + type-change settling + RPO reordering.
-pub fn optimize(program: &mut LinkedMirProgram, opt: OptLevel) {
-    optimize_with_options(program, opt, false);
-}
-
-/// Optimize `program` in place according to `opt`.
 ///
 /// When `hotswap` is `true`, non-stdlib (`PackageKind::Ordinary`) callees are
 /// never inlined into callers so hot-swap redirects installed on user functions
 /// remain observable on every call.
-pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hotswap: bool) {
-    optimize_with_active(program, opt, hotswap, None);
-}
-
-/// Optimize `program` in place according to `opt`, optionally restricting O1/O2
-/// devirtualization, inlining, and intra-function optimization to functions
-/// where `active_funcs[fi]` is `true`.
 ///
+/// `active_funcs` restricts O1/O2 devirtualization, inlining, and
+/// intra-function optimization to functions where `active_funcs[fi]` is `true`.
 /// Callers with known `CompileRoots` can compute reachability first, call
 /// [`prune_inactive_function_bodies`] to release dead MIR bodies, and pass
 /// `Some(&mask)` here so O2 work scales with reachable code rather than the
 /// entire linked workspace.
-pub fn optimize_with_active(
+pub fn optimize(
     program: &mut LinkedMirProgram,
     opt: OptLevel,
     hotswap: bool,

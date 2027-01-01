@@ -1624,6 +1624,22 @@ fn async_sleep_through_wake_fd() {
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
+fn sleeping_calls_overlap() {
+    let h = main_host();
+    let t = Instant::now();
+    let calls: Vec<u64> = (0..8).map(|_| h.call("nap", &int_arg(200))).collect();
+    for c in calls {
+        assert_eq!(h.wait(c, Duration::from_secs(60)), (RETURNED, i64b(200)));
+    }
+    assert!(
+        t.elapsed() < Duration::from_millis(1200),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
 fn cancel_sleeping_call() {
     let h = main_host();
     let c = h.call("nap", &int_arg(60_000));

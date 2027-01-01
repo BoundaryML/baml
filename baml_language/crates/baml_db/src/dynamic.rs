@@ -16,7 +16,7 @@ use baml_base::{ClaimedIdentity, LangPackage, Name, PackageClaim, SourcePath, So
 use baml_bcu::{BcuMeta, mir::OptLevel};
 use baml_compiler2_mir::bcu::lower_package;
 use baml_mir_linker::{
-    DynamicPackageOrigin, LinkedDynamicProgram, MountedPackageInput, PackageEdge, PackageIdx,
+    DynamicPackageOrigin, LinkedMirProgram, MountedPackageInput, PackageEdge, PackageIdx,
     PackageKind, link_dynamic,
 };
 pub use baml_type::dynamic_compile::{DynamicCompileRequest, MacroRuns, MountedPackageNode};
@@ -36,7 +36,7 @@ use crate::{
 /// external `PackageIdx`.
 #[derive(Debug, Clone)]
 pub struct CompiledDynamicPackage {
-    pub linked: LinkedDynamicProgram,
+    pub linked: LinkedMirProgram,
     /// The encoded `BcuMeta` of the new package, to bake into `PackageObject::surface`.
     pub surface_bytes: Vec<u8>,
     pub origins: Vec<DynamicPackageOrigin>,
@@ -433,10 +433,7 @@ mod tests {
             .and_then(|package| package.compile(OptLevel::One))
             .expect("consumer compiles");
 
-        let root_pkg = consumer
-            .linked
-            .program
-            .package(consumer.linked.program.root_package);
+        let root_pkg = consumer.linked.package(consumer.linked.root_package);
         assert!(
             root_pkg.func_range.len() <= 2,
             "consumer should only compile its own functions, got {:?}",

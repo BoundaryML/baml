@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Builds what the skeleton e2e tests need and runs them in every stress mode
+# Builds what the boundary e2e tests need and runs them in every stress mode
 # of the runtime. Run from anywhere; submit through perfq (it builds).
 #
 #   modes: plain | gc (BAML_GC_STRESS=1, program compiled checked) |
 #          migrate (BAML_MIGRATE_STRESS=1, 4 workers) | one (1 worker) | all
-#   tests/run-skeleton.sh [mode] [test-file] [-- test args]: `test-file`
+#   tests/run-stress.sh [mode] [test-file] [-- test args]: `test-file`
 #   (e.g. library_e2e) runs that test binary only; args after `--` go to it.
 set -euo pipefail
 mode="${1:-all}"
@@ -17,7 +17,7 @@ targets=(--tests)
 root="$(cd "$(dirname "$0")/../../.." && pwd -P)"
 cd "$root"
 target="${CARGO_TARGET_DIR:-$root/target}"
-out="$target/bex2-boundary-skel"
+out="$target/bex2-boundary-stress"
 mkdir -p "$out"
 
 std=(-p std_core -p std_env -p std_io -p std_sys -p std_process -p std_fs -p std_net -p std_http

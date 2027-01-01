@@ -171,21 +171,6 @@ pub struct StaticProgramMetadata {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct StaticLinkKeys {
-    pub packages: Vec<u32>,
-    /// Runtime ids of the packages this module defines. Every other package
-    /// must already be registered when the module loads.
-    pub defines: Vec<u32>,
-    /// Per [`StaticProgramMetadata::functions`] entry: for a top-level
-    /// function, its runtime package id and its index among the functions of
-    /// that package; `None` for class hook adapters and lambdas, which are
-    /// never shared.
-    pub functions: Vec<Option<(u32, u32)>>,
-    pub impl_rules: Vec<Vec<(u32, u32)>>,
-    pub type_index_base: u32,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticPackageDesc {
     pub kind: StaticPackageKind,
     pub name: String,

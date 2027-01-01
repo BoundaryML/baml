@@ -252,7 +252,7 @@ Compilation from checked packages is orchestrated by `baml_db::CheckedWorld` (`b
    - Pure, Salsa-free parallel linker over per-package `(.bmeta, .bcu)` inputs.
    - Phase 1 (sequential): validates module integrity and `.bmeta` digests, binds dependency edges to `PackageIdx`, computes topological package `$init` order, and builds read-only canonical export maps.
    - Phase 2 (parallel via `rayon`): resolves every package's imports, relocates local tables, MIR bodies, and `implements` rules into global ID space, and concatenates into `LinkedMirProgram`.
-   - Phase 3 (parallel via `rayon`): `optimize_with_options` performs cross-package coherence devirtualization, cross-package/closure inlining, and post-inline CFG cleanup (respecting `CompilerFlags::hot_swap`).
+   - Phase 3 (parallel via `rayon`): `optimize` performs cross-package coherence devirtualization, cross-package/closure inlining, and post-inline CFG cleanup (respecting `CompilerFlags::hot_swap`).
    - Also provides `link_dynamic` and `stub_bcu_from_meta` for compiling single dynamic packages against mounted interfaces (`reflect.Package.compile`).
 2. **Shared Target Planning (`baml_native_plan`):**
    - Computes reachable roots (`reach.rs`), heap-op lowering plans (`heap_ops.rs`), GC safepoints (`safepoint.rs`), static metadata (`static_meta.rs`), symbol names, scion plans (`scion_plan.rs`), and the set of required Rust crates so unused `std_*` crates are dead-stripped.

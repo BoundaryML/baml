@@ -123,6 +123,13 @@ impl H {
         self.s.call_async(name, args)
     }
 
+    /// The result of `name`, which is the same from a sync and an async call.
+    fn both(&self, name: &str, args: &[u8]) -> Json {
+        let v = self.returned(name, self.sync(name, args));
+        assert_eq!(self.returned(name, self.run(name, args)), v, "{name}");
+        v
+    }
+
     fn func(&self, name: &str) -> &Json {
         &self.s.describe["functions"][self.s.id(name) as usize]
     }
@@ -662,10 +669,7 @@ fn classes_enums_and_containers() {
         12345,
         Some("Countess"),
     );
-    let v = h.returned(
-        "echo_person",
-        h.sync("echo_person", &args_of(&[slot_handle(p_h)])),
-    );
+    let v = h.both("echo_person", &args_of(&[slot_handle(p_h)]));
     assert_eq!(
         v,
         person_json(
@@ -677,13 +681,13 @@ fn classes_enums_and_containers() {
             Some("Countess")
         )
     );
+    let (st, bytes) = h.run("echo_person", &args_of(&[slot_handle(p_h)]));
+    assert_eq!((st, read_ref_handle(&bytes).0), (RETURNED, p_h));
+    assert_eq!(h.release(p_h), OK);
     assert_eq!(h.release(p_h), OK);
 
     let p_h = h.alloc_person("Lin", 7, &[], "", 0, None);
-    let v = h.returned(
-        "birthday",
-        h.sync("birthday", &args_of(&[slot_handle(p_h)])),
-    );
+    let v = h.both("birthday", &args_of(&[slot_handle(p_h)]));
     assert_eq!(v, person_json("Lin", 8, &[], "", 0, None));
     assert_eq!(h.release(p_h), OK);
 
@@ -700,47 +704,32 @@ fn classes_enums_and_containers() {
     for ph in ps {
         assert_eq!(h.release(ph), OK);
     }
-    let v = h.returned(
-        "echo_people",
-        h.sync("echo_people", &args_of(&[slot_handle(list_h)])),
-    );
+    let v = h.both("echo_people", &args_of(&[slot_handle(list_h)]));
     assert_eq!(v.as_array().unwrap().len(), 3);
     assert_eq!(v[2]["fields"]["name"], "p2");
     assert_eq!(h.release(list_h), OK);
 
     let cid = h.type_id("Color");
-    let v = h.returned(
-        "echo_color",
-        h.sync("echo_color", &args_of(&[slot_enum(cid, 1)])),
-    );
+    let v = h.both("echo_color", &args_of(&[slot_enum(cid, 1)]));
     assert_eq!(v, json!({ "enum": "Color", "variant": "Green" }));
-    let v = h.returned(
-        "next_color",
-        h.sync("next_color", &args_of(&[slot_enum(cid, 2)])),
-    );
+    let v = h.both("next_color", &args_of(&[slot_enum(cid, 2)]));
     assert_eq!(v, json!({ "enum": "Color", "variant": "Red" }));
 
-    let v = h.returned("echo_opt", h.sync("echo_opt", &args_of(&[slot_int(9)])));
+    let v = h.both("echo_opt", &args_of(&[slot_int(9)]));
     assert_eq!(v, json!(9));
-    let v = h.returned("echo_opt", h.sync("echo_opt", &args_of(&[slot_null()])));
+    let v = h.both("echo_opt", &args_of(&[slot_null()]));
     assert_eq!(v, Json::Null);
 
     let int_list_h = h.alloc_typed(
         r#"{"kind":"list","of":{"kind":"int"}}"#,
         &args_of(&[slot_int(1), slot_int(2), slot_int(3), slot_int(-4)]),
     );
-    let v = h.returned(
-        "echo_list",
-        h.sync("echo_list", &args_of(&[slot_handle(int_list_h)])),
-    );
+    let v = h.both("echo_list", &args_of(&[slot_handle(int_list_h)]));
     assert_eq!(v, json!([1, 2, 3, -4]));
     assert_eq!(h.release(int_list_h), OK);
 
     let empty_list_h = h.alloc_typed(r#"{"kind":"list","of":{"kind":"int"}}"#, &no_args());
-    let v = h.returned(
-        "echo_list",
-        h.sync("echo_list", &args_of(&[slot_handle(empty_list_h)])),
-    );
+    let v = h.both("echo_list", &args_of(&[slot_handle(empty_list_h)]));
     assert_eq!(v, json!([]));
     assert_eq!(h.release(empty_list_h), OK);
 
@@ -755,10 +744,7 @@ fn classes_enums_and_containers() {
         r#"{"kind":"map","key":{"kind":"string"},"value":{"kind":"int"}}"#,
         &mp,
     );
-    let v = h.returned(
-        "echo_map",
-        h.sync("echo_map", &args_of(&[slot_handle(map_h)])),
-    );
+    let v = h.both("echo_map", &args_of(&[slot_handle(map_h)]));
     assert_eq!(v, json!({ "map": [["z", 3], ["a", 2]] }));
     assert_eq!(h.release(map_h), OK);
 
@@ -772,10 +758,7 @@ fn classes_enums_and_containers() {
             .to_string(),
         &cmp,
     );
-    let v = h.returned(
-        "echo_color_map",
-        h.sync("echo_color_map", &args_of(&[slot_handle(cmap_h)])),
-    );
+    let v = h.both("echo_color_map", &args_of(&[slot_handle(cmap_h)]));
     assert_eq!(
         v,
         json!({ "map": [
@@ -789,15 +772,7 @@ fn classes_enums_and_containers() {
         r#"{"kind":"tuple","items":[{"kind":"int"},{"kind":"string"}]}"#,
         &args_of(&[slot_int(5), slot_str("five")]),
     );
-    let v = h.returned(
-        "echo_tuple",
-        h.sync("echo_tuple", &args_of(&[slot_handle(tup_h)])),
-    );
-    assert_eq!(v, json!({ "tuple": [5, "five"] }));
-    let v = h.returned(
-        "echo_tuple",
-        h.run("echo_tuple", &args_of(&[slot_handle(tup_h)])),
-    );
+    let v = h.both("echo_tuple", &args_of(&[slot_handle(tup_h)]));
     assert_eq!(v, json!({ "tuple": [5, "five"] }));
     assert_eq!(h.release(tup_h), OK);
 
@@ -836,27 +811,21 @@ fn host_tuples_carry_their_types() {
 #[test]
 fn unions_and_unknown_values() {
     let (_g, h) = host();
-    let v = h.returned("echo_union", h.sync("echo_union", &args_of(&[slot_int(7)])));
+    let v = h.both("echo_union", &args_of(&[slot_int(7)]));
     assert_eq!(v, json!(7));
-    let v = h.returned(
-        "echo_union",
-        h.sync("echo_union", &args_of(&[slot_str("s")])),
-    );
+    let v = h.both("echo_union", &args_of(&[slot_str("s")]));
     assert_eq!(v, json!("s"));
     let p_h = h.alloc_person("Ada", 1, &[], "x", 2, None);
-    let v = h.returned(
-        "echo_union",
-        h.sync("echo_union", &args_of(&[slot_handle(p_h)])),
-    );
+    let v = h.both("echo_union", &args_of(&[slot_handle(p_h)]));
     assert_eq!(v, person_json("Ada", 1, &[], "x", 2, None));
     assert_eq!(h.release(p_h), OK);
     let r = h.sync("echo_union", &args_of(&[slot_float(1.0)]));
     assert_eq!(r.0, REFUSED);
     assert!(text(&r).contains("expected"), "{}", text(&r));
 
-    let v = h.returned("pick", h.sync("pick", &args_of(&[slot_bool(true)])));
+    let v = h.both("pick", &args_of(&[slot_bool(true)]));
     assert_eq!(v, json!(1));
-    let v = h.returned("pick", h.sync("pick", &args_of(&[slot_bool(false)])));
+    let v = h.both("pick", &args_of(&[slot_bool(false)]));
     assert_eq!(v, json!("one"));
 
     let cid = h.type_id("Color");
@@ -887,10 +856,7 @@ fn unions_and_unknown_values() {
     assert_eq!(h.release(tup_h), OK);
     assert_eq!(h.release(addr_h), OK);
 
-    let v = h.returned(
-        "echo_unknown",
-        h.sync("echo_unknown", &args_of(&[slot_handle(list_h)])),
-    );
+    let v = h.both("echo_unknown", &args_of(&[slot_handle(list_h)]));
     assert_eq!(
         v,
         json!([
@@ -904,7 +870,7 @@ fn unions_and_unknown_values() {
     );
     assert_eq!(h.release(list_h), OK);
 
-    let v = h.returned("make_unknown", h.sync("make_unknown", &no_args()));
+    let v = h.both("make_unknown", &no_args());
     assert_eq!(
         v,
         json!([
@@ -1150,6 +1116,7 @@ fn throw_panic_and_exit() {
         let v = h.dec_slot(&mut rd, true);
         assert_eq!(v["class"], "Boom", "{v}");
         assert_eq!(v["fields"], json!({ "code": 42, "msg": "kaboom" }), "{v}");
+        check_trace(&mut rd, "throws_boom");
 
         let r = call("panics", no_args());
         assert_eq!(r.0, PANICKED, "{}", text(&r));
@@ -1159,6 +1126,13 @@ fn throw_panic_and_exit() {
 
         let r = call("divide", args_of(&[slot_int(1), slot_int(0)]));
         assert_eq!(r.0, PANICKED, "{}", text(&r));
+        let mut rd = Rd::new(&r.1);
+        let v = h.dec_slot(&mut rd, false);
+        assert_eq!(
+            v,
+            json!({ "class": "baml.panics.DivisionByZero", "fields": { "dividend": 1 } })
+        );
+        check_trace(&mut rd, "divide");
 
         let r = call("exits", args_of(&[slot_int(7)]));
         assert_eq!(
@@ -1204,24 +1178,25 @@ fn runtime_panics_are_classes() {
     }
 }
 
+/// Reads the BAML stack trace, which names `fn_name` and ends the bytes.
+fn check_trace(rd: &mut Rd<'_>, fn_name: &str) {
+    let frames = rd.u32();
+    assert!(frames >= 1, "expected stack trace frames, got {frames}");
+    let mut trace = Vec::new();
+    for _ in 0..frames {
+        trace.push(rd.str());
+    }
+    assert!(
+        trace.iter().any(|f| f.contains(fn_name)),
+        "expected stack trace to mention `{fn_name}`, got {trace:?}"
+    );
+    assert!(rd.done(), "unexpected trailing bytes: {:?}", &rd.b[rd.p..]);
+}
+
 /// Thrown values cross as flat Format v7 slots followed by the BAML stack trace.
 #[test]
 fn thrown_values_carry_flat_slots_and_trace() {
     let (_g, h) = host();
-    let check_trace = |rd: &mut Rd<'_>, fn_name: &str| {
-        let frames = rd.u32();
-        assert!(frames >= 1, "expected stack trace frames, got {frames}");
-        let mut trace = Vec::new();
-        for _ in 0..frames {
-            trace.push(rd.str());
-        }
-        assert!(
-            trace.iter().any(|f| f.contains(fn_name)),
-            "expected stack trace to mention `{fn_name}`, got {trace:?}"
-        );
-        assert!(rd.done(), "unexpected trailing bytes: {:?}", &rd.b[rd.p..]);
-    };
-
     let r = h.sync("throw_ou", &args_of(&[slot_int(7)]));
     assert_eq!(r.0, THREW, "{}", text(&r));
     let mut rd = Rd::new(&r.1);
@@ -2891,6 +2866,32 @@ fn one_object_crosses_as_one_handle() {
     assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 2));
     assert_eq!(h.release(fs[0]), OK);
     assert_eq!(h.release(fs[1]), OK);
+    assert_eq!(handle_stats(&h), base);
+}
+
+#[test]
+fn class_handles_from_many_threads() {
+    let (_g, h) = host();
+    let base = handle_stats(&h);
+    std::thread::scope(|sc| {
+        for t in 0..8 {
+            let h = &h;
+            sc.spawn(move || {
+                for i in 0..200 {
+                    let n = t * 1000 + i;
+                    let name = format!("n{n}");
+                    let p_h = h.alloc_person(&name, n, &["t"], "l", n, None);
+                    let r = h.sync("echo_person", &args_of(&[slot_handle(p_h)]));
+                    assert_eq!((r.0, read_ref_handle(&r.1).0), (RETURNED, p_h));
+                    assert_eq!(
+                        h.returned("echo_person", r),
+                        person_json(&name, n, &["t"], "l", n, None)
+                    );
+                    assert_eq!(h.release(p_h), OK);
+                }
+            });
+        }
+    });
     assert_eq!(handle_stats(&h), base);
 }
 

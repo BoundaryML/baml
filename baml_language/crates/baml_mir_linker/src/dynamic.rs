@@ -25,7 +25,7 @@ use crate::{
     LinkedMirProgram, MirLinkError, MirPackageInput, PackageEdge, PackageIdx, PackageKind,
 };
 
-/// How a mounted package of a [`LinkedDynamicProgram`] is reached from the newly
+/// How a mounted package of a [`link_dynamic`] program is reached from the newly
 /// compiled package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DynamicPackageOrigin {
@@ -46,20 +46,15 @@ pub struct MountedPackageInput<'a> {
     pub meta: &'a BcuMeta,
 }
 
-/// Output of [`link_dynamic`]: a [`LinkedMirProgram`] where `root_package`
-/// carries real MIR bodies and all other packages are interface-only stubs.
-#[derive(Clone, Debug)]
-pub struct LinkedDynamicProgram {
-    pub program: LinkedMirProgram,
-}
-
+/// Links a [`LinkedMirProgram`] where `root_package` carries real MIR bodies
+/// and all other packages are interface-only stubs.
 pub fn link_dynamic(
     mounted: &[MountedPackageInput<'_>],
     root_name: Name,
     root_edges: Vec<PackageEdge>,
     root_meta: &BcuMeta,
     root_bcu: &BcuModule,
-) -> Result<LinkedDynamicProgram, MirLinkError> {
+) -> Result<LinkedMirProgram, MirLinkError> {
     let stub_modules: Vec<BcuModule> = mounted
         .iter()
         .map(|pkg| stub_bcu_from_meta(pkg.meta, pkg.kind))
@@ -90,8 +85,7 @@ pub fn link_dynamic(
         module: root_bcu,
     });
 
-    let program = crate::link_packages(&inputs, root_package, true)?;
-    Ok(LinkedDynamicProgram { program })
+    crate::link_packages(&inputs, root_package, true)
 }
 
 /// Synthesizes a stub [`BcuModule`] from a [`BcuMeta`]: the package's types and
@@ -614,7 +608,6 @@ mod tests {
             &app_meta,
             &app,
         )
-        .map(|linked| linked.program)
     }
 
     #[test]

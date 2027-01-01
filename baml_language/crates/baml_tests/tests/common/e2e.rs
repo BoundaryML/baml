@@ -10,7 +10,7 @@ use baml_db::{CheckedWorld, ProjectDatabase, ProjectDiagnostics, SerializedProgr
 use baml_mir_linker::LinkedMirProgram;
 use baml_tests::engine::TestDbExt;
 
-mod packages;
+pub mod packages;
 use packages::add_pkg;
 
 /// Asserts `db` has no error diagnostics, serializes `app`'s world to raw
