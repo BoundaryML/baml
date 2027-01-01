@@ -4,9 +4,9 @@
 //!
 //! ## Architecture
 //! - Every `baml_rt_*_start` runs the lean synchronous Rust fast path first
-//!   (`0` heap allocations, `0` `DriverState`, `0` `ArrayObject`).
+//!   (`0` heap allocations, no driver state, `0` `ArrayObject`).
 //! - Only when a BAML hook or custom interface method is actually encountered
-//!   does it allocate a `DriverState` wrapped in a GC-traced `RustInstanceObject`
+//!   does it allocate a driver state wrapped in a GC-traced `RustInstanceObject`
 //!   (via `box_payload_vtable`) plus a `roots: ArrayObject`, and return
 //!   `HOOK_STEP_CALL` (or `HOOK_STEP_TAIL_CALL` for single-step tail calls
 //!   with zero driver allocation).
@@ -18,7 +18,7 @@
 //!   directly back to the single-source-of-truth `*_depth_fast` helpers in
 //!   [`crate::ops`] and [`crate::json`], entering iterative frames only on
 //!   `Err(NeedsResumable)`.
-//! - **GC Root Invariant:** `DriverState` stores **ZERO raw `Value`s or heap
+//! - **GC Root Invariant:** driver state stores **ZERO raw `Value`s or heap
 //!   pointers** — ONLY `usize` indices into `roots: ArrayObject` (plus immutable
 //!   non-moving arena `ThinPtr`s).
 
@@ -67,9 +67,9 @@ use crate::{
         child_at, compare_structural_depth_fast, compare_structural_fast, dispatch_binary_op_fast,
         eq_json_key, find_equals_hash_method_idx, finish_default_hasher_via_class, fold_hash_u32,
         format_stack_trace_value, hash_json_key, hash_structural_depth_fast, hash_structural_fast,
-        hash_value_depth_fast, hash_value_fast, instance_class_ref, is_default_hasher,
-        lock_container_rooted, lookup_class_hook, lookup_custom_enum_hook, lookup_structural_iface,
-        map_clear, map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
+        hash_value_depth_fast, instance_class_ref, is_default_hasher, lock_container_rooted,
+        lookup_class_hook, lookup_custom_enum_hook, lookup_structural_iface, map_clear,
+        map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
         map_finish_remove_locked, map_finish_upsert_locked, map_get_fast, map_get_or_insert_fast,
         map_get_or_null_fast, map_has_fast, map_lookup_seqlock_fast, map_probe_locked,
         map_rehash_locked, map_remove_fast, map_set_decoded, map_set_fast, map_set_member_fast,
@@ -111,16 +111,35 @@ const fn box_payload_vtable<T: Send + 'static>() -> &'static RustPayloadVTable {
     &BoxPayloadVTableStorage::<T>::VTABLE
 }
 
-fn alloc_driver_state(w: &mut OSWorker, driver: DriverState) -> Value {
+/// The resumable operation behind a suspended `baml_rt_*_start` call.
+///
+/// Boxed as a trait object so that `wasm-ld --gc-sections` drops the drivers
+/// whose start function a program does not link.
+trait Driver: Send {
+    fn step(
+        &mut self,
+        w: &mut OSWorker,
+        pool: &RootPool,
+        hook_ret: Option<Value>,
+    ) -> DriverStep<Value>;
+
+    /// Whether `step` takes an exception that the hook it called threw.
+    fn handles_exception(&self) -> bool {
+        false
+    }
+}
+
+type DriverSlot = Option<Box<dyn Driver>>;
+
+fn alloc_driver_state(w: &mut OSWorker, driver: Box<dyn Driver>) -> Value {
     let cls = w.runtime().anonymous_rust_class();
     let raw = Box::into_raw(Box::new(Some(driver))).cast::<c_void>();
-    let payload =
-        unsafe { RustInstanceData::new(raw, Some(box_payload_vtable::<Option<DriverState>>())) };
+    let payload = unsafe { RustInstanceData::new(raw, Some(box_payload_vtable::<DriverSlot>())) };
     let ri = unsafe { w.alloc_rust_instance(cls, payload, &[]) };
     unsafe { rust_instance_to_value(ri) }
 }
 
-unsafe fn take_driver_slot<'a>(state_val: Value) -> Option<&'a mut Option<DriverState>> {
+unsafe fn driver_slot<'a>(state_val: Value) -> Option<&'a mut DriverSlot> {
     if unsafe { value_layout(state_val) } != Some(ObjectLayout::RustInstance) {
         return None;
     }
@@ -129,10 +148,10 @@ unsafe fn take_driver_slot<'a>(state_val: Value) -> Option<&'a mut Option<Driver
         unsafe { ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
     let payload = unsafe { ri.as_ref().payload() };
     let vtable = payload.vtable()?;
-    if (vtable.type_id)() != TypeId::of::<Option<DriverState>>() || payload.data().is_null() {
+    if (vtable.type_id)() != TypeId::of::<DriverSlot>() || payload.data().is_null() {
         return None;
     }
-    Some(unsafe { &mut *payload.data().cast::<Option<DriverState>>() })
+    Some(unsafe { &mut *payload.data().cast::<DriverSlot>() })
 }
 
 /// GC-traced root pool backed by a single `ArrayObject` rooted on `OSWorker::root_stack`
@@ -148,6 +167,15 @@ impl RootPool {
         Self {
             r_arr: w.push_root(arr),
         }
+    }
+
+    /// A pool holding `vals`, which need no roots of their own, and their
+    /// indices. The caller pops to a mark it took before.
+    fn of<const N: usize>(w: &mut OSWorker, vals: [Value; N]) -> (Self, [usize; N]) {
+        let tmp = vals.map(|v| w.push_root(v));
+        let pool = Self::new(w);
+        let roots = tmp.map(|t| pool.push(w, w.get_root(t)));
+        (pool, roots)
     }
 
     /// A pool holding the worker's roots from `mark` up, at the same indices
@@ -325,7 +353,7 @@ impl Roots for RootPool {
 }
 
 /// Pending zero-Rust-frame BAML call described purely via `RootPool` indices so
-/// allocating `DriverState` afterwards can safely trigger Cheney GC.
+/// allocating the driver state afterwards can safely trigger Cheney GC.
 struct HookCall {
     fn_ptr: *const c_void,
     arg_roots: [Option<usize>; 2],
@@ -353,6 +381,21 @@ impl HookCall {
             type_args_root: None,
             type_arg_count: 0,
         }
+    }
+
+    /// Hands the call to the compiled caller. Allocates nothing, so the values
+    /// it reads from `pool` cannot move before the caller has them.
+    fn write(&self, w: &OSWorker, pool: &RootPool, state: Value, step: &mut HookStepOut) -> u8 {
+        let at = |root: Option<usize>| root.map_or(Value::NULL, |r| pool.get(w, r));
+        step.write_call(
+            state,
+            pool.value(w),
+            self.fn_ptr,
+            self.arg_roots.map(at),
+            self.argc,
+            at(self.type_args_root),
+            self.type_arg_count,
+        )
     }
 }
 
@@ -1010,7 +1053,7 @@ struct FormatOpDriver {
     mode: FormatOpDriverMode,
 }
 
-impl FormatOpDriver {
+impl Driver for FormatOpDriver {
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -1103,6 +1146,20 @@ struct EqDriver {
     pending_res: Option<bool>,
 }
 
+impl Driver for EqDriver {
+    fn step(
+        &mut self,
+        w: &mut OSWorker,
+        pool: &RootPool,
+        hook_ret: Option<Value>,
+    ) -> DriverStep<Value> {
+        match self.run(w, pool, hook_ret) {
+            DriverStep::Done(eq) => DriverStep::Done(Value::boolean(eq)),
+            DriverStep::Call(c) => DriverStep::Call(c),
+        }
+    }
+}
+
 impl EqDriver {
     fn new(r_l: usize, r_r: usize) -> Self {
         Self {
@@ -1180,7 +1237,7 @@ impl EqDriver {
         false
     }
 
-    fn step(
+    fn run(
         &mut self,
         w: &mut OSWorker,
         pool: &RootPool,
@@ -1588,11 +1645,8 @@ pub(crate) fn value_eq_sync_fallback(
     rhs: Value,
 ) -> Result<bool, NeedsResumable> {
     let mark = w.root_mark();
-    let t_l = w.push_root(lhs);
-    let t_r = w.push_root(rhs);
-    let pool = RootPool::new(w);
-    let (r_l, r_r) = pool.push_pair(w, w.get_root(t_l), w.get_root(t_r));
-    let res = match EqDriver::new(r_l, r_r).step(w, &pool, None) {
+    let (pool, [r_l, r_r]) = RootPool::of(w, [lhs, rhs]);
+    let res = match EqDriver::new(r_l, r_r).run(w, &pool, None) {
         DriverStep::Done(eq) => Ok(eq),
         DriverStep::Call(_) => Err(NeedsResumable),
     };
@@ -1602,9 +1656,7 @@ pub(crate) fn value_eq_sync_fallback(
 
 pub(crate) fn hash_value_sync_fallback(w: &mut OSWorker, val: Value) -> Result<u32, SyncHashErr> {
     let mark = w.root_mark();
-    let t_v = w.push_root(val);
-    let pool = RootPool::new(w);
-    let r_v = pool.push(w, w.get_root(t_v));
+    let (pool, [r_v]) = RootPool::of(w, [val]);
     let res = match HashDriver::new(r_v).step(w, &pool, None) {
         DriverStep::Done(Ok(h)) => Ok(h),
         DriverStep::Done(Err(msg)) => Err(SyncHashErr::Unhashable(msg)),
@@ -1622,13 +1674,7 @@ pub(crate) fn map_op_sync_fallback(
     val: Value,
 ) -> Result<Value, SyncMapHookKind> {
     let mark = w.root_mark();
-    let t_map = w.push_root(map);
-    let t_key = w.push_root(key);
-    let t_val = w.push_root(val);
-    let pool = RootPool::new(w);
-    let r_map = pool.push(w, w.get_root(t_map));
-    let r_key = pool.push(w, w.get_root(t_key));
-    let r_val = pool.push(w, w.get_root(t_val));
+    let (pool, [r_map, r_key, r_val]) = RootPool::of(w, [map, key, val]);
     let mut driver = MapOpDriver::new(kind, r_map, r_key, r_val);
     let res = match driver.step(w, &pool, None) {
         DriverStep::Done(v) => Ok(v),
@@ -1675,17 +1721,7 @@ struct MapOpDriver {
     phase: MapOpPhase,
 }
 
-impl MapOpDriver {
-    fn new(kind: MapOpKind, r_map: usize, r_key: usize, r_val: usize) -> Self {
-        Self {
-            kind,
-            r_map,
-            r_key,
-            r_val,
-            phase: MapOpPhase::HashKey(HashDriver::new(r_key)),
-        }
-    }
-
+impl Driver for MapOpDriver {
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -1822,7 +1858,7 @@ impl MapOpDriver {
                     candidates,
                     cand_idx,
                     eq,
-                } => match eq.step(w, pool, hook_ret.take()) {
+                } => match eq.run(w, pool, hook_ret.take()) {
                     DriverStep::Call(c) => return DriverStep::Call(c),
                     DriverStep::Done(matched) => {
                         if w.has_exception() {
@@ -1886,7 +1922,7 @@ impl MapOpDriver {
                     candidates,
                     cand_idx,
                     eq,
-                } => match eq.step(w, pool, hook_ret.take()) {
+                } => match eq.run(w, pool, hook_ret.take()) {
                     DriverStep::Call(c) => return DriverStep::Call(c),
                     DriverStep::Done(matched) => {
                         if w.has_exception() {
@@ -1984,6 +2020,22 @@ impl MapOpDriver {
         }
     }
 
+    fn handles_exception(&self) -> bool {
+        matches!(self.phase, MapOpPhase::FormatMissingKey(_))
+    }
+}
+
+impl MapOpDriver {
+    fn new(kind: MapOpKind, r_map: usize, r_key: usize, r_val: usize) -> Self {
+        Self {
+            kind,
+            r_map,
+            r_key,
+            r_val,
+            phase: MapOpPhase::HashKey(HashDriver::new(r_key)),
+        }
+    }
+
     fn finish_read_outcome(
         &mut self,
         w: &mut OSWorker,
@@ -2065,7 +2117,7 @@ struct CompareDriver {
     pending: Option<(usize, usize, bool)>,
 }
 
-impl CompareDriver {
+impl Driver for CompareDriver {
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -2209,24 +2261,7 @@ struct HashStructuralDriver {
     finishing_flush: bool,
 }
 
-impl HashStructuralDriver {
-    fn flush_buf(&mut self, w: &mut OSWorker, pool: &RootPool) -> Option<HookCall> {
-        if self.buf.is_empty() {
-            return None;
-        }
-        let bytes_val = w.alloc_bytes_val(&self.buf);
-        self.buf.clear();
-        let cur_state = pool.get(w, self.r_state);
-        if unsafe { is_default_hasher(w, cur_state) } {
-            unsafe { write_default_hasher_via_class(w, cur_state, bytes_val) };
-            return None;
-        }
-        let r_bytes = pool.push(w, bytes_val);
-        unsafe {
-            resolve_virtual_hook_call(w, pool, self.r_state, self.hasher_iface, 0, Some(r_bytes))
-        }
-    }
-
+impl Driver for HashStructuralDriver {
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -2479,6 +2514,25 @@ impl HashStructuralDriver {
     }
 }
 
+impl HashStructuralDriver {
+    fn flush_buf(&mut self, w: &mut OSWorker, pool: &RootPool) -> Option<HookCall> {
+        if self.buf.is_empty() {
+            return None;
+        }
+        let bytes_val = w.alloc_bytes_val(&self.buf);
+        self.buf.clear();
+        let cur_state = pool.get(w, self.r_state);
+        if unsafe { is_default_hasher(w, cur_state) } {
+            unsafe { write_default_hasher_via_class(w, cur_state, bytes_val) };
+            return None;
+        }
+        let r_bytes = pool.push(w, bytes_val);
+        unsafe {
+            resolve_virtual_hook_call(w, pool, self.r_state, self.hasher_iface, 0, Some(r_bytes))
+        }
+    }
+}
+
 // ============================================================================
 // Driver: JsonDecodeDriver (`baml.json.decode` / `baml.json.to` / host arguments)
 // ============================================================================
@@ -2606,7 +2660,7 @@ struct JsonDecodeDriver {
     rekeying: Option<Box<Rekey>>,
 }
 
-impl JsonDecodeDriver {
+impl Driver for JsonDecodeDriver {
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -2670,6 +2724,12 @@ impl JsonDecodeDriver {
         self.set_keys(w, pool, None)
     }
 
+    fn handles_exception(&self) -> bool {
+        true
+    }
+}
+
+impl JsonDecodeDriver {
     /// Sets the entries of each map in `rekey` again, then returns the result.
     fn set_keys(
         &mut self,
@@ -2771,7 +2831,7 @@ struct JsonEncodeDriver<S> {
     thrown: Option<HookExceptionFormatter>,
 }
 
-impl<S: JsonSink> JsonEncodeDriver<S> {
+impl<S: JsonSink + Send + 'static> Driver for JsonEncodeDriver<S> {
     fn step(
         &mut self,
         w: &mut OSWorker,
@@ -2815,6 +2875,12 @@ impl<S: JsonSink> JsonEncodeDriver<S> {
         self.advance(w, pool, res)
     }
 
+    fn handles_exception(&self) -> bool {
+        true
+    }
+}
+
+impl<S: JsonSink> JsonEncodeDriver<S> {
     fn advance(
         &mut self,
         w: &mut OSWorker,
@@ -2839,209 +2905,62 @@ impl<S: JsonSink> JsonEncodeDriver<S> {
     }
 }
 
-enum DriverKind {
-    Eq(EqDriver),
-    Format(FormatOpDriver),
-    MapOp(MapOpDriver),
-    Compare(CompareDriver),
-    HashStructural(HashStructuralDriver),
-    JsonDecode(JsonDecodeDriver),
-    JsonText(JsonEncodeDriver<JsonText>),
-    JsonTree(JsonEncodeDriver<JsonTree>),
-}
-
-type DriverStepFn =
-    fn(&mut DriverKind, &mut OSWorker, &RootPool, Option<Value>) -> DriverStep<Value>;
-
-/// A suspended resumable operation and the function that advances it.
-///
-/// Selecting `step_fn` where the operation starts rather than matching every
-/// variant inside `baml_rt_driver_resume` lets `wasm-ld --gc-sections` drop
-/// every unused driver from statically linked binaries.
-struct DriverState {
-    kind: DriverKind,
-    step_fn: DriverStepFn,
-}
-
-macro_rules! driver_kind {
-    ($ctor:ident, $step:ident, $variant:ident, $ty:ty, |$d:ident, $w:ident, $pool:ident, $ret:ident| $body:expr) => {
-        fn $step(
-            kind: &mut DriverKind,
-            $w: &mut OSWorker,
-            $pool: &RootPool,
-            $ret: Option<Value>,
-        ) -> DriverStep<Value> {
-            let DriverKind::$variant($d) = kind else {
-                unreachable!("driver step function does not match its kind")
-            };
-            $body
-        }
-
-        impl DriverState {
-            #[inline]
-            fn $ctor(d: $ty) -> Self {
-                DriverState {
-                    kind: DriverKind::$variant(d),
-                    step_fn: $step,
-                }
-            }
-        }
-    };
-}
-
-driver_kind!(
-    eq,
-    step_eq,
-    Eq,
-    EqDriver,
-    |d, w, pool, hook_ret| match d.step(w, pool, hook_ret) {
-        DriverStep::Done(eq) => DriverStep::Done(Value::boolean(eq)),
-        DriverStep::Call(c) => DriverStep::Call(c),
-    }
-);
-driver_kind!(
-    format,
-    step_format,
-    Format,
-    FormatOpDriver,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-driver_kind!(
-    map_op,
-    step_map_op,
-    MapOp,
-    MapOpDriver,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-driver_kind!(
-    compare,
-    step_compare,
-    Compare,
-    CompareDriver,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-driver_kind!(
-    hash_structural,
-    step_hash_structural,
-    HashStructural,
-    HashStructuralDriver,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-driver_kind!(
-    json_decode,
-    step_json_decode,
-    JsonDecode,
-    JsonDecodeDriver,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-driver_kind!(
-    json_text,
-    step_json_text,
-    JsonText,
-    JsonEncodeDriver<JsonText>,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-driver_kind!(
-    json_tree,
-    step_json_tree,
-    JsonTree,
-    JsonEncodeDriver<JsonTree>,
-    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
-);
-
-impl DriverState {
-    #[inline]
-    fn handles_exception(&self) -> bool {
-        matches!(
-            self.kind,
-            DriverKind::JsonDecode(_)
-                | DriverKind::JsonText(_)
-                | DriverKind::JsonTree(_)
-                | DriverKind::MapOp(MapOpDriver {
-                    phase: MapOpPhase::FormatMissingKey(_),
-                    ..
-                })
-        )
-    }
-
-    #[inline]
-    fn step(
-        &mut self,
-        w: &mut OSWorker,
-        pool: &RootPool,
-        hook_ret: Option<Value>,
-    ) -> DriverStep<Value> {
-        (self.step_fn)(&mut self.kind, w, pool, hook_ret)
-    }
-}
-
+/// Runs the first step of `driver`, whose roots are in `pool`, and boxes a
+/// state for it only if it has to call a hook. Pops the roots from `mark` up.
 fn start_driver(
     w: &mut OSWorker,
     pool: &RootPool,
     mark: usize,
-    mut driver: DriverState,
+    mut driver: Box<dyn Driver>,
     step: &mut HookStepOut,
 ) -> u8 {
     let status = match driver.step(w, pool, None) {
         DriverStep::Done(res) => step.write_done(res),
         DriverStep::Call(call) => {
-            // Allocate `state_val` BEFORE reading `args`/`type_args_arr` from `pool`
-            // so Cheney GC during `alloc_driver_state` cannot stale any `Value` in `step`!
-            let state_val = alloc_driver_state(w, driver);
-            let args = [
-                call.arg_roots[0].map_or(Value::NULL, |r| pool.get(w, r)),
-                call.arg_roots[1].map_or(Value::NULL, |r| pool.get(w, r)),
-            ];
-            let ta_arr = call.type_args_root.map_or(Value::NULL, |r| pool.get(w, r));
-            step.write_call(
-                state_val,
-                pool.value(w),
-                call.fn_ptr,
-                args,
-                call.argc,
-                ta_arr,
-                call.type_arg_count,
-            )
+            let state = alloc_driver_state(w, driver);
+            call.write(w, pool, state, step)
         }
     };
     w.pop_roots_to(mark);
     status
 }
 
-fn start_with_1_root(
+/// [`start_driver`] on a new pool holding `vals`.
+fn start_on<const N: usize>(
     w: &mut OSWorker,
-    val: Value,
-    build: impl FnOnce(usize) -> DriverState,
+    vals: [Value; N],
+    build: impl FnOnce([usize; N]) -> Box<dyn Driver>,
     step: &mut HookStepOut,
 ) -> u8 {
     let mark = w.root_mark();
-    let t_v = w.push_root(val);
-    let pool = RootPool::new(w);
-    let r_v = pool.push(w, w.get_root(t_v));
-    start_driver(w, &pool, mark, build(r_v), step)
+    let (pool, roots) = RootPool::of(w, vals);
+    start_driver(w, &pool, mark, build(roots), step)
 }
 
-fn start_with_2_roots(
+/// Runs `fast` with `vals` rooted. On `Err`, returns the values where `fast`,
+/// which may collect, left them.
+fn try_fast<const N: usize, T>(
     w: &mut OSWorker,
-    a: Value,
-    b: Value,
-    build: impl FnOnce(usize, usize) -> DriverState,
-    step: &mut HookStepOut,
-) -> u8 {
+    vals: [Value; N],
+    fast: impl FnOnce(&mut OSWorker) -> Result<T, NeedsResumable>,
+) -> Result<T, [Value; N]> {
     let mark = w.root_mark();
-    let t_a = w.push_root(a);
-    let t_b = w.push_root(b);
-    let pool = RootPool::new(w);
-    let r_a = pool.push(w, w.get_root(t_a));
-    let r_b = pool.push(w, w.get_root(t_b));
-    start_driver(w, &pool, mark, build(r_a, r_b), step)
+    let roots = vals.map(|v| w.push_root(v));
+    let res = fast(w).map_err(|NeedsResumable| roots.map(|r| w.get_root(r)));
+    w.pop_roots_to(mark);
+    res
 }
 
+/// The arguments every start function takes, with the caller's uninitialized
+/// `step` slot cleared.
 #[inline]
-unsafe fn init_step_out<'a>(step: *mut HookStepOut) -> &'a mut HookStepOut {
+unsafe fn enter<'a>(
+    worker: *mut OSWorker,
+    step: *mut HookStepOut,
+) -> (&'a mut OSWorker, &'a mut HookStepOut) {
     unsafe {
         step.write(HookStepOut::ZERO);
-        &mut *step
+        (&mut *worker, &mut *step)
     }
 }
 
@@ -3056,57 +2975,26 @@ pub unsafe extern "C" fn baml_rt_driver_resume(
     ret_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
-    let state_val = value_from_parts(state_hdr, state_pay);
-    let roots_val = value_from_parts(roots_hdr, roots_pay);
-    let hook_ret = value_from_parts(ret_hdr, ret_pay);
-
+    let (w, step) = unsafe { enter(worker, step) };
     let mark = w.root_mark();
-    let r_state = w.push_root(state_val);
-    let pool = RootPool::from_existing(w, roots_val);
-    let r_ret = w.push_root(hook_ret);
-
-    let Some(slot) = (unsafe { take_driver_slot(w.get_root(r_state)) }) else {
-        w.pop_roots_to(mark);
-        return step.write_done(Value::NULL);
-    };
-    let Some(mut driver) = slot.take() else {
-        w.pop_roots_to(mark);
-        return step.write_done(Value::NULL);
-    };
-
-    if w.has_exception() && !driver.handles_exception() {
-        drop(driver);
-        w.pop_roots_to(mark);
-        return step.write_done(Value::NULL);
-    }
-
-    let cur_ret = w.get_root(r_ret);
-    let status = match driver.step(w, &pool, Some(cur_ret)) {
-        DriverStep::Done(res) => {
-            drop(driver);
-            step.write_done(res)
-        }
-        DriverStep::Call(call) => {
-            if let Some(slot_after) = unsafe { take_driver_slot(w.get_root(r_state)) } {
-                *slot_after = Some(driver);
+    let r_state = w.push_root(value_from_parts(state_hdr, state_pay));
+    let pool = RootPool::from_existing(w, value_from_parts(roots_hdr, roots_pay));
+    // Nothing allocates before `step` runs, so this needs no root.
+    let hook_ret = value_from_parts(ret_hdr, ret_pay);
+    let status = match unsafe { driver_slot(w.get_root(r_state)) }.and_then(Option::take) {
+        Some(mut driver) if !w.has_exception() || driver.handles_exception() => {
+            match driver.step(w, &pool, Some(hook_ret)) {
+                DriverStep::Done(res) => step.write_done(res),
+                DriverStep::Call(call) => {
+                    let state = w.get_root(r_state);
+                    if let Some(slot) = unsafe { driver_slot(state) } {
+                        *slot = Some(driver);
+                    }
+                    call.write(w, &pool, state, step)
+                }
             }
-            let args = [
-                call.arg_roots[0].map_or(Value::NULL, |r| pool.get(w, r)),
-                call.arg_roots[1].map_or(Value::NULL, |r| pool.get(w, r)),
-            ];
-            let ta_arr = call.type_args_root.map_or(Value::NULL, |r| pool.get(w, r));
-            step.write_call(
-                w.get_root(r_state),
-                pool.value(w),
-                call.fn_ptr,
-                args,
-                call.argc,
-                ta_arr,
-                call.type_arg_count,
-            )
         }
+        _ => step.write_done(Value::NULL),
     };
     w.pop_roots_to(mark);
     status
@@ -3121,48 +3009,36 @@ pub unsafe extern "C" fn baml_rt_value_eq_start(
     rhs_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let lhs = value_from_parts(lhs_hdr, lhs_pay);
     let rhs = value_from_parts(rhs_hdr, rhs_pay);
-    let mark = w.root_mark();
-    let r_l = w.push_root(lhs);
-    let r_r = w.push_root(rhs);
-    if let Ok(eq) = unsafe { value_eq_fast(w, lhs, rhs) } {
-        w.pop_roots_to(mark);
-        return step.write_done(Value::boolean(eq));
-    }
-    let lhs = w.get_root(r_l);
-    let rhs = w.get_root(r_r);
-    w.pop_roots_to(mark);
-    if unsafe { value_layout(lhs) } == Some(ObjectLayout::Instance)
-        && unsafe { value_layout(rhs) } == Some(ObjectLayout::Instance)
+    let vals = match try_fast(w, [lhs, rhs], |w| unsafe { value_eq_fast(w, lhs, rhs) }) {
+        Ok(eq) => return step.write_done(Value::boolean(eq)),
+        Err(vals) => vals,
+    };
+    // The hook of a class compared with itself gives the whole answer: call it
+    // with no driver.
+    let [ca, cb] = vals.map(|v| unsafe { instance_class(v) });
+    if let Some(ca) = ca
+        && Some(ca) == cb
+        && let Some(eq_fn) = lookup_class_hook(w, unsafe { ca.as_ref() }, HookKind::Eq)
     {
-        let la = unsafe {
-            ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
-                value_as_raw_ptr(lhs).cast(),
-            ))
-        };
-        let rb = unsafe {
-            ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
-                value_as_raw_ptr(rhs).cast(),
-            ))
-        };
-        let ca = unsafe { *la.as_ref().class() };
-        let cb = unsafe { *rb.as_ref().class() };
-        if ca == cb
-            && let Some(eq_fn) = lookup_class_hook(w, unsafe { ca.as_ref() }, HookKind::Eq)
-        {
-            return step.write_tail_call(eq_fn.cast::<c_void>(), [lhs, rhs], 2, Value::NULL, 0);
-        }
+        return step.write_tail_call(eq_fn.cast::<c_void>(), vals, 2, Value::NULL, 0);
     }
-    start_with_2_roots(
-        w,
-        lhs,
-        rhs,
-        |rl, rr| DriverState::eq(EqDriver::new(rl, rr)),
-        step,
-    )
+    start_on(w, vals, |[l, r]| Box::new(EqDriver::new(l, r)), step)
+}
+
+/// The class of `val` if it is an instance.
+unsafe fn instance_class(val: Value) -> Option<ThinPtr<ClassObject>> {
+    if unsafe { value_layout(val) } != Some(ObjectLayout::Instance) {
+        return None;
+    }
+    let raw = NonNull::new(value_as_raw_ptr(val))?;
+    Some(unsafe {
+        *ThinPtr::<InstanceObject>::from_addr(raw.cast())
+            .as_ref()
+            .class()
+    })
 }
 
 /// Formats `val` and puts the text in `dest`, returning to the caller only to
@@ -3203,7 +3079,7 @@ fn start_format(
         at: Some(at),
         mode: FormatOpDriverMode::Once(dest),
     };
-    start_driver(w, &pool, mark, DriverState::format(driver), step)
+    start_driver(w, &pool, mark, Box::new(driver), step)
 }
 
 #[unsafe(no_mangle)]
@@ -3213,8 +3089,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_start(
     val_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let val = value_from_parts(val_hdr, val_pay);
     start_format(w, val, false, TextDest::ReturnString, step)
 }
@@ -3226,8 +3101,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_default_start(
     val_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let val = value_from_parts(val_hdr, val_pay);
     start_format(w, val, true, TextDest::ReturnString, step)
 }
@@ -3240,8 +3114,7 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
     step: *mut HookStepOut,
 ) -> u8 {
     const CHAIN_SEP: &str = "\n\nDuring handling of the above error, another error occurred:\n\n";
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let mark = w.root_mark();
     let mut links: Vec<(usize, usize)> = Vec::new();
     let mut cur = value_from_parts(hdr, pay);
@@ -3280,30 +3153,24 @@ pub unsafe extern "C" fn baml_rt_array_join_start(
     sep_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let arr = value_from_parts(arr_hdr, arr_pay);
     let sep = value_from_parts(sep_hdr, sep_pay);
-    let mark = w.root_mark();
-    let r_arr = w.push_root(arr);
-    let r_sep = w.push_root(sep);
-    if let Ok(res) = unsafe { array_join_fast(w, arr, sep) } {
-        w.pop_roots_to(mark);
-        return step.write_done(res);
-    }
-    let arr = w.get_root(r_arr);
-    let sep_str = unsafe { read_str(w.get_root(r_sep)).unwrap_or("") }.to_string();
-    w.pop_roots_to(mark);
-    start_with_1_root(
+    let [arr, sep] = match try_fast(w, [arr, sep], |w| unsafe { array_join_fast(w, arr, sep) }) {
+        Ok(res) => return step.write_done(res),
+        Err(vals) => vals,
+    };
+    let sep = unsafe { read_str(sep) }.unwrap_or("").to_string();
+    start_on(
         w,
-        arr,
-        |r_arr| {
-            DriverState::format(FormatOpDriver {
+        [arr],
+        |[r_arr]| {
+            Box::new(FormatOpDriver {
                 sub: FormatDriver::new(),
                 at: None,
                 mode: FormatOpDriverMode::ArrayJoin {
                     r_arr,
-                    sep: sep_str,
+                    sep,
                     idx: 0,
                     acc: String::new(),
                 },
@@ -3362,8 +3229,7 @@ pub unsafe extern "C" fn baml_rt_log_emit_start(
     argc: usize,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let args = if argc == 0 || argv_ptr.is_null() {
         &[]
     } else {
@@ -3384,50 +3250,24 @@ pub unsafe extern "C" fn baml_rt_log_emit_start(
     start_format(w, val, false, TextDest::Log { level }, step)
 }
 
-fn start_map_op_driver(
+/// Runs `fast` on `vals` (the map, the key and the value or default), and if the
+/// key needs a hook, a [`MapOpDriver`].
+fn start_map_op(
     w: &mut OSWorker,
     kind: MapOpKind,
-    map: Value,
-    key: Value,
-    val: Value,
+    vals: [Value; 3],
+    fast: impl FnOnce(&mut OSWorker) -> Result<Value, NeedsResumable>,
     step: &mut HookStepOut,
 ) -> u8 {
-    let mark = w.root_mark();
-    let t_m = w.push_root(map);
-    let t_k = w.push_root(key);
-    let t_v = w.push_root(val);
-    let pool = RootPool::new(w);
-    let r_map = pool.push(w, w.get_root(t_m));
-    let r_key = pool.push(w, w.get_root(t_k));
-    let r_val = pool.push(w, w.get_root(t_v));
-    let phase = match unsafe { hash_value_fast(w, pool.get(w, r_key)) } {
-        Ok(hash) => MapOpPhase::Probe { hash, retries: 0 },
-        Err(FastHashErr::NeedsResumable) => MapOpPhase::HashKey(HashDriver::new(r_key)),
-        Err(FastHashErr::Unhashable(err)) => {
-            w.pop_roots_to(mark);
-            return step.write_done(match kind {
-                MapOpKind::Has | MapOpKind::GetOrNull | MapOpKind::Remove => kind.absent(),
-                MapOpKind::Get
-                | MapOpKind::GetOpt
-                | MapOpKind::RemoveOpt
-                | MapOpKind::SetReturningPrev
-                | MapOpKind::GetOrInsert
-                | MapOpKind::AddMember
-                | MapOpKind::RemoveMember => {
-                    w.throw_panic(RtPanic::UserPanic(&err));
-                    kind.absent()
-                }
-            });
-        }
-    };
-    let driver = DriverState::map_op(MapOpDriver {
-        kind,
-        r_map,
-        r_key,
-        r_val,
-        phase,
-    });
-    start_driver(w, &pool, mark, driver, step)
+    match try_fast(w, vals, fast) {
+        Ok(res) => step.write_done(res),
+        Err(vals) => start_on(
+            w,
+            vals,
+            |[map, key, val]| Box::new(MapOpDriver::new(kind, map, key, val)),
+            step,
+        ),
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -3439,21 +3279,16 @@ pub unsafe extern "C" fn baml_rt_map_has_start(
     key_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
-    let mark = w.root_mark();
-    let r_m = w.push_root(map);
-    let r_k = w.push_root(key);
-    if let Ok(found) = unsafe { map_has_fast(w, map, key) } {
-        w.pop_roots_to(mark);
-        return step.write_done(Value::boolean(found));
-    }
-    let map = w.get_root(r_m);
-    let key = w.get_root(r_k);
-    w.pop_roots_to(mark);
-    start_map_op_driver(w, MapOpKind::Has, map, key, Value::NULL, step)
+    start_map_op(
+        w,
+        MapOpKind::Has,
+        [map, key, Value::NULL],
+        |w| unsafe { map_has_fast(w, map, key).map(Value::boolean) },
+        step,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -3465,21 +3300,16 @@ pub unsafe extern "C" fn baml_rt_map_get_or_null_start(
     key_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
-    let mark = w.root_mark();
-    let r_m = w.push_root(map);
-    let r_k = w.push_root(key);
-    if let Ok(val) = unsafe { map_get_or_null_fast(w, map, key) } {
-        w.pop_roots_to(mark);
-        return step.write_done(val);
-    }
-    let map = w.get_root(r_m);
-    let key = w.get_root(r_k);
-    w.pop_roots_to(mark);
-    start_map_op_driver(w, MapOpKind::GetOrNull, map, key, Value::NULL, step)
+    start_map_op(
+        w,
+        MapOpKind::GetOrNull,
+        [map, key, Value::NULL],
+        |w| unsafe { map_get_or_null_fast(w, map, key) },
+        step,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -3491,21 +3321,16 @@ pub unsafe extern "C" fn baml_rt_map_get_start(
     key_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
-    let mark = w.root_mark();
-    let r_m = w.push_root(map);
-    let r_k = w.push_root(key);
-    if let Ok(val) = unsafe { map_get_fast(w, map, key) } {
-        w.pop_roots_to(mark);
-        return step.write_done(val);
-    }
-    let map = w.get_root(r_m);
-    let key = w.get_root(r_k);
-    w.pop_roots_to(mark);
-    start_map_op_driver(w, MapOpKind::Get, map, key, Value::NULL, step)
+    start_map_op(
+        w,
+        MapOpKind::Get,
+        [map, key, Value::NULL],
+        |w| unsafe { map_get_fast(w, map, key) },
+        step,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -3519,24 +3344,17 @@ pub unsafe extern "C" fn baml_rt_map_set_start(
     val_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
     let val = value_from_parts(val_hdr, val_pay);
-    let mark = w.root_mark();
-    let r_m = w.push_root(map);
-    let r_k = w.push_root(key);
-    let r_v = w.push_root(val);
-    if let Ok(prev) = unsafe { map_set_fast(w, map, key, val) } {
-        w.pop_roots_to(mark);
-        return step.write_done(prev);
-    }
-    let map = w.get_root(r_m);
-    let key = w.get_root(r_k);
-    let val = w.get_root(r_v);
-    w.pop_roots_to(mark);
-    start_map_op_driver(w, MapOpKind::SetReturningPrev, map, key, val, step)
+    start_map_op(
+        w,
+        MapOpKind::SetReturningPrev,
+        [map, key, val],
+        |w| unsafe { map_set_fast(w, map, key, val) },
+        step,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -3548,21 +3366,16 @@ pub unsafe extern "C" fn baml_rt_map_remove_start(
     key_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
-    let mark = w.root_mark();
-    let r_m = w.push_root(map);
-    let r_k = w.push_root(key);
-    if let Ok(removed) = unsafe { map_remove_fast(w, map, key) } {
-        w.pop_roots_to(mark);
-        return step.write_done(removed);
-    }
-    let map = w.get_root(r_m);
-    let key = w.get_root(r_k);
-    w.pop_roots_to(mark);
-    start_map_op_driver(w, MapOpKind::Remove, map, key, Value::NULL, step)
+    start_map_op(
+        w,
+        MapOpKind::Remove,
+        [map, key, Value::NULL],
+        |w| unsafe { map_remove_fast(w, map, key) },
+        step,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -3576,24 +3389,17 @@ pub unsafe extern "C" fn baml_rt_map_get_or_insert_start(
     def_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
     let def = value_from_parts(def_hdr, def_pay);
-    let mark = w.root_mark();
-    let r_m = w.push_root(map);
-    let r_k = w.push_root(key);
-    let r_d = w.push_root(def);
-    if let Ok(val) = unsafe { map_get_or_insert_fast(w, map, key, def) } {
-        w.pop_roots_to(mark);
-        return step.write_done(val);
-    }
-    let map = w.get_root(r_m);
-    let key = w.get_root(r_k);
-    let def = w.get_root(r_d);
-    w.pop_roots_to(mark);
-    start_map_op_driver(w, MapOpKind::GetOrInsert, map, key, def, step)
+    start_map_op(
+        w,
+        MapOpKind::GetOrInsert,
+        [map, key, def],
+        |w| unsafe { map_get_or_insert_fast(w, map, key, def) },
+        step,
+    )
 }
 
 /// Makes `key` a key of `map` with value `null`, or removes it, as the bool `present`
@@ -3609,27 +3415,22 @@ pub unsafe extern "C" fn baml_rt_map_set_member_start(
     present_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
     let present = value_from_parts(present_hdr, present_pay).as_boolean() == Some(true);
-    let mark = w.root_mark();
-    let r_m = w.push_root(map);
-    let r_k = w.push_root(key);
-    if let Ok(existed) = unsafe { map_set_member_fast(w, map, key, present) } {
-        w.pop_roots_to(mark);
-        return step.write_done(Value::boolean(existed));
-    }
-    let map = w.get_root(r_m);
-    let key = w.get_root(r_k);
-    w.pop_roots_to(mark);
     let kind = if present {
         MapOpKind::AddMember
     } else {
         MapOpKind::RemoveMember
     };
-    start_map_op_driver(w, kind, map, key, Value::NULL, step)
+    start_map_op(
+        w,
+        kind,
+        [map, key, Value::NULL],
+        |w| unsafe { map_set_member_fast(w, map, key, present).map(Value::boolean) },
+        step,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -3645,26 +3446,21 @@ pub unsafe extern "C" fn baml_rt_compare_structural_default_start(
 ) -> u8 {
     let ordering_enum = unsafe { ThinPtr::<EnumObject>::from_raw_addr(ordering_enum) };
     let compare_iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(compare_iface) };
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let lhs = value_from_parts(lhs_hdr, lhs_pay);
     let rhs = value_from_parts(rhs_hdr, rhs_pay);
-    let mark = w.root_mark();
-    let r_l = w.push_root(lhs);
-    let r_r = w.push_root(rhs);
-    if let Ok(ord) = unsafe { compare_structural_fast(w, compare_iface, lhs, rhs) } {
-        w.pop_roots_to(mark);
-        return step.write_done(ordering_to_baml_value(w, ordering_enum, ord));
-    }
-    let lhs = w.get_root(r_l);
-    let rhs = w.get_root(r_r);
-    w.pop_roots_to(mark);
-    start_with_2_roots(
+    let fast = try_fast(w, [lhs, rhs], |w| unsafe {
+        compare_structural_fast(w, compare_iface, lhs, rhs)
+    });
+    let vals = match fast {
+        Ok(ord) => return step.write_done(ordering_to_baml_value(w, ordering_enum, ord)),
+        Err(vals) => vals,
+    };
+    start_on(
         w,
-        lhs,
-        rhs,
-        |r_l, r_r| {
-            DriverState::compare(CompareDriver {
+        vals,
+        |[r_l, r_r]| {
+            Box::new(CompareDriver {
                 ordering_enum,
                 compare_iface,
                 frames: Vec::new(),
@@ -3688,29 +3484,21 @@ pub unsafe extern "C" fn baml_rt_hash_structural_default_start(
 ) -> u8 {
     let hasher_iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(hasher_iface) };
     let equals_iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(equals_iface) };
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let val = value_from_parts(val_hdr, val_pay);
     let state = value_from_parts(state_hdr, state_pay);
-    // Root `val` and `state` across `hash_structural_fast`: hashing a `Map`
-    // entry allocates a temporary `DefaultHasher` before potentially hitting a
-    // nested custom `Equals.hash` override and returning `Err(NeedsResumable)`.
-    let mark = w.root_mark();
-    let r_val = w.push_root(val);
-    let r_state = w.push_root(state);
-    if unsafe { hash_structural_fast(w, equals_iface, val, state) }.is_ok() {
-        w.pop_roots_to(mark);
-        return step.write_done(Value::NULL);
-    }
-    let val = w.get_root(r_val);
-    let state = w.get_root(r_state);
-    w.pop_roots_to(mark);
-    start_with_2_roots(
+    let fast = try_fast(w, [val, state], |w| unsafe {
+        hash_structural_fast(w, equals_iface, val, state)
+    });
+    let vals = match fast {
+        Ok(()) => return step.write_done(Value::NULL),
+        Err(vals) => vals,
+    };
+    start_on(
         w,
-        val,
-        state,
-        |r_v, r_s| {
-            DriverState::hash_structural(HashStructuralDriver {
+        vals,
+        |[r_v, r_s]| {
+            Box::new(HashStructuralDriver {
                 hasher_iface,
                 equals_iface,
                 r_state: r_s,
@@ -3737,8 +3525,7 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op_start(
     rhs_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let lhs = value_from_parts(lhs_hdr, lhs_pay);
     let rhs = value_from_parts(rhs_hdr, rhs_pay);
     match unsafe { dispatch_binary_op_fast(w, op_ifaces, op_tag, lhs, rhs) } {
@@ -3771,7 +3558,7 @@ fn start_json_decode(
         }));
     }
     let pool = RootPool { r_arr: mark };
-    let driver = DriverState::json_decode(JsonDecodeDriver {
+    let driver = Box::new(JsonDecodeDriver {
         result: result.map(|value| pool.push(w, value)),
         calls: deferred.calls.into_iter(),
         rekey: deferred.rekey.into_iter(),
@@ -3825,8 +3612,7 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
     ty: *const TypeObject,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let json_str = value_from_parts(json_hdr, json_pay);
     // `ty` can move, and so can the text.
     let ty = unsafe { ty_at(ty) }.clone();
@@ -3852,8 +3638,7 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
     skip_top_custom_hook: i64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let val = value_from_parts(val_hdr, val_pay);
     let ty = unsafe { ty_at(ty) }.clone();
     let opts = JsonReadOpts {
@@ -3870,13 +3655,12 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
     }
 }
 
-fn start_json_encode<S: JsonSink>(
+fn start_json_encode<S: JsonSink + Send + 'static>(
     w: &mut OSWorker,
     val: Value,
     opts: JsonWriteOpts,
     skip_top_hook: bool,
     sink: S,
-    wrap: fn(JsonEncodeDriver<S>) -> DriverState,
     step: &mut HookStepOut,
 ) -> u8 {
     let mark = w.root_mark();
@@ -3894,7 +3678,7 @@ fn start_json_encode<S: JsonSink>(
                 at: Some(at),
                 thrown: None,
             };
-            start_driver(w, &pool, mark, wrap(driver), step)
+            start_driver(w, &pool, mark, Box::new(driver), step)
         }
         Err(err) => {
             w.pop_roots_to(mark);
@@ -3915,8 +3699,7 @@ pub unsafe extern "C" fn baml_rt_json_stringify_start(
     omit_nulls: i64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let val = value_from_parts(val_hdr, val_pay);
     let indent_val = value_from_parts(indent_hdr, indent_pay);
     let indent_str = match unsafe { validate_indent(indent_val) } {
@@ -3931,7 +3714,7 @@ pub unsafe extern "C" fn baml_rt_json_stringify_start(
         omit_nulls: omit_nulls != 0,
     };
     let sink = JsonText::new(indent_str);
-    start_json_encode(w, val, opts, false, sink, DriverState::json_text, step)
+    start_json_encode(w, val, opts, false, sink, step)
 }
 
 #[unsafe(no_mangle)]
@@ -3944,8 +3727,7 @@ pub unsafe extern "C" fn baml_rt_json_from_start(
     skip_top_custom_hook: i64,
     step: *mut HookStepOut,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let step = unsafe { init_step_out(step) };
+    let (w, step) = unsafe { enter(worker, step) };
     let val = value_from_parts(val_hdr, val_pay);
     let opts = JsonWriteOpts {
         aliased: aliased != 0,
@@ -3957,7 +3739,6 @@ pub unsafe extern "C" fn baml_rt_json_from_start(
         opts,
         skip_top_custom_hook != 0,
         JsonTree::new(),
-        DriverState::json_tree,
         step,
     )
 }
