@@ -33,7 +33,7 @@ use std::{
     ptr,
     sync::{
         Arc, Mutex, Once,
-        atomic::{AtomicBool, AtomicU32},
+        atomic::{AtomicBool, AtomicU32, AtomicU64},
     },
 };
 
@@ -158,6 +158,8 @@ impl LocalCacheExtra {
 const TICK_STEPS_PER_POLL: u32 = 100;
 
 pub(super) struct WorkerSlotExtra {
+    /// When the current run started (monotonic ns).
+    run_start_ns: AtomicU64,
     pub(super) turn_polls: AtomicU32,
     pub(super) tick_polls: AtomicU32,
     /// Steps charged during the current tick (see [`BexScheduler::charge_tick_step`]).
@@ -169,6 +171,7 @@ impl WorkerSlotExtra {
     #[inline]
     pub(super) const fn new() -> Self {
         Self {
+            run_start_ns: AtomicU64::new(0),
             turn_polls: AtomicU32::new(0),
             tick_polls: AtomicU32::new(0),
             tick_steps: AtomicU32::new(0),
@@ -231,7 +234,9 @@ impl TaskTurn {
 
     #[inline]
     pub(super) fn mark_run_start(&self, _sched: &BexScheduler, ws: &WorkerSlot) {
-        ws.run_start_ns.store(self.start_ns, Ordering::Release);
+        ws.extra
+            .run_start_ns
+            .store(self.start_ns, Ordering::Release);
     }
 
     #[inline]
@@ -399,6 +404,22 @@ impl BexScheduler {
         // SAFETY: called during STW GC.
         unsafe { self.visit_root_table(visitor) };
     }
+
+    #[inline]
+    #[allow(clippy::unused_self)]
+    pub(super) fn begin_run(&self, ws: &WorkerSlot) {
+        ws.extra
+            .run_start_ns
+            .store(monotonic_now_ns(), Ordering::Release);
+    }
+
+    #[inline]
+    #[allow(clippy::unused_self)]
+    pub(super) fn end_run(_ws: &WorkerSlot) {}
+
+    #[inline]
+    #[allow(clippy::unused_self)]
+    pub(super) fn on_stack_released(&self) {}
 
     #[inline]
     #[allow(clippy::unused_self)]
@@ -594,7 +615,7 @@ impl BexScheduler {
         }
         // Only called while a task runs, so `run_start_ns` holds its start
         // time; 0 is a valid clock reading, not "not running".
-        let start = ws.run_start_ns.load(Ordering::Acquire);
+        let start = ws.extra.run_start_ns.load(Ordering::Acquire);
         monotonic_now_ns().saturating_sub(start) >= slice
     }
 
@@ -696,7 +717,7 @@ impl BexScheduler {
                 return DriverStatus::Yielded;
             }
         }
-        let next = self.min_global_timer_deadline();
+        let next = self.next_deadline();
         DriverStatus::Idle {
             next_deadline_ns: (next != u64::MAX).then_some(next),
         }
@@ -794,14 +815,14 @@ impl BexScheduler {
         if yielded {
             return DriverStatus::Yielded;
         }
-        let next = self.min_global_timer_deadline();
+        let next = self.next_deadline();
         DriverStatus::Idle {
             next_deadline_ns: (next != u64::MAX).then_some(next),
         }
     }
 
     pub fn next_timer_deadline(&self) -> Option<u64> {
-        let next = self.min_global_timer_deadline();
+        let next = self.next_deadline();
         (next != u64::MAX).then_some(next)
     }
 

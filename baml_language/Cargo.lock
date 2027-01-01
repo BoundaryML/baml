@@ -1179,6 +1179,7 @@ dependencies = [
  "bex2_scheduler_test_support",
  "libc",
  "loom",
+ "parking_lot",
  "smallvec",
 ]
 

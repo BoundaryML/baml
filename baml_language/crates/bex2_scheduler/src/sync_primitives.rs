@@ -1,15 +1,154 @@
+//! Atomics and locks, switched to `loom`'s under `cfg(baml_loom)`, so that the models
+//! check the code that the scheduler runs.
+
 #[cfg(not(baml_loom))]
-pub(crate) use std::sync::atomic::{
-    AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering, fence,
+pub(crate) use std::sync::{
+    Condvar, Mutex as StdMutex,
+    atomic::{
+        AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
+    },
 };
-#[cfg(all(not(baml_loom), not(target_os = "linux")))]
-pub(crate) use std::sync::{Condvar, Mutex};
+use std::{
+    cell::UnsafeCell,
+    marker::PhantomData,
+    ops::{Deref, DerefMut},
+};
+#[cfg(not(baml_loom))]
+use std::{hint::spin_loop, thread::yield_now};
 
 #[cfg(baml_loom)]
 pub(crate) use loom::sync::{
-    Condvar, Mutex,
-    atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering, fence},
+    Condvar, Mutex as StdMutex, MutexGuard,
+    atomic::{
+        AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
+    },
 };
+#[cfg(baml_loom)]
+use loom::{hint::spin_loop, thread::yield_now};
+#[cfg(not(baml_loom))]
+pub(crate) use parking_lot::{Mutex, MutexGuard};
+
+/// `loom`'s mutex with the interface of `parking_lot`'s.
+#[cfg(baml_loom)]
+pub(crate) struct Mutex<T>(StdMutex<T>);
+
+#[cfg(baml_loom)]
+impl<T> Mutex<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self(StdMutex::new(value))
+    }
+
+    pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
+        self.0.lock().unwrap()
+    }
+
+    pub(crate) fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
+        self.0.try_lock().ok()
+    }
+}
+
+#[cfg(baml_loom)]
+impl<T: Default> Default for Mutex<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
+/// A spinlock, for the locks that many workers fight over: that of a channel and that
+/// of the admission table.
+///
+/// They are held for so short a time that putting a waiting thread to sleep, as
+/// [`Mutex`] does, costs far more than the wait. With 32 tasks on one channel and 16
+/// workers, everything took about 1.6 times as long.
+///
+/// Never hold one across a heap allocation, a safepoint, a wake or a park: the threads
+/// that wait for it keep their CPUs busy, and never reach a safepoint themselves.
+#[derive(Default)]
+pub struct FastMutex<T> {
+    locked: AtomicBool,
+    value: UnsafeCell<T>,
+}
+
+// SAFETY: the lock gives out `value` to one thread at a time.
+unsafe impl<T: Send> Sync for FastMutex<T> {}
+
+pub struct FastMutexGuard<'a, T> {
+    mutex: &'a FastMutex<T>,
+    /// The guard may be shared between threads only if `T` may.
+    value: PhantomData<&'a mut T>,
+}
+
+impl<T> FastMutex<T> {
+    pub fn new(value: T) -> Self {
+        Self {
+            locked: AtomicBool::new(false),
+            value: UnsafeCell::new(value),
+        }
+    }
+
+    #[inline]
+    pub fn lock(&self) -> FastMutexGuard<'_, T> {
+        loop {
+            if let Some(guard) = self.try_lock() {
+                return guard;
+            }
+            self.wait();
+        }
+    }
+
+    #[inline]
+    pub fn try_lock(&self) -> Option<FastMutexGuard<'_, T>> {
+        self.locked
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+            .then(|| FastMutexGuard {
+                mutex: self,
+                value: PhantomData,
+            })
+    }
+
+    /// Waits until the lock looks free. Now and then lets other threads run, in case
+    /// the holder has lost its CPU.
+    #[cold]
+    fn wait(&self) {
+        const SPINS_PER_YIELD: u32 = 64;
+        let mut spins = 0;
+        while self.locked.load(Ordering::Relaxed) {
+            if spins < SPINS_PER_YIELD {
+                spin_loop();
+                spins += 1;
+            } else {
+                yield_now();
+                spins = 0;
+            }
+        }
+    }
+}
+
+impl<T> Deref for FastMutexGuard<'_, T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        // SAFETY: this holds the lock.
+        unsafe { &*self.mutex.value.get() }
+    }
+}
+
+impl<T> DerefMut for FastMutexGuard<'_, T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as above.
+        unsafe { &mut *self.mutex.value.get() }
+    }
+}
+
+impl<T> Drop for FastMutexGuard<'_, T> {
+    #[inline]
+    fn drop(&mut self) {
+        self.mutex.locked.store(false, Ordering::Release);
+    }
+}
 
 /// Set by wakers after they publish data, cleared by a poller before it reads it.
 ///
@@ -38,186 +177,5 @@ impl WakeFlag {
     #[inline]
     pub fn is_set(&self) -> bool {
         self.0.load(Ordering::SeqCst)
-    }
-}
-
-/// Lightweight non-blocking spinlock for leaf scheduler data structures
-/// (intrusive `CancelNode` lists, `PaddedChildShard`s, and Vyukov MPSC consumer side).
-///
-/// Under `cfg(baml_loom)`, delegates to `loom::sync::Mutex<()>` so loom explores
-/// lock contention interleavings without unbounded spin loops.
-///
-/// Invariant: NEVER held across GC allocations, safepoints, or blocking syscalls.
-pub(crate) struct SpinLock {
-    #[cfg(not(baml_loom))]
-    locked: AtomicBool,
-    #[cfg(baml_loom)]
-    inner: Mutex<()>,
-}
-
-pub(crate) struct SpinLockGuard<'a> {
-    #[cfg(not(baml_loom))]
-    lock: &'a SpinLock,
-    #[cfg(baml_loom)]
-    _guard: loom::sync::MutexGuard<'a, ()>,
-}
-
-impl SpinLock {
-    #[inline]
-    pub(crate) fn new() -> Self {
-        #[cfg(not(baml_loom))]
-        {
-            Self {
-                locked: AtomicBool::new(false),
-            }
-        }
-        #[cfg(baml_loom)]
-        {
-            Self {
-                inner: Mutex::new(()),
-            }
-        }
-    }
-
-    #[inline]
-    pub(crate) fn lock(&self) -> SpinLockGuard<'_> {
-        #[cfg(not(baml_loom))]
-        {
-            if self
-                .locked
-                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-            {
-                return SpinLockGuard { lock: self };
-            }
-            self.lock_contended()
-        }
-        #[cfg(baml_loom)]
-        {
-            SpinLockGuard {
-                _guard: self.inner.lock().unwrap(),
-            }
-        }
-    }
-
-    #[cfg(not(baml_loom))]
-    #[cold]
-    fn lock_contended(&self) -> SpinLockGuard<'_> {
-        let mut spins: u32 = 0;
-        loop {
-            while self.locked.load(Ordering::Relaxed) {
-                if spins < 64 {
-                    core::hint::spin_loop();
-                    spins += 1;
-                } else {
-                    std::thread::yield_now();
-                    spins = 0;
-                }
-            }
-            if self
-                .locked
-                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-            {
-                return SpinLockGuard { lock: self };
-            }
-        }
-    }
-
-    #[inline]
-    #[allow(dead_code)]
-    pub(crate) fn try_lock(&self) -> Option<SpinLockGuard<'_>> {
-        #[cfg(not(baml_loom))]
-        {
-            if self
-                .locked
-                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-            {
-                Some(SpinLockGuard { lock: self })
-            } else {
-                None
-            }
-        }
-        #[cfg(baml_loom)]
-        {
-            self.inner
-                .try_lock()
-                .ok()
-                .map(|_guard| SpinLockGuard { _guard })
-        }
-    }
-}
-
-#[cfg(not(baml_loom))]
-impl Drop for SpinLockGuard<'_> {
-    #[inline]
-    fn drop(&mut self) {
-        self.lock.locked.store(false, Ordering::Release);
-    }
-}
-
-/// Adaptive TTAS spin-mutex layered directly on [`SpinLock`] (reusing its
-/// `cfg(baml_loom)` backend) for short critical sections never held across GC
-/// allocations, safepoints, or blocking syscalls.
-pub(crate) struct FastMutex<T> {
-    lock: SpinLock,
-    data: std::cell::UnsafeCell<T>,
-}
-
-// SAFETY: Synchronized exclusively by `SpinLock`.
-unsafe impl<T: Send> Send for FastMutex<T> {}
-// SAFETY: Synchronized exclusively by `SpinLock`.
-unsafe impl<T: Send> Sync for FastMutex<T> {}
-
-pub(crate) struct FastMutexGuard<'a, T> {
-    _guard: SpinLockGuard<'a>,
-    data: &'a mut T,
-}
-
-impl<T> FastMutex<T> {
-    #[inline]
-    pub(crate) fn new(value: T) -> Self {
-        Self {
-            lock: SpinLock::new(),
-            data: std::cell::UnsafeCell::new(value),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn lock(&self) -> FastMutexGuard<'_, T> {
-        let guard = self.lock.lock();
-        // SAFETY: Holding `self.lock` grants exclusive mutable access to `data`.
-        let data = unsafe { &mut *self.data.get() };
-        FastMutexGuard {
-            _guard: guard,
-            data,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn try_lock(&self) -> Option<FastMutexGuard<'_, T>> {
-        let guard = self.lock.try_lock()?;
-        // SAFETY: Holding `self.lock` grants exclusive mutable access to `data`.
-        let data = unsafe { &mut *self.data.get() };
-        Some(FastMutexGuard {
-            _guard: guard,
-            data,
-        })
-    }
-}
-
-impl<T> std::ops::Deref for FastMutexGuard<'_, T> {
-    type Target = T;
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        self.data
-    }
-}
-
-impl<T> std::ops::DerefMut for FastMutexGuard<'_, T> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.data
     }
 }

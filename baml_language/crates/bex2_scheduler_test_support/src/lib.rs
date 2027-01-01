@@ -29,8 +29,8 @@ use bex2_abi::{OSWorker, value_layout, value_to_parts};
 use bex2_heap_types::{CalleeLayout, ClosureObject, EntryPoint, ObjectLayout, Value};
 pub use bex2_scheduler::task_await_future;
 use bex2_scheduler::{
-    BexScheduler, BexTask, baml_rt_async_await, baml_rt_sleep, baml_rt_spawn_closure_typed,
-    baml_rt_yield, bridge_suspend,
+    BexScheduler, BexTask, baml_rt_async_await, baml_rt_collect_garbage, baml_rt_sleep,
+    baml_rt_spawn_closure_typed, baml_rt_yield, bridge_suspend,
 };
 
 /// Body of a Rust task: runs on the task stack and returns the worker it finished on.
@@ -242,6 +242,13 @@ pub unsafe fn task_yield(worker: *mut OSWorker) -> *mut OSWorker {
     let stub = baml_rt_yield as *const ();
     // SAFETY: Caller guarantees `worker` runs the current task.
     unsafe { bridge_suspend(worker, 0, 0, 0, ptr::null_mut(), stub) }
+}
+
+/// Runs `baml.sys.collect_garbage()` and returns the worker the task resumed on.
+pub unsafe fn task_collect_garbage(worker: *mut OSWorker, shielded: bool) -> *mut OSWorker {
+    let stub = baml_rt_collect_garbage as *const ();
+    // SAFETY: Caller guarantees `worker` runs the current task.
+    unsafe { bridge_suspend(worker, u64::from(shielded), 0, 0, ptr::null_mut(), stub) }
 }
 
 /// Awaits the `NativeAsyncOp` at `op_ptr` and returns the worker the task resumed on and

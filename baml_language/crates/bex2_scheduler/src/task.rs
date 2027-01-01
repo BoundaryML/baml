@@ -30,7 +30,7 @@ use crate::{
     park::TimerHandle,
     scheduler::SchedulerWakeGate,
     sync::{CancelNode, ChannelWaiter, Ticket},
-    sync_primitives::{AtomicU32, WakeFlag},
+    sync_primitives::{AtomicPtr as LinkPtr, AtomicU32, WakeFlag},
 };
 
 pub const TASK_FREE: u32 = 0;
@@ -136,7 +136,7 @@ pub const fn unpack_task_handle(handle: u64) -> (u32, u32) {
 pub const RUN_ITEM_TAG_NATIVE_FUTURE: usize = 1;
 
 /// Pointer-tagged runnable work item carried in every `OSWorker`'s `next_run_item`,
-/// 256-slot [`crate::ChaseLevDeque`], and the Vyukov MPSC global queue.
+/// 256-slot [`crate::ChaseLevDeque`], and the global queue.
 ///
 /// - Low bit `0`: `*mut BexTask` (`align(128)`, stackful BAML coroutine).
 /// - Low bit `1`: `*mut NativeFutureTask` (`align(64)`, stackless Rust `Future`
@@ -200,6 +200,21 @@ impl RunItem {
             )
         } else {
             None
+        }
+    }
+
+    /// The link to the item below this one in the intake of [`crate::GlobalQueue`].
+    ///
+    /// # Safety
+    /// The caller must own the item, which keeps the task alive.
+    #[inline]
+    pub(crate) unsafe fn next_queued<'a>(self) -> &'a LinkPtr<u8> {
+        // SAFETY: the item points to a live task of the kind that its tag says.
+        unsafe {
+            match self.as_native_future() {
+                Some(future) => &(*future).next_queued,
+                None => &(*self.0.cast::<BexTask>()).next_queued,
+            }
         }
     }
 }
@@ -280,7 +295,7 @@ impl NativeFutureState {
 /// as a raw pointer in a [`RunItem`] or a [`RawWaker`].
 #[repr(C, align(64))]
 pub struct NativeFutureTask {
-    pub sched_next: AtomicPtr<u8>,
+    next_queued: LinkPtr<u8>,
     state: NativeFutureState,
     wake_gate: Arc<SchedulerWakeGate>,
     /// `None` once done. Accessed only by whoever set `NF_RUNNING`.
@@ -368,7 +383,7 @@ impl NativeFutureTask {
         F: Future<Output = ()> + Send + 'static,
     {
         let this = Arc::new(Self {
-            sched_next: AtomicPtr::new(ptr::null_mut()),
+            next_queued: LinkPtr::default(),
             state: NativeFutureState::scheduled(),
             wake_gate,
             future: UnsafeCell::new(Some(Box::pin(fut))),
@@ -742,8 +757,6 @@ macro_rules! bex_task {
         #[repr(C, align(128))]
         pub struct BexTask {
             $($(#[$meta])* pub $field: $ty,)*
-            /// Intrusive next pointer for the scheduler's Vyukov MPSC global queue.
-            pub sched_next: AtomicPtr<u8>,
             /// Packed atomic `(state: u32, generation: u32)` preventing TOCTOU / ABA in `wake_task`.
             pub state_and_gen: AtomicU64,
             /// Dense slab index (`0..MAX_TASK_SLAB_CHUNKS * TASKS_PER_SLAB`).
@@ -761,10 +774,11 @@ macro_rules! bex_task {
         }
 
         impl BexTask {
-            fn new_free(slab_index: u32) -> Self {
+            /// For [`BexTaskSlab`], and for models that need a task without one.
+            #[doc(hidden)]
+            pub fn new_free(slab_index: u32) -> Self {
                 Self {
                     $($field: Default::default(),)*
-                    sched_next: AtomicPtr::new(ptr::null_mut()),
                     state_and_gen: AtomicU64::new(pack_state_gen(TASK_FREE, 1)),
                     slab_index,
                     io_notified: WakeFlag::new(),
@@ -778,7 +792,6 @@ macro_rules! bex_task {
             /// Ends the run and returns the slot to `TASK_FREE`, under a new generation.
             fn reset_to_free(&mut self) {
                 $(self.$field = Default::default();)*
-                self.sched_next.store(ptr::null_mut(), Ordering::Relaxed);
                 self.io_notified.clear();
                 // Release publishes `TASK_FREE` and the new generation, so STW GC skips the slot.
                 let free = pack_state_gen(TASK_FREE, self.next_generation());
@@ -869,12 +882,14 @@ bex_task! {
     /// Caller return PC (native stackful) or global site ID (stackless) at the
     /// `spawn` site, resolved lazily to a function name when `spawn_name` is `None`.
     pub spawn_pc: usize,
+    /// The item below this one in the intake of [`crate::GlobalQueue`].
+    pub next_queued: LinkPtr<u8>,
 }
 
 // SAFETY: A `BexTask` is migrated across `OSWorker` threads via Release/Acquire
 // queue transfers; concurrent external reads synchronize via `state_and_gen` and `cancel`.
 unsafe impl Send for BexTask {}
-// SAFETY: Concurrent external access touches only atomic fields (`state_and_gen`, `io_notified`, `cancel`, `sched_next`).
+// SAFETY: Concurrent external access touches only atomic fields (`state_and_gen`, `io_notified`, `cancel`).
 unsafe impl Sync for BexTask {}
 
 // Compile-time pinned byte offsets used by naked assembly in `switch.rs`.
