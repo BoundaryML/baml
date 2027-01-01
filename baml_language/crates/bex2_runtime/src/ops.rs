@@ -1139,7 +1139,13 @@ unsafe fn read_str_and_char_len<'a>(val: Value) -> Option<(&'a str, usize)> {
     match layout {
         ObjectLayout::SmallString => {
             let s = unsafe { small_string_as_str(&*ptr.cast::<SmallStringObject>()) };
-            Some((s, s.chars().count()))
+            // `chars().count()` is slow on text this short.
+            let char_len = if s.is_ascii() {
+                s.len()
+            } else {
+                s.chars().count()
+            };
+            Some((s, char_len))
         }
         ObjectLayout::String => {
             let obj = unsafe { &*ptr.cast::<StringObject>() };
@@ -6756,7 +6762,8 @@ fn sort_primitives(elems: &mut [Value]) -> bool {
     } else if elems.iter().all(|v| v.as_boolean().is_some()) {
         elems.sort_by_key(|v| v.as_boolean());
     } else if elems.iter().all(is_str) {
-        elems.sort_by(|a, b| unsafe { read_str(*a).cmp(&read_str(*b)) });
+        let text = |v: &Value| unsafe { read_str(*v) }.unwrap_or("");
+        elems.sort_by(|a, b| text(a).cmp(text(b)));
     } else if elems.iter().all(is_big) {
         elems.sort_by(|a, b| unsafe { bigint_cmp(*a, *b) });
     } else {
