@@ -24,6 +24,7 @@ mod function;
 pub mod host;
 mod json;
 mod library;
+pub mod realized_ty;
 pub mod sysops;
 #[cfg(test)]
 mod tests;
@@ -39,6 +40,10 @@ pub use indexmap::IndexMap;
 pub use json::{decode_json, encode_json};
 pub use library::{FunctionDecl, Library, LibrarySlot, Program, TypeDecl};
 pub use num_bigint::BigInt;
+pub use realized_ty::{
+    Freshness, FunctionParamMode, FunctionParamTy, Literal, RealizedTy, WireHead,
+    decode_realized_ty,
+};
 pub use serde_json;
 pub use sysops::{
     EnvHandler, EnvMode, EnvProvider, HttpClient, HttpError, HttpHandler, HttpMode, HttpRequest,

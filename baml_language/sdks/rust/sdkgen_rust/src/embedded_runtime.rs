@@ -42,6 +42,10 @@ const RUNTIME_MODULES: &[(&str, &str)] = &[
         include_str!("../../bridge_native/src/library.rs"),
     ),
     (
+        "src/baml_bridge/realized_ty.rs",
+        include_str!("../../bridge_native/src/realized_ty.rs"),
+    ),
+    (
         "src/baml_bridge/sysops.rs",
         include_str!("../../bridge_native/src/sysops.rs"),
     ),
