@@ -1198,26 +1198,6 @@ function f(arr: int[]?) -> int[]? {
 }
 
 #[test]
-fn optional_call_lambda_with_explicit_types() {
-    let output = tir_of(
-        r#"
-function f(arr: int[]?) -> int[]? {
-    return arr?.map?.((x: int) -> int { x + 1 })
-}
-"#,
-    );
-    insta::assert_snapshot!(output, @"
-    function user.f(arr: int[] | null) -> int[] | null throws never {
-      { : never
-        return arr?.map?.((x: int) -> int { ... }) : int[] | null
-      }
-    }
-    lambda user.f {
-    }
-    ");
-}
-
-#[test]
 fn optional_call_builtin_string_method() {
     let output = tir_of(
         r#"

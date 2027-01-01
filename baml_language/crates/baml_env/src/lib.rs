@@ -93,7 +93,16 @@ pub mod agent {
 
         #[test]
         fn every_existing_marker_has_a_bounded_label() {
-            for &(marker, label) in AGENT_ENV_VARS {
+            let expected = [
+                ("CLAUDECODE", "claude"),
+                ("CODEX_SANDBOX", "codex"),
+                ("PI_CODING_AGENT", "pi"),
+                ("OPENCODE_CLIENT", "opencode"),
+                ("CURSOR_TRACE_ID", "cursor"),
+                ("REPL_ID", "replit"),
+                ("ANTIGRAVITY_AGENT", "antigravity"),
+            ];
+            for (marker, label) in expected {
                 assert_eq!(
                     detect_with(|name| (name == marker).then(|| "private-session-value".into()))
                         .unwrap()

@@ -23,7 +23,7 @@ use bex2_embed::{
         ClockMode, DelegatedMode, EnvMode, HostSysops, OpId, OsHost, SysopHost, SysopKind,
         SysopPolicy, SysopPolicyTable, SysopProfile, SysopStatus, complete_sysop,
     },
-    version::{CONTRACT_VERSION, runtime_contract_version},
+    version::runtime_contract_version,
 };
 use bex2_heap_types::{AbiFn, AbiPtr};
 
@@ -41,8 +41,7 @@ fn empty_tables() -> ProgramTables {
 
 #[test]
 fn contract_version_and_sysops_profiles() {
-    assert_eq!(runtime_contract_version(), CONTRACT_VERSION);
-    assert_eq!(CONTRACT_VERSION, (1, 0));
+    assert_eq!(runtime_contract_version(), (1, 0));
 
     let native = SysopPolicyTable::from_profile(SysopProfile::NativeFull);
     for kind in SysopKind::ALL {

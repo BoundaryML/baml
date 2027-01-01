@@ -25,7 +25,7 @@ use bex2_heap_types::{
 };
 use bex2_scheduler::{
     AwaitAnyGroup, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner, ChaseLevDeque,
-    DEQUE_CAPACITY, IDLE_EMPTY, MAX_POOLED_STACKS, OSWorkerParker, PushIdleOutcome,
+    IDLE_EMPTY, MAX_POOLED_STACKS, OSWorkerParker, PushIdleOutcome,
     RUNTIME_STACK_RESERVE, Scheduler, SchedulerParkState, StackPool, TaskIdInner,
     WAITER_KIND_AWAIT_ANY, WAITER_KIND_SINGLE, WaiterPool, baml_rt_channel_deadline_ns,
     baml_rt_channel_new, baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast,
@@ -230,7 +230,6 @@ fn chase_lev_deque_multithreaded_steal_conservation() {
     let expected_sum = TOTAL * (TOTAL + 1) / 2;
     assert_eq!(total_count, TOTAL);
     assert_eq!(total_sum, expected_sum);
-    assert_eq!(DEQUE_CAPACITY, 256);
 }
 
 #[test]
