@@ -66,7 +66,7 @@ If you cannot run `./scripts/setup-dev.sh`, install `rustup` and `mise`, then ru
 
 ### Rust Workspace (`baml_language/`)
 
-The compiler (`compiler2`), BEX2 native Cranelift and WebAssembly runtimes, `baml-cli`, LSP server (`baml_lsp_server`), and host-language SDK code generators and runtimes (`sdks/`) live in `baml_language/`.
+The compiler (`compiler2`), BEX2 native Cranelift and WebAssembly runtimes, `baml-cli`, LSP server (`baml_lsp`), and host-language SDK code generators and runtimes (`sdks/`) live in `baml_language/`.
 
 Run the following commands from `baml_language/`:
 

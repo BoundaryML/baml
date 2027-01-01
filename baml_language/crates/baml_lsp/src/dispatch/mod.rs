@@ -24,12 +24,14 @@ mod notifications;
 mod proto;
 mod requests;
 
-pub use requests::{initialize_result, server_capabilities};
+#[cfg(test)]
+pub(crate) use requests::server_capabilities;
 
 use crate::{
     error::LspError,
     executor::spawn_read,
-    state::{GlobalState, OwnerEvent, Responder, SessionKey, SessionLifecycle},
+    lsp_ingress::{CancellationToken, SessionId},
+    state::{GlobalState, OwnerEvent, Responder},
 };
 
 macro_rules! lsp_request_type {
@@ -82,17 +84,13 @@ macro_rules! define_request_tables {
             /// returns; snapshot requests respond from
             /// [`GlobalState::handle_event`] once their job reports back.
             /// `respond` is called exactly once either way.
-            pub fn dispatch_request(
+            pub(crate) fn dispatch_request(
                 &mut self,
-                session: SessionKey,
+                session: SessionId,
                 req: lsp_server::Request,
+                cancellation: Option<CancellationToken>,
                 respond: Responder,
             ) {
-                if let Err(error) = self.admit_request(session, &req.method) {
-                    respond(Err(error));
-                    return;
-                }
-                let request_id = req.id.clone();
                 match req.method.as_str() {
                     $(
                         lsp_request_method!($owner_method) => {
@@ -131,7 +129,9 @@ macro_rules! define_request_tables {
                                 }
                             };
                             let snap = self.snapshot(cx);
-                            self.register_read(session, request_id.clone(), snap.cancellation_token());
+                            if let Some(cancel) = &cancellation {
+                                cancel.attach_salsa(snap.cancellation_token());
+                            }
                             let handle = self.handle();
                             spawn_read(
                                 self.request_executor(),
@@ -145,7 +145,6 @@ macro_rules! define_request_tables {
                                 },
                                 move |outcome| {
                                     handle.post(OwnerEvent::Call(Box::new(move |state| {
-                                        state.finish_read(session, &request_id);
                                         match outcome {
                                             Ok(Ok((result, commit))) => {
                                                 if let Some(commit) = commit {
@@ -183,7 +182,9 @@ macro_rules! define_request_tables {
                                 }
                             };
                             let snap = self.snapshot(cx);
-                            self.register_read(session, request_id.clone(), snap.cancellation_token());
+                            if let Some(cancel) = &cancellation {
+                                cancel.attach_salsa(snap.cancellation_token());
+                            }
                             let handle = self.handle();
                             spawn_read(
                                 self.request_executor(),
@@ -194,8 +195,6 @@ macro_rules! define_request_tables {
                                     result.and_then(to_value)
                                 },
                                 move |outcome| handle.post(OwnerEvent::RequestDone {
-                                    session,
-                                    request_id,
                                     respond,
                                     outcome,
                                 }),
@@ -212,9 +211,9 @@ macro_rules! define_request_tables {
 macro_rules! define_notification_table {
     ( $($method:tt => $handler:ident),* $(,)? ) => {
         impl GlobalState {
-            pub fn dispatch_notification(
+            pub(crate) fn dispatch_notification(
                 &mut self,
-                session: SessionKey,
+                session: SessionId,
                 notif: lsp_server::Notification,
             ) -> Result<(), LspError> {
                 match notif.method.as_str() {
@@ -261,7 +260,6 @@ define_request_tables! {
 define_notification_table! {
     "initialized" => initialized,
     "exit" => exit,
-    "$/cancelRequest" => cancel_request,
     "$/setTrace" => set_trace,
     "textDocument/didOpen" => did_open,
     "textDocument/didChange" => did_change,
@@ -274,25 +272,4 @@ define_notification_table! {
     "workspace/didCreateFiles" => did_create_files,
     "workspace/didRenameFiles" => did_rename_files,
     "workspace/didDeleteFiles" => did_delete_files,
-}
-
-impl GlobalState {
-    fn admit_request(&self, session: SessionKey, method: &str) -> Result<(), LspError> {
-        let lifecycle = self.session(session)?.lifecycle;
-        let is_initialize = method == lsp_request_method!("initialize");
-        match (lifecycle, is_initialize) {
-            (SessionLifecycle::Uninitialized, true) | (SessionLifecycle::Initialized, false) => {
-                Ok(())
-            }
-            (SessionLifecycle::Uninitialized, false) => Err(LspError::ServerNotInitialized(
-                format!("{method} before initialize"),
-            )),
-            (SessionLifecycle::Initialized | SessionLifecycle::ShuttingDown, true) => Err(
-                LspError::RequestFailed("initialize was already received".to_owned()),
-            ),
-            (SessionLifecycle::ShuttingDown, false) => {
-                Err(LspError::RequestFailed(format!("{method} after shutdown")))
-            }
-        }
-    }
 }

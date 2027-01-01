@@ -82,8 +82,7 @@ baml_project_root = { path = "crates/baml_project_root" }
 baml_db = { path = "crates/baml_db" }
 baml_fmt = { path = "crates/baml_fmt" }
 baml_ide = { path = "crates/baml_ide" }
-baml_lsp = { path = "crates/baml_lsp" }
-baml_lsp_server = { path = "crates/baml_lsp_server", default-features = false }
+baml_lsp = { path = "crates/baml_lsp", default-features = false }
 baml_release = { path = "crates/baml_release" }
 bex2_abi = { path = "crates/bex2_abi" }
 bex2_async_io = { path = "crates/bex2_async_io" }

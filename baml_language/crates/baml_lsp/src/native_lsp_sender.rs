@@ -1,27 +1,31 @@
 //! Native LSP client sender over a crossbeam channel to the stdio writer.
 //!
-//! Reserves bounded [`crate::OutboundFrame`]s against the process outbound
-//! budget and enqueues them for the stdout writer thread. Saturation and
-//! oversize are reported as distinct outcomes instead of blocking or silently
-//! dropping; the writer queue is always bounded. This is the stdio session's
-//! [`Sink`](crate::lsp_runtime::Sink) and doubles as a session-less
+//! Reserves bounded [`crate::stdio::OutboundFrame`]s against the process
+//! outbound budget and enqueues them for the stdout writer thread. Saturation
+//! and oversize are reported as distinct outcomes instead of blocking or
+//! silently dropping; the writer queue is always bounded. This is the stdio
+//! session's [`Sink`](crate::lsp_runtime::Sink) and doubles as a session-less
 //! [`ClientSender`] for the host itself.
 
 use std::sync::{Arc, Weak};
 
-use baml_lsp::{LspError, state::ClientSender};
 use crossbeam_channel::Sender;
 
-use crate::{OutboundBudget, OutboundFrame, OutboundReserveError, lsp_runtime::SinkDelivery};
+use crate::{
+    error::LspError,
+    lsp_runtime::SinkDelivery,
+    state::ClientSender,
+    stdio::{OutboundBudget, OutboundFrame, OutboundReserveError},
+};
 
 #[derive(Clone)]
-pub struct NativeLspSender {
+pub(crate) struct NativeLspSender {
     weak: Weak<Sender<OutboundFrame>>,
     budget: Weak<OutboundBudget>,
 }
 
 impl NativeLspSender {
-    pub fn new(sender: &Arc<Sender<OutboundFrame>>, budget: &Arc<OutboundBudget>) -> Self {
+    pub(crate) fn new(sender: &Arc<Sender<OutboundFrame>>, budget: &Arc<OutboundBudget>) -> Self {
         Self {
             weak: Arc::downgrade(sender),
             budget: Arc::downgrade(budget),
@@ -31,7 +35,7 @@ impl NativeLspSender {
     /// Non-blocking delivery with the sink vocabulary: the writer channel and
     /// the budget both bound memory, so a full queue is transient
     /// backpressure, never closure.
-    pub fn deliver(&self, message: &lsp_server::Message) -> SinkDelivery {
+    pub(crate) fn deliver(&self, message: &lsp_server::Message) -> SinkDelivery {
         let (Some(sender), Some(budget)) = (self.weak.upgrade(), self.budget.upgrade()) else {
             return SinkDelivery::Closed;
         };
@@ -106,7 +110,7 @@ mod tests {
         let sender = NativeLspSender::new(&tx, &budget);
         let oversized = lsp_server::Message::Notification(lsp_server::Notification::new(
             "test/oversized".to_string(),
-            serde_json::Value::String("x".repeat(crate::MAX_OUTBOUND_FRAME_BYTES + 1)),
+            serde_json::Value::String("x".repeat(crate::stdio::MAX_OUTBOUND_FRAME_BYTES + 1)),
         ));
 
         assert!(matches!(

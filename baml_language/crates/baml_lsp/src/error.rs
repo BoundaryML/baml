@@ -1,11 +1,22 @@
 use std::path::PathBuf;
 
+/// Failure starting or running the language server.
+#[derive(Debug, thiserror::Error)]
+pub enum ServerError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid ingress limits: {0}")]
+    InvalidLimits(String),
+    #[error("LSP client sent exit before completing shutdown")]
+    AbnormalExit,
+}
+
 /// Every failure a request or notification handler can report.
 ///
 /// Serialized to the wire exclusively through [`LspError::to_response_error`];
 /// the legacy `-32001 UnknownErrorCode` is never emitted.
 #[derive(Debug, thiserror::Error)]
-pub enum LspError {
+pub(crate) enum LspError {
     #[error("{0}")]
     NotificationExtractError(lsp_server::ExtractError<lsp_server::Notification>),
     #[error("Notification not supported: {0}")]
@@ -22,8 +33,6 @@ pub enum LspError {
     OutboundSaturated,
     #[error("LSP outbound frame exceeds the transport limit")]
     OutboundOversized,
-    #[error("Invalid command arguments for command: {command}: {message}")]
-    InvalidCommandArguments { command: String, message: String },
     #[error("File not found: {}", .0.display())]
     FileNotFound(PathBuf),
     #[error("Path is invalid: {}: {message}", path.display())]
@@ -46,12 +55,11 @@ pub enum LspError {
 
 impl LspError {
     #[must_use]
-    pub fn to_response_error(&self) -> lsp_server::ResponseError {
+    pub(crate) fn to_response_error(&self) -> lsp_server::ResponseError {
         use lsp_server::ErrorCode;
         let code = match self {
             LspError::NotificationExtractError(_)
             | LspError::RequestExtractError(_)
-            | LspError::InvalidCommandArguments { .. }
             | LspError::InvalidParams(_) => ErrorCode::InvalidParams,
             LspError::NotificationNotSupported(_) | LspError::RequestNotSupported(_) => {
                 ErrorCode::MethodNotFound

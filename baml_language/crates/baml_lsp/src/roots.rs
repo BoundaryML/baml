@@ -11,10 +11,10 @@ use std::{
 
 use baml_base::{Name, SourceRoot, SourceRootKind};
 
-pub const BUILTIN_PREFIX: &str = "<builtin>";
+pub(crate) const BUILTIN_PREFIX: &str = "<builtin>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RootEntry {
+pub(crate) struct RootEntry {
     pub root: SourceRoot,
     pub path: PathBuf,
     /// What the package calls itself in `[package].name`, or `None` when it
@@ -26,14 +26,14 @@ pub struct RootEntry {
 }
 
 #[derive(Debug, Default)]
-pub struct RootsView {
+pub(crate) struct RootsView {
     entries: Vec<RootEntry>,
     by_path: Vec<(PathBuf, usize)>,
     stdlib_dir: Option<PathBuf>,
 }
 
 impl RootsView {
-    pub fn new(entries: Vec<RootEntry>, stdlib_dir: Option<PathBuf>) -> Arc<Self> {
+    pub(crate) fn new(entries: Vec<RootEntry>, stdlib_dir: Option<PathBuf>) -> Arc<Self> {
         let mut by_path: Vec<(PathBuf, usize)> = entries
             .iter()
             .enumerate()
@@ -47,19 +47,20 @@ impl RootsView {
         })
     }
 
-    pub fn entries(&self) -> &[RootEntry] {
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> &[RootEntry] {
         &self.entries
     }
 
-    pub fn iter_kind(&self, kind: SourceRootKind) -> impl Iterator<Item = &RootEntry> + '_ {
+    pub(crate) fn iter_kind(&self, kind: SourceRootKind) -> impl Iterator<Item = &RootEntry> + '_ {
         self.entries.iter().filter(move |entry| entry.kind == kind)
     }
 
-    pub fn workspace_roots(&self) -> impl Iterator<Item = &RootEntry> + '_ {
+    pub(crate) fn workspace_roots(&self) -> impl Iterator<Item = &RootEntry> + '_ {
         self.iter_kind(SourceRootKind::Workspace)
     }
 
-    pub fn root_for_path(&self, path: &Path) -> Option<&RootEntry> {
+    pub(crate) fn root_for_path(&self, path: &Path) -> Option<&RootEntry> {
         // Every prefix of `path` sorts at or before `path`, and among the
         // prefixes of one path the longer sorts later — so walking backwards
         // from `path`'s insertion point meets the longest prefix first.
@@ -73,13 +74,13 @@ impl RootsView {
             .map(|(_, index)| &self.entries[*index])
     }
 
-    pub fn is_root_directory(&self, path: &Path) -> bool {
+    pub(crate) fn is_root_directory(&self, path: &Path) -> bool {
         self.by_path
             .binary_search_by(|(root_path, _)| root_path.as_path().cmp(path))
             .is_ok()
     }
 
-    pub fn to_db_path(&self, presentation_path: &Path) -> PathBuf {
+    pub(crate) fn to_db_path(&self, presentation_path: &Path) -> PathBuf {
         match self
             .stdlib_dir
             .as_ref()

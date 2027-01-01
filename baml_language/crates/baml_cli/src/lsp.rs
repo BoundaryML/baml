@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Result;
-use baml_lsp_server::run_server;
+use baml_lsp::run_server;
 use clap::Args;
 
 use crate::{

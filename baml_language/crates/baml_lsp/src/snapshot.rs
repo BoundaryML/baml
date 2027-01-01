@@ -22,7 +22,7 @@ use crate::{
 };
 
 #[derive(Debug, Clone)]
-pub struct RequestCx {
+pub(crate) struct RequestCx {
     pub encoding: PositionEncoding,
     pub snippet_support: bool,
     pub token_baselines: Arc<std::collections::HashMap<PathBuf, TokenBaseline>>,
@@ -38,7 +38,7 @@ impl Default for RequestCx {
     }
 }
 
-pub struct Snapshot {
+pub(crate) struct Snapshot {
     db: ProjectDatabase,
     revision: SourceRevision,
     roots: Arc<RootsView>,
@@ -72,33 +72,33 @@ impl Snapshot {
         }
     }
 
-    pub fn db(&self) -> &ProjectDatabase {
+    pub(crate) fn db(&self) -> &ProjectDatabase {
         &self.db
     }
 
-    pub fn revision(&self) -> SourceRevision {
+    pub(crate) fn revision(&self) -> SourceRevision {
         self.revision
     }
 
-    pub fn roots(&self) -> &RootsView {
+    pub(crate) fn roots(&self) -> &RootsView {
         &self.roots
     }
 
-    pub fn open_documents(&self) -> &OpenDocuments {
+    pub(crate) fn open_documents(&self) -> &OpenDocuments {
         &self.open_documents
     }
 
-    pub fn cx(&self) -> &RequestCx {
+    pub(crate) fn cx(&self) -> &RequestCx {
         &self.cx
     }
 
-    pub fn cancellation_token(&self) -> salsa::CancellationToken {
+    pub(crate) fn cancellation_token(&self) -> salsa::CancellationToken {
         salsa::Database::cancellation_token(&self.db)
     }
 }
 
 #[derive(Debug)]
-pub enum TaskFailure {
+pub(crate) enum TaskFailure {
     Cancelled(salsa::Cancelled),
     Panicked(String),
 }
@@ -144,7 +144,7 @@ impl From<TaskFailure> for LspError {
 /// Salsa's own catch is innermost (it re-raises foreign payloads), the real
 /// panic catch outermost. Both take `AssertUnwindSafe`: the closure borrows a
 /// `!Sync` database handle, which is the rust-analyzer precedent.
-pub fn run_guarded<T>(
+pub(crate) fn run_guarded<T>(
     snap: &Snapshot,
     f: impl FnOnce(&Snapshot) -> Result<T, LspError>,
 ) -> Result<Result<T, LspError>, TaskFailure> {

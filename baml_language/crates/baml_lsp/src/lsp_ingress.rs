@@ -2,18 +2,13 @@
 //!
 //! The scheduler is deliberately synchronous: callers put one instance behind
 //! their process-owned mutex and submit [`lsp_server::Message`] frames to it.
-//! It owns admission ordering, lifecycle validation, request response
-//! ownership, and bounded memory accounting; handlers still own the actual LSP
-//! operation.
-//!
-//! Cancellation tokens returned by this module are operation-owned response
-//! signals: claiming one settles who answers the client. The running query is
-//! cancelled separately: the host forwards the `$/cancelRequest` to the owner
-//! thread, where the protocol layer cancels the read's snapshot Salsa token
-//! and the query unwinds instead of completing into a claimed response.
+//! It owns session identity, the single lifecycle FSM, admission ordering,
+//! request response ownership, cancellation (including attached Salsa snapshot
+//! cancellation tokens), and bounded memory accounting; handlers still own the
+//! actual LSP operation.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -21,75 +16,115 @@ use std::{
 };
 
 use lsp_server::{Message, RequestId};
+use parking_lot::Mutex;
 
-/// Operation-owned cancellation flag handed to a running request's handler.
+/// Operation-owned cancellation handle shared between the scheduler and a
+/// running request's handler.
 ///
-/// Set exactly once, by the scheduler, when a `$/cancelRequest` wins response
+/// Set at most once, by the scheduler, when a `$/cancelRequest` wins response
 /// ownership of a running request whose policy is
 /// [`CancellationBehavior::SignalAtSafePoints`], or when the owning session
-/// terminates. It is a plain flag for handlers to poll at safe boundaries; it
-/// is not Salsa's per-snapshot token, and the scheduler never unwinds anything.
+/// terminates. A snapshot-backed read attaches its `salsa::CancellationToken`
+/// via [`Self::attach_salsa`], so cancellation immediately unwinds the running
+/// Salsa query at its next query entry without forwarding a synthetic
+/// notification to the owner thread.
 #[derive(Debug, Clone, Default)]
-pub struct CancellationToken(Arc<AtomicBool>);
+pub(crate) struct CancellationToken(Arc<CancellationState>);
+
+#[derive(Debug, Default)]
+struct CancellationState {
+    cancelled: AtomicBool,
+    salsa: Mutex<Option<salsa::CancellationToken>>,
+}
 
 impl CancellationToken {
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+    pub(crate) fn cancel(&self) {
+        let salsa = {
+            let mut guard = self.0.salsa.lock();
+            self.0.cancelled.store(true, Ordering::Release);
+            guard.take()
+        };
+        if let Some(token) = salsa {
+            token.cancel();
+        }
     }
 
+    pub(crate) fn attach_salsa(&self, token: salsa::CancellationToken) {
+        let cancel_now = {
+            let mut guard = self.0.salsa.lock();
+            if self.0.cancelled.load(Ordering::Acquire) {
+                Some(token)
+            } else {
+                *guard = Some(token);
+                None
+            }
+        };
+        if let Some(token) = cancel_now {
+            token.cancel();
+        }
+    }
+
+    #[cfg(test)]
     #[must_use]
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::Acquire)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SessionId(u64);
+pub(crate) struct SessionId(u64);
 
 impl SessionId {
     #[must_use]
-    pub const fn get(self) -> u64 {
+    pub(crate) const fn get(self) -> u64 {
         self.0
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn from_raw(id: u64) -> Self {
+        Self(id)
     }
 }
 
 /// Request response identity. Request IDs may be reused across sessions, so a
 /// bare [`RequestId`] is never sufficient.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ResponseToken {
+pub(crate) struct ResponseToken {
     session_id: SessionId,
     request_id: RequestId,
 }
 
 impl ResponseToken {
     #[must_use]
-    pub const fn session_id(&self) -> SessionId {
+    pub(crate) const fn session_id(&self) -> SessionId {
         self.session_id
     }
 
     #[must_use]
-    pub const fn request_id(&self) -> &RequestId {
+    pub(crate) const fn request_id(&self) -> &RequestId {
         &self.request_id
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct IngressSequence(u64);
+pub(crate) struct IngressSequence(u64);
 
+#[cfg(test)]
 impl IngressSequence {
     #[must_use]
-    pub const fn get(self) -> u64 {
+    pub(crate) const fn get(self) -> u64 {
         self.0
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LifecycleState {
+pub(crate) enum LifecycleState {
     PreInitialize,
     InitializeResponding,
     InitializeResponded,
@@ -100,7 +135,7 @@ pub enum LifecycleState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AdmissionClass {
+pub(crate) enum AdmissionClass {
     /// Read-only editor queries and formatting. These use the smaller read
     /// budget and are rejected rather than backpressuring mutation traffic.
     Read,
@@ -117,22 +152,23 @@ impl AdmissionClass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CancellationBehavior {
+pub(crate) enum CancellationBehavior {
     SignalAtSafePoints,
+    #[cfg(test)]
     ClaimResponseOnly,
     /// Once running, cancellation is a no-op. Queued work is still removable.
     NonCancellableWhenRunning,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MessagePolicy {
+pub(crate) struct MessagePolicy {
     pub class: AdmissionClass,
     pub cancellation: CancellationBehavior,
 }
 
 impl MessagePolicy {
     #[must_use]
-    pub const fn read() -> Self {
+    pub(crate) const fn read() -> Self {
         Self {
             class: AdmissionClass::Read,
             cancellation: CancellationBehavior::SignalAtSafePoints,
@@ -140,7 +176,7 @@ impl MessagePolicy {
     }
 
     #[must_use]
-    pub const fn side_effecting(cancellation: CancellationBehavior) -> Self {
+    pub(crate) const fn side_effecting(cancellation: CancellationBehavior) -> Self {
         Self {
             class: AdmissionClass::SideEffecting,
             cancellation,
@@ -151,7 +187,7 @@ impl MessagePolicy {
     /// override ordinary custom requests, but known lifecycle and mutation
     /// methods are always upgraded to their protected class.
     #[must_use]
-    pub fn for_message(message: &Message) -> Self {
+    pub(crate) fn for_message(message: &Message) -> Self {
         match message {
             Message::Request(request) => match request.method.as_str() {
                 "initialize" | "shutdown" => Self {
@@ -203,7 +239,7 @@ impl MessagePolicy {
 /// A request reserves `response_reservation_bytes` until its response has been
 /// ordered onto the owning session's sink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IngressLimits {
+pub(crate) struct IngressLimits {
     pub normal_items: usize,
     pub normal_bytes: usize,
     pub reserved_items: usize,
@@ -236,7 +272,7 @@ impl Default for IngressLimits {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum LimitsError {
+pub(crate) enum LimitsError {
     #[error("all ingress capacities and the response reservation must be non-zero")]
     ZeroCapacity,
     #[error("read capacity must fit inside normal capacity")]
@@ -248,6 +284,14 @@ pub enum LimitsError {
 }
 
 impl IngressLimits {
+    pub(crate) fn runtime_default() -> Self {
+        Self {
+            outbound_response_bytes: 64 * 1024 * 1024,
+            response_reservation_bytes: 4 * 1024 * 1024,
+            ..Self::default()
+        }
+    }
+
     fn validate(self) -> Result<Self, LimitsError> {
         if self.normal_items == 0
             || self.normal_bytes == 0
@@ -279,8 +323,9 @@ impl IngressLimits {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct QueueUsage {
+pub(crate) struct QueueUsage {
     pub items: usize,
     pub bytes: usize,
     pub read_items: usize,
@@ -292,29 +337,39 @@ pub struct QueueUsage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProtocolErrorKind {
+pub(crate) enum ProtocolErrorKind {
+    #[cfg(test)]
     ParseError,
     InvalidRequest,
     ServerNotInitialized,
+    #[cfg(test)]
     MethodNotFound,
+    #[cfg(test)]
     InvalidParams,
+    #[cfg(test)]
     InternalError,
     RequestCanceled,
+    #[cfg(test)]
     ContentModified,
     RequestFailed,
 }
 
 impl ProtocolErrorKind {
     #[must_use]
-    pub const fn json_rpc_code(self) -> i32 {
+    pub(crate) const fn json_rpc_code(self) -> i32 {
         match self {
+            #[cfg(test)]
             Self::ParseError => -32700,
             Self::InvalidRequest => -32600,
             Self::ServerNotInitialized => -32002,
+            #[cfg(test)]
             Self::MethodNotFound => -32601,
+            #[cfg(test)]
             Self::InvalidParams => -32602,
+            #[cfg(test)]
             Self::InternalError => -32603,
             Self::RequestCanceled => -32800,
+            #[cfg(test)]
             Self::ContentModified => -32801,
             Self::RequestFailed => -32803,
         }
@@ -322,7 +377,7 @@ impl ProtocolErrorKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProtocolError {
+pub(crate) struct ProtocolError {
     pub kind: ProtocolErrorKind,
     pub message: String,
 }
@@ -337,15 +392,14 @@ impl ProtocolError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackpressureReason {
-    NormalCapacity,
-    ReservedCapacity,
-    ControlCapacity,
-    OutboundResponseCapacity,
+pub(crate) enum BackpressureReason {
+    Normal,
+    Reserved,
+    OutboundResponse,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DropReason {
+pub(crate) enum DropReason {
     NotificationBeforeInitialized,
     InitializedInWrongState,
     NotificationAfterShutdown,
@@ -356,7 +410,7 @@ pub enum DropReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AdmissionResult {
+pub(crate) enum AdmissionResult {
     Admitted {
         sequence: IngressSequence,
         response_token: Option<ResponseToken>,
@@ -375,7 +429,7 @@ pub enum AdmissionResult {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ControlAdmission {
+pub(crate) enum ControlAdmission {
     Admitted,
     Duplicate,
     Backpressure,
@@ -386,69 +440,62 @@ pub enum ControlAdmission {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResponseOutcome {
+pub(crate) enum ResponseOutcome {
     Success,
     Error,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResponseClaim {
+pub(crate) enum ResponseClaim {
     Claimed,
     AlreadyClaimed,
     UnknownOrSuperseded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResponseOrder {
+pub(crate) enum ResponseOrder {
     Ordered,
     UnknownOrSuperseded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResponseSizeError {
+pub(crate) enum ResponseSizeError {
     UnknownOrSuperseded,
     ExceedsReservation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OutstandingState {
+pub(crate) enum OutstandingState {
     Queued,
     Running,
     Responded,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnedDocument {
-    pub uri: String,
-    pub version: Option<i32>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerminationReason {
+pub(crate) enum TerminationReason {
     NormalExit,
     EarlyExit,
     TransportClosed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionTermination {
-    pub session_id: SessionId,
-    pub prior_lifecycle: LifecycleState,
-    pub final_lifecycle: LifecycleState,
-    pub reason: TerminationReason,
-    pub dropped_normal_items: usize,
-    pub dropped_control_items: usize,
-    pub revoked_response_tokens: Vec<ResponseToken>,
-    pub owned_documents: Vec<OwnedDocument>,
+pub(crate) struct SessionTermination {
+    pub(crate) session_id: SessionId,
+    pub(crate) prior_lifecycle: LifecycleState,
+    pub(crate) final_lifecycle: LifecycleState,
+    pub(crate) reason: TerminationReason,
+    pub(crate) dropped_normal_items: usize,
+    pub(crate) dropped_control_items: usize,
+    pub(crate) revoked_response_tokens: Vec<ResponseToken>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenSession {
+pub(crate) struct OpenSession {
     pub session_id: SessionId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CancelEffect {
+pub(crate) enum CancelEffect {
     Respond {
         response_token: ResponseToken,
         was_running: bool,
@@ -459,23 +506,23 @@ pub enum CancelEffect {
 }
 
 #[derive(Debug)]
-pub enum SchedulerEvent {
+pub(crate) enum SchedulerEvent {
     Control(CancelEffect),
     Dispatch(DispatchItem),
 }
 
 #[derive(Debug)]
-pub struct DispatchItem {
+pub(crate) struct DispatchItem {
+    #[cfg(test)]
     pub sequence: IngressSequence,
     pub session_id: SessionId,
-    pub class: AdmissionClass,
     pub message: Message,
     pub response_token: Option<ResponseToken>,
     pub cancellation: Option<CancellationToken>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionConfigError {
+pub(crate) enum SessionConfigError {
     UnknownSession,
     WrongLifecycle(LifecycleState),
     AlreadySet,
@@ -507,7 +554,6 @@ struct OutstandingRequest {
 struct Session {
     lifecycle: LifecycleState,
     capabilities: Option<Arc<serde_json::Value>>,
-    documents: BTreeMap<String, Option<i32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -518,7 +564,6 @@ struct FullChangeKey {
 struct QueuedItem {
     sequence: IngressSequence,
     session_id: SessionId,
-    class: AdmissionClass,
     charge_bytes: usize,
     read_charge: bool,
     message: Message,
@@ -536,7 +581,7 @@ struct QueuedCancel {
     charge_bytes: usize,
 }
 
-pub struct IngressScheduler {
+pub(crate) struct IngressScheduler {
     limits: IngressLimits,
     next_session_id: u64,
     next_sequence: u64,
@@ -555,7 +600,7 @@ pub struct IngressScheduler {
 }
 
 impl IngressScheduler {
-    pub fn new(limits: IngressLimits) -> Result<Self, LimitsError> {
+    pub(crate) fn new(limits: IngressLimits) -> Result<Self, LimitsError> {
         let limits = limits.validate()?;
         Ok(Self {
             limits,
@@ -576,7 +621,7 @@ impl IngressScheduler {
         })
     }
 
-    pub fn open_session(&mut self) -> OpenSession {
+    pub(crate) fn open_session(&mut self) -> OpenSession {
         let session_id = SessionId(self.next_session_id);
         self.next_session_id = self.next_session_id.saturating_add(1);
         self.sessions.insert(
@@ -584,18 +629,22 @@ impl IngressScheduler {
             Session {
                 lifecycle: LifecycleState::PreInitialize,
                 capabilities: None,
-                documents: BTreeMap::new(),
             },
         );
         OpenSession { session_id }
     }
 
     #[must_use]
-    pub fn lifecycle(&self, session_id: SessionId) -> Option<LifecycleState> {
+    pub(crate) fn has_session(&self, session_id: SessionId) -> bool {
+        self.sessions.contains_key(&session_id)
+    }
+
+    #[must_use]
+    pub(crate) fn lifecycle(&self, session_id: SessionId) -> Option<LifecycleState> {
         self.sessions.get(&session_id).map(|s| s.lifecycle)
     }
 
-    pub fn set_negotiated_capabilities(
+    pub(crate) fn set_negotiated_capabilities(
         &mut self,
         session_id: SessionId,
         capabilities: serde_json::Value,
@@ -616,45 +665,9 @@ impl IngressScheduler {
         Ok(())
     }
 
-    /// Records an applied didOpen. Call this from the mutation handler's commit
-    /// point, not merely when the notification is admitted.
-    pub fn record_document_open(
-        &mut self,
-        session_id: SessionId,
-        uri: impl Into<String>,
-        version: Option<i32>,
-    ) -> bool {
-        let Some(session) = self.sessions.get_mut(&session_id) else {
-            return false;
-        };
-        session.documents.insert(uri.into(), version);
-        true
-    }
-
-    pub fn record_document_version(
-        &mut self,
-        session_id: SessionId,
-        uri: &str,
-        version: Option<i32>,
-    ) -> bool {
-        let Some(session) = self.sessions.get_mut(&session_id) else {
-            return false;
-        };
-        let Some(current) = session.documents.get_mut(uri) else {
-            return false;
-        };
-        *current = version;
-        true
-    }
-
-    pub fn record_document_close(&mut self, session_id: SessionId, uri: &str) -> bool {
-        self.sessions
-            .get_mut(&session_id)
-            .is_some_and(|session| session.documents.remove(uri).is_some())
-    }
-
+    #[cfg(test)]
     #[must_use]
-    pub fn usage(&self) -> QueueUsage {
+    pub(crate) fn usage(&self) -> QueueUsage {
         QueueUsage {
             items: self.normal_items,
             bytes: self.normal_bytes,
@@ -667,7 +680,7 @@ impl IngressScheduler {
         }
     }
 
-    pub fn admit_message(
+    pub(crate) fn admit_message(
         &mut self,
         session_id: SessionId,
         message: Message,
@@ -677,7 +690,7 @@ impl IngressScheduler {
         self.admit_message_with_policy(session_id, message, serialized_bytes, policy)
     }
 
-    pub fn admit_message_with_policy(
+    pub(crate) fn admit_message_with_policy(
         &mut self,
         session_id: SessionId,
         message: Message,
@@ -735,9 +748,7 @@ impl IngressScheduler {
                     return AdmissionResult::DuplicateRequestId(token);
                 }
                 if !self.reserve_response() {
-                    return AdmissionResult::Backpressure(
-                        BackpressureReason::OutboundResponseCapacity,
-                    );
+                    return AdmissionResult::Backpressure(BackpressureReason::OutboundResponse);
                 }
                 let role = match request.method.as_str() {
                     "initialize" => RequestRole::Initialize,
@@ -855,7 +866,6 @@ impl IngressScheduler {
         self.normal.push_back(QueuedItem {
             sequence,
             session_id,
-            class: policy.class,
             charge_bytes: serialized_bytes,
             read_charge,
             message,
@@ -873,7 +883,7 @@ impl IngressScheduler {
 
     /// Enqueues cancellation on a separate bounded path. [`Self::next_event`]
     /// always drains this path before normal work.
-    pub fn admit_cancel(
+    pub(crate) fn admit_cancel(
         &mut self,
         session_id: SessionId,
         request_id: RequestId,
@@ -908,7 +918,7 @@ impl IngressScheduler {
 
     /// Controls are returned before normal work. Popping a request transitions
     /// it atomically from queued to running and returns its safe-point token.
-    pub fn next_event(&mut self) -> Option<SchedulerEvent> {
+    pub(crate) fn next_event(&mut self) -> Option<SchedulerEvent> {
         if let Some(effect) = self.next_control() {
             return Some(SchedulerEvent::Control(effect));
         }
@@ -944,9 +954,9 @@ impl IngressScheduler {
                 Some(outstanding.cancellation.clone())
             });
             return Some(SchedulerEvent::Dispatch(DispatchItem {
+                #[cfg(test)]
                 sequence: item.sequence,
                 session_id: item.session_id,
-                class: item.class,
                 message: item.message,
                 response_token: item.response_token,
                 cancellation,
@@ -960,7 +970,7 @@ impl IngressScheduler {
     /// control can claim the response of a handler currently blocking the
     /// dispatch worker. Calling [`Self::next_event`] alone would defer that
     /// control until the synchronous handler returned.
-    pub fn next_control(&mut self) -> Option<CancelEffect> {
+    pub(crate) fn next_control(&mut self) -> Option<CancelEffect> {
         let control = self.control.pop_front()?;
         self.control_bytes -= control.charge_bytes;
         self.pending_cancels.remove(&control.token);
@@ -969,7 +979,8 @@ impl IngressScheduler {
 
     /// After a side-effecting handler crosses its documented commit point,
     /// cancellation becomes a no-op and the normal result retains ownership.
-    pub fn mark_non_cancellable(&mut self, token: &ResponseToken) -> bool {
+    #[cfg(test)]
+    pub(crate) fn mark_non_cancellable(&mut self, token: &ResponseToken) -> bool {
         let Some(outstanding) = self.outstanding.get_mut(token) else {
             return false;
         };
@@ -980,7 +991,7 @@ impl IngressScheduler {
         true
     }
 
-    pub fn claim_response(
+    pub(crate) fn claim_response(
         &mut self,
         token: &ResponseToken,
         outcome: ResponseOutcome,
@@ -1002,7 +1013,7 @@ impl IngressScheduler {
     /// Verifies that the serialized response fits the bytes reserved at request
     /// admission. Oversize responses must close the transport; they cannot be
     /// dropped or placed on an unbounded writer queue.
-    pub fn validate_response_size(
+    pub(crate) fn validate_response_size(
         &self,
         token: &ResponseToken,
         serialized_bytes: usize,
@@ -1019,7 +1030,7 @@ impl IngressScheduler {
     /// Releases the response reservation only after the response has been
     /// ordered onto the owning sink. Initialize/shutdown lifecycle transitions
     /// happen at this exact boundary.
-    pub fn response_ordered(&mut self, token: &ResponseToken) -> ResponseOrder {
+    pub(crate) fn response_ordered(&mut self, token: &ResponseToken) -> ResponseOrder {
         if !self.sessions.contains_key(&token.session_id) {
             return ResponseOrder::UnknownOrSuperseded;
         }
@@ -1056,12 +1067,13 @@ impl IngressScheduler {
         ResponseOrder::Ordered
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn outstanding_state(&self, token: &ResponseToken) -> Option<OutstandingState> {
+    pub(crate) fn outstanding_state(&self, token: &ResponseToken) -> Option<OutstandingState> {
         self.outstanding.get(token).map(|request| request.state)
     }
 
-    pub fn close_session(&mut self, session_id: SessionId) -> Option<SessionTermination> {
+    pub(crate) fn close_session(&mut self, session_id: SessionId) -> Option<SessionTermination> {
         self.terminate(session_id, TerminationReason::TransportClosed)
     }
 
@@ -1079,7 +1091,7 @@ impl IngressScheduler {
             return AdmissionResult::DuplicateRequestId(token);
         }
         if !self.reserve_response() {
-            return AdmissionResult::Backpressure(BackpressureReason::OutboundResponseCapacity);
+            return AdmissionResult::Backpressure(BackpressureReason::OutboundResponse);
         }
         self.outstanding.insert(
             token.clone(),
@@ -1141,13 +1153,13 @@ impl IngressScheduler {
             (
                 self.limits.normal_items + self.limits.reserved_items,
                 self.limits.normal_bytes + self.limits.reserved_bytes,
-                BackpressureReason::ReservedCapacity,
+                BackpressureReason::Reserved,
             )
         } else {
             (
                 self.limits.normal_items,
                 self.limits.normal_bytes,
-                BackpressureReason::NormalCapacity,
+                BackpressureReason::Normal,
             )
         };
         if self.normal_items + 1 > item_limit
@@ -1159,7 +1171,7 @@ impl IngressScheduler {
             && (self.read_items + 1 > self.limits.read_items
                 || self.read_bytes.saturating_add(bytes) > self.limits.read_bytes)
         {
-            return Err(BackpressureReason::NormalCapacity);
+            return Err(BackpressureReason::Normal);
         }
         Ok(())
     }
@@ -1345,11 +1357,6 @@ impl IngressScheduler {
             dropped_normal_items,
             dropped_control_items,
             revoked_response_tokens: tokens,
-            owned_documents: session
-                .documents
-                .into_iter()
-                .map(|(uri, version)| OwnedDocument { uri, version })
-                .collect(),
         })
     }
 }
@@ -1476,6 +1483,7 @@ fn stronger_cancellation(
     const fn strength(behavior: CancellationBehavior) -> u8 {
         match behavior {
             CancellationBehavior::SignalAtSafePoints => 0,
+            #[cfg(test)]
             CancellationBehavior::ClaimResponseOnly => 1,
             CancellationBehavior::NonCancellableWhenRunning => 2,
         }
@@ -1741,7 +1749,7 @@ mod tests {
         ));
         assert_eq!(
             scheduler.admit_message(session, full_change("file:///c.baml", 2, "c"), 20),
-            AdmissionResult::Backpressure(BackpressureReason::ReservedCapacity)
+            AdmissionResult::Backpressure(BackpressureReason::Reserved)
         );
         assert_eq!(scheduler.usage().items, 2);
     }
@@ -1891,7 +1899,7 @@ mod tests {
         };
         assert_eq!(
             scheduler.admit_message(session, request(3, "textDocument/hover"), 20),
-            AdmissionResult::Backpressure(BackpressureReason::OutboundResponseCapacity)
+            AdmissionResult::Backpressure(BackpressureReason::OutboundResponse)
         );
         assert_eq!(
             scheduler.validate_response_size(&token, 101),
@@ -2351,7 +2359,7 @@ mod tests {
         ));
         assert_eq!(
             scheduler.admit_message(session, full_change("file:///c.baml", 2, "c"), 20),
-            AdmissionResult::Backpressure(BackpressureReason::ReservedCapacity)
+            AdmissionResult::Backpressure(BackpressureReason::Reserved)
         );
     }
 

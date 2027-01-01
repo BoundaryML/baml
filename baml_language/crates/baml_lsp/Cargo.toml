@@ -2,13 +2,21 @@
 name = "baml_lsp"
 version.workspace = true
 edition.workspace = true
-description = "BAML language-server protocol layer: owner-thread state, Salsa snapshots, request handlers"
+description = "BAML language server: stdio transport, ingress admission, owner-thread state, Salsa snapshots, and request handlers"
 
 [lints]
 workspace = true
 
+[features]
+default = [  ]
+# Logs parking_lot deadlocks, for debugging a hung LSP. Off by default: Cargo
+# unifies features per build, so `deadlock_detection` would add its bookkeeping
+# to every parking_lot lock in baml-cli, not just the LSP's.
+deadlock-watchdog = [ "parking_lot/deadlock_detection" ]
+
 [dependencies]
 baml_base = { workspace = true, features = [ "salsa" ] }
+baml_builtins2 = { workspace = true }
 baml_db = { workspace = true }
 baml_fmt = { workspace = true }
 baml_ide = { workspace = true }
@@ -16,6 +24,7 @@ baml_version = { workspace = true }
 crossbeam-channel = { workspace = true }
 lsp-server = { workspace = true }
 lsp-types = { workspace = true }
+parking_lot = { workspace = true }
 percent-encoding = { workspace = true }
 salsa = { workspace = true }
 serde = { workspace = true, features = [ "derive" ] }
@@ -23,6 +32,7 @@ serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_o
 text-size = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

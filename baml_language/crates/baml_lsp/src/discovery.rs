@@ -48,7 +48,7 @@ pub struct Discovery {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoadedRoot {
+pub(crate) struct LoadedRoot {
     pub spec: RootSpec,
     pub files: Vec<(PathBuf, String)>,
     /// Files deliberately not read because an editor buffer was open for
@@ -65,7 +65,7 @@ pub trait ProjectFs: Send + Sync {
     fn discover_roots(&self, folder: &Path) -> Discovery;
 }
 
-pub fn workspace_root_spec(path: PathBuf) -> RootSpec {
+pub(crate) fn workspace_root_spec(path: PathBuf) -> RootSpec {
     RootSpec {
         path,
         kind: SourceRootKind::Workspace,
@@ -83,7 +83,7 @@ pub fn workspace_root_spec(path: PathBuf) -> RootSpec {
 /// manifest has a mistake is still served, as well as the rest of the manifest
 /// allows. Refusing to would take the editor down over the very thing it
 /// exists to help fix.
-pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
+pub(crate) fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
     let here = workspace::locate(files, folder);
     let mut packages = Packages::for_editor(files);
     let below = packages.project_files_below(folder).files;
@@ -244,7 +244,7 @@ impl GlobalState {
     /// right now are not read (see [`LoadedRoot::unread`]). It replaces a
     /// discovery of `folder` that is still running, whose result may be from
     /// before what this one was started for.
-    pub fn spawn_discovery(&mut self, folder: PathBuf) {
+    pub(crate) fn spawn_discovery(&mut self, folder: PathBuf) {
         let run = self.start_discovery(&folder);
         let fs = Arc::clone(self.fs());
         let handle = self.handle();
@@ -273,7 +273,7 @@ impl GlobalState {
     /// [`OwnerEvent::FilesReloaded`]: `Some(text)` for a readable file,
     /// `None` for one that no longer exists. Files that exist but cannot be
     /// read are reported neither way (their database text stands).
-    pub fn spawn_reload(&self, paths: Vec<PathBuf>) {
+    pub(crate) fn spawn_reload(&self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
         }

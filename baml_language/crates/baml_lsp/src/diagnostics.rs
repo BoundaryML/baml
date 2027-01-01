@@ -24,14 +24,12 @@ use baml_db::{
 use lsp_types::Url;
 
 use crate::{
-    error::LspError,
+    lsp_ingress::SessionId,
     paths,
     position_codec::{PositionCodec, PositionEncoding},
     roots::RootsView,
     snapshot::Snapshot,
-    state::{
-        CandidateFile, DiagnosticCandidate, GlobalState, ReferencedFile, SessionKey, SourceRevision,
-    },
+    state::{CandidateFile, DiagnosticCandidate, GlobalState, ReferencedFile, SourceRevision},
 };
 
 /// Check every file of `root` and bundle the results with the texts a
@@ -41,11 +39,8 @@ use crate::{
 /// when that file belongs to the root; otherwise under the file whose check
 /// produced it. Package-level diagnostics (cross-file conflicts) are folded
 /// in for the root's files.
-pub fn collect_root_candidate(
-    snap: &Snapshot,
-    root: SourceRoot,
-) -> Result<DiagnosticCandidate, LspError> {
-    Ok(collect_candidate(snap.db(), snap.revision(), root))
+pub(crate) fn collect_root_candidate(snap: &Snapshot, root: SourceRoot) -> DiagnosticCandidate {
+    collect_candidate(snap.db(), snap.revision(), root)
 }
 
 /// [`collect_root_candidate`] on the database `db`, which has the texts of
@@ -135,7 +130,7 @@ pub(crate) fn collect_candidate(
 }
 
 #[derive(Debug, Clone)]
-pub struct PublishableDocument {
+pub(crate) struct PublishableDocument {
     pub path: PathBuf,
     pub diagnostics: Vec<lsp_types::Diagnostic>,
 }
@@ -143,7 +138,7 @@ pub struct PublishableDocument {
 /// Convert a candidate with one encoding. Pure: no database, no owner
 /// state. Every file of the root is represented (possibly with no
 /// diagnostics) so stale editor markers clear.
-pub fn candidate_to_publishable(
+pub(crate) fn candidate_to_publishable(
     candidate: &DiagnosticCandidate,
     encoding: PositionEncoding,
     roots: &RootsView,
@@ -275,7 +270,7 @@ fn to_lsp_diagnostic(
 /// Files whose text and diagnostics both match the last admitted
 /// publication are skipped for the sessions that received it; a session
 /// seeing this root for the first time gets every file.
-pub fn publish_candidate(state: &mut GlobalState, candidate: &DiagnosticCandidate) {
+pub(crate) fn publish_candidate(state: &mut GlobalState, candidate: &DiagnosticCandidate) {
     let admitted = match state.root_state_mut(candidate.root) {
         Some(root_state) => root_state
             .fence
@@ -291,7 +286,7 @@ pub fn publish_candidate(state: &mut GlobalState, candidate: &DiagnosticCandidat
         .iter()
         .map(|file| crate::state::published_text_hash(&file.text))
         .collect();
-    let (changed, already_current): (HashSet<PathBuf>, HashSet<SessionKey>) = {
+    let (changed, already_current): (HashSet<PathBuf>, HashSet<SessionId>) = {
         let root_state = state
             .root_state(candidate.root)
             .unwrap_or_else(|| unreachable!("admitted through this root's fence above"));
@@ -311,10 +306,13 @@ pub fn publish_candidate(state: &mut GlobalState, candidate: &DiagnosticCandidat
 
     let roots = Arc::clone(state.roots());
     let mut converted: HashMap<PositionEncoding, Vec<PublishableDocument>> = HashMap::new();
-    let mut served: HashSet<SessionKey> = HashSet::new();
-    for (key, session) in state.initialized_sessions() {
+    let mut served: HashSet<SessionId> = HashSet::new();
+    for id in state.initialized_sessions() {
+        let Ok(session) = state.session(id) else {
+            continue;
+        };
         let encoding = session.encoding.unwrap_or_default();
-        let full = !already_current.contains(&key);
+        let full = !already_current.contains(&id);
         let documents = converted
             .entry(encoding)
             .or_insert_with(|| candidate_to_publishable(candidate, encoding, &roots));
@@ -322,16 +320,16 @@ pub fn publish_candidate(state: &mut GlobalState, candidate: &DiagnosticCandidat
             if !full && !changed.contains(&document.path) {
                 continue;
             }
-            let Some(uri) = publication_uri(state, &document.path) else {
+            let Some(uri) = publication_uri(state, id, &document.path) else {
                 continue;
             };
             let version = state
                 .open_document(&document.path)
-                .filter(|doc| doc.session == key)
+                .filter(|doc| doc.session == id)
                 .and_then(|doc| doc.version);
-            send_publish(state, key, uri, document.diagnostics.clone(), version);
+            send_publish(state, id, uri, document.diagnostics.clone(), version);
         }
-        served.insert(key);
+        served.insert(id);
     }
 
     let current: HashMap<PathBuf, crate::state::PublishedFile> = candidate
@@ -358,18 +356,19 @@ pub fn publish_candidate(state: &mut GlobalState, candidate: &DiagnosticCandidat
     publish_cleared(state, &vanished);
 }
 
-pub fn publish_cleared(state: &GlobalState, paths: &[PathBuf]) {
+pub(crate) fn publish_cleared(state: &GlobalState, paths: &[PathBuf]) {
+    let sessions = state.initialized_sessions();
     for path in paths {
-        let Some(uri) = publication_uri(state, path) else {
-            continue;
-        };
-        for (key, _) in state.initialized_sessions() {
-            send_publish(state, key, uri.clone(), Vec::new(), None);
+        for &id in &sessions {
+            let Some(uri) = publication_uri(state, id, path) else {
+                continue;
+            };
+            send_publish(state, id, uri, Vec::new(), None);
         }
     }
 }
 
-pub fn publish_problems(state: &mut GlobalState) {
+pub(crate) fn publish_problems(state: &mut GlobalState) {
     state.drop_dead_folders();
     let mut messages: BTreeMap<PathBuf, BTreeSet<(bool, String)>> = BTreeMap::new();
     let found = state
@@ -392,10 +391,8 @@ pub fn publish_problems(state: &mut GlobalState) {
         .filter(|manifest| !messages.contains_key(manifest))
         .collect();
     publish_cleared(state, &fixed);
+    let sessions = state.initialized_sessions();
     for (manifest, messages) in messages {
-        let Some(uri) = publication_uri(state, &manifest) else {
-            continue;
-        };
         let diagnostics: Vec<lsp_types::Diagnostic> = messages
             .into_iter()
             .map(|(is_warning, message)| lsp_types::Diagnostic {
@@ -413,16 +410,23 @@ pub fn publish_problems(state: &mut GlobalState) {
                 ..lsp_types::Diagnostic::default()
             })
             .collect();
-        for (key, _) in state.initialized_sessions() {
-            send_publish(state, key, uri.clone(), diagnostics.clone(), None);
+        for &id in &sessions {
+            let Some(uri) = publication_uri(state, id, &manifest) else {
+                continue;
+            };
+            send_publish(state, id, uri, diagnostics.clone(), None);
         }
     }
 }
 
-/// The URI a publication for `path` must carry: the client's own spelling
-/// while the document is open (editors match publications to buffers by
-/// exact URI), the canonical presentation otherwise.
-fn publication_uri(state: &GlobalState, path: &Path) -> Option<Url> {
+/// The URI a publication for `path` must carry: the session's own spelling
+/// while it has the document open (editors match publications to buffers by
+/// exact URI), falling back to the active overlay's URI or the canonical
+/// presentation otherwise.
+fn publication_uri(state: &GlobalState, session: SessionId, path: &Path) -> Option<Url> {
+    if let Some(doc) = state.open_document_for_session(path, session) {
+        return Some(doc.uri.clone());
+    }
     match state.open_document(path) {
         Some(doc) => Some(doc.uri.clone()),
         None => paths::uri_for_db_path(state.roots(), path),
@@ -431,7 +435,7 @@ fn publication_uri(state: &GlobalState, path: &Path) -> Option<Url> {
 
 fn send_publish(
     state: &GlobalState,
-    session: SessionKey,
+    session: SessionId,
     uri: Url,
     diagnostics: Vec<lsp_types::Diagnostic>,
     version: Option<i32>,

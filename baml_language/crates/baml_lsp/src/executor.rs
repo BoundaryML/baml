@@ -20,19 +20,19 @@ use crate::{
     snapshot::{Snapshot, TaskFailure, run_guarded},
 };
 
-pub type Job = Box<dyn FnOnce() + Send + 'static>;
+pub(crate) type Job = Box<dyn FnOnce() + Send + 'static>;
 
-pub trait Executor: Send + Sync {
+pub(crate) trait Executor: Send + Sync {
     fn spawn_job(&self, job: Job);
 }
 
-pub type ReadOutcome<R> = Result<Result<R, LspError>, TaskFailure>;
+pub(crate) type ReadOutcome<R> = Result<Result<R, LspError>, TaskFailure>;
 
 /// Run `run` against `snap` on `executor`, then report through `done`.
 ///
 /// This is the only function that owns a [`Snapshot`] off the owner thread,
 /// and it drops the snapshot **before** calling `done`.
-pub fn spawn_read<R: Send + 'static>(
+pub(crate) fn spawn_read<R: Send + 'static>(
     executor: &dyn Executor,
     snap: Snapshot,
     run: impl FnOnce(&Snapshot) -> Result<R, LspError> + Send + 'static,
@@ -45,12 +45,12 @@ pub fn spawn_read<R: Send + 'static>(
     }));
 }
 
-pub struct ThreadPool {
+pub(crate) struct ThreadPool {
     sender: crossbeam_channel::Sender<Job>,
 }
 
 impl ThreadPool {
-    pub fn new(threads: usize) -> Self {
+    pub(crate) fn new(threads: usize) -> Self {
         let (sender, receiver) = crossbeam_channel::unbounded::<Job>();
         for index in 0..threads.max(1) {
             let receiver = receiver.clone();
@@ -72,7 +72,7 @@ impl ThreadPool {
     /// `available_parallelism()` clamped to `[2, 8]` — enough to overlap
     /// requests with a diagnostics sweep, few enough that a mutation waits on
     /// a handful of jobs at most.
-    pub fn default_size() -> usize {
+    pub(crate) fn default_size() -> usize {
         std::thread::available_parallelism()
             .map(std::num::NonZero::get)
             .unwrap_or(2)
@@ -88,9 +88,11 @@ impl Executor for ThreadPool {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Default, Clone, Copy)]
-pub struct Inline;
+pub(crate) struct Inline;
 
+#[cfg(test)]
 impl Executor for Inline {
     fn spawn_job(&self, job: Job) {
         job();
@@ -110,7 +112,7 @@ impl Executor for Inline {
 /// `diagnostics` is split from `requests` for latency only: a whole-root
 /// sweep occupies one worker for a while, and on a two-worker pool that is
 /// half the interactive capacity.
-pub struct Executors {
+pub(crate) struct Executors {
     pub requests: Arc<dyn Executor>,
     pub diagnostics: Arc<dyn Executor>,
     /// Diagnostics of roots that use macros. Never hold a snapshot, and can
@@ -124,7 +126,8 @@ pub struct Executors {
 }
 
 impl Executors {
-    pub fn single(executor: Arc<dyn Executor>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn single(executor: Arc<dyn Executor>) -> Self {
         Self {
             requests: Arc::clone(&executor),
             diagnostics: Arc::clone(&executor),
@@ -133,13 +136,14 @@ impl Executors {
         }
     }
 
-    pub fn inline() -> Self {
+    #[cfg(test)]
+    pub(crate) fn inline() -> Self {
         Self::single(Arc::new(Inline))
     }
 
     /// The native default: a request pool sized to the machine, one
     /// diagnostics worker, a pool for macros, and two filesystem workers.
-    pub fn native_default() -> Self {
+    pub(crate) fn native_default() -> Self {
         Self {
             requests: Arc::new(ThreadPool::new(ThreadPool::default_size())),
             diagnostics: Arc::new(ThreadPool::new(1)),

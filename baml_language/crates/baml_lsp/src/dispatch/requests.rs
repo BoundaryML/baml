@@ -8,10 +8,11 @@ use lsp_types::{
 
 use crate::{
     error::LspError,
+    lsp_ingress::SessionId,
     paths,
     position_codec::{PositionCodec, PositionEncoding},
     snapshot::Snapshot,
-    state::{GlobalState, SessionKey, SessionLifecycle},
+    state::GlobalState,
 };
 
 /// What this server can do, for the `initialize` handshake. `encoding` is
@@ -38,7 +39,7 @@ fn baml_server_metadata() -> serde_json::Value {
     })
 }
 
-pub fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilities {
+pub(crate) fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilities {
     ServerCapabilities {
         position_encoding: Some(encoding.to_lsp_kind()),
         text_document_sync: Some(TextDocumentSyncCapability::Options(
@@ -100,7 +101,7 @@ pub fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilities {
     }
 }
 
-pub fn initialize_result(encoding: PositionEncoding) -> InitializeResult {
+pub(super) fn initialize_result(encoding: PositionEncoding) -> InitializeResult {
     InitializeResult {
         capabilities: server_capabilities(encoding),
         server_info: Some(ServerInfo {
@@ -128,7 +129,7 @@ struct BamlClientOptions {
 
 pub(super) fn initialize(
     state: &mut GlobalState,
-    session: SessionKey,
+    session: SessionId,
     params: InitializeParams,
 ) -> Result<InitializeResult, LspError> {
     let encoding = PositionEncoding::negotiate(
@@ -185,16 +186,15 @@ pub(super) fn initialize(
     session_state.encoding = Some(encoding);
     session_state.snippet_support = snippet_support;
     session_state.workspace_folders = workspace_folders;
-    session_state.lifecycle = SessionLifecycle::Initialized;
     Ok(initialize_result(encoding))
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn shutdown(
-    state: &mut GlobalState,
-    session: SessionKey,
+    _state: &mut GlobalState,
+    _session: SessionId,
     (): (),
 ) -> Result<(), LspError> {
-    state.session_mut(session)?.lifecycle = SessionLifecycle::ShuttingDown;
     Ok(())
 }
 
@@ -516,11 +516,11 @@ fn full_tokens_with_commit(
     let codec = PositionCodec::new(file.text(db), snap.cx().encoding);
     let encoded = encode_semantic_tokens(baml_ide::semantic_tokens(db, file), &codec);
     let result_id = snap.revision();
-    let tokens = Arc::new(encoded);
+    let tokens: Arc<[lsp_types::SemanticToken]> = encoded.into();
     Ok((
         lsp_types::SemanticTokens {
             result_id: Some(result_id.0.to_string()),
-            data: tokens.as_ref().clone(),
+            data: tokens.to_vec(),
         },
         crate::state::BaselineCommit {
             path,
@@ -569,8 +569,8 @@ pub(super) fn semantic_tokens_delta(
         );
     };
 
-    let previous = baseline.tokens.as_slice();
-    let current = commit.baseline.tokens.as_slice();
+    let previous = baseline.tokens.as_ref();
+    let current = commit.baseline.tokens.as_ref();
     let prefix = previous
         .iter()
         .zip(current)

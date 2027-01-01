@@ -1,45 +1,45 @@
 //! Process-owned, transport-neutral LSP ingress runtime and the owner loop.
 //!
-//! One [`IngressScheduler`] behind one process-owned mutex serves every LSP
-//! transport: each connection submits the same [`lsp_server::Message`]
-//! representation and shares admission, lifecycle state, cancellation, and
+//! One [`IngressScheduler`] behind one shared mutex serves both ingress
+//! admission and owner-thread lifecycle queries: each connection submits the
+//! same [`lsp_server::Message`] representation and shares session identity,
+//! lifecycle state, cancellation (including Salsa snapshot tokens), and
 //! outbound-response accounting. Dispatch runs on one dedicated thread — the
-//! **owner** (`baml-lsp-owner`), which also owns the
-//! [`GlobalState`] outright: it is moved into the thread and never shared, so
-//! every mutation and every handler entry happens there, in FIFO order, with
-//! no lock around the database. `$/cancelRequest` is processed on the
-//! *submitting transport thread* so it can claim a response while the owner
-//! is inside a handler.
+//! **owner** (`baml-lsp-owner`), which owns [`GlobalState`] outright: it is
+//! moved into the thread and never shared, so every mutation and handler entry
+//! happens there, in FIFO order, with no lock around the database.
+//! `$/cancelRequest` is processed on the *submitting transport thread* so it
+//! can claim a response and cancel the running read's Salsa token while the
+//! owner is busy.
 //!
 //! The owner blocks in one `select!` over three sources and nothing else:
 //! the ingress wake channel (drain the scheduler), the owner's event queue
 //! ([`OwnerEvent`]s from pool jobs and hosts), and an armed-only timer for
 //! debounce tails and saturated-sink retries. There is no idle polling.
-//!
-//! Cancellation tokens handed out by the scheduler are operation-owned flags
-//! for response ownership. Salsa's own per-snapshot cancellation lives inside
-//! the protocol layer: the cancel is additionally forwarded to the owner as a
-//! `$/cancelRequest` notification, and the protocol layer cancels the running
-//! read's snapshot token there.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
-use baml_lsp::{
-    GlobalState, LspError, OwnerEvent, OwnerHandle, SessionKey,
-    state::{ClientSender, Responder},
-};
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
 
-use crate::lsp_ingress::{
-    AdmissionResult, CancelEffect, ControlAdmission, DispatchItem, IngressLimits, IngressScheduler,
-    LifecycleState, ProtocolError, ResponseClaim, ResponseOutcome, ResponseSizeError,
-    ResponseToken, SchedulerEvent, SessionId, SessionTermination, TerminationReason,
+#[cfg(test)]
+use crate::lsp_ingress::IngressLimits;
+use crate::{
+    discovery::{NativeFs, ProjectFs},
+    error::{LspError, ServerError},
+    executor::Executors,
+    lsp_ingress::{
+        AdmissionResult, CancelEffect, ControlAdmission, DispatchItem, IngressScheduler,
+        LifecycleState, ProtocolError, ResponseClaim, ResponseOutcome, ResponseSizeError,
+        ResponseToken, SchedulerEvent, SessionId, SessionTermination, TerminationReason,
+    },
+    macros::MacroExpander,
+    state::{ClientSender, GlobalState, OwnerEvent, OwnerHandle, Responder},
 };
 
 /// How soon the owner retries a response parked behind a saturated sink.
@@ -51,31 +51,27 @@ const PENDING_RESPONSE_RETRY: Duration = Duration::from_millis(5);
 /// Saturation is deliberately distinct from closure: a full bounded queue is
 /// a transient backpressure signal and must not tombstone the session sink.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SinkDelivery {
+pub(crate) enum SinkDelivery {
     Sent,
     Saturated,
     Oversized,
     Closed,
 }
 
-pub type Sink = Arc<dyn Fn(lsp_server::Message) -> SinkDelivery + Send + Sync>;
-pub type Close = Arc<dyn Fn() + Send + Sync>;
+pub(crate) type Sink = Arc<dyn Fn(lsp_server::Message) -> SinkDelivery + Send + Sync>;
+pub(crate) type Close = Arc<dyn Fn() + Send + Sync>;
 /// Runs on the owner thread after a notification was applied, with the
 /// state in hand — the hook for host-side follow-ups such as CLI workspace
 /// roots after `initialized`.
-pub type NotificationHook =
-    Arc<dyn Fn(&mut GlobalState, SessionKey, &lsp_server::Notification) + Send + Sync>;
+pub(crate) type NotificationHook =
+    Arc<dyn Fn(&mut GlobalState, SessionId, &lsp_server::Notification) + Send + Sync>;
 
-pub type ServerRequestResponder = Box<dyn FnOnce(lsp_server::Response) + Send>;
-
-fn session_key(session_id: SessionId) -> SessionKey {
-    SessionKey(session_id.get())
-}
+pub(crate) type ServerRequestResponder = Box<dyn FnOnce(lsp_server::Response) + Send>;
 
 /// Connection-owned LSP output. The sink lives behind a tombstone so an
 /// asynchronous tail retaining an old session handle cannot write after
 /// transport close.
-pub struct RevocableSessionSender {
+pub(crate) struct RevocableSessionSender {
     sink: Mutex<Option<Sink>>,
 }
 
@@ -133,7 +129,7 @@ struct PendingResponse {
     message: lsp_server::Message,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmitResult {
     Accepted,
     Dropped,
@@ -142,8 +138,173 @@ pub enum SubmitResult {
     Closed,
 }
 
-pub struct OpenedSession {
-    pub session_id: SessionId,
+pub(crate) struct OpenedSession {
+    pub(crate) session_id: SessionId,
+}
+
+/// Configuration for starting an in-process [`LspServer`].
+pub struct ServerConfig {
+    pub fs: Arc<dyn ProjectFs>,
+    pub stdlib_dir: Option<PathBuf>,
+    pub workspace_roots: Vec<PathBuf>,
+    pub macros: Option<MacroExpander>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            fs: Arc::new(NativeFs),
+            stdlib_dir: None,
+            workspace_roots: Vec::new(),
+            macros: None,
+        }
+    }
+}
+
+impl ServerConfig {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn with_fs(mut self, fs: Arc<dyn ProjectFs>) -> Self {
+        self.fs = fs;
+        self
+    }
+
+    #[must_use]
+    pub fn with_stdlib_dir(mut self, stdlib_dir: Option<PathBuf>) -> Self {
+        self.stdlib_dir = stdlib_dir;
+        self
+    }
+
+    #[must_use]
+    pub fn with_workspace_roots(mut self, workspace_roots: Vec<PathBuf>) -> Self {
+        self.workspace_roots = workspace_roots;
+        self
+    }
+
+    #[must_use]
+    pub fn with_macros(mut self, macros: MacroExpander) -> Self {
+        self.macros = Some(macros);
+        self
+    }
+}
+
+/// A running in-process BAML language server.
+///
+/// External callers (embedders and integration tests) interact solely through
+/// [`LspServer::open_channel`] by exchanging [`lsp_server::Message`] values.
+/// Dropping the last handle (and all open [`LspChannel`]s) shuts down the
+/// owner thread cleanly.
+pub struct LspServer {
+    runtime: Arc<LspRuntime>,
+}
+
+impl LspServer {
+    pub fn start(config: ServerConfig) -> Result<Self, ServerError> {
+        let mut state =
+            GlobalState::with_fs(Executors::native_default(), config.stdlib_dir, config.fs);
+        if let Some(macros) = config.macros {
+            state.set_macro_expander(macros);
+        }
+        let runtime = LspRuntime::new(state)?;
+        if !config.workspace_roots.is_empty() {
+            let roots = config.workspace_roots;
+            runtime
+                .owner()
+                .post(OwnerEvent::Call(Box::new(move |state| {
+                    for root in &roots {
+                        state.add_host_folder(root);
+                    }
+                })));
+        }
+        Ok(Self { runtime })
+    }
+
+    /// Open a new LSP client session backed by an in-memory message channel.
+    #[must_use]
+    pub fn open_channel(&self) -> LspChannel {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let sink: Sink = Arc::new(move |message| match tx.send(message) {
+            Ok(()) => SinkDelivery::Sent,
+            Err(_) => SinkDelivery::Closed,
+        });
+        let session_id = self
+            .runtime
+            .open_session(sink, Arc::new(|| {}), None)
+            .session_id;
+        LspChannel {
+            runtime: Arc::clone(&self.runtime),
+            session_id,
+            rx,
+            closed: false,
+        }
+    }
+}
+
+/// One client session connected to an [`LspServer`] over an in-memory channel.
+pub struct LspChannel {
+    runtime: Arc<LspRuntime>,
+    session_id: SessionId,
+    rx: Receiver<lsp_server::Message>,
+    closed: bool,
+}
+
+impl LspChannel {
+    /// Submit one JSON-RPC message without blocking on transient backpressure.
+    pub fn submit(&self, message: lsp_server::Message) -> SubmitResult {
+        self.runtime.submit(self.session_id, message)
+    }
+
+    /// Submit one JSON-RPC message, retrying briefly if the ingress queue
+    /// reports transient backpressure.
+    pub fn send(&self, message: &lsp_server::Message) -> SubmitResult {
+        loop {
+            match self.runtime.submit(self.session_id, message.clone()) {
+                SubmitResult::Backpressure => std::thread::sleep(Duration::from_millis(2)),
+                other => return other,
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn receiver(&self) -> &Receiver<lsp_server::Message> {
+        &self.rx
+    }
+
+    pub fn recv(&self) -> Result<lsp_server::Message, crossbeam_channel::RecvError> {
+        self.rx.recv()
+    }
+
+    pub fn recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<lsp_server::Message, crossbeam_channel::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+
+    pub fn try_recv(&self) -> Result<lsp_server::Message, crossbeam_channel::TryRecvError> {
+        self.rx.try_recv()
+    }
+
+    pub fn close(mut self) {
+        self.close_inner();
+    }
+
+    fn close_inner(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            self.runtime.close_session(self.session_id);
+        }
+    }
+}
+
+impl Drop for LspChannel {
+    fn drop(&mut self) {
+        self.close_inner();
+    }
 }
 
 /// One scheduler and one owner thread for every LSP transport in the
@@ -153,10 +314,9 @@ pub struct OpenedSession {
 /// database state is *not* here — it lives on the owner thread and is only
 /// reachable through [`OwnerEvent::Call`] (posted via `owner`) or as the
 /// `&mut GlobalState` the owner passes into [`LspRuntime::drain`].
-pub struct LspRuntime {
-    scheduler: Mutex<IngressScheduler>,
+pub(crate) struct LspRuntime {
+    scheduler: Arc<Mutex<IngressScheduler>>,
     endpoints: Mutex<HashMap<SessionId, Endpoint>>,
-    document_overlays: Mutex<HashMap<(SessionId, PathBuf), lsp_types::TextDocumentItem>>,
     pending_responses: Mutex<VecDeque<PendingResponse>>,
     /// Correlation seam for server-initiated requests (workspace/
     /// configuration and friends). This server currently never issues such
@@ -167,15 +327,12 @@ pub struct LspRuntime {
     delivery_gate: Mutex<()>,
     wake_tx: Sender<()>,
     owner: OwnerHandle,
-    /// For continuations that must reach back into the runtime from the
-    /// owner thread (termination replays); never upgraded while a runtime
-    /// lock is held.
     weak_self: Weak<LspRuntime>,
 }
 
 impl LspRuntime {
-    pub fn new(state: GlobalState) -> anyhow::Result<Arc<Self>> {
-        let (runtime, wake_rx) = Self::with_limits(Self::default_limits(), state.handle())?;
+    pub(crate) fn new(state: GlobalState) -> Result<Arc<Self>, ServerError> {
+        let (runtime, wake_rx) = Self::without_worker(&state);
         let weak = Arc::downgrade(&runtime);
         std::thread::Builder::new()
             .name("baml-lsp-owner".to_string())
@@ -183,41 +340,44 @@ impl LspRuntime {
         Ok(runtime)
     }
 
-    fn default_limits() -> IngressLimits {
-        IngressLimits {
-            outbound_response_bytes: 64 * 1024 * 1024,
-            response_reservation_bytes: 4 * 1024 * 1024,
-            ..IngressLimits::default()
-        }
-    }
-
-    /// The runtime without an owner thread: the caller drives
-    /// [`LspRuntime::drain`] itself (tests, embedding).
-    fn with_limits(
-        limits: IngressLimits,
-        owner: OwnerHandle,
-    ) -> anyhow::Result<(Arc<Self>, Receiver<()>)> {
-        let scheduler = IngressScheduler::new(limits)?;
+    /// The runtime without an owner thread: shares `state`'s single
+    /// [`IngressScheduler`] so the caller drives [`LspRuntime::drain`] itself
+    /// (tests, embedding).
+    pub(crate) fn without_worker(state: &GlobalState) -> (Arc<Self>, Receiver<()>) {
         let (wake_tx, wake_rx) = crossbeam_channel::bounded(1);
         let runtime = Arc::new_cyclic(|weak_self| Self {
-            scheduler: Mutex::new(scheduler),
+            scheduler: state.scheduler(),
             endpoints: Mutex::new(HashMap::new()),
-            document_overlays: Mutex::new(HashMap::new()),
             pending_responses: Mutex::new(VecDeque::new()),
             server_requests: Mutex::new(HashMap::new()),
             delivery_gate: Mutex::new(()),
             wake_tx,
-            owner,
+            owner: state.handle(),
             weak_self: weak_self.clone(),
         });
-        Ok((runtime, wake_rx))
+        (runtime, wake_rx)
     }
 
-    pub fn owner(&self) -> &OwnerHandle {
+    #[cfg(test)]
+    pub(crate) fn with_limits(
+        limits: IngressLimits,
+        executors: Executors,
+        stdlib_dir: Option<PathBuf>,
+        fs: Arc<dyn ProjectFs>,
+    ) -> Result<(Arc<Self>, GlobalState, Receiver<()>), ServerError> {
+        let scheduler = Arc::new(Mutex::new(
+            IngressScheduler::new(limits).map_err(|e| ServerError::InvalidLimits(e.to_string()))?,
+        ));
+        let state = GlobalState::with_fs_and_scheduler(executors, stdlib_dir, fs, scheduler);
+        let (runtime, wake_rx) = Self::without_worker(&state);
+        Ok((runtime, state, wake_rx))
+    }
+
+    pub(crate) fn owner(&self) -> &OwnerHandle {
         &self.owner
     }
 
-    pub fn open_session(
+    pub(crate) fn open_session(
         &self,
         sink: Sink,
         close: Close,
@@ -240,7 +400,11 @@ impl LspRuntime {
         }
     }
 
-    pub fn submit(&self, session_id: SessionId, message: lsp_server::Message) -> SubmitResult {
+    pub(crate) fn submit(
+        &self,
+        session_id: SessionId,
+        message: lsp_server::Message,
+    ) -> SubmitResult {
         let serialized_bytes = serde_json::to_vec(&message).map_or(1, |bytes| bytes.len());
         if let lsp_server::Message::Notification(notification) = &message
             && notification.method == "$/cancelRequest"
@@ -253,23 +417,18 @@ impl LspRuntime {
             else {
                 return SubmitResult::Dropped;
             };
-            let result = self.scheduler.lock().admit_cancel(
-                session_id,
-                request_id.clone(),
-                serialized_bytes,
-            );
+            let result =
+                self.scheduler
+                    .lock()
+                    .admit_cancel(session_id, request_id, serialized_bytes);
             return match result {
                 ControlAdmission::Admitted => {
-                    // Cancellation is a true control path: process it on the
-                    // submitting transport thread so it can claim a response
-                    // while the owner is busy. The forwarded copy makes the
-                    // protocol layer cancel the running read's Salsa token,
-                    // so the pool job unwinds at its next query entry; its
-                    // late `RequestCanceled` report finds the response
-                    // already claimed here and is dropped.
+                    // Cancellation is a single unified control path on the
+                    // submitting transport thread: draining controls claims
+                    // response ownership AND cancels the attached Salsa
+                    // snapshot token immediately, without synthesizing a
+                    // second `$/cancelRequest` notification for the owner.
                     self.drain_controls();
-                    self.forward_cancel_to_owner(session_id, request_id);
-                    self.wake();
                     SubmitResult::Accepted
                 }
                 ControlAdmission::Duplicate => SubmitResult::Dropped,
@@ -334,7 +493,8 @@ impl LspRuntime {
     /// the responder runs on the owner thread when the response arrives.
     /// (Correlation seam for a server that starts issuing
     /// `workspace/configuration`-style requests — currently unused.)
-    pub fn register_server_request(
+    #[cfg(test)]
+    pub(crate) fn register_server_request(
         &self,
         session_id: SessionId,
         request_id: lsp_server::RequestId,
@@ -345,7 +505,7 @@ impl LspRuntime {
             .insert((session_id, request_id), responder);
     }
 
-    pub fn close_session(&self, session_id: SessionId) {
+    pub(crate) fn close_session(&self, session_id: SessionId) {
         let _delivery = self.delivery_gate.lock();
         self.close_session_under_delivery_gate(session_id);
     }
@@ -356,103 +516,33 @@ impl LspRuntime {
         }
     }
 
-    /// Transport-side teardown of a terminated session, then the owner-side
-    /// teardown as one posted continuation: documents the session owned are
-    /// first handed to a surviving overlay of the same physical file (if
-    /// another session still has it open), then the protocol session is
-    /// dropped, which closes every document it still holds — including one
-    /// whose `didOpen` applied after the scheduler had already forgotten the
-    /// session.
+    /// Transport-side teardown of a terminated session, then owner-side
+    /// teardown as one posted continuation: `GlobalState::close_session`
+    /// directly promotes any surviving session's overlay for shared files
+    /// and closes unshared documents.
     fn finish_termination(&self, termination: &SessionTermination) {
+        let session_id = termination.session_id;
         self.pending_responses
             .lock()
-            .retain(|pending| pending.token.session_id() != termination.session_id);
+            .retain(|pending| pending.token.session_id() != session_id);
         self.server_requests
             .lock()
-            .retain(|(session_id, _), _| *session_id != termination.session_id);
-        let endpoint = self.endpoints.lock().remove(&termination.session_id);
+            .retain(|(id, _), _| *id != session_id);
+        let endpoint = self.endpoints.lock().remove(&session_id);
         let Some(endpoint) = endpoint else {
             return;
         };
         endpoint.outbound.revoke();
-        let identities: Vec<PathBuf> = termination
-            .owned_documents
-            .iter()
-            .filter_map(|document| canonical_document_identity_str(&document.uri))
-            .collect();
-        {
-            let mut overlays = self.document_overlays.lock();
-            for identity in &identities {
-                overlays.remove(&(termination.session_id, identity.clone()));
-            }
-        }
         (endpoint.close)();
 
-        let key = session_key(termination.session_id);
-        let weak = self.weak_self.clone();
         self.owner.post(OwnerEvent::Call(Box::new(move |state| {
-            if let Some(runtime) = weak.upgrade() {
-                for identity in &identities {
-                    runtime.restore_surviving_overlay(state, identity);
-                }
-            }
-            let closed = state.close_session(key);
+            let closed = state.close_session(session_id);
             if !closed.is_empty() {
                 tracing::debug!(
-                    session = key.0,
+                    session = session_id.get(),
                     documents = closed.len(),
                     "closed a terminated session's documents"
                 );
-            }
-        })));
-    }
-
-    /// Replay the newest surviving overlay for `identity` (a physical path)
-    /// through the protocol layer, so ownership of a file two sessions had
-    /// open moves to the survivor instead of the file being closed.
-    fn restore_surviving_overlay(&self, state: &mut GlobalState, identity: &Path) -> bool {
-        let survivor = {
-            let overlays = self.document_overlays.lock();
-            overlays
-                .iter()
-                .filter(|((_, candidate_identity), _)| candidate_identity == identity)
-                .max_by_key(|((session_id, _), _)| session_id.get())
-                .map(|((session_id, _), document)| (*session_id, document.clone()))
-        };
-        let Some((session_id, document)) = survivor else {
-            return false;
-        };
-        let Some(endpoint) = self.endpoint(session_id) else {
-            return false;
-        };
-        let key = ensure_state_session(state, session_id, &endpoint);
-        let open = lsp_server::Notification::new(
-            "textDocument/didOpen".to_string(),
-            lsp_types::DidOpenTextDocumentParams {
-                text_document: document,
-            },
-        );
-        match state.dispatch_notification(key, open) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(session = key.0, %error, "replaying a surviving document overlay");
-                false
-            }
-        }
-    }
-
-    fn forward_cancel_to_owner(&self, session_id: SessionId, request_id: lsp_server::RequestId) {
-        let key = session_key(session_id);
-        self.owner.post(OwnerEvent::Call(Box::new(move |state| {
-            if state.session(key).is_err() {
-                return;
-            }
-            let cancel = lsp_server::Notification::new(
-                "$/cancelRequest".to_string(),
-                serde_json::json!({ "id": request_id }),
-            );
-            if let Err(error) = state.dispatch_notification(key, cancel) {
-                tracing::debug!(session = key.0, %error, "cancel not applied by the protocol layer");
             }
         })));
     }
@@ -482,7 +572,7 @@ impl LspRuntime {
         self.endpoints.lock().get(&session_id).cloned()
     }
 
-    pub fn drain(self: &Arc<Self>, state: &mut GlobalState) {
+    pub(crate) fn drain(self: &Arc<Self>, state: &mut GlobalState) {
         self.drain_pending_responses();
         loop {
             let event = self.scheduler.lock().next_event();
@@ -518,7 +608,7 @@ impl LspRuntime {
                 let respond: Responder = Box::new(move |result| responder.respond(result));
                 let method = request.method.clone();
                 guarded(&method, || {
-                    state.dispatch_request(session, request, respond);
+                    state.dispatch_request(session, request, item.cancellation, respond);
                 });
             }
             lsp_server::Message::Notification(notification) => {
@@ -531,44 +621,35 @@ impl LspRuntime {
                 match applied {
                     Ok(()) => {}
                     Err(LspError::NotificationNotSupported(method)) => {
-                        tracing::warn!(session = session.0, %method, "ignoring unsupported notification");
+                        tracing::warn!(session = session.get(), %method, "ignoring unsupported notification");
                         return;
                     }
                     Err(error) => {
-                        tracing::warn!(session = session.0, method = %tracking.method, %error, "notification was not applied");
+                        tracing::warn!(session = session.get(), method = %tracking.method, %error, "notification was not applied");
                         return;
                     }
                 }
-                if self.record_applied_document(state, item.session_id, &tracking) {
+                if self.scheduler.lock().has_session(session) {
                     if let Some(hook) = &endpoint.after_notification {
                         hook(state, session, &tracking);
                     }
-                    if tracking.method == "textDocument/didClose"
-                        && let Some(uri) = tracking
-                            .params
-                            .pointer("/textDocument/uri")
-                            .and_then(serde_json::Value::as_str)
-                        && let Some(identity) = canonical_document_identity_str(uri)
-                    {
-                        self.restore_surviving_overlay(state, &identity);
-                    }
                 } else {
-                    // Transport close won while this mutation was applying.
-                    // Hand the just-applied document to a surviving overlay
-                    // now; the termination's posted continuation closes
-                    // whatever the dead session still holds.
-                    self.restore_orphaned_document(state, &tracking);
+                    // Transport close won while this notification was applying.
+                    // Tear down the owner session immediately (idempotent with
+                    // the posted termination continuation) so any surviving
+                    // overlay takes over right away.
+                    state.close_session(session);
                 }
             }
             lsp_server::Message::Response(response) => {
                 let responder = self
                     .server_requests
                     .lock()
-                    .remove(&(item.session_id, response.id.clone()));
+                    .remove(&(session, response.id.clone()));
                 match responder {
                     Some(respond) => respond(response),
                     None => tracing::warn!(
-                        session = item.session_id.get(),
+                        session = session.get(),
                         id = %response.id,
                         "dropping client response with no matching server-initiated request"
                     ),
@@ -736,100 +817,6 @@ impl LspRuntime {
         }
         self.pending_responses.lock().extend(retry);
     }
-
-    fn record_applied_document(
-        &self,
-        state: &GlobalState,
-        session_id: SessionId,
-        notification: &lsp_server::Notification,
-    ) -> bool {
-        let mut scheduler = self.scheduler.lock();
-        if scheduler.lifecycle(session_id).is_none() {
-            return false;
-        }
-        match notification.method.as_str() {
-            "textDocument/didOpen" => {
-                if let Ok(params) = serde_json::from_value::<lsp_types::DidOpenTextDocumentParams>(
-                    notification.params.clone(),
-                ) && let Some(identity) = canonical_document_identity(&params.text_document.uri)
-                {
-                    self.document_overlays
-                        .lock()
-                        .insert((session_id, identity), params.text_document.clone());
-                    scheduler.record_document_open(
-                        session_id,
-                        params.text_document.uri.to_string(),
-                        Some(params.text_document.version),
-                    );
-                }
-            }
-            "textDocument/didChange" => {
-                if let Ok(params) = serde_json::from_value::<lsp_types::DidChangeTextDocumentParams>(
-                    notification.params.clone(),
-                ) && let Some(identity) = canonical_document_identity(&params.text_document.uri)
-                {
-                    // The change events may be incremental deltas; the
-                    // protocol layer just applied them, so its overlay is
-                    // the authoritative post-change text for replay.
-                    if let Some(document) = self
-                        .document_overlays
-                        .lock()
-                        .get_mut(&(session_id, identity.clone()))
-                    {
-                        document.version = params.text_document.version;
-                        if let Some(open) = state.open_document(&identity) {
-                            document.text = open.text.to_string();
-                        }
-                    }
-                    scheduler.record_document_version(
-                        session_id,
-                        params.text_document.uri.as_str(),
-                        Some(params.text_document.version),
-                    );
-                }
-            }
-            "textDocument/didClose" => {
-                if let Ok(params) = serde_json::from_value::<lsp_types::DidCloseTextDocumentParams>(
-                    notification.params.clone(),
-                ) && let Some(identity) = canonical_document_identity(&params.text_document.uri)
-                {
-                    self.document_overlays
-                        .lock()
-                        .remove(&(session_id, identity));
-                    scheduler.record_document_close(session_id, params.text_document.uri.as_str());
-                }
-            }
-            _ => {}
-        }
-        true
-    }
-
-    /// A `didOpen`/`didChange` applied for a session the scheduler has
-    /// already terminated: give the physical file back to a surviving
-    /// overlay if one exists. If none does, nothing happens here — the
-    /// termination continuation closes the document when it drops the
-    /// protocol session.
-    fn restore_orphaned_document(
-        &self,
-        state: &mut GlobalState,
-        notification: &lsp_server::Notification,
-    ) {
-        if !matches!(
-            notification.method.as_str(),
-            "textDocument/didOpen" | "textDocument/didChange"
-        ) {
-            return;
-        }
-        let Some(identity) = notification
-            .params
-            .pointer("/textDocument/uri")
-            .and_then(serde_json::Value::as_str)
-            .and_then(canonical_document_identity_str)
-        else {
-            return;
-        };
-        self.restore_surviving_overlay(state, &identity);
-    }
 }
 
 /// Owns a request's response until the handler answers.
@@ -876,23 +863,22 @@ impl Drop for GuardedResponder {
     }
 }
 
-/// The protocol session for a transport session, opened on first use.
+/// The owner-side session entry for a transport session, opened on first use.
 ///
 /// Opening lazily on the owner thread, immediately before the first dispatch
-/// for the session, means the protocol session exists exactly when the first
+/// for the session, means the owner session exists exactly when the first
 /// message can reach it — with no ordering assumption between the wake
 /// channel and the owner's event queue.
 fn ensure_state_session(
     state: &mut GlobalState,
     session_id: SessionId,
     endpoint: &Endpoint,
-) -> SessionKey {
-    let key = session_key(session_id);
-    if state.session(key).is_err() {
+) -> SessionId {
+    if state.session(session_id).is_err() {
         let sender: Arc<dyn ClientSender> = endpoint.outbound.clone();
-        state.open_session(key, sender);
+        state.open_session(session_id, sender);
     }
-    key
+    session_id
 }
 
 fn owner_loop(runtime: &Weak<LspRuntime>, mut state: GlobalState, wake_rx: &Receiver<()>) {
@@ -965,27 +951,16 @@ fn guarded<R>(what: &str, step: impl FnOnce() -> R) -> Option<R> {
     }
 }
 
-/// The physical identity of a document URI, for overlay ownership across
-/// sessions: the same rule the protocol layer keys the database by, so two
-/// sessions spelling one file differently (`/tmp` vs `/private/tmp`, a
-/// symlinked directory) share one overlay slot. The client's exact URI is
-/// kept in the `TextDocumentItem` for replay.
-fn canonical_document_identity(uri: &lsp_types::Url) -> Option<PathBuf> {
-    let path = uri.to_file_path().ok()?;
-    Some(baml_lsp::paths::canonical_physical_path(&path))
-}
-
-fn canonical_document_identity_str(uri: &str) -> Option<PathBuf> {
-    canonical_document_identity(&lsp_types::Url::parse(uri).ok()?)
-}
-
 #[cfg(test)]
 mod tests {
-    use baml_lsp::executor::Executors;
     use lsp_server::{Message, Notification, Request, RequestId};
 
     use super::*;
-    use crate::lsp_ingress::{ProtocolErrorKind, ResponseOrder};
+    use crate::{
+        discovery::NoFs,
+        executor::{Executor, Executors, Inline, Job},
+        lsp_ingress::ProtocolErrorKind,
+    };
 
     fn capturing_sink(messages: Arc<Mutex<Vec<Message>>>) -> Sink {
         Arc::new(move |message| {
@@ -1005,17 +980,13 @@ mod tests {
         })
     }
 
-    fn test_state() -> GlobalState {
-        GlobalState::new(Executors::inline(), None)
-    }
-
     fn runtime_without_worker() -> (Arc<LspRuntime>, GlobalState) {
-        runtime_without_worker_with_limits(LspRuntime::default_limits())
+        runtime_without_worker_with_limits(IngressLimits::runtime_default())
     }
 
     fn runtime_without_worker_with_limits(limits: IngressLimits) -> (Arc<LspRuntime>, GlobalState) {
-        let state = test_state();
-        let (runtime, _wake_rx) = LspRuntime::with_limits(limits, state.handle()).unwrap();
+        let (runtime, state, _wake_rx) =
+            LspRuntime::with_limits(limits, Executors::inline(), None, Arc::new(NoFs)).unwrap();
         (runtime, state)
     }
 
@@ -1026,92 +997,154 @@ mod tests {
         }
     }
 
-    fn request(id: i32, method: &str) -> Message {
+    fn request(id: i32, method: &str, params: serde_json::Value) -> Message {
         Message::Request(Request {
             id: RequestId::from(id),
             method: method.to_string(),
-            params: serde_json::Value::Null,
+            params,
         })
     }
 
-    fn initialize(runtime: &LspRuntime, session_id: SessionId) {
-        let mut scheduler = runtime.scheduler.lock();
-        let AdmissionResult::Admitted {
-            response_token: Some(token),
-            ..
-        } = scheduler.admit_message(session_id, request(1, "initialize"), 20)
-        else {
-            panic!("initialize must be admitted");
-        };
-        let Some(SchedulerEvent::Dispatch(_)) = scheduler.next_event() else {
-            panic!("initialize must dispatch");
-        };
-        assert_eq!(
-            scheduler.claim_response(&token, ResponseOutcome::Success),
-            ResponseClaim::Claimed
-        );
-        assert_eq!(scheduler.response_ordered(&token), ResponseOrder::Ordered);
-        assert!(matches!(
-            scheduler.admit_message(
-                session_id,
-                Message::Notification(Notification::new(
-                    "initialized".to_string(),
-                    serde_json::Value::Null,
-                )),
-                10,
-            ),
-            AdmissionResult::Admitted { .. }
-        ));
-        let Some(SchedulerEvent::Dispatch(_)) = scheduler.next_event() else {
-            panic!("initialized must dispatch");
-        };
+    fn notification(method: &str, params: serde_json::Value) -> Message {
+        Message::Notification(Notification::new(method.to_string(), params))
     }
 
-    fn admit_command(runtime: &LspRuntime, session_id: SessionId, id: i32) -> ResponseToken {
-        let AdmissionResult::Admitted {
-            response_token: Some(token),
-            ..
-        } = runtime.scheduler.lock().admit_message(
-            session_id,
-            request(id, "workspace/executeCommand"),
-            20,
-        )
-        else {
-            panic!("executeCommand must be admitted");
-        };
-        token
+    fn initialize(runtime: &Arc<LspRuntime>, state: &mut GlobalState, session_id: SessionId) {
+        assert_eq!(
+            runtime.submit(
+                session_id,
+                request(
+                    1,
+                    "initialize",
+                    serde_json::json!({ "processId": null, "capabilities": {} }),
+                ),
+            ),
+            SubmitResult::Accepted
+        );
+        runtime.drain(state);
+        assert_eq!(
+            runtime.submit(
+                session_id,
+                notification("initialized", serde_json::json!({}))
+            ),
+            SubmitResult::Accepted
+        );
+        runtime.drain(state);
     }
 
     fn cancel(id: i32) -> Message {
-        Message::Notification(Notification::new(
-            "$/cancelRequest".to_string(),
-            serde_json::json!({ "id": id }),
-        ))
+        notification("$/cancelRequest", serde_json::json!({ "id": id }))
+    }
+
+    fn responses_for(messages: &Arc<Mutex<Vec<Message>>>, id: i32) -> Vec<lsp_server::Response> {
+        messages
+            .lock()
+            .iter()
+            .filter_map(|message| match message {
+                Message::Response(response) if response.id == RequestId::from(id) => {
+                    Some(response.clone())
+                }
+                Message::Response(_) | Message::Request(_) | Message::Notification(_) => None,
+            })
+            .collect()
     }
 
     #[cfg(unix)]
     #[test]
-    fn document_overlay_identity_resolves_symlink_uri_aliases() {
-        let root = std::env::temp_dir().join(format!(
-            "baml_lsp_overlay_alias_{}_{}",
-            std::process::id(),
-            std::thread::current().name().unwrap_or("test")
-        ));
-        let real = root.join("real");
-        let alias = root.join("alias");
-        let _ = std::fs::remove_dir_all(&root);
+    fn multi_session_overlay_handoff_resolves_symlink_uri_aliases() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        let alias = temp.path().join("alias");
         std::fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(&real, &alias).unwrap();
-        let real_uri = lsp_types::Url::from_file_path(real.join("main.baml")).unwrap();
-        let alias_uri = lsp_types::Url::from_file_path(alias.join("main.baml")).unwrap();
+        let real_file = real.join("main.baml");
+        std::fs::write(&real_file, "class Disk { d: int }\n").unwrap();
 
+        let real_uri = lsp_types::Url::from_file_path(&real_file).unwrap();
+        let alias_uri = lsp_types::Url::from_file_path(alias.join("main.baml")).unwrap();
         assert_ne!(real_uri, alias_uri);
-        assert_eq!(
-            canonical_document_identity(&real_uri),
-            canonical_document_identity(&alias_uri),
-            "different client URIs for one physical path must share overlay ownership"
+
+        let state = GlobalState::with_fs(Executors::inline(), None, Arc::new(NativeFs));
+        let (runtime, _wake_rx) = LspRuntime::without_worker(&state);
+        let mut state = state;
+
+        let m1 = Arc::new(Mutex::new(Vec::new()));
+        let m2 = Arc::new(Mutex::new(Vec::new()));
+        let s1 = runtime
+            .open_session(capturing_sink(m1), Arc::new(|| {}), None)
+            .session_id;
+        let s2 = runtime
+            .open_session(capturing_sink(m2), Arc::new(|| {}), None)
+            .session_id;
+        initialize(&runtime, &mut state, s1);
+        initialize(&runtime, &mut state, s2);
+
+        let canonical = crate::paths::canonical_physical_path(&real_file);
+        runtime.submit(
+            s1,
+            notification(
+                "textDocument/didOpen",
+                serde_json::json!({
+                    "textDocument": {
+                        "uri": real_uri,
+                        "languageId": "baml",
+                        "version": 1,
+                        "text": "class FromS1 { a: int }\n",
+                    }
+                }),
+            ),
         );
-        std::fs::remove_dir_all(&root).unwrap();
+        runtime.drain(&mut state);
+        pump_owner_events(&mut state);
+        assert_eq!(
+            state.file_text(&canonical).as_deref(),
+            Some("class FromS1 { a: int }\n")
+        );
+
+        runtime.submit(
+            s2,
+            notification(
+                "textDocument/didOpen",
+                serde_json::json!({
+                    "textDocument": {
+                        "uri": alias_uri,
+                        "languageId": "baml",
+                        "version": 5,
+                        "text": "class FromS2 { b: int }\n",
+                    }
+                }),
+            ),
+        );
+        runtime.drain(&mut state);
+        pump_owner_events(&mut state);
+        assert_eq!(
+            state.file_text(&canonical).as_deref(),
+            Some("class FromS2 { b: int }\n")
+        );
+
+        // Terminating s2 hands the document directly back to s1's surviving
+        // overlay without closing the file or replaying a synthetic didOpen.
+        runtime.close_session(s2);
+        pump_owner_events(&mut state);
+        assert_eq!(
+            state.file_text(&canonical).as_deref(),
+            Some("class FromS1 { a: int }\n")
+        );
+        let active = state.open_document(&canonical).expect("s1 still owns it");
+        assert_eq!(active.session, s1);
+        assert_eq!(active.version, Some(1));
+
+        // Closing s1 drops the last overlay and reconciles with disk.
+        runtime.submit(
+            s1,
+            notification(
+                "textDocument/didClose",
+                serde_json::json!({ "textDocument": { "uri": real_uri } }),
+            ),
+        );
+        runtime.drain(&mut state);
+        pump_owner_events(&mut state);
+        assert!(state.open_document(&canonical).is_none());
     }
 
     #[test]
@@ -1160,7 +1193,7 @@ mod tests {
 
     #[test]
     fn saturated_response_remains_reserved_until_retry_is_ordered() {
-        let (runtime, _state) = runtime_without_worker();
+        let (runtime, mut state) = runtime_without_worker();
         let messages = Arc::new(Mutex::new(Vec::new()));
         let opened = runtime.open_session(
             scripted_sink(
@@ -1170,34 +1203,20 @@ mod tests {
             Arc::new(|| {}),
             None,
         );
-        let token = {
-            let mut scheduler = runtime.scheduler.lock();
-            let AdmissionResult::Admitted {
-                response_token: Some(token),
-                ..
-            } = scheduler.admit_message(opened.session_id, request(1, "initialize"), 20)
-            else {
-                panic!("initialize must be admitted");
-            };
-            assert!(matches!(
-                scheduler.next_event(),
-                Some(SchedulerEvent::Dispatch(_))
-            ));
-            assert_eq!(
-                scheduler.claim_response(&token, ResponseOutcome::Success),
-                ResponseClaim::Claimed
-            );
-            token
-        };
 
-        runtime.order_response(
-            &token,
-            lsp_server::Response {
-                id: token.request_id().clone(),
-                result: Some(serde_json::json!({ "capabilities": {} })),
-                error: None,
-            },
+        assert_eq!(
+            runtime.submit(
+                opened.session_id,
+                request(
+                    1,
+                    "initialize",
+                    serde_json::json!({ "processId": null, "capabilities": {} }),
+                ),
+            ),
+            SubmitResult::Accepted
         );
+        runtime.drain(&mut state);
+
         assert_eq!(runtime.pending_responses.lock().len(), 1);
         assert!(
             runtime.pending_response_retry_at().is_some(),
@@ -1230,37 +1249,33 @@ mod tests {
             response_reservation_bytes: 256,
             ..IngressLimits::default()
         };
-        let (runtime, _state) = runtime_without_worker_with_limits(limits);
+        let (runtime, mut state) = runtime_without_worker_with_limits(limits);
         let messages = Arc::new(Mutex::new(Vec::new()));
         let opened = runtime.open_session(capturing_sink(messages.clone()), Arc::new(|| {}), None);
-        initialize(&runtime, opened.session_id);
-        let AdmissionResult::Admitted {
-            response_token: Some(token),
-            ..
-        } = runtime.scheduler.lock().admit_message(
-            opened.session_id,
-            request(2, "textDocument/hover"),
-            20,
-        )
-        else {
-            panic!("hover must be admitted");
-        };
-        assert!(matches!(
-            runtime.scheduler.lock().next_event(),
-            Some(SchedulerEvent::Dispatch(_))
-        ));
 
-        runtime.send_handler_result(&token, Ok(serde_json::json!("x".repeat(1024))));
+        // `initialize` response is ~1 KiB of capabilities, exceeding the 256-byte
+        // per-response reservation. Only that request fails; the session stays alive.
+        assert_eq!(
+            runtime.submit(
+                opened.session_id,
+                request(
+                    1,
+                    "initialize",
+                    serde_json::json!({ "processId": null, "capabilities": {} }),
+                ),
+            ),
+            SubmitResult::Accepted
+        );
+        runtime.drain(&mut state);
 
-        let messages = messages.lock();
-        let Some(Message::Response(response)) = messages.last() else {
-            panic!("the replacement error response must reach the sink");
-        };
-        assert_eq!(response.id, RequestId::from(2));
-        let error = response.error.as_ref().expect("must be an error response");
+        let responses = responses_for(&messages, 1);
+        assert_eq!(responses.len(), 1);
+        let error = responses[0]
+            .error
+            .as_ref()
+            .expect("must be an error response");
         assert_eq!(error.code, ProtocolErrorKind::RequestFailed.json_rpc_code());
         assert!(runtime.endpoint(opened.session_id).is_some());
-        assert_eq!(runtime.scheduler.lock().outstanding_state(&token), None);
     }
 
     #[test]
@@ -1268,7 +1283,7 @@ mod tests {
         let (runtime, mut state) = runtime_without_worker();
         let messages = Arc::new(Mutex::new(Vec::new()));
         let opened = runtime.open_session(capturing_sink(messages), Arc::new(|| {}), None);
-        initialize(&runtime, opened.session_id);
+        initialize(&runtime, &mut state, opened.session_id);
 
         let observed = Arc::new(Mutex::new(None));
         let observed_in_responder = observed.clone();
@@ -1280,7 +1295,7 @@ mod tests {
             }),
         );
 
-        assert!(matches!(
+        assert_eq!(
             runtime.submit(
                 opened.session_id,
                 Message::Response(lsp_server::Response {
@@ -1290,8 +1305,8 @@ mod tests {
                 }),
             ),
             SubmitResult::Accepted
-        ));
-        assert!(matches!(
+        );
+        assert_eq!(
             runtime.submit(
                 opened.session_id,
                 Message::Response(lsp_server::Response {
@@ -1301,59 +1316,162 @@ mod tests {
                 }),
             ),
             SubmitResult::Accepted
-        ));
+        );
         runtime.drain(&mut state);
 
         let observed = observed.lock();
         let response = observed.as_ref().expect("responder must run");
         assert_eq!(response.id, RequestId::from(41));
-        assert_eq!(response.result, Some(serde_json::json!({ "answer": 42 })),);
+        assert_eq!(response.result, Some(serde_json::json!({ "answer": 42 })));
         assert!(runtime.server_requests.lock().is_empty());
     }
 
     #[test]
     fn execute_command_cancel_before_dispatch_owns_response() {
-        let (runtime, _state) = runtime_without_worker();
-        let session_id = runtime.scheduler.lock().open_session().session_id;
-        initialize(&runtime, session_id);
-        let token = admit_command(&runtime, session_id, 2);
+        let (runtime, mut state) = runtime_without_worker();
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let opened = runtime.open_session(capturing_sink(messages.clone()), Arc::new(|| {}), None);
+        initialize(&runtime, &mut state, opened.session_id);
 
-        assert!(matches!(
-            runtime.submit(session_id, cancel(2)),
-            SubmitResult::Accepted
-        ));
         assert_eq!(
-            runtime
-                .scheduler
-                .lock()
-                .claim_response(&token, ResponseOutcome::Success),
-            ResponseClaim::AlreadyClaimed
+            runtime.submit(
+                opened.session_id,
+                request(2, "workspace/executeCommand", serde_json::Value::Null),
+            ),
+            SubmitResult::Accepted
+        );
+        // Cancel before the owner drains the queued command.
+        assert_eq!(
+            runtime.submit(opened.session_id, cancel(2)),
+            SubmitResult::Accepted
+        );
+        runtime.drain(&mut state);
+
+        let responses = responses_for(&messages, 2);
+        assert_eq!(responses.len(), 1, "cancel must answer exactly once");
+        assert_eq!(
+            responses[0].error.as_ref().map(|e| e.code),
+            Some(ProtocolErrorKind::RequestCanceled.json_rpc_code()),
+            "queued command canceled before dispatch must report RequestCanceled"
         );
     }
 
     #[test]
     fn execute_command_cancel_after_dispatch_leaves_normal_response_owner() {
-        let (runtime, _state) = runtime_without_worker();
-        let session_id = runtime.scheduler.lock().open_session().session_id;
-        initialize(&runtime, session_id);
-        let token = admit_command(&runtime, session_id, 2);
+        let (runtime, mut state) = runtime_without_worker();
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let opened = runtime.open_session(capturing_sink(messages.clone()), Arc::new(|| {}), None);
+        initialize(&runtime, &mut state, opened.session_id);
+
+        assert_eq!(
+            runtime.submit(
+                opened.session_id,
+                request(2, "workspace/executeCommand", serde_json::Value::Null),
+            ),
+            SubmitResult::Accepted
+        );
+        // Dispatch the command through the scheduler, simulating an in-flight
+        // side-effecting handler that has not answered yet.
         let Some(SchedulerEvent::Dispatch(dispatch)) = runtime.scheduler.lock().next_event() else {
             panic!("executeCommand must transition to running");
         };
+        let token = dispatch.response_token.expect("request has response token");
         assert!(!dispatch.cancellation.unwrap().is_cancelled());
 
-        assert!(matches!(
-            runtime.submit(session_id, cancel(2)),
-            SubmitResult::Accepted
-        ));
         assert_eq!(
-            runtime
-                .scheduler
-                .lock()
-                .claim_response(&token, ResponseOutcome::Success),
-            ResponseClaim::Claimed,
-            "a running side effect must never be reported as canceled"
+            runtime.submit(opened.session_id, cancel(2)),
+            SubmitResult::Accepted
         );
+        assert!(
+            responses_for(&messages, 2).is_empty(),
+            "cancel after dispatch must not emit RequestCanceled for a running side effect"
+        );
+
+        runtime.send_handler_result(&token, Ok(serde_json::json!("committed")));
+        let responses = responses_for(&messages, 2);
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].result, Some(serde_json::json!("committed")));
+        assert!(responses[0].error.is_none());
+    }
+
+    #[test]
+    fn cancel_request_unwinds_running_read_directly_without_owner_forwarding() {
+        #[derive(Default)]
+        struct Manual(Mutex<Vec<Job>>);
+        impl Executor for Manual {
+            fn spawn_job(&self, job: Job) {
+                self.0.lock().push(job);
+            }
+        }
+        let manual = Arc::new(Manual::default());
+        let executors = Executors {
+            requests: Arc::clone(&manual) as Arc<dyn Executor>,
+            diagnostics: Arc::new(Inline),
+            macros: Arc::new(Inline),
+            io: Arc::new(Inline),
+        };
+        let (runtime, mut state, _wake_rx) = LspRuntime::with_limits(
+            IngressLimits::runtime_default(),
+            executors,
+            None,
+            Arc::new(NoFs),
+        )
+        .unwrap();
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let opened = runtime.open_session(capturing_sink(messages.clone()), Arc::new(|| {}), None);
+        initialize(&runtime, &mut state, opened.session_id);
+
+        let uri = lsp_types::Url::parse("file:///ws/main.baml").unwrap();
+        runtime.submit(
+            opened.session_id,
+            notification(
+                "textDocument/didOpen",
+                serde_json::json!({
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": "baml",
+                        "version": 1,
+                        "text": "class A { x: int }\n",
+                    }
+                }),
+            ),
+        );
+        runtime.drain(&mut state);
+        pump_owner_events(&mut state);
+
+        // Submit and dispatch hover so it parks on the manual request pool.
+        runtime.submit(
+            opened.session_id,
+            request(
+                9,
+                "textDocument/hover",
+                serde_json::json!({
+                    "textDocument": { "uri": uri },
+                    "position": { "line": 0, "character": 7 },
+                }),
+            ),
+        );
+        runtime.drain(&mut state);
+        assert_eq!(manual.0.lock().len(), 1);
+
+        // Cancel from the transport thread: immediately sends RequestCanceled
+        // AND cancels the Salsa token without posting any owner event.
+        assert_eq!(
+            runtime.submit(opened.session_id, cancel(9)),
+            SubmitResult::Accepted
+        );
+        let responses = responses_for(&messages, 9);
+        assert_eq!(responses.len(), 1);
+        assert_eq!(
+            responses[0].error.as_ref().map(|e| e.code),
+            Some(ProtocolErrorKind::RequestCanceled.json_rpc_code())
+        );
+
+        // Running the parked job unwinds cleanly and does not emit a duplicate response.
+        let job = manual.0.lock().pop().unwrap();
+        job();
+        pump_owner_events(&mut state);
+        assert_eq!(responses_for(&messages, 9).len(), 1);
     }
 
     #[test]
@@ -1361,23 +1479,29 @@ mod tests {
         let (runtime, mut state) = runtime_without_worker();
         let messages = Arc::new(Mutex::new(Vec::new()));
         let opened = runtime.open_session(capturing_sink(messages), Arc::new(|| {}), None);
-        let key = session_key(opened.session_id);
-        assert!(state.session(key).is_err());
+        assert!(state.session(opened.session_id).is_err());
 
-        assert!(matches!(
-            runtime.submit(opened.session_id, request(1, "initialize")),
+        assert_eq!(
+            runtime.submit(
+                opened.session_id,
+                request(
+                    1,
+                    "initialize",
+                    serde_json::json!({ "processId": null, "capabilities": {} }),
+                ),
+            ),
             SubmitResult::Accepted
-        ));
+        );
         runtime.drain(&mut state);
         assert!(
-            state.session(key).is_ok(),
+            state.session(opened.session_id).is_ok(),
             "first dispatch opens the session"
         );
 
         runtime.close_session(opened.session_id);
         pump_owner_events(&mut state);
         assert!(
-            state.session(key).is_err(),
+            state.session(opened.session_id).is_err(),
             "termination closes the session"
         );
         assert!(runtime.endpoint(opened.session_id).is_none());
@@ -1385,61 +1509,72 @@ mod tests {
 
     #[test]
     fn dropped_responder_answers_internal_error_and_releases_the_reservation() {
-        let (runtime, _state) = runtime_without_worker();
+        let (runtime, mut state) = runtime_without_worker();
         let messages = Arc::new(Mutex::new(Vec::new()));
         let opened = runtime.open_session(capturing_sink(messages.clone()), Arc::new(|| {}), None);
-        initialize(&runtime, opened.session_id);
+        initialize(&runtime, &mut state, opened.session_id);
 
-        let token = admit_command(&runtime, opened.session_id, 2);
-        assert!(matches!(
-            runtime.scheduler.lock().next_event(),
-            Some(SchedulerEvent::Dispatch(_))
-        ));
+        assert_eq!(
+            runtime.submit(
+                opened.session_id,
+                request(2, "workspace/executeCommand", serde_json::Value::Null),
+            ),
+            SubmitResult::Accepted
+        );
+        let Some(SchedulerEvent::Dispatch(dispatch)) = runtime.scheduler.lock().next_event() else {
+            panic!("executeCommand must dispatch");
+        };
+        let token = dispatch.response_token.expect("request has token");
         let responder = GuardedResponder {
             runtime: Arc::downgrade(&runtime),
             token: Some(token.clone()),
         };
         drop(responder);
 
-        let messages = messages.lock();
-        let Some(Message::Response(response)) = messages.last() else {
-            panic!("the drop must answer the request");
-        };
-        assert_eq!(response.id, RequestId::from(2));
-        let error = response.error.as_ref().expect("must be an error response");
+        let responses = responses_for(&messages, 2);
+        assert_eq!(responses.len(), 1, "the drop must answer the request");
+        let error = responses[0]
+            .error
+            .as_ref()
+            .expect("must be an error response");
         assert_eq!(error.code, ProtocolErrorKind::InternalError.json_rpc_code());
         assert_eq!(runtime.scheduler.lock().outstanding_state(&token), None);
     }
 
     #[test]
     fn leaked_responders_do_not_exhaust_the_outbound_budget() {
-        let (runtime, _state) = runtime_without_worker();
+        let (runtime, mut state) = runtime_without_worker();
         let messages = Arc::new(Mutex::new(Vec::new()));
         let opened = runtime.open_session(capturing_sink(messages), Arc::new(|| {}), None);
-        initialize(&runtime, opened.session_id);
+        initialize(&runtime, &mut state, opened.session_id);
 
-        let limits = LspRuntime::default_limits();
+        let limits = IngressLimits::runtime_default();
         let budget_exhausting =
             2 + limits.outbound_response_bytes / limits.response_reservation_bytes;
         for index in 0..budget_exhausting {
             let id = i32::try_from(index).unwrap() + 2;
-            let token = admit_command(&runtime, opened.session_id, id);
-            assert!(matches!(
-                runtime.scheduler.lock().next_event(),
-                Some(SchedulerEvent::Dispatch(_))
-            ));
+            assert_eq!(
+                runtime.submit(
+                    opened.session_id,
+                    request(id, "workspace/executeCommand", serde_json::Value::Null),
+                ),
+                SubmitResult::Accepted
+            );
+            let Some(SchedulerEvent::Dispatch(dispatch)) = runtime.scheduler.lock().next_event()
+            else {
+                panic!("executeCommand must dispatch");
+            };
             drop(GuardedResponder {
                 runtime: Arc::downgrade(&runtime),
-                token: Some(token),
+                token: dispatch.response_token,
             });
         }
     }
 
     #[test]
     fn owner_thread_exits_when_the_runtime_is_dropped() {
-        let state = test_state();
-        let (runtime, wake_rx) =
-            LspRuntime::with_limits(LspRuntime::default_limits(), state.handle()).unwrap();
+        let state = GlobalState::new(Executors::inline(), None);
+        let (runtime, wake_rx) = LspRuntime::without_worker(&state);
         let weak = Arc::downgrade(&runtime);
         let owner = std::thread::Builder::new()
             .name("baml-lsp-owner-test".to_string())
