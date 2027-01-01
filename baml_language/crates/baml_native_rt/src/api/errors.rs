@@ -4,10 +4,7 @@ use super::{
     BamlBytes, BamlStr, BamlType, BigInt, Bytes, Depth, Expected, IntoBaml, Json, ReadOwned, Roots,
     Str,
 };
-use crate::{
-    __glue::{self, RawVal},
-    ffi,
-};
+use crate::{__glue::RawVal, ffi, gc_core::RootMarkGuard};
 
 /// Why a BAML function that Rust called did not return.
 ///
@@ -94,7 +91,8 @@ impl Caught {
     /// # Safety
     /// `roots` must belong to an async operation, and keep `slot` until it ends.
     unsafe fn new(roots: Roots, slot: u32) -> Self {
-        let op = unsafe { ffi::baml_native_rt_async_id(roots.op) };
+        let op =
+            unsafe { roots.table().async_id() }.expect("`Caught` requires an async root table");
         Self { op, slot }
     }
 
@@ -102,7 +100,7 @@ impl Caught {
     /// until after its function ended.
     unsafe fn get(&self, roots: Roots) -> Option<RawVal> {
         unsafe {
-            let is_same = !roots.op.is_null() && ffi::baml_native_rt_async_id(roots.op) == self.op;
+            let is_same = roots.table().async_id() == Some(self.op);
             is_same.then(|| roots.get(self.slot))
         }
     }
@@ -146,18 +144,16 @@ impl Panic {
                 return Self::from(UserPanic { message }).encode(roots);
             },
         };
-        let ctx = roots.ctx;
+        let worker = roots.worker_roots();
+        let ctx = roots.ctx();
         let mut raw = RawVal::NULL;
         unsafe {
-            let _guard = __glue::RootMarkGuard::enter(ctx);
+            let _guard = RootMarkGuard::enter(ctx);
             let slots: Vec<usize> = fields
                 .into_iter()
-                .map(|field| __glue::push_root_raw(ctx, field.encode(roots, Expected::UNKNOWN)))
+                .map(|field| worker.push(field.encode(roots, Expected::UNKNOWN)))
                 .collect();
-            let fields: Vec<RawVal> = slots
-                .into_iter()
-                .map(|slot| __glue::get_root_raw(ctx, slot))
-                .collect();
+            let fields: Vec<RawVal> = slots.into_iter().map(|slot| worker.get(slot)).collect();
             ffi::baml_native_rt_alloc_panic(
                 ctx,
                 class,

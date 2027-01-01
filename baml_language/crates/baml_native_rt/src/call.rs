@@ -6,7 +6,11 @@ use std::{
 
 use bex2_heap_types::StartedCall;
 
-use crate::{__glue::RawVal, BamlCtx, ExitNativeGuard, api::polling_worker, ffi};
+use crate::{
+    __glue::RawVal,
+    BamlCtx, ffi,
+    gc_core::{ExitNativeGuard, InAccessGuard, polling_worker},
+};
 
 pub(crate) enum CallOutcome {
     Returned(u32),
@@ -76,7 +80,8 @@ impl CallTask {
         let ctx = polling_worker();
         let waker = Arc::new(CallWaker::default());
         let mut started = StartedCall::default();
-        let _running = ExitNativeGuard::enter(ctx);
+        let _running = unsafe { ExitNativeGuard::enter(ctx) };
+        let _in_access = InAccessGuard::enter();
         let args = args(ctx);
         // SAFETY: By the caller's contract. The runtime takes over one
         // reference to `waker`.
@@ -121,7 +126,7 @@ impl CallTask {
         self.waker.set(cx.waker());
         let ctx = polling_worker();
         let status = {
-            let _running = ExitNativeGuard::enter(ctx);
+            let _running = unsafe { ExitNativeGuard::enter(ctx) };
             // SAFETY: `slot` is the root slot that `call_start` returned.
             unsafe { ffi::baml_native_rt_call_try_poll(ctx, self.op_ptr as *mut c_void, slot) }
         };

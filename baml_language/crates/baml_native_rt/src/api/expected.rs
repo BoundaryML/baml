@@ -5,10 +5,7 @@
 //! so such a value is checked when it goes back.
 
 use super::{BamlType, Roots};
-use crate::{
-    __glue::{self, RawVal},
-    ffi,
-};
+use crate::__glue::RawVal;
 
 #[derive(Clone, Copy)]
 pub struct Expected {
@@ -32,33 +29,30 @@ impl Expected {
     /// `ty` must be a live type or null.
     pub(super) unsafe fn new(roots: Roots, ty: RawVal) -> Self {
         Self {
-            slot: (!ty.is_null()).then(|| unsafe { __glue::push_root_raw(roots.ctx, ty) }),
+            slot: (!ty.is_null()).then(|| unsafe { roots.worker_roots().push(ty) }),
         }
     }
 
     pub(super) unsafe fn of_object(roots: Roots, slot: usize) -> Self {
-        let mut ty = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_type_of(roots.ctx, slot, &raw mut ty);
-            Self::new(roots, ty)
-        }
+        unsafe { Self::new(roots, roots.worker_roots().type_of(slot)) }
     }
 
     pub(super) unsafe fn part<T: BamlType>(self, roots: Roots, part: Part, index: usize) -> Self {
         let Some(slot) = self.slot.filter(|_| !T::EXACT) else {
             return Self::UNKNOWN;
         };
-        let mut ty = RawVal::NULL;
         unsafe {
-            ffi::baml_native_rt_type_part(roots.ctx, slot, part as u8, index, &raw mut ty);
-            Self::new(roots, ty)
+            Self::new(
+                roots,
+                roots.worker_roots().type_part(slot, part as u8, index),
+            )
         }
     }
 
     pub(super) unsafe fn type_object<T: BamlType>(self, roots: Roots) -> RawVal {
         match self.slot {
-            Some(slot) if !T::EXACT => unsafe { __glue::get_root_raw(roots.ctx, slot) },
-            _ => unsafe { T::type_object(roots.ctx) },
+            Some(slot) if !T::EXACT => unsafe { roots.worker_roots().get(slot) },
+            _ => unsafe { T::type_object(roots.ctx()) },
         }
     }
 
@@ -66,12 +60,12 @@ impl Expected {
         let Some(ty) = self.slot.filter(|_| !T::EXACT) else {
             return;
         };
+        let worker = roots.worker_roots();
         unsafe {
-            if ffi::baml_native_rt_value_is_type(roots.ctx, slot, ty) == 0 {
-                let wanted = __glue::type_display(roots.ctx, ty);
+            if !worker.value_is_type(slot, ty) {
+                let wanted = worker.type_display(ty);
                 let found = Self::of_object(roots, slot).slot;
-                let found =
-                    found.map_or_else(String::new, |ty| __glue::type_display(roots.ctx, ty));
+                let found = found.map_or_else(String::new, |ty| worker.type_display(ty));
                 panic!("Rust gave BAML a value of type `{found}` where it needs `{wanted}`");
             }
         }

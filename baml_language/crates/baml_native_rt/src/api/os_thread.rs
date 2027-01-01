@@ -1161,7 +1161,7 @@ unsafe impl IntoBaml<OsThread> for &OsThread {
         let handle: *const c_void = ptr::null();
         #[cfg(not(target_arch = "wasm32"))]
         let handle: *const c_void = self.raw;
-        unsafe { value_ffi::baml_native_rt_os_thread_to_raw(roots.ctx, handle, &raw mut out) };
+        unsafe { value_ffi::baml_native_rt_os_thread_to_raw(roots.ctx(), handle, &raw mut out) };
         out
     }
 }
