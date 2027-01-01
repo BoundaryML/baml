@@ -99,188 +99,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty() {
-        assert_eq!(dedent_backtick(""), "");
-    }
+    fn dedent_backtick_cases() {
+        let empty_lines_input = ["", "        line1", "", "        ", "        line2"].join("\n");
+        let cases: &[(&str, &str, &str)] = &[
+            ("empty", "", ""),
+            ("single_line", "hello", "hello"),
+            ("uniform_indent_stripped", "    hello\n    world", "hello\nworld"),
+            ("min_indent_is_smallest", "    hello\n  world", "  hello\nworld"),
+            ("blank_lines_ignored_in_min_calc", "    hello\n\n    world", "hello\n\nworld"),
+            ("tab_and_space_indent_do_not_mix", "\t- foo\n    - bar", "\t- foo\n    - bar"),
+            ("nbsp_indent_is_preserved", " hello\n\u{00A0}world", " hello\n\u{00A0}world"),
+            ("line_separator_indent_is_preserved", " xy\n\u{2028}xy", " xy\n\u{2028}xy"),
+            (
+                "shared_unicode_whitespace_is_still_indentation",
+                "\n\u{00A0}hello\n\u{00A0}world\n",
+                "hello\nworld",
+            ),
+            ("trailing_nbsp_is_content", "\n    hello\u{00A0}\n", "hello\u{00A0}"),
+            (
+                "unshared_nbsp_only_line_is_content",
+                "\n    hello\n    \u{00A0}\n    world\n",
+                "hello\n\u{00A0}\nworld",
+            ),
+            ("single_line_preserves_boundary_whitespace", "  hello  ", "  hello  "),
+            (
+                "strips_indent_and_delimiter_line_breaks",
+                "\n        line one\n        line two\n    ",
+                "line one\nline two",
+            ),
+            (
+                "keeps_relative_indent",
+                "\n    header\n        bullet\n    footer\n",
+                "header\n    bullet\nfooter",
+            ),
+            ("keeps_trailing_escaped_newline_inline", r"a\n", r"a\n"),
+            ("keeps_trailing_escaped_newline_multiline", "\n    a\\n\n", "a\\n"),
+            ("discards_blank_line_before_closer", "\n    a\n    b\n\n    ", "a\nb"),
+            ("discards_leading_and_trailing_blank_content_lines", "\n\n    a\n\n", "a"),
+            ("keeps_trailing_spaces_inside_content", "\n    a  \n    b\n", "a  \nb"),
+            ("discards_trailing_spaces_at_end_of_body", "\n    a\n    b    \n", "a\nb"),
+            ("empties_whitespace_only_lines", "\n    a\n     \n    b\n", "a\n\nb"),
+            ("escape_does_not_count_as_indentation", "\n  a\n  \\tb\n", "a\n\\tb"),
+            ("normalizes_crlf", "\r\n    a\r\n    b\r\n", "a\nb"),
+            (
+                "basic_dedent",
+                "\n            hello\n            world\n            ",
+                "hello\nworld",
+            ),
+            (
+                "mixed_indentation",
+                "\n            first line\n                indented line\n            back to first level\n        ",
+                "first line\n    indented line\nback to first level",
+            ),
+            ("empty_lines", &empty_lines_input, "line1\n\n\nline2"),
+            ("no_indentation", "hello\nworld", "hello\nworld"),
+            (
+                "different_line_starts",
+                "\n            def function():\n                # comment\n                print(\"hello\")\n            ",
+                "def function():\n    # comment\n    print(\"hello\")",
+            ),
+            ("tabs_and_spaces", "\n    mixed\n\t\tindentation", "    mixed\n\t\tindentation"),
+            ("single_line_preserves_indentation", "    single line", "    single line"),
+        ];
 
-    #[test]
-    fn single_line() {
-        assert_eq!(dedent_backtick("hello"), "hello");
-    }
-
-    #[test]
-    fn uniform_indent_stripped() {
-        assert_eq!(dedent_backtick("    hello\n    world"), "hello\nworld");
-    }
-
-    #[test]
-    fn min_indent_is_smallest() {
-        assert_eq!(dedent_backtick("    hello\n  world"), "  hello\nworld");
-    }
-
-    #[test]
-    fn blank_lines_ignored_in_min_calc() {
-        assert_eq!(dedent_backtick("    hello\n\n    world"), "hello\n\nworld");
-    }
-
-    #[test]
-    fn tab_and_space_indent_do_not_mix() {
-        assert_eq!(dedent_backtick("\t- foo\n    - bar"), "\t- foo\n    - bar");
-    }
-
-    #[test]
-    fn nbsp_indent_is_preserved() {
-        assert_eq!(
-            dedent_backtick(" hello\n\u{00A0}world"),
-            " hello\n\u{00A0}world"
-        );
-    }
-
-    #[test]
-    fn line_separator_indent_is_preserved() {
-        assert_eq!(dedent_backtick(" xy\n\u{2028}xy"), " xy\n\u{2028}xy");
-    }
-
-    #[test]
-    fn shared_unicode_whitespace_is_still_indentation() {
-        assert_eq!(
-            dedent_backtick("\n\u{00A0}hello\n\u{00A0}world\n"),
-            "hello\nworld"
-        );
-    }
-
-    #[test]
-    fn trailing_nbsp_is_content() {
-        assert_eq!(dedent_backtick("\n    hello\u{00A0}\n"), "hello\u{00A0}");
-    }
-
-    #[test]
-    fn unshared_nbsp_only_line_is_content() {
-        assert_eq!(
-            dedent_backtick("\n    hello\n    \u{00A0}\n    world\n"),
-            "hello\n\u{00A0}\nworld"
-        );
-    }
-
-    #[test]
-    fn backtick_single_line_preserves_boundary_whitespace() {
-        assert_eq!(dedent_backtick("  hello  "), "  hello  ");
-    }
-
-    #[test]
-    fn backtick_strips_indent_and_delimiter_line_breaks() {
-        let input = "\n        line one\n        line two\n    ";
-        assert_eq!(dedent_backtick(input), "line one\nline two");
-    }
-
-    #[test]
-    fn backtick_keeps_relative_indent() {
-        let input = "\n    header\n        bullet\n    footer\n";
-        assert_eq!(dedent_backtick(input), "header\n    bullet\nfooter");
-    }
-
-    #[test]
-    fn backtick_keeps_trailing_escaped_newline() {
-        assert_eq!(dedent_backtick(r"a\n"), r"a\n");
-        assert_eq!(dedent_backtick("\n    a\\n\n"), "a\\n");
-    }
-
-    #[test]
-    fn backtick_discards_blank_line_before_closer() {
-        assert_eq!(dedent_backtick("\n    a\n    b\n\n    "), "a\nb");
-    }
-
-    #[test]
-    fn backtick_discards_leading_and_trailing_blank_content_lines() {
-        assert_eq!(dedent_backtick("\n\n    a\n\n"), "a");
-    }
-
-    #[test]
-    fn backtick_keeps_trailing_spaces_inside_content() {
-        assert_eq!(dedent_backtick("\n    a  \n    b\n"), "a  \nb");
-    }
-
-    #[test]
-    fn backtick_discards_trailing_spaces_at_end_of_body() {
-        assert_eq!(dedent_backtick("\n    a\n    b    \n"), "a\nb");
-    }
-
-    #[test]
-    fn backtick_empties_whitespace_only_lines() {
-        assert_eq!(dedent_backtick("\n    a\n     \n    b\n"), "a\n\nb");
-    }
-
-    #[test]
-    fn backtick_escape_does_not_count_as_indentation() {
-        assert_eq!(dedent_backtick("\n  a\n  \\tb\n"), "a\n\\tb");
-    }
-
-    #[test]
-    fn backtick_normalizes_crlf() {
-        assert_eq!(dedent_backtick("\r\n    a\r\n    b\r\n"), "a\nb");
-    }
-
-    #[test]
-    fn test_basic_dedent() {
-        let input = r#"
-            hello
-            world
-            "#;
-        let expected = r#"hello
-world"#;
-        assert_eq!(dedent_backtick(input), expected);
-    }
-
-    #[test]
-    fn test_mixed_indentation() {
-        let input = r#"
-            first line
-                indented line
-            back to first level
-        "#;
-        let expected = r#"first line
-    indented line
-back to first level"#;
-        assert_eq!(dedent_backtick(input), expected);
-    }
-
-    #[test]
-    fn test_empty_lines() {
-        let input = ["", "        line1", "", "        ", "        line2"].join("\n");
-        let expected = r#"line1
-
-
-line2"#;
-        assert_eq!(dedent_backtick(&input), expected);
-    }
-
-    #[test]
-    fn test_no_indentation() {
-        assert_eq!(dedent_backtick("hello\nworld"), "hello\nworld");
-    }
-
-    #[test]
-    fn test_different_line_starts() {
-        let input = r#"
-            def function():
-                # comment
-                print("hello")
-            "#;
-        let expected = r#"def function():
-    # comment
-    print("hello")"#;
-        assert_eq!(dedent_backtick(input), expected);
-    }
-
-    #[test]
-    fn test_tabs_and_spaces() {
-        let input = "\n    mixed\n\t\tindentation";
-        let expected = "    mixed\n\t\tindentation";
-        assert_eq!(dedent_backtick(input), expected);
-    }
-
-    #[test]
-    fn test_single_line_preserves_indentation() {
-        assert_eq!(dedent_backtick("    single line"), "    single line");
+        for &(name, input, expected) in cases {
+            assert_eq!(dedent_backtick(input), expected, "case `{name}`");
+        }
     }
 }
