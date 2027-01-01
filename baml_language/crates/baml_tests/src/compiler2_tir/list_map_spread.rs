@@ -85,32 +85,88 @@ fn list_spread_of_a_nullable_list_names_the_remedy() {
 }
 
 #[test]
-fn list_spread_rejects_a_union_with_a_non_list_member() {
-    assert_invalid_operand(
-        "function f(xs: int[] | string) -> int[] { [...xs] }",
-        "string | int[]",
-        "list",
-    );
-}
+fn spread_rejects_invalid_operands() {
+    let cases: &[(&str, &str, &str, &str)] = &[
+        (
+            "list_union_with_non_list",
+            "function f(xs: int[] | string) -> int[] { [...xs] }",
+            "string | int[]",
+            "list",
+        ),
+        // Sound in principle, but the operand is not statically ONE list type:
+        // the rule is kept to a single list, and the author narrows first.
+        (
+            "list_union_of_lists",
+            "function f(xs: int[] | string[]) -> (int | string)[] { [...xs] }",
+            "int[] | string[]",
+            "list",
+        ),
+        (
+            "list_unknown",
+            "function f(xs: unknown) -> unknown[] { [...xs] }",
+            "unknown",
+            "list",
+        ),
+        (
+            "list_recursive_union_alias",
+            "type Tree = int | Tree[];\nfunction f(xs: Tree) -> Tree[] { [...xs] }",
+            "Tree",
+            "list",
+        ),
+        (
+            "list_map",
+            "function f(m: map<string, int>) -> int[] { [...m] }",
+            "map<string, int>",
+            "list",
+        ),
+        (
+            "list_class_instance",
+            "class P { x: int }\nfunction f(p: P) -> int[] { [...p] }",
+            "P",
+            "list",
+        ),
+        (
+            "list_scalar",
+            "function f(x: int) -> int[] { [0, ...x] }",
+            "int",
+            "list",
+        ),
+        (
+            "list_string",
+            "function f(s: string) -> string[] { [...s] }",
+            "string",
+            "list",
+        ),
+        (
+            "list_interface_existential",
+            "function f(xs: baml.iter.Iterable<Item = int>) -> int[] { [...xs] }",
+            "baml.iter.Iterable<Error = never, Item = int>",
+            "list",
+        ),
+        (
+            "map_union_with_non_map",
+            "function f(m: map<string, int> | int) -> map<string, int> { { ...m } }",
+            "int | map<string, int>",
+            "map",
+        ),
+        (
+            "map_unknown",
+            "function f(m: unknown) -> map<string, unknown> { { ...m } }",
+            "unknown",
+            "map",
+        ),
+        (
+            "map_list",
+            "function f(xs: int[]) -> map<string, int> { { ...xs } }",
+            "int[]",
+            "map",
+        ),
+    ];
 
-#[test]
-fn list_spread_rejects_a_union_of_lists() {
-    // Sound in principle, but the operand is not statically ONE list type:
-    // the rule is kept to a single list, and the author narrows first.
-    assert_invalid_operand(
-        "function f(xs: int[] | string[]) -> (int | string)[] { [...xs] }",
-        "int[] | string[]",
-        "list",
-    );
-}
-
-#[test]
-fn list_spread_rejects_unknown() {
-    assert_invalid_operand(
-        "function f(xs: unknown) -> unknown[] { [...xs] }",
-        "unknown",
-        "list",
-    );
+    for &(case, source, expected_ty, expected_kind) in cases {
+        let _ = case;
+        assert_invalid_operand(source, expected_ty, expected_kind);
+    }
 }
 
 #[test]
@@ -131,43 +187,6 @@ fn list_spread_rejects_json() {
 }
 
 #[test]
-fn list_spread_rejects_a_recursive_union_alias() {
-    assert_invalid_operand(
-        "type Tree = int | Tree[];\nfunction f(xs: Tree) -> Tree[] { [...xs] }",
-        "Tree",
-        "list",
-    );
-}
-
-#[test]
-fn list_spread_rejects_a_map() {
-    assert_invalid_operand(
-        "function f(m: map<string, int>) -> int[] { [...m] }",
-        "map<string, int>",
-        "list",
-    );
-}
-
-#[test]
-fn list_spread_rejects_a_class_instance() {
-    assert_invalid_operand(
-        "class P { x: int }\nfunction f(p: P) -> int[] { [...p] }",
-        "P",
-        "list",
-    );
-}
-
-#[test]
-fn list_spread_rejects_a_scalar_and_a_string() {
-    assert_invalid_operand("function f(x: int) -> int[] { [0, ...x] }", "int", "list");
-    assert_invalid_operand(
-        "function f(s: string) -> string[] { [...s] }",
-        "string",
-        "list",
-    );
-}
-
-#[test]
 fn list_spread_rejects_a_type_variable() {
     assert_invalid_operand("function f<T>(xs: T) -> unknown[] { [...xs] }", "T", "list");
     assert_invalid_operand(
@@ -176,15 +195,6 @@ fn list_spread_rejects_a_type_variable() {
         "list",
     );
     assert_accepted("function f<T>(xs: T[]) -> T[] { [...xs] }");
-}
-
-#[test]
-fn list_spread_rejects_an_interface_existential() {
-    assert_invalid_operand(
-        "function f(xs: baml.iter.Iterable<Item = int>) -> int[] { [...xs] }",
-        "baml.iter.Iterable<Error = never, Item = int>",
-        "list",
-    );
 }
 
 #[test]
@@ -282,24 +292,6 @@ fn map_spread_rejects_a_nullable_map() {
 }
 
 #[test]
-fn map_spread_rejects_a_union_with_a_non_map_member() {
-    assert_invalid_operand(
-        "function f(m: map<string, int> | int) -> map<string, int> { { ...m } }",
-        "int | map<string, int>",
-        "map",
-    );
-}
-
-#[test]
-fn map_spread_rejects_unknown() {
-    assert_invalid_operand(
-        "function f(m: unknown) -> map<string, unknown> { { ...m } }",
-        "unknown",
-        "map",
-    );
-}
-
-#[test]
 fn map_spread_rejects_json() {
     assert_invalid_operand(
         "function f(m: baml.json.json) -> map<string, baml.json.json> { { ...m } }",
@@ -338,15 +330,6 @@ function f() -> P {
     P { ...g(a), x: { a = 5; 1 } }
 }"#,
         "expected `int`, found `int | null`",
-    );
-}
-
-#[test]
-fn map_spread_rejects_a_list() {
-    assert_invalid_operand(
-        "function f(xs: int[]) -> map<string, int> { { ...xs } }",
-        "int[]",
-        "map",
     );
 }
 

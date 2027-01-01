@@ -1461,76 +1461,53 @@ fn suggest_respects_limit() {
     );
 }
 
-#[test]
-fn render_keyword_class() {
-    let output = capture_keyword("class");
-    insta::assert_snapshot!(output);
+macro_rules! keyword_snapshot_tests {
+    ($($test_name:ident => $keyword:literal),* $(,)?) => {
+        $(
+            #[test]
+            fn $test_name() {
+                let output = capture_keyword($keyword);
+                insta::assert_snapshot!(output);
+            }
+        )*
+    };
 }
 
-#[test]
-fn render_keyword_bridge() {
-    let output = capture_keyword("bridge");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_if() {
-    let output = capture_keyword("if");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_test() {
-    let output = capture_keyword("test");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_testset() {
-    let output = capture_keyword("testset");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_spawn() {
-    let output = capture_keyword("spawn");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_defer() {
-    let output = capture_keyword("defer");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_cleanup() {
-    let output = capture_keyword("cleanup");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_baml_sdk() {
-    let output = capture_keyword("baml_sdk");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_python() {
-    let output = capture_keyword("python");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_typescript() {
-    let output = capture_keyword("typescript");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_patterns() {
-    let output = capture_keyword("patterns");
-    insta::assert_snapshot!(output);
+keyword_snapshot_tests! {
+    render_keyword_class => "class",
+    render_keyword_bridge => "bridge",
+    render_keyword_if => "if",
+    render_keyword_test => "test",
+    render_keyword_testset => "testset",
+    render_keyword_spawn => "spawn",
+    render_keyword_defer => "defer",
+    render_keyword_cleanup => "cleanup",
+    render_keyword_baml_sdk => "baml_sdk",
+    render_keyword_python => "python",
+    render_keyword_typescript => "typescript",
+    render_keyword_patterns => "patterns",
+    render_keyword_interface => "interface",
+    render_keyword_interfaces => "interfaces",
+    render_keyword_implements => "implements",
+    render_keyword_method => "method",
+    render_keyword_field => "field",
+    render_keyword_blanket => "blanket",
+    render_keyword_check => "check",
+    render_keyword_impl => "impl",
+    render_keyword_requires => "requires",
+    render_keyword_associated => "associated",
+    render_keyword_type => "type",
+    render_keyword_types => "types",
+    render_keyword_generic => "generic",
+    render_keyword_generics => "generics",
+    render_keyword_bounds => "bounds",
+    render_keyword_extends => "extends",
+    render_keyword_as => "as",
+    render_keyword_upcast => "upcast",
+    render_keyword_projection => "projection",
+    render_keyword_self => "self",
+    render_keyword_ts_instanceof => "instanceof",
+    render_keyword_ts_new => "new",
 }
 
 #[test]
@@ -1580,138 +1557,6 @@ fn render_schema_attribute_topic() {
     let output = capture_keyword("alias");
     assert!(output.contains("Overrides the prompt and parsed name"));
     assert!(output.contains(r#"@sap.Alias(name = "...")"#));
-}
-
-#[test]
-fn render_keyword_interface() {
-    let output = capture_keyword("interface");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_interfaces() {
-    let output = capture_keyword("interfaces");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_implements() {
-    let output = capture_keyword("implements");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_method() {
-    let output = capture_keyword("method");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_field() {
-    let output = capture_keyword("field");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_blanket() {
-    let output = capture_keyword("blanket");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_check() {
-    let output = capture_keyword("check");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_impl() {
-    let output = capture_keyword("impl");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_requires() {
-    let output = capture_keyword("requires");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_associated() {
-    let output = capture_keyword("associated");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_type() {
-    let output = capture_keyword("type");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_types() {
-    let output = capture_keyword("types");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_generic() {
-    let output = capture_keyword("generic");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_generics() {
-    let output = capture_keyword("generics");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_bounds() {
-    let output = capture_keyword("bounds");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_extends() {
-    let output = capture_keyword("extends");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_as() {
-    let output = capture_keyword("as");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_upcast() {
-    let output = capture_keyword("upcast");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_projection() {
-    let output = capture_keyword("projection");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_self() {
-    let output = capture_keyword("self");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_ts_instanceof() {
-    let output = capture_keyword("instanceof");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn render_keyword_ts_new() {
-    let output = capture_keyword("new");
-    insta::assert_snapshot!(output);
 }
 
 #[test]
