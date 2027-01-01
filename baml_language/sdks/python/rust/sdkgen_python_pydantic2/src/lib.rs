@@ -1353,11 +1353,14 @@ mod tests {
 
     fn class_at(name: Name, file: &str, span: u32) -> Symbol {
         Symbol::Class(Class {
+            explicit_name: None,
+            constructible: true,
             crossing: baml_sdkgen_types::ClassCrossing::Fields,
             generic_params: Vec::new(),
             name,
             docstring: None,
             properties: vec![ClassProperty {
+                explicit_name: None,
                 name: BaseName::new("a"),
                 docstring: None,
                 ty: Ty::Int,
@@ -1374,9 +1377,11 @@ mod tests {
 
     fn enum_(name: Name, file: &str, span: u32) -> Symbol {
         Symbol::Enum(Enum {
+            explicit_name: None,
             name,
             docstring: None,
             variants: vec![EnumVariant {
+                explicit_name: None,
                 name: BaseName::new("A"),
                 docstring: None,
                 value: "A".to_string(),
@@ -1397,6 +1402,7 @@ mod tests {
 
     fn bare_func(bare: &str, file: &str, span: u32) -> Function {
         Function {
+            explicit_name: None,
             generic_params: Vec::new(),
             name: BaseName::new(bare),
             docstring: None,
@@ -1543,7 +1549,8 @@ mod tests {
         let baml_init = &out[&PathBuf::from("baml/__init__.py")];
         assert!(!baml_init.contains("_inlinedbaml"));
         assert!(!baml_init.contains("__getattr__"));
-        assert_eq!(baml_init, HEADER);
+        assert!(baml_init.starts_with(HEADER));
+        assert!(baml_init.contains("BamlError as BamlError"));
 
         assert_eq!(out[&PathBuf::from("py.typed")], "");
     }
@@ -1612,6 +1619,8 @@ mod tests {
         pool.insert(
             consumer_name.clone(),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 crossing: baml_sdkgen_types::ClassCrossing::Fields,
                 generic_params: Vec::new(),
                 name: consumer_name,
@@ -1619,6 +1628,7 @@ mod tests {
                 properties: kind_namespaces
                     .iter()
                     .map(|(source, _, helper)| ClassProperty {
+                        explicit_name: None,
                         name: BaseName::new(format!("{source}_type")),
                         docstring: None,
                         ty: class_ty(cg_name("reflect", &[source], helper), vec![]),
@@ -1673,6 +1683,7 @@ mod tests {
                 unreachable!()
             };
             holder_class.properties = vec![ClassProperty {
+                explicit_name: None,
                 name: BaseName::new("_handle"),
                 docstring: None,
                 ty: handle,
@@ -1814,6 +1825,8 @@ mod tests {
         properties: Vec<ClassProperty>,
     ) -> Symbol {
         Symbol::Class(Class {
+            explicit_name: None,
+            constructible: true,
             crossing: baml_sdkgen_types::ClassCrossing::Fields,
             generic_params: Vec::new(),
             name,
@@ -1836,6 +1849,7 @@ mod tests {
                 n,
                 Some("Job applicant resume."),
                 vec![ClassProperty {
+                    explicit_name: None,
                     name: BaseName::new("a"),
                     docstring: None,
                     ty: Ty::Int,
@@ -1866,6 +1880,7 @@ mod tests {
                 n,
                 None,
                 vec![ClassProperty {
+                    explicit_name: None,
                     name: BaseName::new("a"),
                     docstring: Some("Identifier".to_string()),
                     ty: Ty::Int,
@@ -1901,6 +1916,7 @@ mod tests {
                 Some("A document with a title and an optional body."),
                 vec![
                     ClassProperty {
+                        explicit_name: None,
                         name: BaseName::new("title"),
                         docstring: Some("Title shown in lists.".to_string()),
                         ty: Ty::String,
@@ -1909,6 +1925,7 @@ mod tests {
                         json_rename: None,
                     },
                     ClassProperty {
+                        explicit_name: None,
                         name: BaseName::new("body"),
                         docstring: Some("Free-form body text.".to_string()),
                         ty: union(vec![Ty::String, Ty::Null]),
@@ -1940,6 +1957,7 @@ mod tests {
                 n,
                 Some("first line\nsecond line"),
                 vec![ClassProperty {
+                    explicit_name: None,
                     name: BaseName::new("a"),
                     docstring: None,
                     ty: Ty::Int,
@@ -1965,16 +1983,19 @@ mod tests {
         pool.insert(
             n.clone(),
             Symbol::Enum(Enum {
+                explicit_name: None,
                 name: n,
                 docstring: Some("Sentiment scale".to_string()),
                 variants: vec![
                     EnumVariant {
+                        explicit_name: None,
                         name: BaseName::new("HAPPY"),
                         docstring: Some("Smiling".to_string()),
                         value: "HAPPY".to_string(),
                         json_rename: None,
                     },
                     EnumVariant {
+                        explicit_name: None,
                         name: BaseName::new("SAD"),
                         docstring: None,
                         value: "SAD".to_string(),
@@ -2002,16 +2023,19 @@ mod tests {
         pool.insert(
             n.clone(),
             Symbol::Enum(Enum {
+                explicit_name: None,
                 name: n,
                 docstring: Some("Sentiment scale".to_string()),
                 variants: vec![
                     EnumVariant {
+                        explicit_name: None,
                         name: BaseName::new("HAPPY"),
                         docstring: None,
                         value: "HAPPY".to_string(),
                         json_rename: None,
                     },
                     EnumVariant {
+                        explicit_name: None,
                         name: BaseName::new("SAD"),
                         docstring: None,
                         value: "SAD".to_string(),
@@ -2047,6 +2071,7 @@ mod tests {
                 Some("Job applicant resume."),
                 vec![
                     ClassProperty {
+                        explicit_name: None,
                         name: BaseName::new("a"),
                         docstring: None,
                         ty: Ty::Int,
@@ -2055,6 +2080,7 @@ mod tests {
                         json_rename: None,
                     },
                     ClassProperty {
+                        explicit_name: None,
                         name: BaseName::new("b"),
                         docstring: None,
                         ty: Ty::Int,
@@ -2085,6 +2111,7 @@ mod tests {
                 None,
                 vec![
                     ClassProperty {
+                        explicit_name: None,
                         name: BaseName::new("a"),
                         docstring: Some("First.".to_string()),
                         ty: Ty::Int,
@@ -2093,6 +2120,7 @@ mod tests {
                         json_rename: None,
                     },
                     ClassProperty {
+                        explicit_name: None,
                         name: BaseName::new("b"),
                         docstring: None,
                         ty: Ty::Int,
@@ -2180,11 +2208,14 @@ mod tests {
         pool.insert(
             n.clone(),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 crossing: baml_sdkgen_types::ClassCrossing::Fields,
                 generic_params: Vec::new(),
                 name: n,
                 docstring: None,
                 properties: vec![ClassProperty {
+                    explicit_name: None,
                     name: BaseName::new("a"),
                     docstring: None,
                     ty: Ty::Int,
@@ -2433,6 +2464,8 @@ mod tests {
 
     fn class_with_props(name: Name, props: Vec<(&str, Ty)>, file: &str, span: u32) -> Symbol {
         Symbol::Class(Class {
+            explicit_name: None,
+            constructible: true,
             crossing: baml_sdkgen_types::ClassCrossing::Fields,
             generic_params: Vec::new(),
             name,
@@ -2440,6 +2473,7 @@ mod tests {
             properties: props
                 .into_iter()
                 .map(|(n, ty)| ClassProperty {
+                    explicit_name: None,
                     name: BaseName::new(n),
                     docstring: None,
                     ty,
@@ -2580,22 +2614,26 @@ mod tests {
         pool.insert(
             n.clone(),
             Symbol::Enum(Enum {
+                explicit_name: None,
                 name: n,
                 docstring: None,
                 variants: vec![
                     EnumVariant {
+                        explicit_name: None,
                         name: BaseName::new("POSITIVE"),
                         docstring: None,
                         value: "POSITIVE".to_string(),
                         json_rename: None,
                     },
                     EnumVariant {
+                        explicit_name: None,
                         name: BaseName::new("NEGATIVE"),
                         docstring: None,
                         value: "NEGATIVE".to_string(),
                         json_rename: None,
                     },
                     EnumVariant {
+                        explicit_name: None,
                         name: BaseName::new("NEUTRAL"),
                         docstring: None,
                         value: "NEUTRAL".to_string(),
@@ -2621,6 +2659,7 @@ mod tests {
         pool.insert(
             n.clone(),
             Symbol::Enum(Enum {
+                explicit_name: None,
                 name: n,
                 docstring: None,
                 variants: vec![],
@@ -2714,9 +2753,11 @@ mod tests {
         pool.insert(
             sentiment.clone(),
             Symbol::Enum(Enum {
+                explicit_name: None,
                 name: sentiment.clone(),
                 docstring: None,
                 variants: vec![EnumVariant {
+                    explicit_name: None,
                     name: BaseName::new("POSITIVE"),
                     docstring: None,
                     value: "POSITIVE".to_string(),
@@ -2749,6 +2790,7 @@ mod tests {
 
     fn make_func(bare: &str, args: &[&str], file: &str, span: u32) -> Function {
         Function {
+            explicit_name: None,
             generic_params: Vec::new(),
             name: BaseName::new(bare),
             docstring: None,
@@ -2818,6 +2860,7 @@ mod tests {
         pool.insert(
             key,
             Symbol::Function(Function {
+                explicit_name: None,
                 generic_params: Vec::new(),
                 name: BaseName::new("search"),
                 docstring: None,
@@ -2897,6 +2940,7 @@ mod tests {
         pool.insert(
             key,
             Symbol::Function(Function {
+                explicit_name: None,
                 generic_params: Vec::new(),
                 name: BaseName::new("defaults"),
                 docstring: None,
@@ -3013,6 +3057,8 @@ mod tests {
         span: u32,
     ) -> Symbol {
         Symbol::Class(Class {
+            explicit_name: None,
+            constructible: true,
             crossing: baml_sdkgen_types::ClassCrossing::Fields,
             generic_params: Vec::new(),
             name,
@@ -3027,6 +3073,7 @@ mod tests {
 
     fn method_func(bare: &str, args: &[&str], file: &str, span: u32) -> Function {
         Function {
+            explicit_name: None,
             generic_params: Vec::new(),
             name: BaseName::new(bare),
             docstring: None,
@@ -3325,16 +3372,19 @@ mod tests {
         pool.insert(
             n.clone(),
             Symbol::Enum(Enum {
+                explicit_name: None,
                 name: n,
                 docstring: None,
                 variants: vec![
                     EnumVariant {
+                        explicit_name: None,
                         name: BaseName::new("POSITIVE"),
                         docstring: None,
                         value: "POSITIVE".to_string(),
                         json_rename: None,
                     },
                     EnumVariant {
+                        explicit_name: None,
                         name: BaseName::new("NEGATIVE"),
                         docstring: None,
                         value: "NEGATIVE".to_string(),
@@ -3364,6 +3414,7 @@ mod tests {
         pool.insert(
             n,
             Symbol::Function(Function {
+                explicit_name: None,
                 generic_params: Vec::new(),
                 name: BaseName::new("extract_resume"),
                 docstring: None,
@@ -3555,9 +3606,11 @@ mod tests {
         pool.insert(
             sentiment.clone(),
             Symbol::Enum(Enum {
+                explicit_name: None,
                 name: sentiment.clone(),
                 docstring: None,
                 variants: vec![EnumVariant {
+                    explicit_name: None,
                     name: BaseName::new("POSITIVE"),
                     docstring: None,
                     value: "POSITIVE".to_string(),
@@ -3739,9 +3792,11 @@ mod tests {
         pool.insert(
             sentiment.clone(),
             Symbol::Enum(Enum {
+                explicit_name: None,
                 name: sentiment.clone(),
                 docstring: None,
                 variants: vec![EnumVariant {
+                    explicit_name: None,
                     name: BaseName::new("X"),
                     docstring: None,
                     value: "X".to_string(),
@@ -3844,9 +3899,11 @@ mod tests {
         pool.insert(
             sentiment.clone(),
             Symbol::Enum(Enum {
+                explicit_name: None,
                 name: sentiment.clone(),
                 docstring: None,
                 variants: vec![EnumVariant {
+                    explicit_name: None,
                     name: BaseName::new("X"),
                     docstring: None,
                     value: "X".to_string(),
@@ -3858,6 +3915,7 @@ mod tests {
         pool.insert(
             func,
             Symbol::Function(Function {
+                explicit_name: None,
                 generic_params: Vec::new(),
                 name: BaseName::new("classify"),
                 docstring: None,
@@ -3897,11 +3955,14 @@ mod tests {
         pool.insert(
             box_name.clone(),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 crossing: baml_sdkgen_types::ClassCrossing::Fields,
                 name: box_name,
                 generic_params: vec![BaseName::new("T")],
                 docstring: None,
                 properties: vec![ClassProperty {
+                    explicit_name: None,
                     name: BaseName::new("item"),
                     docstring: None,
                     ty: type_var(BaseName::new("T")),
@@ -3918,11 +3979,14 @@ mod tests {
         pool.insert(
             crate_name.clone(),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 crossing: baml_sdkgen_types::ClassCrossing::Fields,
                 name: crate_name,
                 generic_params: vec![BaseName::new("T")],
                 docstring: None,
                 properties: vec![ClassProperty {
+                    explicit_name: None,
                     name: BaseName::new("contents"),
                     docstring: None,
                     ty: list(Box::new(class_ty(
@@ -4009,6 +4073,7 @@ mod tests {
         pool.insert(
             key,
             Symbol::Function(Function {
+                explicit_name: None,
                 name: BaseName::new("echo"),
                 generic_params: vec![BaseName::new("T")],
                 docstring: None,
@@ -4027,6 +4092,7 @@ mod tests {
         pool.insert(
             cg_name("user", &["lorem"], "one_type_arg"),
             Symbol::Function(Function {
+                explicit_name: None,
                 name: BaseName::new("one_type_arg"),
                 generic_params: vec![BaseName::new("T")],
                 docstring: None,
@@ -4082,6 +4148,7 @@ mod tests {
         pool.insert(
             cg_name("user", &["lorem"], "identity_with_default"),
             Symbol::Function(Function {
+                explicit_name: None,
                 name: BaseName::new("identity_with_default"),
                 generic_params: vec![BaseName::new("T")],
                 docstring: None,
@@ -4103,6 +4170,7 @@ mod tests {
         pool.insert(
             cg_name("user", &["lorem"], "optional_only"),
             Symbol::Function(Function {
+                explicit_name: None,
                 name: BaseName::new("optional_only"),
                 generic_params: vec![BaseName::new("T")],
                 docstring: None,
@@ -4121,6 +4189,7 @@ mod tests {
         pool.insert(
             cg_name("user", &["lorem"], "apply"),
             Symbol::Function(Function {
+                explicit_name: None,
                 name: BaseName::new("apply"),
                 generic_params: vec![BaseName::new("T"), BaseName::new("R")],
                 docstring: None,
@@ -4154,6 +4223,7 @@ mod tests {
         pool.insert(
             cg_name("user", &["lorem"], "ambiguous"),
             Symbol::Function(Function {
+                explicit_name: None,
                 name: BaseName::new("ambiguous"),
                 generic_params: vec![BaseName::new("T"), BaseName::new("U")],
                 docstring: None,
@@ -4176,6 +4246,7 @@ mod tests {
         pool.insert(
             cg_name("user", &["lorem"], "ambiguous_with_values"),
             Symbol::Function(Function {
+                explicit_name: None,
                 name: BaseName::new("ambiguous_with_values"),
                 generic_params: vec![BaseName::new("T"), BaseName::new("U")],
                 docstring: None,
@@ -4269,6 +4340,7 @@ mod tests {
         let mut pool: SymbolPool = HashMap::new();
         let box_name = cg_name("user", &["lorem"], "Box");
         let pair_method = Function {
+            explicit_name: None,
             name: BaseName::new("pair_with"),
             generic_params: vec![BaseName::new("U")],
             docstring: None,
@@ -4284,6 +4356,7 @@ mod tests {
             origin: origin("box.baml", 10),
         };
         let pair_with_default = Function {
+            explicit_name: None,
             name: BaseName::new("pair_with_default"),
             generic_params: vec![BaseName::new("U")],
             docstring: None,
@@ -4309,6 +4382,7 @@ mod tests {
             origin: origin("box.baml", 20),
         };
         let static_type_name = Function {
+            explicit_name: None,
             name: BaseName::new("static_type_name"),
             generic_params: vec![BaseName::new("V")],
             docstring: None,
@@ -4319,6 +4393,7 @@ mod tests {
             origin: origin("box.baml", 30),
         };
         let static_with_default = Function {
+            explicit_name: None,
             name: BaseName::new("static_with_default"),
             generic_params: vec![BaseName::new("V")],
             docstring: None,
@@ -4346,11 +4421,14 @@ mod tests {
         pool.insert(
             box_name.clone(),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 crossing: baml_sdkgen_types::ClassCrossing::Fields,
                 name: box_name,
                 generic_params: vec![BaseName::new("T")],
                 docstring: None,
                 properties: vec![ClassProperty {
+                    explicit_name: None,
                     name: BaseName::new("item"),
                     docstring: None,
                     ty: type_var(BaseName::new("T")),
@@ -4454,6 +4532,8 @@ mod tests {
         pool.insert(
             page.clone(),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 crossing: baml_sdkgen_types::ClassCrossing::Fields,
                 name: page.clone(),
                 generic_params: Vec::new(),
@@ -4461,6 +4541,7 @@ mod tests {
                 properties: ["nextCursor", "modelDump", "items"]
                     .into_iter()
                     .map(|name| ClassProperty {
+                        explicit_name: None,
                         name: BaseName::new(name),
                         docstring: None,
                         ty: Ty::Int,
@@ -4479,9 +4560,11 @@ mod tests {
         pool.insert(
             status.clone(),
             Symbol::Enum(Enum {
+                explicit_name: None,
                 name: status,
                 docstring: None,
                 variants: vec![EnumVariant {
+                    explicit_name: None,
                     name: BaseName::new("NotFound"),
                     docstring: None,
                     value: "NotFound".to_string(),
@@ -4575,6 +4658,8 @@ mod tests {
         pool.insert(
             keyword_name.clone(),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 crossing: baml_sdkgen_types::ClassCrossing::Fields,
                 name: keyword_name.clone(),
                 generic_params: Vec::new(),
@@ -4590,6 +4675,7 @@ mod tests {
                 ]
                 .into_iter()
                 .map(|name| ClassProperty {
+                    explicit_name: None,
                     name: BaseName::new(name),
                     docstring: None,
                     ty: Ty::Int,
@@ -4607,6 +4693,8 @@ mod tests {
         pool.insert(
             collision_name.clone(),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 crossing: baml_sdkgen_types::ClassCrossing::Fields,
                 name: collision_name,
                 generic_params: Vec::new(),
@@ -4623,16 +4711,19 @@ mod tests {
         pool.insert(
             enum_name.clone(),
             Symbol::Enum(Enum {
+                explicit_name: None,
                 name: enum_name,
                 docstring: None,
                 variants: vec![
                     EnumVariant {
+                        explicit_name: None,
                         name: BaseName::new("None"),
                         docstring: None,
                         value: "None".to_string(),
                         json_rename: None,
                     },
                     EnumVariant {
+                        explicit_name: None,
                         name: BaseName::new("None_"),
                         docstring: None,
                         value: "None_".to_string(),

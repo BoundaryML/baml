@@ -24,6 +24,7 @@ pub struct Origin {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: baml_base::Name,
+    pub explicit_name: Option<String>,
     pub generic_params: Vec<baml_base::Name>,
     pub docstring: Option<String>,
     pub arguments: Vec<FunctionArgument>,
@@ -118,10 +119,14 @@ pub enum DefaultLiteral {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub name: super::Name,
+    pub explicit_name: Option<String>,
     pub generic_params: Vec<baml_base::Name>,
     pub docstring: Option<String>,
     pub properties: Vec<ClassProperty>,
     pub crossing: baml_type::ClassCrossing,
+    /// Whether host SDKs may construct instances of this class directly
+    /// (`false` when any field is hidden or the class is opaque/rust-backed).
+    pub constructible: bool,
     pub json_omit_nulls: bool,
     pub static_methods: Vec<Function>,
     pub instance_methods: Vec<Function>,
@@ -131,6 +136,7 @@ pub struct Class {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClassProperty {
     pub name: baml_base::Name,
+    pub explicit_name: Option<String>,
     pub docstring: Option<String>,
     pub ty: super::Ty,
     pub json_rename: Option<String>,
@@ -141,6 +147,7 @@ pub struct ClassProperty {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Enum {
     pub name: super::Name,
+    pub explicit_name: Option<String>,
     pub docstring: Option<String>,
     pub variants: Vec<EnumVariant>,
     pub origin: Origin,
@@ -149,6 +156,7 @@ pub struct Enum {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnumVariant {
     pub name: baml_base::Name,
+    pub explicit_name: Option<String>,
     pub docstring: Option<String>,
     pub value: String,
     pub json_rename: Option<String>,
@@ -462,6 +470,7 @@ mod tests {
             span_start: 0,
         };
         let make_fn = |fname: &str| Function {
+            explicit_name: None,
             name: fname.into(),
             generic_params: Vec::new(),
             docstring: None,

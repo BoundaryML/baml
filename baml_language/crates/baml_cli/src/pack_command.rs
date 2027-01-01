@@ -447,16 +447,87 @@ impl PackArgs {
                 } else {
                     None
                 };
-            let plan = crate::boundary_manifest::plan_exports_for_targets(
-                &linked,
-                self.export_packages.as_deref(),
-                selected_roots.as_deref(),
-            );
-            let pool = crate::sdk_pool::symbol_pool(&db, package).ok();
-            let manifest =
-                crate::boundary_manifest::manifest_json_with_pool(&linked, &plan, pool.as_ref());
+            let explicit_export_spec: Option<String> = self.export_packages.clone().or_else(|| {
+                baml_env::os_var("BAML_BOUNDARY_EXPORT_PACKAGES")
+                    .and_then(|v| v.into_string().ok())
+                    .filter(|s| !s.trim().is_empty())
+            });
+            let bridge_plan_result = if selected_roots.is_none() {
+                let export_packages = match explicit_export_spec.as_deref().map(str::trim) {
+                    None | Some("") | Some("none") => Vec::new(),
+                    Some("all") => linked
+                        .packages
+                        .iter()
+                        .filter(|p| {
+                            p.idx != linked.root_package
+                                && p.display_name.as_str() != "baml"
+                                && !matches!(
+                                    p.kind,
+                                    baml_mir_linker::PackageKind::Language(
+                                        baml_db::LangPackage::Ai
+                                    )
+                                )
+                        })
+                        .map(|p| p.display_name.to_string())
+                        .collect(),
+                    Some(list) => {
+                        let mut pkgs = Vec::new();
+                        for entry in list.split(',') {
+                            let trimmed = entry.trim().trim_start_matches('<');
+                            let pkg = trimmed.split('.').next().unwrap_or("").trim();
+                            if !pkg.is_empty() && pkg != "baml" && !pkgs.iter().any(|p| p == pkg) {
+                                pkgs.push(pkg.to_string());
+                            }
+                        }
+                        pkgs
+                    }
+                };
+                let bridge_opts = baml_sdkpool::BridgeExportOptions {
+                    export_packages,
+                    require_uppercase_exports: false,
+                };
+                match crate::sdk_pool::symbol_pool_for_bridge(&db, package, &bridge_opts) {
+                    Ok(br) => Some(br),
+                    Err(baml_sdkpool::BridgeExportError::NoExports) => None,
+                    Err(err) => return Err(anyhow!("{err}")),
+                }
+            } else {
+                None
+            };
+            let (plan, manifest, vtable_roots) = if let Some(br) = bridge_plan_result {
+                let plan = crate::boundary_manifest::plan_exports_for_bridge(&linked, &br.plan);
+                let manifest = crate::boundary_manifest::manifest_json_for_bridge(
+                    &linked,
+                    &plan,
+                    Some(&br.pool),
+                    &br.plan,
+                );
+                let vtable_roots =
+                    crate::boundary_manifest::vtable_method_roots_for_bridge(&linked, &br.plan);
+                (plan, manifest, vtable_roots)
+            } else {
+                let plan = crate::boundary_manifest::plan_exports_for_targets(
+                    &linked,
+                    self.export_packages.as_deref(),
+                    selected_roots.as_deref(),
+                );
+                let pool = crate::sdk_pool::symbol_pool(&db, package).ok();
+                let manifest = crate::boundary_manifest::manifest_json_with_pool(
+                    &linked,
+                    &plan,
+                    pool.as_ref(),
+                );
+                (plan, manifest, Vec::new())
+            };
+            let mut root_funcs: Vec<baml_bcu::FuncId> =
+                plan.funcs.iter().map(|(f, _)| *f).collect();
+            for fid in vtable_roots {
+                if !root_funcs.contains(&fid) {
+                    root_funcs.push(fid);
+                }
+            }
             let roots = baml_cranelift::CompileRoots {
-                funcs: plan.funcs.iter().map(|(f, _)| *f).collect(),
+                funcs: root_funcs,
                 types: plan.types.clone(),
                 globals: Vec::new(),
             };

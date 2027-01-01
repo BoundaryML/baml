@@ -21,9 +21,11 @@ interface Into<T> {
 
 // An own method and one interface give `speak`: the plain name is the own
 // method, the `Animal` one only through the view.
+@baml.bridge.Export
 class Dog {
   name: string
 
+  @baml.bridge.Export
   function speak(self) -> string {
     "own " + self.name
   }
@@ -36,6 +38,7 @@ class Dog {
 }
 
 // Two interfaces give `speak`: no plain method, each view works.
+@baml.bridge.Export
 class Cyborg {
   id: int
 
@@ -57,6 +60,7 @@ class Cyborg {
 }
 
 // One generic interface implemented twice on one class.
+@baml.bridge.Export
 class Num {
   n: int
 
@@ -74,6 +78,7 @@ class Num {
 }
 
 // A generic implementor.
+@baml.bridge.Export
 class Crate<T> {
   item: T
 
@@ -91,6 +96,7 @@ class Crate<T> {
 }
 
 // An iterator Go drives with `Next()`.
+@baml.bridge.Export
 class Countdown {
   left: int
 
@@ -118,14 +124,17 @@ class Countdown {
   }
 }
 
+@baml.bridge.Export
 function make_countdown(from: int) -> Countdown {
   Countdown { left: from }
 }
 
+@baml.bridge.Export
 function csv_reader(text: string) -> baml.csv.Reader {
   baml.csv.reader(text)
 }
 
+@baml.bridge.Export
 function tcp_open(addr: string) -> baml.net.TcpStream {
   baml.net.TcpStream.connect(addr)
 }

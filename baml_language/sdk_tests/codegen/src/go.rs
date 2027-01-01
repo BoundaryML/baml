@@ -303,6 +303,7 @@ fn stage_package_edges(crate_dir: &Path) {
                     source_file_path: "synthetic.baml".to_string(),
                     span_start: 0,
                 },
+                explicit_name: None,
             }),
         ),
         (
@@ -332,6 +333,7 @@ fn stage_package_edges(crate_dir: &Path) {
                     source_file_path: "synthetic.baml".to_string(),
                     span_start: 0,
                 },
+                explicit_name: None,
             }),
         ),
         (
@@ -353,6 +355,7 @@ fn stage_package_edges(crate_dir: &Path) {
                     source_file_path: "synthetic.baml".to_string(),
                     span_start: 0,
                 },
+                explicit_name: None,
             }),
         ),
         (
@@ -374,6 +377,7 @@ fn stage_package_edges(crate_dir: &Path) {
                     source_file_path: "synthetic.baml".to_string(),
                     span_start: 0,
                 },
+                explicit_name: None,
             }),
         ),
         round_trip_function(status_alias_round_trip, ty_alias(status_alias)),
@@ -411,6 +415,7 @@ fn stage_package_edges(crate_dir: &Path) {
                     source_file_path: "synthetic.baml".to_string(),
                     span_start: 0,
                 },
+                explicit_name: None,
             }),
         ),
         synthetic_defaulted_extract(defaulted_extract, "defaulted_extract", ty_string(), false),
@@ -472,6 +477,7 @@ fn stage_package_edges(crate_dir: &Path) {
                     source_file_path: "synthetic.baml".to_string(),
                     span_start: 0,
                 },
+                explicit_name: None,
             }),
         ),
         synthetic_capability_class(
@@ -539,6 +545,7 @@ fn synthetic_defaulted_extract(
             source_file_path: "synthetic.baml".to_string(),
             span_start: 0,
         },
+        explicit_name: None,
     };
     (name, Symbol::Function(function))
 }
@@ -566,6 +573,7 @@ fn synthetic_class_with_methods(
                 json_fallback: false,
                 json_flatten: false,
                 json_rename: None,
+                explicit_name: None,
             })
             .collect(),
         static_methods,
@@ -575,6 +583,8 @@ fn synthetic_class_with_methods(
             span_start: 0,
         },
         json_omit_nulls: false,
+        constructible: true,
+        explicit_name: None,
     };
     (name, Symbol::Class(class))
 }
@@ -762,6 +772,7 @@ fn synthetic_method(name: &str, arguments: Vec<(&str, Ty, bool)>, return_type: T
             source_file_path: "synthetic.baml".to_string(),
             span_start: 0,
         },
+        explicit_name: None,
     }
 }
 
@@ -776,12 +787,14 @@ fn synthetic_enum(name: Name, variants: &[&str]) -> (Name, Symbol) {
                 docstring: None,
                 value: (*variant).to_string(),
                 json_rename: None,
+                explicit_name: None,
             })
             .collect(),
         origin: Origin {
             source_file_path: "synthetic.baml".to_string(),
             span_start: 0,
         },
+        explicit_name: None,
     };
     (name, Symbol::Enum(enum_))
 }
@@ -817,6 +830,7 @@ fn round_trip_function(name: Name, ty: Ty) -> (Name, Symbol) {
             source_file_path: "synthetic.baml".to_string(),
             span_start: 0,
         },
+        explicit_name: None,
     };
     (name, Symbol::Function(function))
 }

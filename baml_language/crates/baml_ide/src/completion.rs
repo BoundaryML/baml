@@ -1264,6 +1264,7 @@ function f() -> int throws <[CURSOR]
             (
                 "enum E {\n    @<[CURSOR]\n    A\n}\n",
                 &[
+                    "baml.bridge.Export",
                     "baml.json.Rename",
                     "sap.Alias",
                     "sap.Description",
@@ -1273,6 +1274,7 @@ function f() -> int throws <[CURSOR]
             (
                 "@<[CURSOR]\nclass C {\n    x: int\n}\n",
                 &[
+                    "baml.bridge.Export",
                     "baml.json.OmitNulls",
                     "sap.Alias",
                     "sap.Description",
@@ -1282,11 +1284,14 @@ function f() -> int throws <[CURSOR]
             ),
             (
                 "@<[CURSOR]\nenum E {\n    A\n}\n",
-                &["sap.Alias", "sap.Description"],
+                &["baml.bridge.Export", "sap.Alias", "sap.Description"],
             ),
             ("interface I {\n    @<[CURSOR]\n    x: int\n}\n", &[]),
             ("@<[CURSOR]\ninterface I {\n}\n", &[]),
-            ("@<[CURSOR]\nfunction f() -> int {\n    1\n}\n", &[]),
+            (
+                "@<[CURSOR]\nfunction f() -> int {\n    1\n}\n",
+                &["baml.bridge.Export"],
+            ),
         ];
         for (source, expected) in cases {
             let test = CursorTest::new(source);

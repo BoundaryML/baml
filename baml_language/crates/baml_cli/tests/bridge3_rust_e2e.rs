@@ -12,22 +12,26 @@ use std::{
 };
 
 const BRIDGE3_BAML: &str = r#"
+@baml.bridge.Export
 class Team {
   name: string
   tags: string[]
   parent: Team?
 }
 
+@baml.bridge.Export
 class Person {
   name: string
   age: int
   team: Team
 }
 
+@baml.bridge.Export
 class FreePlan {
   max_teams: int
 }
 
+@baml.bridge.Export
 class ProPlan {
   seats: int
   coupon: string?
@@ -35,61 +39,73 @@ class ProPlan {
 
 type Billing = FreePlan | ProPlan
 
+@baml.bridge.Export
 class Account {
   owner: Person
   billing: Billing
 }
 
+@baml.bridge.Export
 class Progress {
   step: int
   label: string
 }
 
+@baml.bridge.Export
 class Counter {
   value: int
+  @baml.bridge.Export
   function inc(self, by: int) -> int {
     self.value = self.value + by;
     self.value
   }
 }
 
+@baml.bridge.Export
 class Document {
   title: string
   payload: uint8array
 }
 
+@baml.bridge.Export
 class InvalidAge {
   age: int
   reason: string
 }
 
+@baml.bridge.Export
 class CacheEntry {
   key: string
   hits: int
 }
 
+@baml.bridge.Export
 function rename_team(t: Team, new_name: string) -> Team {
   t.name = new_name;
   t
 }
 
+@baml.bridge.Export
 function add_tag(t: Team, tag: string) -> int {
   t.tags.push(tag);
   t.tags.length()
 }
 
+@baml.bridge.Export
 function make_roster(a: Person, b: Person) -> map<string, Person?> {
   let m: map<string, Person?> = { "lead": a, "backup": null };
   m["member"] = b;
   m
 }
 
+@baml.bridge.Export
 function make_cycle(a: Team, b: Team) -> Team {
   a.parent = b;
   b.parent = a;
   a
 }
 
+@baml.bridge.Export
 function process_steps(p: Progress, on_step: (Progress) -> null throws never) -> string {
   p.step = 1;
   p.label = "fetch";
@@ -98,25 +114,30 @@ function process_steps(p: Progress, on_step: (Progress) -> null throws never) ->
   p.label
 }
 
+@baml.bridge.Export
 function make_incrementer(c: Counter) -> (int) -> int throws never {
   (n: int) -> int { c.inc(n) }
 }
 
+@baml.bridge.Export
 function make_async_team(name: string) -> baml.future.Future<Team, never> {
   spawn {
     Team { name: name, tags: ["async"], parent: null }
   }
 }
 
+@baml.bridge.Export
 function force_gc() -> null {
   baml.sys.collect_garbage();
   null
 }
 
+@baml.bridge.Export
 function echo_doc(d: Document) -> Document {
   d
 }
 
+@baml.bridge.Export
 function set_adult_age(p: Person, age: int) -> null throws InvalidAge {
   if (age < 18) {
     throw InvalidAge { age: age, reason: "must be >= 18" };
@@ -125,23 +146,28 @@ function set_adult_age(p: Person, age: int) -> null throws InvalidAge {
   null
 }
 
+@baml.bridge.Export
 function echo_string(s: string) -> string {
   s
 }
 
+@baml.bridge.Export
 function echo_bigint(n: bigint) -> bigint {
   n
 }
 
+@baml.bridge.Export
 function make_pair(a: int, b: string) -> (int, string) {
   (a, b)
 }
 
+@baml.bridge.Export
 function inspect_cache(e: CacheEntry) -> CacheEntry {
   e.hits = e.hits + 1;
   e
 }
 
+@baml.bridge.Export
 class Boxed<T> {
   value: T
 }
@@ -152,6 +178,7 @@ type IntOrStrPair = (int, int) | (string, string)
 type BoxedUnion = Boxed<int> | Boxed<string>
 type LitOrStr = "alpha" | "beta" | string
 
+@baml.bridge.Export
 function make_int_or_str_list(kind: int) -> IntOrStrList {
   if (kind == 0) {
     let xs: int[] = [];
@@ -166,6 +193,7 @@ function make_int_or_str_list(kind: int) -> IntOrStrList {
   }
 }
 
+@baml.bridge.Export
 function make_int_or_str_map(kind: int) -> IntOrStrMap {
   if (kind == 0) {
     let m: map<string, int> = {};
@@ -180,6 +208,7 @@ function make_int_or_str_map(kind: int) -> IntOrStrMap {
   }
 }
 
+@baml.bridge.Export
 function make_int_or_str_pair(kind: int) -> IntOrStrPair {
   if (kind == 0) {
     (1, 2)
@@ -188,6 +217,7 @@ function make_int_or_str_pair(kind: int) -> IntOrStrPair {
   }
 }
 
+@baml.bridge.Export
 function make_boxed_union(kind: int) -> BoxedUnion {
   if (kind == 0) {
     Boxed { value: 99 }
@@ -196,10 +226,12 @@ function make_boxed_union(kind: int) -> BoxedUnion {
   }
 }
 
+@baml.bridge.Export
 function echo_lit_or_str(s: LitOrStr) -> LitOrStr {
   s
 }
 
+@baml.bridge.Export
 function return_as_unknown(kind: int) -> unknown {
   if (kind == 0) {
     let xs: int[] = [1, 2, 3];
@@ -703,6 +735,7 @@ interface Container<T> {
   function get(self) -> T throws never
 }
 
+@baml.bridge.Export
 class Box<T> {
   value: T
   tag: string
@@ -713,11 +746,13 @@ class Box<T> {
     }
   }
 
+  @baml.bridge.Export
   function pair_with<U>(self, other: U) -> (T, U) {
     (self.value, other)
   }
 }
 
+@baml.bridge.Export
 class Team {
   name: string
 }
@@ -736,6 +771,7 @@ interface DetailedNamed requires Named {
   function summary(self) -> string throws never
 }
 
+@baml.bridge.Export
 class Person {
   name: string
   age: int
@@ -753,6 +789,7 @@ class Person {
   }
 }
 
+@baml.bridge.Export
 class Company {
   id: int
   name: string
@@ -764,27 +801,33 @@ class Company {
   }
 }
 
+@baml.bridge.Export
 class Holder {
   item: Named
   int_box: Box<int>
 }
 
+@baml.bridge.Export
 function identity<T>(x: T) -> T {
   x
 }
 
+@baml.bridge.Export
 function make_int_box(v: int) -> Box<int> {
   Box { value: v, tag: "int" }
 }
 
+@baml.bridge.Export
 function unbox_int(b: Box<int>) -> int {
   b.value
 }
 
+@baml.bridge.Export
 function make_nested_box(v: int) -> Box<Box<int>> {
   Box { value: Box { value: v, tag: "inner" }, tag: "outer" }
 }
 
+@baml.bridge.Export
 function describe_box_union(b: Box<int> | Box<string>) -> string {
   if (b is Box<int>) {
     "int:" + b.value.to_string()
@@ -793,26 +836,32 @@ function describe_box_union(b: Box<int> | Box<string>) -> string {
   }
 }
 
+@baml.bridge.Export
 function as_named_person(p: Person) -> Named {
   p
 }
 
+@baml.bridge.Export
 function as_named_company(c: Company) -> Named {
   c
 }
 
+@baml.bridge.Export
 function as_detailed_person(p: Person) -> DetailedNamed {
   p
 }
 
+@baml.bridge.Export
 function read_named_label(n: Named) -> string {
   n.label()
 }
 
+@baml.bridge.Export
 function count_named(xs: Named[]) -> int {
   xs.length()
 }
 
+@baml.bridge.Export
 function named_or_int(flag: bool, p: Person) -> Named | int {
   if (flag) {
     p
@@ -821,10 +870,12 @@ function named_or_int(flag: bool, p: Person) -> Named | int {
   }
 }
 
+@baml.bridge.Export
 function as_int_container(b: Box<int>) -> Container<int> {
   b
 }
 
+@baml.bridge.Export
 function read_int_container(c: Container<int>) -> int {
   c.get()
 }

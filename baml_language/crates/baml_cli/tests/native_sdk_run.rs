@@ -391,38 +391,69 @@ fn line<'a>(output: &'a str, label: &str) -> &'a str {
 }
 
 const THROWN: &str = r#"
+@baml.bridge.Export
 class Inner { a: int  b: int }
+@baml.bridge.Export
 class TE { i: Inner }
+@baml.bridge.Export
 enum Col { X  Y }
+@baml.bridge.Export
 class TE2 { c: Col }
+@baml.bridge.Export
 class TE3 { l: Inner[] }
+@baml.bridge.Export
 class TE4 { m: map<string, Inner> }
+@baml.bridge.Export
 class TE5 { o: Inner? }
+@baml.bridge.Export
 class Wrap { w: TE }
+@baml.bridge.Export
 class Unrel { z: int }
 
+@baml.bridge.Export
 function th_tr(k: int) -> int throws TE { throw TE { i: Inner { a: k, b: k + 100 } } }
+@baml.bridge.Export
 function th_tr_enum(k: int) -> int throws TE2 { if (k == 0) { throw TE2 { c: Col.X } } throw TE2 { c: Col.Y } }
+@baml.bridge.Export
 function th_tr_list(k: int) -> int throws TE3 { throw TE3 { l: [Inner { a: k, b: k + 100 }] } }
+@baml.bridge.Export
 function th_tr_map(k: int) -> int throws TE4 { throw TE4 { m: { "q": Inner { a: k, b: k + 100 } } } }
+@baml.bridge.Export
 function th_tr_opt(k: int) -> int throws TE5 { throw TE5 { o: Inner { a: k, b: k + 100 } } }
+@baml.bridge.Export
 function th_tr2(k: int) -> int throws Wrap { throw Wrap { w: TE { i: Inner { a: k, b: k + 100 } } } }
+@baml.bridge.Export
 function th_list(k: int) -> int throws Inner[] { throw [Inner { a: k, b: k + 100 }] }
+@baml.bridge.Export
 function th_union(k: int) -> int throws TE | string { throw TE { i: Inner { a: k, b: k + 100 } } }
+@baml.bridge.Export
 function th_col(k: int) -> int throws Col { if (k == 0) { throw Col.X } throw Col.Y }
+@baml.bridge.Export
 function th_unrel(k: int) -> int throws Unrel { throw Unrel { z: k } }
+@baml.bridge.Export
 function th_tuple(k: int) -> int throws (int, string) { throw (k, "t") }
+@baml.bridge.Export
 function th_tuples(k: int) -> int throws (Unrel, int[])[] { throw [(Unrel { z: k }, [k, k])] }
+@baml.bridge.Export
 function plain(k: int) -> int { k + 1 }
+@baml.bridge.Export
 function th_list_union(k: int) -> int throws (int | string)[] { throw [k, "x"] }
+@baml.bridge.Export
 function th_map_union(k: int) -> int throws map<string, int | bool> { throw {"a": k, "b": true} }
+@baml.bridge.Export
 function th_tuple_union(k: int) -> int throws (int | string, bool | int) { throw ("s", k) }
+@baml.bridge.Export
 function th_union_order(k: int) -> int throws TE | string { throw "s" }
+@baml.bridge.Export
 function th_kept(k: int) -> int throws null[] | int { throw k }
+@baml.bridge.Export
 function th_kept_list(k: int) -> int throws ("a" | string)[] { throw ["a", "z"] }
 type LitA = "a"
+@baml.bridge.Export
 function th_lit(k: int) -> int throws LitA { throw "a" }
+@baml.bridge.Export
 function th_lit_int(k: int) -> int throws 3 { throw 3 }
+@baml.bridge.Export
 function th_lit_bool(k: int) -> int throws true { throw true }
 "#;
 
@@ -540,23 +571,34 @@ fn thrown_values_that_reach_a_changed_type_are_refused() {
 const UNIONS: &str = r#"
 type A1 = int | bool
 type AN = int | null
+@baml.bridge.Export
 function rep_alias(k: int) -> A1 | bool { if (k == 0) { return true } k }
+@baml.bridge.Export
 function rep_alias_list(k: int) -> (A1 | bool)[] { [k, true] }
+@baml.bridge.Export
 function null_twice(k: int) -> AN | null { if (k == 0) { return null } k }
+@baml.bridge.Export
 function null_twice_list(k: int) -> (AN | null)[] { [null, k] }
 
 type A9 = bool | null
+@baml.bridge.Export
 class C0 { a: int }
 type A12 = null | C0
+@baml.bridge.Export
 class HoldOne {
   v: A9 | bool
   l: (A12 | C0)[]
   m: map<string, A9 | bool>
 }
+@baml.bridge.Export
 function one_mk(k: int) -> A9 | bool { if (k == 0) { return null } true }
+@baml.bridge.Export
 function one_id(x: A9 | bool) -> A9 | bool { x }
+@baml.bridge.Export
 function one_cls(x: A12 | C0) -> A12 | C0 { x }
+@baml.bridge.Export
 function one_hold(h: HoldOne) -> HoldOne { h }
+@baml.bridge.Export
 function one_th(k: int) -> int throws A9 | bool { throw true }
 "#;
 
@@ -629,30 +671,45 @@ fn unions_with_repeated_members_and_nested_nulls_decode() {
 }
 
 const NESTED: &str = r#"
+@baml.bridge.Export
 class A { x: int }
+@baml.bridge.Export
 class B { x: int }
 type OAB = (A | B)?
+@baml.bridge.Export
 class N { v: OAB | int }
+@baml.bridge.Export
 class H { u: unknown  v: OAB | int }
 type OIS = (int | string)?
 type L2 = (OIS | bool)?
 type L3 = L2 | float
 
+@baml.bridge.Export
 function mk_v(k: int) -> OAB | int {
   if (k == 0) { return A { x: 1 } }
   if (k == 1) { return B { x: 2 } }
   if (k == 2) { return 3 }
   null
 }
+@baml.bridge.Export
 function mk_n(k: int) -> N { N { v: mk_v(k) } }
+@baml.bridge.Export
 function mk_h(k: int) -> H { H { u: N { v: mk_v(k) }, v: mk_v(k) } }
+@baml.bridge.Export
 function mk_hu(k: int) -> unknown { N { v: mk_v(k) } }
+@baml.bridge.Export
 function th_u(k: int) -> int throws unknown { let u: unknown = N { v: mk_v(k) }; throw u }
+@baml.bridge.Export
 function th_h(k: int) -> int throws H { throw H { u: N { v: mk_v(k) }, v: mk_v(k) } }
+@baml.bridge.Export
 function th_n(k: int) -> int throws N { throw N { v: mk_v(k) } }
+@baml.bridge.Export
 function mk_list(k: int) -> N[] { [N { v: mk_v(k) }, N { v: mk_v(k) }] }
+@baml.bridge.Export
 function mk_tuple(k: int) -> (N, OAB | int) { (N { v: mk_v(k) }, mk_v(k)) }
+@baml.bridge.Export
 function id_n(x: N) -> N { x }
+@baml.bridge.Export
 function mk_l3(k: int) -> L3 {
   if (k == 0) { return 1 }
   if (k == 1) { return "s" }
@@ -660,20 +717,26 @@ function mk_l3(k: int) -> L3 {
   if (k == 3) { return 2.5 }
   null
 }
+@baml.bridge.Export
 function id_l3(x: L3) -> L3 { x }
+@baml.bridge.Export
 function id_l3s(x: L3[]) -> L3[] { x }
 
+@baml.bridge.Export
 function rep_opt(k: int) -> (int | bool)? | bool {
   if (k == 0) { return true }
   if (k == 1) { return null }
   k
 }
+@baml.bridge.Export
 function id_rep_opt(x: (int | bool)? | bool) -> (int | bool)? | bool { x }
+@baml.bridge.Export
 function deep_null(k: int) -> ((bool | null) | int) | bool {
   if (k == 0) { return true }
   if (k == 1) { return null }
   k
 }
+@baml.bridge.Export
 function id_deep_null(x: ((bool | null) | int) | bool) -> ((bool | null) | int) | bool { x }
 "#;
 
@@ -820,8 +883,11 @@ fn nested_and_repeated_unions_round_trip() {
 
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 const RESTART: &str = r#"
+@baml.bridge.Export
 function nap(ms: int) -> int { baml.sys.sleep(baml.time.Duration.from_milliseconds(ms)); ms }
+@baml.bridge.Export
 function ident<T>(x: T) -> T { x }
+@baml.bridge.Export
 function first_of<T>(xs: T[]) -> T { xs[0] }
 "#;
 
@@ -983,51 +1049,73 @@ fn a_library_shut_down_and_started_again_serves_async_calls() {
 }
 
 const BOXED: &str = r#"
+@baml.bridge.Export
 class Node { v: (int | Node)? }
+@baml.bridge.Export
 class P { q: (int | Q)?  l: (int | P)[]  m: map<string, (P | string)?>  t: ((P | bool)?, int) }
+@baml.bridge.Export
 class Q { p: (P | bool)? }
+@baml.bridge.Export
 function mk_node(k: int) -> Node {
   if (k == 0) { return Node { v: null } }
   if (k == 1) { return Node { v: 5 } }
   Node { v: Node { v: 7 } }
 }
+@baml.bridge.Export
 function id_node(x: Node) -> Node { x }
+@baml.bridge.Export
 function mk_p(k: int) -> P {
   P { q: Q { p: P { q: k, l: [], m: {}, t: (null, 1) } }, l: [k, P { q: null, l: [], m: {}, t: (true, 2) }], m: { "a": "s", "b": null }, t: (P { q: null, l: [], m: {}, t: (null, 3) }, 4) }
 }
+@baml.bridge.Export
 function id_p(x: P) -> P { x }
+@baml.bridge.Export
 function th_node(k: int) -> int throws Node { throw mk_node(k) }
 
+@baml.bridge.Export
 class C0 { a: int }
 type N = int?
 type M = N | C0
+@baml.bridge.Export
 class F { v: M | string }
+@baml.bridge.Export
 function mk_m(k: int) -> M | bool {
   if (k == 0) { return null }
   if (k == 1) { return 3 }
   if (k == 2) { return C0 { a: 1 } }
   true
 }
+@baml.bridge.Export
 function id_m(x: M | bool) -> M | bool { x }
+@baml.bridge.Export
 function mk_mo(k: int) -> M? | bool {
   if (k == 0) { return null }
   if (k == 1) { return 3 }
   if (k == 2) { return C0 { a: 1 } }
   true
 }
+@baml.bridge.Export
 function id_mo(x: M? | bool) -> M? | bool { x }
+@baml.bridge.Export
 function id_ml(x: (M | bool)[]) -> (M | bool)[] { x }
+@baml.bridge.Export
 function id_mm(x: map<string, M | bool>) -> map<string, M | bool> { x }
+@baml.bridge.Export
 function id_mt(x: (M | bool, int)) -> (M | bool, int) { x }
+@baml.bridge.Export
 function mk_f(k: int) -> F {
   if (k == 0) { return F { v: null } }
   if (k == 1) { return F { v: 3 } }
   if (k == 2) { return F { v: C0 { a: 1 } } }
   F { v: "s" }
 }
+@baml.bridge.Export
 function id_f(x: F) -> F { x }
+@baml.bridge.Export
 function mk_alone(k: int) -> M { if (k == 0) { return null } 3 }
+@baml.bridge.Export
 function id_alone(x: M) -> M { x }
+@baml.bridge.Export
 function th_m(k: int) -> int throws M | bool { throw mk_m(k) }
 "#;
 
@@ -1231,10 +1319,12 @@ fn run_host_allowing_failure(host: &Path, library: &Path) -> String {
 #[test]
 fn native_sysop_overrides_rust() {
     const SOURCE: &str = r#"
+@baml.bridge.Export
 function read_env(key: string) -> string? {
     baml.env.get(key)
 }
 
+@baml.bridge.Export
 function fetch_text(url: string) -> string {
     let resp = baml.http.send(baml.http.Request {
         method: "POST",
@@ -1245,6 +1335,7 @@ function fetch_text(url: string) -> string {
     resp.text()
 }
 
+@baml.bridge.Export
 function try_fs(path: string) -> string {
     let f = baml.fs.open(path, "r");
     f.text()
@@ -1349,6 +1440,7 @@ fn main() {
 #[test]
 fn self_contained_rust_sdk_auto_loads_built_shared_library() {
     const SOURCE: &str = r#"
+@baml.bridge.Export
 function add(a: int, b: int) -> int {
     a + b
 }
@@ -1410,17 +1502,17 @@ fn two_different_generated_rust_sdks_are_fully_isolated() {
     .unwrap();
     fs::write(
         alpha_dir.join("baml_src/main.baml"),
-        "class Tag {\n\
+        "@baml.bridge.Export\nclass Tag {\n\
              label: string\n\
              count: int\n\
          }\n\
-         function describe(t: Tag) -> string {\n\
+         @baml.bridge.Export\nfunction describe(t: Tag) -> string {\n\
              `alpha:${t.label}:${t.count}`\n\
          }\n\
-         function apply(x: int, cb: (int) -> int) -> int {\n\
+         @baml.bridge.Export\nfunction apply(x: int, cb: (int) -> int) -> int {\n\
              cb(x) + 100\n\
          }\n\
-         function read_env(key: string) -> string? {\n\
+         @baml.bridge.Export\nfunction read_env(key: string) -> string? {\n\
              baml.env.get(key)\n\
          }\n",
     )
@@ -1436,17 +1528,17 @@ fn two_different_generated_rust_sdks_are_fully_isolated() {
     .unwrap();
     fs::write(
         beta_dir.join("baml_src/main.baml"),
-        "class Tag {\n\
+        "@baml.bridge.Export\nclass Tag {\n\
              code: int\n\
              active: bool\n\
          }\n\
-         function describe(t: Tag) -> string {\n\
+         @baml.bridge.Export\nfunction describe(t: Tag) -> string {\n\
              `beta:${t.code}:${t.active}`\n\
          }\n\
-         function apply(x: int, cb: (int) -> int) -> int {\n\
+         @baml.bridge.Export\nfunction apply(x: int, cb: (int) -> int) -> int {\n\
              cb(x) + 200\n\
          }\n\
-         function read_env(key: string) -> string? {\n\
+         @baml.bridge.Export\nfunction read_env(key: string) -> string? {\n\
              baml.env.get(key)\n\
          }\n",
     )

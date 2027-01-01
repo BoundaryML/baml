@@ -108,6 +108,7 @@ pub(crate) const NATIVE_HELPER_NAMES: &[&str] =
 struct Entry {
     id: String,
     raw: String,
+    explicit: Option<String>,
     kind: String,
     fqn: String,
     case: Option<Case>,
@@ -355,6 +356,7 @@ impl PythonNames {
                         .collect::<Vec<_>>();
                     Entry {
                         id: raw.clone(),
+                        explicit: None,
                         kind: "module segment".to_string(),
                         fqn: path.join("."),
                         case: Some(Case::Snake),
@@ -404,20 +406,30 @@ impl PythonNames {
 
         for (leaf, mut symbols) in by_leaf {
             symbols.sort_by_key(|(name, _)| *name);
+            let child_modules: HashSet<String> = self
+                .module_segments
+                .iter()
+                .filter(|(path, _)| {
+                    path.len() == leaf.segments.len() + 1
+                        && path[..leaf.segments.len()] == leaf.segments[..]
+                })
+                .map(|(_, generated)| generated.clone())
+                .collect();
             let primaries = symbols
                 .iter()
                 .map(|(name, symbol)| {
-                    let (kind, case) = match symbol {
-                        Symbol::Class(_) => ("class", Case::UpperCamel),
-                        Symbol::Enum(_) => ("enum", Case::UpperCamel),
-                        Symbol::TypeAlias(_) => ("type alias", Case::UpperCamel),
-                        Symbol::Function(_) => ("function", Case::Snake),
-                        Symbol::Interface(_) => ("interface", Case::UpperCamel),
+                    let (kind, case, explicit) = match symbol {
+                        Symbol::Class(c) => ("class", Case::UpperCamel, c.explicit_name.clone()),
+                        Symbol::Enum(e) => ("enum", Case::UpperCamel, e.explicit_name.clone()),
+                        Symbol::TypeAlias(_) => ("type alias", Case::UpperCamel, None),
+                        Symbol::Function(f) => ("function", Case::Snake, f.explicit_name.clone()),
+                        Symbol::Interface(_) => ("interface", Case::UpperCamel, None),
                     };
                     let fqn = name.to_string();
                     Entry {
                         id: fqn.clone(),
                         raw: name.name().as_str().to_string(),
+                        explicit,
                         kind: kind.to_string(),
                         fqn,
                         case: Some(case),
@@ -440,7 +452,9 @@ impl PythonNames {
                 }
             }
             let mut used: HashSet<String> = reserved.iter().map(|s| (*s).to_string()).collect();
-            for (entry, generated, reason) in allocate(primaries, &reserved, self.convention) {
+            for (entry, generated, reason) in
+                allocate_with_child_modules(primaries, &reserved, &child_modules, self.convention)
+            {
                 used.insert(generated.clone());
                 let name = symbols
                     .iter()
@@ -519,6 +533,7 @@ impl PythonNames {
                             let raw = variant.name.as_str().to_string();
                             Entry {
                                 id: raw.clone(),
+                                explicit: variant.explicit_name.clone(),
                                 kind: "enum variant".to_string(),
                                 fqn: format!("{owner}.{raw}"),
                                 raw,
@@ -602,6 +617,7 @@ impl PythonNames {
             let raw = field.name.as_str().to_string();
             primaries.push(Entry {
                 id: format!("0:{raw}"),
+                explicit: field.explicit_name.clone(),
                 kind: "class field".to_string(),
                 fqn: format!("{owner}.{raw}"),
                 case: Some(Case::Snake),
@@ -618,6 +634,7 @@ impl PythonNames {
             let raw = method.name.as_str().to_string();
             primaries.push(Entry {
                 id: format!("1:{raw}"),
+                explicit: method.explicit_name.clone(),
                 kind: "method".to_string(),
                 fqn: format!("{owner}.{raw}"),
                 case: Some(Case::Snake),
@@ -689,6 +706,7 @@ impl PythonNames {
                     let raw = m.function.name.as_str().to_string();
                     Entry {
                         id: format!("{}:{raw}", u8::from(m.is_instance)),
+                        explicit: None,
                         kind: "view method".to_string(),
                         fqn: format!("{root}.{raw}"),
                         case: Some(Case::Snake),
@@ -761,6 +779,7 @@ impl PythonNames {
                 let raw = argument.name.as_str().to_string();
                 Entry {
                     id: raw.clone(),
+                    explicit: None,
                     kind: "parameter".to_string(),
                     fqn: format!("{fqn}.{raw}"),
                     case: Some(Case::Snake),
@@ -805,6 +824,7 @@ impl PythonNames {
             .map(|raw| Entry {
                 id: raw.to_string(),
                 raw: raw.to_string(),
+                explicit: None,
                 kind: kind.to_string(),
                 fqn: format!("{owner}.<{raw}>"),
                 case: None,
@@ -820,9 +840,10 @@ impl PythonNames {
     }
 
     fn record(&mut self, entry: Entry, generated: String, reason: Option<IdentifierRenameReason>) {
-        let conventional = match entry.case {
-            Some(case) => self.spell(&entry.raw, case),
-            None => Cow::Borrowed(entry.raw.as_str()),
+        let conventional = match (&entry.explicit, entry.case) {
+            (Some(explicit), _) => Cow::Borrowed(explicit.as_str()),
+            (None, Some(case)) => self.spell(&entry.raw, case),
+            (None, None) => Cow::Borrowed(entry.raw.as_str()),
         };
         if entry.report && generated != conventional {
             self.renames.push(IdentifierRename {
@@ -846,6 +867,7 @@ pub(crate) fn returned_param_names(names: impl Iterator<Item = String>) -> HashM
     let entries = names
         .map(|raw| Entry {
             id: raw.clone(),
+            explicit: None,
             kind: "parameter".into(),
             fqn: raw.clone(),
             case: None,
@@ -884,17 +906,27 @@ fn secondary_roles(function: &baml_sdkgen_types::Function) -> Vec<BindingRole> {
 }
 
 fn allocate(
+    entries: Vec<Entry>,
+    reserved: &[&str],
+    convention: NamingConvention,
+) -> Vec<(Entry, String, Option<IdentifierRenameReason>)> {
+    allocate_with_child_modules(entries, reserved, &HashSet::new(), convention)
+}
+
+fn allocate_with_child_modules(
     mut entries: Vec<Entry>,
     reserved: &[&str],
+    child_modules: &HashSet<String>,
     convention: NamingConvention,
 ) -> Vec<(Entry, String, Option<IdentifierRenameReason>)> {
     entries.sort_by(|left, right| left.id.cmp(&right.id));
     let projected: Vec<(String, Option<IdentifierRenameReason>, bool)> = entries
         .iter()
         .map(|entry| {
-            let spelled = match entry.case {
-                Some(case) => convention.spell(&entry.raw, case),
-                None => Cow::Borrowed(entry.raw.as_str()),
+            let spelled = match (&entry.explicit, entry.case) {
+                (Some(explicit), _) => Cow::Borrowed(explicit.as_str()),
+                (None, Some(case)) => convention.spell(&entry.raw, case),
+                (None, None) => Cow::Borrowed(entry.raw.as_str()),
             };
             let (mut candidate, mut reason) = if entry.kind == "class field" {
                 project_field_identifier(&spelled)
@@ -906,7 +938,15 @@ fn allocate(
                 reason = Some(protected.clone());
                 candidate.push('_');
             }
-            let authored = protected.is_none() && candidate == entry.raw;
+            let avoid_child = !child_modules.is_empty() && entry.kind != "function";
+            let child_collision = avoid_child && child_modules.contains(&candidate);
+            if child_collision {
+                reason = Some(IdentifierRenameReason::Collision);
+                while child_modules.contains(&candidate) {
+                    candidate.push('_');
+                }
+            }
+            let authored = protected.is_none() && !child_collision && candidate == entry.raw;
             (candidate, reason, authored)
         })
         .collect();
@@ -1047,6 +1087,7 @@ mod tests {
             Entry {
                 id: "a".into(),
                 raw: "foo-bar".into(),
+                explicit: None,
                 kind: "test".into(),
                 fqn: "foo-bar".into(),
                 case: None,
@@ -1056,6 +1097,7 @@ mod tests {
             Entry {
                 id: "z".into(),
                 raw: "foo_bar".into(),
+                explicit: None,
                 kind: "test".into(),
                 fqn: "foo_bar".into(),
                 case: None,
@@ -1092,6 +1134,7 @@ mod tests {
         .map(|raw| Entry {
             id: raw.into(),
             raw: raw.into(),
+            explicit: None,
             kind: "method".into(),
             fqn: raw.into(),
             case: Some(Case::Snake),

@@ -1,20 +1,24 @@
 /// An argument is out of range or otherwise invalid.
+@root.bridge.Export(fields = true)
 class InvalidArgument {
     message: string,
 }
 
 /// Thrown when text cannot be parsed into the requested type — e.g.
 /// `int.parse("abc")` or `float.parse("")`.
+@root.bridge.Export(fields = true)
 class ParseError {
     message: string,
 }
 
 /// An I/O operation failed (file, network, etc.).
+@root.bridge.Export(fields = true)
 class Io {
     message: string,
 }
 
 /// An operation exceeded its time limit.
+@root.bridge.Export(fields = true)
 class Timeout {
     message: string,
     /// The limit that elapsed, when it is known.
@@ -26,25 +30,30 @@ class Timeout {
 }
 
 /// The requested operation is not supported in this context.
+@root.bridge.Export(fields = true)
 class Unsupported {
     message: string,
 }
 
 /// Access to a resource was denied.
+@root.bridge.Export(fields = true)
 class AccessError {
     message: string,
 }
 
 /// A prompt template could not be rendered.
+@root.bridge.Export(fields = true)
 class RenderPrompt {
     message: string,
 }
 
 /// An LLM client request failed.
+@root.bridge.Export(fields = true)
 class LlmClient {
     message: string,
 }
 
+@root.bridge.Export(fields = true)
 class HostCallable {
     message: string,
     class_name: string,
@@ -66,12 +75,14 @@ class HostCallable {
 /// A catch-all SDK-boundary failure with no more specific class. Synthesized
 /// host-side from `RuntimeError::Other` so a call-setup failure crosses the
 /// boundary as structured data rather than a stringified error.
+@root.bridge.Export(fields = true)
 class GenericSdkError {
     message: string,
 }
 
 /// A BAML compilation failure surfaced at the call boundary. Synthesized
 /// host-side from `RuntimeError::Compilation`.
+@root.bridge.Export(fields = true)
 class CompilationError {
     message: string,
 }
@@ -84,6 +95,7 @@ class CompilationError {
 /// type-error (Python `TypeError`). The stdlib itself never throws this class
 /// from BAML source (reflection's typed reads throw
 /// `reflect.errors.TypeMismatch` instead); user code remains free to.
+@root.bridge.Export(fields = true)
 class TypeMismatch {
     message: string,
 }

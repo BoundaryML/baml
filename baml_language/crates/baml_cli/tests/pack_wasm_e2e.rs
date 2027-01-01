@@ -2873,7 +2873,7 @@ fn bridge_add_and_build_package_selector_e2e() {
     .expect("write baml.toml");
     std::fs::write(
         pkg_dir.join("baml_src/main.baml"),
-        "function main() -> int { return 42; }\n",
+        "@baml.bridge.Export\nfunction main() -> int { return 42; }\n",
     )
     .expect("write main.baml");
 

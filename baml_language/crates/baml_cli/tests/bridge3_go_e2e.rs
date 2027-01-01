@@ -26,22 +26,26 @@ use std::{
 const GO_SDK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../sdks/go/baml_go");
 
 const BRIDGE3_BAML: &str = r#"
+@baml.bridge.Export
 class Team {
   name: string
   tags: string[]
   parent: Team?
 }
 
+@baml.bridge.Export
 class Person {
   name: string
   age: int
   team: Team
 }
 
+@baml.bridge.Export
 class FreePlan {
   max_teams: int
 }
 
+@baml.bridge.Export
 class ProPlan {
   seats: int
   coupon: string?
@@ -49,50 +53,60 @@ class ProPlan {
 
 type Billing = FreePlan | ProPlan
 
+@baml.bridge.Export
 class Account {
   owner: Person
   billing: Billing
 }
 
+@baml.bridge.Export
 class CacheEntry {
   key: string
   hits: int
 }
 
+@baml.bridge.Export
 class Progress {
   step: int
   label: string
 }
 
+@baml.bridge.Export
 class Counter {
   value: int
 
+  @baml.bridge.Export
   function inc(self, by: int) -> int {
     self.value = self.value + by;
     self.value
   }
 }
 
+@baml.bridge.Export
 class Document {
   title: string
   payload: uint8array
 }
 
+@baml.bridge.Export
 class InvalidAge {
   age: int
   reason: string
 }
 
+@baml.bridge.Export
 function rename_team(t: Team, new_name: string) -> Team {
   t.name = new_name;
   t
 }
 
+@baml.bridge.Export
 function add_tag(t: Team, tag: string) -> int {
   t.tags.push(tag);
   t.tags.length()
 }
 
+@baml.bridge.Export
 function make_roster(ada: Person, bob: Person) -> map<string, Person?> {
   {
     "lead": ada,
@@ -101,17 +115,20 @@ function make_roster(ada: Person, bob: Person) -> map<string, Person?> {
   }
 }
 
+@baml.bridge.Export
 function make_cycle(a: Team, b: Team) -> Team {
   a.parent = b;
   b.parent = a;
   a
 }
 
+@baml.bridge.Export
 function force_gc() -> int {
   baml.sys.collect_garbage();
   1
 }
 
+@baml.bridge.Export
 function process_steps(p: Progress, on_step: (Progress) -> null throws never) -> string {
   p.step = 1;
   p.label = "fetch";
@@ -120,6 +137,7 @@ function process_steps(p: Progress, on_step: (Progress) -> null throws never) ->
   p.label
 }
 
+@baml.bridge.Export
 function make_incrementer(c: Counter) -> (by: int) -> int throws never {
   (by: int) -> int throws never {
     c.value = c.value + by;
@@ -127,16 +145,19 @@ function make_incrementer(c: Counter) -> (by: int) -> int throws never {
   }
 }
 
+@baml.bridge.Export
 function make_async_team(name: string) -> baml.future.Future<Team, never> {
   spawn {
     Team { name: name, tags: ["async"], parent: null }
   }
 }
 
+@baml.bridge.Export
 function echo_doc(d: Document) -> Document {
   d
 }
 
+@baml.bridge.Export
 function set_adult_age(p: Person, age: int) -> Person throws InvalidAge {
   if (age < 18) {
     throw InvalidAge { age: age, reason: "must be >= 18" };
@@ -145,27 +166,33 @@ function set_adult_age(p: Person, age: int) -> Person throws InvalidAge {
   p
 }
 
+@baml.bridge.Export
 function echo_string(s: string) -> string {
   s
 }
 
+@baml.bridge.Export
 function echo_bigint(n: bigint) -> bigint {
   n
 }
 
+@baml.bridge.Export
 function make_pair(a: int, b: string) -> (int, string) {
   (a, b)
 }
 
+@baml.bridge.Export
 function inspect_cache(e: CacheEntry) -> CacheEntry {
   e.hits = e.hits + 1;
   e
 }
 
+@baml.bridge.Export
 class Box<T> {
   value: T
 }
 
+@baml.bridge.Export
 function pick_list(kind: string) -> int[] | string[] {
   if (kind == "int") {
     let xs: int[] = [1, 2, 3];
@@ -182,6 +209,7 @@ function pick_list(kind: string) -> int[] | string[] {
   }
 }
 
+@baml.bridge.Export
 function pick_map(kind: string) -> map<string, int> | map<string, string> {
   if (kind == "int") {
     let m: map<string, int> = { "x": 10 };
@@ -198,6 +226,7 @@ function pick_map(kind: string) -> map<string, int> | map<string, string> {
   }
 }
 
+@baml.bridge.Export
 function pick_tuple(want_int: bool) -> (int, int) | (string, string) {
   if (want_int) {
     (10, 20)
@@ -206,6 +235,7 @@ function pick_tuple(want_int: bool) -> (int, int) | (string, string) {
   }
 }
 
+@baml.bridge.Export
 function pick_box(want_int: bool) -> Box<int> | Box<string> {
   if (want_int) {
     Box { value: 42 }
@@ -214,10 +244,12 @@ function pick_box(want_int: bool) -> Box<int> | Box<string> {
   }
 }
 
+@baml.bridge.Export
 function identity<T>(x: T) -> T {
   x
 }
 
+@baml.bridge.Export
 function pick_either<L, R>(use_left: bool, l: L, r: R) -> L | R {
   if (use_left) {
     l
@@ -1234,13 +1266,16 @@ interface Container<T> {
   function peek(self) -> T throws never
 }
 
+@baml.bridge.Export
 class Box<T> {
   value: T
 
+  @baml.bridge.Export
   function get(self) -> T {
     self.value
   }
 
+  @baml.bridge.Export
   function set(self, v: T) -> null {
     self.value = v;
     null
@@ -1253,16 +1288,19 @@ class Box<T> {
   }
 }
 
+@baml.bridge.Export
 class Pair<A, B> {
   first: A
   second: B
 }
 
+@baml.bridge.Export
 class Holder {
   int_box: Box<int>
   nested: Box<Box<string>>
 }
 
+@baml.bridge.Export
 class Dog {
   name: string
   breed: string
@@ -1274,6 +1312,7 @@ class Dog {
   }
 }
 
+@baml.bridge.Export
 class Cat {
   name: string
   tag: string
@@ -1291,14 +1330,17 @@ class Cat {
   }
 }
 
+@baml.bridge.Export
 function identity<T>(x: T) -> T {
   x
 }
 
+@baml.bridge.Export
 function swap_pair<A, B>(p: Pair<A, B>) -> Pair<B, A> {
   Pair { first: p.second, second: p.first }
 }
 
+@baml.bridge.Export
 function describe_box_union(b: Box<int> | Box<string>) -> string {
   if (b is Box<int>) {
     "int"
@@ -1307,6 +1349,7 @@ function describe_box_union(b: Box<int> | Box<string>) -> string {
   }
 }
 
+@baml.bridge.Export
 function make_named(is_dog: bool) -> Named {
   if (is_dog) {
     Dog { name: "Rex", breed: "Corgi" }
@@ -1315,31 +1358,38 @@ function make_named(is_dog: bool) -> Named {
   }
 }
 
+@baml.bridge.Export
 function make_labeled() -> Labeled {
   Cat { name: "Luna", tag: "calico" }
 }
 
+@baml.bridge.Export
 function call_named_label(n: Named) -> string {
   n.label()
 }
 
+@baml.bridge.Export
 function rename_named(n: Named, new_name: string) -> Named {
   n.name = new_name;
   n
 }
 
+@baml.bridge.Export
 function make_container_int(v: int) -> Container<int> {
   Box { value: v }
 }
 
+@baml.bridge.Export
 function peek_container<T>(c: Container<T>) -> T {
   c.peek()
 }
 
+@baml.bridge.Export
 function named_list(a: Named, b: Named) -> Named[] {
   [a, b]
 }
 
+@baml.bridge.Export
 function named_or_int(flag: bool) -> Named | int {
   if (flag) {
     Dog { name: "Bolt", breed: "Husky" }
@@ -1348,10 +1398,12 @@ function named_or_int(flag: bool) -> Named | int {
   }
 }
 
+@baml.bridge.Export
 function echo_named_or_int(v: Named | int) -> Named | int {
   v
 }
 
+@baml.bridge.Export
 function dog_or_named(is_dog: bool) -> Dog | Named {
   if (is_dog) {
     Dog { name: "Rex", breed: "Pug" }

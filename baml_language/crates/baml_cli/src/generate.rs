@@ -192,6 +192,9 @@ struct LanguageBridgeDef {
     /// another. Other bridges leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
+    /// Additional non-root packages from `[bridge.<name>.export].export_packages`
+    /// (`"baml"` is always auto-appended by the planner).
+    export_packages: Vec<String>,
 }
 
 struct LanguageBridgeBuild<'a> {
@@ -595,6 +598,7 @@ impl BridgeBuildArgs {
             } else {
                 sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
             },
+            export_packages: Vec::new(),
         })
     }
 
@@ -624,8 +628,6 @@ impl BridgeBuildArgs {
 
         db.exclude_tests(package);
         baml_db::prime_file_indexes_parallel(db);
-
-        let pool = crate::sdk_pool::symbol_pool(db, package)?;
 
         if self.telemetry.embed_telemetry {
             manifest["__baml_codegen"]["telemetry"] = toml::Value::try_from(telemetry)?;
@@ -674,8 +676,28 @@ impl BridgeBuildArgs {
             }
         }
 
-        for (generator, output_dir) in generators.iter().zip(destinations.iter().cloned()) {
+        let mut bridge_results: Vec<baml_sdkpool::BridgeExportResult> =
+            Vec::with_capacity(generators.len());
+        for generator in generators {
+            let options = baml_sdkpool::BridgeExportOptions {
+                export_packages: generator.export_packages.clone(),
+                require_uppercase_exports: generator.output_type == OutputType::Go,
+            };
+            let result = crate::sdk_pool::symbol_pool_for_bridge(db, package, &options)
+                .with_context(|| format!("bridge `{}` export validation failed", generator.name))?;
+            for warning in &result.warnings {
+                reporter.warning(format!("bridge `{}`: {warning}", generator.name));
+            }
+            bridge_results.push(result);
+        }
+
+        for ((generator, output_dir), bridge_result) in generators
+            .iter()
+            .zip(destinations.iter().cloned())
+            .zip(&bridge_results)
+        {
             reporter.spin("Generating", &generator.name);
+            let pool = &bridge_result.pool;
 
             let mut identifier_renames = Vec::new();
             let mut rust_renames: Vec<sdkgen_rust::Rename> = Vec::new();
@@ -684,7 +706,7 @@ impl BridgeBuildArgs {
                     let lib_stem =
                         python_ts_native_lib_stem(pkg_name, generator.package_name.as_deref());
                     let generated = sdkgen_python_pydantic2::generate_native_with_lib_stem(
-                        &pool,
+                        pool,
                         &user_baml_files,
                         generator.naming_convention,
                         generator
@@ -710,7 +732,7 @@ impl BridgeBuildArgs {
                         python_ts_native_lib_stem(pkg_name, generator.package_name.as_deref());
                     let generated =
                         sdkgen_typescript_shared::sdkgen_typescript::generate_native_with_lib_stem(
-                            &pool,
+                            pool,
                             generator.naming_convention,
                             generator
                                 .client_mode
@@ -735,7 +757,7 @@ impl BridgeBuildArgs {
                         .as_deref()
                         .unwrap_or(sdkgen_rust::DEFAULT_LIB_NAME);
                     let generated = sdkgen_rust::to_source_code_for_backend(
-                        &pool,
+                        pool,
                         &[],
                         Some(&embedded_baml_toml),
                         &sdkgen_rust::RustGenOptions {
@@ -766,7 +788,7 @@ impl BridgeBuildArgs {
                     // multiple Go SDKs in one binary never collide on DLL/so
                     // basename.
                     let generated = sdkgen_go::try_to_source_code(
-                        &pool,
+                        pool,
                         &sdkgen_go::GoGenOptions {
                             naming_convention: generator.naming_convention,
                             sdk_import_path: generator
@@ -847,30 +869,47 @@ impl BridgeBuildArgs {
 
         if !self.sdk_only {
             let target_triple = crate::native_link::host_target_triple();
-            let mut native_lib_targets: Vec<PathBuf> = Vec::new();
-            for (generator, output_dir) in generators.iter().zip(&destinations) {
-                if let Some(filename) = native_shared_lib_filename(
+            // Group native shared library builds by normalized `export_packages`
+            // so bridges sharing the same export surface share one native build.
+            let mut groups: Vec<(Vec<String>, usize, Vec<PathBuf>)> = Vec::new();
+            for (idx, (generator, output_dir)) in generators.iter().zip(&destinations).enumerate() {
+                let Some(filename) = native_shared_lib_filename(
                     generator.output_type,
                     pkg_name,
                     generator.package_name.as_deref(),
                     &target_triple,
-                ) {
-                    let lib_path = output_dir.join(filename);
-                    if !native_lib_targets.contains(&lib_path) {
-                        native_lib_targets.push(lib_path);
+                ) else {
+                    continue;
+                };
+                let lib_path = output_dir.join(filename);
+                let mut key: Vec<String> = generator
+                    .export_packages
+                    .iter()
+                    .filter(|p| p.as_str() != "baml")
+                    .cloned()
+                    .collect();
+                key.sort();
+                key.dedup();
+                if let Some((_, _, paths)) = groups.iter_mut().find(|(k, _, _)| k == &key) {
+                    if !paths.contains(&lib_path) {
+                        paths.push(lib_path);
                     }
+                } else {
+                    groups.push((key, idx, vec![lib_path]));
                 }
             }
-            if !native_lib_targets.is_empty() {
+            for (_, result_idx, targets) in groups {
+                let bridge_result = &bridge_results[result_idx];
                 build_and_install_native_shared_libraries(
                     db,
                     package,
                     pkg_name,
                     &target_triple,
-                    &native_lib_targets,
+                    &targets,
+                    bridge_result,
                     reporter,
                 )?;
-                total_files += native_lib_targets.len();
+                total_files += targets.len();
             }
         }
 
@@ -946,6 +985,7 @@ fn build_and_install_native_shared_libraries(
     pkg_name: &str,
     target_triple: &str,
     targets: &[PathBuf],
+    bridge_result: &baml_sdkpool::BridgeExportResult,
     reporter: &Reporter,
 ) -> Result<()> {
     let world = baml_db::CheckedWorld::collect(db, package)
@@ -953,11 +993,23 @@ fn build_and_install_native_shared_libraries(
     let mut linked = world
         .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
         .map_err(|e| anyhow!("compilation failed: {e}"))?;
-    let plan = crate::boundary_manifest::plan_exports_with(&linked, None);
-    let pool = crate::sdk_pool::symbol_pool(db, package).ok();
-    let manifest = crate::boundary_manifest::manifest_json_with_pool(&linked, &plan, pool.as_ref());
+    let plan = crate::boundary_manifest::plan_exports_for_bridge(&linked, &bridge_result.plan);
+    let manifest = crate::boundary_manifest::manifest_json_for_bridge(
+        &linked,
+        &plan,
+        Some(&bridge_result.pool),
+        &bridge_result.plan,
+    );
+    let mut root_funcs: Vec<baml_bcu::FuncId> = plan.funcs.iter().map(|(f, _)| *f).collect();
+    for fid in
+        crate::boundary_manifest::vtable_method_roots_for_bridge(&linked, &bridge_result.plan)
+    {
+        if !root_funcs.contains(&fid) {
+            root_funcs.push(fid);
+        }
+    }
     let roots = baml_cranelift::CompileRoots {
-        funcs: plan.funcs.iter().map(|(f, _)| *f).collect(),
+        funcs: root_funcs,
         types: plan.types.clone(),
         globals: Vec::new(),
     };
@@ -1316,6 +1368,36 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             continue;
         }
 
+        let export_packages = if let Some(export_spanned) = entry.export.as_ref() {
+            let export_cfg = export_spanned.get_ref();
+            for unknown_key in export_cfg.unknown.keys() {
+                diags.push(
+                    Diagnostic::error(
+                        DiagnosticId::InvalidGeneratorPropertyValue,
+                        format!(
+                            "unknown property `{unknown_key}` in `[bridge.{name}.export]` \
+                             (expected `export_packages`)"
+                        ),
+                    )
+                    .with_primary(
+                        Span {
+                            file_id: manifest_file_id(),
+                            range: to_text_range(export_spanned.span()),
+                        },
+                        format!("unknown property `{unknown_key}`"),
+                    )
+                    .with_phase(DiagnosticPhase::Validation),
+                );
+            }
+            export_cfg
+                .export_packages
+                .iter()
+                .map(|p| p.get_ref().clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         let max_typed_union_arity =
             explicit_max_typed_union_arity.unwrap_or(if matches!(output_type, OutputType::Go) {
                 sdkgen_go::DEFAULT_NATIVE_MAX_TYPED_UNION_ARITY
@@ -1332,6 +1414,7 @@ fn discover_bridges(root: &Path) -> (Vec<LanguageBridgeDef>, Vec<Diagnostic>) {
             client_mode,
             sdk_import_path,
             max_typed_union_arity,
+            export_packages,
         });
     }
 
@@ -1828,7 +1911,7 @@ mod tests {
         fs::create_dir_all(project.path().join("baml_src")).unwrap();
         fs::write(
             project.path().join("baml_src/main.baml"),
-            "class Person {\n  name: string\n}\n\nfunction Echo(p: Person) -> Person {\n  p\n}\n",
+            "@baml.bridge.Export\nclass Person {\n  name: string\n}\n\n@baml.bridge.Export\nfunction Echo(p: Person) -> Person {\n  p\n}\n",
         )
         .unwrap();
         fs::write(
@@ -1890,7 +1973,7 @@ mod tests {
         let project = python_project("unused");
         fs::write(
             project.path().join("baml_src/main.baml"),
-            "class Ticket {\n  title: string\n}\n\nfunction ClassifyTicket(text: string) -> Ticket {\n  Ticket { title: text }\n}\n",
+            "@baml.bridge.Export\nclass Ticket {\n  title: string\n}\n\n@baml.bridge.Export\nfunction ClassifyTicket(text: string) -> Ticket {\n  Ticket { title: text }\n}\n",
         )
         .unwrap();
         fs::write(
@@ -2464,7 +2547,7 @@ client_mode = "async"
         let project = python_project("unused");
         fs::write(
             project.path().join("baml_src/main.baml"),
-            "function Greet(name: string) -> string {\n  \"hi \" + name\n}\n",
+            "@baml.bridge.Export\nfunction Greet(name: string) -> string {\n  \"hi \" + name\n}\n",
         )
         .unwrap();
         fs::write(

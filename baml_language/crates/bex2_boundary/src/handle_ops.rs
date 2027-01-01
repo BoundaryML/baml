@@ -244,6 +244,82 @@ fn resolve_class_field_ty(
     Ok(substitute(&field.ty, &targs))
 }
 
+fn mark_template_type_args<N: Clone>(ty: &baml_type::TyTemplate<N>, used: &mut [bool]) {
+    use baml_type::TyTemplate;
+    match ty {
+        TyTemplate::TypeArgRef(i) => {
+            if let Some(slot) = used.get_mut(*i as usize) {
+                *slot = true;
+            }
+        }
+        TyTemplate::Class(_, args) => {
+            for a in args {
+                mark_template_type_args(a, used);
+            }
+        }
+        TyTemplate::Interface(_, args, assoc) => {
+            for a in args {
+                mark_template_type_args(a, used);
+            }
+            for (_, a) in assoc {
+                mark_template_type_args(a, used);
+            }
+        }
+        TyTemplate::List(inner) => mark_template_type_args(inner, used),
+        TyTemplate::Map { key, value } => {
+            mark_template_type_args(key, used);
+            mark_template_type_args(value, used);
+        }
+        TyTemplate::Tuple(items) | TyTemplate::Union(items) => {
+            for item in items {
+                mark_template_type_args(item, used);
+            }
+        }
+        TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } => {
+            for p in params {
+                mark_template_type_args(&p.ty, used);
+            }
+            mark_template_type_args(ret, used);
+            mark_template_type_args(throws, used);
+        }
+        TyTemplate::Future(v, e) => {
+            mark_template_type_args(v, used);
+            mark_template_type_args(e, used);
+        }
+        TyTemplate::AssociatedTypeProjection {
+            base, interface, ..
+        } => {
+            mark_template_type_args(base, used);
+            for g in &interface.generics {
+                mark_template_type_args(g, used);
+            }
+            for (_, a) in &interface.associated_types {
+                mark_template_type_args(a, used);
+            }
+        }
+        TyTemplate::Null
+        | TyTemplate::Bool
+        | TyTemplate::Int
+        | TyTemplate::Bigint
+        | TyTemplate::Float
+        | TyTemplate::String
+        | TyTemplate::Uint8Array
+        | TyTemplate::Unknown
+        | TyTemplate::Never
+        | TyTemplate::Type
+        | TyTemplate::Resource
+        | TyTemplate::PromptAst
+        | TyTemplate::Literal(..)
+        | TyTemplate::Enum(_)
+        | TyTemplate::EnumVariant(..)
+        | TyTemplate::TypeAlias(_) => {}
+    }
+}
+
 /// Validates that `val` is a concrete `InstanceObject` matching `expected_type_id`
 /// (either a class `TypeId` or an interface `TypeId` with declared fields),
 /// returning its resolved field `Ty` and concrete 0-based field index.
@@ -285,7 +361,7 @@ fn validate_instance_field(
         ));
     };
     match (&def.runtime, &def.kind) {
-        (RuntimeType::Class(want_cls), TypeKind::Class { fields }) => {
+        (RuntimeType::Class(want_cls), TypeKind::Class { fields, .. }) => {
             if actual_cls != *want_cls {
                 let actual_name = qualified_class_name(actual_cls);
                 return Err(set_last_error_detail(
@@ -312,7 +388,7 @@ fn validate_instance_field(
                 ));
             };
             let fty = resolve_class_field_ty(lib, val, def, field, strict_generic_args)?;
-            Ok((fty, idx))
+            Ok((fty, field.slot_index))
         }
         (RuntimeType::Interface(iface_ptr), TypeKind::Interface { fields }) => {
             let slot_idx = match unsafe {
@@ -355,15 +431,79 @@ fn validate_instance_field(
             };
             let fty = if let Some(concrete_tid) = lib.program.class_id(actual_cls) {
                 let concrete_def = lib.program.type_def(concrete_tid);
-                if let TypeKind::Class { fields: cfields } = &concrete_def.kind
-                    && let Some(cf) = cfields.get(concrete_idx)
+                if let TypeKind::Class {
+                    fields: cfields,
+                    physical_field_tys,
+                    ..
+                } = &concrete_def.kind
                 {
-                    resolve_class_field_ty(lib, val, concrete_def, cf, strict_generic_args)?
+                    if let Some(cf) = cfields.iter().find(|f| f.slot_index == concrete_idx) {
+                        resolve_class_field_ty(lib, val, concrete_def, cf, strict_generic_args)?
+                    } else if let Some(raw_ty) = physical_field_tys.get(concrete_idx) {
+                        let tmp = crate::program::Field {
+                            name: fields
+                                .get(field_idx as usize)
+                                .map_or_else(|| format!("slot_{concrete_idx}"), |f| f.name.clone()),
+                            ty: raw_ty.clone(),
+                            slot_index: concrete_idx,
+                        };
+                        resolve_class_field_ty(lib, val, concrete_def, &tmp, strict_generic_args)?
+                    } else {
+                        fields
+                            .get(field_idx as usize)
+                            .map_or(Ty::Unknown, |f| f.ty.clone())
+                    }
                 } else {
                     fields
                         .get(field_idx as usize)
                         .map_or(Ty::Unknown, |f| f.ty.clone())
                 }
+            } else if let Some(cls_field) =
+                unsafe { actual_cls.as_ref().fields().get(concrete_idx) }
+            {
+                let mut used_targs = vec![false; cls_type_args];
+                mark_template_type_args(&cls_field.ty, &mut used_targs);
+                let mut targs = Vec::with_capacity(cls_type_args);
+                for (i, is_used) in used_targs.into_iter().enumerate() {
+                    if !is_used {
+                        targs.push(Ty::Unknown);
+                        continue;
+                    }
+                    let ta_tp = Worker::instance_type_arg(val, i).and_then(Worker::value_as_type);
+                    let ta = if strict_generic_args {
+                        let tp = ta_tp.ok_or_else(|| {
+                            set_last_error(
+                                RC_ERR_TYPE_MISMATCH,
+                                "type_mismatch",
+                                format!(
+                                    "generic type argument {i} of `{}` is missing",
+                                    qualified_class_name(actual_cls)
+                                ),
+                            )
+                        })?;
+                        type_from_type_ref_strict(
+                            lib,
+                            tp,
+                            &format!(
+                                "field `{}` of `{}`",
+                                &*cls_field.name,
+                                qualified_class_name(actual_cls)
+                            ),
+                        )?
+                    } else {
+                        ta_tp
+                            .and_then(|tp| type_from_type_ref_opt(lib, tp))
+                            .unwrap_or(Ty::Unknown)
+                    };
+                    targs.push(ta);
+                }
+                lib.program
+                    .ty_of_template_with_args(&cls_field.ty, &targs)
+                    .unwrap_or_else(|_| {
+                        fields
+                            .get(field_idx as usize)
+                            .map_or(Ty::Unknown, |f| f.ty.clone())
+                    })
             } else {
                 fields
                     .get(field_idx as usize)
@@ -392,15 +532,34 @@ pub fn alloc(lib: &Library, type_id: u32, bytes: &[u8]) -> Result<u64, i32> {
         ));
     }
     let def = lib.program.type_def(type_id);
-    if !matches!(def.kind, TypeKind::Class { .. }) {
-        return Err(set_last_error(
-            RC_ERR_INVALID_OPERATION,
-            "invalid_operation",
-            format!(
-                "type `{}` cannot be allocated via baml_lib_alloc",
-                def.qualified_name
-            ),
-        ));
+    match &def.kind {
+        TypeKind::Class {
+            constructible: true,
+            ..
+        } => {}
+        TypeKind::Class {
+            constructible: false,
+            ..
+        } => {
+            return Err(set_last_error(
+                RC_ERR_INVALID_OPERATION,
+                "invalid_operation",
+                format!(
+                    "class `{}` cannot be constructed from host (contains hidden fields)",
+                    def.qualified_name
+                ),
+            ));
+        }
+        _ => {
+            return Err(set_last_error(
+                RC_ERR_INVALID_OPERATION,
+                "invalid_operation",
+                format!(
+                    "type `{}` cannot be allocated via baml_lib_alloc",
+                    def.qualified_name
+                ),
+            ));
+        }
     }
     if def.type_params > 0 {
         return Err(set_last_error(
@@ -1644,7 +1803,7 @@ pub fn repr(lib: &Library, handle: u64) -> Result<OutputPayload, i32> {
             let r_val = scope.push(val);
             let mut ancestors = Vec::new();
             let mut budget = ReprBudget::new();
-            format_repr(scope, r_val, 0, &mut ancestors, &mut budget);
+            format_repr(&lib.program, scope, r_val, 0, &mut ancestors, &mut budget);
             budget.finish()
         });
         Ok(OutputPayload {
@@ -1655,6 +1814,7 @@ pub fn repr(lib: &Library, handle: u64) -> Result<OutputPayload, i32> {
 }
 
 fn format_repr<'s>(
+    program: &crate::program::Program,
     scope: &mut RootScope<'s, '_, '_>,
     r_val: Root<'s>,
     depth: usize,
@@ -1714,9 +1874,51 @@ fn format_repr<'s>(
             budget.push_str(name);
         }
         Some(ObjectLayout::Instance) => {
-            let cls_name = class_of(val)
+            let cls_opt = class_of(val);
+            let cls_name = cls_opt
                 .map(qualified_class_name)
                 .unwrap_or_else(|| "Instance".to_string());
+            if program.has_explicit_class_exports {
+                match cls_opt.and_then(|c| program.class_id(c)) {
+                    None => {
+                        let _ = std::fmt::Write::write_fmt(
+                            budget,
+                            format_args!("<unexported {cls_name}>"),
+                        );
+                        return;
+                    }
+                    Some(tid)
+                        if matches!(
+                            program.type_def(tid).kind,
+                            TypeKind::Class {
+                                exported: false,
+                                ..
+                            }
+                        ) =>
+                    {
+                        let _ = std::fmt::Write::write_fmt(
+                            budget,
+                            format_args!("<unexported {cls_name}>"),
+                        );
+                        return;
+                    }
+                    Some(tid)
+                        if match &program.type_def(tid).kind {
+                            TypeKind::Opaque => true,
+                            TypeKind::Class {
+                                fields,
+                                constructible: false,
+                                ..
+                            } => fields.is_empty(),
+                            _ => false,
+                        } =>
+                    {
+                        let _ = std::fmt::Write::write_fmt(budget, format_args!("<{cls_name}>"));
+                        return;
+                    }
+                    _ => {}
+                }
+            }
             if is_cycle {
                 let _ = std::fmt::Write::write_fmt(budget, format_args!("{cls_name}(<cycle>)"));
                 return;
@@ -1728,32 +1930,64 @@ fn format_repr<'s>(
             ancestors.push(r_val);
             budget.push_str(&cls_name);
             budget.push_str(" { ");
-            if let Some(cls) = class_of(val) {
-                let fields = unsafe { cls.as_ref().fields() };
-                let mut hit_budget = false;
-                for (i, f) in fields.iter().take(MAX_REPR_ITEMS).enumerate() {
-                    if budget.is_exhausted() {
-                        if !budget.is_truncated() {
-                            if i > 0 {
-                                budget.push_str(", ");
+            if let Some(cls) = cls_opt {
+                if program.has_explicit_class_exports
+                    && let Some(tid) = program.class_id(cls)
+                    && let TypeKind::Class { fields, .. } = &program.type_def(tid).kind
+                {
+                    let mut hit_budget = false;
+                    for (i, f) in fields.iter().take(MAX_REPR_ITEMS).enumerate() {
+                        if budget.is_exhausted() {
+                            if !budget.is_truncated() {
+                                if i > 0 {
+                                    budget.push_str(", ");
+                                }
+                                budget.push_str("...");
                             }
-                            budget.push_str("...");
+                            hit_budget = true;
+                            break;
                         }
-                        hit_budget = true;
-                        break;
+                        if i > 0 {
+                            budget.push_str(", ");
+                        }
+                        budget.push_str(&f.name);
+                        budget.push_str(": ");
+                        let live_inst = scope.get(r_val);
+                        let fv =
+                            Worker::instance_field(live_inst, f.slot_index).unwrap_or(Value::NULL);
+                        let r_fv = scope.push(fv);
+                        format_repr(program, scope, r_fv, depth + 1, ancestors, budget);
                     }
-                    if i > 0 {
-                        budget.push_str(", ");
+                    if !hit_budget && fields.len() > MAX_REPR_ITEMS {
+                        budget.push_str(", ...");
                     }
-                    budget.push_str(&f.name);
-                    budget.push_str(": ");
-                    let live_inst = scope.get(r_val);
-                    let fv = Worker::instance_field(live_inst, i).unwrap_or(Value::NULL);
-                    let r_fv = scope.push(fv);
-                    format_repr(scope, r_fv, depth + 1, ancestors, budget);
-                }
-                if !hit_budget && fields.len() > MAX_REPR_ITEMS {
-                    budget.push_str(", ...");
+                } else {
+                    let fields = unsafe { cls.as_ref().fields() };
+                    let mut hit_budget = false;
+                    for (i, f) in fields.iter().take(MAX_REPR_ITEMS).enumerate() {
+                        if budget.is_exhausted() {
+                            if !budget.is_truncated() {
+                                if i > 0 {
+                                    budget.push_str(", ");
+                                }
+                                budget.push_str("...");
+                            }
+                            hit_budget = true;
+                            break;
+                        }
+                        if i > 0 {
+                            budget.push_str(", ");
+                        }
+                        budget.push_str(&f.name);
+                        budget.push_str(": ");
+                        let live_inst = scope.get(r_val);
+                        let fv = Worker::instance_field(live_inst, i).unwrap_or(Value::NULL);
+                        let r_fv = scope.push(fv);
+                        format_repr(program, scope, r_fv, depth + 1, ancestors, budget);
+                    }
+                    if !hit_budget && fields.len() > MAX_REPR_ITEMS {
+                        budget.push_str(", ...");
+                    }
                 }
             }
             budget.push_str(" }");
@@ -1796,7 +2030,7 @@ fn format_repr<'s>(
                 if i > 0 {
                     budget.push_str(", ");
                 }
-                format_repr(scope, r_it, depth + 1, ancestors, budget);
+                format_repr(program, scope, r_it, depth + 1, ancestors, budget);
                 shown += 1;
             }
             if !hit_budget && total > shown {
@@ -1845,13 +2079,13 @@ fn format_repr<'s>(
                 if i > 0 {
                     budget.push_str(", ");
                 }
-                format_repr(scope, r_k, depth + 1, ancestors, budget);
+                format_repr(program, scope, r_k, depth + 1, ancestors, budget);
                 if budget.is_truncated() {
                     hit_budget = true;
                     break;
                 }
                 budget.push_str(": ");
-                format_repr(scope, r_v, depth + 1, ancestors, budget);
+                format_repr(program, scope, r_v, depth + 1, ancestors, budget);
                 shown += 1;
             }
             if !hit_budget && total > shown {
@@ -1893,7 +2127,7 @@ fn format_repr<'s>(
                 let live_tup = scope.get(r_val);
                 let item = Worker::tuple_get(live_tup, i).unwrap_or(Value::NULL);
                 let r_it = scope.push(item);
-                format_repr(scope, r_it, depth + 1, ancestors, budget);
+                format_repr(program, scope, r_it, depth + 1, ancestors, budget);
             }
             if !hit_budget && len > MAX_REPR_ITEMS {
                 budget.push_str(", ...");

@@ -52,7 +52,8 @@ pub(crate) fn build_emitted(
     let mut entries: Vec<(&Name, &Symbol)> = pool.iter().collect();
     entries.sort_by_key(|e| e.0);
 
-    let free_names = allocate_free_callable_names(&entries);
+    let free_names = allocate_free_callable_names(pool, &entries);
+    let symbol_names = allocate_ts_symbol_names(pool);
     let mut out: Vec<(LeafPath, EmittedSymbol, SortKey)> = Vec::new();
 
     for (key, symbol) in entries {
@@ -63,11 +64,19 @@ pub(crate) fn build_emitted(
             Symbol::Class(c) if c.crossing == ClassCrossing::HostValue => {}
             Symbol::Class(c) => {
                 let sort_key = origin_key(&c.origin);
-                let properties = c
+                let ts_name = symbol_names
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| ts_symbol_name(key, c.explicit_name.as_deref()));
+                let properties: Vec<TypeScriptClassProperty> = c
                     .properties
                     .iter()
                     .map(|p| TypeScriptClassProperty {
-                        name: p.name.as_str().to_string(),
+                        name: p
+                            .explicit_name
+                            .clone()
+                            .unwrap_or_else(|| p.name.as_str().to_string()),
+                        wire_name: p.name.as_str().to_string(),
                         ty: p.ty.clone(),
                         nullable: is_nullable(&p.ty, pool),
                         docstring: p.docstring.clone(),
@@ -83,11 +92,8 @@ pub(crate) fn build_emitted(
                 );
                 // Instance methods are class fields, so they share the
                 // property namespace.
-                let property_names: Vec<String> = c
-                    .properties
-                    .iter()
-                    .map(|p| p.name.as_str().to_string())
-                    .collect();
+                let property_names: Vec<String> =
+                    properties.iter().map(|p| p.name.clone()).collect();
                 let instance_methods = expand_methods(
                     &c.instance_methods,
                     &class_fqn_root,
@@ -103,11 +109,12 @@ pub(crate) fn build_emitted(
                 out.push((
                     leaf,
                     EmittedSymbol::Class(TypeScriptClass {
-                        name: bare,
+                        name: ts_name,
                         source: key.clone(),
                         generic_params,
                         docstring: c.docstring.clone(),
                         crossing: c.crossing,
+                        constructible: c.constructible,
                         properties,
                         static_methods,
                         instance_methods,
@@ -118,11 +125,18 @@ pub(crate) fn build_emitted(
             }
             Symbol::Enum(e) => {
                 let sort_key = origin_key(&e.origin);
+                let ts_name = symbol_names
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| ts_symbol_name(key, e.explicit_name.as_deref()));
                 let variants = e
                     .variants
                     .iter()
                     .map(|v| TypeScriptEnumVariant {
-                        ident: v.name.as_str().to_string(),
+                        ident: v
+                            .explicit_name
+                            .clone()
+                            .unwrap_or_else(|| v.name.as_str().to_string()),
                         value: v.value.clone(),
                         docstring: v.docstring.clone(),
                     })
@@ -130,7 +144,7 @@ pub(crate) fn build_emitted(
                 out.push((
                     leaf,
                     EmittedSymbol::Enum(TypeScriptEnum {
-                        name: bare,
+                        name: ts_name,
                         source: key.clone(),
                         variants,
                         docstring: e.docstring.clone(),
@@ -525,7 +539,9 @@ fn expand_methods(
     let mut sorted: Vec<&baml_sdkgen_types::Function> = methods.iter().collect();
     sorted.sort_by_key(|m| (origin_key(&m.origin), m.name.as_str()));
     let names = allocate_callable_pairs(
-        methods.iter().map(|m| m.name.as_str()),
+        methods
+            .iter()
+            .map(|m| m.explicit_name.as_deref().unwrap_or(m.name.as_str())),
         reserved.iter().cloned(),
     );
     let mode = sync_async(client_mode);
@@ -533,7 +549,8 @@ fn expand_methods(
     let mut out: Vec<TypeScriptMethodBinding> = Vec::new();
     for m in sorted {
         let m_name = m.name.as_str();
-        let (name, _) = &names[m_name];
+        let display_name = m.explicit_name.as_deref().unwrap_or(m_name);
+        let (name, _) = &names[display_name];
         let fqn_root = format!("{class_fqn_root}.{m_name}");
         let method_generic_params: Vec<String> = m
             .generic_params
@@ -592,27 +609,124 @@ const LEAF_HELPER_NAMES: &[&str] = &[
     "BamlType",
     "BamlTypeToken",
     "BamlOptions",
+    "BamlError",
+    "BamlPanic",
+    "UNSET",
+    "_BamlRef",
     "_BamlReference",
+    "_BamlHandle",
+    "_BamlInterface",
+    "_BamlFuture",
+    "_BamlMedia",
+    "_BamlValue",
     "_currentTraceContext",
     "_currentTraceContextAsync",
     "_inlinedbaml",
     "_TYPE_MAP",
+    "$c",
+    "$rt",
+    "initNative",
     "initializeRuntimeFromBlob",
     "setTypeMap",
 ];
 
-fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String, (String, String)> {
-    let mut functions: HashMap<LeafPath, Vec<&Name>> = HashMap::new();
+/// Resolve a top-level TypeScript symbol name (class, enum, or function)
+/// before leaf-level collision resolution.
+pub(crate) fn ts_symbol_name(name: &Name, explicit: Option<&str>) -> String {
+    match explicit {
+        Some(s) => {
+            if crate::leaf::is_js_reserved(s) || LEAF_HELPER_NAMES.contains(&s) {
+                format!("{s}_")
+            } else {
+                s.to_string()
+            }
+        }
+        None => name.name().as_str().to_string(),
+    }
+}
+
+/// Allocate distinct top-level TypeScript symbol names per leaf so explicit
+/// `@baml.bridge.Export(name = ...)` values that escape reserved names (e.g.
+/// `UNSET` -> `UNSET_`) never collide with sibling declarations (e.g. `UNSET_`).
+pub(crate) fn allocate_ts_symbol_names(pool: &SymbolPool) -> HashMap<Name, String> {
+    let mut by_leaf: HashMap<LeafPath, Vec<(&Name, &Symbol)>> = HashMap::new();
+    for (key, sym) in pool {
+        by_leaf.entry(route(key)).or_default().push((key, sym));
+    }
+    let mut out = HashMap::new();
+    for mut syms in by_leaf.into_values() {
+        syms.sort_by_key(|(k, _)| *k);
+        allocate_leaf_ts_symbol_names(&syms, &mut out);
+    }
+    out
+}
+
+pub(crate) fn ts_allocated_symbol_name(name: &Name, pool: &SymbolPool) -> String {
+    let target_leaf = route(name);
+    let mut syms: Vec<(&Name, &Symbol)> = pool
+        .iter()
+        .filter(|(k, _)| route(k) == target_leaf)
+        .collect();
+    syms.sort_by_key(|(k, _)| *k);
+    let mut out = HashMap::new();
+    allocate_leaf_ts_symbol_names(&syms, &mut out);
+    out.remove(name)
+        .unwrap_or_else(|| name.name().as_str().to_string())
+}
+
+fn allocate_leaf_ts_symbol_names(syms: &[(&Name, &Symbol)], out: &mut HashMap<Name, String>) {
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut escaped_pending: Vec<(&Name, String)> = Vec::new();
+    for &(key, sym) in syms {
+        let explicit = match sym {
+            Symbol::Class(c) => c.explicit_name.as_deref(),
+            Symbol::Enum(e) => e.explicit_name.as_deref(),
+            Symbol::Function(f) => f.explicit_name.as_deref(),
+            Symbol::TypeAlias(_) => None,
+            Symbol::Interface(_) => continue,
+        };
+        let is_escaped = explicit
+            .is_some_and(|s| crate::leaf::is_js_reserved(s) || LEAF_HELPER_NAMES.contains(&s));
+        let candidate = ts_symbol_name(key, explicit);
+        if is_escaped {
+            escaped_pending.push((key, candidate));
+        } else {
+            used.insert(candidate.clone());
+            out.insert(key.clone(), candidate);
+        }
+    }
+    for (key, mut candidate) in escaped_pending {
+        while used.contains(&candidate)
+            || crate::leaf::is_js_reserved(&candidate)
+            || LEAF_HELPER_NAMES.contains(&candidate.as_str())
+        {
+            candidate.push('_');
+        }
+        used.insert(candidate.clone());
+        out.insert(key.clone(), candidate);
+    }
+}
+
+fn allocate_free_callable_names(
+    pool: &SymbolPool,
+    entries: &[(&Name, &Symbol)],
+) -> HashMap<String, (String, String)> {
+    let symbol_names = allocate_ts_symbol_names(pool);
+    let mut functions: HashMap<LeafPath, Vec<(&Name, String)>> = HashMap::new();
     let mut exports: HashMap<LeafPath, Vec<String>> = HashMap::new();
     for (key, symbol) in entries {
         let leaf = route(key);
-        if matches!(symbol, Symbol::Function(_)) {
-            functions.entry(leaf).or_default().push(key);
-        } else {
-            exports
-                .entry(leaf)
-                .or_default()
-                .push(key.name().as_str().to_string());
+        let display = symbol_names
+            .get(*key)
+            .cloned()
+            .unwrap_or_else(|| key.name().as_str().to_string());
+        match symbol {
+            Symbol::Function(_) => {
+                functions.entry(leaf).or_default().push((key, display));
+            }
+            _ => {
+                exports.entry(leaf).or_default().push(display);
+            }
         }
     }
     let mut kids: HashMap<Vec<String>, Vec<String>> = HashMap::new();
@@ -632,9 +746,10 @@ fn allocate_free_callable_names(entries: &[(&Name, &Symbol)]) -> HashMap<String,
             .into_iter()
             .chain(kids.remove(&leaf.segments).unwrap_or_default())
             .chain(LEAF_HELPER_NAMES.iter().map(|name| (*name).to_string()));
-        let pairs = allocate_callable_pairs(keys.iter().map(|key| key.name().as_str()), reserved);
-        for key in keys {
-            out.insert(key.to_string(), pairs[key.name().as_str()].clone());
+        let pairs =
+            allocate_callable_pairs(keys.iter().map(|(_, display)| display.as_str()), reserved);
+        for (key, display) in keys {
+            out.insert(key.to_string(), pairs[display.as_str()].clone());
         }
     }
     out

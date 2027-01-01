@@ -1201,6 +1201,7 @@ mod tests {
         pool.insert(
             function,
             Symbol::Function(baml_sdkgen_types::Function {
+                explicit_name: None,
                 name: BaseName::new("Read"),
                 generic_params: vec![],
                 arguments: vec![],
@@ -1581,6 +1582,8 @@ mod tests {
             (
                 name.clone(),
                 Symbol::Class(baml_sdkgen_types::Class {
+                    explicit_name: None,
+                    constructible: true,
                     crossing,
                     name,
                     generic_params: vec![],

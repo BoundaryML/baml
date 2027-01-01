@@ -42,6 +42,9 @@ namespace baml.archive:
   function entries
   function extract
   function read_file
+namespace baml.bridge:
+  class Export { methods: [] }
+  type RenameCase
 namespace baml.crypto:
   type Aead
   class Aes128GcmSiv { methods: [new, _encrypt, _decrypt] }

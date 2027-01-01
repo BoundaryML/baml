@@ -661,28 +661,31 @@ const FILE_NAMES: &[&str] = &[
 fn file_name_program(kind: &str, dir: &Path) {
     let src = dir.join("baml_src");
     fs::create_dir_all(&src).unwrap();
-    let mut main = String::from("function ok(x: int) -> int { x }\n");
+    let mut main = String::from("@baml.bridge.Export\nfunction ok(x: int) -> int { x }\n");
     for (i, n) in FILE_NAMES.iter().enumerate() {
         match kind {
             "function" => {
-                let _ = writeln!(main, "function {n}(x: int) -> int {{ x + {i} }}");
+                let _ = writeln!(
+                    main,
+                    "@baml.bridge.Export\nfunction {n}(x: int) -> int {{ x + {i} }}"
+                );
             }
             "class" => {
                 let _ = writeln!(
                     main,
-                    "class {n} {{\n  a: int\n}}\nfunction f{i}(x: {n}) -> {n} {{ x }}"
+                    "@baml.bridge.Export\nclass {n} {{\n  a: int\n}}\n@baml.bridge.Export\nfunction f{i}(x: {n}) -> {n} {{ x }}"
                 );
             }
             "enum" => {
                 let _ = writeln!(
                     main,
-                    "enum {n} {{\n  A\n  B\n}}\nfunction f{i}(x: {n}) -> {n} {{ x }}"
+                    "@baml.bridge.Export\nenum {n} {{\n  A\n  B\n}}\n@baml.bridge.Export\nfunction f{i}(x: {n}) -> {n} {{ x }}"
                 );
             }
             "alias" => {
                 let _ = writeln!(
                     main,
-                    "type {n} = int | string\nfunction f{i}(x: {n}) -> {n} {{ x }}"
+                    "type {n} = int | string\n@baml.bridge.Export\nfunction f{i}(x: {n}) -> {n} {{ x }}"
                 );
             }
             _ => {
@@ -695,7 +698,7 @@ fn file_name_program(kind: &str, dir: &Path) {
                 fs::create_dir_all(&ns).unwrap();
                 fs::write(
                     ns.join("main.baml"),
-                    format!("function g{i}(x: int) -> int {{ x + {i} }}\n"),
+                    format!("@baml.bridge.Export\nfunction g{i}(x: int) -> int {{ x + {i} }}\n"),
                 )
                 .unwrap();
             }
@@ -892,7 +895,7 @@ fn bridge_build_builds_shared_library_by_default_and_respects_sdk_only() {
     .unwrap();
     fs::write(
         dir.join("baml_src/main.baml"),
-        "function add(a: int, b: int) -> int { a + b }\n",
+        "@baml.bridge.Export\nfunction add(a: int, b: int) -> int { a + b }\n",
     )
     .unwrap();
 
@@ -983,14 +986,14 @@ fn native_sysop_overrides_python_and_typescript() {
     .unwrap();
     fs::write(
         dir.join("baml_src/main.baml"),
-        "function read_env(key: string) -> string? {\n\
+        "@baml.bridge.Export\nfunction read_env(key: string) -> string? {\n\
              baml.env.get(key)\n\
          }\n\
-         function fetch_text(url: string) -> string {\n\
+         @baml.bridge.Export\nfunction fetch_text(url: string) -> string {\n\
              let resp = baml.http.fetch(url);\n\
              resp.text()\n\
          }\n\
-         function check_file(path: string) -> bool {\n\
+         @baml.bridge.Export\nfunction check_file(path: string) -> bool {\n\
              baml.fs.exists(path)\n\
          }\n",
     )
@@ -1157,17 +1160,17 @@ fn two_different_generated_python_and_typescript_sdks_are_fully_isolated() {
     .unwrap();
     fs::write(
         alpha_dir.join("baml_src/main.baml"),
-        "class Tag {\n\
+        "@baml.bridge.Export\nclass Tag {\n\
              label: string\n\
              count: int\n\
          }\n\
-         function describe(t: Tag) -> string {\n\
+         @baml.bridge.Export\nfunction describe(t: Tag) -> string {\n\
              `alpha:${t.label}:${t.count}`\n\
          }\n\
-         function apply(x: int, cb: (int) -> int) -> int {\n\
+         @baml.bridge.Export\nfunction apply(x: int, cb: (int) -> int) -> int {\n\
              cb(x) + 100\n\
          }\n\
-         function read_env(key: string) -> string? {\n\
+         @baml.bridge.Export\nfunction read_env(key: string) -> string? {\n\
              baml.env.get(key)\n\
          }\n",
     )
@@ -1188,17 +1191,17 @@ fn two_different_generated_python_and_typescript_sdks_are_fully_isolated() {
     .unwrap();
     fs::write(
         beta_dir.join("baml_src/main.baml"),
-        "class Tag {\n\
+        "@baml.bridge.Export\nclass Tag {\n\
              code: int\n\
              active: bool\n\
          }\n\
-         function describe(t: Tag) -> string {\n\
+         @baml.bridge.Export\nfunction describe(t: Tag) -> string {\n\
              `beta:${t.code}:${t.active}`\n\
          }\n\
-         function apply(x: int, cb: (int) -> int) -> int {\n\
+         @baml.bridge.Export\nfunction apply(x: int, cb: (int) -> int) -> int {\n\
              cb(x) + 200\n\
          }\n\
-         function read_env(key: string) -> string? {\n\
+         @baml.bridge.Export\nfunction read_env(key: string) -> string? {\n\
              baml.env.get(key)\n\
          }\n",
     )

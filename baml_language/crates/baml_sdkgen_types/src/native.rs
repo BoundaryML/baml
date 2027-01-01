@@ -1758,6 +1758,7 @@ mod tests {
 
     fn func(args: Vec<Ty>, ret: Ty) -> Symbol {
         Symbol::Function(Function {
+            explicit_name: None,
             name: BaseName::new("f"),
             generic_params: vec![],
             docstring: None,
@@ -1936,10 +1937,13 @@ mod tests {
             Ty::Union(vec![Ty::Int, Ty::Class(name("Holder"), Box::new([]))].into()),
         );
         let holder = Symbol::Class(crate::Class {
+            explicit_name: None,
+            constructible: true,
             name: name("Holder"),
             generic_params: vec![],
             docstring: None,
             properties: vec![crate::ClassProperty {
+                explicit_name: None,
                 name: BaseName::new("inner"),
                 docstring: None,
                 ty: r("Tree"),
@@ -2003,6 +2007,7 @@ mod tests {
     #[test]
     fn a_class_with_an_underscore_field_crosses_by_its_fields() {
         let prop = |n: &str, ty: Ty| crate::ClassProperty {
+            explicit_name: None,
             name: BaseName::new(n),
             docstring: None,
             ty,
@@ -2012,6 +2017,8 @@ mod tests {
         };
         let class = |n: &str, crossing: crate::ClassCrossing| {
             Symbol::Class(crate::Class {
+                explicit_name: None,
+                constructible: true,
                 name: name(n),
                 generic_params: vec![],
                 docstring: None,

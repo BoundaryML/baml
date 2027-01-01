@@ -23,32 +23,48 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "names.baml",
         r#"
+@baml.bridge.Export
 function f(w: int) -> int { w }
+@baml.bridge.Export
 function g(r: string, w: Boom) -> string { r }
+@baml.bridge.Export
 function prefix(__baml_arg_0: int, w: int, r: int, __w: int, __r: int, __baml_call_options: int, __error: int, __w_: int) -> int { w }
+@baml.bridge.Export
 function named_w(ww: int, r: string, error: bool, item: int, value: int, some: int, set: int) -> int { ww }
+@baml.bridge.Export
 function named_options(options: int, control: int, baml: int) -> int { options }
+@baml.bridge.Export
 function move_param(move: int, loop: int, ref: int) -> int { move }
+@baml.bridge.Export
 function library_path(x: int) -> int { x }
+@baml.bridge.Export
 function library_handle(x: int) -> int { x }
+@baml.bridge.Export
 function init_with_path(x: int) -> int { x }
+@baml.bridge.Export
 function init(x: int) -> int { x }
+@baml.bridge.Export
 function fooBar(x: int) -> int { x }
+@baml.bridge.Export
 function foo_bar(x: int) -> int { x }
 /// Doc with */ inside, `backticks`, "quotes", 'single', é 中文 and a backslash \
+@baml.bridge.Export
 function doc_fn(x: int) -> int { x }
 "#,
     ),
     (
         "classes.baml",
         r#"
+@baml.bridge.Export
 class Empty {}
+@baml.bridge.Export
 class SelfRef {
   value: int
   next: SelfRef?
   kids: SelfRef[]
   by_name: map<string, SelfRef>
 }
+@baml.bridge.Export
 class Keywords {
   type: string
   move: bool
@@ -58,47 +74,69 @@ class Keywords {
   async: string
   dyn: int
 }
+@baml.bridge.Export
 class Boom {
   code: int
   msg: string
 }
+@baml.bridge.Export
 class Oops {
   why: string
 }
+@baml.bridge.Export
 enum One {
   Only
 }
+@baml.bridge.Export
 enum Color {
   Red
   Green
 }
+@baml.bridge.Export
 class L1 { a: int  next: L2 }
+@baml.bridge.Export
 class L2 { a: int  next: L3 }
+@baml.bridge.Export
 class L3 { a: int  next: L4 }
+@baml.bridge.Export
 class L4 { a: int  next: L5 }
+@baml.bridge.Export
 class L5 { a: int  next: L6 }
+@baml.bridge.Export
 class L6 { a: int  next: L7 }
+@baml.bridge.Export
 class L7 { a: int  lit: "seven" }
+@baml.bridge.Export
 class Link {
   value: int
   next: MaybeLink
 }
 type MaybeLink = Link?
+@baml.bridge.Export
 class Circle {
   kind: "circle"
   r: float
 }
+@baml.bridge.Export
 class Square {
   kind: "square"
   side: float
 }
+@baml.bridge.Export
 function echo_empty(e: Empty) -> Empty { e }
+@baml.bridge.Export
 function echo_self_ref(s: SelfRef) -> SelfRef { s }
+@baml.bridge.Export
 function echo_keywords(k: Keywords) -> Keywords { k }
+@baml.bridge.Export
 function echo_one(o: One) -> One { o }
+@baml.bridge.Export
 function deep(x: L1) -> L1 { x }
+@baml.bridge.Export
 function echo_link(l: Link) -> Link { l }
+@baml.bridge.Export
 function shape(s: Circle | Square) -> Circle | Square { s }
+@baml.bridge.Export
 function variant_param(c: Color.Red) -> Color.Red { c }
 "#,
     ),
@@ -107,79 +145,128 @@ function variant_param(c: Color.Red) -> Color.Red { c }
         r#"
 type AB = A | B
 type Num = int
+@baml.bridge.Export
 class A { a: int }
+@baml.bridge.Export
 class B { b: string }
+@baml.bridge.Export
 class C { c: bool }
+@baml.bridge.Export
 class Holder {
   x: AB | int
   ou: (A | B)?
   lu: (int | string)[]
 }
+@baml.bridge.Export
 function u_lit(x: "a" | "b" | "c") -> "a" | "b" | "c" { x }
+@baml.bridge.Export
 function u_cls(x: A | B) -> A | B { x }
+@baml.bridge.Export
 function u_list(x: int[] | string) -> int[] | string { x }
+@baml.bridge.Export
 function u_opt(x: int | string | null) -> int | string | null { x }
+@baml.bridge.Export
 function u_nested(x: (int | string) | bool) -> (int | string) | bool { x }
+@baml.bridge.Export
 function u_alias(x: AB | C) -> AB | C { x }
+@baml.bridge.Export
 function u_map(x: map<string, int> | int) -> map<string, int> | int { x }
+@baml.bridge.Export
 function u_enum(x: Color | int) -> Color | int { x }
+@baml.bridge.Export
 function u_list_of(x: (int | string)[]) -> (int | string)[] { x }
+@baml.bridge.Export
 function u_tuple_arm(x: (int, string) | bool) -> (int, string) | bool { x }
+@baml.bridge.Export
 function u_bool_lit(x: bool | "yes") -> bool | "yes" { x }
+@baml.bridge.Export
 function u_alias_scalar(x: Num | string) -> Num | string { x }
+@baml.bridge.Export
 function echo_holder(h: Holder) -> Holder { h }
+@baml.bridge.Export
 function map_union(m: map<string, A | B>) -> map<string, A | B> { m }
+@baml.bridge.Export
 function list_opt_cls(xs: (A?)[]) -> (A?)[] { xs }
+@baml.bridge.Export
 function lit_opt(x: "a" | "b" | null) -> "a" | "b" | null { x }
 "#,
     ),
     (
         "values.baml",
         r#"
+@baml.bridge.Export
 function no_args() -> int { 42 }
+@baml.bridge.Export
 function only_optional(a: int? = null, b: string = "x", c: float = 1.5) -> string { b }
+@baml.bridge.Export
 function def_union(x: int | string = 1) -> int | string { x }
+@baml.bridge.Export
 function def_enum(c: Color = Color.Green) -> Color { c }
+@baml.bridge.Export
 function lit_ret() -> "hello" { "hello" }
+@baml.bridge.Export
 function lit_int_ret() -> 5 { 5 }
+@baml.bridge.Export
 function bool_lit() -> true { true }
+@baml.bridge.Export
 function null_ret() -> null { null }
+@baml.bridge.Export
 function void_ret(x: int) -> void { }
+@baml.bridge.Export
 function big(x: bigint) -> bigint { x }
+@baml.bridge.Export
 function bytes_echo(b: uint8array) -> uint8array { b }
+@baml.bridge.Export
 function tuple_nested(t: ((int, string), bool?)) -> ((int, string), bool?) { t }
+@baml.bridge.Export
 function map_nested(m: map<string, map<string, int[]>>) -> map<string, map<string, int[]>> { m }
+@baml.bridge.Export
 function echo_unknown(x: unknown) -> unknown { x }
+@baml.bridge.Export
 function unknown_list(x: unknown[]) -> map<string, unknown> { {} }
+@baml.bridge.Export
 class WithUnknown {
   u: unknown
   ou: unknown?
 }
+@baml.bridge.Export
 function echo_with_unknown(x: WithUnknown) -> WithUnknown { x }
+@baml.bridge.Export
 function throws_boom(code: int) -> int throws Boom { throw Boom { code: code, msg: "kaboom" } }
+@baml.bridge.Export
 function throws_two(code: int) -> int throws Boom | Oops {
   if (code > 0) { throw Boom { code: code, msg: "b" } }
   throw Oops { why: "o" }
 }
+@baml.bridge.Export
 function throws_str(x: int) -> int throws string { throw "bad" }
+@baml.bridge.Export
 function throws_list(x: int) -> int throws int[] { throw [1, 2] }
 "#,
     ),
     (
         "skipped.baml",
         r#"
+@baml.bridge.Export
 class WithMethod {
   v: int
+  @baml.bridge.Export
   function get(self) -> int { self.v }
+  @baml.bridge.Export
   function make(v: int) -> WithMethod { WithMethod { v: v } }
 }
+@baml.bridge.Export
 class Generic<T> {
   v: T
 }
+@baml.bridge.Export
 function generic_id<T>(x: T) -> T { x }
+@baml.bridge.Export
 function generic_arg(g: Generic<int>) -> int { 1 }
+@baml.bridge.Export
 function takes_json(j: json) -> json { j }
 type JsonAlias = json
+@baml.bridge.Export
 class JsonHolder {
   payload: json
   list: json[]
@@ -187,15 +274,20 @@ class JsonHolder {
   nullable: json?
   aliased: JsonAlias
 }
+@baml.bridge.Export
 function json_positions(h: JsonHolder, o: json?, l: json[], m: map<string, json>) -> JsonHolder { h }
+@baml.bridge.Export
 function json_callback(f: (json) -> json, j: json) -> json { f(j) }
+@baml.bridge.Export
 function json_or_int(x: json | int) -> int { 1 }
+@baml.bridge.Export
 function takes_fn(f: (x: int) -> int) -> int { f(1) }
 "#,
     ),
     (
         "sweep.baml",
         r#"
+@baml.bridge.Export
 enum SweepE {
   Some
   None
@@ -203,6 +295,7 @@ enum SweepE {
   Err
   Self
 }
+@baml.bridge.Export
 class Sweep {
   as: int
   async: string
@@ -329,6 +422,7 @@ class Sweep {
   main: int[]
   x: map<string, int>
 }
+@baml.bridge.Export
 function sweep_params(
   as: int,
   async: string,
@@ -454,64 +548,101 @@ function sweep_params(
   main: int?,
   x: int[]
 ) -> int { 1 }
+@baml.bridge.Export
 function sweep_class(x: Sweep) -> Sweep { x }
 "#,
     ),
     (
         "union_skip.baml",
         r#"
+@baml.bridge.Export
 class HoldsLists {
   v: int[] | string[]
 }
+@baml.bridge.Export
 function us_list(x: int[] | string[]) -> int { 1 }
+@baml.bridge.Export
 function us_map(x: map<string, int> | map<string, string>) -> int { 1 }
+@baml.bridge.Export
 function us_tuple(x: (int, int) | (string, string)) -> int { 1 }
+@baml.bridge.Export
 function us_field(x: HoldsLists) -> int { 1 }
+@baml.bridge.Export
 function us_opt(x: (int[] | string[])?) -> int { 1 }
+@baml.bridge.Export
 function us_wider(x: int[] | string[] | bool) -> int { 1 }
+@baml.bridge.Export
 function us_in_list(x: (int[] | string[])[]) -> int { 1 }
+@baml.bridge.Export
 function us_in_map(x: map<string, int[] | string[]>) -> int { 1 }
+@baml.bridge.Export
 function keep_tuples(x: (int, int) | (string, string, string)) -> (int, int) | (string, string, string) { x }
+@baml.bridge.Export
 function keep_ret() -> int[] | string[] { [1] }
+@baml.bridge.Export
 function keep_ret_class() -> HoldsLists { HoldsLists { v: [1] } }
 "#,
     ),
     (
         "boxed_and_nested_null.baml",
         r#"
+@baml.bridge.Export
 class Node3 { v: (int | Node3)? }
+@baml.bridge.Export
 class Node3b { v: Node3b | int | null }
+@baml.bridge.Export
 class T3 { o: (T3 | string)? }
+@baml.bridge.Export
 class R3 { v: R3? | string }
+@baml.bridge.Export
 class P3 {
   q: (int | Q3)?
   l: (int | P3)[]
   m: map<string, (P3 | string)?>
   t: ((P3 | bool)?, int)
 }
+@baml.bridge.Export
 class Q3 { p: (P3 | bool)? }
+@baml.bridge.Export
 function nc3_node(x: Node3) -> Node3 { x }
+@baml.bridge.Export
 function nc3_node_b(x: Node3b) -> Node3b { x }
+@baml.bridge.Export
 function nc3_t(x: T3) -> T3 { x }
+@baml.bridge.Export
 function nc3_r(x: R3) -> R3 { x }
+@baml.bridge.Export
 function nc3_p(x: P3) -> P3 { x }
+@baml.bridge.Export
 function nc3_q(x: Q3) -> Q3 throws Q3 { x }
 
+@baml.bridge.Export
 class C4 { a: int }
+@baml.bridge.Export
 enum E4 { X  Y }
 type N4 = int?
 type M4 = N4 | C4
 type S4 = string?
 type MS4 = S4 | E4
+@baml.bridge.Export
 class F4 { v: M4 | string  w: MS4 | bool }
+@baml.bridge.Export
 function nc4_ret(k: int) -> M4 | bool { true }
+@baml.bridge.Export
 function nc4_arg(x: M4 | bool) -> M4 | bool { x }
+@baml.bridge.Export
 function nc4_opt(x: M4? | bool) -> M4? | bool { x }
+@baml.bridge.Export
 function nc4_list(x: (M4 | bool)[]) -> (M4 | bool)[] { x }
+@baml.bridge.Export
 function nc4_map(x: map<string, M4 | bool>) -> map<string, M4 | bool> { x }
+@baml.bridge.Export
 function nc4_tuple(x: (M4 | bool, int)) -> (M4 | bool, int) { x }
+@baml.bridge.Export
 function nc4_field(x: F4) -> F4 { x }
+@baml.bridge.Export
 function nc4_alone(x: M4) -> M4 { x }
+@baml.bridge.Export
 function nc4_throw(k: int) -> int throws M4 | bool { throw true }
 "#,
     ),
@@ -521,9 +652,11 @@ function nc4_throw(k: int) -> int throws M4 | bool { throw true }
 type IS = int | string
 type OIS = (int | string)?
 type ISN = int | string | null
+@baml.bridge.Export
 class OptU {
   v: OIS | bool
 }
+@baml.bridge.Export
 class NestedFields {
   a: IS? | bool
   b: (int | string)? | bool
@@ -531,67 +664,105 @@ class NestedFields {
   d: (OIS | bool)[]
   e: map<string, ISN | bool>
 }
+@baml.bridge.Export
 function n01(x: IS | bool) -> IS | bool { x }
+@baml.bridge.Export
 function n02(x: IS? | bool) -> IS? | bool { x }
+@baml.bridge.Export
 function n03(x: (int | string)? | bool) -> (int | string)? | bool { x }
+@baml.bridge.Export
 function n04(x: OIS | bool) -> OIS | bool { x }
+@baml.bridge.Export
 function n05(x: ISN | bool) -> ISN | bool { x }
+@baml.bridge.Export
 function n06(x: (IS | bool)?) -> (IS | bool)? { x }
+@baml.bridge.Export
 function n08(x: OIS) -> OIS { x }
+@baml.bridge.Export
 function n10(x: AB? | int) -> AB? | int { x }
+@baml.bridge.Export
 function n12(x: OIS[]) -> OIS[] { x }
+@baml.bridge.Export
 function n15(x: OIS | AB) -> OIS | AB { x }
+@baml.bridge.Export
 function n20(x: "a" | IS?) -> "a" | IS? { x }
+@baml.bridge.Export
 function opt_u(x: OptU) -> OptU { x }
+@baml.bridge.Export
 function nested_fields(x: NestedFields) -> NestedFields { x }
+@baml.bridge.Export
 function big5(x: 5n) -> 5n { x }
+@baml.bridge.Export
 function nap_for(d: baml.time.Duration) -> int { 1 }
 "#,
     ),
     (
         "calls.baml",
         r#"
+@baml.bridge.Export
 class Tally {
   n: int
+  @baml.bridge.Export
   function zero() -> Tally { Tally { n: 0 } }
+  @baml.bridge.Export
   function add(self, k: int) -> Tally { Tally { n: self.n + k } }
+  @baml.bridge.Export
   function each(self, f: (int) -> int) -> int { f(self.n) }
 }
+@baml.bridge.Export
 class Opaque3 {
   _secret: int
+  @baml.bridge.Export
   function peek(self) -> int { self._secret }
 }
+@baml.bridge.Export
 function cb_int(f: (int) -> int, x: int) -> int { f(x) }
+@baml.bridge.Export
 function cb_never(f: (int, string) -> string throws never, x: int) -> string { f(x, "s") }
+@baml.bridge.Export
 function cb_typed(f: (int) -> int throws Boom, x: int) -> int throws Boom { f(x) }
+@baml.bridge.Export
 function cb_host(f: () -> int throws baml.errors.HostCallable) -> int throws baml.errors.HostCallable { f() }
+@baml.bridge.Export
 function cb_void(f: (int) -> void) -> int { f(1); 1 }
+@baml.bridge.Export
 function cb_union(f: (int | string) -> (int | string)?) -> int { 1 }
+@baml.bridge.Export
 function cb_class(f: (Tally, Opaque3) -> Tally[]) -> int { 1 }
+@baml.bridge.Export
 function cb_two(f: (int) -> int, g: (int) -> string) -> string { g(f(1)) }
+@baml.bridge.Export
 function make_fn(k: int) -> (int) -> int throws never { (x: int) -> int { x + k } }
+@baml.bridge.Export
 function make_fn2() -> (a: Tally, b: map<string, int>) -> Tally? throws never { (a: Tally, b: map<string, int>) -> Tally? { null } }
+@baml.bridge.Export
 function make_opaque(k: int) -> Opaque3 { Opaque3 { _secret: k } }
+@baml.bridge.Export
 function echo_hv(v: baml.host.Value) -> baml.host.Value[] { [v] }
+@baml.bridge.Export
 function w(r: (int) -> int, w: int) -> int { r(w) }
 "#,
     ),
     (
         "alpha/items.baml",
         r#"
+@baml.bridge.Export
 class Item {
   id: int
 }
+@baml.bridge.Export
 function make_item(id: int) -> Item { Item { id: id } }
 "#,
     ),
     (
         "beta/items.baml",
         r#"
+@baml.bridge.Export
 class Item {
   name: string
   alpha: root.alpha.Item
 }
+@baml.bridge.Export
 function either(x: root.alpha.Item | Item) -> root.alpha.Item | Item { x }
 "#,
     ),
@@ -641,10 +812,15 @@ fn cargo(krate: &Path, target: &Path, args: &[&str]) -> std::process::Output {
 const PRIMITIVE_NAMES: &[(&str, &str)] = &[(
     "main.baml",
     r#"
+@baml.bridge.Export
 class u32 { x: int }
+@baml.bridge.Export
 class str { s: string }
+@baml.bridge.Export
 class u64 { y: int }
+@baml.bridge.Export
 function lit(x: "a" | "b", c: u32, s: str) -> "a" | "b" { x }
+@baml.bridge.Export
 function pick(x: int | string) -> int | string { x }
 "#,
 )];

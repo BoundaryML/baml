@@ -13,6 +13,7 @@ pub(crate) struct PyClass {
     pub(crate) type_var_names: BTreeMap<String, String>,
     pub(crate) docstring: Option<String>,
     pub(crate) body: PyClassBody,
+    pub(crate) constructible: bool,
     pub(crate) static_methods: Vec<PyMethodBinding>,
     pub(crate) instance_methods: Vec<PyMethodBinding>,
     pub(crate) views: Vec<PyView>,

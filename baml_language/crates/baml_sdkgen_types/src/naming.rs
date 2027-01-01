@@ -9,6 +9,7 @@ use crate::NamingConvention;
 pub enum Case {
     Snake,
     UpperCamel,
+    LowerCamel,
 }
 
 impl Case {
@@ -25,6 +26,14 @@ impl Case {
             Self::UpperCamel => {
                 let chars: Vec<char> = core.chars().collect();
                 chars.first().is_none_or(|first| !first.is_lowercase())
+                    && !chars.windows(2).any(|pair| {
+                        let [left, right] = [pair[0], pair[1]];
+                        has_case(left) && right == '_' || left == '_' && has_case(right)
+                    })
+            }
+            Self::LowerCamel => {
+                let chars: Vec<char> = core.chars().collect();
+                chars.first().is_none_or(|first| !first.is_uppercase())
                     && !chars.windows(2).any(|pair| {
                         let [left, right] = [pair[0], pair[1]];
                         has_case(left) && right == '_' || left == '_' && has_case(right)
@@ -64,10 +73,35 @@ impl Case {
                         }
                     }
                 }
+                Self::LowerCamel => {
+                    if index == 0 {
+                        out.extend(word.chars().flat_map(char::to_lowercase));
+                    } else {
+                        let canonical = known_word(word);
+                        let mut chars = canonical.unwrap_or(word).chars();
+                        if let Some(first) = chars.next() {
+                            out.extend(first.to_uppercase());
+                            match canonical {
+                                Some(_) => out.extend(chars),
+                                None => out.extend(chars.flat_map(char::to_lowercase)),
+                            }
+                        }
+                    }
+                }
             }
         }
         Cow::Owned(out)
     }
+}
+
+/// Validates a single bridge identifier supplied via `@baml.bridge.Export(name = "...")`.
+pub fn is_valid_bridge_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 impl NamingConvention {

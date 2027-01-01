@@ -71,6 +71,7 @@ fn sample_meta() -> BcuMeta {
                 is_tagged_template_tag: false,
                 origin: crate::mir::FunctionOrigin::UserDefined,
                 inline: None,
+                bridge_export: None,
             }],
             default_methods: Vec::new(),
             in_class_only: false,
@@ -117,12 +118,14 @@ fn sample_meta() -> BcuMeta {
                 is_tagged_template_tag: false,
                 origin: crate::mir::FunctionOrigin::UserDefined,
                 inline: None,
+                bridge_export: None,
             }],
             generic_params: vec![t_param],
             generic_param_bounds: vec![vec![show_iface.clone()]],
             is_panic: false,
             crossing: baml_type::ClassCrossing::Fields,
             json_omit_nulls: false,
+            bridge_export: None,
         },
     );
     root_types.insert(
@@ -144,6 +147,7 @@ fn sample_meta() -> BcuMeta {
                 crate::ExportedEnumVariantAttrs::default(),
                 crate::ExportedEnumVariantAttrs::default(),
             ],
+            bridge_export: None,
         },
     );
 
@@ -184,6 +188,7 @@ fn sample_meta() -> BcuMeta {
             is_tagged_template_tag: false,
             origin: crate::mir::FunctionOrigin::UserDefined,
             inline: None,
+            bridge_export: None,
         },
     );
 
@@ -217,6 +222,7 @@ fn sample_meta() -> BcuMeta {
             is_tagged_template_tag: false,
             origin: crate::mir::FunctionOrigin::UserDefined,
             inline: None,
+            bridge_export: None,
         }],
     }];
 

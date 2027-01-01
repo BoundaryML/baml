@@ -11,6 +11,8 @@
 //! type an associated-type projection (`T.Item`) and decide BEP-044 method
 //! access in one place.
 
+mod bridge_export;
+
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -28,6 +30,10 @@ use baml_type::{
     compiler_aliases::{AliasTarget, by_definition_path},
     normalize::{ProjectionStep, TypeContext, WellKnownHead},
     wire::{DepSlot, Dependencies, Locator},
+};
+pub use bridge_export::{
+    BridgeExportError, BridgeExportOptions, BridgeExportPlan, BridgeExportResult,
+    ExportedClassLayout, ImplEdgeKey, pool_from_bmeta_for_bridge,
 };
 
 pub struct PoolPackage<'a> {
@@ -63,15 +69,7 @@ pub enum PoolError {
 }
 
 pub fn pool_from_bmeta(packages: &[PoolPackage<'_>], root: usize) -> Result<SymbolPool, PoolError> {
-    let program = Program::new(packages, root)?;
-    let mut pool = SymbolPool::new();
-    for index in 0..packages.len() {
-        program.scope(index).contribute(&mut pool);
-    }
-    // Implementations last: one may name an interface of any package.
-    for index in 0..packages.len() {
-        program.scope(index).contribute_implementations(&mut pool);
-    }
+    let (program, mut pool) = raw_pool_from_bmeta(packages, root)?;
     let prelude_packages: HashSet<Package> = packages
         .iter()
         .enumerate()
@@ -82,13 +80,29 @@ pub fn pool_from_bmeta(packages: &[PoolPackage<'_>], root: usize) -> Result<Symb
     Ok(pool)
 }
 
-struct Program<'p, 'a> {
+pub(crate) fn raw_pool_from_bmeta<'p, 'a>(
     packages: &'p [PoolPackage<'a>],
-    labels: Vec<Package>,
+    root: usize,
+) -> Result<(Program<'p, 'a>, SymbolPool), PoolError> {
+    let program = Program::new(packages, root)?;
+    let mut pool = SymbolPool::new();
+    for index in 0..packages.len() {
+        program.scope(index).contribute(&mut pool);
+    }
+    // Implementations last: one may name an interface of any package.
+    for index in 0..packages.len() {
+        program.scope(index).contribute_implementations(&mut pool);
+    }
+    Ok((program, pool))
+}
+
+pub(crate) struct Program<'p, 'a> {
+    pub(crate) packages: &'p [PoolPackage<'a>],
+    pub(crate) labels: Vec<Package>,
     /// For each package, the package each slot of its `.bmeta` binds to
     /// (slot 0 is the package itself); `None` for a slot that binds to none,
     /// which no row the pool reads names ([`check_heads`]).
-    meta_slots: Vec<Vec<Option<usize>>>,
+    pub(crate) meta_slots: Vec<Vec<Option<usize>>>,
 }
 
 impl<'p, 'a> Program<'p, 'a> {
@@ -121,7 +135,7 @@ impl<'p, 'a> Program<'p, 'a> {
         })
     }
 
-    fn scope(&self, index: usize) -> Scope<'_, 'p, 'a> {
+    pub(crate) fn scope(&self, index: usize) -> Scope<'_, 'p, 'a> {
         let package = &self.packages[index];
         let mut aliases = HashMap::new();
         let mut all_bodies = HashMap::new();
@@ -546,6 +560,7 @@ impl Scope<'_, '_, '_> {
         let _scope = self.in_scope(row.generic_params.iter().map(ParamTy::name));
         cg::Function {
             name: row.name.clone(),
+            explicit_name: None,
             generic_params: row
                 .generic_params
                 .iter()
@@ -573,6 +588,26 @@ impl Scope<'_, '_, '_> {
             watchers: Vec::new(),
             origin: row_origin(row_index),
         }
+    }
+
+    pub(crate) fn lower_interface_bound(
+        &self,
+        generics: impl IntoIterator<Item = Name>,
+        interface: &Interface<WireName>,
+    ) -> Option<cg::Ty> {
+        if !self.binds(|check| interface.try_map_heads(&mut |head| check(head))) {
+            return None;
+        }
+        let generic_names: Vec<Name> = generics.into_iter().collect();
+        let _scope = self.in_scope(generic_names.iter());
+        let mut visiting = HashSet::new();
+        let mut budget = MAX_ALIAS_EXPANSION_NODES;
+        let bound = self.bound(interface, None, &mut visiting, &mut budget);
+        Some(cg::Ty::Interface(
+            bound.name,
+            bound.generics,
+            bound.associated_types,
+        ))
     }
 
     fn bound(
@@ -624,6 +659,7 @@ impl Scope<'_, '_, '_> {
                         let (static_methods, instance_methods) = self.methods(qtn, methods);
                         let class = cg::Class {
                             name: key,
+                            explicit_name: None,
                             generic_params: generic_params
                                 .iter()
                                 .map(|param| param.name().clone())
@@ -638,6 +674,8 @@ impl Scope<'_, '_, '_> {
                                     .collect()
                             },
                             crossing: *crossing,
+                            constructible: !matches!(crossing, baml_type::ClassCrossing::Opaque)
+                                && !body.is_rust_type(),
                             json_omit_nulls: *json_omit_nulls,
                             static_methods,
                             instance_methods,
@@ -650,9 +688,11 @@ impl Scope<'_, '_, '_> {
                         docstring,
                         variants,
                         variant_attrs,
+                        ..
                     } => {
                         let enum_ = cg::Enum {
                             name: self.key(qtn),
+                            explicit_name: None,
                             docstring: docstring.clone(),
                             variants: variants
                                 .iter()
@@ -772,6 +812,7 @@ impl Scope<'_, '_, '_> {
             .collect();
         cg::Function {
             name: name.clone(),
+            explicit_name: None,
             generic_params: row
                 .generic_params
                 .iter()
@@ -799,6 +840,7 @@ impl Scope<'_, '_, '_> {
     ) -> cg::ClassProperty {
         cg::ClassProperty {
             name: name.clone(),
+            explicit_name: None,
             docstring: attrs.docstring.clone(),
             ty: self.convert(ty),
             json_rename: attrs.json_rename.clone(),
@@ -1135,13 +1177,14 @@ impl Instantiate<'_> {
 fn enum_variant(name: &Name, attrs: Option<&ExportedEnumVariantAttrs>) -> cg::EnumVariant {
     cg::EnumVariant {
         name: name.clone(),
+        explicit_name: None,
         docstring: attrs.and_then(|a| a.docstring.clone()),
         value: name.to_string(),
         json_rename: attrs.and_then(|a| a.json_rename.clone()),
     }
 }
 
-fn is_prelude_internal(name: &cg::Name, prelude_packages: &HashSet<Package>) -> bool {
+pub(crate) fn is_prelude_internal(name: &cg::Name, prelude_packages: &HashSet<Package>) -> bool {
     let ident = name.name().as_str();
     prelude_packages.contains(name.key()) && ident.starts_with('_') && !ident.starts_with("__")
 }

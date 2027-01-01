@@ -364,6 +364,7 @@ function _from_json(j: root.json.json, kind: string) -> _Envelope throws root.js
 ///
 /// Backed by a URL or by base64-encoded content. A file is read when the
 /// value is built from it: the value holds its content, never its path.
+@root.bridge.Export(fields = true)
 class Pdf {
     _url: string?,
     _bytes: uint8array?,
@@ -410,6 +411,7 @@ class Pdf {
 
     /// Creates a `Pdf` value that refers to `url`; nothing is fetched until
     /// the content is asked for. The MIME type defaults to `application/pdf`.
+    @root.bridge.Export
     function from_url(url: string, mime_type: string?) -> pdf throws never {
         Pdf {
             _url: url,
@@ -422,6 +424,7 @@ class Pdf {
 
     /// Creates a `Pdf` value from base64-encoded content. The text is not
     /// checked until the bytes are asked for.
+    @root.bridge.Export
     function from_base64(base64: string, mime_type: string?) -> pdf throws never {
         Pdf {
             _url: null,
@@ -433,6 +436,7 @@ class Pdf {
     }
 
     /// Creates a `Pdf` value from raw content.
+    @root.bridge.Export
     function from_bytes(bytes: uint8array, mime_type: string?) -> pdf throws never {
         Pdf {
             _url: null,
@@ -452,6 +456,7 @@ class Pdf {
     /// - `Io` if the file cannot be opened or read.
     /// - `InvalidArgument` only as `baml.fs.open` declares it: a path that
     ///   cannot be opened is `Io`.
+    @root.bridge.Export
     function from_file(file: string, mime_type: string?) -> pdf
         throws root.errors.Io | root.errors.InvalidArgument
     {
@@ -470,6 +475,7 @@ class Pdf {
     /// Creates a `Pdf` value from base64-encoded content that was read
     /// from `file`. The value is named by the file's base name. Optionally
     /// specify `mime_type`; otherwise it is inferred from the file's name.
+    @root.bridge.Export
     function from_file_content(file: string, base64: string, mime_type: string?) -> pdf
         throws never
     {
@@ -495,6 +501,7 @@ class Pdf {
 ///
 /// Backed by a URL or by base64-encoded content. A file is read when the
 /// value is built from it: the value holds its content, never its path.
+@root.bridge.Export(fields = true)
 class Audio {
     _url: string?,
     _bytes: uint8array?,
@@ -541,6 +548,7 @@ class Audio {
 
     /// Creates an `Audio` value that refers to `url`; nothing is fetched until
     /// the content is asked for.
+    @root.bridge.Export
     function from_url(url: string, mime_type: string?) -> audio throws never {
         Audio {
             _url: url,
@@ -553,6 +561,7 @@ class Audio {
 
     /// Creates an `Audio` value from base64-encoded content. The text is not
     /// checked until the bytes are asked for.
+    @root.bridge.Export
     function from_base64(base64: string, mime_type: string?) -> audio throws never {
         Audio {
             _url: null,
@@ -564,6 +573,7 @@ class Audio {
     }
 
     /// Creates an `Audio` value from raw content.
+    @root.bridge.Export
     function from_bytes(bytes: uint8array, mime_type: string?) -> audio throws never {
         Audio {
             _url: null,
@@ -583,6 +593,7 @@ class Audio {
     /// - `Io` if the file cannot be opened or read.
     /// - `InvalidArgument` only as `baml.fs.open` declares it: a path that
     ///   cannot be opened is `Io`.
+    @root.bridge.Export
     function from_file(file: string, mime_type: string?) -> audio
         throws root.errors.Io | root.errors.InvalidArgument
     {
@@ -601,6 +612,7 @@ class Audio {
     /// Creates an `Audio` value from base64-encoded content that was read
     /// from `file`. The value is named by the file's base name. Optionally
     /// specify `mime_type`; otherwise it is inferred from the file's name.
+    @root.bridge.Export
     function from_file_content(file: string, base64: string, mime_type: string?) -> audio
         throws never
     {
@@ -626,6 +638,7 @@ class Audio {
 ///
 /// Backed by a URL or by base64-encoded content. A file is read when the
 /// value is built from it: the value holds its content, never its path.
+@root.bridge.Export(fields = true)
 class Video {
     _url: string?,
     _bytes: uint8array?,
@@ -672,6 +685,7 @@ class Video {
 
     /// Creates a `Video` value that refers to `url`; nothing is fetched until
     /// the content is asked for.
+    @root.bridge.Export
     function from_url(url: string, mime_type: string?) -> video throws never {
         Video {
             _url: url,
@@ -684,6 +698,7 @@ class Video {
 
     /// Creates a `Video` value from base64-encoded content. The text is not
     /// checked until the bytes are asked for.
+    @root.bridge.Export
     function from_base64(base64: string, mime_type: string?) -> video throws never {
         Video {
             _url: null,
@@ -695,6 +710,7 @@ class Video {
     }
 
     /// Creates a `Video` value from raw content.
+    @root.bridge.Export
     function from_bytes(bytes: uint8array, mime_type: string?) -> video throws never {
         Video {
             _url: null,
@@ -714,6 +730,7 @@ class Video {
     /// - `Io` if the file cannot be opened or read.
     /// - `InvalidArgument` only as `baml.fs.open` declares it: a path that
     ///   cannot be opened is `Io`.
+    @root.bridge.Export
     function from_file(file: string, mime_type: string?) -> video
         throws root.errors.Io | root.errors.InvalidArgument
     {
@@ -732,6 +749,7 @@ class Video {
     /// Creates a `Video` value from base64-encoded content that was read
     /// from `file`. The value is named by the file's base name. Optionally
     /// specify `mime_type`; otherwise it is inferred from the file's name.
+    @root.bridge.Export
     function from_file_content(file: string, base64: string, mime_type: string?) -> video
         throws never
     {
@@ -757,6 +775,7 @@ class Video {
 ///
 /// Backed by a URL or by base64-encoded content. A file is read when the
 /// value is built from it: the value holds its content, never its path.
+@root.bridge.Export(fields = true)
 class Image {
     _url: string?,
     _bytes: uint8array?,
@@ -803,6 +822,7 @@ class Image {
 
     /// Creates an `Image` value that refers to `url`; nothing is fetched until
     /// the content is asked for.
+    @root.bridge.Export
     function from_url(url: string, mime_type: string?) -> image throws never {
         Image {
             _url: url,
@@ -815,6 +835,7 @@ class Image {
 
     /// Creates an `Image` value from base64-encoded content. The text is not
     /// checked until the bytes are asked for.
+    @root.bridge.Export
     function from_base64(base64: string, mime_type: string?) -> image throws never {
         Image {
             _url: null,
@@ -826,6 +847,7 @@ class Image {
     }
 
     /// Creates an `Image` value from raw content.
+    @root.bridge.Export
     function from_bytes(bytes: uint8array, mime_type: string?) -> image throws never {
         Image {
             _url: null,
@@ -845,6 +867,7 @@ class Image {
     /// - `Io` if the file cannot be opened or read.
     /// - `InvalidArgument` only as `baml.fs.open` declares it: a path that
     ///   cannot be opened is `Io`.
+    @root.bridge.Export
     function from_file(file: string, mime_type: string?) -> image
         throws root.errors.Io | root.errors.InvalidArgument
     {
@@ -863,6 +886,7 @@ class Image {
     /// Creates an `Image` value from base64-encoded content that was read
     /// from `file`. The value is named by the file's base name. Optionally
     /// specify `mime_type`; otherwise it is inferred from the file's name.
+    @root.bridge.Export
     function from_file_content(file: string, base64: string, mime_type: string?) -> image
         throws never
     {

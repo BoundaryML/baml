@@ -1066,6 +1066,7 @@ mod tests {
 
     fn func(n: &str, args: Vec<FunctionArgument>, ret: Ty, span: u32) -> Symbol {
         Symbol::Function(Function {
+            explicit_name: None,
             name: BaseName::new(n),
             generic_params: vec![],
             docstring: None,
@@ -1079,6 +1080,7 @@ mod tests {
 
     fn person() -> Symbol {
         let prop = |n: &str, ty: Ty| ClassProperty {
+            explicit_name: None,
             name: BaseName::new(n),
             docstring: None,
             ty,
@@ -1087,6 +1089,8 @@ mod tests {
             json_fallback: false,
         };
         Symbol::Class(Class {
+            explicit_name: None,
+            constructible: true,
             name: name(&[], "Person"),
             generic_params: vec![],
             docstring: None,
@@ -1244,10 +1248,13 @@ mod tests {
         pool.insert(
             list_ref_name.clone(),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 name: list_ref_name.clone(),
                 generic_params: vec![],
                 docstring: None,
                 properties: vec![ClassProperty {
+                    explicit_name: None,
                     name: BaseName::new("count"),
                     docstring: None,
                     ty: Ty::Int,
@@ -1403,6 +1410,7 @@ mod tests {
         let cls_name = name(&[], "C");
         let cls_ty = Ty::Class(cls_name.clone(), Box::new([]));
         let make_method = |mname: &str, args: Vec<FunctionArgument>| Function {
+            explicit_name: None,
             name: BaseName::new(mname),
             generic_params: vec![],
             docstring: None,
@@ -1415,6 +1423,8 @@ mod tests {
         pool.insert(
             cls_name.clone(),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 name: cls_name,
                 generic_params: vec![],
                 docstring: None,
@@ -1945,12 +1955,15 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
                     json_rename: None,
                     json_flatten: false,
                     json_fallback: false,
+                    explicit_name: None,
                 }],
                 crossing: ClassCrossing::Fields,
                 json_omit_nulls: false,
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(0),
+                constructible: true,
+                explicit_name: None,
             }),
         );
         p.insert(
@@ -1965,6 +1978,8 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(1),
+                constructible: true,
+                explicit_name: None,
             }),
         );
         p.insert(
@@ -2023,6 +2038,8 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(0),
+                constructible: true,
+                explicit_name: None,
             }),
         );
 
@@ -2040,6 +2057,7 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
             json_rename: None,
             json_flatten: false,
             json_fallback: false,
+            explicit_name: None,
         };
         let tv = |i: u32, n: &str| Ty::TypeVar(ParamTy::new(i, BaseName::new(n)));
 
@@ -2055,6 +2073,8 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(1),
+                constructible: true,
+                explicit_name: None,
             }),
         );
         p.insert(
@@ -2069,6 +2089,8 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(2),
+                constructible: true,
+                explicit_name: None,
             }),
         );
         p.insert(
@@ -2083,6 +2105,8 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(3),
+                constructible: true,
+                explicit_name: None,
             }),
         );
 
@@ -2095,6 +2119,7 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
             throws: None,
             watchers: vec![],
             origin: origin(10),
+            explicit_name: None,
         };
 
         p.insert(
@@ -2256,6 +2281,7 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
             json_rename: None,
             json_flatten: false,
             json_fallback: false,
+            explicit_name: None,
         };
 
         let parent_name = name(&[], "Parent");
@@ -2281,6 +2307,7 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
                         throws: None,
                         watchers: vec![],
                         origin: origin(1),
+                        explicit_name: None,
                     },
                     is_instance: true,
                     default: false,
@@ -2311,6 +2338,7 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
                         throws: None,
                         watchers: vec![],
                         origin: origin(3),
+                        explicit_name: None,
                     },
                     is_instance: true,
                     default: false,
@@ -2462,6 +2490,7 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
                     json_rename: None,
                     json_flatten: false,
                     json_fallback: false,
+                    explicit_name: None,
                 }],
                 methods: vec![InterfaceMethod {
                     function: Function {
@@ -2487,6 +2516,7 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
                         throws: Some(Ty::Interface(throws_iface, Box::new([]), Box::new([]))),
                         watchers: vec![],
                         origin: origin(12),
+                        explicit_name: None,
                     },
                     is_instance: true,
                     default: false,
@@ -2548,6 +2578,8 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(0),
+                constructible: true,
+                explicit_name: None,
             }),
         );
         p.insert(
@@ -2562,6 +2594,8 @@ print("GOLDEN_REALIZED_TY_DECODE_OK")
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(1),
+                constructible: true,
+                explicit_name: None,
             }),
         );
         p.insert(
@@ -2987,6 +3021,7 @@ print("PYTHON_INTERFACE_RUNTIME_TESTS_OK")
                             throws: None,
                             watchers: vec![],
                             origin: origin(1),
+                            explicit_name: None,
                         },
                         is_instance: true,
                         default: false,
@@ -3005,6 +3040,7 @@ print("PYTHON_INTERFACE_RUNTIME_TESTS_OK")
                             throws: None,
                             watchers: vec![],
                             origin: origin(2),
+                            explicit_name: None,
                         },
                         is_instance: true,
                         default: false,
@@ -3094,6 +3130,7 @@ print("PYTHON_INTERFACE_RUNTIME_TESTS_OK")
             json_rename: None,
             json_flatten: false,
             json_fallback: false,
+            explicit_name: None,
         };
 
         let iface_name = name(&[], "HasProp");
@@ -3107,6 +3144,7 @@ print("PYTHON_INTERFACE_RUNTIME_TESTS_OK")
             throws: None,
             watchers: vec![],
             origin: origin(3),
+            explicit_name: None,
         };
 
         let mut p = SymbolPool::new();
@@ -3122,6 +3160,8 @@ print("PYTHON_INTERFACE_RUNTIME_TESTS_OK")
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(0),
+                constructible: true,
+                explicit_name: None,
             }),
         );
         p.insert(

@@ -146,6 +146,7 @@ pub(crate) fn build_emitted(
                         type_var_names,
                         docstring: c.docstring.clone(),
                         body,
+                        constructible: c.constructible,
                         static_methods,
                         instance_methods,
                         views,

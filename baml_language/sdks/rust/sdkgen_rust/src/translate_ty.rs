@@ -487,6 +487,8 @@ mod tests {
 
     fn class(n: &Name, fields: Vec<(&str, Ty)>) -> Symbol {
         Symbol::Class(Class {
+            explicit_name: None,
+            constructible: true,
             crossing: baml_sdkgen_types::ClassCrossing::Fields,
             name: n.clone(),
             generic_params: Vec::new(),
@@ -494,6 +496,7 @@ mod tests {
             properties: fields
                 .into_iter()
                 .map(|(field, ty)| ClassProperty {
+                    explicit_name: None,
                     name: baml_base::Name::new(field),
                     docstring: None,
                     ty,

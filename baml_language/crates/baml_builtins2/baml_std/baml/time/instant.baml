@@ -22,6 +22,7 @@
 /// flooring — a pre-epoch instant therefore rounds *towards* the epoch, and 500
 /// nanoseconds before the epoch reads back as 0 microseconds.
 @sap.Description(text = "An RFC 3339 timestamp, for example 2026-01-01T00:00:00Z")
+@root.bridge.Export(fields = true)
 class Instant {
     _nanoseconds: bigint,
 
@@ -271,37 +272,37 @@ class Instant {
 
 implement root.ops.Add<Duration> for Instant {
     type Output = Instant;
-    /// The point in time `other` after `self`.
+    /// The point in time `rhs` after `self`.
     ///
     /// Pure absolute-time arithmetic: no timezone or calendar is consulted, so
     /// there is no DST transition to disambiguate and the result is always
     /// exact.
-    function add(self, other: Duration) -> Instant {
+    function add(self, rhs: Duration) -> Instant {
         Instant {
-            _nanoseconds: self._nanoseconds + other._nanoseconds,
+            _nanoseconds: self._nanoseconds + rhs._nanoseconds,
         }
     }
 }
 
 implement root.ops.Subtract<Duration> for Instant {
     type Output = Instant;
-    /// The point in time `other` before `self`. The inverse of
+    /// The point in time `rhs` before `self`. The inverse of
     /// `Instant + Duration`.
-    function sub(self, other: Duration) -> Instant {
+    function sub(self, rhs: Duration) -> Instant {
         Instant {
-            _nanoseconds: self._nanoseconds - other._nanoseconds,
+            _nanoseconds: self._nanoseconds - rhs._nanoseconds,
         }
     }
 }
 
 implement root.ops.Subtract<Instant> for Instant {
     type Output = Duration;
-    /// The signed gap from `other` to `self`: positive when `self` is the later
+    /// The signed gap from `rhs` to `self`: positive when `self` is the later
     /// of the two, negative when it is the earlier. Use `abs_diff` when only
     /// the magnitude matters.
-    function sub(self, other: Instant) -> Duration {
+    function sub(self, rhs: Instant) -> Duration {
         Duration {
-            _nanoseconds: self._nanoseconds - other._nanoseconds,
+            _nanoseconds: self._nanoseconds - rhs._nanoseconds,
         }
     }
 }

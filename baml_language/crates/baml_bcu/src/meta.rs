@@ -345,7 +345,7 @@ map_heads_by_fields!(ExportedValue { ty; name });
 map_heads_by_fields!(ExportedFunction {
     params, return_type, callable_throws, generic_param_bounds;
     name, docstring, generic_params, builtin_kind, is_language_internal,
-    is_tagged_template_tag, origin, inline
+    is_tagged_template_tag, origin, inline, bridge_export
 });
 
 impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for Vec<T> {
@@ -428,12 +428,14 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
         is_panic: bool,
         crossing: ClassCrossing,
         json_omit_nulls: bool,
+        bridge_export: Option<BridgeExportAttrs>,
     },
     Enum {
         qtn: N,
         docstring: Option<String>,
         variants: Vec<Name>,
         variant_attrs: Vec<ExportedEnumVariantAttrs>,
+        bridge_export: Option<BridgeExportAttrs>,
     },
     TypeAlias {
         qtn: N,
@@ -473,6 +475,7 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedType<N> {
                 is_panic,
                 crossing,
                 json_omit_nulls,
+                bridge_export,
             } => ExportedType::Class {
                 qtn: f(qtn)?,
                 docstring: docstring.clone(),
@@ -483,17 +486,20 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedType<N> {
                 is_panic: *is_panic,
                 crossing: *crossing,
                 json_omit_nulls: *json_omit_nulls,
+                bridge_export: bridge_export.clone(),
             },
             Self::Enum {
                 qtn,
                 docstring,
                 variants,
                 variant_attrs,
+                bridge_export,
             } => ExportedType::Enum {
                 qtn: f(qtn)?,
                 docstring: docstring.clone(),
                 variants: variants.clone(),
                 variant_attrs: variant_attrs.clone(),
+                bridge_export: bridge_export.clone(),
             },
             Self::TypeAlias {
                 qtn,
@@ -585,6 +591,24 @@ impl<N: Head> ExportedType<N> {
     }
 }
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize,
+)]
+pub enum BridgeRenameCase {
+    CamelCase,
+    PascalCase,
+    SnakeCase,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct BridgeExportAttrs {
+    pub fields: Option<bool>,
+    pub visible: Option<bool>,
+    pub name: Option<String>,
+    pub rename: Option<BridgeRenameCase>,
+    pub rename_all: Option<BridgeRenameCase>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ExportedFieldAttrs {
     pub alias: Option<String>,
@@ -593,12 +617,14 @@ pub struct ExportedFieldAttrs {
     pub json_rename: Option<String>,
     pub json_flatten: bool,
     pub json_fallback: bool,
+    pub bridge_export: Option<BridgeExportAttrs>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct ExportedEnumVariantAttrs {
     pub docstring: Option<String>,
     pub json_rename: Option<String>,
+    pub bridge_export: Option<BridgeExportAttrs>,
 }
 
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
@@ -651,6 +677,7 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub is_tagged_template_tag: bool,
     pub origin: FunctionOrigin,
     pub inline: Option<ExportedInline>,
+    pub bridge_export: Option<BridgeExportAttrs>,
 }
 
 impl<N: Head> ExportedFunction<N> {

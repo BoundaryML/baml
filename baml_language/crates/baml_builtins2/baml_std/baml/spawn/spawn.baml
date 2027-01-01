@@ -23,6 +23,7 @@
 rust "baml_runtime" class CancelToken {
     /// Create a fresh, un-cancelled token.
     //baml:trust_me_bro
+    @root.bridge.Export
     function new() -> CancelToken throws never {
         `
             bb0: {
@@ -36,6 +37,7 @@ rust "baml_runtime" class CancelToken {
     /// returned token does not propagate back to the inputs (one-directional),
     /// so token composition cannot form cycles.
     //baml:trust_me_bro
+    @root.bridge.Export
     function any(tokens: CancelToken[]) -> CancelToken throws never {
         `
             bb0: {
@@ -48,6 +50,7 @@ rust "baml_runtime" class CancelToken {
     /// Request cancellation. Returns `1` if this call transitioned the token
     /// from un-cancelled to cancelled, `0` if it was already cancelled.
     //baml:trust_me_bro
+    @root.bridge.Export
     function cancel(self) -> int throws never {
         `
             bb0: {
@@ -59,6 +62,7 @@ rust "baml_runtime" class CancelToken {
 
     /// `true` if this token has been cancelled.
     //baml:trust_me_bro
+    @root.bridge.Export
     function is_cancelled(self) -> bool throws never {
         `
             bb0: {

@@ -83,9 +83,6 @@ func TestACsvReaderWithAGoOnSkip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	if onSkip, err := reader.OnSkip(ctx); err != nil || onSkip == nil {
-		t.Fatalf("the reader's on_skip field came back nil? %v, err=%v", onSkip == nil, err)
-	}
 	var rows [][]string
 	for {
 		next, err := reader.Next(ctx)

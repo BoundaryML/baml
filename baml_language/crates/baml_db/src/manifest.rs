@@ -138,6 +138,20 @@ pub struct DependencySpec {
     pub unknown: IndexMap<String, toml::Value>,
 }
 
+/// `[bridge.<name>.export]` — third-party package visibility for a bridge.
+#[derive(Debug, Default, Deserialize)]
+pub struct BridgeExportManifest {
+    /// Additional non-root packages (e.g. `["openai", "stripe"]`) whose reached
+    /// types may be exported by this bridge (classes default to `fields = false`,
+    /// methods exported iff tagged `@baml.bridge.Export`, enums exported normally).
+    /// `"baml"` is always automatically appended. Defaults to empty (`[]`).
+    #[serde(default)]
+    pub export_packages: Vec<Spanned<String>>,
+
+    #[serde(flatten)]
+    pub unknown: IndexMap<String, toml::Value>,
+}
+
 /// `[bridge.<name>]` — client SDK bridge configuration. Values are kept as
 /// spanned values here; validation (and the spans for any diagnostics) is
 /// performed by `generate.rs`, so non-bridge tooling never needs to know
@@ -161,6 +175,8 @@ pub struct BridgeManifest {
     pub package_name: Option<Spanned<String>>,
 
     pub max_typed_union_arity: Option<Spanned<i64>>,
+
+    pub export: Option<Spanned<BridgeExportManifest>>,
 
     #[serde(flatten)]
     pub unknown: IndexMap<String, toml::Value>,

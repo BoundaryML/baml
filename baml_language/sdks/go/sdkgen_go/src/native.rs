@@ -3566,6 +3566,7 @@ mod tests {
         (
             name.clone(),
             Symbol::Function(Function {
+                explicit_name: None,
                 name: name.name().clone(),
                 generic_params: vec![],
                 docstring: None,
@@ -3582,6 +3583,8 @@ mod tests {
         (
             name.clone(),
             Symbol::Class(Class {
+                explicit_name: None,
+                constructible: true,
                 crossing: baml_sdkgen_types::ClassCrossing::Fields,
                 name: name.clone(),
                 generic_params: vec![],
@@ -3589,6 +3592,7 @@ mod tests {
                 properties: fields
                     .into_iter()
                     .map(|(field, ty)| ClassProperty {
+                        explicit_name: None,
                         name: BaseName::new(field),
                         docstring: None,
                         ty,
@@ -3849,11 +3853,13 @@ mod tests {
     fn unions_the_library_writes_as_one_type_pick_the_arm_by_value() {
         let e0 = user("E0");
         let enum_ = Symbol::Enum(baml_sdkgen_types::Enum {
+            explicit_name: None,
             name: e0.clone(),
             docstring: None,
             variants: ["A", "B"]
                 .iter()
                 .map(|variant| baml_sdkgen_types::EnumVariant {
+                    explicit_name: None,
                     name: BaseName::new(*variant),
                     docstring: None,
                     value: (*variant).to_string(),
@@ -5505,8 +5511,10 @@ func TestGoldenFixturesParity(t *testing.T) {{
         let pool = SymbolPool::from([(
             enum_name.clone(),
             Symbol::Enum(baml_sdkgen_types::Enum {
+                explicit_name: None,
                 name: enum_name,
                 variants: vec![baml_sdkgen_types::EnumVariant {
+                    explicit_name: None,
                     name: BaseName::new("Ref"),
                     docstring: None,
                     json_rename: None,

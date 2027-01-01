@@ -461,7 +461,7 @@ pub(crate) fn plan_exports_with(
     linked: &LinkedMirProgram,
     export_packages: Option<&str>,
 ) -> ExportPlan {
-    plan_exports_for_targets(linked, export_packages, None)
+    plan_exports_internal(linked, export_packages, None, None)
 }
 
 pub(crate) fn plan_exports_for_targets(
@@ -469,12 +469,188 @@ pub(crate) fn plan_exports_for_targets(
     export_packages: Option<&str>,
     selected_root_funcs: Option<&[FuncId]>,
 ) -> ExportPlan {
+    plan_exports_internal(linked, export_packages, selected_root_funcs, None)
+}
+
+pub(crate) fn plan_exports_for_bridge(
+    linked: &LinkedMirProgram,
+    bridge_plan: &baml_sdkpool::BridgeExportPlan,
+) -> ExportPlan {
+    plan_exports_internal(linked, None, None, Some(bridge_plan))
+}
+
+fn cg_name_of_type_def(linked: &LinkedMirProgram, tid: TypeDefId) -> baml_sdkgen_types::Name {
+    let (pkg_idx, td) = linked.type_def(tid);
+    let package = if *pkg_idx == linked.root_package {
+        baml_sdkgen_types::Package::Local
+    } else {
+        baml_sdkgen_types::Package::Dep(linked.package(*pkg_idx).display_name.clone())
+    };
+    baml_sdkgen_types::Name::qualified(package, td.namespace.clone(), td.name.clone())
+}
+
+fn ty_template_to_impl_ty(linked: &LinkedMirProgram, t: &TyTemplate) -> baml_sdkgen_types::Ty {
+    use baml_sdkgen_types as cg;
+    match t {
+        TyTemplate::Null => cg::Ty::Null,
+        TyTemplate::Bool => cg::Ty::Bool,
+        TyTemplate::Int => cg::Ty::Int,
+        TyTemplate::Bigint => cg::Ty::Bigint,
+        TyTemplate::Float => cg::Ty::Float,
+        TyTemplate::String => cg::Ty::String,
+        TyTemplate::Uint8Array => cg::Ty::Uint8Array,
+        TyTemplate::Unknown => cg::Ty::Unknown,
+        TyTemplate::Never => cg::Ty::Never,
+        TyTemplate::Type => cg::Ty::Type,
+        TyTemplate::Resource => cg::Ty::Resource,
+        TyTemplate::PromptAst => cg::Ty::PromptAst,
+        TyTemplate::Literal(lit, _) => cg::Ty::Literal(lit.clone(), cg::Freshness::Regular),
+        TyTemplate::TypeArgRef(idx) => {
+            cg::Ty::TypeVar(cg::ParamTy::new(0, baml_db::Name::new(format!("$T{idx}"))))
+        }
+        TyTemplate::Class(tid, args) => cg::Ty::Class(
+            cg_name_of_type_def(linked, *tid),
+            args.iter()
+                .map(|a| ty_template_to_impl_ty(linked, a))
+                .collect(),
+        ),
+        TyTemplate::Enum(tid) => cg::Ty::Enum(cg_name_of_type_def(linked, *tid)),
+        TyTemplate::EnumVariant(tid, variant) => {
+            cg::Ty::EnumVariant(cg_name_of_type_def(linked, *tid), variant.clone())
+        }
+        TyTemplate::TypeAlias(tid) => cg::Ty::TypeAlias(cg_name_of_type_def(linked, *tid)),
+        TyTemplate::Interface(tid, args, assoc) => {
+            let mut norm_assoc: Vec<(baml_db::Name, cg::Ty)> = assoc
+                .iter()
+                .map(|(k, v)| (k.clone(), ty_template_to_impl_ty(linked, v)))
+                .collect();
+            norm_assoc.sort_by(|a, b| a.0.cmp(&b.0));
+            cg::Ty::Interface(
+                cg_name_of_type_def(linked, *tid),
+                args.iter()
+                    .map(|a| ty_template_to_impl_ty(linked, a))
+                    .collect(),
+                norm_assoc.into_boxed_slice(),
+            )
+        }
+        TyTemplate::List(inner) => cg::Ty::List(Box::new(ty_template_to_impl_ty(linked, inner))),
+        TyTemplate::Map { key, value } => cg::Ty::Map {
+            key: Box::new(ty_template_to_impl_ty(linked, key)),
+            value: Box::new(ty_template_to_impl_ty(linked, value)),
+        },
+        TyTemplate::Tuple(items) => cg::Ty::Tuple(
+            items
+                .iter()
+                .map(|i| ty_template_to_impl_ty(linked, i))
+                .collect(),
+        ),
+        TyTemplate::Union(items) => cg::Ty::Union(
+            items
+                .iter()
+                .map(|i| ty_template_to_impl_ty(linked, i))
+                .collect(),
+        )
+        .canonicalize(),
+        TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } => cg::Ty::Function {
+            params: params
+                .iter()
+                .map(|p| cg::CallableParam {
+                    name: None,
+                    ty: ty_template_to_impl_ty(linked, &p.ty),
+                    mode: p.mode,
+                })
+                .collect(),
+            ret: Box::new(ty_template_to_impl_ty(linked, ret)),
+            throws: Box::new(ty_template_to_impl_ty(linked, throws)),
+        },
+        TyTemplate::Future(v, e) => cg::Ty::Future(
+            Box::new(ty_template_to_impl_ty(linked, v)),
+            Box::new(ty_template_to_impl_ty(linked, e)),
+        ),
+        TyTemplate::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } => cg::Ty::AssociatedTypeProjection {
+            base: Box::new(ty_template_to_impl_ty(linked, base)),
+            interface: Box::new(cg::InterfaceBound::new(
+                cg_name_of_type_def(linked, interface.name),
+                interface
+                    .generics
+                    .iter()
+                    .map(|g| ty_template_to_impl_ty(linked, g))
+                    .collect(),
+                interface
+                    .associated_types
+                    .iter()
+                    .map(|(k, v)| (k.clone(), ty_template_to_impl_ty(linked, v)))
+                    .collect(),
+            )),
+            member: member.clone(),
+        },
+    }
+}
+
+fn impl_edge_key_of_rule(
+    linked: &LinkedMirProgram,
+    rule: &baml_bcu::mir::ImplRule,
+) -> Option<baml_sdkpool::ImplEdgeKey> {
+    let cid = impl_class(rule)?;
+    Some(baml_sdkpool::ImplEdgeKey {
+        class: cg_name_of_type_def(linked, cid),
+        interface: cg_name_of_type_def(linked, rule.interface),
+        for_ty: ty_template_to_impl_ty(linked, &rule.for_ty_pattern),
+        interface_args: rule
+            .interface_args
+            .iter()
+            .map(|arg| ty_template_to_impl_ty(linked, arg))
+            .collect(),
+    })
+}
+
+/// Extra `CompileRoots` function IDs needed for MIR DCE liveness: every impl
+/// method (and default method) of any class (even an unexported hidden
+/// implementor) implementing an exported interface.
+pub(crate) fn vtable_method_roots_for_bridge(
+    linked: &LinkedMirProgram,
+    bridge_plan: &baml_sdkpool::BridgeExportPlan,
+) -> Vec<FuncId> {
+    let mut out = Vec::new();
+    for (_, rule) in &linked.impl_rules {
+        let iface_name = cg_name_of_type_def(linked, rule.interface);
+        if !bridge_plan.exported_interfaces.contains(&iface_name) {
+            continue;
+        }
+        for (_, fid) in &rule.methods {
+            out.push(*fid);
+        }
+        if let LocalTypeDecl::Interface(decl) = &linked.type_def(rule.interface).1.decl {
+            for m in &decl.methods {
+                if let Some(fid) = m.default {
+                    out.push(fid);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn plan_exports_internal(
+    linked: &LinkedMirProgram,
+    export_packages: Option<&str>,
+    selected_root_funcs: Option<&[FuncId]>,
+    bridge_plan: Option<&baml_sdkpool::BridgeExportPlan>,
+) -> ExportPlan {
     let selected_roots: Option<HashSet<FuncId>> =
         selected_root_funcs.map(|fs| fs.iter().copied().collect());
     let select = OtherPackages::from_opt_or_env(export_packages);
-    let export_others = !matches!(select, OtherPackages::None);
+    let export_others = bridge_plan.is_some() || !matches!(select, OtherPackages::None);
     let root = linked.root_package;
-    let reachable_handles: HashSet<String> = if export_others {
+    let reachable_handles: HashSet<String> = if bridge_plan.is_none() && export_others {
         let root_pkg = linked.package(root);
         let root_fids: Vec<FuncId> = root_pkg
             .func_range
@@ -585,7 +761,37 @@ pub(crate) fn plan_exports_for_targets(
                     *plan.others_left_out.entry(why).or_default() += 1;
                 }
             };
-            if !is_root
+            if let Some(bp) = bridge_plan {
+                let allowed = match (&impl_export, &lf.key) {
+                    (Some(ie), _) => {
+                        let rule = &linked.impl_rules[ie.rule].1;
+                        impl_edge_key_of_rule(linked, rule)
+                            .is_some_and(|key| bp.exported_impl_edges.contains(&key))
+                    }
+                    (None, FuncKey::Free(wire)) => {
+                        if !is_root {
+                            false
+                        } else {
+                            let fn_name = baml_sdkgen_types::Name::qualified(
+                                baml_sdkgen_types::Package::Local,
+                                wire.namespace().clone(),
+                                wire.name().clone(),
+                            );
+                            bp.exported_free_funcs.contains(&fn_name)
+                        }
+                    }
+                    (None, FuncKey::Method { class, name }) => {
+                        let cls_name = cg_name_of_type_def(linked, *class);
+                        bp.exported_methods
+                            .get(&cls_name)
+                            .is_some_and(|set| set.contains(name))
+                    }
+                    _ => false,
+                };
+                if !allowed {
+                    continue;
+                }
+            } else if !is_root
                 && (is_private(&selected_as) || !other_selected(&selected_as, method_of.as_deref()))
             {
                 continue;
@@ -678,7 +884,13 @@ pub(crate) fn plan_exports_for_targets(
             };
             let class_q = method_of.clone().unwrap_or_default();
             let selected_as = format!("{class_q}.{}", m.name);
-            if !is_root
+            if let Some(bp) = bridge_plan {
+                let allowed = impl_edge_key_of_rule(linked, rule)
+                    .is_some_and(|key| bp.exported_impl_edges.contains(&key));
+                if !allowed {
+                    continue;
+                }
+            } else if !is_root
                 && (is_private(&selected_as) || !other_selected(&selected_as, method_of.as_deref()))
             {
                 continue;
@@ -716,7 +928,10 @@ pub(crate) fn plan_exports_for_targets(
         plan.method_of.push(method_of);
         plan.impls.push(impl_export);
     }
-    plan.types = type_roots(linked, &plan.funcs);
+    plan.types = match bridge_plan {
+        Some(bp) => type_roots_for_bridge(linked, &plan.funcs, bp),
+        None => type_roots(linked, &plan.funcs),
+    };
     if let Some(path) = baml_env::os_var(PLAN_OUT_ENV) {
         let _ = std::fs::write(path, plan_json(&plan).to_string());
     }
@@ -788,6 +1003,64 @@ fn type_roots(linked: &LinkedMirProgram, funcs: &[(FuncId, String)]) -> Vec<Type
             if !types.contains(&t) {
                 types.push(t);
             }
+        }
+    }
+    types
+}
+
+/// Canonical type roots for `baml bridge build`: only types included in
+/// `bridge_plan` plus runtime-internal stdlib roots (`CancelToken`,
+/// `HostCallable`, `baml.panics.*`, `baml.host.Value`).
+fn type_roots_for_bridge(
+    linked: &LinkedMirProgram,
+    funcs: &[(FuncId, String)],
+    bp: &baml_sdkpool::BridgeExportPlan,
+) -> Vec<TypeDefId> {
+    let mut types = Vec::new();
+    for (i, _) in linked.type_defs.iter().enumerate() {
+        let tid = TypeDefId::new(i as u32);
+        let name = cg_name_of_type_def(linked, tid);
+        if bp.exported_classes.contains_key(&name)
+            || bp.exported_enums.contains(&name)
+            || bp.exported_interfaces.contains(&name)
+            || bp.exported_aliases.contains(&name)
+        {
+            types.push(tid);
+        }
+    }
+    let host_value = find_type(linked, "baml", &["host"], "Value");
+    let needs_host = funcs.iter().any(|(fid, _)| {
+        linked
+            .func(*fid)
+            .1
+            .body
+            .signature
+            .as_ref()
+            .is_some_and(|sig| {
+                sig.param_types
+                    .iter()
+                    .chain([&sig.return_type, &sig.throws_type])
+                    .any(|t| reaches_host_types(linked, t, host_value, &mut HashSet::new()))
+            })
+    });
+    let mut extra = Vec::new();
+    extra.extend(find_type(linked, "baml", &["spawn"], "CancelToken"));
+    if needs_host {
+        extra.extend(find_type(linked, "baml", &["errors"], "HostCallable"));
+        for (i, (p, td)) in linked.type_defs.iter().enumerate() {
+            if linked.package(*p).display_name.as_str() == "baml"
+                && td.namespace.len() == 1
+                && td.namespace[0].as_str() == "panics"
+                && matches!(td.decl, LocalTypeDecl::Class(_))
+            {
+                extra.push(TypeDefId::new(i as u32));
+            }
+        }
+        extra.extend(host_value);
+    }
+    for t in extra {
+        if !types.contains(&t) {
+            types.push(t);
         }
     }
     types
@@ -1969,6 +2242,24 @@ pub(crate) fn manifest_json_with_pool(
     plan: &ExportPlan,
     pool: Option<&baml_sdkgen_types::SymbolPool>,
 ) -> String {
+    manifest_json_internal(linked, plan, pool, None)
+}
+
+pub(crate) fn manifest_json_for_bridge(
+    linked: &LinkedMirProgram,
+    plan: &ExportPlan,
+    pool: Option<&baml_sdkgen_types::SymbolPool>,
+    bridge_plan: &baml_sdkpool::BridgeExportPlan,
+) -> String {
+    manifest_json_internal(linked, plan, pool, Some(bridge_plan))
+}
+
+fn manifest_json_internal(
+    linked: &LinkedMirProgram,
+    plan: &ExportPlan,
+    pool: Option<&baml_sdkgen_types::SymbolPool>,
+    bridge_plan: Option<&baml_sdkpool::BridgeExportPlan>,
+) -> String {
     let total = linked.funcs.len();
     let roots: Vec<FuncId> = plan.funcs.iter().map(|(f, _)| *f).collect();
     let waits = may_wait(linked, total, &roots);
@@ -2070,10 +2361,17 @@ pub(crate) fn manifest_json_with_pool(
     let aliases: Vec<Json> = linked
         .type_defs
         .iter()
-        .filter_map(|(pkg, td)| {
+        .enumerate()
+        .filter_map(|(tid_idx, (pkg, td))| {
             let LocalTypeDecl::RecursiveTypeAlias { definition } = &td.decl else {
                 return None;
             };
+            if let Some(bp) = bridge_plan {
+                let name = cg_name_of_type_def(linked, TypeDefId::new(tid_idx as u32));
+                if !bp.exported_aliases.contains(&name) {
+                    return None;
+                }
+            }
             Some(json!({
                 "p": linked.package(*pkg).display_name.as_str(),
                 "ns": td.namespace.iter().map(baml_db::Name::as_str).collect::<Vec<_>>().join("."),
@@ -2082,6 +2380,68 @@ pub(crate) fn manifest_json_with_pool(
             }))
         })
         .collect();
+    let class_exports: Vec<Json> = match bridge_plan {
+        Some(bp) => linked
+            .type_defs
+            .iter()
+            .enumerate()
+            .filter_map(|(tid_idx, (pkg, td))| {
+                let LocalTypeDecl::Class(cls) = &td.decl else {
+                    return None;
+                };
+                let tid = TypeDefId::new(tid_idx as u32);
+                let pkg_name = linked.package(*pkg).display_name.as_str();
+                let ns_str = td
+                    .namespace
+                    .iter()
+                    .map(baml_db::Name::as_str)
+                    .collect::<Vec<_>>()
+                    .join(".");
+                let name = cg_name_of_type_def(linked, tid);
+                if let Some(layout) = bp.exported_classes.get(&name) {
+                    return Some(json!({
+                        "p": pkg_name,
+                        "ns": ns_str,
+                        "n": td.name.as_str(),
+                        "slots": layout.field_slots,
+                        "constructible": layout.constructible,
+                        "opaque": layout.opaque,
+                    }));
+                }
+                // Runtime wire-intrinsic classes added by `type_roots_for_bridge`
+                // (`baml.errors.HostCallable`, `baml.panics.*`, `baml.host.Value`)
+                // must retain their wire shapes even when not directly named in a
+                // user signature so host callbacks and panics can cross the wire.
+                if pkg_name == "baml" && plan.types.contains(&tid) {
+                    if ns_str == "panics"
+                        || (ns_str == "errors" && td.name.as_str() == "HostCallable")
+                    {
+                        let slots: Vec<usize> = (0..cls.fields.len()).collect();
+                        return Some(json!({
+                            "p": pkg_name,
+                            "ns": ns_str,
+                            "n": td.name.as_str(),
+                            "slots": slots,
+                            "constructible": true,
+                            "opaque": false,
+                        }));
+                    }
+                    if ns_str == "host" && td.name.as_str() == "Value" {
+                        return Some(json!({
+                            "p": pkg_name,
+                            "ns": ns_str,
+                            "n": td.name.as_str(),
+                            "slots": Vec::<usize>::new(),
+                            "constructible": false,
+                            "opaque": true,
+                        }));
+                    }
+                }
+                None
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     // Interface metadata: declared fields and virtual instance methods (the
     // run-time `InterfaceObject` only stores `field_count` and method names).
     let pool_ifaces: HashMap<(String, String, String), &baml_sdkgen_types::Interface> = pool
@@ -2113,6 +2473,12 @@ pub(crate) fn manifest_json_with_pool(
             let LocalTypeDecl::Interface(iface) = &td.decl else {
                 return None;
             };
+            if let Some(bp) = bridge_plan {
+                let name = cg_name_of_type_def(linked, TypeDefId::new(tid_idx as u32));
+                if !bp.exported_interfaces.contains(&name) {
+                    return None;
+                }
+            }
             let tid = TypeDefId::new(tid_idx as u32);
             let p_name = linked.package(*pkg).display_name.as_str();
             let ns_name = td
@@ -2322,6 +2688,7 @@ pub(crate) fn manifest_json_with_pool(
         "root_package": plan.root_package,
         "functions": functions,
         "generic_classes": generic_classes,
+        "class_exports": class_exports,
         "interfaces": interfaces,
         "aliases": aliases,
         "not_exported": plan.not_exported.iter().map(|(n, r)| json!({"name": n, "reason": r})).collect::<Vec<_>>(),

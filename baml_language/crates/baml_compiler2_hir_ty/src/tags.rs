@@ -132,6 +132,110 @@ impl<'db> ResolvedTag<'db> {
             _ => None,
         }
     }
+
+    /// Extracts an optional static string argument by parameter name.
+    /// Returns `None` when the parameter is omitted or explicitly `null`.
+    pub fn opt_string_arg_by_name(
+        &self,
+        db: &'db dyn baml_compiler2_hir::Db,
+        param_name: &str,
+    ) -> Option<String> {
+        let sig = crate::callable::callable_signature(db, self.build_tag);
+        let idx = sig
+            .params
+            .iter()
+            .position(|p| p.name.as_ref().is_some_and(|n| n.as_str() == param_name))?;
+        let expr_id = (*self.param_args.get(idx)?)?;
+        let (owner, expr) =
+            resolve_static_const_expr(db, self.owner, expr_id, &mut FxHashSet::default())?;
+        let expr_body = body::body(db, owner)?;
+        match &expr_body.exprs[expr] {
+            Expr::Null => None,
+            Expr::Literal(Literal::String(s)) => Some(s.clone()),
+            Expr::Template {
+                tag: TemplateTag::Default { .. },
+                segments,
+            } => segments
+                .iter()
+                .map(|segment| match segment {
+                    TemplateSegment::Text(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect(),
+            _ => None,
+        }
+    }
+
+    /// Extracts an optional static boolean argument by parameter name.
+    /// Returns `None` when the parameter is omitted or explicitly `null`.
+    pub fn opt_bool_arg_by_name(
+        &self,
+        db: &'db dyn baml_compiler2_hir::Db,
+        param_name: &str,
+    ) -> Option<bool> {
+        let sig = crate::callable::callable_signature(db, self.build_tag);
+        let idx = sig
+            .params
+            .iter()
+            .position(|p| p.name.as_ref().is_some_and(|n| n.as_str() == param_name))?;
+        let expr_id = (*self.param_args.get(idx)?)?;
+        eval_static_bool_expr(db, self.owner, expr_id, &mut FxHashSet::default())
+    }
+}
+
+fn eval_static_bool_expr<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    owner: BodyOwnerId<'db>,
+    expr_id: ExprId,
+    visited_lets: &mut FxHashSet<LetLoc<'db>>,
+) -> Option<bool> {
+    let (resolved_owner, resolved_expr) =
+        resolve_static_const_expr(db, owner, expr_id, visited_lets)?;
+    let expr_body = body::body(db, resolved_owner)?;
+    match &expr_body.exprs[resolved_expr] {
+        Expr::Literal(Literal::Bool(b)) => Some(*b),
+        Expr::Unary {
+            op: UnaryOp::Not,
+            expr,
+        } => Some(!eval_static_bool_expr(
+            db,
+            resolved_owner,
+            *expr,
+            visited_lets,
+        )?),
+        Expr::Block {
+            stmts,
+            tail_expr: Some(tail),
+        } if stmts.is_empty() => eval_static_bool_expr(db, resolved_owner, *tail, visited_lets),
+        _ => None,
+    }
+}
+
+/// True for stdlib tags consumed strictly at compile/bridge-build time (e.g.
+/// `@baml.bridge.Export`), so MIR lowering omits runtime `reflect` thunks.
+pub fn is_compile_time_only_tag<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    tag: &ResolvedTag<'db>,
+) -> bool {
+    let lang = lang_roots(db);
+    let class = &tag.tag_class;
+    let Some(package) = lang.package_of(class.root()) else {
+        return false;
+    };
+    let namespace: Vec<&str> = class.namespace().iter().map(Name::as_str).collect();
+    matches!(
+        (package, namespace.as_slice(), class.name().as_str()),
+        (LangPackage::Baml, ["bridge"], "Export")
+    )
+}
+
+fn parse_bridge_rename_case(raw: &str) -> Option<baml_bcu::BridgeRenameCase> {
+    match raw {
+        "camelCase" => Some(baml_bcu::BridgeRenameCase::CamelCase),
+        "PascalCase" => Some(baml_bcu::BridgeRenameCase::PascalCase),
+        "snake_case" => Some(baml_bcu::BridgeRenameCase::SnakeCase),
+        _ => None,
+    }
 }
 
 /// Follow empty single-tail blocks, module-level `const` bindings, and field
@@ -215,6 +319,7 @@ pub struct StdlibTags {
     pub json_fallback: bool,
     pub json_omit_nulls: bool,
     pub redact: bool,
+    pub bridge_export: Option<baml_bcu::BridgeExportAttrs>,
 }
 
 /// Extract the compiler-recognized stdlib tags attached to one item.
@@ -245,6 +350,21 @@ pub fn stdlib_tags<'db>(
             (LangPackage::Baml, ["json"], "Fallback") => out.json_fallback = true,
             (LangPackage::Baml, ["json"], "OmitNulls") => out.json_omit_nulls = true,
             (LangPackage::Trace, [], "Redact") => out.redact = true,
+            (LangPackage::Baml, ["bridge"], "Export") => {
+                out.bridge_export = Some(baml_bcu::BridgeExportAttrs {
+                    fields: tag.opt_bool_arg_by_name(db, "fields"),
+                    visible: tag.opt_bool_arg_by_name(db, "visible"),
+                    name: tag.opt_string_arg_by_name(db, "name"),
+                    rename: tag
+                        .opt_string_arg_by_name(db, "rename")
+                        .as_deref()
+                        .and_then(parse_bridge_rename_case),
+                    rename_all: tag
+                        .opt_string_arg_by_name(db, "rename_all")
+                        .as_deref()
+                        .and_then(parse_bridge_rename_case),
+                });
+            }
             _ => {}
         }
     }
