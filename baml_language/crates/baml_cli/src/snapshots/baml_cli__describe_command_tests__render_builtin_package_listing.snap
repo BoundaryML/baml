@@ -6,10 +6,10 @@ class            baml.Bigint                      <builtin>/baml/bigint.baml:26
 class            baml.Bool                        <builtin>/baml/bool.baml:2
 interface        baml.Clone                       <builtin>/baml/clone.baml:28
 class            baml.Array                       <builtin>/baml/containers.baml:26
-class            baml.Map                         <builtin>/baml/containers.baml:897
-class            baml.Set                         <builtin>/baml/containers.baml:1171
-interface        baml.Summable                    <builtin>/baml/containers.baml:1335
-interface        baml.FloatStats                  <builtin>/baml/containers.baml:1404
+class            baml.Map                         <builtin>/baml/containers.baml:942
+class            baml.Set                         <builtin>/baml/containers.baml:1236
+interface        baml.Summable                    <builtin>/baml/containers.baml:1400
+interface        baml.FloatStats                  <builtin>/baml/containers.baml:1469
 interface        baml.ToString                    <builtin>/baml/conversions.baml:24
 interface        baml.ToJson                      <builtin>/baml/conversions.baml:225
 interface        baml.FromJson                    <builtin>/baml/conversions.baml:276

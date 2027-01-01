@@ -9443,7 +9443,7 @@ impl<'db> LoweringContext<'_, 'db> {
                     let none = self.const_int_local(0);
                     let ignored = self.temp(RuntimeTy::Null);
                     self.emit_array_call(
-                        "splice",
+                        "_splice",
                         list,
                         vec![
                             Operand::Copy(Place::local(end)),

@@ -20,7 +20,7 @@
 /// resumes.sort()
 /// ```
 interface Sortable {
-    function sort(self) -> Self throws never;
+    function sort(mut self) -> Self lends mut { mut self } throws never;
 }
 
 implement<T extends root.ops.Compare> Sortable for T[] {
@@ -39,7 +39,7 @@ implement<T extends root.ops.Compare> Sortable for T[] {
     /// resolves the impl from the receiver's runtime type. That reaches
     /// `Compare` impls in downstream packages this one cannot see, which is why
     /// the fallback needs no native dispatch shim.
-    function sort(self) -> Self throws never {
+    function sort(mut self) -> Self lends mut { mut self } throws never {
         if (root._is_primitive_array(self)) {
             root._rust_sort(self)
         } else {

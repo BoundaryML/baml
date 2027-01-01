@@ -252,7 +252,7 @@ function append(source: int[]) -> int[] {
     assert_eq!(reads_of_source, 1, "{merge}");
 
     let append = function_mir(&output, "append");
-    assert_eq!(append.matches("Array.splice").count(), 1, "{append}");
+    assert_eq!(append.matches("Array._splice").count(), 1, "{append}");
     for other_read in ["Array.length", "Array.at", "Array.slice", "Array.concat"] {
         assert!(!append.contains(other_read), "{other_read} in:\n{append}");
     }

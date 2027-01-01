@@ -847,7 +847,14 @@ function main(shared: int[][]) -> int {
 }
 "#,
         "main",
-        &[("xs", false), ("ys", false), ("zs", true), ("local", true)],
+        // `insert` ends the item when the index is wrong, and a `drop` can do
+        // anything with it. The list that has the item goes where the item does.
+        &[
+            ("xs", false),
+            ("ys", false),
+            ("zs", false),
+            ("local", false),
+        ],
     );
 }
 

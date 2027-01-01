@@ -294,7 +294,9 @@ class Array<T> {
     /// ```baml
     /// xs.sort_by((a: int, b: int) -> baml.ops.Ordering throws never { a.cmp(b) })
     /// ```
-    function sort_by<E>(self, compare: (T, T) -> root.ops.Ordering throws E) -> T[] throws E {
+    function sort_by<E>(mut self, compare: (T, T) -> root.ops.Ordering throws E) -> T[]
+        lends mut { mut self } throws E
+    {
         own n = self.length();
         if (n <= 1) {
             return self;
@@ -340,10 +342,10 @@ class Array<T> {
             own tmp = source;
             source = merged;
             merged = tmp;
-            merged.clear();
+            merged._clear();
             width *= 2;
         }
-        self.clear();
+        self._clear();
         own i = 0;
         while (i < n) {
             self.push(source[i]);
@@ -367,8 +369,8 @@ class Array<T> {
     ///
     /// The key type must implement `baml.ops.Compare`, whose ordering is total
     /// and `throws never`, so the only error is the key callback's own `E`.
-    function sort_by_key<U extends root.ops.Compare, E>(self, key: (T) -> U throws E) -> T[]
-        throws E
+    function sort_by_key<U extends root.ops.Compare, E>(mut self, key: (T) -> U throws E) -> T[]
+        lends mut { mut self } throws E
     {
         own n = self.length();
         if (n <= 1) {
@@ -382,7 +384,7 @@ class Array<T> {
         decorated.sort_by((a: (U, T), b: (U, T)) -> root.ops.Ordering throws never {
             a.0.cmp(b.0)
         });
-        self.clear();
+        self._clear();
         for (own pair in decorated) {
             self.push(pair.1);
         }
@@ -728,8 +730,16 @@ class Array<T> {
     /// The array object is emptied, not replaced, so every other reference to
     /// it observes the empty array too. Rebind to a fresh `[]` to leave the
     /// original alone.
-    //baml:trust_me_bro
     function clear(mut self) -> null throws never {
+        own drops = root.sys._drops_in(self, -1, null);
+        self._clear();
+        root.sys._drop_from(drops, 0);
+        null
+    }
+
+    /// (internal) Like `clear`, but every element has another owner by now.
+    //baml:trust_me_bro
+    function _clear(mut self) -> null throws never {
         `
             bb0: {
                 _0 = heap.array_clear(copy _1);
@@ -755,7 +765,7 @@ class Array<T> {
     /// ```
     function take_all(mut self) -> T[] throws never {
         own taken = self.slice(0, self.length());
-        self.clear();
+        self._clear();
         taken
     }
 
@@ -813,8 +823,18 @@ class Array<T> {
     /// xs.insert(9, -1)       // 5   inserts before the last; xs is now [1, 2, 3, 9, 4]
     /// xs.insert(0, 100)      // throws — idx beyond length
     /// ```
-    //baml:trust_me_bro
     function insert(mut self, own item: T, idx: int) -> int throws root.errors.InvalidArgument {
+        self._insert(item, idx) catch (e) {
+            root.errors.InvalidArgument => {
+                root.sys._end(item);
+                throw e;
+            },
+        }
+    }
+
+    /// (internal) Like `insert`, but leaves `item` to the caller when it throws.
+    //baml:trust_me_bro
+    function _insert(mut self, item: T, idx: int) -> int throws root.errors.InvalidArgument {
         `
             bb0: {
                 _0 = do_not_use_heap_call array_insert(copy _1, copy _2, copy _3) -> [bb1];
@@ -854,8 +874,33 @@ class Array<T> {
     /// xs.splice(-1, 1, [])         // removes the last element: [-1, 0, 9, 9, 9, 3]
     /// xs.splice(99, 0, [])         // throws — start out of range
     /// ```
-    //baml:trust_me_bro
     function splice(mut self, start: int, count: int, own replace: T[]) -> null
+        throws root.errors.InvalidArgument
+    {
+        own first = if (start < 0) {
+            self.length() + start
+        } else {
+            start
+        };
+        own drops = if (count > 0) {
+            root.sys._drops_in(self.slice(first, first + count), -1, null)
+        } else {
+            []
+        };
+        self._splice(start, count, replace) catch (e) {
+            root.errors.InvalidArgument => {
+                root.sys._end(replace);
+                throw e;
+            },
+        };
+        root.sys._drop_from(drops, 0);
+        null
+    }
+
+    /// (internal) Like `splice`, but leaves what it removes, and `replace` when
+    /// it throws, to the caller.
+    //baml:trust_me_bro
+    function _splice(mut self, start: int, count: int, replace: T[]) -> null
         throws root.errors.InvalidArgument
     {
         `
@@ -1103,10 +1148,22 @@ class Map<K, V> {
     /// m.get_or_insert("k", 10)   // 10  (inserted)
     /// m.get_or_insert("k", 99)   // 10  (existing — `99` ignored)
     /// ```
-    //baml:trust_me_bro
     function get_or_insert(mut self, own key: K, own default: V) -> V lends mut { mut self }
         throws never
     {
+        own before = self.length();
+        own value = self._get_or_insert(key, default);
+        if (self.length() == before) {
+            root.sys._end(key);
+            root.sys._end(default);
+        }
+        value
+    }
+
+    /// (internal) Like `get_or_insert`, but leaves what it doesn't insert to the
+    /// caller.
+    //baml:trust_me_bro
+    function _get_or_insert(mut self, key: K, default: V) -> V throws never {
         `
             bb0: {
                 _0 = do_not_use_heap_call map_get_or_insert(copy _1, copy _2, copy _3) -> [bb1];
@@ -1122,8 +1179,16 @@ class Map<K, V> {
     /// The map object is emptied, not replaced, so every other reference to it
     /// observes the empty map too. Rebind to a fresh `{}` to leave the original
     /// alone.
-    //baml:trust_me_bro
     function clear(mut self) -> null throws never {
+        own drops = root.sys._drops_in(self, -1, null);
+        self._clear();
+        root.sys._drop_from(drops, 0);
+        null
+    }
+
+    /// (internal) Like `clear`, but every entry has another owner by now.
+    //baml:trust_me_bro
+    function _clear(mut self) -> null throws never {
         `
             bb0: {
                 _0 = heap.map_clear(copy _1);
@@ -1149,7 +1214,7 @@ class Map<K, V> {
     /// ```
     function take_all(mut self) -> map<K, V> throws never {
         own taken: map<K, V> = { ...self };
-        self.clear();
+        self._clear();
         taken
     }
 }

@@ -8481,15 +8481,22 @@ unsafe fn deep_copy_drain(w: &mut OSWorker, state: &mut DeepCopyState) {
 
 /// The parts of `value` that an owner of it owns, in the order they end: the
 /// items of a list from its start, the fields of an object as its class declares
-/// them.
-unsafe fn push_owned_parts(value: Value, parts: &mut Vec<Value>) {
+/// them. An item of a list that isn't an object is left out, and so are the `first` items of a list
+/// or a map.
+unsafe fn push_owned_parts(
+    sentinels: &bex2_heap::Sentinels,
+    value: Value,
+    first: usize,
+    parts: &mut Vec<Value>,
+) {
     match unsafe { value_layout(value) } {
         Some(ObjectLayout::Array) => {
             let array = value_as_raw_ptr(value).cast::<ArrayObject>();
             let (len, storage) = unsafe { snapshot_array_len_and_storage(array) };
-            if len > 0 {
+            if len > first && !is_primitive_sentinel(sentinels, unsafe { (*array).ty }) {
                 let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
-                parts.extend((0..len).map(|i| unsafe { (*data.add(i)).get_relaxed() }));
+                let items = (first..len).map(|i| unsafe { (*data.add(i)).get_relaxed() });
+                parts.extend(items.filter(|item| item.is_object()));
             }
         }
         Some(ObjectLayout::Tuple) => {
@@ -8504,7 +8511,8 @@ unsafe fn push_owned_parts(value: Value, parts: &mut Vec<Value>) {
             let mut entries = Vec::new();
             let map = value_as_raw_ptr(value).cast::<MapObject>();
             unsafe { MapObject::copy_entries(map, &mut entries) };
-            parts.extend(entries.iter().flat_map(|&(key, value, _)| [key, value]));
+            let entries = entries.iter().skip(first);
+            parts.extend(entries.flat_map(|&(key, value, _)| [key, value]));
         }
         Some(ObjectLayout::Instance) => {
             let count = *unsafe { instance_class(value) }.field_count();
@@ -8680,7 +8688,7 @@ unsafe fn drops_in(
                 (Some(ObjectLayout::Future), Some(_)) => {
                     stack.extend(unsafe { abandon_future(value) });
                 }
-                _ => unsafe { push_owned_parts(value, &mut stack) },
+                _ => unsafe { push_owned_parts(w.sentinels(), value, 0, &mut stack) },
             }
             stack[first..].reverse();
         }
@@ -8688,15 +8696,12 @@ unsafe fn drops_in(
     walk(vec![taken], None);
     let mut parts = Vec::new();
     match (from, unsafe { value_layout(value) }) {
-        (DropsFrom::Inside, _) => unsafe { push_owned_parts(value, &mut parts) },
-        (DropsFrom::Item(first), Some(layout @ (ObjectLayout::Array | ObjectLayout::Map))) => {
-            unsafe { push_owned_parts(value, &mut parts) };
-            // A key and its value.
-            let size = if layout == ObjectLayout::Map { 2 } else { 1 };
-            parts.drain(..(size * first).min(parts.len()));
-        }
+        (DropsFrom::Inside, _) => unsafe { push_owned_parts(w.sentinels(), value, 0, &mut parts) },
+        (DropsFrom::Item(first), Some(ObjectLayout::Array | ObjectLayout::Map)) => unsafe {
+            push_owned_parts(w.sentinels(), value, first, &mut parts);
+        },
         (DropsFrom::Abandoned, _) => {
-            unsafe { push_owned_parts(value, &mut parts) };
+            unsafe { push_owned_parts(w.sentinels(), value, 0, &mut parts) };
             parts = parts
                 .into_iter()
                 .filter_map(|future| unsafe { abandoned_outcome(future) })
