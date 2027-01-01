@@ -15,7 +15,7 @@ use baml_cranelift::{
     CompileOptions, CompileRoots, NativeObject, PackMode, PackTargetSpec, RuntimeProfile,
     TargetTriple,
 };
-use baml_db::{ProjectDatabase, SourceRootSpec};
+use baml_db::SourceRootSpec;
 use baml_mir_linker::LinkedMirProgram;
 use baml_tests::engine::TestDbExt;
 
@@ -28,7 +28,7 @@ use e2e::{
 };
 
 fn link_single_package(source: &str, opt: OptLevel) -> LinkedMirProgram {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     let app = db.workspace(Path::new("/cranelift-e2e-app"));
     db.file("main.baml", source);
     decode_and_link(&serialize_world_and_drop_db(db, app), opt)
@@ -237,7 +237,7 @@ function main_test() -> int throws never {
 "#;
 
     let serialized = {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         let app = db.workspace(Path::new("/cranelift-multipkg-app"));
 
         let core = db
@@ -3488,7 +3488,7 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
 "#;
 
     let serialized = {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         let app = db.workspace(Path::new("/cranelift-e2e-app"));
         db.file("main.baml", src);
         db.file("sub/sub.baml", "function sub_helper() -> int { 7 }\n");
@@ -3835,7 +3835,7 @@ fn e2e_cleanup_keep_alive_o0_and_o2() {
     let src = std::fs::read_to_string(root.join("cleanup/cleanup.baml"))
         .expect("read cleanup/cleanup.baml");
     let serialized = {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         let app = db.workspace(Path::new("/cranelift-cleanup-o0-o2"));
         db.file("cleanup/cleanup.baml", &src);
         let driver = corpus_driver("__cleanup_o0_o2_driver", &[], 8);
@@ -3910,7 +3910,7 @@ function main_test() -> string {
 }
 "#;
     let serialized = {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         let app = db.workspace(Path::new("/cranelift-reflect-multipkg-app"));
         let dep = db
             .add_source_root(
@@ -4618,7 +4618,7 @@ function main_test() -> string throws never {
 }
 "#;
 
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     let root = db.workspace(Path::new("/default-impl-generic-bound"));
     db.file("main.baml", source);
     let serialized = serialize_world_and_drop_db(db, root);

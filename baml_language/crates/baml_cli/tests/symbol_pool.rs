@@ -40,7 +40,7 @@ fn codegen_union(members: Vec<cg::Ty>) -> cg::Ty {
 #[test]
 fn builtins_lowered_at_the_call_site_are_not_exported() {
     let root = Path::new("/tmp/call_site_builtins");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
     let exported = |namespace: &str, name: &str| {
@@ -57,7 +57,7 @@ fn builtins_lowered_at_the_call_site_are_not_exported() {
 #[test]
 fn sync_has_no_host_operations() {
     let root = Path::new("/tmp/sync_host_surface");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
@@ -86,7 +86,7 @@ fn sync_has_no_host_operations() {
 #[test]
 fn unit_equivalent_types_reach_generators_as_null() {
     let root = Path::new("/tmp/unit_equivalent_codegen");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
@@ -127,7 +127,7 @@ function callback(cb: (x: int) -> Nothing throws never) -> null { null }
 #[test]
 fn test_doc_comments_reach_symbol_pool() {
     let root = Path::new("/tmp/docstrings_repro");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
@@ -196,7 +196,7 @@ fn test_throws_reaches_symbol_pool() {
     }
 
     let root = Path::new("/tmp/throws_repro");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
@@ -244,7 +244,7 @@ fn test_throws_reaches_symbol_pool() {
 #[test]
 fn test_user_class_methods_attach_to_class() {
     let root = Path::new("/tmp/12b_user_methods");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
@@ -282,7 +282,7 @@ fn test_user_class_methods_attach_to_class() {
 #[test]
 fn test_class_method_self_lowers_to_owning_codegen_class() {
     let root = Path::new("/tmp/12c_method_self");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
@@ -409,7 +409,7 @@ class GenericMirror<T> {
 #[test]
 fn type_aliases_resolve_per_package_identity() {
     use baml_db::{SourceRootKind, SourceRootSpec};
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     let workspace = db.workspace(Path::new("/alias-identity"));
     db.file(
         "/alias-identity/main.baml",
@@ -449,7 +449,7 @@ fn type_aliases_resolve_per_package_identity() {
 #[test]
 fn test_namespaced_class_has_path() {
     let root = Path::new("/tmp/bep030_ns_path");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("foo").join("sentiment.baml").as_path(),
@@ -474,7 +474,7 @@ fn test_namespaced_class_has_path() {
 #[test]
 fn test_pure_expression_function_reaches_pool() {
     let root = Path::new("/tmp/18c2_pure_expression_function");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
@@ -496,7 +496,7 @@ fn test_pure_expression_function_reaches_pool() {
 #[test]
 fn test_interface_and_implements_methods_do_not_reach_free_function_pool() {
     let root = Path::new("/tmp/interface_methods_not_free_codegen_functions");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
@@ -541,7 +541,7 @@ function top() -> int { 0 }
 #[test]
 fn test_interface_typed_sdk_boundaries_preserve_compiler_type() {
     let root = Path::new("/tmp/interface_typed_sdk_boundaries_are_opaque");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
@@ -582,7 +582,7 @@ function passthrough(x: Marker) -> Marker { x }
 #[test]
 fn aliases_keep_identity_chains_and_canonical_targets_in_codegen() {
     let root = Path::new("/tmp/codegen_alias_identity");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
@@ -675,7 +675,7 @@ function normalize(value: null | string | null) -> null | string | null { value 
 #[test]
 fn aliased_map_keys_keep_their_alias() {
     let legal_root = Path::new("/tmp/codegen_legal_alias_map_key");
-    let mut legal_db = ProjectDatabase::new();
+    let mut legal_db = baml_test_support::new_db();
     legal_db.workspace(legal_root);
     legal_db.file(
         legal_root.join("main.baml").as_path(),
@@ -698,7 +698,7 @@ fn aliased_map_keys_keep_their_alias() {
     );
 
     let illegal_root = Path::new("/tmp/codegen_illegal_alias_map_key");
-    let mut illegal_db = ProjectDatabase::new();
+    let mut illegal_db = baml_test_support::new_db();
     illegal_db.workspace(illegal_root);
     illegal_db.file(
         illegal_root.join("main.baml").as_path(),
@@ -714,7 +714,7 @@ fn aliased_map_keys_keep_their_alias() {
 #[test]
 fn same_alias_name_in_different_namespaces_stays_qualified() {
     let root = Path::new("/tmp/codegen_namespaced_alias_identity");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("left/types.baml").as_path(),
@@ -763,7 +763,7 @@ fn same_alias_name_in_different_namespaces_stays_qualified() {
 #[test]
 fn parameter_defaults_reach_the_pool() {
     let root = Path::new("/tmp/parameter_defaults");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
@@ -837,7 +837,7 @@ class CountSource {
 
 fn source_pool(root: &str, extra: &str) -> SymbolPool {
     let root = Path::new(root);
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
@@ -1020,7 +1020,7 @@ function open_box(source: Boxed<int>) -> int {
 fn interface_methods_are_plain_or_view_only_as_baml_resolves_them() {
     use cg::MethodAccess::{Plain, ViewAmbiguous, ViewOwnMethod};
     let root = Path::new("/tmp/codegen_interface_methods");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),
@@ -1132,7 +1132,7 @@ fn interface_methods_are_plain_or_view_only_as_baml_resolves_them() {
 #[test]
 fn generic_type_aliases_expand_inline_from_bmeta() {
     let root = Path::new("/tmp/generic_alias_bmeta_pool");
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(root);
     db.file(
         root.join("main.baml").as_path(),

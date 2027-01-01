@@ -21,7 +21,7 @@ fn error_diagnostics(db: &ProjectDatabase) -> Vec<Diagnostic> {
 }
 
 fn single_pkg_errors(source: &str) -> Vec<Diagnostic> {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(Path::new("/bep-104-single"));
     db.file("main.baml", source);
     error_diagnostics(&db)
@@ -81,7 +81,7 @@ default implements<T> Check for T {
 
 #[test]
 fn coherence_orphan_default_implements_rejected() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.ensure_stdlib_sources();
     let dep = add_pkg(
         &mut db,
@@ -239,7 +239,7 @@ fn inherent_method_collision_rejected_for_user_and_baml_defaults() {
         assert_has_code(&errs, DiagnosticId::InherentMethodCollidesWithDefaultImpl);
     }
 
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.ensure_stdlib_sources();
     let validate = add_pkg(
         &mut db,
@@ -288,7 +288,7 @@ struct MultiPkgWorld {
 
 impl MultiPkgWorld {
     fn new() -> Self {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         db.ensure_stdlib_sources();
         let validate = add_pkg(
             &mut db,
@@ -588,7 +588,7 @@ function f(custom_order: orders.CustomOrder) -> bool throws never {
 
 #[test]
 fn bmeta_persists_default_impl_and_mounted_consumer_resolves_it() {
-    let mut src_db = ProjectDatabase::new();
+    let mut src_db = baml_test_support::new_db();
     src_db.workspace(Path::new("/export-validate"));
     let validate_src = src_db.dependency("validate");
     src_db.file(
@@ -609,7 +609,7 @@ default implements<T> Check for T {
     let bmeta = export_interface(&src_db, validate_src);
     let bytes = bmeta.encode_artifact().expect("encode .bmeta");
 
-    let mut dst_db = ProjectDatabase::new();
+    let mut dst_db = baml_test_support::new_db();
     dst_db.ensure_stdlib_sources();
     let mounted_validate = dst_db
         .add_source_root(
@@ -733,7 +733,7 @@ function via_generic_money(m: billing.Money) -> validate.ValidationError[] throw
 
 #[test]
 fn devirtualize_does_not_miscompile_tuple_compare_bounded_explicit_impl() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     let app = db.workspace(Path::new("/bep-104-devirt-compare"));
     db.file(
         "main.baml",
@@ -824,7 +824,7 @@ function run_tuple() -> string throws never {
 
 #[test]
 fn coherence_rejects_defaulted_associated_type_on_default_impl() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     let root = db.workspace(Path::new("/bep-104-defaulted-assoc"));
     db.file(
         "main.baml",
@@ -851,7 +851,7 @@ default implements<T> WithDefaultAssoc for T {
 
 #[test]
 fn coherence_rejects_in_class_only_interface_on_default_impl() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     let root = db.workspace(Path::new("/bep-104-in-class-only"));
     db.file(
         "main.baml",
@@ -955,7 +955,7 @@ function f() -> unknown throws never {
 
 #[test]
 fn upstream_inherent_plus_explicit_default_iface_impl_is_ambiguous() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.ensure_stdlib_sources();
     let orders = add_pkg(
         &mut db,
@@ -1025,7 +1025,7 @@ function f(a: Foo, b: Foo) -> bool throws never {
 
 #[test]
 fn env_default_shorthand_lowers_to_env_ref() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(Path::new("/bep-104-env-default"));
     db.file(
         "main.baml",
@@ -1062,7 +1062,7 @@ implements J for int[] {
 }
 "#;
 
-    let mut src_db = ProjectDatabase::new();
+    let mut src_db = baml_test_support::new_db();
     src_db.ensure_stdlib_sources();
     let dep_root = add_pkg(
         &mut src_db,
@@ -1085,7 +1085,7 @@ implements J for int[] {
         DiagnosticId::OverlappingImplements,
     );
 
-    let mut export_db = ProjectDatabase::new();
+    let mut export_db = baml_test_support::new_db();
     export_db.workspace(Path::new("/export-dep-overlap"));
     let export_dep = export_db.dependency("dep");
     export_db.file("<builtin>/dep/dep.baml", dep_src);
@@ -1094,7 +1094,7 @@ implements J for int[] {
         .encode_artifact()
         .expect("encode dep .bmeta");
 
-    let mut mnt_db = ProjectDatabase::new();
+    let mut mnt_db = baml_test_support::new_db();
     mnt_db.ensure_stdlib_sources();
     let mounted_dep = mnt_db
         .add_source_root(

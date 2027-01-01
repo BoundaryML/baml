@@ -21,7 +21,7 @@ fn error_diagnostics(db: &ProjectDatabase) -> Vec<Diagnostic> {
 }
 
 fn single_pkg_errors(source: &str) -> Vec<Diagnostic> {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(Path::new("/bep-105-single"));
     db.file("main.baml", source);
     error_diagnostics(&db)
@@ -187,7 +187,7 @@ inline function l() -> () -> int throws never {
 
 #[test]
 fn inline_calling_regular_recursive_helper_is_allowed() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(Path::new("/bep-105-regular-rec"));
     db.file(
         "main.baml",
@@ -243,7 +243,7 @@ inline function first(x: int) -> int throws never {
         each_other,
         itself,
     ] {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         let app = db.workspace(Path::new("/bep-105-values-app"));
         let dir = Path::new("/bep-105-values-dep");
         let dep = db
@@ -339,7 +339,7 @@ function test_captures(logger: Logger, items: string[]) -> void {
 
 #[test]
 fn ordinary_inline_function_value_capture_is_allowed() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(Path::new("/bep-105-ordinary-capture"));
     db.file(
         "main.baml",
@@ -360,7 +360,7 @@ function run(xs: int[]) -> int[] throws never {
 
 #[test]
 fn contextual_inline_usable_as_identifier_field_param_and_shorthand() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.workspace(Path::new("/bep-105-contextual"));
     db.file(
         "main.baml",
@@ -425,7 +425,7 @@ class Helper {
 
 #[test]
 fn bmeta_inline_mir_is_deterministic_and_omits_call_site_bcu_slots() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.ensure_stdlib_sources();
     let dir = Path::new("/pkgs/inlinelib");
     let lib = db
@@ -687,7 +687,7 @@ inline function bad_tag(body: () -> baml.TaggedString) -> string throws never {
 
 #[test]
 fn log_emit_is_marked_internal_and_hidden_from_reflect() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.ensure_stdlib_sources();
     let log_root = baml_compiler2_hir::package::lang_roots(&db)
         .get(baml_base::LangPackage::Log)
@@ -713,7 +713,7 @@ fn log_emit_is_marked_internal_and_hidden_from_reflect() {
 
 #[test]
 fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.ensure_stdlib_sources();
     let root = db
         .add_source_root(
@@ -891,7 +891,7 @@ function bad() -> void {
 
 #[test]
 fn o2_mounted_inline_private_helper_reconstructs_interner_without_panicking() {
-    let mut src_db = ProjectDatabase::new();
+    let mut src_db = baml_test_support::new_db();
     src_db.ensure_stdlib_sources();
     let dep_root = src_db
         .add_source_root(
@@ -913,7 +913,7 @@ inline function wrap(x: int) -> (int, int) throws never { (_secret(x), __LINE__)
         .encode_artifact()
         .expect("encode bmeta");
 
-    let mut dst_db = ProjectDatabase::new();
+    let mut dst_db = baml_test_support::new_db();
     dst_db.ensure_stdlib_sources();
     let mounted = dst_db
         .add_source_root(
@@ -947,7 +947,7 @@ inline function wrap(x: int) -> (int, int) throws never { (_secret(x), __LINE__)
 
 #[test]
 fn log_info_emits_zero_package_const_in_expanded_bcu() {
-    let mut db = ProjectDatabase::new();
+    let mut db = baml_test_support::new_db();
     db.ensure_stdlib_sources();
     let root = db
         .add_source_root(

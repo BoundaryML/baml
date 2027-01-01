@@ -118,7 +118,7 @@ function f<T>(xs: T[]) -> int {
 /// goes through `collect_diagnostics` rather than the TIR renderer.
 #[test]
 fn or_pattern_rest_binding_missing_in_sibling_is_rejected() {
-    let db = baml_db::testing::setup_test_db(
+    let db = baml_test_support::setup_test_db(
         r#"
 function f(xs: int[]) -> int {
     match (xs) {
@@ -129,7 +129,7 @@ function f(xs: int[]) -> int {
 function main() -> int { 0 }
 "#,
     );
-    let diags = baml_db::collect_diagnostics(&db);
+    let diags = baml_test_support::check_user_files(&db);
 
     assert!(
         diags

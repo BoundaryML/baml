@@ -15,7 +15,7 @@ mod tests {
     use crate::engine::TestDbExt;
 
     fn make_db() -> ProjectDatabase {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         db.workspace(std::path::Path::new("."));
         db
     }
@@ -2107,7 +2107,7 @@ mod item_layer {
     use crate::engine::TestDbExt;
 
     fn namespace_iteration_order(files: &[&str]) -> Vec<Vec<String>> {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         db.workspace(std::path::Path::new("."));
 
         for (index, namespace) in files.iter().enumerate() {
@@ -2161,7 +2161,7 @@ mod item_layer {
 
     #[test]
     fn package_interface_artifacts_preserve_declaration_order_and_reject_v1() {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         db.workspace(std::path::Path::new("."));
         db.file(
             "types.baml",
@@ -2200,7 +2200,7 @@ mod item_layer {
     fn body_owner_queries_match_per_kind_queries() {
         use baml_compiler2_hir::body::{BodyOwnerId, FunctionBody};
 
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         db.workspace(std::path::Path::new("."));
         let file = db.file(
             "test.baml",

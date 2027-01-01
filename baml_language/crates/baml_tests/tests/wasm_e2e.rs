@@ -27,7 +27,6 @@ use std::{
 use baml_bcu::mir::OptLevel;
 use baml_cli::native_link;
 use baml_cranelift::CompileRoots;
-use baml_db::ProjectDatabase;
 use baml_mir_linker::LinkedMirProgram;
 use baml_tests::engine::TestDbExt;
 
@@ -529,7 +528,7 @@ function main_test() -> string {
 }
 "#;
     let serialized = {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         let app = db.workspace(Path::new("/wasm-http-host-unavailable"));
         db.file("main.baml", src);
         serialize_world_and_drop_db(db, app)
@@ -585,7 +584,7 @@ function main_test() -> string {
 }
 "#;
     let serialized = {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         let app = db.workspace(Path::new("/wasm-oversized-payloads"));
         db.file("main.baml", src);
         serialize_world_and_drop_db(db, app)
@@ -609,7 +608,7 @@ function main_test() -> string {
 fn wasm_object_activates_full_embed_codec_for_interface_rule_json_hooks() {
     fn compiles_with_full_codec(name: &str, src: &str, entry: &str) -> bool {
         let serialized = {
-            let mut db = ProjectDatabase::new();
+            let mut db = baml_test_support::new_db();
             let app = db.workspace(Path::new(&format!("/wasm-codec-check-{name}")));
             db.file("main.baml", src);
             serialize_world_and_drop_db(db, app)
@@ -701,7 +700,7 @@ function run_unreachable() -> string throws never {
 "#;
 
     let serialized = {
-        let mut db = ProjectDatabase::new();
+        let mut db = baml_test_support::new_db();
         let app = db.workspace(Path::new("/wasm-unreachable-check"));
         db.file("main.baml", src);
         serialize_world_and_drop_db(db, app)
