@@ -230,7 +230,7 @@ pub struct StaticClassDesc {
     pub is_panic: bool,
     pub fields: Vec<StaticFieldDesc>,
     pub methods: Vec<(String, u32)>,
-    pub cleanup: Option<u32>,
+    pub drop_hook: Option<u32>,
     pub tags: Vec<StaticTagDesc>,
 }
 

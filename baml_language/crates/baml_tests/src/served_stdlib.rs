@@ -25,7 +25,7 @@ type Files = Vec<(String, String)>;
 const KNOWN: [(&str, &str); 2] = [
     // An overlap with a served implementation names it in the message, there
     // being no source to point to.
-    ("cleanup_interface_blanket_impl", "E0132"),
+    ("drop_interface_blanket_impl", "E0132"),
     ("panic_interface_blanket_impl", "E0132"),
 ];
 

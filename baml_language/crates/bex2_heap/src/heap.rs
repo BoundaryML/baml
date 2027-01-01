@@ -200,7 +200,7 @@ impl Drop for TypeInterner {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PendingFinalizer {
     pub instance: ThinPtr<InstanceObject>,
-    pub cleanup_method_index: u32,
+    pub drop_method_index: u32,
     pub epoch: u64,
 }
 
@@ -229,12 +229,12 @@ impl FinalizerQueue {
         &self,
         guard: &mut VecDeque<PendingFinalizer>,
         instance: ThinPtr<InstanceObject>,
-        cleanup_method_index: u32,
+        drop_method_index: u32,
     ) -> u64 {
         let epoch = self.enqueued_epoch.load(Ordering::Relaxed) + 1;
         guard.push_back(PendingFinalizer {
             instance,
-            cleanup_method_index,
+            drop_method_index,
             epoch,
         });
         self.enqueued_epoch.store(epoch, Ordering::SeqCst);
@@ -246,13 +246,13 @@ impl FinalizerQueue {
         &self,
         _stw: &StwGuard<'_>,
         instance: ThinPtr<InstanceObject>,
-        cleanup_method_index: u32,
+        drop_method_index: u32,
     ) -> u64 {
         let mut guard = self
             .inner
             .try_lock()
             .expect("STW GC: finalizer_queue.inner held across safepoint / IN_NATIVE");
-        self.push_locked(&mut guard, instance, cleanup_method_index)
+        self.push_locked(&mut guard, instance, drop_method_index)
     }
 
     #[inline]
@@ -307,14 +307,14 @@ pub struct Heap {
     pub(crate) owned_since_gc: AtomicUsize,
     pub(crate) old_owned_since_major: AtomicUsize,
     pub(crate) owned_live_after_gc: AtomicUsize,
-    pub(crate) young_cleanup_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
-    pub(crate) old_cleanup_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
+    pub(crate) young_drop_hook_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
+    pub(crate) old_drop_hook_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
     pub(crate) finalizer_queue: FinalizerQueue,
     pub(crate) watched_futures: Mutex<Vec<WatchedFuture>>,
     pub user_drops: crate::collector::UserDrops,
-    /// Latch set on the first `register_cleanup_instance` call so programs without
-    /// `baml.Cleanup` classes pay zero exit-drain overhead.
-    ever_registered_cleanup: AtomicBool,
+    /// Latch set on the first `register_drop_instance` call so programs without
+    /// `baml.Drop` classes pay zero exit-drain overhead.
+    ever_registered_drop_hook: AtomicBool,
     pub(crate) external_bytes_since_gc: AtomicUsize,
     pub(crate) young_external_bytes_live: AtomicUsize,
     pub(crate) old_external_bytes_since_major: AtomicUsize,
@@ -407,12 +407,12 @@ impl Heap {
             owned_since_gc: AtomicUsize::new(0),
             old_owned_since_major: AtomicUsize::new(0),
             owned_live_after_gc: AtomicUsize::new(0),
-            young_cleanup_instances: Mutex::new(Vec::new()),
-            old_cleanup_instances: Mutex::new(Vec::new()),
+            young_drop_hook_instances: Mutex::new(Vec::new()),
+            old_drop_hook_instances: Mutex::new(Vec::new()),
             finalizer_queue: FinalizerQueue::new(),
             watched_futures: Mutex::new(Vec::new()),
             user_drops: crate::collector::UserDrops::default(),
-            ever_registered_cleanup: AtomicBool::new(false),
+            ever_registered_drop_hook: AtomicBool::new(false),
             external_bytes_since_gc: AtomicUsize::new(0),
             young_external_bytes_live: AtomicUsize::new(0),
             old_external_bytes_since_major: AtomicUsize::new(0),
@@ -984,13 +984,14 @@ impl Heap {
     }
 
     #[inline]
-    pub fn register_cleanup_instance(&self, obj: ThinPtr<InstanceObject>) {
-        self.ever_registered_cleanup.store(true, Ordering::Release);
+    pub fn register_drop_hook_instance(&self, obj: ThinPtr<InstanceObject>) {
+        self.ever_registered_drop_hook
+            .store(true, Ordering::Release);
         let addr = obj.addr().as_ptr() as usize;
         if self.in_nursery(addr) {
-            self.young_cleanup_instances.lock().unwrap().push(obj);
+            self.young_drop_hook_instances.lock().unwrap().push(obj);
         } else {
-            self.old_cleanup_instances.lock().unwrap().push(obj);
+            self.old_drop_hook_instances.lock().unwrap().push(obj);
         }
     }
 
@@ -1024,25 +1025,30 @@ impl Heap {
     }
 
     #[inline]
-    pub fn has_cleanup_activity(&self) -> bool {
-        self.ever_registered_cleanup.load(Ordering::Acquire)
+    pub fn has_drop_hook_activity(&self) -> bool {
+        self.ever_registered_drop_hook.load(Ordering::Acquire)
             || self.finalizer_queue.enqueued_epoch() > 0
     }
 
-    pub fn enqueue_all_remaining_cleanups_for_shutdown(&self) -> u64 {
+    pub fn enqueue_all_remaining_drop_hooks_for_shutdown(&self) -> u64 {
         let mut fq = self.finalizer_queue.inner.lock().unwrap();
-        for list in [&self.young_cleanup_instances, &self.old_cleanup_instances] {
+        for list in [
+            &self.young_drop_hook_instances,
+            &self.old_drop_hook_instances,
+        ] {
             let mut guard = list.lock().unwrap();
             for inst in guard.drain(..) {
                 if unsafe { inst.cast::<Object>().as_ref() }
                     .flags()
-                    .contains(bex2_heap_types::ObjectHeaderFlags::CLEANED_UP)
+                    .contains(bex2_heap_types::ObjectHeaderFlags::DROP_HOOK_STARTED)
                 {
                     continue;
                 }
-                if let Some(cleanup_idx) = unsafe { inst.as_ref().class().as_ref().cleanup().get() }
+                if let Some(drop_method_index) =
+                    unsafe { inst.as_ref().class().as_ref().drop_hook().get() }
                 {
-                    self.finalizer_queue.push_locked(&mut fq, inst, cleanup_idx);
+                    self.finalizer_queue
+                        .push_locked(&mut fq, inst, drop_method_index);
                 }
             }
         }

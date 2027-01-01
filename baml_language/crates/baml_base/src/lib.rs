@@ -19,8 +19,8 @@ pub use lang::*;
 pub use language::*;
 pub use source_path::{InvalidSourcePath, SourcePath};
 
-pub const CLEANUP_METHOD: &str = "cleanup";
+pub const DROP_METHOD: &str = "drop";
 
-pub const CLEANUP_INTERFACE: LangItem = lang_item!(Baml: Cleanup);
+pub const DROP_INTERFACE: LangItem = lang_item!(Baml: Drop);
 
 pub const PANIC_INTERFACE: LangItem = lang_item!(Baml: panics.Panic);

@@ -1099,7 +1099,7 @@ pub struct BexTask {
     pub is_root: bool,
     pub is_finalizer: bool,
     /// `true` for `run_finalizer_queue` and any descendant task spawned (transitively) inside a
-    /// `baml.Cleanup` hook; prevents self-deadlock on `baml.sys.collect_garbage()`.
+    /// `baml.Drop` hook; prevents self-deadlock on `baml.sys.collect_garbage()`.
     pub in_finalizer_scope: bool,
     pub active_finalizer_epoch: u64,
     /// `true` if `SwitchFrame.(res_hdr, res_pay)` holds a valid GC-traced [`Value`].

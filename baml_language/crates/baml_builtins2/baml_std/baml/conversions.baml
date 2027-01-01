@@ -170,23 +170,23 @@ function _to_string_primitive(value: int | float | bool | null) -> string throws
     `
 }
 
-/// (internal) Run-once guard for a class's `baml.Cleanup.cleanup` finalizer
+/// (internal) Run-once guard for a class's `baml.Drop.drop` finalizer
 /// (BEP-042 / BEP-093), emitted into the method's MIR prologue as
-/// `if (!baml._cleanup_begin(self)) { return; }`.
+/// `if (!baml._drop_begin(self)) { return; }`.
 ///
 /// Atomically test-and-sets the receiver instance's per-instance "cleaned"
 /// latch and returns `true` only on the *first* invocation, so the body runs
-/// once. A second `cleanup` on the same instance — from an explicit call, a
+/// once. A second `drop` on the same instance — from an explicit call, a
 /// `defer`, or the GC finalizer — returns `false` and the body is skipped. The
-/// latch is set on entry, so a `cleanup` that panics still counts as cleaned
+/// latch is set on entry, so a `drop` that panics still counts as cleaned
 /// (BEP-042). A non-instance receiver returns `true` defensively; the guard is
-/// only emitted for in-body `implements baml.Cleanup` methods, whose `self` is
+/// only emitted for in-body `implements baml.Drop` methods, whose `self` is
 /// always a class instance.
 //baml:trust_me_bro
-function _cleanup_begin(value: unknown) -> bool throws never {
+function _drop_begin(value: unknown) -> bool throws never {
     `
         bb0: {
-            _0 = heap.cleanup_begin(copy _1);
+            _0 = heap.drop_begin(copy _1);
             return;
         }
     `

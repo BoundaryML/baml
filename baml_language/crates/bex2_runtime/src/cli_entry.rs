@@ -287,7 +287,7 @@ pub unsafe fn run_packed_cli(
             unsafe {
                 report_exception(scheduler, worker, "initialization failed", exc, ctx, stderr);
             }
-            if worker.heap().has_cleanup_activity() {
+            if worker.heap().has_drop_hook_activity() {
                 scheduler.drain_all_finalizers_for_exit(worker);
             }
             return 1;
@@ -485,7 +485,7 @@ pub unsafe fn run_packed_cli(
         0
     };
 
-    if worker.heap().has_cleanup_activity() {
+    if worker.heap().has_drop_hook_activity() {
         scheduler.drain_all_finalizers_for_exit(worker);
     }
 

@@ -94,7 +94,7 @@ pub enum Rule {
     UnknownMember,
     /// Every `IntrinsicOp::KeepAlive` operand reads a definitely-initialized
     /// local on every path from entry.
-    CleanupKeepAlive,
+    DropHookKeepAlive,
 }
 
 impl Rule {
@@ -122,7 +122,7 @@ impl Rule {
         Rule::TypeArguments,
         Rule::GroundProjection,
         Rule::UnknownMember,
-        Rule::CleanupKeepAlive,
+        Rule::DropHookKeepAlive,
     ];
 
     /// Whether the verifier asserts this rule. A rule is asserted once MIR
@@ -163,7 +163,7 @@ impl Rule {
             | Rule::OperandKind
             | Rule::NullCompare
             | Rule::UntestedNarrow
-            | Rule::CleanupKeepAlive => true,
+            | Rule::DropHookKeepAlive => true,
         }
     }
 
@@ -202,7 +202,7 @@ impl Rule {
             Rule::TypeArguments => "type-arguments",
             Rule::GroundProjection => "ground-projection",
             Rule::UnknownMember => "unknown-member",
-            Rule::CleanupKeepAlive => "cleanup-keep-alive",
+            Rule::DropHookKeepAlive => "drop-hook-keep-alive",
         }
     }
 
@@ -272,7 +272,7 @@ impl Rule {
                 "a local declared with a projection whose base has no type variable"
             }
             Rule::UnknownMember => "a local declared with a union that has an `unknown` member",
-            Rule::CleanupKeepAlive => {
+            Rule::DropHookKeepAlive => {
                 "a `keep_alive` intrinsic reading a local not definitely assigned on every path"
             }
         }
@@ -966,8 +966,8 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                 }
             }
         }
-        if self.wants(Rule::CleanupKeepAlive) {
-            self.check_cleanup_keep_alives(body, arity);
+        if self.wants(Rule::DropHookKeepAlive) {
+            self.check_drop_hook_keep_alives(body, arity);
         }
         if self.wants(Rule::UntestedNarrow) {
             let unproven = super::narrowing::unproven(
@@ -1008,7 +1008,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
-    fn check_cleanup_keep_alives(&mut self, body: &MirFunctionBody, arity: usize) {
+    fn check_drop_hook_keep_alives(&mut self, body: &MirFunctionBody, arity: usize) {
         let has_keep_alive = body.blocks.iter().any(|block| {
             block.statements.iter().any(|stmt| {
                 matches!(
@@ -1150,7 +1150,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                                 && !assigned[local.0]
                             {
                                 self.report(
-                                    Rule::CleanupKeepAlive,
+                                    Rule::DropHookKeepAlive,
                                     Site::Statement {
                                         block: BlockId(idx),
                                         index: stmt_idx,
@@ -3603,10 +3603,13 @@ mod intrinsic_tests {
 
         let mut bad_fn = as_function(&make_body(false));
         bad_fn.arity = 1;
-        assert_eq!(judge(&lookup, &bad_fn, Rule::CleanupKeepAlive), (1, true));
+        assert_eq!(judge(&lookup, &bad_fn, Rule::DropHookKeepAlive), (1, true));
 
         let mut good_fn = as_function(&make_body(true));
         good_fn.arity = 1;
-        assert_eq!(judge(&lookup, &good_fn, Rule::CleanupKeepAlive), (0, false));
+        assert_eq!(
+            judge(&lookup, &good_fn, Rule::DropHookKeepAlive),
+            (0, false)
+        );
     }
 }

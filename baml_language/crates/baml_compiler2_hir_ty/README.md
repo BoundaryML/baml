@@ -103,7 +103,7 @@ Inference is keyed by `baml_compiler2_hir::body::BodyOwnerId` (`Function(Functio
 | `tags.rs` | Typed declaration tag (`@Path(...)`) resolution, interface checks, and compile-time argument extraction |
 | `defaults.rs` | Parameter default ordering and validation diagnostics |
 | `json_attrs.rs` | `@json` serialization tag validation and `baml.ToJson` / `baml.FromJson` override tracking |
-| `layout.rs` | Class/enum/interface/alias head & field layout helpers, panic/cleanup metadata |
+| `layout.rs` | Class/enum/interface/alias head & field layout helpers, panic/drop metadata |
 | `package_interface.rs` | Cross-package typed interface export/import, digests, and resolution contexts |
 | `extern_loc.rs` | Unified references (`FunctionRef`, `ClassRef`, etc.) across source and mounted BCU packages |
 | `render.rs` | Viewpoint-aware type spelling (`Viewpoint`, `Spell`) for diagnostics and IDE display |

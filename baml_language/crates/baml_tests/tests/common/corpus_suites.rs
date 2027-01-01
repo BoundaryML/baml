@@ -629,7 +629,7 @@ macro_rules! for_each_corpus_suite {
                 files = [
                     "anyclass_reflection_phase1/anyclass_fields_and_metadata/anyclass_fields_and_metadata.baml",
                     "bound_method_assignment/specialized_bound_methods/specialized_bound_methods.baml",
-                    "cleanup/generic_hooks_type_args/generic_hooks_type_args.baml",
+                    "drop/generic_hooks_type_args/generic_hooks_type_args.baml",
                     "from_json_interface/nested_generic_envelope/nested_generic_envelope.baml",
                     "item_projections/projection_keeps_interface_args/projection_keeps_interface_args.baml",
                     "map_hash/suspending_hooks/suspending_hooks.baml",
@@ -708,8 +708,8 @@ macro_rules! for_each_corpus_suite {
                     "spawn_panics/spawn_panics.baml",
                     "spawn_basic/par_sum_work_stealing.baml",
                     "panic_channel/user_panic_classes.baml",
-                    "cleanup/cleanup.baml",
-                    "cleanup/cleanup_shared_counter.baml",
+                    "drop/drop.baml",
+                    "drop/drop_shared_counter.baml",
                     "gc/stw_safepoint_tight_loop.baml",
                 ],
                 excludes = [

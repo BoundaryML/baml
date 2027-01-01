@@ -3496,12 +3496,12 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.eval_ty_templates(type_arg_templates, "AggregateKind::Class")?;
                 let eval_fields = self.lower_operands(fields, unwind)?;
 
-                let (generic_count, field_count, has_cleanup, is_panic) =
+                let (generic_count, field_count, has_drop_hook, is_panic) =
                     match &self.program.type_def(*class).1.decl {
                         LocalTypeDecl::Class(cls) => (
                             cls.generic_param_count as usize,
                             cls.fields.len(),
-                            cls.cleanup.is_some(),
+                            cls.drop_hook.is_some(),
                             cls.is_panic,
                         ),
                         _ => (0, eval_fields.len(), false, false),
@@ -3521,7 +3521,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let alloc_size = instance_alloc_size(slot_count);
                 let class_ptr = self.load_meta_ptr(MetaTable::Class, *class);
 
-                // Finalizable instances (or classes with cleanup hooks), oversized
+                // Finalizable instances (or classes with drop hooks), oversized
                 // instances (`alloc_size > LARGE_OBJECT_THRESHOLD`, which allocate in LOS),
                 // and `RuntimeProfile::Checked` go through `baml_rt_alloc_instance`
                 // and MUST initialize every slot through the card-table write
@@ -3529,7 +3529,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 // bump-allocation path produces a `FreshNurseryPtr` witness
                 // permitted to use unbarriered `store_fresh_nursery_slot` (`NB-06`).
                 let (inst_val, fresh) = if *finalizable
-                    || has_cleanup
+                    || has_drop_hook
                     || alloc_size > LARGE_OBJECT_THRESHOLD
                     || self.profile == RuntimeProfile::Checked
                 {

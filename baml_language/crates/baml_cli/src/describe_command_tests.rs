@@ -1504,8 +1504,8 @@ fn render_keyword_defer() {
 }
 
 #[test]
-fn render_keyword_cleanup() {
-    let output = capture_keyword("cleanup");
+fn render_keyword_drop() {
+    let output = capture_keyword("drop");
     insta::assert_snapshot!(output);
 }
 
@@ -1534,9 +1534,9 @@ fn render_keyword_patterns() {
 }
 
 #[test]
-fn dispatch_defer_and_cleanup_resolve_to_keyword() {
+fn dispatch_defer_and_drop_resolve_to_keyword() {
     let db = simple_project();
-    for name in ["defer", "cleanup"] {
+    for name in ["defer", "drop"] {
         assert!(
             matches!(
                 dispatch(&db, package(&db), name),

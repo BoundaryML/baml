@@ -18,5 +18,5 @@ pub(crate) fn may_finalize(db: &dyn crate::Db, caller: SourceRoot, class: &Class
     if root != caller && root.kind(db) != SourceRootKind::Stdlib {
         return true;
     }
-    baml_compiler2_hir_ty::layout::class_cleanup_method(db, class).is_some()
+    baml_compiler2_hir_ty::layout::class_drop_method(db, class).is_some()
 }

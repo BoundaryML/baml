@@ -1,75 +1,75 @@
-// BEP-042 / BEP-093 `baml.Cleanup` finalizer tests.
+// BEP-042 / BEP-093 `baml.Drop` finalizer tests.
 //
-// A class registers a finalizer via an in-body `implements baml.Cleanup { function cleanup(self) -> void throws never { ... } }`.
-// Explicit user calls to `cleanup()` are a compile error (E0195); the finalizer
+// A class registers a finalizer via an in-body `implements baml.Drop { function drop(self) -> void throws never { ... } }`.
+// Explicit user calls to `drop()` are a compile error (E0195); the finalizer
 // body runs automatically when the garbage collector reclaims an unreachable
 // instance, at most once per instance.
 
-// A class whose `cleanup` appends a marker to its own `log` field, so the
+// A class whose `drop` appends a marker to its own `log` field, so the
 // number of markers observed after GC is exactly the number of times the
 // body ran.
-class CleanupResource {
+class DropResource {
     log: string[],
 
-    implements baml.Cleanup {
-        function cleanup(self) -> void {
+    implements baml.Drop {
+        function drop(self) -> void {
             self.log.push("cleaned");
         }
     }
 }
 
-function abandon_cleanup_resource(log: string[]) -> void {
-    let _r = CleanupResource { log };
+function abandon_drop_resource(log: string[]) -> void {
+    let _r = DropResource { log };
 }
 
 // GC runs the finalizer once for an unreachable instance; a second GC does not
 // re-run it.
-function cleanup_gc_runs_once_main() -> string[] {
+function drop_gc_runs_once_main() -> string[] {
     let log: string[] = [];
-    abandon_cleanup_resource(log);
+    abandon_drop_resource(log);
     baml.sys.collect_garbage();
     baml.sys.collect_garbage();
     log
 }
 
-test "cleanup_runs_once_on_gc" {
-    assert.equal(cleanup_gc_runs_once_main(), ["cleaned"])
+test "drop_runs_once_on_gc" {
+    assert.equal(drop_gc_runs_once_main(), ["cleaned"])
 }
 
 // Distinct instances each run their finalizer once when reclaimed by GC.
-function abandon_two_cleanup_resources(log_a: string[], log_b: string[]) -> void {
-    let _a = CleanupResource { log: log_a };
-    let _b = CleanupResource { log: log_b };
+function abandon_two_drop_resources(log_a: string[], log_b: string[]) -> void {
+    let _a = DropResource { log: log_a };
+    let _b = DropResource { log: log_b };
 }
 
-function cleanup_per_instance_main() -> int {
+function drop_per_instance_main() -> int {
     let log_a: string[] = [];
     let log_b: string[] = [];
-    abandon_two_cleanup_resources(log_a, log_b);
+    abandon_two_drop_resources(log_a, log_b);
     baml.sys.collect_garbage();
     log_a.length() + log_b.length()
 }
 
-test "cleanup_runs_once_per_distinct_instance" {
-    assert.equal(cleanup_per_instance_main(), 2)
+test "drop_runs_once_per_distinct_instance" {
+    assert.equal(drop_per_instance_main(), 2)
 }
 
-// Explicit `throws never` matches `baml.Cleanup.cleanup` directly and runs on GC.
-class CleanupThrowsNeverR {
+// Explicit `throws never` matches `baml.Drop.drop` directly and runs on GC.
+class DropThrowsNeverR {
     log: string[],
 
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never {
+    implements baml.Drop {
+        function drop(self) -> void throws never {
             self.log.push("cleaned");
         }
     }
 }
 
 function abandon_throws_never(log: string[]) -> void throws never {
-    let _r = CleanupThrowsNeverR { log };
+    let _r = DropThrowsNeverR { log };
 }
 
-function cleanup_throws_never_main() -> string[] {
+function drop_throws_never_main() -> string[] {
     let log: string[] = [];
     abandon_throws_never(log);
     baml.sys.collect_garbage();
@@ -77,16 +77,16 @@ function cleanup_throws_never_main() -> string[] {
     log
 }
 
-test "cleanup_with_explicit_throws_never_is_accepted" {
-    assert.equal(cleanup_throws_never_main(), ["cleaned"])
+test "drop_with_explicit_throws_never_is_accepted" {
+    assert.equal(drop_throws_never_main(), ["cleaned"])
 }
 
 // The GC path is separately observable through an alias held by the caller.
 class Resource {
     log: string[],
 
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never {
+    implements baml.Drop {
+        function drop(self) -> void throws never {
             self.log.push("cleaned");
         }
     }
@@ -97,7 +97,7 @@ function abandon(log: string[]) -> void throws never {
     resource.log.push("created");
 }
 
-test "collect_garbage runs unreachable cleanup before returning" {
+test "collect_garbage runs unreachable drop before returning" {
     let log: string[] = [];
     abandon(log);
     baml.sys.collect_garbage();
@@ -106,7 +106,7 @@ test "collect_garbage runs unreachable cleanup before returning" {
     assert.equal(log[1], "cleaned")
 }
 
-// A `baml.Cleanup` local must stay rooted until its lexical scope exits, even
+// A `baml.Drop` local must stay rooted until its lexical scope exits, even
 // after the last field read (`resource.log`) and even when a callee forces GC.
 function push_after_gc(log: string[]) -> void throws never {
     baml.sys.collect_garbage();
@@ -119,7 +119,7 @@ function use_field_across_gc(log: string[]) -> void throws never {
     assert.equal(log, ["used"]);
 }
 
-test "cleanup local stays alive until lexical scope exit across GC" {
+test "drop local stays alive until lexical scope exit across GC" {
     let log: string[] = [];
     use_field_across_gc(log);
     baml.sys.collect_garbage();
@@ -131,14 +131,14 @@ function use_param_across_gc(resource: Resource) -> void throws never {
     assert.equal(resource.log, ["used"]);
 }
 
-test "cleanup parameter stays alive until function exit across GC" {
+test "drop parameter stays alive until function exit across GC" {
     let log: string[] = [];
     use_param_across_gc(Resource { log });
     baml.sys.collect_garbage();
     assert.equal(log, ["used", "cleaned"])
 }
 
-test "cleanup local in inner block is collected after block exit" {
+test "drop local in inner block is collected after block exit" {
     let log: string[] = [];
     {
         let resource = Resource { log };
@@ -151,7 +151,7 @@ test "cleanup local in inner block is collected after block exit" {
 }
 
 // Unused named binding (`let _guard = ...`) stays alive until its block exits.
-test "unused cleanup binding stays alive until block exit" {
+test "unused drop binding stays alive until block exit" {
     let log: string[] = [];
     {
         let _guard = Resource { log };
@@ -168,22 +168,22 @@ class ResourceWrapper {
     inner: Resource,
 }
 
-class CleanupBox<T> {
+class DropBox<T> {
     value: T,
 }
 
-class CleanupNode {
-    next: CleanupNode?,
+class DropNode {
+    next: DropNode?,
     resource: Resource,
 }
 
-function with_generic_cleanup<T>(x: T, log: string[]) -> void throws never {
+function with_generic_drop<T>(x: T, log: string[]) -> void throws never {
     let _held = x;
     push_after_gc(log);
     assert.equal(log, ["used"]);
 }
 
-test "cleanup inside containers wrappers generics unions any and recursive classes" {
+test "drop inside containers wrappers generics unions any and recursive classes" {
     // 1. Small list
     let list_log: string[] = [];
     {
@@ -249,10 +249,10 @@ test "cleanup inside containers wrappers generics unions any and recursive class
     baml.sys.collect_garbage();
     assert.equal(wrap_log, ["used", "cleaned"]);
 
-    // 7. Generic class instantiation `CleanupBox<Resource>`
+    // 7. Generic class instantiation `DropBox<Resource>`
     let box_log: string[] = [];
     {
-        let b = CleanupBox {
+        let b = DropBox {
             value: Resource { log: box_log },
         };
         push_after_gc(b.value.log);
@@ -263,7 +263,7 @@ test "cleanup inside containers wrappers generics unions any and recursive class
 
     // 8. Generic function parameter `T`
     let gen_log: string[] = [];
-    with_generic_cleanup(Resource { log: gen_log }, gen_log);
+    with_generic_drop(Resource { log: gen_log }, gen_log);
     baml.sys.collect_garbage();
     assert.equal(gen_log, ["used", "cleaned"]);
 
@@ -278,10 +278,10 @@ test "cleanup inside containers wrappers generics unions any and recursive class
     baml.sys.collect_garbage();
     assert.equal(any_log, ["used", "cleaned"]);
 
-    // 10. Recursive class (cycle-safe `ty_may_contain_cleanup`)
+    // 10. Recursive class (cycle-safe `ty_may_contain_drop_hook`)
     let rec_log: string[] = [];
     {
-        let node = CleanupNode {
+        let node = DropNode {
             next: null,
             resource: Resource { log: rec_log },
         };
@@ -294,7 +294,7 @@ test "cleanup inside containers wrappers generics unions any and recursive class
 
 // Loops with `break` and `continue`: local stays alive for its iteration and
 // becomes collectible once the iteration ends or breaks out.
-test "cleanup local in loop iterations and break continue" {
+test "drop local in loop iterations and break continue" {
     let logs: string[][] = [[], [], []];
     let i = 0;
     while (i < 3) {
@@ -324,7 +324,7 @@ function replace_after_gc(old_log: string[], new_log: string[]) -> Resource thro
     Resource { log: new_log }
 }
 
-test "reassignment keeps old cleanup alive across RHS evaluation" {
+test "reassignment keeps old drop alive across RHS evaluation" {
     let old_log: string[] = [];
     let new_log: string[] = [];
     {
@@ -352,7 +352,7 @@ function early_exit_in_initializer(cond: bool, log: string[]) -> string throws n
     "done"
 }
 
-test "early return inside cleanup initializer is safe" {
+test "early return inside drop initializer is safe" {
     let log1: string[] = [];
     assert.equal(early_exit_in_initializer(true, log1), "early");
     baml.sys.collect_garbage();
@@ -365,7 +365,7 @@ test "early return inside cleanup initializer is safe" {
 }
 
 // Interaction with `defer` (both normal exit and unwind on `throw`) and `catch`.
-function cleanup_with_defer_normal(log: string[]) -> void throws never {
+function drop_with_defer_normal(log: string[]) -> void throws never {
     let resource = Resource { log };
     defer {
         push_after_gc(resource.log);
@@ -380,7 +380,7 @@ function make_err_after_gc(log: string[]) -> string throws never {
     "boom"
 }
 
-function cleanup_with_defer_and_throw(log: string[]) -> void throws string {
+function drop_with_defer_and_throw(log: string[]) -> void throws string {
     let resource = Resource { log };
     defer {
         push_after_gc(resource.log);
@@ -389,14 +389,14 @@ function cleanup_with_defer_and_throw(log: string[]) -> void throws string {
     throw make_err_after_gc(resource.log);
 }
 
-test "cleanup stays alive through defer and throw unwind" {
+test "drop stays alive through defer and throw unwind" {
     let normal_log: string[] = [];
-    cleanup_with_defer_normal(normal_log);
+    drop_with_defer_normal(normal_log);
     baml.sys.collect_garbage();
     assert.equal(normal_log, ["body", "used", "cleaned"]);
 
     let throw_log: string[] = [];
-    let caught = cleanup_with_defer_and_throw(throw_log) catch (e) {
+    let caught = drop_with_defer_and_throw(throw_log) catch (e) {
         string => e,
     };
     assert.equal(caught, "boom");
@@ -423,7 +423,7 @@ function make_nullable_resource(log: string[]) -> Resource? throws never {
     Resource { log }
 }
 
-test "anonymous cleanup temporary stays alive for statement then collects" {
+test "anonymous drop temporary stays alive for statement then collects" {
     let log: string[] = [];
     push_after_gc(Resource { log }.log);
     baml.sys.collect_garbage();
@@ -442,7 +442,7 @@ function short_circuit_with_temp(cond: bool, log: string[]) -> bool throws never
     cond && check_after_gc(Resource { log }.log)
 }
 
-test "anonymous cleanup temporary in short-circuit branch" {
+test "anonymous drop temporary in short-circuit branch" {
     let true_log: string[] = [];
     let ok_true = short_circuit_with_temp(true, true_log);
     assert.equal(ok_true, true);
@@ -457,7 +457,7 @@ test "anonymous cleanup temporary in short-circuit branch" {
     assert.equal(false_log, [])
 }
 
-test "anonymous cleanup temporary in let initializer collects right after let" {
+test "anonymous drop temporary in let initializer collects right after let" {
     let log: string[] = [];
     let s = read_after_gc(Resource { log }.log);
     assert.equal(s, "ok");
@@ -477,13 +477,13 @@ function make_big_resource_array(log: string[]) -> Resource[] throws never {
     big
 }
 
-// Scenario 1: Defaulted parameter holding a Cleanup value (explicit & omitted).
+// Scenario 1: Defaulted parameter holding a Drop value (explicit & omitted).
 function use_default_param(log: string[], r: Resource = Resource { log }) -> void throws never {
     push_after_gc(r.log);
     assert.equal(log, ["used"]);
 }
 
-test "scenario 1: defaulted cleanup parameter stays alive until function exit" {
+test "scenario 1: defaulted drop parameter stays alive until function exit" {
     let explicit_log: string[] = [];
     use_default_param(explicit_log, r = Resource { log: explicit_log });
     baml.sys.collect_garbage();
@@ -495,7 +495,7 @@ test "scenario 1: defaulted cleanup parameter stays alive until function exit" {
     assert.equal(default_log, ["used", "cleaned"])
 }
 
-// Scenario 2: Defaulted parameter whose default expression creates an anonymous Cleanup temp.
+// Scenario 2: Defaulted parameter whose default expression creates an anonymous Drop temp.
 function with_default_temp(log: string[], s: string = read_after_gc(Resource { log }.log)) -> string
     throws never
 {
@@ -514,13 +514,13 @@ test "scenario 2: defaulted param temp does not break explicit or default call" 
     assert.equal(default_log, ["read", "cleaned"])
 }
 
-// Scenario 3A: Closure capturing a Cleanup local.
+// Scenario 3A: Closure capturing a Drop local.
 function make_closure_holding_resource(log: string[]) -> () -> int throws never {
     let r = Resource { log };
     () -> int throws never { r.log.length() }
 }
 
-test "scenario 3a: closure capturing cleanup stays alive until block exit" {
+test "scenario 3a: closure capturing drop stays alive until block exit" {
     let log: string[] = [];
     {
         let _f = make_closure_holding_resource(log);
@@ -536,7 +536,7 @@ function await_and_discard(fut: baml.future.Future<Resource, never>) -> void thr
     let _ = await fut;
 }
 
-test "scenario 3b: future holding cleanup stays alive until block exit" {
+test "scenario 3b: future holding drop stays alive until block exit" {
     let log: string[] = [];
     {
         let _fut = spawn { Resource { log } };
@@ -550,21 +550,21 @@ test "scenario 3b: future holding cleanup stays alive until block exit" {
     assert.equal(log, ["used", "cleaned"])
 }
 
-// Scenario 4: Call to a `-> never` function while Cleanup local is in scope.
+// Scenario 4: Call to a `-> never` function while Drop local is in scope.
 function fail_after_gc(log: string[]) -> never throws string {
     baml.sys.collect_garbage();
     log.push("before_throw");
     throw "boom";
 }
 
-function call_never_with_cleanup(log: string[]) -> void throws string {
+function call_never_with_drop(log: string[]) -> void throws string {
     let r = Resource { log };
     fail_after_gc(r.log);
 }
 
-test "scenario 4: cleanup local stays alive during call to never function" {
+test "scenario 4: drop local stays alive during call to never function" {
     let log: string[] = [];
-    let caught = call_never_with_cleanup(log) catch (e) {
+    let caught = call_never_with_drop(log) catch (e) {
         string => e,
     };
     assert.equal(caught, "boom");
@@ -598,7 +598,7 @@ test "scenario 5: guarded match scrutinee stays alive across reassignment in gua
 }
 
 // Scenario 6: Chained `let a: let b = Resource { log };` binding.
-test "scenario 6: chained let alias keeps cleanup alive after primary is reassigned" {
+test "scenario 6: chained let alias keeps drop alive after primary is reassigned" {
     let log1: string[] = [];
     let log2: string[] = [];
     {
@@ -614,8 +614,8 @@ test "scenario 6: chained let alias keeps cleanup alive after primary is reassig
     assert.equal(log2, ["used", "cleaned"])
 }
 
-// Scenario 7: Custom Iterator implementing baml.Cleanup in a `for` loop.
-class CleanupIter {
+// Scenario 7: Custom Iterator implementing baml.Drop in a `for` loop.
+class DropIter {
     log: string[],
     emitted: bool,
 
@@ -641,18 +641,18 @@ class CleanupIter {
         }
     }
 
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never {
+    implements baml.Drop {
+        function drop(self) -> void throws never {
             self.log.push("cleaned");
         }
     }
 }
 
-test "scenario 7: cleanup iterator stays alive during for loop body" {
+test "scenario 7: drop iterator stays alive during for loop body" {
     let log: string[] = [];
     {
         for (
-            let item_log in CleanupIter {
+            let item_log in DropIter {
                 log,
                 emitted: false,
             }
@@ -729,7 +729,7 @@ test "scenario 9: captured resource, anonymous match/if-let, for-in, while-let" 
 // Concurrent-GC multi-run testsets without explicit `collect_garbage()` inside
 // `abandon()`, reproducing real-world cross-task GC contention under parallel
 // test execution (`max_concurrency > 1`).
-testset "concurrent_gc_cleanup_contention" {
+testset "concurrent_gc_drop_contention" {
     for (let i = 0; i < 4; i += 1) {
         test "abandon stays ordered under concurrent allocation " + i.to_string() with
             testing.Quorum(5, 5),

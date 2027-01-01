@@ -209,7 +209,7 @@ macro_rules! with_runtime_imports {
             ArrayConcat / array_concat : Anchored "baml_rt_array_concat" (Ptr, Value, Value, Ptr) -> () [Out], GC, Always;
             ArrayFilled / array_filled : Anchored "baml_rt_array_filled" (Ptr, I64, Value, Ptr, Ptr) -> () [Out], GC, Always;
             ArrayIsPrimitive / array_is_primitive : Leaf "baml_rt_array_is_primitive" (Value) -> (I64) [WordBool], NONE, Always;
-            CleanupBegin / cleanup_begin : Leaf "baml_rt_cleanup_begin" (Value) -> (I64) [WordBool], NONE, Always;
+            DropBegin / drop_begin : Leaf "baml_rt_drop_begin" (Value) -> (I64) [WordBool], NONE, Always;
             ArrayPrimitiveSort / array_primitive_sort : Anchored "baml_rt_array_primitive_sort" (Ptr, Value, Ptr) -> () [Out], GC_THROW, Always;
             ArrayRemoveAt / array_remove_at : Anchored "baml_rt_array_remove_at" (Ptr, Value, I64, Ptr) -> () [Out], GC, Always;
             ArrayInsert / array_insert : Anchored "baml_rt_array_insert" (Ptr, Value, Value, I64) -> (I64) [Int], GC_THROW, Always;

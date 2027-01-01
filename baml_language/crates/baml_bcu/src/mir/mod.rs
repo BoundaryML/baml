@@ -491,7 +491,7 @@ pub enum IntrinsicOp {
     ApplyTraceHook,
     BuiltinTraceHook(BuiltinTraceHook),
     /// Keep the operand's GC root alive in stack maps until this program point
-    /// (lexical scope exit for locals that may hold a `baml.Cleanup` instance).
+    /// (lexical scope exit for locals that may hold a `baml.Drop` instance).
     KeepAlive,
 }
 

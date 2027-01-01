@@ -2594,8 +2594,8 @@ function plain(x: int) -> int throws never { x + 1 }
 class Res {
     id: int,
 
-    implements baml.Cleanup {
-        function cleanup(self) -> null {
+    implements baml.Drop {
+        function drop(self) -> null {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
             null
         }
@@ -2606,7 +2606,7 @@ function make(n: int) -> int throws never {
     r.id
 }
 "#;
-    let h = Host::load(&pack_shared("boundary_wait_cleanup", src), false);
+    let h = Host::load(&pack_shared("boundary_wait_drop", src), false);
     assert_eq!(h.func("make")["may_wait"], true);
     if !cfg!(any(
         target_arch = "aarch64",

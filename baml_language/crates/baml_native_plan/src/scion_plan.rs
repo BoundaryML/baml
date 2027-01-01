@@ -533,7 +533,7 @@ impl BakedScionArena {
 ///   native Cranelift, or `Symbol::External(HostSymbol::WasmTableEntry(slot))` on
 ///   WebAssembly) for each local compiled function that has a trampoline.
 /// - `class_hooks` maps local class `TypeDefId`s to `(hook_method_name, entry_symbol)`
-///   for generated hook adapters (`$cleanup`, `$eq`, `$hash`, `$to_string`, etc.).
+///   for generated hook adapters (`$drop`, `$eq`, `$hash`, `$to_string`, etc.).
 /// - `surface_bytes` is the new package's `BcuMeta::encode_artifact()` payload
 ///   baked into `PackageObject::surface` so downstream packages can mount it!
 #[expect(clippy::too_many_lines)]
@@ -1672,9 +1672,9 @@ fn bake_class<C>(
     }
     method_entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let cleanup = method_entries
+    let drop_hook = method_entries
         .iter()
-        .position(|(name, _)| name == HookKind::Cleanup.method())
+        .position(|(name, _)| name == HookKind::Drop.method())
         .map(|i| u32::try_from(i).expect("method index fits u32"));
 
     let fields: Vec<ClassFieldRecipe<HostSymbol>> = cls
@@ -1716,7 +1716,7 @@ fn bake_class<C>(
                     value: BakedPtr::Local(ptr),
                 })
                 .collect(),
-            cleanup,
+            drop_hook,
             tags: class_tags,
             rust_payload: RustPayloadKind::None,
             fields,

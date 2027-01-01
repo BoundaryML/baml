@@ -61,7 +61,7 @@ pub enum FuncUse {
     GenericFunction,
     InlineCallee,
     ClassMethod,
-    Cleanup,
+    DropHook,
     InterfaceDefault,
     TupleCompareDefault,
     ImplMethod,
@@ -826,8 +826,8 @@ macro_rules! make_mir_visitor {
                         for (_, func) in &$($mut)? class.methods {
                             flow!($mode, self.visit_func(func, FuncUse::ClassMethod));
                         }
-                        if let Some(func) = &$($mut)? class.cleanup {
-                            flow!($mode, self.visit_func(func, FuncUse::Cleanup));
+                        if let Some(func) = &$($mut)? class.drop_hook {
+                            flow!($mode, self.visit_func(func, FuncUse::DropHook));
                         }
                         for tag in &$($mut)? class.tags {
                             flow!($mode, self.visit_type_def(&$($mut)? tag.tag_class));

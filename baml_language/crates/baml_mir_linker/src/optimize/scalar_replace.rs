@@ -250,12 +250,12 @@ impl Instances<'_, '_> {
 }
 
 impl InstanceTypes for Instances<'_, '_> {
-    /// Finalizers (BEP-042 `cleanup`) and host media classes are observable
+    /// Finalizers (BEP-042 `drop`) and host media classes are observable
     /// heap objects. The class table settles which have one, so a
     /// construction's own conservative flag is not needed.
     fn replaceable(&self, class: TypeDefId, _finalizable: bool) -> Option<usize> {
         let class = self.class(class)?;
-        (class.cleanup.is_none() && class.media.is_none()).then_some(class.fields.len())
+        (class.drop_hook.is_none() && class.media.is_none()).then_some(class.fields.len())
     }
 
     fn declared_primitive(&self, instance: Instance<'_>, field: usize) -> Option<RuntimeTy> {

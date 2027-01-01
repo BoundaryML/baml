@@ -1085,12 +1085,12 @@ impl BexScheduler {
     }
 
     pub fn drain_all_finalizers_for_exit(self: &Arc<Self>, worker: &mut OSWorker) {
-        if self.runtime.heap.has_cleanup_activity() {
+        if self.runtime.heap.has_drop_hook_activity() {
             force_major_gc(worker);
             let target = self
                 .runtime
                 .heap
-                .enqueue_all_remaining_cleanups_for_shutdown();
+                .enqueue_all_remaining_drop_hooks_for_shutdown();
             if target > self.runtime.heap.finalizer_queue().completed_epoch() {
                 let _ = self.drain_finalizers_until(worker, target, finalizer_shutdown_timeout());
             }

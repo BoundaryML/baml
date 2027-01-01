@@ -24,7 +24,7 @@ pub enum ThreadModel {
 /// The runtime enforces [`ThreadModel::Single`], so the conditions below only
 /// pick the programs whose BAML code has nothing to run in parallel (Rust
 /// futures, such as network I/O, still do): those where no `spawn`,
-/// no finalizer task running `cleanup` hooks, no user async Rust function
+/// no finalizer task running `drop` hooks, no user async Rust function
 /// (which can start BAML calls of its own), and no `reflect.Package.compile`
 /// (whose new code can do any of these) is reachable. A standard library
 /// async function that starts BAML calls would have them serialized.
@@ -45,7 +45,7 @@ pub fn thread_model(
         reach
             .class_hooks
             .values()
-            .any(|hooks| hooks[HookKind::Cleanup as usize].is_some())
+            .any(|hooks| hooks[HookKind::Drop as usize].is_some())
     };
     let async_user_rust = || {
         reach.rust_fns().any(|spec| {
@@ -159,13 +159,13 @@ mod tests {
     }
 
     #[test]
-    fn a_cleanup_hook_runs_on_the_finalizer_task() {
-        let class = |cleanup| {
+    fn a_drop_hook_runs_on_the_finalizer_task() {
+        let class = |drop_hook| {
             let mut decl = class_decl(Vec::new());
-            decl.cleanup = cleanup;
+            decl.drop_hook = drop_hook;
             vec![type_def("Handle", LocalTypeDecl::Class(decl))]
         };
-        let hook = || vec![returns_at_once("cleanup", 1)];
+        let hook = || vec![returns_at_once("drop", 1)];
         assert_eq!(
             model(plain(), class(None), hook(), true),
             ThreadModel::Single

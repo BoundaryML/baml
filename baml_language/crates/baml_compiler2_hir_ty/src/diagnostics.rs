@@ -417,7 +417,7 @@ pub enum TirTypeError {
     NotIterable {
         ty: Ty,
     },
-    ExplicitCleanupCall,
+    ExplicitDropCall,
     InvalidSpreadOperand {
         ty: Ty,
         container: SpreadContainer,
@@ -776,7 +776,7 @@ pub enum TirTypeError {
         interface: DeclName,
         in_class_only: bool,
     },
-    RustClassImplementsCleanup {
+    RustClassImplementsDrop {
         class_name: Name,
     },
     UnknownInterfaceMember {
@@ -1211,8 +1211,8 @@ impl TirTypeError {
                     .text("cannot iterate over type ")
                     .type_expr(t(ty));
             }
-            Self::ExplicitCleanupCall => {
-                "cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers \
+            Self::ExplicitDropCall => {
+                "cannot explicitly call or reference `baml.Drop.drop`; drop finalizers \
                  are invoked automatically by the garbage collector"
                     .to_string()
             }
@@ -1926,8 +1926,8 @@ impl TirTypeError {
                     t(interface)
                 )
             }
-            Self::RustClassImplementsCleanup { class_name } => format!(
-                "rust class `{class_name}` cannot implement `baml.Cleanup`; use Rust `Drop` \
+            Self::RustClassImplementsDrop { class_name } => format!(
+                "rust class `{class_name}` cannot implement `baml.Drop`; use Rust `Drop` \
                  for GC teardown and a regular `close(self)` method for `defer`, or wrap it \
                  in an ordinary `class` for an async finalizer"
             ),

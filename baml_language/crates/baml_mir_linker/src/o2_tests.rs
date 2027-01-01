@@ -19,11 +19,11 @@ fn list(ty: RuntimeTy) -> RuntimeTy {
 fn class_with(
     fields: &[(&str, RuntimeTy, TyTemplate)],
     generic_param_count: u32,
-    cleanup: Option<FuncId>,
+    drop_hook: Option<FuncId>,
 ) -> LocalTypeDecl {
     LocalTypeDecl::Class(LocalClassDecl {
         generic_param_count,
-        cleanup,
+        drop_hook,
         ..class_decl(class_fields(fields))
     })
 }
@@ -494,7 +494,7 @@ fn cleaning_up_a_cleaned_up_body_adds_nothing() {
 }
 
 #[test]
-fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
+fn scalar_replace_nested_generic_escaping_and_drop_hook_guards() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
     let int_field = |name| (name, RuntimeTy::Int, TyTemplate::Int);
@@ -525,7 +525,7 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
     module.funcs.push_local(func(
         FuncKey::Method {
             class: finalized_id,
-            name: Name::new("cleanup"),
+            name: Name::new("drop"),
         },
         bytecode(
             1,
@@ -650,7 +650,7 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
 
     assert!(
         has_class_agg(func_body(&prog1, 4), finalized_id),
-        "class with cleanup finalizer must NOT be scalar-replaced"
+        "class with drop finalizer must NOT be scalar-replaced"
     );
 
     let prog2 = link_and_optimize(&meta, &module, OptLevel::Two);
@@ -1215,8 +1215,8 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
     let imp_eq = FuncId::new(4);
     let imp_push = FuncId::new(5);
 
-    let cleanup_id = pkg_mod.funcs.push_local(func(
-        free("holder_cleanup"),
+    let drop_id = pkg_mod.funcs.push_local(func(
+        free("holder_drop"),
         bytecode(
             1,
             returns(
@@ -1234,7 +1234,7 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
                 TyTemplate::List(Box::new(TyTemplate::Int)),
             )],
             0,
-            Some(cleanup_id),
+            Some(drop_id),
         ),
     ));
     let xs_1 = || Rvalue::Array(TyTemplate::Int, vec![int(1)]);

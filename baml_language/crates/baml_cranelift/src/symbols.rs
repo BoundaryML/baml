@@ -583,8 +583,8 @@ pub(crate) fn trampoline_sig(c_conv: CallConv) -> Signature {
     c_sig(c_conv, &[types::I64; 6], &[])
 }
 
-/// C-ABI signature for `CleanupFn`: `(mutator: *mut c_void, obj: *mut u8)`.
-pub(crate) fn cleanup_hook_sig(c_conv: CallConv) -> Signature {
+/// C-ABI signature for `DropHookFn`: `(mutator: *mut c_void, obj: *mut u8)`.
+pub(crate) fn drop_hook_sig(c_conv: CallConv) -> Signature {
     c_sig(c_conv, &[types::I64; 2], &[])
 }
 
@@ -684,7 +684,7 @@ impl CompiledSymbols {
             trampolines.insert(compiled_func_id, cl_id);
         }
 
-        let cleanup_sig = cleanup_hook_sig(c_conv);
+        let drop_sig = drop_hook_sig(c_conv);
         let mut class_hook_funcs = FxHashMap::default();
         for &tid in &reach.types {
             let Some(hooks) = reach.class_hooks.get(&tid) else {
@@ -694,8 +694,8 @@ impl CompiledSymbols {
             for (kind, (slot, hook)) in HookKind::ALL.into_iter().zip(cf.iter_mut().zip(hooks)) {
                 if let Some(id) = *hook {
                     let sym = format!("__baml_hook_{}_{}", kind.name(), tid.raw());
-                    let sig = if kind == HookKind::Cleanup {
-                        &cleanup_sig
+                    let sig = if kind == HookKind::Drop {
+                        &drop_sig
                     } else {
                         &t_sig
                     };
@@ -975,7 +975,7 @@ impl CompiledSymbols {
             trampolines.insert(compiled_func_id, cl_id);
         }
 
-        let c_sig = cleanup_hook_sig(c_conv);
+        let c_sig = drop_hook_sig(c_conv);
         let mut class_hook_funcs = FxHashMap::default();
         for &tid in &reach.types {
             if !plan.is_local_type(tid) {
@@ -988,7 +988,7 @@ impl CompiledSymbols {
             for (kind, (slot, hook)) in HookKind::ALL.into_iter().zip(cf.iter_mut().zip(hooks)) {
                 if let Some(id) = *hook {
                     let sym = format!("__baml_hook_{}_{}", kind.name(), tid.raw());
-                    let sig = if kind == HookKind::Cleanup {
+                    let sig = if kind == HookKind::Drop {
                         &c_sig
                     } else {
                         &t_sig

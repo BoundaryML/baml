@@ -39,7 +39,7 @@ pub struct ClassObject {
     ///
     /// At most `1<<32 - 1` methods
     pub methods: ArenaMap<SharedStr, ThinPtr<RawFunctionObject>>,
-    pub cleanup: ArenaOption<u32>,
+    pub drop_hook: ArenaOption<u32>,
     pub tags: ArenaList<TagEntry>,
     pub rust_payload: RustPayloadKind,
     pub fields: [ClassField],

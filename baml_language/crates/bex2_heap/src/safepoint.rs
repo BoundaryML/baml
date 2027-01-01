@@ -64,7 +64,7 @@ pub struct GcStats {
     pub dirty_cards_scanned: usize,
     pub defrag_blocks_evacuated: usize,
     pub freed_droppable_count: usize,
-    pub revived_cleanup_count: usize,
+    pub revived_drop_hook_count: usize,
     pub pause_ns: u64,
 }
 
@@ -72,7 +72,7 @@ pub struct GcStats {
 pub type OnGcCompleteHook = fn(start_ticks: u64, end_ticks: u64, stats: GcStats);
 
 /// Lock-free, zero-allocation post-STW notification invoked when GC revives
-/// one or more `baml.Cleanup` instances into [`Heap::finalizer_queue`].
+/// one or more `baml.Drop` instances into [`Heap::finalizer_queue`].
 pub type OnFinalizersEnqueuedFn = fn(*const c_void);
 
 /// Extension state embedded inline at offset `+48` of [`Mutator<Ext>`]
@@ -264,7 +264,7 @@ impl SafepointCoordinator {
     }
 
     /// Registers (or clears) the lock-free post-STW notification invoked when GC
-    /// pushes revived cleanup instances onto [`Heap::finalizer_queue`].
+    /// pushes revived drop-hook instances onto [`Heap::finalizer_queue`].
     ///
     /// # Safety
     /// `context` must remain valid until cleared via [`Self::clear_on_finalizers_enqueued`]
@@ -868,7 +868,7 @@ impl SafepointCoordinator {
             dirty_cards_scanned: outcome.dirty_cards_scanned,
             defrag_blocks_evacuated: outcome.defrag_blocks_evacuated,
             freed_droppable_count: outcome.freed_droppable_count(),
-            revived_cleanup_count: outcome.revived_cleanup_count,
+            revived_drop_hook_count: outcome.revived_drop_hook_count,
             pause_ns: outcome.pause_ns,
         };
         let hook = guard.on_gc_complete;
@@ -1289,7 +1289,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         // Run uniform post-STW `Mut::entomb()` on all unreachable droppable
         // objects (and emit any `BAML_GC_STATS=1` line) inside `in_native` so
         // slow native drops or stderr locking never block or deadlock peer STWs.
-        // Revived cleanup instances are already safely rooted inside
+        // Revived drop-hook instances are already safely rooted inside
         // `heap.finalizer_queue` (walked by `walk_all_roots` on every GC pass).
         if !outcome.pending_entombs.is_empty() || outcome.stats_line.is_some() {
             let heap_ref = Arc::clone(&self.heap);
@@ -1302,7 +1302,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         // Notify the scheduler's `run_finalizer_queue` task lock-free (zero BAML code ever
         // executes on the mutator stack during allocation or GC!). A turn of it is
         // also when `user_drops` run, if no other task has one sooner.
-        if (outcome.revived_cleanup_count > 0 || !self.heap.user_drops.is_empty())
+        if (outcome.revived_drop_hook_count > 0 || !self.heap.user_drops.is_empty())
             && let Some((notify, ctx)) = finalizers_hook
         {
             notify(ctx as *const c_void);
@@ -1445,7 +1445,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// (all rooted across allocation).
     ///
     /// Copies `type_tag` from `class`, initializes `identity_id = 0`, and
-    /// registers the instance in `heap.cleanup_instances` when `class.cleanup.is_some()`.
+    /// registers the instance in `heap.drop_hook_instances` when `class.drop_hook.is_some()`.
     ///
     /// # Panics
     /// Panics if `type_args.len() != class.type_args` or `fields.len() != class.field_count`.
@@ -1458,13 +1458,13 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         type_args: &[Value],
         fields: &[Value],
     ) -> ThinPtr<InstanceObject> {
-        let (expected_type_args, expected_fields, type_tag, has_cleanup) = unsafe {
+        let (expected_type_args, expected_fields, type_tag, has_drop_hook) = unsafe {
             let cls_ref = class.as_ref();
             (
                 *cls_ref.type_args(),
                 *cls_ref.field_count(),
                 *cls_ref.type_tag(),
-                cls_ref.cleanup().is_some(),
+                cls_ref.drop_hook().is_some(),
             )
         };
         assert_eq!(
@@ -1517,8 +1517,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         self.pop_roots_to(mark);
         self.pop_external_roots_to(ext_mark);
 
-        if has_cleanup {
-            self.heap.register_cleanup_instance(inst_ptr);
+        if has_drop_hook {
+            self.heap.register_drop_hook_instance(inst_ptr);
         }
         inst_ptr
     }
@@ -1531,13 +1531,13 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         &mut self,
         class: ThinPtr<ClassObject>,
     ) -> ThinPtr<InstanceObject> {
-        let (type_args, field_count, type_tag, has_cleanup) = unsafe {
+        let (type_args, field_count, type_tag, has_drop_hook) = unsafe {
             let cls_ref = class.as_ref();
             (
                 *cls_ref.type_args(),
                 *cls_ref.field_count(),
                 *cls_ref.type_tag(),
-                cls_ref.cleanup().is_some(),
+                cls_ref.drop_hook().is_some(),
             )
         };
         let slot_count = usize::from(type_args) + usize::from(field_count);
@@ -1567,8 +1567,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             self.heap.dirty_card_range(raw as usize, alloc_sz);
         }
 
-        if has_cleanup {
-            self.heap.register_cleanup_instance(inst_ptr);
+        if has_drop_hook {
+            self.heap.register_drop_hook_instance(inst_ptr);
         }
         inst_ptr
     }

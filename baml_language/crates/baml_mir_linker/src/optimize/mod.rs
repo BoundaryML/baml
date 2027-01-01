@@ -190,7 +190,7 @@ pub fn prune_inactive_function_bodies(
     pruned
 }
 
-fn linked_ty_may_contain_cleanup(
+fn linked_ty_may_contain_drop_hook(
     type_defs: &[(PackageIdx, LocalTypeDef)],
     ty: &baml_bcu::mir::RuntimeTy,
     type_vars_clean: bool,
@@ -214,13 +214,13 @@ fn linked_ty_may_contain_cleanup(
         | RuntimeTy::Never => false,
         RuntimeTy::Function { .. } => true,
         RuntimeTy::Future(val, err) => {
-            linked_ty_may_contain_cleanup(type_defs, val, type_vars_clean, visited)
-                || linked_ty_may_contain_cleanup(type_defs, err, type_vars_clean, visited)
+            linked_ty_may_contain_drop_hook(type_defs, val, type_vars_clean, visited)
+                || linked_ty_may_contain_drop_hook(type_defs, err, type_vars_clean, visited)
         }
         RuntimeTy::Class(id, args) => {
             if args
                 .iter()
-                .any(|a| linked_ty_may_contain_cleanup(type_defs, a, type_vars_clean, visited))
+                .any(|a| linked_ty_may_contain_drop_hook(type_defs, a, type_vars_clean, visited))
             {
                 return true;
             }
@@ -236,26 +236,26 @@ fn linked_ty_may_contain_cleanup(
             if !visited.insert(id.as_usize()) {
                 return false;
             }
-            if cls.cleanup.is_some() {
+            if cls.drop_hook.is_some() {
                 return true;
             }
             // All type arguments in `args` were checked above and cannot hold
-            // `baml.Cleanup`, so any `TypeVar` in `cls.fields` referring to
-            // this class's own type parameters is cleanup-free.
+            // `baml.Drop`, so any `TypeVar` in `cls.fields` referring to
+            // this class's own type parameters cannot reach a drop hook.
             cls.fields
                 .iter()
-                .any(|f| linked_ty_may_contain_cleanup(type_defs, &f.ty, true, visited))
+                .any(|f| linked_ty_may_contain_drop_hook(type_defs, &f.ty, true, visited))
         }
         RuntimeTy::List(elem) => {
-            linked_ty_may_contain_cleanup(type_defs, elem, type_vars_clean, visited)
+            linked_ty_may_contain_drop_hook(type_defs, elem, type_vars_clean, visited)
         }
         RuntimeTy::Map { key, value } => {
-            linked_ty_may_contain_cleanup(type_defs, key, type_vars_clean, visited)
-                || linked_ty_may_contain_cleanup(type_defs, value, type_vars_clean, visited)
+            linked_ty_may_contain_drop_hook(type_defs, key, type_vars_clean, visited)
+                || linked_ty_may_contain_drop_hook(type_defs, value, type_vars_clean, visited)
         }
         RuntimeTy::Tuple(elems) | RuntimeTy::Union(elems) => elems
             .iter()
-            .any(|e| linked_ty_may_contain_cleanup(type_defs, e, type_vars_clean, visited)),
+            .any(|e| linked_ty_may_contain_drop_hook(type_defs, e, type_vars_clean, visited)),
         RuntimeTy::TypeVar(_) => !type_vars_clean,
         RuntimeTy::Interface(..)
         | RuntimeTy::TypeAlias(_)
@@ -266,12 +266,12 @@ fn linked_ty_may_contain_cleanup(
 
 /// Reconcile pre-link conservative `AggregateKind::Class::finalizable` flags
 /// and `IntrinsicOp::KeepAlive` barriers against the authoritative linked
-/// `LocalClassDecl::cleanup` table so dead non-finalizable allocations and
+/// `LocalClassDecl::drop_hook` table so dead non-finalizable allocations and
 /// unneeded keep-alives can be discarded accurately.
 fn refine_finalizable_flags(type_defs: &[(PackageIdx, LocalTypeDef)], body: &mut MirFunctionBody) {
-    let any_cleanup = type_defs
+    let any_drop_hook = type_defs
         .iter()
-        .any(|(_, td)| matches!(&td.decl, LocalTypeDecl::Class(cls) if cls.cleanup.is_some()));
+        .any(|(_, td)| matches!(&td.decl, LocalTypeDecl::Class(cls) if cls.drop_hook.is_some()));
 
     for block in &mut body.blocks {
         for stmt in &mut block.statements {
@@ -289,7 +289,7 @@ fn refine_finalizable_flags(type_defs: &[(PackageIdx, LocalTypeDef)], body: &mut
                 } if *finalizable => {
                     if let Some((_, td)) = type_defs.get(class.as_usize())
                         && let LocalTypeDecl::Class(cls) = &td.decl
-                        && cls.cleanup.is_none()
+                        && cls.drop_hook.is_none()
                     {
                         *finalizable = false;
                     }
@@ -298,7 +298,7 @@ fn refine_finalizable_flags(type_defs: &[(PackageIdx, LocalTypeDef)], body: &mut
                     op: baml_bcu::mir::IntrinsicOp::KeepAlive,
                     args,
                 } => {
-                    let drop_keep_alive = if !any_cleanup {
+                    let drop_keep_alive = if !any_drop_hook {
                         true
                     } else if let [
                         baml_bcu::mir::Operand::Copy(place) | baml_bcu::mir::Operand::Move(place),
@@ -311,7 +311,7 @@ fn refine_finalizable_flags(type_defs: &[(PackageIdx, LocalTypeDef)], body: &mut
                         };
                         if let Some(local) = local {
                             let mut visited = rustc_hash::FxHashSet::default();
-                            !linked_ty_may_contain_cleanup(
+                            !linked_ty_may_contain_drop_hook(
                                 type_defs,
                                 &body.locals[local.0].ty,
                                 false,

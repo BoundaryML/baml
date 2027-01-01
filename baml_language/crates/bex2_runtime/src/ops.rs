@@ -9407,12 +9407,12 @@ pub unsafe extern "C" fn baml_rt_deep_copy(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_cleanup_begin(obj_hdr: u64, obj_pay: u64) -> u64 {
+pub unsafe extern "C" fn baml_rt_drop_begin(obj_hdr: u64, obj_pay: u64) -> u64 {
     let val = value_from_parts(obj_hdr, obj_pay);
     let Some(obj) = val.as_ptr() else {
         return 1;
     };
-    u64::from(unsafe { obj.as_ref() }.header().begin_cleanup())
+    u64::from(unsafe { obj.as_ref() }.header().begin_drop_hook())
 }
 
 #[unsafe(no_mangle)]

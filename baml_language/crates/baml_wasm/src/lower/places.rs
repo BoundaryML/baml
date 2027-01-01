@@ -567,12 +567,12 @@ impl<'a> FnCx<'_, 'a> {
                 for f in fields {
                     vals.push(self.lower_operand(f)?);
                 }
-                let (generic_count, field_count, has_cleanup, is_panic) =
+                let (generic_count, field_count, has_drop_hook, is_panic) =
                     match &self.m.program.type_def(*class).1.decl {
                         LocalTypeDecl::Class(cls) => (
                             cls.generic_param_count as usize,
                             cls.fields.len(),
-                            cls.cleanup.is_some(),
+                            cls.drop_hook.is_some(),
                             cls.is_panic,
                         ),
                         _ => (0, vals.len(), false, false),
@@ -589,7 +589,7 @@ impl<'a> FnCx<'_, 'a> {
                 let slot_count = generic_count + field_count;
                 let size = instance_alloc_size(slot_count);
                 let runtime_alloc = *finalizable
-                    || has_cleanup
+                    || has_drop_hook
                     || size > LARGE_OBJECT_THRESHOLD
                     || self.m.options.profile == RuntimeProfile::Checked;
                 let null = self.null_val();

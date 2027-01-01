@@ -301,7 +301,7 @@ pub struct LocalClassDecl {
     pub rust: Option<RustClassMeta>,
     pub generic_param_count: u32,
     pub methods: Vec<(Name, FuncId)>,
-    pub cleanup: Option<FuncId>,
+    pub drop_hook: Option<FuncId>,
     pub tags: Vec<LocalTagEntry>,
 }
 

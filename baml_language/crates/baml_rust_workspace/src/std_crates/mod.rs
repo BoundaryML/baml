@@ -203,7 +203,7 @@ mod tests {
                 }),
                 generic_param_count,
                 methods: Vec::new(),
-                cleanup: None,
+                drop_hook: None,
                 tags: Vec::new(),
             }),
         }

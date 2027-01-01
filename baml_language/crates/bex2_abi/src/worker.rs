@@ -67,7 +67,7 @@ fn alloc_synthetic_class(
         (&raw mut (*prefix).namespace_path).write(namespace.map(SharedStr::from));
         (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
-        (&raw mut (*prefix).cleanup).write(ArenaOption::None);
+        (&raw mut (*prefix).drop_hook).write(ArenaOption::None);
         (&raw mut (*prefix).tags).write(bex2_heap_types::ArenaList::empty());
         (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
         let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();

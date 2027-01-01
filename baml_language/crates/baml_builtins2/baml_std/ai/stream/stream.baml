@@ -814,10 +814,10 @@ class Stream<T> {
         }
     }
 
-    implements baml.Cleanup {
+    implements baml.Drop {
         /// Release stream resources and end any still-open tracing lifetime.
         /// Abandonment does not imply cancellation or successful parsing.
-        function cleanup(self) -> void throws never {
+        function drop(self) -> void throws never {
             self._finished = true;
             (self._release)() catch_all (e) {
                 _ => {

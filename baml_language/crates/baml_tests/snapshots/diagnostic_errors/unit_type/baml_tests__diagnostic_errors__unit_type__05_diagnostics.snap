@@ -4,18 +4,18 @@ source: crates/baml_tests/src/generated_tests.rs
 === COMPILER2 DIAGNOSTICS ===
   [type] E0120
 
-  × method `cleanup` has signature (self: ReturnsValue) -> int throws never, which does not conform to interface `baml.Cleanup`'s declared (self: ReturnsValue) -> null throws never
-    ╭─[cleanup_shape.baml:29:5]
- 29 │     function cleanup(self) -> int { 5 }
-    ·     ───────────────────────────────────
+  × method `drop` has signature (self: ReturnsValue) -> int throws never, which does not conform to interface `baml.Drop`'s declared (self: ReturnsValue) -> null throws never
+    ╭─[drop_shape.baml:29:5]
+ 29 │     function drop(self) -> int { 5 }
+    ·     ────────────────────────────────
     ╰────
 
   [type] E0120
 
-  × method `cleanup` has signature (self: ReturnsOptional) -> int | null throws never, which does not conform to interface `baml.Cleanup`'s declared (self: ReturnsOptional) -> null throws never
-    ╭─[cleanup_shape.baml:35:5]
- 35 │     function cleanup(self) -> int? { null }
-    ·     ───────────────────────────────────────
+  × method `drop` has signature (self: ReturnsOptional) -> int | null throws never, which does not conform to interface `baml.Drop`'s declared (self: ReturnsOptional) -> null throws never
+    ╭─[drop_shape.baml:35:5]
+ 35 │     function drop(self) -> int? { null }
+    ·     ────────────────────────────────────
     ╰────
 
   [type] E0029

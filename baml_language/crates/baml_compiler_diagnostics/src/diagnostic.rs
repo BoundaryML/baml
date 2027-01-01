@@ -180,7 +180,7 @@ pub enum DiagnosticId {
     FromJsonMustImplementInterface,
     /// Retired (E0144): a class declared a `cleanup` method whose signature
     /// was not the magic-finalizer shape `cleanup(self) -> void`. Nothing
-    /// produces it since `baml.Cleanup` replaced the magic method; the variant
+    /// produces it since `baml.Drop` replaced the magic method; the variant
     /// stays so later variants keep their cached discriminants.
     CleanupMagicMethodSignature,
 
@@ -305,8 +305,8 @@ pub enum DiagnosticId {
     RustNameReserved,
     InvalidRustCrateName,
     RustMethodCrateMismatch,
-    ExplicitCleanupCall,
-    RustClassImplementsCleanup,
+    ExplicitDropCall,
+    RustClassImplementsDrop,
     InvalidFolderName,
     InvalidDefaultImpl,
     InherentMethodCollidesWithDefaultImpl,
@@ -504,8 +504,8 @@ impl DiagnosticId {
             DiagnosticId::RustNameReserved => "E0192",
             DiagnosticId::InvalidRustCrateName => "E0193",
             DiagnosticId::RustMethodCrateMismatch => "E0194",
-            DiagnosticId::ExplicitCleanupCall => "E0195",
-            DiagnosticId::RustClassImplementsCleanup => "E0196",
+            DiagnosticId::ExplicitDropCall => "E0195",
+            DiagnosticId::RustClassImplementsDrop => "E0196",
             DiagnosticId::InvalidFolderName => "E0197",
             DiagnosticId::InvalidDefaultImpl => "E0198",
             DiagnosticId::InherentMethodCollidesWithDefaultImpl => "E0199",
