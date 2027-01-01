@@ -134,6 +134,11 @@ pub struct Ends {
     /// The expressions in `frames` whose value goes into a call or a literal.
     /// It ends with the statement only when that never comes to be.
     pub parts: FxHashSet<ExprId>,
+    /// The calls that hand back a loan, whose end may have something to do.
+    pub loans: FxHashSet<ExprId>,
+    /// The expressions that made what a `lend` keeps alive: it ends with the
+    /// loan, not with the statement.
+    pub lent: FxHashSet<ExprId>,
     /// The names a closure or a task has a value of its own for.
     pub captures: FxHashMap<ExprId, FxHashMap<Declared, Captured>>,
 }

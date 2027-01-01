@@ -5,7 +5,7 @@ use crate::{
     runtime_imports::{RtImport, rt_field},
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Opnd {
     /// The mutator/worker pointer.
     M,

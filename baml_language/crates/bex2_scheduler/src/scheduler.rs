@@ -2577,12 +2577,14 @@ impl BexScheduler {
             worker.ext.handling_ctx = t.handling_ctx;
             worker.ext.transfer_target = t.transfer_target;
             worker.ext.transfer_ctx = t.transfer_ctx;
+            worker.ext.loan_end = t.loan_end;
             t.thrown_value = Value::NULL;
             t.thrown_context = Value::NULL;
             t.has_exception = 0;
             t.handling_ctx = Value::NULL;
             t.transfer_target = Value::NULL;
             t.transfer_ctx = Value::NULL;
+            t.loan_end = Value::NULL;
             if let Some(ws) = ws {
                 ws.preempt_requested.store(false, Ordering::Relaxed);
                 turn.mark_run_start(self, ws);
@@ -2620,12 +2622,14 @@ impl BexScheduler {
             t.handling_ctx = worker.ext.handling_ctx;
             t.transfer_target = worker.ext.transfer_target;
             t.transfer_ctx = worker.ext.transfer_ctx;
+            t.loan_end = worker.ext.loan_end;
             worker.ext.thrown_value = Value::NULL;
             worker.ext.thrown_context = Value::NULL;
             worker.ext.has_exception = 0;
             worker.ext.handling_ctx = Value::NULL;
             worker.ext.transfer_target = Value::NULL;
             worker.ext.transfer_ctx = Value::NULL;
+            worker.ext.loan_end = Value::NULL;
             *worker.ext.current_task = ptr::null_mut();
             t.current_worker = ptr::null_mut();
             worker.set_task_stack_limit(ptr::null_mut());
@@ -3334,6 +3338,7 @@ impl BexScheduler {
             t.handling_ctx = Value::NULL;
             t.transfer_target = Value::NULL;
             t.transfer_ctx = Value::NULL;
+            t.loan_end = Value::NULL;
 
             t.boot_receiver = Value::NULL;
             let done_epoch = t.active_finalizer_epoch;

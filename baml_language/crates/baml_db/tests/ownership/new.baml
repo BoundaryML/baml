@@ -1415,3 +1415,27 @@ f();
 own _ = made_new();
 own _ = xs;
 print(xs);
+
+//# a lent number is a loan
+own z = Zip { first: [1], second: [2], curr: 0 };
+borrow n = cur(mut z);
+z.curr = 5; // error
+print(n);
+
+//# a lent number, copied
+own z = Zip { first: [1], second: [2], curr: 0 };
+own n = cur(mut z);
+z.curr = 5;
+print(n);
+
+//# a lent number, its loan dropped
+own z = Zip { first: [1], second: [2], curr: 0 };
+borrow mut n = cur(mut z);
+n = 3;
+drop n;
+z.curr = 5;
+
+//# a lent number, only to look
+function seen(a: Zip<int, int>) -> int lends { a } { lend a.curr }
+own z = Zip { first: [1], second: [2], curr: 0 };
+borrow mut n = seen(z); // error

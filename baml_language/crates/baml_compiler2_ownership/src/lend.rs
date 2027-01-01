@@ -19,6 +19,8 @@ impl Checker<'_> {
             return;
         };
         let value = self.lent(expr, lends.mutable);
+        let made = self.worth_ending(value.made);
+        self.result.ends.lent.extend(made);
         if value.piece {
             self.report(expr, Problem::NeedsAName);
         }
@@ -52,6 +54,9 @@ impl Checker<'_> {
         {
             let id = place.path.root;
             self.access(&place, crate::check::Use::Look, expr);
+            if mutable {
+                self.lends_place(&place, expr);
+            }
             return Value {
                 sources: self.sources_of(id),
                 mutable: self.var(id).hold == Hold::Mut,

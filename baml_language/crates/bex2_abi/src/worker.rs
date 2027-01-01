@@ -593,6 +593,9 @@ pub struct WorkerRuntimeHeader {
     /// loads every argument before it can allocate, suspend, or make another call. Living
     /// outside the GC heap, it may hold `Value::OMITTED`.
     pub call_args: Vec<Value>,
+    /// What waits for the end of the loan a function just handed back: a closure
+    /// or `null`. Its caller takes it before anything else runs in the task.
+    pub loan_end: Value,
     pub direct_task_id: u64,
     /// What `baml_rt_eval_type_template` returned, by the program's address, the template's
     /// index in it and the address of each frame type argument it read.
@@ -628,6 +631,7 @@ impl MutatorExt for WorkerRuntimeHeader {
             visitor.visit_value(&raw mut self.handling_ctx, false);
             visitor.visit_value(&raw mut self.transfer_target, false);
             visitor.visit_value(&raw mut self.transfer_ctx, false);
+            visitor.visit_value(&raw mut self.loan_end, false);
             visitor.visit_value(&raw mut self.async_fast_result, false);
             visitor.visit_value(&raw mut self.resume_value, false);
             visit_active_async_op_roots(self.active_async_op.get(), visitor);
@@ -823,6 +827,7 @@ impl OSWorker {
             fuel: 0,
             _pad1: 0,
             call_args: Vec::new(),
+            loan_end: Value::NULL,
             direct_task_id: 0,
             type_template_cache: FxHashMap::default(),
             virtual_cache: FxHashMap::default(),

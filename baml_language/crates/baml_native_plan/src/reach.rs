@@ -13,10 +13,10 @@ use baml_bcu::{
     FuncId, FuncKey, GlobalId, LocalFunc, LocalInterfaceDecl, LocalTypeDecl, TypeDefId,
     WellKnownType, mangle_rust_free_fn, mangle_rust_method,
     mir::{
-        AggregateKind, AllocHeapOp, CellId, Constant, FuncUse, FunctionOrigin, GlobalUse,
-        InlineHeapOp, IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind,
-        MirVisitor, Operand, Place, RealizedTy, RuntimeTy, Rvalue, StatementKind, SwitchKey,
-        Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        AggregateKind, CellId, Constant, FuncUse, FunctionOrigin, GlobalUse, IntrinsicOp, Local,
+        LocalUse, MirFunction, MirFunctionBody, MirFunctionKind, MirVisitor, Operand, Place,
+        RealizedTy, RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate,
+        TyTemplateInterface, TypeTest,
     },
 };
 pub use baml_bcu::{RustCallAbi, ScalarAbi};
@@ -1205,26 +1205,27 @@ pub fn dest_list_elem_template(
     }))
 }
 
+/// The element types of the lists that `body` makes: its literals, and what
+/// its heap operations ask for with [`Opnd::DestListElemTy`].
 fn array_dest_elems<'b>(
     body: &'b MirFunctionBody,
     type_param_names: &'b [String],
 ) -> impl Iterator<Item = TyTemplate> + 'b {
+    let makes_list = |value: &Rvalue| match value {
+        Rvalue::Aggregate { kind, .. } => matches!(kind, AggregateKind::Array),
+        Rvalue::Heap { op, .. } => match op.lowering() {
+            Lowering::Rt { args, .. } => args.contains(&Opnd::DestListElemTy),
+            _ => false,
+        },
+        _ => false,
+    };
     body.blocks
         .iter()
         .flat_map(|bb| &bb.statements)
         .filter_map(move |stmt| match &stmt.kind {
-            StatementKind::Assign {
-                destination,
-                value:
-                    Rvalue::Aggregate {
-                        kind: AggregateKind::Array,
-                        ..
-                    }
-                    | Rvalue::Heap {
-                        op: InlineHeapOp::Alloc(AllocHeapOp::ArrayFilled),
-                        ..
-                    },
-            } => dest_list_elem_template(body, destination, type_param_names),
+            StatementKind::Assign { destination, value } if makes_list(value) => {
+                dest_list_elem_template(body, destination, type_param_names)
+            }
             _ => None,
         })
 }

@@ -204,7 +204,7 @@ impl LoweringContext<'_, '_> {
         ty: RuntimeTy,
         value: Operand,
     ) -> Lowered<Local> {
-        let ty = crate::ir::union_of(self.hir_facts(), [ty, RuntimeTy::Null]);
+        let ty = self.nullable(ty);
         let old = self.checked_temp(ty.clone());
         if let Origin::Place(Place::Index {
             base,
@@ -289,12 +289,10 @@ impl LoweringContext<'_, '_> {
                 .copied()
                 .filter(|block| !self.builder.always_passes(entry, *block, here))
                 .collect();
-            let mut guards = Vec::new();
-            if let Some(&set) = on_some_paths.first() {
-                for local in locals_to_reach(&from, &origin) {
-                    guards.push(self.guard(local, entry, set));
-                }
-            }
+            let guards = match on_some_paths.first() {
+                Some(&set) => self.guard_all(&from, &origin, entry, set),
+                None => Vec::new(),
+            };
             let mut held: Vec<Local> = on_some_paths
                 .into_iter()
                 .map(|block| {
@@ -317,14 +315,64 @@ impl LoweringContext<'_, '_> {
         }
     }
 
+    /// Guards everything on the way to `from` and `origin`.
+    fn guard_all(
+        &mut self,
+        from: &Place,
+        origin: &Origin,
+        entry: BlockId,
+        set: BlockId,
+    ) -> Vec<Guard> {
+        let (mut from, mut origin) = (from.clone(), origin.clone());
+        let mut locals: Vec<Local> = locals_to_reach(&mut from, &mut origin)
+            .into_iter()
+            .map(|local| *local)
+            .collect();
+        locals.dedup();
+        let guards = locals.into_iter();
+        guards.map(|local| self.guard(local, entry, set)).collect()
+    }
+
+    /// `put_back`, which was armed for a call, to run later on: where not every
+    /// path from `entry` has come through the call.
+    pub(super) fn put_back_later(&mut self, put_back: PutBack, entry: BlockId) -> PutBack {
+        let here = self.builder.current_block();
+        let PutBack {
+            from,
+            origin,
+            held,
+            guards,
+            ..
+        } = put_back;
+        let guards = if guards.is_empty() {
+            self.guard_all(&from, &origin, entry, here)
+        } else {
+            let known = guards.into_iter();
+            let later = known.map(|Guard { kept, local }| Guard {
+                kept: self.guard(kept, entry, here).kept,
+                local,
+            });
+            later.collect()
+        };
+        let held = held.into_iter().map(|held| {
+            let later = self.temp(RuntimeTy::Bool);
+            self.assign_in(entry, later, Operand::Constant(Constant::Bool(false)));
+            self.assign_operand(Place::local(later), Operand::copy_local(held));
+            later
+        });
+        PutBack {
+            held: held.collect(),
+            from,
+            origin,
+            name: None,
+            guards,
+        }
+    }
+
     /// Keeps the value `local` gets in block `set`, and `null` on every other
     /// path from `entry`.
     fn guard(&mut self, local: Local, entry: BlockId, set: BlockId) -> Guard {
-        let ty = crate::ir::union_of(
-            self.hir_facts(),
-            [self.local_decl_ty(local), RuntimeTy::Null],
-        );
-        let kept = self.checked_temp(ty);
+        let kept = self.checked_temp(self.nullable(self.local_decl_ty(local)));
         self.assign_in(entry, kept, Operand::Constant(Constant::Null));
         self.assign_in(set, kept, Operand::copy_local(local));
         Guard { kept, local }
@@ -356,9 +404,10 @@ impl LoweringContext<'_, '_> {
     }
 
     pub(super) fn lower_put_back(&mut self, put_back: &PutBack) -> Lowered<()> {
-        let value = Operand::Copy(put_back.from.clone());
-        if put_back.held.is_empty() {
-            return self.write_origin(&put_back.origin, value);
+        let mut from = put_back.from.clone();
+        let mut origin = put_back.origin.clone();
+        if put_back.held.is_empty() && put_back.guards.is_empty() {
+            return self.write_origin(&origin, Operand::Copy(from));
         }
         let done = self.builder.create_block();
         for &held in &put_back.held {
@@ -372,10 +421,14 @@ impl LoweringContext<'_, '_> {
             self.emit_null_test(guard.kept, done, is_set);
             self.builder.set_current_block(is_set);
             let ty = self.local_decl_ty(guard.local);
-            let value = self.value_at(Place::local(guard.kept), ty);
-            self.assign_operand(Place::local(guard.local), Operand::Copy(value));
+            let value = self.copied_out(Place::local(guard.kept), ty);
+            for local in locals_to_reach(&mut from, &mut origin) {
+                if *local == guard.local {
+                    *local = value;
+                }
+            }
         }
-        self.write_origin(&put_back.origin, value)?;
+        self.write_origin(&origin, Operand::Copy(from))?;
         self.builder.goto(done);
         self.builder.set_current_block(done);
         Ok(())
@@ -442,9 +495,17 @@ impl LoweringContext<'_, '_> {
 
     /// The place an argument lends for change, before the other arguments run.
     pub(super) fn lent_origin(&mut self, arg: AstExprId) -> Lowered<Option<Origin>> {
-        let lends = self.ownership.lent_for_change.contains_key(&arg)
-            && self.ownership.places.contains(&arg);
-        lends.then(|| self.origin_of(arg)).transpose()
+        if !self.ownership.lent_for_change.contains_key(&arg) {
+            return Ok(None);
+        }
+        if self.ownership.places.contains(&arg) {
+            return self.origin_of(arg).map(Some);
+        }
+        let made = self.made_place(arg);
+        if made.is_some() {
+            self.lower_to_operand(arg)?;
+        }
+        Ok(made)
     }
 
     /// The `baml.sys._Place` for an argument lent for change, once every other
@@ -516,13 +577,7 @@ impl LoweringContext<'_, '_> {
         let start = self.begin_lent();
         let declared = Declared::Pattern(pattern);
         if self.ownership.replaced.contains(&declared) {
-            for source in self.lower_lending(value, name.clone())? {
-                self.state.lent.push(Lent {
-                    from: name.clone(),
-                    source,
-                    name: None,
-                });
-            }
+            self.lower_lent_whole(value, name)?;
         } else {
             self.lower_expr(value, name.clone())?;
         }
@@ -531,12 +586,31 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
+    /// Lowers `value` into `borrow`, which gives back what it has by its end.
+    fn lower_lent_whole(&mut self, value: AstExprId, borrow: &Place) -> Lowered<()> {
+        for source in self.lower_lending(value, borrow.clone())? {
+            self.state.lent.push(Lent {
+                from: borrow.clone(),
+                source,
+                name: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Lowers the `value` of a `lend` into `lent`. What the caller has there in
+    /// the end goes back to where it is from.
+    pub(super) fn lower_lent_away(&mut self, value: AstExprId, lent: &Place) -> Lowered<()> {
+        let start = self.begin_lent();
+        self.lower_lent_whole(value, lent)?;
+        self.arm_lent(start, None);
+        Ok(())
+    }
+
     /// Lowers `value` into `dest`, and finds the places it may have come from.
     fn lower_lending(&mut self, value: AstExprId, dest: Place) -> Lowered<Origins> {
-        let mut exprs: FxHashSet<AstExprId> = self.body.value_tails(value).into_iter().collect();
-        exprs.retain(|expr| self.ownership.places.contains(expr));
         let tails = Tails {
-            exprs,
+            exprs: self.body.value_tails(value).into_iter().collect(),
             entry: Some(self.builder.current_block()),
             origins: Origins::new(),
             first_local: self.builder.local_count(),
@@ -548,6 +622,16 @@ impl LoweringContext<'_, '_> {
 
     pub(super) fn lower_tail(&mut self, expr: AstExprId, dest: Place) -> Lowered<()> {
         self.state.tails.exprs.remove(&expr);
+        if !self.ownership.places.contains(&expr) {
+            self.lower_expr_unnoted(expr, dest)?;
+            if !self.builder.is_current_terminated()
+                && let Some(origin) = self.made_place(expr)
+            {
+                let source = self.tail_source(origin);
+                self.state.tails.origins.push(source);
+            }
+            return Ok(());
+        }
         let origin = self.origin_of(expr)?;
         let ty = self.expr_ty(expr)?;
         self.read_origin(&origin, ty, dest)?;
@@ -560,15 +644,9 @@ impl LoweringContext<'_, '_> {
                 ) if local.0 >= self.state.tails.first_local => Some(place.clone()),
                 _ => None,
             };
-        let block = self.builder.current_block();
-        let entry = self.state.tails.entry;
-        let source = |origin| Source {
-            origin,
-            blocks: vec![block],
-            entry,
-        };
         let Some(inner) = inner else {
-            self.state.tails.origins.push(source(origin));
+            let source = self.tail_source(origin);
+            self.state.tails.origins.push(source);
             return Ok(());
         };
         for put_back in self.ends_of_name(&inner) {
@@ -579,10 +657,19 @@ impl LoweringContext<'_, '_> {
                 ));
             }
             if put_back.from == inner {
-                self.state.tails.origins.push(source(put_back.origin));
+                let source = self.tail_source(put_back.origin);
+                self.state.tails.origins.push(source);
             }
         }
         Ok(())
+    }
+
+    fn tail_source(&self, origin: Origin) -> Source {
+        Source {
+            origin,
+            blocks: vec![self.builder.current_block()],
+            entry: self.state.tails.entry,
+        }
     }
 
     /// The value that `patterns` are held against.
@@ -806,29 +893,25 @@ impl LoweringContext<'_, '_> {
 
 /// The locals that hold the objects and the index on the way to where a value
 /// is and where it goes back to. A name of its own has a value on every path.
-fn locals_to_reach(from: &Place, origin: &Origin) -> Vec<Local> {
-    fn collect(place: &Place, locals: &mut Vec<Local>) {
-        match place {
-            Place::Field { base, .. } => locals.extend(base_local(base)),
+fn locals_to_reach<'a>(from: &'a mut Place, origin: &'a mut Origin) -> Vec<&'a mut Local> {
+    fn collect<'a>(place: &'a mut Place, locals: &mut Vec<&'a mut Local>) {
+        let base = match place {
+            Place::Field { base, .. } => base,
             Place::Index { base, index, .. } => {
-                locals.extend(base_local(base));
-                locals.push(*index);
+                locals.push(index);
+                base
             }
-            Place::Local(_) | Place::Deref(_) | Place::Capture(_) => {}
-        }
-    }
-    fn base_local(base: &Place) -> Option<Local> {
-        match base {
-            Place::Local(local) => Some(*local),
-            _ => None,
+            Place::Local(_) | Place::Deref(_) | Place::Capture(_) => return,
+        };
+        if let Place::Local(local) = &mut **base {
+            locals.push(local);
         }
     }
     let mut locals = Vec::new();
     collect(from, &mut locals);
     match origin {
         Origin::Place(place) => collect(place, &mut locals),
-        Origin::InterfaceField(target) => locals.push(target.receiver),
+        Origin::InterfaceField(target) => locals.push(&mut target.receiver),
     }
-    locals.dedup();
     locals
 }

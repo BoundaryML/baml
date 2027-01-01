@@ -643,10 +643,10 @@ impl<'db> Checker<'db> {
             }
             return Vec::new();
         }
-        if ends && !var.made.is_empty() {
-            self.report(at, Problem::SourceEnds { name: var.name });
-        } else if ends && var.holds_loan {
+        if ends && var.holds_loan {
             self.report(at, Problem::LoanEnds { name: var.name });
+        } else if ends && !var.made.is_empty() {
+            self.report(at, Problem::SourceEnds { name: var.name });
         }
         let held: Vec<Source> = self.sources_of(id);
         held.into_iter()
@@ -747,6 +747,7 @@ impl<'db> Checker<'db> {
                 );
             }
             self.state.lose(name, loss);
+            self.loans_end(&var.made);
         }
         self.state.end_loans_of(Holder::Name(name));
     }
@@ -1066,6 +1067,7 @@ impl<'db> Checker<'db> {
         let result = walk(self);
         let made = self.frames.pop().expect("the frame opened here").made;
         let made = self.worth_ending(made);
+        self.loans_end(&made);
         if !made.is_empty() {
             // A loop or a `defer` is walked more than once.
             add_new(self.result.ends.frames.entry(at).or_default(), made);
@@ -1073,9 +1075,18 @@ impl<'db> Checker<'db> {
         result
     }
 
+    /// The end of a loan may throw, as the `defer`s that waited for it do.
+    fn loans_end(&mut self, made: &[ExprId]) {
+        let loans = &self.result.ends.loans;
+        if made.iter().any(|expr| loans.contains(expr)) {
+            self.may_throw();
+        }
+    }
+
     /// Those of `made` that may have made something with a `drop`.
     pub(crate) fn worth_ending(&self, mut made: Vec<ExprId>) -> Vec<ExprId> {
         made.retain(|expr| match &self.body.exprs[*expr] {
+            _ if self.result.ends.loans.contains(expr) => true,
             // The `scope` ends the body of a task.
             Expr::Lambda(lambda) => {
                 let captures = self.result.ends.captures.get(expr);

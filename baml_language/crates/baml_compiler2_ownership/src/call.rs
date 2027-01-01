@@ -104,11 +104,39 @@ impl Checker<'_> {
         }
         let arguments = self.pass_all(passed, &named);
         self.may_throw();
-        let value = match &function.lends {
-            Some(lends) if !self.copies(&self.type_of(call)) => lent_value(lends, &arguments),
-            _ => Value::new(),
+        let Some(lends) = &function.lends else {
+            return self.wanted(Value::new(), want, call);
         };
-        self.wanted(value, want, call)
+        let may_wait = !self.is_builtin(callee);
+        if may_wait {
+            self.result.ends.loans.insert(call);
+        }
+        if want.is_own() && self.copies(&self.type_of(call)) {
+            // Nobody has the loan after this.
+            if may_wait {
+                self.keep(&[call]);
+            }
+            return Value::new();
+        }
+        let mut value = self.wanted(lent_value(lends, &arguments), want, call);
+        if may_wait {
+            value.made = vec![call];
+            self.keep(&value.made);
+        }
+        value
+    }
+
+    /// Whether the runtime does what `callee` names. It leaves nothing to do
+    /// for the end of a loan.
+    fn is_builtin(&self, callee: ExprId) -> bool {
+        self.types
+            .callee_resolution(callee)
+            .and_then(|resolution| resolution.callable(self.db))
+            .is_some_and(|function| {
+                let signature =
+                    baml_compiler2_hir_ty::callable::callable_signature(self.db, function);
+                signature.builtin_kind.is_some()
+            })
     }
 
     /// Values first, then what is given away, then what is lent: so

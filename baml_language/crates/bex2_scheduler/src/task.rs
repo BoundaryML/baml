@@ -1121,6 +1121,7 @@ pub struct BexTask {
     pub handling_ctx: Value,
     pub transfer_target: Value,
     pub transfer_ctx: Value,
+    pub loan_end: Value,
     pub cancel: CancelNode,
     pub held_semaphores: Vec<(Arc<SemaphoreInner>, usize)>,
     pub active_wait: ActiveWait,
@@ -1234,6 +1235,7 @@ impl BexTask {
             handling_ctx: Value::NULL,
             transfer_target: Value::NULL,
             transfer_ctx: Value::NULL,
+            loan_end: Value::NULL,
             cancel: CancelNode::new(ptr::null_mut()),
             held_semaphores: Vec::new(),
             active_wait: ActiveWait::None,
@@ -1429,6 +1431,7 @@ impl BexTask {
         self.handling_ctx = Value::NULL;
         self.transfer_target = Value::NULL;
         self.transfer_ctx = Value::NULL;
+        self.loan_end = Value::NULL;
         self.held_semaphores.clear();
         self.active_wait = ActiveWait::None;
         self.cached_channel_waiter = None;
@@ -1841,6 +1844,7 @@ unsafe fn visit_single_task_roots(
         visitor.visit_value(&raw mut (*task).handling_ctx, false);
         visitor.visit_value(&raw mut (*task).transfer_target, false);
         visitor.visit_value(&raw mut (*task).transfer_ctx, false);
+        visitor.visit_value(&raw mut (*task).loan_end, false);
         bex2_abi::visit_active_async_op_roots((*task).active_async_op, visitor);
         if let ActiveWait::ChannelWait {
             channel, waiter, ..

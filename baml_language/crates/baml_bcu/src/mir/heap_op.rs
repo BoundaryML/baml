@@ -98,6 +98,7 @@ macro_rules! heap_op_table {
                 PermitRelease = permit_release(permit) => [permit_release(M, V(0))];
                 ChannelClose = channel_close(ch) => [channel_close(M, V(0))];
                 ChannelTrySend = channel_try_send(ch, val) => [channel_try_send_fast(M, V(0), V(1))];
+                SwapLoanEnd = swap_loan_end(end) => [swap_loan_end(M, V(0))];
                 DropBegin = drop_begin(obj) => [drop_begin(V(0))];
                 PreserveErrorContext = preserve_error_context(err, ctx) => [preserve_error_context(M, V(0), V(1))];
             }

@@ -126,6 +126,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         }
         RuntimeFunctionId::DispatchBinaryOp => baml_rt_dispatch_binary_op_start as *const (),
         RuntimeFunctionId::DeepCopy => baml_rt_deep_copy as *const (),
+        RuntimeFunctionId::SwapLoanEnd => baml_rt_swap_loan_end as *const (),
         RuntimeFunctionId::DropsIn => baml_rt_drops_in as *const (),
         RuntimeFunctionId::IsTruthy => baml_rt_is_truthy as *const (),
         RuntimeFunctionId::IsType => baml_rt_is_type as *const (),

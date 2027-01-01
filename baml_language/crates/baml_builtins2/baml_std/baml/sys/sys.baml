@@ -399,6 +399,26 @@ function _lose(context: root.errors.Context, lost: root.errors.Context) -> void 
     own _ = _drops_in(context, -5, lost);
 }
 
+/// (internal) The loan that `end` waits for is over. The borrowed place has
+/// `value` by now.
+function _end_loan(end: (unknown) -> void throws unknown, value: unknown) -> void throws unknown {
+    end(value);
+}
+
+/// (internal) A function that lends leaves what still has to run when the loan
+/// ends here, in its task, and its caller takes it. Gives what was there.
+//baml:trust_me_bro
+function _swap_loan_end(
+    end: ((unknown) -> void throws unknown) | null,
+) -> ((unknown) -> void throws unknown) | null throws never {
+    `
+        bb0: {
+            _0 = heap.swap_loan_end(copy _1);
+            return;
+        }
+    `
+}
+
 function _drop_from(found: root.Drop[], index: int) -> void throws never {
     if (index < found.length()) {
         // The others end too when this one panics.

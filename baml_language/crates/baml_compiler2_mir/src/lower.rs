@@ -1,5 +1,7 @@
 mod ends;
 mod lent;
+mod loan;
+mod outline;
 mod ownership;
 
 use std::{borrow::Cow, collections::HashMap};
@@ -2708,10 +2710,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 }
                 Cleanup::Scope(scope) => {
                     self.builder.transition_unwind(Some(scope.pad));
-                    self.call_scope_function("_scope_join", scope.tasks);
-                    if let Some(bodies) = scope.bodies {
-                        self.end_value(Place::local(bodies));
-                    }
+                    self.join_scope(scope);
                 }
             }
         }
@@ -2844,10 +2843,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         match ending {
             Ending::Defer(body) => self.lower_shielded_defer_body(*body),
             Ending::PutBack(put_back) => self.lower_put_back(put_back),
-            Ending::Owner(owner) => {
-                self.lower_end(owner, fails);
-                Ok(())
-            }
+            Ending::Owner(owner) => self.lower_end(owner, fails),
         }
     }
 
@@ -2869,6 +2865,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let result = f(self);
         self.builder.leave_shield(shield);
         result
+    }
+
+    /// Waits for the tasks of `scope`.
+    fn join_scope(&mut self, scope: OpenScope) {
+        self.call_scope_function("_scope_join", scope.tasks);
+        if let Some(bodies) = scope.bodies {
+            self.end_value(Place::local(bodies));
+        }
     }
 
     /// Call `baml.spawn.<name>` with the list of a scope's tasks.
@@ -4002,10 +4006,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 }
             }
             let callee = self.builder.callee().clone();
-            let mut mir = self.take_builder().build_from_body(
-                crate::function_layout(self.db, DeclRef::Source(func_loc)),
-                parsed_body,
-            );
+            let layout = crate::function_layout(self.db, DeclRef::Source(func_loc));
+            let mut mir = self.take_builder().with_body(parsed_body).build(layout);
             optimize::optimize_function(self.interner, &callee, &mut mir, self.opt);
             return Ok(mir);
         }
@@ -7344,7 +7346,9 @@ impl<'db> LoweringContext<'_, 'db> {
     ) -> Lowered<()> {
         self.with_call_lends(|this| {
             this.take_receiver(callee);
-            this.lower_call_into(expr_id, callee, callee_expr, args, dest)
+            this.lower_call_into(expr_id, callee, callee_expr, args, dest)?;
+            this.take_loan(expr_id);
+            Ok(())
         })
     }
 
@@ -8117,13 +8121,12 @@ impl<'db> LoweringContext<'_, 'db> {
         captures: &[Local],
         emit: impl FnOnce(&mut Self, &mut MirBuilder, &[(Option<Name>, Local)], Local),
     ) -> Lowered<Rvalue> {
+        let ty = self.tir_expr_type(expr_id)?.clone();
         let Tir2Ty::Function {
-            call,
             params,
             ret: returns,
-            lends,
-            throws,
-        } = self.tir_expr_type(expr_id)?.clone()
+            ..
+        } = &ty
         else {
             return Err(self.internal_error("the checker typed a function as none", expr_id));
         };
@@ -8132,7 +8135,7 @@ impl<'db> LoweringContext<'_, 'db> {
             kind: SyntheticKind::Lambda,
             ordinal: self.synthetic_ordinals.next(SyntheticKind::Lambda),
         };
-        let mut builder = MirBuilder::new(callee.clone(), params.len());
+        let mut builder = MirBuilder::new(callee, params.len());
         if let Some(span) = self.span_for_expr(expr_id)
             && let Some(span) = self.interner.intern_span(span)
         {
@@ -8143,12 +8146,7 @@ impl<'db> LoweringContext<'_, 'db> {
             builder.declare_capture(index, Some(self.interner.intern_runtime_ty(&ty)));
         }
 
-        let generic_params = self.enclosing_generic_params();
-        let template = |this: &mut Self, ty: &Tir2Ty| {
-            this.interner
-                .intern_template(&this.ty_to_template(ty, &generic_params))
-        };
-        let result_ty = self.convert_tir_ty_for_runtime(&returns);
+        let result_ty = self.convert_tir_ty_for_runtime(returns);
         let result = builder.declare_local(None, self.interner.intern_runtime_ty(&result_ty));
         let locals: Vec<(Option<Name>, Local)> = params
             .iter()
@@ -8167,22 +8165,52 @@ impl<'db> LoweringContext<'_, 'db> {
         emit(self, &mut builder, &locals, result);
         builder.return_();
 
+        let captures = captures.iter().copied().map(Operand::copy_local).collect();
+        Ok(self.push_closure(builder, &ty, Vec::new(), captures))
+    }
+
+    /// A closure of the type `ty`, whose code is in `builder` and whose own
+    /// closures are `lambdas`.
+    fn push_closure(
+        &mut self,
+        builder: MirBuilder,
+        ty: &Tir2Ty,
+        lambdas: Vec<MirFunction>,
+        captures: Vec<Operand>,
+    ) -> Rvalue {
+        let Tir2Ty::Function {
+            call,
+            params,
+            ret: returns,
+            lends,
+            throws,
+        } = ty
+        else {
+            unreachable!("a closure has a function type")
+        };
+        let generic_params = self.enclosing_generic_params();
+        let template = |this: &mut Self, ty: &Tir2Ty| {
+            this.interner
+                .intern_template(&this.ty_to_template(ty, &generic_params))
+        };
+        let callee = builder.callee().clone();
         let layout =
             baml_type::CallLayout::from_modes(params.iter().map(|p| (p.name.clone(), p.mode)));
         let mut function = builder.build(layout);
         function.scoped_type_params = self.scoped_type_params();
         optimize::optimize_function(self.interner, &callee, &mut function, self.opt);
+        function.lambdas = lambdas;
         let viewpoint = self.display_viewpoint();
         let display = |ty: &Tir2Ty| ty.render_with(&viewpoint);
         function.signature = Some(crate::ir::RuntimeSignature {
-            call,
+            call: *call,
             param_holds: params.iter().map(|param| param.hold).collect(),
             docstring: None,
             display_type_params: Vec::new(),
             type_param_names: frame_type_param_names(&generic_params),
             generic_param_bounds: Vec::new(),
             display_param_types: params.iter().map(|param| display(&param.ty)).collect(),
-            display_return_type: display(&returns),
+            display_return_type: display(returns),
             param_names: params
                 .iter()
                 .map(|param| param.name.as_ref().map(ToString::to_string))
@@ -8196,9 +8224,9 @@ impl<'db> LoweringContext<'_, 'db> {
                 .iter()
                 .map(|param| template(self, &param.ty))
                 .collect(),
-            return_type: template(self, &returns),
-            throws_type: template(self, &throws),
-            lends,
+            return_type: template(self, returns),
+            throws_type: template(self, throws),
+            lends: lends.clone(),
         });
 
         let lambda_idx = self.state.pending_lambdas.len();
@@ -8208,11 +8236,11 @@ impl<'db> LoweringContext<'_, 'db> {
             .iter()
             .map(|ty| self.intern_template(ty))
             .collect();
-        Ok(Rvalue::MakeClosure {
+        Rvalue::MakeClosure {
             lambda_idx,
-            captures: captures.iter().copied().map(Operand::copy_local).collect(),
+            captures,
             type_arg_templates,
-        })
+        }
     }
 
     /// `dest = receiver.m` as a bound method value. An inherent method's owner
@@ -10646,7 +10674,7 @@ impl LoweringContext<'_, '_> {
             }
 
             AstStmt::Return(expr) => self.lower_return(expr)?,
-            AstStmt::Lend(expr) => self.lower_return(Some(expr))?,
+            AstStmt::Lend(expr) => self.lower_lend(stmt_id, expr)?,
 
             AstStmt::Drop(name) => self.lower_drop(name)?,
 

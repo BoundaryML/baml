@@ -8711,6 +8711,23 @@ unsafe fn drops_in(
     unsafe { Value::object(bex2_abi::TAG_OBJ_ARRAY, found.cast::<Object>()) }
 }
 
+/// Puts `end` in the task's slot for the end of a loan, and gives what was
+/// there.
+///
+/// # Safety
+/// `worker` is the live current worker, and `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_swap_loan_end(
+    worker: *mut OSWorker,
+    end_hdr: u64,
+    end_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let before = std::mem::replace(&mut w.ext.loan_end, value_from_parts(end_hdr, end_pay));
+    unsafe { write_out(out, before) };
+}
+
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn baml_rt_drops_in(

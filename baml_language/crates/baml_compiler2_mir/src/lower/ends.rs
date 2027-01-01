@@ -14,7 +14,7 @@ use baml_compiler2_ownership::{At, Captured, Declared, Ended};
 use super::{
     Armed, AstAssignOp, AstExpr, AstExprId, AstPatId, AstStmtId, BindingId, BlockId, CellId,
     Cleanup, Constant, DefinitionSite, Ending, Landing, Local, Lowered, LoweringContext, Name,
-    Operand, Place, RuntimeTy, Rvalue,
+    Operand, Place, RuntimeTy, Rvalue, loan::Loan,
 };
 
 /// Something that ends when its block or its statement does.
@@ -30,6 +30,8 @@ pub(super) enum Owner {
     /// What `made` made: the value, or `null` before it is made and after
     /// someone took it.
     Made { made: AstExprId, value: Local },
+    /// What a call lent: its end does what waits for that.
+    Loan(Loan),
     /// The object whose `drop` ran.
     Last(Place),
     /// What a loop that took `passes` elements of `collection` didn't take.
@@ -68,9 +70,12 @@ impl LoweringContext<'_, '_> {
         if self.value_made_by(made).is_some() {
             return Ok(());
         }
-        let ty = crate::ir::union_of(self.hir_facts(), [self.expr_ty(made)?, RuntimeTy::Null]);
-        let value = self.checked_temp(ty);
+        let value = self.checked_temp(self.nullable(self.expr_ty(made)?));
         self.assign_constant(Place::local(value), Constant::Null);
+        if self.ownership.ends.loans.contains(&made) {
+            self.arm_loan(made, value);
+            return Ok(());
+        }
         self.arm(Ending::Owner(Owner::Made { made, value }));
         Ok(())
     }
@@ -86,11 +91,11 @@ impl LoweringContext<'_, '_> {
         })
     }
 
-    fn value_made_by(&self, expr: AstExprId) -> Option<Local> {
-        self.owners().find_map(|owner| match owner {
-            Owner::Made { made, value } if *made == expr => Some(*value),
+    pub(super) fn value_made_by(&self, expr: AstExprId) -> Option<Local> {
+        match self.owner_of_made(expr)? {
+            Owner::Made { value, .. } | Owner::Loan(Loan { value, .. }) => Some(*value),
             _ => None,
-        })
+        }
     }
 
     /// `expr` has its value, which is in `value`.
@@ -121,10 +126,20 @@ impl LoweringContext<'_, '_> {
         }
     }
 
+    fn owner_of_made(&self, expr: AstExprId) -> Option<&Owner> {
+        self.owners().find(|owner| match owner {
+            Owner::Made { made, .. } | Owner::Loan(Loan { call: made, .. }) => *made == expr,
+            _ => false,
+        })
+    }
+
     fn nobody_ends(&mut self, made: AstExprId) {
-        if let Some(value) = self.value_made_by(made) {
-            self.assign_constant(Place::local(value), Constant::Null);
-        }
+        let (Some(&Owner::Made { value: waits, .. }) | Some(&Owner::Loan(Loan { end: waits, .. }))) =
+            self.owner_of_made(made)
+        else {
+            return;
+        };
+        self.assign_constant(Place::local(waits), Constant::Null);
     }
 
     /// The call or the literal has its `parts`: it ends them now.
@@ -457,44 +472,49 @@ impl LoweringContext<'_, '_> {
         let Some(ended) = self.ownership.ends.drops.get(&name) else {
             return Ok(());
         };
-        let owned = self.owners().find_map(|owner| match owner {
-            Owner::Name {
-                declared, place, ..
-            } if declared.is_some() && *declared == ended.owner => Some(place.clone()),
-            _ => None,
+        let owned = self.owners().find(|owner| {
+            matches!(owner, Owner::Name { declared, .. }
+                if declared.is_some() && *declared == ended.owner)
         });
-        let made = ended.made.iter();
-        let made = made.filter_map(|&made| self.value_made_by(made).map(Place::local));
-        let places: Vec<Place> = owned.into_iter().chain(made).collect();
+        let made = ended
+            .made
+            .iter()
+            .filter_map(|&made| self.owner_of_made(made));
+        let owners: Vec<Owner> = owned.into_iter().chain(made).cloned().collect();
         // What ends one of them doesn't end it again when it fails.
-        let mut values = Vec::new();
-        for place in places {
+        let mut dropped = Vec::new();
+        for owner in owners {
+            let place = match owner {
+                Owner::Name { place, .. } => place,
+                Owner::Made { value, .. } => Place::local(value),
+                Owner::Loan(loan) => {
+                    dropped.push(Owner::Loan(self.taken_loan(loan)));
+                    continue;
+                }
+                _ => return Err(self.internal_error("`drop` names what can't be dropped", name)),
+            };
             let ty = crate::dispatch::place_ty(self.interner, self.builder.declared(), &place);
-            values.push(self.copied_out(place, ty.unwrap_or(RuntimeTy::Unknown)));
+            let value = self.copied_out(place, ty.unwrap_or(RuntimeTy::Unknown));
+            dropped.push(Owner::Name {
+                declared: None,
+                place: Place::local(value),
+                owns: None,
+            });
         }
         self.no_longer_has(ended);
-        self.end_all(&values)
+        self.end_all(&dropped)
     }
 
-    /// Ends each of `values`, in order, whichever way the one before ends.
-    fn end_all(&mut self, values: &[Local]) -> Lowered<()> {
-        let Some((&first, rest)) = values.split_first() else {
+    /// Ends each of `owners`, in order, whichever way the one before ends.
+    fn end_all(&mut self, owners: &[Owner]) -> Lowered<()> {
+        let Some((first, rest)) = owners.split_first() else {
             return Ok(());
         };
-        if rest.is_empty() {
-            self.end_value(Place::local(first));
-            return Ok(());
-        }
         self.with_endings(|this| {
-            for &value in rest.iter().rev() {
-                this.arm(Ending::Owner(Owner::Name {
-                    declared: None,
-                    place: Place::local(value),
-                    owns: None,
-                }));
+            for owner in rest.iter().rev() {
+                this.arm(Ending::Owner(owner.clone()));
             }
-            this.end_value(Place::local(first));
-            Ok(())
+            this.lower_end(first, false)
         })
     }
 
@@ -611,13 +631,14 @@ impl LoweringContext<'_, '_> {
     }
 
     /// Ends `owner`. `fails`: the block is left because of an error.
-    pub(super) fn lower_end(&mut self, owner: &Owner, fails: bool) {
+    pub(super) fn lower_end(&mut self, owner: &Owner, fails: bool) -> Lowered<()> {
         match owner {
             Owner::Name { place, owns, .. } => match *owns {
                 None => self.end_value(place.clone()),
                 Some(owns) => self.end_if(owns, |this| this.end_value(place.clone())),
             },
             Owner::Made { value, .. } => self.end_unless_null(*value),
+            Owner::Loan(loan) => return self.lower_loan_end(loan),
             Owner::Passing(value) if fails => self.end_unless_null(*value),
             // The cleanups before it are done.
             Owner::Passing(value) => self.assign_constant(Place::local(*value), Constant::Null),
@@ -638,6 +659,7 @@ impl LoweringContext<'_, '_> {
                 this.call_end("_end_lost", vec![Place::local(*context)]);
             }),
         }
+        Ok(())
     }
 
     fn end_if(&mut self, owns: Local, end: impl FnOnce(&mut Self)) {
@@ -689,16 +711,21 @@ impl LoweringContext<'_, '_> {
     }
 
     /// Like a `defer`, a cancel doesn't interrupt it.
-    fn call_end(&mut self, function: &str, args: Vec<Place>) {
-        let function = self.lang_function(LangPackage::Baml, &["sys"], function);
-        let callee = Operand::Constant(Constant::Function(self.interner.intern_func(function)));
+    pub(super) fn call_end(&mut self, function: &str, args: Vec<Place>) {
         self.shielded(|this| {
             let args = args.into_iter().map(Operand::Copy).collect();
             let ignored = Place::local(this.temp(RuntimeTy::Null));
-            let resume = this.builder.create_block();
-            this.builder.call(callee, args, ignored, resume);
-            this.builder.set_current_block(resume);
+            this.call_sys(function, args, ignored);
         });
+    }
+
+    /// `result = baml.sys.<function>(args)`
+    pub(super) fn call_sys(&mut self, function: &str, args: Vec<Operand>, result: Place) {
+        let function = self.lang_function(LangPackage::Baml, &["sys"], function);
+        let callee = Operand::Constant(Constant::Function(self.interner.intern_func(function)));
+        let resume = self.builder.create_block();
+        self.builder.call(callee, args, result, resume);
+        self.builder.set_current_block(resume);
     }
 }
 

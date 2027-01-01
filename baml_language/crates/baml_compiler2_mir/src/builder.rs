@@ -1,7 +1,7 @@
 use baml_base::Name;
 
 use crate::{
-    BasicBlock, BcuSpan, BlockId, FunctionOrigin, InlineCallee, Landing, Local, LocalDecl,
+    BasicBlock, BcuSpan, BlockId, CellId, FunctionOrigin, InlineCallee, Landing, Local, LocalDecl,
     MirFunction, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue, Statement,
     StatementKind, SwitchKey, Terminator, TypeTest,
 };
@@ -173,6 +173,30 @@ impl MirBuilder {
             locals: &self.locals,
             captures: &self.captures,
         }
+    }
+
+    pub(crate) fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// Takes out the blocks and the locals made since there were `blocks` and
+    /// `locals` of them.
+    pub(crate) fn split_off(
+        &mut self,
+        blocks: usize,
+        locals: usize,
+    ) -> (Vec<BasicBlock>, Vec<LocalDecl>) {
+        (self.blocks.split_off(blocks), self.locals.split_off(locals))
+    }
+
+    /// A new cell for a closure, with the value of `local`.
+    pub(crate) fn copy_into_cell(&mut self, local: Local) -> Local {
+        let ty = self.local_ty(local);
+        let cell = self.declare_captured_local(None, ty);
+        self.locals[cell.0].checked_unknown = self.locals[local.0].checked_unknown;
+        let value = Rvalue::Use(Operand::copy_local(local));
+        self.assign(Place::Deref(CellId::Local(cell)), value);
+        cell
     }
 
     pub(crate) fn create_block(&mut self) -> BlockId {
@@ -647,15 +671,13 @@ impl MirBuilder {
         std::mem::take(&mut self.locals)
     }
 
-    pub(crate) fn build_from_body(
-        mut self,
-        layout: baml_type::CallLayout,
-        body: MirFunctionBody,
-    ) -> MirFunction {
-        self.blocks = body.blocks;
-        self.locals = body.locals;
-        self.captures = body.captures;
-        self.build(layout)
+    pub(crate) fn with_body(self, body: MirFunctionBody) -> Self {
+        Self {
+            blocks: body.blocks,
+            locals: body.locals,
+            captures: body.captures,
+            ..self
+        }
     }
 
     pub(crate) fn build(self, layout: baml_type::CallLayout) -> MirFunction {

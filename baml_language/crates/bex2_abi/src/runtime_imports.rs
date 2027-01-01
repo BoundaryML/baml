@@ -232,6 +232,7 @@ macro_rules! with_runtime_imports {
             HashStructuralDefault / hash_structural_default : Anchored "baml_rt_hash_structural_default_start" (Ptr, Ptr, Ptr, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
             DispatchBinaryOp / dispatch_binary_op : Anchored "baml_rt_dispatch_binary_op_start" (Ptr, Ptr, I64, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
             DeepCopy / deep_copy : Anchored "baml_rt_deep_copy" (Ptr, Value, Ptr) -> () [Out], GC_THROW, Always;
+            SwapLoanEnd / swap_loan_end : Leaf "baml_rt_swap_loan_end" (Ptr, Value, Ptr) -> () [Out], NONE, Always;
             DropsIn / drops_in : Anchored "baml_rt_drops_in" (Ptr, Value, I64, Value, Ptr, Ptr) -> () [Out], GC, Always;
             IsTruthy / is_truthy : Leaf "baml_rt_is_truthy" (Value) -> (I8) [Bool], NONE, Always;
             IsType / is_type : Leaf "baml_rt_is_type" (Ptr, Value, Ptr) -> (I8) [Bool], NONE, Always;
