@@ -29,7 +29,7 @@ use crate::task::{
 
 /// Calls `run(data)` on the stack of the worker's thread, which is larger than
 /// that of a task and has a guard page. There `run` cannot call compiled code or
-/// suspend.
+/// suspend. A nested call stays where it is.
 ///
 /// # Safety
 /// `worker` must be the running one, and `run` must not unwind.
@@ -38,13 +38,52 @@ pub unsafe fn call_on_thread_stack(
     run: unsafe extern "C" fn(*mut core::ffi::c_void),
     data: *mut core::ffi::c_void,
 ) {
+    let here = 0u8;
+    let here = (&raw const here).addr();
     unsafe {
-        if (&*worker).ext.current_task.is_null() {
-            run(data);
-        } else {
+        let task = (&*worker).ext.current_task.cast::<BexTask>();
+        // The thread's stack is in use from `scheduler_sp` down when this is not
+        // running on the stack of the task.
+        let on_task_stack = !task.is_null()
+            && (*task).stack.as_ref().is_some_and(|stack| {
+                (stack.stack_lo().addr()..stack.stack_hi().addr()).contains(&here)
+            });
+        if on_task_stack {
             call_on_scheduler_stack(worker, run, data);
+        } else {
+            run(data);
         }
     }
+}
+
+/// [`call_on_thread_stack`] for a closure. For work whose need for stack grows
+/// with a value or a type. A panic in `f` ends the process.
+pub(crate) fn on_thread_stack<R>(worker: &mut OSWorker, f: impl FnOnce(&mut OSWorker) -> R) -> R {
+    struct Call<F, R> {
+        worker: *mut OSWorker,
+        f: Option<F>,
+        result: Option<R>,
+    }
+    unsafe extern "C" fn run<F: FnOnce(&mut OSWorker) -> R, R>(call: *mut core::ffi::c_void) {
+        // SAFETY: `call` below, which nothing else uses meanwhile.
+        let call = unsafe { &mut *call.cast::<Call<F, R>>() };
+        let f = call.f.take().expect("this runs once");
+        // SAFETY: The caller's exclusive borrow lasts for the whole call.
+        call.result = Some(f(unsafe { &mut *call.worker }));
+    }
+    fn call_on<F: FnOnce(&mut OSWorker) -> R, R>(call: &mut Call<F, R>) {
+        let worker = call.worker;
+        // SAFETY: `run` takes `call` and cannot unwind.
+        unsafe { call_on_thread_stack(worker, run::<F, R>, core::ptr::from_mut(call).cast()) };
+    }
+
+    let mut call = Call {
+        worker,
+        f: Some(f),
+        result: None,
+    };
+    call_on(&mut call);
+    call.result.expect("the call ran")
 }
 
 /// Cold handler reached from `return_to_scheduler` if compiled code attempts to

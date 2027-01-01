@@ -31,6 +31,7 @@ use crate::{
     park::TimerHandle,
     scheduler::SchedulerWakeGate,
     sync::{AtomicWaitTicket, CancelNode, ChannelInner, ChannelWaiter, PermitHold, SemaphoreInner},
+    sync_primitives::WakeFlag,
 };
 
 pub const TASK_FREE: u32 = 0;
@@ -1042,7 +1043,7 @@ pub struct BexTask {
     /// One uninterpreted word of embedder state per task, inherited by child spawns
     /// and reset to `0` on slab slot activation/reuse.
     pub embedder_data: AtomicU64,
-    pub io_notified: AtomicBool,
+    pub io_notified: WakeFlag,
     /// `true` once `enter_task` has run at least once (for cancel-before-start semantics).
     pub has_started: bool,
     /// `true` iff `self.sp` currently points to a valid `SwitchFrame` (task is NOT on CPU).
@@ -1165,7 +1166,7 @@ impl BexTask {
             slab_index,
             task_id: AtomicU64::new(0),
             embedder_data: AtomicU64::new(0),
-            io_notified: AtomicBool::new(false),
+            io_notified: WakeFlag::new(),
             has_started: false,
             has_switch_frame: false,
             is_root: false,
@@ -1362,7 +1363,7 @@ impl BexTask {
         self.sched_next.store(ptr::null_mut(), Ordering::Relaxed);
         self.task_id.store(0, Ordering::Relaxed);
         self.embedder_data.store(0, Ordering::Relaxed);
-        self.io_notified.store(false, Ordering::Relaxed);
+        self.io_notified.clear();
         self.has_started = false;
         self.has_switch_frame = false;
         self.is_root = false;

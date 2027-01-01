@@ -5,7 +5,7 @@ use std::ptr;
 
 use bex2_scheduler::{
     BexTask, CANCEL_INLINE_MAX, CancelNode, ChaseLevDeque, IDLE_EMPTY, OSWorkerParker,
-    PushIdleOutcome, SchedulerParkState, SetPollerParkedOutcome,
+    PushIdleOutcome, SchedulerParkState, SetPollerParkedOutcome, WakeFlag,
 };
 use loom::{
     sync::{
@@ -394,5 +394,36 @@ fn loom_cancel_node_finish_races_with_child_unlink_and_cancel() {
 
         t_a.join().unwrap();
         t_b.join().unwrap();
+    });
+}
+
+// ============================================================================
+// 5. WakeFlag (Async Operation Polling)
+// ============================================================================
+
+/// Two wakers, because the second one must not hide the first one's data.
+#[test]
+fn loom_wake_flag_poller_sees_the_data_of_every_waker() {
+    loom::model(|| {
+        let flag = Arc::new(WakeFlag::new());
+        let data = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
+        let wakers = [0, 1].map(|i| {
+            let (flag, data) = (Arc::clone(&flag), Arc::clone(&data));
+            thread::spawn(move || {
+                data[i].store(true, Ordering::Relaxed);
+                flag.set();
+            })
+        });
+
+        flag.clear();
+        let seen = [0, 1].map(|i| data[i].load(Ordering::Relaxed));
+
+        for waker in wakers {
+            waker.join().unwrap();
+        }
+        assert!(
+            flag.is_set() || seen == [true, true],
+            "the poll saw {seen:?} and no wakeup is left"
+        );
     });
 }

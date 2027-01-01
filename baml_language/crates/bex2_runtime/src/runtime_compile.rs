@@ -1108,7 +1108,7 @@ struct Shared {
 
 impl Shared {
     fn run_cancel_cleanup(&mut self) {
-        self.init_cleanup.cancel();
+        self.init_cleanup.run();
         if let Some(prog_addr) = self.cleanup_program.take() {
             // SAFETY: `static_program` lives for the runtime's lifetime.
             let prog =
@@ -1213,11 +1213,7 @@ unsafe extern "C" fn finish_drop(fut: *mut c_void) {
                     s.pending_prepared = None;
                 }
             }
-            Phase::Initializing(_) => {
-                let mut s = lock(&op.shared);
-                s.cancelled = true;
-                s.run_cancel_cleanup();
-            }
+            Phase::Initializing(_) => init_driver::abandon_init(&op.shared),
             Phase::Start | Phase::Settled | Phase::Done => {}
         }
         drop(op);
@@ -1574,13 +1570,20 @@ mod init_driver {
     }
 
     impl InitCleanup {
-        pub(super) fn cancel(&mut self) {
+        pub(super) fn run(&mut self) {
             if let (Some(sched_addr), Some(id)) = (self.scheduler.take(), self.init_id.take()) {
                 // SAFETY: scheduler lives for the runtime's lifetime.
                 let sched = unsafe { &*(sched_addr as *const bex2_scheduler::Scheduler) };
                 sched.cancel_root_task(id);
             }
         }
+    }
+
+    /// Cancels `$init` and cleans up.
+    pub(super) fn abandon_init(shared: &Mutex<Shared>) {
+        let mut s = lock(shared);
+        s.cancelled = true;
+        s.run_cancel_cleanup();
     }
 
     pub(super) fn supports_init(w: &OSWorker) -> bool {
@@ -1658,21 +1661,37 @@ mod init_driver {
 
     #[derive(Default)]
     pub(super) struct InitCleanup {
-        pin_id: Option<u64>,
+        pub(super) pin_id: Option<u64>,
         task_handle: u64,
         scheduler: Option<usize>,
     }
 
     impl InitCleanup {
-        pub(super) fn cancel(&mut self) {
+        pub(super) fn run(&mut self) {
             if let (Some(sched_addr), Some(pin_id)) = (self.scheduler.take(), self.pin_id.take()) {
                 // SAFETY: scheduler lives for the runtime's lifetime.
                 let sched = unsafe { &*(sched_addr as *const BexScheduler) };
-                if self.task_handle != 0 {
-                    sched.cancel_task(self.task_handle);
-                }
                 sched.release_package_init_pin(pin_id);
             }
+        }
+    }
+
+    /// Cancels `$init`, which may still be running package code. `on_done` cleans
+    /// up once it has ended.
+    pub(super) fn abandon_init(shared: &Mutex<Shared>) {
+        let (scheduler, task_handle) = {
+            let mut s = lock(shared);
+            s.cancelled = true;
+            if s.init_done {
+                s.run_cancel_cleanup();
+                return;
+            }
+            (s.init_cleanup.scheduler, s.init_cleanup.task_handle)
+        };
+        if let Some(sched_addr) = scheduler {
+            // SAFETY: scheduler lives for the runtime's lifetime.
+            let sched = unsafe { &*(sched_addr as *const BexScheduler) };
+            sched.cancel_task(task_handle);
         }
     }
 
@@ -1862,5 +1881,83 @@ mod identity_reclaim_tests {
         assert_eq!(d, 13);
         space.release(a, 3);
         assert_eq!(space.alloc(3), Some(10));
+    }
+}
+
+#[cfg(all(
+    test,
+    not(stackless),
+    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))
+))]
+mod init_cleanup_tests {
+    use std::{
+        sync::{OnceLock, atomic::AtomicUsize},
+        thread,
+        time::Duration,
+    };
+
+    use bex2_abi::Runtime;
+    use bex2_heap::StackMaps;
+    use bex2_scheduler::BexScheduler;
+    use bex2_scheduler_test_support::{RustRootTask, task_yield};
+
+    use super::*;
+
+    const RUNNING: usize = 1;
+    const ENDED: usize = 2;
+
+    static INIT: AtomicUsize = AtomicUsize::new(0);
+    static SHARED: OnceLock<Arc<Mutex<Shared>>> = OnceLock::new();
+
+    /// The cleanup takes the pin and rolls the package back in one step.
+    fn cleaned_up() -> bool {
+        lock(SHARED.get().unwrap()).init_cleanup.pin_id.is_none()
+    }
+
+    unsafe extern "C" fn slow_init(_: *mut OSWorker) {
+        INIT.store(RUNNING, Ordering::SeqCst);
+        while !lock(SHARED.get().unwrap()).cancelled {
+            thread::yield_now();
+        }
+        thread::sleep(Duration::from_millis(50));
+        INIT.store(ENDED, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn root(
+        mut worker: *mut OSWorker,
+        _: *const Value,
+        _: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let shared = SHARED.get_or_init(Arc::default);
+        let init = init_entry_to_fn(Some(slow_init as *const () as u64)).unwrap();
+        let spawned = unsafe { init_driver::spawn_init(&mut *worker, init, shared, ptr::null()) };
+        assert!(matches!(spawned, SpawnInitResult::Spawned(_)));
+        while INIT.load(Ordering::SeqCst) != RUNNING {
+            thread::yield_now();
+        }
+
+        init_driver::abandon_init(shared);
+        let cleaned_up_early = cleaned_up() && INIT.load(Ordering::SeqCst) == RUNNING;
+        while !cleaned_up() {
+            worker = unsafe { task_yield(worker) };
+        }
+        unsafe { *out = Value::int(i64::from(cleaned_up_early)) };
+        worker
+    }
+
+    #[test]
+    fn a_cancelled_load_is_rolled_back_only_after_its_init_has_ended() {
+        let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+        let mut worker = OSWorker::new(Arc::clone(&rt));
+        let sched = BexScheduler::with_worker_count(rt, 2);
+        let early = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+        sched.detach();
+        assert_eq!(INIT.load(Ordering::SeqCst), ENDED);
+        assert_eq!(
+            early.as_int(),
+            Some(0),
+            "rolled back while `$init` still ran"
+        );
     }
 }

@@ -68,6 +68,13 @@ impl OpaqueWakeGate {
         (!raw.is_null()).then_some(Self(raw))
     }
 
+    /// The gate of the scheduler this thread works for, or `stored` on any other thread.
+    /// A hyper client can outlive the scheduler that created it, so `stored` may be closed.
+    #[cfg(feature = "hyper")]
+    fn current_or(stored: Option<&Self>) -> Option<Self> {
+        Self::capture_current().or_else(|| stored.cloned())
+    }
+
     #[inline]
     fn as_ptr(&self) -> *const c_void {
         self.0
@@ -223,7 +230,7 @@ where
     let state = Box::new(BoxedNativeFuture { fut: Box::pin(fut) });
     let data = Box::into_raw(state).cast::<c_void>();
     let gate_ptr = gate.map_or(ptr::null(), OpaqueWakeGate::as_ptr);
-    // SAFETY: Routes to current `OSWorker` scheduler if on-worker, else `gate`'s global queue.
+    // SAFETY: `gate_ptr` is null or a live gate, and `data` matches `poll`/`drop`.
     let raw = unsafe {
         baml_rt_spawn_native_future_on_gate(
             gate_ptr,
@@ -270,7 +277,8 @@ where
     F::Output: Send + 'static,
 {
     fn execute(&self, fut: F) {
-        let handle = spawn_native_on_gate(self.gate.as_ref(), async move {
+        let gate = OpaqueWakeGate::current_or(self.gate.as_ref());
+        let handle = spawn_native_on_gate(gate.as_ref(), async move {
             let _ = fut.await;
         });
         drop(handle);
@@ -528,12 +536,13 @@ impl BexHyperTimer {
 #[cfg(feature = "hyper")]
 impl hyper::rt::Timer for BexHyperTimer {
     fn sleep(&self, duration: Duration) -> Pin<Box<dyn hyper::rt::Sleep>> {
-        Box::pin(BexSleep::new_with_gate(duration, self.gate.clone()))
+        let gate = OpaqueWakeGate::current_or(self.gate.as_ref());
+        Box::pin(BexSleep::new_with_gate(duration, gate))
     }
 
     fn sleep_until(&self, deadline: Instant) -> Pin<Box<dyn hyper::rt::Sleep>> {
         let dur = deadline.saturating_duration_since(Instant::now());
-        Box::pin(BexSleep::new_with_gate(dur, self.gate.clone()))
+        self.sleep(dur)
     }
 }
 

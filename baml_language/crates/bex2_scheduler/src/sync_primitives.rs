@@ -8,8 +8,38 @@ pub(crate) use std::sync::{Condvar, Mutex};
 #[cfg(baml_loom)]
 pub(crate) use loom::sync::{
     Condvar, Mutex,
-    atomic::{AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering, fence},
+    atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering, fence},
 };
+
+/// Set by wakers after they publish data, cleared by a poller before it reads it.
+///
+/// Both sides are read-modify-writes, so [`Self::clear`] acquires the data of
+/// every waker since the last clear, not only of the last one. A plain store on
+/// either side breaks that chain. The poller would then miss data whose wakeup
+/// it has just erased, and could wait forever. `SeqCst` also orders [`Self::set`] and
+/// [`Self::is_set`] against the task state word when the task parks.
+pub struct WakeFlag(AtomicBool);
+
+impl WakeFlag {
+    pub fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    #[inline]
+    pub fn set(&self) {
+        self.0.swap(true, Ordering::SeqCst);
+    }
+
+    #[inline]
+    pub fn clear(&self) {
+        self.0.swap(false, Ordering::SeqCst);
+    }
+
+    #[inline]
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 
 /// Lightweight non-blocking spinlock for leaf scheduler data structures
 /// (intrusive `CancelNode` lists, `PaddedChildShard`s, and Vyukov MPSC consumer side).

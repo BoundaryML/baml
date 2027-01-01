@@ -209,6 +209,7 @@ fn torture_preemption_prevents_starvation_under_n_infinite_cpu_loops() {
     static STOP_LOOPS: AtomicBool = AtomicBool::new(false);
     static PREEMPT_YIELDS: AtomicUsize = AtomicUsize::new(0);
     static TIMER_LATENCY_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+    static LOOPS_STARTED: AtomicUsize = AtomicUsize::new(0);
 
     STOP_LOOPS.store(false, Ordering::SeqCst);
     PREEMPT_YIELDS.store(0, Ordering::SeqCst);
@@ -220,6 +221,7 @@ fn torture_preemption_prevents_starvation_under_n_infinite_cpu_loops() {
         _argc: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
+        LOOPS_STARTED.fetch_add(1, Ordering::SeqCst);
         let mut acc: u64 = 0;
         while !STOP_LOOPS.load(Ordering::Relaxed) {
             for _ in 0..1024 {
@@ -249,8 +251,14 @@ fn torture_preemption_prevents_starvation_under_n_infinite_cpu_loops() {
         _argc: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
+        // A worker that has not picked up a loop yet could fire the timer without
+        // any preemption, so first wait until every loop has started.
+        let mut w = worker;
+        while LOOPS_STARTED.load(Ordering::SeqCst) < WORKERS {
+            w = unsafe { task_sleep_ns(w, 1_000_000, false) };
+        }
         let start = Instant::now();
-        let w = unsafe { task_sleep_ns(worker, 5_000_000, false) };
+        w = unsafe { task_sleep_ns(w, 5_000_000, false) };
         let ms = start.elapsed().as_millis() as u64;
         TIMER_LATENCY_MS.store(ms, Ordering::SeqCst);
         if !out.is_null() {
