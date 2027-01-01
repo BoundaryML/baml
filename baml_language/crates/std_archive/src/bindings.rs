@@ -52,3 +52,25 @@ pub mod archive {
         > + ::core::marker::Send;
     }
 }
+pub mod compress {
+    pub trait Rust {
+        fn _gzip(
+            data: ::std::vec::Vec<u8>,
+            level: i64,
+        ) -> impl ::core::future::Future<
+            Output = ::core::result::Result<
+                ::std::vec::Vec<u8>,
+                crate::bindings::OwnedThrow<crate::bindings::errors::InvalidArgument::Owned>,
+            >,
+        > + ::core::marker::Send;
+        fn _gunzip(
+            data: ::std::vec::Vec<u8>,
+            max_size: ::core::option::Option<i64>,
+        ) -> impl ::core::future::Future<
+            Output = ::core::result::Result<
+                ::std::vec::Vec<u8>,
+                crate::bindings::OwnedThrow<crate::bindings::errors::InvalidArgument::Owned>,
+            >,
+        > + ::core::marker::Send;
+    }
+}

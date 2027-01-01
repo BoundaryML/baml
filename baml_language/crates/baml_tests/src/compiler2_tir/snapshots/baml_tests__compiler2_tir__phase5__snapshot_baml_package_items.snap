@@ -42,6 +42,11 @@ namespace baml.archive:
   function entries
   function extract
   function read_file
+namespace baml.compress:
+  function _gunzip
+  function _gzip
+  function gunzip
+  function gzip
 namespace baml.crypto:
   type Aead
   class Aes128GcmSiv { methods: [new, _encrypt, _decrypt] }

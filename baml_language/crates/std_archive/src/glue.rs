@@ -97,3 +97,43 @@ pub extern "C" fn __baml_rust_F_4_baml_1_7_archive_9__uentries(
         })
     }
 }
+#[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_F_4_baml_1_8_compress_6__ugzip(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+) -> *mut ::core::ffi::c_void {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(ctx, || {
+            let val_0 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
+            };
+            let val_1 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize))
+            };
+            __glue::spawn_owned_async_result(ctx, async move {
+                <crate::Natives as crate::bindings::compress::Rust>::_gzip(val_0, val_1).await
+            })
+        })
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_F_4_baml_1_8_compress_8__ugunzip(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+) -> *mut ::core::ffi::c_void {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(ctx, || {
+            let val_0 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
+            };
+            let val_1 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 1usize))
+            };
+            __glue::spawn_owned_async_result(ctx, async move {
+                <crate::Natives as crate::bindings::compress::Rust>::_gunzip(val_0, val_1).await
+            })
+        })
+    }
+}

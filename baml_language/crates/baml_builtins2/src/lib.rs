@@ -145,6 +145,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "fs/fs.baml"),
     builtin!("baml", "path/path.baml"),
     builtin!("baml", "archive/archive.baml"),
+    builtin!("baml", "compress/compress.baml"),
     builtin!("baml", "glob/glob.baml"),
     builtin!("baml", "hash/hash.baml"),
     builtin!("baml", "net/net.baml"),
