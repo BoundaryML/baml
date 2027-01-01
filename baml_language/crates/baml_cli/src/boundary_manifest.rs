@@ -99,7 +99,8 @@ pub(crate) struct ExportPlan {
     names: Vec<String>,
     method_of: Vec<Option<String>>,
     impls: Vec<Option<ImplExport>>,
-    not_exported: Vec<(String, String)>,
+    /// Each with its name and the reason.
+    not_exported: Vec<(FuncId, String, String)>,
     others_left_out: HashMap<&'static str, usize>,
     root_package: String,
 }
@@ -527,7 +528,7 @@ pub(crate) fn plan_exports_for_targets(
                     }
                     Err((shown, why)) => {
                         if is_root {
-                            plan.not_exported.push((shown, why));
+                            plan.not_exported.push((fid, shown, why));
                         } else {
                             *plan.others_left_out.entry(WHY_IMPL_PATTERN).or_default() += 1;
                         }
@@ -547,7 +548,8 @@ pub(crate) fn plan_exports_for_targets(
             let named = is_root || requested(fid);
             let left_out = |plan: &mut ExportPlan, why: &'static str| {
                 if named {
-                    plan.not_exported.push((qualified.clone(), why.to_string()));
+                    plan.not_exported
+                        .push((fid, qualified.clone(), why.to_string()));
                 } else {
                     *plan.others_left_out.entry(why).or_default() += 1;
                 }
@@ -577,7 +579,7 @@ pub(crate) fn plan_exports_for_targets(
             // `rust function` the native runtime does not implement would
             // panic when called: left out, naming the builtin.
             if let Some(&builtin) = unimplemented.get(&fid) {
-                plan.leave_out_unimplemented(linked, named, &qualified, builtin);
+                plan.leave_out_unimplemented(linked, named, fid, &qualified, builtin);
                 continue;
             }
             // The root package's methods after its free functions, the
@@ -625,7 +627,7 @@ pub(crate) fn plan_exports_for_targets(
                 Ok((name, _, method_of)) => (name, method_of),
                 Err((shown, why)) => {
                     if is_root {
-                        plan.not_exported.push((shown, why));
+                        plan.not_exported.push((fid, shown, why));
                     }
                     continue;
                 }
@@ -641,7 +643,7 @@ pub(crate) fn plan_exports_for_targets(
                 continue;
             }
             if let Some(&builtin) = unimplemented.get(&fid) {
-                plan.leave_out_unimplemented(linked, is_root, &name, builtin);
+                plan.leave_out_unimplemented(linked, is_root, fid, &name, builtin);
                 continue;
             }
             let group = if is_root { 1 } else { 2 };
@@ -672,6 +674,7 @@ impl ExportPlan {
         &mut self,
         linked: &LinkedMirProgram,
         named: bool,
+        fid: FuncId,
         name: &str,
         builtin: FuncId,
     ) {
@@ -682,6 +685,7 @@ impl ExportPlan {
         let builtin =
             names_of(linked, builtin).map_or_else(|| format!("#{}", builtin.raw()), |(_, q, _)| q);
         self.not_exported.push((
+            fid,
             name.to_string(),
             format!(
                 "not available natively: reaches `{builtin}`, which the native \
@@ -704,8 +708,8 @@ impl ExportPlan {
         if self.funcs.iter().any(|(exported, _)| *exported == fid) {
             return Ok(());
         }
-        match self.not_exported.iter().find(|(left, _)| left == name) {
-            Some((_, reason)) => anyhow::bail!("cannot export `{name}`: {reason}"),
+        match self.not_exported.iter().find(|(left, ..)| *left == fid) {
+            Some((_, _, reason)) => anyhow::bail!("cannot export `{name}`: {reason}"),
             None => anyhow::bail!("cannot export `{name}`: `--export-packages` leaves it out"),
         }
     }
@@ -714,7 +718,7 @@ impl ExportPlan {
 fn plan_json(linked: &LinkedMirProgram, plan: &ExportPlan) -> Json {
     json!({
         "exported": plan.funcs.iter().map(|(_, q)| q).collect::<Vec<_>>(),
-        "not_exported": plan.not_exported.iter().map(|(n, r)| json!({"name": n, "reason": r})).collect::<Vec<_>>(),
+        "not_exported": plan.not_exported.iter().map(|(_, n, r)| json!({"name": n, "reason": r})).collect::<Vec<_>>(),
         "other_packages_left_out": plan.others_left_out,
         "coverage": coverage(linked),
     })
@@ -2079,7 +2083,7 @@ pub(crate) fn manifest_json_with_pool(
         "generic_classes": generic_classes,
         "interfaces": interfaces,
         "aliases": aliases,
-        "not_exported": plan.not_exported.iter().map(|(n, r)| json!({"name": n, "reason": r})).collect::<Vec<_>>(),
+        "not_exported": plan.not_exported.iter().map(|(_, n, r)| json!({"name": n, "reason": r})).collect::<Vec<_>>(),
     })
     .to_string()
 }

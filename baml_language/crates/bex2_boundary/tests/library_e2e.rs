@@ -1222,7 +1222,8 @@ fn a_requested_function_that_cannot_be_exported_is_an_error() {
     assert!(!path.exists());
 }
 
-/// A function of a dependency can be asked for by name. It comes with the
+/// A function of a dependency can be asked for by the name that the root
+/// package gives the dependency. It comes with the
 /// methods of the handles it returns, and the reason if it cannot be exported.
 #[test]
 fn dependency_functions_can_be_requested() {
@@ -1234,11 +1235,11 @@ fn dependency_functions_can_be_requested() {
     for (file, text) in [
         (
             "app/baml.toml",
-            "[package]\nname = \"app\"\n\n[dependencies]\ndep = { path = \"../dep\" }\n",
+            "[package]\nname = \"app\"\n\n[dependencies]\nlib = { path = \"../dep\" }\n",
         ),
         (
             "app/baml_src/main.baml",
-            "function main() -> bool {\n    dep.made()\n}\n",
+            "function main() -> bool {\n    lib.made()\n}\n",
         ),
         ("dep/baml.toml", "[package]\nname = \"dep\"\n"),
         (
@@ -1275,7 +1276,7 @@ fn dependency_functions_can_be_requested() {
             .unwrap()
     };
 
-    let out = build("dep.open");
+    let out = build("lib.open");
     assert!(
         out.status.success(),
         "{}",
@@ -1287,11 +1288,11 @@ fn dependency_functions_can_be_requested() {
         assert!(exported.iter().any(|e| e == name), "{name}: {exported:?}");
     }
 
-    let out = build("dep.made");
+    let out = build("lib.made");
     let text = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{text}");
     assert!(
-        text.contains("cannot export `dep.made`") && text.contains("reflect.Class.builder"),
+        text.contains("cannot export `lib.made`") && text.contains("reflect.Class.builder"),
         "{text}"
     );
 }
