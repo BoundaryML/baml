@@ -3,7 +3,7 @@ use std::{
     ffi::c_void,
     ptr,
     sync::{
-        Arc, Condvar, Mutex, OnceLock, Weak,
+        Arc, Condvar, Mutex, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
@@ -14,8 +14,10 @@ use bex2_abi::{OSWorker, ProgramInitFn, TrampolineFn};
 use bex2_heap_types::Value;
 
 use super::{
-    ActiveOsWorkerGuard, BexScheduler, IoPollerOps, PollDispatchCtx, WorkerSlot, WorkerSlotGuard,
-    force_major_gc, io_poller_wake_callback,
+    BexScheduler, TaskTurnGuard,
+    finalizers::force_major_gc,
+    hooks::{IoPollerOps, PollDispatchCtx, io_poller_wake_callback},
+    worker::{CurrentWorkerGuard, WorkerSlot},
 };
 pub(super) use crate::stack::{
     BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes,
@@ -746,24 +748,14 @@ impl BexScheduler {
     }
 
     pub fn serve(self: &Arc<Self>, worker: &mut OSWorker) {
-        if self.serve_shutdown.load(Ordering::Acquire) {
-            self.shutdown_background_workers(worker);
-            return;
-        }
         self.backend.root_done.store(false, Ordering::SeqCst);
+        // An earlier `run_root` for static init left it set.
         self.shutdown.store(false, Ordering::SeqCst);
-        // Re-check after clearing `shutdown` (Dekker pair with `request_shutdown`)
-        // so an early or concurrent shutdown signal is never lost, while still
-        // allowing `serve()` to run after `run_root` static init tore down its
-        // init-phase workers.
-        if self.serve_shutdown.load(Ordering::SeqCst) {
-            self.shutdown.store(true, Ordering::SeqCst);
-            self.shutdown_background_workers(worker);
-            return;
+        // Read after that store, so that no earlier or concurrent request is lost.
+        if !self.serve_shutdown.load(Ordering::SeqCst) {
+            self.ensure_workers_started();
+            self.worker_loop(0, worker, false);
         }
-        self.backend.root_done.store(false, Ordering::SeqCst);
-        self.ensure_workers_started();
-        self.worker_loop(0, worker, false);
         self.shutdown_background_workers(worker);
     }
 
@@ -812,13 +804,174 @@ impl BexScheduler {
             .store(false, Ordering::Release);
     }
 
+    /// Checks and clears a pending cooperative preemption request from inside
+    /// an anchored compiled-BAML safepoint helper (`baml_rt_safepoint_poll` or
+    /// `baml_rt_safepoint_or_overflow`).
+    ///
+    /// Why `rust_depth <= 1` is exact:
+    /// `build_anchor_stub` (`baml_cranelift/src/trampoline.rs`) increments
+    /// `worker.ext.rust_depth` by `1` immediately before calling the anchored
+    /// safepoint helper and restores `prev_depth` immediately upon return —
+    /// BEFORE the compiled cold path invokes naked `baml_rt_yield()`.
+    /// - `rust_depth == 1` inside the safepoint helper means `prev_depth == 0`
+    ///   (zero Rust frames above the compiled BAML caller), so yielding right
+    ///   after returning from the anchor stub suspends a pure-BAML stack.
+    /// - `rust_depth >= 2` means the compiled BAML code is nested under a real
+    ///   Rust frame (`prev_depth >= 1`), so preemption is still refused to
+    ///   preserve `NB-01`/`NB-93` (never park with Rust frames on `BexTaskStack`).
+    #[inline]
+    pub fn take_preempt_request_from_anchor(&self, worker: &OSWorker) -> bool {
+        if worker.ext.rust_depth > 1 || worker.ext.current_task.is_null() {
+            return false;
+        }
+        if self.shutdown.load(Ordering::Acquire) {
+            return true;
+        }
+        let Some(slot) = self.current_worker_slot() else {
+            return false;
+        };
+        self.workers[slot]
+            .extra
+            .preempt_requested
+            .swap(false, Ordering::AcqRel)
+    }
+
+    /// Executes one turn of a [`BexTask`] pinned to an `OsThread` (`spawn with thread { ... }`).
+    ///
+    /// Enters a scoped [`OSWorker`] mutator registration ONLY for the duration of this BAML
+    /// slice and drops (detaches) it immediately when the task yields or completes, so STW GC
+    /// never waits on an idle, Rust-busy, or event-loop-blocked `OsThread`.
+    pub(crate) fn run_pinned_task_step(self: &Arc<Self>, task: *mut BexTask) {
+        struct PinnedStepGuard<'a>(&'a BexScheduler);
+        impl Drop for PinnedStepGuard<'_> {
+            fn drop(&mut self) {
+                if self
+                    .0
+                    .backend
+                    .active_pinned_steps
+                    .fetch_sub(1, Ordering::SeqCst)
+                    == 1
+                {
+                    let _g = self
+                        .0
+                        .backend
+                        .pinned_step_lock
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    self.0.backend.pinned_step_cv.notify_all();
+                }
+            }
+        }
+        struct PinnedStackLimitGuard<'a> {
+            sched: &'a BexScheduler,
+            addr: usize,
+        }
+        impl Drop for PinnedStackLimitGuard<'_> {
+            fn drop(&mut self) {
+                let mut limits = self
+                    .sched
+                    .backend
+                    .pinned_stack_limits
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(pos) = limits.iter().position(|&a| a == self.addr) {
+                    limits.swap_remove(pos);
+                }
+            }
+        }
+        // Fence with `shutdown_background_workers` / `detach` so we never execute
+        // a BAML slice after GC root visitors or `runtime.scheduler` are torn down.
+        self.backend
+            .active_pinned_steps
+            .fetch_add(1, Ordering::SeqCst);
+        let _step_guard = PinnedStepGuard(self);
+        if self.shutdown.load(Ordering::SeqCst)
+            || self.runtime.scheduler.load(Ordering::Acquire).is_null()
+        {
+            self.give_up_turn(RunItem::from_bex_task(task));
+            return;
+        }
+
+        let mut worker = OSWorker::new(Arc::clone(&self.runtime));
+        // Register `worker.stack_limit()` BEFORE running so `shutdown_background_workers`
+        // can interrupt tight non-allocating loops; dropped BEFORE `worker` (reverse order).
+        let limit_addr = ptr::from_ref(worker.stack_limit()) as usize;
+        let _limit_guard = {
+            let mut limits = self
+                .backend
+                .pinned_stack_limits
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            limits.push(limit_addr);
+            if self.shutdown.load(Ordering::SeqCst) {
+                worker.stack_limit().store(usize::MAX, Ordering::SeqCst);
+            }
+            PinnedStackLimitGuard {
+                sched: self,
+                addr: limit_addr,
+            }
+        };
+        let _current =
+            CurrentWorkerGuard::enter(Arc::as_ptr(self), None, ptr::from_mut(&mut *worker));
+
+        self.run_task_step(None, &mut worker, task);
+        self.run_user_drops(None, &mut worker);
+    }
+
+    /// Queues a task that is pinned to an `OsThread` there. Returns `false` if `item` goes
+    /// to the workers instead.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(super) fn queue_pinned(&self, item: RunItem) -> bool {
+        let Some(task) = item.as_bex_task() else {
+            return false;
+        };
+        // SAFETY: slab tasks never move, and the caller owns this one.
+        match unsafe { (*task).os_thread.as_ref() } {
+            Some(os_thread) => self.queue_on_os_thread(os_thread, task),
+            None => false,
+        }
+    }
+
+    #[cold]
+    fn queue_on_os_thread(
+        &self,
+        os_thread: &crate::os_thread::OsThreadHandle,
+        task: *mut BexTask,
+    ) -> bool {
+        let Some(sched) = self.backend.self_weak.get() else {
+            return false;
+        };
+        // SAFETY: the caller owns `task`, and slab tasks never move.
+        if unsafe { os_thread.enqueue_baml_task(sched.clone(), task) } {
+            return true;
+        }
+        // The thread has stopped. Cancel the task, so that nobody waits for it forever
+        // if the scheduler still runs.
+        self.cancel_task(unsafe { (*task).handle() });
+        let is_dropped = self.shutdown.load(Ordering::Acquire);
+        if is_dropped {
+            self.give_up_turn(RunItem::from_bex_task(task));
+        }
+        is_dropped
+    }
+
+    /// Lets the next task run if it was the turn of `item`, which never will.
+    fn give_up_turn(&self, item: RunItem) {
+        if let Some(permit) = &self.task_permit
+            && permit.is_kept_for(item)
+        {
+            drop(TaskTurnGuard(self, permit));
+        }
+    }
+
     pub(super) fn poison_active_pinned_stack_limits(&self) {
         self.backend.preempt_mon.watchdog.wake_if_asleep();
         let limits = self
             .backend
             .pinned_stack_limits
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner);
         for &addr in limits.iter() {
             // SAFETY: Each address stays valid until its `PinnedStackLimitGuard` drops
             // and removes it while holding `pinned_stack_limits`.
@@ -831,39 +984,26 @@ impl BexScheduler {
     ///
     /// Transitions `worker` (if provided) to `SAFEPOINT_IDLE` while waiting so an in-flight
     /// pinned task can still complete a STW GC cycle before exiting.
-    pub(super) fn wait_for_active_pinned_steps(&self, worker: Option<&mut OSWorker>) {
-        if self.backend.active_pinned_steps.load(Ordering::SeqCst) == 0 {
+    pub(super) fn wait_for_active_pinned_steps(&self, mut worker: Option<&mut OSWorker>) {
+        let steps = &self.backend.active_pinned_steps;
+        if steps.load(Ordering::SeqCst) == 0 {
             return;
         }
-        if let Some(w) = worker {
-            w.enter_idle();
-            let mut guard = self
-                .backend
-                .pinned_step_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while self.backend.active_pinned_steps.load(Ordering::SeqCst) != 0 {
-                guard = self
-                    .backend
-                    .pinned_step_cv
-                    .wait(guard)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            drop(guard);
-            w.exit_idle();
-        } else {
-            let mut guard = self
-                .backend
-                .pinned_step_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while self.backend.active_pinned_steps.load(Ordering::SeqCst) != 0 {
-                guard = self
-                    .backend
-                    .pinned_step_cv
-                    .wait(guard)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
+        if let Some(worker) = &mut worker {
+            worker.enter_idle();
+        }
+        let guard = self
+            .backend
+            .pinned_step_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(
+            self.backend
+                .pinned_step_cv
+                .wait_while(guard, |()| steps.load(Ordering::SeqCst) != 0),
+        );
+        if let Some(worker) = &mut worker {
+            worker.exit_idle();
         }
     }
 
@@ -923,8 +1063,8 @@ impl BexScheduler {
     }
 
     fn worker_loop(self: &Arc<Self>, slot: usize, worker: &mut OSWorker, is_main: bool) {
-        let _slot_guard = WorkerSlotGuard::enter(ptr::from_ref(self), slot);
-        let _active_os_worker = ActiveOsWorkerGuard::enter(ptr::from_ref(worker));
+        let _current =
+            CurrentWorkerGuard::enter(Arc::as_ptr(self), Some(slot), ptr::from_mut(worker));
 
         let ws = &self.workers[slot];
         ws.extra.preempt_stack_limit_ptr.store(
@@ -1355,11 +1495,8 @@ impl BexScheduler {
             return None;
         }
 
-        if self.has_telemetry_hooks.load(Ordering::Acquire) {
-            let hook = self.telemetry_hooks.lock().unwrap().on_worker_idle;
-            if let Some(f) = hook {
-                f(ptr::from_mut(worker));
-            }
+        if let Some(f) = self.telemetry().and_then(|hooks| hooks.on_worker_idle) {
+            f(ptr::from_mut(worker));
         }
 
         // The monitor finds deadlocks; a program that has spawned nothing has not needed it

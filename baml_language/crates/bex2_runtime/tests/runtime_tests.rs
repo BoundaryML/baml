@@ -4949,12 +4949,12 @@ fn future_identity_id_unified_across_runtime_and_scheduler() {
     let v1 = w.get_root(r_f1);
     let _ = unsafe { hash_value(&mut w, v1) };
     let id1 = unsafe {
-        bex2_scheduler::future_identity_id(
+        bex2_scheduler::internals::future_identity_id(
             bex2_scheduler::value_as_future(w.get_root(r_f1)).unwrap(),
         )
     };
     let id2 = unsafe {
-        bex2_scheduler::future_identity_id(
+        bex2_scheduler::internals::future_identity_id(
             bex2_scheduler::value_as_future(w.get_root(r_f2)).unwrap(),
         )
     };

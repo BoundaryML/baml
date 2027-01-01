@@ -334,7 +334,7 @@ static FUTURE_SETTLE_SEQ: AtomicU64 = AtomicU64::new(1);
 /// `future` must be a valid `FutureObject` whose settled state the caller has
 /// observed with `future_status`.
 #[inline]
-pub unsafe fn future_settle_seq(future: *const FutureObject) -> u64 {
+pub(crate) unsafe fn future_settle_seq(future: *const FutureObject) -> u64 {
     // SAFETY: forwarded from the caller.
     unsafe { (*future).flags.load(Ordering::Acquire) >> FUTURE_SETTLE_SEQ_SHIFT }
 }
@@ -399,7 +399,7 @@ pub unsafe fn future_settle(
 /// # Safety
 /// `future` must be a valid aligned `FutureObject` pointer, and `cb(ctx)` must be
 /// safe to invoke once from either the caller or the settling thread.
-pub unsafe fn future_register_callback(
+pub(crate) unsafe fn future_register_callback(
     future: *const FutureObject,
     cb: FutureCallbackFn,
     ctx: *mut c_void,

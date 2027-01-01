@@ -1,5 +1,3 @@
-#[cfg(target_family = "wasm")]
-use std::sync::atomic::AtomicPtr;
 use std::{
     ffi::c_void,
     sync::{
@@ -11,6 +9,7 @@ use std::{
 use bex2_abi::{OSWorker, RtPanic, ValueParts, value_from_parts};
 use bex2_heap_types::Value;
 
+pub use crate::scheduler::active_worker;
 use crate::{
     scheduler::BexScheduler,
     task::{
@@ -96,56 +95,6 @@ pub fn max_turn_polls() -> u32 {
 #[inline]
 pub fn max_tick_polls() -> u32 {
     MAX_TICK_POLLS.load(Ordering::Relaxed)
-}
-
-#[cfg(target_family = "wasm")]
-static ACTIVE_WORKER: AtomicPtr<OSWorker> = AtomicPtr::new(std::ptr::null_mut());
-
-#[cfg(not(target_family = "wasm"))]
-thread_local! {
-    static ACTIVE_WORKER: std::cell::Cell<*mut OSWorker> =
-        const { std::cell::Cell::new(std::ptr::null_mut()) };
-}
-
-/// The worker the driver is running, or null outside the driver.
-///
-/// The parking entry points take no worker parameter (they mirror the native
-/// stubs), so they find the worker here. On wasm this is always the runtime's
-/// one worker, `BAML_WASM_WORKER`; on native stackless builds each thread keeps
-/// its own slot so parallel tests with independent schedulers do not collide.
-#[inline]
-pub fn active_worker() -> *mut OSWorker {
-    #[cfg(target_family = "wasm")]
-    {
-        ACTIVE_WORKER.load(Ordering::Relaxed)
-    }
-    #[cfg(not(target_family = "wasm"))]
-    {
-        ACTIVE_WORKER.with(std::cell::Cell::get)
-    }
-}
-
-pub(crate) struct ActiveWorkerGuard {
-    prev: *mut OSWorker,
-}
-
-impl ActiveWorkerGuard {
-    pub(crate) fn enter(worker: *mut OSWorker) -> Self {
-        #[cfg(target_family = "wasm")]
-        let prev = ACTIVE_WORKER.swap(worker, Ordering::Relaxed);
-        #[cfg(not(target_family = "wasm"))]
-        let prev = ACTIVE_WORKER.with(|cell| cell.replace(worker));
-        Self { prev }
-    }
-}
-
-impl Drop for ActiveWorkerGuard {
-    fn drop(&mut self) {
-        #[cfg(target_family = "wasm")]
-        ACTIVE_WORKER.store(self.prev, Ordering::Relaxed);
-        #[cfg(not(target_family = "wasm"))]
-        ACTIVE_WORKER.with(|cell| cell.set(self.prev));
-    }
 }
 
 /// Calls the resume thunk with table index `thunk` for the frame at `fp`.

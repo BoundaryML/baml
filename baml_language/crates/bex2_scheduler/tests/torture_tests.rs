@@ -29,13 +29,13 @@ use bex2_abi::{OSWorker, Runtime, value_as_raw_ptr, value_to_parts};
 use bex2_heap::StackMaps;
 use bex2_heap_types::Value;
 use bex2_scheduler::{
-    BexScheduler, BexTask, CancelNode, CancelTokenInner, IoPollerOps, IoWakeCallbackFn,
-    NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, NativeAsyncOps, baml_rt_arm_native_timer_cancellable,
+    BexScheduler, BexTask, CancelTokenInner, IoPollerOps, IoWakeCallbackFn, NATIVE_ASYNC_DONE,
+    NATIVE_ASYNC_WAIT, NativeAsyncOps, baml_rt_arm_native_timer_cancellable,
     baml_rt_cancel_native_future, baml_rt_drop_native_future_handle, baml_rt_future_cancel,
     baml_rt_nf_waker_clone, baml_rt_nf_waker_drop, baml_rt_nf_waker_wake,
-    baml_rt_nf_waker_wake_by_ref, baml_rt_spawn_closure_typed, baml_rt_spawn_native_future,
-    future_status, monotonic_now_ns, register_io_poller_raw, register_native_async_ops,
-    value_as_future, wake_task_from_io,
+    baml_rt_nf_waker_wake_by_ref, baml_rt_spawn_closure_typed, baml_rt_spawn_native_future_on_gate,
+    future_status, internals::CancelNode, monotonic_now_ns, register_io_poller_raw,
+    register_native_async_ops, value_as_future, wake_task_from_io,
 };
 use bex2_scheduler_test_support::{
     RustRootTask, alloc_rust_task_closure, task_async_await, task_await_future, task_sleep_ns,
@@ -543,7 +543,9 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
                 polls: AtomicU32::new(0),
             }))
             .cast::<c_void>();
-            let h = unsafe { baml_rt_spawn_native_future(w, state, c_abi_poll, c_abi_drop) };
+            let h = unsafe {
+                baml_rt_spawn_native_future_on_gate(ptr::null(), state, c_abi_poll, c_abi_drop)
+            };
             assert!(!h.is_null());
             if i % 4 == 0 {
                 unsafe { baml_rt_cancel_native_future(h) };
@@ -929,7 +931,6 @@ fn torture_io_poller_ops_async_await_and_native_timer_integration() {
             // 1. Arm a native timer via `baml_rt_arm_native_timer_cancellable` (5 ms).
             let handle = unsafe {
                 baml_rt_arm_native_timer_cancellable(
-                    w,
                     ptr::null(),
                     monotonic_now_ns() + 5_000_000,
                     native_timer_cb,

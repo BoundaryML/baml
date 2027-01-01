@@ -7,12 +7,14 @@ use std::{
 
 use bex2_heap_types::Value;
 use bex2_scheduler::{
-    AdmissionTable, BexTask, CANCEL_INLINE_MAX, CancelNode, CancelTokenInner, ChaseLevDeque,
-    FastMutex, GlobalQueue, IDLE_EMPTY, NativeFutureState, Need, OSWorkerParker, ParkHost, RunItem,
-    SchedulerParkState, SemaphoreInner, StateWord, TASK_RUNNABLE, Ticket, TimerTarget, Timers,
-    WaiterNode, WaiterTarget, WakeFlag, Watchdog,
-    future::{link_waiter, settle_waiters, unlink_waiter},
-    pack_state_gen, wait_until, wake_waiting,
+    BexTask, CancelTokenInner, RunItem,
+    internals::{
+        AdmissionTable, CANCEL_INLINE_MAX, CancelNode, ChaseLevDeque, FastMutex, GlobalQueue,
+        IDLE_EMPTY, NativeFutureState, Need, OSWorkerParker, ParkHost, SchedulerParkState,
+        SemaphoreInner, StateWord, TASK_RUNNABLE, Ticket, TimerTarget, Timers, WaiterNode,
+        WaiterTarget, WakeFlag, Watchdog, link_waiter, pack_state_gen, settle_waiters,
+        unlink_waiter, wait_until, wake_waiting,
+    },
 };
 use loom::{
     cell::UnsafeCell,

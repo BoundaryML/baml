@@ -22,14 +22,14 @@ use std::{
 use crate::stack_size::{DEFAULT_TASK_STACK_USABLE, MAIN_STACK_USABLE};
 
 /// Size of the stack a task starts with (256 KiB).
-pub const INITIAL_STACK_USABLE: usize = 256 * 1024;
+pub(crate) const INITIAL_STACK_USABLE: usize = 256 * 1024;
 
-pub const MIN_TASK_STACK_USABLE: usize = 16 * 1024;
+pub(crate) const MIN_TASK_STACK_USABLE: usize = 16 * 1024;
 
-pub const TASK_STACK_ALIGN: usize = 16;
+pub(crate) const TASK_STACK_ALIGN: usize = 16;
 
 /// Workers keep no stacks for themselves: there is one free list for all.
-pub const LOCAL_STACK_CACHE_CAP: usize = 0;
+pub(crate) const LOCAL_STACK_CACHE_CAP: usize = 0;
 
 /// The size given to [`set_task_stack_size`], or 0.
 static TASK_STACK_SIZE: AtomicUsize = AtomicUsize::new(0);
@@ -37,7 +37,7 @@ static TASK_STACK_SIZE: AtomicUsize = AtomicUsize::new(0);
 /// Sets the size of task stacks handed out from now on, for root tasks too. They then do not
 /// grow. The size is rounded up to a multiple of 16 and to at least
 /// [`MIN_TASK_STACK_USABLE`]. `None` restores the default sizes.
-pub fn set_task_stack_size(bytes: Option<usize>) {
+pub(crate) fn set_task_stack_size(bytes: Option<usize>) {
     let size = bytes.map_or(0, |bytes| {
         bytes
             .max(MIN_TASK_STACK_USABLE)
@@ -49,7 +49,7 @@ pub fn set_task_stack_size(bytes: Option<usize>) {
 /// The size of new task stacks. An explicit size is allocated at once, so that
 /// any frame that fits it can run as a task's first.
 #[inline]
-pub fn task_stack_usable_bytes() -> usize {
+pub(crate) fn task_stack_usable_bytes() -> usize {
     match TASK_STACK_SIZE.load(Ordering::Relaxed) {
         0 => INITIAL_STACK_USABLE,
         size => size,
@@ -59,7 +59,7 @@ pub fn task_stack_usable_bytes() -> usize {
 /// The size a task's stack, or a program's main stack, may grow to (see
 /// [`set_task_stack_size`]).
 #[inline]
-pub fn max_stack_usable_bytes(is_main: bool) -> usize {
+pub(crate) fn max_stack_usable_bytes(is_main: bool) -> usize {
     match TASK_STACK_SIZE.load(Ordering::Relaxed) {
         0 if is_main => MAIN_STACK_USABLE,
         0 => DEFAULT_TASK_STACK_USABLE,
