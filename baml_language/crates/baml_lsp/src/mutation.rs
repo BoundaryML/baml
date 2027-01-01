@@ -31,7 +31,7 @@ impl std::fmt::Display for SourceMutation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SourceMutation {
+pub(crate) enum SourceMutation {
     UpsertRoot {
         spec: RootSpec,
         files: Vec<(PathBuf, String)>,

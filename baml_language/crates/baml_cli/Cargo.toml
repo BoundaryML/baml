@@ -25,7 +25,7 @@ baml_db = { workspace = true }
 baml_env = { workspace = true }
 baml_fmt = { workspace = true }
 baml_ide = { workspace = true }
-baml_lsp_server = { workspace = true }
+baml_lsp = { workspace = true }
 baml_macros = { workspace = true }
 baml_mir_linker = { workspace = true }
 baml_native_plan = { workspace = true }
@@ -78,7 +78,7 @@ aws-crypto = [  ]
 ring-crypto = [  ]
 native-tls = [  ]
 rustls = [ "aws-crypto" ]
-deadlock-watchdog = [ "baml_lsp_server/deadlock-watchdog" ]
+deadlock-watchdog = [ "baml_lsp/deadlock-watchdog" ]
 defaults = [  ]
 internal = [  ]
 skip-integ-tests = [  ]

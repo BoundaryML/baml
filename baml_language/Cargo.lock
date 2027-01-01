@@ -305,7 +305,7 @@ dependencies = [
  "baml_env",
  "baml_fmt",
  "baml_ide",
- "baml_lsp_server",
+ "baml_lsp",
  "baml_macros",
  "baml_mir_linker",
  "baml_native_plan",
@@ -588,6 +588,7 @@ name = "baml_lsp"
 version = "0.0.0-beta"
 dependencies = [
  "baml_base",
+ "baml_builtins2",
  "baml_db",
  "baml_fmt",
  "baml_ide",
@@ -595,30 +596,13 @@ dependencies = [
  "crossbeam-channel",
  "lsp-server",
  "lsp-types",
+ "parking_lot",
  "percent-encoding",
  "salsa",
  "serde",
  "serde_json",
  "tempfile",
  "text-size",
- "thiserror",
- "tracing",
-]
-
-[[package]]
-name = "baml_lsp_server"
-version = "0.0.0-beta"
-dependencies = [
- "anyhow",
- "baml_builtins2",
- "baml_lsp",
- "baml_version",
- "crossbeam-channel",
- "lsp-server",
- "lsp-types",
- "parking_lot",
- "serde_json",
- "tempfile",
  "thiserror",
  "tracing",
  "tracing-subscriber",

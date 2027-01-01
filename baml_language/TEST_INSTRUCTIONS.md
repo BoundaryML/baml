@@ -96,14 +96,14 @@ would go silent.
 | `baml_tests` | `crates/baml_tests/` | Corpus compiler-phase & formatter snapshots, failing-tier project tests (`broken_syntax`, `diagnostic_errors`), type-spec fixtures, Cranelift/WASM e2e tests (`cranelift_e2e.rs`, `wasm_e2e.rs`), and compiler/runtime integration tests |
 | `baml_cli` | `crates/baml_cli/` | CLI unit/e2e tests and `tests/baml_corpus.rs` (executes `crates/baml_tests/baml_src` using Cargo's prebuilt `baml-cli`) |
 | `baml_ide` | `crates/baml_ide/` | Editor/agent query surface: hover, definition, usages, completion, rename, tokens, outline, describe, search (`insta` snapshots) |
-| `baml_lsp` / `baml_lsp_server` | `crates/baml_lsp/`, `crates/baml_lsp_server/` | Protocol layer, substrate/protocol tests, and `tests/stdio_e2e.rs` |
+| `baml_lsp` | `crates/baml_lsp/` | Language server: stdio transport, ingress admission, protocol/substrate tests, and `tests/stdio_e2e.rs` |
 
 ## Workflow: Debugging a Failing Test
 
 ### 1. Run the relevant suite
 
 ```bash
-cargo nextest run -p baml_ide -p baml_lsp -p baml_lsp_server
+cargo nextest run -p baml_ide -p baml_lsp
 ```
 
 Cursor-position fixtures live inline in each `baml_ide` feature module.
@@ -186,7 +186,7 @@ cargo nextest run -p baml_tests
 cargo nextest run -p baml_cli --test baml_corpus
 
 # Editor & LSP suites
-cargo nextest run -p baml_ide -p baml_lsp -p baml_lsp_server
+cargo nextest run -p baml_ide -p baml_lsp
 ```
 
 ## Quick Commands
@@ -213,7 +213,7 @@ cargo nextest run -p baml_cli --test baml_corpus
 BAML_CLI_ALLOW_DIRECT=1 target/debug/baml-cli test --project-dir crates/baml_tests/baml_src
 
 # Run editor-surface and LSP tests
-cargo nextest run -p baml_ide -p baml_lsp -p baml_lsp_server
+cargo nextest run -p baml_ide -p baml_lsp
 
 # Accept pending snapshots (baml_tests or baml_ide)
 cargo insta test --test-runner=nextest --accept -p baml_tests

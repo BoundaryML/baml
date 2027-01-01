@@ -28,20 +28,20 @@ use crate::{
     roots::{BUILTIN_PREFIX, RootsView},
 };
 
-pub const STDLIB_SCHEME: &str = "baml-stdlib";
+pub(crate) const STDLIB_SCHEME: &str = "baml-stdlib";
 
-pub fn canonical_physical_path(path: &Path) -> PathBuf {
+pub(crate) fn canonical_physical_path(path: &Path) -> PathBuf {
     // The database's own rule (`baml_db::canonicalize_lossy`), so a path
     // derived here equals the key the database stores it under byte for
     // byte.
     baml_db::canonicalize_lossy(path)
 }
 
-pub fn canonical_folder_path(uri: &Url) -> Option<PathBuf> {
+pub(crate) fn canonical_folder_path(uri: &Url) -> Option<PathBuf> {
     url_to_file_path(uri).map(|path| canonical_physical_path(&path))
 }
 
-pub fn canonical_document_path(roots: &RootsView, uri: &Url) -> Result<PathBuf, LspError> {
+pub(crate) fn canonical_document_path(roots: &RootsView, uri: &Url) -> Result<PathBuf, LspError> {
     if uri.scheme() == STDLIB_SCHEME {
         let invalid = || LspError::InvalidPath {
             path: PathBuf::from(uri.as_str()),
@@ -70,7 +70,7 @@ pub fn canonical_document_path(roots: &RootsView, uri: &Url) -> Result<PathBuf, 
     Ok(roots.to_db_path(&location))
 }
 
-pub fn uri_for_db_path(_roots: &RootsView, db_path: &Path) -> Option<Url> {
+pub(crate) fn uri_for_db_path(_roots: &RootsView, db_path: &Path) -> Option<Url> {
     if let Ok(rest) = db_path.strip_prefix(BUILTIN_PREFIX) {
         let mut uri = Url::parse("baml-stdlib:/").ok()?;
         {

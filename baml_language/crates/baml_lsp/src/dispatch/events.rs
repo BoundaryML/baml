@@ -18,15 +18,9 @@ use crate::{
 };
 
 impl GlobalState {
-    pub fn handle_event(&mut self, event: OwnerEvent) {
+    pub(crate) fn handle_event(&mut self, event: OwnerEvent) {
         match event {
-            OwnerEvent::RequestDone {
-                session,
-                request_id,
-                respond,
-                outcome,
-            } => {
-                self.finish_read(session, &request_id);
+            OwnerEvent::RequestDone { respond, outcome } => {
                 respond(
                     outcome
                         .map_err(LspError::from)
@@ -75,7 +69,9 @@ impl GlobalState {
                 if runs_macros && let Some(copy) = ProjectCopy::of(snap, root) {
                     return Ok(DiagnosticsPass::RunMacros(copy));
                 }
-                diagnostics::collect_root_candidate(snap, root).map(DiagnosticsPass::Done)
+                Ok(DiagnosticsPass::Done(diagnostics::collect_root_candidate(
+                    snap, root,
+                )))
             },
             move |outcome| handle.post(OwnerEvent::DiagnosticsResult { root, outcome }),
         );

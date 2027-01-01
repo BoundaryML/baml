@@ -26,10 +26,11 @@ use crate::{
     diagnostics,
     discovery::workspace_root_spec,
     error::LspError,
+    lsp_ingress::SessionId,
     mutation::SourceMutation,
     paths,
     position_codec::{PositionCodec, PositionCodecError},
-    state::{Applied, Found, GlobalState, OpenDocument, SessionKey},
+    state::{Applied, CloseOverlayOutcome, Found, GlobalState, OpenDocument},
 };
 
 fn is_editable(kind: SourceRootKind) -> bool {
@@ -70,7 +71,7 @@ fn is_baml_source(path: &Path) -> bool {
 
 pub(super) fn initialized(
     state: &mut GlobalState,
-    session: SessionKey,
+    session: SessionId,
     _params: InitializedParams,
 ) -> Result<(), LspError> {
     let folders = state.session(session)?.workspace_folders.clone();
@@ -88,35 +89,14 @@ pub(super) fn initialized(
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
-pub(super) fn exit(_state: &mut GlobalState, _session: SessionKey, (): ()) -> Result<(), LspError> {
-    Ok(())
-}
-
-/// The transport claims the response on its own thread (the client gets
-/// `RequestCanceled` promptly; no double-respond is possible). This side
-/// cuts the *computation* short: the read's snapshot token makes its next
-/// Salsa query entry unwind with `Cancelled::Local`, freeing the pool
-/// worker and letting a pending mutation proceed sooner. A request that
-/// never reached the pool (still queued in the transport, or already
-/// finished) has nothing to cancel here.
-#[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
-pub(super) fn cancel_request(
-    state: &mut GlobalState,
-    session: SessionKey,
-    params: lsp_types::CancelParams,
-) -> Result<(), LspError> {
-    let request_id = match params.id {
-        lsp_types::NumberOrString::Number(id) => lsp_server::RequestId::from(id),
-        lsp_types::NumberOrString::String(id) => lsp_server::RequestId::from(id),
-    };
-    state.cancel_read(session, &request_id);
+pub(super) fn exit(_state: &mut GlobalState, _session: SessionId, (): ()) -> Result<(), LspError> {
     Ok(())
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn set_trace(
     _state: &mut GlobalState,
-    _session: SessionKey,
+    _session: SessionId,
     _params: lsp_types::SetTraceParams,
 ) -> Result<(), LspError> {
     Ok(())
@@ -124,7 +104,7 @@ pub(super) fn set_trace(
 
 pub(super) fn did_open(
     state: &mut GlobalState,
-    session: SessionKey,
+    session: SessionId,
     params: DidOpenTextDocumentParams,
 ) -> Result<(), LspError> {
     let lsp_types::TextDocumentItem {
@@ -209,11 +189,11 @@ pub(super) fn did_open(
 )]
 pub(super) fn did_change(
     state: &mut GlobalState,
-    session: SessionKey,
+    session: SessionId,
     params: DidChangeTextDocumentParams,
 ) -> Result<(), LspError> {
     let path = paths::canonical_document_path(state.roots(), &params.text_document.uri)?;
-    let Some(doc) = state.open_document(&path) else {
+    let Some(doc) = state.open_document_for_session(&path, session) else {
         // Read-only roots are never tracked; anything else is a protocol
         // violation (didChange before didOpen).
         return match state.roots().root_for_path(&path) {
@@ -242,10 +222,12 @@ pub(super) fn did_change(
             }
         }
     }
+    let version = Some(params.text_document.version);
+    state.update_session_overlay(&path, session, Arc::from(text.as_str()), version);
     let applied = state.apply(vec![SourceMutation::SetOverlay {
         path,
         text,
-        version: Some(params.text_document.version),
+        version,
     }]);
     first_rejection(applied)
 }
@@ -253,7 +235,7 @@ pub(super) fn did_change(
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn will_save(
     _state: &mut GlobalState,
-    _session: SessionKey,
+    _session: SessionId,
     _params: WillSaveTextDocumentParams,
 ) -> Result<(), LspError> {
     Ok(())
@@ -264,7 +246,7 @@ pub(super) fn will_save(
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn did_save(
     _state: &mut GlobalState,
-    _session: SessionKey,
+    _session: SessionId,
     _params: DidSaveTextDocumentParams,
 ) -> Result<(), LspError> {
     Ok(())
@@ -276,12 +258,23 @@ pub(super) fn did_save(
 )]
 pub(super) fn did_close(
     state: &mut GlobalState,
-    _session: SessionKey,
+    session: SessionId,
     params: DidCloseTextDocumentParams,
 ) -> Result<(), LspError> {
     let path = paths::canonical_document_path(state.roots(), &params.text_document.uri)?;
     state.evict_token_baselines(&path);
-    state.close_document(&path);
+    match state.close_overlay_for_session(&path, session) {
+        CloseOverlayOutcome::NotOpen | CloseOverlayOutcome::Survived(None) => {}
+        CloseOverlayOutcome::Survived(Some(survivor)) => {
+            let applied = state.apply(vec![SourceMutation::SetOverlay {
+                path,
+                text: survivor.text.to_string(),
+                version: survivor.version,
+            }]);
+            log_rejections(&applied, "didClose");
+        }
+        CloseOverlayOutcome::LastClosed => state.close_document(&path),
+    }
     Ok(())
 }
 
@@ -291,7 +284,7 @@ impl GlobalState {
     /// goes: the roots nothing retains once this document closes (see
     /// [`GlobalState::unretained_roots`]) are removed with it. Closing an
     /// untracked path is a no-op.
-    pub fn close_document(&mut self, path: &Path) {
+    pub(crate) fn close_document(&mut self, path: &Path) {
         if self.open_document(path).is_none() {
             return;
         }
@@ -378,7 +371,7 @@ pub(super) fn log_rejections(applied: &Applied, context: &str) {
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn did_change_configuration(
     _state: &mut GlobalState,
-    _session: SessionKey,
+    _session: SessionId,
     _params: DidChangeConfigurationParams,
 ) -> Result<(), LspError> {
     Ok(())
@@ -387,7 +380,7 @@ pub(super) fn did_change_configuration(
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn did_change_watched_files(
     state: &mut GlobalState,
-    _session: SessionKey,
+    _session: SessionId,
     params: DidChangeWatchedFilesParams,
 ) -> Result<(), LspError> {
     let mut manifests: BTreeSet<PathBuf> = BTreeSet::new();
@@ -442,7 +435,7 @@ pub(super) fn did_change_watched_files(
 )]
 pub(super) fn did_change_workspace_folders(
     state: &mut GlobalState,
-    session: SessionKey,
+    session: SessionId,
     params: DidChangeWorkspaceFoldersParams,
 ) -> Result<(), LspError> {
     let added: Vec<PathBuf> = params
@@ -480,7 +473,7 @@ pub(super) fn did_change_workspace_folders(
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn did_create_files(
     _state: &mut GlobalState,
-    _session: SessionKey,
+    _session: SessionId,
     _params: lsp_types::CreateFilesParams,
 ) -> Result<(), LspError> {
     Ok(())
@@ -489,7 +482,7 @@ pub(super) fn did_create_files(
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn did_rename_files(
     _state: &mut GlobalState,
-    _session: SessionKey,
+    _session: SessionId,
     _params: lsp_types::RenameFilesParams,
 ) -> Result<(), LspError> {
     Ok(())
@@ -498,7 +491,7 @@ pub(super) fn did_rename_files(
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn did_delete_files(
     _state: &mut GlobalState,
-    _session: SessionKey,
+    _session: SessionId,
     _params: lsp_types::DeleteFilesParams,
 ) -> Result<(), LspError> {
     Ok(())

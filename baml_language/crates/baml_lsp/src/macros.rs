@@ -50,7 +50,7 @@ impl Drop for CancelOnDrop {
 
 /// A root of the owner's database, with what it needs from others.
 #[derive(Debug)]
-pub struct ProjectCopy {
+pub(crate) struct ProjectCopy {
     root: SourceRoot,
     revision: SourceRevision,
     /// Each after those it depends on, so `root` is the last.
@@ -68,7 +68,7 @@ struct PackageCopy {
 impl ProjectCopy {
     /// A copy of `root`, or `None` when neither it nor a dependency uses or
     /// declares a macro.
-    pub fn of(snap: &Snapshot, root: SourceRoot) -> Option<Self> {
+    pub(crate) fn of(snap: &Snapshot, root: SourceRoot) -> Option<Self> {
         let mut copy = Self {
             root,
             revision: snap.revision(),
@@ -102,7 +102,7 @@ impl ProjectCopy {
     }
 
     /// Runs the macros and checks the result.
-    pub fn check(
+    pub(crate) fn check(
         self,
         expand: &MacroExpander,
         is_cancelled: &AtomicBool,

@@ -1,35 +1,4 @@
-//! `baml_lsp_server` — the native (stdio) host for the BAML language server.
-//!
-//! The protocol lives in [`baml_lsp`]; this crate supplies what a process
-//! needs around it:
-//!
-//! - **Transport**: bounded stdio framing in (`read_lsp_message`) and a
-//!   budgeted writer thread out (`OutboundFrame`/`OutboundBudget`).
-//! - **Admission**: the [`lsp_ingress`] scheduler (per-session lifecycle FSM,
-//!   bounded queues, `$/cancelRequest` control path, response ownership).
-//! - **The owner thread**: [`lsp_runtime::LspRuntime`] moves the
-//!   [`baml_lsp::GlobalState`] into `baml-lsp-owner`, which is the only
-//!   thread that ever touches it, and blocks in one `select!` over the ingress
-//!   wake, the owner's event queue, and an armed-only timer.
-//! - **Executor**: a fixed [`baml_lsp::executor::ThreadPool`] for reads.
-//!
-//! ```text
-//!  stdin ──▶ read_lsp_message ──▶ LspRuntime::submit ──▶ IngressScheduler
-//!                                                             │ wake
-//!                                                             ▼
-//!                                   baml-lsp-owner: GlobalState::dispatch_*
-//!                                     │ snapshot reads on the ThreadPool
-//!                                     ▼ OwnerEvent::RequestDone
-//!  stdout ◀── writer thread ◀── OutboundBudget ◀── responder / ClientSender
-//! ```
-
-#![warn(clippy::disallowed_methods)]
-
-#[cfg(feature = "deadlock-watchdog")]
-mod deadlock_watchdog;
-pub mod lsp_ingress;
-pub mod lsp_runtime;
-pub mod native_lsp_sender;
+//! Stdio framing, outbound memory budget, and the CLI entrypoint [`run_server`].
 
 use std::{
     io::{BufRead, Write},
@@ -38,10 +7,15 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Context as _;
-use baml_lsp::{GlobalState, OwnerEvent, discovery::NativeFs, executor::Executors};
-
-use crate::lsp_runtime::{LspRuntime, SubmitResult};
+use crate::{
+    discovery::NativeFs,
+    error::ServerError,
+    executor::Executors,
+    lsp_runtime::{self, LspRuntime, SubmitResult},
+    macros::MacroExpander,
+    native_lsp_sender,
+    state::{GlobalState, OwnerEvent},
+};
 
 const OUTBOUND_QUEUE_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_OUTBOUND_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -53,19 +27,19 @@ pub(crate) const MAX_OUTBOUND_FRAME_BYTES: usize = 4 * 1024 * 1024;
 /// budget charge. Clones share the allocation *and* the charge, so the budget
 /// accounts real memory exactly.
 #[derive(Debug, Clone)]
-pub struct OutboundFrame {
+pub(crate) struct OutboundFrame {
     bytes: Arc<[u8]>,
     _charge: Arc<OutboundCharge>,
 }
 
 impl OutboundFrame {
-    pub fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 }
 
 #[derive(Debug)]
-pub struct OutboundBudget {
+pub(crate) struct OutboundBudget {
     used: std::sync::atomic::AtomicUsize,
     limit: usize,
     max_frame: usize,
@@ -86,14 +60,14 @@ impl Drop for OutboundCharge {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OutboundReserveError {
+pub(crate) enum OutboundReserveError {
     Serialization,
     Oversized,
     Saturated,
 }
 
 impl OutboundBudget {
-    pub fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             used: std::sync::atomic::AtomicUsize::new(0),
             limit: OUTBOUND_QUEUE_BYTES,
@@ -101,7 +75,7 @@ impl OutboundBudget {
         })
     }
 
-    pub fn try_message(
+    pub(crate) fn try_message(
         self: &Arc<Self>,
         message: &lsp_server::Message,
     ) -> Result<OutboundFrame, OutboundReserveError> {
@@ -319,13 +293,10 @@ fn resolve_stdlib_dir() -> Option<PathBuf> {
 
 /// Run the native BAML LSP server over stdio until the client exits.
 ///
-/// Returns `Err` when the client sent `exit` before completing `shutdown`
-/// (the LSP lifecycle's abnormal termination), so the process exits nonzero.
-/// `macros` runs the macros of the packages it checks.
-pub fn run_server(
-    workspace_roots: Vec<PathBuf>,
-    macros: baml_lsp::MacroExpander,
-) -> anyhow::Result<()> {
+/// Returns `Err(ServerError::AbnormalExit)` when the client sent `exit` before
+/// completing `shutdown` (the LSP lifecycle's abnormal termination), so the
+/// process exits nonzero. `macros` runs the macros of the packages it checks.
+pub fn run_server(workspace_roots: Vec<PathBuf>, macros: MacroExpander) -> Result<(), ServerError> {
     let workspace_roots = absolutize_workspace_roots(workspace_roots)?;
 
     // Tracing → stderr so vscode-languageclient captures it in the "BAML
@@ -358,7 +329,7 @@ pub fn run_server(
 
     tracing::info!("baml-lsp v{} starting", version());
     #[cfg(feature = "deadlock-watchdog")]
-    deadlock_watchdog::spawn();
+    crate::deadlock_watchdog::spawn();
 
     let stdlib_dir = resolve_stdlib_dir();
     if let Some(dir) = &stdlib_dir {
@@ -401,7 +372,7 @@ fn run_stdio_loop(
     writer_budget: &Arc<OutboundBudget>,
     writer_rx: crossbeam_channel::Receiver<OutboundFrame>,
     lsp_sender: &Arc<native_lsp_sender::NativeLspSender>,
-) -> anyhow::Result<()> {
+) -> Result<(), ServerError> {
     // The stdio session: a bounded sink into the writer channel. Saturation
     // is backpressure (the response stays reserved and is retried), never
     // silent loss; a disconnected writer closes the session.
@@ -498,19 +469,19 @@ fn run_stdio_loop(
     runtime.close_session(stdio_session);
 
     if abnormal_exit {
-        anyhow::bail!("LSP client sent exit before completing shutdown");
+        return Err(ServerError::AbnormalExit);
     }
 
     tracing::info!("LSP server shutting down");
     Ok(())
 }
 
-fn absolutize_workspace_roots(workspace_roots: Vec<PathBuf>) -> anyhow::Result<Vec<PathBuf>> {
+fn absolutize_workspace_roots(workspace_roots: Vec<PathBuf>) -> Result<Vec<PathBuf>, ServerError> {
     if workspace_roots.iter().all(|root| root.is_absolute()) {
         return Ok(workspace_roots);
     }
 
-    let cwd = std::env::current_dir().context("Failed to read current directory")?;
+    let cwd = std::env::current_dir()?;
     Ok(workspace_roots
         .into_iter()
         .map(|root| {

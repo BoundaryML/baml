@@ -12,7 +12,6 @@ names = [
     "baml_compiler_*",
     "baml_compiler2_*",
     "baml_compiler2_hir_ty",
-    "baml_lsp_*",
     "baml_mir_linker",
     "baml_native_*",
     "baml_project_root",
@@ -57,7 +56,7 @@ deps = ["anyhow"]
 # `baml_release` is release fetch and install code shared by the wrapper and
 # pack: it exposes typed fetch errors, but uses anyhow for validation helpers
 # and caller-facing context.
-allow = ["*_cli", "cargo-*", "baml_lsp_*", "baml_release"]
+allow = ["*_cli", "cargo-*", "baml_release"]
 allow_dev = ["*"]
 reason = "Use thiserror for proper error types in library crates."
 
@@ -121,7 +120,7 @@ allow_dev = ["*"]
 [[rules]]
 crates = ["baml_*"]
 deps = ["baml_builtins2*"]
-allow = ["baml_cli", "baml_compiler2_*", "baml_db", "baml_ide", "baml_lsp_server"]
+allow = ["baml_cli", "baml_compiler2_*", "baml_db", "baml_ide", "baml_lsp"]
 
 [[rules]]
 crates = ["baml_*"]
@@ -160,8 +159,8 @@ allow = ["baml_cli", "baml_lsp"]
 
 [[rules]]
 crates = ["baml_*"]
-deps = ["baml_lsp*"]
-allow = ["baml_cli", "baml_lsp_server"]
+deps = ["baml_lsp"]
+allow = ["baml_cli"]
 
 [[rules]]
 crates = ["baml_*"]

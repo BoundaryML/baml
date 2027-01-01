@@ -5,12 +5,13 @@ use std::{
 };
 
 use baml_base::SourceRootKind;
-use baml_lsp::{
-    LspError, OwnerEvent,
+
+use crate::{
+    error::LspError,
     executor::{Executors, ThreadPool, spawn_read},
     mutation::{RootSpec, SourceMutation},
     snapshot::RequestCx,
-    state::GlobalState,
+    state::{GlobalState, OwnerEvent},
 };
 
 fn workspace(state: &mut GlobalState, root: &str, files: &[(&str, &str)]) {
@@ -59,8 +60,6 @@ fn mid_read_mutation_yields_content_modified() {
             },
             move |outcome| {
                 handle.post(OwnerEvent::RequestDone {
-                    session: baml_lsp::SessionKey(1),
-                    request_id: lsp_server::RequestId::from(1),
                     respond: Box::new(move |r| tx.send(r).unwrap()),
                     outcome,
                 });
@@ -243,7 +242,7 @@ fn a_document_opened_through_a_link_is_the_package_s_file() {
     );
 
     let uri = lsp_types::Url::from_file_path(at("ws/baml_src/out/linked.baml")).unwrap();
-    let path = baml_lsp::paths::canonical_document_path(state.roots(), &uri).unwrap();
+    let path = crate::paths::canonical_document_path(state.roots(), &uri).unwrap();
     let applied = state.apply(vec![SourceMutation::SetDisk {
         path: path.clone(),
         text: "class B { x: int }\n".to_owned(),

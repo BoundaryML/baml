@@ -6,29 +6,54 @@ use std::{
 };
 
 use baml_db::workspace::FileMap;
-use baml_lsp::{
-    ClientSender, GlobalState, LspError, OwnerEvent, SessionKey,
-    discovery::{DiscoveredRoot, Discovery, ProjectFs, discover, workspace_root_spec},
-    executor::{Executor, Executors, Inline, Job, ThreadPool},
-    snapshot::TaskFailure,
-    state::DIAGNOSTICS_DEBOUNCE,
-};
 use lsp_types::{PublishDiagnosticsParams, Url};
 use serde_json::{Value, json};
+
+use crate::{
+    discovery::{DiscoveredRoot, Discovery, ProjectFs, discover, workspace_root_spec},
+    error::LspError,
+    executor::{Executor, Executors, Inline, Job, ThreadPool},
+    lsp_ingress::SessionId,
+    lsp_runtime::{LspRuntime, SinkDelivery},
+    snapshot::TaskFailure,
+    state::{DIAGNOSTICS_DEBOUNCE, GlobalState, OwnerEvent},
+};
 
 #[derive(Default)]
 struct RecordingSender {
     sent: Mutex<Vec<(String, Value)>>,
-}
-
-impl ClientSender for RecordingSender {
-    fn send_notification(&self, method: &str, params: Value) -> Result<(), LspError> {
-        self.sent.lock().unwrap().push((method.to_owned(), params));
-        Ok(())
-    }
+    responses: Mutex<Vec<lsp_server::Response>>,
 }
 
 impl RecordingSender {
+    fn sink(self: &Arc<Self>) -> crate::lsp_runtime::Sink {
+        let sender = Arc::clone(self);
+        Arc::new(move |message| {
+            match message {
+                lsp_server::Message::Notification(notif) => {
+                    sender
+                        .sent
+                        .lock()
+                        .unwrap()
+                        .push((notif.method, notif.params));
+                }
+                lsp_server::Message::Response(response) => {
+                    sender.responses.lock().unwrap().push(response);
+                }
+                lsp_server::Message::Request(_) => {}
+            }
+            SinkDelivery::Sent
+        })
+    }
+
+    fn take_response(&self, id: i32) -> Option<lsp_server::Response> {
+        let mut responses = self.responses.lock().unwrap();
+        let index = responses
+            .iter()
+            .position(|response| response.id == lsp_server::RequestId::from(id))?;
+        Some(responses.remove(index))
+    }
+
     fn publications(&self) -> Vec<PublishDiagnosticsParams> {
         self.sent
             .lock()
@@ -184,9 +209,11 @@ impl Executor for ManualExecutor {
 }
 
 struct Harness {
+    runtime: Arc<LspRuntime>,
     state: GlobalState,
     fs: Arc<MemFs>,
-    senders: HashMap<SessionKey, Arc<RecordingSender>>,
+    senders: HashMap<SessionId, Arc<RecordingSender>>,
+    next_request_id: i32,
     _temp: tempfile::TempDir,
     ws: PathBuf,
 }
@@ -206,10 +233,13 @@ impl Harness {
         let fs = Arc::new(MemFs::default());
         let state =
             GlobalState::with_fs(executors, stdlib_dir, Arc::clone(&fs) as Arc<dyn ProjectFs>);
+        let (runtime, _wake_rx) = LspRuntime::without_worker(&state);
         Self {
+            runtime,
             state,
             fs,
             senders: HashMap::new(),
+            next_request_id: 1,
             _temp: temp,
             ws,
         }
@@ -219,24 +249,43 @@ impl Harness {
         Url::from_file_path(self.ws.join(rel)).unwrap()
     }
 
-    fn sender(&self, session: SessionKey) -> &RecordingSender {
+    fn sender(&self, session: SessionId) -> &RecordingSender {
         &self.senders[&session]
     }
 
-    fn init_session(&mut self, session: SessionKey, encodings: &[lsp_types::PositionEncodingKind]) {
+    fn open_session(&mut self) -> SessionId {
+        let sender = Arc::new(RecordingSender::default());
+        let id = self
+            .runtime
+            .open_session(sender.sink(), Arc::new(|| {}), None)
+            .session_id;
+        self.senders.insert(id, sender);
+        id
+    }
+
+    fn close_session(&mut self, session: SessionId) {
+        self.runtime.close_session(session);
+        self.pump_events();
+    }
+
+    fn pump_events(&mut self) {
+        let events = self.state.events().clone();
+        while let Ok(event) = events.try_recv() {
+            self.state.handle_event(event);
+        }
+    }
+
+    fn init_session(&mut self, encodings: &[lsp_types::PositionEncodingKind]) -> SessionId {
         let ws = self.ws.clone();
-        self.init_session_with_folders(session, encodings, std::slice::from_ref(&ws));
+        self.init_session_with_folders(encodings, std::slice::from_ref(&ws))
     }
 
     fn init_session_with_folders(
         &mut self,
-        session: SessionKey,
         encodings: &[lsp_types::PositionEncodingKind],
         folders: &[PathBuf],
-    ) {
-        let sender = Arc::new(RecordingSender::default());
-        self.senders.insert(session, Arc::clone(&sender));
-        self.state.open_session(session, sender);
+    ) -> SessionId {
+        let session = self.open_session();
         let params = json!({
             "processId": null,
             "capabilities": { "general": { "positionEncodings": encodings } },
@@ -247,65 +296,79 @@ impl Harness {
         });
         let result = self.request(session, "initialize", params).unwrap();
         assert_eq!(result["serverInfo"]["name"], "baml-lsp");
-        self.notify(session, "initialized", json!({})).unwrap();
+        self.notify(session, "initialized", json!({}));
+        session
     }
 
     fn request(
         &mut self,
-        session: SessionKey,
+        session: SessionId,
         method: &str,
         params: Value,
-    ) -> Result<Value, LspError> {
-        let (tx, rx) = std::sync::mpsc::channel();
+    ) -> Result<Value, lsp_server::ResponseError> {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
         let req =
-            lsp_server::Request::new(lsp_server::RequestId::from(1), method.to_owned(), params);
-        self.state.dispatch_request(
-            session,
-            req,
-            Box::new(move |result| tx.send(result).unwrap()),
-        );
+            lsp_server::Request::new(lsp_server::RequestId::from(id), method.to_owned(), params);
+        self.runtime
+            .submit(session, lsp_server::Message::Request(req));
+        self.runtime.drain(&mut self.state);
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            if let Ok(result) = rx.try_recv() {
-                return result;
+            if let Some(response) = self.sender(session).take_response(id) {
+                return match (response.result, response.error) {
+                    (Some(value), None) => Ok(value),
+                    (None, Some(error)) => Err(error),
+                    other => panic!("malformed JSON-RPC response: {other:?}"),
+                };
             }
             assert!(Instant::now() < deadline, "no response to {method}");
             if let Ok(event) = self.state.events().recv_timeout(Duration::from_millis(20)) {
                 self.state.handle_event(event);
             }
+            self.runtime.drain(&mut self.state);
         }
     }
 
-    fn notify(&mut self, session: SessionKey, method: &str, params: Value) -> Result<(), LspError> {
+    fn notify(&mut self, session: SessionId, method: &str, params: Value) {
+        let notif = lsp_server::Notification::new(method.to_owned(), params);
+        self.runtime
+            .submit(session, lsp_server::Message::Notification(notif));
+        self.runtime.drain(&mut self.state);
+    }
+
+    fn notify_direct(
+        &mut self,
+        session: SessionId,
+        method: &str,
+        params: Value,
+    ) -> Result<(), LspError> {
         let notif = lsp_server::Notification::new(method.to_owned(), params);
         self.state.dispatch_notification(session, notif)
     }
 
-    fn open(&mut self, session: SessionKey, uri: &Url, version: i32, text: &str) {
+    fn open(&mut self, session: SessionId, uri: &Url, version: i32, text: &str) {
         self.notify(
             session,
             "textDocument/didOpen",
             json!({ "textDocument": { "uri": uri, "languageId": "baml", "version": version, "text": text } }),
-        )
-        .unwrap();
+        );
     }
 
-    fn change(&mut self, session: SessionKey, uri: &Url, version: i32, text: &str) {
+    fn change(&mut self, session: SessionId, uri: &Url, version: i32, text: &str) {
         self.notify(
             session,
             "textDocument/didChange",
             json!({ "textDocument": { "uri": uri, "version": version }, "contentChanges": [{ "text": text }] }),
-        )
-        .unwrap();
+        );
     }
 
-    fn close(&mut self, session: SessionKey, uri: &Url) {
+    fn close(&mut self, session: SessionId, uri: &Url) {
         self.notify(
             session,
             "textDocument/didClose",
             json!({ "textDocument": { "uri": uri } }),
-        )
-        .unwrap();
+        );
     }
 
     fn any_in_flight(&self) -> bool {
@@ -320,6 +383,7 @@ impl Harness {
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             assert!(Instant::now() < deadline, "state did not settle");
+            self.runtime.drain(&mut self.state);
             self.state
                 .on_tick(Instant::now() + DIAGNOSTICS_DEBOUNCE * 2);
             match self.state.events().recv_timeout(Duration::from_millis(150)) {
@@ -348,8 +412,7 @@ fn open_bad_document_publishes_versioned_diagnostics() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
     h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     let uri = h.uri("main.baml");
     h.open(s, &uri, 7, BAD_SOURCE);
     h.settle();
@@ -392,8 +455,7 @@ fn did_open_never_reads_the_opened_file() {
     h.fs.add_project(&h.ws);
     h.fs.write(h.ws.join("main.baml"), "// stale disk copy\n");
     h.fs.write(h.ws.join("other.baml"), "class Other { y: int }\n");
-    let s = SessionKey(1);
-    h.init_session_with_folders(s, &[], &[]);
+    let s = h.init_session_with_folders(&[], &[]);
     h.fs.reset_counters();
 
     let uri = h.uri("main.baml");
@@ -428,8 +490,7 @@ fn subdirectory_open_merges_into_the_discovered_project() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
     h.fs.write(h.ws.join("baml_src/other.baml"), "class Other { y: int }\n");
-    let s = SessionKey(1);
-    h.init_session_with_folders(s, &[], &[]);
+    let s = h.init_session_with_folders(&[], &[]);
 
     let uri = h.uri("baml_src/_nested/a.baml");
     h.open(s, &uri, 1, "class A { x: Other }\n");
@@ -471,9 +532,7 @@ fn two_workspace_folders_are_two_roots() {
         b.join("baml_src/point.baml"),
         "class Point {\n    y: string\n}\nfunction use_b(p: Point) -> string {\n    p.y\n}\n",
     );
-    let s = SessionKey(1);
-    h.init_session_with_folders(
-        s,
+    let s = h.init_session_with_folders(
         &[lsp_types::PositionEncodingKind::UTF16],
         &[a.clone(), b.clone()],
     );
@@ -532,9 +591,7 @@ fn a_folder_added_later_is_discovered_not_refused() {
     h.fs.add_project(&b);
     h.fs.write(a.join("baml_src/a.baml"), "class A {\n    x: int\n}\n");
     h.fs.write(b.join("baml_src/b.baml"), BAD_SOURCE);
-    let s = SessionKey(1);
-    h.init_session_with_folders(
-        s,
+    let s = h.init_session_with_folders(
         &[lsp_types::PositionEncodingKind::UTF16],
         std::slice::from_ref(&a),
     );
@@ -548,8 +605,7 @@ fn a_folder_added_later_is_discovered_not_refused() {
             "added": [{ "uri": Url::from_file_path(&b).unwrap(), "name": "b" }],
             "removed": [],
         } }),
-    )
-    .unwrap();
+    );
     h.settle();
 
     let mut roots: Vec<PathBuf> = h
@@ -579,9 +635,7 @@ fn a_folder_removed_later_drops_its_roots() {
     h.fs.add_project(&b);
     h.fs.write(a.join("baml_src/a.baml"), BAD_SOURCE);
     h.fs.write(b.join("baml_src/b.baml"), BAD_SOURCE);
-    let s = SessionKey(1);
-    h.init_session_with_folders(
-        s,
+    let s = h.init_session_with_folders(
         &[lsp_types::PositionEncodingKind::UTF16],
         &[a.clone(), b.clone()],
     );
@@ -599,8 +653,7 @@ fn a_folder_removed_later_drops_its_roots() {
             "added": [],
             "removed": [{ "uri": Url::from_file_path(&b).unwrap(), "name": "b" }],
         } }),
-    )
-    .unwrap();
+    );
     h.settle();
 
     let roots: Vec<PathBuf> = h
@@ -634,9 +687,7 @@ fn an_open_document_keeps_a_withdrawn_folders_project_until_it_closes() {
     h.fs.add_project(&b);
     h.fs.write(a.join("baml_src/a.baml"), "class A {\n    x: int\n}\n");
     h.fs.write(b.join("baml_src/b.baml"), BAD_SOURCE);
-    let s = SessionKey(1);
-    h.init_session_with_folders(
-        s,
+    let s = h.init_session_with_folders(
         &[lsp_types::PositionEncodingKind::UTF16],
         &[a.clone(), b.clone()],
     );
@@ -652,8 +703,7 @@ fn an_open_document_keeps_a_withdrawn_folders_project_until_it_closes() {
             "added": [],
             "removed": [{ "uri": Url::from_file_path(&b).unwrap(), "name": "b" }],
         } }),
-    )
-    .unwrap();
+    );
     h.settle();
     let roots = |h: &Harness| -> Vec<PathBuf> {
         let mut roots: Vec<PathBuf> = h
@@ -711,8 +761,7 @@ fn a_host_folder_is_discovered_without_a_session_and_outlives_a_withdrawal() {
         "discovered with no session open"
     );
 
-    let s = SessionKey(1);
-    h.init_session_with_folders(s, &[], std::slice::from_ref(&a));
+    let s = h.init_session_with_folders(&[], std::slice::from_ref(&a));
     h.settle();
     let a_uri = Url::from_file_path(a.join("baml_src/a.baml")).unwrap();
     assert!(
@@ -727,8 +776,7 @@ fn a_host_folder_is_discovered_without_a_session_and_outlives_a_withdrawal() {
             "added": [],
             "removed": [{ "uri": Url::from_file_path(&a).unwrap(), "name": "a" }],
         } }),
-    )
-    .unwrap();
+    );
     h.settle();
     assert_eq!(
         roots(&h),
@@ -752,8 +800,7 @@ fn watched_files_reload_exactly_the_named_paths() {
     ] {
         h.fs.write(h.ws.join(name), "class A { x: int }\n");
     }
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     h.settle();
     h.fs.reset_counters();
 
@@ -766,8 +813,7 @@ fn watched_files_reload_exactly_the_named_paths() {
         s,
         "workspace/didChangeWatchedFiles",
         json!({ "changes": changes }),
-    )
-    .unwrap();
+    );
     h.settle();
 
     let mut reads = h.fs.reads();
@@ -803,8 +849,7 @@ fn a_misnamed_folder_is_the_only_error_until_it_is_renamed() {
         "function f(c: root.oauth.Client) -> string { c.id }\n",
     );
     h.fs.write(h.ws.join("baml_src/ns_oauth/client.baml"), CLIENT);
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     h.settle();
 
     let misnamed = h
@@ -832,8 +877,7 @@ fn a_misnamed_folder_is_the_only_error_until_it_is_renamed() {
             { "uri": h.uri("baml_src/ns_oauth/client.baml"), "type": 3 },
             { "uri": h.uri("baml_src/oauth/client.baml"), "type": 1 },
         ] }),
-    )
-    .unwrap();
+    );
     h.settle();
     for file in [
         "baml_src/ns_oauth/client.baml",
@@ -860,8 +904,7 @@ fn a_manifest_makes_a_folder_its_own_package() {
         h.ws.join("baml_src/tools/tool.baml"),
         "class Tool { id: string }\n",
     );
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     h.settle();
     let main = h.uri("baml_src/main.baml");
     let main_has_error = |h: &Harness| {
@@ -874,16 +917,14 @@ fn a_manifest_makes_a_folder_its_own_package() {
 
     let manifest = json!({ "changes": [{ "uri": h.uri("baml_src/tools/baml.toml"), "type": 1 }] });
     h.fs.add_project(h.ws.join("baml_src/tools"));
-    h.notify(s, "workspace/didChangeWatchedFiles", manifest)
-        .unwrap();
+    h.notify(s, "workspace/didChangeWatchedFiles", manifest);
     h.settle();
     assert_eq!(h.state.roots().workspace_roots().count(), 2);
     assert!(main_has_error(&h), "`root.tools` is another package now");
 
     let manifest = json!({ "changes": [{ "uri": h.uri("baml_src/tools/baml.toml"), "type": 3 }] });
     h.fs.remove_project(&h.ws.join("baml_src/tools"));
-    h.notify(s, "workspace/didChangeWatchedFiles", manifest)
-        .unwrap();
+    h.notify(s, "workspace/didChangeWatchedFiles", manifest);
     h.settle();
     assert_eq!(h.state.roots().workspace_roots().count(), 1);
     assert!(!main_has_error(&h));
@@ -893,8 +934,7 @@ fn a_manifest_makes_a_folder_its_own_package() {
 fn rapid_edit_burst_ends_on_the_last_version() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     let uri = h.uri("main.baml");
     h.open(s, &uri, 1, "class A { x: int }\n");
     for version in 2..=201 {
@@ -923,10 +963,8 @@ fn rapid_edit_burst_ends_on_the_last_version() {
 fn each_session_is_published_in_its_own_encoding() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
-    let utf16 = SessionKey(16);
-    let utf8 = SessionKey(8);
-    h.init_session(utf16, &[lsp_types::PositionEncodingKind::UTF16]);
-    h.init_session(utf8, &[lsp_types::PositionEncodingKind::UTF8]);
+    let utf16 = h.init_session(&[lsp_types::PositionEncodingKind::UTF16]);
+    let utf8 = h.init_session(&[lsp_types::PositionEncodingKind::UTF8]);
     let uri = h.uri("main.baml");
     h.open(utf16, &uri, 3, "class A {\n  x: \"😀\" | Undefined\n}\n");
     h.settle();
@@ -962,8 +1000,7 @@ fn each_session_is_published_in_its_own_encoding() {
 fn formatting_request_runs_on_the_pool() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     let uri = h.uri("main.baml");
     let text = "class   A {\n        x:   int\n}\n";
     h.open(s, &uri, 1, text);
@@ -990,15 +1027,15 @@ fn formatting_request_runs_on_the_pool() {
     let error = h
         .request(s, "textDocument/formatting", json!({ "textDocument": { "uri": missing }, "options": { "tabSize": 4, "insertSpaces": true } }))
         .unwrap_err();
-    assert!(matches!(error, LspError::FileNotFound(_)), "{error:?}");
+    assert_eq!(error.code, lsp_server::ErrorCode::RequestFailed as i32);
+    assert!(error.message.contains("File not found"), "{error:?}");
 }
 
 #[test]
 fn formatting_keeps_a_crlf_buffer_crlf() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     let formatted = h.uri("formatted.baml");
     h.open(s, &formatted, 1, "class A {\r\n    x: int,\r\n}\r\n");
     let unformatted = h.uri("unformatted.baml");
@@ -1040,8 +1077,7 @@ fn closing_a_vanished_file_removes_it_and_clears_markers() {
     h.fs.add_project(&h.ws);
     h.fs.write(h.ws.join("main.baml"), BAD_SOURCE);
     h.fs.write(h.ws.join("keep.baml"), "class Keep { k: int }\n");
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     let uri = h.uri("main.baml");
     h.open(s, &uri, 1, BAD_SOURCE);
     h.settle();
@@ -1064,8 +1100,7 @@ fn closing_a_vanished_file_removes_it_and_clears_markers() {
 fn stdlib_paths_round_trip_through_the_materialized_directory() {
     let stdlib_temp = tempfile::tempdir().unwrap();
     let mut h = Harness::with_stdlib_dir(Some(stdlib_temp.path().to_path_buf()));
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
 
     let db_path = h
         .state
@@ -1081,10 +1116,10 @@ fn stdlib_paths_round_trip_through_the_materialized_directory() {
         .next()
         .map(|entry| entry.path.join("prelude.baml"))
         .expect("a stdlib root");
-    let uri = baml_lsp::paths::uri_for_db_path(h.state.roots(), &db_path).unwrap();
+    let uri = crate::paths::uri_for_db_path(h.state.roots(), &db_path).unwrap();
     assert_eq!(uri.scheme(), "baml-stdlib");
     assert_eq!(
-        baml_lsp::paths::canonical_document_path(h.state.roots(), &uri).unwrap(),
+        crate::paths::canonical_document_path(h.state.roots(), &uri).unwrap(),
         db_path
     );
 
@@ -1102,8 +1137,7 @@ fn stdlib_paths_round_trip_through_the_materialized_directory() {
 #[test]
 fn detached_document_gets_a_provisional_root_until_closed() {
     let mut h = Harness::new();
-    let s = SessionKey(1);
-    h.init_session_with_folders(s, &[], &[]);
+    let s = h.init_session_with_folders(&[], &[]);
     let uri = h.uri("scratch/notes.baml");
     h.open(s, &uri, 1, BAD_SOURCE);
     let root = h.ws.join("scratch");
@@ -1143,8 +1177,7 @@ fn a_document_opened_through_a_link_follows_its_project() {
     h.fs.write(in_package.clone(), disk);
     h.fs.add_project(&ws);
 
-    let s = SessionKey(1);
-    h.init_session_with_folders(s, &[], &[]);
+    let s = h.init_session_with_folders(&[], &[]);
     let uri = Url::from_file_path(&in_package).unwrap();
     h.open(s, &uri, 1, "class Opened { x: int }\n");
     assert!(h.state.open_document(&outside.join("a.baml")).is_some());
@@ -1157,7 +1190,7 @@ fn a_document_opened_through_a_link_follows_its_project() {
         "the package that stood in for the project is gone"
     );
     let text = |h: &Harness| {
-        let snap = h.state.snapshot(baml_lsp::snapshot::RequestCx::default());
+        let snap = h.state.snapshot(crate::snapshot::RequestCx::default());
         let file = snap.db().get_file(&in_package).expect("the project's file");
         file.text(snap.db()).clone()
     };
@@ -1183,8 +1216,7 @@ fn a_folder_behind_a_link_can_be_withdrawn() {
         h.fs.add_project(project);
         h.fs.write(project.join("baml_src/a.baml"), "class A { x: int }\n");
     }
-    let s = SessionKey(1);
-    h.init_session_with_folders(s, &[], &[ws.clone(), link.clone()]);
+    let s = h.init_session_with_folders(&[], &[ws.clone(), link.clone()]);
     h.settle();
     assert_eq!(h.state.roots().workspace_roots().count(), 2);
 
@@ -1195,8 +1227,7 @@ fn a_folder_behind_a_link_can_be_withdrawn() {
             "added": [],
             "removed": [{ "uri": Url::from_file_path(&link).unwrap(), "name": "vendor" }],
         } }),
-    )
-    .unwrap();
+    );
     h.settle();
     let roots: Vec<&Path> = h
         .state
@@ -1215,10 +1246,9 @@ fn a_file_with_an_impossible_name_does_not_stop_its_project() {
     let good = h.ws.join("baml_src/good.baml");
     h.fs.write(good.clone(), "class A { x: int }\n");
     h.fs.write(h.ws.join("baml_src/bad\\disk.baml"), "class B { x: int }\n");
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     let bad = h.ws.join("baml_src/bad\\open.baml");
-    let opened = h.notify(
+    let opened = h.notify_direct(
         s,
         "textDocument/didOpen",
         json!({ "textDocument": {
@@ -1235,7 +1265,7 @@ fn a_file_with_an_impossible_name_does_not_stop_its_project() {
     assert!(h.state.open_document(&bad).is_none());
     h.settle();
 
-    let snap = h.state.snapshot(baml_lsp::snapshot::RequestCx::default());
+    let snap = h.state.snapshot(crate::snapshot::RequestCx::default());
     assert!(snap.db().get_file(&good).is_some());
     drop(snap);
     assert!(
@@ -1257,8 +1287,7 @@ fn a_document_its_project_cannot_hold_is_given_up_when_the_project_loads() {
     h.fs.write(bad.clone(), "class A { x: int }\n");
     h.fs.write(good.clone(), "class B { x: int }\n");
     h.fs.add_project(&h.ws);
-    let s = SessionKey(1);
-    h.init_session_with_folders(s, &[], &[]);
+    let s = h.init_session_with_folders(&[], &[]);
     let uri = Url::from_file_path(&bad).unwrap();
     h.open(s, &uri, 1, "class Opened { x: int }\n");
     assert!(h.state.open_document(&bad).is_some());
@@ -1267,7 +1296,7 @@ fn a_document_its_project_cannot_hold_is_given_up_when_the_project_loads() {
     h.settle();
 
     assert!(h.state.open_document(&bad).is_none());
-    let snap = h.state.snapshot(baml_lsp::snapshot::RequestCx::default());
+    let snap = h.state.snapshot(crate::snapshot::RequestCx::default());
     assert!(snap.db().get_file(&good).is_some());
     assert!(snap.db().get_file(&bad).is_none());
 }
@@ -1275,16 +1304,14 @@ fn a_document_its_project_cannot_hold_is_given_up_when_the_project_loads() {
 #[test]
 fn request_gating_and_unsupported_methods() {
     let mut h = Harness::new();
-    let s = SessionKey(1);
-    let sender = Arc::new(RecordingSender::default());
-    h.senders.insert(s, Arc::clone(&sender));
-    h.state.open_session(s, sender);
+    let s = h.open_session();
 
     let error = h
         .request(s, "textDocument/formatting", json!({ "textDocument": { "uri": h.uri("x.baml") }, "options": { "tabSize": 4, "insertSpaces": true } }))
         .unwrap_err();
-    assert!(
-        matches!(error, LspError::ServerNotInitialized(_)),
+    assert_eq!(
+        error.code,
+        lsp_server::ErrorCode::ServerNotInitialized as i32,
         "{error:?}"
     );
 
@@ -1301,25 +1328,28 @@ fn request_gating_and_unsupported_methods() {
             json!({ "processId": null, "capabilities": {} }),
         )
         .unwrap_err();
-    assert!(matches!(error, LspError::RequestFailed(_)), "{error:?}");
+    assert_eq!(
+        error.code,
+        lsp_server::ErrorCode::InvalidRequest as i32,
+        "{error:?}"
+    );
+    h.notify(s, "initialized", json!({}));
 
     let error = h
         .request(s, "textDocument/documentHighlight", json!({}))
         .unwrap_err();
-    assert!(
-        matches!(error, LspError::RequestNotSupported(_)),
+    assert_eq!(
+        error.code,
+        lsp_server::ErrorCode::MethodNotFound as i32,
         "{error:?}"
     );
     let error = h
         .request(s, "textDocument/formatting", json!({ "nonsense": true }))
         .unwrap_err();
-    assert_eq!(
-        error.to_response_error().code,
-        lsp_server::ErrorCode::InvalidParams as i32
-    );
+    assert_eq!(error.code, lsp_server::ErrorCode::InvalidParams as i32);
 
     let error = h
-        .notify(s, "window/workDoneProgress/cancel", json!({ "token": 1 }))
+        .notify_direct(s, "window/workDoneProgress/cancel", json!({ "token": 1 }))
         .unwrap_err();
     assert!(
         matches!(error, LspError::NotificationNotSupported(_)),
@@ -1329,15 +1359,13 @@ fn request_gating_and_unsupported_methods() {
         s,
         "workspace/didChangeConfiguration",
         json!({ "settings": {} }),
-    )
-    .unwrap();
-    h.notify(s, "$/setTrace", json!({ "value": "off" }))
-        .unwrap();
+    );
+    h.notify(s, "$/setTrace", json!({ "value": "off" }));
 
     let uri = h.uri("main.baml");
     h.open(s, &uri, 1, "class A { x: int }\n");
     let error = h
-        .notify(
+        .notify_direct(
             s,
             "textDocument/didChange",
             json!({ "textDocument": { "uri": uri, "version": 2 }, "contentChanges": [{ "range": { "start": { "line": 99, "character": 0 }, "end": { "line": 99, "character": 0 } }, "text": "x" }] }),
@@ -1348,9 +1376,13 @@ fn request_gating_and_unsupported_methods() {
     let result = h.request(s, "shutdown", Value::Null).unwrap();
     assert_eq!(result, Value::Null);
     let error = h.request(s, "shutdown", Value::Null).unwrap_err();
-    assert!(matches!(error, LspError::RequestFailed(_)), "{error:?}");
-    h.notify(s, "exit", Value::Null).unwrap();
+    assert_eq!(
+        error.code,
+        lsp_server::ErrorCode::InvalidRequest as i32,
+        "{error:?}"
+    );
     assert!(h.state.file_text(&h.ws.join("main.baml")).is_some());
+    h.notify(s, "exit", Value::Null);
     h.settle();
 }
 
@@ -1392,7 +1424,7 @@ fn feature_harness() -> Harness {
     harness
         .fs
         .write(harness.ws.join("funcs.baml"), FUNCS_FIXTURE);
-    harness.init_session(SessionKey(1), &[lsp_types::PositionEncodingKind::UTF16]);
+    let _ = harness.init_session(&[lsp_types::PositionEncodingKind::UTF16]);
     harness.settle();
     harness
 }
@@ -1410,7 +1442,7 @@ fn completion_after_a_dot_offers_the_receivers_members() {
     let uri = harness.uri("funcs.baml");
     let response = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/completion",
             position_params(&uri, pos_of(FUNCS_FIXTURE, "at(0")),
         )
@@ -1451,7 +1483,7 @@ const INTERNALS_FIXTURE: &str = "function a() -> int throws never {\n    baml.ti
 fn a_typed_underscore_re_asks_for_the_stdlibs_internals() {
     let mut harness = feature_harness();
     let uri = harness.uri("internals.baml");
-    harness.open(SessionKey(1), &uri, 1, INTERNALS_FIXTURE);
+    harness.open(SessionId::from_raw(1), &uri, 1, INTERNALS_FIXTURE);
     harness.settle();
 
     let labels = |response: &Value| -> Vec<String> {
@@ -1465,7 +1497,7 @@ fn a_typed_underscore_re_asks_for_the_stdlibs_internals() {
 
     let bare = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/completion",
             position_params(&uri, pos_of(INTERNALS_FIXTURE, "AAA")),
         )
@@ -1479,7 +1511,7 @@ fn a_typed_underscore_re_asks_for_the_stdlibs_internals() {
 
     let asked = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/completion",
             position_params(&uri, pos_of(INTERNALS_FIXTURE, "BBB")),
         )
@@ -1504,11 +1536,11 @@ function pick(s: Status) -> Status throws never {
 
     let mut harness = feature_harness();
     let uri = harness.uri("rename.baml");
-    harness.open(SessionKey(1), &uri, 1, SOURCE);
+    harness.open(SessionId::from_raw(1), &uri, 1, SOURCE);
     harness.settle();
 
     let capabilities =
-        baml_lsp::dispatch::server_capabilities(baml_lsp::position_codec::PositionEncoding::UTF16);
+        crate::dispatch::server_capabilities(crate::position_codec::PositionEncoding::UTF16);
     let Some(lsp_types::OneOf::Right(rename)) = capabilities.rename_provider else {
         unreachable!("rename is advertised with options, not a bare bool");
     };
@@ -1520,7 +1552,7 @@ function pick(s: Status) -> Status throws never {
 
     let prepared = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/prepareRename",
             position_params(&uri, pos_of(SOURCE, "Status {")),
         )
@@ -1532,7 +1564,7 @@ function pick(s: Status) -> Status throws never {
 
     let edit = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/rename",
             serde_json::json!({
                 "textDocument": { "uri": uri },
@@ -1555,12 +1587,12 @@ function pick(s: Status) -> Status throws never {
 
     let error = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/prepareRename",
             position_params(&uri, pos_of(SOURCE, "Active")),
         )
         .expect_err("an enum variant is refused");
-    let message = error.to_response_error().message;
+    let message = error.message;
     assert!(
         message.contains("an enum variant") && message.contains("every reference"),
         "the reader is told what is wrong: {message:?}"
@@ -1576,17 +1608,17 @@ fn rename_spans_every_file_an_interface_is_implemented_in() {
     harness.fs.add_project(&harness.ws);
     harness.fs.write(harness.ws.join("iface.baml"), IFACE);
     harness.fs.write(harness.ws.join("impl.baml"), IMPL);
-    harness.init_session(SessionKey(1), &[lsp_types::PositionEncodingKind::UTF16]);
+    let _ = harness.init_session(&[lsp_types::PositionEncodingKind::UTF16]);
     harness.settle();
 
     let iface_uri = harness.uri("iface.baml");
     let impl_uri = harness.uri("impl.baml");
-    harness.open(SessionKey(1), &iface_uri, 1, IFACE);
+    harness.open(SessionId::from_raw(1), &iface_uri, 1, IFACE);
     harness.settle();
 
     let edit = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/rename",
             serde_json::json!({
                 "textDocument": { "uri": iface_uri },
@@ -1617,21 +1649,21 @@ fn rename_refuses_inside_a_read_only_stdlib_document() {
         .state
         .file_text(&db_path)
         .unwrap_or_else(|| unreachable!("the stdlib is loaded before any session"));
-    let uri = baml_lsp::paths::uri_for_db_path(harness.state.roots(), &db_path)
+    let uri = crate::paths::uri_for_db_path(harness.state.roots(), &db_path)
         .unwrap_or_else(|| unreachable!("a `<builtin>/` path maps to a stdlib URI"));
     assert_eq!(uri.scheme(), "baml-stdlib");
 
-    harness.open(SessionKey(1), &uri, 1, &text);
+    harness.open(SessionId::from_raw(1), &uri, 1, &text);
     harness.settle();
 
     let error = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/prepareRename",
             position_params(&uri, pos_of(&text, "TimeZoneOffset {")),
         )
         .expect_err("the standard library is read-only");
-    let message = error.to_response_error().message;
+    let message = error.message;
     assert!(
         message.contains("TimeZoneOffset") && message.contains("read-only"),
         "the reader is told whose declaration it is: {message:?}"
@@ -1641,7 +1673,7 @@ fn rename_refuses_inside_a_read_only_stdlib_document() {
 #[test]
 fn completion_is_advertised_with_its_trigger_characters() {
     let capabilities =
-        baml_lsp::dispatch::server_capabilities(baml_lsp::position_codec::PositionEncoding::UTF16);
+        crate::dispatch::server_capabilities(crate::position_codec::PositionEncoding::UTF16);
     let completion = capabilities
         .completion_provider
         .expect("completion is always available; it needs no host");
@@ -1658,7 +1690,7 @@ fn hover_renders_the_resolved_signature() {
     let uri = harness.uri("funcs.baml");
     let response = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/hover",
             position_params(&uri, pos_of(FUNCS_FIXTURE, "greet")),
         )
@@ -1684,7 +1716,7 @@ fn method_hover_owner_is_the_receiver_subject_type() {
     let uri = harness.uri("funcs.baml");
     let response = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/hover",
             position_params(&uri, pos_of(FUNCS_FIXTURE, "at(0")),
         )
@@ -1707,7 +1739,7 @@ fn goto_definition_crosses_files() {
     let types = harness.uri("types.baml");
     let response = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/definition",
             position_params(&funcs, pos_of(FUNCS_FIXTURE, "Person")),
         )
@@ -1726,7 +1758,7 @@ fn references_include_the_declaration_on_request() {
     let mut params = position_params(&types, pos_of(TYPES_FIXTURE, "Person"));
     params["context"] = serde_json::json!({ "includeDeclaration": true });
     let response = harness
-        .request(SessionKey(1), "textDocument/references", params)
+        .request(SessionId::from_raw(1), "textDocument/references", params)
         .expect("references succeed");
     let locations = response.as_array().expect("location array");
     assert_eq!(locations.len(), 2, "got: {locations:?}");
@@ -1744,7 +1776,7 @@ fn document_symbols_nest_members_with_distinct_ranges() {
     let types = harness.uri("types.baml");
     let response = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/documentSymbol",
             serde_json::json!({ "textDocument": { "uri": types } }),
         )
@@ -1768,12 +1800,12 @@ fn workspace_symbols_cover_user_and_materialized_stdlib() {
     harness
         .fs
         .write(harness.ws.join("types.baml"), TYPES_FIXTURE);
-    harness.init_session(SessionKey(1), &[lsp_types::PositionEncodingKind::UTF16]);
+    let _ = harness.init_session(&[lsp_types::PositionEncodingKind::UTF16]);
     harness.settle();
 
     let response = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "workspace/symbol",
             serde_json::json!({ "query": "Person" }),
         )
@@ -1786,7 +1818,7 @@ fn workspace_symbols_cover_user_and_materialized_stdlib() {
 
     let response = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "workspace/symbol",
             serde_json::json!({ "query": "deep_copy" }),
         )
@@ -1806,11 +1838,10 @@ fn workspace_symbols_cover_user_and_materialized_stdlib() {
 #[test]
 fn stdlib_source_and_nested_navigation_without_disk_sources() {
     let mut h = Harness::new();
-    let session = SessionKey(1);
     h.fs.add_project(&h.ws);
     let text = "function main() -> string { baml.env.get_or_panic(\"KEY\") }";
     h.fs.write(h.ws.join("main.baml"), text);
-    h.init_session(session, &[]);
+    let session = h.init_session(&[]);
     h.settle();
     let target = h
         .request(
@@ -1833,9 +1864,9 @@ fn stdlib_source_and_nested_navigation_without_disk_sources() {
         include_str!("../../baml_builtins2/baml_std/baml/env/env.baml")
     );
     let offset = content.find("root.sys.panic").unwrap() + "root.sys.".len();
-    let codec = baml_lsp::position_codec::PositionCodec::new(
+    let codec = crate::position_codec::PositionCodec::new(
         content,
-        baml_lsp::position_codec::PositionEncoding::UTF16,
+        crate::position_codec::PositionEncoding::UTF16,
     );
     let params = json!({ "textDocument": { "uri": uri }, "position": codec.offset_to_position(offset.try_into().unwrap()) });
     let nested = h
@@ -1865,7 +1896,7 @@ fn stdlib_source_and_nested_navigation_without_disk_sources() {
     h.open(session, &uri, 1, "invalid replacement");
     h.change(session, &uri, 2, "changed");
     h.settle();
-    let path = baml_lsp::paths::canonical_document_path(h.state.roots(), &uri).unwrap();
+    let path = crate::paths::canonical_document_path(h.state.roots(), &uri).unwrap();
     assert!(h.state.open_document(&path).is_none());
     assert_eq!(
         h.request(session, "baml/stdlibSource", json!({ "uri": uri }))
@@ -1891,7 +1922,7 @@ fn semantic_tokens_delta_edits_only_the_changed_region() {
 
     let full = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/semanticTokens/full",
             serde_json::json!({ "textDocument": { "uri": funcs } }),
         )
@@ -1902,7 +1933,7 @@ fn semantic_tokens_delta_edits_only_the_changed_region() {
 
     let delta = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/semanticTokens/full/delta",
             serde_json::json!({
                 "textDocument": { "uri": funcs },
@@ -1918,13 +1949,13 @@ fn semantic_tokens_delta_edits_only_the_changed_region() {
 
     let changed =
         format!("{FUNCS_FIXTURE}\nfunction shout(p: Person) -> string {{\n    p.name\n}}\n");
-    harness.open(SessionKey(1), &funcs, 1, FUNCS_FIXTURE);
+    harness.open(SessionId::from_raw(1), &funcs, 1, FUNCS_FIXTURE);
     harness.settle();
-    harness.change(SessionKey(1), &funcs, 2, &changed);
+    harness.change(SessionId::from_raw(1), &funcs, 2, &changed);
     harness.settle();
     let delta = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/semanticTokens/full/delta",
             serde_json::json!({
                 "textDocument": { "uri": funcs },
@@ -1937,7 +1968,7 @@ fn semantic_tokens_delta_edits_only_the_changed_region() {
 
     let fallback = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/semanticTokens/full/delta",
             serde_json::json!({
                 "textDocument": { "uri": funcs },
@@ -1957,7 +1988,7 @@ fn semantic_tokens_range_covers_a_subset() {
     let funcs = harness.uri("funcs.baml");
     let full = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/semanticTokens/full",
             serde_json::json!({ "textDocument": { "uri": funcs } }),
         )
@@ -1966,7 +1997,7 @@ fn semantic_tokens_range_covers_a_subset() {
 
     let ranged = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/semanticTokens/range",
             serde_json::json!({
                 "textDocument": { "uri": funcs },
@@ -1991,13 +2022,13 @@ fn inlay_hints_appear_for_inferred_let_types() {
     harness.fs.add_project(&harness.ws);
     let fixture = "function make_greeting() -> string { \"hi\" }\nfunction main() -> string {\n    let obvious = \"hi\"\n    let greeting = make_greeting()\n    greeting\n}\n";
     harness.fs.write(harness.ws.join("main.baml"), fixture);
-    harness.init_session(SessionKey(1), &[lsp_types::PositionEncodingKind::UTF16]);
+    let _ = harness.init_session(&[lsp_types::PositionEncodingKind::UTF16]);
     harness.settle();
 
     let uri = harness.uri("main.baml");
     let response = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/inlayHint",
             serde_json::json!({
                 "textDocument": { "uri": uri },
@@ -2027,13 +2058,13 @@ fn inlay_hint_labels_link_to_type_and_parameter_definitions() {
     harness.fs.add_project(&harness.ws);
     let fixture = "class File { name: string }\nfunction make_file() -> File { File { name: \"x\" } }\nfunction consume(file: File) -> string { file.name }\nfunction main() -> string { let chosen = make_file(); consume(chosen) }\n";
     harness.fs.write(harness.ws.join("main.baml"), fixture);
-    harness.init_session(SessionKey(1), &[lsp_types::PositionEncodingKind::UTF16]);
+    let _ = harness.init_session(&[lsp_types::PositionEncodingKind::UTF16]);
     harness.settle();
 
     let uri = harness.uri("main.baml");
     let response = harness
         .request(
-            SessionKey(1),
+            SessionId::from_raw(1),
             "textDocument/inlayHint",
             serde_json::json!({
                 "textDocument": { "uri": uri },
@@ -2075,13 +2106,11 @@ fn cancel_request_unwinds_the_running_read() {
     let mut h = Harness::with_executors(executors, None);
     h.fs.add_project(&h.ws);
     h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     h.settle();
     let uri = h.uri("main.baml");
 
-    let dispatch_hover = |h: &mut Harness, id: i32| {
-        let (tx, rx) = std::sync::mpsc::channel();
+    let submit_hover = |h: &mut Harness, id: i32| {
         let req = lsp_server::Request::new(
             lsp_server::RequestId::from(id),
             "textDocument/hover".to_owned(),
@@ -2090,36 +2119,33 @@ fn cancel_request_unwinds_the_running_read() {
                 "position": { "line": 0, "character": 7 },
             }),
         );
-        h.state
-            .dispatch_request(s, req, Box::new(move |result| tx.send(result).unwrap()));
-        rx
+        h.runtime.submit(s, lsp_server::Message::Request(req));
+        h.runtime.drain(&mut h.state);
     };
 
-    let rx = dispatch_hover(&mut h, 9);
+    submit_hover(&mut h, 9);
     assert_eq!(manual.parked(), 1, "the read is parked on the request lane");
-    h.notify(s, "$/cancelRequest", json!({ "id": 9 })).unwrap();
+    h.notify(s, "$/cancelRequest", json!({ "id": 9 }));
     manual.run_all();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let result = loop {
-        if let Ok(result) = rx.try_recv() {
-            break result;
-        }
-        assert!(Instant::now() < deadline, "no completion for the read");
-        if let Ok(event) = h.state.events().recv_timeout(Duration::from_millis(20)) {
-            h.state.handle_event(event);
-        }
-    };
-    match result {
-        Err(LspError::RequestCanceled(_)) => {}
-        other => panic!("expected RequestCanceled, got {other:?}"),
-    }
+    h.pump_events();
+    let response = h
+        .sender(s)
+        .take_response(9)
+        .expect("cancel must answer request 9");
+    assert_eq!(
+        response.error.as_ref().map(|e| e.code),
+        Some(lsp_server::ErrorCode::RequestCanceled as i32)
+    );
 
-    let rx = dispatch_hover(&mut h, 10);
+    submit_hover(&mut h, 10);
     manual.run_all();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Ok(result) = rx.try_recv() {
-            result.expect("uncancelled hover succeeds");
+        if let Some(response) = h.sender(s).take_response(10) {
+            assert!(
+                response.error.is_none(),
+                "uncancelled hover succeeds: {response:?}"
+            );
             break;
         }
         assert!(Instant::now() < deadline, "no completion for the read");
@@ -2133,8 +2159,7 @@ fn cancel_request_unwinds_the_running_read() {
 fn incremental_changes_apply_in_order_with_utf16_positions() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     let uri = h.uri("main.baml");
     let path = h.ws.join("main.baml");
     h.open(s, &uri, 1, "/// doc\nclass A {\n  s: string\n}\n");
@@ -2155,8 +2180,7 @@ fn incremental_changes_apply_in_order_with_utf16_positions() {
                 },
             ],
         }),
-    )
-    .unwrap();
+    );
     assert_eq!(
         h.state.file_text(&path).as_deref(),
         Some("/// 🐑 sheep\nclass A {\n  s: string\n}\n")
@@ -2180,8 +2204,7 @@ fn incremental_changes_apply_in_order_with_utf16_positions() {
                 },
             ],
         }),
-    )
-    .unwrap();
+    );
     assert_eq!(h.state.file_text(&path).as_deref(), Some("class C {}\n"));
 }
 
@@ -2190,8 +2213,7 @@ fn unchanged_files_are_not_republished() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
     h.fs.write(h.ws.join("clean.baml"), "class Clean { x: int }\n");
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     let bad_uri = h.uri("bad.baml");
     h.open(s, &bad_uri, 1, BAD_SOURCE);
     h.settle();
@@ -2222,16 +2244,14 @@ fn a_late_session_receives_standing_diagnostics_in_full() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
     h.fs.write(h.ws.join("bad.baml"), BAD_SOURCE);
-    let s1 = SessionKey(1);
-    h.init_session(s1, &[]);
+    let s1 = h.init_session(&[]);
     h.settle();
 
     let bad_uri = h.uri("bad.baml");
     let s1_before = h.sender(s1).publications_for(&bad_uri).len();
     assert!(s1_before > 0);
 
-    let s2 = SessionKey(2);
-    h.init_session_with_folders(s2, &[], &[]);
+    let s2 = h.init_session_with_folders(&[], &[]);
     h.settle();
 
     let s2_publications = h.sender(s2).publications_for(&bad_uri);
@@ -2251,8 +2271,7 @@ fn a_detached_document_and_a_discovered_project_are_served_together() {
     let mut h = Harness::new();
     h.fs.add_project(&h.ws);
     h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
-    let s = SessionKey(1);
-    h.init_session_with_folders(s, &[], &[]);
+    let s = h.init_session_with_folders(&[], &[]);
 
     let scratch_dir = tempfile::tempdir().unwrap();
     let scratch = scratch_dir.path().canonicalize().unwrap();
@@ -2277,8 +2296,7 @@ fn a_detached_document_and_a_discovered_project_are_served_together() {
                 "removed": [],
             }
         }),
-    )
-    .unwrap();
+    );
     h.settle();
     let mut roots: Vec<PathBuf> = h
         .state
@@ -2332,8 +2350,7 @@ fn a_propagated_panic_retries_diagnostics_but_a_real_panic_does_not() {
         let mut h = Harness::with_executors(executors, None);
         h.fs.add_project(&h.ws);
         h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
-        let s = SessionKey(1);
-        h.init_session(s, &[]);
+        let _s = h.init_session(&[]);
         while let Ok(event) = h.state.events().try_recv() {
             h.state.handle_event(event);
         }
@@ -2400,8 +2417,7 @@ fn an_edit_while_macros_run_is_checked_after_them() {
     // The declaration of a macro is checked too, not only its uses.
     let text = "macro function m(n: int) -> ast.Item[] { [] }\n";
     h.fs.write(h.ws.join("main.baml"), text);
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     let pump = |h: &mut Harness| {
         while let Ok(event) = h.state.events().try_recv() {
             h.state.handle_event(event);
@@ -2469,7 +2485,7 @@ fn served(h: &Harness) -> Vec<String> {
     served
 }
 
-fn last_has_error(h: &Harness, session: SessionKey, file: &str) -> bool {
+fn last_has_error(h: &Harness, session: SessionId, file: &str) -> bool {
     h.sender(session)
         .publications_for(&h.uri(file))
         .last()
@@ -2480,10 +2496,8 @@ fn last_has_error(h: &Harness, session: SessionKey, file: &str) -> bool {
 fn a_package_sees_the_packages_it_depends_on() {
     for opened in ["", "apps/bot"] {
         let mut h = desk();
-        let s = SessionKey(1);
         let folder = h.ws.join(opened);
-        h.init_session_with_folders(
-            s,
+        let s = h.init_session_with_folders(
             &[lsp_types::PositionEncodingKind::UTF16],
             std::slice::from_ref(&folder),
         );
@@ -2524,8 +2538,7 @@ fn a_package_sees_the_packages_it_depends_on() {
 #[test]
 fn one_open_file_serves_its_workspace_until_it_closes() {
     let mut h = desk();
-    let s = SessionKey(1);
-    h.init_session_with_folders(s, &[lsp_types::PositionEncodingKind::UTF16], &[]);
+    let s = h.init_session_with_folders(&[lsp_types::PositionEncodingKind::UTF16], &[]);
     let main = h.uri("apps/bot/baml_src/main.baml");
     h.open(s, &main, 1, BOT);
     h.settle();
@@ -2540,8 +2553,7 @@ fn one_open_file_serves_its_workspace_until_it_closes() {
 #[test]
 fn a_kept_package_keeps_what_it_depends_on() {
     let mut h = desk();
-    let s = SessionKey(1);
-    h.init_session(s, &[lsp_types::PositionEncodingKind::UTF16]);
+    let s = h.init_session(&[lsp_types::PositionEncodingKind::UTF16]);
     h.settle();
     let main = h.uri("apps/bot/baml_src/main.baml");
     h.open(s, &main, 1, BOT);
@@ -2552,8 +2564,7 @@ fn a_kept_package_keeps_what_it_depends_on() {
             "added": [],
             "removed": [{ "uri": Url::from_file_path(&h.ws).unwrap(), "name": "ws" }],
         } }),
-    )
-    .unwrap();
+    );
     h.settle();
     assert_eq!(served(&h), ["apps/bot", "packages/identity"]);
     assert!(!last_has_error(&h, s, "apps/bot/baml_src/main.baml"));
@@ -2569,8 +2580,7 @@ fn layout_problems_show_until_they_are_fixed() {
         bot.clone(),
         &fine.replace("name = \"bot\"", "name = \"my-bot\""),
     );
-    let s = SessionKey(1);
-    h.init_session(s, &[lsp_types::PositionEncodingKind::UTF16]);
+    let s = h.init_session(&[lsp_types::PositionEncodingKind::UTF16]);
     h.settle();
 
     let manifest = h.uri("apps/bot/baml.toml");
@@ -2602,8 +2612,7 @@ fn layout_problems_show_until_they_are_fixed() {
         s,
         "workspace/didChangeWatchedFiles",
         json!({ "changes": [{ "uri": manifest, "type": 2 }] }),
-    )
-    .unwrap();
+    );
     h.settle();
     let shown = h.sender(s).publications_for(&manifest);
     assert!(shown.last().unwrap().diagnostics.is_empty(), "{shown:?}");
@@ -2615,8 +2624,7 @@ fn a_package_the_cli_refuses_shows_why_in_the_editor() {
     let mut h = Harness::new();
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"app\"\n");
     h.fs.write(h.ws.join("main.baml"), "");
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     h.settle();
     let shown = h.sender(s).publications_for(&h.uri("baml.toml"));
     let message = &shown.last().unwrap().diagnostics[0].message;
@@ -2628,28 +2636,25 @@ fn a_changed_file_outside_the_source_folder_is_not_read() {
     let mut h = Harness::new();
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"app\"\n");
     h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x: int }\n");
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     h.settle();
     h.fs.write(h.ws.join("other.baml"), BAD_SOURCE);
     h.notify(
         s,
         "workspace/didChangeWatchedFiles",
         json!({ "changes": [{ "uri": h.uri("other.baml"), "type": 1 }] }),
-    )
-    .unwrap();
+    );
     h.settle();
     assert!(h.state.file_text(&h.ws.join("other.baml")).is_none());
     assert!(!last_has_error(&h, s, "other.baml"));
 }
 
-fn watched(h: &mut Harness, s: SessionKey, file: &str, typ: i32) {
+fn watched(h: &mut Harness, s: SessionId, file: &str, typ: i32) {
     h.notify(
         s,
         "workspace/didChangeWatchedFiles",
         json!({ "changes": [{ "uri": h.uri(file), "type": typ }] }),
-    )
-    .unwrap();
+    );
 }
 
 #[test]
@@ -2664,8 +2669,7 @@ fn the_latest_discovery_counts_whichever_finishes_last() {
     let mut h = Harness::with_executors(executors, None);
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"my-app\"\n");
     h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x: int }\n");
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     assert_eq!(manual.parked(), 1);
     let before = manual.jobs.lock().unwrap().pop().unwrap();
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"my_app\"\n");
@@ -2689,9 +2693,8 @@ fn a_missing_dependency_is_found_when_it_appears() {
     let manifest = h.ws.join("packages/identity/baml.toml");
     let text = h.fs.files.lock().unwrap()[&manifest].clone();
     h.fs.remove(&manifest);
-    let s = SessionKey(1);
     let bot = h.ws.join("apps/bot");
-    h.init_session_with_folders(s, &[], std::slice::from_ref(&bot));
+    let s = h.init_session_with_folders(&[], std::slice::from_ref(&bot));
     h.settle();
     assert_eq!(served(&h), ["apps/bot"]);
 
@@ -2706,8 +2709,7 @@ fn a_missing_dependency_is_found_when_it_appears() {
 fn creating_the_first_source_file_clears_the_layout_error() {
     let mut h = Harness::new();
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"app\"\n");
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     h.settle();
     let manifest = h.uri("baml.toml");
     let shown = h.sender(s).publications_for(&manifest);
@@ -2728,11 +2730,10 @@ fn creating_the_first_source_file_clears_the_layout_error() {
 #[test]
 fn closing_a_session_releases_its_roots() {
     let mut h = desk();
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     h.settle();
     assert_eq!(served(&h), ["apps/bot", "packages/identity"]);
-    h.state.close_session(s);
+    h.close_session(s);
     h.settle();
     assert_eq!(served(&h), Vec::<String>::new());
 }
@@ -2744,8 +2745,7 @@ fn reloading_a_root_leaves_open_files_of_inner_roots_alone() {
     h.fs.add_project(h.ws.join("inner"));
     h.fs.write(h.ws.join("main.baml"), "class A { x: int }\n");
     h.fs.write(h.ws.join("inner/b.baml"), "class B { x: int }\n");
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     h.settle();
     let inner = h.uri("inner/b.baml");
     h.open(s, &inner, 1, "class A { y: int }\n");
@@ -2780,8 +2780,7 @@ fn closing_the_first_document_keeps_the_discovery_for_the_second() {
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"p\"\n");
     h.fs.write(h.ws.join("baml_src/a.baml"), "class A { x: int }\n");
     h.fs.write(h.ws.join("baml_src/sub/b.baml"), "class B { x: int }\n");
-    let s = SessionKey(1);
-    h.init_session_with_folders(s, &[], &[]);
+    let s = h.init_session_with_folders(&[], &[]);
     let (a, b) = (h.uri("baml_src/a.baml"), h.uri("baml_src/sub/b.baml"));
     h.open(s, &a, 1, "class A { x: int }\n");
     h.open(s, &b, 1, "class B { x: int }\n");
@@ -2800,8 +2799,7 @@ fn a_bad_name_does_not_hide_a_missing_dependency() {
         h.ws.join("apps/bot/baml.toml"),
         "[package]\nname = \"my-bot\"\n[dependencies]\ngone = { path = \"../gone\" }\n",
     );
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     h.settle();
     let shown = h.sender(s).publications_for(&h.uri("apps/bot/baml.toml"));
     let shown = format!("{:?}", shown.last().unwrap().diagnostics);
@@ -2816,8 +2814,7 @@ fn a_discovery_does_not_undo_a_newer_reload() {
     let (manual, mut h) = manual();
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"p\"\n");
     h.fs.write(h.ws.join("baml_src/a.baml"), "class Old { x: int }\n");
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     manual.run_all();
     h.settle();
     watched(&mut h, s, "baml.toml", 2);
@@ -2838,8 +2835,7 @@ fn a_discovery_does_not_undo_a_newer_reload() {
 #[test]
 fn a_package_kept_by_an_open_file_follows_its_manifest() {
     let mut h = desk();
-    let s = SessionKey(1);
-    h.init_session(s, &[lsp_types::PositionEncodingKind::UTF16]);
+    let s = h.init_session(&[lsp_types::PositionEncodingKind::UTF16]);
     h.settle();
     let main = h.uri("apps/bot/baml_src/main.baml");
     h.open(s, &main, 1, BOT);
@@ -2850,8 +2846,7 @@ fn a_package_kept_by_an_open_file_follows_its_manifest() {
             "added": [],
             "removed": [{ "uri": Url::from_file_path(&h.ws).unwrap(), "name": "ws" }],
         } }),
-    )
-    .unwrap();
+    );
     h.settle();
     h.fs.write(
         h.ws.join("apps/bot/baml.toml"),
@@ -2866,8 +2861,7 @@ fn a_package_kept_by_an_open_file_follows_its_manifest() {
 fn saving_the_first_source_file_clears_the_layout_error() {
     let mut h = Harness::new();
     h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"app\"\n");
-    let s = SessionKey(1);
-    h.init_session(s, &[]);
+    let s = h.init_session(&[]);
     h.settle();
     let uri = h.uri("baml_src/main.baml");
     h.open(s, &uri, 1, "class A { x: int }\n");

@@ -22,7 +22,7 @@ changes and engage with us on Discord, issues, or pull requests.
 
 - **`baml_language/`** — Rust Cargo workspace for the compiler (`compiler2`),
   BEX2 native Cranelift runtime and WASM backend, `baml-cli`, LSP server
-  (`baml_lsp_server`), SDK code generators and host runtimes (`sdks/`), and CLI
+  (`baml_lsp`), SDK code generators and host runtimes (`sdks/`), and CLI
   wrapper (`wrapper/`). See
   [`baml_language/ARCHITECTURE.md`](./baml_language/ARCHITECTURE.md) for the
   compiler pipeline,

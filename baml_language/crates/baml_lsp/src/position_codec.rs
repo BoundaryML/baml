@@ -19,14 +19,14 @@ use text_size::{TextRange, TextSize};
 /// mandatory baseline, UTF-8 is BAML's preferred fast path. UTF-32 is not
 /// negotiated.
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PositionEncoding {
+pub(crate) enum PositionEncoding {
     #[default]
     UTF16,
     UTF8,
 }
 
 impl PositionEncoding {
-    pub fn negotiate(
+    pub(crate) fn negotiate(
         client_offered: Option<&[lsp_types::PositionEncodingKind]>,
     ) -> PositionEncoding {
         let offered_utf8 = client_offered
@@ -39,7 +39,7 @@ impl PositionEncoding {
         }
     }
 
-    pub fn to_lsp_kind(self) -> lsp_types::PositionEncodingKind {
+    pub(crate) fn to_lsp_kind(self) -> lsp_types::PositionEncodingKind {
         match self {
             PositionEncoding::UTF8 => lsp_types::PositionEncodingKind::UTF8,
             PositionEncoding::UTF16 => lsp_types::PositionEncodingKind::UTF16,
@@ -48,7 +48,7 @@ impl PositionEncoding {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PositionCodecError {
+pub(crate) enum PositionCodecError {
     LineOutOfRange { line: u32, line_count: u32 },
     MalformedRange,
     InsideEncodingUnit { line: u32, character: u32 },
@@ -79,13 +79,13 @@ impl From<PositionCodecError> for crate::error::LspError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TokenSegment {
+pub(crate) struct TokenSegment {
     pub line: u32,
     pub start_character: u32,
     pub length: u32,
 }
 
-pub struct PositionCodec<'a> {
+pub(crate) struct PositionCodec<'a> {
     text: &'a str,
     encoding: PositionEncoding,
     line_starts: Vec<u32>,
@@ -93,7 +93,7 @@ pub struct PositionCodec<'a> {
 }
 
 impl<'a> PositionCodec<'a> {
-    pub fn new(text: &'a str, encoding: PositionEncoding) -> Self {
+    pub(crate) fn new(text: &'a str, encoding: PositionEncoding) -> Self {
         let bytes = text.as_bytes();
         let mut line_starts = vec![0u32];
         let mut line_content_ends = Vec::new();
@@ -142,7 +142,7 @@ impl<'a> PositionCodec<'a> {
         }
     }
 
-    pub fn position_to_offset(
+    pub(crate) fn position_to_offset(
         &self,
         position: lsp_types::Position,
     ) -> Result<TextSize, PositionCodecError> {
@@ -181,7 +181,7 @@ impl<'a> PositionCodec<'a> {
         Ok(TextSize::from(to_u32(content_end)))
     }
 
-    pub fn offset_to_position(&self, offset: u32) -> lsp_types::Position {
+    pub(crate) fn offset_to_position(&self, offset: u32) -> lsp_types::Position {
         let mut offset = (offset as usize).min(self.text.len());
         while offset > 0 && !self.text.is_char_boundary(offset) {
             offset -= 1;
@@ -196,14 +196,14 @@ impl<'a> PositionCodec<'a> {
         }
     }
 
-    pub fn byte_range_to_lsp(&self, range: TextRange) -> lsp_types::Range {
+    pub(crate) fn byte_range_to_lsp(&self, range: TextRange) -> lsp_types::Range {
         lsp_types::Range {
             start: self.offset_to_position(range.start().into()),
             end: self.offset_to_position(range.end().into()),
         }
     }
 
-    pub fn document_end(&self) -> lsp_types::Position {
+    pub(crate) fn document_end(&self) -> lsp_types::Position {
         self.offset_to_position(to_u32(self.text.len()))
     }
 
@@ -211,7 +211,7 @@ impl<'a> PositionCodec<'a> {
     /// starts and lengths. Newline units are excluded and zero-length
     /// segments discarded — valid for every client and required for
     /// VS Code's missing multiline-token capability.
-    pub fn token_segments(&self, range: TextRange) -> Vec<TokenSegment> {
+    pub(crate) fn token_segments(&self, range: TextRange) -> Vec<TokenSegment> {
         let start = (u32::from(range.start()) as usize).min(self.text.len());
         let end = (u32::from(range.end()) as usize).min(self.text.len());
         if start >= end {
