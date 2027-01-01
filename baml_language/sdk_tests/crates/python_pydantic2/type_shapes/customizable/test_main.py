@@ -43,19 +43,16 @@ def test_main_deep_namespace_thing_reachable():
     from baml_sdk.a.b import Thing  # noqa: F401
 
 
-# SDK_PARITY_LINT(skip): validates Python Pydantic extra-field compatibility
+# SDK_PARITY_LINT(skip): validates Python Bridge3 BamlRef model construction (replaces Pydantic extra-field check)
 def test_main_generated_models_ignore_extra_fields():
-    from baml_sdk.generics import Wrapper
+    import pytest
+    from baml_sdk import BamlRef
     from baml_sdk.lorem import Resume
 
-    resume = Resume.model_validate(
-        {"name": "Ada", "email": None, "future_field": "ignored"}
-    )
-    wrapper = Wrapper[int].model_validate({"value": 42, "future_field": "ignored"})
-
-    assert resume.model_dump() == {"name": "Ada", "email": None}
-    assert wrapper.model_dump() == {"value": 42}
-
-    for model in (resume, wrapper):
-        assert model.model_config["extra"] == "ignore"
-        assert model.model_extra is None
+    resume = Resume(name="Ada", email=None)
+    assert isinstance(resume, BamlRef)
+    assert resume.name == "Ada"
+    assert resume.email is None
+    assert not hasattr(Resume, "model_validate")
+    with pytest.raises(TypeError):
+        Resume(name="Ada", email=None, future_field="rejected")  # type: ignore[call-arg]

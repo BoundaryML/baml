@@ -501,6 +501,20 @@ func reflectBAMLType(typ reflect.Type) (BAMLType, bool) {
 	if typ == reflect.TypeOf((*big.Int)(nil)) {
 		return PrimitiveBAMLType(BigintType), true
 	}
+	dynType := reflect.TypeOf((*DynamicType)(nil)).Elem()
+	if typ.Implements(dynType) && (typ.Kind() != reflect.Pointer || !typ.Elem().Implements(dynType)) {
+		return reflect.Zero(typ).Interface().(DynamicType).BAMLType(), true
+	}
+	dynEnum := reflect.TypeOf((*DynamicEnum)(nil)).Elem()
+	if typ.Implements(dynEnum) && (typ.Kind() != reflect.Pointer || !typ.Elem().Implements(dynEnum)) {
+		enum := reflect.Zero(typ).Interface().(DynamicEnum)
+		return EnumBAMLType(enum.BAMLEnumName()), true
+	}
+	dynClass := reflect.TypeOf((*DynamicClass)(nil)).Elem()
+	if typ.Implements(dynClass) && (typ.Kind() != reflect.Pointer || !typ.Elem().Implements(dynClass)) {
+		class := reflect.Zero(typ).Interface().(DynamicClass)
+		return ClassBAMLType(class.BAMLClassName()), true
+	}
 	if typ.Kind() == reflect.Pointer {
 		inner, ok := reflectBAMLType(typ.Elem())
 		if !ok {
@@ -510,17 +524,6 @@ func reflectBAMLType(typ reflect.Type) (BAMLType, bool) {
 	}
 	if typ.Kind() == reflect.Interface {
 		return BAMLType{}, false
-	}
-	if typ.Implements(reflect.TypeOf((*DynamicType)(nil)).Elem()) {
-		return reflect.Zero(typ).Interface().(DynamicType).BAMLType(), true
-	}
-	if typ.Implements(reflect.TypeOf((*DynamicEnum)(nil)).Elem()) {
-		enum := reflect.Zero(typ).Interface().(DynamicEnum)
-		return EnumBAMLType(enum.BAMLEnumName()), true
-	}
-	if typ.Implements(reflect.TypeOf((*DynamicClass)(nil)).Elem()) {
-		class := reflect.Zero(typ).Interface().(DynamicClass)
-		return ClassBAMLType(class.BAMLClassName()), true
 	}
 	switch typ.Kind() {
 	case reflect.String:

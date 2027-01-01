@@ -59,7 +59,10 @@ fn test_raises_imports() {
     // resolving at compile time is the assertion. Touch each symbol so the
     // imports are exercised.
     let _: Option<DocLoader> = None;
-    let _ = (InferredThrow, LoadDoc, PureLen, Reparse);
+    let _ = |s: String| InferredThrow(s);
+    let _ = |s: String| LoadDoc(s);
+    let _ = |s: String| PureLen(s);
+    let _ = |s: String| Reparse(s);
 }
 
 #[test]

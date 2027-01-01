@@ -16,6 +16,7 @@
 //! | type parameter | `{"kind": "erased"}` | `type_param: i` |
 //! | instantiated generic class | `{"kind": "class", "id", "name"}` | `args` |
 //! | enum variant type | `{"kind": "enum", "id", "name"}` | `variant` |
+//! | recursive alias | unrolled body (self-refs `{"kind": "unknown"}`) | `alias` (qualified name, on expanded body and self-ref) |
 //! | function | | `type_param_names` (generic only) |
 //! | top level | | `not_exported: [{name, reason}]` |
 //!
@@ -27,7 +28,7 @@ use sha2::{Digest, Sha256};
 
 use crate::program::{Function, Lit, Program, Ty, TypeKind};
 
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 7;
 
 pub fn describe(program: &Program) -> Json {
     let functions: Vec<Json> = program
@@ -264,8 +265,14 @@ fn ty_json_inner(program: &Program, ty: &Ty, keep_alias: bool) -> Json {
         Ty::Alias(i, _) | Ty::AliasRef(i) if keep_alias => {
             json!({"kind": "alias", "qualified_name": program.alias_name(*i)})
         }
-        Ty::Alias(_, body) => ty_json_inner(program, body, keep_alias),
-        Ty::AliasRef(_) => json!({"kind": "unknown"}),
+        Ty::Alias(i, body) => {
+            let mut j = ty_json_inner(program, body, false);
+            if let Some(obj) = j.as_object_mut() {
+                obj.insert("alias".to_string(), json!(program.alias_name(*i)));
+            }
+            j
+        }
+        Ty::AliasRef(i) => json!({"kind": "unknown", "alias": program.alias_name(*i)}),
     }
 }
 

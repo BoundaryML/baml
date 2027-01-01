@@ -1,3 +1,7 @@
+//! Per-leaf symbol bundle and leaf renderer. One `LeafBody` per
+//! populated leaf file, pre-sorted at build time so the renderer is a
+//! straight walk — no ordering logic at render time.
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -24,20 +28,32 @@ use crate::{
     translate_ty::{SelfRef, TranslateCtx, translate_ty},
 };
 
+/// All symbols that land in one leaf's body, in final render order.
+/// Each entry keeps its `SortKey` so the renderer can group function
+/// fan-out siblings tightly (they share their parent's sort key)
+/// while separating unrelated top-level definitions.
 pub(crate) struct LeafBody {
     pub(crate) leaf: LeafPath,
     pub(crate) symbols: Vec<(EmittedSymbol, SortKey)>,
     pub(crate) names: Option<Rc<PythonNames>>,
+    /// Set for the native back end: functions the library can run get a
+    /// body instead of a `_define_function(...)` line.
     pub(crate) native: Option<Rc<crate::native::NativeCtx>>,
 }
 
 impl LeafBody {
-    pub(crate) fn all_names(&self) -> Vec<&str> {
-        self.symbols
-            .iter()
-            .map(|(s, _)| s.py_name())
-            .filter(|n| !n.starts_with('_'))
-            .collect()
+    /// Public `py_name`s in render order — the contents of `__all__`.
+    /// Filters underscore-prefixed names defensively.
+    pub(crate) fn all_names(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (s, _) in &self.symbols {
+            let n = s.py_name();
+            if n.starts_with('_') {
+                continue;
+            }
+            out.push(n.to_string());
+        }
+        out
     }
 
     pub(crate) fn callable_child_names(&self, kids: &BTreeSet<String>) -> BTreeSet<String> {
@@ -62,49 +78,79 @@ impl LeafBody {
         {
             out.push("enum");
         }
-        if self
-            .symbols
-            .iter()
-            .any(|(s, _)| matches!(s, EmittedSymbol::Class(_) | EmittedSymbol::TypeAlias(_)))
-        {
-            out.push("typing");
-        }
-        if self.has_recursive_alias()
-            || self
+        // Class field types and type aliases may use `typing.Optional`,
+        // `typing.List`, `typing.TypeAlias`, etc. — be generous and
+        // import `typing` whenever a class or alias is present.
+        if self.native.is_some() {
+            if self.symbols.iter().any(|(s, _)| match s {
+                EmittedSymbol::TypeAlias(_) => true,
+                EmittedSymbol::Class(c) => !c.generic_params.is_empty(),
+                _ => false,
+            }) {
+                out.push("typing");
+            }
+        } else {
+            if self
                 .symbols
                 .iter()
-                .any(|(symbol, _)| matches!(symbol, EmittedSymbol::Class(_)))
-        {
-            out.push("typing_extensions");
+                .any(|(s, _)| matches!(s, EmittedSymbol::Class(_) | EmittedSymbol::TypeAlias(_)))
+            {
+                out.push("typing");
+            }
+            // Recursive aliases (18c) render via
+            // `typing_extensions.TypeAliasType`.
+            if self.has_recursive_alias()
+                || self
+                    .symbols
+                    .iter()
+                    .any(|(symbol, _)| matches!(symbol, EmittedSymbol::Class(_)))
+            {
+                out.push("typing_extensions");
+            }
         }
         out
     }
 
+    /// True when any type alias in this leaf is flagged recursive.
+    /// Drives the `import typing_extensions` line for both `.py` and
+    /// `.pyi` since recursive aliases render via
+    /// `typing_extensions.TypeAliasType` (18c).
     pub(crate) fn has_recursive_alias(&self) -> bool {
         self.symbols.iter().any(|(s, _)| match s {
             EmittedSymbol::TypeAlias(a) => a.recursive,
-            _ => false,
+            EmittedSymbol::Class(_) | EmittedSymbol::Enum(_) | EmittedSymbol::Function(_) => false,
         })
     }
 
     pub(crate) fn needs_pydantic(&self) -> bool {
+        if self.native.is_some() {
+            return false;
+        }
         self.symbols.iter().any(|(s, _)| {
             matches!(s, EmittedSymbol::Class(c) if matches!(c.body, PyClassBody::Fields(_)))
         })
     }
 
+    /// True when a class here has interface views (`upcast`).
     pub(crate) fn has_views(&self) -> bool {
         self.symbols
             .iter()
             .any(|(s, _)| matches!(s, EmittedSymbol::Class(c) if !c.views.is_empty()))
     }
 
+    /// True when an opaque class here needs the
+    /// `from baml_bridge import BamlOpaque as _BamlOpaque` line.
     pub(crate) fn needs_baml_opaque(&self) -> bool {
         self.symbols.iter().any(
             |(s, _)| matches!(s, EmittedSymbol::Class(c) if matches!(c.body, PyClassBody::Opaque)),
         )
     }
 
+    /// True when this leaf needs the `_define_function` factory import —
+    /// free functions, static methods, and instance methods all route
+    /// through the same `define_function` factory (the
+    /// `staticmethod(...)` wrap on statics is handled at the call site,
+    /// not the factory).
     pub(crate) fn needs_define_function(&self) -> bool {
         self.symbols.iter().any(|(s, _)| match s {
             EmittedSymbol::Function(_) => true,
@@ -115,6 +161,9 @@ impl LeafBody {
         })
     }
 
+    /// True when any class field, function/method param, or return type
+    /// in this leaf is a host's own value — i.e. needs the
+    /// `from baml_bridge import BamlPyHandle as _BamlPyHandle` line.
     pub(crate) fn needs_baml_pyhandle(&self) -> bool {
         let names = self.names.as_deref();
         let ty_uses_handle = |ty: &Ty| ty_uses_baml_pyhandle(ty, names);
@@ -162,6 +211,10 @@ impl LeafBody {
             .collect()
     }
 
+    /// The callback Protocols' names: the `_<owner>__<param>` base, followed
+    /// by a per-base 1-based counter only when one parameter's type nests
+    /// several optional-argument callables. In insertion order, so the
+    /// emitted Protocols are stable across runs.
     pub(crate) fn callback_protocol_names(&self) -> IndexMap<Ty, String> {
         let protocol_tys = self.callback_protocols();
         let mut base_counts: IndexMap<&str, usize> = IndexMap::new();
@@ -199,6 +252,10 @@ impl LeafBody {
         map
     }
 
+    /// The `Ty::Function`s of this leaf whose values BAML makes, each with the
+    /// name of its Protocol: a function a call returns (`_<owner>__ret`), and
+    /// an argument BAML passes to a host callback (`_<owner>__<param>`), named
+    /// at its first site.
     fn returned_protocols(&self) -> IndexMap<Ty, String> {
         let mut used: std::collections::HashSet<String> = self
             .symbols
@@ -222,6 +279,10 @@ impl LeafBody {
             .collect()
     }
 
+    /// One walk of the leaf's signatures for the callables that need a
+    /// Protocol. A field and an argument are values the host may have made, a
+    /// return value is one that BAML made, and the walk carries that side
+    /// into each type.
     fn protocol_callables(&self) -> ProtocolCallables {
         use crate::translate_ty::CallableSide::{Baml, Host};
         let mut found = ProtocolCallables::default();
@@ -238,6 +299,8 @@ impl LeafBody {
                         .chain(&c.instance_methods)
                         .chain(c.view_methods())
                     {
+                        // The projected method binding is already a valid,
+                        // collision-free Python identifier.
                         let owner = &m.py_name;
                         for arg in &m.required_args {
                             let base = format!("_{owner}__{}", arg.name);
@@ -252,6 +315,7 @@ impl LeafBody {
                     }
                 }
                 EmittedSymbol::Function(f) => {
+                    // See the method case: reuse the projected public binding.
                     let owner = &f.py_name;
                     for (name, ty) in f.param_names.iter().zip(f.arg_tys.iter()) {
                         let base = format!("_{owner}__{name}");
@@ -266,6 +330,28 @@ impl LeafBody {
         found
     }
 
+    /// Root imports referenced by this leaf, in two buckets. Every
+    /// import resolves through the SDK root (`baml_sdk/`); we never
+    /// import a different namespace's submodule directly.
+    ///
+    /// Concretely, from a leaf at `baml_sdk/a/b/`, a reference to a
+    /// type at `baml_sdk/c/d/` is brought in by importing `c` through
+    /// the root (`from <root_dots> import c`); the translator then
+    /// emits the dotted access `c.d.Symbol` and `c/__init__.py`'s own
+    /// `from . import d` line takes care of loading `c.d`. References
+    /// to root-namespace types (`baml_sdk/Foo`) are imported by name
+    /// (`from <root_dots> import Foo`) and emitted bare.
+    ///
+    /// - `segments`: first segments of routed module paths (e.g.
+    ///   `lorem`, `util`) — imported as `from <root_dots> import <seg>`.
+    /// - `root_names`: bare names of types that live at the root leaf
+    ///   itself and are referenced from a non-root leaf — imported as
+    ///   `from <root_dots> import <name>`.
+    ///
+    /// Function/method types don't actually render annotations in the
+    /// `.py` (factory bindings only), but they're walked anyway so the
+    /// import block is identical across `.py` and `.pyi`. The
+    /// `TYPE_CHECKING` guard makes the extras free at runtime.
     pub(crate) fn root_imports_py(&self) -> RootImports {
         let mut acc = RootImportSets::default();
         let current = &self.leaf;
@@ -321,6 +407,20 @@ impl LeafBody {
         acc.into_imports()
     }
 
+    /// Field-edge cross-leaf refs, expressed as relative-anchored
+    /// imports (25b2 Phase 4). These are reachable from positions
+    /// that evaluate as Python expressions at module load time —
+    /// Pydantic field annotations and type-alias RHS values — so
+    /// they need unconditional imports once the eager root cascade
+    /// is gone.
+    ///
+    /// The relative-anchored form (`from .. import <segment>` rather
+    /// than `from <root_dots> import <first_segment>`) navigates only
+    /// through fully-initialized intermediates: an intra-subtree ref
+    /// like `baml/llm` → `baml/http` lands
+    /// as `from .. import http`, avoiding the partial-attribute
+    /// `AttributeError` that going through the SDK root would trigger
+    /// during subpackage init.
     pub(crate) fn field_edge_rel_imports_py(&self) -> Vec<RelImport> {
         let mut acc = RootImportSets::default();
         let current = &self.leaf;
@@ -340,6 +440,10 @@ impl LeafBody {
         acc.into_rel()
     }
 
+    /// All cross-leaf refs (classes, enums, aliases, function and
+    /// method signatures), expressed as relative-anchored imports.
+    /// Mirrors `root_imports_py`'s walk shape but returns the
+    /// `RelImport` form used by the post-25b2 render path.
     pub(crate) fn all_rel_imports_py(&self) -> Vec<RelImport> {
         self.all_rel_imports_from(&self.leaf)
     }
@@ -401,6 +505,11 @@ impl LeafBody {
         acc.into_rel()
     }
 
+    /// Whether this leaf's `.pyi` needs `import typing`. Any rendered
+    /// signature, type alias, or class pulls it in — class field types
+    /// may resolve to `typing.Optional[…]` / `typing.List[…]` / etc.,
+    /// and the generic base is `typing.Generic[…]`. Mirrors the `.py`
+    /// "be generous" rule (`stdlib_imports`).
     pub(crate) fn needs_typing_pyi(&self) -> bool {
         self.symbols.iter().any(|(s, _)| match s {
             EmittedSymbol::Class(_) | EmittedSymbol::Function(_) | EmittedSymbol::TypeAlias(_) => {
@@ -423,6 +532,8 @@ impl LeafBody {
         })
     }
 
+    /// Union of `TypeVar` identifiers declared by any generic
+    /// definition routed here. Alphabetic so emission is deterministic.
     pub(crate) fn generic_typevars(&self) -> Vec<String> {
         let mut set: BTreeSet<String> = BTreeSet::new();
         for (sym, _) in &self.symbols {
@@ -457,8 +568,19 @@ impl LeafBody {
     }
 }
 
+/// Imports a leaf reaches for through the SDK root, finalized into
+/// deterministic sorted vectors. Returned by
+/// `LeafBody::root_imports_*`. Every import in this struct uses the
+/// relative-path form `from <root_dots> import <name>` — we never
+/// import a different namespace's submodule directly; everything goes
+/// through the root.
 pub(crate) struct RootImports {
+    /// First segments of routed module paths used by this leaf —
+    /// `from <root_dots> import <seg>`.
     pub(crate) segments: Vec<String>,
+    /// Bare names of root-namespace types referenced by this non-root
+    /// leaf — `from <root_dots> import <name>`. Empty for the root
+    /// leaf itself; root types it owns need no import.
     pub(crate) root_names: Vec<String>,
 }
 
@@ -488,6 +610,7 @@ pub(crate) struct RelImport {
 }
 
 impl RelImport {
+    /// Render to a Python `from … import …` source line.
     pub(crate) fn render(&self, indent: &str) -> String {
         let dots = ".".repeat(self.depth);
         if self.from_path.is_empty() {
@@ -509,6 +632,10 @@ impl RelImport {
 struct RootImportSets {
     segments: BTreeSet<String>,
     root_names: BTreeSet<String>,
+    /// Relative-anchored imports keyed by (depth, anchor), deduped.
+    /// Field-edge refs use this representation (25b2 Phase 4); each
+    /// (depth, anchor) becomes one `from <depth_dots> import <anchor>`
+    /// line at render time.
     rel: BTreeSet<RelImport>,
 }
 
@@ -524,8 +651,13 @@ impl RootImportSets {
     }
 }
 
+/// The `Ty::Function`s of a leaf that are emitted as a named Protocol, in
+/// first-seen order.
 #[derive(Default)]
 struct ProtocolCallables {
+    /// Callables the host may have made that have an optional parameter, each
+    /// with the `_<owner>__<param>` prefix for its Protocol name (the final
+    /// name appends a per-prefix counter in `render_leaf_body_pyi`).
     host_optional: IndexMap<Ty, String>,
     /// Callables that BAML makes. One whose signature has a type variable is
     /// not here: its Protocol would be one class for every binding of the
@@ -589,6 +721,8 @@ impl ProtocolCallables {
     }
 }
 
+/// Whether `ty` renders through the runtime's `_BamlPyHandle`, which needs
+/// the `from baml_bridge import BamlPyHandle as _BamlPyHandle` line.
 fn ty_uses_baml_pyhandle(ty: &Ty, names: Option<&PythonNames>) -> bool {
     let recurse = |ty: &Ty| ty_uses_baml_pyhandle(ty, names);
     match ty {
@@ -612,6 +746,8 @@ fn ty_uses_baml_pyhandle(ty: &Ty, names: Option<&PythonNames>) -> bool {
     }
 }
 
+/// Whether the Python type of `ty` names a type variable. The `throws` of a
+/// function type is not part of that type.
 fn mentions_type_var(ty: &Ty) -> bool {
     match ty {
         Ty::TypeVar(_) => true,
@@ -655,6 +791,8 @@ fn collect_root_imports(
     names: Option<&PythonNames>,
 ) {
     match ty {
+        // A host's own value renders as `_BamlPyHandle`, imported on its own
+        // line via `needs_baml_pyhandle`.
         Ty::Class(name, _) if crate::translate_ty::is_host_value(name, names) => {}
         Ty::Class(name, args) => {
             record_name_routing(name, current, out, names);
@@ -681,7 +819,15 @@ fn collect_root_imports(
             }
             collect_root_imports(ret, current, out, names);
         }
+        // `Ty::Media(_)` renders as `baml.media.Image` etc. — the
+        // routed leaf is `baml/media`, so codegen imports the top-level
+        // segment `baml` from the SDK root via
+        // `from <root_dots> import baml`. The per-package cascade in
+        // `baml/__init__.py` (`from . import media, http, …`) binds
+        // `media` as an attribute of `baml` for the dotted access.
+        //
         Ty::Media(..) => {
+            // Skip when current leaf IS `baml/media` (same-leaf ref).
             let target: &[&str] = &["baml", "media"];
             let target_eq = current.segments.len() == target.len()
                 && current
@@ -693,6 +839,8 @@ fn collect_root_imports(
                 return;
             }
             out.segments.insert("baml".to_string());
+            // Always anchor at the SDK root: escape `current.len()`
+            // levels, then import the top-level segment `baml`.
             out.rel.insert(RelImport {
                 depth: current.segments.len() + 1,
                 from_path: String::new(),
@@ -730,6 +878,10 @@ fn record_name_routing(
         return;
     }
     if routed.segments.is_empty() {
+        // Root-routed type referenced from a non-root leaf — translator
+        // emits the bare name (`Foo`), so we pull it in via
+        // `from <dots> import Foo`. The root leaf itself never reaches
+        // here (current is also empty there, so `routed == *current`).
         if !current.segments.is_empty() {
             let projected = names.map_or_else(
                 || name.name().to_string(),
@@ -743,6 +895,13 @@ fn record_name_routing(
             });
         }
     } else {
+        // Always import the top-level segment from the SDK root. The
+        // per-package cascade in every non-root `__init__.py` binds the
+        // deeper segments as attributes, so the translator's emission
+        // `<first>.<rest>.<bare>` resolves through bound attribute
+        // accesses all the way down. This shape is uniform regardless
+        // of how the current leaf and the routed leaf are positioned
+        // relative to each other.
         out.segments.insert(routed.segments[0].clone());
         out.rel.insert(RelImport {
             depth: current.segments.len() + 1,
@@ -768,6 +927,31 @@ fn group_and_sort_inner(
         buckets.entry(leaf).or_default().push((sym, key));
     }
 
+    // Stable sort preserves intra-parent function fan-out order (base
+    // sync, base async).
+    //
+    // Recursive aliases are hoisted to the front of the leaf. Pyright
+    // recognizes a
+    // `Name = typing_extensions.TypeAliasType("Name", ...)` assignment as a
+    // type alias only after the assignment line; consuming
+    // classes whose field annotations name the alias must come *after*
+    // the assignment or pyright reports
+    // `reportInvalidTypeForm` on the alias's own self-reference (18c).
+    //
+    // Non-recursive aliases are emitted after every other symbol because
+    // their right-hand sides evaluate eagerly. Same-leaf dependencies are
+    // topologically ordered within both alias phases so forward chains
+    // evaluate safely; recursive strongly connected components stay stable.
+    //
+    // Exception: an alias whose RHS names nothing from this leaf's own
+    // package is HOISTED above the classes. A class body runs pydantic's
+    // eager annotation resolution, which imports the sibling leaves its
+    // fields name; those leaves may in turn name an alias back in THIS
+    // leaf, and the partially-initialized module would not have it yet
+    // (`ai.content.Media.media: ai.MediaPart`, reached while
+    // `ai/__init__.py` is still executing `class Journal`). Hoisting is
+    // safe only for aliases that cannot themselves start such a cascade —
+    // hence "nothing from this leaf's own package".
     let mut out: BTreeMap<LeafPath, LeafBody> = BTreeMap::new();
     for (leaf, mut pairs) in buckets {
         pairs.sort_by(|a, b| a.1.cmp(&b.1));
@@ -805,6 +989,7 @@ fn group_and_sort_inner(
     out
 }
 
+/// One leaf symbol paired with the key it renders in order by.
 type SortedSymbol = (EmittedSymbol, SortKey);
 
 /// Split the leaf's non-recursive aliases into the ones safe to emit
@@ -850,6 +1035,7 @@ fn split_hoistable_aliases(
         }
     }
 
+    // A hoisted alias may only depend on hoisted aliases.
     loop {
         let mut changed = false;
         for index in 0..aliases.len() {
@@ -875,6 +1061,8 @@ fn split_hoistable_aliases(
     (hoisted, trailing)
 }
 
+/// Whether `name` lands in a leaf under a different top-level package than
+/// `leaf`. The SDK root counts as nobody's outside.
 pub(crate) fn routes_outside_package(leaf: &LeafPath, name: &baml_sdkgen_types::Name) -> bool {
     match (leaf.segments.first(), route(name).segments.first()) {
         (Some(current), Some(other)) => current != other,
@@ -882,6 +1070,7 @@ pub(crate) fn routes_outside_package(leaf: &LeafPath, name: &baml_sdkgen_types::
     }
 }
 
+/// Every named symbol (class, interface, enum, alias) `ty` mentions.
 fn collect_ty_names(ty: &Ty, out: &mut Vec<baml_sdkgen_types::Name>) {
     ty.visit_heads(&mut |name| out.push(name.clone()));
 }
@@ -930,6 +1119,8 @@ fn sort_aliases(aliases: Vec<(EmittedSymbol, SortKey)>) -> Vec<(EmittedSymbol, S
         }
     }
 
+    // Preserve deterministic source order for strongly connected components,
+    // which cannot be topologically separated.
     if order.len() != aliases.len() {
         order.extend(
             in_degree
@@ -1002,6 +1193,8 @@ fn collect_alias_dependencies(
     }
 }
 
+/// A class of fields: `pydantic.BaseModel`. An opaque class: `_BamlOpaque`.
+/// Generic: that base, then `typing.Generic[T, …]`.
 fn render_class_bases(c: &crate::emit::class::PyClass) -> String {
     let base = match c.body {
         PyClassBody::Fields(_) => "pydantic.BaseModel",
@@ -1014,6 +1207,22 @@ fn render_class_bases(c: &crate::emit::class::PyClass) -> String {
     }
 }
 
+/// If `c` is one of the stdlib classes that codegen emits as a one-line
+/// re-export, return the (module path, exported name) pair.
+///
+/// `baml.media.{Image,Video,Audio,Pdf}` (15b §lines 14-19): re-exports
+/// of `PyO3` types holding `Arc<MediaValue>` directly — live in
+/// `baml_bridge.baml_py` (the `PyO3` extension module).
+///
+/// `ai.stream.Stream`: pure-Python wrapper re-exported from `baml_bridge`
+/// (`sdks/python/src/baml_bridge/_stream.py`). Lives outside the `PyO3`
+/// module because nothing on the call path needed Rust — the args
+/// encoder, runtime accessor, and result decoder are all already
+/// exposed to Python.
+/// Resolves a Python runtime import module specifier for `depth` directories
+/// below the SDK root (`0` = root). In bridge mode, appends an optional
+/// submodule (`baml_bridge.baml_py`); in native mode, all runtime exports live
+/// directly on `_baml_native`.
 pub(crate) fn py_runtime_module(
     runtime: &RuntimeImport,
     depth: usize,
@@ -1062,6 +1271,9 @@ fn is_function_spec_reexport(s: &EmittedSymbol) -> bool {
     matches!(s, EmittedSymbol::Class(c) if c.source.to_string() == AI_FUNCTION_SPEC)
 }
 
+// Within a method block, sync/async fan-out of one source
+// method renders contiguously (`tight_to_prev`); distinct source
+// methods get a blank line between them.
 #[derive(askama::Template)]
 #[template(
     source = r#"class {{ py_name }}({{ bases }}):
@@ -1104,7 +1316,15 @@ fn is_function_spec_reexport(s: &EmittedSymbol) -> bool {
 struct ClassBodyPy {
     py_name: String,
     bases: String,
+    /// A `pydantic.BaseModel` (with its `model_config`), rather than an
+    /// opaque reference (with empty `__slots__`).
     model: bool,
+    /// Pre-rendered `"""…"""` body docstring (class summary plus a
+    /// folded `Attributes:` section listing each `///`-documented
+    /// field). `None` when neither the class nor any field carries a
+    /// `///`. Field-level `///` is intentionally not emitted as an
+    /// inline `# …` comment — the `Attributes:` section is the sole
+    /// channel.
     docstring: Option<String>,
     properties: Vec<ClassPropertyView>,
     static_methods: Vec<MethodLineView>,
@@ -1159,6 +1379,10 @@ struct MethodLineView {
 )]
 struct EnumBodyPy {
     py_name: String,
+    /// Pre-rendered `"""…"""` body docstring (enum summary plus a
+    /// folded `Members:` section listing each `///`-documented
+    /// variant). `None` when neither the enum nor any variant carries
+    /// a `///`.
     docstring: Option<String>,
     variants: Vec<EnumVariantView>,
 }
@@ -1179,6 +1403,10 @@ struct TypeAliasPy {
     rhs: String,
 }
 
+/// Recursive aliases (18c): `Name = typing_extensions.TypeAliasType("Name", <RHS>)`.
+/// `<RHS>` is the structural Python expression with self-references
+/// emitted as `"Name"` forward-refs so the alias's home-module globals
+/// resolve them at schema-build time.
 #[derive(askama::Template)]
 #[template(
     source = "{{ py_name }} = typing_extensions.TypeAliasType(\"{{ py_name }}\", {{ rhs }})",
@@ -1190,6 +1418,10 @@ struct TypeAliasTypePy {
     rhs: String,
 }
 
+/// `tight_to_prev` is true when this method shares its
+/// authored FQN with the previous one (direct/spec/stream fan-out).
+/// The first method also gets `true` — the template emits
+/// the leading blank line unconditionally.
 fn build_method_line_views(
     methods: &[PyMethodBinding],
     class_py_name: &str,
@@ -1222,6 +1454,9 @@ fn build_method_line_views(
     out
 }
 
+/// The class's `upcast` (appended to the class body `out` ends with) and
+/// its view classes, each holding every method of one interface
+/// implementation bound to the instance (`cyborg.upcast(Animal).speak()`).
 fn render_views_py(
     out: &mut String,
     c: &crate::emit::class::PyClass,
@@ -1267,6 +1502,9 @@ fn render_views_py(
     }
 }
 
+/// The `.pyi` side of [`render_views_py`]: `upcast` overloads per
+/// interface (a generic interface's view is typed `typing.Any`) and the
+/// view classes with their methods' signatures.
 fn render_views_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &TranslateCtx) {
     use askama::Template;
     if c.views.is_empty() {
@@ -1313,6 +1551,186 @@ fn render_views_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &Tra
     }
 }
 
+/// Whether `c` renders as a single Bridge3 `BamlRef` class on the native back end
+/// (no `pydantic.BaseModel`, no `*Ref` companion).
+fn is_native_ref_class(c: &crate::emit::class::PyClass, is_native: bool) -> bool {
+    is_native && matches!(c.body, PyClassBody::Fields(_)) && media_reexport_rust_name(c).is_none()
+}
+
+/// Renders the single Bridge3 handle class `class Foo(_baml_rt.BamlRef):` in `.py`.
+fn render_native_class_py(
+    out: &mut String,
+    c: &crate::emit::class::PyClass,
+    docstring: Option<&str>,
+    native: Option<&crate::native::NativeCtx>,
+) {
+    let bases = if c.generic_params.is_empty() {
+        "_baml_rt.BamlRef".to_string()
+    } else {
+        format!(
+            "_baml_rt.BamlRef, typing.Generic[{}]",
+            c.generic_params.join(", ")
+        )
+    };
+    let qn = baml_sdkgen_types::describe_name(&c.source);
+    let props = c.properties();
+    let _ = writeln!(out, "class {}({bases}):", c.py_name);
+    if let Some(doc) = docstring {
+        let _ = writeln!(out, "    {doc}");
+    }
+    let _ = writeln!(out, "    _baml_qn = {}", py_string(&qn));
+
+    // Constructor `__new__(cls, f1, f2=None, ...)` -> allocates directly on `bex2_heap`.
+    // Only trailing nullable fields get `=None` so Python parameter ordering stays valid.
+    let last_required = props.iter().rposition(|p| !p.nullable);
+    let cls_param = if props.iter().any(|p| p.name == "cls") {
+        "_baml_cls"
+    } else {
+        "cls"
+    };
+    let mut init_params = vec![cls_param.to_string()];
+    let mut map_entries = Vec::with_capacity(props.len());
+    for (idx, prop) in props.iter().enumerate() {
+        let can_default = prop.nullable && last_required.is_none_or(|r| idx > r);
+        if can_default {
+            init_params.push(format!("{}=None", prop.name));
+        } else {
+            init_params.push(prop.name.clone());
+        }
+        map_entries.push(format!("{}: {}", py_string(&prop.wire_name), prop.name));
+    }
+    let _ = writeln!(out, "    def __new__({}):", init_params.join(", "));
+    let _ = writeln!(
+        out,
+        "        return {cls_param}._alloc_from_mapping({{{}}})",
+        map_entries.join(", ")
+    );
+
+    // Field `@property` getters and setters (skipping any colliding with method names).
+    let method_names: BTreeSet<&str> = c
+        .static_methods
+        .iter()
+        .chain(&c.instance_methods)
+        .map(|m| m.py_name.as_str())
+        .collect();
+    let prop_dec = if props.iter().any(|p| p.name == "property") {
+        "@_baml_rt._property"
+    } else {
+        "@property"
+    };
+    for prop in props {
+        if method_names.contains(prop.name.as_str()) {
+            continue;
+        }
+        let wire = py_string(&prop.wire_name);
+        let _ = writeln!(out, "    {prop_dec}");
+        let _ = writeln!(out, "    def {}(self):", prop.name);
+        let _ = writeln!(out, "        return self._field_get({wire})");
+        let _ = writeln!(out, "    @{}.setter", prop.name);
+        let _ = writeln!(out, "    def {}(self, value):", prop.name);
+        let _ = writeln!(out, "        self._field_set({wire}, value)");
+    }
+
+    // Static & instance methods live directly on `Foo`.
+    for mv in build_method_line_views(
+        &c.static_methods,
+        &c.py_name,
+        &c.wire_generic_params,
+        native,
+    )
+    .into_iter()
+    .chain(build_method_line_views(
+        &c.instance_methods,
+        &c.py_name,
+        &c.wire_generic_params,
+        native,
+    )) {
+        let _ = writeln!(out, "{}", mv.line);
+    }
+}
+
+/// Renders the single Bridge3 handle class `class Foo(_BamlRef):` stub in `.pyi`.
+fn render_native_class_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &TranslateCtx) {
+    let bases = if c.generic_params.is_empty() {
+        "_BamlRef".to_string()
+    } else {
+        format!("_BamlRef, typing.Generic[{}]", c.generic_params.join(", "))
+    };
+    let self_ty = if c.generic_params.is_empty() {
+        c.py_name.clone()
+    } else {
+        format!("{}[{}]", c.py_name, c.generic_params.join(", "))
+    };
+    let props = c.properties();
+    let _ = writeln!(out, "class {}({bases}):", c.py_name);
+    let last_required = props.iter().rposition(|p| !p.nullable);
+    let self_param = if props.iter().any(|p| p.name == "self") {
+        "_baml_self"
+    } else {
+        "self"
+    };
+    let mut init_params = vec![self_param.to_string()];
+    for (idx, prop) in props.iter().enumerate() {
+        let pty = translate_ty(&prop.ty, ctx);
+        let can_default = prop.nullable && last_required.is_none_or(|r| idx > r);
+        if can_default {
+            init_params.push(format!("{}: {pty} = None", prop.name));
+        } else {
+            init_params.push(format!("{}: {pty}", prop.name));
+        }
+    }
+    let _ = writeln!(
+        out,
+        "    def __init__({}) -> None: ...",
+        init_params.join(", ")
+    );
+    let method_names: BTreeSet<&str> = c
+        .static_methods
+        .iter()
+        .chain(&c.instance_methods)
+        .map(|m| m.py_name.as_str())
+        .collect();
+    if !method_names.contains("downgrade") {
+        let _ = writeln!(out, "    def downgrade(self) -> _WeakRef[{self_ty}]: ...");
+    }
+    if !method_names.contains("release") {
+        let _ = writeln!(out, "    def release(self) -> None: ...");
+    }
+    for prop in props {
+        if method_names.contains(prop.name.as_str()) {
+            continue;
+        }
+        let pty = translate_ty(&prop.ty, ctx);
+        let _ = writeln!(out, "    @property");
+        let _ = writeln!(out, "    def {}(self) -> {pty}: ...", prop.name);
+        let _ = writeln!(out, "    @{}.setter", prop.name);
+        let _ = writeln!(
+            out,
+            "    def {}(self, value: {pty}) -> None: ...",
+            prop.name
+        );
+    }
+
+    for mv in build_method_block_views(&c.static_methods, ctx)
+        .into_iter()
+        .chain(build_method_block_views(&c.instance_methods, ctx))
+    {
+        for line in mv.block.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("def release(")
+                || trimmed.starts_with("async def release(")
+                || trimmed.starts_with("def downgrade(")
+                || trimmed.starts_with("async def downgrade(")
+            {
+                let _ = writeln!(out, "{line}  # type: ignore[override]");
+            } else {
+                let _ = writeln!(out, "{line}");
+            }
+        }
+    }
+}
+
+/// Render one symbol into its `.py` source block, including trailing `\n`.
 fn render_symbol(
     s: &EmittedSymbol,
     leaf: &LeafPath,
@@ -1333,6 +1751,7 @@ fn render_symbol(
         include_stream_done: false,
         names: names.clone(),
         type_var_names: BTreeMap::new(),
+        native: native.is_some(),
     };
 
     match s {
@@ -1342,6 +1761,10 @@ fn render_symbol(
                 ..ctx
             };
             if let Some((submodule, rust_name)) = media_reexport_rust_name(c) {
+                // 25b2 Phase 4: media re-export is now a pure import
+                // line. The engine FQN lives only in `_TYPE_MAP`'s
+                // reverse map (seeded with the PyO3 identity →
+                // `baml.media.*` overrides in `baml_bridge/typemap.py`).
                 let runtime = leaf_runtime_import(native.is_some());
                 let module = py_runtime_module(&runtime, leaf.segments.len(), submodule);
                 return format!(
@@ -1349,15 +1772,6 @@ fn render_symbol(
                     py_name = c.py_name,
                 );
             }
-            let properties = c
-                .properties()
-                .iter()
-                .map(|prop| ClassPropertyView {
-                    name: prop.name.clone(),
-                    ty_py: translate_ty(&prop.ty, &class_ctx),
-                    default_expr: render_field_default(prop),
-                })
-                .collect();
             let attrs: Vec<(String, Option<String>)> = c
                 .properties()
                 .iter()
@@ -1369,6 +1783,21 @@ fn render_symbol(
                 "Attributes",
                 "    ",
             );
+            if is_native_ref_class(c, native.is_some()) {
+                let mut out = String::new();
+                render_native_class_py(&mut out, c, docstring.as_deref(), native);
+                render_views_py(&mut out, c, native);
+                return out;
+            }
+            let properties = c
+                .properties()
+                .iter()
+                .map(|prop| ClassPropertyView {
+                    name: prop.name.clone(),
+                    ty_py: translate_ty(&prop.ty, &class_ctx),
+                    default_expr: render_field_default(prop),
+                })
+                .collect();
             let mut out = ClassBodyPy {
                 py_name: c.py_name.clone(),
                 bases: render_class_bases(c),
@@ -1428,7 +1857,7 @@ fn render_symbol(
             out
         }
         EmittedSymbol::TypeAlias(a) => {
-            let mut out = render_type_alias(a, leaf, true, false, names);
+            let mut out = render_type_alias(a, leaf, true, false, names, native.is_some(), false);
             out.push('\n');
             out
         }
@@ -1442,6 +1871,13 @@ fn render_symbol(
                         line
                     }
                 };
+            // 32d: free functions get a runtime `__doc__` trailer carrying the
+            // `Raises:` block (the factory binding itself has no docstring
+            // slot). Gated on `raises_names` so non-throwing functions keep no
+            // runtime `__doc__` — a no-op for every existing fixture. The
+            // `_define_function` factory returns a real closure, so `__doc__`
+            // is a writable attribute on both the sync and async siblings
+            // (each renders as its own `EmittedSymbol::Function`).
             if !f.raises_names.is_empty() {
                 if let Some(text) =
                     crate::utils::build_function_docstring(f.docstring.as_deref(), &f.raises_names)
@@ -1458,21 +1894,47 @@ fn render_symbol(
     }
 }
 
+/// Render a type alias to its source line. Runtime and stub aliases share the
+/// same structure and use the bridge stream type; stubs additionally include
+/// the generated terminal marker in the stream's `next()` result.
+///
+/// Non-recursive aliases render as `Name: typing.TypeAlias = <RHS>`.
+/// Recursive aliases (18c) render via `typing_extensions.TypeAliasType`
+/// with inner self-references quoted, so Pydantic resolves them
+/// through its JSON-schema definitions machinery instead of recursing.
+#[allow(clippy::fn_params_excessive_bools)]
 fn render_type_alias(
     a: &crate::emit::type_alias::PyTypeAlias,
     leaf: &LeafPath,
     type_stream_accessors: bool,
     include_stream_done: bool,
     names: Option<Rc<PythonNames>>,
+    is_native: bool,
+    is_stub: bool,
 ) -> String {
     use askama::Template;
 
+    // Special-case the stdlib `baml.json.json` alias.  Its expanded form is
+    // a recursive JSON-shaped union (`bool | int | float | str | List[json]
+    // | Dict[str, json] | None`), and pyright reports the inner forward-refs
+    // inside `TypeAliasType(...)` as `reportInvalidTypeForm` (the variable
+    // doesn't exist yet at module-load time, even though pydantic resolves
+    // it later).  Emitting `typing.Any` instead is precise enough for user
+    // signatures that traffic in `json` values and avoids the lint.
+    // TODO: replace with a proper recursive-alias representation once
+    // pyright handles `TypeAliasType` forward-refs (or once we move json to
+    // a stricter codegen surface).
     if a.source.package().as_str() == "baml"
         && a.source.namespace().len() == 1
         && a.source.namespace()[0].as_str() == "json"
         && a.source.name().as_str() == "json"
     {
         let py_name = &a.py_name;
+        if is_native && !is_stub {
+            return format!(
+                "{py_name} = _baml_rt.register_alias(_baml_rt.TypeAliasType(\"{py_name}\", typing.Any), \"baml.json.json\")\n"
+            );
+        }
         return format!("{py_name}: typing.TypeAlias = typing.Any\n");
     }
 
@@ -1486,6 +1948,15 @@ fn render_type_alias(
         } else {
             None
         },
+        // 18c: a recursive alias's RHS evaluates eagerly at module
+        // load (it's the RHS of `TypeAliasType(...)`). Every named
+        // reference — same-leaf, cross-leaf, root-routed — has to be
+        // emitted as a forward-ref string so the line doesn't
+        // `NameError`: same-leaf names may not yet be defined (the
+        // alias is hoisted), and cross-leaf / root-routed names live
+        // under `if typing.TYPE_CHECKING:` and aren't in runtime
+        // globals. Pydantic resolves the strings later when it walks
+        // the alias.
         defer_name_refs: a.recursive,
         // Alias bodies are shared between `.py` and `.pyi`; a callable alias
         // with optional params widens to `typing.Callable[..., R]` rather than
@@ -1496,15 +1967,25 @@ fn render_type_alias(
         include_stream_done,
         names,
         type_var_names: BTreeMap::new(),
+        native: is_native,
     };
     let rhs = translate_ty(&a.resolves_to, &ctx);
-    if a.recursive {
-        TypeAliasTypePy {
-            py_name: a.py_name.clone(),
-            rhs,
+    let qn = baml_sdkgen_types::describe_name(&a.source);
+    if a.recursive || (is_native && !is_stub && qn == "baml.json.json") {
+        if is_native && !is_stub {
+            format!(
+                "{py_name} = _baml_rt.register_alias(_baml_rt.TypeAliasType(\"{py_name}\", {rhs}), {})",
+                py_string(&qn),
+                py_name = a.py_name,
+            )
+        } else {
+            TypeAliasTypePy {
+                py_name: a.py_name.clone(),
+                rhs,
+            }
+            .render()
+            .expect("type_alias_type template should always render")
         }
-        .render()
-        .expect("type_alias_type template should always render")
     } else {
         TypeAliasPy {
             py_name: a.py_name.clone(),
@@ -1515,6 +1996,13 @@ fn render_type_alias(
     }
 }
 
+/// One factory-binding line. Async and sync siblings emit independently
+/// but pad to align columns:
+///
+/// ```text
+/// foo      = _define_function("<fqn>", "async", [<required>], [<optional>])
+/// foo_sync = _define_function("<fqn>", "sync",  [<required>], [<optional>])
+/// ```
 fn render_factory_binding(f: &crate::emit::function::PyFunction) -> String {
     // 5 = len("_sync"): async LHS aligns with sync sibling's `=`
     // without inspecting the sibling. Mode literal padded so
@@ -1536,6 +2024,8 @@ fn render_factory_binding(f: &crate::emit::function::PyFunction) -> String {
     let param_aliases = render_param_aliases(&param_aliases);
     let projection = String::new();
     let binding_metadata = render_binding_metadata(&f.py_name, &f.py_name);
+    // Free functions have no enclosing class, so only their own `<...>` params
+    // (bound via `_types=`) participate.
     let generic_kwargs = render_generic_kwargs(&f.wire_generic_params, &[]);
     format!(
         "{name}{lhs_pad} = _define_function({fqn}, {mode_str} {required_params}{optional_params}{param_aliases}{projection}{binding_metadata}{generic_kwargs})",
@@ -1544,6 +2034,9 @@ fn render_factory_binding(f: &crate::emit::function::PyFunction) -> String {
     )
 }
 
+/// One method-binding line, indented for a class body. Mirrors
+/// `render_factory_binding` modulo the factory alias and the
+/// `staticmethod(...)` wrap on statics.
 fn render_method_binding(
     m: &PyMethodBinding,
     class_py_name: &str,
@@ -1562,6 +2055,10 @@ fn render_method_binding(
     let projection = String::new();
     let binding_metadata =
         render_binding_metadata(&m.py_name, &format!("{class_py_name}.{}", m.py_name));
+    // Instance methods recover the enclosing class's TypeVars from the `self`
+    // receiver. Natively, static methods name them too: with no receiver
+    // they are inferred from the arguments or named in `_types=` (else
+    // `unknown`); the default back end binds a static's own params only.
     let class_type_params: &[String] = match m.kind {
         MethodKind::Instance => class_wire_generic_params,
         MethodKind::Static if native => class_wire_generic_params,
@@ -1625,6 +2122,10 @@ fn render_binding_metadata(name: &str, qualname: &str) -> String {
     )
 }
 
+/// Trailing `_define_function` kwargs that turn on host-side `TypeVar` binding:
+/// `type_params` (the callee's own `<...>` params, bound via `_types=`) and
+/// `class_type_params` (the enclosing generic class's params, recovered from
+/// the `self` receiver). Empty string when the callee binds nothing.
 fn render_generic_kwargs(type_params: &[String], class_type_params: &[String]) -> String {
     let mut s = String::new();
     if !type_params.is_empty() {
@@ -1717,6 +2218,24 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
             out.push_str("import pydantic\n");
         }
     }
+    // Root imports go between the stdlib block and the factory
+    // imports. 25b2 Phase 4: field-edge refs (Pydantic field
+    // annotations + type-alias RHS) emit as unconditional imports —
+    // Pydantic v2 resolves field forward-refs against the module's
+    // runtime globals at model-construction time, and type-alias RHS
+    // values evaluate at module load. Both fail cleanly without an
+    // unconditional import now that the eager root cascade is gone.
+    //
+    // Each import uses the most-direct relative path via the common
+    // ancestor of current and routed (see `record_name_routing`):
+    // intra-subtree refs land as `from .. import http`, avoiding the
+    // partial-init AttributeError that going through the SDK root
+    // would trigger during subpackage init. Cross-subtree refs naturally
+    // anchor at the SDK root (common-prefix length 0).
+    //
+    // Method/function signatures live only in `.pyi` (runtime
+    // factories don't carry annotations), so the legacy
+    // `TYPE_CHECKING`-guarded block stays for those refs.
     let field_edge = body.field_edge_rel_imports_py();
     let field_edge_set: BTreeSet<RelImport> = field_edge.iter().cloned().collect();
     if !field_edge.is_empty() {
@@ -1725,6 +2244,9 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
             out.push_str(&r.render(""));
         }
     }
+    // TYPE_CHECKING block: refs from method/function signatures
+    // (non-field-edge). Filter out anything already emitted as a
+    // field-edge import. Key on the (depth, from_path, anchor) triple.
     let all_refs = body.all_rel_imports_py();
     let tc_only: Vec<&RelImport> = all_refs
         .iter()
@@ -1777,19 +2299,25 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
         && body.symbols.iter().any(|(s, _)| match s {
             EmittedSymbol::Function(f) => ctx.function_index.contains_key(&f.baml_fqn),
             EmittedSymbol::Class(c) => {
-                !c.views.is_empty()
+                is_native_ref_class(c, true)
+                    || !c.views.is_empty()
                     || c.static_methods
                         .iter()
                         .chain(&c.instance_methods)
                         .any(|m| ctx.function_index.contains_key(&m.baml_fqn))
             }
-            _ => false,
+            EmittedSymbol::TypeAlias(a) => a.recursive,
+            EmittedSymbol::Enum(_) => false,
         })
     {
         out.push('\n');
         out.push_str(&crate::native::leaf_imports(body.leaf.segments.len()));
     }
 
+    // The `BamlError` / `BamlPanic` wrappers and optional-argument sentinel
+    // are defined in `baml_bridge` and
+    // re-exported on the top-level `baml` builtins package so user code can
+    // `from baml_sdk.baml import BamlError, BamlPanic, UNSET`.
     let is_baml_builtins_root = body.leaf.segments == ["baml"];
     if is_baml_builtins_root {
         out.push('\n');
@@ -1800,10 +2328,13 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
         .unwrap();
     }
 
+    // Track every module-level binding already taken in this leaf so native
+    // call-spec bindings never collide with symbols, views, or helpers.
     let mut leaf_used: std::collections::HashSet<String> = crate::names::LEAF_HELPER_NAMES
         .iter()
         .chain(crate::names::NATIVE_HELPER_NAMES.iter())
         .chain(crate::names::NATIVE_MODULE_NAMES.iter())
+        .chain(crate::native::BRIDGE3_ROOT_EXPORTS.iter())
         .chain(["init_native", "BamlOptions", "trace", "experimental"].iter())
         .map(|s| (*s).to_string())
         .collect();
@@ -1865,10 +2396,14 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
         }
         match prev {
             None => {}
+            // Function fan-out siblings share their parent's sort key
+            // and render contiguously.
             Some((p, prev_sym))
                 if p == key
                     && matches!(prev_sym, EmittedSymbol::Function(_))
                     && matches!(sym, EmittedSymbol::Function(_)) => {}
+            // Adjacent media re-export imports collapse into a single
+            // import block with no blank between them.
             Some((_, prev_sym)) if is_media_reexport(prev_sym) && is_media_reexport(sym) => {}
             Some(_) => out.push_str("\n\n"),
         }
@@ -1909,11 +2444,18 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
         }
     }
 
+    // 25b2 Phase 4: per-leaf `_register_*` trailers are gone. The
+    // codegen-emitted `baml_sdk/_typemap.py` carries every FQN → leaf
+    // lazy entry; `set_type_map(_TYPE_MAP)` in the root init installs
+    // it. `BamlTypeMap.get_class(fqn)` resolves via importlib on first
+    // lookup. Class bodies are pure Pydantic — no codegen metadata.
+
     let mut names = body.all_names();
+    // Surface the re-exported wrappers in `__all__` on the `baml` root too.
     if is_baml_builtins_root {
-        names.push("BamlError");
-        names.push("BamlPanic");
-        names.push("UNSET");
+        names.push("BamlError".to_string());
+        names.push("BamlPanic".to_string());
+        names.push("UNSET".to_string());
     }
     if !names.is_empty() {
         out.push_str("\n\n");
@@ -1924,6 +2466,31 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
         out.push_str("]\n");
     }
 
+    if body.native.is_some() {
+        let b3_refs = [
+            ("ListRef", "_ListRef"),
+            ("MapRef", "_MapRef"),
+            ("TupleRef", "_TupleRef"),
+            ("FutureRef", "_FutureRef"),
+        ];
+        let used: Vec<_> = b3_refs
+            .iter()
+            .filter(|(_, alias)| out.contains(alias))
+            .collect();
+        if !used.is_empty() {
+            let dots = ".".repeat(body.leaf.segments.len() + 1);
+            let list = used
+                .iter()
+                .map(|(orig, alias)| format!("{orig} as {alias}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.insert_str(0, &format!("\nfrom {dots}_baml_native import {list}\n"));
+        }
+    }
+
+    // Stream annotations point at the underlying runtime type directly;
+    // this is the same `BamlStream` class that the `ai.stream` leaf re-exports
+    // as `Stream`.
     if out.contains("_BamlStream[") {
         out.insert_str(
             0,
@@ -2117,6 +2684,10 @@ fn append_baml_kwarg(params: &mut String) {
     params.push_str("_baml: _BamlOptions | None = None");
 }
 
+/// One method's `.pyi` signature block: a single `def` line for
+/// instance methods, prefixed by `@staticmethod` for statics. When the
+/// method carries a `///` docstring, replaces the trailing `...` with a
+/// `"""..."""` body so `__doc__` resolves at runtime.
 fn render_method_block_pyi(m: &PyMethodBinding, ctx: &TranslateCtx) -> String {
     let mut method_ctx = ctx.clone();
     method_ctx.type_var_names.extend(m.type_var_names.clone());
@@ -2126,6 +2697,12 @@ fn render_method_block_pyi(m: &PyMethodBinding, ctx: &TranslateCtx) -> String {
         ""
     };
     let mut typed_params = render_method_params_pyi(m, &method_ctx);
+    // A method with its OWN generic params (`pair_with<U>`, static `new<T>`)
+    // makes `_types=` optional only when every own TypeVar has a value position.
+    // Return/body-only, closure-poisoned, and ambiguous-union-only TypeVars keep
+    // `_types=` required. Defaulted parameters still count because the engine's
+    // an omitted value binds nothing and the runtime asks for `_types=`. The class's
+    // TypeVars ride the receiver and are not part of this decision.
     if !m.generic_params.is_empty() {
         let inferable = own_generic_params_inferable(
             &m.wire_generic_params,
@@ -2138,6 +2715,8 @@ fn render_method_block_pyi(m: &PyMethodBinding, ctx: &TranslateCtx) -> String {
     }
     append_baml_kwarg(&mut typed_params);
     let ret_py = crate::translate_ty::translate_return_ty(&m.return_ty, &method_ctx);
+    // 32d: methods carry their `Raises:` block in the `.pyi` only (no runtime
+    // `.py` __doc__ trailer for methods). No-op when the method throws nothing.
     let doc = crate::utils::build_function_docstring(m.docstring.as_deref(), &m.raises_names);
     let signature = match doc.as_deref() {
         Some(doc) => {
@@ -2158,6 +2737,7 @@ fn render_method_block_pyi(m: &PyMethodBinding, ctx: &TranslateCtx) -> String {
     }
 }
 
+/// `.pyi` counterpart of `build_method_line_views`.
 fn build_method_block_views(
     methods: &[PyMethodBinding],
     ctx: &TranslateCtx,
@@ -2179,6 +2759,11 @@ fn build_method_block_views(
     out
 }
 
+/// Render one symbol into its `.pyi` source block. Classes carry
+/// typed field declarations and method signature stubs; enums carry
+/// their variant lines verbatim; type aliases mirror the `.py` shape;
+/// functions render as typed `def`/`async def` signatures. An empty
+/// class (no fields, no methods) collapses to `class Foo(...): ...`.
 fn render_symbol_pyi(
     s: &EmittedSymbol,
     leaf: &LeafPath,
@@ -2198,6 +2783,7 @@ fn render_symbol_pyi(
         include_stream_done: true,
         names: names.clone(),
         type_var_names: BTreeMap::new(),
+        native: is_native,
     };
 
     match s {
@@ -2226,6 +2812,12 @@ fn render_symbol_pyi(
                     py_name = c.py_name,
                 );
             }
+            if is_native_ref_class(c, is_native) {
+                let mut out = String::new();
+                render_native_class_pyi(&mut out, c, &class_ctx);
+                render_views_pyi(&mut out, c, &class_ctx);
+                return out;
+            }
             let properties = c
                 .properties()
                 .iter()
@@ -2249,6 +2841,10 @@ fn render_symbol_pyi(
             out
         }
         EmittedSymbol::Enum(e) => {
+            // Enum body is identical between `.py` and `.pyi` —
+            // reuse the `.py` template directly. The `.pyi` form
+            // omits the body docstring; `__doc__` resolves against
+            // the `.py` definition.
             let variants = e
                 .variants
                 .iter()
@@ -2268,7 +2864,7 @@ fn render_symbol_pyi(
             out
         }
         EmittedSymbol::TypeAlias(a) => {
-            let mut out = render_type_alias(a, leaf, true, true, names);
+            let mut out = render_type_alias(a, leaf, true, true, names, is_native, true);
             out.push('\n');
             out
         }
@@ -2284,6 +2880,8 @@ fn render_symbol_pyi(
     }
 }
 
+/// `name: ty, …` for static methods; `self, name: ty, …` for instance
+/// methods (`self` takes no annotation).
 fn render_method_params_pyi(m: &PyMethodBinding, ctx: &TranslateCtx) -> String {
     match m.kind {
         MethodKind::Static => render_typed_method_arguments(m, ctx),
@@ -2340,11 +2938,16 @@ fn render_function_params_pyi(f: &PyFunction, ctx: &TranslateCtx) -> String {
     render_function_params_pyi_with(f, &f.arg_tys, ctx)
 }
 
+/// The parameters with `arg_tys` as their types (an overload's); whether
+/// `_types=` is optional still reads the function's own parameters.
 fn render_function_params_pyi_with(f: &PyFunction, arg_tys: &[Ty], ctx: &TranslateCtx) -> String {
     if f.baml_fqn == "trace.current_context" {
         return String::new();
     }
     let mut typed_params = render_typed_params(&f.param_names, arg_tys, &f.arg_defaults, ctx);
+    // `_types=` is optional only when every own TypeVar has an engine-inferable
+    // value position. Defaulted parameters count when a value is passed. Methods use the
+    // same predicate above.
     if !f.generic_params.is_empty() {
         let has_kwonly_marker = f.arg_defaults.iter().any(Option::is_some);
         let inferable = own_generic_params_inferable(&f.wire_generic_params, &f.arg_tys);
@@ -2358,6 +2961,8 @@ fn render_function_signature_pyi(f: &PyFunction, ctx: &TranslateCtx) -> String {
     if f.overloads.is_empty() {
         return render_one_signature_pyi(f, &f.arg_tys, &f.return_ty, ctx);
     }
+    // `T.Item`: one signature per implementation of the interface, so the
+    // result's type follows the argument's class.
     let decorate = f.overloads.len() > 1;
     let mut out = String::new();
     for (i, overload) in f.overloads.iter().enumerate() {
@@ -2393,7 +2998,32 @@ fn render_one_signature_pyi(
         ""
     };
     let typed_params = render_function_params_pyi_with(f, arg_tys, ctx);
-    let ret_py = crate::translate_ty::translate_return_ty(return_ty, ctx);
+    // Any function-own TypeVar erased out of all parameters (e.g. inside an
+    // erased `Ty::Interface` parameter like `baml.iter.unzip`) cannot appear
+    // only in the return type in pyright (`reportGeneralTypeIssues`); widen
+    // such unbound return-only TypeVars to `typing.Any`.
+    let ret_ctx = if !f.generic_params.is_empty() {
+        let mut adjusted = ctx.type_var_names.clone();
+        for (raw, py_tv) in &ctx.type_var_names {
+            let bound = typed_params
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|tok| tok == py_tv);
+            if !bound {
+                adjusted.insert(raw.clone(), "typing.Any".to_string());
+            }
+        }
+        Some(TranslateCtx {
+            type_var_names: adjusted,
+            ..ctx.clone()
+        })
+    } else {
+        None
+    };
+    let ret_py =
+        crate::translate_ty::translate_return_ty(return_ty, ret_ctx.as_ref().unwrap_or(ctx));
+    // 32d: append the `Raises:` block to the stub docstring (a no-op when the
+    // function throws nothing; flips `: ...` into a docstring body when it
+    // throws but has no `///` summary).
     let doc = crate::utils::build_function_docstring(f.docstring.as_deref(), &f.raises_names);
     match doc.as_deref() {
         Some(doc) => {
@@ -2410,6 +3040,7 @@ fn render_one_signature_pyi(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_callable_child_protocol_pyi(
     name: &str,
     parent_fn: &PyFunction,
@@ -2418,6 +3049,7 @@ fn render_callable_child_protocol_pyi(
     callback_protocols: Option<&std::rc::Rc<IndexMap<Ty, String>>>,
     returned_protocols: Option<&std::rc::Rc<IndexMap<Ty, String>>>,
     names: Option<Rc<PythonNames>>,
+    is_native: bool,
 ) -> String {
     let parent_ctx = TranslateCtx {
         current_leaf: parent_leaf.clone(),
@@ -2429,8 +3061,12 @@ fn render_callable_child_protocol_pyi(
         include_stream_done: true,
         names: names.clone(),
         type_var_names: parent_fn.type_var_names.clone(),
+        native: is_native,
     };
     let child_ctx = TranslateCtx {
+        // Child functions are exposed as methods on a Protocol emitted in the
+        // parent stub. Translate every child-local reference from the parent
+        // location so its spelling matches the parent-anchored imports.
         current_leaf: parent_leaf.clone(),
         self_ref: None,
         defer_name_refs: false,
@@ -2440,6 +3076,7 @@ fn render_callable_child_protocol_pyi(
         include_stream_done: true,
         names,
         type_var_names: BTreeMap::new(),
+        native: is_native,
     };
     let protocol_name = callable_child_protocol_name(name);
     let mut out = format!("class {protocol_name}(typing.Protocol):\n");
@@ -2543,7 +3180,8 @@ fn render_callback_protocol(
             write!(sig, ", {pname}: {pty}").unwrap();
         }
     }
-    let ret_py = crate::translate_ty::host_callback_return_ty(&translate_ty(ret, ctx));
+    let ret_inner = translate_ty(ret, ctx);
+    let ret_py = crate::translate_ty::host_callback_return_ty(&ret_inner);
     format!("class {name}(typing.Protocol):\n    def __call__({sig}) -> {ret_py}: ...\n")
 }
 
@@ -2580,6 +3218,8 @@ fn with_unset_union(ty_py: &str) -> String {
         .strip_prefix("typing.Optional[")
         .and_then(|inner| inner.strip_suffix(']'))
     {
+        // `Optional[X]` is `Union[X, None]`; flatten so a nullable keyword
+        // argument composes into a single `Union[X, None, UNSET]`.
         format!("typing.Union[{inner}, None, UNSET]")
     } else {
         format!("typing.Union[{ty_py}, UNSET]")
@@ -2609,6 +3249,10 @@ fn render_literal_default(lit: &Literal) -> String {
     }
 }
 
+/// Mirrors `render_leaf_body` with these differences: no
+/// `baml_bridge` factory imports; `typing` is needed whenever a
+/// signature is present (`needs_typing_pyi`); `enum` and `pydantic`
+/// follow the `.py` rule.
 pub(crate) fn render_leaf_body_pyi(
     body: &LeafBody,
     callable_child_bodies: &BTreeMap<String, &LeafBody>,
@@ -2623,6 +3267,10 @@ pub(crate) fn render_leaf_body_pyi(
         .symbols
         .iter()
         .any(|(s, _)| matches!(s, EmittedSymbol::Enum(_)));
+    // 25b2 Phase 4: `.pyi` uses the same relative-anchored imports as
+    // `.py`, but wraps all of them under `if typing.TYPE_CHECKING:` —
+    // the stub doesn't run at runtime, so the guard is a no-op for
+    // type checkers and keeps the stub minimal.
     let mut rel_imports = body.all_rel_imports_py();
     for child_body in callable_child_bodies.values() {
         rel_imports.extend(child_body.all_rel_imports_from(&body.leaf));
@@ -2630,6 +3278,11 @@ pub(crate) fn render_leaf_body_pyi(
     rel_imports.sort();
     rel_imports.dedup();
     if (body.has_defaulted_call_params() || body.returned_protocols().keys().any(|ty| matches!(ty, Ty::Function { params, .. } if params.iter().any(|p| p.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional)))) && body.leaf.segments != ["baml"] {
+        // Optional arguments annotate as `typing.Union[..., UNSET]` and
+        // default to `UNSET`. The sentinel must be a bare name in the type
+        // expression (type checkers reject `baml.UNSET` member access there),
+        // so import it directly from the `baml` builtins package rather than
+        // importing the package and using attribute access.
         rel_imports.push(RelImport {
             depth: body.leaf.segments.len() + 1,
             from_path: "baml".to_string(),
@@ -2680,6 +3333,9 @@ pub(crate) fn render_leaf_body_pyi(
     let runtime = leaf_runtime_import(body.native.is_some());
     let runtime_mod = py_runtime_module(&runtime, body.leaf.segments.len(), None);
 
+    // `_BamlOpaque` and `_BamlPyHandle` aliases mirror the `.py` imports so
+    // type checkers can resolve opaque bases and handle-typed field
+    // annotations.
     if body.needs_baml_opaque() {
         out.push('\n');
         writeln!(out, "from {runtime_mod} import BamlOpaque as _BamlOpaque").unwrap();
@@ -2697,6 +3353,8 @@ pub(crate) fn render_leaf_body_pyi(
         writeln!(out, "from {runtime_mod} import View as _BamlView").unwrap();
     }
 
+    // Mirror the `.py` re-export so `from baml_sdk.baml import BamlError,
+    // BamlPanic, UNSET` type-checks.
     let is_baml_builtins_root = body.leaf.segments == ["baml"];
     if is_baml_builtins_root {
         out.push('\n');
@@ -2707,6 +3365,8 @@ pub(crate) fn render_leaf_body_pyi(
         .unwrap();
     }
 
+    // The `.pyi` re-declares TypeVars because stubs don't import from
+    // sibling `.py` files.
     let typevars = body.generic_typevars();
     if !typevars.is_empty() {
         out.push_str("\n\n");
@@ -2715,6 +3375,11 @@ pub(crate) fn render_leaf_body_pyi(
         }
     }
 
+    // Callback Protocols: each optional-argument callable in the leaf gets a
+    // `typing.Protocol` with a `__call__` carrying its precise signature, named
+    // after its site (`_<owner>__<param>`). Signatures below reference these by name. Emitted
+    // before the symbols that use them; the shared map lets nested callbacks
+    // resolve to each other's Protocol names.
     let returned_protocols = std::rc::Rc::new(body.returned_protocols());
     let protocol_names = body.callback_protocol_names();
     let callback_protocols: Option<std::rc::Rc<IndexMap<Ty, String>>> =
@@ -2730,6 +3395,7 @@ pub(crate) fn render_leaf_body_pyi(
             include_stream_done: true,
             names: body.names.clone(),
             type_var_names: BTreeMap::new(),
+            native: body.native.is_some(),
         };
         for (ty, name) in map.iter() {
             if let Ty::Function { params, ret, .. } = ty {
@@ -2749,6 +3415,7 @@ pub(crate) fn render_leaf_body_pyi(
         include_stream_done: true,
         names: body.names.clone(),
         type_var_names: BTreeMap::new(),
+        native: body.native.is_some(),
     };
     for (ty, name) in returned_protocols.iter() {
         if let Ty::Function { params, ret, .. } = ty {
@@ -2772,7 +3439,8 @@ pub(crate) fn render_leaf_body_pyi(
                     sig.push_str(", *");
                     optional = true;
                 }
-                write!(sig, ", {pname}: {}", translate_ty(&param.ty, &return_ctx)).unwrap();
+                let param_ty = translate_ty(&param.ty, &return_ctx);
+                write!(sig, ", {pname}: {param_ty}").unwrap();
                 if param.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional {
                     sig.push_str(" | UNSET = UNSET");
                 }
@@ -2797,6 +3465,7 @@ pub(crate) fn render_leaf_body_pyi(
                 callback_protocols.as_ref(),
                 Some(&returned_protocols),
                 body.names.clone(),
+                body.native.is_some(),
             ));
         }
     }
@@ -2826,10 +3495,14 @@ pub(crate) fn render_leaf_body_pyi(
         }
         match prev {
             None => {}
+            // Function fan-out siblings share their parent's sort key
+            // and render contiguously.
             Some((p, prev_sym))
                 if p == key
                     && matches!(prev_sym, EmittedSymbol::Function(_))
                     && matches!(sym, EmittedSymbol::Function(_)) => {}
+            // Adjacent media re-export imports collapse into a single
+            // import block (mirrors `.py`).
             Some((_, prev_sym)) if is_media_reexport(prev_sym) && is_media_reexport(sym) => {}
             Some(_) => out.push_str("\n\n"),
         }
@@ -2839,9 +3512,9 @@ pub(crate) fn render_leaf_body_pyi(
 
     let mut names = body.all_names();
     if is_baml_builtins_root {
-        names.push("BamlError");
-        names.push("BamlPanic");
-        names.push("UNSET");
+        names.push("BamlError".to_string());
+        names.push("BamlPanic".to_string());
+        names.push("UNSET".to_string());
     }
     if !names.is_empty() {
         out.push_str("\n\n");
@@ -2850,6 +3523,30 @@ pub(crate) fn render_leaf_body_pyi(
             writeln!(out, "    \"{n}\",").unwrap();
         }
         out.push_str("]\n");
+    }
+
+    if body.native.is_some() {
+        let b3_refs = [
+            ("BamlRef", "_BamlRef"),
+            ("ListRef", "_ListRef"),
+            ("MapRef", "_MapRef"),
+            ("TupleRef", "_TupleRef"),
+            ("FutureRef", "_FutureRef"),
+            ("WeakRef", "_WeakRef"),
+        ];
+        let used: Vec<_> = b3_refs
+            .iter()
+            .filter(|(_, alias)| out.contains(alias))
+            .collect();
+        if !used.is_empty() {
+            let dots = ".".repeat(body.leaf.segments.len() + 1);
+            let list = used
+                .iter()
+                .map(|(orig, alias)| format!("{orig} as {alias}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.insert_str(0, &format!("\nfrom {dots}_baml_native import {list}\n"));
+        }
     }
 
     // Stream annotations use the bridge runtime type directly. Outside the
@@ -2935,6 +3632,7 @@ mod protocol_callables_tests {
         }
     }
 
+    /// `(int, int?) -> string`
     fn with_optional() -> Ty {
         callable(
             vec![
@@ -2972,6 +3670,8 @@ mod protocol_callables_tests {
         assert_eq!(collected(&callback, CallableSide::Host), (vec![], vec![]));
     }
 
+    /// BAML makes the callable that it passes to a host callback, also one
+    /// with an optional parameter: it is a BAML closure, not a host callback.
     #[test]
     fn argument_of_a_host_callback_is_baml_made() {
         let inner = with_optional();
@@ -2985,6 +3685,8 @@ mod protocol_callables_tests {
         );
     }
 
+    /// The host makes the callback that it passes to a function BAML
+    /// returned, and the callable that a host callback returns.
     #[test]
     fn returned_callable_is_baml_made_and_its_callback_is_the_hosts() {
         let callback = with_optional();
@@ -3007,6 +3709,9 @@ mod protocol_callables_tests {
         );
     }
 
+    /// A Protocol is one class, so it cannot name the type variable of the
+    /// scope that uses it: `(inner: () -> T) -> Output` keeps `() -> T`
+    /// written out.
     #[test]
     fn baml_made_callable_with_a_type_variable_has_no_protocol() {
         let inner = callable(

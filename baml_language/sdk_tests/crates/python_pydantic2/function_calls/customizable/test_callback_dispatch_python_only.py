@@ -295,7 +295,7 @@ async def test_repeated_dispatches_each_start_with_entry_context_python_only():
         assert request.get() == str(value)
         return str(value)
 
-    assert await baml.call_repeatedly(callback, 3) == ["0", "1", "2"]
+    assert list(await baml.call_repeatedly(callback, 3)) == ["0", "1", "2"]
     assert request.get() == "caller"
 
 

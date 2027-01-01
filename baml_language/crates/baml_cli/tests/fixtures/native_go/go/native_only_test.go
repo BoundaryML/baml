@@ -20,9 +20,9 @@ import (
 
 	baml_sdk "baml.local/sdk/baml_sdk"
 	"baml.local/sdk/baml_sdk/baml"
-	"baml.local/sdk/baml_sdk/native"
 	baml_go "baml.local/sdk/baml_sdk/baml_go"
 	"baml.local/sdk/baml_sdk/baml_go/bamllib"
+	"baml.local/sdk/baml_sdk/native"
 )
 
 func lib(t *testing.T) *bamllib.Library {
@@ -56,8 +56,8 @@ func TestFunctionValueHandlesAreReleased(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := add.Call(context.Background(), 1); got != int64(i)+1 {
-			t.Fatalf("add = %d", got)
+		if got, err := add(context.Background(), 1); err != nil || got != int64(i)+1 {
+			t.Fatalf("add = %d, %v", got, err)
 		}
 	}
 	waitFor(t, "function value handles to be released", func() bool { return l.HandleCount() <= before })
@@ -168,14 +168,21 @@ func TestHandleReleasedWhileACallUsesIt(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		got, err := baml_sdk.TokenToCallback(ctx, func(cbctx context.Context, tok baml.SpawnCancelToken, x int64) int64 {
+			// Verify the handle is live before Release(), then wait for Release().
+			fired, ferr := baml_sdk.TokenFired(cbctx, tok)
+			if ferr != nil || !fired {
+				return -3
+			}
 			close(accepted)
 			select {
 			case <-released:
 			case <-time.After(5 * time.Second):
 				return -1
 			}
-			fired, ferr := baml_sdk.TokenFired(cbctx, tok)
-			if ferr != nil || !fired {
+			// Under Bridge3 H1 interning, tok and token share the same *Handle,
+			// so Release() invalidates new uses of tok while this in-flight call
+			// itself still finishes cleanly.
+			if _, ferr := baml_sdk.TokenFired(cbctx, tok); ferr == nil {
 				return -2
 			}
 			return x
@@ -406,9 +413,14 @@ func TestHandlesReturnedByALongLivedCallbackAreReleased(t *testing.T) {
 	l := lib(t)
 	const n = 100_000
 	ctx := context.Background()
-	tokens, err := baml_sdk.Tokens(ctx, n)
+	tokensRef, err := baml_sdk.Tokens(ctx, n)
+	if err != nil {
+		t.Fatalf("Tokens(%d) = %v", n, err)
+	}
+	tokens, err := tokensRef.Slice(ctx, 0, n)
+	tokensRef.Close()
 	if err != nil || len(tokens) != n {
-		t.Fatalf("Tokens(%d) = %d, %v", n, len(tokens), err)
+		t.Fatalf("Tokens(%d) slice = %d, %v", n, len(tokens), err)
 	}
 	libraryHandles := func() float64 {
 		var m map[string]any

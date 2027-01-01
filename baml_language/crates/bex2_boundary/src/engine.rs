@@ -18,7 +18,7 @@ use std::{
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicU32, AtomicUsize, Ordering},
     },
     thread::JoinHandle,
@@ -39,11 +39,13 @@ use bex2_embed::{
 
 use crate::deadline::DeadlineKey;
 
+/// Whether the runtime switches tasks on this target: aarch64 and x86-64 System V.
 pub(crate) const TASK_SWITCHING: bool = cfg!(any(
     target_arch = "aarch64",
     all(target_arch = "x86_64", not(windows))
 ));
 
+/// The program's linker symbols the engine starts from.
 #[derive(Clone, Copy)]
 pub struct ProgramTables {
     pub stack_maps: *const usize,
@@ -55,6 +57,7 @@ pub struct ProgramTables {
 // SAFETY: static linker tables.
 unsafe impl Send for ProgramTables {}
 
+/// Live worker context passed into decode/finish/hostfn callbacks.
 pub struct Cx {
     pub worker: *mut OSWorker,
 }
@@ -70,6 +73,7 @@ impl Cx {
     }
 }
 
+/// How a call ended, as the engine saw it.
 pub enum Outcome {
     /// The function returned this value (valid until the next allocation).
     Returned(Value),
@@ -84,14 +88,17 @@ pub enum Outcome {
     /// The arguments were refused, or the library failed before the function
     /// ran; the function never ran.
     Refused(String),
+    /// Cancelled before the function started.
     CancelledBeforeStart,
 }
 
+/// One call, as the library hands it to the engine.
 pub trait CallBody: Send + 'static {
     /// The call id (stored as the task's embedder word so spawned children know
     /// which call owns their host callbacks).
     fn call_id(&self) -> u64;
 
+    /// The function to run.
     fn trampoline(&self) -> TrampolineFn;
 
     /// Decodes arguments into `args` and optional generic type arguments into
@@ -106,14 +113,20 @@ pub trait CallBody: Send + 'static {
     /// Reports the end of the call. Runs on the worker the call ended on; must not park.
     fn finish(self: Box<Self>, cx: &mut Cx, outcome: Outcome);
 
+    /// The control block cancel and deadline use.
     fn ctl(&self) -> &Arc<CallCtl>;
 }
 
+/// No cause fired.
 pub const CAUSE_NONE: u32 = 0;
+/// The host cancelled the call (`baml_lib_cancel`).
 pub const CAUSE_CANCELLED: u32 = 1;
+/// The call's deadline passed.
 pub const CAUSE_TIMED_OUT: u32 = 2;
+/// The library refused a host function's reply (`hostfn`).
 pub const CAUSE_REFUSED: u32 = 3;
 
+/// Why a call was refused (`CAUSE_REFUSED`).
 #[derive(Clone, Default, Debug)]
 pub struct Refusal {
     pub message: String,
@@ -122,11 +135,14 @@ pub struct Refusal {
     pub language: Option<String>,
 }
 
+/// Cancel state of one call, shared by the host side, the deadline timer, and the call task.
 #[derive(Default)]
 pub struct CallCtl {
     inner: Mutex<CtlState>,
+    /// The first cause that fired (`CAUSE_*`).
     pub cause: AtomicU32,
     refusal: Mutex<Refusal>,
+    /// The call's entry in the deadline timer, while armed.
     pub(crate) armed: Mutex<Option<DeadlineKey>>,
 }
 
@@ -141,6 +157,7 @@ struct CtlState {
     linked: Vec<CancelToken>,
 }
 
+/// Whether `subject` implements `iface` (`reflect.Type._implements`).
 pub(crate) unsafe fn type_implements(
     worker: *mut OSWorker,
     subject: baml_type::RealizedTy<bex2_heap_types::TypeHead>,
@@ -159,6 +176,7 @@ impl CallCtl {
         lock(&self.inner)
     }
 
+    /// Requests cancellation with `cause` (first cause wins). Returns false if already finished.
     pub fn cancel(&self, engine: &Engine, cause: u32) -> bool {
         let handle = {
             let mut st = self.state();
@@ -177,6 +195,7 @@ impl CallCtl {
         true
     }
 
+    /// Ends the call as refused with `why`, unless another cause came first.
     pub fn refuse(&self, engine: &Engine, why: Refusal) -> bool {
         {
             let mut cur = lock(&self.refusal);
@@ -204,6 +223,7 @@ impl CallCtl {
         }
     }
 
+    /// Attaches host-passed `baml.spawn.CancelToken`s to this call's task handle.
     pub fn link_tokens(&self, engine: &Engine, tokens: Vec<CancelToken>) -> bool {
         if tokens.iter().any(CancelToken::is_cancelled) {
             self.cancel(engine, CAUSE_CANCELLED);
@@ -265,6 +285,7 @@ impl CallCtl {
         }
     }
 
+    /// Returns false if a cancel arrived before execution started.
     fn check_not_cancelled_before_start(&self) -> bool {
         !self.state().requested
     }
@@ -277,13 +298,22 @@ impl CallCtl {
 }
 
 const GUEST_STACK: usize = 4 * 1024 * 1024;
+/// Most guest workers the engine keeps registered.
 pub const MAX_GUESTS: usize = 16;
+/// Stack size for the dedicated worker-0 serving thread.
 const MAIN_STACK: usize = 16 * 1024 * 1024;
 
+struct GuestPool {
+    idle: Vec<Guest>,
+    live: usize,
+}
+
+/// The running boundary engine backed by [`bex2_embed::call::Engine`].
 pub struct Engine {
     embed: Arc<EmbedEngine>,
     driver: Mutex<Option<JoinHandle<()>>>,
-    guests: Mutex<Vec<Guest>>,
+    guests: Mutex<GuestPool>,
+    guests_cv: Condvar,
     guest_count: AtomicUsize,
 }
 
@@ -291,6 +321,8 @@ unsafe impl Send for Engine {}
 unsafe impl Sync for Engine {}
 
 impl Engine {
+    /// Creates the runtime via `bex2_embed`, runs static program init, and
+    /// starts the worker-0 serving thread.
     pub fn start(
         tables: ProgramTables,
         workers: usize,
@@ -337,15 +369,21 @@ impl Engine {
         Ok(Arc::new(Self {
             embed,
             driver: Mutex::new(driver),
-            guests: Mutex::new(Vec::new()),
+            guests: Mutex::new(GuestPool {
+                idle: Vec::new(),
+                live: 0,
+            }),
+            guests_cv: Condvar::new(),
             guest_count: AtomicUsize::new(0),
         }))
     }
 
+    /// Guest workers registered now (`baml_lib_stats` "guests").
     pub fn guests(&self) -> usize {
         self.guest_count.load(Ordering::Relaxed)
     }
 
+    /// Whether calls can wait (park) on this target.
     pub const fn can_wait() -> bool {
         TASK_SWITCHING
     }
@@ -370,6 +408,8 @@ impl Engine {
         unsafe { self.embed.set_task_failed_hook(hook) };
     }
 
+    /// Starts a concurrent call on the runtime's workers with zero Rust frames
+    /// on `BexTaskStack`.
     pub fn submit(&self, body: Box<dyn CallBody>) {
         if !Self::can_wait() {
             let _ = self.run_inline(body);
@@ -398,16 +438,19 @@ impl Engine {
         body.map_or(Ok(()), Err)
     }
 
+    /// Runs `f` on a pooled [`Guest`] mutator on the guest's guard-paged stack.
+    /// Returns `None` immediately if all [`MAX_GUESTS`] are busy.
     pub fn on_guest<R>(&self, f: impl FnOnce(*mut OSWorker) -> R) -> Option<R> {
-        let pooled = lock(&self.guests).pop();
-        let mut guest = match pooled {
-            Some(g) => g,
-            None => {
-                let n = self.guest_count.fetch_add(1, Ordering::Relaxed);
-                if n >= MAX_GUESTS && Self::can_wait() {
-                    self.guest_count.fetch_sub(1, Ordering::Relaxed);
-                    return None;
-                }
+        let mut guest = {
+            let mut pool = lock(&self.guests);
+            if let Some(g) = pool.idle.pop() {
+                g
+            } else if pool.live >= MAX_GUESTS && Self::can_wait() {
+                return None;
+            } else {
+                pool.live += 1;
+                self.guest_count.store(pool.live, Ordering::Relaxed);
+                drop(pool);
                 self.embed.new_guest(GUEST_STACK)
             }
         };
@@ -415,17 +458,60 @@ impl Engine {
         let result = guest.run(|w| f(w.raw_mut()));
         let ok = result.is_some();
 
-        let mut pool = lock(&self.guests);
-        if ok && pool.len() < MAX_GUESTS {
-            pool.push(guest);
-        } else {
-            drop(pool);
-            self.guest_count.fetch_sub(1, Ordering::Relaxed);
-            drop(guest);
-        }
+        self.return_guest(guest, ok);
         result
     }
 
+    /// Runs `f` on a pooled [`Guest`] mutator, blocking on `guests_cv` until a
+    /// guest slot becomes available when all [`MAX_GUESTS`] are busy.
+    ///
+    /// Both `idle` and `live` are updated under the same `guests` mutex before
+    /// notifying `guests_cv`, preventing lost wakeups.
+    pub fn on_guest_blocking<R>(&self, f: impl FnOnce(*mut OSWorker) -> R) -> Option<R> {
+        let mut guest = {
+            let mut pool = lock(&self.guests);
+            loop {
+                if let Some(g) = pool.idle.pop() {
+                    break g;
+                }
+                if pool.live < MAX_GUESTS || !Self::can_wait() {
+                    pool.live += 1;
+                    self.guest_count.store(pool.live, Ordering::Relaxed);
+                    drop(pool);
+                    break self.embed.new_guest(GUEST_STACK);
+                }
+                pool = self
+                    .guests_cv
+                    .wait(pool)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        };
+
+        let result = guest.run(|w| f(w.raw_mut()));
+        let ok = result.is_some();
+
+        self.return_guest(guest, ok);
+        result
+    }
+
+    fn return_guest(&self, guest: Guest, ok: bool) {
+        let dropped = {
+            let mut pool = lock(&self.guests);
+            let drop_guest = if ok && pool.idle.len() < MAX_GUESTS {
+                pool.idle.push(guest);
+                None
+            } else {
+                pool.live = pool.live.saturating_sub(1);
+                self.guest_count.store(pool.live, Ordering::Relaxed);
+                Some(guest)
+            };
+            self.guests_cv.notify_one();
+            drop_guest
+        };
+        drop(dropped);
+    }
+
+    /// Stops worker slot 0 and all background workers cleanly.
     pub fn shutdown(&self) {
         self.embed.shutdown();
         if let Some(h) = lock(&self.driver).take() {
@@ -433,12 +519,19 @@ impl Engine {
         }
         // SAFETY: Worker 0 and all background workers have exited above.
         unsafe { self.embed.drop_pending_calls() };
-        let guests = std::mem::take(&mut *lock(&self.guests));
-        self.guest_count.fetch_sub(guests.len(), Ordering::Relaxed);
+        let guests = {
+            let mut pool = lock(&self.guests);
+            let drained = std::mem::take(&mut pool.idle);
+            pool.live = pool.live.saturating_sub(drained.len());
+            self.guest_count.store(pool.live, Ordering::Relaxed);
+            self.guests_cv.notify_all();
+            drained
+        };
         drop(guests);
     }
 }
 
+/// Zero-Rust-frame [`RootCall`] adapter wrapping a [`CallBody`].
 struct BoundaryRootCall {
     body: Option<Box<dyn CallBody>>,
     refused: Option<String>,
@@ -514,6 +607,7 @@ impl RootCall for BoundaryRootCall {
     }
 }
 
+/// Runs a non-waiting call directly on a [`Guest`] worker via `Worker::call_trampoline`.
 fn run_inline_call(worker: *mut OSWorker, mut body: Box<dyn CallBody>) {
     let mut cx = Cx { worker };
     let ctl = Arc::clone(body.ctl());
@@ -593,6 +687,7 @@ fn finish_guarded(cx: &mut Cx, body: Box<dyn CallBody>, outcome: Outcome) {
     }
 }
 
+/// The message of a caught panic, for a refusal.
 pub fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     if let Some(s) = panic.downcast_ref::<&str>() {
         (*s).to_string()

@@ -4491,8 +4491,10 @@ dependencies = [
  "askama",
  "baml_base",
  "baml_sdkgen_types",
+ "baml_type",
  "indexmap",
  "pretty_assertions",
+ "serde_json",
 ]
 
 [[package]]
@@ -4515,6 +4517,10 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_base",
  "baml_sdkgen_types",
+ "baml_type",
+ "num-bigint",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

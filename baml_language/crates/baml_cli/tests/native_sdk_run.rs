@@ -484,10 +484,7 @@ fn thrown_values_that_reach_a_changed_type_are_refused() {
         ("th_tr async", "Thrown(TE { i: Inner { a: 5, b: 105 } })"),
         ("th_tr_enum", "Thrown(TE2 { c: X })"),
         ("th_tr_list", "Thrown(TE3 { l: [Inner { a: 5, b: 105 }] })"),
-        (
-            "th_tr_opt",
-            "Thrown(TE5 { o: Some(Inner { a: 5, b: 105 }) })",
-        ),
+        ("th_tr_opt", "Thrown(TE5 { o: Inner { a: 5, b: 105 } })"),
         (
             "th_tr2",
             "Thrown(Wrap { w: TE { i: Inner { a: 5, b: 105 } } })",
@@ -498,9 +495,9 @@ fn thrown_values_that_reach_a_changed_type_are_refused() {
         ("th_tuple", "Thrown((5, \"t\"))"),
         ("th_tuples", "Thrown([(Unrel { z: 5 }, [5, 5])])"),
         ("plain", "Ok(6)"),
-        ("th_list_union", "Thrown([Int(5), String(\"x\")])"),
-        ("th_map_union", "Thrown({\"a\": Int(5), \"b\": Bool(true)})"),
-        ("th_tuple_union", "Thrown((String(\"s\"), Int(5)))"),
+        ("th_list_union", "Thrown([5, \"x\"])"),
+        ("th_map_union", "Thrown({\"a\": 5, \"b\": true})"),
+        ("th_tuple_union", "Thrown((\"s\", 5))"),
         ("th_union_order", "Thrown(String(\"s\"))"),
         ("th_kept", "Thrown(5)"),
         ("th_kept_list", "Thrown([\"a\", \"z\"])"),
@@ -585,15 +582,12 @@ fn main() {
     show("one_mk true", block_on(one_mk(1)));
     show("one_id bool", block_on(one_id(Some(false))));
     show("one_id null", block_on(one_id(None)));
-    show("one_cls class", block_on(one_cls(Some(C0 { a: 1 }))));
+    let c0 = C0::new(1).unwrap();
+    show("one_cls class", block_on(one_cls(Some(&c0))));
     show("one_cls null", block_on(one_cls(None)));
-    let mut m = baml_bridge::Map::new();
-    m.insert("k".to_string(), Some(false));
-    let h = HoldOne {
-        v: Some(true),
-        l: vec![Some(C0 { a: 1 }), None],
-        m,
-    };
+    let l = ListRef::<Option<C0>>::new([Some(c0.clone()), None]).unwrap();
+    let m = MapRef::<String, Option<bool>>::new([("k", Some(false))]).unwrap();
+    let h = HoldOne::new(Some(true), &l, &m).unwrap();
     show("one_hold", block_on(one_hold(&h)));
     show("one_th", block_on(one_th(0)));
 }
@@ -609,18 +603,10 @@ fn unions_with_repeated_members_and_nested_nulls_decode() {
     let out = run_host(&host, &library);
     assert_eq!(line(&out, "rep_alias true"), "Ok(Bool(true))", "{out}");
     assert_eq!(line(&out, "rep_alias 5"), "Ok(Int(5))", "{out}");
-    assert_eq!(
-        line(&out, "rep_alias_list"),
-        "Ok([Int(5), Bool(true)])",
-        "{out}"
-    );
+    assert_eq!(line(&out, "rep_alias_list"), "Ok([5, true])", "{out}");
     assert_eq!(line(&out, "null_twice null"), "Ok(None)", "{out}");
     assert_eq!(line(&out, "null_twice 5"), "Ok(Some(Some(5)))", "{out}");
-    assert_eq!(
-        line(&out, "null_twice_list"),
-        "Ok([None, Some(Some(5))])",
-        "{out}"
-    );
+    assert_eq!(line(&out, "null_twice_list"), "Ok([null, 5])", "{out}");
     assert_eq!(line(&out, "one_mk null"), "Ok(None)", "{out}");
     assert_eq!(line(&out, "one_mk true"), "Ok(Some(true))", "{out}");
     assert_eq!(line(&out, "one_id bool"), "Ok(Some(false))", "{out}");
@@ -633,7 +619,7 @@ fn unions_with_repeated_members_and_nested_nulls_decode() {
     assert_eq!(line(&out, "one_cls null"), "Ok(None)", "{out}");
     assert_eq!(
         line(&out, "one_hold"),
-        r#"Ok(HoldOne { v: Some(true), l: [Some(C0 { a: 1 }), None], m: {"k": Some(false)} })"#,
+        r#"Ok(HoldOne { v: true, l: [C0 { a: 1 }, null], m: {"k": false} })"#,
         "{out}"
     );
     assert!(
@@ -724,7 +710,8 @@ fn main() {
         println!("id_l3 {k}: {}", block_on(id_l3(v.clone())).unwrap() == v);
         all.push(v);
     }
-    println!("id_l3s: {}", block_on(id_l3s(all.clone())).unwrap() == all);
+    let all_ref = ListRef::new(all).unwrap();
+    println!("id_l3s: {}", block_on(id_l3s(&all_ref)).unwrap() == all_ref);
     for k in [0, 1, 5] {
         let v = block_on(rep_opt(k)).unwrap();
         println!("rep_opt {k}: {v:?}");
@@ -745,20 +732,14 @@ fn nested_and_repeated_unions_round_trip() {
     let host = build_host("nested_host", &dir, NESTED_HOST);
     let out = run_host(&host, &library);
     let v = [
-        (
-            "Some(A(A { x: 1 }))",
-            r#"Instance { class: "A", fields: [("x", Int(1))] }"#,
-        ),
-        (
-            "Some(B(B { x: 2 }))",
-            r#"Instance { class: "B", fields: [("x", Int(2))] }"#,
-        ),
-        ("Some(Int(3))", "Int(3)"),
-        ("None", "Null"),
+        ("Some(A(A { x: 1 }))", "A { x: 1 }"),
+        ("Some(B(B { x: 2 }))", "B { x: 2 }"),
+        ("Some(Int(3))", "3"),
+        ("None", "null"),
     ];
-    for (k, (typed, dynamic)) in v.iter().enumerate() {
-        let n = format!("N {{ v: {typed} }}");
-        let u = format!(r#"Instance {{ class: "N", fields: [("v", {dynamic})] }}"#);
+    for (k, (typed, repr)) in v.iter().enumerate() {
+        let n = format!("N {{ v: {repr} }}");
+        let h = format!("H {{ u: {n}, v: {repr} }}");
         assert_eq!(
             line(&out, &format!("mk_v {k}")),
             format!("Ok({typed})"),
@@ -769,7 +750,6 @@ fn nested_and_repeated_unions_round_trip() {
             format!("Ok({n})"),
             "{out}"
         );
-        let h = format!("H {{ u: {u}, v: {typed} }}");
         assert_eq!(
             line(&out, &format!("mk_h {k}")),
             format!("Ok({h})"),
@@ -780,14 +760,14 @@ fn nested_and_repeated_unions_round_trip() {
             format!("Ok({h})"),
             "{out}"
         );
-        assert_eq!(
-            line(&out, &format!("mk_hu {k}")),
-            format!("Ok({u})"),
+        assert!(
+            line(&out, &format!("mk_hu {k}")).starts_with("Ok(RefHandle {")
+                && line(&out, &format!("mk_hu {k}")).contains(r#"class: Some("N")"#),
             "{out}"
         );
-        assert_eq!(
-            line(&out, &format!("th_u {k}")),
-            format!("Thrown({u})"),
+        assert!(
+            line(&out, &format!("th_u {k}")).starts_with("Thrown(RefHandle {")
+                && line(&out, &format!("th_u {k}")).contains(r#"class: Some("N")"#),
             "{out}"
         );
         assert_eq!(
@@ -807,7 +787,7 @@ fn nested_and_repeated_unions_round_trip() {
         );
         assert_eq!(
             line(&out, &format!("mk_tuple {k}")),
-            format!("Ok(({n}, {typed}))"),
+            format!("Ok(({n}, {repr}))"),
             "{out}"
         );
         assert_eq!(line(&out, &format!("id_n {k}")), "true", "{out}");
@@ -904,8 +884,9 @@ fn generics_after_restart(lib: &PathBuf) -> bool {
         let mut out = vec![0u8; 8192];
         unsafe { inst(id, args.as_ptr(), args.len(), &mut d, out.as_mut_ptr(), out.len(), &mut n) };
     }
+    let list_a = baml_sdk::ListRef::<String>::new(["a"]).unwrap();
     futures::executor::block_on(baml_sdk::ident(7i64)).ok() == Some(7)
-        && futures::executor::block_on(baml_sdk::first_of(vec!["a".to_string()])).ok().as_deref() == Some("a")
+        && futures::executor::block_on(baml_sdk::first_of(list_a)).ok().as_deref() == Some("a")
         && futures::executor::block_on(baml_sdk::ident("b".to_string())).ok().as_deref() == Some("b")
 }
 fn pending(n: usize, ms: i64) -> mpsc::Receiver<(Vec<bool>, Duration)> {
@@ -931,7 +912,8 @@ fn main() {
     assert_eq!(futures::executor::block_on(baml_sdk::nap(1)).unwrap(), 1);
     // Instantiated before the restart, so the SDK holds derived ids.
     assert_eq!(futures::executor::block_on(baml_sdk::ident(1i64)).unwrap(), 1);
-    assert_eq!(futures::executor::block_on(baml_sdk::first_of(vec![1i64])).unwrap(), 1);
+    let list_1 = baml_sdk::ListRef::<i64>::new([1i64]).unwrap();
+    assert_eq!(futures::executor::block_on(baml_sdk::first_of(list_1)).unwrap(), 1);
     match a[2].as_str() {
         "fast" => {
             let rx = pending(3, 3000);
@@ -1084,15 +1066,18 @@ fn main() {
         show(&format!("th_m {k}"), block_on(th_m(k)));
         all.push(m);
     }
-    println!("id_ml: {}", block_on(id_ml(all.clone())).unwrap() == all);
-    let mut map = baml_bridge::Map::new();
+    let ml = ListRef::new(all.clone()).unwrap();
+    println!("id_ml: {}", block_on(id_ml(&ml)).unwrap() == ml);
+    let map = MapRef::new(
+        all.iter()
+            .enumerate()
+            .map(|(i, m)| (format!("k{i}"), m.clone())),
+    )
+    .unwrap();
+    println!("id_mm: {}", block_on(id_mm(&map)).unwrap() == map);
     for (i, m) in all.iter().enumerate() {
-        map.insert(format!("k{i}"), m.clone());
-    }
-    println!("id_mm: {}", block_on(id_mm(map.clone())).unwrap() == map);
-    for (i, m) in all.iter().enumerate() {
-        let t = (m.clone(), i as i64);
-        println!("id_mt {i}: {}", block_on(id_mt(t.clone())).unwrap() == t);
+        let t = TupleRef::<(_, i64)>::new((m.clone(), i as i64)).unwrap();
+        println!("id_mt {i}: {}", block_on(id_mt(&t)).unwrap() == t);
     }
     for k in 0..2 {
         let a = block_on(mk_alone(k)).unwrap();
@@ -1111,9 +1096,9 @@ fn boxed_unions_and_nulls_inside_alias_unions_round_trip() {
     let host = build_host("boxed_host", &dir, BOXED_HOST);
     let out = run_host(&host, &library);
     for (k, node) in [
-        "Node { v: None }",
-        "Node { v: Some(Int(5)) }",
-        "Node { v: Some(Node(Node { v: Some(Int(7)) })) }",
+        "Node { v: null }",
+        "Node { v: 5 }",
+        "Node { v: Node { v: 7 } }",
     ]
     .iter()
     .enumerate()
@@ -1126,26 +1111,18 @@ fn boxed_unions_and_nulls_inside_alias_unions_round_trip() {
             "{out}"
         );
     }
-    assert!(
-        line(&out, "mk_p").contains("q: Some(Q(Q { p: Some(P(P { q: Some(Int(9))"),
-        "{out}"
-    );
+    assert!(line(&out, "mk_p").contains("q: Q { p: P { q: 9"), "{out}");
     assert_eq!(line(&out, "id_p"), "true", "{out}");
     for (k, m, mo, f) in [
-        (0, "None", "None", "F { v: None }"),
-        (1, "Some(Int(3))", "Some(Int(3))", "F { v: Some(Int(3)) }"),
+        (0, "None", "None", "F { v: null }"),
+        (1, "Some(Int(3))", "Some(Int(3))", "F { v: 3 }"),
         (
             2,
             "Some(C0(C0 { a: 1 }))",
             "Some(C0(C0 { a: 1 }))",
-            "F { v: Some(C0(C0 { a: 1 })) }",
+            "F { v: C0 { a: 1 } }",
         ),
-        (
-            3,
-            "Some(Bool(true))",
-            "Some(Bool(true))",
-            "F { v: Some(String(\"s\")) }",
-        ),
+        (3, "Some(Bool(true))", "Some(Bool(true))", "F { v: \"s\" }"),
     ] {
         assert_eq!(line(&out, &format!("mk_m {k}")), m, "{out}");
         assert_eq!(line(&out, &format!("id_m {k}")), "true", "{out}");
@@ -1526,20 +1503,16 @@ fn main() {
         .map(|i| {
             std::thread::spawn(move || {
                 futures::executor::block_on(async move {
-                    let d_a = sdk_alpha::describe(sdk_alpha::Tag {
-                        label: "hi".to_string(),
-                        count: i,
-                    })
-                    .await
-                    .expect("alpha describe");
+                    let tag_a = sdk_alpha::Tag::new("hi", i).expect("new alpha tag");
+                    let d_a = sdk_alpha::describe(&tag_a)
+                        .await
+                        .expect("alpha describe");
                     assert_eq!(d_a, format!("alpha:hi:{i}"));
 
-                    let d_b = sdk_beta::describe(sdk_beta::Tag {
-                        code: i,
-                        active: true,
-                    })
-                    .await
-                    .expect("beta describe");
+                    let tag_b = sdk_beta::Tag::new(i, true).expect("new beta tag");
+                    let d_b = sdk_beta::describe(&tag_b)
+                        .await
+                        .expect("beta describe");
                     assert_eq!(d_b, format!("beta:{i}:true"));
 
                     let app_a = sdk_alpha::apply(i, |x| Ok::<i64, std::convert::Infallible>(x * 2))

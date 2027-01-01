@@ -1,6 +1,7 @@
 """Roundtrip coverage for `baml_sdk.maps` — map Ty variants."""
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
+from baml_sdk import ListRef, MapRef
 from baml_sdk.maps import (
     Sentiment,
     Resume,
@@ -21,11 +22,19 @@ from baml_sdk.maps import (
 
 
 async def test_maps_round_trip_simple_map():
-    assert await round_trip_simple_map(m={"a": 1, "b": 2}) == {"a": 1, "b": 2}
+    m = MapRef[str, int]({"a": 1, "b": 2})
+    res = await round_trip_simple_map(m=m)
+    assert res is m
+    assert dict(res.items()) == {"a": 1, "b": 2}
 
 
 async def test_maps_round_trip_list_valued_map():
-    assert await round_trip_list_valued_map(m={"k": [1, 2]}) == {"k": [1, 2]}
+    inner = ListRef[int]([1, 2])
+    m = MapRef[str, ListRef[int]]({"k": inner})
+    res = await round_trip_list_valued_map(m=m)
+    assert res is m
+    assert res["k"] is inner
+    assert list(res["k"]) == [1, 2]
 
 
 async def test_maps_round_trip_sentiment():

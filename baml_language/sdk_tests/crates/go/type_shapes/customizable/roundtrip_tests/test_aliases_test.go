@@ -10,33 +10,55 @@ import (
 
 // Port of Python's test_aliases.py.
 func Test_round_trip_string_list(t *testing.T) {
-	want := baml_sdk.AliasesStringList{"a", "b"}
-	got, err := baml_sdk.AliasesRoundTripStringList(context.Background(), want)
-	if err != nil || !reflect.DeepEqual(got, want) {
+	ctx := context.Background()
+	want, err := baml_sdk.NewListRef[string](ctx, "a", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Close()
+	got, err := baml_sdk.AliasesRoundTripStringList(ctx, want)
+	if err != nil || got != want {
 		t.Fatalf("string list = %#v, %v, want %#v", got, err, want)
+	}
+	sl, err := got.Slice(ctx, 0, 2)
+	if err != nil || !reflect.DeepEqual(sl, []string{"a", "b"}) {
+		t.Fatalf("string list elements = %#v, %v", sl, err)
 	}
 }
 
-// Python recursive-alias tests are deferred with recursive unions.
-
-// RecList = int | RecList[]: a recursive alias, its union's struct breaking
-// the cycle.
+// RecList = int | RecList[]: a recursive alias.
 func Test_aliases_round_trip_rec_list(t *testing.T) {
 	ctx := context.Background()
-	one := baml_sdk.NewAliasesRecListFromInt(1)
+	one := baml_sdk.NewIntOrRecListListFromInt(1)
 	got, err := baml_sdk.AliasesRoundTripRecList(ctx, one)
-	if value, ok := got.AsInt(); err != nil || !ok || value != 1 {
+	if arm, ok := got.(baml_sdk.IntOrRecListListInt); err != nil || !ok || arm.Value != 1 {
 		t.Fatalf("rec list 1 = %#v, %v", got, err)
 	}
-	nested := baml_sdk.NewAliasesRecListFromRecListList([]baml_sdk.AliasesRecList{
-		baml_sdk.NewAliasesRecListFromInt(1),
-		baml_sdk.NewAliasesRecListFromRecListList([]baml_sdk.AliasesRecList{
-			baml_sdk.NewAliasesRecListFromInt(2),
-			baml_sdk.NewAliasesRecListFromInt(3),
-		}),
-	})
+	innerList, err := baml_sdk.NewListRef[baml_sdk.AliasesRecList](
+		ctx,
+		baml_sdk.NewIntOrRecListListFromInt(2),
+		baml_sdk.NewIntOrRecListListFromInt(3),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer innerList.Close()
+	outerList, err := baml_sdk.NewListRef[baml_sdk.AliasesRecList](
+		ctx,
+		baml_sdk.NewIntOrRecListListFromInt(1),
+		baml_sdk.NewIntOrRecListListFromRecListList(innerList),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outerList.Close()
+	nested := baml_sdk.NewIntOrRecListListFromRecListList(outerList)
 	got, err = baml_sdk.AliasesRoundTripRecList(ctx, nested)
-	if err != nil || !reflect.DeepEqual(got, nested) {
-		t.Fatalf("rec list [1, [2, 3]] = %#v, %v", got, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotOuter, ok := got.(baml_sdk.IntOrRecListListRecListList)
+	if !ok || gotOuter.Value != outerList {
+		t.Fatalf("rec list [1, [2, 3]] = %#v, want %#v", got, outerList)
 	}
 }

@@ -381,6 +381,7 @@ impl PythonNames {
                 if parent.is_empty() {
                     reserved.extend(NATIVE_MODULE_NAMES.iter().copied());
                     reserved.push("init_native");
+                    reserved.extend(crate::native::BRIDGE3_ROOT_EXPORTS.iter().copied());
                 }
             }
             for (entry, generated, reason) in allocate(entries, &reserved, self.convention) {
@@ -435,6 +436,7 @@ impl PythonNames {
                 if leaf.segments.is_empty() {
                     reserved.push("init_native");
                     reserved.extend(NATIVE_MODULE_NAMES.iter().copied());
+                    reserved.extend(crate::native::BRIDGE3_ROOT_EXPORTS.iter().copied());
                 }
             }
             let mut used: HashSet<String> = reserved.iter().map(|s| (*s).to_string()).collect();

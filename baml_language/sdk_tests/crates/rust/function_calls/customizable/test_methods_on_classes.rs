@@ -20,20 +20,22 @@ fn test_methods_on_classes_method_bindings_exist() {
     // Static bindings hang off the class; instance bindings carry `self`.
     // python asserts `callable(...)`; in Rust, naming each binding as a
     // function item is the (compile-time) assertion.
-    let _ = (Greeter::create, Greeter::who, Greeter::greet);
+    let _ = |name: String| Greeter::create(name);
+    let _ = Greeter::who;
+    let _ = |g: Greeter, msg: String| async move { g.greet(msg).await };
 }
 
 #[tokio::test]
 async fn test_methods_on_classes_static_create_round_trips() {
     // `isinstance(g, Greeter)` is the ascribed type.
     let g: Greeter = Greeter::create("ada".to_string()).await.unwrap();
-    assert_eq!(g.name, "ada");
+    assert_eq!(g.name().unwrap(), "ada");
 }
 
 #[tokio::test]
 async fn test_methods_on_classes_static_create_async_round_trips() {
     let g: Greeter = Greeter::create("grace".to_string()).await.unwrap();
-    assert_eq!(g.name, "grace");
+    assert_eq!(g.name().unwrap(), "grace");
 }
 
 #[tokio::test]

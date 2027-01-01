@@ -17,7 +17,7 @@
 //! parameterized receiver is a turbofished struct literal
 //! (`GenericBox::<i64> { .. }`).
 
-use baml_sdk::baml_bridge::Map;
+use baml_sdk::{ListRef, MapRef};
 // ADAPTATION(rust): the `T | string | null` union enum is named for its arms
 // (`StringOrT`), not its declaring field (python's `ContainerShapesMixed`).
 use baml_sdk::generic_tests::{
@@ -38,17 +38,11 @@ async fn test_generic_calls_identity_explicit() {
     assert_eq!(identity::<i64>(5).await.unwrap(), 5);
     assert_eq!(identity::<String>("hi".to_string()).await.unwrap(), "hi");
 
-    let pair = StringIntPair {
-        my_string: "a".to_string(),
-        my_int: 1,
-    };
+    let pair = StringIntPair::new("a", 1).unwrap();
     assert_eq!(identity::<StringIntPair>(pair.clone()).await.unwrap(), pair);
 
-    let boxed = GenericBox::<GenericBox<String>> {
-        value: GenericBox::<String> {
-            value: "hello".to_string(),
-        },
-    };
+    let inner = GenericBox::<String>::new_("hello".to_string()).unwrap();
+    let boxed = GenericBox::<GenericBox<String>>::new_(inner).unwrap();
     assert_eq!(
         identity::<GenericBox<GenericBox<String>>>(boxed.clone())
             .await
@@ -56,13 +50,12 @@ async fn test_generic_calls_identity_explicit() {
         boxed
     );
 
-    let triple = GenericTriple::<GenericBox<String>, f64, bool> {
-        first: GenericBox::<String> {
-            value: "hello".to_string(),
-        },
-        second: vec![1.1, 2.2],
-        third: Map::from([("lorem".to_string(), true), ("ipsum".to_string(), false)]),
-    };
+    let triple = GenericTriple::<GenericBox<String>, f64, bool>::new(
+        GenericBox::<String>::new_("hello".to_string()).unwrap(),
+        ListRef::<f64>::new([1.1, 2.2]).unwrap(),
+        MapRef::<String, bool>::new([("lorem", true), ("ipsum", false)]).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         identity::<GenericTriple<GenericBox<String>, f64, bool>>(triple.clone())
             .await
@@ -113,10 +106,7 @@ async fn test_generic_calls_tag_or_value_explicit() {
         .await
         .unwrap();
     assert_eq!(none, some);
-    let pair = StringIntPair {
-        my_string: "b".to_string(),
-        my_int: 2,
-    };
+    let pair = StringIntPair::new("b", 2).unwrap();
     assert!(
         tag_or_value::<StringIntPair>(StringOrT::T(pair))
             .await
@@ -132,16 +122,19 @@ async fn test_generic_calls_make_triple_explicit() {
     // A=int, B=str, C=bool, bound positionally by the subscript.
     let t = make_triple::<i64, String, bool>(
         1,
-        vec!["a".to_string(), "b".to_string()],
-        Map::from([("k".to_string(), true)]),
+        ListRef::<String>::new(["a", "b"]).unwrap(),
+        MapRef::<String, bool>::new([("k", true)]).unwrap(),
     )
     .await
     .unwrap();
     // DIVERGENCE(rust): python's `isinstance(t, GenericTriple)` is guaranteed
     // here by the static return type.
-    assert_eq!(t.first, 1);
-    assert_eq!(t.second, ["a", "b"]);
-    assert_eq!(t.third, Map::from([("k".to_string(), true)]));
+    assert_eq!(t.first().unwrap(), 1);
+    assert_eq!(t.second().unwrap().slice(0, 2).unwrap(), ["a", "b"]);
+    assert_eq!(
+        t.third().unwrap().entries().unwrap(),
+        vec![("k".to_string(), true)]
+    );
 }
 
 // --- one_type_arg<T>() / two_type_args<A,B>() : return-position-only TypeVars -
@@ -199,7 +192,7 @@ async fn test_generic_calls_consume_int_wrapper_baseline() {
     // breaks, the generic *class* boundary regressed independent of TypeVar
     // binding.
     assert_eq!(
-        consume_int_wrapper(GenericBox::<i64> { value: 9 })
+        consume_int_wrapper(GenericBox::<i64>::new_(9).unwrap())
             .await
             .unwrap(),
         9
@@ -214,7 +207,7 @@ async fn test_generic_calls_consume_int_wrapper_baseline() {
 async fn test_generic_calls_genericbox_get_explicit() {
     // `GenericBox[int](...)` carries the type arg; the host recovers it from
     // the receiver and seeds it as the method frame's class-level `T`.
-    let b = GenericBox::<i64> { value: 5 };
+    let b = GenericBox::<i64>::new_(5).unwrap();
     assert_eq!(b.get().await.unwrap(), "int");
 }
 
@@ -223,7 +216,7 @@ async fn test_generic_calls_genericbox_get_explicit() {
 #[tokio::test]
 async fn test_generic_calls_genericbox_pair_with_explicit() {
     // `T` from the `GenericBox[int]` receiver, `U` from the method subscript.
-    let b = GenericBox::<i64> { value: 5 };
+    let b = GenericBox::<i64>::new_(5).unwrap();
     assert_eq!(
         b.pair_with::<String>("hello world".to_string())
             .await
@@ -245,7 +238,7 @@ async fn test_generic_calls_genericbox_new_static_explicit() {
     let boxed = GenericBox::<i64>::new(5).await.unwrap();
     // DIVERGENCE(rust): python's `isinstance(box, GenericBox)` is guaranteed
     // by the static return type.
-    assert_eq!(boxed.value, 5);
+    assert_eq!(boxed.value().unwrap(), 5);
 }
 
 #[tokio::test]
@@ -256,7 +249,7 @@ async fn test_generic_calls_generic_static_infers_binding() {
     // the associated function (arbitrary here — the static consumes no class
     // params and sends none on the wire).
     let boxed = GenericBox::<()>::new(5).await.unwrap();
-    assert_eq!(boxed.value, 5);
+    assert_eq!(boxed.value().unwrap(), 5);
 }
 
 // --- NamedStatic<A,B,C>.make<D,E> : static TypeVar names DIFFER from the class -
@@ -298,16 +291,11 @@ fn test_generic_calls_instance_method_unparameterized_receiver_raises() {
 
 #[tokio::test]
 async fn test_generic_calls_extract_explicit() {
-    let pair = GenericPair::<GenericPair<i64, String>, GenericPair<bool, f64>> {
-        first: GenericPair::<i64, String> {
-            first: 1,
-            second: "a".to_string(),
-        },
-        second: GenericPair::<bool, f64> {
-            first: true,
-            second: 1.5,
-        },
-    };
+    let pair = GenericPair::<GenericPair<i64, String>, GenericPair<bool, f64>>::new(
+        GenericPair::<i64, String>::new(1, "a".to_string()).unwrap(),
+        GenericPair::<bool, f64>::new(true, 1.5).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         extract::<i64, String, bool, f64>(pair).await.unwrap(),
         "int | string | bool | float"
@@ -326,13 +314,8 @@ async fn test_generic_calls_parse_as_explicit() {
     let pair = parse_as::<StringIntPair>(r#"{"my_string": "x", "my_int": 3}"#.to_string())
         .await
         .unwrap();
-    assert_eq!(
-        pair,
-        StringIntPair {
-            my_string: "x".to_string(),
-            my_int: 3,
-        }
-    );
+    assert_eq!(pair.my_string().unwrap(), "x");
+    assert_eq!(pair.my_int().unwrap(), 3);
     assert_eq!(parse_as::<i64>("42".to_string()).await.unwrap(), 42);
 }
 
@@ -345,22 +328,13 @@ async fn test_generic_calls_parse_as_explicit() {
 #[tokio::test]
 async fn test_generic_calls_second_of_explicit() {
     assert_eq!(
-        second_of::<String>(GenericPair::<i64, String> {
-            first: 1,
-            second: "hi".to_string(),
-        })
-        .await
-        .unwrap(),
+        second_of::<String>(GenericPair::<i64, String>::new(1, "hi".to_string()).unwrap())
+            .await
+            .unwrap(),
         "hi"
     );
-    let pair = StringIntPair {
-        my_string: "z".to_string(),
-        my_int: 9,
-    };
-    let p = GenericPair::<i64, StringIntPair> {
-        first: 0,
-        second: pair.clone(),
-    };
+    let pair = StringIntPair::new("z", 9).unwrap();
+    let p = GenericPair::<i64, StringIntPair>::new(0, pair.clone()).unwrap();
     assert_eq!(second_of::<StringIntPair>(p).await.unwrap(), pair);
 }
 
@@ -368,16 +342,8 @@ async fn test_generic_calls_second_of_explicit() {
 
 #[tokio::test]
 async fn test_generic_calls_list_head_explicit() {
-    // Provisional: the recursive `next` field is assumed to codegen boxed
-    // (`Option<Box<GenericRecursive<T>>>`) — a recursive Rust struct needs the
-    // indirection.
-    let linked_list = GenericRecursive::<i64> {
-        value: 7,
-        next: Some(Box::new(GenericRecursive::<i64> {
-            value: 8,
-            next: None,
-        })),
-    };
+    let tail = GenericRecursive::<i64>::new(8, None).unwrap();
+    let linked_list = GenericRecursive::<i64>::new(7, Some(&tail)).unwrap();
     assert_eq!(list_head::<i64>(linked_list).await.unwrap(), 7);
 }
 
@@ -398,17 +364,25 @@ async fn test_generic_calls_choose_explicit() {
 
 #[tokio::test]
 async fn test_generic_calls_read_items_explicit() {
-    let container = ContainerShapes::<i64> {
-        item: 1,
-        items: vec![1, 2, 3],
-        by_key: Map::from([("k".to_string(), 4)]),
-        maybe: None,
+    let container = ContainerShapes::<i64>::new(
+        1,
+        ListRef::<i64>::new([1, 2, 3]).unwrap(),
+        MapRef::<String, i64>::new([("k", 4)]).unwrap(),
+        None,
         // The `T | string | null` union field codegens as an `Option` of the
         // generated union enum (`StringOrT<T>`), so the null arm is a bare
         // `None`.
-        mixed: None,
-    };
-    assert_eq!(read_items::<i64>(container).await.unwrap(), vec![1, 2, 3]);
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        read_items::<i64>(container)
+            .await
+            .unwrap()
+            .slice(0, 3)
+            .unwrap(),
+        vec![1, 2, 3]
+    );
 }
 
 // ===========================================================================
@@ -422,7 +396,7 @@ async fn test_generic_calls_wrap_explicit() {
     let w = wrap::<i64>(5).await.unwrap();
     // DIVERGENCE(rust): python's `isinstance(w, GenericBox)` is guaranteed by
     // the static return type.
-    assert_eq!(w.value, 5);
+    assert_eq!(w.value().unwrap(), 5);
 }
 
 // ===========================================================================
@@ -454,7 +428,7 @@ async fn test_generic_calls_make_int_box_reified() {
     let boxed = make_int_box().await.unwrap();
     let name = _type_args(&boxed);
     assert!(name.contains("GenericBox") && name.contains("i64"));
-    assert_eq!(boxed.value, 7);
+    assert_eq!(boxed.value().unwrap(), 7);
 }
 
 // --- make_int_container() -> ContainerShapes<int> : one TypeVar, many fields -
@@ -466,15 +440,18 @@ async fn test_generic_calls_make_int_container_reified() {
     let c = make_int_container().await.unwrap();
     let name = _type_args(&c);
     assert!(name.contains("ContainerShapes") && name.contains("i64"));
-    assert_eq!(c.item, 1);
-    assert_eq!(c.items, vec![1, 2, 3]);
-    assert_eq!(c.by_key, Map::from([("k".to_string(), 4)]));
-    assert_eq!(c.maybe, None);
+    assert_eq!(c.item().unwrap(), 1);
+    assert_eq!(c.items().unwrap().slice(0, 3).unwrap(), vec![1, 2, 3]);
+    assert_eq!(
+        c.by_key().unwrap().entries().unwrap(),
+        vec![("k".to_string(), 4)]
+    );
+    assert_eq!(c.maybe().unwrap(), None);
     // The reified `T | string | null` union field decodes as an `Option` of
     // the generated union enum, one variant per non-null arm, named after
     // the arm (`StringOrT<i64>` here — decode trial order is declaration
     // order, so the value lands in the `T` variant).
-    assert_eq!(c.mixed, Some(StringOrT::T(5)));
+    assert_eq!(c.mixed().unwrap(), Some(StringOrT::T(5)));
 }
 
 // --- make_nested_box() -> GenericBox<GenericBox<int>> : nested generic arg ---
@@ -487,9 +464,10 @@ async fn test_generic_calls_make_nested_box_reified() {
     // The outer box's single type arg is itself the parametrized `GenericBox[int]`.
     let outer_name = _type_args(&outer);
     assert!(outer_name.contains("GenericBox") && outer_name.contains("i64"));
-    let inner_name = _type_args(&outer.value);
+    let inner = outer.value().unwrap();
+    let inner_name = _type_args(&inner);
     assert!(inner_name.contains("GenericBox") && inner_name.contains("i64"));
-    assert_eq!(outer.value.value, 9);
+    assert_eq!(inner.value().unwrap(), 9);
 }
 
 // --- make_int_str_bool_triple() -> GenericTriple<int, string, bool> ---------
@@ -506,7 +484,10 @@ async fn test_generic_calls_make_int_str_bool_triple_reified() {
             && name.contains("String")
             && name.contains("bool")
     );
-    assert_eq!(t.first, 1);
-    assert_eq!(t.second, ["a", "b"]);
-    assert_eq!(t.third, Map::from([("k".to_string(), true)]));
+    assert_eq!(t.first().unwrap(), 1);
+    assert_eq!(t.second().unwrap().slice(0, 2).unwrap(), ["a", "b"]);
+    assert_eq!(
+        t.third().unwrap().entries().unwrap(),
+        vec![("k".to_string(), true)]
+    );
 }

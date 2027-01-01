@@ -376,6 +376,7 @@ pub struct Program {
     pub not_exported: Vec<NotExported>,
     by_class: HashMap<usize, TypeId>,
     by_enum: HashMap<usize, TypeId>,
+    by_iface: HashMap<usize, TypeId>,
     by_name: HashMap<String, TypeId>,
     interfaces: HashMap<TypeId, ThinPtr<InterfaceObject>>,
     pub aliases: Vec<AliasDef>,
@@ -593,6 +594,7 @@ impl Program {
             not_exported: manifest.not_exported.clone(),
             by_class: b.by_class,
             by_enum: b.by_enum,
+            by_iface: b.by_iface,
             by_name,
             interfaces: b.interfaces,
             aliases,
@@ -1091,7 +1093,18 @@ impl Program {
                 params: f
                     .params
                     .iter()
-                    .map(|p| Some(RealizedFunctionParamTy::required(None, r(p)?)))
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let ty = r(p)?;
+                        let param = match f.param_layout.get(i).and_then(Option::as_deref) {
+                            Some(name) => RealizedFunctionParamTy::optional(
+                                (!name.is_empty()).then(|| baml_type::Name::new(name)),
+                                ty,
+                            ),
+                            None => RealizedFunctionParamTy::required(None, ty),
+                        };
+                        Some(param)
+                    })
                     .collect::<Option<_>>()?,
                 ret: Box::new(r(&f.ret)?),
                 throws: Box::new(r(&f.throws)?),
@@ -1245,6 +1258,27 @@ impl Program {
     fn alias_head(&self, i: u32) -> Option<TypeHead> {
         let obj = self.aliases.get(i as usize)?.runtime?;
         Some(unsafe { TypeHead::new(obj.as_ref().type_tag, obj.cast::<Object>()) })
+    }
+
+    /// Lowers a runtime [`TypeHead`] into a wire-serializable [`baml_type::realized_wire::WireHead`].
+    pub fn wire_head(&self, head: &TypeHead) -> baml_type::realized_wire::WireHead {
+        let decl = head.declaration();
+        let ptr = decl.addr().as_ptr() as usize;
+        let describe_type_id = match layout_of(decl) {
+            ObjectLayout::Class => self.by_class.get(&ptr).copied(),
+            ObjectLayout::Enum => self.by_enum.get(&ptr).copied(),
+            ObjectLayout::Interface => self.by_iface.get(&ptr).copied(),
+            _ => None,
+        };
+        let qualified_name = match describe_type_id {
+            Some(id) => self.types[id as usize].qualified_name.clone(),
+            None => baml_type::HeadDisplay::head_display_name(head),
+        };
+        baml_type::realized_wire::WireHead::new(
+            head.type_tag().raw(),
+            describe_type_id,
+            qualified_name,
+        )
     }
 }
 
@@ -2099,6 +2133,7 @@ mod tests {
             not_exported: Vec::new(),
             by_class: HashMap::default(),
             by_enum: HashMap::default(),
+            by_iface: HashMap::default(),
             by_name,
             interfaces: HashMap::default(),
             aliases: Vec::new(),
