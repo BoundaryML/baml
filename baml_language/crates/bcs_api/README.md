@@ -19,7 +19,7 @@ The workspace dependency configures `bcs_api` with `default-features = false` so
 - `store(endpoint: &Endpoint)` (`auth`): opens the endpoint-scoped login cache under `$BAML_HOME` (default `~/.baml`, falling back to `.baml`).
 - `services_endpoint(api: &Endpoint)` (`cloud`): resolves the Boundary control plane from `BOUNDARY_CLOUD_SERVICES_URL`, defaulting to `DEFAULT_SERVICES_URL` (`https://services.cloud.boundaryml.com`) only when `api` is `DEFAULT_API_URL`. Not configurable in `baml.toml`; non-default API gateways require `BOUNDARY_CLOUD_SERVICES_URL` so a login's token is never sent to an unrelated control plane.
 - `studio_endpoint(api: &Endpoint)` (`cloud`): resolves the Boundary Studio URL from `BOUNDARY_STUDIO_URL`, defaulting to `Some(DEFAULT_STUDIO_URL)` (`https://cloud.boundaryml.com`) only when `api` is `DEFAULT_API_URL`, and `Ok(None)` otherwise.
-- `diagnostics` (`auth`): credential-safe failure classification (`FailureKind`, `Context`, `CredentialSource`, `Operation`, `Outcome`, `RecordingOverride`, `Diagnostic`, `ReportedError`). Hosts supply the `Outcome` appropriate to the operation.
+- `diagnostics` (`auth`): credential-safe failure classification (`FailureKind`, `Context`, `CredentialSource`, `Operation`, `Outcome`, `Diagnostic`, `ReportedError`). Hosts supply the `Outcome` appropriate to the operation.
 
 ## Re-exports from `bcs-sdk`
 

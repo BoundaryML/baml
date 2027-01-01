@@ -11,9 +11,6 @@ repository = { workspace = true }
 license = { workspace = true }
 description = "Chunk-backed telemetry processing and storage recycling"
 
-[features]
-diagnostics = [ "bex_chunkedringbuffer/diagnostics", "btel_snapshot/stats", "dep:tracing" ]
-
 [lints]
 workspace = true
 
@@ -24,7 +21,6 @@ btel_settings = { workspace = true }
 btel_snapshot = { workspace = true }
 btel_types = { workspace = true }
 rustc-hash = { workspace = true }
-tracing = { workspace = true, optional = true }
 web-time = { workspace = true }
 
 [dev-dependencies]

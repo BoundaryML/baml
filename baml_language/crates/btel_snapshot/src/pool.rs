@@ -20,7 +20,7 @@ use std::{
 
 use btel_settings::layout::Padded;
 
-#[cfg(any(test, feature = "stats"))]
+#[cfg(test)]
 use crate::arena::Counters;
 use crate::{Builder, arena::Meter, graph::Graph, shape::Shape};
 
@@ -85,17 +85,17 @@ pub struct PoolStats {
     pub idle_bytes: usize,
     pub held_bytes: usize,
     pub budget_bytes: usize,
-    #[cfg(any(test, feature = "stats"))]
+    #[cfg(test)]
     pub peak_held_bytes: usize,
-    #[cfg(any(test, feature = "stats"))]
+    #[cfg(test)]
     pub overage_acquisitions: usize,
-    #[cfg(any(test, feature = "stats"))]
+    #[cfg(test)]
     pub allocated_bytes: usize,
     /// The most `allocated_bytes` has been, counting an arena's old and new
     /// allocation together while it grows.
-    #[cfg(any(test, feature = "stats"))]
+    #[cfg(test)]
     pub peak_accounted_bytes: usize,
-    #[cfg(any(test, feature = "stats"))]
+    #[cfg(test)]
     pub growths: usize,
 }
 
@@ -117,13 +117,13 @@ pub(crate) struct Pool {
     /// its own: producers charge it while the processor and the pool's lock
     /// holders uncharge.
     held: Padded<AtomicUsize>,
-    #[cfg(any(test, feature = "stats"))]
+    #[cfg(test)]
     peak_held: AtomicUsize,
-    #[cfg(any(test, feature = "stats"))]
+    #[cfg(test)]
     overage_acquisitions: AtomicUsize,
     limits: Limits,
     config: PoolConfig,
-    #[cfg(any(test, feature = "stats"))]
+    #[cfg(test)]
     counters: Arc<Counters>,
 }
 /// Runtime-owned pool. A capture or snapshot that outlives it frees its own
@@ -153,9 +153,9 @@ impl Storage {
         if let Some(pool) = self.home.upgrade() {
             if now >= before {
                 let added = now - before;
-                #[cfg_attr(not(any(test, feature = "stats")), expect(unused_variables))]
+                #[cfg_attr(not(test), expect(unused_variables))]
                 let held = pool.held.0.fetch_add(added, Ordering::Relaxed);
-                #[cfg(any(test, feature = "stats"))]
+                #[cfg(test)]
                 pool.peak_held.fetch_max(held + added, Ordering::Relaxed);
             } else {
                 pool.held.0.fetch_sub(before - now, Ordering::Relaxed);
@@ -221,13 +221,13 @@ impl SnapshotPool {
             }),
             budget: budget_bytes,
             held: Padded(AtomicUsize::new(0)),
-            #[cfg(any(test, feature = "stats"))]
+            #[cfg(test)]
             peak_held: AtomicUsize::new(0),
-            #[cfg(any(test, feature = "stats"))]
+            #[cfg(test)]
             overage_acquisitions: AtomicUsize::new(0),
             limits,
             config,
-            #[cfg(any(test, feature = "stats"))]
+            #[cfg(test)]
             counters: Arc::default(),
         }))
     }
@@ -251,7 +251,7 @@ impl SnapshotPool {
     /// probing for the budget to open ([`btel_settings::overage`]). Waits
     /// only for the pool itself, which is as brief as returning a storage.
     pub fn acquire_beyond_budget(&self) -> Builder {
-        #[cfg(any(test, feature = "stats"))]
+        #[cfg(test)]
         self.0.overage_acquisitions.fetch_add(1, Ordering::Relaxed);
         let state = self
             .0
@@ -275,14 +275,14 @@ impl SnapshotPool {
         } else {
             state.allocated += 1;
             state.misses += 1;
-            #[cfg(any(test, feature = "stats"))]
+            #[cfg(test)]
             pool.counters.add(std::mem::size_of::<Storage>());
             Box::new(Storage {
                 home: Arc::downgrade(pool),
                 charged: AtomicUsize::new(0),
                 limits: pool.limits,
                 meter: Meter {
-                    #[cfg(any(test, feature = "stats"))]
+                    #[cfg(test)]
                     counters: Arc::clone(&pool.counters),
                 },
                 graph: Graph::default(),
@@ -313,15 +313,15 @@ impl SnapshotPool {
             idle_bytes: s.idle_bytes,
             held_bytes: self.0.held.0.load(Ordering::Relaxed),
             budget_bytes: self.0.budget,
-            #[cfg(any(test, feature = "stats"))]
+            #[cfg(test)]
             peak_held_bytes: self.0.peak_held.load(Ordering::Relaxed),
-            #[cfg(any(test, feature = "stats"))]
+            #[cfg(test)]
             overage_acquisitions: self.0.overage_acquisitions.load(Ordering::Relaxed),
-            #[cfg(any(test, feature = "stats"))]
+            #[cfg(test)]
             allocated_bytes: self.0.counters.bytes.load(Ordering::Relaxed),
-            #[cfg(any(test, feature = "stats"))]
+            #[cfg(test)]
             peak_accounted_bytes: self.0.counters.peak.load(Ordering::Relaxed),
-            #[cfg(any(test, feature = "stats"))]
+            #[cfg(test)]
             growths: self.0.counters.growths.load(Ordering::Relaxed),
         }
     }
@@ -357,6 +357,6 @@ fn recycle(mut storage: Box<Storage>) {
         }
         state.allocated -= 1;
     }
-    #[cfg(any(test, feature = "stats"))]
+    #[cfg(test)]
     storage.meter.counters.remove(bytes);
 }

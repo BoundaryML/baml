@@ -6,19 +6,17 @@
 
 pub mod context;
 mod definitions;
-mod function_lookup;
 mod functions;
 mod recording;
 use std::{
     cell::Cell,
     mem::size_of,
     num::NonZeroU64,
-    sync::atomic::{AtomicU16, AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use btel_settings::identity::ID_RANGE_SIZE;
 pub use definitions::{Definition, DefinitionBlob, DefinitionCell};
-pub use function_lookup::{FunctionLookup, FunctionRegistration};
 pub use functions::*;
 pub use recording::{
     BuildOrigin, BuildRecord, BuildRegistration, GitHash, GitInfo, PackageRecord, ProcessExit,
@@ -50,63 +48,6 @@ impl TelemetryId {
         }
     }
 }
-
-/// Index into an engine-owned table of immutable, resolved policies.
-///
-/// The atomic lives once per function, rather than once per invocation. Policy
-/// changes are intentionally observed by calls already in flight when they
-/// complete.
-#[repr(transparent)]
-pub struct TelemetryPolicyId(AtomicU16);
-
-impl TelemetryPolicyId {
-    pub const NONE: u16 = 0;
-
-    #[inline(always)]
-    pub const fn none() -> Self {
-        Self(AtomicU16::new(Self::NONE))
-    }
-
-    #[inline(always)]
-    pub fn load(&self) -> u16 {
-        self.0.load(Ordering::Acquire)
-    }
-
-    #[inline(always)]
-    pub fn store(&self, policy_id: u16) {
-        self.0.store(policy_id, Ordering::Release);
-    }
-}
-
-impl Default for TelemetryPolicyId {
-    fn default() -> Self {
-        Self::none()
-    }
-}
-
-impl Clone for TelemetryPolicyId {
-    fn clone(&self) -> Self {
-        Self(AtomicU16::new(self.load()))
-    }
-}
-
-impl std::fmt::Debug for TelemetryPolicyId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("TelemetryPolicyId")
-            .field(&self.load())
-            .finish()
-    }
-}
-
-impl PartialEq for TelemetryPolicyId {
-    fn eq(&self, other: &Self) -> bool {
-        self.load() == other.load()
-    }
-}
-
-impl Eq for TelemetryPolicyId {}
-
-const _: () = assert!(size_of::<TelemetryPolicyId>() == 2);
 
 #[derive(Clone, Copy)]
 struct IdRange {

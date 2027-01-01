@@ -43,7 +43,7 @@ pub use graph::{
 pub use hash::CasId;
 pub use pool::{Limits, PoolConfig, PoolStats, SnapshotPool};
 pub use shape::{BlobIndex, REFERENCE_WEIGHT, ShapePolicy, Shaper};
-#[cfg(any(test, feature = "stats"))]
+#[cfg(test)]
 pub use snapshot::CaptureStats;
 pub use snapshot::{Blob, Snapshot};
 pub use split::{Kept, Leaf, Split, Structure};

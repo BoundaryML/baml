@@ -89,31 +89,6 @@ pub struct Stats {
     pub sealed_records: usize,
     pub wakeups: usize,
 }
-#[cfg(feature = "diagnostics")]
-#[derive(Default)]
-struct Diagnostics {
-    exhausted_waits: AtomicUsize,
-    overage_allocations: AtomicUsize,
-    peak_overage_chunks: AtomicUsize,
-}
-
-#[cfg(feature = "diagnostics")]
-impl Diagnostics {
-    fn overage_allocation(&self, overage: usize) {
-        self.overage_allocations.fetch_add(1, Ordering::Relaxed);
-        self.peak_overage_chunks
-            .fetch_max(overage, Ordering::Relaxed);
-    }
-}
-
-#[cfg(feature = "diagnostics")]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct PoolDiagnostics {
-    pub exhausted_waits: usize,
-    pub overage_allocations: usize,
-    pub peak_overage_chunks: usize,
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProducerStats {
     pub allocations: usize,
@@ -213,8 +188,6 @@ struct Shared<T, S> {
     span_free: Padded<AtomicUsize>,
     timing_overage: Padded<AtomicUsize>,
     span_overage: Padded<AtomicUsize>,
-    #[cfg(feature = "diagnostics")]
-    diagnostics: Diagnostics,
     config: Config,
     wake_batch: usize,
 }
@@ -296,8 +269,7 @@ impl<T, S> Shared<T, S> {
                 // Reserved allocations also count: two writers cannot both
                 // allocate the last slot while allocation runs outside the lock.
                 lane.allocated += 1;
-                let over = lane.overage();
-                overage.store(over, Ordering::Relaxed);
+                overage.store(lane.overage(), Ordering::Relaxed);
                 if !within {
                     // The ready queue was sized for the lanes: every chunk
                     // beyond them needs its descriptor slot too, so sealing
@@ -312,8 +284,6 @@ impl<T, S> Shared<T, S> {
                 stats.allocations += 1;
                 if !within {
                     stats.overage_allocations += 1;
-                    #[cfg(feature = "diagnostics")]
-                    self.diagnostics.overage_allocation(over);
                 }
                 let mut guard = FailureGuard {
                     shared: self,
@@ -335,10 +305,6 @@ impl<T, S> Shared<T, S> {
             }
             if wait.is_none() {
                 stats.exhausted_waits += 1;
-                #[cfg(feature = "diagnostics")]
-                self.diagnostics
-                    .exhausted_waits
-                    .fetch_add(1, Ordering::Relaxed);
             }
             let wait = wait.get_or_insert_with(sync::Wait::begin);
             // Do not fight the recycler for its mutex while the pool is empty.
@@ -469,8 +435,6 @@ impl<T: Send, S: Send> ChunkPool<T, S> {
                 span_free: Padded(AtomicUsize::new(if config.preallocate { span } else { 0 })),
                 timing_overage: Padded(AtomicUsize::new(0)),
                 span_overage: Padded(AtomicUsize::new(0)),
-                #[cfg(feature = "diagnostics")]
-                diagnostics: Diagnostics::default(),
                 config,
                 // At most half a lane, so deferring the wake never keeps a
                 // producer waiting for a chunk the consumer could return.
@@ -634,15 +598,6 @@ impl<T: Send, S: Send> ChunkPool<T, S> {
     }
     pub fn is_failed(&self) -> bool {
         self.shared.status.load(Ordering::Acquire) == FAILED
-    }
-    #[cfg(feature = "diagnostics")]
-    pub fn diagnostics(&self) -> PoolDiagnostics {
-        let d = &self.shared.diagnostics;
-        PoolDiagnostics {
-            exhausted_waits: d.exhausted_waits.load(Ordering::Relaxed),
-            overage_allocations: d.overage_allocations.load(Ordering::Relaxed),
-            peak_overage_chunks: d.peak_overage_chunks.load(Ordering::Relaxed),
-        }
     }
     pub fn stats(&self) -> Stats {
         let s = self.shared.lock();

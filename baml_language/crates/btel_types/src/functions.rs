@@ -157,19 +157,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn high_ids_do_not_alias_static_functions() {
-        let mut lookup = crate::FunctionLookup::default();
-        let static_id = lookup
-            .register_static(10, &crate::FunctionRegistration::default())
-            .unwrap();
-        let high_id = FunctionId(NonZeroU64::new((1u64 << 32) | static_id.get()).unwrap());
-        assert_eq!(lookup.get(high_id), None);
-        lookup.register(high_id, 20, &crate::FunctionRegistration::default());
-        assert_eq!(lookup.get(high_id), Some(20));
-        assert_eq!(lookup.get(static_id), Some(10));
-    }
-
-    #[test]
     fn exhaustion_never_wraps_or_reuses_an_id() {
         assert_eq!(FunctionIdAllocator::default().allocate().unwrap().get(), 1);
         let allocator = FunctionIdAllocator {

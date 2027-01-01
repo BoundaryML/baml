@@ -8,7 +8,7 @@ It does not imply that the BCS server already supports this protocol.
 ## Automatic function observation
 
 A function requesting auto (`null` / no explicit policy) inherits
-`AutoTelemetryLevel`. The engine reads `BAML_TELEMETRY` once at startup:
+the engine's level. The engine reads `BAML_TELEMETRY` once at startup:
 
 - `low`: auto functions are unobserved.
 - `medium` (default): ordinary auto functions produce timing aggregates; auto LLM

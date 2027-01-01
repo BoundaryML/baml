@@ -241,16 +241,6 @@ struct State {
     last_file: Option<([u8; 16], u64)>,
     finished: bool,
     authorization: InitialAuthorization,
-    #[cfg(feature = "diagnostics")]
-    peaks: HeldPeaks,
-}
-
-#[cfg(feature = "diagnostics")]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct HeldPeaks {
-    pub pending_plans: usize,
-    pub pending_captures: usize,
-    pub recording_reserved_used: usize,
 }
 
 /// The recording's ingestion admission state, independent of the shared credential cache.
@@ -321,61 +311,6 @@ struct Shared {
     cancel: watch::Sender<bool>,
     draining: watch::Sender<bool>,
     on_failure: Box<dyn Fn(DeliveryError) + Send + Sync>,
-    #[cfg(feature = "diagnostics")]
-    prepares: RequestTiming,
-    #[cfg(feature = "diagnostics")]
-    puts: RequestTiming,
-}
-
-#[cfg(feature = "diagnostics")]
-#[derive(Default)]
-struct RequestTiming {
-    count: std::sync::atomic::AtomicU64,
-    nanos: std::sync::atomic::AtomicU64,
-    max_nanos: std::sync::atomic::AtomicU64,
-    bytes: std::sync::atomic::AtomicU64,
-}
-
-#[cfg(feature = "diagnostics")]
-impl RequestTiming {
-    fn record(&self, elapsed: Duration, bytes: usize) {
-        use std::sync::atomic::Ordering;
-        let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
-        self.count.fetch_add(1, Ordering::Relaxed);
-        self.nanos.fetch_add(nanos, Ordering::Relaxed);
-        self.max_nanos.fetch_max(nanos, Ordering::Relaxed);
-        self.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
-    }
-    fn read(&self) -> RequestDiagnostics {
-        use std::sync::atomic::Ordering;
-        RequestDiagnostics {
-            count: self.count.load(Ordering::Relaxed),
-            total_nanos: self.nanos.load(Ordering::Relaxed),
-            max_nanos: self.max_nanos.load(Ordering::Relaxed),
-            bytes: self.bytes.load(Ordering::Relaxed),
-        }
-    }
-}
-
-#[cfg(feature = "diagnostics")]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct RequestDiagnostics {
-    pub count: u64,
-    pub total_nanos: u64,
-    pub max_nanos: u64,
-    pub bytes: u64,
-}
-
-#[cfg(feature = "diagnostics")]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct DeliveryDiagnostics {
-    pub pending_plans: usize,
-    pub pending_captures: usize,
-    pub recording_reserved_used: usize,
-    pub cas_reserved_used: usize,
-    pub peaks: HeldPeaks,
-    pub prepares: RequestDiagnostics,
-    pub puts: RequestDiagnostics,
 }
 
 impl Shared {
@@ -619,10 +554,6 @@ impl BcsDeliveryHandle {
                 draining: watch::channel(true).0,
                 heartbeat: Heartbeat::new(),
                 on_failure: Box::new(|_| {}),
-                #[cfg(feature = "diagnostics")]
-                prepares: RequestTiming::default(),
-                #[cfg(feature = "diagnostics")]
-                puts: RequestTiming::default(),
             }),
         }
     }
@@ -654,20 +585,6 @@ impl BcsDeliveryHandle {
 
     pub fn carried_resets(&self) -> u64 {
         self.shared.state.lock().unwrap().carried_resets
-    }
-
-    #[cfg(feature = "diagnostics")]
-    pub fn diagnostics(&self) -> DeliveryDiagnostics {
-        let state = self.shared.state.lock().unwrap();
-        DeliveryDiagnostics {
-            pending_plans: state.plans,
-            pending_captures: state.snapshots,
-            recording_reserved_used: state.recording_bytes,
-            cas_reserved_used: state.cas.used,
-            peaks: state.peaks,
-            prepares: self.shared.prepares.read(),
-            puts: self.shared.puts.read(),
-        }
     }
 
     /// The highest recording file sequence stored; zero before any. Every
@@ -963,15 +880,6 @@ impl BcsDeliveryHandle {
         state.recording_bytes += recording;
         state.snapshots += window.owners.len();
         state.plans += 1;
-        #[cfg(feature = "diagnostics")]
-        {
-            let (plans, snapshots, recording_bytes) =
-                (state.plans, state.snapshots, state.recording_bytes);
-            let peaks = &mut state.peaks;
-            peaks.pending_plans = peaks.pending_plans.max(plans);
-            peaks.pending_captures = peaks.pending_captures.max(snapshots);
-            peaks.recording_reserved_used = peaks.recording_reserved_used.max(recording_bytes);
-        }
         state.recording_window += recording_window;
         state.cas_window += cas_window;
         state.last_file = Some(identity);
@@ -1064,10 +972,6 @@ impl BcsDelivery {
             draining: watch::channel(false).0,
             heartbeat: Heartbeat::new(),
             on_failure: Box::new(on_failure),
-            #[cfg(feature = "diagnostics")]
-            prepares: RequestTiming::default(),
-            #[cfg(feature = "diagnostics")]
-            puts: RequestTiming::default(),
         });
         let worker_shared = shared.clone();
         let worker = thread::Builder::new()
@@ -1285,8 +1189,6 @@ async fn prepare(
         )
         .map_err(|_| DeliveryError::Capacity)?;
         let body = Bytes::from(writer.bytes);
-        #[cfg(feature = "diagnostics")]
-        let (started, sent) = (std::time::Instant::now(), body.len());
         let answer = bcs_api::telemetry::prepare(
             client,
             &url,
@@ -1303,8 +1205,6 @@ async fn prepare(
             }
             Err(error) => Err(error),
         };
-        #[cfg(feature = "diagnostics")]
-        shared.prepares.record(started.elapsed(), sent);
         match answer {
             Ok(Ok(bytes)) => {
                 heartbeat.mark_control_success();
@@ -1368,7 +1268,6 @@ pub(crate) async fn read_response(
 async fn put(
     client: &Client,
     config: &DeliveryConfig,
-    #[cfg_attr(not(feature = "diagnostics"), expect(unused_variables))] shared: &Shared,
     target: UploadTarget,
     body: Body,
     plan_expiry: u64,
@@ -1393,8 +1292,6 @@ async fn put(
                 .into_iter()
                 .map(Ok::<Bytes, std::convert::Infallible>),
         ));
-        #[cfg(feature = "diagnostics")]
-        let started = std::time::Instant::now();
         let answer = bcs_api::telemetry::upload(
             client,
             &target.presigned_put_url,
@@ -1406,8 +1303,6 @@ async fn put(
                 .min(Duration::from_millis(remaining)),
         )
         .await;
-        #[cfg(feature = "diagnostics")]
-        shared.puts.record(started.elapsed(), body.len());
         match answer {
             Ok(response) if response.status().is_success() => return Ok(()),
             Ok(response) if !retryable(response.status()) => return Err(DeliveryError::Http),
@@ -1594,7 +1489,7 @@ async fn upload_recording(
     if let Some((target, body)) = recording {
         let _slot = slots.acquire().await.expect("recording lane open");
         let reset_cas = !target.candidate_indices.is_empty();
-        match put(client, config, shared, target, body, expiry).await {
+        match put(client, config, target, body, expiry).await {
             Ok(()) => {
                 let mut state = shared.state.lock().unwrap();
                 state.progress.recording_acked_through = state
@@ -1617,7 +1512,7 @@ async fn upload_body(
     slots: Arc<Semaphore>,
 ) {
     let _slot = slots.acquire().await.expect("CAS lane open");
-    if let Err(error) = put(client, config, &hold.shared, target, body, expiry).await {
+    if let Err(error) = put(client, config, target, body, expiry).await {
         hold.shared.lose(error, true);
     }
 }

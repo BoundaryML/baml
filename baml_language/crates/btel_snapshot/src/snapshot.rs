@@ -42,7 +42,7 @@ impl std::fmt::Debug for Snapshot {
     }
 }
 
-#[cfg(any(test, feature = "stats"))]
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CaptureStats {
     pub copied_bytes: usize,
@@ -199,7 +199,7 @@ impl Snapshot {
     pub fn object_count(&self) -> usize {
         self.0.graph.objects.len()
     }
-    #[cfg(any(test, feature = "stats"))]
+    #[cfg(test)]
     pub fn stats(&self) -> CaptureStats {
         let graph = &self.0.graph;
         let mut stats = CaptureStats {
