@@ -299,6 +299,13 @@ mod sys_sock {
         storage_to_socket_addr(&storage, len)
     }
 
+    /// Why a connect failed, given that `getpeername` then failed with `err`.
+    /// A connect that fails after its `SO_ERROR` was read as clear leaves the
+    /// reason there, while macOS has `getpeername` report `EINVAL`.
+    pub(super) fn connect_error(fd: RawFd, err: io::Error) -> io::Error {
+        take_so_error(fd).ok().flatten().unwrap_or(err)
+    }
+
     pub(super) fn shutdown_fd(fd: RawFd, how: Shutdown) -> io::Result<()> {
         let how_c = match how {
             Shutdown::Read => libc::SHUT_RD,
@@ -947,7 +954,7 @@ impl Future for ConnectFuture<'_> {
                     }
                     Err(e) => {
                         self.registered_waker = 0;
-                        return Poll::Ready(Err(e));
+                        return Poll::Ready(Err(sys_sock::connect_error(raw_fd, e)));
                     }
                 };
                 (conn, obs_gen)
@@ -1776,5 +1783,31 @@ mod tests {
         }))
         .unwrap_err();
         assert_eq!(err.to_string(), "127.0.0.1:1");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_refusal_after_so_error_was_read_is_reported_as_refused() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = closed.local_addr().unwrap();
+        drop(closed);
+        let fd = sys_sock::create_socket(addr, libc::SOCK_STREAM).unwrap();
+        let (storage, len) = sys_sock::socket_addr_to_storage(addr);
+        // SAFETY: Valid non-blocking `fd` and `sockaddr`.
+        unsafe { libc::connect(fd, (&raw const storage).cast(), len) };
+        let mut poll = libc::pollfd {
+            fd,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: One valid `pollfd`.
+        assert_eq!(unsafe { libc::poll(&raw mut poll, 1, 10_000) }, 1);
+
+        let peer = sys_sock::getpeername(fd).unwrap_err();
+        assert_eq!(peer.raw_os_error(), Some(libc::EINVAL));
+        let err = sys_sock::connect_error(fd, peer);
+        // SAFETY: Close owned `fd`.
+        unsafe { libc::close(fd) };
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionRefused);
     }
 }
