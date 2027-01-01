@@ -5667,7 +5667,10 @@ impl<'a> FuncLowerer<'a, '_> {
             self.emit_exception_check(unwind);
             return Ok(Some(LoweredVal::Boxed(ret_val)));
         }
-        if let MirFunctionKind::Builtin { .. } = self.program.func(fid).1.body.kind {
+        if !matches!(
+            self.program.func(fid).1.body.kind,
+            MirFunctionKind::Bytecode(_)
+        ) {
             let eval_args = match args {
                 DirectArgs::Operands(ops) => self.lower_operands(ops, unwind)?,
                 DirectArgs::Boxed(vals) => vals.to_vec(),
@@ -6993,7 +6996,6 @@ fn class_type_args_layout(
     match &program.type_def(class_id).1.decl {
         LocalTypeDecl::Class(cd) => {
             if u32::try_from(expected_arity).ok() != Some(cd.generic_param_count)
-                || cd.rust_type__vm_only.is_some()
                 || cd.media.is_some()
             {
                 None

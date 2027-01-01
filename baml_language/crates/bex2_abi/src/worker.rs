@@ -23,9 +23,8 @@ use bex2_heap_types::{
     AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, ArenaOption, CalleeLayout,
     CellObject, ClassField, ClassFieldAttributes, ClassKind, ClassObject, EntryPoint, EnumObject,
     FunctionIdentity, FunctionSignatureMeta, Object, ObjectLayout, PackageKind, PackageObject,
-    RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam, RustInstanceData,
-    RustPayloadKind, SharedStr, ThinArc, ThinPtr, TombstoneObject, TypeHead, TypeObject, TypeTag,
-    Value, write_header,
+    RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam, RustInstanceData, SharedStr,
+    ThinArc, ThinPtr, TombstoneObject, TypeHead, TypeObject, TypeTag, Value, write_header,
 };
 use rustc_hash::FxHashMap;
 
@@ -70,7 +69,6 @@ fn alloc_synthetic_class(
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
         (&raw mut (*prefix).cleanup).write(ArenaOption::None);
         (&raw mut (*prefix).tags).write(bex2_heap_types::ArenaList::empty());
-        (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
         let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
         for (fi, &fname) in fields.iter().enumerate() {
             fields_ptr.add(fi).write(ClassField {

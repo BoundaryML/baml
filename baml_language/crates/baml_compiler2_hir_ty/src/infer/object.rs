@@ -1,10 +1,7 @@
 //! Object and class construction.
 
 use super::*;
-use crate::{
-    layout::{class_fields, class_generic_params, class_head, class_ref_of},
-    package_interface::ExportedClassBody,
-};
+use crate::layout::{class_fields, class_generic_params, class_head, class_ref_of};
 
 impl<'db> InferenceContext<'db> {
     /// Object-constructor typing: resolve the written head to the class it
@@ -178,13 +175,10 @@ impl<'db> InferenceContext<'db> {
         };
         let class_name = class_head(self.db, class);
         let is_rust_class = match class {
-            DeclRef::Source(class) => baml_compiler2_hir::item_data::class_data(self.db, class)
-                .rust_type
-                .is_some(),
-            DeclRef::External(class) => matches!(
-                extern_class_row(self.db, class).body,
-                ExportedClassBody::RustType(_)
-            ),
+            DeclRef::Source(class) => {
+                baml_compiler2_hir::item_data::class_data(self.db, class).is_rust
+            }
+            DeclRef::External(class) => extern_class_row(self.db, class).body.is_rust_type(),
         };
         let refusal = if baml_type::type_kind::is_type_kind_class_decl(self.lang(), &class_name) {
             TirTypeError::CannotConstructReflectionKind { class_name }

@@ -41,7 +41,6 @@ pub struct ClassObject {
     pub methods: ArenaMap<SharedStr, ThinPtr<RawFunctionObject>>,
     pub cleanup: ArenaOption<u32>,
     pub tags: ArenaList<TagEntry>,
-    pub rust_payload: RustPayloadKind,
     pub fields: [ClassField],
 }
 
@@ -91,10 +90,4 @@ bitflags! {
         /// lets pass.
         const PANIC = 1 << 1;
     }
-}
-
-#[repr(u8)]
-pub enum RustPayloadKind {
-    None = 0,
-    Todo,
 }

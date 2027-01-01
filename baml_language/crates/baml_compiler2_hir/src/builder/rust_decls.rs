@@ -184,9 +184,7 @@ impl SemanticIndexBuilder<'_> {
 fn is_rust_function(function: &ast::FunctionDef) -> bool {
     matches!(
         function.body,
-        Some(ast::FunctionBodyDef::Builtin(
-            ast::BuiltinKind::Vm | ast::BuiltinKind::Io
-        ))
+        Some(ast::FunctionBodyDef::Builtin(ast::BuiltinKind::Rust))
     )
 }
 

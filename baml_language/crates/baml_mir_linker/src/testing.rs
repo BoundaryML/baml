@@ -350,7 +350,6 @@ pub fn class_decl(fields: Vec<LocalClassField>) -> LocalClassDecl {
         is_panic: false,
         declared_crossing: ClassCrossing::Fields,
         media: None,
-        rust_type__vm_only: None,
         rust: None,
         generic_param_count: 0,
         methods: Vec::new(),

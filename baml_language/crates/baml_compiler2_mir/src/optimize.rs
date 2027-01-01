@@ -51,7 +51,10 @@ pub(crate) fn optimize_function(
                 let enclosing = enclosing_function(interner, callee);
                 call_known_functions(interner, enclosing, body, arity)
             }
-            MirFunctionKind::Builtin { .. } => false,
+            MirFunctionKind::RustFn { .. }
+            | MirFunctionKind::Intrinsic
+            | MirFunctionKind::Spawn
+            | MirFunctionKind::ExternalStub => false,
         }
     {
         if let MirFunctionKind::Bytecode(body) = &mut func.kind {
@@ -86,7 +89,10 @@ pub fn resolve_dispatches(
         MirFunctionKind::Bytecode(body) => {
             crate::dispatch::resolve_dispatches(interner, &frame, body)
         }
-        MirFunctionKind::Builtin { .. } => false,
+        MirFunctionKind::RustFn { .. }
+        | MirFunctionKind::Intrinsic
+        | MirFunctionKind::Spawn
+        | MirFunctionKind::ExternalStub => false,
     }
 }
 

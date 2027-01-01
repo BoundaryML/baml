@@ -84,10 +84,7 @@ pub(crate) fn generate(
 fn rust_functions(bcu: &BcuModule) -> Vec<RustFunction<'_>> {
     let mut functions = Vec::new();
     for function in bcu.funcs.locals() {
-        let MirFunctionKind::Builtin {
-            rust: Some(meta), ..
-        } = &function.body.kind
-        else {
+        let MirFunctionKind::RustFn { meta, .. } = &function.body.kind else {
             continue;
         };
         let (namespace, class, name) = match &function.key {

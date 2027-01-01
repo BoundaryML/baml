@@ -901,36 +901,46 @@ fn callers_keep_what_a_callee_only_reads() {
 
 #[test]
 fn native_effects_match_functions_written_in_rust() {
-    use baml_bcu::mir::{BuiltinKind, HeapEscapeReturn, NATIVE_ESCAPE_EFFECTS};
+    use baml_bcu::{
+        FuncKey,
+        mir::{HeapEscapeReturn, RustEscapeEffect},
+    };
+    use baml_mir_linker::PackageKind;
 
     let program = Program::of_source("function main() -> int { 0 }");
-    for (key, effect) in NATIVE_ESCAPE_EFFECTS {
-        let function = program
-            .linked
-            .funcs
-            .iter()
-            .map(|(_, func)| &func.body)
-            .find(|function| {
-                matches!(
-                    &function.kind,
-                    MirFunctionKind::Builtin {
-                        kind: BuiltinKind::Vm,
-                        native_key__vm_only: Some(native),
-                        ..
-                    } if native == key
-                )
-            })
-            .unwrap_or_else(|| panic!("no Rust function `{key}`"));
-        assert_eq!(function.arity, effect.arity, "{key}");
-        for &index in effect.effect.keeps {
-            assert!(index < effect.arity, "{key}: keeps {index}");
+    let mut found_string_methods: Vec<String> = Vec::new();
+    for (pkg_idx, func) in &program.linked.funcs {
+        let MirFunctionKind::RustFn {
+            escape_effect: Some(effect),
+            ..
+        } = &func.body.kind
+        else {
+            continue;
+        };
+        let call_effect = effect.call_effect(func.body.arity);
+        assert_eq!(func.body.arity, call_effect.arity);
+        for &index in call_effect.effect.keeps {
+            assert!(index < func.body.arity, "{:?}: keeps {index}", func.key);
         }
-        if let HeapEscapeReturn::Fresh(indices) = effect.effect.returns {
+        if let HeapEscapeReturn::Fresh(indices) = call_effect.effect.returns {
             for &index in indices {
-                assert!(index < effect.arity, "{key}: Fresh {index}");
+                assert!(index < func.body.arity, "{:?}: Fresh {index}", func.key);
             }
         }
+        if program.linked.package(*pkg_idx).kind
+            == PackageKind::Language(baml_base::LangPackage::Baml)
+            && let FuncKey::Method { class, name } = &func.key
+            && program.linked.type_def(*class).1.name.as_str() == "String"
+        {
+            assert_eq!(*effect, RustEscapeEffect::Fresh);
+            found_string_methods.push(format!("{}:{}", name.as_str(), func.body.arity));
+        }
     }
+    found_string_methods.sort();
+    assert_eq!(
+        found_string_methods,
+        vec!["lines:1", "split:2", "to_code_points:1"]
+    );
 }
 
 #[test]

@@ -120,7 +120,7 @@ fn stub_bcu_from_meta(meta: &BcuMeta, kind: PackageKind) -> BcuModule {
                     is_panic,
                     ..
                 } => {
-                    let (fields, rust_type, rust) = match body {
+                    let (fields, rust) = match body {
                         ExportedClassBody::Fields(fs) => {
                             let fields = fs
                                 .iter()
@@ -139,13 +139,11 @@ fn stub_bcu_from_meta(meta: &BcuMeta, kind: PackageKind) -> BcuModule {
                                     tags: Vec::new(),
                                 })
                                 .collect();
-                            (fields, None, None)
+                            (fields, None)
                         }
-                        ExportedClassBody::RustType(payload) => (
-                            Vec::new(),
-                            Some(*payload),
-                            Some(RustClassMeta { crate_name: None }),
-                        ),
+                        ExportedClassBody::RustType => {
+                            (Vec::new(), Some(RustClassMeta { crate_name: None }))
+                        }
                     };
                     let tid = type_defs.push_local(LocalTypeDef {
                         namespace: ns.clone(),
@@ -157,7 +155,6 @@ fn stub_bcu_from_meta(meta: &BcuMeta, kind: PackageKind) -> BcuModule {
                             is_panic: *is_panic,
                             declared_crossing: ClassCrossing::Fields,
                             media: None,
-                            rust_type__vm_only: rust_type,
                             rust,
                             generic_param_count: u32::try_from(generic_params.len())
                                 .expect("generic param count fits u32"),
@@ -415,12 +412,10 @@ fn stub_local_func(key: FuncKey, func: Option<&ExportedFunction<WireName>>) -> L
         body: MirFunction {
             arity: params.len(),
             span: None,
-            kind: MirFunctionKind::Builtin {
-                kind: func
-                    .and_then(|func| func.builtin_kind)
-                    .unwrap_or(BuiltinKind::Vm),
-                native_key__vm_only: None,
-                rust: None,
+            kind: match func.and_then(|func| func.builtin_kind) {
+                Some(BuiltinKind::Intrinsic) => MirFunctionKind::Intrinsic,
+                Some(BuiltinKind::Spawn) => MirFunctionKind::Spawn,
+                Some(BuiltinKind::Rust) | None => MirFunctionKind::ExternalStub,
             },
             lambdas: Vec::new(),
             synthetic: None,

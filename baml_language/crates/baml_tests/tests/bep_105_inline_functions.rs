@@ -762,11 +762,7 @@ fn bmeta_deserialize_rejects_out_of_bounds_inline_mir_file_id() {
     );
 
     let mut bad_kind = export_interface(&db, root);
-    bad_kind.inline_mir.bodies[0].kind = baml_bcu::mir::MirFunctionKind::Builtin {
-        kind: baml_bcu::mir::BuiltinKind::Vm,
-        native_key__vm_only: None,
-        rust: None,
-    };
+    bad_kind.inline_mir.bodies[0].kind = baml_bcu::mir::MirFunctionKind::Intrinsic;
     let bytes = borsh::to_vec(&bad_kind).expect("encode bad kind");
     let err = borsh::from_slice::<baml_bcu::BcuMeta>(&bytes)
         .expect_err("non-bytecode inline body must be rejected on deserialize");

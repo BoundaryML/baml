@@ -170,7 +170,10 @@ impl CompiledFuncSpec {
 fn bytecode_body(func: &MirFunction) -> &MirFunctionBody {
     match &func.kind {
         MirFunctionKind::Bytecode(body) => body,
-        MirFunctionKind::Builtin { .. } => {
+        MirFunctionKind::RustFn { .. }
+        | MirFunctionKind::Intrinsic
+        | MirFunctionKind::Spawn
+        | MirFunctionKind::ExternalStub => {
             unreachable!("CompiledFuncSpec only wraps Bytecode MIR functions")
         }
     }
@@ -417,13 +420,35 @@ impl LangDecls<Declared> {
     }
 }
 
-fn unimplemented_symbol(lf: &LocalFunc) -> &str {
-    match &lf.body.kind {
-        MirFunctionKind::Builtin {
-            native_key__vm_only: Some(key),
-            ..
-        } => key,
-        _ => "<unknown>",
+fn unimplemented_symbol(program: &LinkedMirProgram, fid: FuncId) -> String {
+    let (pkg_idx, lf) = program.func(fid);
+    let pkg = program.package(*pkg_idx).display_name.as_str();
+    match &lf.key {
+        FuncKey::Free(wire) => {
+            let mut parts: Vec<&str> = Vec::with_capacity(wire.namespace().len() + 2);
+            if !pkg.is_empty() {
+                parts.push(pkg);
+            }
+            parts.extend(wire.namespace().iter().map(baml_base::Name::as_str));
+            parts.push(wire.name().as_str());
+            parts.join(".")
+        }
+        FuncKey::Method { class, name } => {
+            let (_, td) = program.type_def(*class);
+            let mut parts: Vec<&str> = Vec::with_capacity(td.namespace.len() + 3);
+            if !pkg.is_empty() {
+                parts.push(pkg);
+            }
+            parts.extend(td.namespace.iter().map(baml_base::Name::as_str));
+            parts.push(td.name.as_str());
+            parts.push(name.as_str());
+            parts.join(".")
+        }
+        other => format_baml_fn_qualified_name(
+            pkg,
+            &format_func_display_name(program, *pkg_idx, other),
+            func_display_name_includes_pkg(other),
+        ),
     }
 }
 
@@ -568,12 +593,14 @@ fn classify_builtin(
             && matches!(&lf.key, FuncKey::Free(ln)
                 if ln.namespace().is_empty() && names.contains(&ln.name().as_str()))
     };
-    let MirFunctionKind::Builtin { rust, .. } = &lf.body.kind else {
-        unreachable!("only builtins dispatch natively")
+    let rust = match &lf.body.kind {
+        MirFunctionKind::RustFn { meta, .. } => Some(meta),
+        MirFunctionKind::Intrinsic | MirFunctionKind::Spawn | MirFunctionKind::ExternalStub => None,
+        MirFunctionKind::Bytecode(_) => {
+            unreachable!("only non-bytecode functions dispatch natively")
+        }
     };
-    let crate_name = rust
-        .as_ref()
-        .map(|meta| effective_rust_crate(program, kind, lf, meta));
+    let crate_name = rust.map(|meta| effective_rust_crate(program, kind, lf, meta));
     match (kind, crate_name) {
         _ if reflect_free(&["call_any"]) && crate_name.flatten().is_none() => {
             Bep092Dispatch::NativeIntrinsic
@@ -1421,17 +1448,25 @@ impl<'a> ReachState<'a> {
     fn enqueue_func(&mut self, fid: FuncId) {
         let program = self.program;
         let (pkg_idx, lf) = program.func(fid);
-        let MirFunctionKind::Builtin { rust, .. } = &lf.body.kind else {
-            self.funcs.push(CompiledFuncKey::TopLevel(fid));
-            return;
+        let rust = match &lf.body.kind {
+            MirFunctionKind::Bytecode(_) => {
+                self.funcs.push(CompiledFuncKey::TopLevel(fid));
+                return;
+            }
+            MirFunctionKind::RustFn { meta, .. } => Some(meta),
+            MirFunctionKind::Intrinsic | MirFunctionKind::Spawn | MirFunctionKind::ExternalStub => {
+                None
+            }
         };
         if self.builtins.contains_key(&fid) {
             return;
         }
         let dispatch = classify_builtin(program, fid, self.options);
+        let unimpl_sym = matches!(dispatch, Bep092Dispatch::NotBep092)
+            .then(|| unimplemented_symbol(program, fid));
         let callee = match dispatch {
             Bep092Dispatch::NotBep092 => {
-                BuiltinCallee::Unimplemented(unimplemented_symbol(lf).to_owned())
+                BuiltinCallee::Unimplemented(unimpl_sym.clone().expect("populated for NotBep092"))
             }
             Bep092Dispatch::NativeIntrinsic => BuiltinCallee::NativeIntrinsic,
             Bep092Dispatch::ReflectRenderCause => BuiltinCallee::ReflectRenderCause,
@@ -1444,7 +1479,7 @@ impl<'a> ReachState<'a> {
         self.builtins.insert(fid, callee);
         match dispatch {
             Bep092Dispatch::NotBep092 => {
-                self.register_raw_bytes(unimplemented_symbol(lf).as_bytes());
+                self.register_raw_bytes(unimpl_sym.as_deref().unwrap_or_default().as_bytes());
                 return;
             }
             Bep092Dispatch::NativeIntrinsic
@@ -1463,10 +1498,7 @@ impl<'a> ReachState<'a> {
         if let FuncKey::Method { class, .. } = &lf.key {
             self.types.push(*class);
         }
-        if rust
-            .as_ref()
-            .is_some_and(|meta| meta.directives.has(RustDirective::Async))
-        {
+        if rust.is_some_and(|meta| meta.directives.has(RustDirective::Async)) {
             self.needs_native_async = true;
         }
         self.seed_panics_for_native();
@@ -1514,16 +1546,19 @@ impl<'a> ReachState<'a> {
 
     fn func_value(&mut self, fid: FuncId) {
         self.enqueue_func(fid);
-        if let MirFunctionKind::Builtin { rust, .. } = &self.program.func(fid).1.body.kind {
-            if rust.is_none() {
+        match &self.program.func(fid).1.body.kind {
+            MirFunctionKind::RustFn { .. } => {
+                let key = CompiledFuncKey::RustValue(fid);
+                self.funcs.push(key.clone());
+                self.needs_trampoline(key);
+                self.function_tags(fid);
+            }
+            MirFunctionKind::Intrinsic | MirFunctionKind::Spawn | MirFunctionKind::ExternalStub => {
                 return;
             }
-            let key = CompiledFuncKey::RustValue(fid);
-            self.funcs.push(key.clone());
-            self.needs_trampoline(key);
-            self.function_tags(fid);
-        } else {
-            self.mark_needs_trampoline_top(fid);
+            MirFunctionKind::Bytecode(_) => {
+                self.mark_needs_trampoline_top(fid);
+            }
         }
         self.raw_func_values.insert(fid);
     }
@@ -1608,8 +1643,10 @@ impl<'a> ReachState<'a> {
         self.enqueue_types(pkg.type_def_range.clone().map(TypeDefId::new));
         for fid in pkg.func_range.clone().map(FuncId::new) {
             let lf = &program.func(fid).1;
-            let is_callable = matches!(lf.body.kind, MirFunctionKind::Bytecode(_))
-                || matches!(lf.body.kind, MirFunctionKind::Builtin { rust: Some(_), .. });
+            let is_callable = matches!(
+                lf.body.kind,
+                MirFunctionKind::Bytecode(_) | MirFunctionKind::RustFn { .. }
+            );
             if !is_callable {
                 continue;
             }
@@ -1685,7 +1722,7 @@ impl<'a> ReachState<'a> {
         }
         for fid in pkg.func_range.clone().map(FuncId::new) {
             let lf = &program.func(fid).1;
-            if let MirFunctionKind::Builtin { rust: Some(rm), .. } = &lf.body.kind
+            if let MirFunctionKind::RustFn { meta: rm, .. } = &lf.body.kind
                 && effective_rust_crate(program, pkg.kind, lf, rm) == Some(crate_name)
             {
                 self.visit_signature(&lf.body);
@@ -2881,9 +2918,8 @@ fn resolve_bep092_rust_fn_spec(
     fid: FuncId,
 ) -> Option<Bep092RustFnSpec> {
     let (pkg_idx, lf) = program.func(fid);
-    let MirFunctionKind::Builtin {
-        rust: Some(rust_meta),
-        ..
+    let MirFunctionKind::RustFn {
+        meta: rust_meta, ..
     } = &lf.body.kind
     else {
         unreachable!("only `rust function`s have a C symbol")
@@ -2936,7 +2972,7 @@ mod tests {
     use baml_bcu::{
         BcuMeta, LocalClassDecl, LocalEnumDecl, LocalEnumVariant, LocalFunc, LocalTypeDef,
         PackageInterface,
-        mir::{BasicBlock, BlockId, BuiltinKind, LocalDecl, RuntimeSignature, RustFnMeta},
+        mir::{BasicBlock, BlockId, LocalDecl, RuntimeSignature, RustFnMeta},
     };
     use baml_mir_linker::{LinkedPackage, PackageIdx};
     use baml_type::{CallLayout, ClassCrossing, WireName, wire::Digest};
@@ -3007,24 +3043,21 @@ mod tests {
     fn test_builtin_func(
         name: &str,
         arity: usize,
-        native_key: Option<&str>,
         rust: Option<RustFnMeta>,
         signature: Option<RuntimeSignature>,
         origin: FunctionOrigin,
     ) -> LocalFunc {
+        let kind = match rust {
+            Some(meta) => MirFunctionKind::RustFn {
+                meta,
+                escape_effect: None,
+            },
+            None => MirFunctionKind::Intrinsic,
+        };
         LocalFunc {
             key: FuncKey::Free(WireName::own(Vec::new(), Name::new(name))),
             file: None,
-            body: test_mir_fn(
-                arity,
-                MirFunctionKind::Builtin {
-                    kind: BuiltinKind::Vm,
-                    native_key__vm_only: native_key.map(str::to_string),
-                    rust,
-                },
-                signature,
-                origin,
-            ),
+            body: test_mir_fn(arity, kind, signature, origin),
             tags: Vec::new(),
         }
     }
@@ -3056,7 +3089,6 @@ mod tests {
                 is_panic: false,
                 declared_crossing: ClassCrossing::Fields,
                 media: None,
-                rust_type__vm_only: None,
                 rust: None,
                 generic_param_count: 0,
                 methods: Vec::new(),
@@ -3198,7 +3230,6 @@ mod tests {
                         test_builtin_func(
                             "call_any",
                             2,
-                            Some("reflect.call_any"),
                             rust_meta,
                             Some(RuntimeSignature {
                                 return_type: TyTemplate::Bigint,
@@ -3257,8 +3288,7 @@ mod tests {
                 directives: RustDirectives::default(),
             });
             let signature = Some(test_int_sig(&[]));
-            let mut func =
-                test_builtin_func(name, 0, None, rust, signature, FunctionOrigin::Builtin);
+            let mut func = test_builtin_func(name, 0, rust, signature, FunctionOrigin::Builtin);
             func.key = FuncKey::Method {
                 class: TypeDefId::new(0),
                 name: Name::new(name),
@@ -3343,7 +3373,6 @@ mod tests {
                     test_builtin_func(
                         "ext_call",
                         0,
-                        None,
                         Some(RustFnMeta {
                             crate_name: Some(Name::new("std_fs")),
                             directives: RustDirectives::NONE,
@@ -3483,7 +3512,6 @@ mod tests {
         let mut method_fn = test_builtin_func(
             "_parse_final",
             1,
-            Some("sap._ParseCache._parse_final"),
             bare_rust(),
             Some(test_int_sig(&[])),
             FunctionOrigin::Builtin,
@@ -3529,7 +3557,6 @@ mod tests {
                     test_builtin_func(
                         "coerce",
                         0,
-                        Some("sap.coerce"),
                         bare_rust(),
                         Some(test_int_sig(&[])),
                         FunctionOrigin::Builtin,
@@ -3541,7 +3568,6 @@ mod tests {
                     test_builtin_func(
                         "_rt_only",
                         0,
-                        Some("sap._rt_only"),
                         Some(RustFnMeta {
                             crate_name: Some(Name::new("baml_runtime")),
                             directives: RustDirectives::NONE,
@@ -3555,7 +3581,6 @@ mod tests {
                     test_builtin_func(
                         "untagged",
                         0,
-                        Some("baml.untagged"),
                         bare_rust(),
                         Some(test_int_sig(&[])),
                         FunctionOrigin::Builtin,
@@ -3566,7 +3591,6 @@ mod tests {
                     test_builtin_func(
                         "current_span_id",
                         0,
-                        Some("trace.current_span_id"),
                         bare_rust(),
                         Some(test_int_sig(&[])),
                         FunctionOrigin::Builtin,

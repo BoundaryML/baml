@@ -1,4 +1,4 @@
-use baml_base::{Name, RustPayloadKind};
+use baml_base::Name;
 use baml_type::{
     ClassCrossing, MediaKind, WireName,
     wire::{DepSlot, Dependencies, Digest},
@@ -288,7 +288,6 @@ pub struct RustClassMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-#[allow(non_snake_case)]
 pub struct LocalClassDecl {
     pub fields: Vec<LocalClassField>,
     pub docstring: Option<String>,
@@ -297,7 +296,6 @@ pub struct LocalClassDecl {
     pub is_panic: bool,
     pub declared_crossing: ClassCrossing,
     pub media: Option<MediaKind>,
-    pub rust_type__vm_only: Option<RustPayloadKind>,
     pub rust: Option<RustClassMeta>,
     pub generic_param_count: u32,
     pub methods: Vec<(Name, FuncId)>,
@@ -426,7 +424,7 @@ impl BcuModule {
         let has_function = self.funcs.locals().iter().any(|function| {
             matches!(
                 function.body.kind,
-                crate::mir::MirFunctionKind::Builtin { rust: Some(_), .. }
+                crate::mir::MirFunctionKind::RustFn { .. }
             )
         });
         let has_class = self

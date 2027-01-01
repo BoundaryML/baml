@@ -1,4 +1,4 @@
-use baml_base::{ClaimedIdentity, Name, RustPayloadKind};
+use baml_base::{ClaimedIdentity, Name};
 use baml_type::{
     BuiltinKind, ClassCrossing, DefaultCompilerHead, FunctionParamTy, Head, Interface, ParamTy, Ty,
     WireName, wire::Dependencies,
@@ -390,19 +390,19 @@ impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for (Name, T, ExportedF
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub enum ExportedClassBody<N: Head = DefaultCompilerHead> {
     Fields(Vec<(Name, Ty<N>, ExportedFieldAttrs)>),
-    RustType(RustPayloadKind),
+    RustType,
 }
 
 impl<N: Head> ExportedClassBody<N> {
     pub fn fields(&self) -> &[(Name, Ty<N>, ExportedFieldAttrs)] {
         match self {
             Self::Fields(fields) => fields,
-            Self::RustType(_) => &[],
+            Self::RustType => &[],
         }
     }
 
     pub const fn is_rust_type(&self) -> bool {
-        matches!(self, Self::RustType(_))
+        matches!(self, Self::RustType)
     }
 }
 
@@ -411,7 +411,7 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedClassBody<N> {
     fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
         Ok(match self {
             Self::Fields(fields) => ExportedClassBody::Fields(fields.try_map_heads(f)?),
-            Self::RustType(kind) => ExportedClassBody::RustType(*kind),
+            Self::RustType => ExportedClassBody::RustType,
         })
     }
 }

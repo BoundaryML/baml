@@ -179,7 +179,7 @@ fn sample_meta() -> BcuMeta {
             callable_throws: Ty::String,
             generic_params: Vec::new(),
             generic_param_bounds: Vec::new(),
-            builtin_kind: Some(BuiltinKind::Vm),
+            builtin_kind: Some(BuiltinKind::Rust),
             is_language_internal: false,
             is_tagged_template_tag: false,
             origin: crate::mir::FunctionOrigin::UserDefined,

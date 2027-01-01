@@ -25,10 +25,7 @@ use super::{
     intern::{ImportDelta, InternerCheckpoint, LocalFuncSpec, LocalTypeSpec},
     remap::remap_local_func_in_place,
 };
-use crate::{
-    MirInternalError, OptLevel, RuntimeLowering, global_runtime_type, is_model_invoke,
-    native_key_for,
-};
+use crate::{MirInternalError, OptLevel, RuntimeLowering, global_runtime_type, is_model_invoke};
 
 /// Every class of `baml.panics` and `baml.errors`, with the [`WellKnownType`]
 /// it is recorded as, or `None` for a class the runtime never reaches by
@@ -541,35 +538,6 @@ fn lower_one_local_func<'db>(
             };
             mir.trace_passthrough = func_data.metadata.trace_passthrough;
             mir.has_trace_hook = func_data.trace_hook.is_some();
-            if let bcu_mir::MirFunctionKind::Builtin {
-                kind,
-                native_key__vm_only: native_key,
-                rust,
-            } = &mut mir.kind
-            {
-                *native_key = is_stdlib_root.then(|| native_key_for(db, func_loc));
-                *rust = match kind {
-                    bcu_mir::BuiltinKind::Vm | bcu_mir::BuiltinKind::Io => {
-                        let crate_name = func_data.rust_crate.clone().or_else(|| {
-                            if let FuncKey::Method { class, .. } = &key
-                                && let Some(LocalTypeSpec::Class(class_loc, _)) =
-                                    interner.local_type_specs.get(class.as_usize())
-                            {
-                                baml_compiler2_hir::item_data::class_data(db, *class_loc)
-                                    .rust_crate
-                                    .clone()
-                            } else {
-                                None
-                            }
-                        });
-                        Some(bcu_mir::RustFnMeta {
-                            crate_name,
-                            directives: func_data.directives,
-                        })
-                    }
-                    bcu_mir::BuiltinKind::Intrinsic | bcu_mir::BuiltinKind::Spawn => None,
-                };
-            }
             Ok(LocalFunc {
                 key,
                 file: Some(bcu_file),

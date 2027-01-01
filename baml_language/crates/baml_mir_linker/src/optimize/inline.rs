@@ -15,10 +15,10 @@
 use baml_bcu::{
     FuncId, FuncKey, LocalFunc,
     mir::{
-        BlockId, BuiltinKind, CallLayout, CellId, Constant, InlineCallee, InlineScope,
-        InlineScopeId, IntrinsicOp, Local, LocalDecl, MirFunction, MirFunctionBody,
-        MirFunctionKind, Operand, Place, RealizedTy, RuntimeTy, Rvalue, Statement, StatementKind,
-        Terminator, TyTemplate, inline_scope_chain,
+        BlockId, CallLayout, CellId, Constant, InlineCallee, InlineScope, InlineScopeId,
+        IntrinsicOp, Local, LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind, Operand,
+        Place, RealizedTy, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate,
+        inline_scope_chain,
         memory::{for_each_statement_template_mut, for_each_terminator_template_mut},
         passes::inline::{
             Argument, Binding, Callable, KnownClosure, argument_local, bind_arguments, body_cost,
@@ -87,17 +87,16 @@ pub(crate) fn inline_funcs(
             let mir = &lf.body;
             FuncInlineMeta {
                 is_io_builtin: match &mir.kind {
-                    MirFunctionKind::Builtin {
-                        kind: BuiltinKind::Io,
-                        ..
-                    } => true,
+                    MirFunctionKind::RustFn { meta, .. } => meta.is_io(),
                     MirFunctionKind::Bytecode(body) => body.blocks.iter().any(|bb| {
                         matches!(
                             bb.terminator,
                             Some(Terminator::HeapCall { op, .. }) if op.may_suspend()
                         )
                     }),
-                    MirFunctionKind::Builtin { .. } => false,
+                    MirFunctionKind::Intrinsic
+                    | MirFunctionKind::Spawn
+                    | MirFunctionKind::ExternalStub => false,
                 },
                 is_traced: is_traced(mir),
             }

@@ -200,9 +200,7 @@ fn lower<'db>(
 
     let is_rust_fn = matches!(
         data.body,
-        Some(ast::FunctionBodyDef::Builtin(
-            ast::BuiltinKind::Vm | ast::BuiltinKind::Io
-        ))
+        Some(ast::FunctionBodyDef::Builtin(ast::BuiltinKind::Rust))
     );
     let rust_crate = if is_rust_fn {
         data.rust_crate

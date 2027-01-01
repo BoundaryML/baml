@@ -27,9 +27,9 @@ use bex2_heap_types::{
     FutureObject, HostClosureObject, InstanceObject, LocalName, MapEntry, MapObject, Object,
     ObjectLayout, PackageArena, PackageKind, PackageObject, RawFunctionObject,
     RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
-    RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject, StringObject,
-    StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag,
-    TupleObject, TypeObject, TypeTag, Value, write_header,
+    RustPayloadVTable, SharedStr, SmallStringObject, StringObject, StringSliceObject,
+    TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag, TupleObject, TypeObject,
+    TypeTag, Value, write_header,
 };
 
 /// Test helper: dummy non-null `EntryPoint` (never called in heap tests).
@@ -74,7 +74,6 @@ fn build_test_class_in_arena(
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
         (&raw mut (*prefix).cleanup).write(cleanup.into());
         (&raw mut (*prefix).tags).write(bex2_heap_types::ArenaList::empty());
-        (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
         let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
         for i in 0..usize::from(field_count) {
             fields_ptr.add(i).write(ClassField {

@@ -1070,7 +1070,6 @@ function foo(user: User) -> string {
 
     #[test]
     fn user_rust_items_are_allowed_while_builtin_and_baml_runtime_remain_rejected() {
-        use baml_base::RustPayloadKind;
         use baml_compiler_diagnostics::DiagnosticId;
         use baml_compiler2_hir::{
             diagnostic::Hir2Diagnostic,
@@ -1116,10 +1115,7 @@ builtin function intrinsic_fn() -> int
             .iter()
             .find(|&&loc| class_data(&db, loc).name.as_str() == "ForeignHandle")
             .expect("ForeignHandle");
-        assert_eq!(
-            class_data(&db, handle_loc).rust_type,
-            Some(RustPayloadKind::Foreign)
-        );
+        assert!(class_data(&db, handle_loc).is_rust);
 
         assert!(index.diagnostics().iter().any(|diag| matches!(
             diag,

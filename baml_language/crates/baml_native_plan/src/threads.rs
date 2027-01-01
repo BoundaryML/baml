@@ -53,7 +53,7 @@ pub fn thread_model(
             !matches!(program.package(*pkg).kind, PackageKind::Language(_))
                 && matches!(
                     &func.body.kind,
-                    MirFunctionKind::Builtin { rust: Some(meta), .. }
+                    MirFunctionKind::RustFn { meta, .. }
                         if meta.directives.has(RustDirective::Async)
                 )
         })
@@ -70,7 +70,7 @@ mod tests {
     use baml_base::{Name, RustDirectives};
     use baml_bcu::{
         FuncId, LocalFunc, LocalTypeDecl, LocalTypeDef,
-        mir::{BlockId, BuiltinKind, RuntimeTy, RustFnMeta, Terminator},
+        mir::{BlockId, RuntimeTy, RustFnMeta, Terminator},
     };
     use baml_mir_linker::testing::{
         block, body, bytecode, call, class_decl, copy, free, func, linked_program, local, ret, tmp,
@@ -118,13 +118,12 @@ mod tests {
 
     fn rust_func(directives: RustDirectives) -> LocalFunc {
         let mut rust = returns_at_once("native", 0);
-        rust.body.kind = MirFunctionKind::Builtin {
-            kind: BuiltinKind::Vm,
-            native_key__vm_only: None,
-            rust: Some(RustFnMeta {
+        rust.body.kind = MirFunctionKind::RustFn {
+            meta: RustFnMeta {
                 crate_name: Some(Name::new("user_crate")),
                 directives,
-            }),
+            },
+            escape_effect: None,
         };
         rust
     }
