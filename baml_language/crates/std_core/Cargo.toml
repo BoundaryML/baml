@@ -19,6 +19,7 @@ workspace = true
 baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
 num-bigint = { workspace = true }
+unicode-normalization = { workspace = true }
 
 [dev-dependencies]
 bex2_runtime = { workspace = true }

@@ -33,6 +33,8 @@ methods:
   function to_lower_case(self) -> string throws never
   /// Returns the uppercase equivalent of this string.
   function to_upper_case(self) -> string throws never
+  /// Returns this string in the given Unicode normalization form.
+  function normalize(self, form: "NFC" | "NFD" | "NFKC" | "NFKD") -> string throws never
   /// Returns the string with leading and trailing whitespace removed.
   function trim(self) -> string throws never
   /// Returns the string with leading whitespace removed; trailing whitespace is

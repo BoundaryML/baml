@@ -133,6 +133,26 @@ class String {
     /// ```
     rust "std_core" function to_upper_case(self) -> string throws never
 
+    /// Returns this string in the given Unicode normalization form.
+    ///
+    /// Follows UAX #15 with Unicode 17.0.0 data, and is not locale-aware. The result
+    /// can be longer or shorter than `self`.
+    ///
+    /// # Examples
+    ///
+    /// ```baml
+    /// "e\u{0301}".normalize("NFC") == "\u{00E9}"  // true
+    /// ```
+    function normalize(self, form: "NFC" | "NFD" | "NFKC" | "NFKD") -> string throws never {
+        let compose = form == "NFC" || form == "NFKC";
+        let compatibility = form == "NFKC" || form == "NFKD";
+        self._normalize(compose, compatibility)
+    }
+
+    /// (internal) `normalize` with the form as two flags, so every input is valid.
+    rust "std_core" function _normalize(self, compose: bool, compatibility: bool) -> string
+        throws never
+
     /// Returns the string with leading and trailing whitespace removed.
     ///
     /// Whitespace is the Unicode `White_Space` property: ASCII spaces, tabs,
